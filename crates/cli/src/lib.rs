@@ -2,12 +2,14 @@
 //! and JSON. `main.rs` only parses arguments and calls into this library.
 
 pub mod codes;
+pub mod commands;
+pub mod files;
 pub mod json;
 pub mod load;
 pub mod pkg;
 pub mod render;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
@@ -168,6 +170,17 @@ pub struct Checked {
     pub laws: Vec<String>,
     /// The user's declarations as checked (elaborated when they checked), in check order.
     pub user_decls: Vec<Decl>,
+    /// What the dependencies make the program assume: their axioms (also in
+    /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
+    pub packages: Vec<PackageAssumptions>,
+}
+
+/// The unchecked statements and host functions one dependency brings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageAssumptions {
+    pub name: String,
+    pub axioms: Vec<String>,
+    pub externs: Vec<String>,
 }
 
 impl Checked {
@@ -213,6 +226,7 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
     let mut globals = Globals::with_builtins();
     let mut diags = loaded.diags.clone();
     let mut decls: Vec<(bool, Decl)> = Vec::new();
+    let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     if diags.is_empty() {
         for (i, (_, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
@@ -228,7 +242,17 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
             match parse_file(&mut globals, file, &f.text, &options) {
-                Ok(ds) => decls.extend(ds.into_iter().map(|d| (!f.library, d))),
+                Ok(ds) => {
+                    if let Some(p) = &f.package {
+                        if file != loaded.first_file {
+                            diags.extend(ds.iter().filter_map(|d| outside_package(p, d)));
+                        }
+                        if p.dependency {
+                            record_assumptions(&mut packages, &p.name, &ds);
+                        }
+                    }
+                    decls.extend(ds.into_iter().map(|d| (!f.library, d)))
+                }
                 Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &globals, loaded))),
             }
         }
@@ -258,7 +282,44 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
         diags.extend(vow_lower::check_interface(checker.env()));
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls }
+    let packages = packages.into_values().collect();
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages }
+}
+
+/// `E4027` if `decl`, of an imported file of package `p`, has a name outside the
+/// package's: `p` or `p.*`, so that packages can never clash. The program's own package
+/// may also declare `main` and tests.
+fn outside_package(p: &load::FilePackage, decl: &Decl) -> Option<Diag> {
+    let name: &str = decl.name();
+    let first = name.split('.').next().unwrap_or(name);
+    if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
+        return None;
+    }
+    let d = Diag::new(
+        codes::E_PACKAGE_DECL_NAME,
+        decl.span(),
+        format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
+    );
+    Some(if p.dependency && first == "test" {
+        d.note("put tests in a file of their own that other packages do not import")
+    } else {
+        d
+    })
+}
+
+fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {
+    for d in decls {
+        let is_axiom = matches!(d, Decl::Axiom(_));
+        let is_extern = matches!(d, Decl::Extern(e) if matches!(e.link, Link::Import { .. }));
+        if !is_axiom && !is_extern {
+            continue;
+        }
+        let p = packages
+            .entry(name.to_string())
+            .or_insert_with(|| PackageAssumptions { name: name.to_string(), axioms: Vec::new(), externs: Vec::new() });
+        let list = if is_axiom { &mut p.axioms } else { &mut p.externs };
+        list.push(d.name().to_string());
+    }
 }
 
 /// The first name between backquotes in `message`.
@@ -292,6 +353,10 @@ fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
         return d.note(format!("`{name}` is in the standard library; add `import \"{}\";` to use it", load::library_import(declared)));
     }
     let Some(here) = loaded.file(d.span.file) else { return d };
+    if let Some(p) = declared.package.as_ref().filter(|p| p.dependency && here.package.as_ref().map(|h| &h.name) != Some(&p.name)) {
+        let rel = load::relative_path(&p.dir, &declared.canon);
+        return d.note(format!("`{name}` is in package `{}`; add `import \"pkg:{}/{rel}\";` to use it here", p.name, p.name));
+    }
     let dir = here.canon.parent().unwrap_or(std::path::Path::new("/"));
     let rel = load::relative_path(dir, &declared.canon);
     d.note(format!("`{name}` is declared in {}; add `import \"{rel}\";` to use it here", declared.path))

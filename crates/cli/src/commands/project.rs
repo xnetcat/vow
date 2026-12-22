@@ -1,0 +1,182 @@
+//! `vow new`, `vow add` and `vow fetch`: the commands that write `vow.pkg` and
+//! `vow.lock`. `add` and `fetch` are the only ones that use the network.
+
+use std::path::{Path, PathBuf};
+
+use vow_core::Diag;
+
+use super::Failure;
+use crate::files::write_file;
+use crate::load::{package_dir, relative_path};
+use crate::pkg::graph::{resolve, Graph, Mode, Sources};
+use crate::pkg::manifest::{self, Lock, Manifest, Source, LOCK, MANIFEST};
+use crate::{render, Source as Shown};
+
+/// The diagnostics as text, in the files of `sources`.
+fn rejected(diags: Vec<Diag>, sources: &Sources) -> Failure {
+    let shown: Vec<Shown> = sources.files.iter().map(|(path, text)| Shown { path: path.clone(), text: text.clone() }).collect();
+    let mut out: String = diags.iter().map(|d| render::human(d, &shown, MANIFEST)).collect();
+    out.push_str(&format!("{} error(s)\n", diags.len()));
+    Failure::Rejected(out)
+}
+
+/// The directory of the package the working directory is in.
+pub fn current_package() -> Result<PathBuf, Failure> {
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| Failure::Io(format!("cannot find the working directory: {e}")))?;
+    package_dir(&cwd.join("x"))
+        .ok_or_else(|| Failure::Io(format!("no {MANIFEST} here or in a directory above (`vow new NAME` creates a package)")))
+}
+
+fn read(path: &Path) -> Result<String, Failure> {
+    std::fs::read_to_string(path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Failure> {
+    write_file(path, text.as_bytes(), 0o644).map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
+}
+
+/// The lock of the package at `dir`, if there is one. A damaged lock is an error: writing
+/// a new one over it would forget which contents were pinned.
+fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<Lock>, Failure> {
+    let path = dir.join(LOCK);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = read(&path)?;
+    let file = sources.add(&path, text.clone());
+    manifest::parse_lock(file, &text).map(Some).map_err(|ds| rejected(ds, sources))
+}
+
+/// Parses `text` as the manifest of `dir`, resolves it, fetching what is missing, and
+/// returns the graph. Nothing is written.
+fn resolve_fetching(dir: &Path, text: &str) -> Result<(Manifest, Graph, Option<Lock>), Failure> {
+    let mut sources = Sources::new(0);
+    let file = sources.add(&dir.join(MANIFEST), text.to_string());
+    let root = manifest::parse_manifest(file, text).map_err(|ds| rejected(ds, &sources))?;
+    let lock = current_lock(dir, &mut sources)?;
+    let graph = resolve(dir, &root, lock.as_ref(), Mode::Fetch, &mut sources).map_err(|ds| rejected(ds, &sources))?;
+    Ok((root, graph, lock))
+}
+
+/// Writes the lock of `graph` when it differs from `old`.
+fn write_lock(dir: &Path, graph: &Graph, old: Option<&Lock>) -> Result<(), Failure> {
+    let lock = graph.lock();
+    let count = lock.packages.len();
+    if old == Some(&lock) {
+        println!("{LOCK} is up to date ({count} package(s))");
+        return Ok(());
+    }
+    write(&dir.join(LOCK), &lock.to_text())?;
+    println!("wrote {} ({count} package(s))", dir.join(LOCK).display());
+    Ok(())
+}
+
+pub fn fetch(args: &[String]) -> Result<u8, Failure> {
+    if let Some(a) = args.first() {
+        return Err(Failure::Usage(format!("unexpected argument `{a}`")));
+    }
+    let dir = current_package()?;
+    let text = read(&dir.join(MANIFEST))?;
+    let (_, graph, old) = resolve_fetching(&dir, &text)?;
+    write_lock(&dir, &graph, old.as_ref())?;
+    Ok(0)
+}
+
+pub fn add(args: &[String]) -> Result<u8, Failure> {
+    let usage = |m: &str| Failure::Usage(m.to_string());
+    let (mut name, mut path, mut url, mut rev) = (None, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--path" => &mut path,
+            "--git" => &mut url,
+            "--rev" => &mut rev,
+            s if s.starts_with('-') => return Err(usage(&format!("unknown option `{s}`"))),
+            _ => {
+                if name.replace(a.clone()).is_some() {
+                    return Err(usage(&format!("unexpected argument `{a}`")));
+                }
+                continue;
+            }
+        };
+        let value = it.next().ok_or_else(|| usage(&format!("{a} needs a value")))?;
+        if slot.replace(value.clone()).is_some() {
+            return Err(usage(&format!("{a} is given twice")));
+        }
+    }
+    let name = name.ok_or_else(|| usage("missing NAME"))?;
+    if let Some(e) = manifest::name_error(&name) {
+        return Err(Failure::Usage(e));
+    }
+    let dir = current_package()?;
+    let source = match (path, url, rev) {
+        (Some(p), None, None) => {
+            let to = std::fs::canonicalize(&p).map_err(|e| Failure::Io(format!("cannot read {p}: {e}")))?;
+            let rel = relative_path(&dir, &to);
+            if rel.is_empty() {
+                return Err(usage("a package cannot depend on itself"));
+            }
+            if rel.chars().any(|c| c.is_control() || matches!(c, '"' | '\\')) {
+                return Err(usage(&format!("the path `{rel}` cannot be written in {MANIFEST}")));
+            }
+            Source::Path(rel)
+        }
+        (None, Some(url), Some(rev)) => {
+            if let Some(e) = manifest::url_error(&url) {
+                return Err(Failure::Usage(format!("this git address is refused: {e}")));
+            }
+            if !manifest::is_commit(&rev) {
+                return Err(usage("--rev needs the full commit hash: 40 lower-case hexadecimal digits"));
+            }
+            Source::Git { url, rev }
+        }
+        _ => return Err(usage("give either --path DIR, or --git URL and --rev COMMIT")),
+    };
+    let manifest_path = dir.join(MANIFEST);
+    let text = read(&manifest_path)?;
+    let new = manifest::set_dep(&text, &name, &source);
+    let (_, graph, old) = resolve_fetching(&dir, &new)?;
+    if new != text {
+        write(&manifest_path, &new)?;
+        println!("added `{name}` to {}", manifest_path.display());
+    }
+    write_lock(&dir, &graph, old.as_ref())?;
+    Ok(0)
+}
+
+pub fn new(args: &[String]) -> Result<u8, Failure> {
+    let [name] = args else {
+        return Err(Failure::Usage("expected one NAME".into()));
+    };
+    if let Some(e) = manifest::name_error(name) {
+        return Err(Failure::Usage(e));
+    }
+    let dir = Path::new(name);
+    let fail = |e: std::io::Error| Failure::Io(format!("cannot create {name}: {e}"));
+    // Never write into a directory that exists: its files are someone's.
+    std::fs::create_dir(dir).map_err(fail)?;
+    let files = [
+        (MANIFEST.to_string(), format!("package {name}\nversion 0.1.0\n")),
+        (LOCK.to_string(), Lock::default().to_text()),
+        (
+            format!("{name}.vow"),
+            format!("// The library of package `{name}`. Every name here starts with `{name}.`.\n\nfn {name}.answer() -> i64 {{\n  42\n}}\n"),
+        ),
+        (
+            "main.vow".to_string(),
+            format!("import \"{name}.vow\";\n\nproc main() -> i64 {{\n  io.print_i64({name}.answer());\n  0\n}}\n"),
+        ),
+        (
+            "tests.vow".to_string(),
+            format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{\n  {name}.answer() == 42\n}}\n"),
+        ),
+        (".gitignore".to_string(), ".vow-cache/\n".to_string()),
+    ];
+    for (file, text) in files {
+        write(&dir.join(file), &text)?;
+    }
+    println!("created package `{name}` in {name}/ (try `vow test` and `vow run main.vow` there)");
+    Ok(0)
+}

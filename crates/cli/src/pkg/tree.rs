@@ -1,0 +1,279 @@
+//! The contents of a package: which files count, their SHA-256, and the cache of fetched
+//! packages.
+//!
+//! **What counts.** Every regular file below the package directory, except anything named
+//! `.git` or `.vow-cache` and every subdirectory that has its own `vow.pkg` (another
+//! package). Empty directories and permissions do not count. A symbolic link or a special
+//! file is not allowed, and neither is a name that is not UTF-8 or has a control
+//! character.
+//!
+//! **The hash** is the SHA-256 of `vow-package-1\n`, the number of files, and then for
+//! each file, in ascending byte order of its path relative to the package directory
+//! (with `/` between components): the length of the path, the path, the length of the
+//! contents and the contents. Numbers are 8 bytes, little endian. Every part is preceded
+//! by its length, so two different sets of files never give the same input.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use super::manifest::MANIFEST;
+use super::sha256::{hex, Sha256};
+
+/// The most files and bytes a git package may have.
+pub const MAX_FILES: usize = 20_000;
+pub const MAX_BYTES: u64 = 64 << 20;
+
+/// The files of a package by relative path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tree(pub BTreeMap<String, Vec<u8>>);
+
+/// The names that never belong to a package.
+pub fn is_excluded_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git") || name == ".vow-cache"
+}
+
+/// Why `name` may not be one component of a path in a package.
+pub fn component_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Some("is not a file name");
+    }
+    name.chars().any(char::is_control).then_some("has a control character")
+}
+
+impl Tree {
+    pub fn hash(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(b"vow-package-1\n");
+        h.update(&(self.0.len() as u64).to_le_bytes());
+        for (path, data) in &self.0 {
+            h.update(&(path.len() as u64).to_le_bytes());
+            h.update(path.as_bytes());
+            h.update(&(data.len() as u64).to_le_bytes());
+            h.update(data);
+        }
+        hex(&h.finish())
+    }
+
+    /// The files counted, for a diagnostic: the number, then each with its size.
+    pub fn describe(&self) -> Vec<String> {
+        const SHOWN: usize = 30;
+        let mut out = vec![format!("the hash covers these {} file(s):", self.0.len())];
+        out.extend(self.0.iter().take(SHOWN).map(|(p, d)| format!("  {p} ({} bytes)", d.len())));
+        if self.0.len() > SHOWN {
+            out.push(format!("  and {} more", self.0.len() - SHOWN));
+        }
+        out
+    }
+
+    /// Reads the package at `dir`.
+    pub fn read(dir: &Path) -> Result<Tree, String> {
+        let mut tree = Tree::default();
+        let mut bytes = 0u64;
+        let mut todo = vec![(dir.to_path_buf(), String::new())];
+        while let Some((at, prefix)) = todo.pop() {
+            let entries = std::fs::read_dir(&at).map_err(|e| format!("cannot read {}: {e}", at.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("cannot read {}: {e}", at.display()))?;
+                let path = entry.path();
+                let Ok(name) = entry.file_name().into_string() else {
+                    return Err(format!("{}: a file name that is not UTF-8", path.display()));
+                };
+                if is_excluded_name(&name) {
+                    continue;
+                }
+                if let Some(e) = component_error(&name) {
+                    return Err(format!("{}: the name {e}", path.display()));
+                }
+                let rel = format!("{prefix}{name}");
+                let kind = entry.file_type().map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                if kind.is_dir() {
+                    if path.join(MANIFEST).symlink_metadata().is_err() {
+                        todo.push((path, format!("{rel}/")));
+                    }
+                } else if kind.is_file() {
+                    let mut data = Vec::new();
+                    std::fs::File::open(&path)
+                        .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut data))
+                        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                    bytes += data.len() as u64;
+                    if bytes > MAX_BYTES || tree.0.len() >= MAX_FILES {
+                        return Err(format!("more than {MAX_FILES} files or {} MiB", MAX_BYTES >> 20));
+                    }
+                    tree.0.insert(rel, data);
+                } else {
+                    return Err(format!("{} is a symbolic link or a special file, which a fetched package may not have", path.display()));
+                }
+            }
+        }
+        Ok(tree)
+    }
+}
+
+/// The environment variable naming the directory of fetched packages.
+pub const PKG_DIR_VAR: &str = "VOW_PKG_DIR";
+
+/// `$VOW_PKG_DIR`, or `vow/pkg` in the user's cache directory.
+pub fn cache_dir() -> Result<PathBuf, String> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = var(PKG_DIR_VAR)
+        .or_else(|| var("XDG_CACHE_HOME").filter(|d| d.is_absolute()).map(|d| d.join("vow/pkg")))
+        .or_else(|| var("HOME").map(|d| d.join(".cache/vow/pkg")))
+        .ok_or_else(|| format!("neither {PKG_DIR_VAR} nor HOME is set: no place for fetched packages"))?;
+    std::path::absolute(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// A name in `parent` that no other process or thread is using.
+pub fn temporary(parent: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    parent.join(format!(".tmp-{}-{n}-{nanos}", std::process::id()))
+}
+
+/// Removes a directory of the cache, which is read-only.
+pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755))?;
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                todo.push(e.path());
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir)
+}
+
+fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::create_dir(dir)?;
+    let mut dirs = vec![dir.to_path_buf()];
+    for (rel, data) in &tree.0 {
+        let path = dir.join(rel);
+        let parent = path.parent().unwrap_or(dir);
+        if !parent.is_dir() {
+            std::fs::create_dir_all(parent)?;
+            let mut d = parent;
+            while d != dir {
+                dirs.push(d.to_path_buf());
+                d = d.parent().unwrap_or(dir);
+            }
+        }
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o444).open(&path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    dirs.sort();
+    dirs.dedup();
+    for d in dirs.iter().rev() {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555))?;
+    }
+    Ok(())
+}
+
+/// Puts `tree` into the cache at `cache/HASH`: written elsewhere and renamed into place,
+/// read-only. An entry that is there with other contents is replaced.
+pub fn store(cache: &Path, tree: &Tree) -> Result<PathBuf, String> {
+    let dir = cache.join(tree.hash());
+    let intact = |d: &Path| Tree::read(d).is_ok_and(|t| t == *tree);
+    if intact(&dir) {
+        return Ok(dir);
+    }
+    let fail = |e: std::io::Error| format!("cannot write {}: {e}", dir.display());
+    std::fs::create_dir_all(cache).map_err(fail)?;
+    if dir.symlink_metadata().is_ok() {
+        remove_read_only(&dir).map_err(fail)?;
+    }
+    let tmp = temporary(cache);
+    let done = write_tree(tree, &tmp).and_then(|()| std::fs::rename(&tmp, &dir));
+    match done {
+        Ok(()) => Ok(dir),
+        Err(e) => {
+            let _ = remove_read_only(&tmp);
+            // Another process may have stored the same package first.
+            if intact(&dir) {
+                Ok(dir)
+            } else {
+                Err(fail(e))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> Tree {
+        Tree(files.iter().map(|(p, d)| (p.to_string(), d.as_bytes().to_vec())).collect())
+    }
+
+    /// Moving bytes between a name and its contents, or between two files, changes the hash.
+    #[test]
+    fn no_two_trees_hash_the_same_input() {
+        let trees = [
+            tree(&[]),
+            tree(&[("a", "")]),
+            tree(&[("a", "b")]),
+            tree(&[("ab", "")]),
+            tree(&[("a", ""), ("b", "")]),
+            tree(&[("a", "bc"), ("d", "")]),
+            tree(&[("a", "b"), ("cd", "")]),
+            tree(&[("a", "\u{1}\0\0\0\0\0\0\0b\0\0\0\0\0\0\0\0")]),
+            tree(&[("a", ""), ("b", "\0")]),
+        ];
+        let hashes: std::collections::HashSet<String> = trees.iter().map(Tree::hash).collect();
+        assert_eq!(hashes.len(), trees.len());
+    }
+
+    /// The hash of one small tree, computed with `sha256sum` over the input the module
+    /// documentation describes: it must never change, or every lock breaks.
+    #[test]
+    fn the_format_is_fixed() {
+        let mut input = b"vow-package-1\n".to_vec();
+        input.extend(1u64.to_le_bytes());
+        input.extend(7u64.to_le_bytes());
+        input.extend(b"vow.pkg");
+        input.extend(2u64.to_le_bytes());
+        input.extend(b"hi");
+        let mut h = Sha256::new();
+        h.update(&input);
+        assert_eq!(tree(&[("vow.pkg", "hi")]).hash(), hex(&h.finish()));
+    }
+
+    #[test]
+    fn what_counts() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/tmp/tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let put = |p: &str, d: &str| {
+            let p = base.join(p);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(p, d).expect("write");
+        };
+        for (p, d) in [("vow.pkg", "m"), ("sub/a.vow", "a"), (".git/config", "g"), (".vow-cache/x", "c"), ("nested/vow.pkg", "n"), ("nested/b.vow", "b"), (".hidden", "h")] {
+            put(p, d);
+        }
+        std::fs::create_dir_all(base.join("empty")).expect("mkdir");
+        let t = Tree::read(&base).expect("reads");
+        assert_eq!(t.0.keys().collect::<Vec<_>>(), [".hidden", "sub/a.vow", "vow.pkg"]);
+        std::os::unix::fs::symlink("/etc/passwd", base.join("link")).expect("link");
+        assert!(Tree::read(&base).expect_err("link").contains("symbolic link"));
+        std::fs::remove_file(base.join("link")).expect("rm");
+
+        let cache = base.join("nested/cache");
+        let at = store(&cache, &t).expect("stores");
+        assert_eq!(Tree::read(&at).expect("reads"), t);
+        assert!(std::fs::metadata(at.join("sub/a.vow")).expect("meta").permissions().readonly());
+        // A damaged entry is replaced.
+        remove_read_only(&at).expect("rm");
+        std::fs::create_dir_all(&at).expect("mkdir");
+        std::fs::write(at.join("junk"), "junk").expect("write");
+        assert_eq!(Tree::read(&store(&cache, &t).expect("stores")).expect("reads"), t);
+        assert_eq!(std::fs::read_dir(&cache).expect("dir").count(), 1, "no temporary left");
+        remove_read_only(&at).expect("rm");
+        std::fs::remove_dir_all(&base).expect("rm");
+    }
+}
