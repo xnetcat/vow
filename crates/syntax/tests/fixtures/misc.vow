@@ -1,0 +1,55 @@
+// Polymorphic data, universes, `as ... returns`, `with` in match, ghost lets and axioms.
+
+type Pair(A: Type, B: Type) {
+  mk(fst: A, snd: B),
+}
+
+fn Pair.swap(ghost A: Type, ghost B: Type, p: Pair(A, B)) -> Pair(B, A) {
+  match p {
+    mk(a, b) => Pair.mk(B, A, b, a),
+  }
+}
+
+type Option(A: Type) {
+  none,
+  some(value: A),
+}
+
+fn Option.get_or(ghost A: Type, o: Option(A), d: A) -> A {
+  match o with h {
+    none => d,
+    some(v) => v,
+  }
+}
+
+// A type that holds a type lives one universe up.
+type Boxed : Type(1) {
+  mk(T: Type, x: T),
+}
+
+fn Bool.not(b: Bool) -> Bool {
+  if b { false } else { true }
+}
+
+fn not_not(b: Bool) -> Eq(Bool, Bool.not(Bool.not(b)), b) {
+  match b as z returns Eq(Bool, Bool.not(Bool.not(z)), z) {
+    true => refl(Bool, true),
+    false => refl(Bool, false),
+  }
+}
+
+axiom lt_irrefl: (x: i64) -> Eq(Bool, x < x, false);
+
+fn swap_twice(p: Pair(i64, Bool)) -> Pair(i64, Bool) {
+  ghost let pf = not_not(true);
+  let q: Pair(Bool, i64) = Pair.swap(i64, Bool, p);
+  Pair.swap(Bool, i64, q)
+}
+
+fn const(ghost A: Type, ghost B: Type) -> A -> B -> A {
+  fn(a: A, b: B) => a
+}
+
+fn unit() -> Unit {
+  Unit.unit
+}

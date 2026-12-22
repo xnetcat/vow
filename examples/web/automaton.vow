@@ -1,0 +1,122 @@
+// An elementary cellular automaton. The page passes four integers and draws each row
+// of text this program hands it; everything else happens here, and every array access
+// below carries a proof that its index is in bounds, so no check is left for the
+// compiled code to make. `auto` is the compiler's arithmetic solver finding those proofs.
+//
+// Assumes std/builtins.vow.
+
+// Called once per generation with its number and a row of '#' (alive) and '.' (dead).
+extern proc page.row(step: i64, ref cells: Str) -> Unit = "page" "row";
+
+// Bit `idx` of `rule`: shift right `idx` times, then take the low bit.
+proc rule_bit(rule: i64, idx: i64) -> i64 {
+  loop (k: i64 = 0, v: i64 = rule) -> i64 {
+    if k < idx { continue(k + 1, i64.div(v, 2, refl(Bool, false))) }
+    else { break(i64.rem(v, 2, refl(Bool, false))) }
+  }
+}
+
+// The first generation: one live cell in the middle when `seed` is 0, otherwise a
+// pseudo-random row drawn from `seed` with a linear congruential generator.
+proc first_row(w: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> Array(i64, w) {
+  let a = Array.new(i64, w, 0, nonneg);
+  loop (
+    i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    x: i64 = i64.rem(seed, 2147483648, refl(Bool, false)),
+    arr: Array(i64, w) = a,
+  ) -> Array(i64, w) {
+    if i < w with h {
+      let x2 = i64.rem((x * 1103515245) + 12345, 2147483648, refl(Bool, false));
+      let bit = if seed == 0 {
+        if ((i + i) + 1) == w { 1 } else { if (i + i) == w { 1 } else { 0 } }
+      } else {
+        i64.rem(i64.div(x2, 65536, refl(Bool, false)), 2, refl(Bool, false))
+      };
+      let live = if bit == 1 { 1 } else { 0 };
+      continue(i + 1, auto, x2, Array.set(i64, w, arr, i, live, lo, h))
+    } else {
+      break(arr)
+    }
+  }
+}
+
+// Writes the next generation of `cur` into `nxt`. Cells beyond the edges are dead.
+proc advance(rule: i64, w: i64, ref cur: Array(i64, w), nxt: Array(i64, w)) -> Array(i64, w) {
+  loop (
+    i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    arr: Array(i64, w) = nxt,
+  ) -> Array(i64, w) {
+    if i < w with h {
+      let left = if 0 < i with hl {
+        Array.get(i64, w, cur, i - 1, auto, auto)
+      } else { 0 };
+      let mid = Array.get(i64, w, cur, i, lo, h);
+      let right = if (i + 1) < w with hr {
+        Array.get(i64, w, cur, i + 1, auto, hr)
+      } else { 0 };
+      let next = rule_bit(rule, (left * 4) + (mid * 2) + right);
+      continue(i + 1, auto, Array.set(i64, w, arr, i, next, lo, h))
+    } else {
+      break(arr)
+    }
+  }
+}
+
+// Builds a row as a string of '#' and '.'.
+proc show(w: i64, ref cur: Array(i64, w)) -> Str {
+  loop (
+    i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    s: Str = "",
+  ) -> Str {
+    if i < w with h {
+      let c = Array.get(i64, w, cur, i, lo, h);
+      let s2 = if c == 1 {
+        Str.push(s, 35, refl(Bool, true), refl(Bool, true))
+      } else {
+        Str.push(s, 46, refl(Bool, true), refl(Bool, true))
+      };
+      continue(i + 1, auto, s2)
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc generations(rule: i64, w: i64, steps: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= w, true)) -> i64 {
+  loop (
+    g: i64 = 0,
+    cur: Array(i64, w) = first_row(w, seed, nonneg),
+    nxt: Array(i64, w) = Array.new(i64, w, 0, nonneg),
+  ) -> i64 {
+    if g < steps {
+      let line = show(w, cur);
+      page.row(g, line);
+      Str.drop(line);
+      let nxt2 = advance(rule, w, cur, nxt);
+      continue(g + 1, nxt2, cur)
+    } else {
+      Array.drop(i64, w, cur);
+      Array.drop(i64, w, nxt);
+      break(g)
+    }
+  }
+}
+
+// Draws `steps` generations of Wolfram rule `rule` (0 to 255) on `width` cells, and
+// returns how many it drew, or -1 when an argument is out of range.
+export proc render(rule: i64, width: i64, steps: i64, seed: i64) -> i64 {
+  if 0 <= rule with ok_rule {
+    if rule < 256 {
+      if 1 <= width with ok_w {
+        if width <= 4096 {
+          if 0 <= steps { if 0 <= seed { generations(rule, width, steps, seed, auto) } else { -1 } } else { -1 }
+        } else { -1 }
+      } else { -1 }
+    } else { -1 }
+  } else { -1 }
+}
+
+proc main() -> i64 { 0 }

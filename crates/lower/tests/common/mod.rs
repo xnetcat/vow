@@ -1,0 +1,370 @@
+//! Shared harness: checks `.vow` sources against the real standard library, lowers them,
+//! and runs them on the reference interpreter (with leak checks), under Node 22 as
+//! WebAssembly, and as a native x86-64 executable.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use vow_backend::{Exit, Interpreter, Options, Target};
+use vow_core::Diag;
+use vow_ir::Program;
+use vow_kernel::Env;
+use vow_lower::runtime::{LIVE_BLOCKS, LIVE_BYTES};
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+pub fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Checks the standard library and then `files` (in order, each seeing the earlier
+/// ones). Returns the environment or every diagnostic.
+pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
+    let mut globals = Globals::with_builtins();
+    let mut env = Env::new();
+    let builtins = std::fs::read_to_string(repo().join("std/builtins.vow")).expect("std/builtins.vow");
+    let std = std::fs::read_to_string(repo().join("std/std.vow")).expect("std/std.vow");
+    let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, false)];
+    all.extend(files.iter().map(|f| (f.to_string(), false)));
+    for (i, (src, allow_builtin)) in all.iter().enumerate() {
+        let opts = ParseOptions { allow_builtin: *allow_builtin, visible: None };
+        let decls = parse_file(&mut globals, i as u32, src, &opts)?;
+        let mut diags = Vec::new();
+        for d in &decls {
+            if let Err(e) = env.check_decl(d) {
+                diags.extend(e);
+            }
+        }
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+    }
+    Ok(env)
+}
+
+pub fn check(src: &str) -> Env {
+    check_files(&[src]).unwrap_or_else(|d| panic!("check failed: {d:#?}"))
+}
+
+pub fn lower(src: &str) -> Program {
+    let env = check(src);
+    vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"))
+}
+
+pub fn lower_err(src: &str) -> Vec<Diag> {
+    let env = check(src);
+    match vow_lower::lower(&env) {
+        Ok(_) => panic!("expected a lowering error"),
+        Err(d) => d,
+    }
+}
+
+/// Asserts that lowering `src` fails with `code` (and only lowering).
+pub fn rejects(src: &str, code: &str) {
+    let d = lower_err(src);
+    assert!(d.iter().any(|d| d.code == code), "expected {code}, got {d:#?}");
+}
+
+pub fn word(mem: &[u8], at: i64) -> i64 {
+    i64::from_le_bytes(mem[at as usize..at as usize + 8].try_into().unwrap())
+}
+
+/// The result of running `main` somewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub output: Vec<u8>,
+    /// `main`'s result (on Linux, the exit status: its low eight bits).
+    pub exit: Exit,
+}
+
+/// Runs `main` in the reference interpreter. Returns the outcome and the live block and
+/// byte counters at the end.
+pub fn interp_counted(p: &Program) -> (Outcome, i64, i64, usize) {
+    let mut it = Interpreter::new(p).expect("valid program");
+    let exit = it.run_main().expect("interpreter run");
+    let mem = it.memory();
+    let (blocks, bytes) = (word(mem, LIVE_BLOCKS), word(mem, LIVE_BYTES));
+    (Outcome { output: it.output().to_vec(), exit }, blocks, bytes, mem.len())
+}
+
+/// Runs `main` in the interpreter and asserts that it freed everything.
+pub fn interp(p: &Program) -> Outcome {
+    let (o, blocks, bytes, _) = interp_counted(p);
+    assert_eq!((blocks, bytes), (0, 0), "leak: {blocks} blocks, {bytes} bytes live at exit");
+    o
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn scratch(ext: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
+}
+
+const OPTS: Options = Options { optimize: false, bounds_checks: true };
+
+/// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).
+pub fn native(p: &Program) -> Outcome {
+    let elf = vow_backend::emit_elf_x86_64(p, &OPTS).expect("emit ELF");
+    let path = scratch("elf");
+    std::fs::write(&path, elf).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = Command::new(&path).output().expect("run native executable");
+    let _ = std::fs::remove_file(&path);
+    let code = out.status.code().unwrap_or_else(|| panic!("killed by a signal: {:?}", out.status));
+    Outcome { output: out.stdout, exit: Exit::Return(i64::from(code)) }
+}
+
+/// One call to make on a WebAssembly instance: export name and arguments.
+pub type Call<'a> = (&'a str, Vec<i64>);
+
+/// What a WebAssembly session produced.
+#[derive(Clone, Debug)]
+pub struct WasmSession {
+    pub output: Vec<u8>,
+    /// One result per call made (`Abort(code)` stops the session).
+    pub exits: Vec<Exit>,
+    pub live_blocks: i64,
+    pub live_bytes: i64,
+    pub memory_size: i64,
+    pub imports: String,
+    pub exports: String,
+}
+
+const NODE_RUNNER: &str = r#"
+const fs = require('fs');
+class VowAbort { constructor(code) { this.code = code; } }
+const [wasmPath, callsJson] = process.argv.slice(2);
+const calls = JSON.parse(callsJson);
+const out = [];
+let memory = null;
+const bytesAt = (addr, len) => new Uint8Array(memory.buffer, Number(addr), Number(len));
+const text = (addr, len) => Buffer.from(bytesAt(addr, len)).toString('latin1');
+const vow = {
+  print_i64: (x) => { out.push(Buffer.from(`${x}\n`)); },
+  print_bytes: (addr, len) => { out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0))); },
+  abort: (code) => { throw new VowAbort(code); },
+};
+const env = {
+  log: (level, addr, len) => { out.push(Buffer.from(`[${level}] ${text(addr, len)}\n`, 'latin1')); },
+  show: (addr, len) => { out.push(Buffer.from(`<${text(addr, len)}>\n`, 'latin1')); },
+  ints: (a, b, c) => { out.push(Buffer.from(`ints ${a} ${b} ${c}\n`)); return BigInt.asIntN(64, a * 100n + b * 10n + c); },
+  flag: (b) => { out.push(Buffer.from(`flag ${b}\n`)); return b === 1n ? 10n : 20n; },
+  odd: (x) => (x % 2n !== 0n) ? 1n : 0n,
+  mixed: (n, addr, len, b) => { out.push(Buffer.from(`mixed ${n} ${text(addr, len)} ${b}\n`, 'latin1')); },
+};
+const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));
+const importList = WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}`).join(',') || '-';
+const exportList = WebAssembly.Module.exports(mod).map(e => e.name).join(',');
+const instance = new WebAssembly.Instance(mod, { vow, env });
+memory = instance.exports.memory || null;
+const exits = [];
+for (const [name, ...args] of calls) {
+  try {
+    const r = instance.exports[name](...args.map(BigInt));
+    exits.push('R' + (r === undefined ? 0n : r));
+  } catch (e) {
+    if (e instanceof VowAbort) { exits.push('A' + e.code); break; }
+    throw e;
+  }
+}
+let blocks = 0n, bytes = 0n, size = 0;
+if (memory !== null) {
+  const view = new DataView(memory.buffer);
+  blocks = view.getBigInt64(16, true);
+  bytes = view.getBigInt64(24, true);
+  size = memory.buffer.byteLength;
+}
+process.stdout.write(JSON.stringify({ out: Buffer.concat(out).toString('hex'), exits, blocks: String(blocks), bytes: String(bytes), size, imports: importList, exports: exportList }));
+"#;
+
+fn json_field<'a>(json: &'a str, name: &str) -> &'a str {
+    let key = format!("\"{name}\":");
+    let i = json.find(&key).unwrap_or_else(|| panic!("no {name} in {json}")) + key.len();
+    let rest = &json[i..];
+    if let Some(r) = rest.strip_prefix('"') {
+        &r[..r.find('"').unwrap()]
+    } else if rest.starts_with('[') {
+        &rest[1..rest.find(']').unwrap()]
+    } else {
+        &rest[..rest.find([',', '}']).unwrap()]
+    }
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+/// Runs a WebAssembly module under Node, making `calls`.
+pub fn wasm_session(p: &Program, calls: &[Call]) -> WasmSession {
+    let module = vow_backend::emit_wasm(p, &OPTS).expect("emit Wasm");
+    let path = scratch("wasm");
+    std::fs::write(&path, module).unwrap();
+    let runner = scratch("cjs");
+    std::fs::write(&runner, NODE_RUNNER).unwrap();
+    let calls_json = format!(
+        "[{}]",
+        calls
+            .iter()
+            .map(|(n, args)| {
+                let mut items = vec![format!("{n:?}")];
+                items.extend(args.iter().map(|a| format!("\"{a}\"")));
+                format!("[{}]", items.join(","))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let out = Command::new("node")
+        .arg("--stack-size=4000")
+        .arg(&runner)
+        .arg(&path)
+        .arg(&calls_json)
+        .output()
+        .expect("`node` (22) must be installed for the WebAssembly tests");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&runner);
+    assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
+    let json = String::from_utf8(out.stdout).unwrap();
+    let exits = json_field(&json, "exits")
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let s = s.trim_matches('"');
+            let n: i64 = s[1..].parse().unwrap();
+            if s.starts_with('A') {
+                Exit::Abort(n)
+            } else {
+                Exit::Return(n)
+            }
+        })
+        .collect();
+    WasmSession {
+        output: unhex(json_field(&json, "out")),
+        exits,
+        live_blocks: json_field(&json, "blocks").parse().unwrap(),
+        live_bytes: json_field(&json, "bytes").parse().unwrap(),
+        memory_size: json_field(&json, "size").parse().unwrap(),
+        imports: json_field(&json, "imports").to_string(),
+        exports: json_field(&json, "exports").to_string(),
+    }
+}
+
+/// Runs `main` under Node and asserts that it freed everything.
+pub fn wasm(p: &Program) -> Outcome {
+    let s = wasm_session(p, &[("main", vec![])]);
+    assert_eq!((s.live_blocks, s.live_bytes), (0, 0), "Wasm leak");
+    Outcome { output: s.output, exit: s.exits[0] }
+}
+
+/// Lowers `src` and runs `main` on all three, asserting the same output and result
+/// everywhere (the native result is compared on its low eight bits) and no leak.
+/// Returns the output as text and `main`'s result.
+pub fn run_all_files(files: &[&str]) -> (String, i64) {
+    let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
+    let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let linux = vow_lower::lower_for(&env, Target::X86_64Linux).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let i = interp(&p);
+    let w = wasm(&p);
+    assert_eq!(i, w, "interpreter and WebAssembly differ");
+    if vow_backend::validate_for(&linux, Target::X86_64Linux).is_ok() {
+        let li = interp(&linux);
+        assert_eq!(li, i, "the Linux lowering behaves differently");
+        let n = native(&linux);
+        assert_eq!(n.output, i.output, "native output differs");
+        assert_eq!(n.exit, Exit::Return(i.exit.code() & 0xFF), "native exit differs");
+    }
+    let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };
+    (String::from_utf8_lossy(&i.output).into_owned(), code)
+}
+
+pub fn run_all(src: &str) -> (String, i64) {
+    run_all_files(&[src])
+}
+
+/// Runs `main` only in the interpreter (for programs too slow to run thrice), with the
+/// leak check.
+pub fn run_interp(src: &str) -> (String, i64) {
+    let i = interp(&lower(src));
+    let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };
+    (String::from_utf8_lossy(&i.output).into_owned(), code)
+}
+
+/// Pseudo-random numbers, insertion sort in place, checked against Rust's sort.
+pub fn sort_program(n: i64, seed: i64) -> String {
+    format!(
+        r#"
+proc fill_random(n: i64, seed: i64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> Array(i64, n) {{
+  let a = Array.new(i64, n, 0, nonneg);
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), x: i64 = seed, arr: Array(i64, n) = a) -> Array(i64, n) {{
+    if i < n with h {{
+      let next = i64.rem((x * 1103515245) + 12345, 2147483648, refl(Bool, false));
+      continue(i + 1, auto, next, Array.set(i64, n, arr, i, i64.rem(next, 100000, refl(Bool, false)), lo, h))
+    }} else {{
+      break(arr)
+    }}
+  }}
+}}
+
+proc isort(n: i64, a: Array(i64, n)) -> Array(i64, n) {{
+  loop (i: i64 = 1, ghost ilo: Eq(Bool, 1 <= i, true) = refl(Bool, true), arr: Array(i64, n) = a) -> Array(i64, n) {{
+    if i < n with hi {{
+      let sorted = loop (
+        j: i64 = i,
+        ghost jlo: Eq(Bool, 0 <= j, true) = auto,
+        ghost jhi: Eq(Bool, j < n, true) = hi,
+        b: Array(i64, n) = arr,
+      ) -> Array(i64, n) {{
+        if 0 < j with hj {{
+          let x = Array.get(i64, n, b, j - 1, auto, auto);
+          let y = Array.get(i64, n, b, j, jlo, jhi);
+          if y < x {{
+            let b1 = Array.set(i64, n, b, j - 1, y, auto, auto);
+            let b2 = Array.set(i64, n, b1, j, x, jlo, jhi);
+            continue(j - 1, auto, auto, b2)
+          }} else {{
+            break(b)
+          }}
+        }} else {{
+          break(b)
+        }}
+      }};
+      continue(i + 1, auto, sorted)
+    }} else {{
+      break(arr)
+    }}
+  }}
+}}
+
+proc print_all(n: i64, ref a: Array(i64, n)) -> Unit {{
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true)) -> Unit {{
+    if i < n with h {{ io.print_i64(Array.get(i64, n, a, i, lo, h)); continue(i + 1, auto) }} else {{ break(Unit.unit) }}
+  }}
+}}
+
+proc main() -> i64 {{
+  let a = fill_random({n}, {seed}, refl(Bool, true));
+  let s = isort({n}, a);
+  print_all({n}, s);
+  Array.drop(i64, {n}, s);
+  0
+}}
+"#
+    )
+}
+
+pub fn expected_sorted(n: i64, seed: i64) -> String {
+    let mut x = seed;
+    let mut v = Vec::new();
+    for _ in 0..n {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345) % 2147483648;
+        v.push(x % 100000);
+    }
+    v.sort();
+    v.iter().map(|x| format!("{x}\n")).collect()
+}
+

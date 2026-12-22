@@ -1,0 +1,10 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+proc main() -> i64 {
+  let a = Array.new(i64, 4, 0, refl(Bool, true));
+  let b = Array.set(i64, 4, a, input(), 999, auto, auto);
+  Array.drop(i64, 4, b);
+  0
+}

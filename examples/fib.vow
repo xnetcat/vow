@@ -1,0 +1,35 @@
+// Fibonacci numbers, iteratively with an accumulator and naively.
+//
+// Shows procs: `fib_iter` is a loop (a self tail call), and `fib_slow` calls itself
+// twice inside an expression, which the parser hoists into two lets evaluated left to
+// right. fib(50) does not fit in 32 bits; all arithmetic is 64-bit.
+
+proc fib_iter(n: i64, a: i64, b: i64) -> i64 {
+  if n == 0 {
+    a
+  } else {
+    fib_iter(n - 1, b, a + b)
+  }
+}
+
+proc fib(n: i64) -> i64 {
+  fib_iter(n, 0, 1)
+}
+
+// Exercises proc call hoisting: both recursive calls become lets before the addition.
+proc fib_slow(n: i64) -> i64 {
+  if n < 2 {
+    n
+  } else {
+    fib_slow(n - 1) + fib_slow(n - 2)
+  }
+}
+
+proc main() -> i64 {
+  io.print_i64(fib(10));
+  io.print_i64(fib(50));
+  let x = fib_slow(15);
+  io.print_i64(x);
+  io.print_i64(fib(20) - fib_slow(20));
+  0
+}

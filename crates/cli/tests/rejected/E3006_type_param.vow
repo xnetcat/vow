@@ -1,0 +1,4 @@
+// expect: E3006
+// A runtime parameter of type Type.
+proc size(T: Type) -> i64 { 8 }
+proc main() -> i64 { size(i64) }

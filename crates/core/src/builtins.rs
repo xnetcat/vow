@@ -1,0 +1,110 @@
+//! The builtin globals, shared by the parser (for name resolution and arity checks) and
+//! the kernel (which gives them types and reduction rules). Types are in
+//! `docs/LANGUAGE.md` section 5.3.
+
+/// What a global name refers to. The parser keeps one of these per known global.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalKind {
+    /// A data type with this many parameters.
+    Data { params: u32 },
+    /// A constructor taking the data type's `params` and then `fields` arguments.
+    Ctor { params: u32, fields: u32 },
+    /// A total function with this many parameters.
+    Fn { params: u32 },
+    /// A procedure with this many parameters.
+    Proc { params: u32 },
+    /// An axiom or a primitive type such as `i64`.
+    Const,
+    /// A `builtin type` with this many parameters.
+    TypeConst { params: u32 },
+}
+
+pub const I64: &str = "i64";
+pub const BOOL: &str = "Bool";
+pub const BOOL_TRUE: &str = "Bool.true";
+pub const BOOL_FALSE: &str = "Bool.false";
+pub const UNIT: &str = "Unit";
+pub const UNIT_UNIT: &str = "Unit.unit";
+
+pub const I64_ADD: &str = "i64.add";
+pub const I64_SUB: &str = "i64.sub";
+pub const I64_MUL: &str = "i64.mul";
+pub const I64_DIV: &str = "i64.div";
+pub const I64_REM: &str = "i64.rem";
+/// The bit operations. The count of a shift, the second argument, is taken modulo 64.
+pub const I64_AND: &str = "i64.and";
+pub const I64_OR: &str = "i64.or";
+pub const I64_XOR: &str = "i64.xor";
+pub const I64_SHL: &str = "i64.shl";
+pub const I64_SHR_U: &str = "i64.shr_u";
+pub const I64_SHR_S: &str = "i64.shr_s";
+pub const I64_EQ: &str = "i64.eq";
+pub const I64_LT: &str = "i64.lt";
+pub const I64_LE: &str = "i64.le";
+
+pub const IO_PRINT_I64: &str = "io.print_i64";
+
+/// The builtin type of string literals, declared by the standard library.
+pub const STR: &str = "Str";
+/// The builtin array type, declared by the standard library.
+pub const ARRAY: &str = "Array";
+/// The builtin type of byte buffers, declared by the standard library.
+pub const BYTES: &str = "Bytes";
+
+/// The functions that `std/builtins.vow` declares with `builtin` and that lowering
+/// implements (LANGUAGE.md 9.10).
+pub const ARRAY_NEW: &str = "Array.new";
+pub const ARRAY_GET: &str = "Array.get";
+pub const ARRAY_SET: &str = "Array.set";
+pub const ARRAY_LEN: &str = "Array.len";
+pub const ARRAY_DROP: &str = "Array.drop";
+pub const BYTES_NEW: &str = "Bytes.new";
+pub const BYTES_GET: &str = "Bytes.get";
+pub const BYTES_SET: &str = "Bytes.set";
+pub const BYTES_LEN: &str = "Bytes.len";
+pub const BYTES_DROP: &str = "Bytes.drop";
+pub const BYTES_TO_STR: &str = "Bytes.to_str";
+pub const STR_LEN: &str = "Str.len";
+pub const STR_BYTE: &str = "Str.byte";
+pub const STR_PUSH: &str = "Str.push";
+pub const STR_CONCAT: &str = "Str.concat";
+pub const STR_EQ: &str = "Str.eq";
+pub const STR_CLONE: &str = "Str.clone";
+pub const STR_TO_BYTES: &str = "Str.to_bytes";
+pub const STR_FROM_I64: &str = "Str.from_i64";
+pub const STR_DROP: &str = "Str.drop";
+pub const IO_PRINT_STR: &str = "io.print_str";
+
+/// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
+/// this suffix (LANGUAGE.md 9.9).
+pub const UNFOLD_SUFFIX: &str = ".unfold";
+
+/// Names that the parser turns into dedicated term nodes, never into `Global`.
+pub const SPECIAL_EQ: &str = "Eq";
+pub const SPECIAL_REFL: &str = "refl";
+pub const SPECIAL_EQ_ELIM: &str = "Eq.elim";
+
+/// Every builtin global with its kind.
+pub const BUILTINS: &[(&str, GlobalKind)] = &[
+    (I64, GlobalKind::Const),
+    (BOOL, GlobalKind::Data { params: 0 }),
+    (BOOL_TRUE, GlobalKind::Ctor { params: 0, fields: 0 }),
+    (BOOL_FALSE, GlobalKind::Ctor { params: 0, fields: 0 }),
+    (UNIT, GlobalKind::Data { params: 0 }),
+    (UNIT_UNIT, GlobalKind::Ctor { params: 0, fields: 0 }),
+    (I64_ADD, GlobalKind::Fn { params: 2 }),
+    (I64_SUB, GlobalKind::Fn { params: 2 }),
+    (I64_MUL, GlobalKind::Fn { params: 2 }),
+    (I64_DIV, GlobalKind::Fn { params: 3 }),
+    (I64_REM, GlobalKind::Fn { params: 3 }),
+    (I64_AND, GlobalKind::Fn { params: 2 }),
+    (I64_OR, GlobalKind::Fn { params: 2 }),
+    (I64_XOR, GlobalKind::Fn { params: 2 }),
+    (I64_SHL, GlobalKind::Fn { params: 2 }),
+    (I64_SHR_U, GlobalKind::Fn { params: 2 }),
+    (I64_SHR_S, GlobalKind::Fn { params: 2 }),
+    (I64_EQ, GlobalKind::Fn { params: 2 }),
+    (I64_LT, GlobalKind::Fn { params: 2 }),
+    (I64_LE, GlobalKind::Fn { params: 2 }),
+    (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
+];

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[profile.dev]
+opt-level = 1
+
+# The reference interpreter runs the examples' long loops in the end-to-end tests.
+[profile.dev.package.vow-backend]
+opt-level = 3

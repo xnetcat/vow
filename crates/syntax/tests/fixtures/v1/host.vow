@@ -1,0 +1,26 @@
+// The host interface: an `extern proc` imported from the WebAssembly host as
+// `env.log`, taking an `i64` and a borrowed string, and `export proc`s callable by the
+// host. `greet` is compiled because it is exported, even though `main` does not reach
+// it; `main` itself never calls the extern, so the program also builds for
+// linux-x86_64, where `export` has no effect.
+//
+// Assumes std/builtins.vow. Expected output:
+// 42
+// main: 0
+
+extern proc host.log(level: i64, ref msg: Str) -> Unit = "env" "log";
+
+export proc add(a: i64, b: i64) -> i64 {
+  a + b
+}
+
+export proc greet(level: i64) -> Unit {
+  let msg = "hello from vow";
+  host.log(level, msg);
+  Str.drop(msg)
+}
+
+proc main() -> i64 {
+  io.print_i64(add(40, 2));
+  0
+}

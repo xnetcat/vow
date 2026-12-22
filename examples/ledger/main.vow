@@ -1,0 +1,23 @@
+// A program in three files. `import` paths are relative to the importing file:
+// main.vow imports lib/account.vow, which imports lib/money.vow. Names live in one flat
+// namespace, and main.vow may use `Money.append` because it imports it transitively.
+//
+// The account type carries `0 <= cents <= limit` as ghost fields, so no sequence of
+// deposits and withdrawals can make a balance negative or overflow; every operation
+// that would is refused at run time by a check whose result is the proof.
+
+import "lib/account.vow";
+
+proc main() -> i64 {
+  let a0 = Account.empty();
+  let a1 = Outcome.report(Account.deposit(a0, 12050, refl(Bool, true), refl(Bool, true)));
+  let a2 = Outcome.report(Account.withdraw(a1, 2005, refl(Bool, true)));
+  let a3 = Outcome.report(Account.withdraw(a2, 99999, refl(Bool, true)));
+  let a4 = Outcome.report(Account.deposit(a3, 1000000000000, refl(Bool, true), refl(Bool, true)));
+  let a5 = Outcome.report(Account.withdraw(a4, 10045, refl(Bool, true)));
+  let s = Money.append("", -705);
+  let line = Str.push(s, 10, refl(Bool, true), refl(Bool, true));
+  io.print_str(line);
+  Str.drop(line);
+  Account.cents(a5)
+}

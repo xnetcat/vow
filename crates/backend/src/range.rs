@@ -1,0 +1,437 @@
+//! Intervals: between which two numbers a value lies, for the divisions by constants, which
+//! take fewer instructions when the dividend is not negative or not large.
+//!
+//! The function is walked along its dominator tree, computing the interval of each value
+//! from those of its operands, where the conditions that led to a block narrow what they
+//! compare. The intervals of block parameters start with what comes in from outside the
+//! loop and grow until nothing changes. One that keeps growing is widened to the next of 0
+//! and the ends of `i64`: a counter that starts at 0 and is below something wherever it is
+//! increased comes out as at least 0.
+
+use crate::mir::{BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
+
+/// All numbers from `lo` to `hi`; never empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Range {
+    pub(crate) lo: i64,
+    pub(crate) hi: i64,
+}
+
+pub(crate) const ALL: Range = Range { lo: i64::MIN, hi: i64::MAX };
+
+/// The changes of a parameter's interval before it is widened.
+const PATIENCE: u8 = 3;
+
+/// The most walks over a function, and the most instructions visited in all of them (but
+/// four walks are always allowed). After that nothing is known.
+const MAX_WALKS: usize = 30;
+const MAX_VISITS: usize = 8_000_000;
+
+impl Range {
+    fn of(k: i64) -> Range {
+        Range { lo: k, hi: k }
+    }
+
+    fn up_to(hi: i64) -> Range {
+        Range { lo: 0, hi }
+    }
+
+    fn nonneg(self) -> bool {
+        self.lo >= 0
+    }
+
+    fn join(self, o: Range) -> Range {
+        Range { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) }
+    }
+
+    /// The part between `lo` and `hi`. If there is none, no execution gets here with such a
+    /// value, and any interval is right.
+    fn within(self, lo: i64, hi: i64) -> Range {
+        let r = Range { lo: self.lo.max(lo), hi: self.hi.min(hi) };
+        if r.lo <= r.hi {
+            r
+        } else {
+            self
+        }
+    }
+
+    /// Results from `lo` to `hi`, before they wrap round.
+    fn exact(lo: i128, hi: i128) -> Range {
+        match (i64::try_from(lo), i64::try_from(hi)) {
+            (Ok(lo), Ok(hi)) => Range { lo, hi },
+            _ => ALL,
+        }
+    }
+
+    /// The largest absolute value.
+    fn magnitude(self) -> u64 {
+        self.lo.unsigned_abs().max(self.hi.unsigned_abs())
+    }
+}
+
+fn bin(op: BinOp, a: Range, b: Range) -> Range {
+    let (al, ah, bl, bh) = (i128::from(a.lo), i128::from(a.hi), i128::from(b.lo), i128::from(b.hi));
+    let count = (b.lo == b.hi).then_some(b.lo & 63);
+    match op {
+        BinOp::Add => Range::exact(al + bl, ah + bh),
+        BinOp::Sub => Range::exact(al - bh, ah - bl),
+        BinOp::Mul => {
+            let p = [al * bl, al * bh, ah * bl, ah * bh];
+            Range::exact(p.into_iter().fold(i128::MAX, i128::min), p.into_iter().fold(i128::MIN, i128::max))
+        }
+        BinOp::And => match (a.nonneg(), b.nonneg()) {
+            (true, true) => Range::up_to(a.hi.min(b.hi)),
+            (true, false) => Range::up_to(a.hi),
+            (false, true) => Range::up_to(b.hi),
+            (false, false) => ALL,
+        },
+        // No bit above the highest of either.
+        BinOp::Or | BinOp::Xor if a.nonneg() && b.nonneg() => {
+            let hi = a.hi.max(b.hi) as u64;
+            Range::up_to(u64::MAX.checked_shr(hi.leading_zeros()).unwrap_or(0) as i64)
+        }
+        BinOp::Or | BinOp::Xor => ALL,
+        BinOp::Shl => count.map_or(ALL, |k| Range::exact(al << k, ah << k)),
+        BinOp::ShrU => match count {
+            Some(0) => a,
+            Some(k) if a.nonneg() => Range { lo: a.lo >> k, hi: a.hi >> k },
+            Some(k) => Range::up_to((u64::MAX >> k) as i64),
+            None if a.nonneg() => Range::up_to(a.hi),
+            None => ALL,
+        },
+        BinOp::ShrS => match count {
+            Some(k) => Range { lo: a.lo >> k, hi: a.hi >> k },
+            None => Range { lo: a.lo.min(0), hi: a.hi.max(-1) },
+        },
+    }
+}
+
+/// `a % b`: the sign of `a`, no larger than `a` and smaller than `b`.
+fn remainder(a: Range, b: Range) -> Range {
+    let most = b.magnitude().saturating_sub(1) as i64;
+    Range { lo: if a.lo >= 0 { 0 } else { a.lo.max(-most) }, hi: if a.hi <= 0 { 0 } else { a.hi.min(most) } }
+}
+
+/// `a / b`, rounded toward 0.
+fn quotient(a: Range, b: Range) -> Range {
+    if b.lo > 0 {
+        let lo = a.lo / if a.lo >= 0 { b.hi } else { b.lo };
+        let hi = a.hi / if a.hi >= 0 { b.lo } else { b.hi };
+        Range { lo, hi }
+    } else if b.lo == b.hi && b.lo != 0 {
+        let d = i128::from(b.lo);
+        Range::exact(i128::from(a.hi) / d, i128::from(a.lo) / d)
+    } else {
+        ALL
+    }
+}
+
+/// What came in for a block parameter so far.
+#[derive(Clone, Copy, Default)]
+struct Param {
+    range: Option<Range>,
+    changes: u8,
+}
+
+struct Walk<'a> {
+    f: &'a Fun,
+    cfg: &'a Cfg,
+    /// The interval of each value whose definition dominates the current place, there.
+    now: Vec<Range>,
+    /// What narrowing replaced, to be put back on the way up the dominator tree.
+    undo: Vec<(V, Range)>,
+    params: Vec<Param>,
+    changed: bool,
+    dividends: Map<V, Range>,
+}
+
+/// Whether `divide` in `mopt.rs` can use the interval of the dividend.
+pub(crate) fn wanted(i: &Inst) -> bool {
+    matches!(i, Inst::Div { b: Op::I(d), .. } if !matches!(d, -1..=1))
+}
+
+/// The interval of the dividend of each division by a constant, under the result of the
+/// division. A division that is not there may have any dividend.
+pub(crate) fn dividends(f: &Fun, cfg: &Cfg) -> Map<V, Range> {
+    let insts = || cfg.rpo.iter().flat_map(|b| &f.blocks[*b as usize].insts);
+    if !insts().any(wanted) {
+        return Map::default();
+    }
+    let size = insts().count() + cfg.rpo.len();
+    let n = f.nv as usize;
+    let mut w = Walk {
+        f,
+        cfg,
+        now: vec![ALL; n],
+        undo: Vec::new(),
+        params: vec![Param::default(); n],
+        changed: true,
+        dividends: Map::default(),
+    };
+    let children = cfg.children(f.blocks.len());
+    for _ in 0..(MAX_VISITS / size).clamp(4, MAX_WALKS) {
+        w.changed = false;
+        // (block, next child, length of `undo` before the block)
+        let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
+        while let Some(&(b, child, mark)) = stack.last() {
+            if child == 0 {
+                w.block(b);
+            }
+            match children[b as usize].get(child) {
+                Some(&c) => {
+                    stack.last_mut().expect("non-empty").1 += 1;
+                    stack.push((c, 0, w.undo.len()));
+                }
+                None => {
+                    w.restore(mark);
+                    stack.pop();
+                }
+            }
+        }
+        if !w.changed {
+            return w.dividends;
+        }
+    }
+    Map::default()
+}
+
+impl Walk<'_> {
+    fn at(&self, op: Op) -> Range {
+        match op {
+            Op::I(k) => Range::of(k),
+            Op::V(v) => self.now[v as usize],
+        }
+    }
+
+    fn restore(&mut self, mark: usize) {
+        for (v, r) in self.undo.drain(mark..).rev() {
+            self.now[v as usize] = r;
+        }
+    }
+
+    fn narrow(&mut self, op: Op, r: Range) {
+        if let Op::V(v) = op {
+            self.undo.push((v, self.now[v as usize]));
+            self.now[v as usize] = r;
+        }
+    }
+
+    /// Takes in that `c` holds, or does not.
+    fn assume(&mut self, c: Cond, holds: bool) {
+        let mut c = if holds { c } else { c.negate() };
+        if c.test {
+            return;
+        }
+        if matches!(c.cc, Cc::G | Cc::Ge) {
+            c = Cond::cmp(c.cc.swap(), c.b, c.a);
+        }
+        let (a, b) = (self.at(c.a), self.at(c.b));
+        let but = |a: Range, b: Range| match b.lo == b.hi {
+            true if a.lo == b.lo && a.hi != b.lo => Range { lo: a.lo + 1, ..a },
+            true if a.hi == b.lo && a.lo != b.lo => Range { hi: a.hi - 1, ..a },
+            _ => a,
+        };
+        let (x, y) = match c.cc {
+            Cc::E => (a.within(b.lo, b.hi), b.within(a.lo, a.hi)),
+            Cc::Ne => (but(a, b), but(b, a)),
+            // At the ends of `i64` the condition cannot hold.
+            Cc::L => (a.within(i64::MIN, b.hi.saturating_sub(1)), b.within(a.lo.saturating_add(1), i64::MAX)),
+            _ => (a.within(i64::MIN, b.hi), b.within(a.lo, i64::MAX)),
+        };
+        self.narrow(c.a, x);
+        self.narrow(c.b, y);
+    }
+
+    fn value(&mut self, i: &Inst) -> Range {
+        match i {
+            Inst::Bin { op, a, b, .. } => bin(*op, self.at(*a), self.at(*b)),
+            Inst::Div { rem, a, b, .. } => (if *rem { remainder } else { quotient })(self.at(*a), self.at(*b)),
+            Inst::Set { .. } => Range::up_to(1),
+            Inst::Select { cond, t, f, .. } => {
+                let mut arm = |op: Op, holds: bool| {
+                    let mark = self.undo.len();
+                    self.assume(*cond, holds);
+                    let r = self.at(op);
+                    self.restore(mark);
+                    r
+                };
+                arm(*t, true).join(arm(*f, false))
+            }
+            Inst::Const { val, .. } => Range::of(*val),
+            Inst::Copy { src, .. } => self.at(*src),
+            Inst::Load { wide: false, .. } => Range::up_to(255),
+            Inst::MemSize { .. } => Range::up_to(i64::MAX),
+            _ => ALL,
+        }
+    }
+
+    fn block(&mut self, b: B) {
+        let block: &Block = &self.f.blocks[b as usize];
+        for p in &block.params {
+            self.now[*p as usize] = self.params[*p as usize].range.unwrap_or(ALL);
+        }
+        if let [p] = self.cfg.preds[b as usize] {
+            if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
+                if t.to != f.to {
+                    self.assume(*cond, t.to == b);
+                }
+            }
+        }
+        for i in &block.insts {
+            if let (true, Inst::Div { dst, a, .. }) = (wanted(i), i) {
+                self.dividends.insert(*dst, self.at(*a));
+            }
+            // The results of calls, like the parameters of the function, stay at `ALL`.
+            let r = self.value(i);
+            if let Some(d) = i.dst() {
+                self.now[d as usize] = r;
+            }
+        }
+        match &block.term {
+            Term::Br { cond, t, f } => {
+                for (e, holds) in [(t, true), (f, false)] {
+                    let mark = self.undo.len();
+                    self.assume(*cond, holds);
+                    self.pass(e);
+                    self.restore(mark);
+                }
+            }
+            t => t.edges().for_each(|e| self.pass(e)),
+        }
+    }
+
+    /// Adds the arguments on `e` to what the parameters of its target may be.
+    fn pass(&mut self, e: &Edge) {
+        for (p, a) in self.f.blocks[e.to as usize].params.iter().zip(&e.args) {
+            let r = self.at(*a);
+            let s = &mut self.params[*p as usize];
+            let Some(old) = s.range else {
+                (s.range, self.changed) = (Some(r), true);
+                continue;
+            };
+            let mut new = old.join(r);
+            if new == old {
+                continue;
+            }
+            s.changes = s.changes.saturating_add(1);
+            if s.changes > PATIENCE {
+                if new.lo < old.lo {
+                    new.lo = if new.lo >= 0 { 0 } else { i64::MIN };
+                }
+                if new.hi > old.hi {
+                    new.hi = i64::MAX;
+                }
+            }
+            (s.range, self.changed) = (Some(new), true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDS: [i64; 15] =
+        [i64::MIN, i64::MIN + 1, -(1 << 32), -65, -3, -2, -1, 0, 1, 2, 3, 64, 1 << 32, i64::MAX - 1, i64::MAX];
+
+    fn ranges() -> impl Iterator<Item = Range> {
+        ENDS.iter().flat_map(|lo| ENDS.iter().filter(move |hi| lo <= hi).map(move |hi| Range { lo: *lo, hi: *hi }))
+    }
+
+    /// The ends of `r`, numbers next to them, and the other ends inside.
+    fn members(r: Range) -> Vec<i64> {
+        let near = [r.lo, r.lo.saturating_add(1), r.lo.saturating_add(7), r.hi.saturating_sub(5), r.hi.saturating_sub(1), r.hi];
+        near.into_iter().chain(ENDS).filter(|x| (r.lo..=r.hi).contains(x)).collect()
+    }
+
+    #[test]
+    fn results_lie_in_their_intervals() {
+        use BinOp::*;
+        for (a, b) in ranges().flat_map(|a| ranges().map(move |b| (a, b))) {
+            let ops = [Add, Sub, Mul, And, Or, Xor, Shl, ShrU, ShrS].map(|op| (op, bin(op, a, b)));
+            let (rem, quot) = (remainder(a, b), quotient(a, b));
+            for (x, y) in members(a).into_iter().flat_map(|x| members(b).into_iter().map(move |y| (x, y))) {
+                let inside = |r: Range, v: i64| (r.lo..=r.hi).contains(&v);
+                for (op, r) in ops {
+                    assert!(inside(r, op.eval(x, y)), "{x} {op:?} {y} = {} from {a:?} and {b:?} is not in {r:?}", op.eval(x, y));
+                }
+                if y != 0 {
+                    assert!(inside(rem, x.wrapping_rem(y)), "{x} % {y} from {a:?} and {b:?} is not in {rem:?}");
+                    assert!(inside(quot, x.wrapping_div(y)), "{x} / {y} from {a:?} and {b:?} is not in {quot:?}");
+                }
+            }
+        }
+    }
+
+    /// A condition that holds never rules out the values it holds for.
+    #[test]
+    fn conditions_keep_the_values_they_hold_for() {
+        let mut f = Fun::default();
+        f.add_block(vec![], vec![], Term::Exit(Op::I(0)));
+        let cfg = Cfg::new(&f);
+        for (a, b) in ranges().flat_map(|a| ranges().map(move |b| (a, b))) {
+            for cc in [Cc::E, Cc::Ne, Cc::L, Cc::Ge, Cc::Le, Cc::G] {
+                for holds in [true, false] {
+                    let mut w = Walk {
+                        f: &f,
+                        cfg: &cfg,
+                        now: vec![a, b],
+                        undo: vec![],
+                        params: vec![],
+                        changed: false,
+                        dividends: Map::default(),
+                    };
+                    w.assume(Cond::cmp(cc, Op::V(0), Op::V(1)), holds);
+                    for (x, y) in members(a).into_iter().flat_map(|x| members(b).into_iter().map(move |y| (x, y))) {
+                        if cc.eval(x, y) == holds {
+                            let ok = (w.now[0].lo..=w.now[0].hi).contains(&x) && (w.now[1].lo..=w.now[1].hi).contains(&y);
+                            assert!(ok, "{x} {cc:?} {y} is {holds}: {a:?}, {b:?} became {:?}", w.now);
+                        }
+                    }
+                    w.restore(0);
+                    assert_eq!(w.now, [a, b]);
+                }
+            }
+        }
+    }
+
+    /// `loop (i = 0, x = 5) { if cond(i) { continue(i + 1, step(x) % 714025) } else { exit } }`
+    /// with `n` as the only parameter; the ranges of the dividends of `step(x) % 714025` and,
+    /// in the loop, of `i / 10`.
+    fn counting_loop(cond: impl Fn(V, V) -> Cond, factor: i64) -> (Range, Range) {
+        let mut f = Fun::default();
+        let [n, i, x, y, z, next, up, tenth] = [(); 8].map(|()| f.fresh());
+        f.params = vec![n];
+        let edge = |to: B, args: Vec<Op>| Edge { to, args };
+        f.add_block(vec![], vec![], Term::Jmp(edge(1, vec![Op::I(0), Op::I(5)])));
+        f.add_block(vec![i, x], vec![], Term::Br { cond: cond(i, n), t: edge(2, vec![]), f: edge(3, vec![]) });
+        let body = vec![
+            Inst::Bin { op: BinOp::Mul, dst: y, a: Op::V(x), b: Op::I(factor) },
+            Inst::Bin { op: BinOp::Add, dst: z, a: Op::V(y), b: Op::I(150889) },
+            Inst::Div { rem: true, dst: next, a: Op::V(z), b: Op::I(714025) },
+            Inst::Div { rem: false, dst: tenth, a: Op::V(i), b: Op::I(10) },
+            Inst::Bin { op: BinOp::Add, dst: up, a: Op::V(i), b: Op::I(1) },
+        ];
+        f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(up), Op::V(next)])));
+        f.add_block(vec![], vec![], Term::Exit(Op::V(x)));
+        let found = dividends(&f, &Cfg::new(&f));
+        assert_eq!(found.len(), 2);
+        (found[&next], found[&tenth])
+    }
+
+    #[test]
+    fn values_carried_around_a_loop() {
+        let below = |i, n| Cond::cmp(Cc::L, Op::V(i), Op::V(n));
+        let most = 714024 * 1366 + 150889;
+        assert_eq!(counting_loop(below, 1366), (Range { lo: 150889, hi: most }, Range { lo: 0, hi: i64::MAX - 1 }));
+        // `n > i` is the same, and so is a constant bound but for its size.
+        let above = |i, n| Cond::cmp(Cc::G, Op::V(n), Op::V(i));
+        assert_eq!(counting_loop(above, 1366).1, Range { lo: 0, hi: i64::MAX - 1 });
+        assert_eq!(counting_loop(|i, _| Cond::cmp(Cc::L, Op::V(i), Op::I(100)), 1366).1, Range { lo: 0, hi: 99 });
+        // The product may wrap, so nothing is known; nor of a counter that never stops.
+        assert_eq!(counting_loop(below, 1 << 60).0, ALL);
+        assert_eq!(counting_loop(|i, n| Cond::cmp(Cc::Ne, Op::V(i), Op::V(n)), 1366).1, ALL);
+        // A negative factor makes negative remainders.
+        assert!(counting_loop(below, -1366).0.lo < 0);
+    }
+}

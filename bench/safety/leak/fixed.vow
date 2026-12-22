@@ -1,0 +1,13 @@
+proc main() -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0) -> Unit {
+    if i < 200 {
+      let buf = Array.new(i64, 131072, 1, refl(Bool, true));
+      let x = Array.get(i64, 131072, buf, 0, refl(Bool, true), refl(Bool, true));
+      Array.drop(i64, 131072, buf);
+      continue(i + 1, sum + x)
+    } else {
+      break(io.print_i64(sum))
+    }
+  };
+  0
+}

@@ -1,0 +1,174 @@
+//! Every diagnostic code the front end emits. `E0xxx` codes come from the lexer and the
+//! parser, `E1xxx` codes from name resolution and desugaring. Codes are stable: never
+//! reuse or renumber one.
+
+/// A character that cannot start any token.
+pub const UNEXPECTED_CHAR: &str = "E0001";
+/// An integer literal outside the range of `i64`.
+pub const INT_OUT_OF_RANGE: &str = "E0002";
+/// An integer literal with a `_` separator that is not between two digits.
+pub const MALFORMED_INT: &str = "E0003";
+/// A string literal with no closing `"` before the end of the file.
+pub const UNTERMINATED_STRING: &str = "E0004";
+/// A line break inside a string literal.
+pub const NEWLINE_IN_STRING: &str = "E0005";
+/// A backslash in a string literal not followed by one of the escapes of section 9.1.
+pub const BAD_ESCAPE: &str = "E0006";
+/// A token that the grammar does not allow at this point, including end of file.
+pub const UNEXPECTED_TOKEN: &str = "E0100";
+/// Two different arithmetic operators in one chain, or two different comparisons,
+/// without parentheses (LANGUAGE.md 3.1).
+pub const MIXED_OPERATORS: &str = "E0101";
+/// A comparison used as an operand of the same comparison, such as `a < b < c`.
+pub const CHAINED_COMPARISON: &str = "E0102";
+/// Expressions nested deeper than the parser allows, or a declaration whose core term
+/// would be too deep to build safely.
+pub const NESTING_TOO_DEEP: &str = "E0103";
+/// A universe level `Type(n)` with `n` larger than `u32::MAX - 1`.
+pub const LEVEL_OUT_OF_RANGE: &str = "E0104";
+
+/// `ref` on a parameter that cannot be borrowed: a lambda parameter, a function type
+/// binder, a data type parameter, a constructor field, a `builtin type` parameter or a
+/// loop variable.
+pub const REF_NOT_ALLOWED: &str = "E0105";
+/// `decreases` on a `proc`.
+pub const DECREASES_ON_PROC: &str = "E0106";
+/// An `import` after the first declaration of a file.
+pub const IMPORT_AFTER_DECL: &str = "E0107";
+/// A string literal that must be valid UTF-8 (an import path or an extern module or
+/// name) and is not.
+pub const NOT_UTF8: &str = "E0108";
+
+/// A name that is neither a local binder nor a global declared earlier.
+pub const UNKNOWN_NAME: &str = "E1001";
+/// `_` referenced, or used to name a declaration, a constructor or an arm pattern.
+pub const UNDERSCORE: &str = "E1002";
+/// A declaration whose name is already declared.
+pub const DUPLICATE_DECL: &str = "E1003";
+/// Two constructors with the same name in one data type.
+pub const DUPLICATE_CTOR: &str = "E1004";
+/// Two binders with the same name in one `match` arm, counting `with h`.
+pub const DUPLICATE_BINDER: &str = "E1005";
+/// A `fn` or `proc` with no parameters referenced other than as `f()`.
+pub const ZERO_PARAM_CALL: &str = "E1006";
+/// An empty argument list `()` on something that is not a zero-parameter `fn` or `proc`.
+pub const EMPTY_ARGS: &str = "E1007";
+/// A `proc` called with the wrong number of arguments or referenced without a call.
+pub const PROC_ARITY: &str = "E1008";
+/// A special form (`Eq`, `refl`, `Eq.elim`) not applied to exactly its arguments.
+pub const SPECIAL_ARITY: &str = "E1009";
+/// A `proc` call or a `loop` where only pure code is allowed: a `ghost let` value, a
+/// type, a lambda, a `fn` body, a `decreases` measure or a known ghost argument.
+pub const PROC_CALL_FORBIDDEN: &str = "E1010";
+/// A declaration under a path prefix reserved by [`crate::Globals::reserve_prefix`],
+/// such as `std.foo` in a user file.
+pub const RESERVED_PREFIX: &str = "E1011";
+/// A `builtin` declaration in a file parsed without
+/// [`crate::ParseOptions::allow_builtin`].
+pub const BUILTIN_NOT_ALLOWED: &str = "E1012";
+/// `continue` or `break` outside any loop, or inside a lambda inside a loop.
+pub const OUTSIDE_LOOP: &str = "E1013";
+/// `continue` with a different number of arguments than the innermost loop has variables.
+pub const CONTINUE_ARITY: &str = "E1014";
+/// A global declared in a file that is neither this file nor visible to it.
+pub const NOT_VISIBLE: &str = "E1015";
+
+/// Every code with its one-line description.
+pub const ALL: &[(&str, &str)] = &[
+    (UNEXPECTED_CHAR, "a character that cannot start any token"),
+    (
+        INT_OUT_OF_RANGE,
+        "an integer literal outside the range of i64",
+    ),
+    (
+        MALFORMED_INT,
+        "an integer literal with a misplaced `_` separator",
+    ),
+    (
+        UNTERMINATED_STRING,
+        "a string literal without a closing quote",
+    ),
+    (NEWLINE_IN_STRING, "a line break inside a string literal"),
+    (BAD_ESCAPE, "an invalid escape in a string literal"),
+    (UNEXPECTED_TOKEN, "a token the grammar does not allow here"),
+    (
+        MIXED_OPERATORS,
+        "two different arithmetic operators in one chain, or two different comparisons, without parentheses",
+    ),
+    (CHAINED_COMPARISON, "a comparison used as an operand of the same comparison"),
+    (
+        NESTING_TOO_DEEP,
+        "expressions nested too deeply or a core term too deep",
+    ),
+    (
+        LEVEL_OUT_OF_RANGE,
+        "a universe level larger than u32::MAX - 1",
+    ),
+    (
+        REF_NOT_ALLOWED,
+        "`ref` on a parameter that cannot be borrowed",
+    ),
+    (DECREASES_ON_PROC, "`decreases` on a proc"),
+    (IMPORT_AFTER_DECL, "an import after a declaration"),
+    (
+        NOT_UTF8,
+        "an import path or extern name that is not valid UTF-8",
+    ),
+    (
+        UNKNOWN_NAME,
+        "a name that is not a local or an earlier global",
+    ),
+    (
+        UNDERSCORE,
+        "`_` referenced or used where a real name is required",
+    ),
+    (
+        DUPLICATE_DECL,
+        "a declaration name that is already declared",
+    ),
+    (
+        DUPLICATE_CTOR,
+        "two constructors with the same name in one type",
+    ),
+    (
+        DUPLICATE_BINDER,
+        "two binders with the same name in one match arm",
+    ),
+    (
+        ZERO_PARAM_CALL,
+        "a zero-parameter fn or proc used other than as `f()`",
+    ),
+    (
+        EMPTY_ARGS,
+        "`()` on something that is not a zero-parameter fn or proc",
+    ),
+    (
+        PROC_ARITY,
+        "a proc not called with exactly its number of arguments",
+    ),
+    (
+        SPECIAL_ARITY,
+        "a special form not applied to exactly its arguments",
+    ),
+    (
+        PROC_CALL_FORBIDDEN,
+        "a proc call or loop in a ghost let, type, lambda, fn body or known ghost argument",
+    ),
+    (
+        RESERVED_PREFIX,
+        "a declaration under a reserved path prefix such as `std`",
+    ),
+    (
+        BUILTIN_NOT_ALLOWED,
+        "a builtin declaration outside the standard library",
+    ),
+    (OUTSIDE_LOOP, "continue or break outside a loop"),
+    (
+        CONTINUE_ARITY,
+        "continue with the wrong number of arguments",
+    ),
+    (
+        NOT_VISIBLE,
+        "a global declared in a file that is not imported",
+    ),
+];

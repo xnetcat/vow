@@ -1,0 +1,248 @@
+//! Registering an already-elaborated declaration without checking it: the kernel side of
+//! the proof cache (`vow-cache`).
+//!
+//! **This is a trusted operation.** [`Env::assume_decl`] believes that its argument is
+//! exactly what [`Env::check_decl`] returned for some declaration, in an environment where
+//! every global it mentions had the same meaning as now. It does not type-check anything.
+//! What it does check is cheap and catches accidents, not forgeries:
+//!
+//! - the name (and, for a data type, every constructor name) is not taken;
+//! - every global the declaration mentions is a declaration (or builtin) that checked
+//!   completely, and the declaration mentions itself only where `check_decl` allows it
+//!   (a data type in its constructors' fields, a `fn` or `proc` in its own body);
+//! - the terms are no deeper than `check_decl` accepts, contain no hole, and have every
+//!   annotation the checker fills in (`Let.ty`, `Match.scrut_ty`, `Match.motive`);
+//! - a data type's (or builtin type's) universe level is in range, an imported function
+//!   is a proc, and a `decreases` measure is on a `fn` whose lemma name is free;
+//! - a recursive `fn` has a structurally decreasing parameter, recomputed with the
+//!   kernel's own structural check (needed anyway, because unfolding depends on it).
+//!   A `fn` with a `decreases` measure is not re-checked (the solver's verdict is
+//!   believed); it never unfolds and its `f.unfold` lemma is declared again.
+//!
+//! On success the environment is left exactly as a successful `check_decl` of the
+//! original declaration would have left it: same types, kinds, unfolding behaviour,
+//! constructors, `rec_arg`, axiom list and `decl` result.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use vow_core::{Decl, Diag, FnKind, Link, Name, Sort, Span, Term};
+
+use crate::codes::*;
+use crate::globals::{Global, Kind};
+use crate::term_util::{app, collect_globals, global, pis, var, walk};
+use crate::value::Ev;
+use crate::{hash, redeclared, sort_term, stack, structural, unfold_lemma, unfold_name, Env};
+
+fn refuse(code: &'static str, span: Span, msg: impl Into<String>) -> Diag {
+    Diag::new(code, span, msg)
+}
+
+/// The value of the closed type `t`, refused when evaluating it exceeds the budget of
+/// one declaration (the check that produced it fit in that budget, so this only happens
+/// to input the kernel did not produce).
+fn eval_type(env: &Env, span: Span, t: &Term) -> Result<crate::value::V, Diag> {
+    let ev = Ev::new(&env.globals);
+    let v = ev.eval(&[], t);
+    if ev.budget.spent() {
+        return Err(refuse(E_GAVE_UP, span, "gave up evaluating a type"));
+    }
+    Ok(v)
+}
+
+/// Global names mentioned in `terms`.
+fn mentioned<'a>(terms: impl IntoIterator<Item = &'a Term>) -> BTreeSet<Name> {
+    let mut set = BTreeSet::new();
+    for t in terms {
+        collect_globals(t, &mut set);
+    }
+    set
+}
+
+/// The first node of `t` that `check_decl` never produces in an elaborated declaration.
+fn unelaborated(t: &Term) -> Option<&'static str> {
+    let mut found = None;
+    walk(t, 0, &mut |n, _| {
+        if found.is_some() {
+            return;
+        }
+        found = match n {
+            Term::Hole { .. } => Some("a hole"),
+            Term::Let { ty: None, .. } => Some("a `let` without its type"),
+            Term::Match { scrut_ty: None, .. } => Some("a `match` without its scrutinee type"),
+            Term::Match { motive: None, .. } => Some("a `match` without its motive"),
+            Term::Match { arms, .. } if arms.iter().any(|a| a.mults.len() != a.binders.len()) => {
+                Some("a `match` arm without its multiplicities")
+            }
+            _ => None,
+        };
+    });
+    found
+}
+
+pub(crate) fn assume_decl(env: &mut Env, decl: &Decl) -> Result<(), Diag> {
+    let span = decl.span();
+    let name = decl.name();
+    let terms = hash::decl_terms(decl);
+    let deepest = terms.iter().map(|t| stack::nesting(t)).max().unwrap_or(0);
+    if deepest > stack::MAX_NESTING {
+        let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
+        return Err(refuse(E_TOO_DEEP, span, msg));
+    }
+    if env.globals.contains_key(&**name) {
+        return Err(redeclared(name, span));
+    }
+    if let Some(what) = terms.iter().find_map(|t| unelaborated(t)) {
+        return Err(refuse(E_INTERNAL, span, format!("`{name}` is not elaborated: it contains {what}")));
+    }
+    // Every mentioned global must have checked completely. The declaration itself (and
+    // a data type's own constructors) may appear only where `check_decl` registers them
+    // before checking that part.
+    let (outside, inside): (Vec<&Term>, Vec<&Term>) = match decl {
+        Decl::Data(d) => {
+            let params = d.params.iter().map(|p| &*p.ty).collect();
+            let fields = d.ctors.iter().flat_map(|c| c.fields.iter().map(|f| &*f.ty)).collect();
+            (params, fields)
+        }
+        Decl::Fn(f) => {
+            let mut sig: Vec<&Term> = f.params.iter().map(|p| &*p.ty).collect();
+            sig.push(&f.ret);
+            if let Some(m) = &f.decreases {
+                sig.push(m);
+            }
+            (sig, vec![&*f.body])
+        }
+        Decl::Axiom(a) => (vec![&*a.ty], Vec::new()),
+        Decl::Extern(e) => {
+            let mut sig: Vec<&Term> = e.params.iter().map(|p| &*p.ty).collect();
+            sig.push(&e.ret);
+            (sig, Vec::new())
+        }
+        Decl::TypeConst(c) => (c.params.iter().map(|p| &*p.ty).collect(), Vec::new()),
+    };
+    let own_ctors: BTreeSet<String> = match decl {
+        Decl::Data(d) => d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect(),
+        _ => BTreeSet::new(),
+    };
+    let mut inside_names = mentioned(inside);
+    inside_names.remove(name);
+    for g in mentioned(outside).iter().chain(&inside_names) {
+        if own_ctors.contains(&**g) || **g == **name {
+            return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}` before it is declared")));
+        }
+        if !env.is_checked(g) {
+            return Err(refuse(E_UNKNOWN_GLOBAL, span, format!("`{name}` depends on `{g}`, which is not checked")));
+        }
+    }
+    match decl {
+        Decl::Axiom(a) => {
+            let ty = eval_type(env, span, &a.ty)?;
+            let g = Global { ty, kind: Kind::Axiom, decl: Some(Rc::new(decl.clone())), checked: true };
+            env.globals.insert(a.name.clone(), g);
+            env.axioms.push(a.name.clone());
+        }
+        Decl::Fn(f) => {
+            let arity = f.params.len();
+            let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
+            if f.decreases.is_some() && f.kind != FnKind::Total {
+                return Err(refuse(E_DECREASES, span, "only a fn may have a `decreases` measure"));
+            }
+            if let Some(l) = lemma.as_ref().filter(|l| env.globals.contains_key(&***l)) {
+                return Err(redeclared(l, span));
+            }
+            let ty = eval_type(env, span, &pis(&f.params, false, f.ret.clone()))?;
+            let kind = match f.kind {
+                FnKind::Proc => Kind::Proc { arity },
+                FnKind::Total if lemma.is_some() => Kind::Fn { arity, body: None, rec_arg: None },
+                FnKind::Total => match structural::find_rec_arg(&f.name, arity, &f.body) {
+                    Ok(rec_arg) => Kind::Fn { arity, body: Some(f.body.clone()), rec_arg },
+                    Err(()) => {
+                        let msg = format!("cannot show that `{}` terminates", f.name);
+                        return Err(refuse(E_TERMINATION, span, msg));
+                    }
+                },
+            };
+            let rc = Rc::new(decl.clone());
+            let g = Global { ty, kind, decl: Some(rc.clone()), checked: true };
+            env.globals.insert(f.name.clone(), g);
+            if let Some(lemma) = lemma {
+                let ty = match eval_type(env, span, &unfold_lemma(f)) {
+                    Ok(ty) => ty,
+                    Err(e) => {
+                        env.globals.remove(&f.name);
+                        return Err(e);
+                    }
+                };
+                let g = Global { ty, kind: Kind::Opaque, decl: Some(rc), checked: true };
+                env.globals.insert(lemma.clone(), g);
+                env.derived.insert(lemma);
+            }
+        }
+        Decl::Extern(e) => {
+            if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+                return Err(refuse(E_EXTERN_LINK, span, "a function implemented by the host must be a proc"));
+            }
+            let arity = e.params.len();
+            let ty = eval_type(env, span, &pis(&e.params, false, e.ret.clone()))?;
+            let kind = match e.kind {
+                FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
+                FnKind::Proc => Kind::Proc { arity },
+            };
+            let g = Global { ty, kind, decl: Some(Rc::new(decl.clone())), checked: true };
+            env.globals.insert(e.name.clone(), g);
+        }
+        Decl::TypeConst(c) => {
+            if matches!(c.sort, Sort::Type(l) if crate::check::level_succ(l).is_none()) {
+                return Err(refuse(E_UNIVERSE_OVERFLOW, span, "universe level too large"));
+            }
+            let ty = eval_type(env, span, &pis(&c.params, false, sort_term(c.sort)))?;
+            let g = Global { ty, kind: Kind::Opaque, decl: Some(Rc::new(decl.clone())), checked: true };
+            env.globals.insert(c.name.clone(), g);
+        }
+        Decl::Data(d) => {
+            for (i, c) in d.ctors.iter().enumerate() {
+                let full = format!("{}.{}", d.name, c.name);
+                if env.globals.contains_key(full.as_str()) || d.ctors[..i].iter().any(|o| o.name == c.name) {
+                    return Err(redeclared(&full, c.span));
+                }
+            }
+            if matches!(d.sort, Sort::Type(l) if crate::check::level_succ(l).is_none()) {
+                return Err(refuse(E_UNIVERSE_OVERFLOW, span, "universe level too large"));
+            }
+            let np = d.params.len();
+            let ty = eval_type(env, span, &pis(&d.params, false, sort_term(d.sort)))?;
+            // As in `check_data`: the type is registered opaque while the constructor
+            // types are evaluated, then completed.
+            let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
+            env.globals.insert(d.name.clone(), g);
+            let self_ty = |k: usize| {
+                (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))))
+            };
+            let ctor_tys: Vec<_> = {
+                let ev = Ev::new(&env.globals);
+                let tys: Vec<_> = d
+                    .ctors
+                    .iter()
+                    .map(|c| ev.eval(&[], &pis(&d.params, true, pis(&c.fields, false, self_ty(c.fields.len())))))
+                    .collect();
+                if ev.budget.spent() {
+                    env.globals.remove(&d.name);
+                    return Err(refuse(E_GAVE_UP, span, "gave up evaluating the constructor types"));
+                }
+                tys
+            };
+            let rc = Rc::new(decl.clone());
+            for (c, ty) in d.ctors.iter().zip(ctor_tys) {
+                let kind = Kind::Ctor { data: d.name.clone(), bare: c.name.clone(), params: np, fields: c.fields.len() };
+                let name: Name = format!("{}.{}", d.name, c.name).into();
+                env.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
+            }
+            if let Some(g) = env.globals.get_mut(&d.name) {
+                g.kind = Kind::Data { params: np };
+                g.decl = Some(rc);
+                g.checked = true;
+            }
+        }
+    }
+    Ok(())
+}

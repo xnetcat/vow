@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vow: a cellular automaton that runs in a proof</title>
+<style>
+  :root {
+    --paper: #e4e8dc;
+    --panel: #f1f3ea;
+    --ink: #11292d;
+    --soft: #51676a;
+    --rule: #b8c2b2;
+    --proof: #b4410f;
+    --cell: #11292d;
+    --serif: Charter, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); color: var(--ink); font: 1.0625rem/1.6 var(--serif); }
+  body { margin: 0; padding: clamp(1rem, 3vw, 2.5rem); }
+  main { max-width: 76rem; margin: 0 auto; }
+  :focus-visible { outline: 3px solid var(--proof); outline-offset: 2px; }
+
+  header { max-width: 44rem; margin-bottom: 2rem; }
+  h1 { font-size: clamp(2rem, 5vw, 3.4rem); line-height: 1.05; margin: 0 0 .75rem; letter-spacing: -.02em; font-weight: 700; }
+  header p { margin: 0; color: var(--soft); }
+
+  .stage { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(1rem, 3vw, 2.5rem); align-items: start; }
+  @media (max-width: 62rem) { .stage { grid-template-columns: 1fr; } }
+
+  form { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .75rem 1rem; margin-bottom: 1rem; }
+  label { display: grid; gap: .2rem; font-size: .9rem; color: var(--soft); }
+  input { font: 1rem var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 2px; padding: .4rem .5rem; width: 100%; }
+  input[type=range] { padding: 0; accent-color: var(--proof); background: none; border: 0; height: 1.6rem; }
+  .hint { font-size: .8rem; }
+
+  h2 { font-size: 1.35rem; margin: 0 0 .5rem; line-height: 1.2; }
+  .caption { font: .95rem var(--mono); margin: 0 0 .5rem; min-height: 1.5em; }
+  .plate { background: var(--panel); border: 1px solid var(--ink); padding: .6rem; }
+  canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; background: var(--panel); }
+
+  .gauge { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin: .75rem 0 0; padding: 0; font: .9rem var(--mono); }
+  .gauge div { display: grid; }
+  .gauge dt { color: var(--soft); font-family: var(--serif); font-size: .85rem; }
+  .gauge dd { margin: 0; font-size: 1.5rem; line-height: 1.2; }
+  .gauge .zero { color: var(--proof); font-weight: 700; }
+
+  .source { background: var(--ink); color: #dfe8dc; border-radius: 2px; }
+  .source h2 { padding: .8rem 1rem 0; color: #fff; font-family: var(--mono); font-size: .95rem; font-weight: 400; }
+  pre { margin: 0; padding: .5rem 1rem 1rem; overflow: auto; max-height: 40rem; font: .8rem/1.55 var(--mono); tab-size: 2; }
+  pre:focus-visible { outline-color: #fff; outline-offset: -3px; }
+  .c { color: #8fa6a2; }
+  .k { color: #f0d9a0; }
+  .p { color: #ff9c63; font-weight: 700; }
+
+  .prose { max-width: 46rem; margin-top: 2.5rem; }
+  .prose p { margin: 0 0 1rem; }
+  code { font-family: var(--mono); font-size: .9em; }
+  #error { background: #fff; border: 2px solid var(--proof); padding: .75rem 1rem; margin-bottom: 1rem; }
+  #error[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>All the logic is in Vow. This page only draws.</h1>
+    <p>Each row below is a string built, borrowed and freed by a program the compiler has proved safe. The page receives it through one function and paints it.</p>
+  </header>
+
+  <div id="error" role="alert" hidden></div>
+
+  <div class="stage">
+    <section aria-labelledby="out-h">
+      <form id="controls">
+        <label>Rule (0 to 255)
+          <input id="rule" name="rule" type="number" min="0" max="255" value="90" inputmode="numeric">
+        </label>
+        <label>Width in cells
+          <input id="width" name="width" type="number" min="1" max="4096" value="97" inputmode="numeric">
+        </label>
+        <label>Generations
+          <input id="steps" name="steps" type="number" min="0" max="2000" value="48" inputmode="numeric">
+        </label>
+        <label>Seed
+          <input id="seed" name="seed" type="number" min="0" value="0" inputmode="numeric">
+          <span class="hint">0 starts from one cell</span>
+        </label>
+      </form>
+
+      <h2 id="out-h">Output</h2>
+      <p class="caption" id="caption" aria-live="polite"></p>
+      <div class="plate"><canvas id="plate" width="1" height="1" role="img" aria-label="Cellular automaton"></canvas></div>
+
+      <dl class="gauge" aria-live="polite">
+        <div><dt>Rows drawn</dt><dd id="rows">-</dd></div>
+        <div><dt>Heap blocks in use while running</dt><dd id="peak">-</dd></div>
+        <div><dt>Heap blocks in use afterwards</dt><dd id="after">-</dd></div>
+        <div><dt>Heap bytes in use afterwards</dt><dd id="bytes">-</dd></div>
+      </dl>
+    </section>
+
+    <section class="source" aria-labelledby="src-h">
+      <h2 id="src-h">automaton.vow</h2>
+      <pre tabindex="0" aria-label="Vow source code"><code id="src">Loading the source...</code></pre>
+    </section>
+  </div>
+
+  <section class="prose" aria-labelledby="proved-h">
+    <h2 id="proved-h">What is proved, and what is not</h2>
+    <p>The compiler checked three things about this program. Every <code>Array.get</code> and <code>Array.set</code> comes with a proof that its index is at least 0 and less than the array's length (the <code>auto</code> arguments, shown in orange, are those proofs, found by its arithmetic solver). Every array and string is consumed exactly once, so nothing is freed twice and nothing is forgotten. And it was checked with no axioms added. The heap counter on this page is the runtime's own tally of live blocks: it should read 3 while a row is drawn (two cell arrays and one string) and 0 afterwards, and it does, but that is a measurement, not a proof.</p>
+    <p>Not proved: that the rows are the right automaton (rule 90 draws a Sierpinski triangle because the code is right, not because a theorem says so), that the loops terminate, that the program stays within the memory it asks for, and that arithmetic never wraps. The limits on rule, width and steps are ordinary run-time checks. The page's <code>page.row</code> function is trusted: Vow cannot see what JavaScript does with the text.</p>
+  </section>
+</main>
+
+<script type="module">
+import { loadVow } from "../../web/vow.js";
+
+const $ = (id) => document.getElementById(id);
+const plate = $("plate");
+const ctx = plate.getContext("2d");
+const errorBox = $("error");
+
+function showError(message) {
+  errorBox.hidden = false;
+  errorBox.textContent = message;
+}
+
+// The source, fetched from the file the compiler built from, with comments, keywords and proofs coloured.
+async function showSource() {
+  const res = await fetch("automaton.vow");
+  if (!res.ok) throw new Error(`Could not fetch automaton.vow (HTTP ${res.status}).`);
+  const text = await res.text();
+  const out = $("src");
+  out.textContent = "";
+  const token = /(\/\/[^\n]*)|\b(auto)\b|\b(extern|export|proc|fn|let|if|else|with|loop|continue|break|ghost|ref)\b|([^\/\w]+|\/(?!\/)|\w+)/g;
+  for (const [piece, comment, proof, keyword] of text.matchAll(token)) {
+    const cls = comment ? "c" : proof ? "p" : keyword ? "k" : "";
+    if (!cls) { out.append(piece); continue; }
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = piece;
+    out.append(span);
+  }
+}
+
+let app;
+let ink = "#11292d";
+let drawn = 0;
+let peak = 0;
+
+// Called by the Vow program once per generation; draws the row at `step`.
+function drawRow(step, cells) {
+  peak = Math.max(peak, app.live().blocks);
+  ctx.fillStyle = ink;
+  for (let x = 0; x < cells.length; x++) {
+    if (cells.charCodeAt(x) === 35) ctx.fillRect(x, step, 1, 1);
+  }
+  drawn++;
+}
+
+function run() {
+  const [rule, width, steps, seed] = ["rule", "width", "steps", "seed"].map((id) => Number($(id).value));
+  const fields = [rule, width, steps, seed];
+  if (!fields.every(Number.isInteger)) return;
+  peak = 0;
+  drawn = 0;
+  // Size the canvas to the output: one pixel per cell. Vow rejects ranges it will not draw, so size only sane ones.
+  plate.width = Math.min(Math.max(width, 1), 4096);
+  plate.height = Math.min(Math.max(steps, 1), 2000);
+  ctx.clearRect(0, 0, plate.width, plate.height);
+  const result = app.exports.render(rule, width, steps, seed);
+  const after = app.live();
+  $("caption").textContent = result < 0
+    ? "Vow refused these numbers: rule 0 to 255, width 1 to 4096, generations and seed 0 or more."
+    : `render(${rule}, ${width}, ${steps}, ${seed}) returned ${result}`;
+  plate.setAttribute("aria-label", result < 0 ? "Nothing drawn" : `Rule ${rule}, ${width} cells wide, ${steps} generations`);
+  $("rows").textContent = drawn;
+  $("peak").textContent = peak;
+  $("after").textContent = after.blocks;
+  $("bytes").textContent = after.bytes;
+  $("after").className = $("bytes").className = after.blocks === 0 && after.bytes === 0 ? "zero" : "";
+}
+
+try {
+  ink = getComputedStyle(document.documentElement).getPropertyValue("--cell").trim() || ink;
+  app = await loadVow(fetch("automaton.wasm"), {
+    imports: { "page.row": { params: ["i64", "str"], fn: drawRow } },
+    exports: { render: { params: ["i64", "i64", "i64", "i64"], result: "i64" } },
+  });
+  $("controls").addEventListener("input", run);
+  $("controls").addEventListener("submit", (e) => e.preventDefault());
+  run();
+} catch (e) {
+  showError(`${e.message} Build the module first and serve this directory over HTTP: see README.md.`);
+}
+showSource().catch((e) => { $("src").textContent = e.message; });
+</script>
+</body>
+</html>

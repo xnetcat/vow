@@ -1,0 +1,22 @@
+[package]
+name = "vow-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vow"
+path = "src/main.rs"
+
+[dependencies]
+vow-core = { path = "../core" }
+vow-syntax = { path = "../syntax" }
+vow-kernel = { path = "../kernel" }
+vow-cache = { path = "../cache" }
+vow-recheck = { path = "../recheck" }
+vow-lower = { path = "../lower" }
+vow-backend = { path = "../backend" }
+vow-ir = { path = "../ir" }
+
+[dev-dependencies]
+vow-linear = { path = "../linear" }

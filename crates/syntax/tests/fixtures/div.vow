@@ -1,0 +1,26 @@
+// Checked division: i64.div needs a proof that the divisor is not zero, and
+// `if ... with h` provides it in the else branch.
+
+proc safe_div(a: i64, b: i64) -> i64 {
+  if b == 0 with h {
+    0
+  } else {
+    i64.div(a, b, h)
+  }
+}
+
+fn safe_rem(a: i64, b: i64) -> i64 {
+  if b == 0 with h {
+    a
+  } else {
+    i64.rem(a, b, h)
+  }
+}
+
+proc main() -> i64 {
+  io.print_i64(safe_div(7, 2));
+  io.print_i64(safe_div(7, 0));
+  io.print_i64(safe_div(-9, 2));
+  io.print_i64(safe_rem(-9, 2));
+  safe_div(84, 2)
+}

@@ -1,0 +1,646 @@
+//! An independent second checker for Vow's kernel output.
+//!
+//! [`Rechecker::add`] takes declarations *as the kernel returns them* (fully elaborated:
+//! every `Let.ty`, `Match.scrut_ty`, `Match.motive` and `Arm.mults` filled in, every
+//! binder multiplicity final) and re-verifies them, in dependency order, against
+//! `docs/LANGUAGE.md` sections 4, 5 and 9.3-9.9. It was written from the specification,
+//! not from the kernel's algorithms, and deliberately differs in design:
+//!
+//! - terms stay de Bruijn trees ([`vow_core::Term`]); reduction is weak-head reduction by
+//!   explicit substitution (no values, closures or quotation);
+//! - definitional equality is an *untyped* conversion check on weak-head normal forms,
+//!   with eta for functions (both lambdas and under-applied unfoldable `fn`s);
+//! - it is a pure checker: it never fills anything in, and a missing or wrong annotation
+//!   is an error (`E2621`, `E2634`, `E2618`) rather than something to recompute;
+//! - positivity, structural recursion, universes and the arithmetic-fact translation are
+//!   written from the spec text.
+//!
+//! # What is re-checked
+//!
+//! - Typing of every declaration: universes without cumulativity (`Type(n) : Type(n+1)`,
+//!   `Own : Type(1)`, Pi at the maximum level with `Own` as level 0), Pi, lambda,
+//!   application, `let` (transparent, or opaque when its value calls a proc or runs a
+//!   loop), `i64` literals and primitives (computed on literals, wrapping, `div`/`rem`
+//!   by zero stuck), strings, `Eq`/`refl`/`Eq.elim` (motive into `Type(k)` or `Own`),
+//!   `match` with motive, coverage, field binders and the `with` equation.
+//! - Data types: parameters, field universes (`k <= n`, `Own` as 0), no non-ghost linear
+//!   field outside a data type of sort `Own`, strict positivity checked syntactically.
+//! - Modes: ghost variables unused at run time; every type, motive, ghost argument,
+//!   ghost let value, ghost loop variable and the special forms' type/proof parts in
+//!   ghost mode; no proc in ghost mode or in a `fn` body; proc calls saturated and only
+//!   in the statement positions of 5.7; loops only there in a proc body; `continue` and
+//!   `break` only in loop tail positions with every loop tail one of them (9.8).
+//! - Termination: structural recursion on a parameter (first parameter that works);
+//!   `decreases` measures (type `i64`, every recursive occurrence a full call whose two
+//!   obligations `m' < m` and `0 <= m'` the solver proves from the facts in scope); such
+//!   functions never unfold, and `f.unfold : (ghost params) -> Eq(R, f(params), body)` is
+//!   declared beside them after checking that it is a type.
+//! - `auto`: the goal and hypotheses are fully normalised and translated by this crate's
+//!   own code into solver facts (LANGUAGE.md 9.9), then `vow_arith::prove` decides.
+//! - Multiplicities (9.4): every non-ghost binder (parameter, Pi, lambda, let, field,
+//!   loop variable, arm binder) is `linear` exactly when its type has sort `Own`; `ref`
+//!   only on function-declaration parameters of linear type; arm binders take the
+//!   field's multiplicity (`ref` for a linear field of a borrowed scrutinee).
+//! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
+//!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
+//!
+//! # What is not re-checked
+//!
+//! - Linear ownership (9.5): consumption, borrowing and the other ownership rules have
+//!   their own reference implementation (`vow-linear`).
+//! - Which file a `builtin` declaration comes from (only the standard library may write
+//!   them), `export` signatures (9.11), and every lowering/runtime rule (E3xxx), such as
+//!   polymorphism over linear types at run time.
+//! - Anything that runs out of the reduction budget or the nesting limit: that is
+//!   reported as `E2691`/`E2690`, which means *not verified*, never accepted.
+//!
+//! A failed declaration is not added. Primitive builtins (`i64`, `Bool`, `Unit`, the
+//! `i64.*` operations and `io.print_i64`) are part of [`Rechecker::new`] and are not
+//! listed as assumptions; they are fixed by section 5.3. [`Rechecker::assume`] registers
+//! a declaration accepted earlier (by a proof cache entry both checkers verified) without
+//! checking it, leaving the state `add` would.
+
+mod check;
+pub mod codes;
+mod env;
+mod facts;
+mod machine;
+mod termination;
+
+use std::rc::Rc;
+
+use vow_core::builtins::*;
+use vow_core::{
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Param, Sort, Span, Term,
+    TermRef, TypeConstDecl,
+};
+
+use check::{Checker, Mode, Pos, Rec};
+use codes::*;
+use env::*;
+use machine::{Ctx, Machine, R};
+
+/// Deepest term nesting accepted in a declaration.
+pub const MAX_NESTING: usize = 20_000;
+/// Reduction steps allowed per declaration before giving up.
+pub const FUEL: u64 = 40_000_000;
+const STACK_SIZE: usize = 1 << 30;
+
+/// The declarations re-verified so far. Cloning is cheap (terms are shared), so a
+/// checker loaded with the standard library can be reused for several programs.
+#[derive(Clone)]
+pub struct Rechecker {
+    core: Core,
+}
+
+thread_local! {
+    /// The thread with a large stack that runs the checks of every rechecker used from
+    /// this thread, started on first use and stopped when this thread ends.
+    static WORKER: std::cell::RefCell<Option<Worker>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Clone)]
+struct Core {
+    globals: Globals,
+    assumptions: Vec<String>,
+}
+
+impl Default for Rechecker {
+    fn default() -> Self {
+        Rechecker::new()
+    }
+}
+
+/// A value handed to the worker thread and back.
+struct Carry<T>(T);
+// SAFETY: a `Carry` crosses to the worker only inside `Worker::run`, which blocks the
+// calling thread until the worker has finished with it and answered; the `Rc`s it
+// reaches are therefore never touched by two threads at once, and the channel
+// operations order every access.
+unsafe impl<T> Send for Carry<T> {}
+
+type Answer = Result<(), Vec<Diag>>;
+/// The rechecker state, the declaration, its span, and whether to assume it (`true`) or
+/// check it.
+type Job = Carry<(*mut Core, *const Decl, Span, bool)>;
+
+/// One long-lived thread with a large stack per calling thread, so that deep recursion
+/// is safe and no thread is started per declaration or per rechecker.
+struct Worker {
+    jobs: Option<std::sync::mpsc::Sender<Job>>,
+    answers: std::sync::mpsc::Receiver<Carry<Answer>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start() -> Option<Worker> {
+        let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
+        let (atx, arx) = std::sync::mpsc::channel::<Carry<Answer>>();
+        let handle = std::thread::Builder::new()
+            .name("vow-recheck".into())
+            .stack_size(STACK_SIZE)
+            .spawn(move || {
+                while let Ok(job) = jrx.recv() {
+                    let (core, decl, span, assume) = job.0;
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        // SAFETY: see `Carry`; both pointers come from live borrows held
+                        // by the caller blocked in `run`.
+                        let (core, decl) = unsafe { (&mut *core, &*decl) };
+                        if assume { core.assume_here(decl) } else { core.add_here(decl) }.map_err(|d| vec![d])
+                    }))
+                    .unwrap_or_else(|_| Err(vec![Diag::new(E_INTERNAL, span, "the rechecker panicked; not verified")]));
+                    if atx.send(Carry(r)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Worker { jobs: Some(jtx), answers: arx, handle: Some(handle) })
+    }
+
+    fn run(&mut self, core: &mut Core, decl: &Decl, assume: bool) -> Answer {
+        let span = decl.span();
+        let lost = || Err(vec![Diag::new(E_INTERNAL, span, "the rechecker thread stopped; not verified")]);
+        let Some(jobs) = &self.jobs else { return lost() };
+        if jobs.send(Carry((core as *mut Core, decl as *const Decl, span, assume))).is_err() {
+            return lost();
+        }
+        // Blocks until the worker is done with `core` and `decl`.
+        match self.answers.recv() {
+            Ok(a) => a.0,
+            Err(_) => lost(),
+        }
+    }
+}
+
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn decl_terms(d: &Decl) -> Vec<&Term> {
+    let mut out: Vec<&Term> = Vec::new();
+    fn ps<'a>(ps: &'a [Param], out: &mut Vec<&'a Term>) {
+        out.extend(ps.iter().map(|p| &*p.ty));
+    }
+    match d {
+        Decl::Data(d) => {
+            ps(&d.params, &mut out);
+            for c in &d.ctors {
+                ps(&c.fields, &mut out);
+            }
+        }
+        Decl::Fn(f) => {
+            ps(&f.params, &mut out);
+            out.push(&f.ret);
+            out.push(&f.body);
+            if let Some(m) = &f.decreases {
+                out.push(m);
+            }
+        }
+        Decl::Axiom(a) => out.push(&a.ty),
+        Decl::Extern(e) => {
+            ps(&e.params, &mut out);
+            out.push(&e.ret);
+        }
+        Decl::TypeConst(c) => ps(&c.params, &mut out),
+    }
+    out
+}
+
+fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+    Err(Diag::new(code, span, msg))
+}
+
+impl Rechecker {
+    /// The builtins of LANGUAGE.md 5.3.
+    pub fn new() -> Self {
+        Rechecker { core: Core::new() }
+    }
+
+    /// Checks one elaborated declaration against those already added. On success it is
+    /// added (with its constructors, or its derived `f.unfold` lemma).
+    pub fn add(&mut self, decl: &Decl) -> Result<(), Vec<Diag>> {
+        self.on_worker(decl, false)
+    }
+
+    /// **Trusted.** Registers `elaborated` without checking it: the analogue of the
+    /// kernel's `Env::assume_decl`, for a declaration this checker accepted earlier (for
+    /// example one a proof cache stored after both checkers verified it). Afterwards the
+    /// rechecker is in the state a successful [`Rechecker::add`] would have left it in:
+    /// the declaration is declared with its constructors or its derived `f.unfold` lemma,
+    /// a recursive `fn` unfolds on the same structurally decreasing parameter, and axioms,
+    /// builtins and externs are listed by [`Rechecker::assumptions`]. Its argument is
+    /// believed, so only feed it declarations this rechecker version accepted against
+    /// dependencies of the same meaning. Refuses, changing nothing, a hole, a term nested
+    /// too deep, a name (or constructor or lemma name) already declared, a mention of a
+    /// global not declared before it, a host `extern fn`, and a recursive `fn` with no
+    /// structurally decreasing parameter.
+    pub fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
+        // Only finding the decreasing parameter of a recursive `fn` recurses over terms;
+        // everything else is walked with explicit stacks, so it runs on this thread (a
+        // round trip to the worker costs more than the walk).
+        let recursive = matches!(elaborated, Decl::Fn(f)
+            if f.kind == FnKind::Total && f.decreases.is_none() && termination::mentions(&f.body, &f.name));
+        if recursive {
+            return self.on_worker(elaborated, true);
+        }
+        let deepest = decl_terms(elaborated).into_iter().map(nesting).max().unwrap_or(0);
+        if deepest > MAX_NESTING {
+            let msg = format!("terms nested {deepest} deep; limit {MAX_NESTING}");
+            return Err(vec![Diag::new(E_TOO_DEEP, elaborated.span(), msg)]);
+        }
+        self.core.assume_here(elaborated).map_err(|d| vec![d])
+    }
+
+    /// Checks (`assume == false`) or assumes `decl` on the worker thread.
+    fn on_worker(&mut self, decl: &Decl, assume: bool) -> Result<(), Vec<Diag>> {
+        let span = decl.span();
+        let deepest = decl_terms(decl).into_iter().map(nesting).max().unwrap_or(0);
+        if deepest > MAX_NESTING {
+            return Err(vec![Diag::new(E_TOO_DEEP, span, format!("terms nested {deepest} deep; limit {MAX_NESTING}"))]);
+        }
+        let core = &mut self.core;
+        let r = WORKER.try_with(|w| {
+            let Ok(mut w) = w.try_borrow_mut() else { return None };
+            if w.is_none() {
+                *w = Worker::start();
+            }
+            Some(w.as_mut()?.run(core, decl, assume))
+        });
+        match r {
+            Ok(Some(answer)) => answer,
+            _ => Err(vec![Diag::new(E_INTERNAL, span, "could not run the rechecker thread; not verified")]),
+        }
+    }
+
+    /// Names of declarations accepted without proof (axioms, builtins, externs).
+    pub fn assumptions(&self) -> Vec<String> {
+        self.core.assumptions.clone()
+    }
+}
+
+impl Core {
+    fn new() -> Self {
+        let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
+        rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque });
+        for (name, ctors) in [(BOOL, &["true", "false"][..]), (UNIT, &["unit"][..])] {
+            let ctors = ctors.iter().map(|c| CtorDecl { name: (*c).into(), fields: Vec::new(), span: Span::NONE });
+            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors: ctors.collect(), span: Span::NONE };
+            // Closed and well formed: cannot fail.
+            let _ = rc.check_data(&d);
+        }
+        let i64t = || global(I64);
+        let pi = |m: Mult, dom: TermRef, cod: TermRef| mk(Term::Pi { mult: m, name: "_".into(), dom, cod, span: Span::NONE });
+        let bin = |res: &str| pi(Mult::Many, i64t(), pi(Mult::Many, i64t(), global(res)));
+        let nz = mk(Term::Eq {
+            ty: global(BOOL),
+            lhs: apps(global(I64_EQ), &[var(0), mk(Term::Int { value: 0, span: Span::NONE })]),
+            rhs: global(BOOL_FALSE),
+            span: Span::NONE,
+        });
+        let div = pi(Mult::Many, i64t(), pi(Mult::Many, i64t(), pi(Mult::Ghost, nz, i64t())));
+        let prims = [
+            (I64_ADD, Prim::Add, bin(I64)),
+            (I64_SUB, Prim::Sub, bin(I64)),
+            (I64_MUL, Prim::Mul, bin(I64)),
+            (I64_DIV, Prim::Div, div.clone()),
+            (I64_REM, Prim::Rem, div),
+            (I64_AND, Prim::And, bin(I64)),
+            (I64_OR, Prim::Or, bin(I64)),
+            (I64_XOR, Prim::Xor, bin(I64)),
+            (I64_SHL, Prim::ShiftLeft, bin(I64)),
+            (I64_SHR_U, Prim::ShiftRight, bin(I64)),
+            (I64_SHR_S, Prim::ShiftRightSigned, bin(I64)),
+            (I64_EQ, Prim::Eq, bin(BOOL)),
+            (I64_LT, Prim::Lt, bin(BOOL)),
+            (I64_LE, Prim::Le, bin(BOOL)),
+        ];
+        for (name, op, ty) in prims {
+            rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op) });
+        }
+        let print = pi(Mult::Many, i64t(), global(UNIT));
+        rc.globals.insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1 } });
+        rc
+    }
+
+    fn add_here(&mut self, decl: &Decl) -> R<()> {
+        if check::has_hole(decl) {
+            return err(E_HOLE, decl.span(), "a hole in an elaborated declaration");
+        }
+        if self.globals.contains_key(&**decl.name()) {
+            return err(E_REDECLARED, decl.span(), format!("`{}` is already declared", decl.name()));
+        }
+        match decl {
+            Decl::Data(d) => self.check_data(d),
+            Decl::Fn(f) => self.check_fn(f),
+            Decl::Axiom(a) => self.check_axiom(a),
+            Decl::Extern(e) => self.check_extern(e),
+            Decl::TypeConst(c) => self.check_type_const(c),
+        }
+    }
+
+    fn checker(&self, span: Span, in_proc: bool) -> Checker<'_> {
+        Checker::new(Machine::new(&self.globals, FUEL, span), in_proc)
+    }
+
+    /// The sort of a declared data type or builtin type must itself be a type.
+    fn sort_ok(&self, s: Sort, span: Span) -> R<()> {
+        let mut ck = self.checker(span, false);
+        ck.check_type(&mut Ctx::default(), &sort_term(s)).map(|_| ())
+    }
+
+    fn check_axiom(&mut self, a: &AxiomDecl) -> R<()> {
+        self.checker(a.span, false).check_type(&mut Ctx::default(), &a.ty)?;
+        self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque });
+        self.assumptions.push(a.name.to_string());
+        Ok(())
+    }
+
+    fn check_type_const(&mut self, c: &TypeConstDecl) -> R<()> {
+        self.sort_ok(c.sort, c.span)?;
+        params(&mut self.checker(c.span, false), &mut Ctx::default(), &c.params, false)?;
+        let ty = pis(&c.params, false, sort_term(c.sort));
+        self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType });
+        self.assumptions.push(c.name.to_string());
+        Ok(())
+    }
+
+    fn check_extern(&mut self, e: &ExternDecl) -> R<()> {
+        if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+            return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
+        }
+        {
+            let mut ck = self.checker(e.span, false);
+            let mut ctx = Ctx::default();
+            params(&mut ck, &mut ctx, &e.params, true)?;
+            ck.check_type(&mut ctx, &e.ret)?;
+        }
+        let arity = e.params.len();
+        let kind = match e.kind {
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
+            FnKind::Proc => Kind::Proc { arity },
+        };
+        self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
+        self.assumptions.push(e.name.to_string());
+        Ok(())
+    }
+
+    fn check_data(&mut self, d: &DataDecl) -> R<()> {
+        let ctor_names: Vec<String> = d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect();
+        for (i, n) in ctor_names.iter().enumerate() {
+            if self.globals.contains_key(n.as_str()) || ctor_names[..i].contains(n) {
+                return err(E_REDECLARED, d.ctors[i].span, format!("`{n}` is already declared"));
+            }
+        }
+        self.sort_ok(d.sort, d.span)?;
+        params(&mut self.checker(d.span, false), &mut Ctx::default(), &d.params, false)?;
+        let ty = pis(&d.params, false, sort_term(d.sort));
+        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::DataPending });
+        if let Err(e) = self.check_ctors(d) {
+            self.globals.remove(&d.name);
+            return Err(e);
+        }
+        self.declare_data(d);
+        Ok(())
+    }
+
+    /// Declares a data type whose constructors are known, and its constructors.
+    fn declare_data(&mut self, d: &DataDecl) {
+        let np = d.params.len();
+        let rc = Rc::new(d.clone());
+        let ty = pis(&d.params, false, sort_term(d.sort));
+        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::Data(rc.clone()) });
+        for (i, c) in d.ctors.iter().enumerate() {
+            let k = c.fields.len();
+            let self_ty = (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))));
+            let ty = pis(&d.params, true, pis(&c.fields, false, self_ty));
+            let n = format!("{}.{}", d.name, c.name);
+            self.globals.insert(n.into(), Global { ty, kind: Kind::Ctor { data: rc.clone(), index: i } });
+        }
+    }
+
+    /// See [`Rechecker::assume`]: what the `check_*` methods declare on success, without
+    /// their checks.
+    fn assume_here(&mut self, decl: &Decl) -> R<()> {
+        let span = decl.span();
+        let name = decl.name();
+        if check::has_hole(decl) {
+            return err(E_HOLE, span, "a hole in an elaborated declaration");
+        }
+        let mut introduced = vec![name.to_string()];
+        match decl {
+            Decl::Data(d) => introduced.extend(d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name))),
+            Decl::Fn(f) if f.decreases.is_some() => introduced.push(format!("{}{}", f.name, UNFOLD_SUFFIX)),
+            _ => {}
+        }
+        for (i, n) in introduced.iter().enumerate() {
+            if self.globals.contains_key(n.as_str()) || introduced[..i].contains(n) {
+                return err(E_REDECLARED, span, format!("`{n}` is already declared"));
+            }
+        }
+        let mut unknown = None;
+        for t in decl_terms(decl) {
+            let found = any_node(t, &mut |n| match n {
+                Term::Global { name: g, .. } if **g != **name && !self.globals.contains_key(&**g) => {
+                    unknown = Some(g.clone());
+                    true
+                }
+                _ => false,
+            });
+            if found {
+                break;
+            }
+        }
+        if let Some(g) = unknown {
+            return err(E_UNKNOWN_GLOBAL, span, format!("`{name}` mentions `{g}`, which is not declared"));
+        }
+        match decl {
+            Decl::Data(d) => self.declare_data(d),
+            Decl::Fn(f) => {
+                let arity = f.params.len();
+                let ty = pis(&f.params, false, f.ret.clone());
+                if f.kind == FnKind::Proc {
+                    self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Proc { arity } });
+                    return Ok(());
+                }
+                let mut rec_arg = None;
+                if f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
+                    // As in `check_fn`: declared, but not unfoldable, while the decreasing
+                    // parameter is found.
+                    let kind = Kind::Fn { arity, body: None, rec_arg: None };
+                    self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind });
+                    let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
+                    rec_arg = match found {
+                        Ok(Some(p)) => Some(p),
+                        Ok(None) => {
+                            self.globals.remove(&f.name);
+                            let msg = format!("no parameter of `{}` decreases structurally at every recursive occurrence", f.name);
+                            return err(E_TERMINATION, f.span, msg);
+                        }
+                        Err(e) => {
+                            self.globals.remove(&f.name);
+                            return Err(e);
+                        }
+                    };
+                }
+                let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
+                self.globals.insert(f.name.clone(), Global { ty, kind: Kind::Fn { arity, body, rec_arg } });
+                if f.decreases.is_some() {
+                    let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
+                    self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque });
+                }
+            }
+            Decl::Axiom(a) => {
+                self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque });
+                self.assumptions.push(a.name.to_string());
+            }
+            Decl::Extern(e) => {
+                if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
+                    return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
+                }
+                let arity = e.params.len();
+                let kind = match e.kind {
+                    FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
+                    FnKind::Proc => Kind::Proc { arity },
+                };
+                self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
+                self.assumptions.push(e.name.to_string());
+            }
+            Decl::TypeConst(c) => {
+                let ty = pis(&c.params, false, sort_term(c.sort));
+                self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType });
+                self.assumptions.push(c.name.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_ctors(&self, d: &DataDecl) -> R<()> {
+        let np = d.params.len();
+        let mut ck = self.checker(d.span, false);
+        for c in &d.ctors {
+            let mut ctx = Ctx::default();
+            for p in &d.params {
+                ctx.push(p.name.clone(), p.ty.clone(), p.mult);
+            }
+            for (i, f) in c.fields.iter().enumerate() {
+                if !termination::positive(&f.ty, &d.name, np, i) {
+                    return err(
+                        E_POSITIVITY,
+                        f.span,
+                        format!("`{}` occurs in field `{}` other than as its whole type on its parameters", d.name, f.name),
+                    );
+                }
+                let k = ck.check_type(&mut ctx, &f.ty)?;
+                if level(k) > level(d.sort) {
+                    return err(E_FIELD_UNIVERSE, f.span, format!("field `{}` lives in a higher universe than `{}`", f.name, d.name));
+                }
+                ck.binder_ok(f.mult, k, false, f.span)?;
+                if f.mult == Mult::Linear && d.sort != Sort::Own {
+                    return err(E_LINEAR_FIELD, f.span, format!("linear field `{}` in a data type of sort Type", f.name));
+                }
+                ctx.push(f.name.clone(), f.ty.clone(), f.mult);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_fn(&mut self, f: &FnDecl) -> R<()> {
+        let is_proc = f.kind == FnKind::Proc;
+        if f.decreases.is_some() && is_proc {
+            return err(E_DECREASES, f.span, "only a fn may have a `decreases` measure");
+        }
+        let lemma_name: Option<String> = f.decreases.as_ref().map(|_| format!("{}{}", f.name, UNFOLD_SUFFIX));
+        if let Some(l) = &lemma_name {
+            if self.globals.contains_key(l.as_str()) {
+                return err(E_REDECLARED, f.span, format!("`{l}` is already declared"));
+            }
+        }
+        // Signature and measure; the function is not declared yet.
+        {
+            let mut ck = self.checker(f.span, false);
+            let mut ctx = Ctx::default();
+            params(&mut ck, &mut ctx, &f.params, true)?;
+            ck.check_type(&mut ctx, &f.ret)?;
+            if let Some(m) = &f.decreases {
+                ck.check(&mut ctx, m, &global(I64), Mode::Ghost, Pos::Other)?;
+            }
+        }
+        let arity = f.params.len();
+        let kind = if is_proc { Kind::Proc { arity } } else { Kind::Fn { arity, body: None, rec_arg: None } };
+        self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind });
+        let r = self.check_fn_body(f, is_proc);
+        let (rec_arg, lemma) = match r {
+            Ok(x) => x,
+            Err(e) => {
+                self.globals.remove(&f.name);
+                return Err(e);
+            }
+        };
+        if let Some(g) = self.globals.get_mut(&f.name) {
+            if !is_proc {
+                let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
+                g.kind = Kind::Fn { arity, body, rec_arg };
+            }
+        }
+        if let (Some(l), Some(ty)) = (lemma_name, lemma) {
+            self.globals.insert(l.into(), Global { ty, kind: Kind::Opaque });
+        }
+        Ok(())
+    }
+
+    fn check_fn_body(&self, f: &FnDecl, is_proc: bool) -> R<(Option<usize>, Option<TermRef>)> {
+        let arity = f.params.len();
+        let mut ck = self.checker(f.span, is_proc);
+        let mut ctx = Ctx::default();
+        for p in &f.params {
+            ctx.push(p.name.clone(), p.ty.clone(), p.mult);
+        }
+        ck.rec = f.decreases.as_ref().map(|m| Rec { name: f.name.clone(), arity, measure: m.clone() });
+        let pos = if is_proc { Pos::Stmt } else { Pos::Other };
+        ck.check(&mut ctx, &f.body, &f.ret, Mode::Runtime, pos)?;
+        let mut rec_arg = None;
+        if !is_proc && f.decreases.is_none() && termination::mentions(&f.body, &f.name) {
+            rec_arg = termination::rec_arg(&ck.m, &f.name, arity, &f.body)?;
+            if rec_arg.is_none() {
+                return err(
+                    E_TERMINATION,
+                    f.span,
+                    format!("no parameter of `{}` decreases structurally at every recursive occurrence", f.name),
+                );
+            }
+        }
+        let mut lemma = None;
+        if f.decreases.is_some() {
+            let ty = unfold_lemma(f);
+            self.checker(f.span, false).check_type(&mut Ctx::default(), &ty)?;
+            lemma = Some(ty);
+        }
+        Ok((rec_arg, lemma))
+    }
+}
+
+/// The type of the lemma `f.unfold` of a `decreases` function:
+/// `(ghost params) -> Eq(R, f(params), body)` (9.9).
+fn unfold_lemma(f: &FnDecl) -> TermRef {
+    let arity = f.params.len();
+    let call = (0..arity).fold(global(&f.name), |t, j| app(t, var(u32::try_from(arity - 1 - j).unwrap_or(u32::MAX))));
+    let eq = mk(Term::Eq { ty: f.ret.clone(), lhs: call, rhs: f.body.clone(), span: Span::NONE });
+    pis(&f.params, true, eq)
+}
+
+/// Checks parameter types left to right, pushing each onto `ctx`.
+fn params(ck: &mut Checker, ctx: &mut Ctx, ps: &[Param], allow_ref: bool) -> R<()> {
+    for p in ps {
+        let s = ck.check_type(ctx, &p.ty)?;
+        ck.binder_ok(p.mult, s, allow_ref, p.span)?;
+        ctx.push(p.name.clone(), p.ty.clone(), p.mult);
+    }
+    Ok(())
+}

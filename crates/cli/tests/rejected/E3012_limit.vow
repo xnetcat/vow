@@ -1,0 +1,15 @@
+// expect: E3012
+// A value of 1024 slots is over the backend's limit of 1000 slots per value.
+type P4 { mk(a: i64, b: i64, c: i64, d: i64) }
+type P16 { mk(a: P4, b: P4, c: P4, d: P4) }
+type P64 { mk(a: P16, b: P16, c: P16, d: P16) }
+type P256 { mk(a: P64, b: P64, c: P64, d: P64) }
+type P1024 { mk(a: P256, b: P256, c: P256, d: P256) }
+proc take(p: P1024) -> i64 { 0 }
+proc main() -> i64 {
+  let p4 = P4.mk(1, 2, 3, 4);
+  let p16 = P16.mk(p4, p4, p4, p4);
+  let p64 = P64.mk(p16, p16, p16, p16);
+  let p256 = P256.mk(p64, p64, p64, p64);
+  take(P1024.mk(p256, p256, p256, p256))
+}

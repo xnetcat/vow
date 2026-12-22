@@ -1,0 +1,7 @@
+// expect: E3010
+// No runtime value of an empty type can exist, even from a proc that never returns.
+proc diverge() -> std.Empty { diverge() }
+proc main() -> i64 {
+  let e = diverge();
+  0
+}

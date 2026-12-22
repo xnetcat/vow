@@ -1,0 +1,416 @@
+//! Loading the files of a program (LANGUAGE.md 9.2): the root file named on the command
+//! line and, depth first, every file it imports directly or transitively.
+//!
+//! - An import path must be relative (`E4004`) and end in `.vow` (`E4003`). It is
+//!   resolved against the directory of the importing file as that file was reached; it
+//!   may use `..` and leave the root file's directory.
+//! - A file is identified by its canonical path (symbolic links and `..` resolved), so a
+//!   file reached through several paths is loaded once, under the first path that reached
+//!   it.
+//! - An imported file that cannot be read is `E4002`, one that is not UTF-8 is `E4005`,
+//!   an import that leads back to a file still being loaded is `E4001` (the message names
+//!   the whole cycle), and more than [`MAX_FILES`] files is `E4006`. Each is reported at
+//!   the import's path literal, in the importing file.
+//! - Files get consecutive file numbers in the order they are first reached, the root
+//!   first, so every diagnostic names the right file. [`Loaded::order`] lists them in
+//!   dependency order: every file after the files it imports, the root last.
+//!
+//! The loader never recurses (an explicit stack holds the files being loaded) and never
+//! reads a file twice.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+
+use vow_core::Diag;
+
+use crate::codes;
+
+/// The most files one program may have, the root included.
+pub const MAX_FILES: usize = 10_000;
+
+/// One user file of a program.
+#[derive(Clone, Debug)]
+pub struct LoadedFile {
+    /// The path the file was first reached by, for diagnostics.
+    pub path: String,
+    pub text: String,
+    /// The canonical path, which identifies the file.
+    pub canon: PathBuf,
+    /// The file numbers of the files it imports, in source order, without repeats.
+    pub imports: Vec<u32>,
+}
+
+/// The files of a program.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    /// The file number of `files[0]`, the root; `files[i]` has number `first_file + i`.
+    pub first_file: u32,
+    pub files: Vec<LoadedFile>,
+    /// Every file number in dependency order: each file after the files it imports.
+    /// The root is last.
+    pub order: Vec<u32>,
+    /// Loading errors (`E4xxx`, and parse errors in an import section).
+    pub diags: Vec<Diag>,
+}
+
+impl Loaded {
+    pub fn file(&self, number: u32) -> Option<&LoadedFile> {
+        self.files.get(number.checked_sub(self.first_file)? as usize)
+    }
+
+    /// The file numbers `number` imports directly or transitively, itself excluded.
+    pub fn transitive_imports(&self, number: u32) -> Vec<u32> {
+        let mut seen = vec![false; self.files.len()];
+        let mut out = Vec::new();
+        let mut todo = vec![number];
+        while let Some(f) = todo.pop() {
+            for &i in self.file(f).map(|x| &x.imports[..]).unwrap_or(&[]) {
+                let k = (i - self.first_file) as usize;
+                if !seen[k] && i != number {
+                    seen[k] = true;
+                    out.push(i);
+                    todo.push(i);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Why the root file could not be loaded. Errors in imported files are diagnostics.
+#[derive(Debug)]
+pub enum RootError {
+    Io(std::io::Error),
+    NotUtf8,
+}
+
+impl std::fmt::Display for RootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RootError::Io(e) => write!(f, "{e}"),
+            RootError::NotUtf8 => f.write_str("not valid UTF-8"),
+        }
+    }
+}
+
+enum ReadError {
+    Io(std::io::Error),
+    NotUtf8,
+}
+
+fn read_text(path: &Path) -> Result<String, ReadError> {
+    let bytes = std::fs::read(path).map_err(ReadError::Io)?;
+    String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
+}
+
+/// `dir/rel` with `.` components dropped, as a display string.
+fn join_display(dir: &Path, rel: &str) -> String {
+    let joined = dir.join(rel);
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        if c != Component::CurDir {
+            out.push(c);
+        }
+    }
+    out.to_string_lossy().into_owned()
+}
+
+/// The canonical path of `path`, or failing that an absolute lexical form of it.
+fn identity(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+/// Loads the program whose root file is `root`. With `root_text`, that text is used
+/// instead of reading `root`; imports are still read from disk relative to `root`.
+/// User files are numbered from `first_file`.
+pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Loaded, RootError> {
+    let text = match root_text {
+        Some(t) => t,
+        None => match read_text(Path::new(root)) {
+            Ok(t) => t,
+            Err(ReadError::Io(e)) => return Err(RootError::Io(e)),
+            Err(ReadError::NotUtf8) => return Err(RootError::NotUtf8),
+        },
+    };
+    let canon = identity(Path::new(root)).unwrap_or_else(|_| {
+        std::env::current_dir().map(|d| d.join(root)).unwrap_or_else(|_| PathBuf::from(root))
+    });
+    let mut l = Loader {
+        loaded: Loaded { first_file, files: Vec::new(), order: Vec::new(), diags: Vec::new() },
+        by_canon: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: Vec::new(),
+        full: false,
+    };
+    l.enter(root.to_string(), text, canon);
+    l.run();
+    Ok(l.loaded)
+}
+
+/// A file being loaded: its number, its imports, and how many have been handled.
+struct Frame {
+    file: u32,
+    imports: Vec<vow_syntax::Import>,
+    next: usize,
+}
+
+struct Loader {
+    loaded: Loaded,
+    by_canon: HashMap<PathBuf, u32>,
+    stack: Vec<Frame>,
+    /// Whether each file (by index) is on the stack.
+    on_stack: Vec<bool>,
+    /// Whether `E4006` was reported.
+    full: bool,
+}
+
+impl Loader {
+    fn number(&self, index: usize) -> u32 {
+        self.loaded.first_file + index as u32
+    }
+
+    /// Registers a new file and pushes it on the stack.
+    fn enter(&mut self, path: String, text: String, canon: PathBuf) -> u32 {
+        let file = self.number(self.loaded.files.len());
+        let imports = match vow_syntax::imports(file, &text) {
+            Ok(is) => is,
+            Err(ds) => {
+                self.loaded.diags.extend(ds);
+                Vec::new()
+            }
+        };
+        self.by_canon.insert(canon.clone(), file);
+        self.loaded.files.push(LoadedFile { path, text, canon, imports: Vec::new() });
+        self.on_stack.push(true);
+        self.stack.push(Frame { file, imports, next: 0 });
+        file
+    }
+
+    fn index(&self, file: u32) -> usize {
+        (file - self.loaded.first_file) as usize
+    }
+
+    fn run(&mut self) {
+        while let Some(top) = self.stack.last_mut() {
+            if top.next == top.imports.len() {
+                let file = top.file;
+                self.stack.pop();
+                let i = self.index(file);
+                self.on_stack[i] = false;
+                self.loaded.order.push(file);
+                continue;
+            }
+            let import = top.imports[top.next].clone();
+            top.next += 1;
+            let from = top.file;
+            if let Some(target) = self.resolve(from, &import) {
+                let i = self.index(from);
+                let imports = &mut self.loaded.files[i].imports;
+                if !imports.contains(&target) {
+                    imports.push(target);
+                }
+            }
+        }
+    }
+
+    /// The file number `import` (in file `from`) refers to, loading the file if it is
+    /// new; `None` after reporting an error.
+    fn resolve(&mut self, from: u32, import: &vow_syntax::Import) -> Option<u32> {
+        let err = |code, msg: String| Diag::new(code, import.span, msg);
+        let rel = Path::new(&import.path);
+        if rel.is_absolute() || import.path.starts_with('/') {
+            let msg = format!(
+                "import path `{}` is absolute: expected a path relative to the importing file's directory",
+                import.path
+            );
+            self.loaded.diags.push(err(codes::E_IMPORT_ABSOLUTE, msg));
+            return None;
+        }
+        if rel.extension().is_none_or(|e| e != "vow") || rel.file_stem().is_none() {
+            let msg = format!("import path `{}` does not end in `.vow`", import.path);
+            self.loaded.diags.push(err(codes::E_IMPORT_NOT_VOW, msg));
+            return None;
+        }
+        let importer = &self.loaded.files[self.index(from)];
+        let dir = Path::new(&importer.path).parent().unwrap_or(Path::new(""));
+        let display = join_display(dir, &import.path);
+        let read_path = dir.join(&import.path);
+        let canon = match identity(&read_path) {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("cannot read imported file `{display}`: {e}");
+                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                return None;
+            }
+        };
+        if let Some(&target) = self.by_canon.get(&canon) {
+            if self.on_stack[self.index(target)] {
+                let pos = self.stack.iter().position(|f| f.file == target).unwrap_or(0);
+                let mut names: Vec<&str> =
+                    self.stack[pos..].iter().map(|f| self.loaded.files[self.index(f.file)].path.as_str()).collect();
+                names.push(&self.loaded.files[self.index(target)].path);
+                let msg = format!("import cycle: {}", names.join(" -> "));
+                self.loaded.diags.push(err(codes::E_IMPORT_CYCLE, msg));
+                return None;
+            }
+            return Some(target);
+        }
+        if self.loaded.files.len() >= MAX_FILES {
+            if !self.full {
+                self.full = true;
+                let msg = format!("too many files: a program may have at most {MAX_FILES} files");
+                self.loaded.diags.push(err(codes::E_TOO_MANY_FILES, msg));
+            }
+            return None;
+        }
+        match read_text(&canon) {
+            Ok(text) => Some(self.enter(display, text, canon)),
+            Err(ReadError::Io(e)) => {
+                let msg = format!("cannot read imported file `{display}`: {e}");
+                self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+                None
+            }
+            Err(ReadError::NotUtf8) => {
+                let msg = format!("imported file `{display}` is not valid UTF-8");
+                self.loaded.diags.push(err(codes::E_IMPORT_NOT_UTF8, msg));
+                None
+            }
+        }
+    }
+}
+
+/// The relative path that leads from directory `from` to `to`, both absolute, with `/`
+/// separators.
+pub fn relative_path(from: &Path, to: &Path) -> String {
+    let a: Vec<Component> = from.components().collect();
+    let b: Vec<Component> = to.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..a.len() {
+        parts.push("..".into());
+    }
+    for c in &b[common..] {
+        parts.push(c.as_os_str().to_string_lossy().into_owned());
+    }
+    parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let d = std::env::temp_dir().join(format!("vow-load-{}-{tag}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).expect("mkdir");
+            Dir(d)
+        }
+
+        fn write(&self, name: &str, text: &str) -> String {
+            let p = self.0.join(name);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&p, text).expect("write");
+            p.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn codes(l: &Loaded) -> Vec<&'static str> {
+        l.diags.iter().map(|d| d.code).collect()
+    }
+
+    fn names(l: &Loaded, files: &[u32]) -> Vec<String> {
+        files
+            .iter()
+            .map(|&f| Path::new(&l.file(f).expect("file").path).file_name().expect("name").to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn diamond_loads_each_file_once_in_dependency_order() {
+        let d = Dir::new("diamond");
+        let root = d.write("main.vow", "import \"b.vow\";\nimport \"c.vow\";\n");
+        d.write("b.vow", "import \"lib/d.vow\";\n");
+        d.write("c.vow", "import \"./lib/../lib/d.vow\";\nimport \"b.vow\";\n");
+        d.write("lib/d.vow", "");
+        let l = load(&root, None, 2).expect("loads");
+        assert!(l.diags.is_empty(), "{:?}", l.diags);
+        assert_eq!(l.files.len(), 4);
+        assert_eq!(names(&l, &l.order), ["d.vow", "b.vow", "c.vow", "main.vow"]);
+        assert_eq!(l.order.last(), Some(&2));
+        let mut t = l.transitive_imports(2);
+        t.sort();
+        assert_eq!(t, [3, 4, 5]);
+        assert_eq!(l.transitive_imports(l.order[0]), Vec::<u32>::new());
+        assert!(l.file(3).expect("b").path.ends_with("/b.vow"));
+        assert!(l.file(4).expect("d").path.ends_with("/lib/d.vow"), "{}", l.file(4).expect("d").path);
+    }
+
+    #[test]
+    fn errors_are_reported_at_the_import() {
+        let d = Dir::new("errors");
+        let root = d.write(
+            "main.vow",
+            "import \"/etc/x.vow\";\nimport \"a.txt\";\nimport \"missing.vow\";\nimport \"bad.vow\";\nimport \"sub\";\nimport \"dir.vow\";\n",
+        );
+        std::fs::write(d.0.join("bad.vow"), b"\xff\xfe").expect("write");
+        std::fs::create_dir_all(d.0.join("dir.vow")).expect("mkdir");
+        let l = load(&root, None, 2).expect("loads");
+        assert_eq!(codes(&l), ["E4004", "E4003", "E4002", "E4005", "E4003", "E4002"]);
+        let text = &l.files[0].text;
+        for diag in &l.diags {
+            assert_eq!(diag.span.file, 2);
+            assert!(text[diag.span.start as usize..diag.span.end as usize].starts_with('"'));
+        }
+    }
+
+    #[test]
+    fn a_cycle_is_named_in_full() {
+        let d = Dir::new("cycle");
+        let root = d.write("a.vow", "import \"b.vow\";\n");
+        d.write("b.vow", "import \"c.vow\";\n");
+        d.write("c.vow", "import \"b.vow\";\n");
+        let l = load(&root, None, 2).expect("loads");
+        assert_eq!(codes(&l), ["E4001"]);
+        let m = &l.diags[0].message;
+        assert!(m.starts_with("import cycle: ") && m.contains("b.vow -> ") && m.contains("c.vow -> "), "{m}");
+        assert!(m.ends_with("b.vow") && !m.contains("a.vow"), "{m}");
+        assert_eq!(m.matches("b.vow").count(), 2, "{m}");
+        assert_eq!(l.diags[0].span.file, 4, "reported in c.vow");
+        // A file importing itself.
+        let root = d.write("self.vow", "import \"self.vow\";\n");
+        let l = load(&root, None, 2).expect("loads");
+        assert_eq!(codes(&l), ["E4001"]);
+    }
+
+    #[test]
+    fn the_root_reports_io_errors_and_too_many_files_is_bounded() {
+        assert!(matches!(load("/nonexistent/x.vow", None, 2), Err(RootError::Io(_))));
+        let d = Dir::new("many");
+        // A chain longer than the limit.
+        for i in 0..MAX_FILES + 5 {
+            d.write(&format!("f{i}.vow"), &format!("import \"f{}.vow\";\n", i + 1));
+        }
+        let root = d.0.join("f0.vow").to_string_lossy().into_owned();
+        let l = load(&root, None, 2).expect("loads");
+        assert_eq!(codes(&l), ["E4006"]);
+        assert_eq!(l.files.len(), MAX_FILES);
+    }
+
+    #[test]
+    fn relative_paths() {
+        assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/b/c.vow")), "c.vow");
+        assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/x/c.vow")), "../x/c.vow");
+        assert_eq!(relative_path(Path::new("/"), Path::new("/c.vow")), "c.vow");
+    }
+}

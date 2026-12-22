@@ -1,0 +1,71 @@
+# Benchmarks
+
+Ten programs, each written in Vow, C, Rust, C#, JavaScript and Python
+(`apps/NAME/NAME.*`), and once more in C and Rust as an expert would tune them
+(`apps/NAME/NAME.tuned.*`). `run.py` builds them, checks that every language prints the same
+bytes, and measures them.
+
+## Running
+
+Needs Linux with `perf` (user-mode counters allowed), GNU time at `/usr/bin/time`, and
+the toolchains to be compared; a language whose toolchain is missing is skipped with a
+message.
+
+```sh
+python3 bench/run.py                      # everything, 5 runs of each program
+python3 bench/run.py --quick              # about a minute: fewer languages, 1 run
+python3 bench/run.py --apps sieve,vm --langs vow,c-O2,rust --runs 7
+VOW=/path/to/vow python3 bench/run.py     # another compiler
+python3 bench/run.py --json new.json      # where to write the results
+```
+
+The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). Programs are built under
+`target/bench` (`--out`), and the results are written there as `results.json` unless
+`--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
+compiler), `results/current.json` (every language) and `results/vow-c-rust.json` (Vow, clang
+and Rust, 15 runs); [`RESULTS.md`](RESULTS.md) explains them.
+`--jobs` (at most 3) is how many programs are built or measured at once.
+
+Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
+fails a program that leaves a heap block live), `c-O2`, `c-O3` (clang), `gcc-O2`, `rust`,
+`cs` (.NET, JIT), `node`, `bun`, `deno`, `python`; and the tuned ports, which are not in the
+quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native`) and
+`rust-tuned` (where there is no `NAME.tuned.rs`, because no change helped, it is the plain
+port, and the output says so).
+
+## What is measured
+
+- `cycles:u`, `instructions:u` and user CPU seconds of the whole process (`perf stat`),
+  including the start of a runtime, its JIT compiler and its garbage collector on all
+  threads. The minimum over the runs is reported, with the spread. Wall time is not
+  measured. Kernel time (page faults) is not counted.
+- Peak resident memory (GNU time).
+- The size of the built file, without symbols. A C# assembly and a Wasm module need a
+  runtime that is not counted.
+- Compile CPU seconds of one build. Vow checks every proof, with no proof cache.
+
+Cycles depend on what else the machine is doing (shared cores and caches); instructions
+hardly do. Compare results from one run, or repeat the baseline on the same machine.
+
+## Rules of fairness
+
+- The same algorithm, the same data structure shapes, the same input generator and the
+  same sizes in every language. Inputs are generated inside the program.
+- Each port is written as a competent programmer of that language would write it for
+  speed: bytes and flags are bytes in every language that has them. A port is never
+  weakened to make Vow look better.
+- Rust has no `unsafe`. C is ordinary code, without `restrict`.
+- The tuned ports show how much of a ratio to `c-O2` or `rust` is only the way the plain
+  port is written. They do the same work with the same algorithm on the same input, with the
+  same output: no threads, intrinsics, inline assembly, precomputed answers or closed forms,
+  no allocator of their own in `trees`, and safe Rust with the standard library only.
+  Anything else goes: narrower integers, other layouts, branch-free or vectorisable loops,
+  `restrict`, blocking, another order of the same steps, computed goto.
+- The default flags of a release build: no `-march=native` (but for `c-native`), no
+  profile-guided optimisation, no runtime tuning variables.
+- Every Vow array index is proved in bounds; a test added only for the checker is marked
+  `// RUNTIME CHECK:`. No user `axiom`s. Every Vow program frees everything.
+- All outputs must be byte-identical. A change of size is made in every language.
+- Where Python would be too slow it runs a smaller size, given as an argument; its output
+  is compared with the JavaScript port run at that size, and the tables mark it with `*`
+  and leave it out of ratios and means.

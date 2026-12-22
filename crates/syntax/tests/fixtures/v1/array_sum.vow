@@ -1,0 +1,54 @@
+// Fills an array of length n with the squares 0, 1, 4, ... using a loop, sums it with a
+// second loop that only borrows the array, frees the array and prints the sum. Every
+// index is proved in bounds: `lo` is a ghost loop variable carrying `0 <= i`, `h` is
+// the branch condition `i < n` bound with `with`, and `auto` re-establishes `lo` for
+// the next iteration.
+//
+// Assumes std/builtins.vow. Expected output:
+// 285
+// main: 0
+
+proc fill(n: i64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> Array(i64, n) {
+  let a = Array.new(i64, n, 0, nonneg);
+  loop (
+    i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    arr: Array(i64, n) = a,
+  ) -> Array(i64, n) {
+    if i < n with h {
+      continue(i + 1, auto, Array.set(i64, n, arr, i, i * i, lo, h))
+    } else {
+      break(arr)
+    }
+  }
+}
+
+proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
+  loop (
+    i: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    acc: i64 = 0,
+  ) -> i64 {
+    if i < n with h {
+      continue(i + 1, auto, acc + Array.get(i64, n, a, i, lo, h))
+    } else {
+      break(acc)
+    }
+  }
+}
+
+proc run(n: i64) -> i64 {
+  if 0 <= n with nonneg {
+    let a = fill(n, nonneg);
+    let s = sum(n, a);
+    Array.drop(i64, n, a);
+    s
+  } else {
+    0
+  }
+}
+
+proc main() -> i64 {
+  io.print_i64(run(10));
+  0
+}

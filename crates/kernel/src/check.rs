@@ -1,0 +1,1154 @@
+//! The bidirectional checker of LANGUAGE.md section 5. Every successful check returns the
+//! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
+
+use std::rc::Rc;
+
+use vow_arith::{Expr, Fact, Rel};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_EQ, I64_LE, I64_LT, STR};
+use vow_core::{Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Span, Term, TermRef};
+
+use crate::auto::{self, Atoms};
+use crate::codes::*;
+use crate::globals::{data_decl, Globals, Kind};
+use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
+use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
+use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
+
+pub(crate) type R<T> = Result<T, ()>;
+
+/// The largest normal form, in term nodes, printed in a diagnostic.
+const SHOW_LIMIT: usize = 4_000;
+/// Printed in place of a normal form larger than [`SHOW_LIMIT`].
+const TOO_LARGE: &str = "<a term too large to print>";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    Runtime,
+    Ghost,
+}
+
+/// Whether a term sits where a proc call may appear (section 5.7).
+///
+/// `Stmt` positions are: a proc body; the body of a `let` and the arms of a `match` in a
+/// `Stmt` position; and the value of a non-ghost `let` in a `Stmt` position. The last
+/// case deliberately includes the tail of a block or match that is itself a let value:
+/// the parser hoists a whole block, match or `if` containing proc calls into a `let`, so
+/// `let r = match c { true => p(), false => 0 }; ..` is accepted. Every `let` whose value
+/// mentions a proc is opaque, so such values are never evaluated for typing.
+/// Everything else, notably arguments, scrutinees, lambda bodies and types, is `Other`.
+///
+/// `LoopTail` is a tail position of a loop body (section 9.8): the body itself, and from
+/// there the body of a `let` and the arms of a `match`. Such a position must be a
+/// `continue` or a `break` (or a `let` or `match` leading to them), and those may appear
+/// nowhere else. The value of a non-ghost `let` in a `LoopTail` position is a `Stmt`
+/// position, so proc calls and nested loops inside a loop body follow the usual rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pos {
+    Stmt,
+    LoopTail,
+    Other,
+}
+
+/// The largest universe level (LANGUAGE.md 3.5).
+pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
+
+/// The level above `l`, when it is a level: `Type(l)` has a type only then. Every level
+/// the kernel computes is a successor checked here, a maximum of two levels or 0 and 1
+/// (for `Own`), so every level it computes is at most `MAX_LEVEL`.
+pub(crate) fn level_succ(l: u32) -> Option<u32> {
+    l.checked_add(1).filter(|&up| up <= MAX_LEVEL)
+}
+
+/// The universe level of a sort: `Own` counts as level 0 (section 9.4).
+pub(crate) fn level(s: Sort) -> u32 {
+    match s {
+        Sort::Type(n) => n,
+        Sort::Own => 0,
+    }
+}
+
+/// The innermost enclosing loop, for checking `continue` and `break`.
+struct LoopFrame {
+    /// The environment outside the loop.
+    outer_env: Vec<V>,
+    /// The elaborated type of each variable, in scope of the outer context and the
+    /// variables before it.
+    tys: Vec<TermRef>,
+    mults: Vec<Mult>,
+    /// The type of the loop.
+    ret: V,
+}
+
+/// The function being checked when it has a `decreases` measure (section 9.9).
+pub(crate) struct RecInfo {
+    pub name: Name,
+    pub arity: usize,
+    /// The elaborated measure, in scope of the parameters.
+    pub measure: TermRef,
+}
+
+/// The local context: one entry per variable, outermost first.
+#[derive(Clone, Default)]
+pub(crate) struct Ctx {
+    /// The value of each variable: a fresh neutral, or the value of a transparent `let`.
+    pub env: Vec<V>,
+    pub tys: Vec<V>,
+    pub names: Vec<Name>,
+    pub mults: Vec<Mult>,
+    /// Whether the variable is bound by a `let`.
+    pub lets: Vec<bool>,
+}
+
+impl Ctx {
+    pub fn depth(&self) -> usize {
+        self.env.len()
+    }
+
+    fn push(&mut self, name: Name, mult: Mult, ty: V, val: V, is_let: bool) {
+        self.env.push(val);
+        self.tys.push(ty);
+        self.names.push(name);
+        self.mults.push(mult);
+        self.lets.push(is_let);
+    }
+
+    pub fn push_var(&mut self, name: Name, mult: Mult, ty: V) {
+        let v = vvar(self.depth());
+        self.push(name, mult, ty, v, false);
+    }
+
+    pub fn pop(&mut self, n: usize) {
+        for _ in 0..n {
+            self.env.pop();
+            self.tys.pop();
+            self.names.pop();
+            self.mults.pop();
+            self.lets.pop();
+        }
+    }
+}
+
+pub(crate) struct Checker<'g> {
+    pub ev: Ev<'g>,
+    pub diags: Vec<Diag>,
+    /// Checking the body of a proc.
+    in_proc: bool,
+    /// Number of lambdas around the current term.
+    lam_depth: u32,
+    /// The loops around the current term, innermost last.
+    loops: Vec<Rc<LoopFrame>>,
+    /// Set while checking the body of a function with a `decreases` measure: every
+    /// occurrence of the function must be a call whose measure provably decreases.
+    pub rec: Option<Rc<RecInfo>>,
+}
+
+/// The parts of a match shared by all its arms.
+struct MatchInfo<'a> {
+    data: &'a Name,
+    decl: &'a DataDecl,
+    args: &'a [V],
+    scrut_ty: &'a V,
+    scrut: &'a V,
+    eq_name: &'a Option<Name>,
+    /// The scrutinee is a borrowed (`ref`) variable: its linear fields are bound `Ref`.
+    borrowed: bool,
+}
+
+impl<'g> Checker<'g> {
+    pub fn new(g: &'g Globals, in_proc: bool) -> Self {
+        Checker::with_budget(g, in_proc, Budget::new(STEP_LIMIT))
+    }
+
+    /// A checker drawing on `budget`, shared by everything checking one declaration.
+    pub fn with_budget(g: &'g Globals, in_proc: bool, budget: Rc<Budget>) -> Self {
+        Checker { ev: Ev::with_budget(g, budget), diags: Vec::new(), in_proc, lam_depth: 0, loops: Vec::new(), rec: None }
+    }
+
+    fn err<T>(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+        self.diags.push(Diag::new(code, span, msg));
+        Err(())
+    }
+
+    pub fn eval(&self, ctx: &Ctx, t: &Term) -> V {
+        self.ev.eval(&ctx.env, t)
+    }
+
+    /// The normal form of `v`, for elaboration. Fails with `E2025` when it is too large.
+    fn quote(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
+        match self.ev.quote(ctx.depth(), v) {
+            Some(t) => Ok(t),
+            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+        }
+    }
+
+    fn conv(&self, ctx: &Ctx, a: &V, b: &V) -> bool {
+        self.ev.conv(ctx.depth(), a, b)
+    }
+
+    fn show(&self, ctx: &Ctx, v: &V) -> String {
+        self.show_at(ctx.depth(), &ctx.names, v)
+    }
+
+    /// Prints a value for a diagnostic, giving up on very large normal forms.
+    fn show_at(&self, d: usize, names: &[Name], v: &V) -> String {
+        match self.ev.quote_max(d, v, SHOW_LIMIT) {
+            Some(t) => pretty(&t, &names[..d.min(names.len())]),
+            None => TOO_LARGE.to_string(),
+        }
+    }
+
+    fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
+        let d = Diag::new(E_MISMATCH, span, "type mismatch")
+            .note(format!("expected: {}", self.show(ctx, expected)))
+            .note(format!("actual: {}", self.show(ctx, actual)));
+        self.diags.push(d);
+        Err(())
+    }
+
+    /// For a `refl` that does not prove `goal`, an equation between a `Bool` and `true` or
+    /// `false`: what to write instead, or that no proof exists.
+    fn refl_note(&self, ctx: &Ctx, goal: &V) -> Option<String> {
+        let t = self.ev.quote_max(ctx.depth(), goal, SHOW_LIMIT)?;
+        let Term::Eq { ty, lhs, rhs, .. } = &*t else { return None };
+        if !auto::is_global(ty, BOOL) {
+            return None;
+        }
+        let want = if auto::is_global(rhs, BOOL_TRUE) { true } else { auto::is_global(rhs, BOOL_FALSE).then_some(false)? };
+        if auto::is_global(lhs, if want { BOOL_FALSE } else { BOOL_TRUE }) {
+            return Some(format!("this fact is false: the left side computes to `{}`; change the values or the statement", !want));
+        }
+        let (op, ..) = auto::binop(lhs)?;
+        if ![I64_EQ, I64_LT, I64_LE].contains(&op) {
+            return None;
+        }
+        let c = pretty(lhs, &ctx.names);
+        let test = if want {
+            format!("`if {c} with h {{ .. }} else {{ .. }}` (`h` in the first branch)")
+        } else {
+            format!("`if {c} with h {{ .. }} else {{ .. }}` (`h` in the `else` branch)")
+        };
+        Some(format!(
+            "hint: `refl` proves only what computes, and `{c}` depends on a value not known here; use a hypothesis from {test}, a ghost parameter or a loop invariant, or write `auto` to prove it from the facts in scope"
+        ))
+    }
+
+    /// After checking `t` against `goal` failed. When `t` is a `refl` and `goal` a false
+    /// comparison, shows the comparison before it computed: `written` is the type `goal`
+    /// is the value of, in `env`. Changes only the text of the diagnostic already reported.
+    pub fn show_false_fact(&mut self, ctx: &Ctx, t: &Term, goal: &V, env: &[V], written: &Term) {
+        let Term::Refl { span, .. } = t else { return };
+        let (Term::Eq { lhs, .. }, Val::Eq(_, value, _)) = (written, &**goal) else { return };
+        let Some((op, a, b)) = auto::binop(lhs) else { return };
+        if ![I64_EQ, I64_LT, I64_LE].contains(&op) {
+            return;
+        }
+        let Some(last) = self.diags.last().filter(|d| d.code == E_MISMATCH && d.span == *span) else { return };
+        if !last.notes.last().is_some_and(|n| n.starts_with("this fact is false")) {
+            return;
+        }
+        let unreduced = Rc::new(Val::Neu(Head::Global(op.into()), vec![self.ev.eval(env, a), self.ev.eval(env, b)]));
+        let note = format!(
+            "this fact is false: `{}` computes to `{}`; change the values or the statement",
+            self.show(ctx, &unreduced),
+            self.show(ctx, value)
+        );
+        if let Some(n) = self.diags.last_mut().and_then(|d| d.notes.last_mut()) {
+            *n = note;
+        }
+    }
+
+    /// The declared type of the first parameter of the function `head`.
+    fn first_param(&self, head: &Term) -> Option<TermRef> {
+        let Term::Global { name, .. } = head else { return None };
+        match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Fn(f) => f.params.first().map(|p| p.ty.clone()),
+            Decl::Extern(e) => e.params.first().map(|p| p.ty.clone()),
+            _ => None,
+        }
+    }
+
+    fn hole(&mut self, ctx: &Ctx, span: Span, goal: Option<&V>) {
+        let goal = match goal {
+            Some(g) => self.show(ctx, g),
+            None => "unknown (a hole in an inferred position)".to_string(),
+        };
+        let mut d = Diag::new(E_HOLE, span, "hole").note(format!("goal: {goal}"));
+        // Entry `l` is printed in the scope of the entries before it. The names are made
+        // distinct once and the scope grows as the loop goes, so a wide context costs
+        // time linear in its size.
+        let names = unique_names(&ctx.names);
+        let mut scope: Vec<String> = Vec::with_capacity(names.len());
+        for (l, name) in names.into_iter().enumerate() {
+            let ty = match self.ev.quote_max(l, &ctx.tys[l], SHOW_LIMIT) {
+                Some(t) => render_in(&t, &mut scope),
+                None => TOO_LARGE.to_string(),
+            };
+            d = d.note(format!("{}{name}: {ty}", mult_prefix(ctx.mults[l])));
+            scope.push(name);
+        }
+        self.diags.push(d);
+    }
+
+    fn is_proc(&self, name: &str) -> bool {
+        matches!(self.ev.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. }))
+    }
+
+    fn mentions_proc(&self, t: &Term) -> bool {
+        let mut found = false;
+        walk(t, 0, &mut |n, _| {
+            if let Term::Global { name, .. } = n {
+                found |= self.is_proc(name);
+            }
+        });
+        found
+    }
+
+    /// The elaborated multiplicity of a binder written with `m` whose type has sort
+    /// `sort`: a non-ghost binder of a linear type is `Linear`, every other non-ghost one
+    /// `Many` (whichever of the two the input says). `Ref` is accepted only where
+    /// `allow_ref` (a parameter of a function declaration) and only on a linear type.
+    pub fn binder_mult(&mut self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<Mult> {
+        match m {
+            Mult::Ghost => Ok(Mult::Ghost),
+            Mult::Ref if !allow_ref => self.err(
+                E_REF,
+                span,
+                "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration",
+            ),
+            Mult::Ref if sort != Sort::Own => self.err(E_REF, span, "a `ref` parameter must have a linear type"),
+            Mult::Ref => Ok(Mult::Ref),
+            Mult::Many | Mult::Linear => Ok(if sort == Sort::Own { Mult::Linear } else { Mult::Many }),
+        }
+    }
+
+    /// Whether `ty`, a type in context `ctx`, is linear: whether its own type is `Own`.
+    /// Only neutral types can be: a universe, `Own`, a function type and an equation live
+    /// in some `Type(n)`. The type of a neutral is computed from its head's type.
+    pub fn is_linear(&self, ctx: &Ctx, ty: &V) -> bool {
+        let Val::Neu(h, sp) = &**ty else { return false };
+        let mut t = match h {
+            Head::Var(l) => match ctx.tys.get(*l) {
+                Some(t) => t.clone(),
+                None => return false,
+            },
+            Head::Global(n) => match self.ev.g.get(n) {
+                Some(g) => g.ty.clone(),
+                None => return false,
+            },
+            Head::Match(m) => self.ev.inst(&m.motive, m.scrut.clone()),
+            Head::Elim(p) => self.ev.apply(&self.ev.apply(&p[3], p[2].clone()), p[4].clone()),
+            Head::Hole | Head::Bad | Head::Auto => return false,
+        };
+        for a in sp {
+            let next = match &*t {
+                Val::Pi(_, _, _, c) => self.ev.inst(c, a.clone()),
+                _ => return false,
+            };
+            t = next;
+        }
+        matches!(*t, Val::Own)
+    }
+
+    /// Checks that `t` is a type (in ghost mode) and returns it with its sort.
+    pub fn check_type(&mut self, ctx: &mut Ctx, t: &Term) -> R<(TermRef, Sort)> {
+        let (e, ty) = self.infer(ctx, t, Mode::Ghost, Pos::Other)?;
+        match &*ty {
+            Val::Type(n) => Ok((e, Sort::Type(*n))),
+            Val::Own => Ok((e, Sort::Own)),
+            v if is_hole(v) => Ok((e, Sort::Type(0))),
+            _ => {
+                let d = Diag::new(E_NOT_TYPE, t.span(), "expected a type")
+                    .note(format!("actual: {}", self.show(ctx, &ty)));
+                self.diags.push(d);
+                Err(())
+            }
+        }
+    }
+
+    /// The rules of section 9.8 on where `continue` and `break` may appear.
+    fn tail_ok(&mut self, t: &Term, pos: Pos) -> R<()> {
+        let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
+        if jump && pos != Pos::LoopTail {
+            return self.err(
+                E_LOOP_TAIL,
+                t.span(),
+                "`continue` and `break` may appear only in tail position of a loop body",
+            );
+        }
+        if pos == Pos::LoopTail && !jump && !matches!(t, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. }) {
+            return self.err(E_LOOP_TAIL, t.span(), "every tail position of a loop body must be `continue(..)` or `break(..)`");
+        }
+        Ok(())
+    }
+
+    pub fn infer(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        self.tail_ok(t, pos)?;
+        match t {
+            Term::Var { idx, span } => {
+                let d = ctx.depth();
+                let i = *idx as usize;
+                if i >= d {
+                    return self.err(
+                        E_UNBOUND,
+                        *span,
+                        format!("variable index {idx} is out of scope ({d} variables bound)"),
+                    );
+                }
+                let l = d - 1 - i;
+                if mode == Mode::Runtime && ctx.mults[l] == Mult::Ghost {
+                    let n = unique_names(&ctx.names)[l].clone();
+                    return self.err(E_GHOST_AT_RUNTIME, *span, format!("ghost variable `{n}` used at run time"));
+                }
+                Ok((Rc::new(t.clone()), ctx.tys[l].clone()))
+            }
+            Term::Global { .. } | Term::App { .. } => self.infer_spine(ctx, t, mode, pos),
+            Term::Type { level, span } => match level_succ(*level) {
+                Some(up) => Ok((Rc::new(t.clone()), Rc::new(Val::Type(up)))),
+                None => self.err(E_UNIVERSE_OVERFLOW, *span, "universe level too large"),
+            },
+            Term::Pi { mult, name, dom, cod, span } => {
+                let (de, i) = self.check_type(ctx, dom)?;
+                let m = self.binder_mult(*mult, i, false, *span)?;
+                let dv = self.eval(ctx, &de);
+                ctx.push_var(name.clone(), m, dv);
+                let r = self.check_type(ctx, cod);
+                ctx.pop(1);
+                let (ce, j) = r?;
+                let e = mk(Term::Pi { mult: m, name: name.clone(), dom: de, cod: ce, span: *span });
+                Ok((e, Rc::new(Val::Type(level(i).max(level(j))))))
+            }
+            Term::Lam { mult, name, dom, body, span } => {
+                let (de, sort) = self.check_type(ctx, dom)?;
+                let mult = &self.binder_mult(*mult, sort, false, *span)?;
+                let dv = self.eval(ctx, &de);
+                ctx.push_var(name.clone(), *mult, dv.clone());
+                self.lam_depth += 1;
+                let r = self.infer(ctx, body, mode, Pos::Other);
+                self.lam_depth -= 1;
+                let r = r.and_then(|(be, bt)| Ok((be, self.quote(ctx, &bt, *span)?)));
+                ctx.pop(1);
+                let (be, btt) = r?;
+                let e = mk(Term::Lam { mult: *mult, name: name.clone(), dom: de, body: be, span: *span });
+                let ty = Val::Pi(*mult, name.clone(), dv, Clo { env: self.ev.capture(&ctx.env), body: btt });
+                Ok((e, Rc::new(ty)))
+            }
+            Term::Let { .. } => self.let_(ctx, t, None, mode, pos),
+            Term::Int { .. } => Ok((Rc::new(t.clone()), vglobal(I64))),
+            Term::Eq { ty, lhs, rhs, span } => {
+                let (te, n) = self.check_type(ctx, ty)?;
+                let tv = self.eval(ctx, &te);
+                let le = self.check(ctx, lhs, &tv, Mode::Ghost, Pos::Other);
+                let re = self.check(ctx, rhs, &tv, Mode::Ghost, Pos::Other);
+                let e = mk(Term::Eq { ty: te, lhs: le?, rhs: re?, span: *span });
+                Ok((e, Rc::new(Val::Type(level(n)))))
+            }
+            Term::Refl { ty, val, span } => {
+                let (te, _) = self.check_type(ctx, ty)?;
+                let tv = self.eval(ctx, &te);
+                let ve = self.check(ctx, val, &tv, Mode::Ghost, Pos::Other)?;
+                let vv = self.eval(ctx, &ve);
+                let e = mk(Term::Refl { ty: te, val: ve, span: *span });
+                Ok((e, Rc::new(Val::Eq(tv, vv.clone(), vv))))
+            }
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
+                self.elim(ctx, [ty, lhs, rhs, motive, proof, base], *span, mode)
+            }
+            Term::Match { .. } => self.match_(ctx, t, None, mode, pos),
+            Term::Hole { span } => {
+                self.hole(ctx, *span, None);
+                Err(())
+            }
+            Term::Own { .. } => Ok((Rc::new(t.clone()), Rc::new(Val::Type(1)))),
+            Term::Str { span, .. } => {
+                let declared = self.ev.g.get(STR).is_some_and(|g| {
+                    g.checked
+                        && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Own)
+                });
+                if !declared {
+                    return self.err(
+                        E_STR_TYPE,
+                        *span,
+                        "a string literal needs `Str` declared as a builtin type with no parameters of sort Own",
+                    );
+                }
+                Ok((Rc::new(t.clone()), vglobal(STR)))
+            }
+            Term::Auto { span } => self.err(E_AUTO_GOAL, *span, "`auto` must be checked against a known goal"),
+            Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
+            Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
+        }
+    }
+
+    pub fn check(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        self.tail_ok(t, pos)?;
+        match t {
+            Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
+                let Val::Pi(pm, _, pdom, pclo) = &**goal else { return Err(()) };
+                let (de, sort) = self.check_type(ctx, dom)?;
+                let mult = &self.binder_mult(*mult, sort, false, *span)?;
+                // Ghost-ness must agree; the rest of a multiplicity follows from the domain.
+                if (*pm == Mult::Ghost) != (*mult == Mult::Ghost) {
+                    return self.err(E_MULT_MISMATCH, *span, "lambda binder multiplicity differs from the expected function type");
+                }
+                let dv = self.eval(ctx, &de);
+                if !self.conv(ctx, &dv, pdom) {
+                    return self.mismatch(ctx, dom.span(), pdom, &dv);
+                }
+                let bgoal = self.ev.inst(pclo, vvar(ctx.depth()));
+                ctx.push_var(name.clone(), *mult, dv);
+                self.lam_depth += 1;
+                let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
+                self.lam_depth -= 1;
+                ctx.pop(1);
+                Ok(mk(Term::Lam { mult: *mult, name: name.clone(), dom: de, body: r?, span: *span }))
+            }
+            Term::Let { .. } => self.let_(ctx, t, Some(goal), mode, pos).map(|(e, _)| e),
+            Term::Match { .. } => self.match_(ctx, t, Some(goal), mode, pos).map(|(e, _)| e),
+            Term::Hole { span } => {
+                self.hole(ctx, *span, Some(goal));
+                Ok(Rc::new(t.clone()))
+            }
+            Term::Auto { span } => self.auto(ctx, goal, *span),
+            Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
+            _ => {
+                let (e, ty) = self.infer(ctx, t, mode, pos)?;
+                if self.conv(ctx, &ty, goal) {
+                    Ok(e)
+                } else {
+                    let note = if matches!(t, Term::Refl { .. }) { self.refl_note(ctx, goal) } else { None };
+                    let r = self.mismatch(ctx, t.span(), goal, &ty);
+                    if let (Some(n), Some(d)) = (note, self.diags.last_mut()) {
+                        d.notes.push(n);
+                    }
+                    r
+                }
+            }
+        }
+    }
+
+    /// A global or an application, with the proc call rules of sections 5.1 and 5.7.
+    fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let (head, args) = spine(t);
+        let rec = match head {
+            Term::Global { name, .. } => self.rec.clone().filter(|r| r.name == *name),
+            _ => None,
+        };
+        if let Some(r) = &rec {
+            if args.len() < r.arity {
+                return self.err(
+                    E_DECREASES,
+                    t.span(),
+                    format!("`{}` may occur in its own body only as a call with all {} arguments", r.name, r.arity),
+                );
+            }
+        }
+        let mut rec_args = Vec::new();
+        let (mut fe, mut fty) = match head {
+            Term::Global { name, span } => {
+                let Some(g) = self.ev.g.get(name) else {
+                    return self.err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
+                };
+                if let Kind::Proc { arity } = g.kind {
+                    if mode == Mode::Ghost {
+                        return self.err(E_PROC_IN_GHOST, *span, format!("proc `{name}` used in ghost code"));
+                    }
+                    if !self.in_proc {
+                        return self.err(E_PROC_IN_FN, *span, format!("proc `{name}` used in the body of a fn"));
+                    }
+                    if self.lam_depth > 0 || pos != Pos::Stmt || args.len() != arity {
+                        return self.err(
+                            E_PROC_PLACEMENT,
+                            t.span(),
+                            format!("a call to proc `{name}` must be saturated and be the value of a let or the tail of a proc body"),
+                        );
+                    }
+                }
+                (Rc::new(head.clone()), g.ty.clone())
+            }
+            _ => self.infer(ctx, head, mode, Pos::Other)?,
+        };
+        // The function type before the last argument, and that argument's value.
+        let mut before: Option<(V, V)> = None;
+        for (arg, span) in args {
+            let ty = fty.clone();
+            match &*ty {
+                Val::Pi(m, _, dom, c) => {
+                    let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
+                    let ae = match self.check(ctx, arg, dom, am, Pos::Other) {
+                        Ok(ae) => ae,
+                        Err(()) => {
+                            match before.as_ref().map(|(f, v)| (&**f, v)) {
+                                Some((Val::Pi(_, _, _, c), v)) => {
+                                    if let Term::Pi { dom: written, .. } = &*c.body {
+                                        let mut env = c.env.clone();
+                                        env.push(v.clone());
+                                        self.show_false_fact(ctx, arg, dom, &env, written);
+                                    }
+                                }
+                                Some(_) => {}
+                                None => {
+                                    if let Some(written) = self.first_param(head) {
+                                        self.show_false_fact(ctx, arg, dom, &[], &written);
+                                    }
+                                }
+                            }
+                            return Err(());
+                        }
+                    };
+                    // A codomain that ignores the argument does not need its value; this
+                    // keeps long operator chains linear instead of quadratic.
+                    let needed = rec.as_ref().is_some_and(|r| rec_args.len() < r.arity);
+                    let av = if needed || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    if needed {
+                        rec_args.push(av.clone());
+                    }
+                    fty = self.ev.inst(c, av.clone());
+                    before = Some((ty.clone(), av));
+                    fe = mk(Term::App { fun: fe, arg: ae, span });
+                }
+                v if is_hole(v) => return Err(()),
+                _ => {
+                    let d = Diag::new(E_NOT_FUNCTION, span, "applying a term that is not a function")
+                        .note(format!("actual: {}", self.show(ctx, &ty)));
+                    self.diags.push(d);
+                    return Err(());
+                }
+            }
+        }
+        if let Some(r) = &rec {
+            self.decreases(ctx, r, &rec_args, t.span())?;
+        }
+        Ok((fe, fty))
+    }
+
+    fn let_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let Term::Let { mult, name, ty, val, body, span } = t else { return Err(()) };
+        if *mult == Mult::Ref {
+            return self.err(E_REF, *span, "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration");
+        }
+        let vmode = if *mult == Mult::Ghost { Mode::Ghost } else { mode };
+        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
+        let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        let (te, tv, ve, m) = match ty {
+            Some(ty) => {
+                let (te, sort) = self.check_type(ctx, ty)?;
+                let m = self.binder_mult(*mult, sort, false, *span)?;
+                let tv = self.eval(ctx, &te);
+                let ve = self.check(ctx, val, &tv, vmode, vpos);
+                if ve.is_err() {
+                    self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
+                }
+                let ve = ve?;
+                (te, tv, ve, m)
+            }
+            None => {
+                let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
+                let m = match *mult {
+                    Mult::Ghost => Mult::Ghost,
+                    _ if self.is_linear(ctx, &tv) => Mult::Linear,
+                    _ => Mult::Many,
+                };
+                (self.quote(ctx, &tv, *span)?, tv, ve, m)
+            }
+        };
+        // A let whose value calls a proc or runs a loop is opaque: its variable never
+        // unfolds, so two calls are never definitionally equal.
+        let opaque = self.mentions_proc(val) || has_loop(val);
+        let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
+        ctx.push(name.clone(), m, tv, vv, true);
+        let r = match goal {
+            Some(g) => self.check(ctx, body, g, mode, pos).map(|e| (e, g.clone())),
+            None => self.infer(ctx, body, mode, pos),
+        };
+        let r = r.and_then(|(be, bt)| {
+            if goal.is_none() && opaque && has_var(&*self.quote(ctx, &bt, *span)?, 0) {
+                return self.err(
+                    E_CANNOT_INFER,
+                    body.span(),
+                    format!("the type of this block depends on `{name}`, which is bound to a proc call"),
+                );
+            }
+            Ok((be, bt))
+        });
+        ctx.pop(1);
+        let (be, bt) = r?;
+        let e = mk(Term::Let { mult: m, name: name.clone(), ty: Some(te), val: ve, body: be, span: *span });
+        Ok((e, bt))
+    }
+
+    fn elim(&mut self, ctx: &mut Ctx, parts: [&TermRef; 6], span: Span, mode: Mode) -> R<(TermRef, V)> {
+        let [ty, lhs, rhs, motive, proof, base] = parts;
+        let (te, _) = self.check_type(ctx, ty)?;
+        let tv = self.eval(ctx, &te);
+        let le = self.check(ctx, lhs, &tv, Mode::Ghost, Pos::Other)?;
+        let lv = self.eval(ctx, &le);
+        let re = self.check(ctx, rhs, &tv, Mode::Ghost, Pos::Other)?;
+        let rv = self.eval(ctx, &re);
+        let (pe, pty) = self.infer(ctx, motive, Mode::Ghost, Pos::Other)?;
+        if !self.elim_motive_ok(ctx.depth(), &pty, &tv, &lv) {
+            let d = Diag::new(E_ELIM_MOTIVE, motive.span(), "Eq.elim motive must have type (y: A) -> Eq(A, a, y) -> Type(k) or Own")
+                .note(format!("actual: {}", self.show(ctx, &pty)));
+            self.diags.push(d);
+            return Err(());
+        }
+        let pv = self.eval(ctx, &pe);
+        let hty = Rc::new(Val::Eq(tv.clone(), lv.clone(), rv.clone()));
+        let he = self.check(ctx, proof, &hty, Mode::Ghost, Pos::Other)?;
+        let hv = self.eval(ctx, &he);
+        let refl = Rc::new(Val::Refl(tv, lv.clone()));
+        let dgoal = self.ev.apply(&self.ev.apply(&pv, lv), refl);
+        let de = self.check(ctx, base, &dgoal, mode, Pos::Other)?;
+        let rty = self.ev.apply(&self.ev.apply(&pv, rv), hv);
+        let e = mk(Term::EqElim { ty: te, lhs: le, rhs: re, motive: pe, proof: he, base: de, span });
+        Ok((e, rty))
+    }
+
+    fn elim_motive_ok(&self, d: usize, pty: &V, a: &V, x: &V) -> bool {
+        let Val::Pi(_, _, d1, c1) = &**pty else { return false };
+        if !self.ev.conv(d, d1, a) {
+            return false;
+        }
+        let y = vvar(d);
+        let inner = self.ev.inst(c1, y.clone());
+        let Val::Pi(_, _, d2, c2) = &*inner else { return false };
+        let eq = Rc::new(Val::Eq(a.clone(), x.clone(), y));
+        if !self.ev.conv(d + 1, d2, &eq) {
+            return false;
+        }
+        // The motive may also land in `Own`, so a linear value can be transported along
+        // an equation (section 9.5 lists the base of an `Eq.elim` as consuming).
+        matches!(&*self.ev.inst(c2, vvar(d + 1)), Val::Type(_) | Val::Own)
+    }
+
+    fn match_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let Term::Match { scrut, eq_name, motive, arms, span, .. } = t else { return Err(()) };
+        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Other)?;
+        let g = self.ev.g;
+        let data = match &*sty {
+            Val::Neu(Head::Global(n), sp) => match g.get(n) {
+                Some(gl) => match (&gl.kind, data_decl(gl)) {
+                    (Kind::Data { params }, Some(dd)) if sp.len() == *params => Some((n, dd, sp)),
+                    _ => None,
+                },
+                None => None,
+            },
+            _ => None,
+        };
+        let Some((dname, ddecl, dargs)) = data else {
+            if is_hole(&sty) {
+                return Err(());
+            }
+            let d = Diag::new(E_NOT_DATA, scrut.span(), "the scrutinee of a match must have a data type")
+                .note(format!("actual: {}", self.show(ctx, &sty)));
+            self.diags.push(d);
+            return Err(());
+        };
+        let d = ctx.depth();
+        let sv = self.eval(ctx, &se);
+
+        // Coverage.
+        let mut ok = true;
+        let mut seen = vec![false; ddecl.ctors.len()];
+        let mut chosen: Vec<Option<usize>> = vec![None; arms.len()];
+        for (ai, arm) in arms.iter().enumerate() {
+            let Some(ci) = ddecl.ctors.iter().position(|c| c.name == arm.ctor) else {
+                ok = false;
+                self.diags.push(Diag::new(
+                    E_UNKNOWN_CTOR,
+                    arm.span,
+                    format!("`{}` is not a constructor of `{dname}`", arm.ctor),
+                ));
+                continue;
+            };
+            if seen[ci] {
+                ok = false;
+                self.diags.push(Diag::new(E_DUPLICATE_ARM, arm.span, format!("duplicate arm for `{}`", arm.ctor)));
+                continue;
+            }
+            seen[ci] = true;
+            let want = ddecl.ctors[ci].fields.len();
+            if arm.binders.len() != want {
+                ok = false;
+                self.diags.push(Diag::new(
+                    E_ARM_ARITY,
+                    arm.span,
+                    format!("constructor `{}` has {want} fields but the arm binds {}", arm.ctor, arm.binders.len()),
+                ));
+                continue;
+            }
+            chosen[ai] = Some(ci);
+        }
+        for (ci, c) in ddecl.ctors.iter().enumerate() {
+            if !seen[ci] {
+                ok = false;
+                self.diags.push(Diag::new(E_MISSING_ARM, *span, format!("missing arm for `{}`", c.name)));
+            }
+        }
+
+        let borrowed = match &**scrut {
+            Term::Var { idx, .. } => (*idx as usize) < d && ctx.mults[d - 1 - *idx as usize] == Mult::Ref,
+            _ => false,
+        };
+        let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed };
+        let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
+        // Arms already checked while finding the motive, by index in `arms`.
+        let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
+
+        // The motive (section 5.5).
+        let (mname, mbody) = if let Some(m) = motive {
+            ctx.push_var(m.name.clone(), Mult::Ghost, sty.clone());
+            let r = self.check_type(ctx, &m.body);
+            ctx.pop(1);
+            (m.name.clone(), r?.0)
+        } else if let Some(g) = goal {
+            let gt = self.quote(ctx, g, *span)?;
+            let var_lvl = match &**scrut {
+                Term::Var { idx, .. } if (*idx as usize) < d && !ctx.lets[d - 1 - *idx as usize] => {
+                    Some(d - 1 - *idx as usize)
+                }
+                _ => None,
+            };
+            match var_lvl {
+                Some(lvl) if !has_hole(&gt) => {
+                    let body = abstract_level(&gt, d, lvl);
+                    let before = self.diags.len();
+                    let zname = ctx.names[lvl].clone();
+                    ctx.push_var(zname.clone(), Mult::Ghost, sty.clone());
+                    let r = self.check_type(ctx, &body);
+                    ctx.pop(1);
+                    match r {
+                        Ok((e, _)) => (zname, e),
+                        Err(()) => {
+                            self.diags.truncate(before);
+                            let n = unique_names(&ctx.names)[lvl].clone();
+                            let diag = Diag::new(
+                                E_CANNOT_GENERALISE,
+                                *span,
+                                format!("cannot generalise the goal over `{n}` because other hypotheses mention it; add `returns`"),
+                            )
+                            .note(format!("goal: {}", self.show(ctx, g)));
+                            self.diags.push(diag);
+                            return Err(());
+                        }
+                    }
+                }
+                _ => (Name::from("_"), shift(&gt, 1)),
+            }
+        } else {
+            // Inference: the type of the first arm, in constructor order, becomes a constant
+            // motive, exactly as if the source had said `returns T`.
+            if !ok {
+                return Err(());
+            }
+            let first = (0..ddecl.ctors.len()).find_map(|ci| chosen.iter().position(|c| *c == Some(ci)).map(|ai| (ai, ci)));
+            let Some((ai, ci)) = first else {
+                return self.err(E_CANNOT_INFER, *span, "cannot infer the type of a match with no arms; add `returns`");
+            };
+            let (arm_e, ty) = self.infer_arm(ctx, &info, ci, &arms[ai], mode, apos)?;
+            let body = shift(&ty, 1);
+            ctx.push_var(Name::from("_"), Mult::Ghost, sty.clone());
+            let r = self.check_type(ctx, &body);
+            ctx.pop(1);
+            let Ok((body, _)) = r else {
+                return self.err(E_CANNOT_INFER, arms[ai].span, "the type of this arm is not a type of the match");
+            };
+            done[ai] = Some(arm_e);
+            (Name::from("_"), body)
+        };
+        let mclo = Clo { env: self.ev.capture(&ctx.env), body: mbody.clone() };
+
+        let mut out_arms = Vec::new();
+        for (ai, arm) in arms.iter().enumerate() {
+            let Some(ci) = chosen[ai] else { continue };
+            if let Some(a) = done[ai].take() {
+                out_arms.push(a);
+                continue;
+            }
+            match self.arm(ctx, &info, &mclo, ci, arm, mode, apos) {
+                Ok(a) => out_arms.push(a),
+                Err(()) => ok = false,
+            }
+        }
+        let rty = self.ev.inst(&mclo, sv.clone());
+        if let (Some(g), Some(_)) = (goal, motive) {
+            if ok && !self.conv(ctx, &rty, g) {
+                return self.mismatch(ctx, *span, g, &rty);
+            }
+        }
+        if !ok {
+            return Err(());
+        }
+        let st = self.quote(ctx, &sty, *span)?;
+        let e = mk(Term::Match {
+            scrut: se,
+            scrut_ty: Some(st),
+            eq_name: eq_name.clone(),
+            motive: Some(Motive { name: mname, body: mbody }),
+            arms: out_arms,
+            span: *span,
+        });
+        Ok((e, goal.cloned().unwrap_or(rty)))
+    }
+
+    /// Binds the fields of constructor `ci` (and the `with` equation) for an arm and
+    /// returns the constructor applied to them, with the multiplicity of each field binder:
+    /// the field's own, except that a linear field of a borrowed scrutinee is `Ref`.
+    fn open_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm) -> (V, Vec<Mult>) {
+        let ctor = &m.decl.ctors[ci];
+        let mut fenv: Vec<V> = m.args.to_vec();
+        let mut mults = Vec::new();
+        for (f, x) in ctor.fields.iter().zip(&arm.binders) {
+            let fty = self.ev.eval(&fenv, &f.ty);
+            // Linearity is recomputed from the field's type rather than read from the
+            // stored declaration, so it cannot disagree with the type.
+            let mult = match f.mult {
+                Mult::Ghost => Mult::Ghost,
+                _ if self.is_linear(ctx, &fty) => {
+                    if m.borrowed {
+                        Mult::Ref
+                    } else {
+                        Mult::Linear
+                    }
+                }
+                _ => Mult::Many,
+            };
+            let v = vvar(ctx.depth());
+            ctx.push_var(x.clone(), mult, fty);
+            fenv.push(v);
+            mults.push(mult);
+        }
+        let cname: Name = format!("{}.{}", m.data, ctor.name).into();
+        let cval = Rc::new(Val::Neu(Head::Global(cname), fenv));
+        if let Some(h) = m.eq_name {
+            let eq = Val::Eq(m.scrut_ty.clone(), m.scrut.clone(), cval.clone());
+            ctx.push_var(h.clone(), Mult::Ghost, Rc::new(eq));
+        }
+        (cval, mults)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, motive: &Clo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<Arm> {
+        let base = ctx.depth();
+        let (cval, mults) = self.open_arm(ctx, m, ci, arm);
+        let cgoal = self.ev.inst(motive, cval);
+        let r = self.check(ctx, &arm.body, &cgoal, mode, pos);
+        ctx.pop(ctx.depth() - base);
+        Ok(Arm { ctor: arm.ctor.clone(), binders: arm.binders.clone(), mults, body: r?, span: arm.span })
+    }
+
+    /// Infers the type of an arm. Succeeds only when that type does not mention the arm's
+    /// own binders, and returns it strengthened to the context of the match.
+    fn infer_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<(Arm, TermRef)> {
+        let base = ctx.depth();
+        let (_, mults) = self.open_arm(ctx, m, ci, arm);
+        let k = ctx.depth() - base;
+        let r = self.infer(ctx, &arm.body, mode, pos);
+        let r = r.and_then(|(e, ty)| Ok((e, self.quote(ctx, &ty, arm.body.span())?)));
+        ctx.pop(k);
+        let (e, ty) = r?;
+        if (0..k).any(|i| has_var(&ty, u32::try_from(i).unwrap_or(u32::MAX))) {
+            return self.err(
+                E_CANNOT_INFER,
+                arm.span,
+                "the type of this arm depends on its own binders, so the match type cannot be inferred; add `returns`",
+            );
+        }
+        let k32 = u32::try_from(k).unwrap_or(u32::MAX);
+        let strengthened = map_free(&ty, 0, &|j| j.saturating_sub(k32));
+        let arm = Arm { ctor: arm.ctor.clone(), binders: arm.binders.clone(), mults, body: e, span: arm.span };
+        Ok((arm, strengthened))
+    }
+    /// `loop (vars) -> R { body }` (section 9.8).
+    fn loop_(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let Term::Loop { vars, ret, body, span } = t else { return Err(()) };
+        if !self.in_proc || mode != Mode::Runtime || pos != Pos::Stmt || self.lam_depth > 0 {
+            return self.err(
+                E_LOOP_PLACEMENT,
+                *span,
+                "a loop may appear only in a proc body, at run time, as the value of a let or the tail of the body",
+            );
+        }
+        // `R` is in the scope outside the loop, so it cannot mention the loop variables.
+        let (re, _) = self.check_type(ctx, ret)?;
+        let rv = self.eval(ctx, &re);
+        // The variables are bound in `inner`; each initial value is checked outside the
+        // loop against its variable's type with the earlier variables replaced by the
+        // earlier initial values (`init_env`).
+        let mut inner = ctx.clone();
+        let mut init_env = self.ev.capture(&ctx.env);
+        let mut out = Vec::new();
+        let mut tys = Vec::new();
+        let mut mults = Vec::new();
+        for v in vars {
+            let (te, sort) = self.check_type(&mut inner, &v.ty)?;
+            let m = self.binder_mult(v.mult, sort, false, v.span)?;
+            let goal = self.ev.eval(&init_env, &te);
+            let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
+            let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
+            if ie.is_err() {
+                self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
+            }
+            let ie = ie?;
+            init_env.push(self.eval(ctx, &ie));
+            let tv = self.eval(&inner, &te);
+            inner.push_var(v.name.clone(), m, tv);
+            tys.push(te.clone());
+            mults.push(m);
+            out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
+        }
+        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, ret: rv.clone() };
+        self.loops.push(Rc::new(frame));
+        let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
+        self.loops.pop();
+        let be = r?;
+        Ok((mk(Term::Loop { vars: out, ret: re, body: be, span: *span }), rv))
+    }
+
+    /// `continue(args)` or `break(value)` in a tail position of the innermost loop. A jump
+    /// never returns to its position, so it has whatever type that position expects.
+    fn jump(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode) -> R<(TermRef, V)> {
+        let Some(frame) = self.loops.last().cloned() else {
+            return self.err(E_LOOP_TAIL, t.span(), "`continue` and `break` may appear only inside a loop body");
+        };
+        let ty = goal.cloned().unwrap_or_else(|| frame.ret.clone());
+        match t {
+            Term::Continue { args, span } => {
+                if args.len() != frame.tys.len() {
+                    return self.err(
+                        E_CONTINUE_ARITY,
+                        *span,
+                        format!("`continue` has {} arguments but the loop has {} variables", args.len(), frame.tys.len()),
+                    );
+                }
+                let mut env = self.ev.capture(&frame.outer_env);
+                let mut out = Vec::new();
+                for ((a, te), m) in args.iter().zip(&frame.tys).zip(&frame.mults) {
+                    let g = self.ev.eval(&env, te);
+                    let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
+                    let ae = self.check(ctx, a, &g, amode, Pos::Other);
+                    if ae.is_err() {
+                        self.show_false_fact(ctx, a, &g, &env, te);
+                    }
+                    let ae = ae?;
+                    env.push(self.eval(ctx, &ae));
+                    out.push(ae);
+                }
+                Ok((mk(Term::Continue { args: out, span: *span }), ty))
+            }
+            Term::Break { value, span } => {
+                let ve = self.check(ctx, value, &ty, mode, Pos::Other)?;
+                Ok((mk(Term::Break { value: ve, span: *span }), ty))
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// The facts among the types of the variables in scope, each with the level of its
+    /// variable, all in normal form in the full context.
+    fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<(Fact, usize)> {
+        let d = ctx.depth();
+        let mut out = Vec::new();
+        for (l, ty) in ctx.tys.iter().enumerate() {
+            // Only an equation can be a fact; skip everything else without quoting it.
+            if !matches!(**ty, Val::Eq(..)) {
+                continue;
+            }
+            let Some(t) = self.ev.quote(d, ty) else { continue };
+            if let Some(f) = auto::fact(&t, atoms) {
+                out.push((f, l));
+            }
+        }
+        out
+    }
+
+    fn fact_notes(&self, ctx: &Ctx, mut d: Diag, hyps: &[(Fact, usize)]) -> Diag {
+        let names = unique_names(&ctx.names);
+        for (_, l) in hyps {
+            d = d.note(format!("fact: {}: {}", names[*l], self.show(ctx, &ctx.tys[*l])));
+        }
+        d
+    }
+
+    /// `auto` against `goal` (section 9.9).
+    fn auto(&mut self, ctx: &Ctx, goal: &V, span: Span) -> R<TermRef> {
+        let e = mk(Term::Auto { span });
+        if is_hole(goal) {
+            return Ok(e);
+        }
+        let gt = self.quote(ctx, goal, span)?;
+        let mut atoms = Atoms::default();
+        let Some(gf) = auto::fact(&gt, &mut atoms) else {
+            // A goal of type `Eq(Bool, ..)` or `Eq(i64, ..)` whose two sides are already
+            // equal is proved by `refl`. This is the case of every fact about literals,
+            // such as `0 <= 4`, whose normal form is `Eq(Bool, true, true)` and so is not
+            // a comparison the solver can read. The elaborated term is that `refl`,
+            // checked by the rule for `refl`; the solver is not involved.
+            let arith = matches!(&*gt, Term::Eq { ty, .. } if auto::is_global(ty, BOOL) || auto::is_global(ty, I64));
+            if let (true, Val::Eq(a, x, y)) = (arith, &**goal) {
+                if self.conv(ctx, x, y) {
+                    let ty = self.quote(ctx, a, span)?;
+                    let val = self.quote(ctx, x, span)?;
+                    return Ok(mk(Term::Refl { ty, val, span }));
+                }
+            }
+            let d = Diag::new(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact")
+                .note(format!("goal: {}", self.show(ctx, goal)));
+            self.diags.push(d);
+            return Err(());
+        };
+        let hyps = self.hypotheses(ctx, &mut atoms);
+        let facts: Vec<Fact> = hyps.iter().map(|(f, _)| f.clone()).collect();
+        if auto::prove(&facts, &gf) {
+            return Ok(e);
+        }
+        let d = Diag::new(E_AUTO_UNPROVED, span, "the arithmetic solver could not prove the goal of `auto`")
+            .note(format!("goal: {}", self.show(ctx, goal)));
+        let d = self.fact_notes(ctx, d, &hyps);
+        self.diags.push(d);
+        Err(())
+    }
+
+    /// At a recursive call of a function with a `decreases` measure `m`, proves
+    /// `m' < m` and `0 <= m'` from the facts in scope, where `m'` is the measure at the
+    /// call's arguments `args` (section 9.9).
+    fn decreases(&mut self, ctx: &Ctx, rec: &RecInfo, args: &[V], span: Span) -> R<()> {
+        let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == rec.arity) else {
+            return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");
+        };
+        let now = self.ev.eval(params, &rec.measure);
+        let next = self.ev.eval(args, &rec.measure);
+        let mut atoms = Atoms::default();
+        let d = ctx.depth();
+        let (Some(nt), Some(mt)) = (self.ev.quote(d, &next), self.ev.quote(d, &now)) else {
+            return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
+        };
+        let exprs = (auto::expr(&nt, &mut atoms), auto::expr(&mt, &mut atoms));
+        let hyps = self.hypotheses(ctx, &mut atoms);
+        let facts: Vec<Fact> = hyps.iter().map(|(f, _)| f.clone()).collect();
+        let proved = match exprs {
+            (Some(a), Some(b)) => {
+                let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
+                let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
+                auto::prove(&facts, &lt) && auto::prove(&facts, &nonneg)
+            }
+            _ => false,
+        };
+        if proved {
+            return Ok(());
+        }
+        // The goals are shown without computing them, so that literals stay visible.
+        let cmp = |op: &str, a: V, b: V| Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
+        let lt = cmp(I64_LT, next.clone(), now);
+        let nonneg = cmp(I64_LE, Rc::new(Val::Int(0)), next);
+        let d = Diag::new(
+            E_DECREASES_UNPROVED,
+            span,
+            format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name),
+        )
+        .note(format!("goal: {}", self.show(ctx, &lt)))
+        .note(format!("goal: {}", self.show(ctx, &nonneg)));
+        let d = self.fact_notes(ctx, d, &hyps);
+        self.diags.push(d);
+        Err(())
+    }
+}

@@ -1,0 +1,98 @@
+// An interpreter for a small register bytecode, running about 100 million instructions.
+// The machine has 16 registers and stops when it runs off the end of the program. Every
+// instruction carries the proofs that its registers and its jump target exist, so the
+// interpreter checks nothing.
+
+type Insn {
+  ldi(a: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true)),
+  add(a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost c1: Eq(Bool, 0 <= c, true), ghost c2: Eq(Bool, c < 16, true)),
+  sub(a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost c1: Eq(Bool, 0 <= c, true), ghost c2: Eq(Bool, c < 16, true)),
+  addi(a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true)),
+  modi(a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost nz: Eq(Bool, imm == 0, false)),
+  jlt(a: i64, b: i64, to: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost t1: Eq(Bool, 0 <= to, true)),
+  out(a: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true)),
+}
+
+proc put(p: Array(Insn, 24), i: i64, insn: Insn, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < 24, true)) -> Array(Insn, 24) {
+  Array.set(Insn, 24, p, i, insn, lo, hi)
+}
+
+// The program:
+//   for i in 0..1000 {
+//     for j in 0..10000 {
+//       x = x + 7919; if x >= 65521 { x = x - 65521 }
+//       sum = sum + x; if x - j >= 10000 { count = count + 1 }; sum = sum + j
+//     }
+//     sum = sum mod 1000003
+//   }
+//   print sum, count, x
+proc program() -> Array(Insn, 24) {
+  let p = Array.new(Insn, 24, Insn.ldi(0, 0, auto, auto), refl(Bool, true));
+  let p1 = put(p, 1, Insn.ldi(1, 1000, auto, auto), auto, auto);
+  let p2 = put(p1, 2, Insn.ldi(3, 10000, auto, auto), auto, auto);
+  let p3 = put(p2, 3, Insn.ldi(4, 1, auto, auto), auto, auto);
+  let p4 = put(p3, 4, Insn.ldi(5, 0, auto, auto), auto, auto);
+  let p5 = put(p4, 5, Insn.ldi(7, 0, auto, auto), auto, auto);
+  let p6 = put(p5, 6, Insn.ldi(6, 65521, auto, auto), auto, auto);
+  let p7 = put(p6, 7, Insn.ldi(2, 0, auto, auto), auto, auto);
+  let p8 = put(p7, 8, Insn.addi(4, 4, 7919, auto, auto, auto, auto), auto, auto);
+  let p9 = put(p8, 9, Insn.jlt(4, 6, 11, auto, auto, auto, auto, auto), auto, auto);
+  let p10 = put(p9, 10, Insn.sub(4, 4, 6, auto, auto, auto, auto, auto, auto), auto, auto);
+  let p11 = put(p10, 11, Insn.add(5, 5, 4, auto, auto, auto, auto, auto, auto), auto, auto);
+  let p12 = put(p11, 12, Insn.sub(8, 4, 2, auto, auto, auto, auto, auto, auto), auto, auto);
+  let p13 = put(p12, 13, Insn.jlt(8, 3, 15, auto, auto, auto, auto, auto), auto, auto);
+  let p14 = put(p13, 14, Insn.addi(7, 7, 1, auto, auto, auto, auto), auto, auto);
+  let p15 = put(p14, 15, Insn.add(5, 5, 2, auto, auto, auto, auto, auto, auto), auto, auto);
+  let p16 = put(p15, 16, Insn.addi(2, 2, 1, auto, auto, auto, auto), auto, auto);
+  let p17 = put(p16, 17, Insn.jlt(2, 3, 8, auto, auto, auto, auto, auto), auto, auto);
+  let p18 = put(p17, 18, Insn.modi(5, 5, 1000003, auto, auto, auto, auto, refl(Bool, false)), auto, auto);
+  let p19 = put(p18, 19, Insn.addi(0, 0, 1, auto, auto, auto, auto), auto, auto);
+  let p20 = put(p19, 20, Insn.jlt(0, 1, 7, auto, auto, auto, auto, auto), auto, auto);
+  let p21 = put(p20, 21, Insn.out(5, auto, auto), auto, auto);
+  let p22 = put(p21, 22, Insn.out(7, auto, auto), auto, auto);
+  put(p22, 23, Insn.out(4, auto, auto), auto, auto)
+}
+
+proc run(ref code: Array(Insn, 24)) -> Unit {
+  loop (
+    pc: i64 = 0, ghost lo: Eq(Bool, 0 <= pc, true) = refl(Bool, true),
+    r: Array(i64, 16) = Array.new(i64, 16, 0, refl(Bool, true)),
+  ) -> Unit {
+    if pc < 24 with hi {
+      match Array.get(Insn, 24, code, pc, lo, hi) {
+        ldi(a, imm, a1, a2) => continue(pc + 1, auto, Array.set(i64, 16, r, a, imm, a1, a2)),
+        add(a, b, c, a1, a2, b1, b2, c1, c2) => {
+          let v = Array.get(i64, 16, r, b, b1, b2) + Array.get(i64, 16, r, c, c1, c2);
+          continue(pc + 1, auto, Array.set(i64, 16, r, a, v, a1, a2))
+        },
+        sub(a, b, c, a1, a2, b1, b2, c1, c2) => {
+          let v = Array.get(i64, 16, r, b, b1, b2) - Array.get(i64, 16, r, c, c1, c2);
+          continue(pc + 1, auto, Array.set(i64, 16, r, a, v, a1, a2))
+        },
+        addi(a, b, imm, a1, a2, b1, b2) => {
+          let v = Array.get(i64, 16, r, b, b1, b2) + imm;
+          continue(pc + 1, auto, Array.set(i64, 16, r, a, v, a1, a2))
+        },
+        modi(a, b, imm, a1, a2, b1, b2, nz) => {
+          let v = i64.rem(Array.get(i64, 16, r, b, b1, b2), imm, nz);
+          continue(pc + 1, auto, Array.set(i64, 16, r, a, v, a1, a2))
+        },
+        jlt(a, b, to, a1, a2, b1, b2, t1) =>
+          if Array.get(i64, 16, r, a, a1, a2) < Array.get(i64, 16, r, b, b1, b2) { continue(to, t1, r) } else { continue(pc + 1, auto, r) },
+        out(a, a1, a2) => {
+          io.print_i64(Array.get(i64, 16, r, a, a1, a2));
+          continue(pc + 1, auto, r)
+        },
+      }
+    } else {
+      break(Array.drop(i64, 16, r))
+    }
+  }
+}
+
+proc main() -> i64 {
+  let code = program();
+  run(code);
+  Array.drop(Insn, 24, code);
+  0
+}

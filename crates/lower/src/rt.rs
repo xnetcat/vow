@@ -1,0 +1,1994 @@
+//! The runtime library: an allocator, byte helpers, strings, and the per-type helpers
+//! that move flattened values in and out of memory. Every function is an ordinary IR
+//! [`Func`] built here, and only the ones a program uses are added to it (see
+//! [`FnTable`]), so a program that allocates nothing has no memory.
+//!
+//! # Memory map
+//!
+//! Every slot is an `i64`, little endian, at a fixed address, and 0 at first:
+//!
+//! | Address | Content |
+//! |---|---|
+//! | 0 | unused: no block or pointer is ever 0 |
+//! | [`HEAP_TOP`] (8) | the end of the bump region; 0 until the first allocation, then at least [`HEAP_START`] |
+//! | [`LIVE_BLOCKS`] (16) | the number of blocks allocated and not freed |
+//! | [`LIVE_BYTES`] (24) | their total size in bytes, headers included |
+//! | [`HIGH_GROUP`] (32) | the address of a group counter above which every counter is 0 |
+//! | [`FREE_BYTES`] (40) | the total size of the free blocks |
+//! | [`USED_END`] (48) | the highest heap top that has been lowered since; memory from the higher of this and the top on is untouched, and so still 0 |
+//! | [`EMPTY_STR`] (64, 72) | the empty string: a string block of length and capacity 0 that is never allocated, written or freed |
+//! | [`GROUP_BASE`] (80) + 8 g | how many size classes of group g have a free block, for g in 0..39; group g is the classes 8 g to 8 g + 7 |
+//! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
+//! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
+//! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
+//!
+//! # Blocks
+//!
+//! A block starts with an 8-byte header; the address handed out is the one after it. A
+//! block's size is a multiple of 16, at least [`MIN_BLOCK`] (32), header included; a
+//! request for `n` bytes takes `max(32, round_up(n + 8, 16))` bytes, and sometimes 16 more.
+//! With `s` the size, the header is
+//!
+//! - `s` when the block is in use and so is the one before it (or it is the first),
+//! - `s + PREV_FREE` when the block is in use and the one before it is free,
+//! - `s + FREE` when the block is free.
+//!
+//! A free block of size `s` at `b` also holds, at `b + 8`, the next free block of its
+//! class or 0; at `b + 16`, the address of the word that points to `b` (the class's slot,
+//! or offset 8 of the previous free block of the class); and at `b + s - 8`, `s` again, so
+//! that the block after it can find its start.
+//!
+//! Two invariants hold between operations: **no two adjacent blocks are both free**, and
+//! **the last block before the heap top is in use** (so an empty heap ends at
+//! [`HEAP_START`]). `rt.release` keeps them by merging a block with a free neighbour on
+//! either side, and by lowering the top when the result ends there.
+//!
+//! # Quick lists
+//!
+//! `rt.free` does not make a block below [`SMALL_LIMIT`] free: it puts it in front of the
+//! quick list for its exact size, still marked as in use, with the link to the next in its
+//! first word. `rt.alloc` takes the first block of the list for its size. Both are a few
+//! instructions that the optimiser copies to the place of the call, and need no neighbour.
+//!
+//! `rt.flush` releases every block of the quick lists. It runs when a request would raise
+//! the heap top although the quick lists hold something (for a small request: more than
+//! [`QUICK_LIMIT`] bytes); the request is then tried again. Besides looking at the 62 lists,
+//! it takes time for each block it releases, which one `rt.free` put there since the flush
+//! before; so all operations together take time proportional to their number.
+//!
+//! # Size classes
+//!
+//! Sizes below [`SMALL_LIMIT`] (1024) have one class each, `c = s / 16`. From there each
+//! doubling is divided into eight classes, so the sizes of a class differ by less than an
+//! eighth: class `64 + 8 k + j` holds `(8 + j) 128 2^k <= s < (9 + j) 128 2^k`, and the last
+//! class everything above. The lists are last in, first out.
+//!
+//! An allocation that no quick list serves takes, in this order: a block of its own class
+//! (for a large size, the first that fits among the first [`FIT_TRIES`]), the first block of
+//! the next class that has one (which always fits), or new bytes at the heap top. A free
+//! block that is larger by at least 32 bytes is split: the request gets the *end* of it, so
+//! that what remains stays in place, in its list if its class is the same. Apart from the
+//! flushes, both operations take a number of steps bounded by a constant (at most
+//! [`FIT_TRIES`] blocks and 60 table words are examined; finding the class takes one step
+//! per doubling above 1024 bytes).
+//!
+//! # Heap size
+//!
+//! The top rises, for a block of `r` bytes, only when every free block is smaller than
+//! `r`, or in the class of `r` and so smaller than `9/8 r`; and when the quick lists are
+//! empty, or `r` is small and they hold at most [`QUICK_LIMIT`] bytes. Every free block is
+//! followed by a block that is live or in a quick list. Therefore, if a program never has
+//! more than `B` live blocks taking `M` bytes in total, and no block is larger than `R`
+//! bytes, the heap never takes more than `M + 9/8 B R` bytes, or 540 KB more than that
+//! (`QUICK_LIMIT` and one small free block for each of the at most `QUICK_LIMIT / 32` blocks
+//! in the quick lists), for however long it runs. (For ordinary programs it stays within a
+//! small multiple of `M`; that is measured, not proved.) A string that grows is copied to a
+//! new block, never extended in place at the heap top: that would raise the top although a
+//! free block fits, and a program that repeats it would grow without bound.
+//!
+//! The memory itself grows by at least [`GROW_MIN`] bytes at a time and never shrinks. A
+//! block over [`MAX_REQUEST`] bytes, or a failed growth, ends the program with status 134
+//! (`MemGrow`'s own failure, or an explicit `Abort(134)`).
+//!
+//! # New arrays and buffers
+//!
+//! `Array.new` and `Bytes.new` fill with `Fill64`. When the fill is 0, they leave out the part
+//! of the block that is untouched (see [`USED_END`]): nothing but the header of a block is
+//! ever written there before the program gets it.
+//!
+//! # Value layouts
+//!
+//! - A flattened value takes `slots(ty)` 8-byte slots: `I64` and `Bool` (0 or 1) one, `Unit`
+//!   none, `Data(t)` a tag slot (the constructor number) followed by the fields of the
+//!   constructor, each flattened in order, padded to its widest constructor. A type with
+//!   one constructor has no tag slot, so a record takes the space of its fields. (Only in
+//!   memory: in the backend every `Data` value has a tag.)
+//! - `Array(T, n)`: a pointer to a block `[n][element 0]...[element n-1]`, each element
+//!   flattened (`slots(T)` slots), except that an element of `Array(Bool, n)` is one byte,
+//!   0 or 1 (see [`stride`]).
+//! - `Str`: a pointer to a block `[len][cap][bytes...]`, where `cap >= len` is the number
+//!   of bytes the block can hold. The bytes start at offset 16. The empty string may also be
+//!   the address [`EMPTY_STR`], which `Str.drop` does not free.
+//! - `Bytes(n)`: a string block of length `n`, so that `Bytes.to_str` and `Str.to_bytes`
+//!   change nothing at run time.
+//! - A recursive field of a linear data type: a pointer to a block holding one flattened
+//!   value of the type.
+//!
+//! The space for the bytes of a string and for the elements of an array is a multiple of 8
+//! (a block is a multiple of 16, less 8 for its header and 8 or 16 for the words before
+//! them), so filling packed bytes a word at a time stays inside the block ([`round_up8`]).
+//! Strings are copied and compared by words, too. What lies after the last byte is
+//! unspecified: it may be copied, but no result depends on it.
+
+use std::collections::HashMap;
+
+use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeDef, TypeId};
+
+pub const HEAP_TOP: i64 = 8;
+pub const LIVE_BLOCKS: i64 = 16;
+pub const LIVE_BYTES: i64 = 24;
+pub const HIGH_GROUP: i64 = 32;
+pub const FREE_BYTES: i64 = 40;
+pub const USED_END: i64 = 48;
+pub const EMPTY_STR: i64 = 64;
+pub const GROUP_BASE: i64 = 80;
+pub const CLASS_BASE: i64 = GROUP_BASE + CLASSES;
+pub const QUICK_BASE: i64 = CLASS_BASE + 8 * CLASSES;
+pub const HEAP_START: i64 = 3456;
+/// The number of size classes: 64 exact ones (the first two unused) and 8 for each of the
+/// doublings from 2^10 to 2^40.
+pub const CLASSES: i64 = 64 + 8 * 31;
+/// Blocks of fewer bytes, header included, have a size class per size.
+pub const SMALL_LIMIT: i64 = 1024;
+/// The smallest block, header included: a free block holds four words.
+pub const MIN_BLOCK: i64 = 32;
+/// The flag in the header of a block in use whose predecessor is free.
+pub const PREV_FREE: i64 = 1;
+/// The flag in the header of a free block.
+pub const FREE: i64 = 2;
+/// The most bytes that may stay in the quick lists when a small request raises the top.
+pub const QUICK_LIMIT: i64 = 16384;
+/// How many free blocks of its own class a large request examines.
+pub const FIT_TRIES: i64 = 8;
+/// The memory grows by at least this many bytes at a time.
+pub const GROW_MIN: i64 = 1 << 20;
+/// The largest block: anything bigger is out of memory on every target.
+pub const MAX_REQUEST: i64 = 1 << 40;
+/// The offset of the bytes in a string block.
+pub const STR_BYTES: i64 = 16;
+/// `Array.new` tests whether an element is all zero if it has at most this many words.
+const MAX_TESTED: i64 = 16;
+/// A byte times this is the word whose eight bytes are that byte.
+const EVERY_BYTE: i64 = 0x0101_0101_0101_0101;
+/// The exit status when memory runs out.
+pub const OOM_STATUS: i64 = 134;
+
+// ----- Expression builders -----
+
+pub(crate) fn int(n: i64) -> Expr {
+    Expr::Int(n)
+}
+
+pub(crate) fn loc(l: LocalId) -> Expr {
+    Expr::Local(l)
+}
+
+pub(crate) fn prim(op: PrimOp, args: Vec<Expr>) -> Expr {
+    Expr::Prim { op, args }
+}
+
+pub(crate) fn add(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Add, vec![a, b])
+}
+
+pub(crate) fn sub(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Sub, vec![a, b])
+}
+
+pub(crate) fn mul(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Mul, vec![a, b])
+}
+
+/// Division by a non-zero constant.
+fn div(a: Expr, b: i64) -> Expr {
+    debug_assert!(b != 0);
+    prim(PrimOp::Div, vec![a, int(b)])
+}
+
+fn rem(a: Expr, b: i64) -> Expr {
+    debug_assert!(b != 0);
+    prim(PrimOp::Rem, vec![a, int(b)])
+}
+
+fn eq(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Eq, vec![a, b])
+}
+
+fn lt(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Lt, vec![a, b])
+}
+
+fn le(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Le, vec![a, b])
+}
+
+pub(crate) fn load(a: Expr) -> Expr {
+    prim(PrimOp::Load64, vec![a])
+}
+
+pub(crate) fn store(a: Expr, v: Expr) -> Expr {
+    prim(PrimOp::Store64, vec![a, v])
+}
+
+pub(crate) fn load8(a: Expr) -> Expr {
+    prim(PrimOp::Load8, vec![a])
+}
+
+pub(crate) fn store8(a: Expr, v: Expr) -> Expr {
+    prim(PrimOp::Store8, vec![a, v])
+}
+
+pub(crate) fn call(func: FuncId, args: Vec<Expr>) -> Expr {
+    Expr::Call { func, args }
+}
+
+pub(crate) fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
+    Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
+}
+
+fn and(a: Expr, b: i64) -> Expr {
+    prim(PrimOp::And, vec![a, int(b)])
+}
+
+/// The size of a block, from its header.
+fn size_of(header: Expr) -> Expr {
+    and(header, -16)
+}
+
+/// `then` if a header has the flag `PREV_FREE` or `FREE`, else `els`.
+fn if_flag(header: Expr, flag: i64, then: Expr, els: Expr) -> Expr {
+    ne0(and(header, flag), then, els, Ty::I64)
+}
+
+/// The counter of the group that the class with the list at `slot` is in.
+fn group_of(slot: Expr) -> Expr {
+    let group = prim(PrimOp::ShrU, vec![sub(slot, int(CLASS_BASE)), int(6)]);
+    add(int(GROUP_BASE), mul(group, int(8)))
+}
+
+/// The size of the block for a request of `n` bytes. A sum of non-negative numbers that
+/// wrapped round gives a negative size, which `rt.alloc` refuses.
+fn block_size(fb: &mut Fb, n: Expr) -> Expr {
+    let size = and(add(n, int(23)), -16);
+    fb.let_(Ty::I64, size, |_, size| if_(eq(size.clone(), int(16)), int(MIN_BLOCK), size, Ty::I64))
+}
+
+/// The size of the block of a string that can hold `cap >= 0` bytes: at least [`MIN_BLOCK`].
+fn str_block(cap: i64) -> i64 {
+    (cap + STR_BYTES + 23) & -16
+}
+
+/// Adds `n` to the counter at the address `at`.
+fn count(at: i64, n: Expr) -> Expr {
+    store(int(at), add(load(int(at)), n))
+}
+
+/// The address from which on the memory has never been part of a block, so that it is still 0
+/// as it was when the program got it. Taken before an allocation, it tells which part of the
+/// new block that is true for.
+fn untouched(fb: &mut Fb) -> Expr {
+    max(fb, load(int(HEAP_TOP)), load(int(USED_END)))
+}
+
+/// The number of words that `n` bytes take.
+fn words(n: Expr) -> Expr {
+    prim(PrimOp::ShrU, vec![add(n, int(7)), int(3)])
+}
+
+/// The quick list of the blocks of `size < SMALL_LIMIT` bytes.
+fn quick_slot(size: Expr) -> Expr {
+    add(int(QUICK_BASE), prim(PrimOp::ShrU, vec![size, int(1)]))
+}
+
+/// Takes the first block of the quick list for `total < SMALL_LIMIT`; `slow` when it is empty.
+fn pop_quick(fb: &mut Fb, slow: FuncId, total: Expr) -> Expr {
+    fb.let_(Ty::I64, quick_slot(total.clone()), |fb, slot| {
+        fb.let_(Ty::I64, load(slot.clone()), |fb, p| {
+            let next = store(slot, load(p.clone()));
+            let counts = vec![next, count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, total.clone())];
+            let hit = fb.seqs(counts, p.clone());
+            ne0(p, hit, call(slow, vec![total]), Ty::I64)
+        })
+    })
+}
+
+fn ne0(a: Expr, then: Expr, els: Expr, ty: Ty) -> Expr {
+    if_(eq(a, int(0)), els, then, ty)
+}
+
+/// The number of bytes `n` up to a multiple of 8.
+fn round_up8(n: Expr) -> Expr {
+    prim(PrimOp::And, vec![add(n, int(7)), int(-8)])
+}
+
+fn max(fb: &mut Fb, a: Expr, b: Expr) -> Expr {
+    fb.let_(Ty::I64, a, |fb, a| fb.let_(Ty::I64, b, |_, b| if_(lt(a.clone(), b.clone()), b, a, Ty::I64)))
+}
+
+/// Ends the program as out of memory; `then` gives the branch the type `ty`.
+fn oom(fb: &mut Fb, ty: Ty) -> Expr {
+    let dummy = match ty {
+        Ty::I64 => int(0),
+        Ty::Bool => Expr::Bool(false),
+        _ => Expr::Unit,
+    };
+    fb.seq(prim(PrimOp::Abort, vec![int(OOM_STATUS)]), dummy)
+}
+
+/// Puts the block of `size < SMALL_LIMIT` bytes with the contents at `p` in its quick list.
+fn push_quick(fb: &mut Fb, p: Expr, size: Expr) -> Expr {
+    fb.let_(Ty::I64, quick_slot(size), |fb, slot| {
+        fb.seq(store(p.clone(), load(slot.clone())), store(slot, p))
+    })
+}
+
+/// A block of `size` bytes is no longer live.
+fn uncount(size: Expr) -> Vec<Expr> {
+    vec![count(LIVE_BLOCKS, int(-1)), count(LIVE_BYTES, sub(int(0), size))]
+}
+
+/// A function under construction: its locals, parameters first.
+pub(crate) struct Fb {
+    pub locals: Vec<Ty>,
+    params: u32,
+}
+
+impl Fb {
+    pub(crate) fn new(params: &[Ty]) -> Fb {
+        Fb { locals: params.to_vec(), params: params.len() as u32 }
+    }
+
+    pub(crate) fn p(&self, i: u32) -> Expr {
+        loc(LocalId(i))
+    }
+
+    pub(crate) fn fresh(&mut self, ty: Ty) -> LocalId {
+        self.locals.push(ty);
+        LocalId(self.locals.len() as u32 - 1)
+    }
+
+    /// `let x: ty = val; body(x)`.
+    pub(crate) fn let_(&mut self, ty: Ty, val: Expr, body: impl FnOnce(&mut Fb, Expr) -> Expr) -> Expr {
+        let l = self.fresh(ty);
+        let b = body(self, loc(l));
+        Expr::Let { local: l, val: Box::new(val), body: Box::new(b) }
+    }
+
+    /// Evaluates `first` (of type `Unit`) and then `then`.
+    pub(crate) fn seq(&mut self, first: Expr, then: Expr) -> Expr {
+        let l = self.fresh(Ty::Unit);
+        Expr::Let { local: l, val: Box::new(first), body: Box::new(then) }
+    }
+
+    /// Evaluates every expression of `firsts` (each of type `Unit`) in order, then `then`.
+    pub(crate) fn seqs(&mut self, firsts: Vec<Expr>, then: Expr) -> Expr {
+        firsts.into_iter().rev().fold(then, |acc, e| self.seq(e, acc))
+    }
+
+    pub(crate) fn finish(self, name: &str, ret: Ty, body: Expr) -> Func {
+        Func { name: name.into(), params: self.params, locals: self.locals, ret, body }
+    }
+}
+
+/// Whether values of the type `t` have a tag in memory.
+fn tagged(types: &[TypeDef], t: TypeId) -> bool {
+    types[t.0 as usize].ctors.len() != 1
+}
+
+/// The number of 8-byte slots a value of `ty` takes in memory.
+pub(crate) fn slots(types: &[TypeDef], ty: Ty) -> i64 {
+    match ty {
+        Ty::I64 | Ty::Bool => 1,
+        Ty::Unit => 0,
+        Ty::Data(t) => {
+            i64::from(tagged(types, t))
+                + types[t.0 as usize].ctors.iter().map(|c| c.fields.iter().map(|f| slots(types, *f)).sum::<i64>()).max().unwrap_or(0)
+        }
+    }
+}
+
+/// The size of the block of a boxed value of `ty`.
+fn box_block(types: &[TypeDef], ty: Ty) -> i64 {
+    ((8 * slots(types, ty) + 23) & -16).max(MIN_BLOCK)
+}
+
+/// The bytes from one element of an `Array(ty, n)` to the next: one for `Bool`, else the
+/// flattened value.
+pub(crate) fn stride(types: &[TypeDef], ty: Ty) -> i64 {
+    match ty {
+        Ty::Bool => 1,
+        _ => 8 * slots(types, ty),
+    }
+}
+
+/// The functions of a program: those lowered from source and those of the runtime,
+/// which are created on first use.
+#[derive(Default)]
+pub(crate) struct FnTable {
+    pub funcs: Vec<Option<Func>>,
+    memo: HashMap<String, FuncId>,
+}
+
+impl FnTable {
+    pub(crate) fn reserve(&mut self) -> FuncId {
+        self.funcs.push(None);
+        FuncId(u32::try_from(self.funcs.len() - 1).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn define(&mut self, id: FuncId, f: Func) {
+        self.funcs[id.0 as usize] = Some(f);
+    }
+
+    /// The runtime function named `key`, built by `build` (given its own id, for self
+    /// tail calls) the first time it is needed.
+    fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {
+        if let Some(id) = self.memo.get(key) {
+            return *id;
+        }
+        let id = self.reserve();
+        self.memo.insert(key.to_string(), id);
+        let f = build(self, id);
+        self.define(id, f);
+        id
+    }
+
+    // ----- Allocator -----
+
+    /// `rt.alloc(total: I64) -> I64`: the address of the contents (unspecified) of a new
+    /// block of `total` bytes, a size from [`block_size`]. The common case, a quick list with
+    /// a block, is small enough to be inlined.
+    pub(crate) fn alloc(&mut self) -> FuncId {
+        self.memo("rt.alloc", |t, _| {
+            let slow = t.alloc_slow();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let quick = pop_quick(&mut fb, slow, total.clone());
+            let small = if_(lt(total.clone(), int(SMALL_LIMIT)), quick, call(slow, vec![total.clone()]), Ty::I64);
+            // A size that wrapped round is negative.
+            let body = if_(lt(total.clone(), int(MIN_BLOCK)), call(slow, vec![total]), small, Ty::I64);
+            fb.finish("rt.alloc", Ty::I64, body)
+        })
+    }
+
+    /// The call `rt.alloc(total)` for a size known at compile time, `total` being one that
+    /// [`block_size`] gives.
+    pub(crate) fn alloc_known(&mut self, total: i64) -> Expr {
+        debug_assert!(total >= MIN_BLOCK && total % 16 == 0);
+        if total >= SMALL_LIMIT {
+            return call(self.alloc_slow(), vec![int(total)]);
+        }
+        let name = format!("rt.alloc.{total}");
+        let f = self.memo(&name.clone(), |t, _| {
+            let slow = t.alloc_slow();
+            let mut fb = Fb::new(&[]);
+            let body = pop_quick(&mut fb, slow, int(total));
+            fb.finish(&name, Ty::I64, body)
+        });
+        call(f, vec![])
+    }
+
+    /// `rt.alloc_slow(total) -> I64`: `rt.alloc` when no quick list can serve it.
+    fn alloc_slow(&mut self) -> FuncId {
+        self.memo("rt.alloc_slow", |t, _| {
+            let take = t.take();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let ok = if_(le(int(MIN_BLOCK), total.clone()), le(total.clone(), int(MAX_REQUEST)), Expr::Bool(false), Ty::Bool);
+            let main = fb.let_(Ty::I64, call(take, vec![total]), |fb, block| {
+                let size = size_of(load(block.clone()));
+                fb.seqs(vec![count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)], add(block, int(8)))
+            });
+            let fail = oom(&mut fb, Ty::I64);
+            let body = if_(ok, main, fail, Ty::I64);
+            fb.finish("rt.alloc_slow", Ty::I64, body)
+        })
+    }
+
+    /// `rt.take(total) -> block`: a block of at least `total` bytes, marked in use, from the
+    /// free lists or the heap top.
+    fn take(&mut self) -> FuncId {
+        self.memo("rt.take", |t, _| {
+            let (slot_of, fit, carve, search, more) =
+                (t.class_slot(), t.first_fit(), t.carve(), t.search(), t.more());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let listed = fb.let_(Ty::I64, call(slot_of, vec![total.clone()]), |fb, slot| {
+                // Every block of a small class has the same size.
+                let head = load(slot.clone());
+                let own = if_(
+                    lt(total.clone(), int(SMALL_LIMIT)),
+                    head.clone(),
+                    call(fit, vec![head, total.clone(), int(FIT_TRIES)]),
+                    Ty::I64,
+                );
+                fb.let_(Ty::I64, own, |_, own| {
+                    let found = call(carve, vec![own.clone(), total.clone(), slot.clone()]);
+                    ne0(own, found, call(search, vec![total.clone(), slot]), Ty::I64)
+                })
+            });
+            // No free block can fit when all of them together are too small.
+            let none = lt(load(int(FREE_BYTES)), total.clone());
+            let body = if_(none, call(more, vec![total]), listed, Ty::I64);
+            fb.finish("rt.take", Ty::I64, body)
+        })
+    }
+
+    /// `rt.more(total) -> block`: `rt.take` when no free list has a block that fits. The
+    /// quick lists are given back first if they hold more than may be left unmerged.
+    fn more(&mut self) -> FuncId {
+        self.memo("rt.more", |t, _| {
+            let (bump, flush, take) = (t.bump(), t.flush(), t.take());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            // What is neither live nor free (negative before the first allocation).
+            let quick = sub(sub(sub(load(int(HEAP_TOP)), int(HEAP_START)), load(int(LIVE_BYTES))), load(int(FREE_BYTES)));
+            let limit = if_(lt(total.clone(), int(SMALL_LIMIT)), int(QUICK_LIMIT), int(0), Ty::I64);
+            let again = fb.seq(call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]), call(take, vec![total.clone()]));
+            let body = if_(lt(limit, quick), again, call(bump, vec![total]), Ty::I64);
+            fb.finish("rt.more", Ty::I64, body)
+        })
+    }
+
+    /// `rt.flush(slot) -> Unit`: gives the blocks of the quick lists from `slot` on to the
+    /// free lists.
+    fn flush(&mut self) -> FuncId {
+        self.memo("rt.flush", |t, me| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let slot = fb.p(0);
+            let list = fb.let_(Ty::I64, load(slot.clone()), |fb, p| {
+                let first = fb.seqs(
+                    vec![store(slot.clone(), load(p.clone())), call(release, vec![sub(p.clone(), int(8))])],
+                    call(me, vec![slot.clone()]),
+                );
+                ne0(p, first, call(me, vec![add(slot.clone(), int(8))]), Ty::Unit)
+            });
+            let body = if_(lt(slot, int(QUICK_BASE + SMALL_LIMIT / 2)), list, Expr::Unit, Ty::Unit);
+            fb.finish("rt.flush", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.class_slot(size) -> slot`: the address of the size class of `size`.
+    fn class_slot(&mut self) -> FuncId {
+        self.memo("rt.class_slot", |t, _| {
+            let large = t.large_slot();
+            let fb = Fb::new(&[Ty::I64]);
+            let size = fb.p(0);
+            let small = add(int(CLASS_BASE), div(size.clone(), 2));
+            // The search for the doubling starts at the last of 2^10, 2^18 and 2^26 that is
+            // not above the size: at most eight steps for anything below 16 GiB.
+            let first = CLASS_BASE + 8 * (SMALL_LIMIT / 16);
+            let from = |k: i64| call(large, vec![size.clone(), int((SMALL_LIMIT / 8) << k), int(first + 64 * k)]);
+            let below = |limit: i64, then: Expr, els: Expr| if_(lt(size.clone(), int(limit)), then, els, Ty::I64);
+            let body = below(
+                SMALL_LIMIT,
+                small,
+                below(SMALL_LIMIT << 8, from(0), below(SMALL_LIMIT << 16, from(8), from(16))),
+            );
+            fb.finish("rt.class_slot", Ty::I64, body)
+        })
+    }
+
+    /// `rt.large_slot(size, step, slot)`: the class of a `size >= 8 step`, where `slot` is
+    /// the first of the eight classes, `step` bytes wide each, that start at `8 step`.
+    fn large_slot(&mut self) -> FuncId {
+        self.memo("rt.large_slot", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (size, step, slot) = (fb.p(0), fb.p(1), fb.p(2));
+            // The one of `n` classes from `slot` that holds the size at `offset` from its
+            // start, by halving: a division by `step` would cost more than all the rest.
+            fn pick(fb: &mut Fb, n: i64, offset: Expr, step: &Expr, slot: Expr) -> Expr {
+                if n == 1 {
+                    return slot;
+                }
+                let half = mul(step.clone(), int(n / 2));
+                let low = lt(offset.clone(), half.clone());
+                fb.let_(Ty::I64, if_(low.clone(), slot.clone(), add(slot, int(4 * n)), Ty::I64), |fb, slot| {
+                    let rest = if_(low, offset.clone(), sub(offset, half), Ty::I64);
+                    fb.let_(Ty::I64, rest, |fb, offset| pick(fb, n / 2, offset, step, slot))
+                })
+            }
+            let offset = sub(size.clone(), mul(step.clone(), int(8)));
+            let here = fb.let_(Ty::I64, offset, |fb, offset| pick(fb, 8, offset, &step, slot.clone()));
+            let next = call(me, vec![size.clone(), mul(step.clone(), int(2)), add(slot, int(64))]);
+            let last = int(CLASS_BASE + 8 * (CLASSES - 1));
+            let beyond = if_(eq(step.clone(), int(MAX_REQUEST / 8)), last, next, Ty::I64);
+            let body = if_(lt(size, mul(step, int(16))), here, beyond, Ty::I64);
+            fb.finish("rt.large_slot", Ty::I64, body)
+        })
+    }
+
+    /// `rt.first_fit(b, total, tries) -> block`: the first block of at least `total` bytes
+    /// among the first `tries` of the free list from `b`, or 0.
+    fn first_fit(&mut self) -> FuncId {
+        self.memo("rt.first_fit", |_, me| {
+            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (b, total, tries) = (fb.p(0), fb.p(1), fb.p(2));
+            let next = call(me, vec![load(add(b.clone(), int(8))), total.clone(), sub(tries.clone(), int(1))]);
+            // The header of a free block is its size plus 2, which is no multiple of 16.
+            let look = if_(le(total, load(b.clone())), b.clone(), next, Ty::I64);
+            let body = ne0(b, if_(eq(tries, int(0)), int(0), look, Ty::I64), int(0), Ty::I64);
+            fb.finish("rt.first_fit", Ty::I64, body)
+        })
+    }
+
+    /// `rt.scan(a, end) -> address`: the first word in `a .. end` that is not 0, or 0.
+    fn scan(&mut self) -> FuncId {
+        self.memo("rt.scan", |_, me| {
+            let fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, end) = (fb.p(0), fb.p(1));
+            let look = ne0(load(a.clone()), a.clone(), call(me, vec![add(a.clone(), int(8)), end.clone()]), Ty::I64);
+            let body = if_(lt(a, end), look, int(0), Ty::I64);
+            fb.finish("rt.scan", Ty::I64, body)
+        })
+    }
+
+    /// `rt.search(total, slot) -> block`: a block of `total` bytes from the classes above
+    /// that of `slot` (the class of `total`), or from `rt.more` when they are empty.
+    fn search(&mut self) -> FuncId {
+        self.memo("rt.search", |t, _| {
+            let (scan, carve, more) = (t.scan(), t.carve(), t.more());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (total, slot) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, group_of(slot.clone()), |fb, counter| {
+                let from = |s: Expr| call(carve, vec![load(s.clone()), total.clone(), s]);
+                // The first class of the group with the counter at `g`.
+                let first = |g: Expr| add(int(CLASS_BASE), mul(sub(g, int(GROUP_BASE)), int(8)));
+                let same = call(scan, vec![add(slot, int(8)), add(first(counter.clone()), int(64))]);
+                // No class above in this group: the next group with a free block. When
+                // there is none, this group is the highest that can have one.
+                let next = call(scan, vec![add(counter.clone(), int(8)), add(load(int(HIGH_GROUP)), int(8))]);
+                let above = fb.let_(Ty::I64, next, |fb, g| {
+                    let lower = if_(
+                        lt(counter.clone(), load(int(HIGH_GROUP))),
+                        store(int(HIGH_GROUP), counter.clone()),
+                        Expr::Unit,
+                        Ty::Unit,
+                    );
+                    let fresh = fb.seq(lower, call(more, vec![total.clone()]));
+                    let there = fb.let_(Ty::I64, first(g.clone()), |fb, first| {
+                        let s = call(scan, vec![first.clone(), add(first, int(64))]);
+                        fb.let_(Ty::I64, s, |_, s| from(s))
+                    });
+                    ne0(g, there, fresh, Ty::I64)
+                });
+                let same = ne0(load(counter), same, int(0), Ty::I64);
+                fb.let_(Ty::I64, same, |_, s| ne0(s.clone(), from(s), above, Ty::I64))
+            });
+            fb.finish("rt.search", Ty::I64, body)
+        })
+    }
+
+    /// `rt.carve(b, total, slot) -> block`: takes `total` bytes from the end of the free
+    /// block `b`, which is in the class `slot`, or all of it when little would remain.
+    fn carve(&mut self) -> FuncId {
+        self.memo("rt.carve", |t, _| {
+            let (unlink, insert, slot_of) = (t.unlink(), t.insert(), t.class_slot());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (b, total, slot) = (fb.p(0), fb.p(1), fb.p(2));
+            let body = fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
+                let after = fb.let_(Ty::I64, add(b.clone(), size.clone()), |_, end| {
+                    // The block after `b` (there is one) no longer follows a free one.
+                    store(end.clone(), sub(load(end), int(PREV_FREE)))
+                });
+                let take = fb.let_(Ty::I64, sub(size.clone(), total.clone()), |fb, rest| {
+                    let whole = fb.seqs(vec![call(unlink, vec![b.clone()]), store(b.clone(), size)], b.clone());
+                    let resize = fb.seqs(
+                        vec![
+                            store(b.clone(), add(rest.clone(), int(FREE))),
+                            store(add(b.clone(), sub(rest.clone(), int(8))), rest.clone()),
+                        ],
+                        count(FREE_BYTES, sub(int(0), total.clone())),
+                    );
+                    let relink = fb.seq(call(unlink, vec![b.clone()]), call(insert, vec![b.clone(), rest.clone()]));
+                    let shrink = if_(eq(call(slot_of, vec![rest.clone()]), slot), resize, relink, Ty::Unit);
+                    let part = fb.let_(Ty::I64, add(b.clone(), rest.clone()), |fb, a| {
+                        fb.seqs(vec![store(a.clone(), add(total, int(PREV_FREE))), shrink], a)
+                    });
+                    if_(lt(rest, int(MIN_BLOCK)), whole, part, Ty::I64)
+                });
+                fb.seq(after, take)
+            });
+            fb.finish("rt.carve", Ty::I64, body)
+        })
+    }
+
+    /// `rt.unlink(b) -> Unit`: takes the free block `b` out of its list. Its header still
+    /// has its size.
+    fn unlink(&mut self) -> FuncId {
+        self.memo("rt.unlink", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let b = fb.p(0);
+            let less = count(FREE_BYTES, sub(int(0), size_of(load(b.clone()))));
+            let body = fb.let_(Ty::I64, load(add(b.clone(), int(8))), |fb, next| {
+                fb.let_(Ty::I64, load(add(b, int(16))), |fb, link| {
+                    let back = store(add(next.clone(), int(16)), link.clone());
+                    // The last block of a class: the group has one class less.
+                    let fewer = fb.let_(Ty::I64, group_of(link.clone()), |_, g| store(g.clone(), sub(load(g), int(1))));
+                    let emptied = if_(lt(link.clone(), int(HEAP_START)), fewer, Expr::Unit, Ty::Unit);
+                    fb.seq(store(link, next.clone()), ne0(next, back, emptied, Ty::Unit))
+                })
+            });
+            let body = fb.seq(less, body);
+            fb.finish("rt.unlink", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.insert(b, size) -> Unit`: makes the `size` bytes at `b` a free block, first in
+    /// the list of its class.
+    fn insert(&mut self) -> FuncId {
+        self.memo("rt.insert", |t, _| {
+            let slot_of = t.class_slot();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (b, size) = (fb.p(0), fb.p(1));
+            let link = fb.let_(Ty::I64, call(slot_of, vec![size.clone()]), |fb, slot| {
+                fb.let_(Ty::I64, load(slot.clone()), |fb, next| {
+                    let back = store(add(next.clone(), int(16)), add(b.clone(), int(8)));
+                    let one_more = fb.let_(Ty::I64, group_of(slot.clone()), |fb, g| {
+                        let high = store(int(HIGH_GROUP), g.clone());
+                        fb.seq(
+                            store(g.clone(), add(load(g.clone()), int(1))),
+                            if_(lt(load(int(HIGH_GROUP)), g), high, Expr::Unit, Ty::Unit),
+                        )
+                    });
+                    let set_next = store(add(b.clone(), int(8)), next.clone());
+                    let set_link = store(add(b.clone(), int(16)), slot.clone());
+                    let first = store(slot, b.clone());
+                    fb.seqs(vec![set_next, set_link, first], ne0(next, back, one_more, Ty::Unit))
+                })
+            });
+            let header = store(b.clone(), add(size.clone(), int(FREE)));
+            let footer = store(add(b, sub(size.clone(), int(8))), size.clone());
+            let body = fb.seqs(vec![header, footer, count(FREE_BYTES, size)], link);
+            fb.finish("rt.insert", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.bump(total) -> block`: a new block of `total` bytes at the heap top, with its
+    /// header written, growing the memory when needed. The block before it is in use.
+    fn bump(&mut self) -> FuncId {
+        self.memo("rt.bump", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let top0 = load(int(HEAP_TOP));
+            let body = fb.let_(Ty::I64, top0, |fb, top0| {
+                let top = if_(eq(top0.clone(), int(0)), int(HEAP_START), top0, Ty::I64);
+                fb.let_(Ty::I64, top, |fb, top| {
+                    fb.let_(Ty::I64, add(top.clone(), total.clone()), |fb, end| {
+                        fb.let_(Ty::I64, prim(PrimOp::MemSize, vec![]), |fb, size| {
+                            let need = sub(end.clone(), size.clone());
+                            let rounded = mul(div(add(need, int(65535)), 65536), int(65536));
+                            let amount = max(fb, rounded, int(GROW_MIN));
+                            let grow = fb.let_(Ty::I64, prim(PrimOp::MemGrow, vec![amount]), |_, _| Expr::Unit);
+                            let maybe = if_(lt(size, end.clone()), grow, Expr::Unit, Ty::Unit);
+                            let set_top = store(int(HEAP_TOP), end);
+                            let header = store(top.clone(), total.clone());
+                            fb.seqs(vec![maybe, set_top, header], top)
+                        })
+                    })
+                })
+            });
+            fb.finish("rt.bump", Ty::I64, body)
+        })
+    }
+
+    /// `rt.free(p: I64) -> Unit`: gives back a block returned by `rt.alloc`: a small one to
+    /// its quick list, where the next request of its size finds it.
+    pub(crate) fn free(&mut self) -> FuncId {
+        self.memo("rt.free", |t, _| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let p = fb.p(0);
+            let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
+                let quick = push_quick(fb, p.clone(), size.clone());
+                let large = call(release, vec![sub(p, int(8))]);
+                let give = if_(lt(size.clone(), int(SMALL_LIMIT)), quick, large, Ty::Unit);
+                fb.seqs(uncount(size), give)
+            });
+            fb.finish("rt.free", Ty::Unit, body)
+        })
+    }
+
+    /// The function `rt.free` for a block that was allocated with the size `total`.
+    fn free_known(&mut self, total: i64) -> FuncId {
+        // The block may be 16 bytes larger.
+        if total + 16 >= SMALL_LIMIT {
+            return self.free();
+        }
+        self.memo("rt.free_small", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let p = fb.p(0);
+            let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
+                let quick = push_quick(fb, p, size.clone());
+                fb.seqs(uncount(size), quick)
+            });
+            fb.finish("rt.free_small", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.release(block) -> Unit`: makes a block that was in use a free one, merged with a
+    /// free block on either side, or lowers the heap top.
+    fn release(&mut self) -> FuncId {
+        self.memo("rt.release", |t, _| {
+            let (unlink, insert) = (t.unlink(), t.insert());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let block = fb.p(0);
+            let body = fb.let_(Ty::I64, load(block.clone()), |fb, header| {
+                // The free block before this one, if any, is taken in.
+                let before = sub(block.clone(), load(sub(block.clone(), int(8))));
+                let before = fb.let_(Ty::I64, before, |fb, b| fb.seq(call(unlink, vec![b.clone()]), b));
+                let start = if_flag(header.clone(), PREV_FREE, before, block.clone());
+                fb.let_(Ty::I64, start, |fb, start| {
+                    fb.let_(Ty::I64, add(block, size_of(header)), |fb, end| {
+                        let next = fb.let_(Ty::I64, load(end.clone()), |fb, next| {
+                            let stop = add(end.clone(), size_of(next.clone()));
+                            let take = fb.seq(call(unlink, vec![end.clone()]), stop);
+                            let mark = fb.seq(store(end.clone(), add(next.clone(), int(PREV_FREE))), end.clone());
+                            if_flag(next, FREE, take, mark)
+                        });
+                        let list = fb.let_(Ty::I64, next, |_, stop| {
+                            call(insert, vec![start.clone(), sub(stop, start.clone())])
+                        });
+                        let at_top = eq(end.clone(), load(int(HEAP_TOP)));
+                        let used = max(fb, load(int(USED_END)), end);
+                        let lower = fb.seq(store(int(USED_END), used), store(int(HEAP_TOP), start.clone()));
+                        if_(at_top, lower, list, Ty::Unit)
+                    })
+                })
+            });
+            fb.finish("rt.release", Ty::Unit, body)
+        })
+    }
+
+    // ----- Bytes -----
+
+    /// `rt.copy(dst, src, end) -> Unit`: copies the words at `src`, `src + 8`, .. below `end`
+    /// to `dst`. The ranges do not overlap.
+    fn copy(&mut self) -> FuncId {
+        self.memo("rt.copy", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
+            let step = fb.seq(
+                store(d.clone(), load(s.clone())),
+                call(me, vec![add(d, int(8)), add(s.clone(), int(8)), end.clone()]),
+            );
+            let body = if_(lt(s, end), step, Expr::Unit, Ty::Unit);
+            fb.finish("rt.copy", Ty::Unit, body)
+        })
+    }
+
+    /// Copies the `len` bytes of the string `s` to `dst`, and up to 7 more: there must be
+    /// room for `round_up8(len)` bytes. `s` and `len` are expressions without effects.
+    fn copy_str(&mut self, dst: Expr, s: Expr, len: Expr) -> Expr {
+        let from = add(s, int(STR_BYTES));
+        call(self.copy(), vec![dst, from.clone(), add(from, round_up8(len))])
+    }
+
+    /// `rt.fill(a, words, w, untouched) -> Unit`: makes every one of the `words` words from
+    /// `a` equal to `w`. Those from the address `untouched` on are known to be 0 ([`untouched`]).
+    fn fill(&mut self) -> FuncId {
+        self.memo("rt.fill", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
+            let (a, words, w, untouched) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
+            // Negative when no word needs a store.
+            let used = prim(PrimOp::ShrS, vec![sub(untouched, a.clone()), int(3)]);
+            let fewer = fb.let_(Ty::I64, used, |_, used| {
+                if_(lt(used.clone(), words.clone()), used, words.clone(), Ty::I64)
+            });
+            let words = if_(eq(w.clone(), int(0)), fewer, words, Ty::I64);
+            let body = prim(PrimOp::Fill64, vec![a, words, w]);
+            fb.finish("rt.fill", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.mem_eq(a, b, len) -> Bool` for the bytes of two strings, which can be read up to
+    /// a multiple of 8.
+    fn mem_eq(&mut self) -> FuncId {
+        self.memo("rt.mem_eq", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (a, b, n) = (fb.p(0), fb.p(1), fb.p(2));
+            let differ = prim(PrimOp::Xor, vec![load(a.clone()), load(b.clone())]);
+            let next = call(me, vec![add(a, int(8)), add(b, int(8)), sub(n.clone(), int(8))]);
+            // The last word, of 1 to 8 bytes: the bytes after the end are the high ones, and
+            // the shift by 64 - 8 n (taken modulo 64) drops them.
+            let last = |d: Expr| {
+                eq(prim(PrimOp::Shl, vec![d, sub(int(0), mul(n.clone(), int(8)))]), int(0))
+            };
+            let some = fb.let_(Ty::I64, differ, |_, d| {
+                let whole = if_(eq(d.clone(), int(0)), next, Expr::Bool(false), Ty::Bool);
+                if_(lt(int(8), n.clone()), whole, last(d), Ty::Bool)
+            });
+            let body = if_(lt(int(0), n.clone()), some, Expr::Bool(true), Ty::Bool);
+            fb.finish("rt.mem_eq", Ty::Bool, body)
+        })
+    }
+
+    // ----- Strings -----
+
+    /// `rt.str_with_cap(cap) -> Str`: an empty string that can hold at least `cap` bytes,
+    /// in a block of its own even when `cap` is 0.
+    fn str_with_cap(&mut self) -> FuncId {
+        self.memo("rt.str_with_cap", |t, _| {
+            let alloc = t.alloc();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let cap = fb.p(0);
+            // As `str_block`.
+            let size = and(add(cap, int(STR_BYTES + 23)), -16);
+            let body = fb.let_(Ty::I64, size, |fb, size| {
+                fb.let_(Ty::I64, call(alloc, vec![size.clone()]), |fb, s| {
+                    let len = store(s.clone(), int(0));
+                    let cap = store(add(s.clone(), int(8)), sub(size, int(STR_BYTES + 8)));
+                    fb.seqs(vec![len, cap], s)
+                })
+            });
+            fb.finish("rt.str_with_cap", Ty::I64, body)
+        })
+    }
+
+    /// A new string holding `bytes` (at least one), in the local `s`; `seq(e, then)` evaluates `e` first.
+    pub(crate) fn str_literal(&mut self, bytes: &[u8], s: LocalId, mut seq: impl FnMut(Expr, Expr) -> Expr) -> Expr {
+        let len = bytes.len() as i64;
+        let size = str_block(len);
+        let at = |off: usize| add(loc(s), int(off as i64));
+        let mut stores = vec![store(loc(s), int(len)), store(at(8), int(size - STR_BYTES - 8))];
+        for (k, chunk) in bytes.chunks(8).enumerate() {
+            // The block has room for whole words.
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            stores.push(store(at(STR_BYTES as usize + 8 * k), int(i64::from_le_bytes(word))));
+        }
+        let body = stores.into_iter().rev().fold(loc(s), |acc, e| seq(e, acc));
+        Expr::Let { local: s, val: Box::new(self.alloc_known(size)), body: Box::new(body) }
+    }
+
+    /// `rt.str_grow(s, need) -> Str`: a copy of `s` with room for `need` bytes and at least
+    /// twice as many as before; frees `s`.
+    fn str_grow(&mut self) -> FuncId {
+        self.memo("rt.str_grow", |t, _| {
+            let (with_cap, drop) = (t.str_with_cap(), t.str_drop());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (s, need) = (fb.p(0), fb.p(1));
+            let cap = max(&mut fb, need, mul(load(add(s.clone(), int(8))), int(2)));
+            let body = fb.let_(Ty::I64, call(with_cap, vec![cap]), |fb, new| {
+                fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+                    let copy = t.copy_str(add(new.clone(), int(STR_BYTES)), s.clone(), len.clone());
+                    fb.seqs(vec![store(new.clone(), len), copy, call(drop, vec![s])], new)
+                })
+            });
+            fb.finish("rt.str_grow", Ty::I64, body)
+        })
+    }
+
+    /// `s` if it has room for `need` bytes, else `rt.str_grow(s, need)`. Both are expressions
+    /// without effects.
+    fn str_reserve(&mut self, s: Expr, need: Expr) -> Expr {
+        let room = le(need.clone(), load(add(s.clone(), int(8))));
+        if_(room, s.clone(), call(self.str_grow(), vec![s, need]), Ty::I64)
+    }
+
+    /// `Str.drop(s)` and `Bytes.drop(b)`: the empty string is not a block.
+    pub(crate) fn str_drop(&mut self) -> FuncId {
+        self.memo("rt.str_drop", |t, _| {
+            let free = t.free();
+            let fb = Fb::new(&[Ty::I64]);
+            let s = fb.p(0);
+            let body = if_(eq(s.clone(), int(EMPTY_STR)), Expr::Unit, call(free, vec![s]), Ty::Unit);
+            fb.finish("Str.drop", Ty::Unit, body)
+        })
+    }
+
+    /// `Bytes.new(n, fill) -> Bytes`: `0 <= n` and `0 <= fill < 256` are proved by the
+    /// caller.
+    pub(crate) fn bytes_new(&mut self) -> FuncId {
+        self.memo("Bytes.new", |t, _| {
+            let (with_cap, fill) = (t.str_with_cap(), t.fill());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (n, v) = (fb.p(0), fb.p(1));
+            let untouched = untouched(&mut fb);
+            let body = fb.let_(Ty::I64, untouched, |fb, untouched| {
+                fb.let_(Ty::I64, call(with_cap, vec![n.clone()]), |fb, b| {
+                    let len = store(b.clone(), n.clone());
+                    let start = add(b.clone(), int(STR_BYTES));
+                    let fill = call(fill, vec![start, words(n), mul(v, int(EVERY_BYTE)), untouched]);
+                    fb.seqs(vec![len, fill], b)
+                })
+            });
+            fb.finish("Bytes.new", Ty::I64, body)
+        })
+    }
+
+    /// `Str.push(s, b) -> Str`.
+    pub(crate) fn str_push(&mut self) -> FuncId {
+        self.memo("rt.str_push", |t, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (s, b) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+                fb.let_(Ty::I64, add(len.clone(), int(1)), |fb, new_len| {
+                    fb.let_(Ty::I64, t.str_reserve(s, new_len.clone()), |fb, s| {
+                        let put = store8(add(add(s.clone(), int(STR_BYTES)), len), b);
+                        fb.seqs(vec![put, store(s.clone(), new_len)], s)
+                    })
+                })
+            });
+            fb.finish("Str.push", Ty::I64, body)
+        })
+    }
+
+    /// `Str.concat(a, ref b) -> Str`.
+    pub(crate) fn str_concat(&mut self) -> FuncId {
+        self.memo("rt.str_concat", |t, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, b) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, load(a.clone()), |fb, la| {
+                fb.let_(Ty::I64, load(b.clone()), |fb, lb| {
+                    // Room for the whole words of `b`.
+                    fb.let_(Ty::I64, add(la.clone(), round_up8(lb.clone())), |fb, need| {
+                        fb.let_(Ty::I64, t.str_reserve(a, need), |fb, s| {
+                            let copy = t.copy_str(add(add(s.clone(), int(STR_BYTES)), la.clone()), b, lb.clone());
+                            fb.seqs(vec![copy, store(s.clone(), add(la, lb))], s)
+                        })
+                    })
+                })
+            });
+            fb.finish("Str.concat", Ty::I64, body)
+        })
+    }
+
+    /// `Str.eq(ref a, ref b) -> Bool`.
+    pub(crate) fn str_eq(&mut self) -> FuncId {
+        self.memo("rt.str_eq", |t, _| {
+            let mem_eq = t.mem_eq();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, b) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, load(a.clone()), |_, la| {
+                let bytes = call(mem_eq, vec![add(a, int(STR_BYTES)), add(b.clone(), int(STR_BYTES)), la.clone()]);
+                if_(eq(la, load(b)), bytes, Expr::Bool(false), Ty::Bool)
+            });
+            fb.finish("Str.eq", Ty::Bool, body)
+        })
+    }
+
+    /// `Str.clone(ref s) -> Str`.
+    pub(crate) fn str_clone(&mut self) -> FuncId {
+        self.memo("rt.str_clone", |t, _| {
+            let with_cap = t.str_with_cap();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let s = fb.p(0);
+            let body = fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+                let copy = fb.let_(Ty::I64, call(with_cap, vec![len.clone()]), |fb, new| {
+                    let copy = t.copy_str(add(new.clone(), int(STR_BYTES)), s, len.clone());
+                    fb.seqs(vec![copy, store(new.clone(), len.clone())], new)
+                });
+                ne0(len, copy, int(EMPTY_STR), Ty::I64)
+            });
+            fb.finish("Str.clone", Ty::I64, body)
+        })
+    }
+
+    /// `Str.from_i64(n) -> Str`. Works on `-|n|` so that the minimum value needs no
+    /// special case.
+    pub(crate) fn str_from_i64(&mut self) -> FuncId {
+        let count = self.memo("rt.count_digits", |_, me| {
+            // (m <= 0, c) -> c + the number of digits of m after the first
+            let fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (m, c) = (fb.p(0), fb.p(1));
+            let body = if_(le(m.clone(), int(-10)), call(me, vec![div(m, 10), add(c.clone(), int(1))]), c, Ty::I64);
+            fb.finish("rt.count_digits", Ty::I64, body)
+        });
+        let write = self.memo("rt.write_digits", |_, me| {
+            // (addr of the last digit, m <= 0) -> Unit
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, m) = (fb.p(0), fb.p(1));
+            let digit = store8(a.clone(), sub(int(48), rem(m.clone(), 10)));
+            let rest = fb.let_(Ty::I64, div(m, 10), |_, q| {
+                if_(eq(q.clone(), int(0)), Expr::Unit, call(me, vec![sub(a, int(1)), q]), Ty::Unit)
+            });
+            let body = fb.seq(digit, rest);
+            fb.finish("rt.write_digits", Ty::Unit, body)
+        });
+        self.memo("rt.str_from_i64", |t, _| {
+            let with_cap = t.str_with_cap();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let n = fb.p(0);
+            let body = fb.let_(Ty::Bool, lt(n.clone(), int(0)), |fb, neg| {
+                let m = if_(neg.clone(), n.clone(), sub(int(0), n), Ty::I64);
+                fb.let_(Ty::I64, m, |fb, m| {
+                    fb.let_(Ty::I64, call(count, vec![m.clone(), int(1)]), |fb, digits| {
+                        let len = if_(neg.clone(), add(digits.clone(), int(1)), digits, Ty::I64);
+                        fb.let_(Ty::I64, len, |fb, len| {
+                            fb.let_(Ty::I64, call(with_cap, vec![len.clone()]), |fb, t| {
+                                let set = store(t.clone(), len.clone());
+                                let minus = if_(neg, store8(add(t.clone(), int(STR_BYTES)), int(45)), Expr::Unit, Ty::Unit);
+                                let last = sub(add(add(t.clone(), int(STR_BYTES)), len), int(1));
+                                let digits = call(write, vec![last, m]);
+                                fb.seqs(vec![set, minus, digits], t)
+                            })
+                        })
+                    })
+                })
+            });
+            fb.finish("Str.from_i64", Ty::I64, body)
+        })
+    }
+
+    // ----- Flattened values in memory -----
+
+    /// Stores the value `v` (an expression without effects, such as a local) of type
+    /// `ty` at `addr`.
+    pub(crate) fn store_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr, v: Expr) -> Expr {
+        match ty {
+            Ty::I64 => store(addr, v),
+            Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
+            Ty::Unit => Expr::Unit,
+            Ty::Data(t) => {
+                let f = self.store_fn(types, t);
+                call(f, vec![addr, v])
+            }
+        }
+    }
+
+    /// Loads a value of type `ty` from `addr`.
+    pub(crate) fn load_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr) -> Expr {
+        match ty {
+            Ty::I64 => load(addr),
+            Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
+            Ty::Unit => Expr::Unit,
+            Ty::Data(t) => {
+                let f = self.load_fn(types, t);
+                call(f, vec![addr])
+            }
+        }
+    }
+
+    /// `store.T(addr, v: T) -> Unit`.
+    fn store_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+        let name = format!("rt.store.{}", tid.0);
+        self.memo(&name.clone(), |t, _| {
+            let ty = Ty::Data(tid);
+            let mut fb = Fb::new(&[Ty::I64, ty]);
+            let (addr, v) = (fb.p(0), fb.p(1));
+            let mut arms = Vec::new();
+            for (k, c) in types[tid.0 as usize].ctors.iter().enumerate() {
+                let binders: Vec<LocalId> = c.fields.iter().map(|f| fb.fresh(*f)).collect();
+                let mut stores = Vec::new();
+                let mut off = 0;
+                if tagged(types, tid) {
+                    stores.push(store(addr.clone(), int(k as i64)));
+                    off = 1;
+                }
+                for (f, b) in c.fields.iter().zip(&binders) {
+                    stores.push(t.store_val(types, *f, add(addr.clone(), int(8 * off)), loc(*b)));
+                    off += slots(types, *f);
+                }
+                let body = fb.seqs(stores, Expr::Unit);
+                arms.push(MatchArm { binders, body });
+            }
+            let body = Expr::Match { scrut: Box::new(v), ty: tid, arms, result: Ty::Unit };
+            fb.finish(&name, Ty::Unit, body)
+        })
+    }
+
+    /// `load.T(addr) -> T`.
+    fn load_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+        let name = format!("rt.load.{}", tid.0);
+        self.memo(&name.clone(), |t, _| {
+            let ty = Ty::Data(tid);
+            let mut fb = Fb::new(&[Ty::I64]);
+            let addr = fb.p(0);
+            let ctors = &types[tid.0 as usize].ctors;
+            let build = |t: &mut FnTable, k: usize| {
+                let mut args = Vec::new();
+                let mut off = i64::from(tagged(types, tid));
+                for f in &ctors[k].fields {
+                    args.push(t.load_val(types, *f, add(addr.clone(), int(8 * off))));
+                    off += slots(types, *f);
+                }
+                Expr::Ctor { ty: tid, ctor: k as u32, args }
+            };
+            if !tagged(types, tid) {
+                let body = build(t, 0);
+                return fb.finish(&name, ty, body);
+            }
+            let tag = fb.fresh(Ty::I64);
+            let last = ctors.len().saturating_sub(1);
+            let mut chain = build(t, last);
+            for k in (0..last).rev() {
+                let this = build(t, k);
+                chain = if_(eq(loc(tag), int(k as i64)), this, chain, ty);
+            }
+            let body = Expr::Let { local: tag, val: Box::new(load(addr.clone())), body: Box::new(chain) };
+            fb.finish(&name, ty, body)
+        })
+    }
+
+    /// `box.T(v: T) -> I64`: a new block holding `v`.
+    pub(crate) fn box_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+        let name = format!("rt.box.{}", tid.0);
+        self.memo(&name.clone(), |t, _| {
+            let ty = Ty::Data(tid);
+            let mut fb = Fb::new(&[ty]);
+            let v = fb.p(0);
+            let body = fb.let_(Ty::I64, t.alloc_known(box_block(types, ty)), |fb, p| {
+                let st = t.store_val(types, ty, p.clone(), v);
+                fb.seq(st, p)
+            });
+            fb.finish(&name, Ty::I64, body)
+        })
+    }
+
+    /// `unbox.T(p) -> T`: reads the value in the block `p` and frees the block.
+    pub(crate) fn unbox_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+        let name = format!("rt.unbox.{}", tid.0);
+        self.memo(&name.clone(), |t, _| {
+            let ty = Ty::Data(tid);
+            let free = t.free_known(box_block(types, ty));
+            let mut fb = Fb::new(&[Ty::I64]);
+            let p = fb.p(0);
+            let ld = t.load_val(types, ty, p.clone());
+            let body = fb.let_(ty, ld, |fb, v| fb.seq(call(free, vec![p]), v));
+            fb.finish(&name, ty, body)
+        })
+    }
+
+    /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
+    pub(crate) fn peek_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+        self.load_fn(types, tid)
+    }
+
+    // ----- Arrays -----
+
+    /// Stores the element `v` (an expression without effects) of an array at `addr`.
+    pub(crate) fn store_elem(&mut self, types: &[TypeDef], elem: Ty, addr: Expr, v: Expr) -> Expr {
+        match elem {
+            Ty::Bool => store8(addr, if_(v, int(1), int(0), Ty::I64)),
+            _ => self.store_val(types, elem, addr, v),
+        }
+    }
+
+    /// Loads the element of an array at `addr`.
+    pub(crate) fn load_elem(&mut self, types: &[TypeDef], elem: Ty, addr: Expr) -> Expr {
+        match elem {
+            Ty::Bool => if_(eq(load8(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
+            _ => self.load_val(types, elem, addr),
+        }
+    }
+
+    /// `Array.new.T(n, fill: T) -> Array`: `n >= 0` is proved by the caller.
+    pub(crate) fn array_new(&mut self, types: &[TypeDef], elem: Ty, elem_name: &str) -> FuncId {
+        let name = format!("Array.new({elem_name})");
+        let stride = stride(types, elem);
+        self.memo(&name.clone(), |t, _| {
+            let alloc = t.alloc();
+            let mut fb = Fb::new(&[Ty::I64, elem]);
+            let (n, v) = (fb.p(0), fb.p(1));
+            let size = block_size(&mut fb, add(int(8), mul(n.clone(), int(stride))));
+            let untouched = untouched(&mut fb);
+            let make = fb.let_(Ty::I64, untouched, |fb, untouched| {
+                fb.let_(Ty::I64, call(alloc, vec![size]), |fb, p| {
+                    let len = store(p.clone(), n.clone());
+                    let start = add(p.clone(), int(8));
+                    let fill = match elem {
+                        Ty::I64 => call(t.fill(), vec![start, n.clone(), v, untouched]),
+                        Ty::Bool => {
+                            let word = if_(v, int(EVERY_BYTE), int(0), Ty::I64);
+                            call(t.fill(), vec![start, words(n.clone()), word, untouched])
+                        }
+                        _ => t.fill_values(fb, types, elem, elem_name, start, n.clone(), v, untouched),
+                    };
+                    fb.seqs(vec![len, fill], p)
+                })
+            });
+            let body = if stride == 0 {
+                make
+            } else {
+                let fail = oom(&mut fb, Ty::I64);
+                if_(le(n, int(MAX_REQUEST / stride)), make, fail, Ty::I64)
+            };
+            fb.finish(&name, Ty::I64, body)
+        })
+    }
+
+    /// Stores `v`, of a type of several words or none, in the `n` elements from `start`. When
+    /// all words of the first are 0, so are those of the others.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_values(
+        &mut self,
+        fb: &mut Fb,
+        types: &[TypeDef],
+        elem: Ty,
+        elem_name: &str,
+        start: Expr,
+        n: Expr,
+        v: Expr,
+        untouched: Expr,
+    ) -> Expr {
+        let one_by_one = call(self.array_fill(types, elem, elem_name), vec![start.clone(), n.clone(), v.clone()]);
+        let k = slots(types, elem);
+        if !(1..=MAX_TESTED).contains(&k) {
+            return one_by_one;
+        }
+        // The words a constructor does not use are unspecified: 0 here.
+        let word = |i: i64| add(start.clone(), int(8 * i));
+        let mut first: Vec<Expr> = (0..k).map(|i| store(word(i), int(0))).collect();
+        first.push(self.store_val(types, elem, start.clone(), v));
+        let any = (0..k).map(|i| load(word(i))).reduce(|a, b| prim(PrimOp::Or, vec![a, b])).unwrap_or(int(0));
+        let zeros = call(self.fill(), vec![start.clone(), mul(n.clone(), int(k)), int(0), untouched]);
+        let all = ne0(any, one_by_one, zeros, Ty::Unit);
+        let some = fb.seqs(first, all);
+        if_(lt(int(0), n), some, Expr::Unit, Ty::Unit)
+    }
+
+    /// `(addr, k, v) -> Unit`: stores `v` in the `k` elements from `addr`, for elements that
+    /// `rt.fill` does not handle.
+    fn array_fill(&mut self, types: &[TypeDef], elem: Ty, elem_name: &str) -> FuncId {
+        let name = format!("Array.fill({elem_name})");
+        let stride = 8 * slots(types, elem);
+        self.memo(&name.clone(), |t, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, elem]);
+            let (a, k, v) = (fb.p(0), fb.p(1), fb.p(2));
+            let body = if stride == 0 {
+                Expr::Unit
+            } else {
+                let st = t.store_val(types, elem, a.clone(), v.clone());
+                let next = call(me, vec![add(a, int(stride)), sub(k.clone(), int(1)), v]);
+                let step = fb.seq(st, next);
+                if_(lt(int(0), k), step, Expr::Unit, Ty::Unit)
+            };
+            fb.finish(&name, Ty::Unit, body)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The allocator on its own in the reference interpreter, against a model. After every
+    //! operation the whole heap is walked and every invariant of the module comment is
+    //! checked. Short scripts call `alloc` and `free` one by one ([`Sim`]); long random ones
+    //! run inside one program that asks the host for each operation ([`random_run`]).
+
+    use super::*;
+    use std::collections::{BTreeMap, HashSet};
+    use vow_backend::{Exit, Interpreter};
+    use vow_ir::{Export, Import, ImportId, Program};
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    const STOP: i64 = i64::MIN;
+
+    /// Exports `alloc(n, w)`, which first makes the contents of the new block 0 with
+    /// `rt.fill`, as a new array of zeros does, and gives them to the host's `zeroed(p, words)`;
+    /// then it fills every word the block can hold with `w`, as strings may. Exports `free(p)`
+    /// and `flush()`, too. `main` performs the operations the host gives: it calls
+    /// `next(result of the last operation)`, which answers `n >= 0` to allocate `n` bytes
+    /// filled with `word()`, `-p` to free `p`, or `STOP`.
+    fn program() -> Program {
+        let mut t = FnTable::default();
+        let main = t.reserve();
+        let (alloc, free, fill, flush) = (t.alloc(), t.free(), t.fill(), t.flush());
+        let import = |k: u32, args: Vec<Expr>| Expr::CallImport { import: ImportId(k), args };
+        let filled = t.memo("filled", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (n, w) = (fb.p(0), fb.p(1));
+            let (from, size) = (untouched(&mut fb), block_size(&mut fb, n));
+            let body = fb.let_(Ty::I64, from, |fb, from| {
+                fb.let_(Ty::I64, call(alloc, vec![size]), |fb, p| {
+                    let words = div(sub(size_of(load(sub(p.clone(), int(8)))), int(8)), 8);
+                    let zeros = call(fill, vec![p.clone(), words.clone(), int(0), from.clone()]);
+                    let seen = import(2, vec![p.clone(), words.clone()]);
+                    let marks = call(fill, vec![p.clone(), words, w, from]);
+                    fb.seqs(vec![zeros, seen, marks], p)
+                })
+            });
+            fb.finish("filled", Ty::I64, body)
+        });
+        let run = t.memo("run", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let last = fb.p(0);
+            let body = fb.let_(Ty::I64, import(0, vec![last]), |fb, op| {
+                let give = call(me, vec![call(filled, vec![op.clone(), import(1, vec![])])]);
+                let take = fb.seq(call(free, vec![sub(int(0), op.clone())]), call(me, vec![int(0)]));
+                let act = if_(le(int(0), op.clone()), give, take, Ty::I64);
+                if_(eq(op, int(STOP)), int(0), act, Ty::I64)
+            });
+            fb.finish("run", Ty::I64, body)
+        });
+        let flush_all = t.memo("flush_all", |_, _| {
+            Fb::new(&[]).finish("flush_all", Ty::Unit, call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]))
+        });
+        t.define(main, Fb::new(&[]).finish("main", Ty::I64, call(run, vec![int(0)])));
+        let import = |name: &str, params: usize, ret: Ty| Import {
+            module: "t".into(),
+            name: name.into(),
+            params: vec![Ty::I64; params],
+            ret,
+        };
+        let imports = vec![import("next", 1, Ty::I64), import("word", 0, Ty::I64), import("zeroed", 2, Ty::Unit)];
+        let exports = [("alloc", filled), ("free", free), ("flush", flush_all)]
+            .map(|(name, func)| Export { name: name.into(), func })
+            .to_vec();
+        let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+        Program { types: vec![], funcs, main, imports, exports }
+    }
+
+    /// The host's `zeroed(p, words)`.
+    fn assert_zeroed(mem: &[u8], args: &[i64]) {
+        let bytes = &mem[args[0] as usize..(args[0] + 8 * args[1]) as usize];
+        assert!(bytes.iter().all(|b| *b == 0), "{} words at {} are not all 0", args[1], args[0]);
+    }
+
+    fn word(mem: &[u8], at: i64) -> i64 {
+        i64::from_le_bytes(mem[at as usize..at as usize + 8].try_into().unwrap())
+    }
+
+    /// The size of the block in use at `b`.
+    fn header_size(mem: &[u8], b: i64) -> i64 {
+        word(mem, b) & -16
+    }
+
+    /// The size class of a block, as the module comment defines it.
+    fn class_of(size: i64) -> i64 {
+        if size < SMALL_LIMIT {
+            return size / 16;
+        }
+        let k = i64::from(size.ilog2()) - 10;
+        (64 + 8 * k + (size >> (k + 7)) - 8).min(CLASSES - 1)
+    }
+
+    fn size_for(n: i64) -> i64 {
+        ((n + 8 + 15) / 16 * 16).max(MIN_BLOCK)
+    }
+
+    struct Block {
+        addr: i64,
+        len: i64,
+        byte: u8,
+    }
+
+    /// What the program should have in memory.
+    #[derive(Default)]
+    struct Model {
+        live: Vec<Block>,
+        ops: u64,
+        /// The most live bytes, live blocks, largest block and highest heap end so far.
+        peak_live: i64,
+        peak_blocks: i64,
+        largest: i64,
+        peak_heap: i64,
+        /// The heap top at the last check.
+        top: i64,
+    }
+
+    impl Model {
+        /// The word the next block is filled with: its bytes are equal, and not 0.
+        fn fill(&self) -> i64 {
+            i64::from_le_bytes([(self.ops % 251) as u8 + 1; 8])
+        }
+
+        /// The program allocated `n` bytes at `addr` and filled the block.
+        fn allocated(&mut self, mem: &[u8], n: i64, addr: i64) {
+            let len = header_size(mem, addr - 8) - 8;
+            assert!(len >= n, "asked for {n}, got {len}");
+            assert!(len + 8 <= size_for(n) + 16, "asked for {n}, got {len}");
+            self.live.push(Block { addr, len, byte: self.fill() as u8 });
+            self.largest = self.largest.max(len + 8);
+            self.ops += 1;
+            self.check(mem);
+        }
+
+        /// Forgets a live block that the program is about to free. Its bytes are intact.
+        fn take(&mut self, mem: &[u8], i: usize) -> i64 {
+            let b = self.live.swap_remove(i % self.live.len());
+            let bytes = &mem[b.addr as usize..(b.addr + b.len) as usize];
+            assert!(bytes.iter().all(|x| *x == b.byte), "the block at {} was overwritten", b.addr);
+            self.ops += 1;
+            b.addr
+        }
+
+        /// Walks the heap and the free lists and checks every invariant.
+        fn check(&mut self, mem: &[u8]) {
+            let top = match word(mem, HEAP_TOP) {
+                0 => HEAP_START,
+                t => t,
+            };
+            assert!(top >= HEAP_START && top % 16 == 0 && top <= mem.len() as i64);
+            // The quick lists: blocks that nobody holds, marked in use, each in the list of its
+            // size.
+            let live: BTreeMap<i64, i64> = self.live.iter().map(|b| (b.addr - 8, b.len + 8)).collect();
+            assert_eq!(live.len(), self.live.len(), "an address was handed out twice");
+            let mut quick = HashSet::new();
+            for units in 0..SMALL_LIMIT / 16 {
+                let mut p = word(mem, QUICK_BASE + 8 * units);
+                while p != 0 {
+                    assert!(quick.insert(p - 8), "{p} is twice in a quick list");
+                    assert!(!live.contains_key(&(p - 8)), "a live block is in a quick list");
+                    assert_eq!(header_size(mem, p - 8), 16 * units, "in the quick list");
+                    p = word(mem, p);
+                }
+            }
+            // Block by block: they tile the heap; no two adjacent ones are free, the last is
+            // in use, and headers tell whether the previous block is free.
+            let (mut b, mut prev_free, mut seen, mut free) = (HEAP_START, false, 0, BTreeMap::new());
+            let mut quick_bytes = 0;
+            while b < top {
+                let (h, size) = (word(mem, b), header_size(mem, b));
+                if h & FREE != 0 {
+                    assert_eq!(h, size + FREE, "header of the free block at {b}");
+                    assert!(!prev_free, "two adjacent free blocks at {b}");
+                    assert!(!live.contains_key(&b) && !quick.contains(&b), "a block in use is marked free");
+                    assert_eq!(word(mem, b + size - 8), size, "footer of the free block at {b}");
+                    free.insert(b, size);
+                } else {
+                    assert_eq!(h, size + if prev_free { PREV_FREE } else { 0 }, "header of the block at {b}");
+                    if quick.contains(&b) {
+                        quick_bytes += size;
+                    } else {
+                        assert_eq!(live.get(&b), Some(&size), "a block in use at {b} that nobody holds");
+                    }
+                    seen += 1;
+                }
+                assert!(size >= MIN_BLOCK && size % 16 == 0, "size {size} at {b}");
+                prev_free = h & FREE != 0;
+                b += size;
+            }
+            assert_eq!(b, top, "the blocks end at the heap top");
+            assert!(!prev_free, "the block before the top is free");
+            assert_eq!(seen, live.len() + quick.len());
+            // What was never handed out is 0. All of it is looked at now and then.
+            let untouched = top.max(word(mem, USED_END)) as usize;
+            let end = if self.ops.is_multiple_of(512) { mem.len() } else { mem.len().min(untouched + 4096) };
+            assert!(mem[untouched..end].iter().all(|b| *b == 0), "memory after {untouched} was written");
+            // The lists hold exactly the free blocks, each in its class.
+            let mut listed = HashSet::new();
+            let mut nonempty = vec![0; (CLASSES / 8) as usize];
+            for c in 0..CLASSES {
+                let mut link = CLASS_BASE + 8 * c;
+                let mut b = word(mem, link);
+                nonempty[(c / 8) as usize] += i64::from(b != 0);
+                while b != 0 {
+                    assert!(listed.insert(b), "{b} is listed twice");
+                    let size = *free.get(&b).unwrap_or_else(|| panic!("{b} is listed but not free"));
+                    assert_eq!(class_of(size), c, "size {size}");
+                    assert_eq!(word(mem, b + 16), link, "back link of {b}");
+                    link = b + 8;
+                    b = word(mem, link);
+                }
+            }
+            assert_eq!(listed.len(), free.len(), "a free block is in no list");
+            for (g, n) in nonempty.iter().enumerate() {
+                let at = GROUP_BASE + 8 * g as i64;
+                assert_eq!(word(mem, at), *n, "counter of group {g}");
+                assert!(*n == 0 || at <= word(mem, HIGH_GROUP), "group {g} is above HIGH_GROUP");
+            }
+            // The counters.
+            let bytes: i64 = live.values().sum();
+            assert_eq!((word(mem, LIVE_BLOCKS), word(mem, LIVE_BYTES)), (live.len() as i64, bytes));
+            assert_eq!(word(mem, FREE_BYTES), free.values().sum::<i64>());
+            assert_eq!(&mem[EMPTY_STR as usize..EMPTY_STR as usize + 16], &[0; 16], "the empty string");
+            // The heap bound of the module comment.
+            self.peak_live = self.peak_live.max(bytes);
+            self.peak_blocks = self.peak_blocks.max(live.len() as i64);
+            self.peak_heap = self.peak_heap.max(top - HEAP_START);
+            let bound = self.peak_live + self.peak_blocks * self.largest * 9 / 8 + QUICK_LIMIT * SMALL_LIMIT / 32 + QUICK_LIMIT;
+            assert!(self.peak_heap <= bound, "heap {} over the bound {bound}", self.peak_heap);
+            // The top rises for a small request only while the quick lists are short.
+            if top > self.top && !self.live.is_empty() && self.live[self.live.len() - 1].len + 8 < SMALL_LIMIT {
+                assert!(quick_bytes <= QUICK_LIMIT, "the top rose with {quick_bytes} bytes in the quick lists");
+            }
+            self.top = top;
+            if seen == 0 {
+                assert_eq!(top, HEAP_START, "an empty heap has no blocks");
+            }
+        }
+    }
+
+    /// Calls `alloc` and `free` one by one.
+    struct Sim<'p> {
+        it: Interpreter<'p, 'p>,
+        m: Model,
+    }
+
+    impl<'p> Sim<'p> {
+        fn new(p: &'p Program) -> Sim<'p> {
+            let mut it = Interpreter::new(p).expect("valid program");
+            it.set_host(|call| {
+                assert_eq!(call.name, "zeroed");
+                assert_zeroed(call.memory, call.args);
+                Ok(0)
+            });
+            Sim { it, m: Model::default() }
+        }
+
+        fn word(&self, at: i64) -> i64 {
+            word(self.it.memory(), at)
+        }
+
+        fn alloc(&mut self, n: i64) -> i64 {
+            let exit = self.it.call_export("alloc", &[n, self.m.fill()]).expect("alloc runs");
+            let Exit::Return(a) = exit else { panic!("aborted") };
+            self.m.allocated(self.it.memory(), n, a);
+            a
+        }
+
+        fn free(&mut self, i: usize) {
+            let a = self.m.take(self.it.memory(), i);
+            self.it.call_export("free", &[a]).expect("free runs");
+            self.m.check(self.it.memory());
+        }
+
+        /// Gives the quick lists back to the free lists.
+        fn flush(&mut self) {
+            self.it.call_export("flush", &[]).expect("flush runs");
+            self.m.check(self.it.memory());
+            assert!((0..SMALL_LIMIT / 16).all(|c| self.word(QUICK_BASE + 8 * c) == 0));
+        }
+
+        /// The heap end when nothing is left in the quick lists.
+        fn flushed_top(&mut self) -> i64 {
+            self.flush();
+            self.word(HEAP_TOP)
+        }
+
+        /// Frees the live block at `a`.
+        fn free_at(&mut self, a: i64) {
+            self.free(self.m.live.iter().position(|b| b.addr == a).expect("a live block"));
+        }
+
+        /// Frees everything; there is no trace of it in the heap.
+        fn free_all(&mut self) {
+            while !self.m.live.is_empty() {
+                self.free(self.m.live.len() - 1);
+            }
+            assert_eq!(self.flushed_top(), HEAP_START);
+        }
+    }
+
+    /// `len` operations with about `target` live blocks of sizes drawn by `size`, then
+    /// frees everything. Returns the peak heap over the peak live bytes, in percent.
+    fn random_run(p: &Program, rng: &mut Rng, len: usize, target: u64, size: impl Fn(&mut Rng) -> i64 + Send) -> i64 {
+        let mut m = Model::default();
+        let mut it = Interpreter::new(p).expect("valid program");
+        let (mut k, mut last) = (0, None);
+        let model = &mut m;
+        it.set_host(move |call| {
+            let mem = &*call.memory;
+            match call.name {
+                "word" => return Ok(model.fill()),
+                "zeroed" => {
+                    assert_zeroed(mem, call.args);
+                    return Ok(0);
+                }
+                _ => {}
+            }
+            match last {
+                Some(n) if n >= 0 => model.allocated(mem, n, call.args[0]),
+                _ => model.check(mem),
+            }
+            k += 1;
+            // The number of live blocks wanders around the target, with a dip every 1000.
+            let want = if k % 1000 < 100 { target / 4 } else { target };
+            let live = model.live.len() as u64;
+            let op = if k > len {
+                if live == 0 {
+                    return Ok(STOP);
+                }
+                -model.take(mem, rng.below(live) as usize)
+            } else if live > 0 && rng.below(want + live + 1) < live {
+                // Mostly any block, sometimes the newest or the oldest.
+                let i = match rng.below(4) {
+                    0 => live - 1,
+                    1 => 0,
+                    _ => rng.below(live),
+                };
+                -model.take(mem, i as usize)
+            } else {
+                size(rng)
+            };
+            last = Some(op);
+            Ok(op)
+        });
+        assert_eq!(it.run_main().expect("runs"), Exit::Return(0));
+        drop(it);
+        assert!(m.live.is_empty() && m.ops >= len as u64);
+        100 * m.peak_heap / m.peak_live
+    }
+
+    #[test]
+    fn random_sequences_keep_every_invariant() {
+        let p = program();
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        type Dist = (&'static str, u64, fn(&mut Rng) -> i64);
+        let dists: [Dist; 7] = [
+            ("small", 120, |r| r.below(300) as i64),
+            ("tiny", 200, |r| r.below(60) as i64),
+            ("around the small limit", 60, |r| 950 + r.below(150) as i64),
+            ("mixed", 60, |r| if r.below(5) == 0 { 1000 + r.below(8000) as i64 } else { r.below(200) as i64 }),
+            // The old design: remainders of large blocks piled up in one list.
+            ("up to 48 KB", 6, |r| 8 + 8 * r.below(6000) as i64),
+            ("powers of two and their neighbours", 30, |r| (1i64 << r.below(15)) + r.below(33) as i64 - 16),
+            ("growing", 25, |r| 16 + (r.next() % (1 << (4 + r.below(10)))) as i64),
+        ];
+        for (name, target, size) in dists {
+            let ratio = random_run(&p, &mut rng, 8_000, target, |r| size(r).max(0));
+            // Measured: at most 113%.
+            assert!(ratio <= 150, "{name}: the heap was {ratio}% of the peak live bytes");
+        }
+    }
+
+    #[test]
+    fn long_random_sequence_has_a_bounded_heap() {
+        // The heap does not grow with the length of the run: the same distribution twenty times
+        // as long needs no more than a little extra.
+        let p = program();
+        let size = |r: &mut Rng| (if r.below(3) == 0 { r.below(12_000) } else { r.below(400) }) as i64;
+        let short = random_run(&p, &mut Rng(77), 2_000, 12, size);
+        let long = random_run(&p, &mut Rng(77), 40_000, 12, size);
+        // Measured: 115% and 117%.
+        assert!(short <= 150 && long <= 150, "{short}% and {long}% of the peak live bytes");
+    }
+
+    #[test]
+    fn a_hostile_order_fragments_the_heap_within_the_bound() {
+        // Rounds of a size that no hole left by the earlier rounds can hold, keeping every
+        // second block: the pattern that is worst for an allocator that cannot move blocks.
+        // `check` asserts the bound of the module comment after every operation.
+        let p = program();
+        let mut sim = Sim::new(&p);
+        let budget = 16_000;
+        for round in 0..8 {
+            let size = 32i64 << round;
+            let mut fresh = Vec::new();
+            while sim.m.live.iter().map(|b| b.len + 8).sum::<i64>() + size <= budget {
+                fresh.push(sim.alloc(size - 8));
+            }
+            fresh.iter().step_by(2).for_each(|a| sim.free_at(*a));
+        }
+        assert!(sim.m.peak_live <= budget);
+        // Measured: about twice the peak live bytes.
+        assert!(sim.m.peak_heap <= 3 * sim.m.peak_live, "{} for {}", sim.m.peak_heap, sim.m.peak_live);
+        sim.free_all();
+    }
+
+    #[test]
+    fn neighbours_are_merged_in_every_order() {
+        // Four blocks between two that stay: freed in each of the 24 orders, they become one
+        // free block, which one allocation of the whole size then takes. Large blocks are
+        // merged as they are freed, small ones when their quick lists are flushed.
+        let p = program();
+        for sizes in [[1024, 1100, 3000, 5000], [24, 900, 1000, 100], [24, 1024, 24, 3000]] {
+            for order in 0..24usize {
+                let mut sim = Sim::new(&p);
+                sim.alloc(40);
+                let mut mid: Vec<i64> = sizes.iter().map(|n| sim.alloc(*n)).collect();
+                sim.alloc(40);
+                let total: i64 = sizes.iter().map(|n| size_for(*n)).sum();
+                let (start, top) = (mid[0], sim.word(HEAP_TOP));
+                let mut code = order;
+                for left in (1..=4).rev() {
+                    let a = mid.remove(code % left);
+                    code /= left;
+                    sim.free_at(a);
+                }
+                if sizes[0] < 1000 {
+                    sim.flush();
+                }
+                assert_eq!(sim.word(start - 8), total + FREE, "order {order} of {sizes:?}");
+                assert_eq!(sim.alloc(total - 8), start, "order {order} of {sizes:?}");
+                assert_eq!(sim.word(HEAP_TOP), top);
+                sim.free_all();
+            }
+        }
+    }
+
+    #[test]
+    fn quick_lists_are_given_back_before_the_heap_grows() {
+        let p = program();
+        // Small blocks side by side, all freed: a large request takes their memory.
+        let mut sim = Sim::new(&p);
+        let small: Vec<i64> = (0..60).map(|k| sim.alloc(100 + k)).collect();
+        sim.alloc(8);
+        let top = sim.word(HEAP_TOP);
+        small.iter().for_each(|a| sim.free_at(*a));
+        assert_eq!(sim.word(FREE_BYTES), 0, "they are in the quick lists");
+        sim.alloc(5000);
+        assert_eq!(sim.word(HEAP_TOP), top, "a large request flushes the quick lists");
+        sim.free_all();
+        // A small request does so only when they hold more than `QUICK_LIMIT` bytes.
+        for (count, flushed) in [(QUICK_LIMIT / 32, false), (QUICK_LIMIT / 32 + 1, true)] {
+            let mut sim = Sim::new(&p);
+            let small: Vec<i64> = (0..count).map(|_| sim.alloc(24)).collect();
+            sim.alloc(8);
+            let top = sim.word(HEAP_TOP);
+            small.iter().for_each(|a| sim.free_at(*a));
+            sim.alloc(200);
+            assert_eq!(sim.word(HEAP_TOP) == top, flushed, "{count} blocks of 32 bytes");
+            sim.free_all();
+        }
+    }
+
+    #[test]
+    fn patterns_that_grew_other_allocators_do_not_grow_this_one() {
+        let p = program();
+        // A block at the top that grows by moving, under pins that come and go: a heap that
+        // extended the last block in place grew by its size every round.
+        let mut sim = Sim::new(&p);
+        let mut heap = 0;
+        for round in 0..60 {
+            let mut s = sim.alloc(100);
+            let pin = sim.alloc(8);
+            sim.free_at(s);
+            s = sim.alloc(90);
+            sim.free_at(pin);
+            for n in [200, 400, 800, 1600, 3200, 6400] {
+                let next = sim.alloc(n + round % 7);
+                sim.free_at(s);
+                s = next;
+            }
+            sim.free_at(s);
+            if round == 10 {
+                heap = sim.m.peak_heap;
+            }
+        }
+        assert_eq!(sim.m.peak_heap, heap, "the heap grew after ten rounds");
+        sim.free_all();
+        // Every small size in turn, a few live at a time: each quick list is used, and what
+        // they hold does not add up.
+        let mut sim = Sim::new(&p);
+        for round in 0..4 {
+            for k in 0..64 {
+                sim.alloc(16 * ((k * 37 + round) % 63) + 1);
+                if sim.m.live.len() > 8 {
+                    sim.free((k % 5) as usize);
+                }
+            }
+        }
+        assert!(sim.m.peak_heap <= sim.m.peak_live + 2 * QUICK_LIMIT + 2048, "{}", sim.m.peak_heap);
+        sim.free_all();
+    }
+
+    #[test]
+    fn freed_memory_is_reused() {
+        let p = program();
+        let mut sim = Sim::new(&p);
+        // A freed block is taken again by a request of its size, small or large.
+        for n in [0, 24, 500, 1016, 1017, 70_000] {
+            let a = sim.alloc(n);
+            sim.alloc(8);
+            sim.free_at(a);
+            assert_eq!(sim.alloc(n), a, "size {n}");
+        }
+        // A large one serves many smaller requests; the heap does not grow.
+        let i = sim.m.live.iter().position(|b| b.len >= 70_000).unwrap();
+        sim.free(i);
+        let top = sim.word(HEAP_TOP);
+        for k in 0..20 {
+            sim.alloc(if k % 2 == 0 { 2000 } else { 40 });
+        }
+        assert_eq!(sim.word(HEAP_TOP), top);
+        sim.free_all();
+    }
+
+    #[test]
+    fn a_large_request_examines_a_few_blocks_of_its_class() {
+        // Nine free blocks of one class that are too small stand before the one that fits:
+        // the request is not served by it (only `FIT_TRIES` are examined), but by the top.
+        let p = program();
+        let mut sim = Sim::new(&p);
+        let sizes: Vec<i64> = std::iter::once(8 * 1024 + 900).chain((0..10).map(|k| 8 * 1024 + 16 * k)).collect();
+        let addrs: Vec<i64> = sizes
+            .iter()
+            .map(|n| {
+                let a = sim.alloc(*n);
+                sim.alloc(8);
+                a
+            })
+            .collect();
+        for a in &addrs {
+            sim.free_at(*a);
+        }
+        let top = sim.word(HEAP_TOP);
+        // Within the tries: the last one freed fits, and its end is taken.
+        let a = sim.alloc(8 * 1024 + 16 * 5);
+        assert!(addrs[10] <= a && a < addrs[10] + 8 * 1024, "{a}");
+        assert_eq!(sim.word(HEAP_TOP), top);
+        // Beyond them: the heap grows by one block.
+        sim.alloc(8 * 1024 + 800);
+        assert_eq!(sim.word(HEAP_TOP), top + size_for(8 * 1024 + 800));
+        sim.free_all();
+    }
+
+    #[test]
+    fn edge_sizes() {
+        let p = program();
+        let mut sim = Sim::new(&p);
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 24, 25, 1015, 1016, 1017, 1032, 4096, 1 << 20, (1 << 20) + 1, 0] {
+            sim.alloc(n);
+        }
+        for i in [3, 10, 0, 7, 2] {
+            sim.free(i);
+            sim.alloc(8);
+            sim.alloc(1017);
+        }
+        sim.free_all();
+    }
+
+    #[test]
+    fn blocks_of_every_small_size_are_used_again_at_once() {
+        let p = program();
+        let mut sim = Sim::new(&p);
+        for n in (0..1100).step_by(8).flat_map(|n| [n, n + 1]) {
+            let a = sim.alloc(n);
+            assert_eq!(header_size(sim.it.memory(), a - 8), size_for(n), "size {n}");
+            sim.alloc(8);
+            sim.free_at(a);
+            // The first of its quick list, if it is small enough for one.
+            let quick = size_for(n) < SMALL_LIMIT && sim.word(QUICK_BASE + size_for(n) / 2) == a;
+            assert_eq!(quick, size_for(n) < SMALL_LIMIT, "size {n}");
+            assert_eq!(sim.alloc(n), a, "size {n}");
+            if n % 16 == 9 {
+                (0..3).for_each(|_| sim.free(0));
+            }
+        }
+        sim.free_all();
+    }
+
+    #[test]
+    fn classes_of_every_size() {
+        // `rt.class_slot` against its definition, around every boundary and beyond the last.
+        let mut t = FnTable::default();
+        let main = t.reserve();
+        t.define(main, Fb::new(&[]).finish("main", Ty::I64, int(0)));
+        let func = t.class_slot();
+        let funcs = t.funcs.into_iter().map(|f| f.unwrap()).collect();
+        let exports = vec![Export { name: "slot".into(), func }];
+        let p = Program { types: vec![], funcs, main, imports: vec![], exports };
+        let mut it = Interpreter::new(&p).unwrap();
+        let mut check = |size: i64| {
+            let slot = CLASS_BASE + 8 * class_of(size);
+            assert_eq!(it.call_export("slot", &[size]).unwrap(), Exit::Return(slot), "size {size}");
+            assert!((CLASS_BASE..HEAP_START).contains(&slot));
+        };
+        (2..80).for_each(|k| check(16 * k));
+        for k in 10..46 {
+            for j in 8..16 {
+                let edge = (j << k) >> 3;
+                check(edge);
+                check(edge - 16);
+                check(edge + 16);
+            }
+        }
+        assert_eq!((class_of(1008), class_of(1024), class_of(1 << 40)), (63, 64, 304));
+    }
+
+    #[test]
+    fn huge_and_negative_requests_are_out_of_memory() {
+        let p = program();
+        // A sum of two lengths that wrapped round is far below 0.
+        for n in [MAX_REQUEST, MAX_REQUEST + 1, i64::MAX, i64::MIN, i64::MIN + (1 << 41), -1000] {
+            let mut it = Interpreter::new(&p).unwrap();
+            assert_eq!(it.call_export("alloc", &[n, 0]).unwrap(), Exit::Abort(OOM_STATUS), "request {n}");
+        }
+    }
+}

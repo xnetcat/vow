@@ -1,0 +1,13 @@
+// expect: E2504
+// error: 8:14: `s` is consumed in arm `true` but not in arm `false`
+// Consumed in one branch only: every arm of an `if` or `match` must consume the same
+// outer linear variables. Fix: drop `s` in the other branch as well, or after the `if`.
+proc main() -> i64 {
+  let s = "bye";
+  if 1 < 2 {
+    Str.drop(s);
+    1
+  } else {
+    0
+  }
+}

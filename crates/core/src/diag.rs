@@ -1,0 +1,51 @@
+//! Source spans and diagnostics.
+
+/// A byte range in a source file. `file` indexes the driver's list of sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Span {
+    pub file: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Span {
+    pub const NONE: Span = Span { file: u32::MAX, start: 0, end: 0 };
+
+    pub fn new(file: u32, start: u32, end: u32) -> Span {
+        Span { file, start, end }
+    }
+
+    /// The smallest span covering both. `NONE` is the identity.
+    pub fn to(self, other: Span) -> Span {
+        if self == Span::NONE {
+            return other;
+        }
+        if other == Span::NONE || other.file != self.file {
+            return self;
+        }
+        Span { file: self.file, start: self.start.min(other.start), end: self.end.max(other.end) }
+    }
+}
+
+/// One error. Codes are stable: `E0xxx` lexer and parser, `E1xxx` name resolution and
+/// desugaring, `E2xxx` kernel, `E3xxx` lowering and code generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diag {
+    pub code: &'static str,
+    /// One line, no trailing period, no source text.
+    pub message: String,
+    pub span: Span,
+    /// Extra lines such as `expected: ...`, `actual: ...`, or a hole's goal and context.
+    pub notes: Vec<String>,
+}
+
+impl Diag {
+    pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Diag {
+        Diag { code, message: message.into(), span, notes: Vec::new() }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Diag {
+        self.notes.push(note.into());
+        self
+    }
+}

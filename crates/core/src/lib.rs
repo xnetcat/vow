@@ -1,0 +1,17 @@
+//! Shared data types for the Vow compiler: source spans, diagnostics, core terms,
+//! declarations and the table of builtin globals.
+//!
+//! `docs/LANGUAGE.md` is the specification. This crate holds data only; the parser
+//! (`vow-syntax`) produces these types and the kernel (`vow-kernel`) checks them.
+
+pub mod builtins;
+pub mod decl;
+pub mod diag;
+pub mod stack;
+pub mod term;
+
+pub use decl::{
+    AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, Param, Sort, TypeConstDecl,
+};
+pub use diag::{Diag, Span};
+pub use term::{Arm, LoopVar, Motive, Mult, Name, Term, TermRef};

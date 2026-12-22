@@ -1,0 +1,29 @@
+// A loop that adds 3 twenty times. Ghost loop variables carry the invariant
+// `0 <= i <= 20`, `0 <= acc` and `acc <= 3 * i`; `auto` re-establishes all four in
+// every `continue`. When the loop ends they prove `acc + 5 < 256`, which `Str.push`
+// requires, so the total (60) plus 5 can be pushed as the byte 'A'.
+//
+// Assumes std/builtins.vow. Expected output:
+// A
+// main: 0
+
+proc main() -> i64 {
+  let s = loop (
+    i: i64 = 0,
+    acc: i64 = 0,
+    ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    ghost i_hi: Eq(Bool, i <= 20, true) = refl(Bool, true),
+    ghost acc_lo: Eq(Bool, 0 <= acc, true) = refl(Bool, true),
+    ghost inv: Eq(Bool, acc <= (3 * i), true) = refl(Bool, true),
+  ) -> Str {
+    if i < 20 with h {
+      continue(i + 1, acc + 3, auto, auto, auto, auto)
+    } else {
+      let letter = Str.push("", acc + 5, auto, auto);
+      break(Str.push(letter, 10, refl(Bool, true), refl(Bool, true)))
+    }
+  };
+  io.print_str(s);
+  Str.drop(s);
+  0
+}

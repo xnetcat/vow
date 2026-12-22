@@ -1,0 +1,397 @@
+//! The `vow` command-line driver: parse, check, lower and emit, plus diagnostics in text
+//! and JSON. `main.rs` only parses arguments and calls into this library.
+
+pub mod codes;
+pub mod json;
+pub mod load;
+pub mod render;
+
+use std::collections::HashSet;
+
+use vow_core::{Decl, Diag, Link, Span};
+use vow_kernel::Env;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+/// The standard library's builtin declarations (LANGUAGE.md 9.10), file 0.
+pub const STD_BUILTINS_SOURCE: &str = include_str!("../../../std/builtins.vow");
+pub const STD_BUILTINS_PATH: &str = "<std>/builtins.vow";
+/// The rest of the standard library, file 1.
+pub const STD_SOURCE: &str = include_str!("../../../std/std.vow");
+pub const STD_PATH: &str = "<std>/std.vow";
+/// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
+/// declarations allowed and checked before every program.
+pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The first path segment reserved for the standard library.
+pub const STD_PREFIX: &str = "std";
+
+/// The file number of the root file; the files it imports follow.
+pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
+
+/// The declaration checker behind `vow check`. The kernel's [`Env`] implements it; a
+/// caching wrapper with the same contract can replace it in [`new_checker`].
+pub trait DeclChecker {
+    /// Checks one declaration; same contract as [`Env::check_decl`].
+    fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>>;
+    /// The environment of everything checked so far.
+    fn env(&self) -> &Env;
+    /// How many declarations were taken from a cache instead of being checked.
+    fn reused(&self) -> usize;
+    /// How many declarations the independent second checker re-verified, or `None` when
+    /// it is off.
+    fn rechecked(&self) -> Option<usize>;
+}
+
+impl DeclChecker for Env {
+    fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        Env::check_decl(self, decl)
+    }
+
+    fn env(&self) -> &Env {
+        self
+    }
+
+    fn reused(&self) -> usize {
+        0
+    }
+
+    fn rechecked(&self) -> Option<usize> {
+        None
+    }
+}
+
+impl DeclChecker for vow_cache::CachedEnv {
+    fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        vow_cache::CachedEnv::check_decl(self, decl)
+    }
+
+    fn env(&self) -> &Env {
+        vow_cache::CachedEnv::env(self)
+    }
+
+    fn reused(&self) -> usize {
+        vow_cache::CachedEnv::reused(self)
+    }
+
+    fn rechecked(&self) -> Option<usize> {
+        self.rechecks().then(|| vow_cache::CachedEnv::rechecked(self))
+    }
+}
+
+/// The environment variable naming the cache directory.
+pub const CACHE_DIR_VAR: &str = "VOW_CACHE_DIR";
+/// The cache directory used when [`CACHE_DIR_VAR`] is unset, relative to the working
+/// directory.
+pub const DEFAULT_CACHE_DIR: &str = ".vow-cache";
+
+/// The checker to use. Every declaration the kernel accepts is re-verified by the
+/// independent second checker (`vow-recheck`) unless `recheck` is false; a declaration
+/// counts as verified only when both accept it (linear ownership is checked by the
+/// kernel's ownership checker alone). With `no_cache` nothing is read from or written to
+/// disk. Otherwise successful checks are reused from the cache directory, which is
+/// trusted (see `vow-cache`); entries are keyed by whether the second checker ran, and
+/// by its version. A cache directory that cannot be opened is reported on standard error
+/// and checking proceeds without it.
+pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
+    let second: Option<Box<dyn vow_cache::SecondChecker>> = if recheck {
+        Some(Box::new(vow_recheck::Rechecker::new()))
+    } else {
+        None
+    };
+    new_checker_with(no_cache, second)
+}
+
+/// [`new_checker`] with any second checker: the seam that lets tests substitute one.
+pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::SecondChecker>>) -> Box<dyn DeclChecker> {
+    if no_cache {
+        return Box::new(vow_cache::CachedEnv::with_second_checker(None, second));
+    }
+    let dir = std::env::var_os(CACHE_DIR_VAR)
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CACHE_DIR));
+    match vow_cache::Cache::open(&dir) {
+        Ok(cache) => Box::new(vow_cache::CachedEnv::with_second_checker(Some(cache), second)),
+        Err(e) => {
+            eprintln!("warning: cache directory {} is unusable ({e}); checking without a cache", dir.display());
+            Box::new(vow_cache::CachedEnv::with_second_checker(None, second))
+        }
+    }
+}
+
+/// A source file by id.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub path: String,
+    pub text: String,
+}
+
+/// The outcome of parsing and checking one program.
+pub struct Checked {
+    pub checker: Box<dyn DeclChecker>,
+    /// Every file by file number: the standard library's, then the user's.
+    pub sources: Vec<Source>,
+    pub diags: Vec<Diag>,
+    /// Declarations given to the checker (standard library included).
+    pub declarations: usize,
+    /// The axioms the user's files declare, in declaration order: assumptions nothing
+    /// checked. An axiom counts as the user's by the file it is in, whatever its name.
+    pub axioms: Vec<String>,
+    /// The laws of the standard library (axioms of `std/`) that the user's declarations
+    /// depend on, transitively, in declaration order.
+    pub laws: Vec<String>,
+    /// The user's declarations as checked (elaborated when they checked), in check order.
+    pub user_decls: Vec<Decl>,
+}
+
+impl Checked {
+    pub fn ok(&self) -> bool {
+        self.diags.is_empty()
+    }
+
+    /// Whether the user's files declare an axiom. Nothing proves such a statement: a false
+    /// one can "prove" an index in bounds that is not.
+    pub fn declares_axioms(&self) -> bool {
+        !self.axioms.is_empty()
+    }
+}
+
+/// Parses the standard library, then the program whose root file is `path` with
+/// contents `text` and every file it imports (read from disk), then checks every
+/// declaration in order.
+pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> Checked {
+    match load::load(path, Some(text.to_string()), FIRST_USER_FILE) {
+        Ok(loaded) => check_loaded(checker, &loaded),
+        // Unreachable: the root's text is given.
+        Err(e) => {
+            let mut c = check_loaded(checker, &load::Loaded {
+                first_file: FIRST_USER_FILE,
+                files: Vec::new(),
+                order: Vec::new(),
+                diags: Vec::new(),
+            });
+            c.diags.push(Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, format!("cannot load {path}: {e}")));
+            c
+        }
+    }
+}
+
+/// Parses the standard library and the loaded files, then checks every declaration in
+/// order. Nothing is checked when loading or parsing reported an error. When every
+/// declaration checks, the signatures of `extern`s and `export`s are checked too
+/// (`E3014`, `E3015`).
+pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    let mut sources: Vec<Source> =
+        STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
+    sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
+    let mut globals = Globals::with_builtins();
+    let mut diags = loaded.diags.clone();
+    let mut decls: Vec<(bool, Decl)> = Vec::new();
+    if diags.is_empty() {
+        for (i, (_, text)) in STD_FILES.iter().enumerate() {
+            let options = ParseOptions { allow_builtin: true, visible: None };
+            match parse_file(&mut globals, i as u32, text, &options) {
+                Ok(ds) => decls.extend(ds.into_iter().map(|d| (false, d))),
+                Err(ds) => diags.extend(ds),
+            }
+        }
+        // Every name under `std.` belongs to the standard library.
+        globals.reserve_prefix(STD_PREFIX);
+        for &file in &loaded.order {
+            let Some(f) = loaded.file(file) else { continue };
+            let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
+            let options = ParseOptions { allow_builtin: false, visible: Some(&visible) };
+            match parse_file(&mut globals, file, &f.text, &options) {
+                Ok(ds) => decls.extend(ds.into_iter().map(|d| (true, d))),
+                Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &globals, loaded))),
+            }
+        }
+    }
+    let mut declarations = 0;
+    let mut user_decls = Vec::new();
+    if diags.is_empty() {
+        for (user, decl) in &decls {
+            declarations += 1;
+            // The only call to the checker.
+            let checked = checker.check_decl(decl);
+            let elaborated = match checked {
+                Ok(d) => d,
+                Err(ds) => {
+                    diags.extend(ds);
+                    decl.clone()
+                }
+            };
+            if *user {
+                user_decls.push(elaborated);
+            }
+        }
+    }
+    // Host interface rules (LANGUAGE.md 9.11) hold for every `extern` and `export`,
+    // reachable or not, so that a program that checks is not refused for them by `build`.
+    if diags.is_empty() {
+        diags.extend(vow_lower::check_interface(checker.env()));
+    }
+    let (axioms, laws) = axioms_used(checker.env(), &user_decls);
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls }
+}
+
+/// The first name between backquotes in `message`.
+fn quoted_name(message: &str) -> Option<&str> {
+    let rest = &message[message.find('`')? + 1..];
+    Some(&rest[..rest.find('`')?])
+}
+
+/// Adds to a front-end diagnostic about a global of another file the file it is
+/// declared in: for a name that is not visible, the import that would make it visible;
+/// for a duplicate declaration, where the first one is.
+fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
+    use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE};
+    if d.code != NOT_VISIBLE && d.code != DUPLICATE_DECL {
+        return d;
+    }
+    let Some(name) = quoted_name(&d.message).map(str::to_string) else { return d };
+    let name = name.as_str();
+    let Some(decl_file) = globals.file_of(name) else { return d };
+    let declared = match loaded.file(decl_file) {
+        Some(f) => f,
+        None => return d,
+    };
+    if d.code == DUPLICATE_DECL {
+        if decl_file == d.span.file {
+            return d;
+        }
+        return d.note(format!("`{name}` is first declared in {}", declared.path));
+    }
+    let Some(here) = loaded.file(d.span.file) else { return d };
+    let dir = here.canon.parent().unwrap_or(std::path::Path::new("/"));
+    let rel = load::relative_path(dir, &declared.canon);
+    d.note(format!("`{name}` is declared in {}; add `import \"{rel}\";` to use it here", declared.path))
+}
+
+/// The axioms among the user's declarations `roots`, and those reachable from `roots`
+/// through the globals each declaration mentions, which are the library's.
+fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
+    let own: HashSet<&str> = roots.iter().filter(|d| matches!(d, Decl::Axiom(_))).map(|d| &**d.name()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut work: Vec<Decl> = Vec::new();
+    for d in roots {
+        seen.insert(d.name().to_string());
+        work.push(d.clone());
+    }
+    while let Some(d) = work.pop() {
+        for dep in vow_kernel::deps(&d) {
+            let Some(dd) = env.decl(&dep) else { continue };
+            let name = dd.name().to_string();
+            if seen.insert(name) {
+                work.push(dd.clone());
+            }
+        }
+    }
+    env.axioms().iter().map(|a| a.to_string()).filter(|a| seen.contains(a)).partition(|a| own.contains(a.as_str()))
+}
+
+/// Build targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Wasm,
+    LinuxX86_64,
+}
+
+/// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
+/// did not check (or that either checker rejected) is never emitted: its diagnostics are
+/// returned.
+///
+/// A program that declares axioms of its own is compiled with the bounds checks that the
+/// proofs otherwise make unnecessary (`Options::bounds_checks`), whatever `options` says:
+/// an access outside the program's memory then stops it. (The checks know nothing about
+/// single blocks: a false axiom can still let a program overwrite its own data.)
+pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let backend_target = match target {
+        Target::Wasm => vow_backend::Target::Wasm,
+        Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
+    };
+    let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
+    if target == Target::LinuxX86_64 {
+        if let Some(import) = program.imports.first() {
+            return Err(vec![extern_on_linux(checked, &import.module, &import.name)]);
+        }
+    }
+    let options = vow_backend::Options {
+        bounds_checks: options.bounds_checks || checked.declares_axioms(),
+        ..options.clone()
+    };
+    let bytes = match target {
+        Target::Wasm => vow_backend::emit_wasm(&program, &options),
+        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(&program, &options),
+    };
+    bytes.map_err(|e| {
+        vec![match e.kind {
+            vow_backend::ErrorKind::Unsupported => {
+                Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
+            }
+            _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
+        }]
+    })
+}
+
+/// `E3900` at the `extern proc` that is linked to `module` `name`.
+fn extern_on_linux(checked: &Checked, module: &str, name: &str) -> Diag {
+    let decl = checked.user_decls.iter().find(|d| {
+        matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name))
+    });
+    let span = decl.map_or(Span::NONE, |d| d.span());
+    let what = decl.map_or_else(|| format!("\"{module}\" \"{name}\""), |d| format!("`{}`", d.name()));
+    Diag::new(
+        codes::E_UNSUPPORTED_ON_TARGET,
+        span,
+        format!("extern proc {what} is reachable at run time, but linux-x86_64 has no host to provide it"),
+    )
+    .note("build for wasm, or do not call the extern proc from main")
+}
+
+/// Test seams. Not a stable interface.
+#[doc(hidden)]
+pub mod testing {
+    use vow_core::{Decl, Diag};
+
+    /// The environment variable that, in debug builds of `vow` only, makes the second
+    /// checker reject the declaration it names, so that tests can drive the path where
+    /// the two checkers disagree. It can only make checking fail, never succeed.
+    pub const REJECT_VAR: &str = "VOW_TEST_RECHECK_REJECT";
+
+    /// A second checker that behaves like `vow_recheck::Rechecker` except that it
+    /// rejects the declaration named `reject`. Its fingerprint differs, so it never
+    /// shares cache entries with the real one.
+    pub struct RejectNamed {
+        inner: vow_recheck::Rechecker,
+        reject: String,
+        fingerprint: String,
+    }
+
+    impl RejectNamed {
+        pub fn new(reject: &str) -> RejectNamed {
+            let fingerprint = format!("{}+test-reject:{reject}", vow_cache::RECHECK_VERSION);
+            RejectNamed { inner: vow_recheck::Rechecker::new(), reject: reject.to_string(), fingerprint }
+        }
+    }
+
+    impl vow_cache::SecondChecker for RejectNamed {
+        fn fingerprint(&self) -> &str {
+            &self.fingerprint
+        }
+
+        fn check(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
+            if **elaborated.name() == *self.reject {
+                let msg = format!("`{}` rejected by the test second checker", self.reject);
+                return Err(vec![Diag::new(vow_recheck::codes::E_MISMATCH, elaborated.span(), msg)]);
+            }
+            self.inner.add(elaborated)
+        }
+
+        fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
+            self.inner.assume(elaborated)
+        }
+    }
+}

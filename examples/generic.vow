@@ -1,0 +1,53 @@
+// Polymorphic data types and functions, instantiated at closed types.
+//
+// Type parameters are ghost: `Pair.swap(i64, Bool, p)` passes the types explicitly and
+// they are erased. The compiler makes one copy of a data type per list of type
+// arguments (Pair(i64, Bool) and Pair(Bool, i64) are different layouts) and one copy of
+// a polymorphic function per list of ghost type arguments it is called with.
+
+type Pair(A: Type, B: Type) {
+  mk(fst: A, snd: B),
+}
+
+type Option(A: Type) {
+  none,
+  some(value: A),
+}
+
+fn Pair.swap(ghost A: Type, ghost B: Type, p: Pair(A, B)) -> Pair(B, A) {
+  match p {
+    mk(a, b) => Pair.mk(B, A, b, a),
+  }
+}
+
+fn Option.get_or(ghost A: Type, o: Option(A), d: A) -> A {
+  match o {
+    none => d,
+    some(v) => v,
+  }
+}
+
+fn Option.map_inc(o: Option(i64)) -> Option(i64) {
+  match o {
+    none => Option.none(i64),
+    some(v) => Option.some(i64, v + 1),
+  }
+}
+
+// Unit is a value too; a proc that only prints returns it.
+proc show(x: i64) -> Unit {
+  io.print_i64(x)
+}
+
+proc main() -> i64 {
+  let p = Pair.mk(i64, Bool, 7, true);
+  let q = Pair.swap(i64, Bool, p);
+  let r = Pair.swap(Bool, i64, q);
+  let n: i64 = match r { mk(a, b) => if b { a } else { 0 } };
+  show(n);
+  let nested = Option.some(Option(i64), Option.some(i64, 41));
+  let inner = Option.get_or(Option(i64), nested, Option.none(i64));
+  show(Option.get_or(i64, Option.map_inc(inner), 0));
+  let flag = Option.get_or(Bool, Option.none(Bool), true);
+  if flag { Option.get_or(i64, Option.none(i64), 5) } else { 0 }
+}

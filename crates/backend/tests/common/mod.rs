@@ -1,0 +1,847 @@
+//! Shared test support: a builder for IR programs and runners that execute a program on
+//! all three implementations (interpreter, Wasm under Node, native ELF) and compare them.
+
+#![allow(dead_code)]
+
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[allow(unused_imports)]
+pub use vow_backend::{BackendError, ErrorKind, Exit, HostCall, Interpreter, Options, Run};
+pub use vow_ir::*;
+
+// ---------------------------------------------------------------------------------------
+// Builder
+
+pub struct ProgramBuilder {
+    pub types: Vec<TypeDef>,
+    funcs: Vec<Func>,
+    pub imports: Vec<Import>,
+    pub exports: Vec<Export>,
+}
+
+impl Default for ProgramBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProgramBuilder {
+    pub fn new() -> Self {
+        ProgramBuilder { types: Vec::new(), funcs: Vec::new(), imports: Vec::new(), exports: Vec::new() }
+    }
+
+    /// Adds a data type. Fields may only mention types added earlier.
+    pub fn data(&mut self, name: &str, ctors: &[(&str, &[Ty])]) -> TypeId {
+        self.types.push(TypeDef {
+            name: name.into(),
+            ctors: ctors.iter().map(|(n, f)| CtorDef { name: (*n).into(), fields: f.to_vec() }).collect(),
+        });
+        TypeId(self.types.len() as u32 - 1)
+    }
+
+    /// Declares a function so that it can be called before it is defined.
+    pub fn declare(&mut self, name: &str, params: &[Ty], ret: Ty) -> FuncId {
+        self.funcs.push(Func {
+            name: name.into(),
+            params: params.len() as u32,
+            locals: params.to_vec(),
+            ret,
+            body: Expr::Unit,
+        });
+        FuncId(self.funcs.len() as u32 - 1)
+    }
+
+    /// Defines a declared function. `build` receives the parameters as `Local`s.
+    pub fn define(&mut self, f: FuncId, build: impl FnOnce(&mut Fb, &[Expr]) -> Expr) {
+        let func = &self.funcs[f.0 as usize];
+        let mut fb = Fb { types: &self.types, locals: func.locals[..func.params as usize].to_vec() };
+        let params: Vec<Expr> = (0..func.params).map(|i| Expr::Local(LocalId(i))).collect();
+        let body = build(&mut fb, &params);
+        let locals = fb.locals;
+        let func = &mut self.funcs[f.0 as usize];
+        func.locals = locals;
+        func.body = body;
+    }
+
+    pub fn func(&mut self, name: &str, params: &[Ty], ret: Ty, build: impl FnOnce(&mut Fb, &[Expr]) -> Expr) -> FuncId {
+        let f = self.declare(name, params, ret);
+        self.define(f, build);
+        f
+    }
+
+    /// Declares a host import.
+    pub fn import(&mut self, module: &str, name: &str, params: &[Ty], ret: Ty) -> ImportId {
+        self.imports.push(Import { module: module.into(), name: name.into(), params: params.to_vec(), ret });
+        ImportId(self.imports.len() as u32 - 1)
+    }
+
+    pub fn export(&mut self, name: &str, func: FuncId) {
+        self.exports.push(Export { name: name.into(), func });
+    }
+
+    pub fn finish(self, main: FuncId) -> Program {
+        Program { types: self.types, funcs: self.funcs, main, imports: self.imports, exports: self.exports }
+    }
+}
+
+/// Builds one function body, allocating locals.
+pub struct Fb<'t> {
+    types: &'t [TypeDef],
+    pub locals: Vec<Ty>,
+}
+
+impl Fb<'_> {
+    pub fn fresh(&mut self, ty: Ty) -> LocalId {
+        self.locals.push(ty);
+        LocalId(self.locals.len() as u32 - 1)
+    }
+
+    /// `let x: ty = val; body(x)`
+    pub fn let_(&mut self, ty: Ty, val: Expr, body: impl FnOnce(&mut Self, Expr) -> Expr) -> Expr {
+        let local = self.fresh(ty);
+        let body = body(self, Expr::Local(local));
+        Expr::Let { local, val: Box::new(val), body: Box::new(body) }
+    }
+
+    /// `first; then` (binds `first`'s `Unit` value to an unused local).
+    pub fn seq(&mut self, first: Expr, then: Expr) -> Expr {
+        self.let_(Ty::Unit, first, |_, _| then)
+    }
+
+    /// `match scrut { c(binders) => arm(c, binders) }` with one arm per constructor.
+    pub fn match_(
+        &mut self,
+        scrut: Expr,
+        ty: TypeId,
+        result: Ty,
+        mut arm: impl FnMut(&mut Self, u32, Vec<Expr>) -> Expr,
+    ) -> Expr {
+        let ctors: Vec<Vec<Ty>> = self.types[ty.0 as usize].ctors.iter().map(|c| c.fields.clone()).collect();
+        let arms = ctors
+            .iter()
+            .enumerate()
+            .map(|(c, fields)| {
+                let binders: Vec<LocalId> = fields.iter().map(|t| self.fresh(*t)).collect();
+                let body = arm(self, c as u32, binders.iter().map(|b| Expr::Local(*b)).collect());
+                MatchArm { binders, body }
+            })
+            .collect();
+        Expr::Match { scrut: Box::new(scrut), ty, arms, result }
+    }
+}
+
+pub fn int(n: i64) -> Expr {
+    Expr::Int(n)
+}
+pub fn boolean(b: bool) -> Expr {
+    Expr::Bool(b)
+}
+pub fn prim(op: PrimOp, args: Vec<Expr>) -> Expr {
+    Expr::Prim { op, args }
+}
+pub fn add(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Add, vec![a, b])
+}
+pub fn sub(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Sub, vec![a, b])
+}
+pub fn mul(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Mul, vec![a, b])
+}
+pub fn div(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Div, vec![a, b])
+}
+pub fn rem(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Rem, vec![a, b])
+}
+pub fn eq(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Eq, vec![a, b])
+}
+pub fn lt(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Lt, vec![a, b])
+}
+pub fn le(a: Expr, b: Expr) -> Expr {
+    prim(PrimOp::Le, vec![a, b])
+}
+pub fn print(a: Expr) -> Expr {
+    prim(PrimOp::PrintI64, vec![a])
+}
+pub fn load64(a: Expr) -> Expr {
+    prim(PrimOp::Load64, vec![a])
+}
+pub fn load8(a: Expr) -> Expr {
+    prim(PrimOp::Load8, vec![a])
+}
+pub fn store64(a: Expr, v: Expr) -> Expr {
+    prim(PrimOp::Store64, vec![a, v])
+}
+pub fn store8(a: Expr, v: Expr) -> Expr {
+    prim(PrimOp::Store8, vec![a, v])
+}
+pub fn fill64(a: Expr, words: Expr, v: Expr) -> Expr {
+    prim(PrimOp::Fill64, vec![a, words, v])
+}
+pub fn mem_size() -> Expr {
+    prim(PrimOp::MemSize, vec![])
+}
+pub fn mem_grow(n: Expr) -> Expr {
+    prim(PrimOp::MemGrow, vec![n])
+}
+pub fn print_bytes(a: Expr, n: Expr) -> Expr {
+    prim(PrimOp::PrintBytes, vec![a, n])
+}
+pub fn abort(code: Expr) -> Expr {
+    prim(PrimOp::Abort, vec![code])
+}
+pub fn call_import(i: ImportId, args: Vec<Expr>) -> Expr {
+    Expr::CallImport { import: i, args }
+}
+pub fn call(f: FuncId, args: Vec<Expr>) -> Expr {
+    Expr::Call { func: f, args }
+}
+pub fn ctor(ty: TypeId, c: u32, args: Vec<Expr>) -> Expr {
+    Expr::Ctor { ty, ctor: c, args }
+}
+pub fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
+    Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
+}
+/// A program whose `main` is `body`.
+pub fn main_only(build: impl FnOnce(&mut Fb) -> Expr) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let m = pb.func("main", &[], Ty::I64, |fb, _| build(fb));
+    pb.finish(m)
+}
+
+/// Wraps `program` so that main prints its result before returning it; the full 64-bit
+/// result then crosses the ELF boundary through stdout as well as the exit status.
+pub fn print_result(mut program: Program) -> Program {
+    let old = program.main;
+    let new = FuncId(program.funcs.len() as u32);
+    program.funcs.push(Func {
+        name: "main_printing_result".into(),
+        params: 0,
+        locals: vec![Ty::I64, Ty::Unit],
+        ret: Ty::I64,
+        body: Expr::Let {
+            local: LocalId(0),
+            val: Box::new(call(old, vec![])),
+            body: Box::new(Expr::Let {
+                local: LocalId(1),
+                val: Box::new(print(Expr::Local(LocalId(0)))),
+                body: Box::new(Expr::Local(LocalId(0))),
+            }),
+        },
+    });
+    program.main = new;
+    program
+}
+
+// ---------------------------------------------------------------------------------------
+// Runners
+
+pub const FUEL: u64 = 10_000_000;
+
+/// Both settings of `Options::optimize`, the reference first.
+pub const MODES: [bool; 2] = [false, true];
+
+/// The ways to make an executable, as `(optimize, bounds_checks)`, the reference first.
+pub const NATIVE_MODES: [(bool, bool); 3] = [(false, true), (true, true), (true, false)];
+
+thread_local! {
+    /// The mode `emit_wasm` and `emit_elf_x86_64` use on this thread (see `in_both_modes`).
+    static OPTIMIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `test` once per mode; `emit_wasm` and `emit_elf_x86_64` inside it follow the mode.
+pub fn in_both_modes(test: impl Fn()) {
+    for opt in MODES {
+        eprintln!("-- optimize: {}", opt);
+        OPTIMIZE.with(|o| o.set(opt));
+        test();
+    }
+    OPTIMIZE.with(|o| o.set(true));
+}
+
+pub fn emit_wasm(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_wasm_with(p, OPTIMIZE.with(|o| o.get()))
+}
+
+pub fn emit_elf_x86_64(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_elf_with(p, OPTIMIZE.with(|o| o.get()))
+}
+
+pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks: true })
+}
+
+pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
+    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true })
+}
+
+pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
+    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks })
+}
+
+/// SplitMix64: small, deterministic, good enough for test generation.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// The decimal lines `PrintI64` writes for `values`.
+pub fn lines(values: &[i64]) -> Vec<u8> {
+    values.iter().flat_map(|v| format!("{}\n", v).into_bytes()).collect()
+}
+
+/// What a run of `main` produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub output: Vec<u8>,
+    pub exit: Exit,
+}
+
+impl Outcome {
+    pub fn returned(printed: &[i64], result: i64) -> Outcome {
+        Outcome { output: lines(printed), exit: Exit::Return(result) }
+    }
+}
+
+/// A sequence of calls to one instance (`main` or exports) and what they produced: the
+/// output of all of them, and how each ended. Calls stop at the first `Abort`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub output: Vec<u8>,
+    pub exits: Vec<Exit>,
+}
+
+/// A call to make: an export name (or `main`) and its arguments.
+pub type Call = (&'static str, Vec<i64>);
+
+/// The host functions of module `env` the tests use, mirrored in `NODE_RUNNER`.
+pub fn test_host(call: HostCall<'_>) -> Result<i64, String> {
+    let a = call.args;
+    match (call.module, call.name) {
+        ("env", "add3") => Ok(a[0].wrapping_add(a[1]).wrapping_add(a[2])),
+        ("env", "truthy") => Ok(a[0]),
+        ("env", "const42") => Ok(42),
+        ("env", "log") => {
+            call.output.extend_from_slice(format!("log {} {}\n", a[0], a[1]).as_bytes());
+            Ok(0)
+        }
+        ("env", "sum_bytes") => {
+            let (start, len) = (a[0] as usize, a[1] as usize);
+            let bytes = call.memory.get(start..start + len).ok_or("range outside the memory")?;
+            Ok(bytes.iter().map(|b| i64::from(*b)).sum())
+        }
+        (m, n) => Err(format!("no test host function {}.{}", m, n)),
+    }
+}
+
+/// Runs `calls` on the interpreter with the test host.
+pub fn interp_session(p: &Program, calls: &[Call], max_memory: Option<i64>) -> Result<Session, BackendError> {
+    let mut it = Interpreter::new(p)?;
+    it.set_fuel(FUEL);
+    it.set_host(test_host);
+    if let Some(m) = max_memory {
+        it.set_max_memory(m);
+    }
+    let mut exits = Vec::new();
+    for (name, args) in calls {
+        let exit = if *name == "main" { it.run_main()? } else { it.call_export(name, args)? };
+        exits.push(exit);
+        if matches!(exit, Exit::Abort(_)) {
+            break;
+        }
+    }
+    Ok(Session { output: it.take_output(), exits })
+}
+
+/// The module interface the Wasm emitter must produce for `p`: imports and exports as
+/// `module.name:kind` and `name:kind`, comma separated.
+pub fn expected_interface(p: &Program) -> (String, String) {
+    let mut used = std::collections::HashSet::new();
+    fn walk(e: &Expr, used: &mut std::collections::HashSet<PrimOp>) {
+        match e {
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Let { val, body, .. } => {
+                walk(val, used);
+                walk(body, used);
+            }
+            Expr::Prim { op, args } => {
+                used.insert(*op);
+                args.iter().for_each(|a| walk(a, used));
+            }
+            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } => {
+                args.iter().for_each(|a| walk(a, used))
+            }
+            Expr::If { cond, then, els, .. } => [cond, then, els].iter().for_each(|x| walk(x, used)),
+            Expr::Match { scrut, arms, .. } => {
+                walk(scrut, used);
+                arms.iter().for_each(|a| walk(&a.body, used));
+            }
+        }
+    }
+    p.funcs.iter().for_each(|f| walk(&f.body, &mut used));
+    let memory = [PrimOp::Load64, PrimOp::Store64, PrimOp::Load8, PrimOp::Store8, PrimOp::Fill64, PrimOp::MemSize, PrimOp::MemGrow, PrimOp::PrintBytes]
+        .iter()
+        .any(|op| used.contains(op));
+    let mut imports = Vec::new();
+    if used.contains(&PrimOp::PrintI64) {
+        imports.push("vow.print_i64:function".to_string());
+    }
+    if used.contains(&PrimOp::PrintBytes) {
+        imports.push("vow.print_bytes:function".to_string());
+    }
+    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) {
+        imports.push("vow.abort:function".to_string());
+    }
+    imports.extend(p.imports.iter().map(|i| format!("{}.{}:function", i.module, i.name)));
+    let mut exports = vec!["main:function".to_string()];
+    exports.extend(p.exports.iter().map(|e| format!("{}:function", e.name)));
+    if memory {
+        exports.push("memory:memory".to_string());
+    }
+    let imports = if imports.is_empty() { "-".to_string() } else { imports.join(",") };
+    (imports, exports.join(","))
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh scratch path under Cargo's per-test temporary directory.
+pub fn scratch_path(stem: &str, ext: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vow-backend");
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{}-{}-{}.{}", stem, std::process::id(), n, ext))
+}
+
+/// The Node loader. Its argument is a JSON file listing jobs `{path, calls}`; for each it
+/// instantiates the module with the builtin `vow` functions and the test `env` functions
+/// (mirroring `test_host`), makes the calls (BigInt arguments), stops at an abort, and
+/// prints one line: `OK <imports> <exports> <output as hex or -> <R:value | A:code>...`,
+/// or `ERR <message>`.
+const NODE_RUNNER: &str = r#"
+const fs = require('fs');
+class VowAbort { constructor(code) { this.code = code; } }
+const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const lines = [];
+for (const job of jobs) {
+  const out = [];
+  let memory = null;
+  const bytesAt = (addr, len) => {
+    if (memory === null) throw new Error('the module has no memory');
+    // Throws a RangeError for a range outside the memory.
+    return new Uint8Array(memory.buffer, addr, len);
+  };
+  const bigint = (x, what) => {
+    if (typeof x !== 'bigint') throw new Error(what + ' received a ' + typeof x);
+    return x;
+  };
+  try {
+    const mod = new WebAssembly.Module(fs.readFileSync(job.path));
+    const imports = WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}:${i.kind}`).join(',') || '-';
+    const exports = WebAssembly.Module.exports(mod).map(e => `${e.name}:${e.kind}`).join(',');
+    const vow = {
+      print_i64: (x) => { out.push(Buffer.from(`${bigint(x, 'print_i64')}\n`)); },
+      print_bytes: (addr, len) => {
+        if (typeof addr !== 'number' || typeof len !== 'number') throw new Error('print_bytes takes i32s');
+        out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
+      },
+      abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+    };
+    const env = {
+      add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
+      truthy: (x) => bigint(x, 'truthy'),
+      const42: () => 42n,
+      log: (a, b) => { out.push(Buffer.from(`log ${bigint(a, 'log')} ${bigint(b, 'log')}\n`)); },
+      sum_bytes: (addr, len) => {
+        let s = 0n;
+        for (const b of bytesAt(Number(bigint(addr, 'sum_bytes')), Number(bigint(len, 'sum_bytes')))) s += BigInt(b);
+        return s;
+      },
+    };
+    const instance = new WebAssembly.Instance(mod, { vow, env });
+    memory = instance.exports.memory || null;
+    const events = [];
+    for (const [name, ...args] of job.calls) {
+      try {
+        const r = instance.exports[name](...args.map(BigInt));
+        if (r !== undefined && typeof r !== 'bigint') throw new Error(name + ' returned a ' + typeof r);
+        events.push('R:' + (r === undefined ? 0n : r));
+      } catch (e) {
+        if (e instanceof VowAbort) { events.push('A:' + e.code); break; }
+        throw e;
+      }
+    }
+    lines.push(['OK', imports, exports, Buffer.concat(out).toString('hex') || '-', ...events].join(' '));
+  } catch (e) {
+    lines.push('ERR ' + String(e).replace(/\n/g, ' '));
+  }
+}
+process.stdout.write(lines.join('\n') + '\n');
+"#;
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    if s == "-" {
+        return Vec::new();
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex output")).collect()
+}
+
+/// Writes the Node runner and a job running `module`'s `main`; returns their paths, the
+/// arguments to give `node`.
+pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
+    let runner = scratch_path("runner", "js");
+    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    let wasm = scratch_path("module", "wasm");
+    std::fs::write(&wasm, module).expect("write wasm");
+    let spec = scratch_path("jobs", "json");
+    std::fs::write(&spec, format!("[{{\"path\":{:?},\"calls\":[[\"main\"]]}}]", wasm.display().to_string())).expect("write jobs");
+    (runner, spec)
+}
+
+/// A Wasm run: the module's interface (imports, exports) and the session.
+pub type WasmRun = Result<((String, String), Session), String>;
+
+/// Runs each Wasm module under Node (one process for all of them), making `calls` on
+/// each. Panics if Node is missing: the Wasm tests must not silently skip.
+pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
+    let runner = scratch_path("runner", "js");
+    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    let mut spec = String::from("[");
+    let mut paths = Vec::new();
+    for (i, (module, calls)) in jobs.iter().enumerate() {
+        let p = scratch_path("module", "wasm");
+        std::fs::write(&p, module).expect("write wasm");
+        let calls: Vec<String> = calls
+            .iter()
+            .map(|(name, args)| {
+                let mut items = vec![format!("{:?}", name)];
+                items.extend(args.iter().map(|a| format!("\"{}\"", a)));
+                format!("[{}]", items.join(","))
+            })
+            .collect();
+        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
+        paths.push(p);
+    }
+    spec.push(']');
+    let spec_path = scratch_path("jobs", "json");
+    std::fs::write(&spec_path, spec).expect("write jobs");
+    let child = Command::new("node")
+        .arg(&runner)
+        .arg(&spec_path)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("`node` must be installed to run the WebAssembly tests (it was not found)");
+    // Generous: a module that never ends is a miscompilation and must fail the test.
+    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).expect("node did not finish: a module does not terminate");
+    assert!(status.success(), "node failed: {:?}", status);
+    let stdout = String::from_utf8(stdout).expect("node output is UTF-8");
+    let results: Vec<WasmRun> = stdout
+        .lines()
+        .map(|line| {
+            let words: Vec<&str> = line.split(' ').collect();
+            if words[0] != "OK" {
+                return Err(line.to_string());
+            }
+            let exits = words[4..]
+                .iter()
+                .map(|w| {
+                    let n = w[2..].parse::<i64>().unwrap_or_else(|_| panic!("not an i64: {:?}", w));
+                    if w.starts_with("A:") {
+                        Exit::Abort(n)
+                    } else {
+                        Exit::Return(n)
+                    }
+                })
+                .collect();
+            Ok(((words[1].to_string(), words[2].to_string()), Session { output: unhex(words[3]), exits }))
+        })
+        .collect();
+    assert_eq!(results.len(), jobs.len(), "node printed one line per module");
+    let _ = std::fs::remove_file(&runner);
+    let _ = std::fs::remove_file(&spec_path);
+    for p in paths {
+        let _ = std::fs::remove_file(p);
+    }
+    results
+}
+
+/// Runs each module's `main` under Node.
+pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
+    let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
+    run_wasm_sessions(&jobs)
+        .into_iter()
+        .map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] }))
+        .collect()
+}
+
+/// Runs an ELF executable, under `ulimit -v limit_kib` if given. Returns its standard
+/// output and exit status.
+pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
+    let path = scratch_path("program", "elf");
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&path)
+            .expect("create elf");
+        f.write_all(elf).expect("write elf");
+    }
+    // Another test thread may fork while this file is open for writing, which makes exec
+    // fail with ETXTBSY until that child execs; retry briefly (the shell reports 126).
+    let mut attempt = 0;
+    let output = loop {
+        let mut command = match limit_kib {
+            None => Command::new(&path),
+            Some(kib) => {
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(format!("ulimit -v {} && exec '{}'", kib, path.display()));
+                c
+            }
+        };
+        match command.output() {
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
+            Ok(o) if limit_kib.is_some() && o.status.code() == Some(126) && attempt < 100 => {}
+            other => break other.map_err(|e| format!("cannot run {}: {}", path.display(), e))?,
+        }
+        attempt += 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let _ = std::fs::remove_file(&path);
+    match output.status.code() {
+        Some(code) => Ok((output.stdout, code)),
+        None => Err(format!(
+            "killed by a signal: {:?}; printed {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        )),
+    }
+}
+
+pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
+    run_elf_limited(elf, None)
+}
+
+/// Waits for `child` at most `timeout`, collecting its standard output. `None` if it was
+/// still running (it is then killed).
+fn wait_with_timeout(mut child: std::process::Child, timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
+    use std::io::Read;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let out = reader.join().expect("reader");
+    status.map(|s| (out, s))
+}
+
+/// How long one compiled program may run in the differential tests: none comes close, so
+/// reaching it means a miscompilation that does not terminate.
+pub const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `run_elf`, failing instead of waiting forever when the program does not end.
+pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
+    match run_elf_status(elf, RUN_LIMIT) {
+        None => Err(format!("still running after {:?}", RUN_LIMIT)),
+        Some((out, status)) => match status.code() {
+            Some(code) => Ok((out, code)),
+            None => Err(format!("killed by a signal: {:?}; printed {:?}", status, String::from_utf8_lossy(&out))),
+        },
+    }
+}
+
+/// Runs an ELF executable for at most `timeout`: its output and exit status, or `None`
+/// if it was still running.
+pub fn run_elf_timeout(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, i32)> {
+    run_elf_status(elf, timeout).map(|(out, status)| (out, status.code().unwrap_or(-1)))
+}
+
+fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
+    let path = scratch_path("program", "elf");
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).expect("create elf");
+        f.write_all(elf).expect("write elf");
+    }
+    let mut attempt = 0;
+    let child = loop {
+        match Command::new(&path).stdout(std::process::Stdio::piped()).spawn() {
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
+            other => break other.expect("spawn elf"),
+        }
+        attempt += 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let result = wait_with_timeout(child, timeout);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Runs a module's `main` under Node for at most `timeout`: its output, or `None` if it
+/// was still running.
+pub fn run_wasm_timeout(module: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
+    let runner = scratch_path("runner", "js");
+    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    let wasm = scratch_path("module", "wasm");
+    std::fs::write(&wasm, module).expect("write wasm");
+    let spec = scratch_path("jobs", "json");
+    std::fs::write(&spec, format!("[{{\"path\":{:?},\"calls\":[[\"main\"]]}}]", wasm.display().to_string())).expect("write jobs");
+    let child = Command::new("node").arg(&runner).arg(&spec).stdout(std::process::Stdio::piped()).spawn().expect("node");
+    let result = wait_with_timeout(child, timeout);
+    for p in [runner, wasm, spec] {
+        let _ = std::fs::remove_file(p);
+    }
+    let (out, _) = result?;
+    let line = String::from_utf8(out).expect("node output is UTF-8");
+    let words: Vec<&str> = line.trim_end().split(' ').collect();
+    assert_eq!(words[0], "OK", "Wasm failed: {}", line);
+    Some(unhex(words[3]))
+}
+
+/// Runs `jobs` on all cores; `f` maps a job to its result, in order.
+pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len().max(1));
+    let next = AtomicU64::new(0);
+    let mut results: Vec<Option<R>> = (0..jobs.len()).map(|_| None).collect();
+    let slots: Vec<std::sync::Mutex<&mut Option<R>>> = results.iter_mut().map(std::sync::Mutex::new).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+                if i >= jobs.len() {
+                    break;
+                }
+                let r = f(&jobs[i]);
+                **slots[i].lock().unwrap() = Some(r);
+            });
+        }
+    });
+    drop(slots);
+    results.into_iter().map(|r| r.expect("every job ran")).collect()
+}
+
+/// Runs every program on all three implementations and asserts that they agree: the
+/// interpreter on the original program, Wasm in both `MODES`, and native executables in
+/// all `NATIVE_MODES`. Returns the interpreter's outcomes.
+pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
+        let run = vow_backend::interpret(p, FUEL).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
+        Outcome { output: run.output, exit: run.exit }
+    });
+    // Modules in the order of `MODES`, executables in that of `NATIVE_MODES`.
+    type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+    let emitted: Vec<Emitted> = parallel(programs, |(name, p)| {
+        let wasm = |opt| {
+            let wasm = emit_wasm_with(p, opt).unwrap_or_else(|e| panic!("{} (optimize {}): emit_wasm: {}", name, opt, e));
+            assert_eq!(wasm, emit_wasm_with(p, opt).unwrap(), "{}: Wasm output is deterministic", name);
+            wasm
+        };
+        let native = |mode| {
+            let elf = emit_native(p, mode).unwrap_or_else(|e| panic!("{} (optimize, checks {:?}): emit_elf: {}", name, mode, e));
+            assert_eq!(elf, emit_native(p, mode).unwrap(), "{}: ELF output is deterministic", name);
+            elf
+        };
+        (MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
+    });
+    let modules: Vec<(Vec<u8>, Vec<Call>)> =
+        emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
+    let elfs: Vec<&Vec<u8>> = emitted.iter().flat_map(|e| &e.1).collect();
+    let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
+    let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
+    for ((name, p), want) in programs.iter().zip(&expected) {
+        for opt in MODES {
+            let name = format!("{} (optimize {})", name, opt);
+            let wasm = wasm_runs.next().expect("one Wasm run per module");
+            let (interface, session) = wasm.unwrap_or_else(|e| panic!("{}: Wasm failed: {}", name, e));
+            assert_eq!(interface, expected_interface(p), "{}: Wasm module interface", name);
+            let got = Outcome { output: session.output, exit: session.exits[0] };
+            assert!(got == *want, "{}: Wasm disagrees with the interpreter:\n{}", name, diff(&got, want));
+        }
+        for mode in NATIVE_MODES {
+            let name = format!("{} (optimize, checks {:?})", name, mode);
+            let elf = elf_runs.next().expect("one ELF run per executable");
+            let (output, status) = elf.unwrap_or_else(|e| panic!("{}: ELF: {}", name, e));
+            let got = Outcome { output, exit: want.exit };
+            assert!(got == *want, "{}: ELF output disagrees with the interpreter:\n{}", name, diff(&got, want));
+            assert_eq!(status, want.exit.status(), "{}: ELF exit status disagrees with the interpreter", name);
+        }
+    }
+    expected
+}
+
+/// A readable account of two outcomes that differ (outputs may be megabytes).
+fn diff(got: &Outcome, want: &Outcome) -> String {
+    let at = got.output.iter().zip(&want.output).position(|(a, b)| a != b).unwrap_or(got.output.len().min(want.output.len()));
+    let show = |o: &[u8]| String::from_utf8_lossy(&o[at.saturating_sub(40)..o.len().min(at + 40)]).into_owned();
+    format!(
+        "exit {:?} vs {:?}; output lengths {} vs {}; first difference at byte {}: {:?} vs {:?}",
+        got.exit,
+        want.exit,
+        got.output.len(),
+        want.output.len(),
+        at,
+        show(&got.output),
+        show(&want.output)
+    )
+}
+
+/// Checks one program on all three, plus with its result printed so the full 64-bit
+/// result crosses the ELF boundary; returns the interpreter's outcome.
+pub fn check(name: &str, p: Program) -> Outcome {
+    let printing = print_result(p.clone());
+    let outcomes = check_all(&[(name.to_string(), p), (format!("{} (result printed)", name), printing)]);
+    outcomes[0].clone()
+}
+
+/// `check`, then asserts the interpreter's outcome is `printed` and `result`.
+pub fn expect(name: &str, p: Program, printed: &[i64], result: i64) {
+    let got = check(name, p);
+    assert_eq!(got, Outcome::returned(printed, result), "{}: interpreter outcome", name);
+}
+
+/// `check_all` on one program, then asserts the interpreter's outcome is `want`.
+pub fn expect_outcome(name: &str, p: Program, want: Outcome) {
+    let got = check_all(&[(name.to_string(), p)]).remove(0);
+    assert!(got == want, "{}: interpreter outcome:\n{}", name, diff(&got, &want));
+}
+
+/// The seeds asked for by the environment variable `VOW_SEEDS`, `from..to` or one number.
+pub fn seeds() -> std::ops::Range<u64> {
+    let s = std::env::var("VOW_SEEDS").expect("VOW_SEEDS");
+    let (a, b) = s.split_once("..").unwrap_or((&s, ""));
+    let a: u64 = a.parse().expect("a seed");
+    a..b.parse().unwrap_or(a + 1)
+}

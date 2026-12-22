@@ -1,0 +1,227 @@
+//! The surface syntax tree: what the parser produces before hoisting and resolution.
+//! Binary chains, call groups and block statements are flat vectors so that walking the
+//! tree recurses only as deep as the source nests parentheses and braces.
+
+use std::rc::Rc;
+use vow_core::{FnKind, Link, Mult, Sort, Span};
+
+#[derive(Clone, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Eq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl BinOp {
+    pub fn is_comparison(self) -> bool {
+        !matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul)
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Eq => "==",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+/// One parenthesised argument list of a call. `span` runs from the start of the callee
+/// to this list's `)`.
+#[derive(Clone, Debug)]
+pub struct ArgGroup {
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// A literal, already negated when written `-5`.
+    Int(i64),
+    Bool(bool),
+    /// An identifier or a dotted path.
+    Name(String),
+    Type(u32),
+    Hole,
+    /// A string literal's bytes.
+    Str(Rc<[u8]>),
+    /// The sort `Own`.
+    Own,
+    Auto,
+    /// `loop (vars) -> ret { body }`. `body` is a block.
+    Loop {
+        vars: Vec<LoopVar>,
+        ret: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Continue {
+        args: Vec<Expr>,
+    },
+    Break {
+        value: Box<Expr>,
+    },
+    /// `callee(a, b)(c)`: one or more argument lists.
+    Call {
+        callee: Box<Expr>,
+        groups: Vec<ArgGroup>,
+    },
+    /// `a op b op c`: `operands.len() == ops.len() + 1`, all ops equal.
+    Binary {
+        ops: Vec<(BinOp, Span)>,
+        operands: Vec<Expr>,
+    },
+    Neg {
+        op_span: Span,
+        operand: Box<Expr>,
+    },
+    /// `(ghost x: A) -> B` when `binder` is set, otherwise `A -> B`.
+    Pi {
+        binder: Option<(bool, Ident)>,
+        dom: Box<Expr>,
+        cod: Box<Expr>,
+    },
+    Lam {
+        params: Vec<Param>,
+        body: Box<Expr>,
+    },
+    Block(Block),
+    Match(Box<Match>),
+    If {
+        cond: Box<Expr>,
+        with_name: Option<Ident>,
+        then_: Box<Expr>,
+        else_: Box<Expr>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Box<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let {
+        ghost: bool,
+        name: Ident,
+        ty: Option<Expr>,
+        val: Expr,
+        span: Span,
+    },
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Match {
+    pub scrut: Expr,
+    pub as_name: Option<Ident>,
+    pub with_name: Option<Ident>,
+    pub returns: Option<Expr>,
+    pub arms: Vec<Arm>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    /// The bare constructor name, `true` or `false`.
+    pub ctor: Ident,
+    pub binders: Vec<Ident>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// `ghost? name: ty = init`.
+#[derive(Clone, Debug)]
+pub struct LoopVar {
+    pub ghost: bool,
+    pub name: Ident,
+    pub ty: Expr,
+    pub init: Expr,
+    pub span: Span,
+}
+
+/// A parameter or a field. `mult` is `Ghost`, `Many` or `Ref`; the parser accepts `Ref`
+/// only where section 9.1 allows it.
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub mult: Mult,
+    pub name: Ident,
+    pub ty: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ctor {
+    pub name: Ident,
+    pub fields: Vec<Param>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Decl {
+    Data {
+        name: Ident,
+        params: Vec<Param>,
+        sort: Sort,
+        ctors: Vec<Ctor>,
+        span: Span,
+    },
+    Fn {
+        kind: FnKind,
+        name: Ident,
+        params: Vec<Param>,
+        ret: Expr,
+        /// `decreases m`; the parser accepts it only on a `fn`.
+        decreases: Option<Expr>,
+        body: Expr,
+        export: bool,
+        span: Span,
+    },
+    /// `builtin fn`, `builtin proc` or `extern proc`. A builtin's span starts at the
+    /// keyword `builtin`.
+    Extern {
+        kind: FnKind,
+        name: Ident,
+        params: Vec<Param>,
+        ret: Expr,
+        link: Link,
+        span: Span,
+    },
+    /// `builtin type`; the span starts at the keyword `builtin`.
+    TypeConst {
+        name: Ident,
+        params: Vec<Param>,
+        sort: Sort,
+        span: Span,
+    },
+    Axiom {
+        name: Ident,
+        ty: Expr,
+        span: Span,
+    },
+}

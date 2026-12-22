@@ -1,0 +1,22 @@
+// A program that deliberately fails to check.
+//
+// 1. A hole `?` stands for a missing term. The checker reports its goal (the type the
+//    term must have) and every variable in scope with its type.
+// 2. A missing proof: `i64.div` needs a proof that the divisor is not zero, and there is
+//    none for an arbitrary `b`. The fix is `if b == 0 with h { .. } else { i64.div(a, b, h) }`.
+
+fn half_or_zero(a: i64, b: i64) -> i64 {
+  if b == 0 with h {
+    0
+  } else {
+    i64.div(a, b, ?)
+  }
+}
+
+fn unchecked_div(a: i64, b: i64) -> i64 {
+  i64.div(a, b, refl(Bool, false))
+}
+
+proc main() -> i64 {
+  unchecked_div(1, 0)
+}

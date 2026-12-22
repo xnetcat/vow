@@ -1,0 +1,1251 @@
+//! The optimising x86-64 backend's middle representation: a control-flow graph in SSA form.
+//!
+//! A function is a list of basic blocks over virtual registers (`V`), one 64-bit vreg per
+//! slot of a value (see `layout`). Every vreg has one definition: a function parameter, a
+//! block parameter (what other compilers call a phi) or one instruction. An edge passes
+//! one argument per parameter of its target. Operands (`Op`) are vregs or constants, so
+//! constants, locals, constructors and match binders cost no instruction.
+//!
+//! [`build`] makes the graph from the IR tree. A self tail call becomes a jump back to a
+//! loop header whose parameters are the function's, so a Vow loop is a loop here; after
+//! inlining (`mopt.rs`) a caller contains the loops of its callees. So does a self call
+//! whose result is only added to something before it is returned ([`accumulate`]).
+//!
+//! [`verify`] checks the invariants (one definition, definitions dominate uses, edge
+//! arities) and runs after every pass in builds with debug assertions.
+
+use crate::layout::Layout;
+use crate::BackendError;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+
+pub(crate) type V = u32;
+pub(crate) type B = u32;
+
+/// The most instructions a function may have here; larger ones go to the plain backend.
+pub(crate) const MAX_INSTS: usize = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Op {
+    V(V),
+    I(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrU,
+    ShrS,
+}
+
+impl BinOp {
+    pub(crate) fn commutes(self) -> bool {
+        matches!(self, BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor)
+    }
+
+    pub(crate) fn is_shift(self) -> bool {
+        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS)
+    }
+
+    pub(crate) fn eval(self, x: i64, y: i64) -> i64 {
+        match self {
+            BinOp::Add => x.wrapping_add(y),
+            BinOp::Sub => x.wrapping_sub(y),
+            BinOp::Mul => x.wrapping_mul(y),
+            BinOp::And => x & y,
+            BinOp::Or => x | y,
+            BinOp::Xor => x ^ y,
+            // `wrapping_shl` takes the count modulo 64, as the IR does.
+            BinOp::Shl => x.wrapping_shl(y as u32),
+            BinOp::ShrU => (x as u64).wrapping_shr(y as u32) as i64,
+            BinOp::ShrS => x.wrapping_shr(y as u32),
+        }
+    }
+}
+
+/// A signed comparison; the numbers are x86 condition codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub(crate) enum Cc {
+    E = 0x4,
+    Ne = 0x5,
+    L = 0xC,
+    Ge = 0xD,
+    Le = 0xE,
+    G = 0xF,
+}
+
+impl Cc {
+    pub(crate) fn negate(self) -> Cc {
+        match self {
+            Cc::E => Cc::Ne,
+            Cc::Ne => Cc::E,
+            Cc::L => Cc::Ge,
+            Cc::Ge => Cc::L,
+            Cc::Le => Cc::G,
+            Cc::G => Cc::Le,
+        }
+    }
+
+    /// The condition for `b cc a`, given the one for `a cc b`.
+    pub(crate) fn swap(self) -> Cc {
+        match self {
+            Cc::L => Cc::G,
+            Cc::G => Cc::L,
+            Cc::Le => Cc::Ge,
+            Cc::Ge => Cc::Le,
+            other => other,
+        }
+    }
+
+    pub(crate) fn eval(self, a: i64, b: i64) -> bool {
+        match self {
+            Cc::E => a == b,
+            Cc::Ne => a != b,
+            Cc::L => a < b,
+            Cc::Ge => a >= b,
+            Cc::Le => a <= b,
+            Cc::G => a > b,
+        }
+    }
+}
+
+/// `a cc b`, or with `test` (and `cc` `E` or `Ne`) `(a & b) cc 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Cond {
+    pub(crate) test: bool,
+    pub(crate) cc: Cc,
+    pub(crate) a: Op,
+    pub(crate) b: Op,
+}
+
+impl Cond {
+    pub(crate) fn cmp(cc: Cc, a: Op, b: Op) -> Cond {
+        Cond { test: false, cc, a, b }
+    }
+
+    pub(crate) fn negate(self) -> Cond {
+        Cond { cc: self.cc.negate(), ..self }
+    }
+
+    /// The outcome, if both operands are constants.
+    pub(crate) fn known(self) -> Option<bool> {
+        match (self.a, self.b) {
+            (Op::I(x), Op::I(y)) if self.test => Some(self.cc.eval(x & y, 0)),
+            (Op::I(x), Op::I(y)) => Some(self.cc.eval(x, y)),
+            _ => None,
+        }
+    }
+}
+
+/// The address `base + (index << shift) + disp`, wrapping. An absent part is `I(0)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Addr {
+    pub(crate) base: Op,
+    pub(crate) index: Op,
+    pub(crate) shift: u8,
+    pub(crate) disp: i64,
+}
+
+impl Addr {
+    pub(crate) fn of(base: Op) -> Addr {
+        Addr { base, index: Op::I(0), shift: 0, disp: 0 }.normal()
+    }
+
+    /// Constant parts folded into the displacement; a lone unscaled index is the base.
+    pub(crate) fn normal(mut self) -> Addr {
+        if let Op::I(k) = self.index {
+            self.disp = self.disp.wrapping_add(k.wrapping_shl(u32::from(self.shift)));
+            self.index = Op::I(0);
+            self.shift = 0;
+        }
+        if let Op::I(k) = self.base {
+            self.disp = self.disp.wrapping_add(k);
+            self.base = Op::I(0);
+            if self.shift == 0 {
+                std::mem::swap(&mut self.base, &mut self.index);
+            }
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RtFn {
+    Print,
+    Grow,
+    PrintBytes,
+    Fill,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Inst {
+    Bin { op: BinOp, dst: V, a: Op, b: Op },
+    /// Truncating division or remainder; the divisor is not zero when it is executed.
+    Div { rem: bool, dst: V, a: Op, b: Op },
+    /// The high 64 bits of the signed 128-bit product `a * k`.
+    MulHi { dst: V, a: Op, k: i64 },
+    /// The address itself.
+    Lea { dst: V, addr: Addr },
+    /// 1 if the condition holds, else 0.
+    Set { dst: V, cond: Cond },
+    Select { dst: V, cond: Cond, t: Op, f: Op },
+    /// A constant in a register, where an instruction cannot take it as an immediate.
+    Const { dst: V, val: i64 },
+    Copy { dst: V, src: Op },
+    Load { wide: bool, dst: V, addr: Addr },
+    Store { wide: bool, addr: Addr, val: Op },
+    /// `dst = a op load64(addr)`.
+    BinMem { op: BinOp, dst: V, a: Op, addr: Addr },
+    /// `store64(addr, load64(addr) op val)`.
+    Update { op: BinOp, addr: Addr, val: Op },
+    /// Stops the program (`ud2`) unless the access at `addr` lies inside the memory.
+    Check { wide: bool, addr: Op },
+    MemSize { dst: V },
+    Call { func: u32, args: Vec<Op>, rets: Vec<V> },
+    Rt { f: RtFn, args: Vec<Op>, ret: Option<V> },
+}
+
+/// How long an operand must keep its register within its instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Until {
+    /// Read before anything is written.
+    Start = 1,
+    /// Read after the fixed registers of the instruction are written, before its result.
+    Clobber = 2,
+    /// Read after the result may have been written.
+    End = 3,
+}
+
+impl Inst {
+    /// Calls `f` with each operand, how long it is needed, and whether the encoder accepts
+    /// it in memory (a spilled vreg then needs no register).
+    pub(crate) fn operands(&self, mut f: impl FnMut(Op, Until, bool)) {
+        fn addr(a: &Addr, u: Until, f: &mut impl FnMut(Op, Until, bool)) {
+            f(a.base, u, false);
+            f(a.index, u, false);
+        }
+        match self {
+            Inst::Bin { op, a, b, .. } if op.is_shift() => {
+                f(*a, Until::Clobber, true);
+                f(*b, Until::Start, true);
+            }
+            Inst::Bin { op, a, b, .. } => {
+                f(*a, Until::Start, true);
+                let u = if op.commutes() || a == b { Until::Start } else { Until::End };
+                f(*b, u, true);
+            }
+            Inst::Div { a, b, .. } => {
+                f(*a, Until::Start, true);
+                f(*b, Until::Clobber, true);
+            }
+            Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } => addr(a, Until::Start, &mut f),
+            Inst::Set { cond, .. } => {
+                f(cond.a, Until::Start, true);
+                f(cond.b, Until::Start, false);
+            }
+            Inst::Select { cond, t, f: e, .. } => {
+                f(cond.a, Until::Start, true);
+                f(cond.b, Until::Start, false);
+                // `mov dst, f; cmov dst, t`, or if `dst` holds `t`, `cmov dst, f`, which
+                // cannot take a constant.
+                f(*t, if matches!(e, Op::I(_)) { Until::End } else { Until::Start }, true);
+                f(*e, Until::Start, true);
+            }
+            Inst::Const { .. } | Inst::MemSize { .. } => {}
+            Inst::Copy { src, .. } => f(*src, Until::Start, true),
+            Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+                addr(a, Until::Start, &mut f);
+                f(*val, Until::Start, false);
+            }
+            Inst::BinMem { a, addr: m, .. } => {
+                f(*a, Until::Start, true);
+                addr(m, Until::End, &mut f);
+            }
+            Inst::Check { addr: a, .. } => f(*a, Until::Start, false),
+            Inst::Call { args, .. } | Inst::Rt { args, .. } => args.iter().for_each(|a| f(*a, Until::Start, true)),
+        }
+    }
+
+    pub(crate) fn uses(&self, mut f: impl FnMut(V)) {
+        self.operands(|o, _, _| {
+            if let Op::V(v) = o {
+                f(v)
+            }
+        });
+    }
+
+    pub(crate) fn ops_mut(&mut self, mut f: impl FnMut(&mut Op)) {
+        fn addr(a: &mut Addr, f: &mut impl FnMut(&mut Op)) {
+            f(&mut a.base);
+            f(&mut a.index);
+            *a = a.normal();
+        }
+        match self {
+            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => {
+                f(a);
+                f(b);
+            }
+            Inst::MulHi { a, .. } => f(a),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } => addr(a, &mut f),
+            Inst::Set { cond, .. } => {
+                f(&mut cond.a);
+                f(&mut cond.b);
+            }
+            Inst::Select { cond, t, f: e, .. } => {
+                f(&mut cond.a);
+                f(&mut cond.b);
+                f(t);
+                f(e);
+            }
+            Inst::Const { .. } | Inst::MemSize { .. } => {}
+            Inst::Copy { src, .. } => f(src),
+            Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+                addr(a, &mut f);
+                f(val);
+            }
+            Inst::BinMem { a, addr: m, .. } => {
+                f(a);
+                addr(m, &mut f);
+            }
+            Inst::Check { addr: a, .. } => f(a),
+            Inst::Call { args, .. } | Inst::Rt { args, .. } => args.iter_mut().for_each(f),
+        }
+    }
+
+    pub(crate) fn defs(&self, mut f: impl FnMut(V)) {
+        match self {
+            Inst::Call { rets, .. } => rets.iter().for_each(|r| f(*r)),
+            Inst::Rt { ret, .. } => ret.iter().for_each(|r| f(*r)),
+            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            _ => f(self.dst().expect("the others have one result")),
+        }
+    }
+
+    /// The result of an instruction that has exactly one.
+    pub(crate) fn dst(&self) -> Option<V> {
+        match self {
+            Inst::Bin { dst, .. }
+            | Inst::Div { dst, .. }
+            | Inst::MulHi { dst, .. }
+            | Inst::Lea { dst, .. }
+            | Inst::Set { dst, .. }
+            | Inst::Select { dst, .. }
+            | Inst::Const { dst, .. }
+            | Inst::Copy { dst, .. }
+            | Inst::Load { dst, .. }
+            | Inst::BinMem { dst, .. }
+            | Inst::MemSize { dst } => Some(*dst),
+            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. } => None,
+        }
+    }
+
+    pub(crate) fn defs_mut(&mut self, mut f: impl FnMut(&mut V)) {
+        match self {
+            Inst::Bin { dst, .. }
+            | Inst::Div { dst, .. }
+            | Inst::MulHi { dst, .. }
+            | Inst::Lea { dst, .. }
+            | Inst::Set { dst, .. }
+            | Inst::Select { dst, .. }
+            | Inst::Const { dst, .. }
+            | Inst::Copy { dst, .. }
+            | Inst::Load { dst, .. }
+            | Inst::BinMem { dst, .. }
+            | Inst::MemSize { dst } => f(dst),
+            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            Inst::Call { rets, .. } => rets.iter_mut().for_each(f),
+            Inst::Rt { ret, .. } => ret.iter_mut().for_each(f),
+        }
+    }
+
+    /// Whether the value depends on the operands alone and computing it can neither trap
+    /// nor be observed, so that it may be computed anywhere its operands are defined.
+    pub(crate) fn pure(&self) -> bool {
+        match self {
+            Inst::Bin { .. }
+            | Inst::MulHi { .. }
+            | Inst::Lea { .. }
+            | Inst::Set { .. }
+            | Inst::Select { .. }
+            | Inst::Const { .. }
+            | Inst::Copy { .. } => true,
+            Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
+            _ => false,
+        }
+    }
+
+    /// Whether the instruction must stay even if nothing uses its result.
+    pub(crate) fn effect(&self) -> bool {
+        matches!(self, Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Edge {
+    pub(crate) to: B,
+    pub(crate) args: Vec<Op>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Term {
+    Jmp(Edge),
+    Br { cond: Cond, t: Edge, f: Edge },
+    /// Edge `v`, or the last one if there is none (`v` counts as unsigned). `exact`: `v` is
+    /// always in range.
+    Switch { v: Op, edges: Vec<Edge>, exact: bool },
+    Ret(Vec<Op>),
+    /// A call in tail position that reuses the frame (only made just before code generation).
+    Tail { func: u32, args: Vec<Op> },
+    /// Ends the program with this status.
+    Exit(Op),
+}
+
+impl Term {
+    pub(crate) fn edges(&self) -> impl Iterator<Item = &Edge> + Clone {
+        let (a, b, rest): (Option<&Edge>, Option<&Edge>, &[Edge]) = match self {
+            Term::Jmp(e) => (Some(e), None, &[]),
+            Term::Br { t, f, .. } => (Some(t), Some(f), &[]),
+            Term::Switch { edges, .. } => (None, None, edges),
+            _ => (None, None, &[]),
+        };
+        a.into_iter().chain(b).chain(rest)
+    }
+
+    pub(crate) fn edges_mut(&mut self) -> impl Iterator<Item = &mut Edge> {
+        let (a, b, rest): (Option<&mut Edge>, Option<&mut Edge>, &mut [Edge]) = match self {
+            Term::Jmp(e) => (Some(e), None, &mut []),
+            Term::Br { t, f, .. } => (Some(t), Some(f), &mut []),
+            Term::Switch { edges, .. } => (None, None, edges),
+            _ => (None, None, &mut []),
+        };
+        a.into_iter().chain(b).chain(rest)
+    }
+
+    /// Every operand except edge arguments.
+    pub(crate) fn own_ops(&self, mut f: impl FnMut(Op, bool)) {
+        match self {
+            Term::Jmp(_) => {}
+            Term::Br { cond, .. } => {
+                f(cond.a, true);
+                f(cond.b, false);
+            }
+            Term::Switch { v, .. } => f(*v, false),
+            Term::Ret(vals) => vals.iter().for_each(|v| f(*v, true)),
+            Term::Tail { args, .. } => args.iter().for_each(|v| f(*v, true)),
+            Term::Exit(v) => f(*v, true),
+        }
+    }
+
+    pub(crate) fn uses(&self, mut f: impl FnMut(V)) {
+        let mut g = |o: Op| {
+            if let Op::V(v) = o {
+                f(v)
+            }
+        };
+        self.own_ops(|o, _| g(o));
+        for e in self.edges() {
+            e.args.iter().for_each(|a| g(*a));
+        }
+    }
+
+    pub(crate) fn ops_mut(&mut self, mut f: impl FnMut(&mut Op)) {
+        match self {
+            Term::Jmp(_) => {}
+            Term::Br { cond, .. } => {
+                f(&mut cond.a);
+                f(&mut cond.b);
+            }
+            Term::Switch { v, .. } | Term::Exit(v) => f(v),
+            Term::Ret(vals) => vals.iter_mut().for_each(&mut f),
+            Term::Tail { args, .. } => args.iter_mut().for_each(&mut f),
+        }
+        for e in self.edges_mut() {
+            e.args.iter_mut().for_each(&mut f);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Block {
+    pub(crate) params: Vec<V>,
+    pub(crate) insts: Vec<Inst>,
+    pub(crate) term: Term,
+}
+
+/// A function. Block 0 is the entry; it has no parameters and no predecessors.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Fun {
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) nv: V,
+    pub(crate) params: Vec<V>,
+    /// What [`Cfg::new`] returned last.
+    cfg: RefCell<Option<Rc<Cfg>>>,
+}
+
+impl Fun {
+    pub(crate) fn fresh(&mut self) -> V {
+        self.nv += 1;
+        self.nv - 1
+    }
+
+    pub(crate) fn add_block(&mut self, params: Vec<V>, insts: Vec<Inst>, term: Term) -> B {
+        self.blocks.push(Block { params, insts, term });
+        self.blocks.len() as B - 1
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.blocks.iter().map(|b| b.insts.len() + 1).sum()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Construction
+
+struct Builder<'a> {
+    program: &'a Program,
+    layout: &'a Layout,
+    fid: FuncId,
+    f: Fun,
+    cur: B,
+    env: Vec<Vec<Op>>,
+    header: B,
+    bounds_checks: bool,
+    insts: usize,
+}
+
+fn cc_of(op: PrimOp) -> Cc {
+    match op {
+        PrimOp::Eq => Cc::E,
+        PrimOp::Lt => Cc::L,
+        _ => Cc::Le,
+    }
+}
+
+fn bin_of(op: PrimOp) -> Option<BinOp> {
+    Some(match op {
+        PrimOp::Add => BinOp::Add,
+        PrimOp::Sub => BinOp::Sub,
+        PrimOp::Mul => BinOp::Mul,
+        PrimOp::And => BinOp::And,
+        PrimOp::Or => BinOp::Or,
+        PrimOp::Xor => BinOp::Xor,
+        PrimOp::Shl => BinOp::Shl,
+        PrimOp::ShrU => BinOp::ShrU,
+        PrimOp::ShrS => BinOp::ShrS,
+        _ => return None,
+    })
+}
+
+/// The graph of `func`, function `fid` of `program`.
+pub(crate) fn build(
+    program: &Program,
+    layout: &Layout,
+    fid: FuncId,
+    func: &Func,
+    bounds_checks: bool,
+) -> Result<Fun, BackendError> {
+    let mut b = Builder {
+        program,
+        layout,
+        fid,
+        f: Fun { blocks: Vec::new(), nv: 0, params: Vec::new(), cfg: RefCell::default() },
+        cur: 0,
+        env: vec![Vec::new(); func.locals.len()],
+        header: 1,
+        bounds_checks,
+        insts: 0,
+    };
+    let slots: u32 = func.locals[..func.params as usize].iter().map(|t| layout.slots(*t)).sum();
+    b.f.params = b.fresh(slots);
+    let entry_args = b.f.params.iter().map(|v| Op::V(*v)).collect();
+    b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: 1, args: entry_args }));
+    // The loop header; `simplify` removes it from a function that is no loop.
+    let loop_params = b.fresh(slots);
+    b.cur = b.block(loop_params.clone());
+    let mut next = 0;
+    for i in 0..func.params as usize {
+        let n = layout.slots(func.locals[i]) as usize;
+        b.env[i] = loop_params[next..next + n].iter().map(|v| Op::V(*v)).collect();
+        next += n;
+    }
+    b.eval(&func.body, true)?;
+    if layout.slots(func.ret) == 1 {
+        accumulate(&mut b.f, fid.0, b.header);
+    }
+    Ok(b.f)
+}
+
+/// A self call followed only by an addition to its result, `f(x) + v`.
+struct Accumulation {
+    block: B,
+    args: Vec<Op>,
+    /// The block's instructions without the call and the additions.
+    insts: Vec<Inst>,
+    /// What is added, in order (`Add` or `Sub`), or multiplied (`Mul`).
+    parts: Vec<(BinOp, Op)>,
+}
+
+/// Turns `return f(x) + v`, in `f` itself, into a jump back to `header` that adds `v` to a
+/// new parameter, which every other return adds to its value; the same for products. Both
+/// wrap around, so the order of the additions does not matter. `v` must not depend on the
+/// call, and all that follows the call must be pure, since it now happens before it.
+fn accumulate(f: &mut Fun, fid: u32, header: B) {
+    let mut found: Vec<Accumulation> = Vec::new();
+    // The operation of the first call decides; a function has one accumulator.
+    let mut product = None;
+    for (b, block) in f.blocks.iter().enumerate() {
+        let Term::Ret(ret) = &block.term else { continue };
+        let Some(at) = block.insts.iter().rposition(|i| matches!(i, Inst::Call { func, .. } if *func == fid)) else { continue };
+        let Inst::Call { args, rets, .. } = &block.insts[at] else { unreachable!("found a call") };
+        let mut last = rets[0];
+        let mut sums = BTreeSet::from([last]);
+        let mut insts = block.insts[..at].to_vec();
+        let mut parts = Vec::new();
+        let ok = block.insts[at + 1..].iter().all(|i| match *i {
+            Inst::Bin { op, dst, a, b } if a == Op::V(last) && b != a && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) => {
+                parts.push((op, b));
+                last = dst;
+                sums.insert(dst)
+            }
+            Inst::Bin { op, dst, a, b } if b == Op::V(last) && b != a && matches!(op, BinOp::Add | BinOp::Mul) => {
+                parts.push((op, a));
+                last = dst;
+                sums.insert(dst)
+            }
+            _ => {
+                insts.push(i.clone());
+                i.pure()
+            }
+        });
+        // Nothing else may use the call's result or a partial sum.
+        let mut free = ret[..] == [Op::V(last)];
+        insts[at..].iter().for_each(|i| i.uses(|v| free &= !sums.contains(&v)));
+        parts.iter().for_each(|(_, p)| free &= !matches!(p, Op::V(v) if sums.contains(v)));
+        let Some((first, _)) = parts.first() else { continue };
+        let mul = *first == BinOp::Mul;
+        if ok && free && parts.iter().all(|(op, _)| (*op == BinOp::Mul) == mul) && *product.get_or_insert(mul) == mul {
+            found.push(Accumulation { block: b as B, args: args.clone(), insts, parts });
+        }
+    }
+    let Some(product) = product else { return };
+    let mut fresh = || {
+        f.nv += 1;
+        f.nv - 1
+    };
+    let total = fresh();
+    let sites: Vec<(Accumulation, V)> = found
+        .into_iter()
+        .map(|mut site| {
+            let mut sum = total;
+            for (op, part) in std::mem::take(&mut site.parts) {
+                let dst = fresh();
+                site.insts.push(Inst::Bin { op, dst, a: Op::V(sum), b: part });
+                sum = dst;
+            }
+            (site, sum)
+        })
+        .collect();
+    let op = if product { BinOp::Mul } else { BinOp::Add };
+    for (b, block) in f.blocks.iter_mut().enumerate() {
+        for e in block.term.edges_mut().filter(|e| e.to == header) {
+            e.args.push(if b == 0 { Op::I(i64::from(product)) } else { Op::V(total) });
+        }
+        if let Term::Ret(ret) = &mut block.term {
+            if sites.iter().all(|(s, _)| s.block != b as B) {
+                f.nv += 1;
+                block.insts.push(Inst::Bin { op, dst: f.nv - 1, a: Op::V(total), b: ret[0] });
+                ret[0] = Op::V(f.nv - 1);
+            }
+        }
+    }
+    f.blocks[header as usize].params.push(total);
+    for (site, sum) in sites {
+        let block = &mut f.blocks[site.block as usize];
+        block.insts = site.insts;
+        let mut args = site.args;
+        args.push(Op::V(sum));
+        block.term = Term::Jmp(Edge { to: header, args });
+    }
+}
+
+impl Builder<'_> {
+    fn fresh(&mut self, n: u32) -> Vec<V> {
+        self.f.nv += n;
+        (self.f.nv - n..self.f.nv).collect()
+    }
+
+    /// A new block, whose terminator is a placeholder until it is finished.
+    fn block(&mut self, params: Vec<V>) -> B {
+        self.f.add_block(params, vec![], Term::Exit(Op::I(0)))
+    }
+
+    fn push(&mut self, i: Inst) -> Result<(), BackendError> {
+        self.insts += 1;
+        if self.insts > MAX_INSTS {
+            return Err(BackendError::limit("function too large for the optimising x86 backend"));
+        }
+        self.f.blocks[self.cur as usize].insts.push(i);
+        Ok(())
+    }
+
+    fn finish(&mut self, term: Term, next: B) {
+        self.f.blocks[self.cur as usize].term = term;
+        self.cur = next;
+    }
+
+    fn jump(&mut self, to: B, args: Vec<Op>, next: B) {
+        self.finish(Term::Jmp(Edge { to, args }), next);
+    }
+
+    fn one(&mut self, e: &Expr) -> Result<Op, BackendError> {
+        let v = self.eval(e, false)?;
+        v.first().copied().ok_or_else(|| BackendError::new("internal error: expected a one-slot value"))
+    }
+
+    fn slots(&self, ty: Ty) -> u32 {
+        self.layout.slots(ty)
+    }
+
+    /// Builds `e`. In tail position its value is returned and the current block is dead.
+    fn eval(&mut self, mut e: &Expr, tail: bool) -> Result<Vec<Op>, BackendError> {
+        while let Expr::Let { local, val, body } = e {
+            let v = self.eval(val, false)?;
+            self.env[local.0 as usize] = v;
+            e = body;
+        }
+        let ops = match e {
+            Expr::Let { .. } => unreachable!("let chains are consumed above"),
+            Expr::Local(l) => self.env[l.0 as usize].clone(),
+            Expr::Int(n) => vec![Op::I(*n)],
+            Expr::Bool(b) => vec![Op::I(i64::from(*b))],
+            Expr::Unit => vec![],
+            Expr::CallImport { .. } => {
+                return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
+            }
+            Expr::Call { func, args } => {
+                let mut a = Vec::new();
+                for arg in args {
+                    a.extend(self.eval(arg, false)?);
+                }
+                if tail && *func == self.fid {
+                    let header = self.header;
+                    let cur = self.cur;
+                    self.jump(header, a, cur);
+                    return Ok(vec![]);
+                }
+                let n = self.slots(self.program.funcs[func.0 as usize].ret);
+                let rets = self.fresh(n);
+                self.push(Inst::Call { func: func.0, args: a, rets: rets.clone() })?;
+                rets.into_iter().map(Op::V).collect()
+            }
+            Expr::Prim { op, args } => self.prim(*op, args)?,
+            Expr::Ctor { ty, ctor, args } => {
+                let mut out = vec![Op::I(i64::from(*ctor))];
+                for arg in args {
+                    out.extend(self.eval(arg, false)?);
+                }
+                out.resize(self.slots(Ty::Data(*ty)) as usize, Op::I(0));
+                out
+            }
+            Expr::If { cond, then, els, result } => {
+                let (t, f) = (self.block(vec![]), self.block(vec![]));
+                self.cond(cond, t, f)?;
+                let n = if tail { 0 } else { self.slots(*result) };
+                let params = self.fresh(n);
+                let join = if tail { 0 } else { self.block(params.clone()) };
+                self.cur = t;
+                self.branch(then, tail, join)?;
+                self.cur = f;
+                self.branch(els, tail, join)?;
+                if tail {
+                    return Ok(vec![]);
+                }
+                self.cur = join;
+                params.into_iter().map(Op::V).collect()
+            }
+            Expr::Match { scrut, ty, arms, result } => {
+                let s = self.eval(scrut, false)?;
+                let blocks: Vec<B> = arms.iter().map(|_| self.block(vec![])).collect();
+                let edges: Vec<Edge> = blocks.iter().map(|b| Edge { to: *b, args: vec![] }).collect();
+                let cur = self.cur;
+                self.finish(Term::Switch { v: s[0], edges, exact: true }, cur);
+                let n = if tail { 0 } else { self.slots(*result) };
+                let params = self.fresh(n);
+                let join = if tail { 0 } else { self.block(params.clone()) };
+                for (c, arm) in arms.iter().enumerate() {
+                    self.cur = blocks[c];
+                    let fields = &self.program.types[ty.0 as usize].ctors[c].fields;
+                    for (j, (binder, field)) in arm.binders.iter().zip(fields).enumerate() {
+                        let from = self.layout.field_offset(*ty, c as u32, j) as usize;
+                        let n = self.slots(*field) as usize;
+                        self.env[binder.0 as usize] = s[from..from + n].to_vec();
+                    }
+                    self.branch(&arm.body, tail, join)?;
+                }
+                if tail {
+                    return Ok(vec![]);
+                }
+                self.cur = join;
+                params.into_iter().map(Op::V).collect()
+            }
+        };
+        if tail {
+            let cur = self.cur;
+            self.finish(Term::Ret(ops), cur);
+            return Ok(vec![]);
+        }
+        Ok(ops)
+    }
+
+    /// One branch of an `If` or `Match`: returned in tail position, else passed to `join`.
+    fn branch(&mut self, e: &Expr, tail: bool, join: B) -> Result<(), BackendError> {
+        let v = self.eval(e, tail)?;
+        if !tail {
+            let cur = self.cur;
+            self.jump(join, v, cur);
+        }
+        Ok(())
+    }
+
+    /// Jumps to `t` if the `Bool` expression `e` is true, else to `f`.
+    fn cond(&mut self, mut e: &Expr, t: B, f: B) -> Result<(), BackendError> {
+        while let Expr::Let { local, val, body } = e {
+            let v = self.eval(val, false)?;
+            self.env[local.0 as usize] = v;
+            e = body;
+        }
+        let cond = match e {
+            Expr::If { cond, then, els, .. } => {
+                let (x, y) = (self.block(vec![]), self.block(vec![]));
+                self.cond(cond, x, y)?;
+                self.cur = x;
+                self.cond(then, t, f)?;
+                self.cur = y;
+                return self.cond(els, t, f);
+            }
+            Expr::Prim { op: op @ (PrimOp::Eq | PrimOp::Lt | PrimOp::Le), args } => {
+                let a = self.one(&args[0])?;
+                let b = self.one(&args[1])?;
+                Cond::cmp(cc_of(*op), a, b)
+            }
+            _ => Cond::cmp(Cc::Ne, self.one(e)?, Op::I(0)),
+        };
+        let cur = self.cur;
+        let edge = |to| Edge { to, args: vec![] };
+        self.finish(Term::Br { cond, t: edge(t), f: edge(f) }, cur);
+        Ok(())
+    }
+
+    fn check(&mut self, addr: Op, wide: bool) -> Result<(), BackendError> {
+        let width = if wide { 8 } else { 1 };
+        match addr {
+            // The memory never shrinks.
+            Op::I(k) if (0..=INITIAL_MEMORY - width).contains(&k) => Ok(()),
+            _ if self.bounds_checks => self.push(Inst::Check { wide, addr }),
+            _ => Ok(()),
+        }
+    }
+
+    fn prim(&mut self, op: PrimOp, args: &[Expr]) -> Result<Vec<Op>, BackendError> {
+        let mut a = Vec::with_capacity(2);
+        for arg in args {
+            a.push(self.one(arg)?);
+        }
+        let dst = self.f.fresh();
+        let inst = match op {
+            PrimOp::Load64 | PrimOp::Load8 => {
+                let wide = op == PrimOp::Load64;
+                self.check(a[0], wide)?;
+                Inst::Load { wide, dst, addr: Addr::of(a[0]) }
+            }
+            PrimOp::Store64 | PrimOp::Store8 => {
+                let wide = op == PrimOp::Store64;
+                self.check(a[0], wide)?;
+                self.push(Inst::Store { wide, addr: Addr::of(a[0]), val: a[1] })?;
+                return Ok(vec![]);
+            }
+            PrimOp::MemSize => Inst::MemSize { dst },
+            PrimOp::PrintI64 | PrimOp::PrintBytes | PrimOp::Fill64 => {
+                let f = match op {
+                    PrimOp::PrintI64 => RtFn::Print,
+                    PrimOp::PrintBytes => RtFn::PrintBytes,
+                    // Checks its range itself, once.
+                    _ => RtFn::Fill,
+                };
+                self.push(Inst::Rt { f, args: a, ret: None })?;
+                return Ok(vec![]);
+            }
+            PrimOp::MemGrow => Inst::Rt { f: RtFn::Grow, args: a, ret: Some(dst) },
+            PrimOp::Abort => {
+                // What follows is unreachable.
+                let next = self.block(vec![]);
+                self.finish(Term::Exit(a[0]), next);
+                return Ok(vec![]);
+            }
+            PrimOp::Div | PrimOp::Rem => Inst::Div { rem: op == PrimOp::Rem, dst, a: a[0], b: a[1] },
+            PrimOp::Eq | PrimOp::Lt | PrimOp::Le => Inst::Set { dst, cond: Cond::cmp(cc_of(op), a[0], a[1]) },
+            _ => {
+                let op = bin_of(op).ok_or_else(|| BackendError::new("internal error: unhandled operation"))?;
+                Inst::Bin { op, dst, a: a[0], b: a[1] }
+            }
+        };
+        self.push(inst)?;
+        Ok(vec![Op::V(dst)])
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Control flow facts
+
+pub(crate) const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Loop {
+    pub(crate) header: B,
+    /// The blocks of the loop, inner loops included.
+    pub(crate) blocks: Vec<B>,
+    pub(crate) parent: u32,
+}
+
+/// A list for each block, all in one piece of memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lists<T> {
+    /// Where each list ends in `items`, after a leading 0.
+    ends: Vec<u32>,
+    items: Vec<T>,
+}
+
+impl<T: Copy> Lists<T> {
+    fn with_capacity(lists: usize, items: usize) -> Lists<T> {
+        let mut ends = Vec::with_capacity(lists + 1);
+        ends.push(0);
+        Lists { ends, items: Vec::with_capacity(items) }
+    }
+
+    fn push(&mut self, list: impl Iterator<Item = T>) {
+        self.items.extend(list);
+        self.ends.push(self.items.len() as u32);
+    }
+
+    /// `n` lists: each item goes to the end of the list named with it.
+    pub(crate) fn group<I: Iterator<Item = (B, T)>>(n: usize, items: impl Fn() -> I) -> Lists<T> {
+        let mut ends = vec![0u32; n + 2];
+        items().for_each(|(b, _)| ends[b as usize + 2] += 1);
+        for i in 2..n + 2 {
+            ends[i] += ends[i - 1];
+        }
+        // `ends[b + 1]` is now where list `b` starts, and moves to where it ends.
+        let mut out = Vec::new();
+        if let Some((_, first)) = items().next() {
+            out = vec![first; ends[n + 1] as usize];
+        }
+        for (b, x) in items() {
+            let at = &mut ends[b as usize + 1];
+            out[*at as usize] = x;
+            *at += 1;
+        }
+        ends.pop();
+        Lists { ends, items: out }
+    }
+}
+
+impl<T> std::ops::Index<usize> for Lists<T> {
+    type Output = [T];
+    fn index(&self, b: usize) -> &[T] {
+        &self.items[self.ends[b] as usize..self.ends[b + 1] as usize]
+    }
+}
+
+/// A fast hash for the small keys of the passes, which come from the program being
+/// compiled in an order that does not depend on the hash.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(u64::from(x));
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(u64::from(x));
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+}
+
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Mix>>;
+
+/// Predecessors, dominators and natural loops of the reachable blocks.
+#[derive(Clone, Debug)]
+pub(crate) struct Cfg {
+    succ: Lists<B>,
+    /// Reachable blocks in reverse postorder, the entry first.
+    pub(crate) rpo: Vec<B>,
+    /// Position in `rpo`, or `NONE` if unreachable.
+    pub(crate) index: Vec<u32>,
+    /// One entry per edge, so a block may be listed twice.
+    pub(crate) preds: Lists<B>,
+    pub(crate) idom: Vec<B>,
+    /// Entry and exit times in a walk of the dominator tree.
+    span: Vec<(u32, u32)>,
+    /// Outer loops come before the loops inside them.
+    pub(crate) loops: Vec<Loop>,
+    /// The innermost loop of a block, or `NONE`.
+    pub(crate) loop_of: Vec<u32>,
+    pub(crate) depth: Vec<u32>,
+}
+
+impl Cfg {
+    /// The graph of `f`; the one computed last if no edge changed since.
+    pub(crate) fn new(f: &Fun) -> Rc<Cfg> {
+        let n = f.blocks.len();
+        let mut succ = Lists::with_capacity(n, 2 * n);
+        f.blocks.iter().for_each(|b| succ.push(b.term.edges().map(|e| e.to)));
+        let mut last = f.cfg.borrow_mut();
+        if let Some(cfg) = last.as_ref().filter(|c| c.succ == succ) {
+            return cfg.clone();
+        }
+        let cfg = Rc::new(Cfg::of(n, succ));
+        *last = Some(cfg.clone());
+        cfg
+    }
+
+    fn of(n: usize, succ: Lists<B>) -> Cfg {
+        let mut state = vec![0u8; n];
+        let mut post = Vec::with_capacity(n);
+        let mut stack: Vec<(B, usize)> = vec![(0, 0)];
+        state[0] = 1;
+        while let Some((b, i)) = stack.last_mut() {
+            // Last successor first, so that the first one follows its block in the order.
+            let s = &succ[*b as usize];
+            if *i < s.len() {
+                let t = s[s.len() - 1 - *i];
+                *i += 1;
+                if state[t as usize] == 0 {
+                    state[t as usize] = 1;
+                    stack.push((t, 0));
+                }
+            } else {
+                post.push(*b);
+                stack.pop();
+            }
+        }
+        post.reverse();
+        let rpo = post;
+        let mut index = vec![NONE; n];
+        for (i, b) in rpo.iter().enumerate() {
+            index[*b as usize] = i as u32;
+        }
+        let preds = Lists::group(n, || rpo.iter().flat_map(|&b| succ[b as usize].iter().map(move |t| (*t, b))));
+        // Cooper, Harvey and Kennedy's iteration.
+        let mut idom = vec![NONE; n];
+        idom[0] = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &rpo[1..] {
+                let mut new = NONE;
+                for &p in &preds[b as usize] {
+                    if idom[p as usize] == NONE {
+                        continue;
+                    }
+                    if new == NONE {
+                        new = p;
+                        continue;
+                    }
+                    let (mut x, mut y) = (p, new);
+                    while x != y {
+                        while index[x as usize] > index[y as usize] {
+                            x = idom[x as usize];
+                        }
+                        while index[y as usize] > index[x as usize] {
+                            y = idom[y as usize];
+                        }
+                    }
+                    new = x;
+                }
+                if idom[b as usize] != new {
+                    idom[b as usize] = new;
+                    changed = true;
+                }
+            }
+        }
+        let mut cfg = Cfg {
+            succ,
+            rpo,
+            index,
+            preds,
+            idom,
+            span: vec![(0, 0); n],
+            loops: Vec::new(),
+            loop_of: vec![NONE; n],
+            depth: vec![0; n],
+        };
+        cfg.number_tree(n);
+        cfg.find_loops(n);
+        cfg
+    }
+
+    /// The children of each block in the dominator tree, in reverse postorder.
+    pub(crate) fn children(&self, n: usize) -> Lists<B> {
+        Lists::group(n, || self.rpo[1..].iter().map(|&b| (self.idom[b as usize], b)))
+    }
+
+    fn number_tree(&mut self, n: usize) {
+        let children = self.children(n);
+        let mut time = 0;
+        let mut stack = vec![(0u32, 0usize)];
+        while let Some((b, i)) = stack.last_mut() {
+            if *i == 0 {
+                self.span[*b as usize].0 = time;
+                time += 1;
+            }
+            match children[*b as usize].get(*i) {
+                Some(&c) => {
+                    *i += 1;
+                    stack.push((c, 0));
+                }
+                None => {
+                    self.span[*b as usize].1 = time;
+                    stack.pop();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn dominates(&self, a: B, b: B) -> bool {
+        let (x, y) = (self.span[a as usize], self.span[b as usize]);
+        x.0 <= y.0 && y.0 < x.1
+    }
+
+    pub(crate) fn reachable(&self, b: B) -> bool {
+        self.index[b as usize] != NONE
+    }
+
+    fn find_loops(&mut self, n: usize) {
+        let mut mark = vec![NONE; n];
+        // Headers in reverse postorder: an outer loop's header comes first.
+        for &h in &self.rpo {
+            let latches: Vec<B> = self.preds[h as usize].iter().copied().filter(|&p| self.dominates(h, p)).collect();
+            if latches.is_empty() {
+                continue;
+            }
+            let id = self.loops.len() as u32;
+            let mut blocks = vec![h];
+            mark[h as usize] = id;
+            let mut work = latches;
+            while let Some(b) = work.pop() {
+                if mark[b as usize] == id {
+                    continue;
+                }
+                mark[b as usize] = id;
+                blocks.push(b);
+                work.extend(self.preds[b as usize].iter().copied());
+            }
+            blocks.sort_by_key(|b| self.index[*b as usize]);
+            let parent = self.loop_of[h as usize];
+            for &b in &blocks {
+                self.loop_of[b as usize] = id;
+                self.depth[b as usize] += 1;
+            }
+            self.loops.push(Loop { header: h, blocks, parent });
+        }
+    }
+
+    /// Whether block `b` is inside loop `l`.
+    pub(crate) fn in_loop(&self, b: B, l: u32) -> bool {
+        let mut m = self.loop_of[b as usize];
+        while m != NONE {
+            if m == l {
+                return true;
+            }
+            m = self.loops[m as usize].parent;
+        }
+        false
+    }
+}
+
+/// The block defining each vreg (function parameters count as defined by the entry).
+pub(crate) fn def_blocks(f: &Fun) -> Vec<B> {
+    let mut def = vec![NONE; f.nv as usize];
+    for p in &f.params {
+        def[*p as usize] = 0;
+    }
+    for (b, block) in f.blocks.iter().enumerate() {
+        block.params.iter().for_each(|p| def[*p as usize] = b as B);
+        for i in &block.insts {
+            i.defs(|v| def[v as usize] = b as B);
+        }
+    }
+    def
+}
+
+/// Panics unless `f` is well formed (reachable code only).
+pub(crate) fn verify(f: &Fun, what: &str) {
+    let cfg = Cfg::new(f);
+    assert!(f.blocks[0].params.is_empty() && cfg.preds[0].is_empty(), "{what}: the entry block is a target");
+    // (block, position); parameters at 0, instruction i at i + 1.
+    let mut def: Vec<Option<(B, usize)>> = vec![None; f.nv as usize];
+    let mut define = |v: V, at: (B, usize)| {
+        let d = &mut def[v as usize];
+        assert!(d.is_none(), "{what}: v{v} is defined twice\n{}", show(f));
+        *d = Some(at);
+    };
+    f.params.iter().for_each(|p| define(*p, (0, 0)));
+    for &b in &cfg.rpo {
+        let block = &f.blocks[b as usize];
+        block.params.iter().for_each(|p| define(*p, (b, 0)));
+        for (i, inst) in block.insts.iter().enumerate() {
+            inst.defs(|v| define(v, (b, i + 1)));
+        }
+    }
+    for &b in &cfg.rpo {
+        let block = &f.blocks[b as usize];
+        let check = |v: V, at: usize| {
+            let Some((d, i)) = def[v as usize] else { panic!("{what}: v{v} is used in b{b} but not defined\n{}", show(f)) };
+            let ok = if d == b { i <= at } else { cfg.dominates(d, b) };
+            assert!(ok, "{what}: the use of v{v} in b{b} is not dominated by its definition in b{d}\n{}", show(f));
+        };
+        for (i, inst) in block.insts.iter().enumerate() {
+            inst.uses(|v| check(v, i));
+        }
+        block.term.uses(|v| check(v, block.insts.len()));
+        for e in block.term.edges() {
+            assert_eq!(e.args.len(), f.blocks[e.to as usize].params.len(), "{what}: arity of b{b} -> b{}\n{}", e.to, show(f));
+        }
+    }
+}
+
+/// A readable listing, for failures and debugging.
+pub(crate) fn show(f: &Fun) -> String {
+    let mut s = format!("params {:?}\n", f.params);
+    let cfg = Cfg::new(f);
+    for &b in &cfg.rpo {
+        let block = &f.blocks[b as usize];
+        s += &format!("b{}{:?} depth {}\n", b, block.params, cfg.depth[b as usize]);
+        for i in &block.insts {
+            s += &format!("  {:?}\n", i);
+        }
+        s += &format!("  {:?}\n", block.term);
+    }
+    s
+}

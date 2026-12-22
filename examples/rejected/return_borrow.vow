@@ -1,0 +1,15 @@
+// expect: E2505
+// error: 6:3: borrowed variable `s` cannot be consumed
+// Returning a borrow: a `ref` parameter is only lent to the function, so it cannot be
+// returned, stored or bound by `let`. Fix: return a copy, `Str.clone(s)`.
+proc first(ref s: Str) -> Str {
+  s
+}
+
+proc main() -> i64 {
+  let s = "abc";
+  let t = first(s);
+  Str.drop(s);
+  Str.drop(t);
+  0
+}

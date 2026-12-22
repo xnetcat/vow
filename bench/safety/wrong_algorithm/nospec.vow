@@ -1,0 +1,13 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+// Specification (comment only): 0 <= result < n.
+fn clamp(n: i64, x: i64) -> i64 {
+  if x < 0 { 0 } else { if x < n { x } else { n } }
+}
+
+proc main() -> i64 {
+  io.print_i64(clamp(4, input() + 5));
+  0
+}

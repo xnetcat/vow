@@ -1,0 +1,64 @@
+// Natural numbers with a proof by induction, next to ordinary runtime code.
+//
+// `Nat` is recursive, so in v0 it exists only in ghost code: types, proofs and `fn`s
+// used in them. `add_zero` is a proof by induction: a recursive fn whose result is an
+// equation, with the induction hypothesis as the recursive call. The runtime part of
+// the program works on i64; the proof is checked once and erased.
+
+type Nat {
+  zero,
+  succ(n: Nat),
+}
+
+fn add(n: Nat, m: Nat) -> Nat {
+  match n {
+    zero => m,
+    succ(k) => Nat.succ(add(k, m)),
+  }
+}
+
+// Equal numbers have equal successors: std.cong with the function Nat.succ.
+fn cong_succ(a: Nat, b: Nat, ghost h: Eq(Nat, a, b)) -> Eq(Nat, Nat.succ(a), Nat.succ(b)) {
+  std.cong(Nat, Nat, fn(x: Nat) => Nat.succ(x), a, b, h)
+}
+
+// n + 0 = n, by induction on n. The match generalises the goal over n: the zero arm
+// must prove add(zero, zero) = zero, which holds by computation, and the succ(k) arm
+// must prove succ(add(k, zero)) = succ(k), which follows from the induction hypothesis
+// add_zero(k).
+fn add_zero(n: Nat) -> Eq(Nat, add(n, Nat.zero), n) {
+  match n {
+    zero => refl(Nat, Nat.zero),
+    succ(k) => cong_succ(add(k, Nat.zero), k, add_zero(k)),
+  }
+}
+
+// n + succ(m) = succ(n + m), again by induction.
+fn add_succ(n: Nat, m: Nat) -> Eq(Nat, add(n, Nat.succ(m)), Nat.succ(add(n, m))) {
+  match n {
+    zero => refl(Nat, Nat.succ(m)),
+    succ(k) => cong_succ(add(k, Nat.succ(m)), Nat.succ(add(k, m)), add_succ(k, m)),
+  }
+}
+
+fn three() -> Nat {
+  Nat.succ(Nat.succ(Nat.succ(Nat.zero)))
+}
+
+// The runtime side: the sum 0 + 1 + ... + (n - 1) by a loop, and Gauss's formula.
+proc triangle(i: i64, n: i64, acc: i64) -> i64 {
+  if i == n { acc } else { triangle(i + 1, n, acc + i) }
+}
+
+fn gauss(n: i64) -> i64 {
+  i64.div(n * (n - 1), 2, refl(Bool, false))
+}
+
+proc main() -> i64 {
+  // Proofs can be computed in runtime code; they are erased.
+  let p = add_zero(three());
+  let q = add_succ(three(), Nat.zero);
+  io.print_i64(triangle(0, 1000, 0));
+  io.print_i64(gauss(1000));
+  if triangle(0, 1000, 0) == gauss(1000) { 1 } else { 0 }
+}

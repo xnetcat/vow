@@ -1,0 +1,15 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+
+type Shape { square(side: i64), rect(w: i64, h: i64), triangle(base: i64, height: i64) }
+
+fn area(s: Shape) -> i64 {
+  match s { square(a) => a * a, rect(w, h) => w * h, triangle(b, h) => i64.div(b * h, 2, refl(Bool, false)) }
+}
+
+proc main() -> i64 {
+  io.print_i64(area(Shape.triangle(input(), 6)));
+  0
+}

@@ -1,0 +1,44 @@
+// Natural numbers, addition, and a proof by induction that n + 0 = n.
+
+type Nat {
+  zero,
+  succ(n: Nat),
+}
+
+fn add(n: Nat, m: Nat) -> Nat {
+  match n {
+    zero => m,
+    succ(k) => Nat.succ(add(k, m)),
+  }
+}
+
+// Equal numbers have equal successors.
+fn cong_succ(a: Nat, b: Nat, ghost h: Eq(Nat, a, b)) -> Eq(Nat, Nat.succ(a), Nat.succ(b)) {
+  Eq.elim(Nat, a, b, fn(y: Nat, e: Eq(Nat, a, y)) => Eq(Nat, Nat.succ(a), Nat.succ(y)), h, refl(Nat, Nat.succ(a)))
+}
+
+// By induction on n. The match generalises the goal over n, so the `zero` arm must
+// prove add(zero, zero) = zero, which holds by computation, and the `succ(k)` arm must
+// prove succ(add(k, zero)) = succ(k), which follows from the induction hypothesis.
+fn add_zero(n: Nat) -> Eq(Nat, add(n, Nat.zero), n) {
+  match n {
+    zero => refl(Nat, Nat.zero),
+    succ(k) => cong_succ(add(k, Nat.zero), k, add_zero(k)),
+  }
+}
+
+fn to_i64(n: Nat) -> i64 {
+  match n {
+    zero => 0,
+    succ(k) => to_i64(k) + 1,
+  }
+}
+
+fn three() -> Nat {
+  Nat.succ(Nat.succ(Nat.succ(Nat.zero)))
+}
+
+// add(3, 0) = 3 by the general lemma.
+fn three_plus_zero() -> Eq(Nat, add(three(), Nat.zero), three()) {
+  add_zero(three())
+}

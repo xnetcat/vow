@@ -1,0 +1,4 @@
+// expect: E3008
+// An axiom has no implementation.
+axiom magic: i64;
+proc main() -> i64 { magic }

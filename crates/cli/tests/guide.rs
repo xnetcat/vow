@@ -1,0 +1,175 @@
+//! Every code sample in docs/AGENT_GUIDE.md is checked: a `vow` block must pass
+//! `vow check`, and one with a `main` is built for both targets and run natively; its
+//! `// prints: LINE` comments, in order, are exactly what it prints. A `vow-error` block
+//! must fail with the code named on its first line (`// expect: CODE`), so the guide
+//! cannot rot.
+
+mod common;
+use common::*;
+
+/// `(info string, body, line)` of every fenced code block.
+fn blocks(text: &str) -> Vec<(String, String, usize)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, String, usize)> = None;
+    for (i, line) in text.lines().enumerate() {
+        if let Some(rest) = line.strip_prefix("```") {
+            match cur.take() {
+                Some(b) => out.push(b),
+                None => cur = Some((rest.trim().to_string(), String::new(), i + 1)),
+            }
+        } else if let Some((_, body, _)) = cur.as_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    assert!(cur.is_none(), "unterminated code block");
+    out
+}
+
+#[test]
+fn every_sample_in_the_agent_guide_checks() {
+    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
+    assert!(guide.lines().count() <= 850, "the guide must stay short enough to read at once");
+    let dir = TempDir::new("guide");
+    let (mut good, mut bad) = (0, 0);
+    for (n, (info, body, line)) in blocks(&guide).into_iter().enumerate() {
+        let file = dir.path(&format!("sample{n}.vow"));
+        match info.as_str() {
+            "vow" => {
+                std::fs::write(&file, &body).expect("write");
+                let out = vow(&["check", s(&file)]);
+                assert_eq!(out.status, Some(0), "sample at line {line}:\n{body}\n{}", out.stderr);
+                if body.contains("proc main()") {
+                    let exe = dir.path(&format!("sample{n}"));
+                    let b = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+                    assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
+                    let wasm = dir.path(&format!("sample{n}.wasm"));
+                    let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
+                    assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
+                    let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
+                    assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
+                    let prints: String =
+                        body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
+                    assert_eq!(run.stdout, prints, "output of the sample at line {line}");
+                }
+                good += 1;
+            }
+            "vow-error" => {
+                let code = body
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("// expect: "))
+                    .unwrap_or_else(|| panic!("sample at line {line} has no `// expect: CODE` line"))
+                    .trim()
+                    .to_string();
+                std::fs::write(&file, &body).expect("write");
+                let out = vow(&["check", s(&file)]);
+                assert_eq!(out.status, Some(1), "sample at line {line} should fail:\n{body}");
+                assert!(out.stderr.contains(&format!("error[{code}]")), "sample at line {line}:\n{}", out.stderr);
+                bad += 1;
+            }
+            "sh" | "text" => {}
+            other => panic!("code block at line {line} has an unknown tag `{other}`"),
+        }
+    }
+    assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn the_hole_output_in_the_guide_is_what_vow_prints() {
+    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
+    let all = blocks(&guide);
+    let (_, sample, _) = all.iter().find(|(i, _, _)| i == "vow-error").expect("hole sample");
+    let (_, shown, _) = all.iter().find(|(i, _, _)| i == "text").expect("hole output");
+    let dir = TempDir::new("guide-hole");
+    let file = dir.path("prog.vow");
+    std::fs::write(&file, sample).expect("write");
+    let out = vow(&["check", s(&file)]);
+    let first = shown.lines().next().expect("first line").replacen("prog.vow", s(&file), 1);
+    assert!(out.stderr.starts_with(&first), "{}\nvs\n{first}", out.stderr);
+    for note in shown.lines().filter(|l| l.starts_with("  = ")) {
+        assert!(out.stderr.contains(note), "missing `{note}` in\n{}", out.stderr);
+    }
+}
+
+/// The reference section at the end of the guide.
+fn reference() -> String {
+    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
+    let at = guide.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
+    guide[at..].to_string()
+}
+
+/// Every declaration of a standard library file as `(name, header)`: the text up to the
+/// body or `;`, without `builtin`, on one line.
+fn declarations(source: &str) -> Vec<(String, String)> {
+    let code: String = source.lines().map(|l| l.split("//").next().unwrap_or("").to_string() + " ").collect();
+    let words: Vec<&str> = code.split_whitespace().collect();
+    let code = words.join(" ");
+    let (mut out, mut depth, mut start, mut body) = (Vec::new(), 0i32, 0, false);
+    for (i, c) in code.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '{' | ';' if depth == 0 => {
+                if !body {
+                    let head = code[start..i].trim().trim_start_matches("builtin ");
+                    let mut parts = head.splitn(2, ' ');
+                    let (keyword, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    if ["fn", "proc", "type", "axiom"].contains(&keyword) {
+                        let name = rest.split(['(', ':', ' ']).next().unwrap_or("").to_string();
+                        let head = head.replace("( ", "(").replace(", )", ")").replace(" )", ")");
+                        out.push((name, head));
+                    }
+                }
+                // A `{` opens a body, which ends at its matching brace.
+                body = c == '{';
+                if body {
+                    depth += 1000;
+                }
+                start = i + 1;
+            }
+            '{' => depth += 1,
+            '}' if body && depth == 1000 => (depth, body, start) = (0, false, i + 1),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn the_reference_lists_every_standard_library_declaration_with_its_signature() {
+    let reference = reference();
+    let lines: Vec<&str> = reference.lines().collect();
+    for (file, at_least) in [("std/builtins.vow", 44), ("std/std.vow", 24)] {
+        let source = std::fs::read_to_string(root().join(file)).expect("std file");
+        let decls = declarations(&source);
+        let keywords = source
+            .lines()
+            .filter(|l| ["builtin ", "fn ", "proc ", "type ", "axiom "].iter().any(|k| l.starts_with(k)))
+            .count();
+        assert!(decls.len() >= at_least && decls.len() == keywords, "{file}: parsed {} of {keywords}", decls.len());
+        for (name, head) in decls {
+            let found = lines.iter().any(|l| l.split_once("  // ").is_some_and(|(h, m)| h == head && !m.is_empty()));
+            assert!(found, "the reference needs the line `{head}  // meaning` for {name} ({file})");
+        }
+    }
+}
+
+#[test]
+fn the_reference_names_every_kernel_builtin() {
+    let reference = reference();
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for (name, _) in vow_core::builtins::BUILTINS {
+        // The whole name: `i64` is not found inside `i64.add` or `Unit` inside `Unit.unit`.
+        let whole = reference.match_indices(name).any(|(i, _)| {
+            let before = reference[..i].chars().next_back();
+            let mut after = reference[i + name.len()..].chars();
+            let (next, then) = (after.next(), after.next());
+            !before.is_some_and(|c| part(c) || c == '.')
+                && !next.is_some_and(part)
+                && !(next == Some('.') && then.is_some_and(part))
+        });
+        assert!(whole, "the reference does not mention the builtin `{name}`");
+    }
+}

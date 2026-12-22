@@ -1,0 +1,16 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+
+type Total { mk(value: i64, ghost ok: Eq(Bool, 0 <= value, true)) }
+
+proc main() -> i64 {
+  let price = (input() * 250000000) + 1;
+  if 0 <= price with lo {
+    if price <= 2000000000 with hi {
+      match Total.mk(price * 4000000001, auto) { mk(v, ok) => io.print_i64(v) }
+    } else { io.print_i64(-1) }
+  } else { io.print_i64(-1) };
+  0
+}

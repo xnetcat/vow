@@ -1,0 +1,13 @@
+[package]
+name = "vow-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vow-core = { path = "../core" }
+vow-kernel = { path = "../kernel" }
+vow-recheck = { path = "../recheck" }
+
+[dev-dependencies]
+vow-syntax = { path = "../syntax" }

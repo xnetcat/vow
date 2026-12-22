@@ -1,0 +1,10 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+proc main() -> i64 {
+  let n = input() + 1;
+  let end = loop (i: i64 = 0) -> i64 { if i == n { break(i) } else { continue(i + 2) } };
+  io.print_i64(end);
+  0
+}

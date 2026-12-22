@@ -1,0 +1,22 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+
+type Bounded(n: i64) {
+  mk(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)),
+}
+
+// Specification: the result type says 0 <= result < n.
+fn clamp(n: i64, x: i64, ghost pos: Eq(Bool, 0 < n, true)) -> Bounded(n) {
+  if x < 0 with neg {
+    Bounded.mk(n, 0, refl(Bool, true), pos)
+  } else {
+    if x < n with fits { Bounded.mk(n, x, auto, fits) } else { Bounded.mk(n, n, auto, auto) }
+  }
+}
+
+proc main() -> i64 {
+  match clamp(4, input() + 5, refl(Bool, true)) { mk(i, lo, hi) => io.print_i64(i) };
+  0
+}

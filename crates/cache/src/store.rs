@@ -1,0 +1,108 @@
+//! The on-disk store: one file per entry, `<dir>/<FORMAT_DIR>/<hex key>`.
+//!
+//! A file is `MAGIC`, then the payload, then the SHA-256 of the payload. The payload is
+//! the entry's key followed by the serialised elaborated declaration, so a file renamed
+//! or copied under another key's name is rejected. Files are written under a unique
+//! temporary name in the same directory and renamed into place, so a reader sees either
+//! no file or a complete one; a file torn by a crash (rename without a data sync) fails
+//! the checksum and is a miss.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use vow_kernel::sha256;
+
+/// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
+pub(crate) const FORMAT_DIR: &str = "v3";
+pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
+/// Larger files are not read (and are a miss).
+const MAX_FILE: u64 = 256 << 20;
+
+const KEY: usize = 32;
+const SUM: usize = 32;
+
+/// A cache directory. Cheap to clone; may be shared by threads and processes.
+#[derive(Clone, Debug)]
+pub struct Cache {
+    root: PathBuf,
+}
+
+pub(crate) fn hex(key: &[u8; 32]) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The bytes of an entry file holding `decl` (already serialised) under `key`.
+pub(crate) fn encode_entry(key: &[u8; 32], decl: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(KEY + decl.len());
+    payload.extend_from_slice(key);
+    payload.extend_from_slice(decl);
+    let sum = sha256(&payload);
+    let mut out = Vec::with_capacity(MAGIC.len() + payload.len() + SUM);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&payload);
+    out.extend_from_slice(&sum);
+    out
+}
+
+/// The serialised declaration in an entry file, if the file is intact and is for `key`.
+pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<&'a [u8]> {
+    if file.len() < MAGIC.len() + KEY + SUM || &file[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    let (payload, sum) = file[MAGIC.len()..].split_at(file.len() - MAGIC.len() - SUM);
+    if sha256(payload) != sum || &payload[..KEY] != key {
+        return None;
+    }
+    Some(&payload[KEY..])
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl Cache {
+    /// Opens (creating if needed) the cache in `dir`. Entries go in a subdirectory named
+    /// after the entry format, so incompatible formats never meet.
+    pub fn open(dir: &Path) -> io::Result<Cache> {
+        let root = dir.join(FORMAT_DIR);
+        fs::create_dir_all(&root)?;
+        Ok(Cache { root })
+    }
+
+    /// The directory holding the entry files.
+    pub fn entries_dir(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn entry_path(&self, key: &[u8; 32]) -> PathBuf {
+        self.root.join(hex(key))
+    }
+
+    /// The raw bytes of the entry file for `key`, if it can be read.
+    pub(crate) fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let f = File::open(self.entry_path(key)).ok()?;
+        let mut bytes = Vec::new();
+        f.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_FILE {
+            return None;
+        }
+        Some(bytes)
+    }
+
+    /// Atomically replaces the entry file for `key` with `bytes`. On error nothing is left
+    /// behind but possibly the old entry.
+    pub(crate) fn write(&self, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
+        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.root.join(format!(".tmp-{}-{}-{n}", hex(key), std::process::id()));
+        let r = (|| {
+            let mut f = File::create_new(&tmp)?;
+            f.write_all(bytes)?;
+            drop(f);
+            fs::rename(&tmp, self.entry_path(key))
+        })();
+        if r.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        r
+    }
+}

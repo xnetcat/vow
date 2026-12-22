@@ -1,0 +1,11 @@
+// expect: E2501
+// error: 8:19: `s` is used after it was consumed
+// Use after move: `let t = s` moves the string into `t`, so `s` cannot be read
+// afterwards. Fix: read before moving (`let n = Str.len(s); let t = s;`), or use `t`.
+proc main() -> i64 {
+  let s = "hello";
+  let t = s;
+  let n = Str.len(s);
+  Str.drop(t);
+  n
+}

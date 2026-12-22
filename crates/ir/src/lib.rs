@@ -1,0 +1,210 @@
+//! The backend's input: a first-order, monomorphic, proof-free program.
+//!
+//! Lowering produces this from checked core terms after erasing everything ghost. Both
+//! backends (`vow-backend`) must give a program the same observable behaviour: the same
+//! lines printed and the same result from `main`.
+//!
+//! # Semantics
+//!
+//! - Evaluation is strict. Arguments and constructor fields are evaluated left to right.
+//! - `i64` arithmetic wraps. Comparisons are signed.
+//! - `Div` and `Rem` truncate toward zero. The divisor is never zero (the source program
+//!   proved it), so a backend need not check. `Div(MIN, -1)` is `MIN` and `Rem(MIN, -1)`
+//!   is `0`; a backend must produce these and must not trap.
+//! - `PrintI64` writes the decimal value and `\n` to standard output and yields `Unit`.
+//! - Data types are acyclic: a type's fields only mention types with a smaller `TypeId`.
+//!   Values are plain values with no identity; a backend chooses the layout.
+//! - A call in tail position to the enclosing function must not grow the stack. Programs
+//!   express loops this way and may iterate billions of times.
+//! - A `Local` may be read only inside the scope of its binder: the body of its `Let`,
+//!   the body of its `MatchArm`, or anywhere in the function for a parameter.
+//! - `main` takes no parameters and returns `I64`.
+//!
+//! # Memory
+//!
+//! A program has one linear memory of bytes, addressed by `I64` offsets from zero. It
+//! starts as `INITIAL_MEMORY` zero bytes. `MemSize` gives its current size. `MemGrow(n)`
+//! with `n > 0` extends it by exactly `n` zero bytes and yields the previous size, which
+//! is the address of the first new byte; `MemGrow(0)` yields the size and changes
+//! nothing; if `n < 0` or the memory cannot grow, the program ends as `Abort(134)` does. `Load64` and `Store64` read and write eight bytes, little endian;
+//! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits.
+//! `Fill64(addr, words, value)` stores `value` in `words` consecutive words of eight bytes,
+//! the first at `addr`; with `words <= 0` it does nothing, whatever `addr` is. The source
+//! program guarantees every access lies inside the memory, so a backend need not check;
+//! the reference interpreter does check and reports an error. Programs that use no memory
+//! operation have no memory.
+//!
+//! `PrintBytes(addr, len)` writes `len` bytes from memory to standard output with no
+//! newline. `Abort(code)` ends the program at once: nothing after it runs, and the result
+//! is `code` (the process exit status on Linux, low eight bits).
+//!
+//! # Host interface
+//!
+//! `imports` are functions provided by the host, called with `CallImport`. Their
+//! parameters are `I64` or `Bool` and their result is `I64`, `Bool` or `Unit`. In
+//! WebAssembly each becomes an import with the given module and name, every parameter a
+//! Wasm `i64` (`Bool` as 0 or 1) and the result an `i64` or nothing. A program with any
+//! import cannot be compiled for Linux. `exports` are functions the host may call, with
+//! parameters of type `I64` or `Bool` and a result of type `I64`, `Bool` or `Unit`; in
+//! WebAssembly each is exported under its name next to `main`, and on Linux they are
+//! ignored. A `Bool` from the host is normalised on entry: any non-zero value a host passes
+//! for a `Bool` parameter of an export, or returns as the `Bool` result of an import,
+//! counts as true. A `Bool` given to the host is always 0 or 1. A WebAssembly module with a memory exports
+//! it as `memory`, so no export may have that name. The builtin host
+//! functions are imported from module `vow` only when the program uses them:
+//! `print_i64 (i64)`, `print_bytes (i32 addr, i32 len)`, whose arguments the host reads as
+//! unsigned, and `abort (i64)`.
+//! - `vow_backend::validate` enforces these invariants and the size limits in
+//!   `vow_backend::limits`. A program it accepts compiles on both targets.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FuncId(pub u32);
+
+/// Indexes `Func::locals`. Parameters are locals `0..params`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LocalId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    I64,
+    Bool,
+    /// Carries no information.
+    Unit,
+    Data(TypeId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// Indexed by `TypeId`.
+    pub types: Vec<TypeDef>,
+    /// Indexed by `FuncId`.
+    pub funcs: Vec<Func>,
+    pub main: FuncId,
+    /// Host functions, indexed by `ImportId`.
+    pub imports: Vec<Import>,
+    /// Functions the host may call, besides `main`. Names are distinct and not `main`.
+    pub exports: Vec<Export>,
+}
+
+/// The size in bytes of the linear memory when a program starts.
+pub const INITIAL_MEMORY: i64 = 65536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImportId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub module: String,
+    pub name: String,
+    /// `I64` or `Bool` only.
+    pub params: Vec<Ty>,
+    /// `I64`, `Bool` or `Unit`.
+    pub ret: Ty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    pub name: String,
+    pub func: FuncId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeDef {
+    pub name: String,
+    /// At least one constructor. Types with none never reach the backend.
+    pub ctors: Vec<CtorDef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtorDef {
+    pub name: String,
+    pub fields: Vec<Ty>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Func {
+    pub name: String,
+    /// The number of parameters; their types are `locals[0..params]`.
+    pub params: u32,
+    /// The type of every local in the function, parameters first.
+    pub locals: Vec<Ty>,
+    pub ret: Ty,
+    pub body: Expr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrimOp {
+    /// `(I64, I64) -> I64`
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    /// `(I64, I64) -> I64`, bit by bit
+    And,
+    Or,
+    Xor,
+    /// `(x: I64, count: I64) -> I64`. The count is taken modulo 64 (its low six bits), so
+    /// every count is defined, as on both targets.
+    Shl,
+    /// As `Shl`, filling with zeros from the left (logical).
+    ShrU,
+    /// As `Shl`, filling with copies of the sign bit (arithmetic).
+    ShrS,
+    /// `(I64, I64) -> Bool`
+    Eq,
+    Lt,
+    Le,
+    /// `(I64) -> Unit`
+    PrintI64,
+    /// `(addr: I64) -> I64`
+    Load64,
+    /// `(addr: I64, value: I64) -> Unit`
+    Store64,
+    /// `(addr: I64) -> I64`, zero-extended
+    Load8,
+    /// `(addr: I64, value: I64) -> Unit`, stores the low eight bits
+    Store8,
+    /// `(addr: I64, words: I64, value: I64) -> Unit`, stores `value` in each of the words
+    Fill64,
+    /// `() -> I64`, the current size of the memory in bytes
+    MemSize,
+    /// `(bytes: I64) -> I64`, the previous size
+    MemGrow,
+    /// `(addr: I64, len: I64) -> Unit`
+    PrintBytes,
+    /// `(code: I64) -> Unit`, does not return
+    Abort,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expr {
+    Local(LocalId),
+    Int(i64),
+    Bool(bool),
+    Unit,
+    /// Evaluates `val`, stores it in `local`, then evaluates `body`. Each `LocalId` is
+    /// assigned by exactly one `Let` or `MatchArm` binder, or is a parameter.
+    Let { local: LocalId, val: Box<Expr>, body: Box<Expr> },
+    Call { func: FuncId, args: Vec<Expr> },
+    /// Calls a host function.
+    CallImport { import: ImportId, args: Vec<Expr> },
+    Prim { op: PrimOp, args: Vec<Expr> },
+    /// Builds a value of `ty` with constructor number `ctor`.
+    Ctor { ty: TypeId, ctor: u32, args: Vec<Expr> },
+    /// `cond` has type `Bool`; both branches have type `result`.
+    If { cond: Box<Expr>, then: Box<Expr>, els: Box<Expr>, result: Ty },
+    /// `scrut` has type `Data(ty)`. `arms[i]` handles constructor `i`; there is one arm
+    /// per constructor. Every arm body has type `result`.
+    Match { scrut: Box<Expr>, ty: TypeId, arms: Vec<MatchArm>, result: Ty },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    /// One local per field of the constructor, in order.
+    pub binders: Vec<LocalId>,
+    pub body: Expr,
+}

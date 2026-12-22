@@ -1,0 +1,37 @@
+// A total function by well-founded recursion on the measure `n`, and proofs about it.
+// A `decreases` function never unfolds during checking; instead the kernel declares the
+// lemma `countdown.unfold(n)`, which states that `countdown(n)` equals its body. The
+// recursive call is accepted because `h` (bound with `with`) gives `n > 0`, so the
+// measure `n - 1` is smaller and not negative.
+//
+// Assumes std/builtins.vow. Expected output:
+// 5
+// main: 0
+
+fn countdown(n: i64) -> i64 decreases n {
+  if n <= 0 with h {
+    0
+  } else {
+    countdown(n - 1) + 1
+  }
+}
+
+// The body at 0 reduces to its first branch.
+fn countdown_zero() -> Eq(i64, countdown(0), 0) {
+  countdown.unfold(0)
+}
+
+// The body at 1 is `countdown(0) + 1`; rewrite `countdown(0)` to 0.
+fn countdown_one() -> Eq(i64, countdown(1), 1) {
+  Eq.elim(
+    i64, countdown(0), 0,
+    fn(y: i64, e: Eq(i64, countdown(0), y)) => Eq(i64, countdown(1), y + 1),
+    countdown_zero(),
+    countdown.unfold(1),
+  )
+}
+
+proc main() -> i64 {
+  io.print_i64(countdown(5));
+  0
+}

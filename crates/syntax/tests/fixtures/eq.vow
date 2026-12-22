@@ -1,0 +1,30 @@
+// Symmetry, transitivity and congruence of equality, derived from Eq.elim.
+
+fn sym(ghost A: Type, a: A, b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a) {
+  Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
+}
+
+// The base of an Eq.elim is checked in the mode of its context (runtime in a fn body),
+// so a ghost `h1` cannot be the base directly: it is rebuilt from `refl` by eliminating
+// `h1` first, which uses `h1` only in the ghost proof position.
+fn trans(ghost A: Type, a: A, b: A, c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
+  Eq.elim(A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
+    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a)))
+}
+
+fn cong(ghost A: Type, ghost B: Type, f: A -> B, a: A, b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
+  Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
+}
+
+// The kernel computes i64 arithmetic on literals, so 1 + 1 = 2 holds by refl.
+fn two() -> Eq(i64, 2, 1 + 1) {
+  sym(i64, 1 + 1, 2, refl(i64, 2))
+}
+
+fn four() -> Eq(i64, 2 * 2, 4) {
+  trans(i64, 2 * 2, 2 + 2, 4, refl(i64, 4), refl(i64, 4))
+}
+
+fn double_two() -> Eq(i64, (1 + 1) * 2, 2 * 2) {
+  cong(i64, i64, fn(x: i64) => x * 2, 1 + 1, 2, refl(i64, 2))
+}

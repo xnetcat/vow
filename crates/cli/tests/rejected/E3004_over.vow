@@ -1,0 +1,4 @@
+// expect: E3004
+// A fn that returns a function, applied to more arguments than its parameters.
+fn adder(a: i64) -> i64 -> i64 { fn(b: i64) => a + b }
+proc main() -> i64 { adder(1)(2) }

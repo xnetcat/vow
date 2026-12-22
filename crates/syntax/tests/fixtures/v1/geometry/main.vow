@@ -1,0 +1,15 @@
+// Two files: this root file imports shapes.vow from its own directory and uses the
+// type and functions declared there. All declarations share one namespace.
+//
+// Assumes std/builtins.vow. Expected output:
+// 12
+// 25
+// main: 0
+
+import "shapes.vow";
+
+proc main() -> i64 {
+  io.print_i64(Rect.area(Rect.mk(3, 4)));
+  io.print_i64(Rect.area(Rect.square(5)));
+  0
+}

@@ -1,0 +1,30 @@
+// Builds the string "n=42!\n" from a literal, `Str.from_i64`, `Str.concat` and
+// `Str.push`, prints it, compares it with an equal and a different string, and frees
+// every string. `Str.concat` consumes its first argument and borrows its second, and a
+// `ref` argument must be a variable, so the newline is bound by `let` first.
+//
+// Assumes std/builtins.vow. Expected output:
+// n=42!
+// 1
+// 0
+// main: 0
+
+proc main() -> i64 {
+  let prefix = "n=";
+  let num = Str.from_i64(42);
+  let joined = Str.concat(prefix, num);
+  let bang = Str.push(joined, 33, refl(Bool, true), refl(Bool, true));
+  let nl = "\n";
+  let line = Str.concat(bang, nl);
+  io.print_str(line);
+  let expected = "n=\x342!\n";
+  let same = Str.eq(line, expected);
+  io.print_i64(if same { 1 } else { 0 });
+  let differ = Str.eq(line, num);
+  io.print_i64(if differ { 1 } else { 0 });
+  Str.drop(num);
+  Str.drop(nl);
+  Str.drop(line);
+  Str.drop(expected);
+  0
+}

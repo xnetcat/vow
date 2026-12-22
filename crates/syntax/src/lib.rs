@@ -1,0 +1,194 @@
+//! The Vow front end: lexer, parser, desugaring and name resolution. It turns source text
+//! into the core declarations of `vow-core`, with names resolved to de Bruijn indices.
+//! `docs/LANGUAGE.md` sections 2 to 4 and 9.1 to 9.3 are the specification.
+//!
+//! Pipeline for one file: [`lexer`] produces tokens, [`parser`] the imports and a surface
+//! tree per declaration with error recovery, then each declaration in source order is
+//! registered in [`Globals`], has its proc calls and loops hoisted ([`hoist`]) and is
+//! resolved ([`resolve`]).
+
+mod ast;
+pub mod codes;
+mod depth;
+mod hoist;
+mod lexer;
+mod parser;
+mod resolve;
+
+use std::collections::{HashMap, HashSet};
+use vow_core::builtins::{GlobalKind, BUILTINS, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use vow_core::Span;
+use vow_core::{Decl, Diag};
+
+pub use depth::MAX_CORE_DEPTH;
+pub use parser::{MAX_LEVEL, MAX_NESTING};
+
+/// The globals known so far: builtins plus every declaration parsed through this table,
+/// each with the file that declared it.
+///
+/// The special forms `Eq`, `refl` and `Eq.elim` are reserved names: they cannot be
+/// declared, but [`Globals::kind`] returns `None` for them because they are not globals.
+#[derive(Clone, Debug)]
+pub struct Globals {
+    /// Each global's kind and declaring file; `None` for the builtin table.
+    map: HashMap<String, (GlobalKind, Option<u32>)>,
+    /// First path segments that later files may not declare names under.
+    reserved: Vec<String>,
+}
+
+impl Globals {
+    pub fn with_builtins() -> Globals {
+        let map = BUILTINS
+            .iter()
+            .map(|(n, k)| (n.to_string(), (*k, None)))
+            .collect();
+        Globals {
+            map,
+            reserved: Vec::new(),
+        }
+    }
+
+    /// Reserves the first path segment `segment`: from now on, declaring `segment` or
+    /// any name `segment.*` is error `E1011`. A driver calls this after parsing a library
+    /// that owns the prefix (the standard library reserves `std`). Existing globals under
+    /// the prefix stay usable.
+    pub fn reserve_prefix(&mut self, segment: &str) {
+        if !self.reserved.iter().any(|r| r == segment) {
+            self.reserved.push(segment.to_string());
+        }
+    }
+
+    /// The reserved prefix `name` falls under, if any.
+    pub(crate) fn reserved_prefix(&self, name: &str) -> Option<&str> {
+        let first = name.split('.').next().unwrap_or(name);
+        self.reserved
+            .iter()
+            .find(|r| *r == first)
+            .map(String::as_str)
+    }
+
+    /// The kind of the global `name`, whichever file declared it.
+    pub fn kind(&self, name: &str) -> Option<GlobalKind> {
+        self.map.get(name).map(|(k, _)| *k)
+    }
+
+    /// The file that declared `name`, or `None` for a builtin or an unknown name.
+    pub fn file_of(&self, name: &str) -> Option<u32> {
+        self.map.get(name).and_then(|(_, f)| *f)
+    }
+
+    /// Looks `name` up as seen from the file of `vis`.
+    pub(crate) fn lookup(&self, name: &str, vis: Vis) -> Lookup {
+        match self.map.get(name) {
+            None => Lookup::Missing,
+            Some(&(kind, file)) => match file {
+                Some(f) if !vis.sees(f) => Lookup::Hidden,
+                _ => Lookup::Found(kind),
+            },
+        }
+    }
+
+    /// The kind of `name` if it is visible from the file of `vis`.
+    pub(crate) fn visible_kind(&self, name: &str, vis: Vis) -> Option<GlobalKind> {
+        match self.lookup(name, vis) {
+            Lookup::Found(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Whether `name` is a global or a reserved special form name.
+    pub(crate) fn is_taken(&self, name: &str) -> bool {
+        self.map.contains_key(name) || matches!(name, SPECIAL_EQ | SPECIAL_REFL | SPECIAL_EQ_ELIM)
+    }
+
+    pub(crate) fn insert(&mut self, name: String, kind: GlobalKind, file: u32) {
+        self.map.insert(name, (kind, Some(file)));
+    }
+}
+
+/// The result of looking a global up from one file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Lookup {
+    Found(GlobalKind),
+    /// Declared in a file that the looking file may not refer to.
+    Hidden,
+    Missing,
+}
+
+/// Which declarations the file being parsed may refer to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Vis<'a> {
+    pub file: u32,
+    pub visible: Option<&'a HashSet<u32>>,
+}
+
+impl Vis<'_> {
+    fn sees(&self, file: u32) -> bool {
+        file == self.file || self.visible.is_none_or(|v| v.contains(&file))
+    }
+}
+
+/// One `import "path";` at the top of a file. `span` is that of the string literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub path: String,
+    pub span: Span,
+}
+
+/// The imports at the top of a file, without parsing the rest.
+///
+/// Only diagnostics about the import section are returned: errors in the rest of the file
+/// are left to [`parse_file`].
+pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
+    let mut lex_diags = Vec::new();
+    let tokens = lexer::lex(file, src, &mut lex_diags);
+    let mut diags = Vec::new();
+    let (imports, end) = parser::imports(&tokens, &mut diags);
+    diags.extend(lex_diags.into_iter().filter(|d| d.span.start < end));
+    if diags.is_empty() {
+        Ok(imports)
+    } else {
+        diags.sort_by_key(|d| (d.span.start, d.span.end));
+        Err(diags)
+    }
+}
+
+/// How to parse one file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ParseOptions<'a> {
+    /// Accept `builtin` declarations (the standard library only).
+    pub allow_builtin: bool,
+    /// The file numbers whose declarations this file may refer to, besides its own.
+    /// `None` means every file parsed so far.
+    pub visible: Option<&'a HashSet<u32>>,
+}
+
+/// Parses one source file and resolves it against `globals`, adding its declarations to
+/// `globals` as declared in `file`. Declarations are returned in source order. `file`
+/// goes into every span. The imports at the top are checked and skipped; the driver reads
+/// them with [`imports`] and passes the files they make visible in `options`.
+///
+/// On error, every diagnostic found is returned, sorted by position. Declarations that
+/// parsed are still added to `globals`, and so is a failed declaration whose name and
+/// parameter count are known.
+pub fn parse_file(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+) -> Result<Vec<Decl>, Vec<Diag>> {
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(file, src, &mut diags);
+    let items = parser::parse(&tokens, &mut diags);
+    let vis = Vis {
+        file,
+        visible: options.visible,
+    };
+    let decls = resolve::resolve_items(globals, items, vis, options.allow_builtin, &mut diags);
+    if diags.is_empty() {
+        Ok(decls)
+    } else {
+        diags.sort_by_key(|d| (d.span.start, d.span.end));
+        Err(diags)
+    }
+}

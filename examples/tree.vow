@@ -1,0 +1,87 @@
+// A binary search tree as a recursive linear data type: built, borrowed and consumed,
+// with no leak.
+//
+// - `type Tree : Own` makes the tree linear. Each `node` holds its subtrees in heap
+//   blocks: building a node allocates, and a consuming `match` frees the block.
+// - `insert` consumes a tree and returns the new one. A `match` on an owned tree
+//   consumes it and binds the subtrees as owned values, which must each be used once:
+//   they are put back into a new node.
+// - `contains`, `size` and `walk` take `ref t`: matching on a borrowed tree binds the
+//   subtrees as borrowed too, so they can be read and recursed into but not kept.
+// - `free` consumes the tree. Forgetting to free it, or freeing it twice, is an
+//   ownership error at compile time (see examples/rejected/).
+
+type Tree : Own {
+  leaf,
+  node(left: Tree, key: i64, right: Tree),
+}
+
+proc insert(t: Tree, k: i64) -> Tree {
+  match t {
+    leaf => Tree.node(Tree.leaf, k, Tree.leaf),
+    node(l, x, r) =>
+      if k < x {
+        Tree.node(insert(l, k), x, r)
+      } else {
+        if x < k { Tree.node(l, x, insert(r, k)) } else { Tree.node(l, x, r) }
+      },
+  }
+}
+
+proc contains(ref t: Tree, k: i64) -> Bool {
+  match t {
+    leaf => false,
+    node(l, x, r) => if k < x { contains(l, k) } else { if x < k { contains(r, k) } else { true } },
+  }
+}
+
+proc size(ref t: Tree) -> i64 {
+  match t {
+    leaf => 0,
+    node(l, x, r) => size(l) + 1 + size(r),
+  }
+}
+
+// Appends the keys in order, each followed by a space.
+proc walk(ref t: Tree, s: Str) -> Str {
+  match t {
+    leaf => s,
+    node(l, x, r) => {
+      let s1 = walk(l, s);
+      let d = Str.from_i64(x);
+      let s2 = Str.concat(s1, d);
+      Str.drop(d);
+      walk(r, Str.push(s2, 32, refl(Bool, true), refl(Bool, true)))
+    },
+  }
+}
+
+proc free(t: Tree) -> Unit {
+  match t {
+    leaf => Unit.unit,
+    node(l, x, r) => {
+      free(l);
+      free(r)
+    },
+  }
+}
+
+proc main() -> i64 {
+  let t = loop (i: i64 = 0, acc: Tree = Tree.leaf) -> Tree {
+    if i < 20 {
+      continue(i + 1, insert(acc, i64.rem(i * 7, 20, refl(Bool, false))))
+    } else {
+      break(acc)
+    }
+  };
+  let t2 = insert(insert(t, 5), 100);
+  let line = walk(t2, "");
+  let out = Str.push(line, 10, refl(Bool, true), refl(Bool, true));
+  io.print_str(out);
+  Str.drop(out);
+  io.print_i64(size(t2));
+  io.print_i64(if contains(t2, 13) { 1 } else { 0 });
+  io.print_i64(if contains(t2, 42) { 1 } else { 0 });
+  free(t2);
+  0
+}

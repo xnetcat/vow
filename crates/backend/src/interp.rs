@@ -1,0 +1,507 @@
+//! The reference interpreter: a direct reading of the semantics in `vow-ir`.
+//!
+//! It works on structured values, independent of the flattened layout the emitters use,
+//! so that comparing it with them tests the layout too. Self tail calls are run by a loop
+//! in [`Interp::call`] rather than by recursion, matching the emitters' guarantee.
+//!
+//! The linear memory is a byte vector that starts as `INITIAL_MEMORY` zero bytes, and
+//! every access is bounds-checked: the IR promises in-bounds accesses, so a violation is
+//! reported as a runtime error. `MemGrow` grows it byte-exactly up to a configurable
+//! maximum, beyond which the program ends as `Abort(134)`. Output from `PrintI64` and
+//! `PrintBytes` is collected, in order, as bytes.
+//!
+//! Only programs that passed `validate` reach this module. Running out of fuel, nesting
+//! calls too deep for the interpreter, dividing by zero and accessing memory out of
+//! bounds (which the IR contract rules out) are reported as errors.
+
+use crate::{check, on_big_stack, BackendError};
+use std::rc::Rc;
+use vow_ir::{Expr, Func, FuncId, ImportId, PrimOp, Program, Ty, INITIAL_MEMORY};
+
+/// Bounds the interpreter's own recursion (one level per nested expression or call).
+/// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
+pub(crate) const MAX_EVAL_DEPTH: u32 = 100_000;
+
+/// The default largest size of the interpreter's memory: 1 GiB.
+pub const DEFAULT_MAX_MEMORY: i64 = 1 << 30;
+
+/// How a run (of `main` or of an export) ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The function returned this value: an `I64` as is, a `Bool` as 0 or 1, `Unit` as 0
+    /// (the values a WebAssembly host sees).
+    Return(i64),
+    /// The program executed `Abort(code)`, or `MemGrow` failed (`Abort(134)`).
+    Abort(i64),
+}
+
+impl Exit {
+    /// The value returned or the abort code.
+    pub fn code(self) -> i64 {
+        match self {
+            Exit::Return(n) | Exit::Abort(n) => n,
+        }
+    }
+
+    /// The exit status a Linux process ending this way has: the low eight bits.
+    pub fn status(self) -> i32 {
+        (self.code() & 0xFF) as i32
+    }
+}
+
+/// The outcome of [`interpret`]: everything written to standard output, and how `main`
+/// ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub output: Vec<u8>,
+    pub exit: Exit,
+}
+
+/// One call of a host import, given to the host function installed with
+/// [`Interpreter::set_host`].
+pub struct HostCall<'a> {
+    pub import: ImportId,
+    pub module: &'a str,
+    pub name: &'a str,
+    /// The arguments as a WebAssembly host sees them: `Bool` as 0 or 1.
+    pub args: &'a [i64],
+    /// The program's linear memory, as the exported `memory` is in WebAssembly.
+    pub memory: &'a mut [u8],
+    /// The run's standard output, for a host that prints: what it appends appears after
+    /// everything the program printed before the call.
+    pub output: &'a mut Vec<u8>,
+}
+
+/// A host function: returns the import's result (`Bool`: any non-zero value is true, as
+/// in the Wasm module; `Unit`: ignored), or an error message that ends the run.
+type HostFn<'h> = Box<dyn FnMut(HostCall<'_>) -> Result<i64, String> + Send + 'h>;
+
+/// Runs `main` with at most `fuel` calls (tail calls included), so that tests cannot
+/// hang. Fails if the program calls a host import; use [`Interpreter`] to provide them.
+pub fn interpret(program: &Program, fuel: u64) -> Result<Run, BackendError> {
+    let mut interpreter = Interpreter::new(program)?;
+    interpreter.set_fuel(fuel);
+    let exit = interpreter.run_main()?;
+    Ok(Run { output: interpreter.take_output(), exit })
+}
+
+/// A program instance for the reference semantics, keeping its memory and output across
+/// calls, as a WebAssembly instance does.
+pub struct Interpreter<'p, 'h> {
+    program: &'p Program,
+    state: State<'h>,
+}
+
+struct State<'h> {
+    fuel: u64,
+    max_memory: i64,
+    memory: Vec<u8>,
+    output: Vec<u8>,
+    host: Option<HostFn<'h>>,
+    /// Set once the program aborted; it then accepts no more calls.
+    aborted: Option<i64>,
+}
+
+impl<'p, 'h> Interpreter<'p, 'h> {
+    /// Validates `program` (target independently) and creates an instance with fresh
+    /// memory, unlimited fuel and the default maximum memory.
+    pub fn new(program: &'p Program) -> Result<Self, BackendError> {
+        on_big_stack(|| check::validate(program).map(|_| ()))?;
+        Ok(Interpreter {
+            program,
+            state: State {
+                fuel: u64::MAX,
+                max_memory: DEFAULT_MAX_MEMORY,
+                memory: vec![0; INITIAL_MEMORY as usize],
+                output: Vec::new(),
+                host: None,
+                aborted: None,
+            },
+        })
+    }
+
+    /// Bounds the number of calls (tail calls included) from now on.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        self.state.fuel = fuel;
+    }
+
+    /// The size in bytes beyond which `MemGrow` fails (and the program ends as
+    /// `Abort(134)`). Default [`DEFAULT_MAX_MEMORY`].
+    pub fn set_max_memory(&mut self, bytes: i64) {
+        self.state.max_memory = bytes;
+    }
+
+    /// Installs the implementation of the program's host imports.
+    pub fn set_host(&mut self, host: impl FnMut(HostCall<'_>) -> Result<i64, String> + Send + 'h) {
+        self.state.host = Some(Box::new(host));
+    }
+
+    /// Runs `main`.
+    pub fn run_main(&mut self) -> Result<Exit, BackendError> {
+        self.run(self.program.main, Vec::new())
+    }
+
+    /// Calls the export named `name` with `args`, as a WebAssembly host calls an exported
+    /// function. Any non-zero value for a `Bool` parameter is true.
+    pub fn call_export(&mut self, name: &str, args: &[i64]) -> Result<Exit, BackendError> {
+        let export = self
+            .program
+            .exports
+            .iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| BackendError::runtime(format!("the program has no export named {:?}", name)))?;
+        let func = &self.program.funcs[export.func.0 as usize];
+        let params = &func.locals[..func.params as usize];
+        if args.len() != params.len() {
+            return Err(BackendError::runtime(format!(
+                "export {} takes {} arguments, given {}",
+                name,
+                params.len(),
+                args.len()
+            )));
+        }
+        self.run(export.func, args.to_vec())
+    }
+
+    /// Everything the program has written to standard output so far.
+    pub fn output(&self) -> &[u8] {
+        &self.state.output
+    }
+
+    /// Takes the output written so far, leaving it empty.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.state.output)
+    }
+
+    /// The program's linear memory.
+    pub fn memory(&self) -> &[u8] {
+        &self.state.memory
+    }
+
+    /// Calls `fid` with `args` (scalars, as a host passes them; `validate` restricted the
+    /// parameters of `main` and of exports to `I64` and `Bool`). A `Bool` is `arg != 0`.
+    fn run(&mut self, fid: FuncId, args: Vec<i64>) -> Result<Exit, BackendError> {
+        if let Some(code) = self.state.aborted {
+            return Err(BackendError::runtime(format!("the program has ended (Abort({}))", code)));
+        }
+        let program = self.program;
+        let state = &mut self.state;
+        let exit = on_big_stack(move || {
+            let func = &program.funcs[fid.0 as usize];
+            let args = args
+                .iter()
+                .zip(&func.locals)
+                .map(|(&a, ty)| if *ty == Ty::Bool { Value::Bool(a != 0) } else { Value::Int(a) })
+                .collect();
+            let mut interp = Interp { program, state, depth: 0 };
+            match interp.call(fid, args) {
+                Ok(v) => Ok(Exit::Return(host_value(&v)?)),
+                Err(Halt::Abort(code)) => Ok(Exit::Abort(code)),
+                Err(Halt::Error(e)) => Err(e),
+            }
+        })?;
+        if let Exit::Abort(code) = exit {
+            self.state.aborted = Some(code);
+        }
+        Ok(exit)
+    }
+}
+
+/// A value as a host sees it. Only `I64`, `Bool` and `Unit` cross the host interface.
+fn host_value(v: &Value) -> Result<i64, BackendError> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        Value::Bool(b) => Ok(i64::from(*b)),
+        Value::Unit => Ok(0),
+        Value::Data(..) => Err(bug("a data value crossing the host interface")),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    Int(i64),
+    Bool(bool),
+    Unit,
+    /// A constructor number and its fields.
+    Data(u32, Rc<[Value]>),
+}
+
+/// What evaluating an expression produced: a value, or a self tail call's arguments.
+enum Flow {
+    Value(Value),
+    SelfTail(Vec<Value>),
+}
+
+/// Why evaluation stopped early.
+enum Halt {
+    Error(BackendError),
+    /// `Abort(code)` (or a failed `MemGrow`): the program ends with this result.
+    Abort(i64),
+}
+
+impl From<BackendError> for Halt {
+    fn from(e: BackendError) -> Halt {
+        Halt::Error(e)
+    }
+}
+
+struct Interp<'p, 's, 'h> {
+    program: &'p Program,
+    state: &'s mut State<'h>,
+    depth: u32,
+}
+
+type Env = [Option<Value>];
+
+fn bug(what: &str) -> BackendError {
+    BackendError::new(format!("interpreter reached an ill-typed state ({}); validate should have rejected the program", what))
+}
+
+type R<T> = Result<T, Halt>;
+
+impl<'p, 's, 'h> Interp<'p, 's, 'h> {
+    fn burn_fuel(&mut self) -> Result<(), BackendError> {
+        if self.state.fuel == 0 {
+            return Err(BackendError::runtime("out of fuel"));
+        }
+        self.state.fuel -= 1;
+        Ok(())
+    }
+
+    fn call(&mut self, fid: FuncId, args: Vec<Value>) -> R<Value> {
+        let func: &'p Func = &self.program.funcs[fid.0 as usize];
+        let mut env: Vec<Option<Value>> = vec![None; func.locals.len()];
+        let mut args = args;
+        loop {
+            self.burn_fuel()?;
+            env.iter_mut().for_each(|slot| *slot = None);
+            for (slot, arg) in env.iter_mut().zip(args) {
+                *slot = Some(arg);
+            }
+            match self.eval(fid, &func.body, &mut env, true)? {
+                Flow::Value(v) => return Ok(v),
+                Flow::SelfTail(next) => args = next,
+            }
+        }
+    }
+
+    /// Evaluates `e` in a position that is not a tail position.
+    fn value(&mut self, fid: FuncId, e: &Expr, env: &mut Env) -> R<Value> {
+        match self.eval(fid, e, env, false)? {
+            Flow::Value(v) => Ok(v),
+            Flow::SelfTail(_) => Err(bug("tail call outside tail position").into()),
+        }
+    }
+
+    fn int(&mut self, fid: FuncId, e: &Expr, env: &mut Env) -> R<i64> {
+        match self.value(fid, e, env)? {
+            Value::Int(n) => Ok(n),
+            _ => Err(bug("expected an integer").into()),
+        }
+    }
+
+    /// Evaluates `e` in function `fid`. When `tail` holds, a call to `fid` itself returns
+    /// its arguments instead of recursing.
+    fn eval(&mut self, fid: FuncId, e: &Expr, env: &mut Env, tail: bool) -> R<Flow> {
+        if self.depth >= MAX_EVAL_DEPTH {
+            return Err(BackendError::runtime("calls nest too deep for the interpreter").into());
+        }
+        self.depth += 1;
+        let flow = self.eval_inner(fid, e, env, tail);
+        self.depth -= 1;
+        flow
+    }
+
+    fn eval_inner(&mut self, fid: FuncId, mut e: &Expr, env: &mut Env, tail: bool) -> R<Flow> {
+        // A `Let` chain is walked in a loop, so its length does not consume stack.
+        while let Expr::Let { local, val, body } = e {
+            let v = self.value(fid, val, env)?;
+            env[local.0 as usize] = Some(v);
+            e = body;
+        }
+        let v = match e {
+            Expr::Let { .. } => return Err(bug("let after let chain").into()),
+            Expr::Local(l) => env[l.0 as usize].clone().ok_or_else(|| bug("unassigned local"))?,
+            Expr::Int(n) => Value::Int(*n),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Unit => Value::Unit,
+            Expr::Call { func, args } => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.value(fid, arg, env)?);
+                }
+                if tail && *func == fid {
+                    return Ok(Flow::SelfTail(values));
+                }
+                self.call(*func, values)?
+            }
+            Expr::CallImport { import, args } => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(host_value(&self.value(fid, arg, env)?)?);
+                }
+                self.call_import(*import, &values)?
+            }
+            Expr::Prim { op, args } => self.prim(fid, *op, args, env)?,
+            Expr::Ctor { ctor, args, .. } => {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.value(fid, arg, env)?);
+                }
+                Value::Data(*ctor, values.into())
+            }
+            Expr::If { cond, then, els, .. } => {
+                let branch = match self.value(fid, cond, env)? {
+                    Value::Bool(true) => then,
+                    Value::Bool(false) => els,
+                    _ => return Err(bug("non-boolean condition").into()),
+                };
+                return self.eval(fid, branch, env, tail);
+            }
+            Expr::Match { scrut, arms, .. } => {
+                let Value::Data(ctor, fields) = self.value(fid, scrut, env)? else {
+                    return Err(bug("matching a non-data value").into());
+                };
+                let arm = arms.get(ctor as usize).ok_or_else(|| bug("no arm for constructor"))?;
+                for (binder, field) in arm.binders.iter().zip(fields.iter()) {
+                    env[binder.0 as usize] = Some(field.clone());
+                }
+                return self.eval(fid, &arm.body, env, tail);
+            }
+        };
+        Ok(Flow::Value(v))
+    }
+
+    fn call_import(&mut self, id: ImportId, args: &[i64]) -> R<Value> {
+        let import = &self.program.imports[id.0 as usize];
+        let state = &mut *self.state;
+        let Some(host) = state.host.as_mut() else {
+            return Err(BackendError::runtime(format!(
+                "the program calls import {}.{}, but no host functions were given \
+                 (use Interpreter::set_host)",
+                import.module, import.name
+            ))
+            .into());
+        };
+        let call = HostCall {
+            import: id,
+            module: &import.module,
+            name: &import.name,
+            args,
+            memory: &mut state.memory,
+            output: &mut state.output,
+        };
+        let result = host(call).map_err(|message| {
+            BackendError::runtime(format!("host import {}.{} failed: {}", import.module, import.name, message))
+        })?;
+        Ok(match import.ret {
+            Ty::I64 => Value::Int(result),
+            // As in the Wasm module: any non-zero result is true.
+            Ty::Bool => Value::Bool(result != 0),
+            _ => Value::Unit,
+        })
+    }
+
+    /// The memory range `addr..addr + len`, checked against the memory's size.
+    fn range(&self, op: PrimOp, addr: i64, len: i64) -> Result<std::ops::Range<usize>, BackendError> {
+        let size = self.state.memory.len();
+        match (usize::try_from(addr), usize::try_from(len)) {
+            (Ok(start), Ok(len)) if start.checked_add(len).is_some_and(|end| end <= size) => Ok(start..start + len),
+            _ => Err(BackendError::runtime(format!(
+                "{:?} accesses {} bytes at address {}, outside the memory of {} bytes \
+                 (the IR promises in-bounds accesses)",
+                op, len, addr, size
+            ))),
+        }
+    }
+
+    fn grow(&mut self, n: i64) -> R<Value> {
+        let memory = &mut self.state.memory;
+        let size = memory.len() as i64;
+        if n == 0 {
+            return Ok(Value::Int(size));
+        }
+        let new = match size.checked_add(n) {
+            Some(new) if n > 0 && new <= self.state.max_memory => new,
+            _ => return Err(Halt::Abort(134)),
+        };
+        if memory.try_reserve_exact(n as usize).is_err() {
+            return Err(Halt::Abort(134));
+        }
+        memory.resize(new as usize, 0);
+        Ok(Value::Int(size))
+    }
+
+    fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
+        let mut ints = [0i64; 3];
+        if args.len() > ints.len() {
+            return Err(bug("primitive arity").into());
+        }
+        for (slot, arg) in ints.iter_mut().zip(args) {
+            *slot = self.int(fid, arg, env)?;
+        }
+        let [a, b, c] = ints;
+        Ok(match op {
+            PrimOp::Add => Value::Int(a.wrapping_add(b)),
+            PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
+            PrimOp::Mul => Value::Int(a.wrapping_mul(b)),
+            // Truncating division; `wrapping_*` gives MIN / -1 = MIN and MIN % -1 = 0.
+            PrimOp::Div | PrimOp::Rem if b == 0 => {
+                return Err(BackendError::runtime("division by zero (the IR promises a non-zero divisor)").into())
+            }
+            PrimOp::Div => Value::Int(a.wrapping_div(b)),
+            PrimOp::Rem => Value::Int(a.wrapping_rem(b)),
+            PrimOp::And => Value::Int(a & b),
+            PrimOp::Or => Value::Int(a | b),
+            PrimOp::Xor => Value::Int(a ^ b),
+            // `wrapping_sh*` takes the count modulo 64.
+            PrimOp::Shl => Value::Int(a.wrapping_shl(b as u32)),
+            PrimOp::ShrU => Value::Int((a as u64).wrapping_shr(b as u32) as i64),
+            PrimOp::ShrS => Value::Int(a.wrapping_shr(b as u32)),
+            PrimOp::Eq => Value::Bool(a == b),
+            PrimOp::Lt => Value::Bool(a < b),
+            PrimOp::Le => Value::Bool(a <= b),
+            PrimOp::PrintI64 => {
+                self.state.output.extend_from_slice(format!("{}\n", a).as_bytes());
+                Value::Unit
+            }
+            PrimOp::Load64 => {
+                let r = self.range(op, a, 8)?;
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&self.state.memory[r]);
+                Value::Int(i64::from_le_bytes(bytes))
+            }
+            PrimOp::Load8 => {
+                let r = self.range(op, a, 1)?;
+                Value::Int(i64::from(self.state.memory[r.start]))
+            }
+            PrimOp::Store64 => {
+                let r = self.range(op, a, 8)?;
+                self.state.memory[r].copy_from_slice(&b.to_le_bytes());
+                Value::Unit
+            }
+            PrimOp::Store8 => {
+                let r = self.range(op, a, 1)?;
+                self.state.memory[r.start] = b as u8;
+                Value::Unit
+            }
+            PrimOp::Fill64 => {
+                if b > 0 {
+                    // Too many words for an `i64` of bytes are outside every memory.
+                    let r = self.range(op, a, b.saturating_mul(8))?;
+                    self.state.memory[r].as_chunks_mut::<8>().0.fill(c.to_le_bytes());
+                }
+                Value::Unit
+            }
+            PrimOp::MemSize => Value::Int(self.state.memory.len() as i64),
+            PrimOp::MemGrow => return self.grow(a),
+            PrimOp::PrintBytes => {
+                let r = self.range(op, a, b)?;
+                let state = &mut *self.state;
+                state.output.extend_from_slice(&state.memory[r]);
+                Value::Unit
+            }
+            PrimOp::Abort => return Err(Halt::Abort(a)),
+        })
+    }
+}

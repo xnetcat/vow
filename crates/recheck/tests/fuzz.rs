@@ -1,0 +1,599 @@
+//! Test 3: differential fuzzing of the rechecker against the kernel.
+//!
+//! Elaborated declarations of the real programs are mutated (deterministic seeds) and
+//! each mutant is given to both checkers, in an environment holding exactly the
+//! declarations before it. Every disagreement is classified:
+//!
+//! - `kernel-recomputes`: the kernel accepts, the rechecker rejects, and the rechecker
+//!   accepts the kernel's re-elaboration of the mutant. The mutation corrupted an
+//!   annotation (a binder or arm multiplicity, a recorded scrutinee type) that the kernel,
+//!   being an elaborator, recomputes and the rechecker, being a checker, verifies. This
+//!   is the documented, justified difference.
+//! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 9.5), which
+//!   the rechecker does not re-check by design.
+//! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
+//!   disagreements, listed with samples for investigation.
+//!
+//! `cargo test` runs a short deterministic campaign; the long one (100,000 mutants) is
+//! `#[ignore]`d: `cargo test -p vow-recheck --test fuzz -- --ignored --nocapture`.
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use common::terms::*;
+use common::*;
+use vow_core::{Decl, Mult, Name, Span, Term, TermRef};
+use vow_kernel::Env;
+use vow_recheck::Rechecker;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> Option<&'a T> {
+        if v.is_empty() {
+            None
+        } else {
+            v.get(self.below(v.len()))
+        }
+    }
+}
+
+/// Names of one program grouped by kind, and a pool of its subterms.
+struct Pools {
+    groups: Vec<Vec<Name>>,
+    group_of: HashMap<Name, usize>,
+    subterms: Vec<TermRef>,
+}
+
+fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
+    match d {
+        Decl::Data(x) => {
+            let mut v = vec![(x.name.clone(), 0)];
+            v.extend(x.ctors.iter().map(|c| (Name::from(format!("{}.{}", x.name, c.name)), 1)));
+            v
+        }
+        Decl::Fn(f) if f.kind == vow_core::FnKind::Total => vec![(f.name.clone(), 2)],
+        Decl::Fn(f) => vec![(f.name.clone(), 3)],
+        Decl::Extern(e) if e.kind == vow_core::FnKind::Total => vec![(e.name.clone(), 2)],
+        Decl::Extern(e) => vec![(e.name.clone(), 3)],
+        Decl::Axiom(a) => vec![(a.name.clone(), 4)],
+        Decl::TypeConst(c) => vec![(c.name.clone(), 0)],
+    }
+}
+
+fn pools(decls: &[Decl]) -> Pools {
+    let mut groups = vec![Vec::new(); 6];
+    let mut group_of = HashMap::new();
+    let builtins: [(&str, usize); 20] = [
+        ("Bool", 0),
+        ("Unit", 0),
+        ("Bool.true", 1),
+        ("Bool.false", 1),
+        ("Unit.unit", 1),
+        ("io.print_i64", 3),
+        ("i64", 4),
+        ("i64.add", 5),
+        ("i64.sub", 5),
+        ("i64.mul", 5),
+        ("i64.and", 5),
+        ("i64.or", 5),
+        ("i64.xor", 5),
+        ("i64.shl", 5),
+        ("i64.shr_u", 5),
+        ("i64.shr_s", 5),
+        ("i64.eq", 5),
+        ("i64.lt", 5),
+        ("i64.le", 5),
+        ("i64.div", 2),
+    ];
+    for (n, g) in builtins {
+        groups[g].push(Name::from(n));
+        group_of.insert(Name::from(n), g);
+    }
+    let mut subterms = Vec::new();
+    for d in decls {
+        for (n, g) in decl_group(d) {
+            groups[g].push(n.clone());
+            group_of.insert(n, g);
+        }
+        map_terms(d, &mut |t| {
+            collect(t, &mut subterms);
+            t.clone()
+        });
+    }
+    Pools { groups, group_of, subterms }
+}
+
+fn collect(t: &TermRef, out: &mut Vec<TermRef>) {
+    if out.len() > 20_000 {
+        return;
+    }
+    out.push(t.clone());
+    for c in children(t) {
+        collect(&c, out);
+    }
+}
+
+/// Renames a declaration (and its own recursive references) to `new`.
+fn rename(d: &Decl, new: &str) -> Decl {
+    let old = d.name().clone();
+    let mut fix = |t: &TermRef| {
+        rewrite(t, &mut |n| match &**n {
+            Term::Global { name, span } if *name == old => Some(Rc::new(Term::Global { name: new.into(), span: *span })),
+            _ => None,
+        })
+    };
+    let d = map_terms(d, &mut fix);
+    match d {
+        Decl::Data(x) => Decl::Data(vow_core::DataDecl { name: new.into(), ..x }),
+        Decl::Fn(x) => Decl::Fn(vow_core::FnDecl { name: new.into(), ..x }),
+        Decl::Axiom(x) => Decl::Axiom(vow_core::AxiomDecl { name: new.into(), ..x }),
+        Decl::Extern(x) => Decl::Extern(vow_core::ExternDecl { name: new.into(), ..x }),
+        Decl::TypeConst(x) => Decl::TypeConst(vow_core::TypeConstDecl { name: new.into(), ..x }),
+    }
+}
+
+const OPS: &[&str] = &[
+    "replace-subterm",
+    "change-int",
+    "swap-args",
+    "change-global",
+    "alter-motive",
+    "change-mult",
+    "drop-or-dup-arm",
+    "perturb-measure",
+    "proof-to-auto",
+    "change-var",
+];
+
+/// Applies `op` to one random node of the declaration's terms satisfying `want`, with
+/// `f` computing the replacement. Returns `None` when no node qualifies.
+fn at_random_node(
+    rng: &mut Rng,
+    d: &Decl,
+    want: &dyn Fn(&Term) -> bool,
+    f: &mut dyn FnMut(&mut Rng, &TermRef) -> Option<TermRef>,
+) -> Option<Decl> {
+    // Count qualifying nodes per term slot.
+    let mut counts = Vec::new();
+    map_terms(d, &mut |t| {
+        let mut n = 0;
+        rewrite(t, &mut |x| {
+            if want(x) {
+                n += 1;
+            }
+            None
+        });
+        counts.push(n);
+        t.clone()
+    });
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let mut k = rng.below(total);
+    let (mut slot, mut idx) = (0, 0);
+    for (i, c) in counts.iter().enumerate() {
+        if k < *c {
+            slot = i;
+            idx = k;
+            break;
+        }
+        k -= c;
+    }
+    let mut cur = 0;
+    let mut changed = false;
+    let out = map_terms(d, &mut |t| {
+        let i = cur;
+        cur += 1;
+        if i != slot {
+            return t.clone();
+        }
+        let mut seen = 0;
+        rewrite(t, &mut |x| {
+            if changed || !want(x) {
+                return None;
+            }
+            if seen == idx {
+                seen += 1;
+                let r = f(rng, x);
+                changed = r.is_some();
+                return r;
+            }
+            seen += 1;
+            None
+        })
+    });
+    changed.then_some(out)
+}
+
+fn other_mult(rng: &mut Rng, m: Mult) -> Mult {
+    let all = [Mult::Ghost, Mult::Many, Mult::Linear, Mult::Ref];
+    let opts: Vec<Mult> = all.into_iter().filter(|x| *x != m).collect();
+    opts[rng.below(opts.len())]
+}
+
+fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
+    match op {
+        "replace-subterm" => {
+            let pool = &p.subterms;
+            at_random_node(rng, d, &|_| true, &mut |r, _| r.pick(pool).cloned())
+        }
+        "change-int" => at_random_node(rng, d, &|t| matches!(t, Term::Int { .. }), &mut |r, t| {
+            let Term::Int { value, span } = &**t else { return None };
+            let choices = [value.wrapping_add(1), value.wrapping_sub(1), 0, 1, -1, i64::MAX, i64::MIN, value.wrapping_neg()];
+            let v = choices[r.below(choices.len())];
+            (v != *value).then(|| mk(Term::Int { value: v, span: *span }))
+        }),
+        "swap-args" => at_random_node(
+            rng,
+            d,
+            &|t| matches!(t, Term::App { fun, .. } if matches!(&**fun, Term::App { .. })),
+            &mut |_, t| {
+                let Term::App { fun, arg: b, span } = &**t else { return None };
+                let Term::App { fun: f, arg: a, span: s2 } = &**fun else { return None };
+                Some(mk(Term::App { fun: mk(Term::App { fun: f.clone(), arg: b.clone(), span: *s2 }), arg: a.clone(), span: *span }))
+            },
+        ),
+        "change-global" => at_random_node(rng, d, &|t| matches!(t, Term::Global { .. }), &mut |r, t| {
+            let Term::Global { name, span } = &**t else { return None };
+            let g = *p.group_of.get(name)?;
+            let other = r.pick(&p.groups[g])?.clone();
+            (other != *name).then(|| mk(Term::Global { name: other, span: *span }))
+        }),
+        "alter-motive" => {
+            let pool = &p.subterms;
+            at_random_node(rng, d, &|t| matches!(t, Term::Match { motive: Some(_), .. }), &mut |r, t| {
+                let mut t2 = (**t).clone();
+                if let Term::Match { motive: Some(m), .. } = &mut t2 {
+                    m.body = match r.below(3) {
+                        0 => gl("Bool"),
+                        1 => gl("i64"),
+                        _ => r.pick(pool)?.clone(),
+                    };
+                }
+                Some(Rc::new(t2))
+            })
+        }
+        "change-mult" => {
+            // Either a parameter or field, or a binder inside a term.
+            if rng.below(2) == 0 {
+                let mut d2 = d.clone();
+                let ps: Vec<&mut vow_core::Param> = match &mut d2 {
+                    Decl::Data(x) => x.params.iter_mut().chain(x.ctors.iter_mut().flat_map(|c| c.fields.iter_mut())).collect(),
+                    Decl::Fn(x) => x.params.iter_mut().collect(),
+                    Decl::Extern(x) => x.params.iter_mut().collect(),
+                    Decl::TypeConst(x) => x.params.iter_mut().collect(),
+                    Decl::Axiom(_) => Vec::new(),
+                };
+                let n = ps.len();
+                if n == 0 {
+                    return None;
+                }
+                let i = rng.below(n);
+                for (j, prm) in ps.into_iter().enumerate() {
+                    if j == i {
+                        prm.mult = other_mult(rng, prm.mult);
+                    }
+                }
+                return Some(d2);
+            }
+            at_random_node(
+                rng,
+                d,
+                &|t| matches!(t, Term::Pi { .. } | Term::Lam { .. } | Term::Let { .. } | Term::Match { .. } | Term::Loop { .. }),
+                &mut |r, t| {
+                    let mut t2 = (**t).clone();
+                    match &mut t2 {
+                        Term::Pi { mult, .. } | Term::Lam { mult, .. } | Term::Let { mult, .. } => *mult = other_mult(r, *mult),
+                        Term::Match { arms, .. } => {
+                            let a = r.below(arms.len());
+                            let arm = arms.get_mut(a)?;
+                            if arm.mults.is_empty() {
+                                return None;
+                            }
+                            let k = r.below(arm.mults.len());
+                            arm.mults[k] = other_mult(r, arm.mults[k]);
+                        }
+                        Term::Loop { vars, .. } => {
+                            let k = r.below(vars.len());
+                            let v = vars.get_mut(k)?;
+                            v.mult = other_mult(r, v.mult);
+                        }
+                        _ => return None,
+                    }
+                    Some(Rc::new(t2))
+                },
+            )
+        }
+        "drop-or-dup-arm" => at_random_node(rng, d, &|t| matches!(t, Term::Match { arms, .. } if !arms.is_empty()), &mut |r, t| {
+            let mut t2 = (**t).clone();
+            if let Term::Match { arms, .. } = &mut t2 {
+                let i = r.below(arms.len());
+                if r.below(2) == 0 {
+                    arms.remove(i);
+                } else {
+                    let a = arms[i].clone();
+                    arms.push(a);
+                }
+            }
+            Some(Rc::new(t2))
+        }),
+        "perturb-measure" => {
+            let Decl::Fn(f) = d else { return None };
+            let m = f.decreases.clone()?;
+            let n = f.params.len() as u32;
+            let new = match rng.below(5) {
+                0 => app(gl("i64.add"), &[m, int(1)]),
+                1 => app(gl("i64.sub"), &[m, int(1)]),
+                2 => int(0),
+                3 if n > 0 => var(rng.below(n as usize) as u32),
+                _ => app(gl("i64.mul"), &[m, int(2)]),
+            };
+            Some(Decl::Fn(vow_core::FnDecl { decreases: Some(new), ..f.clone() }))
+        }
+        "proof-to-auto" => at_random_node(
+            rng,
+            d,
+            &|t| matches!(t, Term::Refl { .. } | Term::EqElim { .. } | Term::App { .. } | Term::Var { .. }),
+            &mut |_, _| Some(mk(Term::Auto { span: Span::NONE })),
+        ),
+        "change-var" => at_random_node(rng, d, &|t| matches!(t, Term::Var { .. }), &mut |r, t| {
+            let Term::Var { idx, span } = &**t else { return None };
+            let new = if r.below(2) == 0 { idx.saturating_add(1) } else { idx.wrapping_sub(1) };
+            (new != *idx && new != u32::MAX).then(|| mk(Term::Var { idx: new, span: *span }))
+        }),
+        _ => None,
+    }
+}
+
+/// Whether two terms are equal except for what the kernel recomputes: binder and arm
+/// multiplicities, the recorded scrutinee type, and `auto` elaborated to `refl` (9.9).
+fn same_term(a: &TermRef, b: &TermRef) -> bool {
+    match (&**a, &**b) {
+        (Term::Auto { .. }, Term::Refl { .. }) => true,
+        (Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. }, Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. }) => {
+            same_term(s1, s2)
+                && q1.is_some() == q2.is_some()
+                && match (m1, m2) {
+                    (Some(x), Some(y)) => same_term(&x.body, &y.body),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2).all(|(x, y)| x.ctor == y.ctor && x.binders.len() == y.binders.len() && same_term(&x.body, &y.body))
+        }
+        (Term::Pi { .. }, Term::Pi { .. }) | (Term::Lam { .. }, Term::Lam { .. }) | (Term::Let { .. }, Term::Let { .. }) => {
+            let (ca, cb) = (children(a), children(b));
+            ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+        }
+        (Term::Loop { vars: v1, .. }, Term::Loop { vars: v2, .. }) => {
+            let (ca, cb) = (children(a), children(b));
+            v1.len() == v2.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+        }
+        _ => {
+            let (ca, cb) = (children(a), children(b));
+            std::mem::discriminant(&**a) == std::mem::discriminant(&**b)
+                && ca.len() == cb.len()
+                && leaf_eq(a, b)
+                && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+        }
+    }
+}
+
+fn leaf_eq(a: &Term, b: &Term) -> bool {
+    match (a, b) {
+        (Term::Var { idx: x, .. }, Term::Var { idx: y, .. }) => x == y,
+        (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
+        (Term::Type { level: x, .. }, Term::Type { level: y, .. }) => x == y,
+        (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
+        (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+        _ => true,
+    }
+}
+
+fn same_modulo_annotations(a: &Decl, b: &Decl) -> bool {
+    let mut ta = Vec::new();
+    let mut tb = Vec::new();
+    map_terms(a, &mut |t| {
+        ta.push(t.clone());
+        t.clone()
+    });
+    map_terms(b, &mut |t| {
+        tb.push(t.clone());
+        t.clone()
+    });
+    ta.len() == tb.len() && ta.iter().zip(&tb).all(|(x, y)| same_term(x, y))
+}
+
+#[derive(Default)]
+struct Report {
+    mutants: usize,
+    both_accept: usize,
+    both_reject: usize,
+    /// class -> count
+    classes: BTreeMap<String, usize>,
+    samples: BTreeMap<String, Vec<String>>,
+}
+
+impl Report {
+    fn note(&mut self, class: String, sample: String) {
+        *self.classes.entry(class.clone()).or_default() += 1;
+        let s = self.samples.entry(class).or_default();
+        if s.len() < 3 {
+            s.push(sample);
+        }
+    }
+}
+
+fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
+    match r {
+        Ok(()) => "ok".into(),
+        Err(d) => {
+            let mut c: Vec<&str> = d.iter().map(|d| d.code).collect();
+            c.sort();
+            c.dedup();
+            c.join(",")
+        }
+    }
+}
+
+/// Runs `n` mutants (spread over the corpus) with `seed`.
+fn campaign(n: usize, seed: u64) -> Report {
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.retry).collect();
+    let elaborated: Vec<(String, Vec<Decl>)> = vow_kernel::with_big_stack(|| {
+        // Elaborating needs the kernel; the result is moved back as plain data.
+        Carry(programs.iter().filter_map(elaborate).map(|e| (e.name, e.decls)).collect::<Vec<_>>())
+    })
+    .0;
+    // The standard library is mutated once, in its own program; every other program
+    // contributes only the declarations after it.
+    let n_std = elaborated.iter().find(|e| e.0 == "std").map_or(0, |e| e.1.len());
+    let targets = |name: &str, len: usize| if name == "std" { len } else { len.saturating_sub(n_std) };
+    let total_decls: usize = elaborated.iter().map(|e| targets(&e.0, e.1.len())).sum();
+    let per_decl = n.div_ceil(total_decls.max(1)).max(1);
+    let job = Carry(elaborated);
+    let report = vow_kernel::with_big_stack(move || {
+        let job = job;
+        let elaborated = job.0;
+        let mut rep = Report::default();
+        let mut rng = Rng(seed | 1);
+        let mut id = 0usize;
+        // Passes over the corpus until `n` mutants are made (the last pass stops early).
+        'all: for (name, decls) in elaborated.iter().cycle().take(elaborated.len() * 4) {
+            let p = pools(decls);
+            let mut env = Env::new();
+            let mut rc = Rechecker::new();
+            let first = decls.len() - targets(name, decls.len());
+            for (di, d) in decls.iter().enumerate() {
+                let (mut made, mut tries) = (0, 0);
+                while di >= first && made < per_decl && tries < per_decl * 4 {
+                    tries += 1;
+                    if rep.mutants >= n {
+                        break 'all;
+                    }
+                    let op = OPS[rng.below(OPS.len())];
+                    let Some(m) = mutate(&mut rng, d, &p, op) else { continue };
+                    made += 1;
+                    id += 1;
+                    let m = rename(&m, &format!("{}~m{id}", d.name()));
+                    rep.mutants += 1;
+                    let kernel = env.check_decl(&m);
+                    let mine = rc.add(&m);
+                    let sample = || format!("{name} / `{}` / {op}", d.name());
+                    match (&kernel, &mine) {
+                        (Ok(_), Ok(())) => rep.both_accept += 1,
+                        (Err(_), Err(_)) => rep.both_reject += 1,
+                        (Ok(elab), Err(_)) => {
+                            let again = rename(elab, &format!("{}~e{id}", d.name()));
+                            // Justified only when the kernel changed nothing but annotations
+                            // and the rechecker accepts the kernel's version.
+                            let class = if same_modulo_annotations(&m, elab) && rc.add(&again).is_ok() {
+                                "kernel-recomputes"
+                            } else {
+                                "kernel-accepts-only"
+                            };
+                            rep.note(format!("{class} [{op}] rechecker:{}", codes(&mine)), format!("{} {:?}", sample(), mine));
+                        }
+                        (Err(k), Ok(())) => {
+                            let mut kc: Vec<&str> = k.iter().map(|d| d.code).collect();
+                            kc.sort();
+                            kc.dedup();
+                            // Ownership (E25xx, LANGUAGE.md 9.5) is out of the rechecker's scope.
+                            let class = if kc.iter().all(|c| c.starts_with("E25")) {
+                                "ownership-only"
+                            } else {
+                                "rechecker-accepts-only"
+                            };
+                            rep.note(format!("{class} [{op}] kernel:{}", kc.join(",")), format!("{} {k:?}", sample()));
+                        }
+                    }
+                }
+                // The original goes in, so the next declaration sees its dependencies.
+                let _ = env.check_decl(d);
+                let _ = rc.add(d);
+            }
+        }
+        Carry(rep)
+    });
+    report.0
+}
+
+/// Moves a value out of the kernel's big-stack thread (it blocks while that thread runs).
+struct Carry<T>(T);
+// SAFETY: `with_big_stack` runs the closure to completion on another thread while the
+// caller blocks; the value is created there and only read after the join.
+unsafe impl<T> Send for Carry<T> {}
+
+fn print(rep: &Report) {
+    eprintln!(
+        "fuzz: {} mutants, {} both accept, {} both reject, {} disagreements",
+        rep.mutants,
+        rep.both_accept,
+        rep.both_reject,
+        rep.classes.values().sum::<usize>()
+    );
+    for (c, n) in &rep.classes {
+        eprintln!("  {n:6}  {c}");
+        for s in &rep.samples[c] {
+            eprintln!("          e.g. {}", s.chars().take(400).collect::<String>());
+        }
+    }
+}
+
+/// Unexplained disagreements: everything except the kernel recomputing an annotation.
+fn unexplained(rep: &Report) -> Vec<String> {
+    rep.classes.keys().filter(|c| !c.starts_with("kernel-recomputes") && !c.starts_with("ownership-only")).cloned().collect()
+}
+
+#[test]
+fn fuzz_short() {
+    let rep = campaign(3_000, 0x5EED_0001);
+    print(&rep);
+    assert!(rep.mutants >= 2_900, "too few mutants: {}", rep.mutants);
+    let bad = unexplained(&rep);
+    assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
+}
+
+#[test]
+#[ignore = "long: 100,000 mutants; run with --ignored and read the report"]
+fn fuzz_long() {
+    let mut total = Report::default();
+    for (i, seed) in [0xA11CE_u64, 0xB0B, 0xC0FFEE, 0xD00D].into_iter().enumerate() {
+        let rep = campaign(25_000, seed);
+        eprintln!("--- seed {i}");
+        print(&rep);
+        total.mutants += rep.mutants;
+        total.both_accept += rep.both_accept;
+        total.both_reject += rep.both_reject;
+        for (c, n) in rep.classes {
+            *total.classes.entry(c.clone()).or_default() += n;
+            let s = total.samples.entry(c.clone()).or_default();
+            for x in rep.samples[&c].iter() {
+                if s.len() < 3 {
+                    s.push(x.clone());
+                }
+            }
+        }
+    }
+    eprintln!("=== total");
+    print(&total);
+    let bad = unexplained(&total);
+    assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
+}

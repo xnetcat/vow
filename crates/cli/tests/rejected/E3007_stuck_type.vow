@@ -1,0 +1,8 @@
+// expect: E3007
+// A field whose type depends on a value argument does not normalise to a runtime type.
+fn pick(b: Bool) -> Type { if b { i64 } else { Bool } }
+type Dyn(b: Bool) { mk(x: pick(b)) }
+proc main() -> i64 {
+  let d = Dyn.mk(true, 5);
+  0
+}

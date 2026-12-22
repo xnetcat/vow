@@ -1,0 +1,849 @@
+//! A full binary serialisation of declarations, with binder names and spans.
+//!
+//! Spans are written relative to a *base*, the span of the declaration being written:
+//! a span in the base's file that lies inside the base is written as an offset from the
+//! base's start and a length, without the file number, so it reads back at the same place
+//! relative to whatever base the reader supplies. `Span::NONE` is written as such. A span
+//! inside another declaration (the kernel copies some, such as the arms of a stuck
+//! `match`, from a dependency into the annotations it fills in) is written relative to
+//! that declaration, by name, when the writer is given an *anchor* function that finds
+//! it; the reader then needs a *resolver* giving that declaration's current span. Any
+//! other span is written absolutely.
+//!
+//! The reader takes untrusted bytes. It never panics, allocates at most in proportion to
+//! the input (every length is checked against the bytes left before anything is built),
+//! and refuses nesting deeper than [`MAX_DEPTH`]. Callers run both directions on a big
+//! stack (see `crate::stack`), because both recurse over terms.
+
+use std::rc::Rc;
+
+use vow_core::{
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Sort,
+    Span, Term, TermRef, TypeConstDecl,
+};
+
+/// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
+/// nothing the kernel accepted is refused here.
+pub(crate) const MAX_DEPTH: usize = 20_000;
+
+/// Finds the declaration (other than the one being written) whose span contains a span.
+pub(crate) type Anchor<'a> = &'a dyn Fn(Span) -> Option<(Name, Span)>;
+/// The current span of a declaration named in an anchored span.
+pub(crate) type Resolver<'a> = &'a dyn Fn(&str) -> Option<Span>;
+
+/// Where relative spans are anchored: the span of the declaration being read or written.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Base {
+    pub file: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Base {
+    pub fn of(span: Span) -> Base {
+        Base { file: span.file, start: span.start, end: span.end }
+    }
+}
+
+pub(crate) struct W<'b> {
+    pub out: &'b mut Vec<u8>,
+    base: Base,
+    anchor: Option<Anchor<'b>>,
+}
+
+impl<'b> W<'b> {
+    pub fn new(out: &'b mut Vec<u8>, base: Base, anchor: Option<Anchor<'b>>) -> W<'b> {
+        W { out, base, anchor }
+    }
+
+    fn u8(&mut self, x: u8) {
+        self.out.push(x);
+    }
+
+    pub fn u32(&mut self, x: u32) {
+        self.out.extend_from_slice(&x.to_le_bytes());
+    }
+
+    fn len(&mut self, n: usize) {
+        // Lengths beyond u32 cannot occur in practice; saturating keeps this total and the
+        // reader then fails, which is a cache miss.
+        self.u32(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+
+    pub fn str(&mut self, s: &str) {
+        self.len(s.len());
+        self.out.extend_from_slice(s.as_bytes());
+    }
+
+    fn mult(&mut self, m: Mult) {
+        self.u8(match m {
+            Mult::Ghost => 0,
+            Mult::Many => 1,
+            Mult::Linear => 2,
+            Mult::Ref => 3,
+        });
+    }
+
+    fn sort(&mut self, s: Sort) {
+        match s {
+            Sort::Type(level) => {
+                self.u8(0);
+                self.u32(level);
+            }
+            Sort::Own => self.u8(1),
+        }
+    }
+
+    fn kind(&mut self, k: FnKind) {
+        self.u8(match k {
+            FnKind::Total => 0,
+            FnKind::Proc => 1,
+        });
+    }
+
+    fn span(&mut self, s: Span) {
+        let b = self.base;
+        if s == Span::NONE {
+            self.u8(0);
+        } else if s.file == b.file && b.start <= s.start && s.start <= s.end && s.end <= b.end {
+            self.u8(1);
+            self.u32(s.start - b.start);
+            self.u32(s.end - s.start);
+        } else if let Some((name, a)) = self.anchor.and_then(|f| f(s)) {
+            self.u8(3);
+            self.str(&name);
+            self.u32(s.start.wrapping_sub(a.start));
+            self.u32(s.end.wrapping_sub(s.start));
+        } else {
+            self.u8(2);
+            self.u32(s.file);
+            self.u32(s.start);
+            self.u32(s.end);
+        }
+    }
+
+    fn opt_name(&mut self, n: &Option<Name>) {
+        match n {
+            Some(n) => {
+                self.u8(1);
+                self.str(n);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn opt_term(&mut self, t: &Option<TermRef>) {
+        match t {
+            Some(t) => {
+                self.u8(1);
+                self.term(t);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn params(&mut self, ps: &[Param]) {
+        self.len(ps.len());
+        for p in ps {
+            self.mult(p.mult);
+            self.str(&p.name);
+            self.term(&p.ty);
+            self.span(p.span);
+        }
+    }
+
+    pub fn decl(&mut self, d: &Decl) {
+        match d {
+            Decl::Data(d) => {
+                self.u8(0);
+                self.str(&d.name);
+                self.params(&d.params);
+                self.sort(d.sort);
+                self.len(d.ctors.len());
+                for c in &d.ctors {
+                    self.str(&c.name);
+                    self.params(&c.fields);
+                    self.span(c.span);
+                }
+                self.span(d.span);
+            }
+            Decl::Fn(f) => {
+                self.u8(1);
+                self.kind(f.kind);
+                self.str(&f.name);
+                self.params(&f.params);
+                self.term(&f.ret);
+                self.opt_term(&f.decreases);
+                self.term(&f.body);
+                self.u8(u8::from(f.export));
+                self.span(f.span);
+            }
+            Decl::Axiom(a) => {
+                self.u8(2);
+                self.str(&a.name);
+                self.term(&a.ty);
+                self.span(a.span);
+            }
+            Decl::Extern(e) => {
+                self.u8(3);
+                self.kind(e.kind);
+                self.str(&e.name);
+                self.params(&e.params);
+                self.term(&e.ret);
+                match &e.link {
+                    Link::Builtin => self.u8(0),
+                    Link::Import { module, name } => {
+                        self.u8(1);
+                        self.str(module);
+                        self.str(name);
+                    }
+                }
+                self.span(e.span);
+            }
+            Decl::TypeConst(c) => {
+                self.u8(4);
+                self.str(&c.name);
+                self.params(&c.params);
+                self.sort(c.sort);
+                self.span(c.span);
+            }
+        }
+    }
+
+    pub fn term(&mut self, t: &Term) {
+        match t {
+            Term::Var { idx, span } => {
+                self.u8(0);
+                self.u32(*idx);
+                self.span(*span);
+            }
+            Term::Global { name, span } => {
+                self.u8(1);
+                self.str(name);
+                self.span(*span);
+            }
+            Term::Type { level, span } => {
+                self.u8(2);
+                self.u32(*level);
+                self.span(*span);
+            }
+            Term::Pi { mult, name, dom, cod: body, span } | Term::Lam { mult, name, dom, body, span } => {
+                self.u8(if matches!(t, Term::Pi { .. }) { 3 } else { 4 });
+                self.mult(*mult);
+                self.str(name);
+                self.term(dom);
+                self.term(body);
+                self.span(*span);
+            }
+            Term::App { fun, arg, span } => {
+                self.u8(5);
+                self.term(fun);
+                self.term(arg);
+                self.span(*span);
+            }
+            Term::Let { mult, name, ty, val, body, span } => {
+                self.u8(6);
+                self.mult(*mult);
+                self.str(name);
+                self.opt_term(ty);
+                self.term(val);
+                self.term(body);
+                self.span(*span);
+            }
+            Term::Int { value, span } => {
+                self.u8(7);
+                self.out.extend_from_slice(&value.to_le_bytes());
+                self.span(*span);
+            }
+            Term::Eq { ty, lhs, rhs, span } => {
+                self.u8(8);
+                for x in [ty, lhs, rhs] {
+                    self.term(x);
+                }
+                self.span(*span);
+            }
+            Term::Refl { ty, val, span } => {
+                self.u8(9);
+                self.term(ty);
+                self.term(val);
+                self.span(*span);
+            }
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
+                self.u8(10);
+                for x in [ty, lhs, rhs, motive, proof, base] {
+                    self.term(x);
+                }
+                self.span(*span);
+            }
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+                self.u8(11);
+                self.term(scrut);
+                self.opt_term(scrut_ty);
+                self.opt_name(eq_name);
+                match motive {
+                    Some(m) => {
+                        self.u8(1);
+                        self.str(&m.name);
+                        self.term(&m.body);
+                    }
+                    None => self.u8(0),
+                }
+                self.len(arms.len());
+                for a in arms {
+                    self.str(&a.ctor);
+                    self.len(a.binders.len());
+                    for b in &a.binders {
+                        self.str(b);
+                    }
+                    self.len(a.mults.len());
+                    for m in &a.mults {
+                        self.mult(*m);
+                    }
+                    self.term(&a.body);
+                    self.span(a.span);
+                }
+                self.span(*span);
+            }
+            Term::Hole { span } => {
+                self.u8(12);
+                self.span(*span);
+            }
+            Term::Own { span } => {
+                self.u8(13);
+                self.span(*span);
+            }
+            Term::Str { bytes, span } => {
+                self.u8(14);
+                self.len(bytes.len());
+                self.out.extend_from_slice(bytes);
+                self.span(*span);
+            }
+            Term::Auto { span } => {
+                self.u8(15);
+                self.span(*span);
+            }
+            Term::Loop { vars, ret, body, span } => {
+                self.u8(16);
+                self.len(vars.len());
+                for v in vars {
+                    self.mult(v.mult);
+                    self.str(&v.name);
+                    self.term(&v.ty);
+                    self.term(&v.init);
+                    self.span(v.span);
+                }
+                self.term(ret);
+                self.term(body);
+                self.span(*span);
+            }
+            Term::Continue { args, span } => {
+                self.u8(17);
+                self.len(args.len());
+                for a in args {
+                    self.term(a);
+                }
+                self.span(*span);
+            }
+            Term::Break { value, span } => {
+                self.u8(18);
+                self.term(value);
+                self.span(*span);
+            }
+        }
+    }
+}
+
+/// Serialises `d` with spans relative to its own span.
+pub(crate) fn encode_decl(d: &Decl, anchor: Option<Anchor>) -> Vec<u8> {
+    let mut out = Vec::new();
+    W::new(&mut out, Base::of(d.span()), anchor).decl(d);
+    out
+}
+
+/// Why input was refused. Either way it is a cache miss; `TooDeep` lets a caller retry
+/// with a higher limit on a bigger stack.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Bad {
+    Malformed,
+    TooDeep,
+}
+
+type R<T> = Result<T, Bad>;
+
+pub(crate) struct Reader<'a> {
+    b: &'a [u8],
+    pos: usize,
+    base: Base,
+    resolve: Option<Resolver<'a>>,
+    depth: usize,
+    max_depth: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(b: &'a [u8], base: Base, resolve: Option<Resolver<'a>>, max_depth: usize) -> Reader<'a> {
+        Reader { b, pos: 0, base, resolve, depth: 0, max_depth: max_depth.min(MAX_DEPTH) }
+    }
+
+    fn left(&self) -> usize {
+        self.b.len() - self.pos
+    }
+
+    fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
+        if n > self.left() {
+            return Err(Bad::Malformed);
+        }
+        let s = &self.b[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> R<u8> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u32(&mut self) -> R<u32> {
+        let s = self.bytes(4)?;
+        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    fn i64(&mut self) -> R<i64> {
+        let s = self.bytes(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(s);
+        Ok(i64::from_le_bytes(a))
+    }
+
+    /// A count of items that each take at least one byte: bounded by the bytes left.
+    fn count(&mut self) -> R<usize> {
+        let n = self.u32()? as usize;
+        if n > self.left() {
+            return Err(Bad::Malformed);
+        }
+        Ok(n)
+    }
+
+    fn name(&mut self) -> R<Name> {
+        let n = self.u32()? as usize;
+        let s = self.bytes(n)?;
+        std::str::from_utf8(s).map(Name::from).map_err(|_| Bad::Malformed)
+    }
+
+    fn flag(&mut self) -> R<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Bad::Malformed),
+        }
+    }
+
+    fn mult(&mut self) -> R<Mult> {
+        match self.u8()? {
+            0 => Ok(Mult::Ghost),
+            1 => Ok(Mult::Many),
+            2 => Ok(Mult::Linear),
+            3 => Ok(Mult::Ref),
+            _ => Err(Bad::Malformed),
+        }
+    }
+
+    fn sort(&mut self) -> R<Sort> {
+        match self.u8()? {
+            0 => Ok(Sort::Type(self.u32()?)),
+            1 => Ok(Sort::Own),
+            _ => Err(Bad::Malformed),
+        }
+    }
+
+    fn kind(&mut self) -> R<FnKind> {
+        match self.u8()? {
+            0 => Ok(FnKind::Total),
+            1 => Ok(FnKind::Proc),
+            _ => Err(Bad::Malformed),
+        }
+    }
+
+    /// A byte string: its length is checked against the bytes left before copying.
+    fn byte_str(&mut self) -> R<Rc<[u8]>> {
+        let n = self.u32()? as usize;
+        Ok(Rc::from(self.bytes(n)?))
+    }
+
+    fn span(&mut self) -> R<Span> {
+        match self.u8()? {
+            0 => Ok(Span::NONE),
+            1 => {
+                let rel = self.u32()?;
+                let len = self.u32()?;
+                let start = self.base.start.checked_add(rel).ok_or(Bad::Malformed)?;
+                let end = start.checked_add(len).ok_or(Bad::Malformed)?;
+                Ok(Span { file: self.base.file, start, end })
+            }
+            2 => {
+                let file = self.u32()?;
+                let start = self.u32()?;
+                let end = self.u32()?;
+                Ok(Span { file, start, end })
+            }
+            3 => {
+                let name = self.name()?;
+                let rel = self.u32()?;
+                let len = self.u32()?;
+                let a = self.resolve.and_then(|f| f(&name)).ok_or(Bad::Malformed)?;
+                let start = a.start.checked_add(rel).ok_or(Bad::Malformed)?;
+                let end = start.checked_add(len).ok_or(Bad::Malformed)?;
+                Ok(Span { file: a.file, start, end })
+            }
+            _ => Err(Bad::Malformed),
+        }
+    }
+
+    fn params(&mut self) -> R<Vec<Param>> {
+        let n = self.count()?;
+        let mut v = Vec::new();
+        for _ in 0..n {
+            let mult = self.mult()?;
+            let name = self.name()?;
+            let ty = self.term()?;
+            let span = self.span()?;
+            v.push(Param { mult, name, ty, span });
+        }
+        Ok(v)
+    }
+
+    fn opt_term(&mut self) -> R<Option<TermRef>> {
+        Ok(if self.flag()? { Some(self.term()?) } else { None })
+    }
+
+    /// Reads one declaration and requires that it is the whole input.
+    pub fn whole_decl(mut self) -> R<Decl> {
+        let d = self.decl()?;
+        if self.left() != 0 {
+            return Err(Bad::Malformed);
+        }
+        Ok(d)
+    }
+
+    fn decl(&mut self) -> R<Decl> {
+        Ok(match self.u8()? {
+            0 => {
+                let name = self.name()?;
+                let params = self.params()?;
+                let sort = self.sort()?;
+                let n = self.count()?;
+                let mut ctors = Vec::new();
+                for _ in 0..n {
+                    let name = self.name()?;
+                    let fields = self.params()?;
+                    let span = self.span()?;
+                    ctors.push(CtorDecl { name, fields, span });
+                }
+                let span = self.span()?;
+                Decl::Data(DataDecl { name, params, sort, ctors, span })
+            }
+            1 => {
+                let kind = self.kind()?;
+                let name = self.name()?;
+                let params = self.params()?;
+                let ret = self.term()?;
+                let decreases = self.opt_term()?;
+                let body = self.term()?;
+                let export = self.flag()?;
+                let span = self.span()?;
+                Decl::Fn(FnDecl { kind, name, params, ret, body, export, decreases, span })
+            }
+            2 => {
+                let name = self.name()?;
+                let ty = self.term()?;
+                let span = self.span()?;
+                Decl::Axiom(AxiomDecl { name, ty, span })
+            }
+            3 => {
+                let kind = self.kind()?;
+                let name = self.name()?;
+                let params = self.params()?;
+                let ret = self.term()?;
+                let link = if self.flag()? {
+                    let module = self.name()?;
+                    let name = self.name()?;
+                    Link::Import { module, name }
+                } else {
+                    Link::Builtin
+                };
+                let span = self.span()?;
+                Decl::Extern(ExternDecl { kind, name, params, ret, link, span })
+            }
+            4 => {
+                let name = self.name()?;
+                let params = self.params()?;
+                let sort = self.sort()?;
+                let span = self.span()?;
+                Decl::TypeConst(TypeConstDecl { name, params, sort, span })
+            }
+            _ => return Err(Bad::Malformed),
+        })
+    }
+
+    fn term(&mut self) -> R<TermRef> {
+        if self.depth >= self.max_depth {
+            return Err(Bad::TooDeep);
+        }
+        self.depth += 1;
+        let t = self.term_here();
+        self.depth -= 1;
+        t.map(Rc::new)
+    }
+
+    fn term_here(&mut self) -> R<Term> {
+        Ok(match self.u8()? {
+            0 => {
+                let idx = self.u32()?;
+                Term::Var { idx, span: self.span()? }
+            }
+            1 => {
+                let name = self.name()?;
+                Term::Global { name, span: self.span()? }
+            }
+            2 => {
+                let level = self.u32()?;
+                Term::Type { level, span: self.span()? }
+            }
+            tag @ (3 | 4) => {
+                let mult = self.mult()?;
+                let name = self.name()?;
+                let dom = self.term()?;
+                let body = self.term()?;
+                let span = self.span()?;
+                if tag == 3 {
+                    Term::Pi { mult, name, dom, cod: body, span }
+                } else {
+                    Term::Lam { mult, name, dom, body, span }
+                }
+            }
+            5 => {
+                let fun = self.term()?;
+                let arg = self.term()?;
+                Term::App { fun, arg, span: self.span()? }
+            }
+            6 => {
+                let mult = self.mult()?;
+                let name = self.name()?;
+                let ty = self.opt_term()?;
+                let val = self.term()?;
+                let body = self.term()?;
+                Term::Let { mult, name, ty, val, body, span: self.span()? }
+            }
+            7 => {
+                let value = self.i64()?;
+                Term::Int { value, span: self.span()? }
+            }
+            8 => {
+                let ty = self.term()?;
+                let lhs = self.term()?;
+                let rhs = self.term()?;
+                Term::Eq { ty, lhs, rhs, span: self.span()? }
+            }
+            9 => {
+                let ty = self.term()?;
+                let val = self.term()?;
+                Term::Refl { ty, val, span: self.span()? }
+            }
+            10 => {
+                let ty = self.term()?;
+                let lhs = self.term()?;
+                let rhs = self.term()?;
+                let motive = self.term()?;
+                let proof = self.term()?;
+                let base = self.term()?;
+                Term::EqElim { ty, lhs, rhs, motive, proof, base, span: self.span()? }
+            }
+            11 => {
+                let scrut = self.term()?;
+                let scrut_ty = self.opt_term()?;
+                let eq_name = if self.flag()? { Some(self.name()?) } else { None };
+                let motive = if self.flag()? {
+                    let name = self.name()?;
+                    Some(Motive { name, body: self.term()? })
+                } else {
+                    None
+                };
+                let n = self.count()?;
+                let mut arms = Vec::new();
+                for _ in 0..n {
+                    let ctor = self.name()?;
+                    let k = self.count()?;
+                    let mut binders = Vec::new();
+                    for _ in 0..k {
+                        binders.push(self.name()?);
+                    }
+                    let k = self.count()?;
+                    let mut mults = Vec::new();
+                    for _ in 0..k {
+                        mults.push(self.mult()?);
+                    }
+                    let body = self.term()?;
+                    let span = self.span()?;
+                    arms.push(Arm { ctor, binders, mults, body, span });
+                }
+                Term::Match { scrut, scrut_ty, eq_name, motive, arms, span: self.span()? }
+            }
+            12 => Term::Hole { span: self.span()? },
+            13 => Term::Own { span: self.span()? },
+            14 => {
+                let bytes = self.byte_str()?;
+                Term::Str { bytes, span: self.span()? }
+            }
+            15 => Term::Auto { span: self.span()? },
+            16 => {
+                let n = self.count()?;
+                let mut vars = Vec::new();
+                for _ in 0..n {
+                    let mult = self.mult()?;
+                    let name = self.name()?;
+                    let ty = self.term()?;
+                    let init = self.term()?;
+                    let span = self.span()?;
+                    vars.push(LoopVar { mult, name, ty, init, span });
+                }
+                let ret = self.term()?;
+                let body = self.term()?;
+                Term::Loop { vars, ret, body, span: self.span()? }
+            }
+            17 => {
+                let n = self.count()?;
+                let mut args = Vec::new();
+                for _ in 0..n {
+                    args.push(self.term()?);
+                }
+                Term::Continue { args, span: self.span()? }
+            }
+            18 => {
+                let value = self.term()?;
+                Term::Break { value, span: self.span()? }
+            }
+            _ => return Err(Bad::Malformed),
+        })
+    }
+}
+
+/// Reads a declaration written by [`encode_decl`], placing its relative spans at `base`.
+/// Terms nested deeper than `max_depth` (at most [`MAX_DEPTH`]) are refused.
+pub(crate) fn decode_decl(bytes: &[u8], base: Span, resolve: Option<Resolver>, max_depth: usize) -> Result<Decl, Bad> {
+    Reader::new(bytes, Base::of(base), resolve, max_depth).whole_decl()
+}
+
+/// The immediate subterms of `t`.
+fn children(t: &Term) -> Vec<&Term> {
+    match t {
+        Term::Var { .. }
+        | Term::Global { .. }
+        | Term::Type { .. }
+        | Term::Int { .. }
+        | Term::Hole { .. }
+        | Term::Own { .. }
+        | Term::Str { .. }
+        | Term::Auto { .. } => vec![],
+        Term::Loop { vars, ret, body, .. } => {
+            let mut v: Vec<&Term> = Vec::new();
+            for x in vars {
+                v.push(&x.ty);
+                v.push(&x.init);
+            }
+            v.push(ret);
+            v.push(body);
+            v
+        }
+        Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
+        Term::Break { value, .. } => vec![&**value],
+        Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![&**dom, &**b],
+        Term::App { fun, arg, .. } => vec![&**fun, &**arg],
+        Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).map(|x| &**x).collect(),
+        Term::Eq { ty, lhs, rhs, .. } => vec![&**ty, &**lhs, &**rhs],
+        Term::Refl { ty, val, .. } => vec![&**ty, &**val],
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => vec![&**ty, &**lhs, &**rhs, &**motive, &**proof, &**base],
+        Term::Match { scrut, scrut_ty, motive, arms, .. } => {
+            let mut v: Vec<&Term> = vec![&**scrut];
+            v.extend(scrut_ty.as_deref());
+            v.extend(motive.as_ref().map(|m| &*m.body));
+            v.extend(arms.iter().map(|a| &*a.body));
+            v
+        }
+    }
+}
+
+fn params(ps: &[Param]) -> Vec<&Term> {
+    ps.iter().map(|p| &*p.ty).collect()
+}
+
+/// The terms of a declaration, as the kernel's `deps` walks them.
+fn decl_terms(d: &Decl) -> Vec<&Term> {
+    match d {
+        Decl::Data(d) => {
+            let mut v = params(&d.params);
+            for c in &d.ctors {
+                v.extend(params(&c.fields));
+            }
+            v
+        }
+        Decl::Fn(f) => {
+            let mut v = params(&f.params);
+            v.push(&f.ret);
+            if let Some(m) = &f.decreases {
+                v.push(m);
+            }
+            v.push(&f.body);
+            v
+        }
+        Decl::Axiom(a) => vec![&a.ty],
+        Decl::Extern(e) => {
+            let mut v = params(&e.params);
+            v.push(&e.ret);
+            v
+        }
+        Decl::TypeConst(c) => params(&c.params),
+    }
+}
+
+/// Global names `d` mentions, sorted and deduplicated, excluding itself and (for a data
+/// type) its own constructors: exactly `vow_kernel::deps`, computed without recursion and
+/// without a kernel thread.
+pub(crate) fn deps(d: &Decl) -> Vec<Name> {
+    let mut set = std::collections::BTreeSet::new();
+    let mut todo = decl_terms(d);
+    while let Some(t) = todo.pop() {
+        if let Term::Global { name, .. } = t {
+            set.insert(name.clone());
+        }
+        todo.extend(children(t));
+    }
+    set.remove(d.name());
+    if let Decl::Data(dd) = d {
+        for c in &dd.ctors {
+            set.remove(format!("{}.{}", dd.name, c.name).as_str());
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Globals whose meaning checking `d` depends on although `d` does not name them: `Str`,
+/// the type the kernel gives every string literal. Sorted.
+pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
+    let mut todo = decl_terms(d);
+    while let Some(t) = todo.pop() {
+        if let Term::Str { .. } = t {
+            return vec![Name::from(vow_core::builtins::STR)];
+        }
+        todo.extend(children(t));
+    }
+    Vec::new()
+}
+
+/// The deepest nesting of any term in `d`, computed without recursion.
+pub(crate) fn decl_nesting(d: &Decl) -> usize {
+    let mut todo: Vec<(&Term, usize)> = decl_terms(d).into_iter().map(|t| (t, 1)).collect();
+    let mut deepest = 0;
+    while let Some((t, n)) = todo.pop() {
+        deepest = deepest.max(n);
+        todo.extend(children(t).into_iter().map(|c| (c, n + 1)));
+    }
+    deepest
+}

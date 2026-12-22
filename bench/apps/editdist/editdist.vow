@@ -1,0 +1,112 @@
+// Levenshtein distance of two strings of about 10,000 bytes, with a two-row table.
+// The second string is the first with random substitutions, deletions and insertions.
+// A row holds columns 1..m; column 0 is the row number and lives in a variable.
+// Prints both lengths, the distance after every 2,500 rows, and the distance.
+
+// The generator's state, with the bound that `letter` needs.
+type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+
+fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
+  Seed.mk(i64.rem((x * 1366) + 150889, 714025, refl(Bool, false)), auto, auto)
+}
+
+// Appends a letter a..d.
+proc letter(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
+  Str.push(s, 97 + i64.rem(i64.div(x, 7, refl(Bool, false)), 4, refl(Bool, false)), auto, auto)
+}
+
+proc original(n: i64) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, ghost lo: Eq(Bool, 0 <= x, true) = refl(Bool, true), ghost hi: Eq(Bool, x < 714025, true) = refl(Bool, true), s: Str = "") -> Str {
+    if i < n {
+      match next(x, lo, hi) { mk(y, ylo, yhi) => continue(i + 1, y, ylo, yhi, letter(s, y, ylo)) }
+    } else {
+      break(s)
+    }
+  }
+}
+
+// The same letters, but of 20 one is dropped, one is replaced and one gets a new letter
+// behind it.
+proc mutated(n: i64) -> Str {
+  loop (
+    i: i64 = 0,
+    x: i64 = 1, ghost x_lo: Eq(Bool, 0 <= x, true) = refl(Bool, true), ghost x_hi: Eq(Bool, x < 714025, true) = refl(Bool, true),
+    y: i64 = 2, ghost y_lo: Eq(Bool, 0 <= y, true) = refl(Bool, true), ghost y_hi: Eq(Bool, y < 714025, true) = refl(Bool, true),
+    s: Str = "",
+  ) -> Str {
+    if i < n {
+      match next(x, x_lo, x_hi) {
+        mk(x1, xl, xh) => match next(y, y_lo, y_hi) {
+          mk(y1, yl, yh) => {
+            let kind = i64.rem(y1, 20, refl(Bool, false));
+            let t = if kind == 0 { s } else {
+              if kind == 1 { letter(s, y1, yl) } else {
+                let one = letter(s, x1, xl);
+                if kind == 2 { letter(one, y1, yl) } else { one }
+              }
+            };
+            continue(i + 1, x1, xl, xh, y1, yl, yh, t)
+          },
+        },
+      }
+    } else {
+      break(s)
+    }
+  }
+}
+
+fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+type Line(m: i64) : Own { mk(cells: Array(i64, m), last: i64) }
+
+// Fills `cur`, the row of letter `c` (number `i`), from the row before it.
+proc fill(m: i64, ref b: Str, ref prev: Array(i64, m), cur: Array(i64, m), i: i64, c: i64, ghost fits: Eq(Bool, m <= Str.len(b), true)) -> Line(m) {
+  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), diag: i64 = i - 1, left: i64 = i, r: Array(i64, m) = cur) -> Line(m) {
+    if j < m with hi {
+      let up = Array.get(i64, m, prev, j, lo, hi);
+      let change = if Str.byte(b, j, lo, auto) == c { diag } else { diag + 1 };
+      let v = min(change, min(up, left) + 1);
+      continue(j + 1, auto, up, v, Array.set(i64, m, r, j, v, lo, hi))
+    } else {
+      break(Line.mk(m, r, left))
+    }
+  }
+}
+
+proc first_row(m: i64, ghost nonneg: Eq(Bool, 0 <= m, true)) -> Array(i64, m) {
+  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), r: Array(i64, m) = Array.new(i64, m, 0, nonneg)) -> Array(i64, m) {
+    if j < m with hi { continue(j + 1, auto, Array.set(i64, m, r, j, j + 1, lo, hi)) } else { break(r) }
+  }
+}
+
+proc distance(ref a: Str, ref b: Str) -> i64 {
+  let m = Str.len(b);
+  loop (
+    i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), last: i64 = m,
+    prev: Array(i64, m) = first_row(m, Str.len_nonneg(b)), cur: Array(i64, m) = Array.new(i64, m, 0, Str.len_nonneg(b)),
+  ) -> i64 {
+    if i < Str.len(a) with hi {
+      match fill(m, b, prev, cur, i + 1, Str.byte(a, i, lo, hi), auto) {
+        mk(row, d) => {
+          if i64.rem(i + 1, 2500, refl(Bool, false)) == 0 { io.print_i64(d) } else { Unit.unit };
+          continue(i + 1, auto, d, row, prev)
+        },
+      }
+    } else {
+      Array.drop(i64, m, prev);
+      Array.drop(i64, m, cur);
+      break(last)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = original(10000);
+  let b = mutated(10000);
+  io.print_i64(Str.len(a));
+  io.print_i64(Str.len(b));
+  io.print_i64(distance(a, b));
+  Str.drop(a);
+  Str.drop(b);
+  0
+}

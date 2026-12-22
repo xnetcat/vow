@@ -1,0 +1,3 @@
+// expect: E3002
+// `main` must be a proc with no parameters returning i64.
+proc main(x: i64) -> i64 { x }

@@ -1,0 +1,835 @@
+//! Terms as de Bruijn trees: substitution, weak-head reduction, untyped conversion with
+//! eta for functions, and full normalisation (for the arithmetic facts).
+//!
+//! Every recursive function here takes a depth token ([`Machine::enter`]) and every step
+//! costs fuel, so no input can overflow the stack or run for ever: both limits end in a
+//! diagnostic that means "not verified".
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE};
+use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
+
+use crate::codes::*;
+use crate::env::*;
+
+pub(crate) type R<T> = Result<T, Diag>;
+
+/// Recursion depth (in nested calls of this module and the checker) before giving up.
+pub(crate) const MAX_DEPTH: u32 = 200_000;
+
+/// One local variable.
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    pub name: Name,
+    /// In scope of the entries before this one.
+    pub ty: TermRef,
+    pub mult: Mult,
+    /// The value of a transparent `let`, in scope of the entries before this one.
+    pub def: Option<TermRef>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ctx {
+    pub e: Vec<Entry>,
+}
+
+impl Ctx {
+    pub fn len(&self) -> usize {
+        self.e.len()
+    }
+    /// The entry of de Bruijn index `idx`.
+    pub fn get(&self, idx: u32) -> Option<&Entry> {
+        let i = usize::try_from(idx).ok()?;
+        let n = self.e.len();
+        if i < n {
+            self.e.get(n - 1 - i)
+        } else {
+            None
+        }
+    }
+    pub fn push(&mut self, name: Name, ty: TermRef, mult: Mult) {
+        self.e.push(Entry { name, ty, mult, def: None });
+    }
+    pub fn pop(&mut self, n: usize) {
+        let k = self.e.len().saturating_sub(n);
+        self.e.truncate(k);
+    }
+}
+
+pub(crate) struct Guard(Rc<Cell<u32>>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+pub(crate) struct Machine<'g> {
+    pub g: &'g Globals,
+    fuel: Cell<u64>,
+    depth: Rc<Cell<u32>>,
+    pub span: Cell<Span>,
+    /// `fv(t)`, by node: one more than the largest free index (0 when closed). The term
+    /// is kept alive so that its address is not reused.
+    fv_memo: RefCell<HashMap<*const Term, (TermRef, u32), Fast>>,
+}
+
+fn hole() -> TermRef {
+    mk(Term::Hole { span: Span::NONE })
+}
+
+impl<'g> Machine<'g> {
+    pub fn new(g: &'g Globals, fuel: u64, span: Span) -> Self {
+        Machine {
+            g,
+            fuel: Cell::new(fuel),
+            depth: Rc::new(Cell::new(0)),
+            span: Cell::new(span),
+            fv_memo: RefCell::new(HashMap::default()),
+        }
+    }
+
+    pub fn enter(&self) -> R<Guard> {
+        let d = self.depth.get().saturating_add(1);
+        if d > MAX_DEPTH {
+            return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
+        }
+        self.depth.set(d);
+        Ok(Guard(self.depth.clone()))
+    }
+
+    pub fn tick(&self, n: u64) -> R<()> {
+        let f = self.fuel.get();
+        if f < n {
+            return Err(Diag::new(E_GAVE_UP, self.span.get(), "reduction budget exhausted; gave up, not verified"));
+        }
+        self.fuel.set(f - n);
+        Ok(())
+    }
+
+    // ----- substitution -------------------------------------------------------------
+
+    /// `t` is in scope `G, x1..xn` (`xn` innermost). Returns it in scope `D`, where each
+    /// `xi` becomes `vals[i - 1]` (a term in `D`) and every variable of `G` is shifted up
+    /// by `lift` (so `D` extends `G` by `lift` variables).
+    pub fn rebind(&self, t: &TermRef, vals: &[TermRef], lift: u32) -> R<TermRef> {
+        if vals.is_empty() && lift == 0 {
+            return Ok(t.clone());
+        }
+        let n = u32::try_from(vals.len()).map_err(|_| self.internal("too many values"))?;
+        self.rb(t, 0, n, vals, lift)
+    }
+
+    pub fn shift(&self, t: &TermRef, by: u32) -> R<TermRef> {
+        self.rebind(t, &[], by)
+    }
+
+    /// `body` binds one variable; replace it by `v`.
+    pub fn subst1(&self, body: &TermRef, v: &TermRef) -> R<TermRef> {
+        self.rebind(body, std::slice::from_ref(v), 0)
+    }
+
+    fn internal(&self, msg: &str) -> Diag {
+        Diag::new(E_INTERNAL, self.span.get(), msg.to_string())
+    }
+
+    /// One more than the largest free variable index of `t`; 0 when `t` is closed.
+    pub fn fv(&self, t: &TermRef) -> R<u32> {
+        match &**t {
+            Term::Var { idx, .. } => return Ok(idx.saturating_add(1)),
+            Term::Global { .. }
+            | Term::Type { .. }
+            | Term::Int { .. }
+            | Term::Hole { .. }
+            | Term::Own { .. }
+            | Term::Str { .. }
+            | Term::Auto { .. } => return Ok(0),
+            _ => {}
+        }
+        let key = Rc::as_ptr(t);
+        if let Some((_, v)) = self.fv_memo.borrow().get(&key) {
+            return Ok(*v);
+        }
+        let _g = self.enter()?;
+        self.tick(1)?;
+        let mut v = 0u32;
+        let mut sub = |x: &TermRef, k: u32| -> R<()> {
+            v = v.max(self.fv(x)?.saturating_sub(k));
+            Ok(())
+        };
+        match &**t {
+            Term::Pi { dom, cod, .. } => {
+                sub(dom, 0)?;
+                sub(cod, 1)?;
+            }
+            Term::Lam { dom, body, .. } => {
+                sub(dom, 0)?;
+                sub(body, 1)?;
+            }
+            Term::App { fun, arg, .. } => {
+                sub(fun, 0)?;
+                sub(arg, 0)?;
+            }
+            Term::Let { ty, val, body, .. } => {
+                if let Some(ty) = ty {
+                    sub(ty, 0)?;
+                }
+                sub(val, 0)?;
+                sub(body, 1)?;
+            }
+            Term::Eq { ty, lhs, rhs, .. } => {
+                for x in [ty, lhs, rhs] {
+                    sub(x, 0)?;
+                }
+            }
+            Term::Refl { ty, val, .. } => {
+                sub(ty, 0)?;
+                sub(val, 0)?;
+            }
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+                for x in [ty, lhs, rhs, motive, proof, base] {
+                    sub(x, 0)?;
+                }
+            }
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+                sub(scrut, 0)?;
+                if let Some(s) = scrut_ty {
+                    sub(s, 0)?;
+                }
+                if let Some(m) = motive {
+                    sub(&m.body, 1)?;
+                }
+                for a in arms {
+                    sub(&a.body, arm_binders(a, eq_name.is_some()))?;
+                }
+            }
+            Term::Loop { vars, ret, body, .. } => {
+                for (i, x) in vars.iter().enumerate() {
+                    sub(&x.ty, u32::try_from(i).unwrap_or(u32::MAX))?;
+                    sub(&x.init, 0)?;
+                }
+                sub(ret, 0)?;
+                sub(body, u32::try_from(vars.len()).unwrap_or(u32::MAX))?;
+            }
+            Term::Continue { args, .. } => {
+                for a in args {
+                    sub(a, 0)?;
+                }
+            }
+            Term::Break { value, .. } => sub(value, 0)?,
+            _ => {}
+        }
+        self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
+        Ok(v)
+    }
+
+    fn rb(&self, t: &TermRef, c: u32, n: u32, vals: &[TermRef], lift: u32) -> R<TermRef> {
+        let _g = self.enter()?;
+        self.tick(1)?;
+        if self.fv(t)? <= c {
+            return Ok(t.clone());
+        }
+        let f = |x: &TermRef, k: u32| self.rb(x, c.saturating_add(k), n, vals, lift);
+        let out = match &**t {
+            Term::Var { idx, span } => {
+                let j = *idx;
+                if j < c {
+                    return Ok(t.clone());
+                }
+                let r = j - c;
+                if r < n {
+                    let v = vals.get((n - 1 - r) as usize).ok_or_else(|| self.internal("bad substitution"))?;
+                    return self.rebind(v, &[], c);
+                }
+                let k = (j - n).checked_add(lift).ok_or_else(|| self.internal("index overflow"))?;
+                if k == j {
+                    return Ok(t.clone());
+                }
+                Term::Var { idx: k, span: *span }
+            }
+            Term::Global { .. }
+            | Term::Type { .. }
+            | Term::Int { .. }
+            | Term::Hole { .. }
+            | Term::Own { .. }
+            | Term::Str { .. }
+            | Term::Auto { .. } => return Ok(t.clone()),
+            Term::Pi { mult, name, dom, cod, span } => {
+                Term::Pi { mult: *mult, name: name.clone(), dom: f(dom, 0)?, cod: f(cod, 1)?, span: *span }
+            }
+            Term::Lam { mult, name, dom, body, span } => {
+                Term::Lam { mult: *mult, name: name.clone(), dom: f(dom, 0)?, body: f(body, 1)?, span: *span }
+            }
+            Term::App { fun, arg, span } => Term::App { fun: f(fun, 0)?, arg: f(arg, 0)?, span: *span },
+            Term::Let { mult, name, ty, val, body, span } => Term::Let {
+                mult: *mult,
+                name: name.clone(),
+                ty: ty.as_ref().map(|t| f(t, 0)).transpose()?,
+                val: f(val, 0)?,
+                body: f(body, 1)?,
+                span: *span,
+            },
+            Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: f(ty, 0)?, lhs: f(lhs, 0)?, rhs: f(rhs, 0)?, span: *span },
+            Term::Refl { ty, val, span } => Term::Refl { ty: f(ty, 0)?, val: f(val, 0)?, span: *span },
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim {
+                ty: f(ty, 0)?,
+                lhs: f(lhs, 0)?,
+                rhs: f(rhs, 0)?,
+                motive: f(motive, 0)?,
+                proof: f(proof, 0)?,
+                base: f(base, 0)?,
+                span: *span,
+            },
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+                let mut out_arms = Vec::with_capacity(arms.len());
+                for a in arms {
+                    let k = arm_binders(a, eq_name.is_some());
+                    out_arms.push(Arm { body: f(&a.body, k)?, ..a.clone() });
+                }
+                Term::Match {
+                    scrut: f(scrut, 0)?,
+                    scrut_ty: scrut_ty.as_ref().map(|t| f(t, 0)).transpose()?,
+                    eq_name: eq_name.clone(),
+                    motive: match motive {
+                        Some(m) => Some(Motive { name: m.name.clone(), body: f(&m.body, 1)? }),
+                        None => None,
+                    },
+                    arms: out_arms,
+                    span: *span,
+                }
+            }
+            Term::Loop { vars, ret, body, span } => {
+                let mut out = Vec::with_capacity(vars.len());
+                for (i, v) in vars.iter().enumerate() {
+                    let i = u32::try_from(i).unwrap_or(u32::MAX);
+                    out.push(vow_core::LoopVar { ty: f(&v.ty, i)?, init: f(&v.init, 0)?, ..v.clone() });
+                }
+                let nv = u32::try_from(vars.len()).unwrap_or(u32::MAX);
+                Term::Loop { vars: out, ret: f(ret, 0)?, body: f(body, nv)?, span: *span }
+            }
+            Term::Continue { args, span } => {
+                Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span }
+            }
+            Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
+        };
+        Ok(Rc::new(out))
+    }
+
+    /// Whether variable `k` (at the top of `t`) occurs free in `t`.
+    pub fn has_free(&self, t: &TermRef, k: u32) -> R<bool> {
+        let _g = self.enter()?;
+        self.tick(1)?;
+        if self.fv(t)? <= k {
+            return Ok(false);
+        }
+        let f = |x: &TermRef, b: u32| self.has_free(x, k.saturating_add(b));
+        Ok(match &**t {
+            Term::Var { idx, .. } => *idx == k,
+            Term::Global { .. }
+            | Term::Type { .. }
+            | Term::Int { .. }
+            | Term::Hole { .. }
+            | Term::Own { .. }
+            | Term::Str { .. }
+            | Term::Auto { .. } => false,
+            Term::Pi { dom, cod, .. } => f(dom, 0)? || f(cod, 1)?,
+            Term::Lam { dom, body, .. } => f(dom, 0)? || f(body, 1)?,
+            Term::App { fun, arg, .. } => f(fun, 0)? || f(arg, 0)?,
+            Term::Let { ty, val, body, .. } => {
+                (match ty {
+                    Some(t) => f(t, 0)?,
+                    None => false,
+                }) || f(val, 0)?
+                    || f(body, 1)?
+            }
+            Term::Eq { ty, lhs, rhs, .. } => f(ty, 0)? || f(lhs, 0)? || f(rhs, 0)?,
+            Term::Refl { ty, val, .. } => f(ty, 0)? || f(val, 0)?,
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+                f(ty, 0)? || f(lhs, 0)? || f(rhs, 0)? || f(motive, 0)? || f(proof, 0)? || f(base, 0)?
+            }
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+                if f(scrut, 0)? {
+                    return Ok(true);
+                }
+                if let Some(s) = scrut_ty {
+                    if f(s, 0)? {
+                        return Ok(true);
+                    }
+                }
+                if let Some(m) = motive {
+                    if f(&m.body, 1)? {
+                        return Ok(true);
+                    }
+                }
+                for a in arms {
+                    if f(&a.body, arm_binders(a, eq_name.is_some()))? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            Term::Loop { vars, ret, body, .. } => {
+                for (i, v) in vars.iter().enumerate() {
+                    if f(&v.ty, u32::try_from(i).unwrap_or(u32::MAX))? || f(&v.init, 0)? {
+                        return Ok(true);
+                    }
+                }
+                f(ret, 0)? || f(body, u32::try_from(vars.len()).unwrap_or(u32::MAX))?
+            }
+            Term::Continue { args, .. } => {
+                for a in args {
+                    if f(a, 0)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            Term::Break { value, .. } => f(value, 0)?,
+        })
+    }
+
+    /// Syntactic equality up to names and spans (alpha-equivalence on de Bruijn terms).
+    pub fn syn_eq(&self, a: &TermRef, b: &TermRef) -> R<bool> {
+        if Rc::ptr_eq(a, b) {
+            return Ok(true);
+        }
+        let _g = self.enter()?;
+        self.tick(1)?;
+        let e = |x: &TermRef, y: &TermRef| self.syn_eq(x, y);
+        let oe = |x: &Option<TermRef>, y: &Option<TermRef>| match (x, y) {
+            (Some(x), Some(y)) => self.syn_eq(x, y),
+            (None, None) => Ok(true),
+            _ => Ok(false),
+        };
+        Ok(match (&**a, &**b) {
+            (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
+            (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
+            (Term::Type { level: x, .. }, Term::Type { level: y, .. }) => x == y,
+            (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
+            (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
+            (Term::Hole { .. }, Term::Hole { .. }) => false,
+            (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
+                m1 == m2 && e(d1, d2)? && e(c1, c2)?
+            }
+            (Term::Lam { mult: m1, dom: d1, body: b1, .. }, Term::Lam { mult: m2, dom: d2, body: b2, .. }) => {
+                m1 == m2 && e(d1, d2)? && e(b1, b2)?
+            }
+            (Term::App { fun: f1, arg: a1, .. }, Term::App { fun: f2, arg: a2, .. }) => e(f1, f2)? && e(a1, a2)?,
+            (
+                Term::Let { mult: m1, ty: t1, val: v1, body: b1, .. },
+                Term::Let { mult: m2, ty: t2, val: v2, body: b2, .. },
+            ) => m1 == m2 && oe(t1, t2)? && e(v1, v2)? && e(b1, b2)?,
+            (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
+                e(t1, t2)? && e(l1, l2)? && e(r1, r2)?
+            }
+            (Term::Refl { ty: t1, val: v1, .. }, Term::Refl { ty: t2, val: v2, .. }) => e(t1, t2)? && e(v1, v2)?,
+            (
+                Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
+                Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
+            ) => e(a1, a2)? && e(b1, b2)? && e(c1, c2)? && e(d1, d2)? && e(e1, e2)? && e(f1, f2)?,
+            (
+                Term::Match { scrut: s1, scrut_ty: st1, eq_name: q1, motive: m1, arms: a1, .. },
+                Term::Match { scrut: s2, scrut_ty: st2, eq_name: q2, motive: m2, arms: a2, .. },
+            ) => {
+                if q1.is_some() != q2.is_some() || a1.len() != a2.len() || !e(s1, s2)? || !oe(st1, st2)? {
+                    return Ok(false);
+                }
+                match (m1, m2) {
+                    (Some(x), Some(y)) => {
+                        if !e(&x.body, &y.body)? {
+                            return Ok(false);
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Ok(false),
+                }
+                for (x, y) in a1.iter().zip(a2) {
+                    if x.ctor != y.ctor || x.binders.len() != y.binders.len() || x.mults != y.mults || !e(&x.body, &y.body)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Term::Loop { vars: v1, ret: r1, body: b1, .. }, Term::Loop { vars: v2, ret: r2, body: b2, .. }) => {
+                if v1.len() != v2.len() || !e(r1, r2)? || !e(b1, b2)? {
+                    return Ok(false);
+                }
+                for (x, y) in v1.iter().zip(v2) {
+                    if x.mult != y.mult || !e(&x.ty, &y.ty)? || !e(&x.init, &y.init)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Term::Continue { args: x, .. }, Term::Continue { args: y, .. }) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (p, q) in x.iter().zip(y) {
+                    if !e(p, q)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Term::Break { value: x, .. }, Term::Break { value: y, .. }) => e(x, y)?,
+            _ => false,
+        })
+    }
+
+    // ----- reduction ----------------------------------------------------------------
+
+    /// Whether the value of a `let` makes it opaque: it calls a proc or runs a loop.
+    pub fn opaque_value(&self, val: &Term) -> bool {
+        any_node(val, &mut |n| match n {
+            Term::Global { name, .. } => matches!(self.g.get(&**name).map(|g| &g.kind), Some(Kind::Proc { .. })),
+            Term::Loop { .. } => true,
+            _ => false,
+        })
+    }
+
+    /// A fully applied constructor: its data declaration, its index and the arguments.
+    pub fn ctor_app(&self, t: &TermRef) -> Option<(Rc<vow_core::DataDecl>, usize, Vec<TermRef>)> {
+        let (h, args) = spine(t);
+        let Term::Global { name, .. } = &*h else { return None };
+        match &self.g.get(&**name)?.kind {
+            Kind::Ctor { data, index } => {
+                let c = data.ctors.get(*index)?;
+                if args.len() == data.params.len() + c.fields.len() {
+                    Some((data.clone(), *index, args))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn int_of(&self, ctx: &Ctx, t: &TermRef) -> R<Option<i64>> {
+        Ok(match &*self.whnf(ctx, t)? {
+            Term::Int { value, .. } => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// One unfolding step of the global `name` applied to `args`, if the rules allow it
+    /// (LANGUAGE.md 5.3 and 5.7).
+    fn unfold(&self, ctx: &Ctx, name: &str, args: &[TermRef]) -> R<Option<TermRef>> {
+        let Some(g) = self.g.get(name) else { return Ok(None) };
+        match &g.kind {
+            Kind::Fn { arity, body: Some(body), rec_arg } if args.len() >= *arity => {
+                if let Some(p) = rec_arg {
+                    let Some(a) = args.get(*p) else { return Ok(None) };
+                    let a = self.whnf(ctx, a)?;
+                    if self.ctor_app(&a).is_none() {
+                        return Ok(None);
+                    }
+                }
+                let b = self.rebind(body, &args[..*arity], 0)?;
+                Ok(Some(apps(b, &args[*arity..])))
+            }
+            Kind::Prim(op) if args.len() >= op.arity() => {
+                let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
+                    return Ok(None);
+                };
+                let int = |v: i64| Some(mk(Term::Int { value: v, span: Span::NONE }));
+                let boolean = |c: bool| Some(global(if c { BOOL_TRUE } else { BOOL_FALSE }));
+                let r = match op {
+                    Prim::Add => int(a.wrapping_add(b)),
+                    Prim::Sub => int(a.wrapping_sub(b)),
+                    Prim::Mul => int(a.wrapping_mul(b)),
+                    Prim::Div if b != 0 => int(a.wrapping_div(b)),
+                    Prim::Rem if b != 0 => int(a.wrapping_rem(b)),
+                    Prim::Div | Prim::Rem => None,
+                    Prim::And => int(a & b),
+                    Prim::Or => int(a | b),
+                    Prim::Xor => int(a ^ b),
+                    // The low six bits of the count say how far to shift.
+                    Prim::ShiftLeft => int(a << (b & 63)),
+                    Prim::ShiftRight => int(((a as u64) >> (b & 63)) as i64),
+                    Prim::ShiftRightSigned => int(a >> (b & 63)),
+                    Prim::Eq => boolean(a == b),
+                    Prim::Lt => boolean(a < b),
+                    Prim::Le => boolean(a <= b),
+                };
+                Ok(r.map(|r| apps(r, &args[op.arity()..])))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Weak-head normal form.
+    pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        let _g = self.enter()?;
+        let mut t = t.clone();
+        loop {
+            self.tick(1)?;
+            let next = match &*t {
+                Term::Var { idx, .. } => match ctx.get(*idx).and_then(|e| e.def.clone()) {
+                    Some(d) => self.shift(&d, idx.saturating_add(1))?,
+                    None => return Ok(t),
+                },
+                Term::Let { val, body, .. } => {
+                    if self.opaque_value(val) {
+                        return Ok(t);
+                    }
+                    self.subst1(body, val)?
+                }
+                Term::App { .. } | Term::Global { .. } => {
+                    let (head, args) = spine(&t);
+                    // A global head is already in weak-head form; only unfolding applies.
+                    let h = if matches!(&*head, Term::Global { .. }) { head.clone() } else { self.whnf(ctx, &head)? };
+                    match &*h {
+                        Term::Lam { body, .. } if !args.is_empty() => {
+                            let b = self.subst1(body, &args[0])?;
+                            apps(b, &args[1..])
+                        }
+                        Term::Global { name, .. } => match self.unfold(ctx, name, &args)? {
+                            Some(r) => r,
+                            None if Rc::ptr_eq(&h, &head) => return Ok(t),
+                            None => return Ok(apps(h, &args)),
+                        },
+                        Term::App { .. } => apps(h, &args),
+                        _ if Rc::ptr_eq(&h, &head) => return Ok(t),
+                        _ => return Ok(apps(h, &args)),
+                    }
+                }
+                Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
+                    let s = self.whnf(ctx, scrut)?;
+                    let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(t) };
+                    let Some(c) = data.ctors.get(ci) else { return Ok(t) };
+                    let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(t) };
+                    if arm.binders.len() != c.fields.len() {
+                        return Ok(t);
+                    }
+                    let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
+                    if eq_name.is_some() {
+                        let ty = scrut_ty.clone().unwrap_or_else(hole);
+                        vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
+                    }
+                    self.rebind(&arm.body, &vals, 0)?
+                }
+                Term::EqElim { proof, base, .. } => {
+                    let p = self.whnf(ctx, proof)?;
+                    if matches!(&*p, Term::Refl { .. }) {
+                        base.clone()
+                    } else {
+                        return Ok(t);
+                    }
+                }
+                _ => return Ok(t),
+            };
+            t = next;
+        }
+    }
+
+    /// Whether `t` (in weak-head normal form) is a non-recursive `fn` applied to fewer
+    /// arguments than its arity: it unfolds once saturated, so conversion eta-expands it.
+    fn partial_fn(&self, t: &TermRef) -> bool {
+        let (h, args) = spine(t);
+        let Term::Global { name, .. } = &*h else { return false };
+        matches!(self.g.get(&**name).map(|g| &g.kind),
+            Some(Kind::Fn { arity, body: Some(_), rec_arg: None }) if args.len() < *arity)
+    }
+
+    fn under<T>(&self, ctx: &mut Ctx, k: usize, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
+        for _ in 0..k {
+            ctx.push("_".into(), hole(), Mult::Ghost);
+        }
+        let r = f(ctx);
+        ctx.pop(k);
+        r
+    }
+
+    /// Definitional equality (LANGUAGE.md 5.6): untyped, by weak-head reduction of both
+    /// sides, with eta for functions and any two `auto` proofs equal (9.9).
+    pub fn conv(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        let _g = self.enter()?;
+        if self.syn_eq(a, b)? {
+            return Ok(true);
+        }
+        let a = self.whnf(ctx, a)?;
+        let b = self.whnf(ctx, b)?;
+        if self.syn_eq(&a, &b)? {
+            return Ok(true);
+        }
+        let v0 = var(0);
+        match (&*a, &*b) {
+            (Term::Lam { body: b1, .. }, Term::Lam { body: b2, .. }) => {
+                return self.under(ctx, 1, |c| self.conv(c, b1, b2));
+            }
+            (Term::Lam { body, .. }, _) => {
+                let other = app(self.shift(&b, 1)?, v0);
+                return self.under(ctx, 1, |c| self.conv(c, body, &other));
+            }
+            (_, Term::Lam { body, .. }) => {
+                let other = app(self.shift(&a, 1)?, v0);
+                return self.under(ctx, 1, |c| self.conv(c, &other, body));
+            }
+            _ => {}
+        }
+        if self.partial_fn(&a) || self.partial_fn(&b) {
+            let x = app(self.shift(&a, 1)?, v0.clone());
+            let y = app(self.shift(&b, 1)?, v0);
+            return self.under(ctx, 1, |c| self.conv(c, &x, &y));
+        }
+        Ok(match (&*a, &*b) {
+            (Term::Type { level: i, .. }, Term::Type { level: j, .. }) => i == j,
+            (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
+            (Term::Int { value: i, .. }, Term::Int { value: j, .. }) => i == j,
+            (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
+                (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost)
+                    && self.conv(ctx, d1, d2)?
+                    && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
+            }
+            (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
+                self.conv(ctx, t1, t2)? && self.conv(ctx, l1, l2)? && self.conv(ctx, r1, r2)?
+            }
+            (Term::Refl { ty: t1, val: v1, .. }, Term::Refl { ty: t2, val: v2, .. }) => {
+                self.conv(ctx, t1, t2)? && self.conv(ctx, v1, v2)?
+            }
+            (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
+                self.conv(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv(c, b1, b2))?
+            }
+            (Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. }, _) => {
+                let (h1, s1) = spine(&a);
+                let (h2, s2) = spine(&b);
+                if s1.len() != s2.len() || !self.conv_head(ctx, &h1, &h2)? {
+                    return Ok(false);
+                }
+                for (x, y) in s1.iter().zip(&s2) {
+                    if !self.conv(ctx, x, y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Compares two heads of neutral spines (both already in weak-head normal form).
+    fn conv_head(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        Ok(match (&**a, &**b) {
+            (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
+            (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
+            (
+                Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
+                Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
+            ) => {
+                self.conv(ctx, a1, a2)?
+                    && self.conv(ctx, b1, b2)?
+                    && self.conv(ctx, c1, c2)?
+                    && self.conv(ctx, d1, d2)?
+                    && self.conv(ctx, e1, e2)?
+                    && self.conv(ctx, f1, f2)?
+            }
+            (
+                Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
+                Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
+            ) => {
+                if q1.is_some() != q2.is_some() || a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
+                    return Ok(false);
+                }
+                match (m1, m2) {
+                    (Some(x), Some(y)) => {
+                        if !self.under(ctx, 1, |c| self.conv(c, &x.body, &y.body))? {
+                            return Ok(false);
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Ok(false),
+                }
+                for x in a1 {
+                    let Some(y) = a2.iter().find(|y| y.ctor == x.ctor) else { return Ok(false) };
+                    if x.binders.len() != y.binders.len() {
+                        return Ok(false);
+                    }
+                    let k = arm_binders(x, q1.is_some()) as usize;
+                    if !self.under(ctx, k, |c| self.conv(c, &x.body, &y.body))? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Full normal form (used for the arithmetic facts of LANGUAGE.md 9.9).
+    pub fn nf(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        let _g = self.enter()?;
+        let t = self.whnf(ctx, t)?;
+        let out = match &*t {
+            Term::Var { .. }
+            | Term::Global { .. }
+            | Term::Type { .. }
+            | Term::Int { .. }
+            | Term::Hole { .. }
+            | Term::Own { .. }
+            | Term::Str { .. }
+            | Term::Auto { .. } => return Ok(t),
+            Term::App { fun, arg, span } => Term::App { fun: self.nf(ctx, fun)?, arg: self.nf(ctx, arg)?, span: *span },
+            Term::Pi { mult, name, dom, cod, span } => Term::Pi {
+                mult: *mult,
+                name: name.clone(),
+                dom: self.nf(ctx, dom)?,
+                cod: self.under(ctx, 1, |c| self.nf(c, cod))?,
+                span: *span,
+            },
+            Term::Lam { mult, name, dom, body, span } => Term::Lam {
+                mult: *mult,
+                name: name.clone(),
+                dom: self.nf(ctx, dom)?,
+                body: self.under(ctx, 1, |c| self.nf(c, body))?,
+                span: *span,
+            },
+            Term::Eq { ty, lhs, rhs, span } => {
+                Term::Eq { ty: self.nf(ctx, ty)?, lhs: self.nf(ctx, lhs)?, rhs: self.nf(ctx, rhs)?, span: *span }
+            }
+            Term::Refl { ty, val, span } => Term::Refl { ty: self.nf(ctx, ty)?, val: self.nf(ctx, val)?, span: *span },
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim {
+                ty: self.nf(ctx, ty)?,
+                lhs: self.nf(ctx, lhs)?,
+                rhs: self.nf(ctx, rhs)?,
+                motive: self.nf(ctx, motive)?,
+                proof: self.nf(ctx, proof)?,
+                base: self.nf(ctx, base)?,
+                span: *span,
+            },
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+                let mut out = Vec::new();
+                for a in arms {
+                    let k = arm_binders(a, eq_name.is_some()) as usize;
+                    out.push(Arm { body: self.under(ctx, k, |c| self.nf(c, &a.body))?, ..a.clone() });
+                }
+                Term::Match {
+                    scrut: self.nf(ctx, scrut)?,
+                    scrut_ty: scrut_ty.as_ref().map(|s| self.nf(ctx, s)).transpose()?,
+                    eq_name: eq_name.clone(),
+                    motive: match motive {
+                        Some(m) => {
+                            Some(Motive { name: m.name.clone(), body: self.under(ctx, 1, |c| self.nf(c, &m.body))? })
+                        }
+                        None => None,
+                    },
+                    arms: out,
+                    span: *span,
+                }
+            }
+            // Stuck lets (opaque values) and runtime-only forms are left as they are.
+            _ => return Ok(t),
+        };
+        Ok(Rc::new(out))
+    }
+}
+
+/// Number of variables an arm's body binds.
+pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
+    u32::try_from(a.binders.len() + usize::from(has_eq)).unwrap_or(u32::MAX)
+}

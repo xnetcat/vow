@@ -1,0 +1,1839 @@
+//! Lowering: from checked core declarations (`vow-kernel`) to the first-order IR of
+//! `vow-ir`, following `docs/LANGUAGE.md` sections 6 and 9.10 to 9.11.
+//!
+//! Starting from `proc main() -> i64` and every `export` function, every reachable `fn`
+//! and `proc` is compiled after erasing everything ghost: ghost parameters, arguments,
+//! fields, lets and loop variables, the equation binder of `match ... with h`, all types,
+//! `auto`, the lemmas `f.unfold`, and every value whose type is an `Eq`.
+//!
+//! - **Types.** A type is put in normal form by the kernel and must then be `i64`, `Bool`,
+//!   `Unit`, an `Eq` (erased), `Str` or `Array(T, n)` (pointers, as `I64`; `T` closed), or
+//!   a data type `D(args)`. A parameter of `D` whose type is a universe or a function type
+//!   is a *type parameter*: its argument must be closed and the data type is instantiated
+//!   per list of type arguments. Every other parameter is a *value parameter* and stays
+//!   abstract, so value arguments never affect layout. In a linear (`: Own`) data type, a
+//!   field whose type is the type itself is a pointer to a heap block holding one value.
+//! - **Functions** are instantiated the same way: a ghost parameter of a universe or
+//!   function type is substituted by the (closed, normalised) argument of the call; every
+//!   other parameter stays abstract. A `loop` becomes a function of its runtime variables
+//!   and of the enclosing variables its body uses; `continue` is a self tail call.
+//! - **Erasure.** A ghost binder or a value of an `Eq` type has no runtime representation.
+//!   A function returning an `Eq` returns `Unit`. Linear values are moved, never copied or
+//!   dropped: the source program frees them explicitly.
+//! - **Effects.** Erasing a value never erases an effect. A subterm in a *non-ghost*
+//!   position whose value is not needed (its type is erased, or its variable is unused) is
+//!   still evaluated, exactly where source order puts it, when it may have an effect: when
+//!   it calls a proc, contains a loop, or consumes a linear variable, at any depth
+//!   ([`Lowerer::has_effect`]). A subterm in a *ghost* position has no effects (the kernel
+//!   checks it in ghost mode) and is always dropped. Two functions enforce this, and no
+//!   other code may skip a subterm: [`Lowerer::lower`], which gives `Unit` for an erased
+//!   term only when it has no effect, and [`Lowerer::with_args`], through which every
+//!   argument list goes (calls, constructors, builtins, externs, the initial values of a
+//!   loop and `continue`), each argument with its [`ArgPos`]. `let` keeps a value of an
+//!   erased type by the same test and any other value always.
+//! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
+//!
+//! Everything outside the runtime subset is an `E3xxx` diagnostic (see [`codes`]). The
+//! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
+//! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
+
+mod rt;
+mod term;
+
+/// The runtime's memory map, for tests and hosts that inspect a program's memory.
+pub mod runtime {
+    pub use crate::rt::{
+        CLASSES, CLASS_BASE, EMPTY_STR, FIT_TRIES, FREE, FREE_BYTES, GROUP_BASE, GROW_MIN, HEAP_START, HEAP_TOP,
+        HIGH_GROUP, LIVE_BLOCKS, LIVE_BYTES, MAX_REQUEST, MIN_BLOCK, OOM_STATUS, PREV_FREE, QUICK_BASE, QUICK_LIMIT,
+        SMALL_LIMIT, STR_BYTES, USED_END,
+    };
+}
+
+use std::cell::RefCell;
+use std::collections::{hash_map, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use vow_backend::Target;
+use vow_core::builtins::*;
+use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Sort, Span, Term, TermRef};
+use vow_ir::{
+    CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, Program, Ty, TypeDef, TypeId,
+};
+use vow_kernel::{pretty, Env};
+
+use rt::FnTable;
+use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
+
+/// Lowering diagnostic codes. Stable: never renumber, only append.
+pub mod codes {
+    pub const E_NO_MAIN: &str = "E3001";
+    pub const E_MAIN_TYPE: &str = "E3002";
+    pub const E_FUNCTION_VALUE: &str = "E3003";
+    pub const E_PARTIAL_APP: &str = "E3004";
+    pub const E_RECURSIVE_DATA: &str = "E3005";
+    pub const E_TYPE_VALUE: &str = "E3006";
+    pub const E_NOT_RUNTIME_TYPE: &str = "E3007";
+    pub const E_AXIOM_AT_RUNTIME: &str = "E3008";
+    pub const E_OPEN_TYPE_ARG: &str = "E3009";
+    pub const E_EMPTY_TYPE: &str = "E3010";
+    pub const E_ELIM_REPR: &str = "E3011";
+    pub const E_LIMIT: &str = "E3012";
+    pub const E_TOO_MANY_INSTANCES: &str = "E3013";
+    pub const E_EXTERN_SIG: &str = "E3014";
+    pub const E_EXPORT_SIG: &str = "E3015";
+    pub const E_LINEAR_POLY: &str = "E3016";
+    pub const E_INTERNAL: &str = "E3999";
+
+    /// Every lowering code with a one-line description.
+    pub const ALL: &[(&str, &str)] = &[
+        (E_NO_MAIN, "the program has no `main`"),
+        (E_MAIN_TYPE, "`main` is not `proc main() -> i64`"),
+        (E_FUNCTION_VALUE, "a lambda or a value of function type at run time"),
+        (E_PARTIAL_APP, "a call at run time with fewer or more arguments than parameters"),
+        (E_RECURSIVE_DATA, "a value of a recursive data type that is not linear at run time"),
+        (E_TYPE_VALUE, "a runtime parameter, field or value whose type is a universe"),
+        (E_NOT_RUNTIME_TYPE, "a runtime value whose type does not normalise to i64, Bool, Unit, Str, Array, an Eq or a data type"),
+        (E_AXIOM_AT_RUNTIME, "an axiom used at run time"),
+        (E_OPEN_TYPE_ARG, "a type argument that is not closed at run time (polymorphism at run time)"),
+        (E_EMPTY_TYPE, "a runtime value of a data type with no constructors"),
+        (E_ELIM_REPR, "an Eq.elim at run time whose result has a different representation than its base"),
+        (E_LIMIT, "the lowered program exceeds a backend implementation limit"),
+        (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (polymorphic recursion at run time)"),
+        (E_EXTERN_SIG, "an `extern proc` whose signature the host interface does not allow (9.11)"),
+        (E_EXPORT_SIG, "an `export` function whose signature or name the host interface does not allow (9.11)"),
+        (E_LINEAR_POLY, "a parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types"),
+        (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
+    ];
+}
+
+use codes::*;
+
+/// Lowers the program rooted at `main` and at every `export` function in `env` (the
+/// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
+/// must have no errors.
+pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
+    lower_for(env, Target::Wasm)
+}
+
+/// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.11), so
+/// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
+/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
+pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, target == Target::Wasm))
+}
+
+/// Checks every `extern proc` and every `export` in `env` against the rules of the host
+/// interface (9.11), whether or not `main` reaches it (or exists), without lowering
+/// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
+pub fn check_interface(env: &Env) -> Vec<Diag> {
+    on_big_stack(|| {
+        let mut l = Lowerer::new(env);
+        l.check_externs();
+        for f in l.export_decls() {
+            if let Err(d) = l.export_sig(&f) {
+                l.push_diag(d);
+            }
+        }
+        l.diags
+    })
+}
+
+fn lower_here(env: &Env, with_exports: bool) -> Result<Program, Vec<Diag>> {
+    let mut l = Lowerer::new(env);
+    let main = match l.main() {
+        Ok(m) => m,
+        Err(e) => return Err(vec![e]),
+    };
+    l.check_externs();
+    if with_exports {
+        l.exports();
+    }
+    while let Some(id) = l.queue.pop_front() {
+        if let Err(e) = l.lower_func(id) {
+            l.push_diag(e);
+        }
+    }
+    if !l.diags.is_empty() {
+        return Err(l.diags);
+    }
+    let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
+    let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports };
+    let main_span = l.main_span;
+    match vow_backend::validate(&program) {
+        Ok(()) => Ok(program),
+        Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
+            E_LIMIT,
+            main_span,
+            "the program exceeds a backend implementation limit",
+        )
+        .note(e.message)]),
+        Err(e) => Err(vec![Diag::new(E_INTERNAL, main_span, "internal error: lowering produced an invalid program")
+            .note(e.message)]),
+    }
+}
+
+fn placeholder() -> Func {
+    Func { name: "<missing>".into(), params: 0, locals: Vec::new(), ret: Ty::Unit, body: Expr::Unit }
+}
+
+/// The most instances of one function, and the longest printed list of type arguments.
+/// They stop polymorphic recursion, which would otherwise instantiate forever.
+const MAX_INSTANCES: usize = 1000;
+const MAX_KEY_LEN: usize = 4096;
+
+/// A runtime type, or `None` for an erased one.
+type Rt = Option<Ty>;
+
+fn ir(rt: Rt) -> Ty {
+    rt.unwrap_or(Ty::Unit)
+}
+
+#[derive(Clone)]
+enum Def {
+    /// A parameter, a field, an opaque let or an equation binder.
+    Abstract,
+    /// A transparent let or a substituted type argument.
+    Defined(TermRef),
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Erased,
+    Local(LocalId),
+}
+
+#[derive(Clone)]
+struct Entry {
+    name: Name,
+    ty: TermRef,
+    def: Def,
+    slot: Slot,
+    /// A linear binder (`Mult::Linear`): an owned value that the program consumes.
+    lin: bool,
+}
+
+impl Entry {
+    fn new(name: &Name, ty: &TermRef, def: Def, slot: Slot) -> Entry {
+        Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false }
+    }
+}
+
+/// One instantiated function: its context of parameters and its IR signature.
+struct Sig {
+    decl: FnDecl,
+    entries: Vec<Entry>,
+    /// The IR type of each parameter, `None` when erased.
+    params: Vec<Rt>,
+    locals: Vec<Ty>,
+    ret: Rt,
+    name: String,
+}
+
+/// One instantiated data type.
+struct DataInst {
+    /// Per constructor, per declared field: its IR type, or `None` when erased.
+    fields: Vec<Vec<Rt>>,
+    /// Per constructor, per declared field: whether it is a recursive field of a linear
+    /// type, represented as a pointer (`I64`) to a block holding a value of this type.
+    boxed: Vec<Vec<bool>>,
+    ctor_names: Vec<Name>,
+    data: Name,
+}
+
+/// The loop whose body is being lowered.
+struct LoopCx {
+    func: FuncId,
+    /// Per loop variable, whether it exists at run time, and its representation.
+    vars: Vec<(bool, Rt)>,
+    /// The function's parameters that pass the captured variables along.
+    captured: Vec<LocalId>,
+}
+
+/// What lowering does with the subterm in one argument position. See the rule on effects
+/// in the module comment.
+#[derive(Clone, Copy)]
+enum ArgPos {
+    /// A ghost position: dropped.
+    Ghost,
+    /// A value of an erased type that the target does not take: evaluated for its effects,
+    /// if it may have any.
+    Erased,
+    /// A value of this representation, passed on (as `Unit` when it is erased).
+    Passed(Rt),
+    /// A value of this type, passed on as a pointer to a new block holding it.
+    Boxed(TypeId),
+}
+
+impl ArgPos {
+    /// The position of a parameter or field that takes no slot when its type is erased.
+    fn of(mult: Mult, rt: Rt) -> ArgPos {
+        match (mult, rt) {
+            (Mult::Ghost, _) => ArgPos::Ghost,
+            (_, None) => ArgPos::Erased,
+            (_, Some(_)) => ArgPos::Passed(rt),
+        }
+    }
+}
+
+/// The module whose imports are the runtime's own host functions; reserved for it.
+const RUNTIME_MODULE: &str = "vow";
+
+/// How an `extern proc` parameter crosses to the host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostParam {
+    Scalar(Ty),
+    /// A `ref Str`: the address of its bytes and their count.
+    RefStr,
+}
+
+/// How an `extern proc`'s parameters are passed, and its result type.
+type HostSig = (Vec<HostParam>, Ty);
+
+type LResult<T> = Result<T, Diag>;
+
+struct Lowerer<'e> {
+    env: &'e Env,
+    types: Vec<TypeDef>,
+    insts: Vec<Rc<DataInst>>,
+    /// Instances by data type and per-field representation (kept with its type, or
+    /// erased), so two instances share an IR type only when they agree on every field.
+    type_by_layout: HashMap<(String, Vec<Vec<Rt>>), TypeId>,
+    /// Normal forms of closed terms, by structural key.
+    nf_memo: HashMap<String, Nf>,
+    type_by_args: HashMap<String, TypeId>,
+    layout_params: HashMap<Name, Vec<bool>>,
+    fns: FnTable,
+    sigs: HashMap<FuncId, Rc<Sig>>,
+    func_by_key: HashMap<String, FuncId>,
+    instances_of: HashMap<Name, usize>,
+    queue: VecDeque<FuncId>,
+    imports: Vec<Import>,
+    import_by_name: HashMap<Name, (ImportId, Vec<HostParam>)>,
+    exports: Vec<Export>,
+    diags: Vec<Diag>,
+    seen_diags: HashSet<(String, Span, String)>,
+    main_span: Span,
+}
+
+/// The function being lowered: its context and its locals.
+struct Cx {
+    entries: Vec<Entry>,
+    locals: Vec<Ty>,
+    span: Span,
+    /// The IR name of the function, for naming its loops.
+    name: String,
+    loops: usize,
+    cur_loop: Option<Rc<LoopCx>>,
+}
+
+impl Cx {
+    fn new(entries: Vec<Entry>, locals: Vec<Ty>, span: Span, name: String) -> Cx {
+        Cx { entries, locals, span, name, loops: 0, cur_loop: None }
+    }
+
+    fn fresh(&mut self, ty: Ty) -> LocalId {
+        self.locals.push(ty);
+        LocalId(u32::try_from(self.locals.len() - 1).unwrap_or(u32::MAX))
+    }
+
+    /// Evaluates `first` (of type `Unit`) and then `then`.
+    fn seq(&mut self, first: Expr, then: Expr) -> Expr {
+        let l = self.fresh(Ty::Unit);
+        Expr::Let { local: l, val: Box::new(first), body: Box::new(then) }
+    }
+
+    fn names(&self) -> Vec<Name> {
+        self.entries.iter().map(|e| e.name.clone()).collect()
+    }
+
+    fn span_or(&self, s: Span) -> Span {
+        if s == Span::NONE {
+            self.span
+        } else {
+            s
+        }
+    }
+}
+
+fn err(code: &'static str, span: Span, msg: impl Into<String>) -> Diag {
+    Diag::new(code, span, msg)
+}
+
+fn internal(span: Span, msg: impl Into<String>) -> Diag {
+    Diag::new(E_INTERNAL, span, format!("internal error: {}", msg.into()))
+}
+
+fn prim(name: &str) -> Option<(PrimOp, usize)> {
+    Some(match name {
+        I64_ADD => (PrimOp::Add, 2),
+        I64_SUB => (PrimOp::Sub, 2),
+        I64_MUL => (PrimOp::Mul, 2),
+        I64_DIV => (PrimOp::Div, 3),
+        I64_REM => (PrimOp::Rem, 3),
+        I64_AND => (PrimOp::And, 2),
+        I64_OR => (PrimOp::Or, 2),
+        I64_XOR => (PrimOp::Xor, 2),
+        I64_SHL => (PrimOp::Shl, 2),
+        I64_SHR_U => (PrimOp::ShrU, 2),
+        I64_SHR_S => (PrimOp::ShrS, 2),
+        I64_EQ => (PrimOp::Eq, 2),
+        I64_LT => (PrimOp::Lt, 2),
+        I64_LE => (PrimOp::Le, 2),
+        IO_PRINT_I64 => (PrimOp::PrintI64, 1),
+        _ => return None,
+    })
+}
+
+/// The multiplicities of a primitive's parameters: the proof that a divisor is not zero is
+/// ghost.
+fn prim_mults(op: PrimOp, arity: usize) -> Vec<Mult> {
+    let mut out = vec![Mult::Many; arity];
+    if matches!(op, PrimOp::Div | PrimOp::Rem) {
+        out[2] = Mult::Ghost;
+    }
+    out
+}
+
+/// A normal form under `names.len()` abstract variables.
+#[derive(Clone)]
+struct Nf {
+    term: TermRef,
+    names: Vec<Name>,
+}
+
+impl Nf {
+    fn show(&self) -> String {
+        pretty(&self.term, &self.names)
+    }
+}
+
+/// A pseudo-global that `walk_globals` reports for `loop`, `continue` and `break`: they
+/// are effects, like a proc call. Not a valid identifier, so no declaration has it.
+const LOOP_MARK: &str = "<loop>";
+
+/// Whether a normal-form type is `Own` or a function type ending in `Own`: a parameter
+/// of this type ranges over linear types.
+fn is_own_kind(t: &Term) -> bool {
+    match t {
+        Term::Own { .. } => true,
+        Term::Pi { cod, .. } => is_own_kind(cod),
+        _ => false,
+    }
+}
+
+impl<'e> Lowerer<'e> {
+    fn new(env: &'e Env) -> Self {
+        Lowerer {
+            env,
+            types: Vec::new(),
+            insts: Vec::new(),
+            type_by_layout: HashMap::new(),
+            nf_memo: HashMap::new(),
+            type_by_args: HashMap::new(),
+            layout_params: HashMap::new(),
+            fns: FnTable::default(),
+            sigs: HashMap::new(),
+            func_by_key: HashMap::new(),
+            instances_of: HashMap::new(),
+            queue: VecDeque::new(),
+            imports: Vec::new(),
+            import_by_name: HashMap::new(),
+            exports: Vec::new(),
+            diags: Vec::new(),
+            seen_diags: HashSet::new(),
+            main_span: Span::NONE,
+        }
+    }
+
+    fn push_diag(&mut self, d: Diag) {
+        if self.seen_diags.insert((d.code.to_string(), d.span, d.message.clone())) {
+            self.diags.push(d);
+        }
+    }
+
+    fn main(&mut self) -> LResult<FuncId> {
+        let Some(Decl::Fn(f)) = self.env.decl("main") else {
+            return Err(err(E_NO_MAIN, Span::NONE, "the program has no `proc main() -> i64`"));
+        };
+        self.main_span = f.span;
+        let ret = self.env.normalize(&f.ret);
+        let ret_ok = matches!(&*ret, Term::Global { name, .. } if &**name == I64);
+        if f.kind != FnKind::Proc || !f.params.is_empty() || !ret_ok {
+            let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
+            return Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
+                .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &[]))));
+        }
+        let f = f.clone();
+        let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+        self.func_instance(&f, &cx, &[], f.span)
+    }
+
+    // ----- Host interface (9.11) -----
+
+    /// Checks every `extern proc`, reachable or not: its signature, and that all externs
+    /// bound to one import agree on it (they are then aliases of one host function).
+    fn check_externs(&mut self) {
+        let mut externs: Vec<ExternDecl> = self
+            .env
+            .decls()
+            .into_iter()
+            .filter_map(|d| match d {
+                Decl::Extern(e) if matches!(e.link, Link::Import { .. }) => Some(e.clone()),
+                _ => None,
+            })
+            .collect();
+        // In source order, so that a conflict is reported at the later declaration.
+        externs.sort_by_key(|e| (e.span.file, e.span.start));
+        let mut bound: HashMap<(Name, Name), (Name, HostSig)> = HashMap::new();
+        for e in externs {
+            let Link::Import { module, name } = &e.link else { continue };
+            let sig = match self.extern_sig(&e) {
+                Ok(sig) => sig,
+                Err(d) => {
+                    self.push_diag(d);
+                    continue;
+                }
+            };
+            match bound.entry((module.clone(), name.clone())) {
+                hash_map::Entry::Vacant(v) => {
+                    v.insert((e.name.clone(), sig));
+                }
+                hash_map::Entry::Occupied(o) if o.get().1 != sig => {
+                    let first = o.get().0.clone();
+                    self.push_diag(
+                        err(
+                            E_EXTERN_SIG,
+                            e.span,
+                            format!("`extern proc {}`: the import \"{module}\" \"{name}\" is already bound with a different signature by `{first}`", e.name),
+                        )
+                        .note("externs bound to the same import must have the same parameter types and result type (LANGUAGE.md 9.11)"),
+                    );
+                }
+                hash_map::Entry::Occupied(_) => {}
+            }
+        }
+    }
+
+    /// Checks one `extern proc`: how each of its parameters is passed, and its result type.
+    fn extern_sig(&mut self, e: &ExternDecl) -> LResult<HostSig> {
+        let bad = |span: Span, what: String| {
+            err(E_EXTERN_SIG, span, format!("`extern proc {}`: {what}", e.name)).note(
+                "an extern's parameters may be `i64`, `Bool` or `ref Str`, and its result `i64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
+            )
+        };
+        if matches!(&e.link, Link::Import { module, .. } if &**module == RUNTIME_MODULE) {
+            return Err(err(
+                E_EXTERN_SIG,
+                e.span,
+                format!("`extern proc {}`: the import module \"{RUNTIME_MODULE}\" is reserved for the runtime", e.name),
+            )
+            .note("import the function from a module of your own (LANGUAGE.md 9.11)"));
+        }
+        let mut entries = Vec::new();
+        let mut out = Vec::new();
+        for p in &e.params {
+            let pspan = if p.span == Span::NONE { e.span } else { p.span };
+            let nf = self.normalize_in(&entries, &p.ty, pspan)?;
+            let shown = nf.show();
+            let name = match &*nf.term {
+                Term::Global { name, .. } => Some(&**name),
+                _ => None,
+            };
+            let kind = match (p.mult, name) {
+                (Mult::Many, Some(I64)) => HostParam::Scalar(Ty::I64),
+                (Mult::Many, Some(BOOL)) => HostParam::Scalar(Ty::Bool),
+                (Mult::Ref, Some(STR)) => HostParam::RefStr,
+                (Mult::Ghost, _) => {
+                    return Err(bad(pspan, format!("parameter `{}` is ghost; a host function has no ghost parameters", p.name)))
+                }
+                (Mult::Linear, Some(STR)) => {
+                    return Err(bad(pspan, format!("parameter `{}` takes ownership of a `Str`; pass it as `ref {}: Str`", p.name, p.name)))
+                }
+                _ => return Err(bad(pspan, format!("parameter `{}` has type `{shown}`", p.name))),
+            };
+            out.push(kind);
+            entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
+        }
+        let rspan = e.ret.span().to(e.span);
+        let nf = self.normalize_in(&entries, &e.ret, rspan)?;
+        let ret = match &*nf.term {
+            Term::Global { name, .. } if &**name == I64 => Ty::I64,
+            Term::Global { name, .. } if &**name == BOOL => Ty::Bool,
+            Term::Global { name, .. } if &**name == UNIT => Ty::Unit,
+            _ => return Err(bad(e.span, format!("the result has type `{}`", nf.show()))),
+        };
+        Ok((out, ret))
+    }
+
+    /// The import for `e`, created on first use.
+    fn import_for(&mut self, e: &ExternDecl) -> LResult<(ImportId, Vec<HostParam>)> {
+        if let Some(i) = self.import_by_name.get(&e.name) {
+            return Ok(i.clone());
+        }
+        let Link::Import { module, name } = &e.link else { return Err(internal(e.span, "not an extern")) };
+        let (params, ret) = self.extern_sig(e)?;
+        let mut tys = Vec::new();
+        for p in &params {
+            match p {
+                HostParam::Scalar(t) => tys.push(*t),
+                HostParam::RefStr => tys.extend([Ty::I64, Ty::I64]),
+            }
+        }
+        let id = ImportId(u32::try_from(self.imports.len()).unwrap_or(u32::MAX));
+        self.imports.push(Import { module: module.to_string(), name: name.to_string(), params: tys, ret });
+        self.import_by_name.insert(e.name.clone(), (id, params.clone()));
+        Ok((id, params))
+    }
+
+    /// Every `export` function, sorted by name. `main` is left out: it is exported anyway.
+    fn export_decls(&self) -> Vec<FnDecl> {
+        self.env
+            .decls()
+            .into_iter()
+            .filter_map(|d| match d {
+                Decl::Fn(f) if f.export && &*f.name != "main" => Some(f.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Checks and instantiates every `export` function and records it.
+    fn exports(&mut self) {
+        for f in self.export_decls() {
+            let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+            match self.export_sig(&f).and_then(|()| self.func_instance(&f, &cx, &[], f.span)) {
+                Ok(id) => self.exports.push(Export { name: f.name.to_string(), func: id }),
+                Err(d) => self.push_diag(d),
+            }
+        }
+    }
+
+    /// Checks the name and the signature of one `export` function.
+    fn export_sig(&mut self, f: &FnDecl) -> LResult<()> {
+        let bad = |span: Span, what: String| {
+            err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
+                "an export's parameters may be `i64` or `Bool`, and its result `i64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
+            )
+        };
+        if &*f.name == "memory" {
+            return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
+        }
+        let mut entries = Vec::new();
+        for p in &f.params {
+            let pspan = if p.span == Span::NONE { f.span } else { p.span };
+            let nf = self.normalize_in(&entries, &p.ty, pspan)?;
+            let ok = p.mult == Mult::Many
+                && matches!(&*nf.term, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
+            if !ok {
+                let what = match p.mult {
+                    Mult::Ghost => format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name),
+                    Mult::Ref => format!("parameter `{}` is borrowed (`ref`)", p.name),
+                    _ => format!("parameter `{}` has type `{}`", p.name, nf.show()),
+                };
+                return Err(bad(pspan, what));
+            }
+            entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
+        }
+        let nf = self.normalize_in(&entries, &f.ret, f.ret.span().to(f.span))?;
+        if !matches!(&*nf.term, Term::Global { name, .. } if &**name == I64 || &**name == BOOL || &**name == UNIT) {
+            return Err(bad(f.span, format!("the result has type `{}`", nf.show())));
+        }
+        Ok(())
+    }
+
+    // ----- Effects -----
+
+    fn is_proc_name(&self, name: &str) -> bool {
+        name == IO_PRINT_I64
+            || name == LOOP_MARK
+            || match self.env.decl(name) {
+                Some(Decl::Fn(f)) => f.kind == FnKind::Proc && &*f.name == name,
+                Some(Decl::Extern(e)) => e.kind == FnKind::Proc && &*e.name == name,
+                _ => false,
+            }
+    }
+
+    /// Whether `t` mentions a proc or contains a loop anywhere.
+    fn mentions_proc(&self, t: &Term) -> bool {
+        let found = RefCell::new(false);
+        walk_globals(t, &mut |n| {
+            if !*found.borrow() && self.is_proc_name(n) {
+                *found.borrow_mut() = true;
+            }
+        });
+        found.into_inner()
+    }
+
+    /// The multiplicities of the parameters of a global function or constructor.
+    fn param_mults(&self, name: &str) -> Option<Vec<Mult>> {
+        if self.env.is_derived(name) {
+            // `f.unfold`: every parameter is ghost.
+            return match self.env.decl(name)? {
+                Decl::Fn(f) => Some(vec![Mult::Ghost; f.params.len()]),
+                _ => None,
+            };
+        }
+        if let Some((op, n)) = prim(name) {
+            return Some(prim_mults(op, n));
+        }
+        match self.env.decl(name)? {
+            Decl::Fn(f) => Some(f.params.iter().map(|p| p.mult).collect()),
+            Decl::Extern(e) => Some(e.params.iter().map(|p| p.mult).collect()),
+            Decl::Data(d) if *d.name != *name => {
+                let bare = name.rsplit('.').next().unwrap_or(name);
+                let c = d.ctors.iter().find(|c| &*c.name == bare)?;
+                let mut out = vec![Mult::Ghost; d.params.len()];
+                out.extend(c.fields.iter().map(|f| f.mult));
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the runtime positions of `t` (in scope of `cx` and `k` more binders)
+    /// consume a linear variable of `cx`. Such a term may free or mutate memory, so it is
+    /// never dropped, whatever its type.
+    fn consumes_linear(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
+        match &**t {
+            Term::Var { idx, .. } => {
+                *idx >= k
+                    && cx.entries.len().checked_sub(1 + (idx - k) as usize).is_some_and(|l| cx.entries[l].lin)
+            }
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                let mults = match &**head {
+                    Term::Global { name, .. } => self.param_mults(name),
+                    _ => None,
+                };
+                match mults {
+                    Some(m) => args.iter().enumerate().any(|(i, a)| {
+                        !matches!(m.get(i), Some(Mult::Ghost) | Some(Mult::Ref)) && self.consumes_linear(cx, a, k)
+                    }),
+                    None => self.consumes_linear(cx, head, k) || args.iter().any(|a| self.consumes_linear(cx, a, k)),
+                }
+            }
+            Term::Let { mult, val, body, .. } => {
+                (*mult != Mult::Ghost && self.consumes_linear(cx, val, k)) || self.consumes_linear(cx, body, k + 1)
+            }
+            Term::Match { scrut, eq_name, arms, .. } => {
+                self.consumes_linear(cx, scrut, k)
+                    || arms.iter().any(|a| {
+                        let n = a.binders.len() as u32 + u32::from(eq_name.is_some());
+                        self.consumes_linear(cx, &a.body, k + n)
+                    })
+            }
+            Term::EqElim { base, .. } => self.consumes_linear(cx, base, k),
+            _ => false,
+        }
+    }
+
+    /// Whether `t` must be evaluated even when its value is not needed.
+    fn has_effect(&self, cx: &Cx, t: &TermRef) -> bool {
+        self.mentions_proc(t) || self.consumes_linear(cx, t, 0)
+    }
+
+    // ----- Normalisation in a context -----
+
+    /// The normal form of `t`, a term in scope of `entries`. Only the entries `t`
+    /// depends on (transitively, through their types and definitions) are given to the
+    /// kernel, renumbered: defined entries become `let`s (so they unfold) and abstract
+    /// ones become lambda binders, which are stripped from the result. The work is
+    /// proportional to what `t` depends on, not to the length of the context, and the
+    /// normal forms of identical closed terms are computed once.
+    fn normalize_in(&mut self, entries: &[Entry], t: &TermRef, span: Span) -> LResult<Nf> {
+        let n = entries.len();
+        let mut needed: Vec<usize> = Vec::new();
+        let mut is_needed: HashSet<usize> = HashSet::new();
+        let mut work = Vec::new();
+        let mark = |base: usize, is_needed: &mut HashSet<usize>, work: &mut Vec<usize>, i: u32| {
+            if let Some(l) = base.checked_sub(1 + i as usize) {
+                if is_needed.insert(l) {
+                    work.push(l);
+                }
+            }
+        };
+        free_vars(t, 0, &mut |i| mark(n, &mut is_needed, &mut work, i));
+        while let Some(l) = work.pop() {
+            needed.push(l);
+            let e = &entries[l];
+            free_vars(&e.ty, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
+            if let Def::Defined(v) = &e.def {
+                free_vars(v, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
+            }
+        }
+        needed.sort_unstable();
+        // `rank[l]`: the position of level `l` among the needed levels.
+        let rank: HashMap<usize, u32> = needed.iter().enumerate().map(|(i, l)| (*l, i as u32)).collect();
+        // Rewrites a term in scope of `entries[..base]` into scope of the needed entries
+        // below `base`. Every free variable of such a term is needed by construction.
+        let remap = |term: &TermRef, base: usize| -> TermRef {
+            let below = needed.partition_point(|l| *l < base) as u32;
+            map_free(term, 0, &mut |r, k| {
+                let pos = base.checked_sub(1 + r as usize).and_then(|l| rank.get(&l)).copied().unwrap_or(0);
+                var(below.saturating_sub(1 + pos) + k)
+            })
+        };
+        let mut closure = remap(t, n);
+        let mut names = Vec::new();
+        for &l in needed.iter().rev() {
+            let e = &entries[l];
+            let ty = remap(&e.ty, l);
+            closure = match &e.def {
+                Def::Defined(v) => mk(Term::Let {
+                    mult: Mult::Ghost,
+                    name: e.name.clone(),
+                    ty: Some(ty),
+                    val: remap(v, l),
+                    body: closure,
+                    span: Span::NONE,
+                }),
+                Def::Abstract => {
+                    names.push(e.name.clone());
+                    mk(Term::Lam { mult: Mult::Ghost, name: e.name.clone(), dom: ty, body: closure, span: Span::NONE })
+                }
+            };
+        }
+        names.reverse();
+        let memo_key = key(&closure);
+        if let Some(nf) = self.nf_memo.get(&memo_key) {
+            return Ok(Nf { term: nf.term.clone(), names });
+        }
+        let nf = self.env.normalize(&closure);
+        if Rc::ptr_eq(&nf, &closure) {
+            return Err(err(E_NOT_RUNTIME_TYPE, span, "cannot normalise this type for code generation")
+                .note(format!("type: {}", pretty(t, &entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()))));
+        }
+        let mut body = nf;
+        for _ in 0..names.len() {
+            let inner = match &*body {
+                Term::Lam { body, .. } => body.clone(),
+                _ => return Err(internal(span, "normal form lost a binder")),
+            };
+            body = inner;
+        }
+        let out = Nf { term: body, names };
+        self.nf_memo.insert(memo_key, out.clone());
+        Ok(out)
+    }
+
+    /// The runtime type of a normal-form type. `what` describes the value for messages.
+    fn classify(&mut self, nf: &Nf, span: Span, what: &str) -> LResult<Rt> {
+        let t = &nf.term;
+        match &**t {
+            Term::Eq { .. } => return Ok(None),
+            Term::Type { .. } | Term::Own { .. } => {
+                return Err(err(E_TYPE_VALUE, span, format!("{what} has a universe type and cannot exist at run time"))
+                    .note(format!("type: {}", nf.show())))
+            }
+            Term::Pi { .. } => {
+                return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; functions are not values at run time"))
+                    .note(format!("type: {}", nf.show())))
+            }
+            _ => {}
+        }
+        let (head, args) = spine(t);
+        if let Term::Global { name, .. } = &**head {
+            match (&**name, args.len()) {
+                (I64, 0) => return Ok(Some(Ty::I64)),
+                (BOOL, 0) => return Ok(Some(Ty::Bool)),
+                (UNIT, 0) => return Ok(Some(Ty::Unit)),
+                (STR, 0) => return Ok(Some(Ty::I64)),
+                (ARRAY, 2) => {
+                    let elem = Nf { term: args[0].clone(), names: nf.names.clone() };
+                    self.elem_rt(&elem, span)?;
+                    return Ok(Some(Ty::I64));
+                }
+                (BYTES, 1) => return Ok(Some(Ty::I64)),
+                _ => {}
+            }
+            if let Some(Decl::Data(d)) = self.env.decl(name) {
+                if d.name == *name && d.params.len() == args.len() {
+                    let d = d.clone();
+                    let args: Vec<TermRef> = args.into_iter().cloned().collect();
+                    return self.data_instance(&d, &args, nf, span).map(|t| Some(Ty::Data(t)));
+                }
+            }
+        }
+        Err(err(
+            E_NOT_RUNTIME_TYPE,
+            span,
+            format!("{what} has a type that does not normalise to i64, Bool, Unit, Str, Array, Bytes or a closed data type"),
+        )
+        .note(format!("type: {}", nf.show())))
+    }
+
+    /// The representation of an array's elements, from the normal form of `T`.
+    fn elem_rt(&mut self, elem: &Nf, span: Span) -> LResult<Rt> {
+        if !is_closed(&elem.term) {
+            return Err(err(
+                E_OPEN_TYPE_ARG,
+                span,
+                "the element type of an array must be closed at run time (no polymorphism at run time)",
+            )
+            .note(format!("element type: {}", elem.show())));
+        }
+        self.classify(elem, span, "an array element")
+    }
+
+    fn rt_of(&mut self, entries: &[Entry], ty: &TermRef, span: Span, what: &str) -> LResult<Rt> {
+        let nf = self.normalize_in(entries, ty, span)?;
+        self.classify(&nf, span, what)
+    }
+
+    // ----- Data types -----
+
+    /// Which parameters of `d` are type parameters (universe or function typed).
+    fn layout_params(&mut self, d: &DataDecl) -> LResult<Vec<bool>> {
+        if let Some(v) = self.layout_params.get(&d.name) {
+            return Ok(v.clone());
+        }
+        let mut entries = Vec::new();
+        let mut out = Vec::new();
+        for p in &d.params {
+            let nf = self.normalize_in(&entries, &p.ty, p.span)?;
+            if is_own_kind(&nf.term) {
+                return Err(linear_poly(&d.name, &p.name, if p.span == Span::NONE { d.span } else { p.span }));
+            }
+            out.push(is_layout_type(&nf.term));
+            entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
+        }
+        self.layout_params.insert(d.name.clone(), out.clone());
+        Ok(out)
+    }
+
+    fn data_instance(&mut self, d: &DataDecl, args: &[TermRef], at: &Nf, span: Span) -> LResult<TypeId> {
+        let shown = || format!("type: {}", at.show());
+        if d.ctors.is_empty() {
+            return Err(err(E_EMPTY_TYPE, span, format!("`{}` has no constructors, so no value of it can exist at run time", d.name))
+                .note(shown()));
+        }
+        // In a linear type, a field whose type is the type itself (applied to its own
+        // parameters, as positivity requires) is boxed.
+        let is_boxed = |f: &vow_core::Param| {
+            d.sort == Sort::Own
+                && f.mult != Mult::Ghost
+                && matches!(&**spine(&f.ty).0, Term::Global { name, .. } if *name == d.name)
+        };
+        for c in &d.ctors {
+            for f in &c.fields {
+                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) {
+                    return Err(err(
+                        E_RECURSIVE_DATA,
+                        span,
+                        format!("`{}` is recursive (field `{}` of `{}.{}`); only linear (`: Own`) recursive data types exist at run time", d.name, f.name, d.name, c.name),
+                    )
+                    .note(shown()));
+                }
+            }
+        }
+        let layout = self.layout_params(d)?;
+        let mut key = d.name.to_string();
+        let mut shown_args = Vec::new();
+        for (a, is_type) in args.iter().zip(&layout) {
+            if *is_type {
+                if !is_closed(a) {
+                    return Err(err(
+                        E_OPEN_TYPE_ARG,
+                        span,
+                        format!("the type arguments of `{}` must be closed at run time (no polymorphism at run time)", d.name),
+                    )
+                    .note(shown()));
+                }
+                key.push('|');
+                key.push_str(&self::term::key(a));
+                shown_args.push(pretty(a, &[]));
+            }
+        }
+        if let Some(t) = self.type_by_args.get(&key) {
+            return Ok(*t);
+        }
+        if key.len() > MAX_KEY_LEN || self.type_by_args.len() >= MAX_INSTANCES * 10 {
+            return Err(err(E_TOO_MANY_INSTANCES, span, format!("too many or too large instances of `{}`", d.name))
+                .note(format!("limit: type arguments of at most {MAX_KEY_LEN} characters")));
+        }
+        let mut base = Vec::new();
+        for ((p, a), is_type) in d.params.iter().zip(args).zip(&layout) {
+            let def = if *is_type { Def::Defined(a.clone()) } else { Def::Abstract };
+            base.push(Entry::new(&p.name, &p.ty, def, Slot::Erased));
+        }
+        let mut fields = Vec::new();
+        let mut boxed = Vec::new();
+        let mut ctor_defs = Vec::new();
+        for c in &d.ctors {
+            let mut entries = base.clone();
+            let mut rts = Vec::new();
+            let mut bx = Vec::new();
+            for f in &c.fields {
+                let b = is_boxed(f);
+                let rt = if f.mult == Mult::Ghost {
+                    None
+                } else if b {
+                    Some(Ty::I64)
+                } else {
+                    let what = format!("field `{}` of `{}.{}`", f.name, d.name, c.name);
+                    let fspan = if f.span == Span::NONE { span } else { f.span };
+                    self.rt_of(&entries, &f.ty, fspan, &what)
+                        .map_err(|e| e.note(format!("in the data type {}", at.show())))?
+                };
+                rts.push(rt);
+                bx.push(b);
+                entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
+            }
+            let runtime: Vec<Ty> = rts.iter().flatten().copied().collect();
+            ctor_defs.push(CtorDef { name: c.name.to_string(), fields: runtime });
+            fields.push(rts);
+            boxed.push(bx);
+        }
+        let name = if shown_args.is_empty() { d.name.to_string() } else { format!("{}({})", d.name, shown_args.join(", ")) };
+        // Boxed fields are `I64` in the layout key, so the key also records which fields
+        // are boxed: a boxed field and an `i64` field are different layouts.
+        let lkey_name = if boxed.iter().flatten().any(|b| *b) { format!("{}#boxed", d.name) } else { d.name.to_string() };
+        let lkey = (lkey_name, fields.clone());
+        let id = match self.type_by_layout.get(&lkey) {
+            Some(t) => *t,
+            None => {
+                let id = TypeId(u32::try_from(self.types.len()).unwrap_or(u32::MAX));
+                self.types.push(TypeDef { name, ctors: ctor_defs });
+                self.insts.push(Rc::new(DataInst {
+                    fields,
+                    boxed,
+                    ctor_names: d.ctors.iter().map(|c| c.name.clone()).collect(),
+                    data: d.name.clone(),
+                }));
+                self.type_by_layout.insert(lkey, id);
+                id
+            }
+        };
+        self.type_by_args.insert(key, id);
+        Ok(id)
+    }
+
+    // ----- Functions -----
+
+    /// The instance of `f` called with `args` (terms in `caller`'s context).
+    fn func_instance(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], span: Span) -> LResult<FuncId> {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut key = f.name.to_string();
+        let mut shown = Vec::new();
+        let mut kinds = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let pspan = if p.span == Span::NONE { f.span } else { p.span };
+            let nf = self.normalize_in(&entries, &p.ty, pspan)?;
+            if is_own_kind(&nf.term) {
+                return Err(linear_poly(&f.name, &p.name, pspan));
+            }
+            let layout = is_layout_type(&nf.term);
+            if p.mult == Mult::Ghost && layout {
+                let Some(arg) = args.get(i) else {
+                    return Err(internal(span, "missing type argument"));
+                };
+                let a = self.normalize_in(&caller.entries, arg, span)?;
+                if !is_closed(&a.term) {
+                    return Err(err(
+                        E_OPEN_TYPE_ARG,
+                        caller.span_or(arg.span()),
+                        format!("the type argument `{}` of `{}` must be closed at run time (no polymorphism at run time)", p.name, f.name),
+                    )
+                    .note(format!("argument: {}", a.show())));
+                }
+                key.push('|');
+                key.push_str(&self::term::key(&a.term));
+                shown.push(pretty(&a.term, &[]));
+                entries.push(Entry::new(&p.name, &p.ty, Def::Defined(a.term), Slot::Erased));
+                kinds.push(None);
+            } else {
+                let mut e = Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased);
+                e.lin = p.mult == Mult::Linear;
+                entries.push(e);
+                kinds.push(Some((p.mult, pspan)));
+            }
+        }
+        if let Some(id) = self.func_by_key.get(&key) {
+            return Ok(*id);
+        }
+        let count = self.instances_of.entry(f.name.clone()).or_insert(0);
+        *count += 1;
+        if *count > MAX_INSTANCES || key.len() > MAX_KEY_LEN {
+            return Err(err(
+                E_TOO_MANY_INSTANCES,
+                span,
+                format!("`{}` needs too many instances or too large type arguments; polymorphic recursion is not supported at run time", f.name),
+            )
+            .note(format!("limit: {MAX_INSTANCES} instances per function, type arguments of at most {MAX_KEY_LEN} characters")));
+        }
+        // Parameter types, in the instantiated context.
+        let mut params = Vec::new();
+        let mut locals = Vec::new();
+        for (i, k) in kinds.into_iter().enumerate() {
+            let rt = match k {
+                None | Some((Mult::Ghost, _)) => None,
+                Some((Mult::Many | Mult::Linear | Mult::Ref, pspan)) => {
+                    let p = &f.params[i];
+                    let what = format!("parameter `{}` of `{}`", p.name, f.name);
+                    self.rt_of(&entries[..i], &p.ty, pspan, &what)?
+                }
+            };
+            if let Some(ty) = rt {
+                entries[i].slot = Slot::Local(LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX)));
+                locals.push(ty);
+            }
+            params.push(rt);
+        }
+        let ret = self.rt_of(&entries, &f.ret, f.ret.span().to(f.span), &format!("the result of `{}`", f.name))?;
+        let name = if shown.is_empty() { f.name.to_string() } else { format!("{}({})", f.name, shown.join(", ")) };
+        let id = self.fns.reserve();
+        self.sigs.insert(id, Rc::new(Sig { decl: f.clone(), entries, params, locals, ret, name }));
+        self.func_by_key.insert(key, id);
+        self.queue.push_back(id);
+        Ok(id)
+    }
+
+    fn lower_func(&mut self, id: FuncId) -> LResult<()> {
+        let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
+        let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.decl.span, sig.name.clone());
+        let body = self.lower(&mut cx, &sig.decl.body, sig.ret)?;
+        let nparams = u32::try_from(sig.params.iter().flatten().count()).unwrap_or(u32::MAX);
+        self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });
+        Ok(())
+    }
+
+    // ----- Expressions -----
+
+    /// Lowers `t`, whose type has the runtime representation `want`. A term of an erased
+    /// type (`want` is `None`) becomes `Unit`, or, when it may have an effect, an expression
+    /// of type `Unit` that performs it.
+    fn lower(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        if want.is_none() && !self.has_effect(cx, t) {
+            return Ok(Expr::Unit);
+        }
+        let span = cx.span_or(t.span());
+        match &**t {
+            Term::Var { idx, .. } => {
+                let l = cx.entries.len().checked_sub(1 + *idx as usize).ok_or_else(|| internal(span, "unbound variable"))?;
+                match cx.entries[l].slot {
+                    Slot::Local(id) => Ok(Expr::Local(id)),
+                    Slot::Erased => Err(internal(span, format!("erased variable `{}` used at run time", cx.entries[l].name))),
+                }
+            }
+            Term::Int { value, .. } => Ok(Expr::Int(*value)),
+            Term::Str { bytes, .. } => Ok(self.lower_str(cx, bytes)),
+            Term::Let { .. } => self.lower_let(cx, t, want),
+            Term::Match { .. } => self.lower_match(cx, t, want),
+            Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want),
+            Term::Loop { .. } => self.lower_loop(cx, t, want),
+            Term::Continue { args, .. } => {
+                let lp = cx.cur_loop.clone().ok_or_else(|| internal(span, "`continue` outside a loop"))?;
+                if args.len() != lp.vars.len() {
+                    return Err(internal(span, "`continue` with the wrong number of arguments"));
+                }
+                let args: Vec<(&TermRef, ArgPos)> = args.iter().zip(&lp.vars).map(|(a, v)| (a, loop_pos(*v))).collect();
+                self.with_args(cx, &args, false, |_, _, mut out| {
+                    out.extend(lp.captured.iter().map(|l| Expr::Local(*l)));
+                    Ok(Expr::Call { func: lp.func, args: out })
+                })
+            }
+            Term::Break { value, .. } => {
+                if cx.cur_loop.is_none() {
+                    return Err(internal(span, "`break` outside a loop"));
+                }
+                self.lower(cx, value, want)
+            }
+            Term::EqElim { ty, lhs, motive, base, .. } => {
+                let refl = mk(Term::Refl { ty: ty.clone(), val: lhs.clone(), span: Span::NONE });
+                let base_ty = app(app(motive.clone(), lhs.clone()), refl);
+                let base_rt = self.rt_of(&cx.entries, &base_ty, span, "the base of this Eq.elim")?;
+                if base_rt != want {
+                    return Err(err(
+                        E_ELIM_REPR,
+                        span,
+                        "this Eq.elim changes the runtime representation of its value; transport it in ghost code instead",
+                    )
+                    .note(format!("base: {}", self.rt_name(base_rt)))
+                    .note(format!("result: {}", self.rt_name(want))));
+                }
+                self.lower(cx, base, want)
+            }
+            Term::Lam { .. } => Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
+                .note(format!("term: {}", pretty(t, &cx.names())))),
+            Term::Hole { .. } => Err(internal(span, "a hole reached lowering")),
+            Term::Auto { .. } => Err(internal(span, "`auto` (a proof) used as a runtime value")),
+            Term::Type { .. } | Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } | Term::Own { .. } => {
+                Err(err(E_TYPE_VALUE, span, "a type or proof cannot be a runtime value here")
+                    .note(format!("term: {}", pretty(t, &cx.names()))))
+            }
+        }
+    }
+
+    fn rt_name(&self, rt: Rt) -> String {
+        match rt {
+            None => "erased (a proof)".into(),
+            Some(Ty::I64) => "i64 (or a pointer)".into(),
+            Some(Ty::Bool) => "Bool".into(),
+            Some(Ty::Unit) => "Unit".into(),
+            Some(Ty::Data(t)) => self.types.get(t.0 as usize).map_or_else(|| "?".into(), |d| d.name.clone()),
+        }
+    }
+
+    /// A string literal: a new string holding `bytes`.
+    fn lower_str(&mut self, cx: &mut Cx, bytes: &[u8]) -> Expr {
+        if bytes.is_empty() {
+            return rt::int(rt::EMPTY_STR);
+        }
+        let s = cx.fresh(Ty::I64);
+        self.fns.str_literal(bytes, s, |e, then| cx.seq(e, then))
+    }
+
+    fn lower_let(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        let Term::Let { mult, name, ty, val, body, span } = &**t else { return Err(internal(t.span(), "not a let")) };
+        let span = cx.span_or(*span);
+        let ty = ty.clone().ok_or_else(|| internal(span, "let without an elaborated type"))?;
+        let opaque = self.mentions_proc(val);
+        let def = if opaque { Def::Abstract } else { Def::Defined(val.clone()) };
+        if *mult == Mult::Ghost {
+            cx.entries.push(Entry::new(name, &ty, def, Slot::Erased));
+            let r = self.lower(cx, body, want);
+            cx.entries.pop();
+            return r;
+        }
+        let vspan = cx.span_or(val.span());
+        let rt = match self.rt_of(&cx.entries, &ty, vspan, &format!("`{name}`")) {
+            Ok(rt) => rt,
+            Err(e) if e.code == E_FUNCTION_VALUE => return Err(self.function_value_error(cx, val, e)),
+            Err(e) => return Err(e),
+        };
+        let lin = *mult == Mult::Linear;
+        if rt.is_none() && !self.has_effect(cx, val) {
+            cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
+            let r = self.lower(cx, body, want);
+            cx.entries.pop();
+            return r;
+        }
+        let v = self.lower(cx, val, rt)?;
+        let local = cx.fresh(ir(rt));
+        let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
+        cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, slot) });
+        let r = self.lower(cx, body, want);
+        cx.entries.pop();
+        Ok(Expr::Let { local, val: Box::new(v), body: Box::new(r?) })
+    }
+
+    /// A better diagnostic for a function-typed let value: a partial application or a
+    /// lambda.
+    fn function_value_error(&self, cx: &Cx, val: &TermRef, e: Diag) -> Diag {
+        let (head, args) = spine(val);
+        if let Term::Global { name, .. } = &**head {
+            if let Some(arity) = self.arity(name) {
+                if args.len() < arity {
+                    return err(
+                        E_PARTIAL_APP,
+                        cx.span_or(val.span()),
+                        format!("`{name}` takes {arity} arguments but is given {} here; partial application is not allowed at run time", args.len()),
+                    )
+                    .note(format!("term: {}", pretty(val, &cx.names())));
+                }
+            }
+        }
+        e
+    }
+
+    fn arity(&self, name: &str) -> Option<usize> {
+        if let Some((_, n)) = prim(name) {
+            return Some(n);
+        }
+        match self.env.decl(name)? {
+            Decl::Fn(f) => Some(f.params.len()),
+            Decl::Extern(e) => Some(e.params.len()),
+            Decl::Data(d) if *d.name != *name => {
+                let bare = name.rsplit('.').next().unwrap_or(name);
+                d.ctors.iter().find(|c| &*c.name == bare).map(|c| d.params.len() + c.fields.len())
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        let span = cx.span_or(t.span());
+        let (head, args) = spine(t);
+        let name = match &**head {
+            Term::Global { name, .. } => name.clone(),
+            Term::Lam { .. } => {
+                return Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
+                    .note(format!("term: {}", pretty(t, &cx.names()))))
+            }
+            _ => {
+                return Err(err(E_FUNCTION_VALUE, span, "only global functions can be called at run time")
+                    .note(format!("term: {}", pretty(t, &cx.names()))))
+            }
+        };
+        let partial = |arity: usize| {
+            err(
+                E_PARTIAL_APP,
+                span,
+                format!("`{name}` takes {arity} arguments but is given {} here; calls at run time must be exactly saturated", args.len()),
+            )
+            .note(format!("term: {}", pretty(t, &cx.names())))
+        };
+        match &*name {
+            BOOL_TRUE | BOOL_FALSE | UNIT_UNIT if !args.is_empty() => return Err(partial(0)),
+            BOOL_TRUE => return Ok(Expr::Bool(true)),
+            BOOL_FALSE => return Ok(Expr::Bool(false)),
+            UNIT_UNIT => return Ok(Expr::Unit),
+            _ => {}
+        }
+        if let Some((op, arity)) = prim(&name) {
+            if args.len() != arity {
+                return Err(partial(arity));
+            }
+            let mults = prim_mults(op, arity);
+            let args: Vec<_> = args.iter().zip(mults).map(|(a, m)| (*a, ArgPos::of(m, Some(Ty::I64)))).collect();
+            return self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Prim { op, args }));
+        }
+        if self.env.is_derived(&name) {
+            // `f.unfold`: a proof, erased.
+            return Ok(Expr::Unit);
+        }
+        match self.env.decl(&name) {
+            Some(Decl::Fn(f)) => {
+                let f = f.clone();
+                if args.len() != f.params.len() {
+                    return Err(partial(f.params.len()));
+                }
+                let id = self.func_instance(&f, cx, &args, span)?;
+                let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(span, "function without a signature"))?;
+                let args: Vec<_> =
+                    args.iter().zip(&f.params).zip(&sig.params).map(|((a, p), rt)| (*a, ArgPos::of(p.mult, *rt))).collect();
+                self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))
+            }
+            Some(Decl::Extern(e)) => {
+                let e = e.clone();
+                if args.len() != e.params.len() {
+                    return Err(partial(e.params.len()));
+                }
+                match &e.link {
+                    Link::Builtin => self.lower_builtin(cx, &e, &args, span),
+                    Link::Import { .. } => self.lower_import(cx, &e, &args, want, span),
+                }
+            }
+            Some(Decl::Data(d)) if *d.name != *name => {
+                let np = d.params.len();
+                let bare = name.rsplit('.').next().unwrap_or(&name);
+                let Some(ci) = d.ctors.iter().position(|c| &*c.name == bare) else {
+                    return Err(internal(span, format!("unknown constructor `{name}`")));
+                };
+                let mults: Vec<Mult> = d.ctors[ci].fields.iter().map(|f| f.mult).collect();
+                let nfields = mults.len();
+                if args.len() != np + nfields {
+                    return Err(partial(np + nfields));
+                }
+                let Some(Ty::Data(tid)) = want else {
+                    return Err(internal(span, format!("constructor `{name}` where {want:?} is expected")));
+                };
+                let inst = self.insts[tid.0 as usize].clone();
+                if inst.data != d.name || inst.ctor_names.get(ci).map(|c| &**c) != Some(bare) {
+                    return Err(internal(span, format!("constructor `{name}` built at type {}", self.types[tid.0 as usize].name)));
+                }
+                let args: Vec<_> = args[np..]
+                    .iter()
+                    .enumerate()
+                    .map(|(j, a)| {
+                        let boxed = inst.boxed[ci][j];
+                        (*a, if boxed { ArgPos::Boxed(tid) } else { ArgPos::of(mults[j], inst.fields[ci][j]) })
+                    })
+                    .collect();
+                let ctor = u32::try_from(ci).unwrap_or(u32::MAX);
+                self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
+            }
+            Some(Decl::Axiom(_)) => Err(err(
+                E_AXIOM_AT_RUNTIME,
+                span,
+                format!("axiom `{name}` has no implementation and cannot be used at run time"),
+            )
+            .note(format!("term: {}", pretty(t, &cx.names())))),
+            Some(Decl::Data(_)) | Some(Decl::TypeConst(_)) => {
+                Err(err(E_TYPE_VALUE, span, format!("the type `{name}` cannot be a runtime value")))
+            }
+            None => Err(internal(span, format!("`{name}` has no checked declaration"))),
+        }
+    }
+
+    /// Lowers an argument list, left to right, and builds the result from the values that
+    /// are passed on. Every argument list goes through here (see the rule on effects in the
+    /// module comment). The values are bound to locals, in order, when `reuse` (`build` may
+    /// use a value more than once, or out of order) or when an erased argument has an
+    /// effect, which then happens between those of its neighbours.
+    fn with_args(
+        &mut self,
+        cx: &mut Cx,
+        args: &[(&TermRef, ArgPos)],
+        reuse: bool,
+        build: impl FnOnce(&mut Lowerer, &mut Cx, Vec<Expr>) -> LResult<Expr>,
+    ) -> LResult<Expr> {
+        let mut bind = reuse;
+        // Each value with its type and whether it is passed on.
+        let mut vals = Vec::new();
+        for (a, pos) in args {
+            match pos {
+                ArgPos::Ghost => {}
+                ArgPos::Erased => {
+                    let v = self.lower(cx, a, None)?;
+                    if v != Expr::Unit {
+                        bind = true;
+                        vals.push((v, Ty::Unit, false));
+                    }
+                }
+                ArgPos::Passed(rt) => vals.push((self.lower(cx, a, *rt)?, ir(*rt), true)),
+                ArgPos::Boxed(tid) => {
+                    let v = self.lower(cx, a, Some(Ty::Data(*tid)))?;
+                    let b = self.fns.box_fn(&self.types, *tid);
+                    vals.push((rt::call(b, vec![v]), Ty::I64, true));
+                }
+            }
+        }
+        if !bind {
+            return build(self, cx, vals.into_iter().map(|(v, _, _)| v).collect());
+        }
+        let mut passed = Vec::new();
+        let mut lets = Vec::new();
+        for (v, ty, is_passed) in vals {
+            let l = cx.fresh(ty);
+            if is_passed {
+                passed.push(Expr::Local(l));
+            }
+            lets.push((l, v));
+        }
+        let body = build(self, cx, passed)?;
+        Ok(lets.into_iter().rev().fold(body, |acc, (local, v)| Expr::Let { local, val: Box::new(v), body: Box::new(acc) }))
+    }
+
+    /// The builtins of `std/builtins.vow` (LANGUAGE.md 9.10).
+    fn lower_builtin(&mut self, cx: &mut Cx, e: &ExternDecl, args: &[&TermRef], span: Span) -> LResult<Expr> {
+        let name = &*e.name;
+        // The arities of `std/builtins.vow`; anything else is not the declaration this
+        // implementation was written for.
+        let arity = match name {
+            ARRAY_NEW => 4,
+            ARRAY_GET => 6,
+            ARRAY_SET => 7,
+            ARRAY_LEN | ARRAY_DROP => 3,
+            BYTES_NEW | BYTES_GET => 5,
+            BYTES_SET => 8,
+            BYTES_LEN | BYTES_DROP | BYTES_TO_STR => 2,
+            STR_BYTE | STR_PUSH => 4,
+            STR_CONCAT | STR_EQ => 2,
+            STR_LEN | STR_CLONE | STR_TO_BYTES | STR_FROM_I64 | STR_DROP | IO_PRINT_STR => 1,
+            _ => usize::MAX,
+        };
+        if args.len() != arity {
+            return Err(internal(span, format!("the builtin `{name}` has no implementation for this signature")));
+        }
+        // The element's representation (`None` for a proof, stored as `Unit`), for the
+        // builtins that depend on it, and the bytes it takes.
+        let elem_rt = match name {
+            ARRAY_NEW | ARRAY_GET | ARRAY_SET => {
+                let nf = self.normalize_in(&cx.entries, args[0], span)?;
+                self.elem_rt(&nf, span)?
+            }
+            _ => None,
+        };
+        let elem = ir(elem_rt);
+        let stride = rt::stride(&self.types, elem);
+        // The position of the argument that is an element, if any; every other runtime
+        // argument is an integer or a pointer.
+        let elem_at = match name {
+            ARRAY_NEW => 2,
+            ARRAY_SET => 4,
+            _ => usize::MAX,
+        };
+        let args: Vec<(&TermRef, ArgPos)> = args
+            .iter()
+            .zip(&e.params)
+            .enumerate()
+            .map(|(i, (a, p))| {
+                let rt = if i == elem_at { elem_rt } else { Some(Ty::I64) };
+                (*a, if p.mult == Mult::Ghost { ArgPos::Ghost } else { ArgPos::Passed(rt) })
+            })
+            .collect();
+        let runtime = args.iter().filter(|(_, p)| !matches!(p, ArgPos::Ghost)).count();
+        let expected = match name {
+            ARRAY_SET | BYTES_SET => 3,
+            ARRAY_NEW | ARRAY_GET | BYTES_NEW | BYTES_GET | STR_BYTE | STR_PUSH | STR_CONCAT | STR_EQ => 2,
+            _ => 1,
+        };
+        if runtime != expected {
+            return Err(internal(span, format!("the builtin `{name}` has no implementation for this signature")));
+        }
+        let at = |a: Expr, i: Expr| rt::add(rt::add(a, rt::int(8)), rt::mul(i, rt::int(stride)));
+        // Byte `i` of a string or of a byte buffer, whose blocks have one layout.
+        let byte_at = |s: Expr, i: Expr| rt::add(rt::add(s, rt::int(rt::STR_BYTES)), i);
+        // Those that build their result from memory accesses use a value more than once.
+        let reuse = matches!(name, ARRAY_GET | ARRAY_SET | BYTES_GET | BYTES_SET | STR_BYTE | IO_PRINT_STR);
+        self.with_args(cx, &args, reuse, |l, cx, v| {
+            let f = match name {
+                ARRAY_NEW => l.fns.array_new(&l.types, elem, &format!("{elem:?}")),
+                ARRAY_GET => return Ok(l.fns.load_elem(&l.types, elem, at(v[0].clone(), v[1].clone()))),
+                ARRAY_SET => {
+                    let st = l.fns.store_elem(&l.types, elem, at(v[0].clone(), v[1].clone()), v[2].clone());
+                    return Ok(cx.seq(st, v[0].clone()));
+                }
+                ARRAY_LEN | BYTES_LEN | STR_LEN => return Ok(rt::prim(PrimOp::Load64, v)),
+                BYTES_GET | STR_BYTE => return Ok(rt::load8(byte_at(v[0].clone(), v[1].clone()))),
+                BYTES_SET => {
+                    let st = rt::store8(byte_at(v[0].clone(), v[1].clone()), v[2].clone());
+                    return Ok(cx.seq(st, v[0].clone()));
+                }
+                // The owner changes the type it sees the block at; the block is the same.
+                BYTES_TO_STR | STR_TO_BYTES => return v.into_iter().next().ok_or_else(|| internal(span, "no argument")),
+                IO_PRINT_STR => {
+                    let bytes = rt::add(v[0].clone(), rt::int(rt::STR_BYTES));
+                    return Ok(rt::prim(PrimOp::PrintBytes, vec![bytes, rt::load(v[0].clone())]));
+                }
+                BYTES_NEW => l.fns.bytes_new(),
+                ARRAY_DROP => l.fns.free(),
+                BYTES_DROP | STR_DROP => l.fns.str_drop(),
+                STR_PUSH => l.fns.str_push(),
+                STR_CONCAT => l.fns.str_concat(),
+                STR_EQ => l.fns.str_eq(),
+                STR_CLONE => l.fns.str_clone(),
+                STR_FROM_I64 => l.fns.str_from_i64(),
+                _ => return Err(internal(span, format!("the builtin `{name}` has no implementation in this compiler"))),
+            };
+            Ok(rt::call(f, v))
+        })
+    }
+
+    /// A call of an `extern proc`: a host import.
+    fn lower_import(&mut self, cx: &mut Cx, e: &ExternDecl, args: &[&TermRef], want: Rt, span: Span) -> LResult<Expr> {
+        let (id, params) = self.import_for(e)?;
+        // A host function has no ghost or erased parameters.
+        let runtime: Vec<(&TermRef, ArgPos)> = args
+            .iter()
+            .zip(&params)
+            .map(|(a, p)| (*a, ArgPos::Passed(Some(if let HostParam::Scalar(t) = p { *t } else { Ty::I64 }))))
+            .collect();
+        let ret = self.imports[id.0 as usize].ret;
+        if ir(want) != ret {
+            return Err(internal(span, "extern result representation mismatch"));
+        }
+        self.with_args(cx, &runtime, true, |_, _, v| {
+            let mut out = Vec::new();
+            for (x, p) in v.into_iter().zip(&params) {
+                match p {
+                    HostParam::Scalar(_) => out.push(x),
+                    HostParam::RefStr => {
+                        out.push(rt::add(x.clone(), rt::int(rt::STR_BYTES)));
+                        out.push(rt::load(x));
+                    }
+                }
+            }
+            Ok(Expr::CallImport { import: id, args: out })
+        })
+    }
+
+    /// A loop becomes a function whose parameters are the runtime loop variables and then
+    /// the enclosing runtime variables that its body mentions; `continue` calls it in
+    /// tail position and `break` returns.
+    fn lower_loop(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        let Term::Loop { vars, ret, body, span } = &**t else { return Err(internal(t.span(), "not a loop")) };
+        let span = cx.span_or(*span);
+        let ret_rt = self.rt_of(&cx.entries, ret, span, "the result of this loop")?;
+        if ret_rt != want {
+            return Err(internal(span, "loop result representation mismatch"));
+        }
+        // The variables' representations, each type in scope of the earlier variables.
+        let mut entries = cx.entries.clone();
+        let mut var_info = Vec::new();
+        for v in vars {
+            let vspan = cx.span_or(v.span);
+            let runtime = v.mult != Mult::Ghost;
+            let rt = if runtime { self.rt_of(&entries, &v.ty, vspan, &format!("loop variable `{}`", v.name))? } else { None };
+            var_info.push((runtime, rt));
+            entries.push(Entry::new(&v.name, &v.ty, Def::Abstract, Slot::Erased));
+        }
+        // The initial values, in the scope outside the loop, left to right.
+        let inits: Vec<(&TermRef, ArgPos)> = vars.iter().zip(&var_info).map(|(v, i)| (&v.init, loop_pos(*i))).collect();
+        self.with_args(cx, &inits, false, |l, cx, inits| l.loop_function(cx, vars, body, var_info, ret_rt, span, inits))
+    }
+
+    /// The function of a loop whose variables have the representations `var_info`, and the
+    /// call that starts it with the values `inits`.
+    #[allow(clippy::too_many_arguments)]
+    fn loop_function(
+        &mut self,
+        cx: &mut Cx,
+        vars: &[vow_core::LoopVar],
+        body: &TermRef,
+        var_info: Vec<(bool, Rt)>,
+        ret_rt: Rt,
+        span: Span,
+        mut inits: Vec<Expr>,
+    ) -> LResult<Expr> {
+        // The enclosing runtime variables the body mentions, outermost first.
+        let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
+        let mut levels = BTreeSet::new();
+        free_vars(body, n, &mut |i| {
+            if let Some(l) = cx.entries.len().checked_sub(1 + i as usize) {
+                if matches!(cx.entries[l].slot, Slot::Local(_)) {
+                    levels.insert(l);
+                }
+            }
+        });
+        let id = self.fns.reserve();
+        cx.loops += 1;
+        let name = format!("{}.loop{}", cx.name, cx.loops);
+        let mut locals: Vec<Ty> = var_info.iter().filter(|(r, _)| *r).map(|(_, rt)| ir(*rt)).collect();
+        let mut inner_entries: Vec<Entry> =
+            cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
+        let mut captured_outer = Vec::new();
+        let mut captured_inner = Vec::new();
+        for l in &levels {
+            if let Slot::Local(outer) = cx.entries[*l].slot {
+                let inner = LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX));
+                locals.push(cx.locals[outer.0 as usize]);
+                inner_entries[*l].slot = Slot::Local(inner);
+                captured_outer.push(outer);
+                captured_inner.push(inner);
+            }
+        }
+        let mut next = 0u32;
+        for (v, (runtime, rt)) in vars.iter().zip(&var_info) {
+            let slot = if *runtime {
+                next += 1;
+                if rt.is_some() {
+                    Slot::Local(LocalId(next - 1))
+                } else {
+                    Slot::Erased
+                }
+            } else {
+                Slot::Erased
+            };
+            inner_entries.push(Entry { lin: v.mult == Mult::Linear, ..Entry::new(&v.name, &v.ty, Def::Abstract, slot) });
+        }
+        let nparams = u32::try_from(locals.len()).unwrap_or(u32::MAX);
+        let mut inner = Cx::new(inner_entries, locals, span, name.clone());
+        inner.cur_loop = Some(Rc::new(LoopCx { func: id, vars: var_info, captured: captured_inner }));
+        let lowered = self.lower(&mut inner, body, ret_rt)?;
+        self.fns.define(id, Func { name, params: nparams, locals: inner.locals, ret: ir(ret_rt), body: lowered });
+        inits.extend(captured_outer.into_iter().map(Expr::Local));
+        Ok(Expr::Call { func: id, args: inits })
+    }
+
+    fn lower_match(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        let Term::Match { scrut, scrut_ty, eq_name, arms, span, .. } = &**t else {
+            return Err(internal(t.span(), "not a match"));
+        };
+        let span = cx.span_or(*span);
+        let st = scrut_ty.clone().ok_or_else(|| internal(span, "match without an elaborated scrutinee type"))?;
+        let srt = self.rt_of(&cx.entries, &st, cx.span_or(scrut.span()), "the scrutinee")?;
+        let result = ir(want);
+        let (head, st_args) = spine(&st);
+        let data_name = match &**head {
+            Term::Global { name, .. } => name.clone(),
+            _ => return Err(internal(span, "scrutinee type is not a data type")),
+        };
+        let st_args: Vec<TermRef> = st_args.into_iter().cloned().collect();
+        let s = self.lower(cx, scrut, srt)?;
+        let find = |c: &str| arms.iter().find(|a| &*a.ctor == c).ok_or_else(|| internal(span, format!("no arm for `{c}`")));
+        match srt {
+            Some(Ty::Bool) => {
+                let mut branches = Vec::new();
+                for c in ["true", "false"] {
+                    let arm = find(c)?;
+                    let n = self.push_eq(cx, eq_name, &st, scrut, global(if c == "true" { BOOL_TRUE } else { BOOL_FALSE }));
+                    let r = self.lower(cx, &arm.body, want);
+                    cx.entries.truncate(cx.entries.len() - n);
+                    branches.push(r?);
+                }
+                let els = branches.pop().unwrap_or(Expr::Unit);
+                let then = branches.pop().unwrap_or(Expr::Unit);
+                Ok(Expr::If { cond: Box::new(s), then: Box::new(then), els: Box::new(els), result })
+            }
+            Some(Ty::Unit) => {
+                let arm = find("unit")?;
+                let local = cx.fresh(Ty::Unit);
+                let n = self.push_eq(cx, eq_name, &st, scrut, global(UNIT_UNIT));
+                let r = self.lower(cx, &arm.body, want);
+                cx.entries.truncate(cx.entries.len() - n);
+                Ok(Expr::Let { local, val: Box::new(s), body: Box::new(r?) })
+            }
+            Some(Ty::Data(tid)) => {
+                let Some(Decl::Data(d)) = self.env.decl(&data_name) else {
+                    return Err(internal(span, "scrutinee type has no declaration"));
+                };
+                let d = d.clone();
+                let inst = self.insts[tid.0 as usize].clone();
+                let mut out = Vec::new();
+                for (ci, c) in d.ctors.iter().enumerate() {
+                    let arm = find(&c.name)?;
+                    let base = cx.entries.len();
+                    let mut binders = Vec::new();
+                    // Boxed fields: (pointer local, value local, whether the match owns it).
+                    let mut unbox = Vec::new();
+                    for (j, (f, x)) in c.fields.iter().zip(&arm.binders).enumerate() {
+                        let fty = subst_params(&f.ty, &st_args, j as u32);
+                        let mult = arm.mults.get(j).copied().unwrap_or(f.mult);
+                        let slot = match inst.fields[ci][j] {
+                            Some(ty) => {
+                                let id = cx.fresh(ty);
+                                binders.push(id);
+                                if inst.boxed[ci][j] {
+                                    let v = cx.fresh(Ty::Data(tid));
+                                    unbox.push((id, v, mult != Mult::Ref));
+                                    Slot::Local(v)
+                                } else {
+                                    Slot::Local(id)
+                                }
+                            }
+                            None => Slot::Erased,
+                        };
+                        cx.entries.push(Entry { lin: mult == Mult::Linear, ..Entry::new(x, &fty, Def::Abstract, slot) });
+                    }
+                    let nf = c.fields.len() as u32;
+                    let shifted: Vec<TermRef> = st_args.iter().map(|a| shift(a, nf)).collect();
+                    let ctor = (0..nf).fold(
+                        shifted.into_iter().fold(global(&format!("{}.{}", d.name, c.name)), app),
+                        |acc, j| app(acc, var(nf - 1 - j)),
+                    );
+                    self.push_eq(cx, eq_name, &shift(&st, nf), &shift(scrut, nf), ctor);
+                    let r = self.lower(cx, &arm.body, want);
+                    cx.entries.truncate(base);
+                    let mut body = r?;
+                    // A consuming match takes the value out of its block and frees the
+                    // block; a borrowing one only reads it.
+                    for (ptr, v, owned) in unbox.into_iter().rev() {
+                        let f = if owned { self.fns.unbox_fn(&self.types, tid) } else { self.fns.peek_fn(&self.types, tid) };
+                        body = Expr::Let { local: v, val: Box::new(rt::call(f, vec![Expr::Local(ptr)])), body: Box::new(body) };
+                    }
+                    out.push(MatchArm { binders, body });
+                }
+                Ok(Expr::Match { scrut: Box::new(s), ty: tid, arms: out, result })
+            }
+            _ => Err(internal(span, "match on a value that is not of a data type")),
+        }
+    }
+
+    /// Pushes the ghost equation binder of `match ... with h`, if any. Returns how many
+    /// entries were pushed.
+    fn push_eq(&self, cx: &mut Cx, eq: &Option<Name>, st: &TermRef, scrut: &TermRef, ctor: TermRef) -> usize {
+        match eq {
+            Some(h) => {
+                let ty = mk(Term::Eq { ty: st.clone(), lhs: scrut.clone(), rhs: ctor, span: Span::NONE });
+                cx.entries.push(Entry::new(h, &ty, Def::Abstract, Slot::Erased));
+                1
+            }
+            None => 0,
+        }
+    }
+}
+
+/// The position of a loop variable's values: whether it is a runtime variable, and its
+/// representation. The loop's function takes one parameter per runtime variable.
+fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
+    if runtime {
+        ArgPos::Passed(rt)
+    } else {
+        ArgPos::Ghost
+    }
+}
+
+fn linear_poly(owner: &str, param: &str, span: Span) -> Diag {
+    err(
+        E_LINEAR_POLY,
+        span,
+        format!("`{owner}` has a parameter `{param}` that ranges over linear types; there is no polymorphism over linear types at run time"),
+    )
+    .note("declare a version for each linear type instead (LANGUAGE.md 9.4)")
+}
+
+/// Whether a normal-form parameter type makes the parameter a type parameter.
+fn is_layout_type(t: &Term) -> bool {
+    matches!(t, Term::Type { .. } | Term::Pi { .. })
+}
+
+fn mentions_global(t: &Term, name: &str) -> bool {
+    let mut found = false;
+    walk_globals(t, &mut |n| found |= n == name);
+    found
+}
+
+fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
+    match t {
+        Term::Global { name, .. } => f(name),
+        Term::Var { .. }
+        | Term::Type { .. }
+        | Term::Int { .. }
+        | Term::Hole { .. }
+        | Term::Own { .. }
+        | Term::Str { .. }
+        | Term::Auto { .. } => {}
+        Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
+            walk_globals(dom, f);
+            walk_globals(body, f);
+        }
+        Term::Loop { vars, ret, body, .. } => {
+            f(LOOP_MARK);
+            for v in vars {
+                walk_globals(&v.ty, f);
+                walk_globals(&v.init, f);
+            }
+            walk_globals(ret, f);
+            walk_globals(body, f);
+        }
+        Term::Continue { args, .. } => {
+            f(LOOP_MARK);
+            for a in args {
+                walk_globals(a, f);
+            }
+        }
+        Term::Break { value, .. } => {
+            f(LOOP_MARK);
+            walk_globals(value, f)
+        }
+        Term::App { fun, arg, .. } => {
+            walk_globals(fun, f);
+            walk_globals(arg, f);
+        }
+        Term::Let { ty, val, body, .. } => {
+            if let Some(ty) = ty {
+                walk_globals(ty, f);
+            }
+            walk_globals(val, f);
+            walk_globals(body, f);
+        }
+        Term::Eq { ty, lhs, rhs, .. } => {
+            for p in [ty, lhs, rhs] {
+                walk_globals(p, f);
+            }
+        }
+        Term::Refl { ty, val, .. } => {
+            walk_globals(ty, f);
+            walk_globals(val, f);
+        }
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+            for p in [ty, lhs, rhs, motive, proof, base] {
+                walk_globals(p, f);
+            }
+        }
+        Term::Match { scrut, scrut_ty, motive, arms, .. } => {
+            walk_globals(scrut, f);
+            if let Some(st) = scrut_ty {
+                walk_globals(st, f);
+            }
+            if let Some(m) = motive {
+                walk_globals(&m.body, f);
+            }
+            for a in arms {
+                walk_globals(&a.body, f);
+            }
+        }
+    }
+}
+
+/// Lowering recurses once per nested term; the kernel allows terms thousands deep. Runs
+/// `f` with a big stack: directly on a big-stack thread (`vow_core::stack`, shared with
+/// the kernel so its calls made from here do not spawn again), otherwise on a new one
+/// while the caller waits.
+fn on_big_stack<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: the closures passed here read an `Env` and build IR (`Rc` data only); they
+    // touch no thread-local state and hold no locks.
+    unsafe { vow_core::stack::on_big_stack(f) }
+}

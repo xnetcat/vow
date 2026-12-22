@@ -1,0 +1,399 @@
+//! Printing core terms in the surface syntax of LANGUAGE.md section 3.
+
+use std::collections::{HashMap, HashSet};
+
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB};
+use vow_core::{Mult, Name, Term};
+
+use crate::term_util::{has_var, spine};
+
+const TOP: u8 = 0; // any expression: arrows, lambdas
+const BIN: u8 = 1; // an operator chain, the left of an arrow
+const UN: u8 = 2; // an operand of an operator
+const POST: u8 = 3; // the head of a call
+
+/// Prints `term` in surface syntax. `names` are the names of the variables in scope,
+/// outermost first. Binders that would shadow a name in scope are renamed.
+pub fn pretty(term: &Term, names: &[Name]) -> String {
+    crate::stack::on_big_stack(|| render(term, names))
+}
+
+/// `pretty` on the current thread, for use inside the kernel.
+pub(crate) fn render(term: &Term, names: &[Name]) -> String {
+    let mut scope = unique_names(names);
+    render_in(term, &mut scope)
+}
+
+/// Prints `term` in a scope whose names are already distinct (a prefix of
+/// [`unique_names`]). The scope is returned unchanged, so a caller printing one term per
+/// context entry can extend it as it goes instead of rebuilding it each time.
+pub(crate) fn render_in(term: &Term, scope: &mut Vec<String>) -> String {
+    let mut out = String::new();
+    pp(term, scope, TOP, &mut out);
+    out
+}
+
+/// The context names made distinct, left to right, so every variable is printable. A
+/// name that is already taken gets the smallest unused numeric suffix, exactly as
+/// [`fresh`] chooses; each result depends only on the names before it. Linear in the
+/// number of names: a taken suffix stays taken, so the search for a base name's next
+/// suffix resumes where the last one stopped.
+pub(crate) fn unique_names(names: &[Name]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(names.len());
+    let mut taken: HashSet<String> = HashSet::with_capacity(names.len());
+    let mut next_suffix: HashMap<&str, u64> = HashMap::new();
+    for n in names {
+        let base: &str = if n.is_empty() || &**n == "_" { "x" } else { n };
+        let chosen = if taken.contains(base) {
+            let i = next_suffix.entry(base).or_insert(1);
+            loop {
+                let candidate = format!("{base}{i}");
+                *i += 1;
+                if !taken.contains(candidate.as_str()) {
+                    break candidate;
+                }
+            }
+        } else {
+            base.to_string()
+        };
+        taken.insert(chosen.clone());
+        out.push(chosen);
+    }
+    out
+}
+
+fn fresh(base: &str, scope: &[String]) -> String {
+    let base = if base.is_empty() || base == "_" { "x" } else { base };
+    if !scope.iter().any(|s| s == base) {
+        return base.to_string();
+    }
+    // Linear in the scope: at most `scope.len()` suffixes can be taken.
+    let taken: HashSet<&str> = scope.iter().map(|s| s.as_str()).collect();
+    let mut i = 1u64;
+    loop {
+        let c = format!("{base}{i}");
+        if !taken.contains(c.as_str()) {
+            return c;
+        }
+        i += 1;
+    }
+}
+
+/// The printed name of a binder whose variable has index `idx` in `body`.
+fn binder(name: &str, body: &Term, idx: u32, scope: &[String]) -> String {
+    if name == "_" && !has_var(body, idx) {
+        "_".to_string()
+    } else {
+        fresh(name, scope)
+    }
+}
+
+fn operator(name: &str) -> Option<&'static str> {
+    Some(match name {
+        I64_ADD => "+",
+        I64_SUB => "-",
+        I64_MUL => "*",
+        I64_EQ => "==",
+        I64_LT => "<",
+        I64_LE => "<=",
+        _ => return None,
+    })
+}
+
+fn list(items: &[&Term], s: &mut Vec<String>, o: &mut String) {
+    o.push('(');
+    for (i, t) in items.iter().enumerate() {
+        if i > 0 {
+            o.push_str(", ");
+        }
+        pp(t, s, TOP, o);
+    }
+    o.push(')');
+}
+
+/// A string literal in the syntax of LANGUAGE.md 9.1: printable ASCII as itself, the named
+/// escapes, and `\xHH` for every other byte.
+fn string_literal(bytes: &[u8], o: &mut String) {
+    o.push('"');
+    for &c in bytes {
+        match c {
+            b'\n' => o.push_str("\\n"),
+            b'\t' => o.push_str("\\t"),
+            b'\r' => o.push_str("\\r"),
+            0 => o.push_str("\\0"),
+            b'\\' => o.push_str("\\\\"),
+            b'"' => o.push_str("\\\""),
+            0x20..=0x7e => o.push(char::from(c)),
+            _ => o.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    o.push('"');
+}
+
+/// The keyword printed before a binder of multiplicity `m`.
+pub(crate) fn mult_prefix(m: Mult) -> &'static str {
+    match m {
+        Mult::Ghost => "ghost ",
+        Mult::Ref => "ref ",
+        Mult::Many | Mult::Linear => "",
+    }
+}
+
+fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
+    let level = match t {
+        Term::Pi { .. } | Term::Lam { .. } => TOP,
+        Term::Loop { .. } => UN,
+        Term::Int { value, .. } if *value < 0 => UN,
+        Term::App { .. } => {
+            let (head, args) = spine(t);
+            match head {
+                Term::Global { name, .. } if args.len() == 2 && operator(name).is_some() => BIN,
+                _ => POST,
+            }
+        }
+        Term::Match { .. } => UN,
+        _ => POST,
+    };
+    let paren = level < prec;
+    if paren {
+        o.push('(');
+    }
+    match t {
+        Term::Var { idx, .. } => {
+            let i = *idx as usize;
+            if i < s.len() {
+                o.push_str(&s[s.len() - 1 - i]);
+            } else {
+                o.push_str(&format!("#{idx}"));
+            }
+        }
+        Term::Global { name, .. } => o.push_str(match &**name {
+            BOOL_TRUE => "true",
+            BOOL_FALSE => "false",
+            n => n,
+        }),
+        Term::Type { level, .. } => {
+            if *level == 0 {
+                o.push_str("Type");
+            } else {
+                o.push_str(&format!("Type({level})"));
+            }
+        }
+        Term::Int { value, .. } => o.push_str(&value.to_string()),
+        Term::Hole { .. } => o.push('?'),
+        Term::Own { .. } => o.push_str("Own"),
+        Term::Auto { .. } => o.push_str("auto"),
+        Term::Str { bytes, .. } => string_literal(bytes, o),
+        Term::Continue { args, .. } => {
+            o.push_str("continue");
+            let items: Vec<&Term> = args.iter().map(|a| &**a).collect();
+            list(&items, s, o);
+        }
+        Term::Break { value, .. } => {
+            o.push_str("break");
+            list(&[value], s, o);
+        }
+        Term::Loop { vars, ret, body, .. } => {
+            o.push_str("loop (");
+            let base = s.len();
+            let mut xs = Vec::new();
+            for (i, v) in vars.iter().enumerate() {
+                if i > 0 {
+                    o.push_str(", ");
+                }
+                o.push_str(mult_prefix(v.mult));
+                let x = fresh(&v.name, s);
+                o.push_str(&x);
+                o.push_str(": ");
+                pp(&v.ty, s, TOP, o);
+                o.push_str(" = ");
+                // The initial values are in the scope outside the loop.
+                let inner = s.split_off(base);
+                pp(&v.init, s, TOP, o);
+                s.extend(inner);
+                s.push(x.clone());
+                xs.push(x);
+            }
+            let inner = s.split_off(base);
+            o.push_str(") -> ");
+            pp(ret, s, TOP, o);
+            s.extend(inner);
+            o.push_str(" { ");
+            pp(body, s, TOP, o);
+            o.push_str(" }");
+            s.truncate(base);
+        }
+        Term::Pi { mult, name, dom, cod, .. } => {
+            if matches!(mult, Mult::Ghost | Mult::Ref) || has_var(cod, 0) {
+                let x = fresh(name, s);
+                o.push('(');
+                o.push_str(mult_prefix(*mult));
+                o.push_str(&x);
+                o.push_str(": ");
+                pp(dom, s, TOP, o);
+                o.push_str(") -> ");
+                s.push(x);
+            } else {
+                pp(dom, s, BIN, o);
+                o.push_str(" -> ");
+                s.push("_".to_string());
+            }
+            pp(cod, s, TOP, o);
+            s.pop();
+        }
+        Term::Lam { mult, name, dom, body, .. } => {
+            let x = binder(name, body, 0, s);
+            o.push_str("fn(");
+            o.push_str(mult_prefix(*mult));
+            o.push_str(&x);
+            o.push_str(": ");
+            pp(dom, s, TOP, o);
+            o.push_str(") => ");
+            s.push(x);
+            pp(body, s, TOP, o);
+            s.pop();
+        }
+        Term::App { .. } => {
+            let (head, args) = spine(t);
+            match head {
+                Term::Global { name, .. } if level == BIN => {
+                    pp(args[0].0, s, UN, o);
+                    o.push(' ');
+                    o.push_str(operator(name).unwrap_or("?"));
+                    o.push(' ');
+                    pp(args[1].0, s, UN, o);
+                }
+                _ => {
+                    pp(head, s, POST, o);
+                    let items: Vec<&Term> = args.iter().map(|(a, _)| &***a).collect();
+                    list(&items, s, o);
+                }
+            }
+        }
+        Term::Let { .. } => {
+            o.push_str("{ ");
+            let mut cur = t;
+            let mut pushed = 0;
+            while let Term::Let { mult, name, ty, val, body, .. } = cur {
+                o.push_str(mult_prefix(*mult));
+                let x = binder(name, body, 0, s);
+                o.push_str("let ");
+                o.push_str(&x);
+                if let Some(ty) = ty {
+                    o.push_str(": ");
+                    pp(ty, s, TOP, o);
+                }
+                o.push_str(" = ");
+                pp(val, s, TOP, o);
+                o.push_str("; ");
+                s.push(x);
+                pushed += 1;
+                cur = body;
+            }
+            pp(cur, s, TOP, o);
+            for _ in 0..pushed {
+                s.pop();
+            }
+            o.push_str(" }");
+        }
+        Term::Eq { ty, lhs, rhs, .. } => {
+            o.push_str("Eq");
+            list(&[ty, lhs, rhs], s, o);
+        }
+        Term::Refl { ty, val, .. } => {
+            o.push_str("refl");
+            list(&[ty, val], s, o);
+        }
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+            o.push_str("Eq.elim");
+            list(&[ty, lhs, rhs, motive, proof, base], s, o);
+        }
+        Term::Match { scrut, eq_name, motive, arms, .. } => {
+            o.push_str("match ");
+            pp(scrut, s, UN, o);
+            let z = motive.as_ref().map(|m| {
+                if has_var(&m.body, 0) {
+                    fresh(if &*m.name == "_" { "z" } else { &m.name }, s)
+                } else {
+                    "_".to_string()
+                }
+            });
+            if let Some(z) = z.as_ref().filter(|z| *z != "_") {
+                o.push_str(" as ");
+                o.push_str(z);
+            }
+            let h = eq_name.as_ref().map(|h| fresh(h, s));
+            if let Some(h) = &h {
+                o.push_str(" with ");
+                o.push_str(h);
+            }
+            if let (Some(m), Some(z)) = (motive, z) {
+                o.push_str(" returns ");
+                s.push(z);
+                pp(&m.body, s, TOP, o);
+                s.pop();
+            }
+            o.push_str(" {");
+            for (i, a) in arms.iter().enumerate() {
+                o.push_str(if i > 0 { ", " } else { " " });
+                o.push_str(&a.ctor);
+                let k = a.binders.len();
+                let extra = u32::from(h.is_some());
+                let mut avoid = s.clone();
+                avoid.extend(h.iter().cloned());
+                let mut xs = Vec::new();
+                for (j, b) in a.binders.iter().enumerate() {
+                    let idx = u32::try_from(k - 1 - j).unwrap_or(u32::MAX).saturating_add(extra);
+                    let x = binder(b, &a.body, idx, &avoid);
+                    avoid.push(x.clone());
+                    xs.push(x);
+                }
+                if k > 0 {
+                    o.push('(');
+                    o.push_str(&xs.join(", "));
+                    o.push(')');
+                }
+                o.push_str(" => ");
+                let n = xs.len() + h.iter().len();
+                s.extend(xs);
+                s.extend(h.iter().cloned());
+                pp(&a.body, s, TOP, o);
+                s.truncate(s.len() - n);
+            }
+            o.push_str(if arms.is_empty() { "}" } else { " }" });
+        }
+    }
+    if paren {
+        o.push(')');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `unique_names` must choose exactly what repeated `fresh` chooses.
+    #[test]
+    fn unique_names_agrees_with_fresh() {
+        let cases: &[&[&str]] = &[
+            &[],
+            &["a", "b", "c"],
+            &["x", "x", "x", "x"],
+            &["x", "x1", "x", "x", "x1", "_", "x2", "", "x"],
+            &["x1", "x", "x", "x11", "x1", "x1"],
+            &["_", "_", "x", "x1", "_"],
+            &["a1", "a", "a", "a1", "a11", "a1", "a"],
+        ];
+        for case in cases {
+            let names: Vec<Name> = case.iter().map(|n| Name::from(*n)).collect();
+            let mut expected: Vec<String> = Vec::new();
+            for n in &names {
+                let s = fresh(n, &expected);
+                expected.push(s);
+            }
+            assert_eq!(unique_names(&names), expected, "{case:?}");
+            let distinct: HashSet<&String> = expected.iter().collect();
+            assert_eq!(distinct.len(), expected.len(), "{case:?}");
+        }
+    }
+}

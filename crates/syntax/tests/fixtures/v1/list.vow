@@ -1,0 +1,47 @@
+// A recursive linear list. `build` makes the list 1, 2, ..., n with a loop that owns
+// the list being built, `sum` adds it up while only borrowing it (matching on a
+// borrowed list binds its tail as borrowed), and `free` takes it apart with a loop
+// whose consuming match frees one cell per iteration.
+//
+// Assumes std/builtins.vow. Expected output:
+// 5050
+// main: 0
+
+type List : Own {
+  nil,
+  cons(head: i64, tail: List),
+}
+
+proc build(n: i64) -> List {
+  loop (i: i64 = n, acc: List = List.nil) -> List {
+    if i <= 0 {
+      break(acc)
+    } else {
+      continue(i - 1, List.cons(i, acc))
+    }
+  }
+}
+
+proc sum(ref l: List) -> i64 {
+  match l {
+    nil => 0,
+    cons(h, t) => h + sum(t),
+  }
+}
+
+proc free(l: List) -> Unit {
+  loop (cur: List = l) -> Unit {
+    match cur {
+      nil => break(Unit.unit),
+      cons(h, t) => continue(t),
+    }
+  }
+}
+
+proc main() -> i64 {
+  let l = build(100);
+  let s = sum(l);
+  free(l);
+  io.print_i64(s);
+  0
+}

@@ -1,0 +1,13 @@
+[package]
+name = "vow-recheck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vow-core = { path = "../core" }
+vow-arith = { path = "../arith" }
+
+[dev-dependencies]
+vow-kernel = { path = "../kernel" }
+vow-syntax = { path = "../syntax" }

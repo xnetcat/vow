@@ -1,0 +1,8 @@
+// expect: E2503
+// error: 6:3: `a` is never consumed
+// A forgotten drop: there is no implicit free, so an array that is never consumed is an
+// error at the end of its scope. Fix: `Array.drop(i64, 3, a);` before returning.
+proc main() -> i64 {
+  let a = Array.new(i64, 3, 7, refl(Bool, true));
+  Array.get(i64, 3, a, 0, refl(Bool, true), refl(Bool, true))
+}

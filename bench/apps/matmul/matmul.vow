@@ -1,0 +1,95 @@
+// 400x400 integer matrices in flat arrays: a = (a * b) mod 1009, eight times.
+// Prints the trace after every multiplication and a checksum of the final matrix.
+
+fn next(x: i64) -> i64 { i64.rem((x * 1366) + 150889, 714025, refl(Bool, false)) }
+
+proc random(seed: i64) -> Array(i64, 160000) {
+  loop (i: i64 = 0, x: i64 = seed, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(i64, 160000) = Array.new(i64, 160000, 0, refl(Bool, true))) -> Array(i64, 160000) {
+    if i < 160000 with hi {
+      let y = next(x);
+      continue(i + 1, y, auto, Array.set(i64, 160000, a, i, i64.rem(y, 1009, refl(Bool, false)), lo, hi))
+    } else {
+      break(a)
+    }
+  }
+}
+
+// c[ci + j] += f * b[bk + j] for j in 0..400
+proc add_row(
+  c: Array(i64, 160000), ref b: Array(i64, 160000), ci: i64, bk: i64, f: i64,
+  ghost c_lo: Eq(Bool, 0 <= ci, true), ghost c_hi: Eq(Bool, ci <= 159600, true),
+  ghost b_lo: Eq(Bool, 0 <= bk, true), ghost b_hi: Eq(Bool, bk <= 159600, true),
+) -> Array(i64, 160000) {
+  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), d: Array(i64, 160000) = c) -> Array(i64, 160000) {
+    if j < 400 with hi {
+      let x = Array.get(i64, 160000, b, bk + j, auto, auto);
+      let y = Array.get(i64, 160000, d, ci + j, auto, auto);
+      continue(j + 1, auto, Array.set(i64, 160000, d, ci + j, y + (f * x), auto, auto))
+    } else {
+      break(d)
+    }
+  }
+}
+
+proc multiply(ref a: Array(i64, 160000), ref b: Array(i64, 160000)) -> Array(i64, 160000) {
+  loop (i: i64 = 0, ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), c: Array(i64, 160000) = Array.new(i64, 160000, 0, refl(Bool, true))) -> Array(i64, 160000) {
+    if i < 400 with i_hi {
+      let row = loop (k: i64 = 0, ghost k_lo: Eq(Bool, 0 <= k, true) = refl(Bool, true), d: Array(i64, 160000) = c) -> Array(i64, 160000) {
+        if k < 400 with k_hi {
+          let f = Array.get(i64, 160000, a, (i * 400) + k, auto, auto);
+          continue(k + 1, auto, add_row(d, b, i * 400, k * 400, f, auto, auto, auto, auto))
+        } else {
+          break(d)
+        }
+      };
+      continue(i + 1, auto, row)
+    } else {
+      break(c)
+    }
+  }
+}
+
+proc reduce(c: Array(i64, 160000)) -> Array(i64, 160000) {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(i64, 160000) = c) -> Array(i64, 160000) {
+    if i < 160000 with hi {
+      let x = Array.get(i64, 160000, a, i, lo, hi);
+      continue(i + 1, auto, Array.set(i64, 160000, a, i, i64.rem(x, 1009, refl(Bool, false)), lo, hi))
+    } else {
+      break(a)
+    }
+  }
+}
+
+proc trace(ref a: Array(i64, 160000)) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), t: i64 = 0) -> i64 {
+    if i < 400 with hi { continue(i + 1, auto, t + Array.get(i64, 160000, a, i * 401, auto, auto)) } else { break(t) }
+  }
+}
+
+proc checksum(ref a: Array(i64, 160000)) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), h: i64 = 7) -> i64 {
+    if i < 160000 with hi {
+      continue(i + 1, auto, i64.rem((h * 31) + Array.get(i64, 160000, a, i, lo, hi), 1000003, refl(Bool, false)))
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let b = random(2);
+  let r = loop (round: i64 = 0, a: Array(i64, 160000) = random(1)) -> Array(i64, 160000) {
+    if round < 8 {
+      let c = reduce(multiply(a, b));
+      Array.drop(i64, 160000, a);
+      io.print_i64(trace(c));
+      continue(round + 1, c)
+    } else {
+      break(a)
+    }
+  };
+  io.print_i64(checksum(r));
+  Array.drop(i64, 160000, r);
+  Array.drop(i64, 160000, b);
+  0
+}

@@ -1,0 +1,395 @@
+//! Dependencies and content hashes of declarations.
+
+use std::collections::BTreeSet;
+
+use vow_core::{Decl, FnKind, Link, Mult, Name, Param, Sort, Term};
+
+use crate::term_util::collect_globals;
+
+/// Identifies this build of the kernel. It ends in a fingerprint of the kernel's source
+/// and of the term definitions in `vow-core` (computed by `build.rs`), so it changes
+/// whenever the checking rules could have changed and cached results are never reused
+/// across kernel changes.
+pub const KERNEL_VERSION: &str = concat!("vow-kernel/0.1+", env!("VOW_KERNEL_FINGERPRINT"));
+
+fn param_terms(ps: &[Param]) -> Vec<&Term> {
+    ps.iter().map(|p| &*p.ty).collect()
+}
+
+pub(crate) fn decl_terms(decl: &Decl) -> Vec<&Term> {
+    let params = param_terms;
+    match decl {
+        Decl::Data(d) => {
+            let mut v = params(&d.params);
+            for c in &d.ctors {
+                v.extend(params(&c.fields));
+            }
+            v
+        }
+        Decl::Fn(f) => {
+            let mut v = params(&f.params);
+            v.push(&f.ret);
+            if let Some(m) = &f.decreases {
+                v.push(m);
+            }
+            v.push(&f.body);
+            v
+        }
+        Decl::Axiom(a) => vec![&a.ty],
+        Decl::Extern(e) => {
+            let mut v = params(&e.params);
+            v.push(&e.ret);
+            v
+        }
+        Decl::TypeConst(t) => params(&t.params),
+    }
+}
+
+/// Global names a declaration mentions, sorted and deduplicated, excluding itself (and,
+/// for a data type, its own constructors).
+pub fn deps(decl: &Decl) -> Vec<Name> {
+    crate::stack::on_big_stack(|| deps_here(decl))
+}
+
+fn deps_here(decl: &Decl) -> Vec<Name> {
+    let mut set = BTreeSet::new();
+    for t in decl_terms(decl) {
+        collect_globals(t, &mut set);
+    }
+    set.remove(decl.name());
+    if let Decl::Data(d) = decl {
+        for c in &d.ctors {
+            set.remove(format!("{}.{}", d.name, c.name).as_str());
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// SHA-256 over a canonical serialisation of `decl` (without spans or binder names),
+/// `KERNEL_VERSION`, and the hash of each dependency as given by `dep_hash`.
+pub fn decl_hash(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u8; 32] {
+    crate::stack::on_big_stack(|| hash_here(decl, dep_hash))
+}
+
+fn hash_here(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u8; 32] {
+    let mut b = Vec::new();
+    put_str(&mut b, KERNEL_VERSION);
+    ser_decl(decl, &mut b);
+    let ds = deps_here(decl);
+    put_len(&mut b, ds.len());
+    for d in &ds {
+        put_str(&mut b, d);
+        match dep_hash(d) {
+            Some(h) => {
+                b.push(1);
+                b.extend_from_slice(&h);
+            }
+            None => b.push(0),
+        }
+    }
+    sha256(&b)
+}
+
+fn put_u32(b: &mut Vec<u8>, n: u32) {
+    b.extend_from_slice(&n.to_le_bytes());
+}
+
+fn put_len(b: &mut Vec<u8>, n: usize) {
+    b.extend_from_slice(&(n as u64).to_le_bytes());
+}
+
+fn put_str(b: &mut Vec<u8>, s: &str) {
+    put_len(b, s.len());
+    b.extend_from_slice(s.as_bytes());
+}
+
+fn put_mult(b: &mut Vec<u8>, m: Mult) {
+    b.push(match m {
+        Mult::Ghost => 0,
+        Mult::Many => 1,
+        Mult::Linear => 2,
+        Mult::Ref => 3,
+    });
+}
+
+fn put_kind(b: &mut Vec<u8>, k: FnKind) {
+    b.push(match k {
+        FnKind::Total => 0,
+        FnKind::Proc => 1,
+    });
+}
+
+fn put_sort(b: &mut Vec<u8>, s: Sort) {
+    match s {
+        Sort::Type(level) => {
+            b.push(0);
+            put_u32(b, level);
+        }
+        Sort::Own => b.push(1),
+    }
+}
+
+fn put_opt(b: &mut Vec<u8>, t: Option<&Term>) {
+    match t {
+        Some(t) => {
+            b.push(1);
+            ser_term(t, b);
+        }
+        None => b.push(0),
+    }
+}
+
+/// The canonical serialisation of a term, without spans or binder names. Two terms have
+/// the same serialisation exactly when they are the same term up to those.
+pub(crate) fn term_bytes(t: &Term) -> Vec<u8> {
+    let mut b = Vec::new();
+    ser_term(t, &mut b);
+    b
+}
+
+fn put_params(b: &mut Vec<u8>, ps: &[Param]) {
+    put_len(b, ps.len());
+    for p in ps {
+        put_mult(b, p.mult);
+        ser_term(&p.ty, b);
+    }
+}
+
+fn ser_decl(decl: &Decl, b: &mut Vec<u8>) {
+    match decl {
+        Decl::Data(d) => {
+            b.push(0);
+            put_str(b, &d.name);
+            put_params(b, &d.params);
+            put_sort(b, d.sort);
+            put_len(b, d.ctors.len());
+            for c in &d.ctors {
+                put_str(b, &c.name);
+                put_params(b, &c.fields);
+            }
+        }
+        Decl::Fn(f) => {
+            b.push(1);
+            put_kind(b, f.kind);
+            put_str(b, &f.name);
+            put_params(b, &f.params);
+            ser_term(&f.ret, b);
+            ser_term(&f.body, b);
+            b.push(u8::from(f.export));
+            put_opt(b, f.decreases.as_deref());
+        }
+        Decl::Axiom(a) => {
+            b.push(2);
+            put_str(b, &a.name);
+            ser_term(&a.ty, b);
+        }
+        Decl::Extern(e) => {
+            b.push(3);
+            put_kind(b, e.kind);
+            put_str(b, &e.name);
+            put_params(b, &e.params);
+            ser_term(&e.ret, b);
+            match &e.link {
+                Link::Builtin => b.push(0),
+                Link::Import { module, name } => {
+                    b.push(1);
+                    put_str(b, module);
+                    put_str(b, name);
+                }
+            }
+        }
+        Decl::TypeConst(t) => {
+            b.push(4);
+            put_str(b, &t.name);
+            put_params(b, &t.params);
+            put_sort(b, t.sort);
+        }
+    }
+}
+
+fn ser_term(t: &Term, b: &mut Vec<u8>) {
+    match t {
+        Term::Var { idx, .. } => {
+            b.push(0);
+            put_u32(b, *idx);
+        }
+        Term::Global { name, .. } => {
+            b.push(1);
+            put_str(b, name);
+        }
+        Term::Type { level, .. } => {
+            b.push(2);
+            put_u32(b, *level);
+        }
+        Term::Pi { mult, dom, cod, .. } => {
+            b.push(3);
+            put_mult(b, *mult);
+            ser_term(dom, b);
+            ser_term(cod, b);
+        }
+        Term::Lam { mult, dom, body, .. } => {
+            b.push(4);
+            put_mult(b, *mult);
+            ser_term(dom, b);
+            ser_term(body, b);
+        }
+        Term::App { fun, arg, .. } => {
+            b.push(5);
+            ser_term(fun, b);
+            ser_term(arg, b);
+        }
+        Term::Let { mult, ty, val, body, .. } => {
+            b.push(6);
+            put_mult(b, *mult);
+            put_opt(b, ty.as_deref());
+            ser_term(val, b);
+            ser_term(body, b);
+        }
+        Term::Int { value, .. } => {
+            b.push(7);
+            b.extend_from_slice(&value.to_le_bytes());
+        }
+        Term::Eq { ty, lhs, rhs, .. } => {
+            b.push(8);
+            for x in [ty, lhs, rhs] {
+                ser_term(x, b);
+            }
+        }
+        Term::Refl { ty, val, .. } => {
+            b.push(9);
+            ser_term(ty, b);
+            ser_term(val, b);
+        }
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+            b.push(10);
+            for x in [ty, lhs, rhs, motive, proof, base] {
+                ser_term(x, b);
+            }
+        }
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+            b.push(11);
+            ser_term(scrut, b);
+            put_opt(b, scrut_ty.as_deref());
+            b.push(u8::from(eq_name.is_some()));
+            match motive {
+                Some(m) => {
+                    b.push(1);
+                    ser_term(&m.body, b);
+                }
+                None => b.push(0),
+            }
+            put_len(b, arms.len());
+            for a in arms {
+                put_str(b, &a.ctor);
+                put_len(b, a.binders.len());
+                put_len(b, a.mults.len());
+                for m in &a.mults {
+                    put_mult(b, *m);
+                }
+                ser_term(&a.body, b);
+            }
+        }
+        Term::Hole { .. } => b.push(12),
+        Term::Own { .. } => b.push(13),
+        Term::Str { bytes, .. } => {
+            b.push(14);
+            put_len(b, bytes.len());
+            b.extend_from_slice(bytes);
+        }
+        Term::Auto { .. } => b.push(15),
+        Term::Loop { vars, ret, body, .. } => {
+            b.push(16);
+            put_len(b, vars.len());
+            for v in vars {
+                put_mult(b, v.mult);
+                ser_term(&v.ty, b);
+                ser_term(&v.init, b);
+            }
+            ser_term(ret, b);
+            ser_term(body, b);
+        }
+        Term::Continue { args, .. } => {
+            b.push(17);
+            put_len(b, args.len());
+            for a in args {
+                ser_term(a, b);
+            }
+        }
+        Term::Break { value, .. } => {
+            b.push(18);
+            ser_term(value, b);
+        }
+    }
+}
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// SHA-256 (FIPS 180-4).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (wi, c) in w.iter_mut().zip(chunk.as_chunks::<4>().0) {
+            *wi = u32::from_be_bytes(*c);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut s = h;
+        for (k, wi) in K.iter().zip(w.iter()) {
+            let [a, b, c, d, e, f, g, hh] = s;
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(*k).wrapping_add(*wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            s = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+        }
+        for (hi, si) in h.iter_mut().zip(s) {
+            *hi = hi.wrapping_add(si);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (o, hi) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        o.copy_from_slice(&hi.to_be_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sha256;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn sha256_vectors() {
+        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let long = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        assert_eq!(hex(&sha256(long)), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    }
+}

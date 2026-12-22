@@ -1,0 +1,15 @@
+// Shapes for geometry/main.vow, which imports this file. Not a program on its own.
+
+type Rect {
+  mk(width: i64, height: i64),
+}
+
+fn Rect.area(r: Rect) -> i64 {
+  match r {
+    mk(w, h) => w * h,
+  }
+}
+
+fn Rect.square(side: i64) -> Rect {
+  Rect.mk(side, side)
+}

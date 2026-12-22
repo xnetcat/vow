@@ -1,0 +1,10 @@
+// expect: E2507
+// error: 7:25: `s` is borrowed and consumed in the same call
+// The same variable borrowed and consumed in one call: `Str.concat(a, ref b)` consumes
+// `a` and borrows `b`. Fix: `let c = Str.clone(s); let d = Str.concat(s, c); Str.drop(c);`.
+proc main() -> i64 {
+  let s = "ab";
+  let d = Str.concat(s, s);
+  Str.drop(d);
+  0
+}

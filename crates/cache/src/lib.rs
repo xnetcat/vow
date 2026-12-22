@@ -1,0 +1,578 @@
+//! The proof cache of Vow: lets a run skip type-checking declarations whose check result
+//! is already known from an earlier run.
+//!
+//! # How it works
+//!
+//! Every declaration that checked completely gets a *semantic hash*: the kernel's
+//! [`vow_kernel::decl_hash`] of its elaborated form, chained through the semantic hashes
+//! of its dependencies (a builtin's is fixed, derived from its name and
+//! [`vow_kernel::KERNEL_VERSION`]). It ignores spans and binder names.
+//!
+//! The *cache key* of a declaration about to be checked is SHA-256 over the cache format
+//! version, `KERNEL_VERSION`, the verification mode (the kernel alone, or the kernel and
+//! the second checker with its [`SecondChecker::fingerprint`], for `vow-recheck` the
+//! [`RECHECK_VERSION`] derived from its source), the full serialisation of the declaration as parsed (binder
+//! names included, spans relative to the declaration's own start, file number excluded),
+//! and the name and semantic hash of each dependency in sorted order. The dependencies are
+//! the globals the declaration names plus `Str` when it contains a string literal (whose
+//! type the kernel takes from the declaration of `Str`). A dependency on the lemma
+//! `f.unfold` that the kernel derives for a `decreases` function `f` resolves to `f`'s
+//! semantic hash, as a constructor resolves to its data type's. So editing a
+//! declaration changes its key; changing what a dependency means changes its dependents'
+//! keys; whitespace or comments inside a declaration change only that declaration's key;
+//! moving a declaration or editing text before it changes no key.
+//!
+//! An entry holds the elaborated declaration with binder names and relative spans. On a
+//! hit the spans are placed at the current declaration's position and file, and the
+//! declaration is registered with [`vow_kernel::Env::assume_decl`] (and, with a second
+//! checker, with [`SecondChecker::assume`]) instead of being checked. Only successful
+//! checks are stored, and a declaration is neither looked up nor stored when a
+//! dependency has no semantic hash (it failed, or depends on a failure).
+//!
+//! # Two checkers
+//!
+//! With a second checker ([`CachedEnv::with_recheck`]), every declaration the kernel
+//! accepts is given in its elaborated form to the second checker before it is returned as
+//! accepted and before anything is stored; a declaration either rejects (or gives up on)
+//! is an error, is not stored and gets no semantic hash, so nothing that depends on it is
+//! stored either. A declaration the kernel accepted only against a dependency that failed
+//! one of the checkers is not given to the second checker (which does not know that
+//! dependency) and is not counted as re-checked. Because the mode is part of the key, an
+//! entry stored with the kernel alone is never reused as verified by both, and an entry
+//! stored by another version of the second checker is never reused. Linear ownership is
+//! checked by its own checker inside the kernel only; the second checker does not
+//! re-check it.
+//!
+//! The kernel copies some spans and binder names *from a dependency* into the annotations
+//! it fills in (for example the arms of a stuck `match` in an inferred motive). Such a
+//! span is stored relative to the dependency it lies in and placed at that dependency's
+//! current position on a hit, so moving declarations around keeps them exact. They have
+//! no meaning, so they are not in the key: after whitespace edits or binder renames
+//! *inside* a dependency, a reused declaration may show the dependency's old offsets or
+//! names in those annotations.
+//!
+//! # Trust
+//!
+//! **The cache directory is part of the trusted base.** An entry is believed: it is
+//! registered without being type-checked. The SHA-256 at the end of each file detects
+//! accidents (truncation, bit flips, torn writes, a file copied under another key's
+//! name), not forgeries: anyone who can write to the directory can make any statement
+//! "proved". Do not share a cache directory with untrusted parties, and re-verify with a
+//! cold run (`--no-cache` in the CLI, or [`CachedEnv::new`] with `None`) when it matters.
+//!
+//! A reused declaration is as trustworthy as a checked one provided that (1) the entry
+//! was written by this code from a successful `check_decl` under the same
+//! `KERNEL_VERSION` and verification mode (so, with a second checker, after both
+//! checkers accepted it), and (2) checking a declaration depends only on the declaration and
+//! the meaning of the globals it mentions, which the key captures.
+//!
+//! # Robustness
+//!
+//! Unreadable, truncated or corrupt files, wrong magic or checksum, payloads that fail to
+//! deserialise and entries `assume_decl` refuses are all misses: the declaration is
+//! checked and the entry rewritten. Write errors are ignored (the cache is an
+//! optimisation); writes go through a temporary file and a rename, so they never leave a
+//! torn entry under a real name. The deserialiser never panics, never allocates more
+//! than its input justifies and bounds nesting depth.
+
+mod ser;
+mod stack;
+mod store;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use vow_core::builtins::{BUILTINS, UNFOLD_SUFFIX};
+use vow_core::{Decl, Diag, Name, Span};
+use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
+
+pub use store::Cache;
+
+/// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
+const FORMAT_VERSION: &str = "vow-cache/3";
+
+/// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
+pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
+
+/// The independent checker a [`CachedEnv`] runs on every declaration the kernel accepts.
+/// `vow_recheck::Rechecker` implements it; tests substitute others.
+pub trait SecondChecker {
+    /// Identifies this checker's version; part of every cache key. Two checkers with the
+    /// same fingerprint must give the same verdicts.
+    fn fingerprint(&self) -> &str;
+    /// Re-verifies an elaborated declaration the kernel has just accepted; on success it
+    /// is added. Same contract as `vow_recheck::Rechecker::add`.
+    fn check(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>>;
+    /// Registers, without checking, an elaborated declaration both checkers verified when
+    /// it was stored. Same contract as `vow_recheck::Rechecker::assume`.
+    fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>>;
+}
+
+impl SecondChecker for vow_recheck::Rechecker {
+    fn fingerprint(&self) -> &str {
+        RECHECK_VERSION
+    }
+
+    fn check(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
+        self.add(elaborated)
+    }
+
+    fn assume(&mut self, elaborated: &Decl) -> Result<(), Vec<Diag>> {
+        vow_recheck::Rechecker::assume(self, elaborated)
+    }
+}
+
+/// Whether a second-checker diagnostic code means it gave up (not verified) rather than
+/// found an error.
+pub fn gave_up(code: &str) -> bool {
+    code == vow_recheck::codes::E_TOO_DEEP || code == vow_recheck::codes::E_GAVE_UP
+}
+
+/// The verification mode as it enters cache keys.
+fn mode(second: Option<&dyn SecondChecker>) -> String {
+    match second {
+        None => "kernel".into(),
+        Some(s) => format!("kernel+second:{}", s.fingerprint()),
+    }
+}
+
+type Hash = [u8; 32];
+
+/// The fixed semantic hash of a builtin global.
+fn builtin_hash(name: &str) -> Hash {
+    let mut b = Vec::new();
+    for s in [FORMAT_VERSION, "builtin", KERNEL_VERSION, name] {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    }
+    sha256(&b)
+}
+
+fn is_builtin(name: &str) -> bool {
+    BUILTINS.iter().any(|(n, _)| *n == name)
+}
+
+/// Terms nested at most this deep are serialised and deserialised on the caller's stack;
+/// deeper ones on a big stack (spawning a thread costs more than the work it protects).
+const INLINE_DEPTH: usize = 1000;
+
+/// Runs `f`, which recurses over the terms of `d`, on a stack big enough for them.
+fn on_stack_for<R>(d: &Decl, f: impl FnOnce() -> R) -> R {
+    if ser::decl_nesting(d) <= INLINE_DEPTH {
+        f()
+    } else {
+        stack::on_big_stack(f)
+    }
+}
+
+/// The cache key of `decl` (as parsed), given its dependencies' semantic hashes.
+fn cache_key(decl: &Decl, deps: &[(Name, Hash)], mode: &str) -> Hash {
+    let mut b = Vec::new();
+    let mut w = ser::W::new(&mut b, ser::Base::of(decl.span()), None);
+    w.str(FORMAT_VERSION);
+    w.str(KERNEL_VERSION);
+    w.str(mode);
+    w.decl(decl);
+    w.u32(u32::try_from(deps.len()).unwrap_or(u32::MAX));
+    for (name, h) in deps {
+        w.str(name);
+        w.out.extend_from_slice(h);
+    }
+    sha256(&b)
+}
+
+/// The semantic hash of a recorded declaration. It is computed only when a dependent
+/// needs it: each `decl_hash` call costs a kernel thread, and most declarations (the
+/// theorems at the leaves) are never depended on.
+enum Sem {
+    Done(Hash),
+    Pending(Rc<Decl>),
+    /// A name whose meaning is another declaration's: a constructor (its data type) or
+    /// the derived lemma `f.unfold` (the function `f`).
+    Alias(Name),
+}
+
+/// A kernel environment that consults a [`Cache`] before checking each declaration, and
+/// optionally runs a [`SecondChecker`] on every declaration the kernel accepts.
+pub struct CachedEnv {
+    env: Env,
+    cache: Option<Cache>,
+    second: Option<Box<dyn SecondChecker>>,
+    /// The verification mode, as it enters cache keys.
+    mode: String,
+    /// Names (constructors and derived lemmas included) the kernel accepted but the
+    /// second checker did not verify: it rejected them, or they depend on such a name.
+    unverified: HashSet<Name>,
+    rechecked: usize,
+    /// Semantic hashes of the declarations that checked completely and whose
+    /// dependencies all have one, by global name (constructors share their type's).
+    sem: HashMap<Name, Sem>,
+    /// The spans of those declarations, by `(file, start)`, to anchor spans copied from
+    /// them: `(end, name)`.
+    spans: BTreeMap<(u32, u32), (u32, Name)>,
+    reused: usize,
+    checked: usize,
+}
+
+impl CachedEnv {
+    /// Checks with the kernel alone. `None` disables caching entirely: every declaration
+    /// is checked.
+    pub fn new(cache: Option<Cache>) -> CachedEnv {
+        CachedEnv::with_second_checker(cache, None)
+    }
+
+    /// Checks every declaration with the kernel and then with `vow_recheck::Rechecker`.
+    pub fn with_recheck(cache: Option<Cache>) -> CachedEnv {
+        CachedEnv::with_second_checker(cache, Some(Box::new(vow_recheck::Rechecker::new())))
+    }
+
+    /// Checks every declaration with the kernel and then with `second`, if any.
+    pub fn with_second_checker(cache: Option<Cache>, second: Option<Box<dyn SecondChecker>>) -> CachedEnv {
+        CachedEnv {
+            env: Env::new(),
+            cache,
+            mode: mode(second.as_deref()),
+            second,
+            unverified: HashSet::new(),
+            rechecked: 0,
+            sem: HashMap::new(),
+            spans: BTreeMap::new(),
+            reused: 0,
+            checked: 0,
+        }
+    }
+
+    /// Same contract as `vow_kernel::Env::check_decl`, except that with a second checker a
+    /// declaration the kernel accepts and the second checker rejects is an error (it stays
+    /// in the kernel's environment, but nothing that depends on it is re-checked or
+    /// stored).
+    pub fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        self.check_here(decl)
+    }
+
+    /// Whether a second checker runs.
+    pub fn rechecks(&self) -> bool {
+        self.second.is_some()
+    }
+
+    /// Number of declarations the second checker has verified so far (not counting those
+    /// reused from the cache).
+    pub fn rechecked(&self) -> usize {
+        self.rechecked
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    /// Number of declarations taken from the cache so far.
+    pub fn reused(&self) -> usize {
+        self.reused
+    }
+
+    /// Number of declarations checked by the kernel so far.
+    pub fn checked(&self) -> usize {
+        self.checked
+    }
+
+    /// The name whose `sem` entry holds `name`'s hash.
+    fn owner(&self, name: &str) -> Name {
+        match self.sem.get(name) {
+            Some(Sem::Alias(d)) => d.clone(),
+            _ => name.into(),
+        }
+    }
+
+    /// The semantic hash of `name` if already computed (or a builtin).
+    fn done_hash(&self, name: &str) -> Option<Hash> {
+        match self.sem.get(&*self.owner(name)) {
+            Some(Sem::Done(h)) => Some(*h),
+            Some(_) => None,
+            None => is_builtin(name).then(|| builtin_hash(name)),
+        }
+    }
+
+    /// The semantic hash of `name`, computing it (and any pending hashes it needs, in
+    /// dependency order, without recursion) if needed. `None` when `name` has none.
+    fn dep_hash(&mut self, name: &str) -> Option<Hash> {
+        let mut todo = vec![self.owner(name)];
+        while let Some(n) = todo.last().cloned() {
+            let d = match self.sem.get(&n) {
+                Some(Sem::Pending(d)) => d.clone(),
+                _ => {
+                    todo.pop();
+                    continue;
+                }
+            };
+            let missing: Vec<Name> = ser::deps(&d)
+                .iter()
+                .chain(&ser::implicit_deps(&d))
+                .map(|x| self.owner(x))
+                .filter(|x| matches!(self.sem.get(x), Some(Sem::Pending(_))))
+                .collect();
+            if missing.is_empty() {
+                let h = self.semantic_hash(&d);
+                self.sem.insert(n, Sem::Done(h));
+                todo.pop();
+            } else {
+                todo.extend(missing);
+            }
+        }
+        self.done_hash(name)
+    }
+
+    /// The kernel's hash of `d` (whose dependencies' hashes are all computed), chained with
+    /// the hashes of its implicit dependencies, which the kernel's hash does not cover.
+    fn semantic_hash(&self, d: &Decl) -> Hash {
+        let h = decl_hash(d, &|x| self.done_hash(x));
+        let implicit = ser::implicit_deps(d);
+        if implicit.is_empty() {
+            return h;
+        }
+        let mut b = h.to_vec();
+        for n in &implicit {
+            b.extend_from_slice(&(n.len() as u64).to_le_bytes());
+            b.extend_from_slice(n.as_bytes());
+            match self.done_hash(n) {
+                Some(x) => {
+                    b.push(1);
+                    b.extend_from_slice(&x);
+                }
+                None => b.push(0),
+            }
+        }
+        sha256(&b)
+    }
+
+    /// The dependencies of `decl` (named and implicit, sorted and deduplicated) with their
+    /// semantic hashes, or `None` if one has none.
+    fn dep_hashes(&mut self, decl: &Decl) -> Option<Vec<(Name, Hash)>> {
+        let mut names = ser::deps(decl);
+        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| n != decl.name()));
+        names.sort();
+        names.dedup();
+        names.into_iter().map(|d| self.dep_hash(&d).map(|h| (d, h))).collect()
+    }
+
+    fn check_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        let dep_hashes = if self.cache.is_some() { self.dep_hashes(decl) } else { None };
+        let key = dep_hashes.as_ref().map(|ds| on_stack_for(decl, || cache_key(decl, ds, &self.mode)));
+        if let Some(key) = &key {
+            match self.lookup(key, decl) {
+                Some(Ok(elab)) => {
+                    self.reused += 1;
+                    self.record(&elab);
+                    return Ok(elab);
+                }
+                Some(Err(ds)) => return Err(ds),
+                None => {}
+            }
+        }
+        self.checked += 1;
+        let elab = self.env.check_decl(decl)?;
+        if self.second.is_some() {
+            if self.has_unverified_dep(decl) {
+                // The kernel accepted it against a dependency the second checker does not
+                // have; that dependency's own error is reported. Not re-checked, not
+                // recorded, not stored (it has no semantic hash: `dep_hashes` is `None`).
+                self.mark_unverified(&elab);
+                return Ok(elab);
+            }
+            if let Some(second) = self.second.as_mut() {
+                if let Err(ds) = second.check(&elab) {
+                    self.mark_unverified(&elab);
+                    return Err(disagreement(decl.name(), ds));
+                }
+            }
+            self.rechecked += 1;
+        }
+        if dep_hashes.is_some() {
+            self.record(&elab);
+        }
+        if let (Some(cache), Some(key)) = (&self.cache, &key) {
+            let anchor = |s: Span| self.anchor(s);
+            let bytes = on_stack_for(&elab, || store::encode_entry(key, &ser::encode_decl(&elab, Some(&anchor))));
+            // The cache is an optimisation: a failed write only costs a later miss.
+            let _ = cache.write(key, &bytes);
+        }
+        Ok(elab)
+    }
+
+    /// A dependency of `decl` the second checker does not have: one that failed in the
+    /// kernel (registered there by its signature only) or that the second checker did
+    /// not verify.
+    fn has_unverified_dep(&self, decl: &Decl) -> bool {
+        if self.unverified.is_empty() && !self.env.has_errors() {
+            return false;
+        }
+        let mut deps = ser::deps(decl);
+        deps.extend(ser::implicit_deps(decl).into_iter().filter(|n| n != decl.name()));
+        deps.iter().any(|d| !self.env.is_checked(d) || self.unverified.contains(d))
+    }
+
+    /// Records that the second checker does not have `elab` (or its constructors or
+    /// derived lemma).
+    fn mark_unverified(&mut self, elab: &Decl) {
+        self.unverified.insert(elab.name().clone());
+        match elab {
+            Decl::Data(d) => self.unverified.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
+            Decl::Fn(f) if f.decreases.is_some() => {
+                self.unverified.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into());
+            }
+            _ => {}
+        }
+    }
+
+    /// The cached elaborated declaration for `key`, rebased onto `decl`'s position and
+    /// registered in the environment (and with the second checker); `None` (with the
+    /// environment unchanged) on a miss. An error when the kernel took the entry and the
+    /// second checker refused it, which a correct cache never causes.
+    fn lookup(&mut self, key: &Hash, decl: &Decl) -> Option<Result<Decl, Vec<Diag>>> {
+        let cache = self.cache.as_ref()?;
+        // A redeclaration may hit too; `assume_decl` refuses it and the kernel reports it.
+        let file = cache.read(key)?;
+        let bytes = store::decode_entry(&file, key)?;
+        let env = &self.env;
+        let resolve = |name: &str| env.decl(name).map(|d| d.span());
+        let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
+        let (elab, deep) = match ser::decode_decl(bytes, base, resolve, INLINE_DEPTH) {
+            Ok(d) => (d, false),
+            Err(ser::Bad::TooDeep) => (stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?, true),
+            Err(ser::Bad::Malformed) => return None,
+        };
+        if elab.name() == decl.name() && elab.span() == decl.span() && self.env.assume_decl(&elab).is_ok() {
+            if let Some(second) = self.second.as_mut() {
+                if let Err(ds) = second.assume(&elab) {
+                    self.mark_unverified(&elab);
+                    let ds = ds.into_iter().map(|d| {
+                        d.note(format!(
+                            "the proof cache entry for `{}` was taken by the kernel but refused by the second checker; \
+                             delete the cache directory and check again, and report this as a compiler bug",
+                            decl.name()
+                        ))
+                    });
+                    return Some(Err(ds.collect()));
+                }
+            }
+            return Some(Ok(elab));
+        }
+        if deep {
+            stack::on_big_stack(move || drop(elab));
+        }
+        None
+    }
+
+    /// The recorded declaration whose span contains `s`, with its span.
+    fn anchor(&self, s: Span) -> Option<(Name, Span)> {
+        if s == Span::NONE {
+            return None;
+        }
+        let (&(file, start), (end, name)) = self.spans.range(..=(s.file, s.start)).next_back()?;
+        (file == s.file && s.start <= s.end && s.end <= *end).then(|| (name.clone(), Span { file, start, end: *end }))
+    }
+
+    /// Records a declaration just added to the environment, whose dependencies all have
+    /// semantic hashes: its hash (computed lazily) and its span.
+    fn record(&mut self, elab: &Decl) {
+        let span = elab.span();
+        if span != Span::NONE {
+            self.spans.insert((span.file, span.start), (span.end, elab.name().clone()));
+        }
+        match elab {
+            Decl::Data(d) => {
+                for c in &d.ctors {
+                    self.sem.insert(format!("{}.{}", d.name, c.name).into(), Sem::Alias(d.name.clone()));
+                }
+            }
+            Decl::Fn(f) if self.env.is_derived(&format!("{}{UNFOLD_SUFFIX}", f.name)) => {
+                self.sem.insert(format!("{}{UNFOLD_SUFFIX}", f.name).into(), Sem::Alias(f.name.clone()));
+            }
+            _ => {}
+        }
+        self.sem.insert(elab.name().clone(), Sem::Pending(Rc::new(elab.clone())));
+    }
+}
+
+impl CachedEnv {
+    /// The cache key `decl` would be looked up under in the current environment, or
+    /// `None` when a dependency has no semantic hash. For tests and tools.
+    /// Always `None` when caching is disabled.
+    #[doc(hidden)]
+    pub fn key_for(&mut self, decl: &Decl) -> Option<[u8; 32]> {
+        self.cache.as_ref()?;
+        let ds = self.dep_hashes(decl)?;
+        Some(on_stack_for(decl, || cache_key(decl, &ds, &self.mode)))
+    }
+
+    /// The semantic hash of a declaration that checked completely, by name; `None` when
+    /// it has none (always with caching disabled). For tests and tools.
+    #[doc(hidden)]
+    pub fn semantic_hash_of(&mut self, name: &str) -> Option<[u8; 32]> {
+        self.dep_hash(name)
+    }
+}
+
+/// The second checker's diagnostics for `name`, which the kernel accepted, with a note
+/// saying so.
+fn disagreement(name: &Name, ds: Vec<Diag>) -> Vec<Diag> {
+    ds.into_iter()
+        .map(|d| {
+            let note = if gave_up(d.code) {
+                format!(
+                    "the kernel accepted `{name}`, but the second checker gave up on it, so the two checkers disagree \
+                     and `{name}` is not verified; simplify or split it"
+                )
+            } else {
+                format!(
+                    "the kernel accepted `{name}`, but the second checker rejected it: the two checkers disagree. \
+                     This is a compiler bug; please report it with this program"
+                )
+            };
+            d.note(note).note(format!("declarations that depend on `{name}` are not re-checked"))
+        })
+        .collect()
+}
+
+/// Entry points into the serialisation, for tests and fuzzing. Not a stable interface.
+#[doc(hidden)]
+pub mod testing {
+    use vow_core::{Decl, Span};
+
+    /// The full serialisation of `d`, spans relative to `d`'s own span.
+    pub fn encode_decl(d: &Decl) -> Vec<u8> {
+        crate::stack::on_big_stack(|| crate::ser::encode_decl(d, None))
+    }
+
+    /// Reads [`encode_decl`] output, placing relative spans at `base`.
+    pub fn decode_decl(bytes: &[u8], base: Span) -> Option<Decl> {
+        crate::stack::on_big_stack(|| crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok())
+    }
+
+    /// The bytes of an entry file holding `d` under `key`.
+    pub fn encode_entry(key: &[u8; 32], d: &Decl) -> Vec<u8> {
+        crate::store::encode_entry(key, &encode_decl(d))
+    }
+
+    /// The dependencies of `d` as the cache computes them (equal to `vow_kernel::deps`).
+    pub fn deps(d: &Decl) -> Vec<vow_core::Name> {
+        crate::ser::deps(d)
+    }
+
+    /// The bytes of an entry file with an arbitrary payload after the key.
+    pub fn encode_entry_raw(key: &[u8; 32], payload: &[u8]) -> Vec<u8> {
+        crate::store::encode_entry(key, payload)
+    }
+
+    /// The declaration in an entry file, as the loader reads it.
+    pub fn decode_entry(file: &[u8], key: &[u8; 32], base: Span) -> Option<Decl> {
+        crate::stack::on_big_stack(|| {
+            let bytes = crate::store::decode_entry(file, key)?;
+            crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok()
+        })
+    }
+
+    /// The file name of the entry for `key` inside [`crate::Cache::entries_dir`].
+    pub fn entry_file_name(key: &[u8; 32]) -> String {
+        crate::store::hex(key)
+    }
+}

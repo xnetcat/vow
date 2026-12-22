@@ -1,0 +1,9 @@
+// expect: E3014
+// An extern parameter of type Unit: the host interface allows i64, Bool and ref Str.
+
+extern proc host.f(x: Unit) -> i64 = "env" "f";
+
+proc main() -> i64 {
+  let r = host.f(Unit.unit);
+  r
+}

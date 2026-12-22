@@ -1,0 +1,6 @@
+proc main() -> i64 {
+  let s = "alice";
+  Str.drop(s);
+  Str.drop(s);
+  0
+}

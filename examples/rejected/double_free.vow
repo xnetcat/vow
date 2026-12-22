@@ -1,0 +1,10 @@
+// expect: E2502
+// error: 8:12: `s` is consumed twice
+// Consumed twice: `Str.drop` consumes its argument, so the second drop is a use of a
+// string that no longer exists. Fix: drop each string exactly once.
+proc main() -> i64 {
+  let s = Str.from_i64(42);
+  Str.drop(s);
+  Str.drop(s);
+  0
+}

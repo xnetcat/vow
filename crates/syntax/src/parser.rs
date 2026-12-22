@@ -1,0 +1,1326 @@
+//! Recursive-descent parser for the grammar of `docs/LANGUAGE.md` sections 3 and 9.1.
+//!
+//! The imports at the top of a file are parsed first. Each declaration is parsed on its
+//! own. On the first error the declaration is abandoned and parsing resumes at the next
+//! top-level `type`, `proc`, `axiom`, `extern`, `export`, `builtin`, `import STRING` or
+//! `fn NAME`. A few errors that do not disturb the structure (`ref` where it is not
+//! allowed, `decreases` on a proc, a string that is not UTF-8) are reported without
+//! abandoning the declaration.
+
+use crate::ast::*;
+use crate::codes;
+use crate::lexer::{Tok, Token};
+use crate::Import;
+use std::rc::Rc;
+use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
+
+/// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
+/// Operator chains, argument lists and block statements are parsed with loops into flat
+/// vectors, so they do not count here; `depth::MAX_CORE_DEPTH` bounds the core terms
+/// they turn into.
+pub const MAX_NESTING: u32 = 256;
+/// The largest universe level that can be written. `Type(n)` has type `Type(n + 1)`, which
+/// must also be representable.
+pub const MAX_LEVEL: u32 = u32::MAX - 1;
+
+/// What is known about a declaration whose parse failed, so that it can still be added
+/// to the globals and later references to it do not cascade.
+#[derive(Debug)]
+pub struct Header {
+    pub name: String,
+    pub kind: HeaderKind,
+}
+
+#[derive(Debug)]
+pub enum HeaderKind {
+    Data {
+        params: u32,
+        ctors: Vec<(String, u32)>,
+    },
+    /// A `fn`, `proc`, `extern proc` or `builtin fn`/`proc`.
+    Fn {
+        kind: FnKind,
+        params: u32,
+        /// Whether a `decreases` measure was seen, which also declares `NAME.unfold`.
+        decreases: bool,
+    },
+    Axiom,
+    TypeConst {
+        params: u32,
+    },
+}
+
+#[derive(Debug)]
+pub enum Item {
+    Decl(Box<Decl>),
+    Failed(Option<Header>),
+}
+
+type P<T> = Result<T, ()>;
+
+struct Parser<'a> {
+    toks: &'a [Token],
+    pos: usize,
+    prev_end: u32,
+    diags: &'a mut Vec<Diag>,
+    nesting: u32,
+    header: Option<Header>,
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn is_decl_start(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin
+    )
+}
+
+/// Parses the imports at the top of the file and stops at the first other token. Returns
+/// the imports and the position of that token.
+pub fn imports(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Import>, u32) {
+    let mut p = Parser::new(toks, diags);
+    let imports = p.imports();
+    let end = p.span().start;
+    (imports, end)
+}
+
+/// Parses a whole file. The imports are checked but not returned; see [`imports`].
+pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
+    let mut p = Parser::new(toks, diags);
+    p.imports();
+    let mut items = Vec::new();
+    while !p.at(&Tok::Eof) {
+        let start = p.pos;
+        if p.at(&Tok::Import) {
+            let span = p.span();
+            p.diags.push(Diag::new(
+                codes::IMPORT_AFTER_DECL,
+                span,
+                "import not at the top of the file: expected every import before the first \
+                 declaration, found `import` after it",
+            ));
+            if p.import().is_err() {
+                p.pos = start + 1;
+                p.recover_import();
+            }
+        } else if is_decl_start(p.cur()) {
+            p.nesting = 0;
+            p.header = None;
+            match p.decl() {
+                Ok(d) => items.push(Item::Decl(Box::new(d))),
+                Err(()) => {
+                    items.push(Item::Failed(p.header.take()));
+                    // Step over the declaration's keywords so that recovery does not
+                    // stop at the `fn` of the same `export fn NAME`.
+                    let prefixed =
+                        matches!(
+                            p.tok_at(start).tok,
+                            Tok::Export | Tok::Extern | Tok::Builtin
+                        ) && matches!(p.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
+                    p.pos = start + if prefixed { 2 } else { 1 };
+                    p.recover();
+                }
+            }
+        } else {
+            p.error_expected(
+                "a declaration (`type`, `fn`, `proc`, `axiom`, `extern`, `export` or `builtin`)",
+            );
+            p.pos = start + 1;
+            p.recover();
+        }
+    }
+    items
+}
+
+impl<'a> Parser<'a> {
+    fn new(toks: &'a [Token], diags: &'a mut Vec<Diag>) -> Parser<'a> {
+        Parser {
+            toks,
+            pos: 0,
+            prev_end: 0,
+            diags,
+            nesting: 0,
+            header: None,
+        }
+    }
+
+    // ---- imports ----
+
+    /// `import*` at the current position.
+    fn imports(&mut self) -> Vec<Import> {
+        let mut out = Vec::new();
+        while self.at(&Tok::Import) {
+            let start = self.pos;
+            match self.import() {
+                Ok(i) => out.push(i),
+                Err(()) => {
+                    self.pos = start + 1;
+                    self.recover_import();
+                }
+            }
+        }
+        out
+    }
+
+    /// `"import" STRING ";"`. The import's span is that of the string.
+    fn import(&mut self) -> P<Import> {
+        self.bump();
+        let (path, span) = self.utf8_string(
+            "the imported file's path (a string literal)",
+            "an import path",
+        )?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Import { path, span })
+    }
+
+    /// Skips to just after the next `;`, or to the next `import` or declaration.
+    fn recover_import(&mut self) {
+        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) {
+            let semi = self.at(&Tok::Semi);
+            self.bump();
+            if semi {
+                return;
+            }
+        }
+    }
+
+    /// A string literal that must be valid UTF-8. Invalid UTF-8 is reported as `E0108`
+    /// without abandoning the declaration.
+    fn utf8_string(&mut self, expected: &str, what: &str) -> P<(String, Span)> {
+        let Tok::Str(bytes) = self.cur() else {
+            return self.fail(expected);
+        };
+        let text = String::from_utf8(bytes.clone());
+        let span = self.bump();
+        match text {
+            Ok(t) => Ok((t, span)),
+            Err(e) => {
+                self.diags.push(Diag::new(
+                    codes::NOT_UTF8,
+                    span,
+                    format!("{what} must be valid UTF-8: expected UTF-8 text, found an invalid byte sequence"),
+                ));
+                Ok((String::from_utf8_lossy(e.as_bytes()).into_owned(), span))
+            }
+        }
+    }
+
+    // ---- token helpers ----
+
+    fn tok_at(&self, i: usize) -> &Token {
+        // The stream always ends with `Eof`, so the last token is a safe fallback.
+        &self.toks[i.min(self.toks.len() - 1)]
+    }
+
+    fn cur(&self) -> &Tok {
+        &self.tok_at(self.pos).tok
+    }
+
+    fn peek(&self, n: usize) -> &Tok {
+        &self.tok_at(self.pos + n).tok
+    }
+
+    fn span(&self) -> Span {
+        self.tok_at(self.pos).span
+    }
+
+    fn at(&self, t: &Tok) -> bool {
+        self.cur() == t
+    }
+
+    fn bump(&mut self) -> Span {
+        let span = self.span();
+        if !self.at(&Tok::Eof) {
+            self.pos += 1;
+            self.prev_end = span.end;
+        }
+        span
+    }
+
+    fn eat(&mut self, t: Tok) -> bool {
+        if self.at(&t) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The span from the start of `start` to the end of the last consumed token.
+    fn since(&self, start: Span) -> Span {
+        Span::new(start.file, start.start, self.prev_end.max(start.start))
+    }
+
+    fn error_expected(&mut self, expected: &str) {
+        if self.at(&Tok::Error) {
+            // Already reported by the lexer.
+            return;
+        }
+        let found = self.cur().describe();
+        let span = self.span();
+        self.diags.push(Diag::new(
+            codes::UNEXPECTED_TOKEN,
+            span,
+            format!("expected {expected}, found {found}"),
+        ));
+    }
+
+    fn fail<T>(&mut self, expected: &str) -> P<T> {
+        self.error_expected(expected);
+        Err(())
+    }
+
+    fn expect(&mut self, t: Tok, expected: &str) -> P<Span> {
+        if self.at(&t) {
+            Ok(self.bump())
+        } else {
+            self.fail(expected)
+        }
+    }
+
+    fn ident(&mut self, expected: &str) -> P<Ident> {
+        if let Tok::Ident(name) = self.cur() {
+            let name = name.clone();
+            let span = self.bump();
+            Ok(Ident { name, span })
+        } else {
+            self.fail(expected)
+        }
+    }
+
+    fn recover(&mut self) {
+        while !self.at(&Tok::Eof) {
+            match self.cur() {
+                Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => {
+                    return
+                }
+                Tok::Fn if matches!(self.peek(1), Tok::Ident(_)) => return,
+                Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
+                _ => self.pos += 1,
+            }
+        }
+    }
+
+    // ---- depth limits ----
+
+    fn too_deep(&mut self) -> P<()> {
+        let span = self.span();
+        self.diags.push(Diag::new(
+            codes::NESTING_TOO_DEEP,
+            span,
+            format!(
+                "expression nested too deeply: expected at most {MAX_NESTING} nested levels, \
+                 found more"
+            ),
+        ));
+        Err(())
+    }
+
+    fn enter(&mut self) -> P<()> {
+        self.nesting += 1;
+        if self.nesting > MAX_NESTING {
+            return self.too_deep();
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.nesting = self.nesting.saturating_sub(1);
+    }
+
+    // ---- declarations ----
+
+    fn decl(&mut self) -> P<Decl> {
+        match self.cur() {
+            Tok::Type => self.type_decl(),
+            Tok::Fn | Tok::Proc => {
+                let start = self.span();
+                self.fn_decl(start, false)
+            }
+            Tok::Export => {
+                let start = self.bump();
+                if !matches!(self.cur(), Tok::Fn | Tok::Proc) {
+                    return self.fail("`fn` or `proc` after `export`");
+                }
+                self.fn_decl(start, true)
+            }
+            Tok::Axiom => self.axiom_decl(),
+            Tok::Extern => self.extern_decl(),
+            Tok::Builtin => self.builtin_decl(),
+            _ => self.fail("a declaration"),
+        }
+    }
+
+    /// `"Type" ("(" INT ")")? | "Own"`.
+    fn sort(&mut self) -> P<Sort> {
+        if self.eat(Tok::Own) {
+            return Ok(Sort::Own);
+        }
+        if !self.at(&Tok::Universe) {
+            return self.fail("a sort (`Type` or `Own`)");
+        }
+        Ok(Sort::Type(self.universe()?.0))
+    }
+
+    fn path(&mut self, expected: &str) -> P<Ident> {
+        let first = self.ident(expected)?;
+        let mut name = first.name;
+        while self.at(&Tok::Dot) {
+            self.bump();
+            let seg = self.ident("an identifier after `.`")?;
+            name.push('.');
+            name.push_str(&seg.name);
+        }
+        Ok(Ident {
+            name,
+            span: self.since(first.span),
+        })
+    }
+
+    fn type_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("a type name")?;
+        let params = if self.at(&Tok::LParen) {
+            self.param_list(false, true, Some("a data type parameter"))?
+        } else {
+            Vec::new()
+        };
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Data {
+                params: count(params.len()),
+                ctors: Vec::new(),
+            },
+        });
+        let sort = if self.eat(Tok::Colon) {
+            self.sort()?
+        } else {
+            Sort::Type(0)
+        };
+        self.expect(
+            Tok::LBrace,
+            if params.is_empty() {
+                "`(`, `:` or `{`"
+            } else {
+                "`:` or `{`"
+            },
+        )?;
+        let mut ctors = Vec::new();
+        loop {
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            let c = self.ctor()?;
+            if let Some(Header {
+                kind: HeaderKind::Data { ctors: known, .. },
+                ..
+            }) = &mut self.header
+            {
+                known.push((c.name.name.clone(), count(c.fields.len())));
+            }
+            ctors.push(c);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "`,` or `}`")?;
+        Ok(Decl::Data {
+            name,
+            params,
+            sort,
+            ctors,
+            span: self.since(start),
+        })
+    }
+
+    fn ctor(&mut self) -> P<Ctor> {
+        let name = self.ident("a constructor name or `}`")?;
+        let fields = if self.at(&Tok::LParen) {
+            self.param_list(false, true, Some("a constructor field"))?
+        } else {
+            Vec::new()
+        };
+        let span = self.since(name.span);
+        Ok(Ctor { name, fields, span })
+    }
+
+    /// `("fn" | "proc") path params "->" expr ("decreases" expr)? block`, at `fn` or
+    /// `proc`; `start` is the span of `export` when there is one.
+    fn fn_decl(&mut self, start: Span, export: bool) -> P<Decl> {
+        let kind = if self.at(&Tok::Fn) {
+            FnKind::Total
+        } else {
+            FnKind::Proc
+        };
+        self.bump();
+        let name = self.path("a function name")?;
+        let params = self.param_list(true, true, None)?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Fn {
+                kind,
+                params: count(params.len()),
+                decreases: false,
+            },
+        });
+        self.expect(Tok::Arrow, "`->`")?;
+        let ret = self.expr()?;
+        let mut decreases = None;
+        if self.at(&Tok::Decreases) {
+            let kw = self.bump();
+            let measure = self.expr()?;
+            if kind == FnKind::Proc {
+                self.diags.push(Diag::new(
+                    codes::DECREASES_ON_PROC,
+                    kw,
+                    "`decreases` on a proc: expected `{` to start the body (only a `fn` has a \
+                     measure), found keyword `decreases`",
+                ));
+            } else {
+                decreases = Some(measure);
+                if let Some(Header {
+                    kind: HeaderKind::Fn { decreases: d, .. },
+                    ..
+                }) = &mut self.header
+                {
+                    *d = true;
+                }
+            }
+        }
+        if !self.at(&Tok::LBrace) {
+            return self.fail(if decreases.is_none() && kind == FnKind::Total {
+                "`decreases` or `{` to start the body"
+            } else {
+                "`{` to start the body"
+            });
+        }
+        let body = self.block()?;
+        Ok(Decl::Fn {
+            kind,
+            name,
+            params,
+            ret,
+            decreases,
+            body,
+            export,
+            span: self.since(start),
+        })
+    }
+
+    /// `"extern" "proc" path params "->" expr "=" STRING STRING ";"`.
+    fn extern_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        if !self.at(&Tok::Proc) {
+            return self.fail(if self.at(&Tok::Fn) {
+                "`proc` after `extern` (an extern is always a proc)"
+            } else {
+                "`proc` after `extern`"
+            });
+        }
+        self.bump();
+        let name = self.path("a procedure name")?;
+        let params = self.param_list(true, true, None)?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Fn {
+                kind: FnKind::Proc,
+                params: count(params.len()),
+                decreases: false,
+            },
+        });
+        self.expect(Tok::Arrow, "`->`")?;
+        let ret = self.expr()?;
+        self.expect(Tok::Assign, "`=` and the host module and name")?;
+        let (module, _) = self.utf8_string(
+            "the host module (a string literal)",
+            "an extern module name",
+        )?;
+        let (item, _) = self.utf8_string("the host name (a string literal)", "an extern name")?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Decl::Extern {
+            kind: FnKind::Proc,
+            name,
+            params,
+            ret,
+            link: Link::Import {
+                module: Rc::from(module),
+                name: Rc::from(item),
+            },
+            span: self.since(start),
+        })
+    }
+
+    /// `"builtin" ("fn" | "proc") path params "->" expr ";"` or
+    /// `"builtin" "type" path params? ":" sort ";"`.
+    fn builtin_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let kind = match self.cur() {
+            Tok::Fn => FnKind::Total,
+            Tok::Proc => FnKind::Proc,
+            Tok::Type => {
+                self.bump();
+                let name = self.path("a type name")?;
+                let params = if self.at(&Tok::LParen) {
+                    self.param_list(false, true, Some("a type parameter"))?
+                } else {
+                    Vec::new()
+                };
+                self.header = Some(Header {
+                    name: name.name.clone(),
+                    kind: HeaderKind::TypeConst {
+                        params: count(params.len()),
+                    },
+                });
+                self.expect(
+                    Tok::Colon,
+                    if params.is_empty() {
+                        "`(` or `:`"
+                    } else {
+                        "`:`"
+                    },
+                )?;
+                let sort = self.sort()?;
+                self.expect(Tok::Semi, "`;`")?;
+                return Ok(Decl::TypeConst {
+                    name,
+                    params,
+                    sort,
+                    span: self.since(start),
+                });
+            }
+            _ => return self.fail("`fn`, `proc` or `type` after `builtin`"),
+        };
+        self.bump();
+        let name = self.path("a function name")?;
+        let params = self.param_list(true, true, None)?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Fn {
+                kind,
+                params: count(params.len()),
+                decreases: false,
+            },
+        });
+        self.expect(Tok::Arrow, "`->`")?;
+        let ret = self.expr()?;
+        self.expect(Tok::Semi, "`;` (a builtin has no body)")?;
+        Ok(Decl::Extern {
+            kind,
+            name,
+            params,
+            ret,
+            link: Link::Builtin,
+            span: self.since(start),
+        })
+    }
+
+    fn axiom_decl(&mut self) -> P<Decl> {
+        let start = self.bump();
+        let name = self.path("an axiom name")?;
+        self.header = Some(Header {
+            name: name.name.clone(),
+            kind: HeaderKind::Axiom,
+        });
+        self.expect(Tok::Colon, "`:`")?;
+        let ty = self.expr()?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Decl::Axiom {
+            name,
+            ty,
+            span: self.since(start),
+        })
+    }
+
+    /// `"(" param ("," param)* ","? ")"`, optionally empty, optionally with a trailing comma.
+    /// `no_ref` names what the parameters are when `ref` is not allowed on them.
+    fn param_list(
+        &mut self,
+        allow_empty: bool,
+        allow_trailing: bool,
+        no_ref: Option<&str>,
+    ) -> P<Vec<Param>> {
+        self.expect(Tok::LParen, "`(`")?;
+        let mut params = Vec::new();
+        loop {
+            if self.at(&Tok::RParen)
+                && ((params.is_empty() && allow_empty) || (!params.is_empty() && allow_trailing))
+            {
+                break;
+            }
+            params.push(self.param(no_ref)?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        Ok(params)
+    }
+
+    /// Reports `ref` at the current token, which is on `what`, and steps over it.
+    fn ref_not_allowed(&mut self, what: &str) {
+        let span = self.bump();
+        self.diags.push(Diag::new(
+            codes::REF_NOT_ALLOWED,
+            span,
+            format!(
+                "`ref` is not allowed on {what}: expected `ghost` or a name (only a parameter of \
+                 a `fn`, `proc`, `extern` or `builtin` declaration is borrowed), found keyword `ref`"
+            ),
+        ));
+    }
+
+    fn param(&mut self, no_ref: Option<&str>) -> P<Param> {
+        let start = self.span();
+        let mult = if self.eat(Tok::Ghost) {
+            Mult::Ghost
+        } else if self.at(&Tok::Ref) {
+            match no_ref {
+                Some(what) => {
+                    self.ref_not_allowed(what);
+                    Mult::Many
+                }
+                None => {
+                    self.bump();
+                    Mult::Ref
+                }
+            }
+        } else {
+            Mult::Many
+        };
+        let ghost = mult != Mult::Many;
+        let name = self.ident(if ghost {
+            "a parameter name"
+        } else {
+            "a parameter"
+        })?;
+        self.expect(Tok::Colon, "`:`")?;
+        let ty = self.expr()?;
+        Ok(Param {
+            mult,
+            name,
+            ty,
+            span: self.since(start),
+        })
+    }
+
+    fn universe(&mut self) -> P<(u32, Span)> {
+        let start = self.expect(Tok::Universe, "`Type`")?;
+        let mut level = 0;
+        if self.eat(Tok::LParen) {
+            let Tok::Int(value) = *self.cur() else {
+                return self.fail("a universe level (an integer literal)");
+            };
+            let span = self.bump();
+            level = match value {
+                Some(v) if v <= u64::from(MAX_LEVEL) => v as u32,
+                _ => {
+                    self.diags.push(Diag::new(
+                        codes::LEVEL_OUT_OF_RANGE,
+                        span,
+                        format!("universe level out of range: expected at most {MAX_LEVEL}, found a larger literal"),
+                    ));
+                    return Err(());
+                }
+            };
+            self.expect(Tok::RParen, "`)`")?;
+        }
+        Ok((level, self.since(start)))
+    }
+
+    // ---- expressions ----
+
+    fn expr(&mut self) -> P<Expr> {
+        self.enter()?;
+        let e = self.expr_inner()?;
+        self.leave();
+        Ok(e)
+    }
+
+    /// `(` starts a dependent function type exactly when followed by `ghost IDENT :` or
+    /// `IDENT :`.
+    fn dependent_ahead(&self) -> bool {
+        matches!(
+            (self.peek(1), self.peek(2), self.peek(3)),
+            (Tok::Ghost | Tok::Ref, Tok::Ident(_), Tok::Colon) | (Tok::Ident(_), Tok::Colon, _)
+        )
+    }
+
+    fn expr_inner(&mut self) -> P<Expr> {
+        let start = self.span();
+        if self.at(&Tok::LParen) && self.dependent_ahead() {
+            self.bump();
+            let ghost = self.eat(Tok::Ghost);
+            if self.at(&Tok::Ref) {
+                self.ref_not_allowed("a function type binder");
+            }
+            let name = self.ident("a binder name")?;
+            self.expect(Tok::Colon, "`:`")?;
+            let dom = self.expr()?;
+            self.expect(Tok::RParen, "`)`")?;
+            self.expect(Tok::Arrow, "`->` after a dependent binder `(x: A)`")?;
+            let cod = self.expr()?;
+            return Ok(Expr {
+                kind: ExprKind::Pi {
+                    binder: Some((ghost, name)),
+                    dom: Box::new(dom),
+                    cod: Box::new(cod),
+                },
+                span: self.since(start),
+            });
+        }
+        let lhs = self.binary()?;
+        if self.eat(Tok::Arrow) {
+            let cod = self.expr()?;
+            return Ok(Expr {
+                kind: ExprKind::Pi {
+                    binder: None,
+                    dom: Box::new(lhs),
+                    cod: Box::new(cod),
+                },
+                span: self.since(start),
+            });
+        }
+        Ok(lhs)
+    }
+
+    fn bin_op(&self) -> Option<BinOp> {
+        Some(match self.cur() {
+            Tok::Plus => BinOp::Add,
+            Tok::Minus => BinOp::Sub,
+            Tok::Star => BinOp::Mul,
+            Tok::EqEq => BinOp::Eq,
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
+            _ => return None,
+        })
+    }
+
+    /// The operator rule of LANGUAGE.md 3.1, stated in every `E0101`.
+    const OPERATOR_RULE: &'static str =
+        "rule: one arithmetic operator per chain, and a comparison may join two such chains";
+
+    /// `chain` or `chain CMP chain`, where a chain uses one arithmetic operator
+    /// (LANGUAGE.md 3.1): `a + b + c`, `i + 1 < n`, `a - b < c - d`. Anything else needs
+    /// parentheses.
+    fn binary(&mut self) -> P<Expr> {
+        let lhs = self.arith_chain()?;
+        let Some(cmp) = self.bin_op() else {
+            return Ok(lhs);
+        };
+        // `arith_chain` stops only at a comparison or at the end of the expression.
+        let start = lhs.span;
+        let cmp_span = self.bump();
+        let rhs = self.arith_chain()?;
+        if let Some(op) = self.bin_op() {
+            let op_span = self.span();
+            if op == cmp {
+                self.diags.push(Diag::new(
+                    codes::CHAINED_COMPARISON,
+                    op_span,
+                    format!(
+                        "comparisons do not chain: expected the end of the comparison, \
+                         found a second `{}`; add parentheses",
+                        op.text()
+                    ),
+                ));
+            } else {
+                self.diags.push(Diag::new(
+                    codes::MIXED_OPERATORS,
+                    op_span,
+                    format!(
+                        "cannot mix `{}` and `{}` without parentheses: expected the end of the \
+                         comparison, found `{}`; {}; add parentheses",
+                        cmp.text(),
+                        op.text(),
+                        op.text(),
+                        Self::OPERATOR_RULE
+                    ),
+                ));
+            }
+            return Err(());
+        }
+        Ok(Expr {
+            kind: ExprKind::Binary {
+                ops: vec![(cmp, cmp_span)],
+                operands: vec![lhs, rhs],
+            },
+            span: self.since(start),
+        })
+    }
+
+    /// `a OP a OP ... OP a` with one arithmetic operator `OP`, or a single operand.
+    fn arith_chain(&mut self) -> P<Expr> {
+        let arith = |p: &Self| p.bin_op().filter(|op| !op.is_comparison());
+        let first = self.unary()?;
+        let Some(first_op) = arith(self) else {
+            return Ok(first);
+        };
+        let start = first.span;
+        let mut ops: Vec<(BinOp, Span)> = Vec::new();
+        let mut operands = vec![first];
+        while let Some(op) = arith(self) {
+            let op_span = self.span();
+            if op != first_op {
+                self.diags.push(Diag::new(
+                    codes::MIXED_OPERATORS,
+                    op_span,
+                    format!(
+                        "cannot mix `{}` and `{}` without parentheses: expected `{}`, a comparison \
+                         or the end of the expression, found `{}`; {}; add parentheses",
+                        first_op.text(),
+                        op.text(),
+                        first_op.text(),
+                        op.text(),
+                        Self::OPERATOR_RULE
+                    ),
+                ));
+                return Err(());
+            }
+            self.bump();
+            ops.push((op, op_span));
+            operands.push(self.unary()?);
+        }
+        Ok(Expr {
+            kind: ExprKind::Binary { ops, operands },
+            span: self.since(start),
+        })
+    }
+
+    fn unary(&mut self) -> P<Expr> {
+        if !self.at(&Tok::Minus) {
+            return self.postfix();
+        }
+        let op_span = self.bump();
+        if let Tok::Int(value) = *self.cur() {
+            if self.peek(1) != &Tok::LParen {
+                let lit = self.bump();
+                let span = op_span.to(lit);
+                const MIN_MAGNITUDE: u64 = 1 << 63;
+                let value = match value {
+                    Some(MIN_MAGNITUDE) => i64::MIN,
+                    Some(v) if v < MIN_MAGNITUDE => -(v as i64),
+                    _ => {
+                        self.diags.push(Diag::new(
+                            codes::INT_OUT_OF_RANGE,
+                            span,
+                            format!("integer literal out of range: expected at least {}, found a smaller literal", i64::MIN),
+                        ));
+                        return Err(());
+                    }
+                };
+                return Ok(Expr {
+                    kind: ExprKind::Int(value),
+                    span,
+                });
+            }
+        }
+        self.enter()?;
+        let operand = self.unary()?;
+        self.leave();
+        Ok(Expr {
+            kind: ExprKind::Neg {
+                op_span,
+                operand: Box::new(operand),
+            },
+            span: self.since(op_span),
+        })
+    }
+
+    fn postfix(&mut self) -> P<Expr> {
+        let callee = self.primary()?;
+        if !self.at(&Tok::LParen) {
+            return Ok(callee);
+        }
+        let start = callee.span;
+        let mut groups = Vec::new();
+        while self.at(&Tok::LParen) {
+            self.bump();
+            let mut args = Vec::new();
+            loop {
+                if self.at(&Tok::RParen) {
+                    break;
+                }
+                args.push(self.expr()?);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+            groups.push(ArgGroup {
+                args,
+                span: self.since(start),
+            });
+        }
+        Ok(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(callee),
+                groups,
+            },
+            span: self.since(start),
+        })
+    }
+
+    fn primary(&mut self) -> P<Expr> {
+        let start = self.span();
+        if let Tok::Str(bytes) = self.cur() {
+            let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
+            let span = self.bump();
+            return Ok(Expr {
+                kind: ExprKind::Str(bytes),
+                span,
+            });
+        }
+        match *self.cur() {
+            Tok::Int(value) => {
+                let span = self.bump();
+                match value {
+                    Some(v) if v <= i64::MAX as u64 => Ok(Expr {
+                        kind: ExprKind::Int(v as i64),
+                        span,
+                    }),
+                    _ => {
+                        self.diags.push(Diag::new(
+                            codes::INT_OUT_OF_RANGE,
+                            span,
+                            format!("integer literal out of range: expected at most {}, found a larger literal", i64::MAX),
+                        ));
+                        Err(())
+                    }
+                }
+            }
+            Tok::True | Tok::False => {
+                let value = self.at(&Tok::True);
+                let span = self.bump();
+                Ok(Expr {
+                    kind: ExprKind::Bool(value),
+                    span,
+                })
+            }
+            Tok::Ident(_) => {
+                let path = self.path("an identifier")?;
+                Ok(Expr {
+                    kind: ExprKind::Name(path.name),
+                    span: path.span,
+                })
+            }
+            Tok::Universe => {
+                let (level, span) = self.universe()?;
+                Ok(Expr {
+                    kind: ExprKind::Type(level),
+                    span,
+                })
+            }
+            Tok::Question | Tok::Own | Tok::Auto => {
+                let kind = match self.cur() {
+                    Tok::Own => ExprKind::Own,
+                    Tok::Auto => ExprKind::Auto,
+                    _ => ExprKind::Hole,
+                };
+                let span = self.bump();
+                Ok(Expr { kind, span })
+            }
+            Tok::Loop => self.loop_expr(),
+            Tok::Continue => {
+                self.bump();
+                self.expect(Tok::LParen, "`(` after `continue`")?;
+                let mut args = Vec::new();
+                loop {
+                    if self.at(&Tok::RParen) {
+                        break;
+                    }
+                    args.push(self.expr()?);
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "`,` or `)`")?;
+                Ok(Expr {
+                    kind: ExprKind::Continue { args },
+                    span: self.since(start),
+                })
+            }
+            Tok::Break => {
+                self.bump();
+                self.expect(Tok::LParen, "`(` after `break`")?;
+                let value = self.expr()?;
+                self.expect(Tok::RParen, "`)` (`break` takes one value)")?;
+                Ok(Expr {
+                    kind: ExprKind::Break {
+                        value: Box::new(value),
+                    },
+                    span: self.since(start),
+                })
+            }
+            Tok::LParen => {
+                self.bump();
+                let inner = self.expr()?;
+                self.expect(Tok::RParen, "`)`")?;
+                Ok(Expr {
+                    kind: inner.kind,
+                    span: self.since(start),
+                })
+            }
+            Tok::LBrace => self.block(),
+            Tok::Match => self.match_expr(),
+            Tok::If => self.if_expr(),
+            Tok::Fn => self.lambda(),
+            _ => self.fail("an expression"),
+        }
+    }
+
+    fn block(&mut self) -> P<Expr> {
+        let start = self.expect(Tok::LBrace, "`{`")?;
+        let mut stmts = Vec::new();
+        let tail = loop {
+            if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
+                stmts.push(self.let_stmt()?);
+            } else {
+                let e = self.expr()?;
+                if self.at(&Tok::Semi) {
+                    self.bump();
+                    let span = self.since(e.span);
+                    stmts.push(Stmt::Expr { expr: e, span });
+                } else {
+                    self.expect(Tok::RBrace, "`;` or `}`")?;
+                    break e;
+                }
+            }
+        };
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts,
+                tail: Box::new(tail),
+            }),
+            span: self.since(start),
+        })
+    }
+
+    fn let_stmt(&mut self) -> P<Stmt> {
+        let start = self.span();
+        let ghost = self.eat(Tok::Ghost);
+        self.expect(Tok::Let, "`let`")?;
+        let name = self.ident("a variable name")?;
+        let ty = if self.eat(Tok::Colon) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        self.expect(Tok::Assign, if ty.is_none() { "`:` or `=`" } else { "`=`" })?;
+        let val = self.expr()?;
+        self.expect(Tok::Semi, "`;`")?;
+        Ok(Stmt::Let {
+            ghost,
+            name,
+            ty,
+            val,
+            span: self.since(start),
+        })
+    }
+
+    fn match_expr(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let scrut = self.expr()?;
+        let as_name = if self.eat(Tok::As) {
+            Some(self.ident("a name after `as`")?)
+        } else {
+            None
+        };
+        let with_name = if self.eat(Tok::With) {
+            Some(self.ident("a name after `with`")?)
+        } else {
+            None
+        };
+        let returns = if self.eat(Tok::Returns) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        let expected = match (&as_name, &with_name, &returns) {
+            (None, None, None) => "`as`, `with`, `returns` or `{`",
+            (_, None, None) => "`with`, `returns` or `{`",
+            (_, _, None) => "`returns` or `{`",
+            _ => "`{`",
+        };
+        self.expect(Tok::LBrace, expected)?;
+        let mut arms = Vec::new();
+        loop {
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            arms.push(self.arm()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace, "`,` or `}`")?;
+        let m = Match {
+            scrut,
+            as_name,
+            with_name,
+            returns,
+            arms,
+        };
+        Ok(Expr {
+            kind: ExprKind::Match(Box::new(m)),
+            span: self.since(start),
+        })
+    }
+
+    fn arm(&mut self) -> P<Arm> {
+        let start = self.span();
+        let ctor = match self.cur() {
+            Tok::Ident(name) => Ident {
+                name: name.clone(),
+                span: start,
+            },
+            Tok::True => Ident {
+                name: "true".to_string(),
+                span: start,
+            },
+            Tok::False => Ident {
+                name: "false".to_string(),
+                span: start,
+            },
+            _ => return self.fail("a constructor name or `}`"),
+        };
+        self.bump();
+        let mut binders = Vec::new();
+        if self.eat(Tok::LParen) {
+            loop {
+                binders.push(self.ident("a binder name")?);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "`,` or `)`")?;
+        }
+        self.expect(
+            Tok::FatArrow,
+            if binders.is_empty() {
+                "`(` or `=>`"
+            } else {
+                "`=>`"
+            },
+        )?;
+        let body = self.expr()?;
+        Ok(Arm {
+            ctor,
+            binders,
+            body,
+            span: self.since(start),
+        })
+    }
+
+    fn if_expr(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let cond = self.expr()?;
+        let with_name = if self.eat(Tok::With) {
+            Some(self.ident("a name after `with`")?)
+        } else {
+            None
+        };
+        if !self.at(&Tok::LBrace) {
+            return self.fail(if with_name.is_none() {
+                "`with` or `{`"
+            } else {
+                "`{`"
+            });
+        }
+        let then_ = self.block()?;
+        self.expect(Tok::Else, "`else`")?;
+        let else_ = if self.at(&Tok::If) {
+            self.enter()?;
+            let e = self.if_expr()?;
+            self.leave();
+            e
+        } else if self.at(&Tok::LBrace) {
+            self.block()?
+        } else {
+            return self.fail("`{` or `if` after `else`");
+        };
+        Ok(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                with_name,
+                then_: Box::new(then_),
+                else_: Box::new(else_),
+            },
+            span: self.since(start),
+        })
+    }
+
+    /// `"loop" "(" (loop_var ("," loop_var)* ","?)? ")" "->" expr block`.
+    fn loop_expr(&mut self) -> P<Expr> {
+        let start = self.bump();
+        self.expect(Tok::LParen, "`(` after `loop`")?;
+        let mut vars = Vec::new();
+        loop {
+            if self.at(&Tok::RParen) {
+                break;
+            }
+            vars.push(self.loop_var()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        self.expect(Tok::Arrow, "`->` and the loop's result type")?;
+        let ret = self.expr()?;
+        if !self.at(&Tok::LBrace) {
+            return self.fail("`{` to start the loop body");
+        }
+        let body = self.block()?;
+        Ok(Expr {
+            kind: ExprKind::Loop {
+                vars,
+                ret: Box::new(ret),
+                body: Box::new(body),
+            },
+            span: self.since(start),
+        })
+    }
+
+    /// `"ghost"? IDENT ":" expr "=" expr`.
+    fn loop_var(&mut self) -> P<LoopVar> {
+        let start = self.span();
+        if self.at(&Tok::Ref) {
+            self.ref_not_allowed("a loop variable");
+        }
+        let ghost = self.eat(Tok::Ghost);
+        let name = self.ident(if ghost {
+            "a variable name"
+        } else {
+            "a loop variable or `)`"
+        })?;
+        self.expect(Tok::Colon, "`:`")?;
+        let ty = self.expr()?;
+        self.expect(Tok::Assign, "`=` and the initial value")?;
+        let init = self.expr()?;
+        Ok(LoopVar {
+            ghost,
+            name,
+            ty,
+            init,
+            span: self.since(start),
+        })
+    }
+
+    fn lambda(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let params = self.param_list(false, false, Some("a lambda parameter"))?;
+        self.expect(Tok::FatArrow, "`=>`")?;
+        let body = self.expr()?;
+        Ok(Expr {
+            kind: ExprKind::Lam {
+                params,
+                body: Box::new(body),
+            },
+            span: self.since(start),
+        })
+    }
+}

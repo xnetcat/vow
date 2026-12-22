@@ -1,0 +1,6 @@
+// expect: E3009
+// The type argument of a data type depends on a runtime value.
+type Box(A: Type) { mk(x: A) }
+fn T(b: Bool) -> Type { if b { i64 } else { Bool } }
+proc get(b: Bool, x: Box(T(b))) -> i64 { 0 }
+proc main() -> i64 { get(true, Box.mk(i64, 1)) }

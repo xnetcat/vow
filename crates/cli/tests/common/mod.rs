@@ -1,0 +1,133 @@
+//! Helpers for the end-to-end tests: running the built `vow` binary with a timeout,
+//! temporary directories, and the reference pipeline through the library.
+#![allow(dead_code)]
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+}
+
+pub fn vow_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_vow")
+}
+
+pub struct Out {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// The cache directory every spawned `vow` uses: fresh for each test process, so a run
+/// never sees verdicts from an earlier build, and shared within the process, so the
+/// tests exercise warm and concurrent use.
+pub fn cache_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vow-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    })
+}
+
+/// Runs a command, killing it after `limit`.
+pub fn run_cmd(cmd: &mut Command, limit: Duration) -> Out {
+    if !cmd.get_envs().any(|(name, _)| name == vow_cli::CACHE_DIR_VAR) {
+        cmd.env(vow_cli::CACHE_DIR_VAR, cache_dir());
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot spawn {cmd:?}: {e}"));
+    let mut so = child.stdout.take().expect("stdout");
+    let mut se = child.stderr.take().expect("stderr");
+    let t1 = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = so.read_to_end(&mut s);
+        s
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = se.read_to_end(&mut s);
+        s
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait().expect("wait") {
+            Some(s) => break s,
+            None if start.elapsed() > limit => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().expect("wait after kill");
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&t1.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&t2.join().unwrap_or_default()).into_owned();
+    Out { status: status.code(), stdout, stderr, timed_out }
+}
+
+pub fn vow(args: &[&str]) -> Out {
+    run_cmd(Command::new(vow_bin()).args(args), Duration::from_secs(120))
+}
+
+/// A fresh, empty directory under the target directory, removed on drop.
+pub struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new(tag: &str) -> TempDir {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("vow-test-{}-{tag}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        TempDir(dir)
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn s(p: &Path) -> &str {
+    p.to_str().expect("utf-8 path")
+}
+
+/// `.vow` files directly in `dir`, sorted.
+pub fn vow_files(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "vow"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Parses `json` with Node and evaluates `expr` (with the document bound to `j`),
+/// returning what it prints.
+pub fn node_json(json: &str, expr: &str) -> String {
+    let dir = TempDir::new("json");
+    let file = dir.path("doc.json");
+    std::fs::write(&file, json).expect("write json");
+    let script = format!(
+        "const j = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log({expr});"
+    );
+    let out = run_cmd(Command::new("node").arg("-e").arg(script).arg(&file), Duration::from_secs(60));
+    assert_eq!(out.status, Some(0), "node rejected the JSON: {}\n{json}", out.stderr);
+    out.stdout.trim_end().to_string()
+}

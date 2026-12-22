@@ -1,0 +1,200 @@
+// Builtin types and functions (LANGUAGE.md 9.10). The compiler implements them; their
+// signatures are trusted. The axioms state laws that hold in the intended model: an
+// `Array(T, n)` is a function from the indices `0..n-1` to `T`, a `Bytes(n)` is a function
+// from the indices `0..n-1` to the integers `0..255`, and a `Str` is a finite sequence of
+// bytes. No law mentions `+`, `-` or `*`.
+
+builtin type Array(T: Type, n: i64) : Own;
+
+builtin fn Array.new(ghost T: Type, n: i64, fill: T, ghost nonneg: Eq(Bool, 0 <= n, true)) -> Array(T, n);
+
+builtin fn Array.len(ghost T: Type, ghost n: i64, ref a: Array(T, n)) -> i64;
+
+builtin fn Array.get(
+  ghost T: Type, ghost n: i64, ref a: Array(T, n), i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> T;
+
+builtin fn Array.set(
+  ghost T: Type, ghost n: i64, a: Array(T, n), i: i64, v: T,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> Array(T, n);
+
+builtin fn Array.drop(ghost T: Type, ghost n: i64, a: Array(T, n)) -> Unit;
+
+// The runtime length is the length in the type.
+axiom Array.len_is:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n);
+
+// Every array has a length of at least 0. The only way to make an `Array(T, n)` is
+// `Array.new`, which demands a proof of `0 <= n`; `Array.set` keeps the length; nothing
+// else makes an array (a program with an `extern proc` that returns one is not compiled,
+// E3014, and an `export` takes only `i64` and `Bool`). So `Array(T, n)` is empty when `n < 0`.
+axiom Array.len_nonneg:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true);
+
+// The value read does not depend on which proofs of the bounds are given.
+axiom Array.get_irrel:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64)
+  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2));
+
+// Every element of a new array is the fill value.
+axiom Array.get_new:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost fill: T) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
+  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill);
+
+// Reading the index just written gives the value written.
+axiom Array.get_set_same:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v);
+
+// Writing one index leaves every other index unchanged.
+axiom Array.get_set_other:
+  (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
+  -> (ghost ne: Eq(Bool, i == j, false))
+  -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2));
+
+// `n` bytes, one byte of memory each. It mirrors `Array`; a byte is an `i64` in `0..255`.
+builtin type Bytes(n: i64) : Own;
+
+builtin fn Bytes.new(
+  n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true),
+  ghost lo: Eq(Bool, 0 <= fill, true), ghost hi: Eq(Bool, fill < 256, true),
+) -> Bytes(n);
+
+builtin fn Bytes.len(ghost n: i64, ref b: Bytes(n)) -> i64;
+
+builtin fn Bytes.get(
+  ghost n: i64, ref b: Bytes(n), i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> i64;
+
+builtin fn Bytes.set(
+  ghost n: i64, b: Bytes(n), i: i64, v: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+  ghost vlo: Eq(Bool, 0 <= v, true), ghost vhi: Eq(Bool, v < 256, true),
+) -> Bytes(n);
+
+builtin fn Bytes.drop(ghost n: i64, b: Bytes(n)) -> Unit;
+
+// The runtime length is the length in the type.
+axiom Bytes.len_is: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n);
+
+// Every buffer has a length of at least 0. A `Bytes(n)` comes from `Bytes.new`, which
+// demands a proof of `0 <= n`, or from `Str.to_bytes`, where `n` is the length of a string
+// (`Str.len_nonneg`); `Bytes.set` keeps the length. So `Bytes(n)` is empty when `n < 0`.
+axiom Bytes.len_nonneg: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true);
+
+// A byte is at least 0: every value in a buffer was put there by `Bytes.new` or
+// `Bytes.set`, which demand a proof of it, or is a byte of a string. The read itself loads
+// one byte of memory, which it extends with zeros.
+axiom Bytes.get_lo:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, 0 <= Bytes.get(n, b, i, lo, hi), true);
+
+// A byte is below 256, for the same reasons.
+axiom Bytes.get_hi:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, Bytes.get(n, b, i, lo, hi) < 256, true);
+
+// The value read does not depend on which proofs of the bounds are given.
+axiom Bytes.get_irrel:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
+  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2));
+
+// Every byte of a new buffer is the fill value: it is in `0..255`, so storing it in one
+// byte loses nothing.
+axiom Bytes.get_new:
+  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
+  -> (ghost flo: Eq(Bool, 0 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 256, true))
+  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
+
+// Reading the index just written gives the value written, which one byte holds.
+axiom Bytes.get_set_same:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
+
+// Writing one index leaves every other index unchanged.
+axiom Bytes.get_set_other:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true))
+  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
+  -> (ghost ne: Eq(Bool, i == j, false))
+  -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2));
+
+builtin type Str : Own;
+
+builtin fn Str.len(ref s: Str) -> i64;
+
+builtin fn Str.byte(
+  ref s: Str, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < Str.len(s), true),
+) -> i64;
+
+builtin fn Str.push(s: Str, b: i64, ghost lo: Eq(Bool, 0 <= b, true), ghost hi: Eq(Bool, b < 256, true)) -> Str;
+
+builtin fn Str.concat(a: Str, ref b: Str) -> Str;
+
+builtin fn Str.eq(ref a: Str, ref b: Str) -> Bool;
+
+builtin fn Str.clone(ref s: Str) -> Str;
+
+builtin fn Str.from_i64(n: i64) -> Str;
+
+builtin fn Str.drop(s: Str) -> Unit;
+
+builtin proc io.print_str(ref s: Str) -> Unit;
+
+// A length is never negative.
+axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true);
+
+// Every byte of a string is in `0..255`: `Str.push` demands a proof of it, and literals,
+// `Str.from_i64` and buffers have only such bytes.
+axiom Str.byte_lo:
+  (ghost s: Str) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
+  -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true);
+
+axiom Str.byte_hi:
+  (ghost s: Str) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
+  -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true);
+
+// The string with the bytes of `b`, and the buffer with the bytes of `s`. Neither copies:
+// the block changes its type.
+builtin fn Bytes.to_str(ghost n: i64, b: Bytes(n)) -> Str;
+
+builtin fn Str.to_bytes(s: Str) -> Bytes(Str.len(s));
+
+// The conversions keep the length and every byte. (`Str.to_bytes` keeps the length by its
+// type.) A `Bytes(n)` exists only for `0 <= n`, so the first law agrees with
+// `Str.len_nonneg`.
+axiom Bytes.to_str_len: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n);
+
+axiom Bytes.to_str_byte:
+  (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(Bytes.to_str(n, b)), true))
+  -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi));
+
+axiom Str.to_bytes_get:
+  (ghost s: Str) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true))
+  -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi));

@@ -1,0 +1,740 @@
+//! The bidirectional typing judgement of LANGUAGE.md 5 and 9.3-9.9 on elaborated terms.
+
+use vow_core::builtins::{BOOL, I64, STR};
+use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
+
+use crate::codes::*;
+use crate::env::*;
+use crate::facts::Atoms;
+use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    Runtime,
+    Ghost,
+}
+
+/// Where a term sits, for the placement rules of proc calls (5.7) and loops (9.8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pos {
+    /// A proc body, a non-ghost let value from a statement position, or (from there) a
+    /// let body or match arm: a saturated proc call or a loop may stand here.
+    Stmt,
+    /// A tail position of a loop body: must be `continue`, `break`, `let` or `match`.
+    LoopTail,
+    Other,
+}
+
+/// The function being checked when it has a `decreases` measure.
+pub(crate) struct Rec {
+    pub name: Name,
+    pub arity: usize,
+    /// In scope of the parameters.
+    pub measure: TermRef,
+}
+
+struct Frame {
+    /// Context length outside the loop.
+    outer: usize,
+    /// Type of each variable, in scope of the outer context and the variables before it.
+    tys: Vec<TermRef>,
+    mults: Vec<Mult>,
+    /// In scope of the outer context.
+    ret: TermRef,
+}
+
+pub(crate) struct Checker<'g> {
+    pub m: Machine<'g>,
+    pub in_proc: bool,
+    pub rec: Option<Rec>,
+    loops: Vec<Frame>,
+}
+
+fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+    Err(Diag::new(code, span, msg))
+}
+
+fn ghost_if(m: Mult, mode: Mode) -> Mode {
+    if m == Mult::Ghost {
+        Mode::Ghost
+    } else {
+        mode
+    }
+}
+
+impl<'g> Checker<'g> {
+    pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
+        Checker { m, in_proc, rec: None, loops: Vec::new() }
+    }
+
+    fn kind(&self, name: &str) -> Option<&'g Kind> {
+        self.m.g.get(name).map(|g| &g.kind)
+    }
+
+    /// Checks that `t` is a type; returns its sort.
+    pub fn check_type(&mut self, ctx: &mut Ctx, t: &TermRef) -> R<Sort> {
+        let ty = self.infer(ctx, t, Mode::Ghost, Pos::Other)?;
+        match &*self.m.whnf(ctx, &ty)? {
+            Term::Type { level, .. } => Ok(Sort::Type(*level)),
+            Term::Own { .. } => Ok(Sort::Own),
+            _ => err(E_NOT_TYPE, t.span(), "expected a type"),
+        }
+    }
+
+    /// The rule of 9.4: a non-ghost binder of linear type is `linear` (or `ref`, only on
+    /// a function parameter), every other non-ghost binder is `many`.
+    pub fn binder_ok(&self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<()> {
+        let linear = sort == Sort::Own;
+        match m {
+            Mult::Ghost => Ok(()),
+            Mult::Ref if !allow_ref => err(E_REF, span, "`ref` on a binder that is not a function parameter"),
+            Mult::Ref if !linear => err(E_REF, span, "a `ref` parameter must have a linear type"),
+            Mult::Ref => Ok(()),
+            Mult::Linear if !linear => err(E_MULT_SORT, span, "a `linear` binder whose type is not linear"),
+            Mult::Many if linear => err(E_MULT_SORT, span, "a binder of linear type that is not marked linear"),
+            Mult::Linear | Mult::Many => Ok(()),
+        }
+    }
+
+    fn eq_ty(&self, ctx: &mut Ctx, actual: &TermRef, expected: &TermRef, span: Span) -> R<()> {
+        if self.m.conv(ctx, actual, expected)? {
+            Ok(())
+        } else {
+            err(E_MISMATCH, span, "type mismatch")
+        }
+    }
+
+    /// Rules on where `continue`, `break` and loop tails may be (9.8).
+    fn tail_ok(&self, t: &Term, pos: Pos) -> R<()> {
+        let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
+        if jump && pos != Pos::LoopTail {
+            return err(E_LOOP_TAIL, t.span(), "`continue` or `break` outside a tail position of a loop body");
+        }
+        if pos == Pos::LoopTail && !jump && !matches!(t, Term::Let { .. } | Term::Match { .. }) {
+            return err(E_LOOP_TAIL, t.span(), "a tail position of a loop body must be `continue` or `break`");
+        }
+        Ok(())
+    }
+
+    pub fn infer(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
+        let _g = self.m.enter()?;
+        self.m.tick(1)?;
+        self.tail_ok(t, pos)?;
+        self.infer_here(ctx, t, mode, pos)
+    }
+
+    fn infer_here(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
+        match &**t {
+            Term::Var { idx, span } => {
+                let Some(e) = ctx.get(*idx) else {
+                    return err(E_UNBOUND, *span, format!("variable index {idx} out of scope"));
+                };
+                if mode == Mode::Runtime && e.mult == Mult::Ghost {
+                    return err(E_GHOST_AT_RUNTIME, *span, format!("ghost variable `{}` used at run time", e.name));
+                }
+                let ty = e.ty.clone();
+                self.m.shift(&ty, idx.saturating_add(1))
+            }
+            Term::Global { .. } | Term::App { .. } => self.infer_spine(ctx, t, mode, pos),
+            Term::Type { level, span } => match level.checked_add(1) {
+                Some(l) if l < u32::MAX => Ok(sort_term(Sort::Type(l))),
+                _ => err(E_UNIVERSE_OVERFLOW, *span, "universe level too large"),
+            },
+            Term::Own { .. } => Ok(sort_term(Sort::Type(1))),
+            Term::Pi { mult, name, dom, cod, span } => {
+                let s1 = self.check_type(ctx, dom)?;
+                self.binder_ok(*mult, s1, false, *span)?;
+                ctx.push(name.clone(), dom.clone(), *mult);
+                let s2 = self.check_type(ctx, cod);
+                ctx.pop(1);
+                let s2 = s2?;
+                Ok(sort_term(Sort::Type(level(s1).max(level(s2)))))
+            }
+            Term::Lam { mult, name, dom, body, span } => {
+                let s = self.check_type(ctx, dom)?;
+                self.binder_ok(*mult, s, false, *span)?;
+                ctx.push(name.clone(), dom.clone(), *mult);
+                let bt = self.infer(ctx, body, mode, Pos::Other);
+                ctx.pop(1);
+                let cod = bt?;
+                Ok(mk(Term::Pi { mult: *mult, name: name.clone(), dom: dom.clone(), cod, span: Span::NONE }))
+            }
+            Term::Let { .. } => self.let_(ctx, t, None, mode, pos),
+            Term::Int { .. } => Ok(global(I64)),
+            Term::Str { span, .. } => {
+                let ok = self.m.g.get(STR).is_some_and(|g| {
+                    matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { .. } | Term::Own { .. })
+                });
+                if !ok {
+                    return err(E_STR_TYPE, *span, "a string literal needs `Str` declared as a builtin type without parameters");
+                }
+                Ok(global(STR))
+            }
+            Term::Eq { ty, lhs, rhs, .. } => {
+                let s = self.check_type(ctx, ty)?;
+                self.check(ctx, lhs, ty, Mode::Ghost, Pos::Other)?;
+                self.check(ctx, rhs, ty, Mode::Ghost, Pos::Other)?;
+                Ok(sort_term(Sort::Type(level(s))))
+            }
+            Term::Refl { ty, val, .. } => {
+                self.check_type(ctx, ty)?;
+                self.check(ctx, val, ty, Mode::Ghost, Pos::Other)?;
+                Ok(mk(Term::Eq { ty: ty.clone(), lhs: val.clone(), rhs: val.clone(), span: Span::NONE }))
+            }
+            Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => {
+                self.check_type(ctx, ty)?;
+                self.check(ctx, lhs, ty, Mode::Ghost, Pos::Other)?;
+                self.check(ctx, rhs, ty, Mode::Ghost, Pos::Other)?;
+                let pty = self.infer(ctx, motive, Mode::Ghost, Pos::Other)?;
+                self.elim_motive(ctx, &pty, ty, lhs, motive.span())?;
+                let hty = mk(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: rhs.clone(), span: Span::NONE });
+                self.check(ctx, proof, &hty, Mode::Ghost, Pos::Other)?;
+                let refl = mk(Term::Refl { ty: ty.clone(), val: lhs.clone(), span: Span::NONE });
+                let dgoal = apps(motive.clone(), &[lhs.clone(), refl]);
+                self.check(ctx, base, &dgoal, mode, Pos::Other)?;
+                let _ = span;
+                Ok(apps(motive.clone(), &[rhs.clone(), proof.clone()]))
+            }
+            Term::Match { .. } => self.match_(ctx, t, None, mode, pos),
+            Term::Hole { span } => err(E_HOLE, *span, "a hole in an elaborated declaration"),
+            Term::Auto { span } => err(E_CANNOT_INFER, *span, "`auto` needs a known goal"),
+            Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
+            Term::Continue { span, .. } | Term::Break { span, .. } => {
+                err(E_CANNOT_INFER, *span, "`continue` and `break` need a known type")
+            }
+        }
+    }
+
+    /// `pty` must be `(y: A) -> Eq(A, a, y) -> s` with `s` a sort (5.6; `Own` per 9.5).
+    fn elim_motive(&mut self, ctx: &mut Ctx, pty: &TermRef, a_ty: &TermRef, a: &TermRef, span: Span) -> R<()> {
+        let bad = || err(E_ELIM_MOTIVE, span, "Eq.elim motive must have type (y: A) -> Eq(A, a, y) -> Type(k)");
+        let p = self.m.whnf(ctx, pty)?;
+        let Term::Pi { dom: d1, cod: c1, .. } = &*p else { return bad() };
+        if !self.m.conv(ctx, d1, a_ty)? {
+            return bad();
+        }
+        ctx.push("y".into(), d1.clone(), Mult::Ghost);
+        let r = (|| {
+            let inner = self.m.whnf(ctx, c1)?;
+            let Term::Pi { dom: d2, cod: c2, .. } = &*inner else { return Ok(false) };
+            let want = mk(Term::Eq {
+                ty: self.m.shift(a_ty, 1)?,
+                lhs: self.m.shift(a, 1)?,
+                rhs: var(0),
+                span: Span::NONE,
+            });
+            if !self.m.conv(ctx, d2, &want)? {
+                return Ok(false);
+            }
+            ctx.push("e".into(), d2.clone(), Mult::Ghost);
+            let s = self.m.whnf(ctx, c2);
+            ctx.pop(1);
+            Ok(matches!(&*s?, Term::Type { .. } | Term::Own { .. }))
+        })();
+        ctx.pop(1);
+        if r? {
+            Ok(())
+        } else {
+            bad()
+        }
+    }
+
+    pub fn check(&mut self, ctx: &mut Ctx, t: &TermRef, goal: &TermRef, mode: Mode, pos: Pos) -> R<()> {
+        let _g = self.m.enter()?;
+        self.m.tick(1)?;
+        self.tail_ok(t, pos)?;
+        match &**t {
+            Term::Lam { mult, name, dom, body, span } => {
+                let g = self.m.whnf(ctx, goal)?;
+                if let Term::Pi { mult: pm, dom: pdom, cod, .. } = &*g {
+                    if (*pm == Mult::Ghost) != (*mult == Mult::Ghost) {
+                        return err(E_LAM_MULT, *span, "lambda ghost-ness differs from the expected function type");
+                    }
+                    let s = self.check_type(ctx, dom)?;
+                    self.binder_ok(*mult, s, false, *span)?;
+                    self.eq_ty(ctx, dom, pdom, dom.span())?;
+                    ctx.push(name.clone(), dom.clone(), *mult);
+                    let r = self.check(ctx, body, cod, mode, Pos::Other);
+                    ctx.pop(1);
+                    return r;
+                }
+            }
+            Term::Let { .. } => return self.let_(ctx, t, Some(goal), mode, pos).map(|_| ()),
+            Term::Match { .. } => return self.match_(ctx, t, Some(goal), mode, pos).map(|_| ()),
+            Term::Auto { span } => return self.auto(ctx, goal, *span),
+            Term::Continue { .. } | Term::Break { .. } => return self.jump(ctx, t, mode),
+            _ => {}
+        }
+        let ty = self.infer_here(ctx, t, mode, pos)?;
+        self.eq_ty(ctx, &ty, goal, t.span())
+    }
+
+    /// A global or an application, with the proc rules of 5.1 and 5.7 and the
+    /// `decreases` obligations of 9.9.
+    fn infer_spine(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
+        let (head, args) = spine(t);
+        let mut rec_call = false;
+        let mut fty = match &*head {
+            Term::Global { name, span } => {
+                let Some(g) = self.m.g.get(&**name) else {
+                    return err(E_UNKNOWN_GLOBAL, *span, format!("unknown global `{name}`"));
+                };
+                if let Kind::Proc { arity } = g.kind {
+                    if mode == Mode::Ghost {
+                        return err(E_PROC_IN_GHOST, *span, format!("proc `{name}` in ghost code"));
+                    }
+                    if !self.in_proc {
+                        return err(E_PROC_IN_FN, *span, format!("proc `{name}` in the body of a fn"));
+                    }
+                    if pos != Pos::Stmt || args.len() != arity {
+                        return err(
+                            E_PROC_PLACEMENT,
+                            t.span(),
+                            format!("a call to proc `{name}` must be saturated and a let value or tail of a proc body"),
+                        );
+                    }
+                }
+                if let Some(r) = &self.rec {
+                    if r.name == *name {
+                        if args.len() < r.arity {
+                            return err(E_DECREASES, t.span(), format!("`{name}` may occur in its body only fully applied"));
+                        }
+                        rec_call = true;
+                    }
+                }
+                g.ty.clone()
+            }
+            _ => self.infer(ctx, &head, mode, Pos::Other)?,
+        };
+        for a in &args {
+            let p = self.m.whnf(ctx, &fty)?;
+            let Term::Pi { mult, dom, cod, .. } = &*p else {
+                return err(E_NOT_FUNCTION, a.span(), "applying a term that is not a function");
+            };
+            self.check(ctx, a, dom, ghost_if(*mult, mode), Pos::Other)?;
+            fty = self.m.subst1(cod, a)?;
+        }
+        if rec_call {
+            self.obligations(ctx, &args, t.span())?;
+        }
+        Ok(fty)
+    }
+
+    fn let_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
+        let Term::Let { mult, name, ty, val, body, span } = &**t else {
+            return err(E_INTERNAL, t.span(), "not a let");
+        };
+        let Some(ty) = ty else { return err(E_NOT_ELABORATED, *span, "a let without its type") };
+        if *mult == Mult::Ref {
+            return err(E_REF, *span, "`ref` on a let");
+        }
+        let s = self.check_type(ctx, ty)?;
+        self.binder_ok(*mult, s, false, *span)?;
+        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
+        let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        self.check(ctx, val, ty, ghost_if(*mult, mode), vpos)?;
+        let opaque = self.m.opaque_value(val);
+        ctx.e.push(Entry {
+            name: name.clone(),
+            ty: ty.clone(),
+            mult: *mult,
+            def: if opaque { None } else { Some(val.clone()) },
+        });
+        let r = match goal {
+            Some(g) => self.m.shift(g, 1).and_then(|g1| self.check(ctx, body, &g1, mode, pos).map(|_| g.clone())),
+            None => self.infer(ctx, body, mode, pos).and_then(|bt| {
+                if opaque && self.m.has_free(&bt, 0)? {
+                    return err(E_CANNOT_INFER, body.span(), "the type of this block depends on an opaque let");
+                }
+                self.m.subst1(&bt, val)
+            }),
+        };
+        ctx.pop(1);
+        r
+    }
+
+    fn match_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
+        let Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } = &**t else {
+            return err(E_INTERNAL, t.span(), "not a match");
+        };
+        let (Some(scrut_ty), Some(motive)) = (scrut_ty, motive) else {
+            return err(E_NOT_ELABORATED, *span, "a match without its scrutinee type or motive");
+        };
+        let sty = self.infer(ctx, scrut, mode, Pos::Other)?;
+        self.check_type(ctx, scrut_ty)?;
+        if !self.m.conv(ctx, &sty, scrut_ty)? {
+            return err(E_SCRUT_TY, *span, "the recorded scrutinee type is not the scrutinee's type");
+        }
+        let w = self.m.whnf(ctx, &sty)?;
+        let (h, dargs) = spine(&w);
+        let decl = match &*h {
+            Term::Global { name, .. } => match self.kind(name) {
+                Some(Kind::Data(d)) if d.params.len() == dargs.len() => d.clone(),
+                _ => return err(E_NOT_DATA, scrut.span(), "the scrutinee's type is not a data type"),
+            },
+            _ => return err(E_NOT_DATA, scrut.span(), "the scrutinee's type is not a data type"),
+        };
+        // The motive, over the scrutinee (always ghost).
+        ctx.push(motive.name.clone(), w.clone(), Mult::Ghost);
+        let ms = self.check_type(ctx, &motive.body);
+        ctx.pop(1);
+        ms?;
+        // Coverage: exactly one arm per constructor, binding every field.
+        let mut seen = vec![false; decl.ctors.len()];
+        let mut which = Vec::with_capacity(arms.len());
+        for a in arms {
+            let Some(ci) = decl.ctors.iter().position(|c| c.name == a.ctor) else {
+                return err(E_COVERAGE, a.span, format!("`{}` is not a constructor of `{}`", a.ctor, decl.name));
+            };
+            if std::mem::replace(&mut seen[ci], true) {
+                return err(E_COVERAGE, a.span, format!("two arms for `{}`", a.ctor));
+            }
+            if a.binders.len() != decl.ctors[ci].fields.len() {
+                return err(E_COVERAGE, a.span, format!("the arm for `{}` binds the wrong number of fields", a.ctor));
+            }
+            if a.mults.len() != a.binders.len() {
+                return err(E_NOT_ELABORATED, a.span, "an arm without its binder multiplicities");
+            }
+            which.push(ci);
+        }
+        if seen.iter().any(|s| !s) {
+            return err(E_COVERAGE, *span, format!("a match on `{}` missing an arm", decl.name));
+        }
+        let borrowed = matches!(&**scrut, Term::Var { idx, .. } if ctx.get(*idx).is_some_and(|e| e.mult == Mult::Ref));
+        let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
+        let cname = |c: &str| -> Name { format!("{}.{}", decl.name, c).into() };
+        for (a, &ci) in arms.iter().zip(&which) {
+            let c = &decl.ctors[ci];
+            let k = c.fields.len();
+            let base = ctx.len();
+            let r = (|| {
+                for (j, f) in c.fields.iter().enumerate() {
+                    let mut vals = Vec::with_capacity(dargs.len() + j);
+                    for d in &dargs {
+                        vals.push(self.m.shift(d, u32::try_from(j).unwrap_or(u32::MAX))?);
+                    }
+                    for l in 0..j {
+                        vals.push(var(u32::try_from(j - 1 - l).unwrap_or(u32::MAX)));
+                    }
+                    let fty = self.m.rebind(&f.ty, &vals, 0)?;
+                    let want = match f.mult {
+                        Mult::Ghost => Mult::Ghost,
+                        Mult::Linear if borrowed => Mult::Ref,
+                        m => m,
+                    };
+                    if a.mults[j] != want {
+                        return err(E_MULT_SORT, a.span, format!("arm binder `{}` has the wrong multiplicity", a.binders[j]));
+                    }
+                    ctx.push(a.binders[j].clone(), fty, want);
+                }
+                let k32 = u32::try_from(k).unwrap_or(u32::MAX);
+                let mut cargs = Vec::with_capacity(dargs.len() + k);
+                for d in &dargs {
+                    cargs.push(self.m.shift(d, k32)?);
+                }
+                for l in 0..k {
+                    cargs.push(var(u32::try_from(k - 1 - l).unwrap_or(u32::MAX)));
+                }
+                let mut ctor = apps(global(&cname(&c.name)), &cargs);
+                let mut extra = 0;
+                if let Some(h) = eq_name {
+                    let eq = mk(Term::Eq {
+                        ty: self.m.shift(&w, k32)?,
+                        lhs: self.m.shift(scrut, k32)?,
+                        rhs: ctor.clone(),
+                        span: Span::NONE,
+                    });
+                    ctx.push(h.clone(), eq, Mult::Ghost);
+                    ctor = self.m.shift(&ctor, 1)?;
+                    extra = 1;
+                }
+                debug_assert_eq!(arm_binders(a, eq_name.is_some()), k32 + extra);
+                let agoal = self.m.rebind(&motive.body, &[ctor], k32 + extra)?;
+                self.check(ctx, &a.body, &agoal, mode, apos)
+            })();
+            ctx.pop(ctx.len() - base);
+            r?;
+        }
+        let rty = self.m.subst1(&motive.body, scrut)?;
+        if let Some(g) = goal {
+            if !self.m.conv(ctx, &rty, g)? {
+                return err(E_MISMATCH, *span, "the type of the match is not the expected type");
+            }
+        }
+        Ok(rty)
+    }
+
+    fn loop_(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
+        let Term::Loop { vars, ret, body, span } = &**t else { return err(E_INTERNAL, t.span(), "not a loop") };
+        if !self.in_proc || mode != Mode::Runtime || pos != Pos::Stmt {
+            return err(E_LOOP_PLACEMENT, *span, "a loop outside a statement position of a proc body");
+        }
+        self.check_type(ctx, ret)?;
+        let outer = ctx.len();
+        // The variables' types, each in scope of the earlier variables.
+        let r = (|| {
+            for v in vars {
+                let s = self.check_type(ctx, &v.ty)?;
+                self.binder_ok(v.mult, s, false, v.span)?;
+                ctx.push(v.name.clone(), v.ty.clone(), v.mult);
+            }
+            Ok(())
+        })();
+        ctx.pop(ctx.len() - outer);
+        r?;
+        // Each initial value, outside the loop, with earlier variables replaced by the
+        // earlier initial values.
+        let inits: Vec<TermRef> = vars.iter().map(|v| v.init.clone()).collect();
+        for (i, v) in vars.iter().enumerate() {
+            let goal = self.m.rebind(&v.ty, &inits[..i], 0)?;
+            self.check(ctx, &v.init, &goal, ghost_if(v.mult, mode), Pos::Other)?;
+        }
+        for v in vars {
+            ctx.push(v.name.clone(), v.ty.clone(), v.mult);
+        }
+        let n = u32::try_from(vars.len()).unwrap_or(u32::MAX);
+        let r = (|| {
+            let rgoal = self.m.shift(ret, n)?;
+            self.loops.push(Frame {
+                outer,
+                tys: vars.iter().map(|v| v.ty.clone()).collect(),
+                mults: vars.iter().map(|v| v.mult).collect(),
+                ret: ret.clone(),
+            });
+            let r = self.check(ctx, body, &rgoal, Mode::Runtime, Pos::LoopTail);
+            self.loops.pop();
+            r
+        })();
+        ctx.pop(ctx.len() - outer);
+        r?;
+        Ok(ret.clone())
+    }
+
+    /// `continue(args)` or `break(v)` in a loop tail position (9.8).
+    fn jump(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode) -> R<()> {
+        let Some(f) = self.loops.last() else {
+            return err(E_LOOP_TAIL, t.span(), "`continue` or `break` outside a loop");
+        };
+        let (outer, tys, mults, ret) = (f.outer, f.tys.clone(), f.mults.clone(), f.ret.clone());
+        let Some(lift) = ctx.len().checked_sub(outer).and_then(|l| u32::try_from(l).ok()) else {
+            return err(E_INTERNAL, t.span(), "loop frame deeper than the context");
+        };
+        match &**t {
+            Term::Continue { args, span } => {
+                if args.len() != tys.len() {
+                    return err(E_CONTINUE_ARITY, *span, "`continue` with the wrong number of arguments");
+                }
+                for (i, a) in args.iter().enumerate() {
+                    let goal = self.m.rebind(&tys[i], &args[..i], lift)?;
+                    self.check(ctx, a, &goal, ghost_if(mults[i], mode), Pos::Other)?;
+                }
+                Ok(())
+            }
+            Term::Break { value, .. } => {
+                let goal = self.m.shift(&ret, lift)?;
+                self.check(ctx, value, &goal, mode, Pos::Other)
+            }
+            _ => err(E_INTERNAL, t.span(), "not a jump"),
+        }
+    }
+
+    /// The facts among the types of every variable in scope, in normal form.
+    fn hypotheses(&self, ctx: &mut Ctx, atoms: &mut Atoms) -> R<Vec<vow_arith::Fact>> {
+        let d = ctx.len();
+        let mut out = Vec::new();
+        for l in 0..d {
+            let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
+            if !matches!(&*self.m.whnf(ctx, &ty)?, Term::Eq { .. }) {
+                continue;
+            }
+            let n = self.m.nf(ctx, &ty)?;
+            if let Some(f) = atoms.fact(&self.m, &n)? {
+                out.push(f);
+            }
+        }
+        Ok(out)
+    }
+
+    fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
+        // A goal `Eq(Bool, x, y)` or `Eq(i64, x, y)` with `x` and `y` definitionally equal
+        // is accepted without the solver (9.9; the kernel elaborates it to `refl`).
+        if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
+            let t = self.m.whnf(ctx, ty)?;
+            let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
+            if arith && self.m.conv(ctx, lhs, rhs)? {
+                return Ok(());
+            }
+        }
+        let mut atoms = Atoms::default();
+        let g = self.m.nf(ctx, goal)?;
+        let Some(gf) = atoms.fact(&self.m, &g)? else {
+            return err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact");
+        };
+        let hyps = self.hypotheses(ctx, &mut atoms)?;
+        if prove(&hyps, &gf) {
+            Ok(())
+        } else {
+            err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`")
+        }
+    }
+
+    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (9.9).
+    fn obligations(&mut self, ctx: &mut Ctx, args: &[TermRef], span: Span) -> R<()> {
+        let Some(rec) = &self.rec else { return Ok(()) };
+        let (arity, measure) = (rec.arity, rec.measure.clone());
+        let Some(lift) = ctx.len().checked_sub(arity).and_then(|l| u32::try_from(l).ok()) else {
+            return err(E_INTERNAL, span, "recursive call outside the function body");
+        };
+        let now = self.m.shift(&measure, lift)?;
+        let next = self.m.rebind(&measure, &args[..arity], 0)?;
+        let now = self.m.nf(ctx, &now)?;
+        let next = self.m.nf(ctx, &next)?;
+        let mut atoms = Atoms::default();
+        let a = atoms.expr(&self.m, &next)?;
+        let b = atoms.expr(&self.m, &now)?;
+        let hyps = self.hypotheses(ctx, &mut atoms)?;
+        use vow_arith::{Expr, Fact, Rel};
+        let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
+        let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
+        if prove(&hyps, &lt) && prove(&hyps, &nonneg) {
+            Ok(())
+        } else {
+            err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{}` decreases here", rec.name))
+        }
+    }
+}
+
+/// Asks the solver, first with the hypotheses nearest to the goal, then with about four
+/// times as many, and so on, last with all of them. The distance of a hypothesis is the
+/// number of steps from the goal through hypotheses that share an unknown. Dropping
+/// hypotheses only weakens what is assumed, so a proof from some of them is a proof; and
+/// the last attempt is the solver on all of them, so no proof is lost.
+fn prove(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> bool {
+    let dist = distances(hyps, goal);
+    let reach = |limit: usize| dist.iter().filter(|d| **d <= limit).count();
+    let farthest = dist.iter().copied().filter(|d| *d != usize::MAX).max().unwrap_or(0);
+    let mut wanted = 8;
+    let mut limit = 0;
+    if hyps.len() > wanted {
+        loop {
+            while limit < farthest && reach(limit) < wanted {
+                limit += 1;
+            }
+            let n = reach(limit);
+            if n == hyps.len() {
+                break;
+            }
+            let near: Vec<_> = hyps.iter().zip(&dist).filter(|(_, d)| **d <= limit).map(|(h, _)| h.clone()).collect();
+            if vow_arith::prove(&near, goal) {
+                return true;
+            }
+            if limit == farthest {
+                break;
+            }
+            wanted = n.saturating_mul(4);
+        }
+    }
+    vow_arith::prove(hyps, goal)
+}
+
+/// The distance of each hypothesis from the goal: 0 without unknowns, 1 when it shares one
+/// with the goal, one more than the nearest hypothesis it shares one with otherwise, and
+/// `usize::MAX` when nothing connects them.
+fn distances(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> Vec<usize> {
+    use vow_arith::{Expr, Fact};
+    let unknowns = |f: &Fact| {
+        let mut out = Vec::new();
+        let mut stack = vec![&f.lhs, &f.rhs];
+        while let Some(e) = stack.pop() {
+            match e {
+                Expr::Const(_) => {}
+                Expr::Atom(a) => out.push(*a),
+                Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) | Expr::Rem(a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => stack.extend([&**a, &**b]),
+                Expr::Shl(a, b) | Expr::ShrU(a, b) | Expr::ShrS(a, b) => stack.extend([&**a, &**b]),
+            }
+        }
+        out
+    };
+    let per: Vec<Vec<u32>> = hyps.iter().map(unknowns).collect();
+    let mut users: std::collections::HashMap<u32, Vec<usize>, crate::env::Fast> = Default::default();
+    for (i, us) in per.iter().enumerate() {
+        for u in us {
+            users.entry(*u).or_default().push(i);
+        }
+    }
+    let mut dist: Vec<usize> = per.iter().map(|us| if us.is_empty() { 0 } else { usize::MAX }).collect();
+    let mut level = 0;
+    let mut frontier = unknowns(goal);
+    while !frontier.is_empty() {
+        level += 1;
+        let mut next = Vec::new();
+        for u in frontier {
+            // Each unknown is expanded once: its first expansion is from the nearest side.
+            for i in users.remove(&u).unwrap_or_default() {
+                if dist[i] == usize::MAX {
+                    dist[i] = level;
+                    next.extend(per[i].iter().copied());
+                }
+            }
+        }
+        frontier = next;
+    }
+    dist
+}
+
+/// Whether a declaration contains a hole anywhere.
+pub(crate) fn has_hole(d: &Decl) -> bool {
+    let is_hole = &mut |t: &Term| matches!(t, Term::Hole { .. });
+    let params = |ps: &[vow_core::Param], f: &mut dyn FnMut(&Term) -> bool| ps.iter().any(|p| any_node(&p.ty, f));
+    match d {
+        Decl::Data(d) => params(&d.params, is_hole) || d.ctors.iter().any(|c| params(&c.fields, is_hole)),
+        Decl::Fn(f) => {
+            params(&f.params, is_hole)
+                || any_node(&f.ret, is_hole)
+                || any_node(&f.body, is_hole)
+                || f.decreases.as_ref().is_some_and(|m| any_node(m, is_hole))
+        }
+        Decl::Axiom(a) => any_node(&a.ty, is_hole),
+        Decl::Extern(e) => params(&e.params, is_hole) || any_node(&e.ret, is_hole),
+        Decl::TypeConst(c) => params(&c.params, is_hole),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{distances, prove};
+    use vow_arith::{Expr, Fact, Rel};
+
+    fn lt(a: Expr, b: Expr) -> Fact {
+        Fact { rel: Rel::Lt, lhs: a, rhs: b, holds: true }
+    }
+
+    #[test]
+    fn hypotheses_are_ordered_by_distance_from_the_goal() {
+        let a = Expr::Atom;
+        let hyps = [lt(a(3), a(4)), lt(a(1), a(2)), lt(a(2), a(3)), lt(a(8), a(9)), lt(Expr::Const(1), Expr::Const(2))];
+        assert_eq!(distances(&hyps, &lt(a(0), a(1))), [3, 1, 2, usize::MAX, 0]);
+    }
+
+    /// Near and far goals, more unknowns than the solver has variables for, and a
+    /// contradiction that shares nothing with the goal.
+    #[test]
+    fn proofs_survive_the_selection() {
+        let a = Expr::Atom;
+        let chain: Vec<Fact> = (0..60).map(|i| lt(a(i), a(i + 1))).collect();
+        assert!(prove(&chain, &lt(a(20), a(23))));
+        assert!(prove(&chain, &lt(a(0), a(60))));
+        assert!(!prove(&chain, &lt(a(5), a(2))));
+        let apart: Vec<Fact> = (0..500).map(|i| lt(a(i), Expr::Const(100))).collect();
+        assert!(!vow_arith::prove(&apart, &lt(a(499), Expr::Const(200))));
+        assert!(prove(&apart, &lt(a(499), Expr::Const(200))));
+        assert!(!prove(&apart, &lt(a(499), Expr::Const(50))));
+        let mut absurd = chain;
+        absurd.extend([lt(a(80), a(81)), lt(a(81), a(80))]);
+        assert!(prove(&absurd, &lt(a(90), a(91))));
+    }
+}

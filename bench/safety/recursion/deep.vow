@@ -1,0 +1,10 @@
+// Infinite recursion with work left after each call, so it needs the stack.
+proc down(n: i64) -> i64 {
+  let below = down(n - 1);
+  i64.xor(below + n, 5)
+}
+
+proc main() -> i64 {
+  io.print_i64(down(4));
+  0
+}

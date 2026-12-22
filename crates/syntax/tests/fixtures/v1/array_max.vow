@@ -1,0 +1,41 @@
+// The maximum of a non-empty array, computed by a proc that takes the array as a `ref`
+// parameter: it only borrows the array, so the caller still owns it afterwards and frees
+// it. The first element is read before the loop with literal bounds proofs, the rest
+// inside the loop with `lo` (a ghost loop variable) and `h` (the bound branch
+// condition).
+//
+// Assumes std/builtins.vow. Expected output:
+// 41
+// main: 0
+
+proc max(n: i64, ref a: Array(i64, n), ghost nonempty: Eq(Bool, 0 < n, true)) -> i64 {
+  loop (
+    i: i64 = 1,
+    ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
+    best: i64 = Array.get(i64, n, a, 0, refl(Bool, true), nonempty),
+  ) -> i64 {
+    if i < n with h {
+      let x = Array.get(i64, n, a, i, lo, h);
+      if best < x {
+        continue(i + 1, auto, x)
+      } else {
+        continue(i + 1, auto, best)
+      }
+    } else {
+      break(best)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a0 = Array.new(i64, 5, 0, refl(Bool, true));
+  let a1 = Array.set(i64, 5, a0, 0, 3, refl(Bool, true), refl(Bool, true));
+  let a2 = Array.set(i64, 5, a1, 1, 41, refl(Bool, true), refl(Bool, true));
+  let a3 = Array.set(i64, 5, a2, 2, -7, refl(Bool, true), refl(Bool, true));
+  let a4 = Array.set(i64, 5, a3, 3, 12, refl(Bool, true), refl(Bool, true));
+  let a5 = Array.set(i64, 5, a4, 4, 40, refl(Bool, true), refl(Bool, true));
+  let m = max(5, a5, refl(Bool, true));
+  Array.drop(i64, 5, a5);
+  io.print_i64(m);
+  0
+}

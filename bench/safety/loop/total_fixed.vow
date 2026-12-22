@@ -1,0 +1,17 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+fn walk(i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost top: Eq(Bool, n < 1000000, true),
+        ghost cap: Eq(Bool, i <= n + 1, true), ghost nlo: Eq(Bool, 0 <= n, true)) -> i64
+  decreases (n + 1) - i {
+  if i < n with h { walk(i + 2, n, auto, top, auto, nlo) } else { i }
+}
+
+proc main() -> i64 {
+  let n = input() + 1;
+  if 0 <= n with nlo {
+    if n < 1000000 with top { io.print_i64(walk(0, n, refl(Bool, true), top, auto, nlo)) } else { io.print_i64(-1) }
+  } else { io.print_i64(-1) };
+  0
+}

@@ -1,0 +1,17 @@
+// expect: E3015
+// An exported function taking a data type: exports take i64 or Bool. `vow check` rejects
+// it, so it builds for no target.
+
+type P {
+  mk(a: i64),
+}
+
+export fn get(p: P) -> i64 {
+  match p {
+    mk(a) => a,
+  }
+}
+
+proc main() -> i64 {
+  0
+}

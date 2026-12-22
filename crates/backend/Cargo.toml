@@ -1,0 +1,8 @@
+[package]
+name = "vow-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vow-ir = { path = "../ir" }

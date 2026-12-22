@@ -1,0 +1,3 @@
+// expect: E3001
+// A program without `main` checks but cannot be built.
+fn one() -> i64 { 1 }

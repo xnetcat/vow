@@ -1,0 +1,11 @@
+// expect: E3011
+// Transporting a value along a (false) equation that changes its representation.
+fn pick(b: Bool) -> Type { if b { i64 } else { Bool } }
+axiom bad: Eq(Bool, true, false);
+proc coerce(ghost h: Eq(Bool, true, false)) -> Bool {
+  Eq.elim(Bool, true, false, fn(y: Bool, e: Eq(Bool, true, y)) => pick(y), h, 5)
+}
+proc main() -> i64 {
+  let b = coerce(bad);
+  0
+}

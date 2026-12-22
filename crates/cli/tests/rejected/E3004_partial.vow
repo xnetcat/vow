@@ -1,0 +1,7 @@
+// expect: E3004
+// Partial application at run time.
+fn add3(a: i64, b: i64, c: i64) -> i64 { a + b + c }
+proc main() -> i64 {
+  let g = add3(1, 2);
+  0
+}

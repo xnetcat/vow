@@ -1,0 +1,53 @@
+// A state machine over an enum: a traffic light, with a proof that three steps return
+// to the start.
+//
+// `Light` has three constructors and no fields, so at run time it is just a tag.
+// `Light.cycle` is a proof by cases: the match generalises the goal over `l`, and in
+// each arm the kernel computes three steps and finds both sides equal. `run` is a loop
+// (a self tail call) that prints the code of every state it visits.
+
+type Light {
+  red,
+  green,
+  yellow,
+}
+
+fn Light.next(l: Light) -> Light {
+  match l {
+    red => Light.green,
+    green => Light.yellow,
+    yellow => Light.red,
+  }
+}
+
+fn Light.code(l: Light) -> i64 {
+  match l {
+    red => 0,
+    green => 1,
+    yellow => 2,
+  }
+}
+
+fn Light.cycle(l: Light) -> Eq(Light, Light.next(Light.next(Light.next(l))), l) {
+  match l {
+    red => refl(Light, Light.red),
+    green => refl(Light, Light.green),
+    yellow => refl(Light, Light.yellow),
+  }
+}
+
+// Prints the code of each state visited and returns the final one.
+proc run(l: Light, steps: i64) -> i64 {
+  io.print_i64(Light.code(l));
+  if steps == 0 {
+    Light.code(l)
+  } else {
+    run(Light.next(l), steps - 1)
+  }
+}
+
+proc main() -> i64 {
+  // A proof computed at run time is erased: this let disappears from the program.
+  let p = Light.cycle(Light.green);
+  run(Light.red, 7)
+}

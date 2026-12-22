@@ -1,0 +1,55 @@
+// Binary trees: allocate, walk and free, over and over.
+// `leaf` is a node without children; stored in a parent it is a heap block of its own,
+// so a tree of depth d is 2^(d+1) - 1 nodes, as in the other languages.
+
+type Tree : Own { leaf, node(left: Tree, right: Tree) }
+
+proc make(depth: i64) -> Tree {
+  if depth == 0 { Tree.leaf } else { Tree.node(make(depth - 1), make(depth - 1)) }
+}
+
+proc check(ref t: Tree) -> i64 {
+  match t { leaf => 1, node(l, r) => check(l) + check(r) + 1 }
+}
+
+proc free(t: Tree) -> Unit {
+  match t { leaf => Unit.unit, node(l, r) => { free(l); free(r) } }
+}
+
+proc show(label: Str, depth: i64, nodes: i64) -> Unit {
+  let a = std.push_i64(label, depth);
+  std.print_line(std.push_i64(Str.push(a, 32, refl(Bool, true), refl(Bool, true)), nodes))
+}
+
+// `iterations` halves twice as the depth grows by two.
+proc rounds(max: i64) -> Unit {
+  loop (depth: i64 = 4, iterations: i64 = 65536) -> Unit {
+    if depth <= max {
+      let nodes = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+        if i < iterations {
+          let t = make(depth);
+          let n = check(t);
+          free(t);
+          continue(i + 1, sum + n)
+        } else {
+          break(sum)
+        }
+      };
+      show("trees of depth ", depth, nodes);
+      continue(depth + 2, i64.div(iterations, 4, refl(Bool, false)))
+    } else {
+      break(Unit.unit)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let stretch = make(17);
+  show("stretch tree of depth ", 17, check(stretch));
+  free(stretch);
+  let long = make(16);
+  rounds(16);
+  show("long lived tree of depth ", 16, check(long));
+  free(long);
+  0
+}

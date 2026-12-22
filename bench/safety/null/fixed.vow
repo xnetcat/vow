@@ -1,0 +1,14 @@
+// A run-time value: the checker knows nothing about a proc result.
+proc input() -> i64 {
+  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
+}
+
+type Found { none, some(age: i64) }
+
+fn age_of(id: i64) -> Found { if id == 1 { Found.some(30) } else { Found.none } }
+
+proc main() -> i64 {
+  let age: i64 = match age_of(input()) { none => -1, some(a) => a };
+  io.print_i64(age + 1);
+  0
+}

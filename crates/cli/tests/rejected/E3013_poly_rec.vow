@@ -1,0 +1,7 @@
+// expect: E3013
+// Polymorphic recursion: every call needs a new, larger instance of `grow`.
+type Pair(A: Type, B: Type) { mk(a: A, b: B) }
+proc grow(ghost A: Type, x: A, n: i64) -> i64 {
+  if n == 0 { 0 } else { grow(Pair(A, A), Pair.mk(A, A, x, x), n - 1) }
+}
+proc main() -> i64 { grow(i64, 1, 3) }

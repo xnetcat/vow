@@ -1,0 +1,296 @@
+//! The browser loader (`web/vow.js`) driven under Node with stub imports, against modules
+//! built by the real `vow` binary: the demo program in `examples/web/` and a small
+//! program that exercises every value type and `abort`.
+
+mod common;
+
+use common::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+fn node_available() -> bool {
+    Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn work_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("web-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create work dir");
+    dir
+}
+
+/// Builds `source` to WebAssembly with the real binary and returns the `.wasm` path.
+fn build_wasm(source: &Path, dir: &Path, name: &str) -> PathBuf {
+    let out = dir.join(format!("{name}.wasm"));
+    let res = vow(&["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "vow build {} failed:\n{}{}", source.display(), res.stdout, res.stderr);
+    out
+}
+
+/// Runs a Node ES module whose body may use `loadVow`, `VowAbort`, `assert` and `readFileSync`;
+/// it must print nothing on success.
+fn node(dir: &Path, name: &str, body: &str) {
+    let loader = root().join("web/vow.js");
+    let script = format!(
+        "import {{ loadVow, VowAbort }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
+         import {{ readFileSync }} from \"node:fs\";\n{body}\n"
+    );
+    let path = dir.join(format!("{name}.mjs"));
+    std::fs::write(&path, script).unwrap();
+    let res = run_cmd(Command::new("node").arg(&path), Duration::from_secs(60));
+    assert!(res.status == Some(0) && !res.timed_out, "node {name} failed:\n{}{}", res.stdout, res.stderr);
+}
+
+const KINDS: &str = r#"
+extern proc host.say(n: i64, ref s: Str, ok: Bool) -> Bool = "host" "say";
+extern proc host.num() -> i64 = "host" "num";
+
+export proc square(x: i64) -> i64 { x * x }
+export proc negate(b: Bool) -> Bool { if b { false } else { true } }
+export proc speak(n: i64) -> Bool {
+  let s = "h\xc3\xa9llo, w\xc3\xb6rld";
+  let r = host.say(n, s, true);
+  Str.drop(s);
+  r
+}
+export proc hello() -> Unit {
+  let s = "printed";
+  io.print_str(s);
+  Str.drop(s);
+  io.print_i64(42)
+}
+export proc fetch() -> i64 { host.num() }
+export proc boom(n: i64) -> i64 {
+  if 0 <= n with h {
+    let a = Array.new(i64, n, 0, h);
+    Array.drop(i64, n, a);
+    1
+  } else { 0 }
+}
+proc main() -> i64 { 0 }
+"#;
+
+#[test]
+fn automaton_rows_and_no_leaks() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("automaton");
+    let wasm = build_wasm(&root().join("examples/web/automaton.vow"), &dir, "automaton");
+    node(
+        &dir,
+        "automaton",
+        &format!(
+            r####"
+const rows = [];
+const liveDuring = [];
+const app = await loadVow(readFileSync({wasm:?}), {{
+  imports: {{ "page.row": {{ params: ["i64", "str"], fn: (step, text) => {{ rows.push([step, text]); liveDuring.push(app.live().blocks); }} }} }},
+  exports: {{ render: {{ params: ["i64", "i64", "i64", "i64"], result: "i64" }} }},
+}});
+// Rule 90 from one cell in the middle of 7: a Sierpinski triangle.
+assert.equal(app.exports.render(90, 7, 4, 0), 4);
+assert.deepEqual(rows, [[0, "...#..."], [1, "..#.#.."], [2, ".#...#."], [3, "#.#.#.#"]]);
+assert.deepEqual(liveDuring, [3, 3, 3, 3]); // two cell arrays and the row string
+assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
+assert.ok(app.memory instanceof WebAssembly.Memory);
+
+// Rule 255 fills the row; an edge cell has dead neighbours outside the row.
+rows.length = 0;
+assert.equal(app.exports.render(255, 3, 2, 0), 2);
+assert.deepEqual(rows, [[0, ".#."], [1, "###"]]);
+
+// A seed gives a reproducible row that is not the single-cell row.
+rows.length = 0;
+app.exports.render(30, 16, 1, 5);
+const seeded = rows[0][1];
+rows.length = 0;
+app.exports.render(30, 16, 1, 5);
+assert.equal(rows[0][1], seeded);
+assert.notEqual(seeded, "...............#");
+assert.match(seeded, /^[#.]{{16}}$/);
+
+// Out-of-range arguments are refused without drawing, and still leak nothing.
+rows.length = 0;
+for (const args of [[256, 8, 8, 0], [-1, 8, 8, 0], [90, 0, 8, 0], [90, 4097, 8, 0], [90, 8, -1, 0], [90, 8, 8, -1]]) {{
+  assert.equal(app.exports.render(...args), -1, String(args));
+}}
+assert.equal(rows.length, 0);
+assert.equal(app.exports.render(90, 8, 0, 0), 0);
+
+// The largest accepted width, many generations, then everything is freed again.
+rows.length = 0;
+assert.equal(app.exports.render(110, 4096, 50, 0), 50);
+assert.equal(rows.length, 50);
+assert.ok(rows.every(([, t]) => t.length === 4096));
+assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
+
+// Wrong argument counts and unsafe numbers are rejected before the program runs.
+assert.throws(() => app.exports.render(1, 2), TypeError);
+assert.throws(() => app.exports.render(2 ** 53, 8, 1, 0), TypeError);
+"####
+        ),
+    );
+}
+
+#[test]
+fn value_types_stdout_and_abort() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("kinds");
+    let src = dir.join("kinds.vow");
+    std::fs::write(&src, KINDS).unwrap();
+    let wasm = build_wasm(&src, &dir, "kinds");
+    node(
+        &dir,
+        "kinds",
+        &format!(
+            r##"
+const seen = [];
+const out = [];
+const sigs = {{
+  square: {{ params: ["i64"], result: "i64" }},
+  negate: {{ params: ["bool"], result: "bool" }},
+  speak: {{ params: ["i64"], result: "bool" }},
+  hello: {{ params: [] }},
+  fetch: {{ params: [], result: "big" }},
+  boom: {{ params: ["i64"], result: "i64" }},
+}};
+const load = () => loadVow(readFileSync({wasm:?}), {{
+  stdout: (t) => out.push(t),
+  imports: {{
+    "host.say": {{ params: ["i64", "str", "bool"], result: "bool", fn: (n, s, ok) => {{ seen.push([n, s, ok]); return true; }} }},
+    "host.num": {{ params: [], result: "big", fn: () => 2n ** 62n }},
+  }},
+  exports: sigs,
+}});
+const app = await load();
+
+// Strings arrive decoded as UTF-8; Bool both ways; Unit exports return undefined.
+assert.equal(app.exports.speak(7), true);
+assert.deepEqual(seen, [[7, "h\u00e9llo, w\u00f6rld", true]]);
+assert.equal(app.exports.negate(true), false);
+assert.equal(app.exports.negate(false), true);
+assert.equal(app.exports.hello(), undefined);
+assert.deepEqual(out, ["printed", "42\n"]);
+
+// i64 rule: safe numbers round-trip as numbers, BigInts are accepted, nothing rounds silently.
+assert.equal(app.exports.square(12), 144);
+assert.equal(app.exports.square(-3n), 9);
+assert.equal(app.exports.fetch(), 2n ** 62n);
+assert.throws(() => app.exports.square(1.5), TypeError);
+assert.throws(() => app.exports.square(2 ** 53), TypeError);
+assert.throws(() => app.exports.square(2n ** 63n), TypeError);
+assert.throws(() => app.exports.square(94906266), RangeError); // 94906266 ** 2 > 2 ** 53
+assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
+
+// abort throws VowAbort with the code: a request over the allocator's limit ends with 134.
+assert.equal(app.exports.boom(10), 1);
+assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e instanceof Error && e.code === 134);
+"##
+        ),
+    );
+}
+
+#[test]
+fn load_time_failures() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("link");
+    let src = dir.join("kinds.vow");
+    std::fs::write(&src, KINDS).unwrap();
+    let wasm = build_wasm(&src, &dir, "kinds");
+    node(
+        &dir,
+        "link",
+        &format!(
+            r##"
+const bytes = readFileSync({wasm:?});
+const say = {{ params: ["i64", "str", "bool"], result: "bool", fn: () => true }};
+const num = {{ params: [], result: "big", fn: () => 1n }};
+const good = {{ "host.say": say, "host.num": num }};
+const rejects = async (options, pattern) =>
+  assert.rejects(loadVow(bytes, options), (e) => e instanceof Error && pattern.test(e.message), String(pattern));
+
+await rejects({{ imports: {{}} }}, /imports "host\.(say|num)" but no import/);
+await rejects({{ imports: {{ "host.say": say }} }}, /imports "host\.num" but no import/);
+await rejects({{ imports: {{ ...good, "host.extra": num }} }}, /declared import "host\.extra" is not imported/);
+await rejects({{ imports: {{ ...good, "host.say": {{ params: ["i64", "nope", "bool"], fn: () => 1 }} }} }}, /unknown type "nope"/);
+await rejects({{ imports: {{ ...good, "host.say": {{ params: ["i64", "str", "bool"] }} }} }}, /needs a function/);
+await rejects({{ imports: good, exports: {{ missing: {{ params: [] }} }} }}, /no exported function "missing"/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["i64", "i64"], result: "i64" }} }} }}, /takes 1 parameters, declared 2/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["str"], result: "i64" }} }} }}, /cannot take "str"/);
+await rejects({{ imports: good, exports: {{ memory: {{ params: [] }} }} }}, /no exported function "memory"/);
+await assert.rejects(loadVow(new Uint8Array([1, 2, 3]), {{ imports: good }}), WebAssembly.CompileError);
+await assert.rejects(loadVow(new Response("nope", {{ status: 404 }}), {{ imports: good }}), /HTTP 404/);
+
+// A Promise of a Response is accepted.
+const app = await loadVow(Promise.resolve(new Response(bytes)), {{ imports: good }});
+assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
+"##
+        ),
+    );
+}
+
+/// Externs whose module and name contain dots, two of which join to the same dotted key,
+/// and names that collide with object prototype properties.
+const DOTTED: &str = r#"
+extern proc one(n: i64) -> i64 = "a.b" "c";
+extern proc two(n: i64) -> i64 = "a" "b.c";
+extern proc three(n: i64) -> i64 = "my.host" "log";
+extern proc four(n: i64) -> i64 = "constructor" "__proto__";
+extern proc five(n: i64) -> i64 = "m" "params";
+extern proc again(n: i64) -> i64 = "a.b" "c";
+
+export proc run() -> i64 { one(1) + two(2) + three(3) + four(4) + five(5) + again(6) }
+proc main() -> i64 { 0 }
+"#;
+
+#[test]
+fn imports_with_dots_and_ambiguous_keys() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("dotted");
+    let src = dir.join("dotted.vow");
+    std::fs::write(&src, DOTTED).unwrap();
+    let wasm = build_wasm(&src, &dir, "dotted");
+    node(
+        &dir,
+        "dotted",
+        &format!(
+            r##"
+const bytes = readFileSync({wasm:?});
+const times = (k) => ({{ params: ["i64"], result: "i64", fn: (n) => k * n }});
+const exports = {{ run: {{ params: [], result: "i64" }} }};
+const rest = {{ "my.host.log": times(100), constructor: {{ ["__proto__"]: times(1000) }}, m: {{ params: times(10000) }} }};
+const ab = {{ "a.b": {{ c: times(1) }}, a: {{ "b.c": times(10) }} }};
+const rejects = async (imports, pattern) =>
+  assert.rejects(loadVow(bytes, {{ imports, exports }}), (e) => e instanceof Error && pattern.test(e.message), String(pattern));
+
+// ("a.b","c") and ("a","b.c") stay apart; a dotted key works when it fits one import.
+const app = await loadVow(bytes, {{ imports: {{ ...ab, ...rest }}, exports }});
+assert.equal(app.exports.run(), 1 + 20 + 300 + 4000 + 50000 + 6);
+const flat = {{ ...ab, ...rest, "constructor.__proto__": times(1000), "m.params": times(10000) }};
+delete flat.constructor;
+delete flat.m;
+assert.equal((await loadVow(bytes, {{ imports: flat, exports }})).exports.run(), 54327);
+
+await rejects({{ "a.b.c": times(1), ...rest }}, /"a\.b\.c" is ambiguous.*\["a\.b","c"\].*\["a","b\.c"\]|"a\.b\.c" is ambiguous.*\["a","b\.c"\].*\["a\.b","c"\]/);
+await rejects({{ "a.b": {{ c: times(1) }}, ...rest }}, /no import with that name.*\["a","b\.c"\]/);
+await rejects({{ ...ab, ...rest, "my.host": {{ log: times(1) }} }}, /declared twice/);
+await rejects({{ ...ab, ...rest, "a.b.d": times(1) }}, /declared import "a\.b\.d" is not imported/);
+await rejects({{ ...ab, ...rest, a: {{ "b.c": times(10), d: times(1) }} }}, /declared import "a\.d" is not imported/);
+await rejects({{ ...ab, ...rest, zz: {{}} }}, /declared import "zz" is not imported/);
+await rejects({{ ...ab, ...rest, "my.host.log": {{ result: "i64", fn: () => 1n }} }}, /needs params/);
+"##
+        ),
+    );
+}

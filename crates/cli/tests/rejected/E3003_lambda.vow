@@ -1,0 +1,6 @@
+// expect: E3003
+// A lambda is not a runtime value.
+proc main() -> i64 {
+  let f = fn(x: i64) => x + 1;
+  0
+}

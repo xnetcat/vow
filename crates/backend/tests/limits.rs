@@ -1,0 +1,267 @@
+//! Implementation limits: `validate` rejects exactly what the emitters or the default
+//! stacks cannot handle, and whatever it accepts near a limit compiles and runs on all
+//! three implementations.
+
+mod common;
+use common::*;
+use vow_backend::limits::{MAX_FRAME_SLOTS, MAX_NESTING};
+
+/// `Big` with one constructor of `n` I64 fields (`n + 1` slots).
+fn big(pb: &mut ProgramBuilder, n: usize) -> TypeId {
+    let fields = vec![Ty::I64; n];
+    pb.data("Big", &[("B", &fields)])
+}
+
+fn big_value(t: TypeId, n: usize) -> Expr {
+    ctor(t, 0, (0..n as i64).map(int).collect())
+}
+
+fn rejects(p: &Program, needle: &str) {
+    let err = vow_backend::validate(p).expect_err(needle);
+    // Limits are a typed kind, so callers never match on message text.
+    assert_eq!(err.kind, vow_backend::ErrorKind::Limit, "{}", err.message);
+    let err = err.message;
+    assert!(err.contains(needle), "expected {:?} in {:?}", needle, err);
+    assert!(emit_wasm(p).is_err() && emit_elf_x86_64(p).is_err());
+}
+
+/// `main = let b = Big(..); f(b, f(b, ... f(b, 0)))` with `depth` nested calls, where
+/// `f(b, n) = n + 1`: every pending call keeps a 999-slot argument live.
+fn nested_big_calls(depth: usize) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let t = big(&mut pb, 998);
+    let f = pb.func("f", &[Ty::Data(t), Ty::I64], Ty::I64, |_, p| add(p[1].clone(), int(1)));
+    let m = pb.func("main", &[], Ty::I64, |fb, _| {
+        fb.let_(Ty::Data(t), big_value(t, 998), |_, b| {
+            let mut e = int(0);
+            for _ in 0..depth {
+                e = call(f, vec![b.clone(), e]);
+            }
+            e
+        })
+    });
+    pb.finish(m)
+}
+
+#[test]
+fn live_slots_are_bounded_so_frames_fit_default_stacks() {
+    // Regression: 200 nested calls each holding a 999-slot value were accepted and then
+    // exhausted Node's stack (and needed an ~8 MB native frame at 998 calls).
+    rejects(&nested_big_calls(200), "stack frame of more than");
+    rejects(&nested_big_calls(998), "stack frame of more than");
+    // The deepest nesting that fits runs everywhere.
+    let fits = (1..20).take_while(|&n| vow_backend::validate(&nested_big_calls(n)).is_ok()).last().unwrap();
+    assert!(fits >= 5, "a frame of {} slots should hold several 999-slot values", MAX_FRAME_SLOTS);
+    expect("nested big calls", nested_big_calls(fits), &[], fits as i64);
+}
+
+#[test]
+fn match_scratch_counts_toward_the_frame() {
+    // Regression: nested matches on 999-slot values need a scratch local per slot in Wasm;
+    // validate ignored them and emit_wasm then failed (over 50,000 locals).
+    let build = |levels: usize| {
+        let mut pb = ProgramBuilder::new();
+        let t = big(&mut pb, 998);
+        let m = pb.func("main", &[], Ty::I64, |fb, _| {
+            fn nest(fb: &mut Fb, t: TypeId, left: usize) -> Expr {
+                if left == 0 {
+                    return int(5);
+                }
+                fb.match_(big_value(t, 998), t, Ty::I64, |fb, _, f| add(f[1].clone(), nest(fb, t, left - 1)))
+            }
+            nest(fb, t, levels)
+        });
+        pb.finish(m)
+    };
+    rejects(&build(30), "stack frame of more than");
+    let fits = (1..30).take_while(|&n| vow_backend::validate(&build(n)).is_ok()).last().unwrap();
+    assert!(fits >= 2);
+    expect("nested big matches", build(fits), &[], 5 + fits as i64);
+}
+
+#[test]
+fn wasm_function_size_is_bounded() {
+    in_both_modes(|| {
+        // Regression: 3000 calls passing a 999-slot local produced an 8.6 MB Wasm function,
+        // over the engines' 7,654,321-byte limit.
+        let build = |uses: usize| {
+            let mut pb = ProgramBuilder::new();
+            let t = big(&mut pb, 998);
+            let g = pb.func("g", &[Ty::Data(t)], Ty::I64, |fb, p| fb.match_(p[0].clone(), t, Ty::I64, |_, _, f| f[997].clone()));
+            let m = pb.func("main", &[], Ty::I64, |fb, _| {
+                fb.let_(Ty::Data(t), big_value(t, 998), |_, b| {
+                    // A balanced tree of additions over `uses` calls: shallow, and no locals.
+                    fn tree(g: FuncId, b: &Expr, uses: usize) -> Expr {
+                        if uses == 1 {
+                            return call(g, vec![b.clone()]);
+                        }
+                        add(tree(g, b, uses / 2), tree(g, b, uses - uses / 2))
+                    }
+                    tree(g, &b, uses)
+                })
+            });
+            pb.finish(m)
+        };
+        rejects(&build(3000), "code may exceed 7000000 bytes");
+        let p = build(1500);
+        let wasm = emit_wasm(&p).unwrap();
+        assert!(wasm.len() > 4_000_000, "the accepted case is large: {} bytes", wasm.len());
+        expect("big body", p, &[], 1500 * 997);
+    });
+}
+
+/// `1 + (1 + (... + 0))` nested `depth` deep.
+fn nested_adds(depth: usize) -> Program {
+    main_only(|_| {
+        let mut e = int(0);
+        for _ in 0..depth {
+            e = add(int(1), e);
+        }
+        e
+    })
+}
+
+#[test]
+fn every_entry_point_handles_the_nesting_limit_on_a_small_stack() {
+    in_both_modes(|| {
+        // Regression: validate overflowed the stack of a 6 MiB thread (debug build) at the
+        // nesting it allows. The entry points now run on their own large stack.
+        let at_limit = nested_adds(MAX_NESTING);
+        let over = nested_adds(MAX_NESTING + 1);
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                vow_backend::validate(&at_limit).unwrap();
+                assert_eq!(vow_backend::interpret(&at_limit, 10).unwrap(), Run { output: vec![], exit: Exit::Return(MAX_NESTING as i64) });
+                emit_wasm(&at_limit).unwrap();
+                emit_elf_x86_64(&at_limit).unwrap();
+                assert!(vow_backend::validate(&over).is_err());
+                // Deep `Box` chains are dropped iteratively by nobody; keep the drop off this
+                // small stack's critical path by leaking them.
+                std::mem::forget(at_limit);
+                std::mem::forget(over);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        expect("nesting at the limit", nested_adds(MAX_NESTING), &[], MAX_NESTING as i64);
+    });
+}
+
+#[test]
+fn print_exits_nonzero_when_stdout_is_unusable() {
+    in_both_modes(|| {
+        // The ELF's print gives up with status 1 on a write error (here EBADF), and since a
+        // write that makes no progress is treated the same way it can never spin forever.
+        let p = main_only(|fb| fb.seq(print(int(42)), int(7)));
+        let elf = emit_elf_x86_64(&p).unwrap();
+        let path = scratch_path("closed-stdout", "elf");
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&path).unwrap();
+            f.write_all(&elf).unwrap();
+        }
+        let run = |redirect: &str| {
+            for _ in 0..100 {
+                let out = std::process::Command::new("sh").arg("-c").arg(format!("'{}' {}", path.display(), redirect)).output().unwrap();
+                // 126: ETXTBSY from a concurrent fork in another test thread; retry.
+                if out.status.code() != Some(126) {
+                    return out.status.code();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("could not run {}", path.display());
+        };
+        assert_eq!(run(">/dev/null"), Some(7));
+        assert_eq!(run(">&-"), Some(1));
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+/// `f_k` holds a near-limit frame and calls `f_{k-1}`; `main` calls `f_depth`.
+fn chain_of_big_frames(depth: usize) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let t = big(&mut pb, 998);
+    let mut prev: Option<FuncId> = None;
+    for k in 0..depth {
+        let f = pb.func(&format!("f{}", k), &[Ty::I64], Ty::I64, |fb, p| {
+            // Six 999-slot values live at once: a frame close to MAX_FRAME_SLOTS.
+            let mut vals = Vec::new();
+            fn hold(fb: &mut Fb, t: TypeId, left: usize, vals: &mut Vec<Expr>, last: Expr) -> Expr {
+                if left == 0 {
+                    return last;
+                }
+                fb.let_(Ty::Data(t), big_value(t, 998), |fb, v| {
+                    vals.push(v);
+                    hold(fb, t, left - 1, vals, last)
+                })
+            }
+            let inner = match prev {
+                Some(g) => add(call(g, vec![add(p[0].clone(), int(1))]), int(1)),
+                None => p[0].clone(),
+            };
+            hold(fb, t, 6, &mut vals, inner)
+        });
+        prev = Some(f);
+    }
+    let last = prev.unwrap();
+    let m = pb.func("main", &[], Ty::I64, |_, _| call(last, vec![int(0)]));
+    pb.finish(m)
+}
+
+#[test]
+fn chains_of_maximal_frames_fit_the_default_stacks() {
+    let depth = 16; // 32 exceeds Node's default stack; 16 is the documented guarantee
+    let p = chain_of_big_frames(depth);
+    vow_backend::validate(&p).unwrap();
+    expect("chain of big frames", p, &[], 2 * (depth as i64 - 1));
+}
+
+#[test]
+fn memory_operations_and_imports_stay_within_their_measured_bounds() {
+    in_both_modes(|| {
+        // Inside a match on a 301-slot value, Wasm scratch locals have indices above 300 (two-
+        // byte LEBs), so the memory operations' code is at its largest. The emitters fail with
+        // an internal error if any function exceeds what `validate` measured.
+        let mut pb = ProgramBuilder::new();
+        let t = big(&mut pb, 300);
+        let m = pb.func("main", &[], Ty::I64, |fb, _| {
+            fb.match_(big_value(t, 300), t, Ty::I64, |fb, _, f| {
+                let mut body = add(load64(int(8)), load8(int(16)));
+                for i in (0..4_000i64).rev() {
+                    let field = f[(i % 300) as usize].clone();
+                    let stmt = match i % 5 {
+                        0 => store64(int(i * 8 % 60_000), field),
+                        1 => store8(int(i % 60_000), field),
+                        2 => print_bytes(int(i % 1000), int(i % 3)),
+                        3 => prim(PrimOp::Store64, vec![int(16), add(load64(int(i % 60_000)), mem_size())]),
+                        _ => fb.let_(Ty::I64, mem_grow(int(i % 2)), |_, _| Expr::Unit),
+                    };
+                    body = fb.seq(stmt, body);
+                }
+                body
+            })
+        });
+        let p = pb.finish(m);
+        vow_backend::validate(&p).unwrap();
+        check("many memory operations", p);
+
+        // The same for host imports (Wasm only).
+        let mut pb = ProgramBuilder::new();
+        let t = big(&mut pb, 300);
+        let f = pb.import("env", "truthy", &[Ty::I64], Ty::Bool);
+        let m = pb.func("main", &[], Ty::I64, |fb, _| {
+            fb.match_(big_value(t, 300), t, Ty::I64, |fb, _, fields| {
+                let mut body = int(0);
+                for i in 0..4_000usize {
+                    body = fb.let_(Ty::Bool, call_import(f, vec![fields[i % 300].clone()]), |_, _| body);
+                }
+                body
+            })
+        });
+        let p = pb.finish(m);
+        vow_backend::validate(&p).unwrap();
+        emit_wasm(&p).unwrap();
+    });
+}

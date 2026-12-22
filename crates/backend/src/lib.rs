@@ -1,0 +1,272 @@
+//! Code generators for Vow's first-order IR (`vow-ir`).
+//!
+//! The entry points share one contract, the module documentation of `vow-ir`:
+//!
+//! - [`validate`] checks every invariant the IR documents (plus this backend's
+//!   implementation limits), and [`validate_for`] adds what one target cannot do (Linux
+//!   has no host imports). The others call `validate_for` first, so they never see an
+//!   invalid program and never panic.
+//! - [`interpret`] and [`Interpreter`] are the reference semantics. Tests compare both
+//!   emitters against them.
+//! - [`emit_wasm`] produces a WebAssembly binary module.
+//! - [`emit_elf_x86_64`] produces a static x86-64 Linux ELF executable.
+//!
+//! # Value layout (both targets)
+//!
+//! Every type is flattened into a fixed number of 64-bit slots (see [`layout`]):
+//! `I64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
+//! one tag slot (the constructor number) followed by enough slots for its widest
+//! constructor. A constructor's fields are laid out in order after the tag, each flattened
+//! recursively, and unused trailing slots are zero. Types are acyclic, so this is finite.
+//!
+//! Values live on the machine stack (in Wasm, in locals and on the operand stack). The
+//! only other storage is the IR's linear memory, which exists only in programs that use
+//! a memory operation; see `wasm.rs` and `x86.rs` for how each target provides it.
+//!
+//! # Growth that fails
+//!
+//! `MemGrow(n)` with `n == 0` yields the size and changes nothing. With `n < 0`, or when
+//! the target cannot provide `n` more bytes, the program ends as `Abort(134)` does. The
+//! point at which memory runs out depends on the target: the interpreter's maximum is
+//! configurable ([`Interpreter::set_max_memory`], 1 GiB by default), Wasm stops at
+//! [`limits::MAX_WASM_MEMORY`] or the engine's limit, and Linux at what the kernel grants.
+//!
+//! # Optimisation
+//!
+//! With `Options { optimize: false }` both emitters produce exactly the code they always
+//! have. With `optimize: true` the validated program first goes through the IR-to-IR
+//! passes in `opt.rs` (constant folding and propagation, copy propagation, known-branch
+//! resolution, removal of unused terminating effect-free bindings, sinking of calls out
+//! of `If`, bounded inlining, removal of unreachable functions), run to a fixed point
+//! with a round bound. The result is validated again, and a failure is an internal
+//! error in every build. Wasm then emits the
+//! optimised IR with the original module interface; x86-64 uses the register-allocating
+//! backend in `x86opt.rs`, falling back to `x86.rs` when a size limit is reached.
+//! Programs too large for the optimiser's budgets are emitted unoptimised. Semantics
+//! never change: output bytes, results, aborts, termination and effect order are the
+//! same in both modes.
+
+mod check;
+mod interp;
+mod layout;
+mod mir;
+mod mopt;
+mod opt;
+mod ra;
+mod range;
+mod resources;
+mod wasm;
+mod x86;
+mod x86opt;
+
+use std::fmt;
+use vow_ir::Program;
+
+pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY};
+
+/// Why a program was rejected or could not be run or compiled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+/// What kind of failure a [`BackendError`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The program breaks an IR invariant: a bug in whatever produced it.
+    Invalid,
+    /// The program is valid but exceeds one of the [`limits`].
+    Limit,
+    /// The program is valid but uses something the chosen target does not provide
+    /// (host imports on Linux).
+    Unsupported,
+    /// The interpreter ran out of fuel, nested too deep, accessed memory out of bounds,
+    /// or was asked for something the program does not offer.
+    Runtime,
+}
+
+impl BackendError {
+    pub(crate) fn new(message: impl Into<String>) -> BackendError {
+        BackendError { kind: ErrorKind::Invalid, message: message.into() }
+    }
+
+    /// A program over an implementation limit.
+    pub(crate) fn limit(message: impl Into<String>) -> BackendError {
+        BackendError { kind: ErrorKind::Limit, message: message.into() }
+    }
+
+    pub(crate) fn unsupported(message: impl Into<String>) -> BackendError {
+        BackendError { kind: ErrorKind::Unsupported, message: message.into() }
+    }
+
+    pub(crate) fn runtime(message: impl Into<String>) -> BackendError {
+        BackendError { kind: ErrorKind::Runtime, message: message.into() }
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+/// Implementation limits. Programs beyond them are rejected by [`validate`].
+pub mod limits {
+    /// The most 64-bit slots one value of a data type may flatten to. WebAssembly engines
+    /// limit a function to 1000 parameters and 1000 results, and values cross calls
+    /// flattened.
+    pub const MAX_VALUE_SLOTS: u64 = 1000;
+    /// The most slots a function's parameters may flatten to, together. Also the most
+    /// parameters a host import may take.
+    pub const MAX_PARAM_SLOTS: u64 = 1000;
+    /// The most 64-bit slots one function's stack frame may take: on x86, its non-parameter
+    /// locals, temporaries and outgoing call area; in Wasm, its locals (parameters and
+    /// scratch included). 64 KiB keeps a frame far inside the smallest default stack (about
+    /// 1 MiB for WebAssembly in V8): 16 nested near-limit frames run under Node 22 (tested),
+    /// 32 do not. Deeper chains of large frames can exhaust it, as deep recursion can.
+    pub const MAX_FRAME_SLOTS: u64 = 8192;
+    /// The most bytes of Wasm code one function may need. V8 and SpiderMonkey reject
+    /// function bodies over 7,654,321 bytes.
+    pub const MAX_WASM_FUNCTION_BYTES: u64 = 7_000_000;
+    /// The most bytes of code a whole program may need on either target (in Wasm,
+    /// import and export names included).
+    pub const MAX_PROGRAM_BYTES: u64 = 256 << 20;
+    /// The deepest nesting of expressions, where the body of a `Let` does not count as
+    /// nested (so long `let` chains are fine). Keeps every recursive pass within the stack.
+    pub const MAX_NESTING: usize = 1000;
+    /// The most host imports and the most exports a program may have. Engines accept
+    /// 100,000 of each.
+    pub const MAX_IMPORTS: usize = 10_000;
+    pub const MAX_EXPORTS: usize = 10_000;
+    /// The largest the linear memory can grow to in WebAssembly: 65,535 pages of 64 KiB.
+    /// One page short of the 32-bit address space, so that the address `0xFFFF_FFFF`,
+    /// which every out-of-range `I64` address is mapped to, is never inside the memory.
+    pub const MAX_WASM_MEMORY: i64 = 65535 * 65536;
+}
+
+/// A compilation target, for [`validate_for`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Wasm,
+    X86_64Linux,
+}
+
+/// Options for the emitters.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Run the IR optimiser (`opt.rs`) before either emitter, and on x86-64 use the
+    /// register-allocating code generator (`x86opt.rs`). `false` gives the straightforward
+    /// code of `wasm.rs` and `x86.rs` exactly.
+    pub optimize: bool,
+    /// Compare every address with the size of the memory before a load or store in
+    /// optimised x86-64 code, and stop with `SIGILL` when it lies outside. A program that
+    /// `vow` accepted carries a proof that no access is out of range, so the check can
+    /// only fire when the producer broke its promise (for one, by relying on a false
+    /// axiom). Without checks such an access is undefined: it can corrupt the program's
+    /// own memory or end it with `SIGSEGV`. Has no effect with `optimize: false`, where
+    /// x86-64 code always checks, or on Wasm, where the engine does.
+    pub bounds_checks: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { optimize: true, bounds_checks: false }
+    }
+}
+
+/// Stack for the thread every entry point runs on. The passes recurse once per nested
+/// expression (at most `MAX_NESTING`) and the interpreter once per nested expression or
+/// call (at most `interp::MAX_EVAL_DEPTH`). The memory is reserved, not committed, until
+/// used.
+const STACK_BYTES: usize = 1 << 30;
+
+/// Runs `f` on a fresh thread with `STACK_BYTES` of stack, so that callers on small
+/// stacks (such as 2 MiB test threads) never overflow.
+fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T, BackendError> + Send) -> Result<T, BackendError> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("vow-backend".into())
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, f)
+            .map_err(|e| BackendError::new(format!("cannot start the backend thread: {}", e)))?
+            .join()
+            .unwrap_or_else(|_| Err(BackendError::new("internal error: the backend panicked")))
+    })
+}
+
+/// Checks the IR invariants documented in vow-ir (types of every expression, locals
+/// assigned once, arm counts, acyclic types, main's signature, import and export
+/// signatures) and the implementation limits in [`limits`]. Target independent: if it
+/// accepts a program, [`emit_wasm`] succeeds on it, and so does [`emit_elf_x86_64`]
+/// unless the program has imports (see [`validate_for`]).
+pub fn validate(program: &Program) -> Result<(), BackendError> {
+    on_big_stack(|| check::validate(program).map(|_| ()))
+}
+
+/// [`validate`], plus what `target` cannot do: a program with any import is rejected for
+/// [`Target::X86_64Linux`] with [`ErrorKind::Unsupported`]. If this accepts a program,
+/// the emitter for `target` succeeds on it.
+pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendError> {
+    on_big_stack(|| check::validate_for(program, target).map(|_| ()))
+}
+
+/// A WebAssembly binary module. It imports the builtin host functions it uses from
+/// module `vow` (`print_i64: (i64) -> ()`, `print_bytes: (i32, i32) -> ()`, `abort:
+/// (i64) -> ()`) and the program's imports, and exports `main: () -> i64`, the program's
+/// exports, and `memory` when the program uses memory. See `wasm.rs`.
+pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
+    on_big_stack(|| {
+        let validated = check::validate_for(program, Target::Wasm)?;
+        if options.optimize {
+            if let Some((optimized, mut v)) = optimized(program, &validated, Target::Wasm)? {
+                // The module keeps the interface of the program as written: the builtin
+                // imports and the memory export do not depend on what the optimiser removed.
+                v.uses = v.uses.union(validated.uses);
+                return wasm::emit(&optimized, &v);
+            }
+        }
+        wasm::emit(program, &validated)
+    })
+}
+
+/// A static x86-64 Linux ELF executable whose exit status is `main`'s result (or the
+/// code given to `Abort`). Rejects programs with imports ([`ErrorKind::Unsupported`]).
+pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
+    on_big_stack(|| {
+        let validated = check::validate_for(program, Target::X86_64Linux)?;
+        if options.optimize {
+            let result = match optimized(program, &validated, Target::X86_64Linux)? {
+                Some((optimized, v)) => x86opt::emit(&optimized, &v, options),
+                None => x86opt::emit(program, &validated, options),
+            };
+            match result {
+                // Over one of the optimising emitter's own limits: the plain emitter's
+                // bounds were checked by `validate`, so it succeeds.
+                Err(e) if e.kind == ErrorKind::Limit => {}
+                other => return other,
+            }
+        }
+        x86::emit(program, &validated)
+    })
+}
+
+/// The optimised program and its validation, or `None` when the optimiser leaves the
+/// program alone (too large) or its result is over a limit (inlining can grow frames and
+/// code); the caller then uses `program` itself. An invalid result is an optimiser bug and
+/// always an internal error: an optimiser that produced one invalid program cannot be
+/// trusted on the next, so it is never hidden behind the unoptimised path.
+fn optimized(
+    program: &Program,
+    validated: &check::Validated,
+    target: Target,
+) -> Result<Option<(Program, check::Validated)>, BackendError> {
+    let Some(optimized) = opt::optimize(program, &validated.layout) else { return Ok(None) };
+    match check::validate_for(&optimized, target) {
+        Ok(v) => Ok(Some((optimized, v))),
+        Err(e) if e.kind == ErrorKind::Limit => Ok(None),
+        Err(e) => Err(BackendError::new(format!("internal error: the optimiser produced an invalid program: {}", e))),
+    }
+}

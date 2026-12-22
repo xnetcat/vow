@@ -1,0 +1,11 @@
+// expect: E2508
+// error: 9:50: `s` is declared outside the loop and consumed inside it
+// A loop body that consumes a variable from outside the loop: the body may run many
+// times. Fix: pass the string in through a loop variable (`acc: Str = s`) and out with
+// `break(acc)`.
+proc main() -> i64 {
+  let s = "x";
+  loop (i: i64 = 0) -> i64 {
+    if i < 3 { continue(i + 1) } else { Str.drop(s); break(i) }
+  }
+}
