@@ -1,0 +1,539 @@
+//! `vow fmt`: one canonical layout. It works on the token stream and the nesting of its
+//! brackets, not on the grammar of expressions, so that a new form of syntax needs at
+//! most a line here (how its tokens are spaced). Every token is printed as written;
+//! only space, line breaks and the commas after the last item of a list change. The
+//! result is checked against the input: the same parse trees and the same comments, or
+//! nothing is written.
+//!
+//! The layout (docs/v2/PART_D.md): two spaces of indentation; a construct is on one line
+//! when it fits in 100 columns, except that a block with statements and a `match` with
+//! several arms are always broken; broken lists have a trailing comma where the grammar
+//! allows one; comments stay where they are; at most one empty line in a row is kept,
+//! between declarations, statements, arms and constructors and around comments.
+
+mod doc;
+
+use std::cell::RefCell;
+
+use vow_core::Diag;
+use vow_syntax::{Tok, Token};
+
+use doc::{group, nest, text, Doc};
+
+/// Why a file was not formatted.
+#[derive(Debug)]
+pub enum FormatError {
+    /// The input does not lex or parse.
+    Syntax(Vec<Diag>),
+    /// The formatter would have changed the program or lost a comment: its own bug.
+    Unfaithful(String),
+}
+
+struct Comment {
+    text: String,
+    blank: bool,
+}
+
+/// What lies around a token.
+#[derive(Default)]
+struct Trivia {
+    /// Comments on lines of their own before it.
+    leading: Vec<Comment>,
+    /// A comment after it on its line.
+    trailing: Option<String>,
+    /// An empty line before it, after the leading comments.
+    blank: bool,
+}
+
+struct Source<'a> {
+    src: &'a str,
+    tokens: Vec<Token>,
+    trivia: Vec<Trivia>,
+}
+
+impl<'a> Source<'a> {
+    fn new(src: &'a str) -> Source<'a> {
+        let tokens = vow_syntax::tokens(src);
+        let mut trivia: Vec<Trivia> = tokens.iter().map(|_| Trivia::default()).collect();
+        let mut end = 0;
+        for (i, t) in tokens.iter().enumerate() {
+            let gap = &src[end..t.span.start as usize];
+            let mut blank = false;
+            for (n, line) in gap.split('\n').enumerate() {
+                match line.find("//") {
+                    Some(at) => {
+                        let text = line[at..].trim_end().to_string();
+                        if n == 0 && i > 0 {
+                            trivia[i - 1].trailing = Some(text);
+                        } else {
+                            trivia[i].leading.push(Comment { text, blank });
+                        }
+                        blank = false;
+                    }
+                    // A line with nothing on it, not the rest of the previous token's
+                    // line nor the indentation of this one.
+                    None => blank |= n > 0 && n < gap.matches('\n').count(),
+                }
+            }
+            trivia[i].blank = blank;
+            end = t.span.end as usize;
+        }
+        Source { src, tokens, trivia }
+    }
+
+    fn tok(&self, i: usize) -> &Tok {
+        &self.tokens[i].tok
+    }
+
+    fn spelled(&self, i: usize) -> &str {
+        let s = self.tokens[i].span;
+        &self.src[s.start as usize..s.end as usize]
+    }
+
+    fn comments(&self) -> Vec<String> {
+        self.trivia
+            .iter()
+            .flat_map(|t| t.leading.iter().map(|c| c.text.clone()).chain(t.trailing.clone()))
+            .collect()
+    }
+
+    /// The comments before token `i`, and the empty line before it when `blanks`.
+    fn before(&self, i: usize, blanks: bool, out: &mut Vec<Doc>) {
+        let t = &self.trivia[i];
+        for (k, c) in t.leading.iter().enumerate() {
+            if c.blank && (blanks || k > 0) {
+                out.push(Doc::Blank);
+            }
+            out.push(Doc::Comment { text: c.text.clone(), own_line: true });
+        }
+        if t.blank && (blanks || !t.leading.is_empty()) {
+            out.push(Doc::Blank);
+        }
+    }
+
+    fn after(&self, i: usize, out: &mut Vec<Doc>) {
+        if let Some(c) = &self.trivia[i].trailing {
+            out.push(Doc::Comment { text: c.clone(), own_line: false });
+        }
+    }
+}
+
+/// A token, or a pair of brackets and what is between them.
+enum Node {
+    Tok(usize),
+    Group { open: usize, close: usize, inside: Vec<Node> },
+}
+
+impl Node {
+    fn first(&self) -> usize {
+        match self {
+            Node::Tok(i) => *i,
+            Node::Group { open, .. } => *open,
+        }
+    }
+
+    fn last(&self) -> usize {
+        match self {
+            Node::Tok(i) => *i,
+            Node::Group { close, .. } => *close,
+        }
+    }
+}
+
+/// Nests the tokens of a file that parses, so its brackets match.
+fn tree(source: &Source) -> Vec<Node> {
+    let mut stack: Vec<(usize, Vec<Node>)> = Vec::new();
+    let mut top = Vec::new();
+    for i in 0..source.tokens.len() {
+        match source.tok(i) {
+            Tok::LParen | Tok::LBrace => stack.push((i, std::mem::take(&mut top))),
+            Tok::RParen | Tok::RBrace => {
+                if let Some((open, outer)) = stack.pop() {
+                    let inside = std::mem::replace(&mut top, outer);
+                    top.push(Node::Group { open, close: i, inside });
+                }
+            }
+            Tok::Eof => {}
+            _ => top.push(Node::Tok(i)),
+        }
+    }
+    top
+}
+
+struct Formatter<'a> {
+    s: Source<'a>,
+    /// For each token, whether the trivia before and after it is placed by the construct
+    /// around it, so that the token is printed alone.
+    placed: RefCell<Vec<(bool, bool)>>,
+}
+
+/// Whether a token is an operator that goes between two operands, with a space on each
+/// side and possibly a line break before it. Punctuation this does not name is one, so
+/// that a new operator needs nothing here.
+fn is_operator(t: &Tok) -> bool {
+    use Tok::*;
+    !matches!(
+        t,
+        Ident(_) | Int(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
+            | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
+            | Decreases | LParen | RParen | LBrace | RBrace | Comma | Semi | Colon | Dot | Question | Error | Eof
+            | Assign | FatArrow
+    )
+}
+
+/// Whether an operand can end with this token, so that a `-` after it subtracts.
+fn ends_operand(t: &Tok) -> bool {
+    use Tok::*;
+    matches!(t, Ident(_) | Int(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace)
+}
+
+impl Formatter<'_> {
+    /// Whether a space separates token `a` from token `b` on a line. `header` is set in
+    /// the head of a `type` or `builtin type`, whose `:` has a space before it.
+    fn space(&self, a: usize, b: usize, header: bool) -> bool {
+        use Tok::*;
+        let (x, y) = (self.s.tok(a), self.s.tok(b));
+        match (x, y) {
+            (LParen | Dot, _) | (_, RParen | Comma | Semi | Dot) => false,
+            (_, Colon) => header,
+            (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
+            (Ident(_) | RParen | Universe | Continue | Break | Fn | Proc, LParen) => false,
+            _ => true,
+        }
+    }
+
+    /// The comments and the text of one token.
+    fn token(&self, i: usize, out: &mut Vec<Doc>) {
+        let (before, after) = self.placed.borrow()[i];
+        if !before {
+            self.s.before(i, false, out);
+        }
+        out.push(text(self.s.spelled(i)));
+        if !after {
+            self.s.after(i, out);
+        }
+    }
+
+    fn close(&self, i: usize, out: &mut Vec<Doc>) {
+        if !self.placed.borrow()[i].1 {
+            self.s.after(i, out);
+        }
+    }
+
+    /// The segments of `nodes`, broken before each operator: see [`Doc::Fill`].
+    fn sequence(&self, nodes: &[Node], header: bool) -> Vec<Doc> {
+        let mut segments: Vec<Vec<Doc>> = vec![Vec::new()];
+        let mut i = 0;
+        while i < nodes.len() {
+            let prev = i.checked_sub(1).map(|p| nodes[p].last());
+            let node = &nodes[i];
+            let here = node.first();
+            // The result type of a function stays with the `)` of its parameters, which
+            // are broken instead.
+            let result = matches!(node, Node::Tok(t) if *self.s.tok(*t) == Tok::Arrow)
+                && i > 0
+                && matches!(nodes[i - 1], Node::Group { .. })
+                && nodes[..i].iter().any(|n| matches!(n, Node::Tok(t) if matches!(self.s.tok(*t), Tok::Fn | Tok::Proc)))
+                && !nodes[..i].iter().any(|n| matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Arrow));
+            let break_before = i > 0
+                && !result
+                && match node {
+                    Node::Tok(t) => {
+                        let tok = self.s.tok(*t);
+                        matches!(tok, Tok::Returns | Tok::Decreases)
+                            || (is_operator(tok) && !(*tok == Tok::Minus && !prev.is_some_and(|p| ends_operand(self.s.tok(p)))))
+                    }
+                    Node::Group { .. } => false,
+                };
+            if break_before {
+                segments.push(Vec::new());
+            }
+            let Some(out) = segments.last_mut() else { break };
+            if !break_before && prev.is_some_and(|p| self.space(p, here, header)) {
+                out.push(text(" "));
+            }
+            match node {
+                Node::Tok(t) if *self.s.tok(*t) == Tok::If => {
+                    let (doc, next) = self.if_chain(nodes, i, header);
+                    out.push(doc);
+                    i = next;
+                    continue;
+                }
+                Node::Tok(t) if *self.s.tok(*t) == Tok::Loop => {
+                    if let Some((doc, next)) = self.loop_form(nodes, i, header) {
+                        out.push(doc);
+                        i = next;
+                        continue;
+                    }
+                    self.token(*t, out);
+                }
+                Node::Tok(t) => self.token(*t, out),
+                Node::Group { .. } => {
+                    let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::Loop | Tok::Continue));
+                    let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
+                    let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
+                    out.push(self.bracket(node, call && !binders && !lambda, header));
+                }
+            }
+            i += 1;
+        }
+        segments.into_iter().map(Doc::Concat).collect()
+    }
+
+    /// An expression or part of a declaration.
+    fn line(&self, nodes: &[Node], header: bool) -> Doc {
+        let mut items = self.sequence(nodes, header);
+        match items.len() {
+            1 => items.pop().unwrap_or(Doc::Concat(Vec::new())),
+            _ => group(Doc::Fill { items, indent: true }),
+        }
+    }
+
+    /// `if c { .. } else if d { .. } else { .. }` from `nodes[start]`: one group, so
+    /// that its blocks are all broken or none. Returns the document and the index after.
+    fn if_chain(&self, nodes: &[Node], start: usize, header: bool) -> (Doc, usize) {
+        let is = |n: Option<&Node>, t: Tok| matches!(n, Some(Node::Tok(i)) if *self.s.tok(*i) == t);
+        let brace = |n: &Node| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace);
+        let mut out = Vec::new();
+        let mut i = start;
+        loop {
+            // At `if`.
+            self.token(nodes[i].first(), &mut out);
+            out.push(text(" "));
+            let cond = i + 1;
+            let Some(then) = (cond..nodes.len()).find(|&k| brace(&nodes[k]) && is(nodes.get(k + 1), Tok::Else)) else {
+                out.push(self.line(&nodes[cond..], header));
+                return (group(Doc::Concat(out)), nodes.len());
+            };
+            out.push(self.line(&nodes[cond..then], header));
+            out.push(text(" "));
+            out.push(self.braces(&nodes[then]));
+            out.push(text(" "));
+            self.token(nodes[then + 1].first(), &mut out);
+            out.push(text(" "));
+            i = then + 2;
+            if !is(nodes.get(i), Tok::If) {
+                if let Some(n) = nodes.get(i) {
+                    out.push(self.braces(n));
+                }
+                return (group(Doc::Concat(out)), i + 1);
+            }
+        }
+    }
+
+    /// `loop (vars) -> R { body }` from `nodes[start]`: like a declaration, the body
+    /// follows the head, so that a head broken over lines does not indent it further.
+    fn loop_form(&self, nodes: &[Node], start: usize, header: bool) -> Option<(Doc, usize)> {
+        let brace = |n: &Node| matches!(n, Node::Group { open, .. } if *self.s.tok(*open) == Tok::LBrace);
+        let vars = nodes.get(start + 1).filter(|n| !brace(n))?;
+        let body = (start + 3..nodes.len()).rev().find(|&k| brace(&nodes[k]))?;
+        let mut out = Vec::new();
+        self.token(nodes[start].first(), &mut out);
+        out.push(text(" "));
+        out.push(self.bracket(vars, true, header));
+        out.push(text(" "));
+        out.push(self.line(&nodes[start + 2..body], header));
+        out.push(text(" "));
+        out.push(self.braces(&nodes[body]));
+        Some((group(Doc::Concat(out)), body + 1))
+    }
+
+    fn bracket(&self, node: &Node, list: bool, header: bool) -> Doc {
+        let Node::Group { open, close, inside } = node else { return Doc::Concat(Vec::new()) };
+        if *self.s.tok(*open) == Tok::LBrace {
+            return group(self.braces(node));
+        }
+        let mut out = Vec::new();
+        self.token(*open, &mut out);
+        let parts = split(&self.s, inside, &Tok::Comma);
+        let mut items = Vec::new();
+        for (n, (part, comma)) in parts.iter().enumerate() {
+            let last = n + 1 == parts.len();
+            let mut item = Vec::new();
+            let comma_doc = if !last {
+                Some(text(","))
+            } else {
+                list.then_some(Doc::IfBroken(","))
+            };
+            self.item(part, *comma, comma_doc, false, header, &mut item);
+            items.push(Doc::Concat(item));
+        }
+        let mut body = vec![Doc::Soft, Doc::Fill { items, indent: false }];
+        self.s.before(*close, false, &mut body);
+        out.push(nest(Doc::Concat(body)));
+        out.push(Doc::Soft);
+        out.push(text(")"));
+        self.close(*close, &mut out);
+        if inside.is_empty() && self.s.trivia[*close].leading.is_empty() && self.s.trivia[*open].trailing.is_none() {
+            let mut out = vec![text("()")];
+            self.close(*close, &mut out);
+            return Doc::Concat(out);
+        }
+        group(Doc::Concat(out))
+    }
+
+    /// One item of a list with its separator. A comment after the item stays after the
+    /// separator, and one around the separator follows it.
+    fn item(&self, part: &[Node], separator: Option<usize>, doc: Option<Doc>, blanks: bool, header: bool, out: &mut Vec<Doc>) {
+        let (Some(first), Some(last)) = (part.first(), part.last()) else { return };
+        self.s.before(first.first(), blanks, out);
+        // The comments at both ends are placed here, not by the item's own layout.
+        self.placed.borrow_mut()[first.first()].0 = true;
+        self.placed.borrow_mut()[last.last()].1 = true;
+        out.push(self.line(part, header));
+        out.extend(doc);
+        self.s.after(last.last(), out);
+        if let Some(sep) = separator {
+            self.s.before(sep, false, out);
+            self.s.after(sep, out);
+        }
+    }
+
+    /// The layout of a `{ .. }`, without the group around it.
+    fn braces(&self, node: &Node) -> Doc {
+        let Node::Group { open, close, inside } = node else { return self.line(std::slice::from_ref(node), false) };
+        let mut head = Vec::new();
+        self.token(*open, &mut head);
+        let arm = |v: &[Node]| {
+            let fat = |n: Option<&Node>| matches!(n, Some(Node::Tok(i)) if *self.s.tok(*i) == Tok::FatArrow);
+            matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False))
+                && (fat(v.get(1)) || (matches!(v.get(1), Some(Node::Group { .. })) && fat(v.get(2))))
+        };
+        // The constructors of a data type: names with fields, separated by commas.
+        let ctors = self.is_type_body(*open);
+        let commas = arm(inside) || ctors;
+        let parts = split(&self.s, inside, if commas { &Tok::Comma } else { &Tok::Semi });
+        let mut body = Vec::new();
+        let many = parts.len() > 1;
+        for (n, (part, sep)) in parts.iter().enumerate() {
+            let last = n + 1 == parts.len();
+            // Several arms or statements are never on one line.
+            body.push(if many && !ctors { Doc::Hard } else { Doc::Line });
+            let doc = match (commas, last) {
+                (true, true) => Some(Doc::IfBroken(",")),
+                (true, false) => Some(text(",")),
+                (false, true) => None,
+                (false, false) => Some(text(";")),
+            };
+            self.item(part, *sep, doc, n > 0, false, &mut body);
+        }
+        self.s.before(*close, !parts.is_empty(), &mut body);
+        let empty = body.is_empty() && self.s.trivia[*open].trailing.is_none();
+        head.push(nest(Doc::Concat(body)));
+        if !empty {
+            head.push(Doc::Line);
+        }
+        head.push(text("}"));
+        self.close(*close, &mut head);
+        Doc::Concat(head)
+    }
+
+    /// Whether the `{` at `open` starts the constructor list of a `type` declaration: the
+    /// nearest declaration keyword or closing brace before it is `type`.
+    fn is_type_body(&self, open: usize) -> bool {
+        (0..open).rev().map(|i| self.s.tok(i)).find_map(|t| match t {
+            Tok::Type => Some(true),
+            Tok::Fn | Tok::Proc | Tok::Axiom | Tok::LBrace | Tok::RBrace => Some(false),
+            _ => None,
+        }) == Some(true)
+    }
+
+    /// The top level: imports and declarations, each on lines of their own.
+    fn file(&self, nodes: &[Node]) -> Doc {
+        let kind = |n: &Node| match n {
+            Node::Tok(i) => Some(self.s.tok(*i)),
+            Node::Group { .. } => None,
+        };
+        let starts = |n: &Node, next: Option<&Node>| match kind(n) {
+            Some(Tok::Import | Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin) => true,
+            // Not the `fn` of a lambda.
+            Some(Tok::Fn) => matches!(next.and_then(kind), Some(Tok::Ident(_))),
+            _ => false,
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < nodes.len() {
+            let mut end = i + 1;
+            // `export fn`, `extern proc` and `builtin type` are one start.
+            if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
+                end += 1;
+            }
+            while end < nodes.len() && !starts(&nodes[end], nodes.get(end + 1)) {
+                end += 1;
+            }
+            let decl = &nodes[i..end.min(nodes.len())];
+            out.push(Doc::Hard);
+            self.s.before(decl[0].first(), true, &mut out);
+            let last = decl[decl.len() - 1].last();
+            self.placed.borrow_mut()[decl[0].first()].0 = true;
+            // A comment after the last token does not break the declaration.
+            self.placed.borrow_mut()[last].1 = true;
+            out.push(self.declaration(decl));
+            self.s.after(last, &mut out);
+            i = end;
+        }
+        let eof = self.s.tokens.len() - 1;
+        out.push(Doc::Hard);
+        self.s.before(eof, !nodes.is_empty(), &mut out);
+        // A blank line at the very end is not kept.
+        if matches!(out.last(), Some(Doc::Blank)) {
+            out.pop();
+        }
+        Doc::Concat(out)
+    }
+
+    fn declaration(&self, nodes: &[Node]) -> Doc {
+        let is_type = nodes.iter().take(2).any(|n| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::Type));
+        // The body, when the declaration ends in one, is laid out after its head, so that
+        // a head broken over lines does not indent it further. It shares the
+        // declaration's group: when the whole does not fit, the body is broken.
+        match nodes.split_last() {
+            Some((body @ Node::Group { open, .. }, head)) if *self.s.tok(*open) == Tok::LBrace && !head.is_empty() => {
+                let space = text(" ");
+                group(Doc::Concat(vec![self.line(head, is_type), space, self.braces(body)]))
+            }
+            _ => group(self.line(nodes, is_type)),
+        }
+    }
+}
+
+/// The parts of `nodes` between separators `sep`, each with the separator after it.
+fn split<'n>(source: &Source, nodes: &'n [Node], sep: &Tok) -> Vec<(&'n [Node], Option<usize>)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, n) in nodes.iter().enumerate() {
+        if let Node::Tok(t) = n {
+            if source.tok(*t) == sep {
+                out.push((&nodes[start..i], Some(*t)));
+                start = i + 1;
+            }
+        }
+    }
+    if start < nodes.len() {
+        out.push((&nodes[start..], None));
+    }
+    out
+}
+
+fn layout(src: &str) -> String {
+    let s = Source::new(src);
+    let placed = RefCell::new(vec![(false, false); s.tokens.len()]);
+    let f = Formatter { s, placed };
+    let nodes = tree(&f.s);
+    doc::print(&f.file(&nodes))
+}
+
+/// The canonical layout of `src`.
+pub fn format(src: &str) -> Result<String, FormatError> {
+    let before = vow_syntax::tree_text(src).map_err(FormatError::Syntax)?;
+    let out = layout(src);
+    let after = vow_syntax::tree_text(&out)
+        .map_err(|d| FormatError::Unfaithful(format!("the result does not parse: {}", d[0].message)))?;
+    if before != after {
+        return Err(FormatError::Unfaithful("the result parses to another program".into()));
+    }
+    if Source::new(src).comments() != Source::new(&out).comments() {
+        return Err(FormatError::Unfaithful("a comment would be lost or moved past another".into()));
+    }
+    Ok(out)
+}

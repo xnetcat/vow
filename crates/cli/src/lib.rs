@@ -4,6 +4,7 @@
 pub mod codes;
 pub mod commands;
 pub mod files;
+pub mod fmt;
 pub mod json;
 pub mod load;
 pub mod pkg;

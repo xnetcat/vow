@@ -2,13 +2,14 @@
 //! `fmt`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
+mod fmt;
 mod project;
 mod test;
 
 use std::process::ExitCode;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch", "test"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "\
@@ -16,7 +17,8 @@ pub const USAGE: &str = "\
   vow add NAME --path DIR | --git URL --rev COMMIT
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
-           [--no-cache] [--no-recheck] [--no-opt]";
+           [--no-cache] [--no-recheck] [--no-opt]
+  vow fmt FILE... [--check]";
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -36,6 +38,7 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("add") => project::add(rest),
         Some("fetch") => project::fetch(rest),
         Some("test") => test::test(rest),
+        Some("fmt") => fmt::fmt(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
     match done {
