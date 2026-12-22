@@ -1,0 +1,570 @@
+//! The two package files (docs/v2/PART_D.md). Both are line based: one statement per line,
+//! words separated by spaces or tabs, strings in double quotes without escapes, and `//`
+//! comments.
+//!
+//! `vow.pkg`, written by hand or by `vow add`:
+//!
+//! ```text
+//! package NAME
+//! version MAJOR.MINOR.PATCH
+//! dep NAME path "RELATIVE/DIRECTORY"
+//! dep NAME git "URL" rev FULL_COMMIT_HASH
+//! ```
+//!
+//! in that order, with the dependencies sorted by name. `vow.lock` is written by
+//! `vow fetch` and records every dependency, direct or not.
+
+use vow_core::{Diag, Span};
+
+use crate::codes;
+
+pub const MANIFEST: &str = "vow.pkg";
+pub const LOCK: &str = "vow.lock";
+
+/// Where a dependency comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A directory, relative to the directory of the manifest that names it.
+    Path(String),
+    Git { url: String, rev: String },
+}
+
+impl Source {
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Path(p) => format!("path \"{p}\""),
+            Source::Git { url, rev } => format!("git \"{url}\" rev {rev}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Dep {
+    pub name: String,
+    pub source: Source,
+    /// The dependency's name in the manifest.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    pub name: String,
+    pub version: String,
+    pub deps: Vec<Dep>,
+}
+
+impl Manifest {
+    pub fn dep(&self, name: &str) -> Option<&Dep> {
+        self.deps.iter().find(|d| d.name == name)
+    }
+}
+
+/// One dependency as recorded in `vow.lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locked {
+    pub name: String,
+    /// A path source is relative to the directory of the lock file.
+    pub source: Source,
+    pub version: String,
+    /// The hash of the contents, of a git dependency only.
+    pub sha256: Option<String>,
+    /// The names of its direct dependencies, sorted.
+    pub deps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lock {
+    /// Sorted by name.
+    pub packages: Vec<Locked>,
+}
+
+const HEADER: &str = "// Written by `vow fetch`. Do not edit.\nlock 1\n";
+
+impl Lock {
+    pub fn get(&self, name: &str) -> Option<&Locked> {
+        self.packages.iter().find(|p| p.name == name)
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::from(HEADER);
+        for p in &self.packages {
+            let source = match (&p.source, &p.sha256) {
+                (Source::Git { url, rev }, sha) => {
+                    let sha = sha.as_deref().unwrap_or("");
+                    format!("git {} \"{url}\" rev {rev} version {} sha256 {sha}", p.name, p.version)
+                }
+                (Source::Path(dir), _) => format!("path {} \"{dir}\" version {}", p.name, p.version),
+            };
+            out.push_str(&source);
+            out.push_str(" deps");
+            for d in &p.deps {
+                out.push(' ');
+                out.push_str(d);
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// One word or string of a line.
+#[derive(Clone, Debug)]
+struct Word {
+    text: String,
+    quoted: bool,
+    span: Span,
+}
+
+fn span(file: u32, start: usize, end: usize) -> Span {
+    let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+    Span::new(file, n(start), n(end))
+}
+
+/// The words of every non-empty line.
+fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Vec<Vec<Word>> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut words = Vec::new();
+        let mut i = 0;
+        let bytes = line.as_bytes();
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c == b' ' || c == b'\t' {
+                i += 1;
+                continue;
+            }
+            if line[i..].starts_with("//") {
+                break;
+            }
+            let from = i;
+            if c == b'"' {
+                let Some(close) = line[i + 1..].find('"') else {
+                    let at = span(file, start + from, start + line.len());
+                    diags.push(Diag::new(code, at, "unterminated string: expected a closing `\"` on the same line"));
+                    words.clear();
+                    break;
+                };
+                let inner = &line[i + 1..i + 1 + close];
+                i += close + 2;
+                let at = span(file, start + from, start + i);
+                if inner.chars().any(|c| c == '\\' || c.is_control()) {
+                    diags.push(Diag::new(code, at, "a string here may not contain `\\` or control characters"));
+                }
+                words.push(Word { text: inner.to_string(), quoted: true, span: at });
+            } else {
+                while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'"') && !line[i..].starts_with("//") {
+                    i += 1;
+                }
+                words.push(Word { text: line[from..i].to_string(), quoted: false, span: span(file, start + from, start + i) });
+            }
+        }
+        if !words.is_empty() {
+            out.push(words);
+        }
+    }
+    out
+}
+
+/// Words that a package may not be called, besides the names the compiler already uses.
+const RESERVED: &[&str] = &[
+    "std", "test", "main", "pkg", "type", "fn", "proc", "axiom", "ghost", "let", "match", "with", "as", "returns",
+    "if", "else", "true", "false", "ref", "loop", "continue", "break", "auto", "import", "extern", "export",
+    "builtin", "decreases", "par", "spawn",
+];
+
+/// Why `name` cannot be a package name, or `None` if it can.
+pub fn name_error(name: &str) -> Option<String> {
+    let mut chars = name.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        || name.len() > 64
+    {
+        return Some(format!(
+            "`{name}` is not a package name: expected a lower-case letter followed by at most 63 lower-case letters, \
+             digits and `_`"
+        ));
+    }
+    if RESERVED.contains(&name) {
+        return Some(format!("`{name}` cannot be a package name: it is a reserved word"));
+    }
+    if crate::STD_MODULES.iter().any(|(m, _)| m.strip_suffix(".vow") == Some(name)) || crate::is_library_prefix(name) {
+        return Some(format!("`{name}` cannot be a package name: the standard library uses it"));
+    }
+    None
+}
+
+fn is_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0'))
+        })
+}
+
+/// A full commit hash: 40 lower-case hexadecimal digits.
+pub fn is_commit(rev: &str) -> bool {
+    rev.len() == 40 && is_hex(rev)
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Why a git address is refused, or `None` if it may be fetched. Only `https:`, `ssh:` and
+/// `file:` addresses are allowed, so that no other transport of `git` (some run commands)
+/// can be reached and no part can be mistaken for an option; an address may not carry a
+/// password or token, since manifests and lock files are shared.
+pub fn url_error(url: &str) -> Option<&'static str> {
+    if url.starts_with('-') {
+        return Some("an address may not start with `-`");
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\')) {
+        return Some("an address may not contain spaces, quotes, `\\` or control characters");
+    }
+    if url.contains(['?', '#']) {
+        return Some("an address may not have a query or a fragment (they often carry tokens)");
+    }
+    if let Some(path) = url.strip_prefix("file://") {
+        return (!path.starts_with('/')).then_some("a `file:` address is `file:///` and an absolute path");
+    }
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("ssh://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        _ => return Some("expected an `https://`, `ssh://` or `file://` address"),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    if host.is_empty() {
+        return Some("the address has no host");
+    }
+    if host.starts_with('-') || user.is_some_and(|u| u.starts_with('-')) {
+        return Some("a host or user name may not start with `-`");
+    }
+    if user.is_some_and(|u| https || u.contains(':') || u.contains('@')) {
+        return Some("an address may not contain a password or token; use git's credential helper or an ssh key");
+    }
+    None
+}
+
+/// Parses a `vow.pkg`. The result is `None` when there is any error.
+pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
+    let mut diags = Vec::new();
+    let lines = lines(file, text, codes::E_MANIFEST_SYNTAX, &mut diags);
+    let mut name: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut deps: Vec<Dep> = Vec::new();
+    for words in &lines {
+        let head = &words[0];
+        let whole = head.span.to(words[words.len() - 1].span);
+        let syntax = |expected: &str| {
+            Diag::new(codes::E_MANIFEST_SYNTAX, whole, format!("expected `{expected}`"))
+        };
+        match head.text.as_str() {
+            "package" if !head.quoted => match &words[1..] {
+                [n] if !n.quoted && name.is_none() && version.is_none() && deps.is_empty() => {
+                    if let Some(e) = name_error(&n.text) {
+                        diags.push(Diag::new(codes::E_PACKAGE_NAME, n.span, e));
+                    }
+                    name = Some(n.text.clone());
+                }
+                [n] if !n.quoted => diags.push(Diag::new(
+                    codes::E_MANIFEST_SYNTAX,
+                    whole,
+                    "`package NAME` is the first line of the file and appears once",
+                )),
+                _ => diags.push(syntax("package NAME")),
+            },
+            "version" if !head.quoted => match &words[1..] {
+                [v] if !v.quoted && name.is_some() && version.is_none() && deps.is_empty() => {
+                    if !is_version(&v.text) {
+                        diags.push(Diag::new(
+                            codes::E_PACKAGE_VERSION,
+                            v.span,
+                            format!("`{}` is not a version: expected MAJOR.MINOR.PATCH, such as 0.1.0", v.text),
+                        ));
+                    }
+                    version = Some(v.text.clone());
+                }
+                [v] if !v.quoted => diags.push(Diag::new(
+                    codes::E_MANIFEST_SYNTAX,
+                    whole,
+                    "`version` is the second line of the file and appears once",
+                )),
+                _ => diags.push(syntax("version MAJOR.MINOR.PATCH")),
+            },
+            "dep" if !head.quoted => {
+                let parsed = match &words[1..] {
+                    [n, kind, dir] if !n.quoted && !kind.quoted && kind.text == "path" && dir.quoted => {
+                        Some((n, Source::Path(dir.text.clone()), dir.span))
+                    }
+                    [n, kind, url, k, rev]
+                        if !n.quoted && !kind.quoted && kind.text == "git" && url.quoted && !k.quoted
+                            && k.text == "rev" && !rev.quoted =>
+                    {
+                        if !is_commit(&rev.text) {
+                            diags.push(Diag::new(
+                                codes::E_DEPENDENCY_SOURCE,
+                                rev.span,
+                                format!("`{}` is not a full commit hash: expected 40 lower-case hexadecimal digits", rev.text),
+                            ));
+                        }
+                        Some((n, Source::Git { url: url.text.clone(), rev: rev.text.clone() }, url.span))
+                    }
+                    _ => None,
+                };
+                let Some((n, source, at)) = parsed else {
+                    diags.push(syntax("dep NAME path \"DIR\"` or `dep NAME git \"URL\" rev COMMIT"));
+                    continue;
+                };
+                if version.is_none() {
+                    diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, whole, "dependencies come after `package` and `version`"));
+                }
+                if let Some(e) = name_error(&n.text) {
+                    diags.push(Diag::new(codes::E_PACKAGE_NAME, n.span, e));
+                }
+                match &source {
+                    Source::Path(p) if p.is_empty() || p.starts_with('/') => diags.push(Diag::new(
+                        codes::E_DEPENDENCY_SOURCE,
+                        at,
+                        format!("`{p}` is not a relative directory: a path dependency is relative to the directory of vow.pkg"),
+                    )),
+                    Source::Git { url, .. } => {
+                        if let Some(e) = url_error(url) {
+                            diags.push(Diag::new(codes::E_DEPENDENCY_SOURCE, at, format!("this git address is refused: {e}")));
+                        }
+                    }
+                    Source::Path(_) => {}
+                }
+                if name.as_deref() == Some(n.text.as_str()) {
+                    diags.push(Diag::new(codes::E_DEPENDENCY_ENTRY, n.span, format!("`{}` depends on itself", n.text)));
+                } else if deps.iter().any(|d| d.name == n.text) {
+                    diags.push(Diag::new(codes::E_DEPENDENCY_ENTRY, n.span, format!("`{}` is listed twice", n.text)));
+                } else if deps.last().is_some_and(|d| d.name > n.text) {
+                    diags.push(Diag::new(
+                        codes::E_DEPENDENCY_ENTRY,
+                        n.span,
+                        format!("dependencies are sorted by name: put `{}` before `{}`", n.text, deps[deps.len() - 1].name),
+                    ));
+                }
+                deps.push(Dep { name: n.text.clone(), source, span: n.span });
+            }
+            _ => diags.push(syntax("package`, `version` or `dep")),
+        }
+    }
+    if diags.is_empty() {
+        let at = span(file, text.len(), text.len());
+        match (name, version) {
+            (Some(name), Some(version)) => return Ok(Manifest { name, version, deps }),
+            (None, _) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `package NAME`")),
+            (_, None) => diags.push(Diag::new(codes::E_MANIFEST_SYNTAX, at, "missing `version MAJOR.MINOR.PATCH`")),
+        }
+    }
+    Err(diags)
+}
+
+/// Parses a `vow.lock`.
+pub fn parse_lock(file: u32, text: &str) -> Result<Lock, Vec<Diag>> {
+    let mut diags = Vec::new();
+    let lines = lines(file, text, codes::E_LOCK_SYNTAX, &mut diags);
+    let mut packages: Vec<Locked> = Vec::new();
+    let mut header = false;
+    for words in &lines {
+        let whole = words[0].span.to(words[words.len() - 1].span);
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        let quoted: Vec<usize> = words.iter().enumerate().filter(|(_, w)| w.quoted).map(|(i, _)| i).collect();
+        if !header {
+            header = text == ["lock", "1"] && quoted.is_empty();
+            if !header {
+                diags.push(Diag::new(codes::E_LOCK_SYNTAX, whole, "expected `lock 1` (a lock of another version of vow?)"));
+                break;
+            }
+            continue;
+        }
+        let parsed = match text.as_slice() {
+            ["git", name, url, "rev", rev, "version", v, "sha256", sha, "deps", deps @ ..]
+                if quoted == [2] && is_commit(rev) && sha.len() == 64 && is_hex(sha) && url_error(url).is_none() =>
+            {
+                let source = Source::Git { url: url.to_string(), rev: rev.to_string() };
+                Some((name, source, v, Some(sha.to_string()), deps))
+            }
+            ["path", name, dir, "version", v, "deps", deps @ ..] if quoted == [2] => {
+                Some((name, Source::Path(dir.to_string()), v, None, deps))
+            }
+            _ => None,
+        };
+        let ok = parsed.filter(|(name, _, v, _, deps)| {
+            name_error(name).is_none()
+                && is_version(v)
+                && deps.iter().all(|d| name_error(d).is_none())
+                && packages.last().is_none_or(|p| p.name.as_str() < **name)
+        });
+        match ok {
+            Some((name, source, version, sha256, deps)) => packages.push(Locked {
+                name: name.to_string(),
+                source,
+                version: version.to_string(),
+                sha256,
+                deps: deps.iter().map(|d| d.to_string()).collect(),
+            }),
+            None => diags.push(Diag::new(codes::E_LOCK_SYNTAX, whole, "malformed entry: run `vow fetch` to write the lock again")),
+        }
+    }
+    if !header && diags.is_empty() {
+        diags.push(Diag::new(codes::E_LOCK_SYNTAX, span(file, 0, 0), "expected `lock 1`"));
+    }
+    if diags.is_empty() {
+        Ok(Lock { packages })
+    } else {
+        Err(diags)
+    }
+}
+
+/// `text`, a valid manifest, with the dependency `name` set to `source`: replaced where it
+/// is, or inserted in name order. Every other line, comments included, stays.
+pub fn set_dep(text: &str, name: &str, source: &Source) -> String {
+    let line = format!("dep {name} {}\n", source.describe());
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    if let Some(last) = lines.last_mut() {
+        if !last.ends_with('\n') {
+            last.push('\n');
+        }
+    }
+    let dep_name = |l: &str| {
+        let mut w = l.split_whitespace();
+        (w.next() == Some("dep")).then(|| w.next().map(str::to_string)).flatten()
+    };
+    if let Some(i) = lines.iter().position(|l| dep_name(l).as_deref() == Some(name)) {
+        lines[i] = line;
+    } else if let Some(mut i) = lines.iter().position(|l| dep_name(l).is_some_and(|n| n.as_str() > name)) {
+        // Before the comment lines that belong to the next entry.
+        while i > 0 && lines[i - 1].trim_start().starts_with("//") {
+            i -= 1;
+        }
+        lines.insert(i, line);
+    } else {
+        lines.push(line);
+    }
+    lines.concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn errors(text: &str) -> Vec<(&'static str, String)> {
+        let ds = parse_manifest(0, text).expect_err("should fail");
+        ds.into_iter().map(|d| (d.code, text[d.span.start as usize..d.span.end as usize].to_string())).collect()
+    }
+
+    #[test]
+    fn a_manifest() {
+        let text = format!(
+            "// mine\npackage app\nversion 1.2.0\n\ndep a path \"../a\" // near\ndep b git \"https://x.example/b.git\" rev {REV}\n"
+        );
+        let m = parse_manifest(0, &text).expect("parses");
+        assert_eq!((m.name.as_str(), m.version.as_str(), m.deps.len()), ("app", "1.2.0", 2));
+        assert_eq!(m.deps[0].source, Source::Path("../a".into()));
+        assert_eq!(m.deps[1].source, Source::Git { url: "https://x.example/b.git".into(), rev: REV.into() });
+    }
+
+    #[test]
+    fn manifest_errors_point_at_the_problem() {
+        let head = "package app\nversion 0.1.0\n";
+        let cases: &[(String, &str, &str)] = &[
+            ("package Std\nversion 0.1.0\n".into(), "E4011", "Std"),
+            ("package std\nversion 0.1.0\n".into(), "E4011", "std"),
+            ("package option\nversion 0.1.0\n".into(), "E4011", "option"),
+            ("package io\nversion 0.1.0\n".into(), "E4011", "io"),
+            ("package i64\nversion 0.1.0\n".into(), "E4011", "i64"),
+            ("package app\nversion 01.0.0\n".into(), "E4012", "01.0.0"),
+            (format!("{head}dep app path \"x\"\n"), "E4013", "app"),
+            (format!("{head}dep a path \"x\"\ndep a path \"y\"\n"), "E4013", "a"),
+            (format!("{head}dep b path \"x\"\ndep a path \"y\"\n"), "E4013", "a"),
+            (format!("{head}dep a path \"/etc\"\n"), "E4014", "\"/etc\""),
+            (format!("{head}dep a git \"https://x/a\" rev abc123\n"), "E4014", "abc123"),
+            (format!("{head}dep a git \"ext::sh\" rev {REV}\n"), "E4014", "\"ext::sh\""),
+            (format!("{head}dep a git \"-oProxyCommand=x\" rev {REV}\n"), "E4014", "\"-oProxyCommand=x\""),
+            (format!("{head}dep a path x\n"), "E4010", "dep a path x"),
+            (format!("{head}depend a\n"), "E4010", "depend a"),
+            ("version 0.1.0\npackage app\n".into(), "E4010", "version 0.1.0"),
+            (format!("{head}dep a path \"x\n"), "E4010", "\"x"),
+        ];
+        for (text, code, at) in cases {
+            let got = errors(text);
+            assert_eq!(got.first().map(|(c, s)| (*c, s.as_str())), Some((*code, *at)), "{text:?}: {got:?}");
+        }
+        assert_eq!(errors("")[0].0, "E4010");
+        assert_eq!(errors("package a\n")[0].0, "E4010");
+    }
+
+    #[test]
+    fn addresses() {
+        for ok in ["https://x.example/r.git", "ssh://git@x.example/r", "ssh://x.example:22/r", "file:///tmp/r.git"] {
+            assert_eq!(url_error(ok), None, "{ok}");
+        }
+        for bad in [
+            "http://x/r", "git://x/r", "git@x:r", "ext::sh -c id", "/tmp/r", "-u", "--upload-pack=x", "file://r",
+            "https://user:pw@x/r", "https://token@x/r", "ssh://u:pw@x/r", "ssh://-oProxyCommand=id/r",
+            "ssh://-u@x/r", "https://x/r?token=1", "https:///r", "https://x/a b", "https://x/\n",
+        ] {
+            assert!(url_error(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn locks_round_trip_and_reject_damage() {
+        let lock = Lock {
+            packages: vec![
+                Locked {
+                    name: "a".into(),
+                    source: Source::Path("../a".into()),
+                    version: "0.1.0".into(),
+                    sha256: None,
+                    deps: vec!["b".into()],
+                },
+                Locked {
+                    name: "b".into(),
+                    source: Source::Git { url: "file:///r".into(), rev: REV.into() },
+                    version: "2.0.0".into(),
+                    sha256: Some("ab".repeat(32)),
+                    deps: Vec::new(),
+                },
+            ],
+        };
+        let text = lock.to_text();
+        assert_eq!(parse_lock(0, &text).expect("parses"), lock);
+        for bad in [
+            text.replace("lock 1", "lock 2"),
+            text.replace(&"ab".repeat(32), "../../x"),
+            text.replace("path a ", "path a_ "),
+            text.replace("git b ", "git A "),
+            String::new(),
+        ] {
+            let e = parse_lock(0, &bad);
+            // Renaming `a` to `a_` keeps the order, so it parses and is caught as stale.
+            assert!(e.is_err() || bad.contains("path a_ "), "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_dep_keeps_order_and_comments() {
+        let base = "package app\nversion 0.1.0\n// about c\ndep c path \"c\"";
+        let a = set_dep(base, "a", &Source::Path("a".into()));
+        assert_eq!(a, "package app\nversion 0.1.0\ndep a path \"a\"\n// about c\ndep c path \"c\"\n");
+        let d = set_dep(&a, "d", &Source::Path("d".into()));
+        assert!(d.ends_with("dep c path \"c\"\ndep d path \"d\"\n"));
+        let c = set_dep(&d, "c", &Source::Path("new".into()));
+        assert!(c.contains("// about c\ndep c path \"new\"\n") && !c.contains("\"c\""), "{c}");
+        parse_manifest(0, &c).expect("still valid");
+    }
+}

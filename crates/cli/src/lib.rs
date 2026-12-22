@@ -4,6 +4,7 @@
 pub mod codes;
 pub mod json;
 pub mod load;
+pub mod pkg;
 pub mod render;
 
 use std::collections::HashSet;
@@ -30,6 +31,25 @@ pub const STD_MODULES: &[(&str, &str)] = &[
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
+
+/// Whether the standard library declares a name under the first segment `name`, so that no
+/// package can have it.
+pub fn is_library_prefix(name: &str) -> bool {
+    static PREFIXES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let prefixes = PREFIXES.get_or_init(|| {
+        let mut out: HashSet<String> =
+            vow_core::builtins::BUILTINS.iter().map(|(n, _)| n.split('.').next().unwrap_or(n).to_string()).collect();
+        let mut globals = Globals::with_builtins();
+        for (i, (_, text)) in STD_FILES.iter().enumerate() {
+            let options = ParseOptions { allow_builtin: true, visible: None };
+            if let Ok(decls) = parse_file(&mut globals, i as u32, text, &options) {
+                out.extend(decls.iter().map(|d| d.name().split('.').next().unwrap_or("").to_string()));
+            }
+        }
+        out
+    });
+    prefixes.contains(name)
+}
 
 /// The file number of the root file; the files it imports follow.
 pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
