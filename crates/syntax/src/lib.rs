@@ -192,3 +192,14 @@ pub fn parse_file(
         Err(diags)
     }
 }
+
+/// Whether `src` declares something called `test.*`, from its tokens alone: which files
+/// `vow test` has to look at.
+pub fn declares_tests(src: &str) -> bool {
+    let tokens = lexer::lex(0, src, &mut Vec::new());
+    tokens.windows(3).any(|w| {
+        matches!(w[0].tok, lexer::Tok::Proc | lexer::Tok::Fn)
+            && matches!(&w[1].tok, lexer::Tok::Ident(n) if n == "test")
+            && w[2].tok == lexer::Tok::Dot
+    })
+}

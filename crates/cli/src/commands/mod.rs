@@ -3,17 +3,20 @@
 //! error.
 
 mod project;
+mod test;
 
 use std::process::ExitCode;
 
 /// The commands handled here.
-pub const NAMES: &[&str] = &["new", "add", "fetch"];
+pub const NAMES: &[&str] = &["new", "add", "fetch", "test"];
 
 /// The help text of these commands.
 pub const USAGE: &str = "\
   vow new NAME
   vow add NAME --path DIR | --git URL --rev COMMIT
-  vow fetch";
+  vow fetch
+  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
+           [--no-cache] [--no-recheck] [--no-opt]";
 
 /// Why a command did not succeed.
 pub enum Failure {
@@ -32,6 +35,7 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
         Some("new") => project::new(rest),
         Some("add") => project::add(rest),
         Some("fetch") => project::fetch(rest),
+        Some("test") => test::test(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
     match done {

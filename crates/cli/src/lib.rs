@@ -408,6 +408,22 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
     };
     let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
+    emit(checked, &program, target, options)
+}
+
+/// Builds the linux-x86_64 executable that runs the test `name` of a checked program
+/// (`vow test`): it exits with `pass` when the test returns `true` and `fail` when it
+/// returns `false`.
+pub fn build_test(checked: &Checked, name: &str, pass: u8, fail: u8, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    emit(checked, &program, Target::LinuxX86_64, options)
+}
+
+/// Emits the lowered program of a checked one.
+fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if target == Target::LinuxX86_64 {
         if let Some(import) = program.imports.first() {
             return Err(vec![extern_on_linux(checked, &import.module, &import.name)]);
@@ -418,8 +434,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         ..options.clone()
     };
     let bytes = match target {
-        Target::Wasm => vow_backend::emit_wasm(&program, &options),
-        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(&program, &options),
+        Target::Wasm => vow_backend::emit_wasm(program, &options),
+        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(program, &options),
     };
     bytes.map_err(|e| {
         vec![match e.kind {
