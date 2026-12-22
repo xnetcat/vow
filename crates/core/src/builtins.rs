@@ -74,6 +74,10 @@ pub const STR_TO_BYTES: &str = "Str.to_bytes";
 pub const STR_FROM_I64: &str = "Str.from_i64";
 pub const STR_DROP: &str = "Str.drop";
 pub const IO_PRINT_STR: &str = "io.print_str";
+/// The builtin type of open files and connections, declared by `std/io.vow`, and the
+/// builtin that ends one.
+pub const IO_HANDLE: &str = "io.Handle";
+pub const IO_CLOSE: &str = "io.close";
 
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 9.9).

@@ -204,11 +204,11 @@ fn eq(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Eq, vec![a, b])
 }
 
-fn lt(a: Expr, b: Expr) -> Expr {
+pub(crate) fn lt(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Lt, vec![a, b])
 }
 
-fn le(a: Expr, b: Expr) -> Expr {
+pub(crate) fn le(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Le, vec![a, b])
 }
 
@@ -431,7 +431,7 @@ impl FnTable {
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
     /// tail calls) the first time it is needed.
-    fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {
+    pub(crate) fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {
         if let Some(id) = self.memo.get(key) {
             return *id;
         }
@@ -854,7 +854,7 @@ impl FnTable {
 
     /// `rt.copy(dst, src, end) -> Unit`: copies the words at `src`, `src + 8`, .. below `end`
     /// to `dst`. The ranges do not overlap.
-    fn copy(&mut self) -> FuncId {
+    pub(crate) fn copy(&mut self) -> FuncId {
         self.memo("rt.copy", |_, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
@@ -971,7 +971,7 @@ impl FnTable {
 
     /// `s` if it has room for `need` bytes, else `rt.str_grow(s, need)`. Both are expressions
     /// without effects.
-    fn str_reserve(&mut self, s: Expr, need: Expr) -> Expr {
+    pub(crate) fn str_reserve(&mut self, s: Expr, need: Expr) -> Expr {
         let room = le(need.clone(), load(add(s.clone(), int(8))));
         if_(room, s.clone(), call(self.str_grow(), vec![s, need]), Ty::I64)
     }

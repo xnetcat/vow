@@ -4,7 +4,8 @@
 //!
 //! Imported functions come first: the builtin host functions the program uses, in the
 //! order `vow.print_i64: (i64) -> ()`, `vow.print_bytes: (i32 addr, i32 len) -> ()` and
-//! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail), then every program
+//! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail) and `vow.sys: (i64
+//! number, i64 x 6) -> i64` (every operation of the outside world), then every program
 //! import in `ImportId` order, each parameter an `i64` and the result an `i64` or nothing.
 //! IR function `f` is Wasm function `imports + f`; after them comes the `MemGrow` helper
 //! when the program uses `MemGrow`, the `Fill64` helper when it uses that, then one entry function for each distinct exported
@@ -15,6 +16,10 @@
 //! 0 or 1. The entry function of `f` has the type of `f`; it replaces every `Bool` argument
 //! by `arg != 0` and calls `f`. Only the host reaches it: calls inside the program, which
 //! always pass 0 or 1, go to `f` directly.
+//!
+//! `vow.sys` receives the Linux number of an operation and its operands, followed by zeros.
+//! An operand that is an address is one in the module's memory; the host reads and writes
+//! only the ranges `SYS_TABLE` in `vow-ir` names, checking them.
 //!
 //! `vow.print_bytes` receives `i32` values that the host must read as unsigned (in
 //! JavaScript, `addr >>> 0`). `vow.abort` must not return (a JavaScript host throws); if
@@ -59,7 +64,7 @@ use crate::limits::MAX_WASM_MEMORY;
 use crate::resources::Resources;
 use crate::BackendError;
 use std::collections::HashMap;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
 
 /// The size of a Wasm page.
 const PAGE: i64 = 65536;
@@ -193,6 +198,7 @@ struct Indices {
     print_i64: u32,
     print_bytes: u32,
     abort: u32,
+    sys: u32,
     /// The first program import.
     user_imports: u32,
     /// IR function `f` is `funcs + f`.
@@ -210,17 +216,18 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
 
     // Imports: (module, name, type), builtins first.
     let mut imports: Vec<(&str, &str, u32)> = Vec::new();
-    let mut builtin = |used: bool, name: &'static str, params: Vec<u8>, imports: &mut Vec<(&str, &str, u32)>| {
+    let mut builtin = |used: bool, name: &'static str, params: Vec<u8>, results: Vec<u8>, imports: &mut Vec<(&str, &str, u32)>| {
         if used {
-            imports.push(("vow", name, types.index_of(params, vec![])));
+            imports.push(("vow", name, types.index_of(params, results)));
             imports.len() as u32 - 1
         } else {
             u32::MAX
         }
     };
-    let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], &mut imports);
-    let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], &mut imports);
-    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], &mut imports);
+    let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], vec![], &mut imports);
+    let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
+    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
+    let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let user_imports = imports.len() as u32;
     for import in &program.imports {
         let t = types.index(import.params.len() as u32, layout.slots(import.ret));
@@ -229,7 +236,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let funcs = imports.len() as u32;
     let grow = funcs + program.funcs.len() as u32;
     let fill = grow + u32::from(uses.grow);
-    let idx = Indices { print_i64, print_bytes, abort, user_imports, funcs, grow, fill };
+    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill };
 
     let slots = |tys: &[Ty]| tys.iter().map(|t| layout.slots(*t)).sum::<u32>();
     let mut func_types: Vec<u32> = program
@@ -688,6 +695,16 @@ impl<'a> FuncGen<'a> {
                     normalise_bool(&mut self.code);
                 }
             }
+            Expr::Prim { op: PrimOp::Sys(op), args } => {
+                self.i64_const(op.row().number);
+                for arg in args {
+                    self.expr(arg, false, sd)?;
+                }
+                for _ in args.len()..MAX_SYS_ARGS {
+                    self.i64_const(0);
+                }
+                self.call(self.idx.sys);
+            }
             Expr::Prim { op, args } => {
                 for arg in args {
                     self.expr(arg, false, sd)?;
@@ -824,6 +841,7 @@ impl<'a> FuncGen<'a> {
             PrimOp::MemSize => self.code.extend_from_slice(&[op::GLOBAL_GET, 0]),
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
+            PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
             PrimOp::Abort => {
                 self.call(self.idx.abort);
                 self.code.push(op::UNREACHABLE);

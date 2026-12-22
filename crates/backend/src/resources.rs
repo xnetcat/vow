@@ -24,7 +24,7 @@ const WASM_LOCAL_OP: u64 = 4;
 /// headers, builtin imports and the `MemGrow` helper; on x86 the start-up code and the
 /// runtime routines.
 pub(crate) const WASM_RUNTIME_BYTES: u64 = 4096;
-pub(crate) const X86_RUNTIME_BYTES: u64 = 4096;
+pub(crate) const X86_RUNTIME_BYTES: u64 = 16384;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resources {
@@ -141,7 +141,7 @@ impl<'a> Measure<'a> {
                 for (i, arg) in args.iter().enumerate() {
                     self.expr(arg, d.saturating_add(i as u64), sd, false);
                 }
-                self.temps(d.saturating_add(2));
+                self.temps(d.saturating_add(2.max(args.len() as u64)));
                 match op {
                     PrimOp::Div => self.scratch(sd.saturating_add(2)),
                     // Wasm: operands saved in scratch while addresses are range-mapped.

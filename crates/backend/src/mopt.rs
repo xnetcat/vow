@@ -63,6 +63,7 @@ fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
         Inst::Call { func, .. } => funcs[*func as usize],
         Inst::Rt { f: RtFn::Grow, .. } => Effects { writes: false, grows: true },
         Inst::Rt { f: RtFn::Fill, .. } => Effects { writes: true, grows: false },
+        Inst::Rt { f: RtFn::Sys(op), .. } => Effects { writes: op.row().writes(), grows: false },
         _ => Effects { writes: false, grows: false },
     }
 }

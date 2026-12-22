@@ -62,17 +62,17 @@
 //! # Runtime
 //!
 //! `_start` sets up the memory (if any), calls `main` and passes its result to
-//! `exit_group`. `Abort(code)` calls `exit_group(code)` directly. `print_i64` formats a
-//! value in a 32-byte stack buffer; `print_bytes` checks its range against the logical
-//! size (failing with `ud2`) and writes the bytes in place. Both write with `write_all`,
-//! which calls `write(1, ..)` in a loop over short writes, retrying `EINTR`; on any other
-//! error, or a write of 0 bytes (no progress), it exits with status 1. Output is not
-//! buffered, so output from both interleaves in program order. `Fill64` calls `fill`, which
+//! `exit_group`, as `Abort(code)` does with `code`. `print_i64` formats a value in a 32-byte
+//! stack buffer; `print_bytes` checks its range against the logical size (failing with
+//! `ud2`). Output and the operations of the outside world are in `x86rt.rs`, shared with
+//! `x86opt.rs`. `Fill64` calls `fill`, which
 //! checks the range once and fails with `ud2`, too.
 
-use crate::check::Validated;
+use crate::check::{Uses, Validated};
 use crate::layout::Layout;
 use crate::resources::Resources;
+use crate::x86opt::{based, emit_fault_handler, emit_handle_faults, mov_r_rm};
+use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;
 use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
 
@@ -83,6 +83,13 @@ pub(crate) const COMMIT_CHUNK: i32 = 65536;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Label(usize);
+
+impl Label {
+    /// The label `n` places after this one, of those made together by [`Asm::labels`].
+    pub(crate) fn after(self, n: usize) -> Label {
+        Label(self.0 + n)
+    }
+}
 
 /// A tiny assembler: raw bytes plus 32-bit relative references to labels.
 #[derive(Default)]
@@ -126,6 +133,13 @@ impl Asm {
     pub(crate) fn label(&mut self) -> Label {
         self.labels.push(None);
         Label(self.labels.len() - 1)
+    }
+
+    /// `n > 0` labels; the first is returned.
+    pub(crate) fn labels(&mut self, n: usize) -> Label {
+        let first = Label(self.labels.len());
+        self.labels.resize(first.0 + n, None);
+        first
     }
 
     pub(crate) fn bind(&mut self, l: Label) {
@@ -228,8 +242,8 @@ fn disp(slots: i64, offset: i64) -> Result<i32, BackendError> {
 /// Labels of the runtime routines.
 #[derive(Clone, Copy)]
 struct Runtime {
-    print_i64: Label,
-    print_bytes: Label,
+    /// Output and the outside world (`x86rt.rs`).
+    io: Labels,
     grow: Label,
     fill: Label,
     /// `ud2`: a memory access out of bounds.
@@ -242,15 +256,18 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let mut asm = Asm::default();
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let rt = Runtime {
-        print_i64: asm.label(),
-        print_bytes: asm.label(),
+        io: Labels::new(&mut asm),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
     };
-    let write_all = asm.label();
     let abort_134 = asm.label();
+    let (on_fault, end_of_handler) = (asm.label(), asm.label());
 
+    if uses.prints() {
+        emit_handle_faults(&mut asm, on_fault, end_of_handler);
+    }
+    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134);
     }
@@ -259,25 +276,21 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
     asm.call(func_labels[program.main.0 as usize]);
     asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
-    asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    asm.bytes(&[0x0F, 0x0B]); // ud2
+    x86rt::emit_quit(&mut asm, &uses, &rt.io);
 
-    asm.bind(write_all);
-    emit_write_all(&mut asm);
-    asm.bind(rt.print_i64);
-    emit_print_i64(&mut asm, write_all);
+    x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Registers, rt.fault);
+    if uses.prints() {
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io);
+    }
     if uses.memory {
         asm.bind(abort_134);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
         asm.bytes(&[0x0F, 0x05]); // syscall
         asm.bind(rt.fault);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         asm.bytes(&[0x0F, 0x0B]); // ud2
-    }
-    if uses.print_bytes {
-        asm.bind(rt.print_bytes);
-        emit_print_bytes(&mut asm, write_all, rt.fault);
     }
     if uses.grow {
         asm.bind(rt.grow);
@@ -292,13 +305,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
 
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
-        let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, FuncId(index as u32), func);
+        let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, FuncId(index as u32), func);
         gen.generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
     }
 
     let code = asm.finish()?;
-    Ok(elf(&code))
+    // The addresses do not depend on whether there is a segment: jumps are relative.
+    Ok(elf_with_bss(&code, x86rt::segment(&uses, false)))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -362,31 +376,9 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0x4D, 0x8D, 0x6E, 0xF9]); // lea r13, [r14 - 7]
 }
 
-/// `write_all(rsi = buffer, rdx = length > 0)`: writes the bytes to fd 1.
-pub(crate) fn emit_write_all(asm: &mut Asm) {
-    let write = asm.label();
-    let error = asm.label();
-    asm.bind(write);
-    asm.bytes(&[0xBF, 0x01, 0x00, 0x00, 0x00]); // mov edi, 1
-    asm.bytes(&[0xB8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1 (write)
-    asm.bytes(&[0x0F, 0x05]); // syscall  (preserves rsi, rdx)
-    asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
-    asm.jcc(CC_LE, error); // an error, or no progress
-    asm.bytes(&[0x48, 0x01, 0xC6]); // add rsi, rax
-    asm.bytes(&[0x48, 0x29, 0xC2]); // sub rdx, rax
-    asm.jcc(CC_NE, write); // short write: write the rest
-    asm.bytes(&[0xC3]); // ret
-    asm.bind(error);
-    asm.bytes(&[0x48, 0x83, 0xF8, 0xFC]); // cmp rax, -4 (EINTR)
-    asm.jcc(CC_E, write);
-    asm.bytes(&[0xBF, 0x01, 0x00, 0x00, 0x00]); // mov edi, 1
-    asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
-    asm.bytes(&[0x0F, 0x05]); // syscall
-    asm.bytes(&[0x0F, 0x0B]); // ud2
-}
-
-/// `print_i64(rdi)`: writes the decimal value of `rdi` and `\n` to fd 1.
-pub(crate) fn emit_print_i64(asm: &mut Asm, write_all: Label) {
+/// `print_i64(rdi)`: gives the decimal value of `rdi` and `\n` to `out(rsi = bytes, rdx = how
+/// many)`.
+pub(crate) fn emit_print_i64(asm: &mut Asm, out: Label) {
     let pos = asm.label();
     let digits = asm.label();
     let no_sign = asm.label();
@@ -418,28 +410,9 @@ pub(crate) fn emit_print_i64(asm: &mut Asm, write_all: Label) {
     asm.bind(no_sign);
     asm.bytes(&[0x48, 0x89, 0xEA]); // mov rdx, rbp
     asm.bytes(&[0x48, 0x29, 0xF2]); // sub rdx, rsi  (length)
-    asm.call(write_all);
+    asm.call(out);
     asm.bytes(&[0x48, 0x89, 0xEC]); // mov rsp, rbp
     asm.bytes(&[0x5D]); // pop rbp
-    asm.bytes(&[0xC3]); // ret
-}
-
-/// `print_bytes(rdi = addr, rsi = len)`: checks the range against the logical size and
-/// writes it to fd 1.
-fn emit_print_bytes(asm: &mut Asm, write_all: Label, fault: Label) {
-    let empty = asm.label();
-    asm.bytes(&[0x4C, 0x39, 0xF6]); // cmp rsi, r14
-    asm.jcc(CC_A, fault); // len > size (unsigned: negative too)
-    asm.bytes(&[0x4C, 0x89, 0xF0]); // mov rax, r14
-    asm.bytes(&[0x48, 0x29, 0xF0]); // sub rax, rsi
-    asm.bytes(&[0x48, 0x39, 0xC7]); // cmp rdi, rax
-    asm.jcc(CC_A, fault); // addr > size - len (unsigned)
-    asm.bytes(&[0x48, 0x85, 0xF6]); // test rsi, rsi
-    asm.jcc(CC_E, empty);
-    asm.bytes(&[0x48, 0x89, 0xF2]); // mov rdx, rsi
-    asm.bytes(&[0x49, 0x8D, 0x34, 0x3F]); // lea rsi, [r15 + rdi]
-    asm.jmp(write_all);
-    asm.bind(empty);
     asm.bytes(&[0xC3]); // ret
 }
 
@@ -541,6 +514,7 @@ struct FuncGen<'a> {
     asm: &'a mut Asm,
     func_labels: &'a [Label],
     rt: Runtime,
+    uses: Uses,
     fid: FuncId,
     func: &'a Func,
     homes: Vec<Home>,
@@ -555,12 +529,14 @@ struct FuncGen<'a> {
 }
 
 impl<'a> FuncGen<'a> {
+    #[allow(clippy::too_many_arguments)] // every one is a field
     fn new(
         program: &'a Program,
         layout: &'a Layout,
         asm: &'a mut Asm,
         func_labels: &'a [Label],
         rt: Runtime,
+        uses: Uses,
         fid: FuncId,
         func: &'a Func,
     ) -> Self {
@@ -583,6 +559,7 @@ impl<'a> FuncGen<'a> {
             asm,
             func_labels,
             rt,
+            uses,
             fid,
             func,
             homes,
@@ -793,9 +770,18 @@ impl<'a> FuncGen<'a> {
         }
         let a = self.temp(d)?;
         match op {
+            PrimOp::Sys(op) => {
+                for (i, r) in x86rt::SYS_REGS.iter().enumerate().take(args.len()) {
+                    let Mem::Rbp(disp) = self.temp(d + i as u32)? else { unreachable!("temporaries are below rbp") };
+                    mov_r_rm(self.asm, *r, based(crate::ra::RBP, disp));
+                }
+                self.asm.call(self.rt.io.sys(op));
+                self.asm.store(a, RAX);
+                return Ok(());
+            }
             PrimOp::PrintI64 | PrimOp::MemGrow => {
                 self.asm.load(RDI, a);
-                self.asm.call(if op == PrimOp::PrintI64 { self.rt.print_i64 } else { self.rt.grow });
+                self.asm.call(if op == PrimOp::PrintI64 { self.rt.io.print_i64 } else { self.rt.grow });
                 if op == PrimOp::MemGrow {
                     self.asm.store(a, RAX);
                 }
@@ -803,9 +789,7 @@ impl<'a> FuncGen<'a> {
             }
             PrimOp::Abort => {
                 self.asm.load(RDI, a);
-                self.asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
-                self.asm.bytes(&[0x0F, 0x05]); // syscall
-                self.asm.bytes(&[0x0F, 0x0B]); // ud2
+                x86rt::emit_quit(self.asm, &self.uses, &self.rt.io);
                 return Ok(());
             }
             PrimOp::MemSize => {
@@ -833,7 +817,7 @@ impl<'a> FuncGen<'a> {
         if op == PrimOp::PrintBytes {
             self.asm.load(RDI, a);
             self.asm.load(RSI, b);
-            self.asm.call(self.rt.print_bytes);
+            self.asm.call(self.rt.io.print_bytes);
             return Ok(());
         }
         if op == PrimOp::Fill64 {
@@ -906,6 +890,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Load64
             | PrimOp::Load8
             | PrimOp::Fill64
+            | PrimOp::Sys(_)
             | PrimOp::PrintBytes => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
@@ -922,20 +907,16 @@ const EHDR_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
 const PHDRS: u64 = 2;
 
-/// Wraps `code` (entry point at offset 0) in an ELF64 executable: one read+execute
-/// `PT_LOAD` segment mapping the whole file, and a `PT_GNU_STACK` entry asking for a
-/// non-executable stack. No sections, interpreter or dynamic section.
-fn elf(code: &[u8]) -> Vec<u8> {
-    elf_with_bss(code, None)
-}
-
 /// The address of the first byte of code in [`elf_with_bss`]'s output.
 pub(crate) fn code_address(bss: bool) -> u64 {
     BASE + EHDR_SIZE + PHDR_SIZE * (PHDRS + u64::from(bss))
 }
 
-/// [`elf`], plus, if `bss` is `(address, bytes)`, a third, read+write `PT_LOAD` segment of
-/// zero bytes there with nothing in the file. With `None` the output is exactly `elf`'s.
+/// Wraps `code` (entry point at offset 0) in an ELF64 executable: one read+execute
+/// `PT_LOAD` segment mapping the whole file, and a `PT_GNU_STACK` entry asking for a
+/// non-executable stack. No sections, interpreter or dynamic section. If `bss` is
+/// `(address, bytes)`, a third, read+write `PT_LOAD` segment of zero bytes there with nothing
+/// in the file.
 pub(crate) fn elf_with_bss(code: &[u8], bss: Option<(u64, u64)>) -> Vec<u8> {
     let phdrs = PHDRS + u64::from(bss.is_some());
     let code_offset = EHDR_SIZE + PHDR_SIZE * phdrs;

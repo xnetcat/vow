@@ -66,6 +66,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Cond, Fun, Inst, Op, RtFn, Term, B,
 use crate::mopt::{self, Effects, Inliner};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
+use crate::x86rt::{self, Labels, Place};
 use crate::{opt, BackendError, Options};
 use vow_ir::{FuncId, Program, INITIAL_MEMORY};
 
@@ -80,20 +81,21 @@ const CC_L: u8 = 0xC;
 
 /// The linear memory's address: above the largest program (`MAX_PROGRAM_BYTES` from
 /// 0x40_0000), low enough for `mopt::disp_ok` displacements to fit in 31 bits with it.
-const HEAP: i32 = 0x2000_0000;
-/// The writable segment, a page below the memory.
-const STATE: i32 = HEAP - 0x1000;
+pub(crate) const HEAP: i32 = 0x2000_0000;
+/// The writable segment, a page below the memory. Its first 32 bytes are here, and
+/// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
+pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
 const RESERVED: Rm = Rm::Abs(STATE);
 const COMMITTED: Rm = Rm::Abs(STATE + 8);
-const SIZE: Rm = Rm::Abs(STATE + 16);
+pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
 const SIZE_7: Rm = Rm::Abs(STATE + 24);
 
 // ---------------------------------------------------------------------------------------
 // Encoding
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Rm {
+pub(crate) enum Rm {
     R(u8),
     /// `[base + (index << shift) + disp]`
     M { base: Option<u8>, index: Option<(u8, u8)>, disp: i32 },
@@ -105,12 +107,12 @@ fn stack(disp: i32) -> Rm {
     Rm::M { base: Some(RSP), index: None, disp }
 }
 
-fn based(base: u8, disp: i32) -> Rm {
+pub(crate) fn based(base: u8, disp: i32) -> Rm {
     Rm::M { base: Some(base), index: None, disp }
 }
 
 /// Code under construction: the program's `Asm`, or one function's.
-trait Code {
+pub(crate) trait Code {
     fn put(&mut self, b: &[u8]);
 }
 
@@ -121,7 +123,7 @@ impl Code for Asm {
 }
 
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field.
-fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
+pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
     let (x, b) = match rm {
         Rm::R(r) => (0, r >> 3),
         Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
@@ -167,21 +169,21 @@ fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: 
 }
 
 /// `mov r, rm`
-fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
+pub(crate) fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
     if rm != Rm::R(r) {
         enc(a, true, false, &[0x8B], r, rm);
     }
 }
 
 /// `mov rm, r`
-fn mov_rm_r(a: &mut impl Code, rm: Rm, r: u8) {
+pub(crate) fn mov_rm_r(a: &mut impl Code, rm: Rm, r: u8) {
     if rm != Rm::R(r) {
         enc(a, true, false, &[0x89], r, rm);
     }
 }
 
 /// `mov r, v`, without touching the flags if `keep_flags`.
-fn mov_r_imm(a: &mut impl Code, r: u8, v: i64, keep_flags: bool) {
+pub(crate) fn mov_r_imm(a: &mut impl Code, r: u8, v: i64, keep_flags: bool) {
     if v == 0 && !keep_flags {
         enc(a, false, false, &[0x31], r, Rm::R(r)); // xor r32, r32
     } else if (0..=i64::from(u32::MAX)).contains(&v) {
@@ -212,7 +214,7 @@ fn alu_number(op: BinOp) -> u8 {
     }
 }
 
-fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
+pub(crate) fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
     if let Ok(b) = i8::try_from(v) {
         enc(a, true, false, &[0x83], ext, rm);
         a.put(&[b as u8]);
@@ -225,7 +227,7 @@ fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
 const ADD: u8 = 0x03;
 const SUB: u8 = 0x2B;
 const CMP: u8 = 0x3B;
-const LEA: u8 = 0x8D;
+pub(crate) const LEA: u8 = 0x8D;
 
 /// Where a jump inside a function goes.
 #[derive(Clone, Copy)]
@@ -473,8 +475,10 @@ impl Src {
 
 #[derive(Clone, Copy)]
 struct Runtime {
-    print_i64: Label,
-    print_bytes: Label,
+    /// Output and the outside world.
+    io: Labels,
+    /// Whether output may be held back, so that it must be written out at the end.
+    prints: bool,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -863,13 +867,14 @@ impl Gen<'_> {
                 self.moves(moves, self.alloc.free_at(4 * number + 2));
             }
             Inst::Rt { f, args, ret } => {
-                let moves: Vec<Move> = args.iter().zip([RDI, RSI, RDX]).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let moves: Vec<Move> = args.iter().zip(x86rt::SYS_REGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 let to = match f {
-                    RtFn::Print => self.rt.print_i64,
+                    RtFn::Print => self.rt.io.print_i64,
                     RtFn::Grow => self.rt.grow,
-                    RtFn::PrintBytes => self.rt.print_bytes,
+                    RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
+                    RtFn::Sys(op) => self.rt.io.sys(*op),
                 };
                 self.a.mark(Mark::Call { to, tail: false });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
@@ -1176,7 +1181,11 @@ impl Gen<'_> {
             Term::Exit(code) => {
                 let s = self.home(*code);
                 self.load(RDI, s, false);
-                exit(&mut self.a);
+                if self.rt.prints {
+                    self.a.mark(Mark::Call { to: self.rt.io.quit, tail: true });
+                } else {
+                    exit(&mut self.a);
+                }
             }
         }
     }
@@ -1285,41 +1294,37 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
     let rt = Runtime {
-        print_i64: asm.label(),
-        print_bytes: asm.label(),
+        io: Labels::new(&mut asm),
+        prints: uses.prints(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
     };
-    let write_all = asm.label();
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
-    let origin = x86::code_address(uses.memory);
+    let segment = x86rt::segment(&uses, uses.memory);
+    let origin = x86::code_address(segment.is_some());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler);
+    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134);
     }
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
-    exit(&mut asm);
+    x86rt::emit_quit(&mut asm, &uses, &rt.io);
 
-    asm.bind(write_all);
-    x86::emit_write_all(&mut asm);
-    asm.bind(rt.print_i64);
-    x86::emit_print_i64(&mut asm, write_all);
-    emit_fault_handler(&mut asm, on_fault, end_of_handler);
+    x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Fixed, rt.fault);
+    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io);
     if uses.memory {
         asm.bind(abort_134);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         exit(&mut asm);
         asm.bind(rt.fault);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         asm.bytes(&[0x0F, 0x0B]); // ud2
-    }
-    if uses.print_bytes {
-        asm.bind(rt.print_bytes);
-        emit_print_bytes(&mut asm, write_all, rt.fault);
     }
     if uses.grow {
         asm.bind(rt.grow);
@@ -1348,7 +1353,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     }
     // Functions no longer called have no code; nothing refers to them either.
     let code = asm.finish()?;
-    Ok(x86::elf_with_bss(&code, uses.memory.then_some((STATE as u64, 4096))))
+    Ok(x86::elf_with_bss(&code, segment))
 }
 
 /// The edge (0 or 1) that `t` rarely takes: where two values are equal, as in the tests for
@@ -1604,7 +1609,7 @@ const NEAR_STACK: i32 = 64 << 10;
 
 /// Has the kernel call `handler` on the first `SIGSEGV`, and `end` when that returns. The
 /// handler needs a stack of its own, as the usual reason is that the stack is full.
-fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
+pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -1634,13 +1639,17 @@ fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
     alu_imm(asm, 0, Rm::R(RSP), 7 * 8); // add rsp, 56
 }
 
-/// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: says so if the stack is
-/// full. Either way the access is then tried again, and the signal, no longer handled, ends
+/// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
+/// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
 /// the program as it would have at first.
-fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label) {
+pub(crate) fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label, uses: &crate::check::Uses, io: &Labels) {
     asm.bind(handler);
-    mov_r_rm(asm, RAX, based(RSI, 16)); // si_addr
-    enc(asm, true, false, &[SUB], RAX, based(RDX, 160)); // the interrupted rsp
+    // The interrupted registers come back from the ucontext_t, so any may be used here.
+    mov_r_rm(asm, RBX, Rm::R(RSI));
+    mov_r_rm(asm, RBP, Rm::R(RDX));
+    x86rt::emit_call_flush(asm, uses, io);
+    mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
+    enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RAX), 2 * NEAR_STACK);
     asm.jcc(CC_A, end);
@@ -1652,7 +1661,7 @@ fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label) {
 }
 
 /// `write(2, message, its length)`
-fn emit_complain(asm: &mut Asm, message: &[u8]) {
+pub(crate) fn emit_complain(asm: &mut Asm, message: &[u8]) {
     let (text, after) = (asm.label(), asm.label());
     mov_r_imm(asm, RDI, 2, false);
     asm.address(RSI, text);
@@ -1724,24 +1733,6 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
         enc(asm, true, false, &[0xC7], 0, place);
         asm.bytes(&v.to_le_bytes());
     }
-}
-
-/// `print_bytes(rdi = addr, rsi = len)`: checks the range against the size and writes it.
-fn emit_print_bytes(asm: &mut Asm, write_all: Label, fault: Label) {
-    let empty = asm.label();
-    mov_r_rm(asm, RAX, SIZE);
-    enc(asm, true, false, &[CMP], RSI, Rm::R(RAX));
-    asm.jcc(CC_A, fault); // len > size (unsigned: negative too)
-    enc(asm, true, false, &[SUB], RAX, Rm::R(RSI));
-    enc(asm, true, false, &[CMP], RDI, Rm::R(RAX));
-    asm.jcc(CC_A, fault); // addr > size - len (unsigned)
-    enc(asm, true, false, &[0x85], RSI, Rm::R(RSI));
-    asm.jcc(CC_E, empty);
-    mov_r_rm(asm, RDX, Rm::R(RSI));
-    enc(asm, true, false, &[LEA], RSI, based(RDI, HEAP));
-    asm.jmp(write_all);
-    asm.bind(empty);
-    asm.bytes(&[0xC3]);
 }
 
 /// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.

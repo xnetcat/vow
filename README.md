@@ -42,7 +42,7 @@ vow check examples/rejected/use_after_move.vow --json   # machine-readable diagn
 ```
 vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
-vow run FILE [--no-cache] [--no-recheck] [--no-opt]
+vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
 ```
 
 `FILE` is the root file of the program; the files it imports (`import "lib.vow";`,

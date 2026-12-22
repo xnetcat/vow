@@ -1,0 +1,384 @@
+// Text: searching, cutting, splitting, joining and reading numbers. Strings are bytes;
+// "letter" and "space" mean the ASCII ones. `import "std/text.vow";`
+//
+// Positions are byte indices. A position outside a string is moved to its nearest end, so
+// no function here needs a proof, except the two trusted ones that copy ranges.
+
+import "std/option.vow";
+
+// ----- Trusted copies -----
+
+// Appends the `len` bytes of `b` from the index `from` on to `s`, many at a time. Safe: the
+// proofs put the range inside `b` (`Str.len(b)` is at least 0 and `from`, too, so the
+// difference does not wrap), and `s` grows as in `Str.concat`.
+builtin fn text.append(
+  s: Str, ref b: Str, from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= Str.len(b) - from, true),
+) -> Str;
+
+// The same from a buffer.
+builtin fn text.append_bytes(
+  s: Str, ghost n: i64, ref b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> Str;
+
+// The first `n` bytes of `s`, without a copy. Safe: it only lowers the length, and every
+// byte below it is one that `s` had.
+builtin fn text.cut(
+  s: Str, n: i64, ghost lo: Eq(Bool, 0 <= n, true), ghost hi: Eq(Bool, n <= Str.len(s), true),
+) -> Str;
+
+// ----- Ranges -----
+
+// `x`, or the nearest of `lo` and `hi`.
+fn text.clamp(x: i64, lo: i64, hi: i64) -> i64 {
+  if x < lo { lo } else { if hi < x { hi } else { x } }
+}
+
+// `s` with the bytes of `b` from `from` up to and without `to` appended.
+fn text.append_range(s: Str, ref b: Str, from: i64, to: i64) -> Str {
+  let n = Str.len(b);
+  let a = if from < 0 { 0 } else { from };
+  let z = if n < to { n } else { to };
+  if 0 <= a with lo {
+    if a <= z with mid {
+      if z <= n with hi { text.append(s, b, a, z - a, lo, auto, auto) } else { s }
+    } else { s }
+  } else { s }
+}
+
+// The bytes from `from` up to and without `to`.
+fn text.slice(ref s: Str, from: i64, to: i64) -> Str {
+  text.append_range("", s, from, to)
+}
+
+// The first `n` bytes of `s` (all of them, if it has no more), without a copy.
+fn text.truncate(s: Str, n: i64) -> Str {
+  if 0 <= n with lo {
+    if n <= Str.len(s) with hi { text.cut(s, n, lo, hi) } else { s }
+  } else {
+    ghost let some = Str.len_nonneg(s);
+    text.cut(s, 0, refl(Bool, true), some)
+  }
+}
+
+// The empty string, in the memory of `s`: to fill it again without allocating.
+fn text.clear(s: Str) -> Str { text.truncate(s, 0) }
+
+// ----- Searching -----
+
+fn text.find_byte_from(ref s: Str, b: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> option.Option(i64)
+  decreases Str.len(s) - i {
+  if i < Str.len(s) with hi {
+    if Str.byte(s, i, lo, hi) == b { option.Option.some(i64, i) } else { text.find_byte_from(s, b, i + 1, auto) }
+  } else { option.Option.none(i64) }
+}
+
+// The first position of the byte `b` at or after `from`.
+fn text.find_byte(ref s: Str, b: i64, from: i64) -> option.Option(i64) {
+  if 0 <= from with lo { text.find_byte_from(s, b, from, lo) } else { text.find_byte_from(s, b, 0, refl(Bool, true)) }
+}
+
+fn text.matches_from(
+  ref s: Str, ref what: Str, at: i64, i: i64,
+  ghost lo: Eq(Bool, 0 <= at, true), ghost fits: Eq(Bool, Str.len(what) <= Str.len(s) - at, true), ghost ilo: Eq(Bool, 0 <= i, true),
+) -> Bool
+  decreases Str.len(what) - i {
+  ghost let n = Str.len_nonneg(s);
+  if i < Str.len(what) with more {
+    if Str.byte(s, at + i, auto, auto) == Str.byte(what, i, ilo, more) {
+      text.matches_from(s, what, at, i + 1, lo, fits, auto)
+    } else { false }
+  } else { true }
+}
+
+// Whether `what` stands in `s` at the position `at`.
+fn text.matches_at(ref s: Str, ref what: Str, at: i64) -> Bool {
+  if 0 <= at with lo {
+    if at <= Str.len(s) with hi {
+      if Str.len(what) <= Str.len(s) - at with fits {
+        text.matches_from(s, what, at, 0, lo, fits, refl(Bool, true))
+      } else { false }
+    } else { false }
+  } else { false }
+}
+
+fn text.find_from(ref s: Str, ref what: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> option.Option(i64)
+  decreases Str.len(s) - i {
+  if text.matches_at(s, what, i) { option.Option.some(i64, i) } else {
+    if i < Str.len(s) with more { text.find_from(s, what, i + 1, auto) } else { option.Option.none(i64) }
+  }
+}
+
+// The first position of `what` at or after `from`. The empty string is found at once.
+fn text.find(ref s: Str, ref what: Str, from: i64) -> option.Option(i64) {
+  let i = text.clamp(from, 0, Str.len(s));
+  if 0 <= i with lo { text.find_from(s, what, i, lo) } else { option.Option.none(i64) }
+}
+
+fn text.contains(ref s: Str, ref what: Str) -> Bool { option.is_some(i64, text.find(s, what, 0)) }
+
+fn text.starts_with(ref s: Str, ref what: Str) -> Bool { text.matches_at(s, what, 0) }
+
+fn text.ends_with(ref s: Str, ref what: Str) -> Bool { text.matches_at(s, what, Str.len(s) - Str.len(what)) }
+
+// The byte at a position, or -1 when the string has none there.
+fn text.byte_at(ref s: Str, i: i64) -> i64 {
+  if 0 <= i with lo { if i < Str.len(s) with hi { Str.byte(s, i, lo, hi) } else { 0 - 1 } } else { 0 - 1 }
+}
+
+fn text.compare_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(a) - i {
+  if i < Str.len(a) with in_a {
+    if i < Str.len(b) with in_b {
+      let x = Str.byte(a, i, lo, in_a);
+      let y = Str.byte(b, i, lo, in_b);
+      if x == y { text.compare_from(a, b, i + 1, auto) } else { x - y }
+    } else { 1 }
+  } else {
+    if i < Str.len(b) { 0 - 1 } else { 0 }
+  }
+}
+
+// The byte order: negative when `a` comes before `b`, 0 when they are equal, else positive.
+fn text.compare(ref a: Str, ref b: Str) -> i64 { text.compare_from(a, b, 0, refl(Bool, true)) }
+
+// ----- Letters and spaces -----
+
+// Space, tab, newline, vertical tab, form feed and carriage return.
+fn text.is_space(b: i64) -> Bool { if b == 32 { true } else { if b < 9 { false } else { b < 14 } } }
+
+fn text.is_digit(b: i64) -> Bool { if b < 48 { false } else { b < 58 } }
+
+// `b`, or the small letter for a capital one.
+fn text.lower_byte(b: i64) -> i64 { if b < 65 { b } else { if b < 91 { b + 32 } else { b } } }
+
+fn text.same_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
+  decreases Str.len(a) - i {
+  if i < Str.len(a) with in_a {
+    if i < Str.len(b) with in_b {
+      if text.lower_byte(Str.byte(a, i, lo, in_a)) == text.lower_byte(Str.byte(b, i, lo, in_b)) {
+        text.same_from(a, b, i + 1, auto)
+      } else { false }
+    } else { false }
+  } else { true }
+}
+
+fn text.same_ignoring_case(ref a: Str, ref b: Str) -> Bool {
+  if Str.len(a) == Str.len(b) { text.same_from(a, b, 0, refl(Bool, true)) } else { false }
+}
+
+fn text.skip_from(ref s: Str, i: i64, want: Bool, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) with hi {
+    if text.is_space(Str.byte(s, i, lo, hi)) {
+      if want { i } else { text.skip_from(s, i + 1, want, auto) }
+    } else {
+      if want { text.skip_from(s, i + 1, want, auto) } else { i }
+    }
+  } else { Str.len(s) }
+}
+
+// The first position at or after `i` whose byte is a space (`want` true) or is not.
+fn text.skip(ref s: Str, i: i64, want: Bool) -> i64 {
+  if 0 <= i with lo { text.skip_from(s, i, want, lo) } else { text.skip_from(s, 0, want, refl(Bool, true)) }
+}
+
+fn text.trimmed_from(ref s: Str, i: i64, ghost hi: Eq(Bool, i <= Str.len(s), true)) -> i64
+  decreases i {
+  if 0 < i with some {
+    if text.is_space(Str.byte(s, i - 1, auto, auto)) { text.trimmed_from(s, i - 1, auto) } else { i }
+  } else { 0 }
+}
+
+// The position after the last byte that is not a space.
+fn text.trimmed_end(ref s: Str, i: i64) -> i64 {
+  ghost let n = Str.len_nonneg(s);
+  if i <= Str.len(s) with hi { text.trimmed_from(s, i, hi) } else { text.trimmed_from(s, Str.len(s), auto) }
+}
+
+// `s` without the spaces at both ends.
+fn text.trim(ref s: Str) -> Str {
+  text.slice(s, text.skip(s, 0, false), text.trimmed_end(s, Str.len(s)))
+}
+
+// ----- Numbers -----
+
+// `m` is minus the number read so far: there is one negative number more.
+fn text.digits(ref s: Str, i: i64, m: i64, negative: Bool, first: Bool, ghost lo: Eq(Bool, 0 <= i, true)) -> option.Option(i64)
+  decreases Str.len(s) - i {
+  if i < Str.len(s) with hi {
+    let d = Str.byte(s, i, lo, hi) - 48;
+    if d < 0 { option.Option.none(i64) } else {
+    if 9 < d { option.Option.none(i64) } else {
+    if m < 0 - 922337203685477580 { option.Option.none(i64) } else {
+      let t = m * 10;
+      if t < (0 - 9223372036854775807) + (d - 1) { option.Option.none(i64) } else {
+        text.digits(s, i + 1, t - d, negative, false, auto)
+      }
+    }}}
+  } else {
+    if first { option.Option.none(i64) } else {
+    if negative { option.Option.some(i64, m) } else {
+    if m < 0 - 9223372036854775807 { option.Option.none(i64) } else { option.Option.some(i64, 0 - m) }
+    }}
+  }
+}
+
+// The number a decimal text stands for: digits with at most one `-` before them, and
+// nothing else. `none`: it is not one, or it does not fit an `i64`.
+fn text.parse_i64(ref s: Str) -> option.Option(i64) {
+  if text.byte_at(s, 0) == 45 { text.digits(s, 1, 0, true, true, refl(Bool, true)) } else { text.digits(s, 0, 0, false, true, refl(Bool, true)) }
+}
+
+// ----- Lists of strings -----
+
+type text.List : Own {
+  nil,
+  cons(head: Str, tail: text.List),
+}
+
+proc text.drop_list(l: text.List) -> Unit {
+  loop (l: text.List = l) -> Unit {
+    match l { nil => break(Unit.unit), cons(head, tail) => { Str.drop(head); continue(tail) } }
+  }
+}
+
+proc text.length_from(ref l: text.List, n: i64) -> i64 {
+  match l { nil => n, cons(head, tail) => text.length_from(tail, n + 1) }
+}
+
+proc text.length(ref l: text.List) -> i64 { text.length_from(l, 0) }
+
+// A copy of element `i` (the first is 0), or `other` when there is none.
+proc text.nth(ref l: text.List, i: i64, other: Str) -> Str {
+  match l {
+    nil => other,
+    cons(head, tail) => {
+      if i == 0 { Str.drop(other); Str.clone(head) } else { text.nth(tail, i - 1, other) }
+    }
+  }
+}
+
+// `l` in the opposite order, before `onto`.
+proc text.reverse_onto(l: text.List, onto: text.List) -> text.List {
+  loop (l: text.List = l, onto: text.List = onto) -> text.List {
+    match l { nil => break(onto), cons(head, tail) => continue(tail, text.List.cons(head, onto)) }
+  }
+}
+
+proc text.reverse(l: text.List) -> text.List { text.reverse_onto(l, text.List.nil) }
+
+// The parts of `s` between the separators: one more than there are separators. An empty
+// separator gives `s` alone.
+proc text.split(ref s: Str, ref separator: Str) -> text.List {
+  let wide = Str.len(separator);
+  loop (from: i64 = 0, parts: text.List = text.List.nil) -> text.List {
+    let next = if wide == 0 { option.Option.none(i64) } else { text.find(s, separator, from) };
+    match next {
+      some(at) => continue(at + wide, text.List.cons(text.slice(s, from, at), parts)),
+      none => break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts))),
+    }
+  }
+}
+
+// The lines of `s`, without their newlines. A newline at the end does not start another.
+proc text.lines(ref s: Str) -> text.List {
+  loop (from: i64 = 0, parts: text.List = text.List.nil) -> text.List {
+    if from < Str.len(s) {
+      match text.find_byte(s, 10, from) {
+        some(at) => continue(at + 1, text.List.cons(text.slice(s, from, at), parts)),
+        none => break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts))),
+      }
+    } else {
+      break(text.reverse(parts))
+    }
+  }
+}
+
+// The parts of `s` between runs of spaces, none of them empty.
+proc text.words(ref s: Str) -> text.List {
+  loop (from: i64 = text.skip(s, 0, false), parts: text.List = text.List.nil) -> text.List {
+    if from < Str.len(s) {
+      let end = text.skip(s, from, true);
+      continue(text.skip(s, end, false), text.List.cons(text.slice(s, from, end), parts))
+    } else {
+      break(text.reverse(parts))
+    }
+  }
+}
+
+proc text.join_onto(s: Str, ref l: text.List, ref separator: Str) -> Str {
+  match l {
+    nil => s,
+    cons(head, tail) => {
+      let s = Str.concat(s, separator);
+      text.join_onto(Str.concat(s, head), tail, separator)
+    }
+  }
+}
+
+// The strings of `l` one after the other with `separator` between them.
+proc text.join(ref l: text.List, ref separator: Str) -> Str {
+  match l { nil => "", cons(head, tail) => text.join_onto(Str.clone(head), tail, separator) }
+}
+
+type text.Runs : Own {
+  nil,
+  // A sorted run, later in `runs` the older ones. `rank`: it has 2^rank strings.
+  cons(rank: i64, run: text.List, runs: text.Runs),
+}
+
+// Merges two sorted lists; of equal strings those of `a` come first.
+proc text.merge(a: text.List, b: text.List) -> text.List {
+  loop (a: text.List = a, b: text.List = b, done: text.List = text.List.nil) -> text.List {
+    match a {
+      nil => break(text.reverse_onto(done, b)),
+      cons(x, more_a) => {
+        match b {
+          nil => break(text.reverse_onto(done, text.List.cons(x, more_a))),
+          cons(y, more_b) => {
+            if 0 < text.compare(x, y) {
+              continue(text.List.cons(x, more_a), more_b, text.List.cons(y, done))
+            } else {
+              continue(more_a, text.List.cons(y, more_b), text.List.cons(x, done))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+proc text.merge_all(runs: text.Runs, run: text.List) -> text.List {
+  loop (run: text.List = run, runs: text.Runs = runs) -> text.List {
+    match runs { nil => break(run), cons(rank, older, rest) => continue(text.merge(older, run), rest) }
+  }
+}
+
+proc text.add_run(run: text.List, runs: text.Runs) -> text.Runs {
+  loop (rank: i64 = 0, run: text.List = run, runs: text.Runs = runs) -> text.Runs {
+    match runs {
+      nil => break(text.Runs.cons(rank, run, text.Runs.nil)),
+      cons(other, older, rest) => {
+        if other == rank { continue(rank + 1, text.merge(older, run), rest) } else {
+          break(text.Runs.cons(rank, run, text.Runs.cons(other, older, rest)))
+        }
+      }
+    }
+  }
+}
+
+// `l` in byte order; equal strings keep their order. Merge sort: runs of 1, 2, 4, ..
+// strings are merged, each level of `levels` holding one sorted run or none.
+proc text.sort(l: text.List) -> text.List {
+  loop (l: text.List = l, levels: text.Runs = text.Runs.nil) -> text.List {
+    match l {
+      nil => break(text.merge_all(levels, text.List.nil)),
+      cons(head, tail) => {
+        let one = text.List.cons(head, text.List.nil);
+        continue(tail, text.add_run(one, levels))
+      }
+    }
+  }
+}

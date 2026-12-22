@@ -1,0 +1,893 @@
+//! The world the reference interpreter's programs act on: files, streams, clocks, random
+//! bytes and scripted connections, all in memory.
+//!
+//! A test sets the world up, runs a program and looks at what became of it. Everything is
+//! deterministic: the clocks move only when they are read or slept on, and random bytes come
+//! from a seed. Any operation can be made to fail ([`World::fail_at`]) and any transfer to
+//! be short ([`World::limit_transfers`]), which is how a library is tested against a world
+//! that goes wrong at every point.
+//!
+//! It follows Linux where a program can tell: numbers, error codes, the layout of the
+//! structures in `struct stat`, `struct linux_dirent64`, `struct sockaddr_in` and
+//! `sockaddr_in6`. It has no links, no permissions and no devices, and an operation that
+//! would wait for ever yields `EAGAIN`, as if a time limit had passed.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use vow_ir::SysOp;
+
+const ENOENT: i64 = 2;
+const EIO: i64 = 5;
+const EBADF: i64 = 9;
+const EAGAIN: i64 = 11;
+const EBUSY: i64 = 16;
+const EEXIST: i64 = 17;
+const ENOTDIR: i64 = 20;
+const EISDIR: i64 = 21;
+const EINVAL: i64 = 22;
+const EMFILE: i64 = 24;
+const ESPIPE: i64 = 29;
+const EPIPE: i64 = 32;
+const ENOTEMPTY: i64 = 39;
+const ENOTSOCK: i64 = 88;
+const EADDRINUSE: i64 = 98;
+const ENOTCONN: i64 = 107;
+const ECONNREFUSED: i64 = 111;
+const EAFNOSUPPORT: i64 = 97;
+
+const NS: i64 = 1_000_000_000;
+
+/// What the other side of a connection does, in order. After the last event it has
+/// finished sending: a read yields 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// These bytes arrive; one read yields at most one event's.
+    Data(Vec<u8>),
+    /// One read fails with this error number.
+    Error(i64),
+    /// Nothing arrives until one read's time limit has passed (`EAGAIN`).
+    Silence,
+}
+
+/// A connection the program has or had, as the other side saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Connection {
+    /// What the program sent.
+    pub sent: Vec<u8>,
+    /// The program said that it will send no more.
+    pub finished: bool,
+    /// The program closed it.
+    pub closed: bool,
+    events: VecDeque<Event>,
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    File(usize),
+    Dir,
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Stdin,
+    Stdout,
+    Stderr,
+    File { file: usize, at: usize, read: bool, write: bool, append: bool },
+    Dir { entries: Vec<(Vec<u8>, bool)>, at: usize },
+    /// A stream socket before it listens or connects.
+    Socket { v6: bool, bound: Option<SocketAddr> },
+    Listener { bound: SocketAddr },
+    Stream { connection: usize, near: SocketAddr, far: SocketAddr },
+    Datagram { v6: bool, bound: Option<SocketAddr>, arrived: VecDeque<(SocketAddr, Vec<u8>)> },
+}
+
+/// Where a path leads, whether or not something is there.
+struct Place {
+    /// From the root, without `.` and `..`.
+    path: Vec<u8>,
+    last: Last,
+    /// The path ends with `/`, which only a directory may.
+    slash: bool,
+}
+
+/// The last component of a path.
+#[derive(PartialEq, Eq)]
+enum Last {
+    Root,
+    Dot,
+    DotDot,
+    Name,
+}
+
+/// Answers a datagram sent to an address with any number of datagrams (from, bytes).
+type Datagrams = Box<dyn FnMut(SocketAddr, &[u8]) -> Vec<(SocketAddr, Vec<u8>)> + Send>;
+
+/// See the module documentation. Paths are absolute, or relative to `/`.
+pub struct World {
+    nodes: BTreeMap<Vec<u8>, Node>,
+    files: Vec<Vec<u8>>,
+    stdin: Vec<u8>,
+    stdin_at: usize,
+    stderr: Vec<u8>,
+    handles: BTreeMap<i64, usize>,
+    /// What each handle stands for; several handles may share one.
+    open: Vec<Kind>,
+    wall: i64,
+    monotonic: i64,
+    random: u64,
+    incoming: VecDeque<Vec<Event>>,
+    servers: BTreeMap<SocketAddr, VecDeque<Vec<Event>>>,
+    datagrams: Option<Datagrams>,
+    connections: Vec<Connection>,
+    next_port: u16,
+    operations: u64,
+    failures: BTreeMap<u64, i64>,
+    transfer: usize,
+}
+
+impl Default for World {
+    fn default() -> World {
+        World::new()
+    }
+}
+
+impl World {
+    /// An empty root directory, no input, no arguments; the wall clock starts at the first
+    /// second of the year 2000.
+    pub fn new() -> World {
+        let mut world = World {
+            nodes: BTreeMap::from([(b"/".to_vec(), Node::Dir)]),
+            files: Vec::new(),
+            stdin: Vec::new(),
+            stdin_at: 0,
+            stderr: Vec::new(),
+            handles: BTreeMap::from([(0, 0), (1, 1), (2, 2)]),
+            open: vec![Kind::Stdin, Kind::Stdout, Kind::Stderr],
+            wall: 946_684_800 * NS,
+            monotonic: NS,
+            random: 0,
+            incoming: VecDeque::new(),
+            servers: BTreeMap::new(),
+            datagrams: None,
+            connections: Vec::new(),
+            next_port: 40_000,
+            operations: 0,
+            failures: BTreeMap::new(),
+            transfer: usize::MAX,
+        };
+        world.set_args(&["program"]);
+        world.set_env(&[]);
+        world
+    }
+
+    /// Puts a file there, and the directories above it.
+    pub fn add_file(&mut self, path: &str, bytes: impl Into<Vec<u8>>) {
+        let path = normal(path.as_bytes());
+        self.add_parents(&path);
+        self.files.push(bytes.into());
+        self.nodes.insert(path, Node::File(self.files.len() - 1));
+    }
+
+    /// Puts a directory there, and those above it.
+    pub fn add_dir(&mut self, path: &str) {
+        let path = normal(path.as_bytes());
+        self.add_parents(&path);
+        self.nodes.insert(path, Node::Dir);
+    }
+
+    fn add_parents(&mut self, path: &[u8]) {
+        for (i, _) in path.iter().enumerate().skip(1).filter(|(_, b)| **b == b'/') {
+            self.nodes.entry(path[..i].to_vec()).or_insert(Node::Dir);
+        }
+    }
+
+    /// The bytes of the file there.
+    pub fn file(&self, path: &str) -> Option<&[u8]> {
+        match self.nodes.get(&normal(path.as_bytes()))? {
+            Node::File(i) => Some(&self.files[*i]),
+            Node::Dir => None,
+        }
+    }
+
+    /// Whether there is a directory.
+    pub fn is_dir(&self, path: &str) -> bool {
+        matches!(self.nodes.get(&normal(path.as_bytes())), Some(Node::Dir))
+    }
+
+    pub fn set_stdin(&mut self, bytes: impl Into<Vec<u8>>) {
+        (self.stdin, self.stdin_at) = (bytes.into(), 0);
+    }
+
+    /// The program's arguments, its name first: the contents of `/proc/self/cmdline`.
+    pub fn set_args(&mut self, args: &[&str]) {
+        self.add_file("/proc/self/cmdline", args.iter().flat_map(|a| [a.as_bytes(), b"\0"].concat()).collect::<Vec<u8>>());
+    }
+
+    /// The environment, each entry `NAME=value`: the contents of `/proc/self/environ`.
+    pub fn set_env(&mut self, entries: &[&str]) {
+        self.add_file("/proc/self/environ", entries.iter().flat_map(|a| [a.as_bytes(), b"\0"].concat()).collect::<Vec<u8>>());
+    }
+
+    /// The wall clock, in nanoseconds since 1970.
+    pub fn set_time(&mut self, ns: i64) {
+        self.wall = ns;
+    }
+
+    /// Where the random bytes come from.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.random = seed;
+    }
+
+    /// One more connection to whatever the program listens on. When there are no more,
+    /// accepting yields `EAGAIN`.
+    pub fn add_incoming(&mut self, events: Vec<Event>) {
+        self.incoming.push_back(events);
+    }
+
+    /// One more connection the program can make to this address. When there are none, it is
+    /// refused.
+    pub fn add_server(&mut self, at: SocketAddr, events: Vec<Event>) {
+        self.servers.entry(at).or_default().push_back(events);
+    }
+
+    /// Who answers datagrams.
+    pub fn set_datagrams(&mut self, f: impl FnMut(SocketAddr, &[u8]) -> Vec<(SocketAddr, Vec<u8>)> + Send + 'static) {
+        self.datagrams = Some(Box::new(f));
+    }
+
+    /// Makes the operation with this number (the first is 0) fail with an error number,
+    /// having done nothing; except that `close` always closes, as on Linux.
+    pub fn fail_at(&mut self, operation: u64, error: i64) {
+        self.failures.insert(operation, error);
+    }
+
+    /// Lets one operation read or write at most this many bytes (1 or more).
+    pub fn limit_transfers(&mut self, bytes: usize) {
+        self.transfer = bytes.max(1);
+    }
+
+    /// Closes the three standard streams, as a shell does for `<&- >&- 2>&-`.
+    pub fn close_standard_streams(&mut self) {
+        self.handles.retain(|h, _| *h > 2);
+    }
+
+    /// How many operations there were.
+    pub fn operations(&self) -> u64 {
+        self.operations
+    }
+
+    /// How many handles are open besides those the program started with.
+    pub fn open_handles(&self) -> usize {
+        self.handles.keys().filter(|h| **h > 2).count()
+    }
+
+    /// What was written to standard error.
+    pub fn stderr(&self) -> &[u8] {
+        &self.stderr
+    }
+
+    /// Every connection there was, in the order they were made.
+    pub fn connections(&self) -> &[Connection] {
+        &self.connections
+    }
+
+    /// Performs an operation whose ranges were checked against `memory`.
+    pub(crate) fn perform(&mut self, op: SysOp, args: &[i64], memory: &mut [u8], output: &mut Vec<u8>) -> i64 {
+        let n = self.operations;
+        self.operations += 1;
+        if let Some(e) = self.failures.get(&n).copied() {
+            if op == SysOp::Close {
+                let _ = self.close(args[0]);
+            }
+            return -e;
+        }
+        self.step(op, args, memory, output).unwrap_or_else(|e| -e)
+    }
+
+    fn step(&mut self, op: SysOp, a: &[i64], memory: &mut [u8], output: &mut Vec<u8>) -> Result<i64, i64> {
+        let at = |i: usize| a[i] as usize;
+        match op {
+            SysOp::Read => {
+                let bytes = self.receive(a[0], at(2).min(self.transfer))?;
+                memory[at(1)..][..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len() as i64)
+            }
+            SysOp::Write => {
+                let bytes = &memory[at(1)..][..at(2).min(self.transfer)];
+                self.send(a[0], bytes, output)?;
+                Ok(bytes.len() as i64)
+            }
+            SysOp::Open => self.open(&text(memory, a[0]), a[1]),
+            SysOp::Close => self.close(a[0]).map(|()| 0),
+            SysOp::Stat | SysOp::Lstat => {
+                let node = self.node(&text(memory, a[0]))?;
+                let s = self.stat(&node);
+                memory[at(1)..][..s.len()].copy_from_slice(&s);
+                Ok(0)
+            }
+            SysOp::Fstat => {
+                let s = match self.kind(a[0])? {
+                    &mut Kind::File { file, .. } => self.stat(&Node::File(file)),
+                    Kind::Dir { .. } => self.stat(&Node::Dir),
+                    Kind::Stdin | Kind::Stdout | Kind::Stderr => stat(0o010_600, 0, 0), // a pipe
+                    _ => stat(0o140_777, 0, 0),
+                };
+                memory[at(1)..][..s.len()].copy_from_slice(&s);
+                Ok(0)
+            }
+            SysOp::Lseek => {
+                let length = match self.kind(a[0])? {
+                    &mut Kind::File { file, .. } => self.files[file].len() as i64,
+                    _ => return Err(ESPIPE),
+                };
+                let Kind::File { at, .. } = self.kind(a[0])? else { return Err(ESPIPE) };
+                let base = match a[2] {
+                    0 => 0,
+                    1 => *at as i64,
+                    2 => length,
+                    _ => return Err(EINVAL),
+                };
+                let to = base.checked_add(a[1]).filter(|to| *to >= 0).ok_or(EINVAL)?;
+                *at = to as usize;
+                Ok(to)
+            }
+            SysOp::Dup => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                self.handle(open)
+            }
+            SysOp::Fsync => match self.kind(a[0])? {
+                Kind::File { .. } | Kind::Dir { .. } => Ok(0),
+                _ => Err(EINVAL),
+            },
+            SysOp::Rename => self.rename(&text(memory, a[0]), &text(memory, a[1])),
+            SysOp::Mkdir => {
+                let place = self.place(&text(memory, a[0]))?;
+                if place.last != Last::Name || self.nodes.contains_key(&place.path) {
+                    return Err(EEXIST);
+                }
+                self.nodes.insert(place.path, Node::Dir);
+                Ok(0)
+            }
+            SysOp::Rmdir => {
+                let place = self.place(&text(memory, a[0]))?;
+                match (&place.last, self.nodes.get(&place.path)) {
+                    (Last::Dot, _) => return Err(EINVAL),
+                    (Last::DotDot, _) => return Err(ENOTEMPTY),
+                    (Last::Root, _) => return Err(EBUSY),
+                    (Last::Name, None) => return Err(ENOENT),
+                    (Last::Name, Some(Node::File(_))) => return Err(ENOTDIR),
+                    (Last::Name, Some(Node::Dir)) if !self.children(&place.path).is_empty() => return Err(ENOTEMPTY),
+                    (Last::Name, Some(Node::Dir)) => {}
+                }
+                self.nodes.remove(&place.path);
+                Ok(0)
+            }
+            SysOp::Unlink => {
+                let place = self.place(&text(memory, a[0]))?;
+                match self.nodes.get(&place.path) {
+                    _ if place.last != Last::Name => return Err(EISDIR),
+                    None => return Err(ENOENT),
+                    Some(Node::Dir) => return Err(EISDIR),
+                    Some(Node::File(_)) if place.slash => return Err(ENOTDIR),
+                    Some(Node::File(_)) => {}
+                }
+                self.nodes.remove(&place.path);
+                Ok(0)
+            }
+            SysOp::Getdents => {
+                let Kind::Dir { entries, at: next } = self.kind(a[0])? else { return Err(ENOTDIR) };
+                let (start, room) = (at(1), at(2));
+                let mut used = 0;
+                while let Some((name, dir)) = entries.get(*next) {
+                    let size = (19 + name.len() + 1).next_multiple_of(8);
+                    if used + size > room {
+                        if used == 0 {
+                            return Err(EINVAL);
+                        }
+                        break;
+                    }
+                    let entry = &mut memory[start + used..][..size];
+                    entry.fill(0);
+                    entry[..8].copy_from_slice(&1u64.to_le_bytes());
+                    entry[8..16].copy_from_slice(&(*next as i64 + 1).to_le_bytes());
+                    entry[16..18].copy_from_slice(&(size as u16).to_le_bytes());
+                    entry[18] = if *dir { 4 } else { 8 };
+                    entry[19..][..name.len()].copy_from_slice(name);
+                    used += size;
+                    *next += 1;
+                }
+                Ok(used as i64)
+            }
+            SysOp::ClockGettime => {
+                (self.wall, self.monotonic) = (self.wall + 1000, self.monotonic + 1000);
+                let now = match a[0] {
+                    0 => self.wall,
+                    1 => self.monotonic,
+                    _ => return Err(EINVAL),
+                };
+                memory[at(1)..][..8].copy_from_slice(&now.div_euclid(NS).to_le_bytes());
+                memory[at(1) + 8..][..8].copy_from_slice(&now.rem_euclid(NS).to_le_bytes());
+                Ok(0)
+            }
+            SysOp::Sleep => {
+                let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
+                let (s, ns) = (word(at(2)), word(at(2) + 8));
+                if s < 0 || !(0..NS).contains(&ns) || !(0..=1).contains(&a[0]) {
+                    return Err(EINVAL);
+                }
+                let until = s.saturating_mul(NS).saturating_add(ns);
+                let now = if a[0] == 0 { self.wall } else { self.monotonic };
+                let time = if a[1] == 1 { until.saturating_sub(now).max(0) } else { until };
+                self.wall = self.wall.saturating_add(time);
+                self.monotonic = self.monotonic.saturating_add(time);
+                Ok(0)
+            }
+            SysOp::Getrandom => {
+                if !(0..8).contains(&a[2]) {
+                    return Err(EINVAL);
+                }
+                let n = at(1).min(self.transfer);
+                for i in 0..n {
+                    memory[at(0) + i] = self.random_byte();
+                }
+                Ok(n as i64)
+            }
+            SysOp::Socket => {
+                let v6 = match a[0] {
+                    2 => false,
+                    10 => true,
+                    _ => return Err(EAFNOSUPPORT),
+                };
+                // The low bits are the type; the rest are SOCK_CLOEXEC and SOCK_NONBLOCK.
+                self.add(match a[1] & 0xF {
+                    1 => Kind::Socket { v6, bound: None },
+                    2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new() },
+                    _ => return Err(EINVAL),
+                })
+            }
+            SysOp::Connect => {
+                let far = address(&memory[at(1)..][..at(2)])?;
+                let near = self.unused_address(far.is_ipv6());
+                match self.kind(a[0])? {
+                    Kind::Socket { v6, .. } if *v6 == far.is_ipv6() => {}
+                    Kind::Socket { .. } => return Err(EAFNOSUPPORT),
+                    Kind::Stream { .. } => return Err(106), // EISCONN
+                    _ => return Err(ENOTSOCK),
+                }
+                let events = self.servers.get_mut(&far).and_then(VecDeque::pop_front).ok_or(ECONNREFUSED)?;
+                let connection = self.connect(events);
+                *self.kind(a[0])? = Kind::Stream { connection, near, far };
+                Ok(0)
+            }
+            SysOp::Accept => {
+                let near = match self.kind(a[0])? {
+                    Kind::Listener { bound } => *bound,
+                    Kind::Socket { .. } | Kind::Stream { .. } => return Err(EINVAL),
+                    _ => return Err(ENOTSOCK),
+                };
+                let events = self.incoming.pop_front().ok_or(EAGAIN)?;
+                let far = self.unused_address(near.is_ipv6());
+                let connection = self.connect(events);
+                self.add(Kind::Stream { connection, near, far })
+            }
+            SysOp::Sendto => {
+                let to = address(&memory[at(4)..][..at(5)])?;
+                let bytes = &memory[at(1)..][..at(2)];
+                let Kind::Datagram { v6, .. } = self.kind(a[0])? else { return Err(ENOTSOCK) };
+                if *v6 != to.is_ipv6() {
+                    return Err(EAFNOSUPPORT);
+                }
+                let answers = self.datagrams.as_mut().map(|f| f(to, bytes)).unwrap_or_default();
+                let near = self.unused_address(to.is_ipv6());
+                let Kind::Datagram { bound, arrived, .. } = self.kind(a[0])? else { return Err(ENOTSOCK) };
+                bound.get_or_insert(near);
+                arrived.extend(answers);
+                Ok(bytes.len() as i64)
+            }
+            SysOp::Recvfrom => {
+                let Kind::Datagram { arrived, .. } = self.kind(a[0])? else { return Err(ENOTSOCK) };
+                let (from, bytes) = arrived.pop_front().ok_or(EAGAIN)?;
+                let n = bytes.len().min(at(2));
+                memory[at(1)..][..n].copy_from_slice(&bytes[..n]);
+                put_address(memory, at(4), at(5), from);
+                Ok(n as i64)
+            }
+            SysOp::Shutdown => {
+                let Kind::Stream { connection, .. } = self.kind(a[0])? else {
+                    return Err(match self.kind(a[0])? {
+                        Kind::Socket { .. } | Kind::Listener { .. } | Kind::Datagram { .. } => ENOTCONN,
+                        _ => ENOTSOCK,
+                    });
+                };
+                let c = *connection;
+                match a[1] {
+                    0 => self.connections[c].events.clear(),
+                    1 => self.connections[c].finished = true,
+                    2 => {
+                        self.connections[c].events.clear();
+                        self.connections[c].finished = true;
+                    }
+                    _ => return Err(EINVAL),
+                }
+                Ok(0)
+            }
+            SysOp::Bind => {
+                let mut to = address(&memory[at(1)..][..at(2)])?;
+                if to.port() == 0 {
+                    to.set_port(self.unused_address(false).port());
+                } else if self.open.iter().any(|k| matches!(k, Kind::Listener { bound } if *bound == to)) {
+                    return Err(EADDRINUSE);
+                }
+                match self.kind(a[0])? {
+                    Kind::Socket { v6, bound } | Kind::Datagram { v6, bound, .. } if *v6 == to.is_ipv6() && bound.is_none() => {
+                        *bound = Some(to);
+                        Ok(0)
+                    }
+                    Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } | Kind::Stream { .. } => Err(EINVAL),
+                    _ => Err(ENOTSOCK),
+                }
+            }
+            SysOp::Listen => {
+                let near = self.unused_address(false);
+                let kind = self.kind(a[0])?;
+                match kind {
+                    Kind::Socket { bound, .. } => {
+                        let bound = bound.unwrap_or(near);
+                        *kind = Kind::Listener { bound };
+                        Ok(0)
+                    }
+                    Kind::Listener { .. } => Ok(0),
+                    Kind::Stream { .. } | Kind::Datagram { .. } => Err(EINVAL),
+                    _ => Err(ENOTSOCK),
+                }
+            }
+            SysOp::Getsockname => {
+                let unbound = |v6: bool| SocketAddr::new(if v6 { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() }, 0);
+                let near = match self.kind(a[0])? {
+                    Kind::Socket { v6, bound } | Kind::Datagram { v6, bound, .. } => bound.unwrap_or(unbound(*v6)),
+                    Kind::Listener { bound } => *bound,
+                    Kind::Stream { near, .. } => *near,
+                    _ => return Err(ENOTSOCK),
+                };
+                put_address(memory, at(1), at(2), near);
+                Ok(0)
+            }
+            SysOp::Getpeername => {
+                let far = match self.kind(a[0])? {
+                    Kind::Stream { far, .. } => *far,
+                    Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } => return Err(ENOTCONN),
+                    _ => return Err(ENOTSOCK),
+                };
+                put_address(memory, at(1), at(2), far);
+                Ok(0)
+            }
+            SysOp::Setsockopt => match self.kind(a[0])? {
+                Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } | Kind::Stream { .. } => Ok(0),
+                _ => Err(ENOTSOCK),
+            },
+        }
+    }
+
+    fn random_byte(&mut self) -> u8 {
+        self.random = self.random.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (self.random ^ (self.random >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        (z ^ (z >> 27)) as u8
+    }
+
+    fn kind(&mut self, handle: i64) -> Result<&mut Kind, i64> {
+        self.handles.get(&handle).map(|i| &mut self.open[*i]).ok_or(EBADF)
+    }
+
+    fn add(&mut self, kind: Kind) -> Result<i64, i64> {
+        self.open.push(kind);
+        let open = self.open.len() - 1;
+        let handle = (0..1024).find(|h| !self.handles.contains_key(h)).ok_or(EMFILE)?;
+        self.handles.insert(handle, open);
+        Ok(handle)
+    }
+
+    /// Another handle, at least 3, for something open.
+    fn handle(&mut self, open: usize) -> Result<i64, i64> {
+        let handle = (vow_ir::FIRST_HANDLE..1024).find(|h| !self.handles.contains_key(h)).ok_or(EMFILE)?;
+        self.handles.insert(handle, open);
+        Ok(handle)
+    }
+
+    fn close(&mut self, handle: i64) -> Result<(), i64> {
+        let open = self.handles.remove(&handle).ok_or(EBADF)?;
+        if self.handles.values().all(|o| *o != open) {
+            if let Kind::Stream { connection, .. } = self.open[open] {
+                self.connections[connection].closed = true;
+            }
+            if let Kind::Listener { .. } = self.open[open] {
+                self.open[open] = Kind::Socket { v6: false, bound: None }; // its address is free again
+            }
+        }
+        Ok(())
+    }
+
+    fn connect(&mut self, events: Vec<Event>) -> usize {
+        self.connections.push(Connection { events: events.into(), ..Connection::default() });
+        self.connections.len() - 1
+    }
+
+    fn unused_address(&mut self, v6: bool) -> SocketAddr {
+        self.next_port = self.next_port.checked_add(1).unwrap_or(40_000);
+        let ip = if v6 { IpAddr::V6(Ipv6Addr::LOCALHOST) } else { IpAddr::V4(Ipv4Addr::LOCALHOST) };
+        SocketAddr::new(ip, self.next_port)
+    }
+
+    fn receive(&mut self, handle: i64, most: usize) -> Result<Vec<u8>, i64> {
+        let open = *self.handles.get(&handle).ok_or(EBADF)?;
+        let take = |bytes: &[u8], at: &mut usize| {
+            let rest = bytes.get(*at..).unwrap_or(&[]);
+            let part = rest[..rest.len().min(most)].to_vec();
+            *at += part.len();
+            part
+        };
+        match &mut self.open[open] {
+            Kind::Stdin => Ok(take(&self.stdin, &mut self.stdin_at)),
+            Kind::File { file, at, read: true, .. } => Ok(take(&self.files[*file], at)),
+            Kind::Stdout | Kind::Stderr | Kind::File { .. } => Err(EBADF),
+            Kind::Dir { .. } => Err(EISDIR),
+            Kind::Stream { connection, .. } => {
+                let events = &mut self.connections[*connection].events;
+                match events.pop_front() {
+                    None => Ok(Vec::new()),
+                    Some(Event::Error(e)) => Err(e),
+                    Some(Event::Silence) => Err(EAGAIN),
+                    Some(Event::Data(bytes)) if bytes.len() > most => {
+                        let (now, later) = bytes.split_at(most);
+                        events.push_front(Event::Data(later.to_vec()));
+                        Ok(now.to_vec())
+                    }
+                    Some(Event::Data(bytes)) => Ok(bytes),
+                }
+            }
+            Kind::Datagram { arrived, .. } => {
+                let (_, bytes) = arrived.pop_front().ok_or(EAGAIN)?;
+                Ok(bytes[..bytes.len().min(most)].to_vec())
+            }
+            Kind::Socket { .. } | Kind::Listener { .. } => Err(ENOTCONN),
+        }
+    }
+
+    fn send(&mut self, handle: i64, bytes: &[u8], output: &mut Vec<u8>) -> Result<(), i64> {
+        let open = *self.handles.get(&handle).ok_or(EBADF)?;
+        match &mut self.open[open] {
+            Kind::Stdout => output.extend_from_slice(bytes),
+            Kind::Stderr => self.stderr.extend_from_slice(bytes),
+            Kind::File { file, at, write: true, append, .. } => {
+                let file = &mut self.files[*file];
+                if *append {
+                    *at = file.len();
+                }
+                let end = at.checked_add(bytes.len()).filter(|end| *end <= 1 << 30).ok_or(27i64)?; // EFBIG
+                if !bytes.is_empty() {
+                    if file.len() < end {
+                        file.resize(end, 0);
+                    }
+                    file[*at..end].copy_from_slice(bytes);
+                    *at = end;
+                }
+            }
+            Kind::Stdin | Kind::File { .. } | Kind::Dir { .. } => return Err(EBADF),
+            Kind::Stream { connection, .. } => {
+                let c = &mut self.connections[*connection];
+                if c.finished {
+                    return Err(EPIPE);
+                }
+                c.sent.extend_from_slice(bytes);
+            }
+            Kind::Socket { .. } | Kind::Listener { .. } => return Err(EPIPE),
+            Kind::Datagram { .. } => return Err(89), // EDESTADDRREQ
+        }
+        Ok(())
+    }
+
+    /// Where a path leads: every component but the last must be a directory.
+    fn place(&self, path: &[u8]) -> Result<Place, i64> {
+        if path.is_empty() {
+            return Err(ENOENT);
+        }
+        let mut place = Place { path: b"/".to_vec(), last: Last::Root, slash: path.ends_with(b"/") };
+        for part in path.split(|b| *b == b'/').filter(|p| !p.is_empty()) {
+            match self.nodes.get(&place.path) {
+                None => return Err(ENOENT),
+                Some(Node::File(_)) => return Err(ENOTDIR),
+                Some(Node::Dir) => {}
+            }
+            match part {
+                b"." => place.last = Last::Dot,
+                b".." => {
+                    place.last = Last::DotDot;
+                    let up = place.path.iter().rposition(|b| *b == b'/').unwrap_or(0).max(1);
+                    place.path.truncate(up);
+                }
+                name => {
+                    place.last = Last::Name;
+                    if place.path != b"/" {
+                        place.path.push(b'/');
+                    }
+                    place.path.extend_from_slice(name);
+                }
+            }
+        }
+        Ok(place)
+    }
+
+    /// What is at a path.
+    fn node(&self, path: &[u8]) -> Result<Node, i64> {
+        let place = self.place(path)?;
+        match self.nodes.get(&place.path) {
+            None => Err(ENOENT),
+            Some(Node::File(_)) if place.slash => Err(ENOTDIR),
+            Some(node) => Ok(node.clone()),
+        }
+    }
+
+    /// The names of the entries of a directory and whether each is a directory.
+    fn children(&self, dir: &[u8]) -> Vec<(Vec<u8>, bool)> {
+        let prefix = if dir == b"/" { b"/".to_vec() } else { [dir, b"/"].concat() };
+        self.nodes
+            .iter()
+            .filter_map(|(path, node)| {
+                let name = path.strip_prefix(&prefix[..])?;
+                (!name.is_empty() && !name.contains(&b'/')).then(|| (name.to_vec(), matches!(node, Node::Dir)))
+            })
+            .collect()
+    }
+
+    fn open(&mut self, path: &[u8], flags: i64) -> Result<i64, i64> {
+        let flag = |bit: i64| flags & bit != 0;
+        let (create, exclusive, truncate, append, directory) = (flag(0o100), flag(0o200), flag(0o1000), flag(0o2000), flag(0o200_000));
+        let (read, write) = match flags & 3 {
+            0 => (true, false),
+            1 => (false, true),
+            2 => (true, true),
+            _ => return Err(EINVAL),
+        };
+        // Character devices a program may be given by name.
+        match path {
+            b"/dev/stdin" => return self.handles.get(&0).copied().ok_or(ENOENT).and_then(|o| self.handle(o)),
+            b"/dev/stdout" => return self.handles.get(&1).copied().ok_or(ENOENT).and_then(|o| self.handle(o)),
+            _ => {}
+        }
+        let place = self.place(path)?;
+        if create && place.slash && place.last == Last::Name {
+            return Err(EISDIR);
+        }
+        let file = match self.nodes.get(&place.path).cloned() {
+            Some(_) if create && exclusive => return Err(EEXIST),
+            Some(Node::Dir) if write || create => return Err(EISDIR),
+            Some(Node::Dir) => {
+                let mut entries = vec![(b".".to_vec(), true), (b"..".to_vec(), true)];
+                entries.extend(self.children(&place.path));
+                return self.add(Kind::Dir { entries, at: 0 });
+            }
+            Some(Node::File(_)) if directory || place.slash => return Err(ENOTDIR),
+            Some(Node::File(file)) => file,
+            None if create => {
+                self.files.push(Vec::new());
+                self.nodes.insert(place.path, Node::File(self.files.len() - 1));
+                self.files.len() - 1
+            }
+            None => return Err(ENOENT),
+        };
+        if truncate && write {
+            self.files[file].clear();
+        }
+        self.add(Kind::File { file, at: 0, read, write, append })
+    }
+
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<i64, i64> {
+        let (old, new) = (self.place(from)?, self.place(to)?);
+        if old.last != Last::Name || new.last != Last::Name {
+            return Err(EBUSY);
+        }
+        let node = self.nodes.get(&old.path).ok_or(ENOENT)?;
+        let inside = |inner: &[u8], outer: &[u8]| inner.starts_with(&[outer, b"/"].concat());
+        match (node, self.nodes.get(&new.path)) {
+            (Node::File(_), _) if old.slash || new.slash => return Err(ENOTDIR),
+            _ if inside(&new.path, &old.path) => return Err(EINVAL),
+            _ if inside(&old.path, &new.path) => return Err(ENOTEMPTY),
+            _ if old.path == new.path => return Ok(0),
+            (Node::File(_), Some(Node::Dir)) => return Err(EISDIR),
+            (Node::Dir, Some(Node::File(_))) => return Err(ENOTDIR),
+            (Node::Dir, Some(Node::Dir)) if !self.children(&new.path).is_empty() => return Err(ENOTEMPTY),
+            _ => {}
+        }
+        let (from, at) = (old.path, new.path);
+        let below = [&from[..], b"/"].concat();
+        let moved: Vec<Vec<u8>> = self.nodes.keys().filter(|p| **p == from || p.starts_with(&below)).cloned().collect();
+        for old in moved {
+            let node = self.nodes.remove(&old).ok_or(EIO)?;
+            self.nodes.insert([&at[..], &old[from.len()..]].concat(), node);
+        }
+        Ok(0)
+    }
+
+    fn stat(&self, node: &Node) -> [u8; 144] {
+        match node {
+            Node::File(i) => stat(0o100_644, self.files[*i].len() as i64, *i as u64 + 2),
+            Node::Dir => stat(0o040_755, 4096, 1),
+        }
+    }
+}
+
+/// `struct stat` of x86-64 Linux.
+fn stat(mode: u32, size: i64, inode: u64) -> [u8; 144] {
+    let mut s = [0; 144];
+    s[8..16].copy_from_slice(&inode.to_le_bytes());
+    s[16..24].copy_from_slice(&1u64.to_le_bytes());
+    s[24..28].copy_from_slice(&mode.to_le_bytes());
+    s[48..56].copy_from_slice(&size.to_le_bytes());
+    s[56..64].copy_from_slice(&4096i64.to_le_bytes());
+    s[64..72].copy_from_slice(&((size + 511) / 512).to_le_bytes());
+    for at in [72, 88, 104] {
+        s[at..at + 8].copy_from_slice(&946_684_800i64.to_le_bytes());
+    }
+    s
+}
+
+/// The bytes before the zero byte at or after `at`; the caller checked that there is one.
+fn text(memory: &[u8], at: i64) -> Vec<u8> {
+    memory[at as usize..].iter().copied().take_while(|b| *b != 0).collect()
+}
+
+/// A path without `.`, `..` and repeated `/`, from the root.
+fn normal(path: &[u8]) -> Vec<u8> {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for part in path.split(|b| *b == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return b"/".to_vec();
+    }
+    parts.iter().flat_map(|p| [b"/", *p].concat()).collect()
+}
+
+fn address(bytes: &[u8]) -> Result<SocketAddr, i64> {
+    if bytes.len() < 16 {
+        return Err(EINVAL);
+    }
+    let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+    match u16::from_le_bytes([bytes[0], bytes[1]]) {
+        2 => Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7])), port)),
+        10 if bytes.len() >= 28 => {
+            let ip: [u8; 16] = bytes[8..24].try_into().map_err(|_| EINVAL)?;
+            Ok(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), port))
+        }
+        10 => Err(EINVAL),
+        _ => Err(EAFNOSUPPORT),
+    }
+}
+
+/// Stores an address at `at`, as much as fits in the number of bytes that the four bytes at
+/// `length` say, and its whole length there.
+fn put_address(memory: &mut [u8], at: usize, length: usize, address: SocketAddr) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&(if address.is_ipv6() { 10u16 } else { 2 }).to_le_bytes());
+    bytes.extend_from_slice(&address.port().to_be_bytes());
+    match address.ip() {
+        IpAddr::V4(ip) => {
+            bytes.extend_from_slice(&ip.octets());
+            bytes.extend_from_slice(&[0; 8]);
+        }
+        IpAddr::V6(ip) => {
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(&ip.octets());
+            bytes.extend_from_slice(&[0; 4]);
+        }
+    }
+    let room = u32::from_le_bytes([memory[length], memory[length + 1], memory[length + 2], memory[length + 3]]) as usize;
+    let n = room.min(bytes.len());
+    memory[at..at + n].copy_from_slice(&bytes[..n]);
+    memory[length..length + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+}
