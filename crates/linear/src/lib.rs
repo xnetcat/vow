@@ -692,10 +692,11 @@ impl<'a> Checker<'a> {
         match b.mult {
             Mult::Ghost | Mult::Many => {
                 // A ghost variable in a runtime position is the kernel's business (E2012);
-                // it carries no ownership. But a `ref` argument must be linear or borrowed.
-                if let Use::Borrow(_) = u {
-                    let m = if b.mult == Mult::Ghost { "ghost" } else { "not linear" };
-                    self.internal(span, format!("`ref` argument `{name}` is {m}"));
+                // it carries no ownership. A variable that may be copied is a `ref` argument
+                // of a function over `T: Own` called at a type of sort `Type(0)`: reading
+                // it is always allowed.
+                if matches!(u, Use::Borrow(_)) && b.mult == Mult::Ghost {
+                    self.internal(span, format!("`ref` argument `{name}` is ghost"));
                 }
                 return;
             }

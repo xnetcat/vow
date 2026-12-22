@@ -81,7 +81,7 @@ pub mod codes {
     pub const E_TOO_MANY_INSTANCES: &str = "E3013";
     pub const E_EXTERN_SIG: &str = "E3014";
     pub const E_EXPORT_SIG: &str = "E3015";
-    pub const E_LINEAR_POLY: &str = "E3016";
+    // E3016 was a parameter `T: Own` at run time, which version 2 allows. Not to be reused.
     pub const E_INTERNAL: &str = "E3999";
 
     /// Every lowering code with a one-line description.
@@ -101,7 +101,6 @@ pub mod codes {
         (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (polymorphic recursion at run time)"),
         (E_EXTERN_SIG, "an `extern proc` whose signature the host interface does not allow (9.11)"),
         (E_EXPORT_SIG, "an `export` function whose signature or name the host interface does not allow (9.11)"),
-        (E_LINEAR_POLY, "a parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
     ];
 }
@@ -192,8 +191,12 @@ fn ir(rt: Rt) -> Ty {
 enum Def {
     /// A parameter, a field, an opaque let or an equation binder.
     Abstract,
-    /// A transparent let or a substituted type argument.
+    /// A transparent let.
     Defined(TermRef),
+    /// A type parameter with the argument substituted for it. The argument may be a type of
+    /// sort `Type(0)` although the parameter is declared `T: Own`, which the kernel
+    /// accepts for an argument but not for a `let`.
+    Argument(TermRef),
 }
 
 #[derive(Clone, Copy)]
@@ -410,16 +413,6 @@ impl Nf {
 /// A pseudo-global that `walk_globals` reports for `loop`, `continue` and `break`: they
 /// are effects, like a proc call. Not a valid identifier, so no declaration has it.
 const LOOP_MARK: &str = "<loop>";
-
-/// Whether a normal-form type is `Own` or a function type ending in `Own`: a parameter
-/// of this type ranges over linear types.
-fn is_own_kind(t: &Term) -> bool {
-    match t {
-        Term::Own { .. } => true,
-        Term::Pi { cod, .. } => is_own_kind(cod),
-        _ => false,
-    }
-}
 
 impl<'e> Lowerer<'e> {
     fn new(env: &'e Env) -> Self {
@@ -736,8 +729,9 @@ impl<'e> Lowerer<'e> {
 
     /// The normal form of `t`, a term in scope of `entries`. Only the entries `t`
     /// depends on (transitively, through their types and definitions) are given to the
-    /// kernel, renumbered: defined entries become `let`s (so they unfold) and abstract
-    /// ones become lambda binders, which are stripped from the result. The work is
+    /// kernel, renumbered: defined entries become `let`s (so they unfold), type
+    /// parameters become applied lambdas, and abstract entries become lambda binders, which
+    /// are stripped from the result. The work is
     /// proportional to what `t` depends on, not to the length of the context, and the
     /// normal forms of identical closed terms are computed once.
     fn normalize_in(&mut self, entries: &[Entry], t: &TermRef, span: Span) -> LResult<Nf> {
@@ -757,7 +751,7 @@ impl<'e> Lowerer<'e> {
             needed.push(l);
             let e = &entries[l];
             free_vars(&e.ty, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
-            if let Def::Defined(v) = &e.def {
+            if let Def::Defined(v) | Def::Argument(v) = &e.def {
                 free_vars(v, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
             }
         }
@@ -787,6 +781,10 @@ impl<'e> Lowerer<'e> {
                     body: closure,
                     span: Span::NONE,
                 }),
+                Def::Argument(v) => {
+                    let f = mk(Term::Lam { mult: Mult::Ghost, name: e.name.clone(), dom: ty, body: closure, span: Span::NONE });
+                    app(f, remap(v, l))
+                }
                 Def::Abstract => {
                     names.push(e.name.clone());
                     mk(Term::Lam { mult: Mult::Ghost, name: e.name.clone(), dom: ty, body: closure, span: Span::NONE })
@@ -891,9 +889,6 @@ impl<'e> Lowerer<'e> {
         let mut out = Vec::new();
         for p in &d.params {
             let nf = self.normalize_in(&entries, &p.ty, p.span)?;
-            if is_own_kind(&nf.term) {
-                return Err(linear_poly(&d.name, &p.name, if p.span == Span::NONE { d.span } else { p.span }));
-            }
             out.push(is_layout_type(&nf.term));
             entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
         }
@@ -953,7 +948,7 @@ impl<'e> Lowerer<'e> {
         }
         let mut base = Vec::new();
         for ((p, a), is_type) in d.params.iter().zip(args).zip(&layout) {
-            let def = if *is_type { Def::Defined(a.clone()) } else { Def::Abstract };
+            let def = if *is_type { Def::Argument(a.clone()) } else { Def::Abstract };
             base.push(Entry::new(&p.name, &p.ty, def, Slot::Erased));
         }
         let mut fields = Vec::new();
@@ -1019,9 +1014,6 @@ impl<'e> Lowerer<'e> {
         for (i, p) in f.params.iter().enumerate() {
             let pspan = if p.span == Span::NONE { f.span } else { p.span };
             let nf = self.normalize_in(&entries, &p.ty, pspan)?;
-            if is_own_kind(&nf.term) {
-                return Err(linear_poly(&f.name, &p.name, pspan));
-            }
             let layout = is_layout_type(&nf.term);
             if p.mult == Mult::Ghost && layout {
                 let Some(arg) = args.get(i) else {
@@ -1039,7 +1031,7 @@ impl<'e> Lowerer<'e> {
                 key.push('|');
                 key.push_str(&self::term::key(&a.term));
                 shown.push(pretty(&a.term, &[]));
-                entries.push(Entry::new(&p.name, &p.ty, Def::Defined(a.term), Slot::Erased));
+                entries.push(Entry::new(&p.name, &p.ty, Def::Argument(a.term), Slot::Erased));
                 kinds.push(None);
             } else {
                 let mut e = Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased);
@@ -1735,18 +1727,9 @@ fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
     }
 }
 
-fn linear_poly(owner: &str, param: &str, span: Span) -> Diag {
-    err(
-        E_LINEAR_POLY,
-        span,
-        format!("`{owner}` has a parameter `{param}` that ranges over linear types; there is no polymorphism over linear types at run time"),
-    )
-    .note("declare a version for each linear type instead (LANGUAGE.md 9.4)")
-}
-
 /// Whether a normal-form parameter type makes the parameter a type parameter.
 fn is_layout_type(t: &Term) -> bool {
-    matches!(t, Term::Type { .. } | Term::Pi { .. })
+    matches!(t, Term::Type { .. } | Term::Own { .. } | Term::Pi { .. })
 }
 
 fn mentions_global(t: &Term, name: &str) -> bool {

@@ -509,9 +509,15 @@ fn ref_let_and_ref_loop_variable_are_rejected() {
     errs(&[("a", L)], lp(vec![(R, "x", v("a"))], brk(N::Int)), &[(E_INTERNAL, "")]);
 }
 
+/// `peek(ghost T: Own, ref x: T)` called at a type whose values may be copied: any number
+/// of borrows, with other uses in the same call, also inside a function value.
 #[test]
-fn ref_argument_that_is_not_linear() {
-    errs(&[("n", M)], call("peek", vec![v("n")]), &[(E_INTERNAL, "")]);
+fn ref_argument_that_may_be_copied() {
+    ok(&[("n", M)], call("peek", vec![v("n")]));
+    ok(&[("n", M)], call("two_refs", vec![v("n"), v("n")]));
+    ok(&[("n", M), ("a", L)], call("f", vec![v("n"), call("g", vec![v("n"), v("a")])]));
+    ok(&[("n", M)], call("hof", vec![N::Lam(M, "x", Box::new(call("two_refs", vec![v("x"), v("n")]))), N::Int]));
+    errs(&[("n", G)], call("peek", vec![v("n")]), &[(E_INTERNAL, "")]);
 }
 
 #[test]

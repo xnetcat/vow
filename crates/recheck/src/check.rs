@@ -82,7 +82,11 @@ impl<'g> Checker<'g> {
     }
 
     /// The rule of 9.4: a non-ghost binder of linear type is `linear` (or `ref`, only on
-    /// a function parameter), every other non-ghost binder is `many`.
+    /// a function parameter), every other non-ghost binder is `many`. A `linear` binder may
+    /// also have a type of sort `Type(0)`: the binder `x: T` of a declaration over `T: Own`
+    /// becomes one in a normal form where `T` is replaced by such a type. Using a value
+    /// that may be copied exactly once is allowed; the opposite, `many` on a linear type,
+    /// is what would copy a linear value.
     pub fn binder_ok(&self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<()> {
         let linear = sort == Sort::Own;
         match m {
@@ -90,10 +94,21 @@ impl<'g> Checker<'g> {
             Mult::Ref if !allow_ref => err(E_REF, span, "`ref` on a binder that is not a function parameter"),
             Mult::Ref if !linear => err(E_REF, span, "a `ref` parameter must have a linear type"),
             Mult::Ref => Ok(()),
-            Mult::Linear if !linear => err(E_MULT_SORT, span, "a `linear` binder whose type is not linear"),
+            Mult::Linear if !linear && sort != Sort::Type(0) => {
+                err(E_MULT_SORT, span, "a `linear` binder whose type is not linear")
+            }
             Mult::Many if linear => err(E_MULT_SORT, span, "a binder of linear type that is not marked linear"),
             Mult::Linear | Mult::Many => Ok(()),
         }
+    }
+
+    /// Whether the values of the type `ty` may be copied: whether its weak-head normal
+    /// form is a type of a sort other than `Own`. (`ty` itself may have the sort `Own`
+    /// although it computes to such a type, as `F(i64)` does with `fn F(ghost T: Own) ->
+    /// Own = T`.)
+    fn copyable(&mut self, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
+        let w = self.m.whnf(ctx, ty)?;
+        Ok(self.check_type(ctx, &w)? != Sort::Own)
     }
 
     fn eq_ty(&self, ctx: &mut Ctx, actual: &TermRef, expected: &TermRef, span: Span) -> R<()> {
@@ -266,7 +281,22 @@ impl<'g> Checker<'g> {
             _ => {}
         }
         let ty = self.infer_here(ctx, t, mode, pos)?;
-        self.eq_ty(ctx, &ty, goal, t.span())
+        if self.m.conv(ctx, &ty, goal)? || self.type_for_own(ctx, &ty, goal)? {
+            return Ok(());
+        }
+        err(E_MISMATCH, t.span(), "type mismatch")
+    }
+
+    /// Whether a term of type `ty` may stand where `goal` is expected although the two
+    /// differ: `ty` is `Type(0)` and `goal` is `Own` (docs/v2/types.md, section 1). The
+    /// kernel accepts this only for an argument. Here it is accepted wherever a term is
+    /// checked, because elaborated declarations contain normal forms, in which such an
+    /// argument may have been substituted for a type parameter in any position. `Own` and
+    /// `Type(0)` are the same universe but for the discipline that `Own` adds, so this
+    /// can only make a binder more restricted, never less.
+    fn type_for_own(&self, ctx: &mut Ctx, ty: &TermRef, goal: &TermRef) -> R<bool> {
+        let own = matches!(&*self.m.whnf(ctx, goal)?, Term::Own { .. });
+        Ok(own && matches!(&*self.m.whnf(ctx, ty)?, Term::Type { level: 0, .. }))
     }
 
     /// A global or an application, with the proc rules of 5.1 and 5.7 and the
@@ -417,12 +447,20 @@ impl<'g> Checker<'g> {
                         vals.push(var(u32::try_from(j - 1 - l).unwrap_or(u32::MAX)));
                     }
                     let fty = self.m.rebind(&f.ty, &vals, 0)?;
+                    // A field declared linear is copyable in this instance of the data
+                    // type when a parameter `T: Own` was given a type of sort `Type(0)`.
                     let want = match f.mult {
                         Mult::Ghost => Mult::Ghost,
+                        Mult::Linear if self.copyable(ctx, &fty)? => Mult::Many,
                         Mult::Linear if borrowed => Mult::Ref,
                         m => m,
                     };
-                    if a.mults[j] != want {
+                    // Ghost code is not run, so there only ghost-ness means anything. (A
+                    // normal form in a type keeps the marks of the body it was unfolded
+                    // from, where the scrutinee may have been a borrowed variable.)
+                    let ok = a.mults[j] == want
+                        || (mode == Mode::Ghost && a.mults[j] != Mult::Ghost && want != Mult::Ghost);
+                    if !ok {
                         return err(E_MULT_SORT, a.span, format!("arm binder `{}` has the wrong multiplicity", a.binders[j]));
                     }
                     ctx.push(a.binders[j].clone(), fty, want);

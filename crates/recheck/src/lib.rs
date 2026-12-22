@@ -38,9 +38,11 @@
 //! - `auto`: the goal and hypotheses are fully normalised and translated by this crate's
 //!   own code into solver facts (LANGUAGE.md 9.9), then `vow_arith::prove` decides.
 //! - Multiplicities (9.4): every non-ghost binder (parameter, Pi, lambda, let, field,
-//!   loop variable, arm binder) is `linear` exactly when its type has sort `Own`; `ref`
-//!   only on function-declaration parameters of linear type; arm binders take the
-//!   field's multiplicity (`ref` for a linear field of a borrowed scrutinee).
+//!   loop variable, arm binder) is `linear` when its type has sort `Own`, and only then or
+//!   when that sort is `Type(0)`; `ref` only on function-declaration parameters of linear
+//!   type; arm binders take the field's multiplicity (`ref` for a linear field of a
+//!   borrowed scrutinee, `many` for a field whose type may be copied in this instance).
+//! - `Type(0)` stands for `Own` where a term is checked against `Own` (docs/v2/types.md).
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
@@ -49,8 +51,7 @@
 //! - Linear ownership (9.5): consumption, borrowing and the other ownership rules have
 //!   their own reference implementation (`vow-linear`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
-//!   them), `export` signatures (9.11), and every lowering/runtime rule (E3xxx), such as
-//!   polymorphism over linear types at run time.
+//!   them), `export` signatures (9.11), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
 //!   reported as `E2691`/`E2690`, which means *not verified*, never accepted.
 //!

@@ -526,6 +526,24 @@ impl<'g> Checker<'g> {
         }
     }
 
+    /// Checks an argument against the type `dom` of its parameter. This is the only place
+    /// where one sort is accepted for another: a parameter declared `T: Own` also takes a
+    /// type of sort `Type(0)`, whose values may be copied and so may also be used exactly
+    /// once (docs/v2/types.md, section 1). It applies to the argument itself, never inside a
+    /// function type, and to nothing else, so a type is never taken for less linear than
+    /// it is.
+    fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode) -> R<TermRef> {
+        let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. });
+        if !matches!(**dom, Val::Own) || whole {
+            return self.check(ctx, arg, dom, mode, Pos::Other);
+        }
+        let (e, ty) = self.infer(ctx, arg, mode, Pos::Other)?;
+        match *ty {
+            Val::Own | Val::Type(0) => Ok(e),
+            _ => self.mismatch(ctx, arg.span(), dom, &ty),
+        }
+    }
+
     /// A global or an application, with the proc call rules of sections 5.1 and 5.7.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let (head, args) = spine(t);
@@ -574,7 +592,7 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, _, dom, c) => {
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
-                    let ae = match self.check(ctx, arg, dom, am, Pos::Other) {
+                    let ae = match self.check_arg(ctx, arg, dom, am) {
                         Ok(ae) => ae,
                         Err(()) => {
                             match before.as_ref().map(|(f, v)| (&**f, v)) {

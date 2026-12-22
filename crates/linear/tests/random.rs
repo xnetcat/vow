@@ -217,7 +217,7 @@ impl Gen {
                 Mult::Ghost => self.ghost(),
                 Mult::Ref => {
                     let fr = self.frame;
-                    let b = self.levels(|g| g.frame == fr && (g.mult == R || (g.mult == L && g.avail)));
+                    let b = self.levels(|g| (g.frame == fr && (g.mult == R || (g.mult == L && g.avail))) || g.mult == M);
                     if b.is_empty() || self.noisy() {
                         self.value()
                     } else {
@@ -751,7 +751,9 @@ impl Reference<'_> {
                 Ev::Use { id, borrow, depth, frame } => {
                     let vi = self.info[*id];
                     match vi.mult {
-                        Mult::Ghost | Mult::Many => {
+                        // A `ref` argument may be a variable that may be copied.
+                        Mult::Many => {}
+                        Mult::Ghost => {
                             if *borrow {
                                 return false;
                             }
