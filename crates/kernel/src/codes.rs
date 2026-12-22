@@ -38,6 +38,10 @@ pub const E_AUTO_UNPROVED: &str = "E2035";
 pub const E_DECREASES: &str = "E2036";
 pub const E_DECREASES_UNPROVED: &str = "E2037";
 pub const E_GAVE_UP: &str = "E2038";
+pub const E_NOT_PLACE: &str = "E2050";
+pub const E_PROJECTION_PARTIAL: &str = "E2051";
+pub const E_FIELD_ACCESS: &str = "E2052";
+pub const E_UNKNOWN_FIELD: &str = "E2053";
 pub const E_INTERNAL: &str = "E2099";
 
 /// Every kernel code with a one-line description.
@@ -51,7 +55,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NOT_FUNCTION, "an application whose function does not have a function type"),
     (E_FIELD_UNIVERSE, "a constructor field lives in a higher universe than its data type"),
     (E_UNIVERSE_OVERFLOW, "a universe level too large to represent"),
-    (E_POSITIVITY, "a data type occurs in its own constructor other than as a whole field type applied to its parameters"),
+    (E_POSITIVITY, "a data type occurs in its own constructor other than as a whole field type applied to its parameters, or as the element type of a vec.Vec"),
     (E_TERMINATION, "a recursive fn whose recursive calls are not all structurally decreasing on one parameter"),
     (E_GHOST_AT_RUNTIME, "a ghost variable used in runtime mode"),
     (E_PROC_IN_GHOST, "a proc mentioned in ghost mode (a type, a ghost argument, a ghost let, a motive or a proof)"),
@@ -80,5 +84,9 @@ pub const ALL: &[(&str, &str)] = &[
     (E_DECREASES, "a decreases clause on a proc, or a recursive occurrence that is not a fully applied call"),
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver could not show to decrease; lists the goals and facts"),
     (E_GAVE_UP, "the kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified"),
+    (E_NOT_PLACE, "a linear part of a value (a projection such as vec.at, or a field) used at run time other than as a `ref` argument or the scrutinee of a match"),
+    (E_PROJECTION_PARTIAL, "a projection such as vec.at used at run time without all its arguments"),
+    (E_FIELD_ACCESS, "field access on a value whose type is not a data type with exactly one constructor"),
+    (E_UNKNOWN_FIELD, "field access with a name that is not a field; lists the fields"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
 ];

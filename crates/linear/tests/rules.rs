@@ -475,7 +475,7 @@ fn codes_are_unique_and_in_range() {
         assert!((2501..=2549).contains(&n), "{code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
     }
-    assert_eq!(ALL.len(), 10);
+    assert_eq!(ALL.len(), 11);
 }
 
 // ---------------------------------------------------------------- malformed input
@@ -618,7 +618,7 @@ fn deep_nested_matches() {
                 Arm { ctor: Rc::from("true"), binders: vec![], mults: vec![], body: t, span: sp() },
                 Arm { ctor: Rc::from("false"), binders: vec![], mults: vec![], body: drop0(1), span: sp() },
             ];
-            t = Rc::new(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms, span: sp() });
+            t = Rc::new(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms, borrow: false, span: sp() });
         }
         let d = vow_linear::check_decl(&fn_decl(&[("a", L), ("c", M)], t.clone()), &std_sigs());
         assert!(d.is_empty(), "{d:?}");

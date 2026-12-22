@@ -143,6 +143,8 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
 enum Head {
     Underscore,
     Local(u32),
+    /// `x.f..` where `x` is this local variable and no visible global has that name.
+    Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
     /// A global declared in a file this file cannot see.
@@ -566,7 +568,13 @@ impl<'a> Resolver<'a> {
             SPECIAL_EQ_ELIM => return Head::Special(SPECIAL_EQ_ELIM, 6),
             _ => {}
         }
-        match self.globals.lookup(path, self.vis) {
+        let found = self.globals.lookup(path, self.vis);
+        if !matches!(found, Lookup::Found(_)) {
+            if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
+                return Head::Field(i);
+            }
+        }
+        match found {
             Lookup::Found(k) => Head::Global(k),
             Lookup::Hidden => Head::Hidden,
             Lookup::Missing => Head::Unknown,
@@ -618,6 +626,7 @@ impl<'a> Resolver<'a> {
         match self.classify(path) {
             Head::Underscore => self.underscore_error(span),
             Head::Local(idx) => return Rc::new(Term::Var { idx, span }),
+            Head::Field(idx) => return self.field_access(idx, path, span),
             Head::Special(form, arity) => self.special_error(form, arity, None, span),
             Head::Global(GlobalKind::Fn { params: 0 } | GlobalKind::Proc { params: 0 }) => self.error(
                 codes::ZERO_PARAM_CALL,
@@ -634,6 +643,12 @@ impl<'a> Resolver<'a> {
             Head::Unknown => self.unknown_error(path, span),
         }
         hole(span)
+    }
+
+    /// The field access `path`, whose first name is the local variable `idx`.
+    fn field_access(&self, idx: u32, path: &str, span: Span) -> TermRef {
+        let var = Rc::new(Term::Var { idx, span });
+        path.split('.').skip(1).fold(var, |scrut, f| Rc::new(Term::Field { scrut, field: name(f), span }))
     }
 
     fn args(&mut self, args: &[Expr]) -> Vec<TermRef> {
@@ -683,6 +698,7 @@ impl<'a> Resolver<'a> {
                 self.apply(hole(span), rest, None)
             }
             Head::Local(idx) => self.apply(Rc::new(Term::Var { idx, span }), groups, None),
+            Head::Field(idx) => self.apply(self.field_access(idx, path, span), groups, None),
             Head::Special(form, arity) => {
                 let a = self.args(&g0.args);
                 let head = if a.len() != arity {
@@ -822,6 +838,10 @@ impl<'a> Resolver<'a> {
             }),
             ExprKind::Name(path) => self.name_ref(path, span),
             ExprKind::Call { callee, groups } => self.call(callee, groups),
+            ExprKind::Field { scrut, field } => {
+                let scrut = self.expr(scrut);
+                Rc::new(Term::Field { scrut, field: name(&field.name), span })
+            }
             ExprKind::Binary { ops, operands } => {
                 let mut acc = self.expr(&operands[0]);
                 for (i, (op, op_span)) in ops.iter().enumerate() {
@@ -958,6 +978,7 @@ impl<'a> Resolver<'a> {
                     eq_name: m.with_name.as_ref().map(|h| name(&h.name)),
                     motive,
                     arms,
+                    borrow: false,
                     span,
                 })
             }
@@ -988,6 +1009,7 @@ impl<'a> Resolver<'a> {
                     eq_name: with_name.as_ref().map(|h| name(&h.name)),
                     motive: None,
                     arms,
+                    borrow: false,
                     span,
                 })
             }

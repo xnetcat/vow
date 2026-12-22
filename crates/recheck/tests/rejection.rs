@@ -687,8 +687,13 @@ fn ref_on_non_linear_parameter() {
 
 #[test]
 fn ref_in_a_pi() {
-    let pi = kc::pi_m(Mult::Ref, "s", x("Str"), x("i64"));
-    direct("", kc::axiom("a", pi), "E2625", Kernel::Rejects);
+    // Allowed on a parameter of linear type (docs/v2/types.md, section 6), like in a
+    // declaration.
+    let pi = |ty: &str| kc::axiom("a", kc::pi_m(Mult::Ref, "s", x(ty), x("i64")));
+    direct("", pi("i64"), "E2625", Kernel::Rejects);
+    let mut s = setup("", "");
+    s.rc.add(&pi("Str")).unwrap_or_else(|e| panic!("{e:?}"));
+    s.env.check_decl(&pi("Str")).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]
@@ -703,14 +708,13 @@ fn linear_parameter_marked_many() {
 }
 
 #[test]
-fn non_linear_parameter_marked_linear() {
-    let tgt = "fn d(a: i64) -> i64 { a }";
-    let f = |d: &Decl| {
-        let mut f = fn_decl(d);
-        f.params[0].mult = Mult::Linear;
-        Decl::Fn(f)
-    };
-    mutant("", tgt, f, "E2618", Kernel::Recomputes);
+fn non_linear_parameter_marked_linear_is_harmless() {
+    // A value that may be copied may also be used exactly once, and the types of generic
+    // functions contain such binders in their instances (docs/v2/types.md, section 1).
+    let mut s = setup("", "fn d(a: i64) -> i64 { a }");
+    let mut f = fn_decl(&s.target[0]);
+    f.params[0].mult = Mult::Linear;
+    s.rc.add(&Decl::Fn(f)).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]

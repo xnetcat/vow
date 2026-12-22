@@ -1,0 +1,232 @@
+//! Places and field access (docs/v2/types.md, sections 4 and 5).
+//!
+//! A place is a term that names a part of a value that something else owns: a variable, a
+//! projection such as `vec.at(T, v, i, ..)` of a place, or a field of a place. At run time
+//! a linear value may be reached through a projection or a field only in place position,
+//! that is as a `ref` argument or as what is matched on or projected from.
+
+use vow_core::builtins::PROJECTIONS;
+use vow_core::{Arm, DataDecl, Decl, Diag, FnKind, Link, Motive, Mult, Name, Span, Term, TermRef};
+
+use crate::check::{Checker, Ctx, Mode, Pos, R};
+use crate::codes::*;
+use crate::globals::{data_decl, Kind};
+use crate::pretty::FIELD_MOTIVE;
+use crate::term_util::{has_var, map_free, map_vars, mk, spine, var};
+use crate::value::{is_hole, Head, Val, V};
+
+/// The largest type, in term nodes, the kernel writes for a field access. The type of a
+/// field may mention earlier fields, whose types mention earlier ones in turn.
+const FIELD_TYPE_LIMIT: u64 = 20_000;
+
+/// A data type applied to all its parameters: its name, declaration and arguments.
+pub(crate) type DataTy<'a> = (&'a Name, &'a DataDecl, &'a [V]);
+
+impl<'g> Checker<'g> {
+    /// Whether `name` is a builtin function whose result is part of its `ref` argument, and
+    /// if so its number of parameters. The name alone does not say so: a program that does
+    /// not import the module may declare the name itself.
+    pub(crate) fn projection(&self, name: &str) -> Option<usize> {
+        if !PROJECTIONS.contains(&name) {
+            return None;
+        }
+        match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Extern(e) if e.link == Link::Builtin && e.kind == FnKind::Total => Some(e.params.len()),
+            _ => None,
+        }
+    }
+
+    /// Whether the elaborated term `t` is a place other than an owned variable, so that a
+    /// match on it borrows: a borrowed variable, a projection, or a field of such a place.
+    pub(crate) fn borrows(&self, ctx: &Ctx, t: &Term) -> bool {
+        match t {
+            Term::Var { idx, .. } => ctx.depth().checked_sub(*idx as usize + 1).is_some_and(|l| ctx.mults[l] == Mult::Ref),
+            Term::App { .. } => {
+                matches!(spine(t).0, Term::Global { name, .. } if self.projection(name).is_some())
+            }
+            Term::Match { borrow: true, eq_name: None, arms, .. } => match arms.as_slice() {
+                [a] => matches!(&*a.body, Term::Var { idx, .. } if (*idx as usize) < a.binders.len()),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The rule for a projection used at run time: it is a call with all arguments, and
+    /// when its type `ty` is linear it stands in place position.
+    pub(crate) fn projection_ok(&mut self, ctx: &Ctx, head: &Term, nargs: usize, ty: &V, span: Span, pos: Pos) -> R<()> {
+        let Term::Global { name, .. } = head else { return Ok(()) };
+        let Some(arity) = self.projection(name) else { return Ok(()) };
+        if nargs != arity {
+            return self.err(
+                E_PROJECTION_PARTIAL,
+                span,
+                format!("`{name}` refers to a part of its argument, so at run time it must be a call with all {arity} arguments"),
+            );
+        }
+        if pos != Pos::Place && self.is_linear(ctx, ty) {
+            let d = Diag::new(E_NOT_PLACE, span, format!("the result of `{name}` still belongs to the value it is part of"))
+                .note(format!("its type is linear: {}", self.show(ctx, ty)))
+                .note("hint: pass it as a `ref` argument or `match` on it; to own it, take it out of the container");
+            self.diags.push(d);
+            return Err(());
+        }
+        Ok(())
+    }
+
+    /// The data type `ty` is, if it is one applied to all its parameters.
+    pub(crate) fn data_type<'a>(&self, ty: &'a V) -> Option<DataTy<'a>>
+    where
+        'g: 'a,
+    {
+        let Val::Neu(Head::Global(n), sp) = &**ty else { return None };
+        let g = self.ev.g.get(n)?;
+        match (&g.kind, data_decl(g)) {
+            (Kind::Data { params }, Some(d)) if sp.len() == *params => Some((n, d, sp)),
+            _ => None,
+        }
+    }
+
+    /// `x.f`: elaborated to a match with one arm that returns the field. The match is built
+    /// with its motive and then checked like one from the source, so nothing about it is
+    /// believed.
+    pub(crate) fn field(&mut self, ctx: &mut Ctx, scrut: &Term, field: &Name, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let Some((dname, decl, _)) = self.data_type(&sty) else {
+            if is_hole(&sty) {
+                return Err(());
+            }
+            let d = Diag::new(E_FIELD_ACCESS, span, format!("`.{field}` needs a value of a data type"))
+                .note(format!("actual: {}", self.show(ctx, &sty)));
+            self.diags.push(d);
+            return Err(());
+        };
+        let [ctor] = decl.ctors.as_slice() else {
+            let names: Vec<&str> = decl.ctors.iter().map(|c| &*c.name).collect();
+            let d = Diag::new(
+                E_FIELD_ACCESS,
+                span,
+                format!("`.{field}` needs a type with one constructor, and `{dname}` has {}", names.len()),
+            )
+            .note(format!("constructors: {}", names.join(", ")))
+            .note("hint: `match` on the value and handle every constructor");
+            self.diags.push(d);
+            return Err(());
+        };
+        let Some(i) = ctor.fields.iter().position(|f| f.name == *field) else {
+            let names: Vec<&str> = ctor.fields.iter().map(|f| &*f.name).collect();
+            let list = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            let d = Diag::new(E_UNKNOWN_FIELD, span, format!("`{dname}` has no field `{field}`")).note(format!("fields: {list}"));
+            self.diags.push(d);
+            return Err(());
+        };
+        if mode == Mode::Runtime && ctor.fields[i].mult == Mult::Ghost {
+            return self.err(
+                E_GHOST_AT_RUNTIME,
+                span,
+                format!("field `{field}` of `{dname}` is ghost: it exists only in types and proofs"),
+            );
+        }
+        let owned = matches!(&*se, Term::Var { idx, .. }
+            if ctx.depth().checked_sub(*idx as usize + 1).is_some_and(|l| ctx.mults[l] == Mult::Linear));
+        let borrow = owned || self.borrows(ctx, &se);
+        let sterm = self.quote(ctx, &sty, span)?;
+        let args: Vec<TermRef> = spine(&sterm).1.into_iter().map(|(a, _)| a.clone()).collect();
+        let mut b = Builder { ctor_name: ctor.name.clone(), decl, args, types: Vec::new(), size: 0, span };
+        let Some(ty) = b.field_type(i) else {
+            return self.err(E_TOO_LARGE, span, format!("the type of `.{field}` is too large for the kernel to write out"));
+        };
+        let arm = b.arm(i);
+        let motive = Motive { name: FIELD_MOTIVE.into(), body: ty };
+        let (e, rty) = self.match_on(ctx, (scrut, se, sty), &None, &Some(motive), &[arm], borrow, span, None, mode, Pos::Other)?;
+        if mode == Mode::Runtime && pos != Pos::Place && borrow && self.is_linear(ctx, &rty) {
+            let d = Diag::new(E_NOT_PLACE, span, format!("field `{field}` still belongs to the value it is part of"))
+                .note(format!("its type is linear: {}", self.show(ctx, &rty)))
+                .note("hint: pass it as a `ref` argument or `match` on it; to own it, take the value apart with `match`");
+            self.diags.push(d);
+            return Err(());
+        }
+        Ok((e, rty))
+    }
+}
+
+/// Builds the types of the fields of one value in terms of that value.
+struct Builder<'a> {
+    ctor_name: Name,
+    decl: &'a DataDecl,
+    /// The arguments of the data type, in the context outside the match.
+    args: Vec<TermRef>,
+    /// `field_type(j)` for the fields already done, by index.
+    types: Vec<(usize, TermRef)>,
+    /// The nodes written so far, as a tree.
+    size: u64,
+    span: Span,
+}
+
+impl Builder<'_> {
+    fn fields(&self) -> &[vow_core::Param] {
+        self.decl.ctors.first().map_or(&[], |c| &c.fields)
+    }
+
+    /// The arm that returns field `i`.
+    fn arm(&self, i: usize) -> Arm {
+        let fs = self.fields();
+        let idx = u32::try_from(fs.len() - 1 - i).unwrap_or(u32::MAX);
+        Arm {
+            ctor: self.ctor_name.clone(),
+            binders: fs.iter().map(|f| f.name.clone()).collect(),
+            mults: Vec::new(),
+            body: mk(Term::Var { idx, span: self.span }),
+            span: self.span,
+        }
+    }
+
+    /// The type of field `i` of the value bound by the innermost variable: the declared
+    /// type with the parameters replaced by the arguments and each earlier field `j` by
+    /// the access of `j`. `None` when it is too large.
+    fn field_type(&mut self, i: usize) -> Option<TermRef> {
+        if let Some((_, t)) = self.types.iter().find(|(j, _)| *j == i) {
+            return Some(t.clone());
+        }
+        let declared = self.fields().get(i)?.ty.clone();
+        let mut access: Vec<Option<TermRef>> = Vec::with_capacity(i);
+        for j in 0..i {
+            let used = has_var(&declared, u32::try_from(i - 1 - j).ok()?);
+            access.push(if used { Some(self.access(j)?) } else { None });
+        }
+        let np = self.args.len();
+        let args = &self.args;
+        let t = map_vars(&declared, 0, &|r, k, _| {
+            let r = r as usize;
+            // Under the bound value and `k` binders of the type.
+            if r < i {
+                access[i - 1 - r].as_ref().map_or_else(|| var(u32::MAX), |a| map_free(a, 0, &|x| x.saturating_add(k)))
+            } else {
+                let p = (np + i).checked_sub(r + 1).filter(|p| *p < np);
+                p.map_or_else(|| var(u32::MAX), |p| map_free(&args[p], 0, &|x| x.saturating_add(k).saturating_add(1)))
+            }
+        });
+        self.size = self.size.saturating_add(crate::term_util::tree_size(&t, FIELD_TYPE_LIMIT));
+        if self.size > FIELD_TYPE_LIMIT {
+            return None;
+        }
+        self.types.push((i, t.clone()));
+        Some(t)
+    }
+
+    /// The access of field `j` of the value bound by the innermost variable.
+    fn access(&mut self, j: usize) -> Option<TermRef> {
+        let ty = self.field_type(j)?;
+        // The motive binds the value again, so the outer one is skipped.
+        let body = map_free(&ty, 1, &|x| x.saturating_add(1));
+        Some(mk(Term::Match {
+            scrut: var(0),
+            scrut_ty: None,
+            eq_name: None,
+            motive: Some(Motive { name: FIELD_MOTIVE.into(), body }),
+            arms: vec![self.arm(j)],
+            borrow: false,
+            span: self.span,
+        }))
+    }
+}

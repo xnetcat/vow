@@ -111,6 +111,7 @@
 //!   the address [`EMPTY_STR`], which `Str.drop` does not free.
 //! - `Bytes(n)`: a string block of length `n`, so that `Bytes.to_str` and `Str.to_bytes`
 //!   change nothing at run time.
+//! - `vec.Vec(T)`: a pointer to a block `[len][cap][elements...]`; see the module `vec`.
 //! - A recursive field of a linear data type: a pointer to a block holding one flattened
 //!   value of the type.
 //!
@@ -119,6 +120,8 @@
 //! them), so filling packed bytes a word at a time stays inside the block ([`round_up8`]).
 //! Strings are copied and compared by words, too. What lies after the last byte is
 //! unspecified: it may be copied, but no result depends on it.
+
+mod vec;
 
 use std::collections::HashMap;
 

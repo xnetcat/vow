@@ -128,3 +128,23 @@ proc main() -> i64 { f(i64, 3, 1) }
         vow_lower::codes::E_OPEN_TYPE_ARG,
     );
 }
+
+#[test]
+fn a_linear_binder_of_a_generic_function_may_have_an_erased_type() {
+    let src = r#"
+type Box(T: Own) : Own { box(x: T) }
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) }
+fn wrap(ghost T: Own, x: T) -> Box(T) { Box.box(T, x) }
+fn id(ghost T: Own, x: T) -> T { x }
+fn keep(ghost T: Own, x: T) -> T { let y = id(T, x); y }
+proc swap(ghost A: Own, ghost B: Own, p: Pair(A, B)) -> Pair(B, A) { match p { pair(a, b) => Pair.pair(B, A, b, keep(A, a)) } }
+proc main() -> i64 {
+  match wrap(Eq(i64, 2, 2), refl(i64, 2)) {
+    box(h) => match swap(Eq(i64, 2, 2), Str, Pair.pair(Eq(i64, 2, 2), Str, h, "s\n")) {
+      pair(s, h) => { io.print_str(s); Str.drop(s); 0 }
+    }
+  }
+}
+"#;
+    assert_eq!(run_all(src), ("s\n".into(), 0));
+}

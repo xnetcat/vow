@@ -114,6 +114,12 @@ pub enum ExprKind {
         then_: Box<Expr>,
         else_: Box<Expr>,
     },
+    /// `scrut.field` where `scrut` is not a name: `x.field` is a `Name` until names are
+    /// resolved.
+    Field {
+        scrut: Box<Expr>,
+        field: Ident,
+    },
 }
 
 #[derive(Clone, Debug)]

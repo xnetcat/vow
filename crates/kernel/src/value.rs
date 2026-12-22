@@ -78,6 +78,7 @@ pub(crate) struct Stuck {
     pub motive_name: Name,
     pub motive: Clo,
     pub arms: Vec<StuckArm>,
+    pub borrow: bool,
 }
 
 pub(crate) struct StuckArm {
@@ -275,7 +276,7 @@ impl<'g> Ev<'g> {
                 ];
                 Rc::new(Val::Neu(Head::Elim(Rc::new(parts)), Vec::new()))
             }
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => {
                 let s = self.eval(env, scrut);
                 if let Some(v) = self.reduce_match(env, &s, eq_name.is_some(), arms) {
                     return v;
@@ -285,6 +286,7 @@ impl<'g> Ev<'g> {
                     return vbad();
                 };
                 let stuck = Stuck {
+                    borrow: *borrow,
                     scrut: s,
                     scrut_ty: self.eval(env, st),
                     eq_name: eq_name.clone(),
@@ -307,7 +309,7 @@ impl<'g> Ev<'g> {
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
-            Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } => vbad(),
+            Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } | Term::Field { .. } => vbad(),
         }
     }
 
@@ -515,6 +517,7 @@ impl<'g> Ev<'g> {
                         body: self.q(d + 1, &self.inst(&m.motive, vvar(d)))?,
                     }),
                     arms,
+                    borrow: m.borrow,
                     span: Span::NONE,
                 })
             }
@@ -569,11 +572,13 @@ impl<'g> Ev<'g> {
             (Val::Int(i), Val::Int(j)) => i == j,
             (Val::Own, Val::Own) => true,
             (Val::Str(x), Val::Str(y)) => x == y,
-            // Only ghost-ness is compared: the multiplicity of a non-ghost binder is
-            // determined by its type (`Linear` exactly when the domain is linear), and the
-            // domains are compared next. `Ref` never occurs in a function type.
+            // Whether the function takes its argument as ghost, borrowed or owned is part of
+            // its type. `Many` and `Linear` are not told apart: which of the two a binder is
+            // follows from its type, and the domains are compared next.
             (Val::Pi(m1, _, a1, c1), Val::Pi(m2, _, a2, c2)) => {
-                (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost) && self.conv_in(d, a1, a2) && self.conv_clo(d, c1, c2)
+                (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost)
+                    && (*m1 == Mult::Ref) == (*m2 == Mult::Ref)
+                    && self.conv_in(d, a1, a2) && self.conv_clo(d, c1, c2)
             }
             (Val::Eq(a1, x1, y1), Val::Eq(a2, x2, y2)) => {
                 self.conv_in(d, a1, a2) && self.conv_in(d, x1, x2) && self.conv_in(d, y1, y2)

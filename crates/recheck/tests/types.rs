@@ -12,13 +12,24 @@ use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
+/// Imports a module of the library; the harness takes it off the front of a source.
+const IMPORT_VEC: &str = "import \"std/vec.vow\";\n";
+
 /// Std and `src`: the elaborated declarations of `src`, both checkers loaded with
 /// everything before them, or the first diagnostic of the kernel.
 fn elaborate(src: &str) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, String)> {
     let mut g = Globals::with_builtins();
     let mut env = Env::new();
     let mut rc = Rechecker::new();
-    for (i, (s, b)) in std_sources().iter().enumerate() {
+    let mut files = std_sources();
+    let src = match src.strip_prefix(IMPORT_VEC) {
+        Some(rest) => {
+            files.push((std::fs::read_to_string(common::repo().join("std/vec.vow")).expect("std/vec.vow"), true));
+            rest
+        }
+        None => src,
+    };
+    for (i, (s, b)) in files.iter().enumerate() {
         for d in parse_file(&mut g, i as u32, s, &ParseOptions { allow_builtin: *b, visible: None }).expect("std parses") {
             let e = env.check_decl(&d).unwrap_or_else(|e| panic!("std: {e:?}"));
             rc.add(&e).unwrap_or_else(|e| panic!("std: {e:?}"));
@@ -215,4 +226,429 @@ fn the_second_checker_computes_multiplicities_itself() {
         let Term::App { arg, .. } = b else { panic!() };
         *arg = Rc::new(Term::Type { level: 0, span: Span::NONE });
     });
+}
+
+// ----- 3. Vectors -----
+
+/// Vectors of strings and of records, and functions to use on them.
+const PEOPLE: &str = "import \"std/vec.vow\";
+type P : Own { p(name: Str, age: i64) }
+type Box(T: Own) : Own { box(x: T) }
+fn drop_p(x: P) -> Unit { match x { p(name, age) => Str.drop(name) } }
+fn len2(ref a: Str, ref b: Str) -> i64 { Str.len(a) + Str.len(b) }
+fn both_of(ref a: Str, v: vec.Vec(Str)) -> vec.Vec(Str) { v }
+fn end(v: vec.Vec(Str), ghost h: Eq(i64, vec.len(Str, v), 0)) -> Unit { vec.free(Str, v, h) }
+";
+
+#[test]
+fn laws_of_vectors_prove_facts() {
+    let good = [
+        "fn one(ghost T: Own, ghost x: T) -> Eq(i64, vec.len(T, vec.push(T, vec.new(T), x)), 1) {
+           ghost let a = vec.len_new(T);
+           ghost let b = vec.len_push(T, vec.new(T), x, auto);
+           auto }",
+        // A string pushed is the last element.
+        "fn last(ghost v: vec.Vec(Str), ghost s: Str, ghost lo: Eq(Bool, 0 <= vec.len(Str, v), true),
+                 ghost hi: Eq(Bool, vec.len(Str, v) < vec.len(Str, vec.push(Str, v, s)), true))
+           -> Eq(Str, vec.at(Str, vec.push(Str, v, s), vec.len(Str, v), lo, hi), s) { vec.at_push_last(Str, v, s, lo, hi) }",
+        "fn give(ghost T: Own, v: vec.Vec(T), x: T, ghost room: Eq(Bool, vec.len(T, v) < 100, true)) -> Box(vec.Vec(T)) {
+           ghost let a = vec.len_push(T, v, x, auto);
+           ghost let b: Eq(Bool, vec.len(T, vec.push(T, v, x)) <= 100, true) = auto;
+           Box.box(vec.Vec(T), vec.push(T, v, x)) }",
+    ];
+    for g in good {
+        both(&format!("{PEOPLE}{g}"));
+    }
+}
+
+#[test]
+fn a_vector_of_linear_values_is_not_dropped() {
+    for (src, code) in [
+        ("fn f(v: vec.Vec(Str)) -> Unit { vec.free(Str, v, auto) }", "E2035"),
+        ("fn f(v: vec.Vec(Str)) -> Unit { vec.drop(Str, v) }", "E2002"),
+        ("fn f(ghost T: Own, v: vec.Vec(T)) -> Unit { vec.drop(T, v) }", "E2002"),
+        ("fn f(v: vec.Vec(Str)) -> Unit { Unit.unit }", "E2503"),
+        ("fn f(v: vec.Vec(i64)) -> i64 { 0 }", "E2503"),
+        (
+            "fn f(v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> vec.Vec(Str) { vec.set(Str, v, 0, \"\", auto, h) }",
+            "E2002",
+        ),
+        // The element taken out must be used.
+        (
+            "fn f(v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> vec.Vec(Str) {
+               match vec.pop(Str, v, h) { taken(rest, x) => rest } }",
+            "E2503",
+        ),
+        // An index out of range, and one that only looks in range.
+        ("fn f(ref v: vec.Vec(i64)) -> i64 { vec.at(i64, v, 0, auto, auto) }", "E2035"),
+        ("fn f(ref v: vec.Vec(i64), i: i64, ghost h: Eq(Bool, i < vec.len(i64, v), true)) -> i64 { vec.at(i64, v, i, auto, h) }", "E2035"),
+        // A vector is linear, so it cannot be part of a copyable type.
+        ("type D { d(v: vec.Vec(i64)) }", "E2028"),
+    ] {
+        rejects(&format!("{PEOPLE}{src}"), code);
+    }
+}
+
+#[test]
+fn a_type_may_contain_vectors_of_itself() {
+    for src in [
+        "type Tree : Own { node(value: i64, kids: vec.Vec(Tree)) }",
+        "type Tree(T: Own) : Own { leaf(x: T), node(kids: vec.Vec(Tree(T))) }",
+        "type Deep : Own { deep(grid: vec.Vec(vec.Vec(Deep)), up: vec.Vec(Deep)) }",
+        "type Mix : Own { stop, mix(next: Mix, all: vec.Vec(Mix), ghost n: i64) }",
+        "type G : Own { g(ghost all: vec.Vec(G)) }",
+    ] {
+        both(&format!("{PEOPLE}{src}"));
+    }
+}
+
+/// Positivity through a type parameter is decided for the builtin vector only.
+#[test]
+fn negative_occurrences_through_vectors_are_rejected() {
+    for src in [
+        "type D : Own { d(f: vec.Vec(D) -> i64) }",
+        "type D : Own { d(ghost f: vec.Vec(D) -> i64) }",
+        "type D : Own { d(ghost f: i64 -> vec.Vec(D)) }",
+        "type D : Own { d(v: vec.Vec(Box(D))) }",
+        "type D : Own { d(v: Box(vec.Vec(D))) }",
+        "type D : Own { d(v: vec.Vec(vec.Vec(D) -> i64)) }",
+        "type D(T: Own) : Own { d(v: vec.Vec(D(Box(T)))) }",
+        "type D(T: Own) : Own { d(v: vec.Vec(D(vec.Vec(T)))) }",
+        "type D : Own { d(ghost v: vec.Vec(Str), ghost h: Eq(vec.Vec(D), vec.new(D), vec.new(D))) }",
+    ] {
+        rejects(&format!("{PEOPLE}{src}"), "E2010");
+    }
+    // Without the import the name means what the program declares: here with its parameter
+    // to the left of an arrow, or nothing at all.
+    for vec in [
+        "type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n",
+        "type vec.Vec(T: Own) : Own { mk(x: T) }\n",
+        "axiom vec.Vec: (T: Own) -> Own;\n",
+        "fn vec.Vec(T: Own) -> Own { T }\n",
+    ] {
+        for d in ["type D : Own { d(v: vec.Vec(D)) }", "type D : Own { d(v: vec.Vec(vec.Vec(D))) }"] {
+            rejects(&format!("{vec}{d}"), "E2010");
+        }
+    }
+}
+
+/// The second checker decides positivity itself: declarations the kernel never made.
+#[test]
+fn the_second_checker_rejects_negative_occurrences_itself() {
+    for (vec, d) in [
+        (IMPORT_VEC, "type D : Own { d(f: vec.Vec(D) -> i64) }"),
+        (IMPORT_VEC, "type D : Own { d(ghost f: i64 -> vec.Vec(D)) }"),
+        (IMPORT_VEC, "type B(T: Own) : Own { b(x: T) } type D : Own { d(v: vec.Vec(B(D))) }"),
+        (IMPORT_VEC, "type B(T: Own) : Own { b(x: T) } type D(T: Own) : Own { d(v: vec.Vec(D(B(T)))) }"),
+        ("type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n", "type D : Own { d(v: vec.Vec(D)) }"),
+        ("axiom vec.Vec: (T: Own) -> Own;\n", "type D : Own { d(v: vec.Vec(D)) }"),
+    ] {
+        let (_, _, mut rc) = elaborate(vec).unwrap_or_else(|(_, d)| panic!("{d}"));
+        let mut g = Globals::with_builtins();
+        let mut sources = std_sources();
+        if vec == IMPORT_VEC {
+            sources.push((std::fs::read_to_string(common::repo().join("std/vec.vow")).unwrap(), true));
+        } else {
+            sources.push((vec.to_string(), false));
+        }
+        for (i, (s, b)) in sources.iter().enumerate() {
+            parse_file(&mut g, i as u32, s, &ParseOptions { allow_builtin: *b, visible: None }).unwrap();
+        }
+        if vec != IMPORT_VEC {
+            for d in elaborate(vec).ok().unwrap().0 {
+                rc.add(&d).unwrap();
+            }
+        }
+        let decls = parse_file(&mut g, 9, d, &ParseOptions { allow_builtin: false, visible: None }).unwrap();
+        // All that the kernel fills in here is that the fields are linear.
+        let mut decls: Vec<Decl> = decls.into_iter().collect();
+        for d in &mut decls {
+            let Decl::Data(d) = d else { panic!() };
+            for f in d.ctors.iter_mut().flat_map(|c| &mut c.fields).filter(|f| f.mult == Mult::Many) {
+                f.mult = Mult::Linear;
+            }
+        }
+        let (last, before) = decls.split_last().unwrap();
+        for b in before {
+            rc.add(b).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        }
+        let e = rc.add(last).expect_err(d);
+        assert_eq!(e[0].code, "E2610", "{vec}{d}: {e:?}");
+    }
+}
+
+// ----- 4. Places -----
+
+/// The parameters of a function that gets a vector of strings with an element, and one of
+/// records with an element.
+const LENT: &str = "ref v: vec.Vec(Str), ref ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(Str, v), true), ghost k: Eq(Bool, 0 < vec.len(P, ps), true)";
+/// Element 0 of each.
+const V0: &str = "vec.at(Str, v, 0, auto, h)";
+const P0: &str = "vec.at(P, ps, 0, auto, k)";
+
+#[test]
+fn places_can_be_lent_matched_on_and_read() {
+    for body in [
+        format!("i64 {{ Str.len({V0}) }}"),
+        format!("i64 {{ len2({V0}, {V0}) }}"),
+        format!("i64 {{ len2({P0}.name, {V0}) }}"),
+        format!("i64 {{ let a = {P0}.age; a + {P0}.age }}"),
+        format!("i64 {{ match {P0} {{ p(name, age) => Str.len(name) + age }} }}"),
+        format!("i64 {{ match {P0} {{ p(name, age) => len2(name, {V0}) }} }}"),
+        // An index that is itself read from a place.
+        format!("i64 {{ let i = {P0}.age; if 0 <= i with a {{ if i < vec.len(Str, v) with b {{ Str.len(vec.at(Str, v, i, a, b)) }} else {{ 0 }} }} else {{ 0 }} }}"),
+        // In ghost code a projection is a function like any other.
+        format!("i64 {{ ghost let s = {V0}; ghost let t = fn(ghost i: i64) => {V0}; ghost let g = vec.at(Str, v, 0); 1 }}"),
+        format!("i64 {{ ghost let e: Eq(Str, {P0}.name, match {P0} {{ p(name, age) => name }}) = refl(Str, {P0}.name); 1 }}"),
+    ] {
+        both(&format!("{PEOPLE}fn f({LENT}) -> {body}"));
+    }
+    // An owned vector, lent for some calls and then consumed.
+    both(&format!(
+        "{PEOPLE}fn f(v: vec.Vec(Str), ref ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(Str, v), true), ghost k: Eq(Bool, 0 < vec.len(P, ps), true)) -> vec.Taken(Str) {{
+           let n = match {P0} {{ p(name, age) => len2(name, {V0}) }};
+           vec.swap(Str, v, 0, \"new\", auto, h) }}"
+    ));
+}
+
+#[test]
+fn a_part_is_never_a_value() {
+    let v0 = V0;
+    for (body, code) in [
+        // Bound, returned, stored, passed on.
+        (format!("Unit {{ let s = {v0}; Str.drop(s) }}"), "E2050"),
+        (format!("Str {{ {v0} }}"), "E2050"),
+        (format!("Box(Str) {{ Box.box(Str, {v0}) }}"), "E2050"),
+        (format!("Unit {{ Str.drop({v0}) }}"), "E2050"),
+        (format!("vec.Vec(Str) {{ vec.push(Str, vec.new(Str), {v0}) }}"), "E2050"),
+        (format!("Str {{ if 1 < 2 {{ {v0} }} else {{ \"\" }} }}"), "E2050"),
+        (format!("Unit {{ {v0}; Unit.unit }}"), "E2050"),
+        (format!("Str {{ Eq.elim(Own, Str, Str, fn(X: Own, e: Eq(Own, Str, X)) => X, refl(Own, Str), {v0}) }}"), "E2050"),
+        ("i64 { Str.len({ let i = 0; vec.at(Str, v, i, auto, h) }) }".to_string(), "E2506"),
+        // The same for a field.
+        (format!("Str {{ {P0}.name }}"), "E2050"),
+        (format!("Unit {{ let s = {P0}.name; Str.drop(s) }}"), "E2050"),
+        (format!("Unit {{ let s = {P0}; drop_p(s) }}"), "E2050"),
+        // Through the match that a field is short for.
+        (format!("Str {{ match {P0} {{ p(name, age) => name }} }}"), "E2505"),
+        (format!("Unit {{ match {P0} {{ p(name, age) => Str.drop(name) }} }}"), "E2505"),
+        (format!("Box(Str) {{ match {P0} {{ p(name, age) => Box.box(Str, name) }} }}"), "E2505"),
+        // A function value cannot hold one.
+        ("i64 { let g = vec.at(Str, v); 0 }".to_string(), "E2051"),
+        ("i64 { let g = vec.at(Str); 0 }".to_string(), "E2051"),
+        ("i64 { let g = vec.at; 0 }".to_string(), "E2051"),
+        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2051"),
+        (format!("i64 {{ let g = fn(i: i64) => Str.len({v0}); 0 }}"), "E2509"),
+        (format!("i64 {{ let g = fn(i: i64) => {P0}.age; 0 }}"), "E2509"),
+        // A place needs a variable that lives long enough.
+        ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
+        ("i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(), "E2506"),
+        ("i64 { Str.len(\"a\") }".to_string(), "E2506"),
+    ] {
+        rejects(&format!("{PEOPLE}fn f({LENT}) -> {body}"), code);
+    }
+    for (src, code) in [
+        // The type of the elements is a parameter, or computes to a linear type.
+        ("fn f(ghost T: Own, ref v: vec.Vec(T), ghost h: Eq(Bool, 0 < vec.len(T, v), true)) -> T { vec.at(T, v, 0, auto, h) }", "E2050"),
+        ("fn Id(T: Own) -> Own { T } fn f(ref v: vec.Vec(Id(Str)), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Unit { let s = vec.at(Id(Str), v, 0, auto, h); Str.drop(s) }", "E2050"),
+        // In a loop: its start value, its result.
+        ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (s: Str = vec.at(Str, v, 0, auto, h)) -> Str { break(s) } }", "E2050"),
+        ("proc f(ref v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true)) -> Str { loop (i: i64 = 0) -> Str { break(vec.at(Str, v, 0, auto, h)) } }", "E2050"),
+    ] {
+        rejects(&format!("{PEOPLE}{src}"), code);
+    }
+}
+
+#[test]
+fn no_use_after_free_through_a_place() {
+    const OWN: &str = "v: vec.Vec(Str), ghost h: Eq(Bool, 0 < vec.len(Str, v), true), ghost e: Eq(i64, vec.len(Str, v), 0)";
+    let v0 = V0;
+    for (src, code) in [
+        // The vector is consumed by the call that borrows its element, on either side of it.
+        (format!("fn f({OWN}) -> vec.Vec(Str) {{ both_of({v0}, v) }}"), "E2507"),
+        (format!("fn g(v: vec.Vec(Str), ref a: Str) -> vec.Vec(Str) {{ v }} fn f({OWN}) -> vec.Vec(Str) {{ g(v, {v0}) }}"), "E2507"),
+        // By the index, which is evaluated after the vector is looked up.
+        (
+            "fn g(v: vec.Vec(Str), ghost e: Eq(i64, vec.len(Str, v), 0)) -> i64 { match vec.free(Str, v, e) { unit => 0 } }
+             fn f(v: vec.Vec(Str), ghost e: Eq(i64, vec.len(Str, v), 0), ghost lo: Eq(Bool, 0 <= g(v, e), true), ghost hi: Eq(Bool, g(v, e) < vec.len(Str, v), true)) -> i64 {
+               Str.len(vec.at(Str, v, g(v, e), lo, hi)) }"
+                .to_string(),
+            "E2507",
+        ),
+        // Freed in the arm that sees the element, and used after that.
+        (
+            "fn f(ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(P, ps), true), ghost e: Eq(i64, vec.len(P, ps), 0)) -> i64 {
+               match vec.at(P, ps, 0, auto, h) { p(name, age) => { let u = vec.free(P, ps, e); Str.len(name) } } }"
+                .to_string(),
+            "E2510",
+        ),
+        // Replaced in it: the element that `name` was part of has left the vector.
+        (
+            "fn f(ps: vec.Vec(P), new: P, ghost h: Eq(Bool, 0 < vec.len(P, ps), true)) -> Box(vec.Vec(P)) {
+               match vec.at(P, ps, 0, auto, h) { p(name, age) => {
+                 match vec.swap(P, ps, 0, new, auto, h) { taken(rest, old) => {
+                   let u = drop_p(old); let n = Str.len(name); Box.box(vec.Vec(P), rest) } } } } }"
+                .to_string(),
+            "E2510",
+        ),
+        // The vector grows and moves.
+        (
+            "fn f(ps: vec.Vec(P), new: P, ghost h: Eq(Bool, 0 < vec.len(P, ps), true)) -> vec.Vec(P) {
+               match vec.at(P, ps, 0, auto, h) { p(name, age) => {
+                 let ps2 = vec.push(P, ps, new); let n = Str.len(name); ps2 } } }"
+                .to_string(),
+            "E2510",
+        ),
+        // A field of an owned record, in one call with the record.
+        ("fn g(ref a: Str, x: P) -> P { x } fn f(x: P) -> P { g(x.name, x) }".to_string(), "E2507"),
+        // A record whose field was only looked at is still owned.
+        ("fn f(x: P) -> i64 { Str.len(x.name) }".to_string(), "E2503"),
+        ("fn f(x: P) -> i64 { x.age }".to_string(), "E2503"),
+        ("fn f(x: P) -> i64 { let u = drop_p(x); x.age }".to_string(), "E2501"),
+        ("fn f(x: P) -> i64 { let u = drop_p(x); Str.len(x.name) }".to_string(), "E2501"),
+    ] {
+        rejects(&format!("{PEOPLE}{src}"), code);
+    }
+    // What is allowed: the owner consumed after the last use of the part, and copies kept.
+    both(&format!(
+        "{PEOPLE}fn f(ps: vec.Vec(P), ghost h: Eq(Bool, 0 < vec.len(P, ps), true), ghost e: Eq(i64, vec.len(P, ps), 0)) -> i64 {{
+           match vec.at(P, ps, 0, auto, h) {{ p(name, age) => {{ let n = Str.len(name); let u = vec.free(P, ps, e); n + age }} }} }}
+         fn g(x: P) -> i64 {{ let a = x.age; let n = Str.len(x.name); let u = drop_p(x); a + n }}"
+    ));
+}
+
+/// The first `match` in a term, following the bodies and values of lets.
+fn first_match(t: &mut Term) -> &mut Term {
+    let val_matches = matches!(t, Term::Let { val, .. } if matches!(**val, Term::Match { .. }));
+    match t {
+        Term::Match { .. } => t,
+        Term::Let { val, .. } if val_matches => Rc::make_mut(val),
+        Term::Let { body, .. } => first_match(Rc::make_mut(body)),
+        _ => panic!("no match"),
+    }
+}
+
+#[test]
+fn the_second_checker_checks_places_itself() {
+    let flip = |b: &mut Term| {
+        let Term::Match { borrow, .. } = first_match(b) else { panic!() };
+        *borrow = !*borrow;
+    };
+    // A match on a borrowed variable or a projection that says it takes the value.
+    recheck_rejects(&format!("{PEOPLE}fn f(ref x: P) -> i64 {{ match x {{ p(name, age) => age }} }}"), "E2651", flip);
+    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ match {P0} {{ p(name, age) => age }} }}"), "E2651", flip);
+    recheck_rejects(&format!("{PEOPLE}fn f({LENT}) -> i64 {{ {P0}.age }}"), "E2651", flip);
+    // One on a value that says it borrows, so that nobody would free it.
+    let on_value = "fn mk() -> P { P.p(\"a\", 1) } fn f() -> i64 { match mk() { p(name, age) => match Str.drop(name) { unit => age } } }";
+    recheck_rejects(&format!("{PEOPLE}{on_value}"), "E2651", flip);
+    recheck_rejects("type Q { q(a: i64) } fn f(x: Q) -> i64 { match x { q(a) => a } }", "E2651", flip);
+    // One on an owned variable may borrow, but then its fields are borrowed.
+    let owned = format!("{PEOPLE}fn f(x: P) -> Unit {{ match x {{ p(name, age) => Str.drop(name) }} }}");
+    recheck_rejects(&owned, "E2618", flip);
+
+    // The projection in the first let as the value of the second.
+    let src = format!("{PEOPLE}fn f({LENT}) -> Unit {{ let n = Str.len({V0}); let s = \"\"; Str.drop(s) }}");
+    recheck_rejects(&src, "E2650", |b| {
+        let Term::Let { val, body, .. } = b else { panic!() };
+        let Term::App { arg, .. } = &**val else { panic!() };
+        // One more variable is in scope there.
+        let part = parse_shifted(arg);
+        let Term::Let { val, .. } = Rc::make_mut(body) else { panic!() };
+        *val = part;
+    });
+    // A projection without its last argument.
+    let src = format!("{PEOPLE}fn f({LENT}) -> i64 {{ let a = {P0}.age; a }}");
+    recheck_rejects(&src, "E2650", |b| {
+        let Term::Match { scrut, .. } = first_match(b) else { panic!() };
+        let Term::App { fun, .. } = &**scrut else { panic!() };
+        *scrut = fun.clone();
+    });
+}
+
+/// `t` under one more binder. Only for calls whose arguments are variables, constants and
+/// calls.
+fn parse_shifted(t: &TermRef) -> TermRef {
+    match &**t {
+        Term::Var { idx, span } => Rc::new(Term::Var { idx: idx + 1, span: *span }),
+        Term::App { fun, arg, span } => {
+            Rc::new(Term::App { fun: parse_shifted(fun), arg: parse_shifted(arg), span: *span })
+        }
+        _ => t.clone(),
+    }
+}
+
+// ----- 5. Field access -----
+
+const RECORDS: &str = "
+type Bounded { bounded(v: i64, ghost lo: Eq(Bool, 0 <= v, true)) }
+type Two(A: Own, B: Own) : Own { two(a: A, b: B) }
+type Pair { pair(x: Bounded, y: Bounded, ghost le: Eq(Bool, x.v <= y.v, true)) }
+type Dep(P: i64 -> Type) { dep(n: i64, ghost h: P(n), k: i64, ghost both: Eq(i64, k, n) ) }
+type Shape { dot, line(len: i64) }
+type S : Own { s(name: Str, tag: Bounded, ghost note: Str) }
+fn get(p: Pair) -> Bounded { p.y }
+";
+
+#[test]
+fn fields_by_name() {
+    for src in [
+        "fn f(b: Bounded) -> i64 { b.v }",
+        // The fact about `v` is about `b.v`.
+        "fn f(b: Bounded) -> i64 { ghost let h: Eq(Bool, 0 <= b.v, true) = b.lo; 1 }",
+        "fn f(b: Bounded) -> i64 { ghost let lo = b.lo; if b.v < 9 with h { ghost let x: Eq(Bool, 0 <= b.v + 1, true) = auto; 1 } else { 0 } }",
+        "fn f(p: Pair) -> Eq(Bool, 0 <= p.x.v + 0, true) { ghost let a = p.x.lo; auto }",
+        "fn f(p: Pair) -> i64 { ghost let h: Eq(Bool, p.x.v <= p.y.v, true) = p.le; 1 }",
+        // After a call, and in chains.
+        "fn f(p: Pair) -> i64 { get(p).v + p.x.v }",
+        "fn f(p: Pair) -> Eq(i64, get(p).v, p.y.v) { refl(i64, p.y.v) }",
+        // It is the match, and it computes.
+        "fn f(b: Bounded) -> Eq(i64, b.v, match b { bounded(v, lo) => v }) { refl(i64, b.v) }",
+        "fn f(ghost h: Eq(Bool, 0 <= 7, true)) -> Eq(i64, Bounded.bounded(7, h).v, 7) { refl(i64, 7) }",
+        // The types of later fields mention earlier ones and parameters.
+        "fn f(ghost P: i64 -> Type, d: Dep(P)) -> i64 { ghost let h: P(d.n) = d.h; 1 }",
+        "fn f(ghost P: i64 -> Type, d: Dep(P)) -> i64 {
+           ghost let h: P(d.k) = Eq.elim(i64, d.n, d.k, fn(z: i64, e: Eq(i64, d.n, z)) => P(z), std.sym(i64, d.k, d.n, d.both), d.h); 1 }",
+        // Of a variable of linear type: a copy, ghost fields in proofs.
+        "fn f(ref x: S) -> i64 { ghost let n = x.note; ghost let lo = x.tag.lo; x.tag.v }",
+        "fn f(ref x: Two(i64, Str)) -> i64 { x.a + x.a + Str.len(x.b) }",
+        "fn f(ref x: Two(Two(Str, i64), Str)) -> i64 { Str.len(x.a.a) + x.a.b }",
+        // A name that is bound twice: the inner one.
+        "fn f(b: Bounded, p: Pair) -> i64 { let b = p.x; b.v }",
+        "fn f(b: Pair) -> i64 { let g = fn(b: Bounded) => b.v; g(b.x) }",
+    ] {
+        both(&format!("{RECORDS}{src}"));
+    }
+}
+
+#[test]
+fn field_errors() {
+    for (src, code) in [
+        ("fn f(b: Bounded) -> i64 { b.w }", "E2053"),
+        ("fn f(s: Shape) -> i64 { s.len }", "E2052"),
+        ("fn f(n: i64) -> i64 { n.v }", "E2052"),
+        ("fn f(ghost T: Type, n: T) -> i64 { n.v }", "E2052"),
+        ("fn f(g: i64 -> Bounded) -> i64 { g.v }", "E2052"),
+        ("fn f(s: Str) -> i64 { s.len }", "E2052"),
+        ("fn f(ghost T: Type) -> i64 { ghost let x = T.v; 0 }", "E2052"),
+        // Ghost fields and ghost variables do not exist at run time.
+        ("fn f(b: Bounded) -> Eq(Bool, 0 <= b.v, true) { let h = b.lo; h }", "E2012"),
+        ("fn f(ghost b: Bounded) -> i64 { b.v }", "E2012"),
+        // A linear field stays where it is.
+        ("fn f(x: S) -> Str { x.name }", "E2050"),
+        ("fn f(ref x: S) -> Str { x.name }", "E2050"),
+        ("fn f(ref x: Two(Str, i64)) -> Unit { Str.drop(x.a) }", "E2050"),
+        ("fn f(ghost T: Own, ref x: Two(T, T)) -> T { x.a }", "E2050"),
+        // The wrong fact.
+        ("fn f(p: Pair) -> i64 { ghost let h: Eq(Bool, p.y.v <= p.x.v, true) = p.le; 1 }", "E2002"),
+    ] {
+        rejects(&format!("{RECORDS}{src}"), code);
+    }
+}
+
+#[test]
+fn the_error_for_an_unknown_field_lists_the_fields() {
+    let (_, d) = elaborate(&format!("{RECORDS}fn f(p: Pair) -> i64 {{ p.x.value }}")).err().expect("an error");
+    assert!(d.contains("`Bounded` has no field `value`") && d.contains("fields: v, lo"), "{d}");
+    let (_, d) = elaborate(&format!("{RECORDS}fn f(p: Shape) -> i64 {{ p.len }}")).err().expect("an error");
+    assert!(d.contains("dot, line") && d.contains("match"), "{d}");
 }

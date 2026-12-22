@@ -67,6 +67,9 @@ pub enum Term {
         /// `returns T`. The kernel fills this in when the source omits it.
         motive: Option<Motive>,
         arms: Vec<Arm>,
+        /// Whether the match borrows its scrutinee, which is then a place (docs/v2/types.md,
+        /// section 4). The kernel fills this in; the parser writes `false`.
+        borrow: bool,
         span: Span,
     },
     /// `?`.
@@ -85,6 +88,9 @@ pub enum Term {
     Continue { args: Vec<TermRef>, span: Span },
     /// `break(value)`.
     Break { value: TermRef, span: Span },
+    /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
+    /// a `Match` that has one arm (docs/v2/types.md, section 5).
+    Field { scrut: TermRef, field: Name, span: Span },
 }
 
 /// One variable of a loop.
@@ -142,6 +148,7 @@ impl Term {
             | Term::Continue { span, .. }
             | Term::Break { span, .. }
             | Term::Str { span, .. }
+            | Term::Field { span, .. }
             | Term::Hole { span }
             | Term::Own { span }
             | Term::Auto { span } => *span,

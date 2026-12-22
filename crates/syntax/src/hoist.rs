@@ -339,6 +339,7 @@ impl<'a> Hoister<'a> {
                 }
             }
             ExprKind::Break { value } => self.forbid(value, ctx),
+            ExprKind::Field { scrut, .. } => self.forbid(scrut, ctx),
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Name(_)
@@ -525,6 +526,10 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Break { value } => ExprKind::Break {
                 value: Box::new(self.expr(*value, out, Pos::Inner)),
+            },
+            ExprKind::Field { scrut, field } => ExprKind::Field {
+                scrut: Box::new(self.expr(*scrut, out, Pos::Inner)),
+                field,
             },
             kind => kind,
         };

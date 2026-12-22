@@ -75,6 +75,26 @@ pub const STR_FROM_I64: &str = "Str.from_i64";
 pub const STR_DROP: &str = "Str.drop";
 pub const IO_PRINT_STR: &str = "io.print_str";
 
+/// The builtin type of growable arrays, and the functions that `std/vec.vow` declares with
+/// `builtin` and that lowering implements. A program that does not import that file may
+/// declare these names itself, so a name alone never says that it is the builtin.
+pub const VEC: &str = "vec.Vec";
+pub const VEC_NEW: &str = "vec.new";
+pub const VEC_WITH_CAPACITY: &str = "vec.with_capacity";
+pub const VEC_LEN: &str = "vec.len";
+pub const VEC_AT: &str = "vec.at";
+pub const VEC_PUSH: &str = "vec.push";
+pub const VEC_POP: &str = "vec.pop";
+pub const VEC_SWAP: &str = "vec.swap";
+pub const VEC_EXCHANGE: &str = "vec.exchange";
+pub const VEC_SET: &str = "vec.set";
+pub const VEC_FREE: &str = "vec.free";
+pub const VEC_DROP: &str = "vec.drop";
+
+/// The builtin functions that are projections: applied to a place, such a call is itself a
+/// place, a part of the value that its one `ref` parameter borrows.
+pub const PROJECTIONS: &[&str] = &[VEC_AT];
+
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 9.9).
 pub const UNFOLD_SUFFIX: &str = ".unfold";

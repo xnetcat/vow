@@ -30,9 +30,22 @@ fn blocks(text: &str) -> Vec<(String, String, usize)> {
 fn every_sample_in_the_agent_guide_checks() {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     assert!(guide.lines().count() <= 850, "the guide must stay short enough to read at once");
-    let dir = TempDir::new("guide");
+    let (good, bad) = check_samples(&guide, "guide");
+    assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_types_document_checks() {
+    let doc = std::fs::read_to_string(root().join("docs/v2/types.md")).expect("doc");
+    let (good, bad) = check_samples(&doc, "types-doc");
+    assert!(good >= 4 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+/// Checks the samples of a document; how many `vow` and `vow-error` blocks it has.
+fn check_samples(text: &str, dir: &str) -> (usize, usize) {
+    let dir = TempDir::new(dir);
     let (mut good, mut bad) = (0, 0);
-    for (n, (info, body, line)) in blocks(&guide).into_iter().enumerate() {
+    for (n, (info, body, line)) in blocks(text).into_iter().enumerate() {
         let file = dir.path(&format!("sample{n}.vow"));
         match info.as_str() {
             "vow" => {
@@ -72,7 +85,7 @@ fn every_sample_in_the_agent_guide_checks() {
             other => panic!("code block at line {line} has an unknown tag `{other}`"),
         }
     }
-    assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
+    (good, bad)
 }
 
 #[test]

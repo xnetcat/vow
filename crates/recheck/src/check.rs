@@ -22,6 +22,8 @@ pub(crate) enum Pos {
     Stmt,
     /// A tail position of a loop body: must be `continue`, `break`, `let` or `match`.
     LoopTail,
+    /// An argument for a `ref` parameter or a scrutinee: a place may stand here.
+    Place,
     Other,
 }
 
@@ -106,7 +108,7 @@ impl<'g> Checker<'g> {
     /// form is a type of a sort other than `Own`. (`ty` itself may have the sort `Own`
     /// although it computes to such a type, as `F(i64)` does with `fn F(ghost T: Own) ->
     /// Own = T`.)
-    fn copyable(&mut self, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
+    pub fn copyable(&mut self, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
         let w = self.m.whnf(ctx, ty)?;
         Ok(self.check_type(ctx, &w)? != Sort::Own)
     }
@@ -158,7 +160,7 @@ impl<'g> Checker<'g> {
             Term::Own { .. } => Ok(sort_term(Sort::Type(1))),
             Term::Pi { mult, name, dom, cod, span } => {
                 let s1 = self.check_type(ctx, dom)?;
-                self.binder_ok(*mult, s1, false, *span)?;
+                self.binder_ok(*mult, s1, true, *span)?;
                 ctx.push(name.clone(), dom.clone(), *mult);
                 let s2 = self.check_type(ctx, cod);
                 ctx.pop(1);
@@ -167,7 +169,7 @@ impl<'g> Checker<'g> {
             }
             Term::Lam { mult, name, dom, body, span } => {
                 let s = self.check_type(ctx, dom)?;
-                self.binder_ok(*mult, s, false, *span)?;
+                self.binder_ok(*mult, s, true, *span)?;
                 ctx.push(name.clone(), dom.clone(), *mult);
                 let bt = self.infer(ctx, body, mode, Pos::Other);
                 ctx.pop(1);
@@ -217,6 +219,7 @@ impl<'g> Checker<'g> {
             Term::Continue { span, .. } | Term::Break { span, .. } => {
                 err(E_CANNOT_INFER, *span, "`continue` and `break` need a known type")
             }
+            Term::Field { span, .. } => err(E_NOT_ELABORATED, *span, "a field access"),
         }
     }
 
@@ -266,8 +269,11 @@ impl<'g> Checker<'g> {
                         return err(E_LAM_MULT, *span, "lambda ghost-ness differs from the expected function type");
                     }
                     let s = self.check_type(ctx, dom)?;
-                    self.binder_ok(*mult, s, false, *span)?;
+                    self.binder_ok(*mult, s, true, *span)?;
                     self.eq_ty(ctx, dom, pdom, dom.span())?;
+                    if (*pm == Mult::Ref) != (*mult == Mult::Ref) && mode == Mode::Runtime && !self.copyable(ctx, dom)? {
+                        return err(E_LAM_MULT, *span, "only one of a lambda and its expected type borrows a linear parameter");
+                    }
                     ctx.push(name.clone(), dom.clone(), *mult);
                     let r = self.check(ctx, body, cod, mode, Pos::Other);
                     ctx.pop(1);
@@ -281,7 +287,7 @@ impl<'g> Checker<'g> {
             _ => {}
         }
         let ty = self.infer_here(ctx, t, mode, pos)?;
-        if self.m.conv(ctx, &ty, goal)? || self.type_for_own(ctx, &ty, goal)? {
+        if self.m.conv(ctx, &ty, goal)? || self.type_for_own(ctx, &ty, goal)? || self.ref_marks_only(ctx, &ty, goal, mode)? {
             return Ok(());
         }
         err(E_MISMATCH, t.span(), "type mismatch")
@@ -341,11 +347,15 @@ impl<'g> Checker<'g> {
             let Term::Pi { mult, dom, cod, .. } = &*p else {
                 return err(E_NOT_FUNCTION, a.span(), "applying a term that is not a function");
             };
-            self.check(ctx, a, dom, ghost_if(*mult, mode), Pos::Other)?;
+            let apos = if *mult == Mult::Ref { Pos::Place } else { Pos::Other };
+            self.check(ctx, a, dom, ghost_if(*mult, mode), apos)?;
             fty = self.m.subst1(cod, a)?;
         }
         if rec_call {
             self.obligations(ctx, &args, t.span())?;
+        }
+        if mode == Mode::Runtime {
+            self.projection_use(ctx, &head, args.len(), &fty, t.span(), pos)?;
         }
         Ok(fty)
     }
@@ -384,13 +394,16 @@ impl<'g> Checker<'g> {
     }
 
     fn match_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
-        let Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } = &**t else {
+        let Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } = &**t else {
             return err(E_INTERNAL, t.span(), "not a match");
         };
         let (Some(scrut_ty), Some(motive)) = (scrut_ty, motive) else {
             return err(E_NOT_ELABORATED, *span, "a match without its scrutinee type or motive");
         };
-        let sty = self.infer(ctx, scrut, mode, Pos::Other)?;
+        let sty = self.infer(ctx, scrut, mode, Pos::Place)?;
+        if mode == Mode::Runtime {
+            self.borrow_mark(ctx, scrut, *borrow, *span)?;
+        }
         self.check_type(ctx, scrut_ty)?;
         if !self.m.conv(ctx, &sty, scrut_ty)? {
             return err(E_SCRUT_TY, *span, "the recorded scrutinee type is not the scrutinee's type");
@@ -430,7 +443,6 @@ impl<'g> Checker<'g> {
         if seen.iter().any(|s| !s) {
             return err(E_COVERAGE, *span, format!("a match on `{}` missing an arm", decl.name));
         }
-        let borrowed = matches!(&**scrut, Term::Var { idx, .. } if ctx.get(*idx).is_some_and(|e| e.mult == Mult::Ref));
         let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
         let cname = |c: &str| -> Name { format!("{}.{}", decl.name, c).into() };
         for (a, &ci) in arms.iter().zip(&which) {
@@ -452,7 +464,7 @@ impl<'g> Checker<'g> {
                     let want = match f.mult {
                         Mult::Ghost => Mult::Ghost,
                         Mult::Linear if self.copyable(ctx, &fty)? => Mult::Many,
-                        Mult::Linear if borrowed => Mult::Ref,
+                        Mult::Linear if *borrow => Mult::Ref,
                         m => m,
                     };
                     // Ghost code is not run, so there only ghost-ness means anything. (A

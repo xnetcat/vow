@@ -35,6 +35,8 @@ pub const E_AUTO_UNPROVED: &str = "E2631";
 pub const E_DECREASES: &str = "E2632";
 pub const E_DECREASES_UNPROVED: &str = "E2633";
 pub const E_SCRUT_TY: &str = "E2634";
+pub const E_PROJECTION: &str = "E2650";
+pub const E_BORROW_MARK: &str = "E2651";
 pub const E_TOO_DEEP: &str = "E2690";
 pub const E_GAVE_UP: &str = "E2691";
 
@@ -50,7 +52,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NOT_FUNCTION, "an application of a term whose type is not a function type"),
     (E_FIELD_UNIVERSE, "a constructor field in a higher universe than its data type"),
     (E_UNIVERSE_OVERFLOW, "a universe level whose successor is not representable"),
-    (E_POSITIVITY, "a data type occurring in its constructors other than as a whole field type on its own parameters"),
+    (E_POSITIVITY, "a data type occurring in its constructors other than as a whole field type on its own parameters, or as the element type of a vector"),
     (E_TERMINATION, "a recursive fn with no parameter decreasing structurally at every recursive occurrence"),
     (E_GHOST_AT_RUNTIME, "a ghost variable used in runtime mode"),
     (E_PROC_IN_GHOST, "a proc mentioned in ghost mode"),
@@ -75,6 +77,8 @@ pub const ALL: &[(&str, &str)] = &[
     (E_DECREASES, "a decreases measure on a proc, or a recursive occurrence that is not a full call"),
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver did not show to decrease and stay non-negative"),
     (E_SCRUT_TY, "a match's recorded scrutinee type that is not the scrutinee's type"),
+    (E_PROJECTION, "a projection used at run time without all its arguments, or with a linear result outside place position"),
+    (E_BORROW_MARK, "a match whose mark for borrowing disagrees with what it looks at"),
     (E_TOO_DEEP, "terms nested beyond the rechecker's limit; not verified"),
     (E_GAVE_UP, "the reduction budget ran out; not verified"),
 ];

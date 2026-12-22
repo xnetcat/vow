@@ -9,7 +9,7 @@ use vow_core::{Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Spa
 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
-use crate::globals::{data_decl, Globals, Kind};
+use crate::globals::{Globals, Kind};
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
@@ -46,6 +46,9 @@ pub(crate) enum Mode {
 pub(crate) enum Pos {
     Stmt,
     LoopTail,
+    /// An argument for a `ref` parameter, or what a `match` or a field access looks at: a
+    /// place may stand here (docs/v2/types.md, section 4).
+    Place,
     Other,
 }
 
@@ -150,7 +153,7 @@ struct MatchInfo<'a> {
     scrut_ty: &'a V,
     scrut: &'a V,
     eq_name: &'a Option<Name>,
-    /// The scrutinee is a borrowed (`ref`) variable: its linear fields are bound `Ref`.
+    /// The match borrows its scrutinee, a place: its linear fields are bound `Ref`.
     borrowed: bool,
 }
 
@@ -164,7 +167,7 @@ impl<'g> Checker<'g> {
         Checker { ev: Ev::with_budget(g, budget), diags: Vec::new(), in_proc, lam_depth: 0, loops: Vec::new(), rec: None }
     }
 
-    fn err<T>(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+    pub(crate) fn err<T>(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
         self.diags.push(Diag::new(code, span, msg));
         Err(())
     }
@@ -174,7 +177,7 @@ impl<'g> Checker<'g> {
     }
 
     /// The normal form of `v`, for elaboration. Fails with `E2025` when it is too large.
-    fn quote(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
+    pub(crate) fn quote(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
         match self.ev.quote(ctx.depth(), v) {
             Some(t) => Ok(t),
             None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
@@ -185,7 +188,7 @@ impl<'g> Checker<'g> {
         self.ev.conv(ctx.depth(), a, b)
     }
 
-    fn show(&self, ctx: &Ctx, v: &V) -> String {
+    pub(crate) fn show(&self, ctx: &Ctx, v: &V) -> String {
         self.show_at(ctx.depth(), &ctx.names, v)
     }
 
@@ -306,14 +309,15 @@ impl<'g> Checker<'g> {
     /// The elaborated multiplicity of a binder written with `m` whose type has sort
     /// `sort`: a non-ghost binder of a linear type is `Linear`, every other non-ghost one
     /// `Many` (whichever of the two the input says). `Ref` is accepted only where
-    /// `allow_ref` (a parameter of a function declaration) and only on a linear type.
+    /// `allow_ref` (a parameter of a function declaration, a lambda or a function type) and
+    /// only on a linear type.
     pub fn binder_mult(&mut self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<Mult> {
         match m {
             Mult::Ghost => Ok(Mult::Ghost),
             Mult::Ref if !allow_ref => self.err(
                 E_REF,
                 span,
-                "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration",
+                "`ref` is allowed only on a parameter of a function",
             ),
             Mult::Ref if sort != Sort::Own => self.err(E_REF, span, "a `ref` parameter must have a linear type"),
             Mult::Ref => Ok(Mult::Ref),
@@ -408,7 +412,7 @@ impl<'g> Checker<'g> {
             },
             Term::Pi { mult, name, dom, cod, span } => {
                 let (de, i) = self.check_type(ctx, dom)?;
-                let m = self.binder_mult(*mult, i, false, *span)?;
+                let m = self.binder_mult(*mult, i, true, *span)?;
                 let dv = self.eval(ctx, &de);
                 ctx.push_var(name.clone(), m, dv);
                 let r = self.check_type(ctx, cod);
@@ -419,7 +423,7 @@ impl<'g> Checker<'g> {
             }
             Term::Lam { mult, name, dom, body, span } => {
                 let (de, sort) = self.check_type(ctx, dom)?;
-                let mult = &self.binder_mult(*mult, sort, false, *span)?;
+                let mult = &self.binder_mult(*mult, sort, true, *span)?;
                 let dv = self.eval(ctx, &de);
                 ctx.push_var(name.clone(), *mult, dv.clone());
                 self.lam_depth += 1;
@@ -476,6 +480,7 @@ impl<'g> Checker<'g> {
             Term::Auto { span } => self.err(E_AUTO_GOAL, *span, "`auto` must be checked against a known goal"),
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
+            Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
         }
     }
 
@@ -485,10 +490,17 @@ impl<'g> Checker<'g> {
             Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
                 let Val::Pi(pm, _, pdom, pclo) = &**goal else { return Err(()) };
                 let (de, sort) = self.check_type(ctx, dom)?;
-                let mult = &self.binder_mult(*mult, sort, false, *span)?;
-                // Ghost-ness must agree; the rest of a multiplicity follows from the domain.
-                if (*pm == Mult::Ghost) != (*mult == Mult::Ghost) {
-                    return self.err(E_MULT_MISMATCH, *span, "lambda binder multiplicity differs from the expected function type");
+                let mult = &self.binder_mult(*mult, sort, true, *span)?;
+                // Ghost-ness must agree, and so must borrowing where it means something:
+                // for a linear type at run time. The rest of a multiplicity follows from
+                // the domain.
+                let borrows = (*pm == Mult::Ref) != (*mult == Mult::Ref) && sort == Sort::Own && mode == Mode::Runtime;
+                if (*pm == Mult::Ghost) != (*mult == Mult::Ghost) || borrows {
+                    let d = Diag::new(E_MULT_MISMATCH, *span, "lambda binder multiplicity differs from the expected function type")
+                        .note(format!("expected: {}{name}", mult_prefix(*pm)))
+                        .note(format!("actual: {}{name}", mult_prefix(*mult)));
+                    self.diags.push(d);
+                    return Err(());
                 }
                 let dv = self.eval(ctx, &de);
                 if !self.conv(ctx, &dv, pdom) {
@@ -532,21 +544,58 @@ impl<'g> Checker<'g> {
     /// once (docs/v2/types.md, section 1). It applies to the argument itself, never inside a
     /// function type, and to nothing else, so a type is never taken for less linear than
     /// it is.
-    fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode) -> R<TermRef> {
-        let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. });
-        if !matches!(**dom, Val::Own) || whole {
-            return self.check(ctx, arg, dom, mode, Pos::Other);
+    ///
+    /// A function type gets a similar reading: where a parameter's type may be copied,
+    /// `ref` says nothing, so `(a: i64) -> R` is accepted for `(ref a: T) -> R` when `T` is
+    /// `i64` (section 6).
+    fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. } | Term::Lam { .. });
+        if whole || !matches!(**dom, Val::Own | Val::Pi(..)) {
+            return self.check(ctx, arg, dom, mode, pos);
         }
-        let (e, ty) = self.infer(ctx, arg, mode, Pos::Other)?;
-        match *ty {
-            Val::Own | Val::Type(0) => Ok(e),
+        let (e, ty) = self.infer(ctx, arg, mode, pos)?;
+        match (&**dom, &*ty) {
+            (Val::Own, Val::Own | Val::Type(0)) => Ok(e),
+            (Val::Pi(..), _) if self.fits(ctx, &ty, dom, mode) => Ok(e),
             _ => self.mismatch(ctx, arg.span(), dom, &ty),
         }
+    }
+
+    /// Whether a function of type `ty` may be passed where one of type `dom` is expected:
+    /// the types are definitionally equal, except that a parameter may be `ref` in only one
+    /// of them when its type may be copied or when the function is not used at run time.
+    fn fits(&mut self, ctx: &mut Ctx, ty: &V, dom: &V, mode: Mode) -> bool {
+        let base = ctx.depth();
+        let (mut a, mut b) = (ty.clone(), dom.clone());
+        let ok = loop {
+            if self.conv(ctx, &a, &b) {
+                break true;
+            }
+            let (na, nb) = match (&*a, &*b) {
+                (Val::Pi(m1, x, d1, c1), Val::Pi(m2, _, d2, c2)) => {
+                    let kind = |m: &Mult| (*m == Mult::Ghost, *m == Mult::Ref);
+                    let same = kind(m1) == kind(m2)
+                        || (kind(m1).0 == kind(m2).0 && (mode == Mode::Ghost || !self.is_linear(ctx, d2)));
+                    if !same || !self.conv(ctx, d1, d2) {
+                        break false;
+                    }
+                    let v = vvar(ctx.depth());
+                    let next = (self.ev.inst(c1, v.clone()), self.ev.inst(c2, v));
+                    ctx.push_var(x.clone(), *m2, d2.clone());
+                    next
+                }
+                _ => break false,
+            };
+            (a, b) = (na, nb);
+        };
+        ctx.pop(ctx.depth() - base);
+        ok
     }
 
     /// A global or an application, with the proc call rules of sections 5.1 and 5.7.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let (head, args) = spine(t);
+        let nargs = args.len();
         let rec = match head {
             Term::Global { name, .. } => self.rec.clone().filter(|r| r.name == *name),
             _ => None,
@@ -592,7 +641,8 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, _, dom, c) => {
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
-                    let ae = match self.check_arg(ctx, arg, dom, am) {
+                    let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
+                    let ae = match self.check_arg(ctx, arg, dom, am, apos) {
                         Ok(ae) => ae,
                         Err(()) => {
                             match before.as_ref().map(|(f, v)| (&**f, v)) {
@@ -635,6 +685,9 @@ impl<'g> Checker<'g> {
         }
         if let Some(r) = &rec {
             self.decreases(ctx, r, &rec_args, t.span())?;
+        }
+        if mode == Mode::Runtime {
+            self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
         }
         Ok((fe, fty))
     }
@@ -740,19 +793,27 @@ impl<'g> Checker<'g> {
 
     fn match_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let Term::Match { scrut, eq_name, motive, arms, span, .. } = t else { return Err(()) };
-        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Other)?;
-        let g = self.ev.g;
-        let data = match &*sty {
-            Val::Neu(Head::Global(n), sp) => match g.get(n) {
-                Some(gl) => match (&gl.kind, data_decl(gl)) {
-                    (Kind::Data { params }, Some(dd)) if sp.len() == *params => Some((n, dd, sp)),
-                    _ => None,
-                },
-                None => None,
-            },
-            _ => None,
-        };
-        let Some((dname, ddecl, dargs)) = data else {
+        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let borrow = self.borrows(ctx, &se);
+        self.match_on(ctx, (scrut, se, sty), eq_name, motive, arms, borrow, *span, goal, mode, pos)
+    }
+
+    /// A match on `se`, the elaborated form of `scrut`, whose type is `sty`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn match_on(
+        &mut self,
+        ctx: &mut Ctx,
+        (scrut, se, sty): (&Term, TermRef, V),
+        eq_name: &Option<Name>,
+        motive: &Option<Motive>,
+        arms: &[Arm],
+        borrow: bool,
+        span: Span,
+        goal: Option<&V>,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
+        let Some((dname, ddecl, dargs)) = self.data_type(&sty) else {
             if is_hole(&sty) {
                 return Err(());
             }
@@ -799,15 +860,11 @@ impl<'g> Checker<'g> {
         for (ci, c) in ddecl.ctors.iter().enumerate() {
             if !seen[ci] {
                 ok = false;
-                self.diags.push(Diag::new(E_MISSING_ARM, *span, format!("missing arm for `{}`", c.name)));
+                self.diags.push(Diag::new(E_MISSING_ARM, span, format!("missing arm for `{}`", c.name)));
             }
         }
 
-        let borrowed = match &**scrut {
-            Term::Var { idx, .. } => (*idx as usize) < d && ctx.mults[d - 1 - *idx as usize] == Mult::Ref,
-            _ => false,
-        };
-        let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed };
+        let info = MatchInfo { data: dname, decl: ddecl, args: dargs, scrut_ty: &sty, scrut: &sv, eq_name, borrowed: borrow };
         let apos = if matches!(pos, Pos::Stmt | Pos::LoopTail) { pos } else { Pos::Other };
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
@@ -819,8 +876,8 @@ impl<'g> Checker<'g> {
             ctx.pop(1);
             (m.name.clone(), r?.0)
         } else if let Some(g) = goal {
-            let gt = self.quote(ctx, g, *span)?;
-            let var_lvl = match &**scrut {
+            let gt = self.quote(ctx, g, span)?;
+            let var_lvl = match scrut {
                 Term::Var { idx, .. } if (*idx as usize) < d && !ctx.lets[d - 1 - *idx as usize] => {
                     Some(d - 1 - *idx as usize)
                 }
@@ -841,7 +898,7 @@ impl<'g> Checker<'g> {
                             let n = unique_names(&ctx.names)[lvl].clone();
                             let diag = Diag::new(
                                 E_CANNOT_GENERALISE,
-                                *span,
+                                span,
                                 format!("cannot generalise the goal over `{n}` because other hypotheses mention it; add `returns`"),
                             )
                             .note(format!("goal: {}", self.show(ctx, g)));
@@ -860,7 +917,7 @@ impl<'g> Checker<'g> {
             }
             let first = (0..ddecl.ctors.len()).find_map(|ci| chosen.iter().position(|c| *c == Some(ci)).map(|ai| (ai, ci)));
             let Some((ai, ci)) = first else {
-                return self.err(E_CANNOT_INFER, *span, "cannot infer the type of a match with no arms; add `returns`");
+                return self.err(E_CANNOT_INFER, span, "cannot infer the type of a match with no arms; add `returns`");
             };
             let (arm_e, ty) = self.infer_arm(ctx, &info, ci, &arms[ai], mode, apos)?;
             let body = shift(&ty, 1);
@@ -890,20 +947,21 @@ impl<'g> Checker<'g> {
         let rty = self.ev.inst(&mclo, sv.clone());
         if let (Some(g), Some(_)) = (goal, motive) {
             if ok && !self.conv(ctx, &rty, g) {
-                return self.mismatch(ctx, *span, g, &rty);
+                return self.mismatch(ctx, span, g, &rty);
             }
         }
         if !ok {
             return Err(());
         }
-        let st = self.quote(ctx, &sty, *span)?;
+        let st = self.quote(ctx, &sty, span)?;
         let e = mk(Term::Match {
             scrut: se,
             scrut_ty: Some(st),
             eq_name: eq_name.clone(),
             motive: Some(Motive { name: mname, body: mbody }),
             arms: out_arms,
-            span: *span,
+            borrow,
+            span,
         });
         Ok((e, goal.cloned().unwrap_or(rty)))
     }

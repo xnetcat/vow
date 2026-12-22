@@ -72,7 +72,7 @@ pub fn decl_hash(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u
 }
 
 fn hash_here(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u8; 32] {
-    let mut b = Vec::new();
+    let mut b = Out { bytes: Vec::new(), canonical: false };
     put_str(&mut b, KERNEL_VERSION);
     ser_decl(decl, &mut b);
     let ds = deps_here(decl);
@@ -129,7 +129,7 @@ fn put_sort(b: &mut Vec<u8>, s: Sort) {
     }
 }
 
-fn put_opt(b: &mut Vec<u8>, t: Option<&Term>) {
+fn put_opt(b: &mut Out, t: Option<&Term>) {
     match t {
         Some(t) => {
             b.push(1);
@@ -139,15 +139,47 @@ fn put_opt(b: &mut Vec<u8>, t: Option<&Term>) {
     }
 }
 
-/// The canonical serialisation of a term, without spans or binder names. Two terms have
-/// the same serialisation exactly when they are the same term up to those.
-pub(crate) fn term_bytes(t: &Term) -> Vec<u8> {
-    let mut b = Vec::new();
-    ser_term(t, &mut b);
-    b
+/// Where a term is written: the bytes, and whether to leave out what definitional equality
+/// ignores.
+struct Out {
+    bytes: Vec<u8>,
+    canonical: bool,
 }
 
-fn put_params(b: &mut Vec<u8>, ps: &[Param]) {
+impl std::ops::Deref for Out {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> {
+        &self.bytes
+    }
+}
+
+impl std::ops::DerefMut for Out {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
+}
+
+impl Out {
+    /// The multiplicity of a binder. `Many` and `Linear` differ only in what the type of the
+    /// binder is, which is written next to it.
+    fn mult(&mut self, m: Mult) {
+        let m = if self.canonical && m == Mult::Linear { Mult::Many } else { m };
+        put_mult(self, m);
+    }
+}
+
+/// The canonical serialisation of a term, without spans, binder names, the multiplicities
+/// of the binders of an arm and whether a match borrows. Two terms have the same
+/// serialisation exactly when they are the same term up to those, none of which changes
+/// what a term means: the same field access is a borrowing match on a borrowed variable
+/// and an ordinary one on a variable that may be copied.
+pub(crate) fn term_bytes(t: &Term) -> Vec<u8> {
+    let mut b = Out { bytes: Vec::new(), canonical: true };
+    ser_term(t, &mut b);
+    b.bytes
+}
+
+fn put_params(b: &mut Out, ps: &[Param]) {
     put_len(b, ps.len());
     for p in ps {
         put_mult(b, p.mult);
@@ -155,7 +187,7 @@ fn put_params(b: &mut Vec<u8>, ps: &[Param]) {
     }
 }
 
-fn ser_decl(decl: &Decl, b: &mut Vec<u8>) {
+fn ser_decl(decl: &Decl, b: &mut Out) {
     match decl {
         Decl::Data(d) => {
             b.push(0);
@@ -207,7 +239,7 @@ fn ser_decl(decl: &Decl, b: &mut Vec<u8>) {
     }
 }
 
-fn ser_term(t: &Term, b: &mut Vec<u8>) {
+fn ser_term(t: &Term, b: &mut Out) {
     match t {
         Term::Var { idx, .. } => {
             b.push(0);
@@ -223,13 +255,13 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
         }
         Term::Pi { mult, dom, cod, .. } => {
             b.push(3);
-            put_mult(b, *mult);
+            b.mult(*mult);
             ser_term(dom, b);
             ser_term(cod, b);
         }
         Term::Lam { mult, dom, body, .. } => {
             b.push(4);
-            put_mult(b, *mult);
+            b.mult(*mult);
             ser_term(dom, b);
             ser_term(body, b);
         }
@@ -240,7 +272,7 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
         }
         Term::Let { mult, ty, val, body, .. } => {
             b.push(6);
-            put_mult(b, *mult);
+            b.mult(*mult);
             put_opt(b, ty.as_deref());
             ser_term(val, b);
             ser_term(body, b);
@@ -266,7 +298,7 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
                 ser_term(x, b);
             }
         }
-        Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => {
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => {
             b.push(11);
             ser_term(scrut, b);
             put_opt(b, scrut_ty.as_deref());
@@ -282,11 +314,16 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
             for a in arms {
                 put_str(b, &a.ctor);
                 put_len(b, a.binders.len());
-                put_len(b, a.mults.len());
-                for m in &a.mults {
-                    put_mult(b, *m);
+                if !b.canonical {
+                    put_len(b, a.mults.len());
+                    for m in &a.mults {
+                        put_mult(b, *m);
+                    }
                 }
                 ser_term(&a.body, b);
+            }
+            if !b.canonical {
+                b.push(u8::from(*borrow));
             }
         }
         Term::Hole { .. } => b.push(12),
@@ -318,6 +355,11 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
         Term::Break { value, .. } => {
             b.push(18);
             ser_term(value, b);
+        }
+        Term::Field { scrut, field, .. } => {
+            b.push(19);
+            ser_term(scrut, b);
+            put_str(b, field);
         }
     }
 }

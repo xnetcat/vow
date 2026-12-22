@@ -1,15 +1,16 @@
-//! The laws of `std/builtins.vow` are assumed, so one false law would make every proof
-//! worthless. Here each is evaluated, as written, in the model its comment describes: a
-//! `Bytes(n)` or an `Array(T, n)` is a function from `0..n-1` (nothing when `n < 0`), a
-//! `Str` a finite sequence of bytes, and `Eq(A, a, b)` has a proof exactly when `a` and `b`
-//! are the same. One model in which all hold at once also means they are consistent.
+//! The laws of `std/builtins.vow` and `std/vec.vow` are assumed, so one false law would make
+//! every proof worthless. Here each is evaluated, as written, in the model its comment
+//! describes: a `Bytes(n)` or an `Array(T, n)` is a function from `0..n-1` (nothing when
+//! `n < 0`), a `Str` a finite sequence of bytes, a `vec.Vec(T)` a finite sequence that is at
+//! most `MAX` long, and `Eq(A, a, b)` has a proof exactly when `a` and `b` are the same. One
+//! model in which all hold at once also means they are consistent.
 //!
 //! Variables range over samples: the integers in [`INTS`] and, for each length, every
 //! sequence of up to two elements from a few values, and some of the longer ones, also of
 //! the greatest length. Evaluating a read or a write out of range is a failure.
 
 mod common;
-use common::STD;
+use common::{STD, VEC};
 use std::collections::BTreeMap;
 use vow_core::{Decl, Term, TermRef};
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -37,6 +38,35 @@ impl Seq {
         s.at.insert(i, v);
         s
     }
+
+    fn push(&self, v: i64) -> Seq {
+        if self.len == MAX {
+            return self.clone();
+        }
+        let mut s = self.clone();
+        s.at.insert(s.len, v);
+        s.len += 1;
+        s
+    }
+
+    fn prefix(&self, n: i64) -> Seq {
+        assert!(0 <= n && n <= self.len, "the first {n} of {self:?}");
+        Seq { len: n, fill: self.fill, at: self.at.range(..n).map(|(i, v)| (*i, *v)).collect() }
+    }
+
+    /// The same sequence always has the same representation.
+    fn canonical(mut self) -> Seq {
+        if self.len == 0 {
+            self.fill = 0;
+        } else if self.len <= 3 {
+            self.at = (0..self.len).map(|i| (i, self.get(i))).collect();
+            self.fill = 0;
+        } else {
+            let fill = self.fill;
+            self.at.retain(|_, v| *v != fill);
+        }
+        self
+    }
 }
 
 /// A value; a `Bool` is 0 or 1.
@@ -44,6 +74,7 @@ impl Seq {
 enum V {
     Int(i64),
     Seq(Seq),
+    Taken(Seq, i64),
     Proof,
     Type(Box<Ty>),
 }
@@ -55,15 +86,40 @@ enum Ty {
     Str,
     Bytes(i64),
     Array(Ty0, i64),
+    Vec(Ty0),
+    Taken(Ty0),
+    Empty,
     Eq(V, V),
+    /// A premise that is a function type: whether every instance of it holds.
+    All(bool),
     Universe,
 }
 
-/// The element types that the laws of arrays are tried at.
+/// The element types that the laws of arrays and vectors are tried at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty0 {
     I64,
     Bool,
+    /// A type without values.
+    Empty,
+}
+
+fn elem(t: &V) -> Ty0 {
+    let V::Type(t) = t else { panic!("not a type: {t:?}") };
+    match **t {
+        Ty::I64 => Ty0::I64,
+        Ty::Bool => Ty0::Bool,
+        Ty::Empty => Ty0::Empty,
+        _ => panic!("no elements of {t:?}"),
+    }
+}
+
+fn elems(t: Ty0) -> &'static [i64] {
+    match t {
+        Ty0::I64 => &[i64::MIN, 0, 300],
+        Ty0::Bool => &[1, 0],
+        Ty0::Empty => &[],
+    }
 }
 
 fn int(v: &V) -> i64 {
@@ -98,7 +154,8 @@ fn eval(t: &TermRef, env: &[V]) -> V {
     let name = match &**head {
         Term::Var { idx, .. } => return env[env.len() - 1 - *idx as usize].clone(),
         Term::Int { value, .. } => return V::Int(*value),
-        Term::Type { .. } => return ty(Ty::Universe),
+        Term::Type { .. } | Term::Own { .. } => return ty(Ty::Universe),
+        Term::Pi { .. } => return ty(Ty::All(all_hold(head, &mut env.to_vec()))),
         Term::Eq { lhs, rhs, .. } => return ty(Ty::Eq(eval(lhs, env), eval(rhs, env))),
         Term::Global { name, .. } => &**name,
         t => panic!("no law should mention {t:?}"),
@@ -112,12 +169,13 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("Bool", []) => ty(Ty::Bool),
         ("Str", []) => ty(Ty::Str),
         ("Bytes", [n]) => ty(Ty::Bytes(int(n))),
-        ("Array", [V::Type(t), n]) => {
-            let elem = if **t == Ty::Bool { Ty0::Bool } else { Ty0::I64 };
-            ty(Ty::Array(elem, int(n)))
-        }
+        ("Array", [t, n]) => ty(Ty::Array(elem(t), int(n))),
+        ("vec.Vec", [t]) => ty(Ty::Vec(elem(t))),
+        ("vec.Taken", [t]) => ty(Ty::Taken(elem(t))),
         ("Bool.true", []) => V::Int(1),
         ("Bool.false", []) => V::Int(0),
+        ("i64.add", [x, y]) => V::Int(int(x).wrapping_add(int(y))),
+        ("i64.sub", [x, y]) => V::Int(int(x).wrapping_sub(int(y))),
         ("i64.eq", [x, y]) => V::Int(i64::from(int(x) == int(y))),
         ("i64.lt", [x, y]) => V::Int(i64::from(int(x) < int(y))),
         ("i64.le", [x, y]) => V::Int(i64::from(int(x) <= int(y))),
@@ -138,6 +196,27 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         }
         ("Str.byte", [s, i, V::Proof, V::Proof]) => V::Int(seq(s).get(int(i))),
         ("Bytes.to_str", [_, s]) | ("Str.to_bytes", [s]) => s.clone(),
+        ("vec.new", [_]) | ("vec.with_capacity", [_, _]) => new(&V::Int(0), 0),
+        ("vec.len", [_, s]) => V::Int(seq(s).len),
+        ("vec.at", [_, s, i, V::Proof, V::Proof]) => V::Int(seq(s).get(int(i))),
+        ("vec.push", [_, s, x]) => V::Seq(seq(s).push(int(x))),
+        ("vec.put", [_, s, i, x, V::Proof, V::Proof]) | ("vec.set", [_, s, i, x, V::Proof, V::Proof]) => {
+            V::Seq(seq(s).set(int(i), int(x)))
+        }
+        ("vec.prefix", [_, s, n, V::Proof, V::Proof]) => V::Seq(seq(s).prefix(int(n))),
+        ("vec.Taken.taken", [_, s, x]) => V::Taken(seq(s).clone(), int(x)),
+        ("vec.pop", [_, s, V::Proof]) => {
+            let s = seq(s);
+            V::Taken(s.prefix(s.len - 1), s.get(s.len - 1))
+        }
+        ("vec.swap", [_, s, i, x, V::Proof, V::Proof]) => V::Taken(seq(s).set(int(i), int(x)), seq(s).get(int(i))),
+        ("vec.exchange", [_, s, i, j, V::Proof, V::Proof, V::Proof, V::Proof]) => {
+            let (s, i, j) = (seq(s), int(i), int(j));
+            let (x, y) = (s.get(i), s.get(j));
+            let mut r = s.clone();
+            r.at.extend([(i, y), (j, x)]);
+            V::Seq(r)
+        }
         (name, a) => panic!("the model has no `{name}` on {} arguments", a.len()),
     }
 }
@@ -155,18 +234,49 @@ fn seqs(n: i64, vals: &[i64]) -> Vec<V> {
     all.into_iter().map(V::Seq).collect()
 }
 
+/// Whether two values are the same, however they are represented.
+fn same(a: &V, b: &V) -> bool {
+    let c = |v: &V| match v {
+        V::Seq(s) => V::Seq(s.clone().canonical()),
+        V::Taken(s, x) => V::Taken(s.clone().canonical(), *x),
+        v => v.clone(),
+    };
+    c(a) == c(b)
+}
+
+/// Whether every instance of the function type `t` holds. The integers tried include every
+/// index at which two sampled sequences of the same length can differ, so when the answer
+/// is yes, it is yes for all integers.
+fn all_hold(t: &TermRef, env: &mut Vec<V>) -> bool {
+    let Term::Pi { dom, cod, .. } = &**t else { return !values(&eval(t, env)).is_empty() };
+    let dom = eval(dom, env);
+    let mut vals = values(&dom);
+    if dom == V::Type(Box::new(Ty::I64)) {
+        vals.extend(INTS.iter().map(|n| V::Int(n.wrapping_sub(1))));
+    }
+    vals.into_iter().all(|v| {
+        env.push(v);
+        let r = all_hold(cod, env);
+        env.pop();
+        r
+    })
+}
+
 fn values(t: &V) -> Vec<V> {
     let V::Type(t) = t else { panic!("not a type: {t:?}") };
     let bytes = [255, 0, 1];
     match &**t {
         Ty::I64 => INTS.iter().map(|n| V::Int(*n)).collect(),
         Ty::Bool => vec![V::Int(0), V::Int(1)],
-        Ty::Universe => vec![V::Type(Box::new(Ty::I64)), V::Type(Box::new(Ty::Bool))],
+        Ty::Universe => [Ty::I64, Ty::Bool, Ty::Empty].map(|t| V::Type(Box::new(t))).to_vec(),
+        Ty::Empty => vec![],
+        Ty::All(holds) => vec![V::Proof; usize::from(*holds)],
         Ty::Str => INTS.iter().flat_map(|n| seqs(*n, &bytes)).collect(),
         Ty::Bytes(n) => seqs(*n, &bytes),
-        Ty::Array(Ty0::Bool, n) => seqs(*n, &[1, 0]),
-        Ty::Array(Ty0::I64, n) => seqs(*n, &[i64::MIN, 0, 300]),
-        Ty::Eq(a, b) if a == b => vec![V::Proof],
+        Ty::Array(t, n) => seqs(*n, elems(*t)),
+        Ty::Vec(t) => INTS.iter().flat_map(|n| seqs(*n, elems(*t))).collect(),
+        Ty::Taken(_) => panic!("no law should range over `vec.Taken`"),
+        Ty::Eq(a, b) if same(a, b) => vec![V::Proof],
         Ty::Eq(..) => vec![],
     }
 }
@@ -189,11 +299,14 @@ fn check(t: &TermRef, env: &mut Vec<V>, count: &mut u64) -> Result<(), String> {
     }
 }
 
-/// The verdict on each axiom of `source`, in order.
-fn laws(source: &str) -> Vec<(String, Result<u64, String>)> {
+/// The verdict on each axiom of the last of `sources`, in order.
+fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
     let mut g = Globals::with_builtins();
     let opts = ParseOptions { allow_builtin: true, visible: None };
-    let decls = parse_file(&mut g, 0, source, &opts).expect("parses");
+    let mut decls = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        decls = parse_file(&mut g, i as u32, s, &opts).expect("parses");
+    }
     let axioms = decls.iter().filter_map(|d| if let Decl::Axiom(a) = d { Some(a) } else { None });
     axioms
         .map(|a| {
@@ -205,12 +318,19 @@ fn laws(source: &str) -> Vec<(String, Result<u64, String>)> {
 
 #[test]
 fn every_law_of_the_standard_library_holds_in_the_model() {
-    let all = laws(STD);
-    assert_eq!(all.len(), 20);
-    for (name, r) in all {
+    let (all, vec) = (laws(&[STD]), laws(&[STD, VEC]));
+    // Two of the axioms of vectors are functions: for them this is that a result exists.
+    assert_eq!((all.len(), vec.len()), (20, 21));
+    for (name, r) in all.into_iter().chain(vec) {
         let n = r.unwrap_or_else(|e| panic!("`{name}` is {e}"));
         println!("{name}: {n} instances");
-        assert!(n >= 30, "`{name}` was tried on {n} instances only");
+        // The two laws about empty vectors have only a type, or a type and a number.
+        let least = match &*name {
+            "vec.len_new" => 3,
+            "vec.with_capacity_new" => 27,
+            _ => 30,
+        };
+        assert!(n >= least, "`{name}` was tried on {n} instances only");
     }
 }
 
@@ -237,7 +357,36 @@ fn wrong_laws_are_caught() {
     ];
     for (name, right, bad) in wrong {
         assert_eq!(STD.matches(right).count(), 1, "`{right}` is not in the file once");
-        let failed: Vec<String> = laws(&STD.replace(right, bad)).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
+        let failed: Vec<String> = laws(&[&STD.replace(right, bad)]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
         assert_eq!(failed, [name]);
+    }
+}
+
+#[test]
+fn wrong_laws_of_vectors_are_caught() {
+    let wrong = [
+        // A push at the greatest length does not make the vector longer.
+        ("vec.len_push", "\n  -> (ghost room: Eq(Bool, vec.len(T, v) < 9223372036854775807, true))", ""),
+        (
+            "vec.at_push_last",
+            "\n  -> (ghost hi: Eq(Bool, vec.len(T, v) < vec.len(T, vec.push(T, v, x)), true))\n  -> Eq(T, vec.at(T, vec.push(T, v, x), vec.len(T, v), lo, hi), x)",
+            "\n  -> (ghost hi: Eq(Bool, 0 < vec.len(T, vec.push(T, v, x)), true))\n  -> Eq(T, vec.at(T, vec.push(T, v, x), 0, lo, hi), x)",
+        ),
+        ("vec.at_put_other", "\n  -> (ghost ne: Eq(Bool, i == j, false))", ""),
+        ("vec.len_nonneg", "Eq(Bool, 0 <= vec.len(T, v), true)", "Eq(Bool, 0 < vec.len(T, v), true)"),
+        ("vec.len_push_le", "vec.len(T, v) <= vec.len(T, vec.push(T, v, x))", "vec.len(T, v) < vec.len(T, vec.push(T, v, x))"),
+        // Without the premise about the lengths, without the one about the elements.
+        ("vec.ext", "\n  -> (ghost len: Eq(i64, vec.len(T, v), vec.len(T, w)))", ""),
+        ("vec.ext", "Eq(T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2))", "Eq(Bool, 0 <= i, true)"),
+        ("vec.exchange_is", "vec.put(T, vec.put(T, v, i, vec.at(T, v, j, jlo, jhi), ilo, ihi), j, vec.at(T, v, i, ilo, ihi), jlo, jhi2)", "v"),
+    ];
+    for (name, right, bad) in wrong {
+        let at = VEC.find(&format!("axiom {name}:")).expect("the law is there");
+        let rest = &VEC[at..];
+        let end = rest.find(";").expect("a `;`");
+        assert_eq!(rest[..end].matches(right).count(), 1, "`{right}` is not in `{name}` once");
+        let changed = format!("{}{}{}", &VEC[..at], rest[..end].replace(right, bad), &rest[end..]);
+        let failed: Vec<String> = laws(&[STD, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
+        assert_eq!(failed, [name], "{bad}");
     }
 }

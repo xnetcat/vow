@@ -19,6 +19,7 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// The standard library's builtin declarations.
 pub const STD: &str = include_str!("../../../../std/builtins.vow");
+pub const VEC: &str = include_str!("../../../../std/vec.vow");
 
 fn g(m: Mult) -> &'static str {
     match m {
@@ -167,6 +168,7 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
             s.push(')');
             s
         }
+        Term::Field { scrut, field, .. } => format!("(. {} {field})", term(scrut, names)),
         Term::Hole { .. } => "?".to_string(),
         Term::Own { .. } => "Own".to_string(),
         Term::Auto { .. } => "auto".to_string(),

@@ -932,11 +932,23 @@ impl<'a> Parser<'a> {
     }
 
     fn postfix(&mut self) -> P<Expr> {
-        let callee = self.primary()?;
-        if !self.at(&Tok::LParen) {
-            return Ok(callee);
+        let mut e = self.primary()?;
+        let start = e.span;
+        loop {
+            if self.at(&Tok::LParen) {
+                e = self.arguments(e, start)?;
+            } else if self.eat(Tok::Dot) {
+                let field = self.ident("a field name after `.`")?;
+                let kind = ExprKind::Field { scrut: Box::new(e), field };
+                e = Expr { kind, span: self.since(start) };
+            } else {
+                return Ok(e);
+            }
         }
-        let start = callee.span;
+    }
+
+    /// The argument lists after `callee`, which starts at `start`.
+    fn arguments(&mut self, callee: Expr, start: Span) -> P<Expr> {
         let mut groups = Vec::new();
         while self.at(&Tok::LParen) {
             self.bump();

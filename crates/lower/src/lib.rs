@@ -39,6 +39,7 @@
 
 mod rt;
 mod term;
+mod vec;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
 pub mod runtime {
@@ -689,8 +690,10 @@ impl<'e> Lowerer<'e> {
     fn consumes_linear(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
         match &**t {
             Term::Var { idx, .. } => {
-                *idx >= k
-                    && cx.entries.len().checked_sub(1 + (idx - k) as usize).is_some_and(|l| cx.entries[l].lin)
+                // In an instance of a generic function, a linear binder may have a type that
+                // does not exist at run time, such as a proof.
+                let real = |e: &Entry| e.lin && !matches!(e.slot, Slot::Erased);
+                *idx >= k && cx.entries.len().checked_sub(1 + (idx - k) as usize).is_some_and(|l| real(&cx.entries[l]))
             }
             Term::App { .. } => {
                 let (head, args) = spine(t);
@@ -699,8 +702,10 @@ impl<'e> Lowerer<'e> {
                     _ => None,
                 };
                 match mults {
-                    Some(m) => args.iter().enumerate().any(|(i, a)| {
-                        !matches!(m.get(i), Some(Mult::Ghost) | Some(Mult::Ref)) && self.consumes_linear(cx, a, k)
+                    Some(m) => args.iter().enumerate().any(|(i, a)| match m.get(i) {
+                        Some(Mult::Ghost) => false,
+                        Some(Mult::Ref) => self.place_consumes(cx, a, k),
+                        _ => self.consumes_linear(cx, a, k),
                     }),
                     None => self.consumes_linear(cx, head, k) || args.iter().any(|a| self.consumes_linear(cx, a, k)),
                 }
@@ -708,8 +713,8 @@ impl<'e> Lowerer<'e> {
             Term::Let { mult, val, body, .. } => {
                 (*mult != Mult::Ghost && self.consumes_linear(cx, val, k)) || self.consumes_linear(cx, body, k + 1)
             }
-            Term::Match { scrut, eq_name, arms, .. } => {
-                self.consumes_linear(cx, scrut, k)
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                (if *borrow { self.place_consumes(cx, scrut, k) } else { self.consumes_linear(cx, scrut, k) })
                     || arms.iter().any(|a| {
                         let n = a.binders.len() as u32 + u32::from(eq_name.is_some());
                         self.consumes_linear(cx, &a.body, k + n)
@@ -717,6 +722,16 @@ impl<'e> Lowerer<'e> {
             }
             Term::EqElim { base, .. } => self.consumes_linear(cx, base, k),
             _ => false,
+        }
+    }
+
+    /// The same for a borrowed term: the place itself is not consumed, but evaluating an
+    /// index in it may consume something.
+    fn place_consumes(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
+        match &**t {
+            Term::Var { .. } => false,
+            Term::Match { scrut, borrow: true, .. } => self.place_consumes(cx, scrut, k),
+            _ => self.consumes_linear(cx, t, k),
         }
     }
 
@@ -842,6 +857,19 @@ impl<'e> Lowerer<'e> {
                     return Ok(Some(Ty::I64));
                 }
                 (BYTES, 1) => return Ok(Some(Ty::I64)),
+                // The elements are looked at by the operations that touch one: the type of
+                // the elements may be a data type whose fields are being laid out now.
+                (VEC, 1) if self.is_vec(name) => {
+                    if !is_closed(args[0]) {
+                        return Err(err(
+                            E_OPEN_TYPE_ARG,
+                            span,
+                            "the element type of a vector must be closed at run time (no polymorphism at run time)",
+                        )
+                        .note(format!("type: {}", nf.show())));
+                    }
+                    return Ok(Some(Ty::I64));
+                }
                 _ => {}
             }
             if let Some(Decl::Data(d)) = self.env.decl(name) {
@@ -903,7 +931,8 @@ impl<'e> Lowerer<'e> {
                 .note(shown()));
         }
         // In a linear type, a field whose type is the type itself (applied to its own
-        // parameters, as positivity requires) is boxed.
+        // parameters, as positivity requires) is boxed. A field that is a vector of such
+        // values is a pointer already.
         let is_boxed = |f: &vow_core::Param| {
             d.sort == Sort::Own
                 && f.mult != Mult::Ghost
@@ -911,7 +940,7 @@ impl<'e> Lowerer<'e> {
         };
         for c in &d.ctors {
             for f in &c.fields {
-                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) {
+                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
@@ -1148,6 +1177,7 @@ impl<'e> Lowerer<'e> {
             Term::Lam { .. } => Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
                 .note(format!("term: {}", pretty(t, &cx.names())))),
             Term::Hole { .. } => Err(internal(span, "a hole reached lowering")),
+            Term::Field { .. } => Err(internal(span, "a field access reached lowering")),
             Term::Auto { .. } => Err(internal(span, "`auto` (a proof) used as a runtime value")),
             Term::Type { .. } | Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } | Term::Own { .. } => {
                 Err(err(E_TYPE_VALUE, span, "a type or proof cannot be a runtime value here")
@@ -1302,6 +1332,7 @@ impl<'e> Lowerer<'e> {
                     return Err(partial(e.params.len()));
                 }
                 match &e.link {
+                    Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin => self.lower_builtin(cx, &e, &args, span),
                     Link::Import { .. } => self.lower_import(cx, &e, &args, want, span),
                 }
@@ -1771,6 +1802,7 @@ fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
             f(LOOP_MARK);
             walk_globals(value, f)
         }
+        Term::Field { scrut, .. } => walk_globals(scrut, f),
         Term::App { fun, arg, .. } => {
             walk_globals(fun, f);
             walk_globals(arg, f);

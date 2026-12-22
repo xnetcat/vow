@@ -414,16 +414,21 @@ code is missing here):
 | `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
+| `E2050` | A part of a value (a projection or a field) of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
+| `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
+| `E2053` | Access to a field that the type does not have; lists its fields |
 | `E2099` | The kernel failed without a more specific diagnostic (a kernel bug) |
 | `E2501` | A linear variable is borrowed after it was consumed |
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
 | `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument for a `ref` parameter is not a variable |
+| `E2506` | An argument for a `ref` parameter is not a variable, a field or a projection of one |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
+| `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
@@ -460,6 +465,8 @@ code is missing here):
 | `E2632` | A decreases measure on a proc, or a recursive occurrence that is not a full call |
 | `E2633` | A recursive call whose measure the solver did not show to decrease and stay non-negative |
 | `E2634` | A match's recorded scrutinee type that is not the scrutinee's type |
+| `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
+| `E2651` | A match whose `borrow` mark disagrees with what it matches on |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main` |

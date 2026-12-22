@@ -19,14 +19,18 @@ pub fn repo() -> PathBuf {
 }
 
 /// Checks the standard library and then `files` (in order, each seeing the earlier
-/// ones). Returns the environment or every diagnostic.
+/// ones; `std/NAME.vow` stands for that module). Returns the environment or every
+/// diagnostic.
 pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
     let mut globals = Globals::with_builtins();
     let mut env = Env::new();
     let builtins = std::fs::read_to_string(repo().join("std/builtins.vow")).expect("std/builtins.vow");
     let std = std::fs::read_to_string(repo().join("std/std.vow")).expect("std/std.vow");
     let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, false)];
-    all.extend(files.iter().map(|f| (f.to_string(), false)));
+    all.extend(files.iter().map(|f| match f.strip_prefix("std/") {
+        Some(_) => (std::fs::read_to_string(repo().join(f)).expect("a module of the library"), true),
+        None => (f.to_string(), false),
+    }));
     for (i, (src, allow_builtin)) in all.iter().enumerate() {
         let opts = ParseOptions { allow_builtin: *allow_builtin, visible: None };
         let decls = parse_file(&mut globals, i as u32, src, &opts)?;
@@ -106,7 +110,11 @@ const OPTS: Options = Options { optimize: false, bounds_checks: true };
 
 /// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).
 pub fn native(p: &Program) -> Outcome {
-    let elf = vow_backend::emit_elf_x86_64(p, &OPTS).expect("emit ELF");
+    native_with(p, &OPTS)
+}
+
+pub fn native_with(p: &Program, opts: &Options) -> Outcome {
+    let elf = vow_backend::emit_elf_x86_64(p, opts).expect("emit ELF");
     let path = scratch("elf");
     std::fs::write(&path, elf).unwrap();
     #[cfg(unix)]
@@ -277,6 +285,9 @@ pub fn run_all_files(files: &[&str]) -> (String, i64) {
         let n = native(&linux);
         assert_eq!(n.output, i.output, "native output differs");
         assert_eq!(n.exit, Exit::Return(i.exit.code() & 0xFF), "native exit differs");
+        // As `vow build` makes it: optimised, and without the checks of the interpreter.
+        let o = native_with(&linux, &Options { optimize: true, bounds_checks: false });
+        assert_eq!(o, n, "the optimised executable behaves differently");
     }
     let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };
     (String::from_utf8_lossy(&i.output).into_owned(), code)

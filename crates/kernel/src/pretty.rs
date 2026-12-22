@@ -130,6 +130,19 @@ fn string_literal(bytes: &[u8], o: &mut String) {
     o.push('"');
 }
 
+/// The name of the motive of a match the kernel builds for a field access. No source name
+/// is a dot.
+pub(crate) const FIELD_MOTIVE: &str = ".";
+
+/// For a match the kernel built for the field access `x.f`: `x` and `f`.
+fn field_access(t: &Term) -> Option<(&Term, &Name)> {
+    let Term::Match { scrut, eq_name: None, motive: Some(m), arms, .. } = t else { return None };
+    let (true, [arm]) = (&*m.name == FIELD_MOTIVE, arms.as_slice()) else { return None };
+    let Term::Var { idx, .. } = &*arm.body else { return None };
+    let i = arm.binders.len().checked_sub(*idx as usize + 1)?;
+    Some((scrut, &arm.binders[i]))
+}
+
 /// The keyword printed before a binder of multiplicity `m`.
 pub(crate) fn mult_prefix(m: Mult) -> &'static str {
     match m {
@@ -151,6 +164,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
                 _ => POST,
             }
         }
+        Term::Match { .. } if field_access(t).is_some() => POST,
         Term::Match { .. } => UN,
         _ => POST,
     };
@@ -192,6 +206,18 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::Break { value, .. } => {
             o.push_str("break");
             list(&[value], s, o);
+        }
+        Term::Field { scrut, field, .. } => {
+            pp(scrut, s, POST, o);
+            o.push('.');
+            o.push_str(field);
+        }
+        Term::Match { .. } if field_access(t).is_some() => {
+            if let Some((scrut, field)) = field_access(t) {
+                pp(scrut, s, POST, o);
+                o.push('.');
+                o.push_str(field);
+            }
         }
         Term::Loop { vars, ret, body, .. } => {
             o.push_str("loop (");

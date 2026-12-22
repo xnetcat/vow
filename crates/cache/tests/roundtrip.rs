@@ -54,13 +54,14 @@ fn every_term_shape() -> TermRef {
         },
     ];
     let matches = [
-        mk(Term::Match { scrut: v(1), scrut_ty: None, eq_name: None, motive: None, arms: arms.clone(), span: sp(120) }),
+        mk(Term::Match { scrut: v(1), scrut_ty: None, eq_name: None, motive: None, arms: arms.clone(), borrow: false, span: sp(120) }),
         mk(Term::Match {
             scrut: v(1),
             scrut_ty: Some(g("Nat")),
             eq_name: Some("h".into()),
             motive: Some(Motive { name: "z".into(), body: ty.clone() }),
             arms: vec![],
+            borrow: false,
             span: sp(121),
         }),
     ];
@@ -315,7 +316,7 @@ impl Rng {
                     .collect();
                 let motive = if self.below(2) == 0 { None } else { Some(Motive { name: self.name(), body: self.term(d) }) };
                 let eq_name = if self.below(2) == 0 { None } else { Some(self.name()) };
-                Term::Match { scrut: self.term(d), scrut_ty: self.opt_term(d), eq_name, motive, arms, span }
+                Term::Match { scrut: self.term(d), scrut_ty: self.opt_term(d), eq_name, motive, arms, borrow: false, span }
             }
         })
     }

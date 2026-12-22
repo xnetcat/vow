@@ -14,7 +14,9 @@
 //!   declared in another lambda frame" instead of "below the frame base"; the binders a
 //!   `continue`/`break` must have consumed are an explicit list carried down the body
 //!   instead of "binders at the current loop depth".
-//! - Shape errors (wrong argument counts, `ref` argument that is not a variable, arm
+//! - A place is walked by a function that returns its root, instead of being taken apart on
+//!   the stack; a binder that is a part of an owned variable has the id of that variable.
+//! - Shape errors (wrong argument counts, `ref` argument that is not a place, arm
 //!   multiplicities, misplaced `continue`, `ref` let) are found statically, anywhere
 //!   outside ghost positions.
 //!
@@ -57,6 +59,8 @@ struct GV {
     avail: bool,
     depth: u32,
     frame: u32,
+    /// The level of the owned variable that this `ref` variable is a part of.
+    owner: Option<usize>,
 }
 
 struct Gen {
@@ -106,7 +110,50 @@ impl Gen {
         self.levels(|g| g.mult == L && g.avail && g.depth == d && g.frame == fr)
     }
     fn push(&mut self, mult: Mult) {
-        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame });
+        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame, owner: None });
+    }
+    /// The variables that may be lent now.
+    fn lendable(&mut self) -> Vec<usize> {
+        // Sometimes forget that the owner of a part is gone, to test that rule.
+        let forget = self.r.pct(25);
+        let usable = |g: &GV| match g.mult {
+            Mult::Ref => forget || g.owner.is_none_or(|o| self.ctx[o].avail),
+            Mult::Linear => g.avail,
+            _ => false,
+        };
+        self.levels(|g| (g.frame == self.frame && usable(g)) || g.mult == M)
+    }
+    /// The variable to keep unconsumed while a place with this root is in use.
+    fn owner(&self, l: usize) -> Option<usize> {
+        match self.ctx[l].mult {
+            Mult::Linear => Some(l),
+            Mult::Ref => self.ctx[l].owner,
+            _ => None,
+        }
+    }
+    /// A place with the root `l`.
+    fn place(&mut self, l: usize) -> TermRef {
+        let mut t = self.var(l);
+        while self.budget > 0 && self.r.pct(25) {
+            self.budget -= 1;
+            if self.r.pct(50) {
+                let i = self.value();
+                t = apps(global("at"), vec![self.ghost(), t, i]);
+                if self.noisy() {
+                    t = apps(global("at"), vec![hole(), t]);
+                }
+            } else {
+                let n = 1 + self.r.below(2);
+                let mults = (0..n).map(|_| self.mult(&[R, R, M])).collect();
+                let i = self.r.below(n);
+                let body = if self.noisy() { int() } else { rc(Term::Var { idx: (n - 1 - i) as u32, span: sp() }) };
+                let binders = (0..n).map(|i| Rc::from(format!("f{i}"))).collect();
+                let arms = vec![Arm { ctor: Rc::from("c0"), binders, mults, body, span: sp() }];
+                let borrow = !self.noisy();
+                t = rc(Term::Match { scrut: t, scrut_ty: None, eq_name: None, motive: None, arms, borrow, span: sp() });
+            }
+        }
+        t
     }
     fn any_var(&mut self) -> TermRef {
         if self.ctx.is_empty() {
@@ -163,7 +210,7 @@ impl Gen {
 
     fn value(&mut self) -> TermRef {
         self.budget -= 1;
-        if self.noisy() {
+        if self.noisy() || self.noisy() {
             return self.any_var();
         }
         let k = if self.budget <= 0 { 0 } else { self.r.below(11) };
@@ -216,19 +263,20 @@ impl Gen {
             let a = match ps.get(k).copied().unwrap_or(M) {
                 Mult::Ghost => self.ghost(),
                 Mult::Ref => {
-                    let fr = self.frame;
-                    let b = self.levels(|g| (g.frame == fr && (g.mult == R || (g.mult == L && g.avail))) || g.mult == M);
+                    let b = if self.noisy() { self.levels(|_| true) } else { self.lendable() };
                     if b.is_empty() || self.noisy() {
                         self.value()
                     } else {
                         let l = self.r.pick(&b);
                         // Usually keep a borrowed variable away from the call's other
                         // arguments (rule 4); sometimes do not, to test that rule.
-                        if self.ctx[l].mult == L && !self.r.pct(8) {
-                            self.ctx[l].avail = false;
-                            lent.push(l);
+                        if let Some(o) = self.owner(l).filter(|o| self.ctx[*o].avail) {
+                            if !self.r.pct(15) {
+                                self.ctx[o].avail = false;
+                                lent.push(o);
+                            }
                         }
-                        self.var(l)
+                        self.place(l)
                     }
                 }
                 _ => self.value(),
@@ -251,13 +299,25 @@ impl Gen {
     }
 
     fn match_(&mut self, tail: bool) -> TermRef {
-        let fr = self.frame;
-        let refs = self.levels(|g| g.mult == R && g.frame == fr);
+        let mut refs = self.lendable();
+        if !self.noisy() {
+            refs.retain(|l| self.ctx[*l].mult != M);
+        }
         let cons = self.consumable();
+        let mut owner = None;
         let (scrut, borrowed) = match self.r.below(3) {
             0 if !refs.is_empty() => {
                 let l = self.r.pick(&refs);
-                (self.var(l), true)
+                owner = self.owner(l);
+                let lend = owner.filter(|o| self.ctx[*o].avail && !self.r.pct(15));
+                if let Some(o) = lend {
+                    self.ctx[o].avail = false;
+                }
+                let p = self.place(l);
+                if let Some(o) = lend {
+                    self.ctx[o].avail = true;
+                }
+                (p, true)
             }
             1 if !cons.is_empty() => {
                 let l = self.r.pick(&cons);
@@ -277,6 +337,9 @@ impl Gen {
             for _ in 0..nb {
                 let m = if borrowed { self.mult(&[M, R, G]) } else { self.mult(&[M, L, G]) };
                 self.push(m);
+                if m == R {
+                    self.ctx.last_mut().expect("just pushed").owner = owner;
+                }
                 mults.push(m);
             }
             if eq {
@@ -293,7 +356,8 @@ impl Gen {
             });
         }
         let eq_name = eq.then(|| Rc::from("h"));
-        rc(Term::Match { scrut, scrut_ty: None, eq_name, motive: None, arms, span: sp() })
+        let borrow = borrowed != self.noisy();
+        rc(Term::Match { scrut, scrut_ty: None, eq_name, motive: None, arms, borrow, span: sp() })
     }
 
     fn loop_(&mut self) -> TermRef {
@@ -441,6 +505,7 @@ struct VI {
     mult: Mult,
     depth: u32,
     frame: u32,
+    owner: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -508,7 +573,7 @@ impl Reference<'_> {
 
     fn bind(&mut self, cx: &mut Cx, mult: Mult) -> usize {
         let id = self.info.len();
-        self.info.push(VI { mult, depth: cx.depth, frame: cx.frame });
+        self.info.push(VI { mult, depth: cx.depth, frame: cx.frame, owner: None });
         cx.env.push(id);
         if cx.lp.is_some() {
             cx.owned.push(id);
@@ -543,6 +608,42 @@ impl Reference<'_> {
             acc = self.then(acc, b);
         }
         acc
+    }
+
+    /// The owned variable that a place with this root keeps in use.
+    fn owner(&self, id: usize) -> Option<usize> {
+        match self.info[id].mult {
+            Mult::Linear => Some(id),
+            Mult::Ref => self.info[id].owner,
+            _ => None,
+        }
+    }
+
+    /// The paths through the place `t` and its root, or `None` when it is not a place.
+    fn place(&mut self, t: &Term, cx: &Cx) -> Option<(Vec<Path>, usize)> {
+        match t {
+            Term::Var { idx, .. } => {
+                let id = self.resolve(*idx, cx)?;
+                Some((one(vec![Ev::Use { id, borrow: true, depth: cx.depth, frame: cx.frame }]), id))
+            }
+            Term::Match { scrut, eq_name: None, arms, borrow: true, .. } if arms.len() == 1 => match &*arms[0].body {
+                Term::Var { idx, .. } if (*idx as usize) < arms[0].binders.len() => self.place(scrut, cx),
+                _ => None,
+            },
+            // at(ghost, place, index)
+            Term::App { fun, arg: index, .. } => match &**fun {
+                Term::App { fun, arg: inner, .. } => match &**fun {
+                    Term::App { fun, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == "at") => {
+                        let (a, root) = self.place(inner, cx)?;
+                        let b = self.walk(index, &Cx { tail: false, ..cx.clone() });
+                        Some((self.then(a, b), root))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn walk(&mut self, t: &Term, cx: &Cx) -> Vec<Path> {
@@ -598,19 +699,18 @@ impl Reference<'_> {
                 let mut refs = Vec::new();
                 for (i, a) in args.iter().enumerate() {
                     let m = ps.get(i).copied().unwrap_or(L);
-                    let b = match (m, a) {
-                        (Mult::Ghost, _) => continue,
-                        (Mult::Ref, Term::Var { idx, .. }) => match self.resolve(*idx, cx) {
-                            Some(id) => {
-                                refs.push(id);
-                                one(vec![Ev::Use { id, borrow: true, depth: cx.depth, frame: cx.frame }])
+                    let b = match m {
+                        Mult::Ghost => continue,
+                        Mult::Ref => match self.place(a, cx) {
+                            Some((p, root)) => {
+                                refs.extend(self.owner(root));
+                                p
                             }
-                            None => one(vec![]),
+                            None => {
+                                self.bad = true;
+                                self.walk(a, &plain)
+                            }
                         },
-                        (Mult::Ref, _) => {
-                            self.bad = true;
-                            self.walk(a, &plain)
-                        }
                         _ => self.walk(a, &plain),
                     };
                     acc = self.then(acc, b);
@@ -635,17 +735,32 @@ impl Reference<'_> {
                 self.then(a, b)
             }
             Term::EqElim { base, .. } => self.walk(base, &plain),
-            Term::Match { scrut, eq_name, arms, .. } => {
-                let mut borrowed = false;
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                let mut borrowed = *borrow;
+                let mut owner = None;
                 let a = match &**scrut {
                     Term::Var { idx, .. }
                         if cx.env.len() > *idx as usize
                             && self.info[cx.env[cx.env.len() - 1 - *idx as usize]].mult == R =>
                     {
+                        // The mark must be there.
+                        self.bad |= !borrowed;
                         borrowed = true;
                         let id = cx.env[cx.env.len() - 1 - *idx as usize];
+                        owner = self.owner(id);
                         one(vec![Ev::Use { id, borrow: true, depth: cx.depth, frame: cx.frame }])
                     }
+                    _ if borrowed => match self.place(scrut, cx) {
+                        Some((p, root)) => {
+                            owner = self.owner(root);
+                            let end = one(vec![Ev::CallEnd(owner.into_iter().collect())]);
+                            self.then(p, end)
+                        }
+                        None => {
+                            self.bad = true;
+                            self.walk(scrut, &plain)
+                        }
+                    },
                     _ => self.walk(scrut, &plain),
                 };
                 if arms.is_empty() {
@@ -665,7 +780,11 @@ impl Reference<'_> {
                             self.bad = true;
                             m = G;
                         }
-                        ids.push(self.bind(&mut inner, m));
+                        let id = self.bind(&mut inner, m);
+                        if m == R {
+                            self.info[id].owner = owner;
+                        }
+                        ids.push(id);
                     }
                     if eq_name.is_some() {
                         self.bind(&mut inner, G);
@@ -760,7 +879,7 @@ impl Reference<'_> {
                         }
                         _ if vi.frame != *frame => return false,
                         Mult::Ref => {
-                            if !borrow {
+                            if !borrow || vi.owner.is_some_and(|o| counts[o] > 0) {
                                 return false;
                             }
                         }
@@ -822,6 +941,7 @@ fn reference(params: &[Mult], body: &Term, sigs: &Sigs) -> Option<bool> {
 
 fn random_sigs(r: &mut Rng) -> Sigs {
     let mut t: HashMap<String, Vec<Mult>> = HashMap::new();
+    t.insert("at".into(), vec![G, R, M]);
     t.insert("f0".into(), vec![R, L]);
     t.insert("f1".into(), vec![R, R]);
     t.insert("f2".into(), vec![G, L, M]);
@@ -843,11 +963,11 @@ fn checker_agrees_with_path_enumerating_reference() {
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (case.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1));
         let sigs = random_sigs(&mut r);
         let mut names: Vec<(Rc<str>, Vec<Mult>)> =
-            sigs.0.iter().map(|(k, v)| (Rc::from(k.as_str()), v.clone())).collect();
+            sigs.0.iter().filter(|(k, _)| *k != "at").map(|(k, v)| (Rc::from(k.as_str()), v.clone())).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         let n_params = 1 + r.below(4);
         let params: Vec<Mult> = (0..n_params).map(|_| r.pick(&[M, L, L, R, G])).collect();
-        let noise = r.pick(&[0, 10, 30, 80]);
+        let noise = r.pick(&[0, 15, 50, 120]);
         let budget = 6 + r.below(22) as i32;
         let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, budget, noise, sigs: names };
         for m in &params {
@@ -884,7 +1004,7 @@ fn checker_agrees_with_path_enumerating_reference() {
     assert!(compared >= 30_000, "too few cases compared: {compared}");
     assert!(accepted * 5 >= compared, "too few accepted: {accepted} of {compared}");
     assert!((compared - accepted) * 5 >= compared, "too few rejected");
-    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2549"] {
+    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2549"] {
         assert!(codes.iter().any(|(c, _)| *c == code), "the generator never produced {code}");
     }
 }

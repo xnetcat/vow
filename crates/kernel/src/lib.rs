@@ -6,6 +6,7 @@
 //! - `check`: the bidirectional checker with modes, proc placement, loops, `auto` and
 //!   `decreases` obligations;
 //! - `auto`: translation of normal forms into the facts of the arithmetic solver;
+//! - `place`: borrowing a part of a value, and field access;
 //! - `structural`: termination and positivity;
 //! - `pretty`, `hash`, `codes`: printing, hashing and diagnostic codes;
 //! - `stack`: every public entry point runs on a thread with a large stack.
@@ -16,6 +17,7 @@ mod check;
 pub mod codes;
 mod globals;
 mod hash;
+mod place;
 mod pretty;
 mod stack;
 mod structural;
@@ -162,6 +164,11 @@ impl vow_linear::Signatures for Sigs<'_> {
         let g = self.env.globals.get(ctor)?;
         let (Kind::Ctor { bare, .. }, Some(Decl::Data(d))) = (&g.kind, g.decl.as_deref()) else { return None };
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
+    }
+
+    fn projection(&self, global: &str) -> bool {
+        let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
+        ck.projection(global).is_some()
     }
 }
 
@@ -618,18 +625,20 @@ impl Env {
         let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
         self.globals.insert(d.name.clone(), g);
         // Constructors.
+        // The builtin type, not a declaration of the program that has its name.
+        let is_vec = |n: &str| n == VEC && matches!(self.globals.get(n).and_then(|g| g.decl.as_deref()), Some(Decl::TypeConst(_)));
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
         for c in &d.ctors {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
-                if !structural::positive(&f.ty, &d.name, np, i) {
+                if !structural::positive(&f.ty, &d.name, np, i, &is_vec) {
                     ck.diags.push(Diag::new(
                         E_POSITIVITY,
                         f.ty.span(),
                         format!(
-                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order",
+                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order, or as the element type of a `vec.Vec` that is the type of a field",
                             d.name
                         ),
                     ));
