@@ -139,7 +139,9 @@ fn io.no_space() -> i64 { 28 }
 fn io.broken_pipe() -> i64 { 32 }
 fn io.unsupported() -> i64 { 38 }
 fn io.not_empty() -> i64 { 39 }
+fn io.malformed() -> i64 { 71 }
 fn io.too_long() -> i64 { 90 }
+fn io.no_protocol() -> i64 { 93 }
 fn io.address_in_use() -> i64 { 98 }
 fn io.reset() -> i64 { 104 }
 fn io.refused() -> i64 { 111 }
@@ -408,6 +410,33 @@ proc io.take(r: io.Reader, s: Str, most: i64) -> io.Moved {
   }
 }
 
+type io.Exact : Own {
+  ok(r: io.Reader, s: Str),
+  // The input ended before.
+  end(r: io.Reader, s: Str),
+  error(r: io.Reader, s: Str, code: i64),
+}
+
+// Appends the next `n` bytes to `s`. When there are fewer, or reading fails, `s` has those
+// that came.
+proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact {
+  let whole = Str.len(s) + n;
+  loop (r: io.Reader = r, s: Str = s) -> io.Exact {
+    let missing = whole - Str.len(s);
+    match io.take(r, s, missing) {
+      mk(r, s) => {
+        if whole <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
+          match io.fill(r) {
+            some(r) => continue(r, s),
+            end(r) => break(io.Exact.end(r, s)),
+            error(r, code) => break(io.Exact.error(r, s, code)),
+          }
+        }
+      }
+    }
+  }
+}
+
 type io.Line : Own {
   // The next line, without its newline. The last line may lack one.
   line(r: io.Reader, s: Str),
@@ -522,7 +551,9 @@ fn io.message(code: i64) -> Str {
   if code == 38 { "not supported here" } else {
   if code == 39 { "directory not empty" } else {
   if code == 40 { "too many symbolic links" } else {
+  if code == 71 { "malformed message" } else {
   if code == 90 { "too long" } else {
+  if code == 93 { "protocol not supported" } else {
   if code == 98 { "address in use" } else {
   if code == 99 { "address not available" } else {
   if code == 101 { "network unreachable" } else {
@@ -532,5 +563,5 @@ fn io.message(code: i64) -> Str {
   if code == 111 { "connection refused" } else {
   if code == 113 { "no route to host" } else {
     std.push_i64("error ", code)
-  }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+  }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
 }
