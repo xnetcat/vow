@@ -5,7 +5,7 @@
 //! result is checked against the input: the same parse trees and the same comments, or
 //! nothing is written.
 //!
-//! The layout (docs/v2/PART_D.md): two spaces of indentation; a construct is on one line
+//! The layout (docs/v2/D.md): two spaces of indentation; a construct is on one line
 //! when it fits in 100 columns, except that a block with statements and a `match` with
 //! several arms are always broken; broken lists have a trailing comma where the grammar
 //! allows one; comments stay where they are; at most one empty line in a row is kept,

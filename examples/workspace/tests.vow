@@ -1,0 +1,5 @@
+import "report.vow";
+
+proc test.small_areas_are_shown_as_they_are() -> Bool { app.shown(3, 4, 100) == 12 }
+
+proc test.large_areas_are_cut() -> Bool { app.shown(20, 30, 100) == 100 }

@@ -1,4 +1,4 @@
-//! Packages (docs/v2/PART_D.md): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
+//! Packages (docs/v2/D.md): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
 //! the content hashes, and every way a package might reach outside itself. Git
 //! dependencies come from bare repositories in temporary directories, never the network.
 
@@ -479,4 +479,27 @@ fn git_packages_cannot_reach_outside_or_carry_links() {
     assert!(!dir.join("sub").exists() && !dir.join("demo").exists());
     assert_eq!(std::fs::read(dir.join("g.vow")).expect("read"), b"fn g.x() -> i64 { 1 }\n", "no line ending conversion");
     w.ok("app", &["check", "main.vow"]);
+}
+
+/// The example workspace: its committed locks are current, its tests pass in each package,
+/// and its files are in the canonical layout.
+#[test]
+fn the_example_workspace() {
+    let dir = root().join("examples/workspace");
+    for (at, passed) in [("", 2), ("packages/numbers", 3), ("packages/shapes", 3)] {
+        let mut c = Command::new(vow_bin());
+        c.arg("test").current_dir(dir.join(at));
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!(out.status, Some(0), "{at}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.ends_with(&format!("{passed} passed, 0 failed\n")), "{at}: {}", out.stdout);
+    }
+    let out = vow(&["run", s(&dir.join("main.vow"))]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "12\n100\n0\n144\n"), "{}", out.stderr);
+    let mut files = vow_files(&dir);
+    files.extend(vow_files(&dir.join("packages/numbers")));
+    files.extend(vow_files(&dir.join("packages/shapes")));
+    let mut args = vec!["fmt", "--check"];
+    args.extend(files.iter().map(|p| s(p)));
+    let out = vow(&args);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
 }

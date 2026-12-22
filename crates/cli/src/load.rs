@@ -19,7 +19,7 @@
 //! the compiler ([`crate::STD_MODULES`]) and not read from disk; `./std/x.vow` is a file
 //! of the program. A module's own imports are all of this kind.
 //!
-//! **Packages** (docs/v2/PART_D.md). A file belongs to the package whose directory, the
+//! **Packages** (docs/v2/D.md). A file belongs to the package whose directory, the
 //! nearest one with a `vow.pkg` above it, holds it. `pkg:NAME/file.vow` names a file of a
 //! direct dependency `NAME` of the importing file's package. A relative import from a
 //! package file must stay in that package (`E4026`). A git dependency is read from the

@@ -22,6 +22,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
+| `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
@@ -29,6 +30,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 vow check examples/bounded.vow          # prints the axioms the program uses (none)
 vow run examples/loop.vow; echo $?      # 118, the low 8 bits of main's result
 vow check examples/rejected/hole.vow    # exit status 1, with the hole's goal
+(cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
 `web/index.html` runs a WebAssembly build in a browser:

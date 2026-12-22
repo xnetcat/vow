@@ -1,0 +1,9 @@
+import "shapes.vow";
+
+proc test.area_of_a_rectangle() -> Bool { shapes.area(shapes.rect(3, 4)) == 12 }
+
+proc test.negative_sides_give_no_area() -> Bool { shapes.area(shapes.rect(-3, 4)) == 0 }
+
+proc test.huge_sides_are_cut_to_the_limit() -> Bool {
+  shapes.area(shapes.rect(9000000000, 1)) == shapes.limit()
+}

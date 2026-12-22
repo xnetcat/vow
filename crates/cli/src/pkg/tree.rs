@@ -88,7 +88,9 @@ impl Tree {
                 let rel = format!("{prefix}{name}");
                 let kind = entry.file_type().map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 if kind.is_dir() {
-                    if path.join(MANIFEST).symlink_metadata().is_err() {
+                    // A nested package is one with a `vow.pkg` file, as `vow fetch` and
+                    // the loader see it.
+                    if !path.join(MANIFEST).symlink_metadata().is_ok_and(|m| m.is_file()) {
                         todo.push((path, format!("{rel}/")));
                     }
                 } else if kind.is_file() {
@@ -259,6 +261,10 @@ mod tests {
         std::fs::create_dir_all(base.join("empty")).expect("mkdir");
         let t = Tree::read(&base).expect("reads");
         assert_eq!(t.0.keys().collect::<Vec<_>>(), [".hidden", "sub/a.vow", "vow.pkg"]);
+        // A directory called `vow.pkg` does not make a package.
+        put("odd/vow.pkg/x", "x");
+        assert!(Tree::read(&base).expect("reads").0.contains_key("odd/vow.pkg/x"));
+        std::fs::remove_dir_all(base.join("odd")).expect("rm");
         std::os::unix::fs::symlink("/etc/passwd", base.join("link")).expect("link");
         assert!(Tree::read(&base).expect_err("link").contains("symbolic link"));
         std::fs::remove_file(base.join("link")).expect("rm");

@@ -1,0 +1,6 @@
+// An application and its two packages. `vow run main.vow` prints the areas, and
+// `vow test` here, in packages/numbers or in packages/shapes runs the tests.
+package app
+version 0.1.0
+dep numbers path "packages/numbers"
+dep shapes path "packages/shapes"

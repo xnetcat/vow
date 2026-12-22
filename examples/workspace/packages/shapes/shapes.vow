@@ -1,0 +1,21 @@
+// Rectangles and squares with sides of at most `shapes.limit()`, so that no area
+// overflows.
+import "pkg:numbers/numbers.vow";
+
+fn shapes.limit() -> i64 { 1000000 }
+
+type shapes.Shape { rect(width: i64, height: i64), square(side: i64) }
+
+// A rectangle whose sides are brought into range.
+fn shapes.rect(width: i64, height: i64) -> shapes.Shape {
+  shapes.Shape.rect(
+    numbers.clamp(width, 0, shapes.limit()), numbers.clamp(height, 0, shapes.limit())
+  )
+}
+
+fn shapes.area(s: shapes.Shape) -> i64 {
+  match s {
+    rect(width, height) => width * height,
+    square(side) => side * side,
+  }
+}
