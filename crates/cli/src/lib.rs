@@ -21,6 +21,13 @@ pub const STD_PATH: &str = "<std>/std.vow";
 /// The standard library in load order, as `(path, text)`. It is parsed with `builtin`
 /// declarations allowed and checked before every program.
 pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE), (STD_PATH, STD_SOURCE)];
+/// The modules of the standard library that a program gets only when it imports them, as
+/// `import "std/NAME.vow";`: the file's name in `std/` and its text. A module `NAME.vow`
+/// declares only names `NAME.*` (or `NAME`), may contain `builtin` declarations, and
+/// imports other modules the same way.
+pub const STD_MODULES: &[(&str, &str)] = &[
+    ("option.vow", include_str!("../../../std/option.vow")),
+];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
 
@@ -199,9 +206,9 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
         for &file in &loaded.order {
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
-            let options = ParseOptions { allow_builtin: false, visible: Some(&visible) };
+            let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
             match parse_file(&mut globals, file, &f.text, &options) {
-                Ok(ds) => decls.extend(ds.into_iter().map(|d| (true, d))),
+                Ok(ds) => decls.extend(ds.into_iter().map(|d| (!f.library, d))),
                 Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &globals, loaded))),
             }
         }
@@ -260,6 +267,9 @@ fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
             return d;
         }
         return d.note(format!("`{name}` is first declared in {}", declared.path));
+    }
+    if declared.library {
+        return d.note(format!("`{name}` is in the standard library; add `import \"{}\";` to use it", load::library_import(declared)));
     }
     let Some(here) = loaded.file(d.span.file) else { return d };
     let dir = here.canon.parent().unwrap_or(std::path::Path::new("/"));

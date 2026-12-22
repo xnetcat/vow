@@ -1,0 +1,22 @@
+// Values that may be missing, and pairs. `import "std/option.vow";`
+
+// A value of type `T`, or nothing.
+type option.Option(T: Type) {
+  none,
+  some(value: T),
+}
+
+// `o`'s value, or `other` when there is none.
+fn option.or(ghost T: Type, o: option.Option(T), other: T) -> T {
+  match o {
+    none => other,
+    some(value) => value,
+  }
+}
+
+fn option.is_some(ghost T: Type, o: option.Option(T)) -> Bool {
+  match o {
+    none => false,
+    some(value) => true,
+  }
+}

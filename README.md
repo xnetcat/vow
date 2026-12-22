@@ -47,7 +47,8 @@ vow run FILE [--no-cache] [--no-recheck] [--no-opt]
 
 `FILE` is the root file of the program; the files it imports (`import "lib.vow";`,
 relative to the importing file) are loaded with it, and the standard library
-(`std/builtins.vow`, `std/std.vow`) is built into the binary. `--json` prints one JSON
+(`std/builtins.vow`, `std/std.vow`, and modules such as `import "std/option.vow";`) is built
+into the binary. `--json` prints one JSON
 document instead of text, `--no-cache` checks every declaration without reading or
 writing the proof cache (`$VOW_CACHE_DIR`, default `.vow-cache`), `--no-recheck` checks
 with the kernel alone (see below), and `--no-opt` turns code optimisation off. Every
@@ -76,7 +77,7 @@ everything needed to write Vow, before writing it. The language is specified in
 | `crates/ir` | the first-order, monomorphic IR the backends consume |
 | `crates/backend` | IR validation, optimisation, a reference interpreter, Wasm and x86-64 ELF emitters |
 | `crates/cli` | the `vow` command: loading imports, diagnostics in text and JSON |
-| `std/` | `builtins.vow` (strings, arrays and their laws) and `std.vow` (proved lemmas, helpers) |
+| `std/` | `builtins.vow` (strings, arrays and their laws), `std.vow` (proved lemmas, helpers) and the modules a program imports by name, such as `option.vow` |
 | `web/` | `vow.js`, the loader for a compiled Wasm module in a browser or Node |
 | `bench/` | ten apps in Vow, C, Rust, C#, JavaScript and Python, and common mistakes in each |
 | `examples/` | programs with expected outputs, a multi-file program, rejected programs |

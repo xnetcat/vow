@@ -553,6 +553,11 @@ An import cycle, an unreadable file and a path that is not a `.vow` file are `E4
 errors from the driver. The file given on the command line is the root and must contain
 `main`.
 
+A path that starts with `std/` names a module of the standard library that is part of the
+compiler: `import "std/option.vow";` makes `option.Option` and the other names of that
+module visible. (A file in a directory `std` of your own is `./std/option.vow`.) Every name a
+module `NAME.vow` declares is `NAME` or starts with `NAME.`. An unknown module is `E4002`.
+
 Import paths use `/` as separator. An absolute path is `E4004`. A relative path may use
 `..` and may leave the root file's directory: it is resolved against the directory of
 the importing file as that file was reached. A file is identified by its canonical path

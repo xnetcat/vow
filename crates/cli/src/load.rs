@@ -15,6 +15,10 @@
 //!   first, so every diagnostic names the right file. [`Loaded::order`] lists them in
 //!   dependency order: every file after the files it imports, the root last.
 //!
+//! A path that starts with `std/` names a module of the standard library, which is part of
+//! the compiler ([`crate::STD_MODULES`]) and not read from disk; `./std/x.vow` is a file
+//! of the program. A module's own imports are all of this kind.
+//!
 //! The loader never recurses (an explicit stack holds the files being loaded) and never
 //! reads a file twice.
 
@@ -36,6 +40,8 @@ pub struct LoadedFile {
     pub text: String,
     /// The canonical path, which identifies the file.
     pub canon: PathBuf,
+    /// Whether this is a module of the standard library, not a file of the user's.
+    pub library: bool,
     /// The file numbers of the files it imports, in source order, without repeats.
     pub imports: Vec<u32>,
 }
@@ -75,6 +81,16 @@ impl Loaded {
         }
         out
     }
+}
+
+/// What an import path of a standard library module starts with.
+const LIBRARY: &str = "std/";
+/// The directory standard library files are shown in and identified by.
+const LIBRARY_DIR: &str = "<std>";
+
+/// The path that imports the standard library module `f`.
+pub fn library_import(f: &LoadedFile) -> String {
+    f.path.replacen(LIBRARY_DIR, "std", 1)
 }
 
 /// Why the root file could not be loaded. Errors in imported files are diagnostics.
@@ -142,7 +158,7 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
         on_stack: Vec::new(),
         full: false,
     };
-    l.enter(root.to_string(), text, canon);
+    l.enter(root.to_string(), text, canon, false);
     l.run();
     Ok(l.loaded)
 }
@@ -170,7 +186,7 @@ impl Loader {
     }
 
     /// Registers a new file and pushes it on the stack.
-    fn enter(&mut self, path: String, text: String, canon: PathBuf) -> u32 {
+    fn enter(&mut self, path: String, text: String, canon: PathBuf, library: bool) -> u32 {
         let file = self.number(self.loaded.files.len());
         let imports = match vow_syntax::imports(file, &text) {
             Ok(is) => is,
@@ -180,7 +196,7 @@ impl Loader {
             }
         };
         self.by_canon.insert(canon.clone(), file);
-        self.loaded.files.push(LoadedFile { path, text, canon, imports: Vec::new() });
+        self.loaded.files.push(LoadedFile { path, text, canon, library, imports: Vec::new() });
         self.on_stack.push(true);
         self.stack.push(Frame { file, imports, next: 0 });
         file
@@ -217,6 +233,17 @@ impl Loader {
     /// new; `None` after reporting an error.
     fn resolve(&mut self, from: u32, import: &vow_syntax::Import) -> Option<u32> {
         let err = |code, msg: String| Diag::new(code, import.span, msg);
+        if let Some(name) = import.path.strip_prefix(LIBRARY) {
+            let Some((name, text)) = crate::STD_MODULES.iter().find(|(n, _)| *n == name) else {
+                let known: Vec<String> = crate::STD_MODULES.iter().map(|(n, _)| format!("`{LIBRARY}{n}`")).collect();
+                let d = err(codes::E_IMPORT_UNREADABLE, format!("the standard library has no module `{}`", import.path))
+                    .note(format!("its modules are {}; for a directory of your own write `./{}`", known.join(", "), import.path));
+                self.loaded.diags.push(d);
+                return None;
+            };
+            let canon = Path::new(LIBRARY_DIR).join(name);
+            return self.target(import, canon.to_string_lossy().into_owned(), canon, Some(text));
+        }
         let rel = Path::new(&import.path);
         if rel.is_absolute() || import.path.starts_with('/') {
             let msg = format!(
@@ -243,6 +270,13 @@ impl Loader {
                 return None;
             }
         };
+        self.target(import, display, canon, None)
+    }
+
+    /// The file number of the file `canon`, loading it if it is new: from `library`, the
+    /// text of a standard library module, or else from disk.
+    fn target(&mut self, import: &vow_syntax::Import, display: String, canon: PathBuf, library: Option<&str>) -> Option<u32> {
+        let err = |code, msg: String| Diag::new(code, import.span, msg);
         if let Some(&target) = self.by_canon.get(&canon) {
             if self.on_stack[self.index(target)] {
                 let pos = self.stack.iter().position(|f| f.file == target).unwrap_or(0);
@@ -263,8 +297,11 @@ impl Loader {
             }
             return None;
         }
+        if let Some(text) = library {
+            return Some(self.enter(display, text.to_string(), canon, true));
+        }
         match read_text(&canon) {
-            Ok(text) => Some(self.enter(display, text, canon)),
+            Ok(text) => Some(self.enter(display, text, canon, false)),
             Err(ReadError::Io(e)) => {
                 let msg = format!("cannot read imported file `{display}`: {e}");
                 self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
@@ -405,6 +442,54 @@ mod tests {
         let l = load(&root, None, 2).expect("loads");
         assert_eq!(codes(&l), ["E4006"]);
         assert_eq!(l.files.len(), MAX_FILES);
+    }
+
+    #[test]
+    fn library_modules_come_from_the_compiler() {
+        let d = Dir::new("library");
+        d.write("std/option.vow", "");
+        d.write("sub/a.vow", "import \"std/option.vow\";\n");
+        let root = d.write(
+            "main.vow",
+            "import \"std/option.vow\";\nimport \"./std/option.vow\";\nimport \"sub/a.vow\";\nimport \"std/nope.vow\";\n",
+        );
+        let l = load(&root, None, 2).expect("loads");
+        assert_eq!(codes(&l), ["E4002"]);
+        assert!(l.diags[0].notes.iter().any(|n| n.contains("`std/option.vow`")), "{:?}", l.diags[0]);
+        assert_eq!(l.files.iter().map(|f| f.library).collect::<Vec<_>>(), [false, true, false, false]);
+        assert_eq!(l.files[1].path, "<std>/option.vow");
+        assert_eq!(library_import(&l.files[1]), "std/option.vow");
+        assert!(!l.files[1].text.is_empty() && l.files[2].text.is_empty());
+        assert_eq!(l.files[3].imports, [3], "the same module, loaded once");
+    }
+
+    /// Module `NAME.vow` declares only `NAME` and `NAME.*`, so that two modules can never
+    /// clash, and imports only other modules.
+    #[test]
+    fn library_modules_keep_to_their_own_names() {
+        for (file, text) in crate::STD_MODULES {
+            let prefix = file.strip_suffix(".vow").expect("a .vow file");
+            for i in vow_syntax::imports(0, text).expect("imports parse") {
+                assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
+            }
+            let d = Dir::new("names");
+            let root = d.write("main.vow", &format!("import \"std/{file}\";\nproc main() -> i64 {{ 0 }}\n"));
+            let c = crate::check_loaded(crate::new_checker(true, true), &load(&root, None, crate::FIRST_USER_FILE).expect("loads"));
+            assert!(c.ok(), "{file}: {:?}", c.diags);
+            let mut globals = vow_syntax::Globals::with_builtins();
+            let options = vow_syntax::ParseOptions { allow_builtin: true, visible: None };
+            for (i, (_, t)) in crate::STD_FILES.iter().enumerate() {
+                vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses");
+            }
+            let l = load(&root, None, crate::FIRST_USER_FILE).expect("loads");
+            for &f in &l.order {
+                let x = l.file(f).expect("file");
+                for decl in vow_syntax::parse_file(&mut globals, f, &x.text, &options).expect("parses") {
+                    let n = decl.name();
+                    assert!(x.path != format!("<std>/{file}") || **n == *prefix || n.starts_with(&format!("{prefix}.")), "{file} declares {n}");
+                }
+            }
+        }
     }
 
     #[test]
