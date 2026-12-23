@@ -145,7 +145,7 @@ fn expected(op: &str, a: &[u8], b: &[u8]) -> String {
             let ip = std::str::from_utf8(a).ok().and_then(|s| s.parse::<std::net::IpAddr>().ok());
             ip.map_or("none".into(), |ip| show_address(std::net::SocketAddr::new(ip, 80)))
         }
-        "date" => return format!("{} ", dates(parse(a).unwrap_or(0))),
+        "date" => format!("{} ", dates(parse(a).unwrap_or(0))),
         _ => panic!("{op}"),
     }
 }

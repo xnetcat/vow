@@ -396,14 +396,23 @@ proc net.listen(a: net.Address) -> net.Listening {
   }
 }
 
-// Waits for the next connection.
+// An error of a connection that was over before it was accepted. Linux gives these to
+// `accept`, too, and they say nothing about the listener.
+fn net.gone_before(code: i64) -> Bool {
+  // EPROTO, ENOPROTOOPT, EOPNOTSUPP, ENONET
+  if code == 71 { true } else { if code == 92 { true } else { if code == 95 { true } else { if code == 64 { true } else {
+  // ENETDOWN, ENETUNREACH, ECONNABORTED, EHOSTDOWN, EHOSTUNREACH
+  if code == 100 { true } else { if code == 101 { true } else { if code == 103 { true } else {
+  if code == 112 { true } else { code == 113 }}}}}}}}
+}
+
+// Waits for the next connection. A client cannot make this fail: see `net.gone_before`.
 proc net.accept(ref l: net.Listener) -> io.Open {
   match l {
     mk(h) => loop () -> io.Open {
       match net.accept_once(h) {
         ok(c) => break(io.Open.ok(c)),
-        // A connection that was gone before it was accepted (ECONNABORTED) is no news.
-        error(code) => if code == io.interrupted() { continue() } else { if code == 103 { continue() } else { break(io.Open.error(code)) } },
+        error(code) => if std.or(code == io.interrupted(), net.gone_before(code)) { continue() } else { break(io.Open.error(code)) },
       }
     }
   }

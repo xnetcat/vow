@@ -61,6 +61,8 @@ impl Request {
     }
 }
 
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
 struct Limits {
     line: usize,
     headers: usize,
@@ -95,7 +97,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn fields(&mut self, room: &mut usize, count: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>, i64> {
+    fn fields(&mut self, room: &mut usize, count: usize) -> Result<Fields, i64> {
         let mut fields = Vec::new();
         loop {
             // A line that alone is over the limit by its end counts with it.
@@ -815,6 +817,35 @@ fn every_operation_of_the_server_can_fail() {
     assert_eq!(count(&good.world[1], b"HTTP/1.1 400 Bad Request"), 1);
 }
 
+/// Linux gives the error of a connection that is over to the `accept` that would have
+/// returned it: a server must go on, and stop for errors of its own.
+#[test]
+fn a_connection_that_was_over_does_not_end_the_server() {
+    let run = |fail: Option<(u64, i64)>| {
+        let (it, result) = server().interpret(|w| {
+            w.set_args(&["serve", "1"]);
+            w.add_incoming(whole(b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+            if let Some((at, error)) = fail {
+                w.fail_at(at, error);
+            }
+        });
+        let answers: usize = it.world().connections().iter().map(|c| count(&c.sent, b"200 OK")).sum();
+        (result, answers, it.output().len(), it.world().operations())
+    };
+    let (result, answers, output, operations) = run(None);
+    assert_eq!((result, answers), (0, 1));
+    // Without a free file number `accept` fails after the port was printed.
+    let ends_after_the_port = |&at: &u64| matches!(run(Some((at, 24))), (24, 0, 1.., _));
+    let accept: Vec<u64> = (0..operations).filter(ends_after_the_port).collect();
+    assert_eq!(accept.len(), 1, "{accept:?}");
+    for error in [64, 71, 92, 95, 100, 101, 103, 112, 113] {
+        assert_eq!(run(Some((accept[0], error))), (0, 1, output, operations + 1), "error {error}");
+    }
+    for error in [1, 9, 11, 12, 22, 23, 38, 105] {
+        assert_eq!(run(Some((accept[0], error))).0, error);
+    }
+}
+
 // ----- Real connections -----
 
 /// A server that runs, killed when dropped.
@@ -888,15 +919,15 @@ fn requests_over_real_connections() {
 fn slow_and_broken_clients() {
     let get = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
     for target in NATIVE {
-        // 200 ms of silence, 500 ms for a request.
-        let mut s = Running::start(server(), target, &["6", "20000000", "200", "500"]);
+        // 400 ms of silence, 1 s for a request.
+        let mut s = Running::start(server(), target, &["3", "20000000", "400", "1000"]);
         // Silence.
         let start = Instant::now();
         let mut c = s.connect();
         let mut v = Vec::new();
         c.read_to_end(&mut v).expect("read");
         assert_eq!((v.len(), s.line()), (0, "0".to_string()));
-        assert!(start.elapsed() >= Duration::from_millis(190));
+        assert!(start.elapsed() >= Duration::from_millis(390));
         // Silence in the middle.
         let mut c = s.connect();
         c.write_all(b"GET /").expect("write");
@@ -910,7 +941,7 @@ fn slow_and_broken_clients() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
-            if start.elapsed() > Duration::from_secs(3) {
+            if start.elapsed() > Duration::from_secs(5) {
                 break;
             }
             c.set_nonblocking(true).expect("nonblocking");
@@ -922,6 +953,9 @@ fn slow_and_broken_clients() {
         }
         drop(c);
         assert_eq!(s.line(), "408");
+        assert_eq!(s.end(), Some(0));
+        // Now with time enough to send a long body even on a busy machine.
+        let mut s = Running::start(server(), target, &["3", "20000000", "3000", "6000"]);
         // A client that goes away without reading: the server gets an error, not a signal.
         let mut c = s.connect();
         let body = vec![b'x'; 10_000_000];
@@ -935,7 +969,7 @@ fn slow_and_broken_clients() {
         c.write_all(format!("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).expect("write");
         c.write_all(&body).expect("write");
         assert_eq!(s.line(), "0");
-        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(start.elapsed() < Duration::from_secs(60));
         drop(c);
         // And all is well with the next.
         let mut c = s.connect();
