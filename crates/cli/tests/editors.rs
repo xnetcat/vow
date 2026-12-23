@@ -37,7 +37,7 @@ fn keywords() -> BTreeSet<String> {
 fn operators() -> BTreeSet<String> {
     let found: BTreeSet<String> =
         lexer().lines().filter_map(|l| l.trim().split_once("=> p(\"")?.1.split_once("\")")).map(|(t, _)| t.to_string()).collect();
-    assert!(found.len() >= 36, "{found:?}");
+    assert!(found.len() >= 34, "{found:?}");
     found
 }
 

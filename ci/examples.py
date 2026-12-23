@@ -23,7 +23,7 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 NATIVE = platform.system() == "Linux" and platform.machine() == "x86_64"
 # Threads do not exist in WebAssembly.
-NO_WASM = {"workers.vow"}
+NO_WASM = {"http_server.vow", "workers.vow"}
 
 failures = []
 
@@ -90,7 +90,7 @@ def main():
                 done = command([exe], env)
                 expect(done.returncode == status and done.stdout == b"".join(printed), f"{name}: native output", done)
             run += want is not None
-            print(f"ok   {name}")
+            print(f"ok   {name}", flush=True)
 
         rejected = os.path.join(EXAMPLES, "rejected")
         for entry in sorted(os.listdir(rejected)):
@@ -112,7 +112,7 @@ def main():
         # `vow test` writes nothing in a package whose lock is up to date; work on a copy anyway.
         work = os.path.join(tmp, "workspace")
         shutil.copytree(os.path.join(EXAMPLES, "workspace"), work)
-        done = command([VOW, "test"], env, cwd=os.path.join(work, "app"))
+        done = command([VOW, "test"], env, cwd=work)
         if NATIVE:
             expect(done.returncode == 0, "workspace: vow test", done)
         else:

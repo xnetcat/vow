@@ -28,13 +28,15 @@ lists the skipped parts at the end. On macOS it leaves out what `ci/macos-skip.t
 What else CI runs, and you can run the same way:
 
 ```sh
-cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p vow-cli && python3 ci/examples.py   # all examples, native and Wasm
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
+
+The code has no agreed rustfmt style yet, so CI does not check the format (`ci/format.sh` is
+ready for when it does). Do not reformat what you do not change.
 
 ## How it fits together
 
