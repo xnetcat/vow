@@ -25,8 +25,9 @@ fn shr(x: i64, n: u32) -> i64 {
 
 /// `table.mix` of the library, with the secret `s`.
 fn mix(s: &[i64; 5], x: i64) -> i64 {
-    let a = (x ^ s[0]).wrapping_mul(s[1] | 1);
-    (a ^ shr(a, 32)).wrapping_mul(s[2] | 1)
+    let a = x.wrapping_add(s[0]);
+    let b = (a ^ shr(a, 32)).wrapping_mul(s[1] | 1);
+    (b ^ shr(b, 32)).wrapping_mul(s[2] | 1)
 }
 
 /// Keys of three sets, made by the program from the secret it has, and the number `j` of each: small
@@ -37,10 +38,11 @@ const KEYS: &str = r#"
 fn better(a: i64, x: i64) -> i64 { x * (2 - (a * x)) }
 // The inverse of an odd number modulo 2^64: each step doubles the bits that are right, of which there are 3 at first.
 fn inverse(a: i64) -> i64 { better(a, better(a, better(a, better(a, better(a, a))))) }
+// `x ^ (x >>> 32)` is its own inverse.
 fn unmix(h: i64) -> i64 {
   let f = h * inverse(i64.or(table.secret2(), 1));
-  let a = i64.xor(f, i64.shr_u(f, 32));
-  i64.xor(a * inverse(i64.or(table.secret1(), 1)), table.secret0())
+  let b = i64.xor(f, i64.shr_u(f, 32)) * inverse(i64.or(table.secret1(), 1));
+  i64.xor(b, i64.shr_u(b, 32)) - table.secret0()
 }
 fn key_of(mode: i64, j: i64) -> i64 {
   if mode == 0 { j - 20 }

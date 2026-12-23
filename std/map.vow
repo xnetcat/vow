@@ -7,9 +7,12 @@
 // would be in use. A map holds at most 3221225472 keys: one more ends the program, as when
 // there is no memory left.
 //
-// The hash function is fixed: it is the same in every program and every run. Keys that are
-// chosen to have the same hash make an operation take a time proportional to the number of
-// keys. Do not use a map for keys that an attacker chooses when time matters: sort instead.
+// The hash of a key is SipHash-1-3 with a key that the process draws at random when it starts
+// (`table.hash_str`), so someone who chooses the keys and sees only how long the program takes
+// does not know which keys share a slot: as long as SipHash keeps its key, an operation takes on
+// average a time that does not grow with the number of keys, whoever chose them. `map.fold` and
+// `map.each` go in the order of insertion, which does not depend on the hash. Printing the
+// index of a map, or a hash, gives the secret away.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends,
 // and a key that is found is the one that was looked for (`same` in `table.Place`). What is

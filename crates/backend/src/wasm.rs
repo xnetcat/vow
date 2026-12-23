@@ -314,7 +314,7 @@ pub(crate) struct Indices {
     /// The first function of `Shared::extra`.
     pub(crate) extra: u32,
     /// The words of the secret that the program uses, one bit each. They are the first globals.
-    secrets: u8,
+    pub(crate) secrets: u8,
     /// The global with the memory's size.
     pub(crate) size: u32,
 }
@@ -343,7 +343,7 @@ pub(crate) struct Shared {
     /// Functions with no counterpart in the program: their types and bodies.
     pub(crate) extra: Vec<(u32, Vec<u8>)>,
     /// The value types of the module's own mutable globals, which start as 0. They follow
-    /// the memory's size, where there is a memory, and that the words of the secret.
+    /// the imported words of the secret and then the memory's size, where there is a memory.
     globals: Vec<u8>,
     first_global: u32,
 }

@@ -2,7 +2,8 @@
 // imports one of those; what it sees of this module are the names in the type of a map.
 //
 // A key is given together with its hash, and a comparison `eq` that says whether two keys are
-// the same. The hash functions are fixed: they are the same in every program and every run.
+// the same. The hash functions take a secret that the process draws when it starts (see "The
+// secret" below), so that whoever chooses the keys cannot choose ones that share a slot.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends,
 // and a key that is found is the one that was looked for (`same` in `table.Place`). What is
@@ -417,8 +418,6 @@ fn table.fold(
   table.fold_from(K, V, A, t.keys, t.values, start, f, 0)
 }
 
-// ----- Keys -----
-
 // ----- The secret -----
 
 // The secret of the process: five numbers drawn at random before the program starts, from the
@@ -431,6 +430,8 @@ builtin fn table.secret2() -> i64;
 builtin fn table.secret3() -> i64;
 builtin fn table.secret4() -> i64;
 
+// ----- Keys -----
+
 // The number whose eight bytes are those of `s` from `i` on, the lowest first (`text.word`).
 builtin fn table.word(
   ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - 8, true),
@@ -441,10 +442,14 @@ builtin fn table.word(
 // bytes of `s` and at the space for them, and what is not a byte of `s` does not get into the result.
 builtin fn table.tail(ref s: Str) -> i64;
 
-// The hash of a number. No two numbers have the same.
+// The hash of a number. No two numbers have the same: each step can be undone. The first
+// shift brings the high half into the low one before a product carries it up again, so that
+// numbers that differ only in their high bits spread as well as others (the tests in
+// crates/lower/tests/hashes.rs compare it with a random function).
 fn table.mix(x: i64) -> i64 {
-  let a = i64.xor(x, table.secret0()) * i64.or(table.secret1(), 1);
-  i64.xor(a, i64.shr_u(a, 32)) * i64.or(table.secret2(), 1)
+  let a = x + table.secret0();
+  let b = i64.xor(a, i64.shr_u(a, 32)) * i64.or(table.secret1(), 1);
+  i64.xor(b, i64.shr_u(b, 32)) * i64.or(table.secret2(), 1)
 }
 
 type table.Sip { sip(a: i64, b: i64, c: i64, d: i64) }
@@ -473,7 +478,8 @@ fn table.sip_words(ref s: Str, i: i64, h: table.Sip, ghost lo: Eq(Bool, 0 <= i, 
   if i <= Str.len(s) - 8 { table.sip_words(s, i + 8, table.sip_word(h, table.word(s, i))) } else { h }
 }
 
-// SipHash-1-3 of the bytes of `s`.
+// SipHash-1-3 of the bytes of `s` (as Rust's `HashMap` has it), with words 3 and 4 of the secret
+// as its key.
 fn table.hash_str(ref s: Str) -> i64 {
   let k = table.secret3();
   let l = table.secret4();

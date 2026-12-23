@@ -459,6 +459,8 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         imports.push("vow.sys:function".to_string());
     }
     imports.extend(p.imports.iter().map(|i| format!("{}.{}:function", i.module, i.name)));
+    // The words of the secret that are used, and only those, as globals after the functions.
+    imports.extend((0..SECRET_WORDS).filter(|k| used.contains(&PrimOp::Secret(*k))).map(|k| format!("vow.secret{k}:global")));
     let mut exports = vec!["main:function".to_string()];
     exports.extend(p.exports.iter().map(|e| format!("{}:function", e.name)));
     if memory {

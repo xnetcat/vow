@@ -326,6 +326,27 @@ pub fn run_interp_files(files: &[&str]) -> (String, i64) {
     (String::from_utf8_lossy(&i.output).into_owned(), code)
 }
 
+/// Lowers the files and runs `main` on every target, with the leak checks, for a program whose
+/// output depends on the secret of the process, which differs between them: the name of each
+/// target and the output it gave. Every run must return 0.
+pub fn outputs_all_files(files: &[&str]) -> Vec<(&'static str, String)> {
+    let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
+    let lowered = |t| vow_lower::lower_for(&env, t).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
+    let linux = lowered(Target::X86_64Linux);
+    let runs = vec![
+        ("interpreter", interp(&vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}")))),
+        ("wasm", wasm(&lowered(Target::Wasm))),
+        ("native", native(&linux)),
+        ("native optimised", native_with(&linux, &Options::default())),
+    ];
+    runs.into_iter()
+        .map(|(name, o)| {
+            assert_eq!(o.exit, Exit::Return(0), "{name}");
+            (name, String::from_utf8(o.output).expect("text"))
+        })
+        .collect()
+}
+
 /// Pseudo-random numbers, insertion sort in place, checked against Rust's sort.
 pub fn sort_program(n: i64, seed: i64) -> String {
     format!(
