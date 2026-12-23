@@ -19,9 +19,12 @@ BENCH = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH)
 APPS_DIR = os.path.join(BENCH, "apps")
 APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
-        "nbody", "mandelbrot", "wc", "maps", "sorting"]
+        "nbody", "mandelbrot", "wc", "maps", "sorting", "blur", "saxpy"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
-         "python", "c-wasm"]
+         "python", "c-wasm", "vow-tuned", "c-O3-native", "vow-tuned-wasm", "c-wasm-simd", "c-tuned-wasm"]
+# The tuned ports: NAME.EXT where there is one, else the plain port.
+TUNED = {"vow-tuned": "tuned.vow", "vow-tuned-wasm": "tuned.vow", "rust-tuned": "tuned.rs", "c-tuned": "tuned.c",
+         "c-native": "tuned.c", "c-tuned-wasm": "tuned.c"}
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
 REFERENCE = "c-O2"
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
@@ -30,7 +33,7 @@ WASM_LOADER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 # C for Wasm: the few functions of the C library that the apps use, as there is none for it.
 WASM_LIBC = os.path.join(BENCH, "wasm")
 # What runs in an engine that has to start first, and a program that does nothing.
-ENGINES = {"vow-wasm": "wasm", "c-wasm": "wasm", "node": "js", "bun": "js", "deno": "js"}
+ENGINES = {"vow-wasm": "wasm", "vow-tuned-wasm": "wasm", "c-wasm": "wasm", "c-wasm-simd": "wasm", "c-tuned-wasm": "wasm", "node": "js", "bun": "js", "deno": "js"}
 # (module (func (export "main") (result i64) i64.const 0))
 EMPTY = {"js": b"", "wasm": bytes.fromhex("0061736d01000000 0105016000017e 03020100 070801046d61696e0000 0a0601040042000b")}
 
@@ -43,6 +46,8 @@ PYTHON_REDUCED = {
     "editdist": ("2500", "strings of 2,500 instead of 10,000 bytes (1/16 of the cells)"),
     "nbody": ("500000", "500,000 of 5,000,000 steps"),
     "mandelbrot": ("400", "400 of 1,000 rows"),
+    "blur": ("4", "4 of 400 rounds"),
+    "saxpy": ("200", "200 of 200,000 rounds"),
 }
 
 
@@ -81,6 +86,11 @@ FLAGS = {
     "deno": "deno run",
     "python": "python3 -I",
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
+    "vow-tuned": "vow build --target linux-x86_64 --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
+    "c-O3-native": "clang -O3 -march=native",
+    "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
+    "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
+    "c-tuned-wasm": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, NAME.tuned.c (NAME.c where there is none), wasm/libc.c; node run_wasm.mjs",
 }
 
 VERSION_COMMANDS = {
@@ -98,6 +108,7 @@ NEEDS = {
     "c-O2": "clang", "c-O3": "clang", "c-tuned": "clang", "c-native": "clang", "gcc-O2": "gcc",
     "rust": "rustc", "rust-tuned": "rustc", "cs": "dotnet",
     "node": "node", "bun": "bun", "deno": "deno", "python": "python3", "vow-wasm": "node", "c-wasm": "clang",
+    "vow-tuned-wasm": "node", "c-O3-native": "clang", "c-wasm-simd": "clang", "c-tuned-wasm": "clang",
 }
 
 RUN_TIMEOUT = 900
@@ -112,8 +123,12 @@ def source(app, ext):
 
 def untuned(app, lang):
     """Whether the column of tuned ports has only the plain port of this app to show."""
-    tuned = {"rust-tuned": "tuned.rs", "c-tuned": "tuned.c", "c-native": "tuned.c"}
-    return lang in tuned and not os.path.exists(source(app, tuned[lang]))
+    return lang in TUNED and not os.path.exists(source(app, TUNED[lang]))
+
+
+def port(app, lang, ext):
+    """The source of the app in a language whose plain ports end with `ext`."""
+    return source(app, ext if lang not in TUNED or untuned(app, lang) else TUNED[lang])
 
 
 def timed(command, cwd):
@@ -158,30 +173,29 @@ def build(app, lang, out, arguments):
     binary = os.path.join(directory, app)
     command = None
     size = None
-    if lang == "vow":
-        command = [VOW, "build", source(app, "vow"), "--target", "linux-x86_64", "--no-cache", "-o", binary]
+    if lang in ("vow", "vow-tuned"):
+        command = [VOW, "build", port(app, lang, "vow"), "--target", "linux-x86_64", "--no-cache", "-o", binary]
         run = [binary]
-    elif lang == "vow-wasm":
+    elif lang in ("vow-wasm", "vow-tuned-wasm"):
         binary += ".wasm"
-        command = [VOW, "build", source(app, "vow"), "--target", "wasm", "--no-cache", "-o", binary]
+        command = [VOW, "build", port(app, lang, "vow"), "--target", "wasm", "--no-cache", "-o", binary]
         run = ["node", WASM_LOADER, binary]
-    elif lang == "c-wasm":
+    elif lang in ("c-wasm", "c-wasm-simd", "c-tuned-wasm"):
         binary += ".wasm"
         main = [os.path.join(WASM_LIBC, "arguments.c")] if app in INPUTS else ["-Wl,--export=main"]
-        command = ["clang", "-O2", "--target=wasm32", "-mbulk-memory", "-nostdlib", "-isystem", WASM_LIBC, "-Wl,--no-entry",
-                   *main, source(app, "c"), os.path.join(WASM_LIBC, "libc.c"), "-o", binary]
+        command = ["clang", *(["-O2"] if lang == "c-wasm" else ["-O3", "-msimd128"]), "--target=wasm32", "-mbulk-memory", "-nostdlib", "-isystem", WASM_LIBC, "-Wl,--no-entry",
+                   *main, port(app, lang, "c"), os.path.join(WASM_LIBC, "libc.c"), "-o", binary]
         run = ["node", WASM_LOADER, binary]
     elif lang in ("c-O2", "c-O3", "gcc-O2"):
         compiler, level = ("gcc", "-O2") if lang == "gcc-O2" else ("clang", lang[1:])
         command = [compiler, level, source(app, "c"), "-o", binary]
         run = [binary]
-    elif lang in ("c-tuned", "c-native"):
-        command = ["clang", "-O3"] + (["-march=native"] if lang == "c-native" else [])
-        command += [source(app, "c" if untuned(app, lang) else "tuned.c"), "-o", binary]
+    elif lang in ("c-tuned", "c-native", "c-O3-native"):
+        command = ["clang", "-O3"] + (["-march=native"] if lang != "c-tuned" else [])
+        command += [port(app, lang, "c"), "-o", binary]
         run = [binary]
     elif lang in ("rust", "rust-tuned"):
-        file = source(app, "rs" if lang == "rust" or untuned(app, lang) else "tuned.rs")
-        command = ["rustc", "--edition", "2021", "--crate-name", app, "-C", "opt-level=3", file, "-o", binary]
+        command = ["rustc", "--edition", "2021", "--crate-name", app, "-C", "opt-level=3", port(app, lang, "rs"), "-o", binary]
         run = [binary]
     elif lang == "cs":
         project = os.path.join(directory, f"{app}.csproj")
@@ -344,7 +358,7 @@ def report(results, apps, langs):
     table("size of the built file, KiB (stripped where it is native code)", apps, langs,
           lambda a, l: (lambda v: "-" if v is None else f"{v / 1024:.1f}")(get(a, l, "stripped_bytes") or get(a, l, "binary_bytes")))
     table("compile CPU seconds (Vow: proofs checked, no cache)", apps, langs, plain("compile_cpu_s", lambda v: f"{v:.2f}"))
-    for lang in ("c-tuned", "c-native", "rust-tuned"):
+    for lang in TUNED:
         plain_ports = [a for a in apps if lang in langs and untuned(a, lang)]
         if plain_ports:
             print(f"\n{lang} is the plain port, for want of a tuned one: {', '.join(plain_ports)}")
@@ -372,7 +386,9 @@ def versions(langs):
             found[name] = (done.stdout or done.stderr).strip().split("\n")[0]
     if any(lang.startswith("vow") for lang in langs):
         digest = subprocess.run(["sha256sum", VOW], capture_output=True, text=True)
-        found["vow"] = {"path": VOW, "sha256": digest.stdout.split()[0] if digest.stdout else None}
+        # Results are kept in the repository: no directory of this machine in them.
+        inside = VOW.startswith(ROOT + os.sep)
+        found["vow"] = {"path": os.path.relpath(VOW, ROOT) if inside else os.path.basename(VOW), "sha256": digest.stdout.split()[0] if digest.stdout else None}
     return found
 
 

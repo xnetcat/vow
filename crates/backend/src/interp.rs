@@ -691,6 +691,7 @@ where
             | PrimOp::FCeil
             | PrimOp::FTrunc
             | PrimOp::FNearest
+            | PrimOp::FRound32
             | PrimOp::FToI64
             | PrimOp::FToBits => {
                 let [a] = args else { return Err(bug("primitive arity").into()) };
@@ -702,12 +703,18 @@ where
                     _ => Value::Float(float::unary(op, a).ok_or_else(|| bug("float primitive"))?),
                 }
             }
-            PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad => {
+            PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad | PrimOp::FLoad32 => {
                 let [a] = args else { return Err(bug("primitive arity").into()) };
                 let a = self.int(fid, a, env)?;
                 match op {
                     PrimOp::FFromI64 => Value::Float(float::from_i64(a)),
                     PrimOp::FFromBits => Value::float(a as u64),
+                    PrimOp::FLoad32 => {
+                        let r = self.range(op, a, 4)?;
+                        let mut bytes = [0u8; 4];
+                        bytes.copy_from_slice(&self.state.memory[r]);
+                        Value::float(float::from_f32(u32::from_le_bytes(bytes)))
+                    }
                     _ => {
                         let r = self.range(op, a, 8)?;
                         let mut bytes = [0u8; 8];
@@ -721,6 +728,13 @@ where
                 let (a, v) = (self.int(fid, a, env)?, self.float(fid, v, env)?);
                 let r = self.range(op, a, 8)?;
                 self.state.memory[r].copy_from_slice(&v.to_le_bytes());
+                Value::Unit
+            }
+            PrimOp::FStore32 => {
+                let [a, v] = args else { return Err(bug("primitive arity").into()) };
+                let (a, v) = (self.int(fid, a, env)?, self.float(fid, v, env)?);
+                let r = self.range(op, a, 4)?;
+                self.state.memory[r].copy_from_slice(&float::to_f32(v).to_le_bytes());
                 Value::Unit
             }
             _ => return Ok(None),
@@ -769,7 +783,8 @@ where
             *slot = self.int(fid, arg, env)?;
         }
         let [a, b, c, ..] = ints;
-        if matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8) {
+        let narrow = matches!(op, PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32);
+        if narrow || matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8) {
             self.state.preempt()?;
         }
         Ok(match op {
@@ -829,6 +844,26 @@ where
             PrimOp::Store8 => {
                 let r = self.range(op, a, 1)?;
                 self.state.memory[r.start] = b as u8;
+                Value::Unit
+            }
+            PrimOp::Load16 => {
+                let r = self.range(op, a, 2)?;
+                let m = &self.state.memory[r];
+                Value::Int(i64::from(i16::from_le_bytes([m[0], m[1]])))
+            }
+            PrimOp::Load32 => {
+                let r = self.range(op, a, 4)?;
+                let m = &self.state.memory[r];
+                Value::Int(i64::from(i32::from_le_bytes([m[0], m[1], m[2], m[3]])))
+            }
+            PrimOp::Store16 => {
+                let r = self.range(op, a, 2)?;
+                self.state.memory[r].copy_from_slice(&(b as i16).to_le_bytes());
+                Value::Unit
+            }
+            PrimOp::Store32 => {
+                let r = self.range(op, a, 4)?;
+                self.state.memory[r].copy_from_slice(&(b as i32).to_le_bytes());
                 Value::Unit
             }
             PrimOp::Fill64 => {

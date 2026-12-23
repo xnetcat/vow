@@ -82,13 +82,13 @@
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
 use crate::middle::{in_func, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Cond, ConvOp, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{BackendError, Options};
+use crate::{vector, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 const CC_AE: u8 = 0x3;
@@ -172,6 +172,11 @@ pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], re
         a.put(&[rex]);
     }
     a.put(opcode);
+    modrm(a, reg, rm);
+}
+
+/// `modrm [sib] [disp]`
+pub(crate) fn modrm(a: &mut impl Code, reg: u8, rm: Rm) {
     let reg = (reg & 7) << 3;
     match rm {
         Rm::R(r) => a.put(&[0xC0 | reg | (r & 7)]),
@@ -225,6 +230,8 @@ fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
 
 /// The prefix of instructions on one 64-bit float.
 const SD: u8 = 0xF2;
+/// The same for a binary32 number.
+const SS: u8 = 0xF3;
 const UCOMISD: (u8, u8) = (0x66, 0x2E);
 const ANDPS: u8 = 0x54;
 const ORPS: u8 = 0x56;
@@ -295,12 +302,12 @@ pub(crate) fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
 
 const ADD: u8 = 0x03;
 const SUB: u8 = 0x2B;
-const CMP: u8 = 0x3B;
+pub(crate) const CMP: u8 = 0x3B;
 pub(crate) const LEA: u8 = 0x8D;
 
 /// Where a jump inside a function goes.
 #[derive(Clone, Copy)]
-enum Mark {
+pub(crate) enum Mark {
     /// A jump (`cc`: conditional) to a mark; its length depends on the distance.
     Jump { cc: Option<u8>, to: u32 },
     /// The place marks refer to.
@@ -321,14 +328,14 @@ enum Mark {
 /// One function's code: bytes, and between them the jumps, whose encoding depends on
 /// their distance.
 #[derive(Default)]
-struct Body {
+pub(crate) struct Body {
     code: Vec<u8>,
     marks: Vec<(usize, Mark)>,
     /// The targets of each jump table.
     tables: Vec<Vec<u32>>,
     labels: u32,
-    /// The constants the code reads. A wide one is 16 bytes, twice the same bits.
-    pool: Vec<(u64, bool)>,
+    /// The constants the code reads, of 8, 16 or 32 bytes: the first ones of each.
+    pool: Vec<([u64; 4], usize)>,
 }
 
 impl Code for Body {
@@ -396,26 +403,28 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
 }
 
 impl Body {
-    fn label(&mut self) -> u32 {
+    pub(crate) fn label(&mut self) -> u32 {
         self.labels += 1;
         self.labels - 1
     }
 
-    fn mark(&mut self, m: Mark) {
+    pub(crate) fn mark(&mut self, m: Mark) {
         self.marks.push((self.code.len(), m));
     }
 
     /// The place of a float in the pool.
     fn constant(&mut self, bits: u64) -> Rm {
-        self.pooled((bits, false))
+        self.pooled([bits, 0, 0, 0], 8)
     }
 
     /// The place of 16 bytes that hold `bits` twice, for the operations on whole registers.
     fn mask(&mut self, bits: u64) -> Rm {
-        self.pooled((bits, true))
+        self.pooled([bits, bits, 0, 0], 16)
     }
 
-    fn pooled(&mut self, entry: (u64, bool)) -> Rm {
+    /// The place of the first `bytes` of `bits`; the rest is 0.
+    pub(crate) fn pooled(&mut self, bits: [u64; 4], bytes: usize) -> Rm {
+        let entry = (bits, bytes);
         let k = self.pool.iter().position(|e| *e == entry).unwrap_or_else(|| {
             self.pool.push(entry);
             self.pool.len() - 1
@@ -423,21 +432,21 @@ impl Body {
         Rm::Pool(k as u32)
     }
 
-    fn jmp(&mut self, to: u32) {
+    pub(crate) fn jmp(&mut self, to: u32) {
         self.mark(Mark::Jump { cc: None, to });
     }
 
-    fn jcc(&mut self, cc: u8, to: u32) {
+    pub(crate) fn jcc(&mut self, cc: u8, to: u32) {
         self.mark(Mark::Jump { cc: Some(cc), to });
     }
 
-    fn bind(&mut self, l: u32) {
+    pub(crate) fn bind(&mut self, l: u32) {
         self.mark(Mark::Here(l));
     }
 
     /// Appends the function to `asm`, whose first byte is at address `origin`, with every
     /// jump in its shortest form.
-    fn flush(self, asm: &mut Asm, origin: u64) {
+    pub(crate) fn flush(self, asm: &mut Asm, origin: u64) {
         let start = origin + asm.code.len() as u64;
         let mut long = vec![false; self.marks.len()];
         let mut at = vec![0u64; self.labels as usize];
@@ -503,13 +512,13 @@ impl Body {
         }
         // Behind them the constants, the wide ones first.
         let mut pool_at = vec![0; self.pool.len()];
-        for wide in [true, false] {
-            if wide && self.pool.iter().any(|e| e.1) {
-                table += table.wrapping_neg() % 16;
+        for size in [32, 16, 8] {
+            if self.pool.iter().any(|e| e.1 == size) {
+                table += table.wrapping_neg() % size as u64;
             }
-            for (at, _) in pool_at.iter_mut().zip(&self.pool).filter(|(_, e)| e.1 == wide) {
+            for (at, _) in pool_at.iter_mut().zip(&self.pool).filter(|(_, e)| e.1 == size) {
                 *at = table;
-                table += if wide { 16 } else { 8 };
+                table += size as u64;
             }
         }
         let mut done = 0;
@@ -559,17 +568,14 @@ impl Body {
                 asm.bytes(&at[*t as usize].to_le_bytes());
             }
         }
-        for wide in [true, false] {
-            let entries = || self.pool.iter().zip(&pool_at).filter(|(e, _)| e.1 == wide);
+        for size in [32, 16, 8] {
+            let entries = || self.pool.iter().zip(&pool_at).filter(|(e, _)| e.1 == size);
             if entries().next().is_some() {
-                fill(asm, if wide { 16 } else { 8 });
+                fill(asm, size as u64);
             }
             for ((bits, _), at) in entries() {
                 debug_assert_eq!(*at, origin + asm.code.len() as u64);
-                asm.bytes(&bits.to_le_bytes());
-                if wide {
-                    asm.bytes(&bits.to_le_bytes());
-                }
+                bits[..size / 8].iter().for_each(|b| asm.bytes(&b.to_le_bytes()));
             }
         }
     }
@@ -639,6 +645,7 @@ struct Gen<'a> {
     f: &'a Fun,
     alloc: Alloc,
     func_labels: &'a [Label],
+    kernels: &'a vector::x86::Kernels,
     rt: Runtime,
     /// Slots of the outgoing area at `rsp`; the spill slots follow.
     out: u32,
@@ -1057,6 +1064,11 @@ impl Gen<'_> {
                 let m = self.a.mask(SIGN);
                 sse(&mut self.a, 0, false, XORPS, d, m);
             }
+            FUnOp::Narrow => {
+                self.load(d, a, true);
+                sse(&mut self.a, SD, false, 0x5A, d, Rm::R(d)); // cvtsd2ss
+                sse(&mut self.a, SS, false, 0x5A, d, Rm::R(d)); // cvtss2sd
+            }
             _ => self.round(op, d, in_reg(a)),
         }
     }
@@ -1254,6 +1266,44 @@ impl Gen<'_> {
                     (s, false) => enc(&mut self.a, false, true, &[0x88], in_reg(s), m),
                 }
             }
+            Inst::LoadAs { elem, dst, addr } => {
+                let m = self.heap(*addr);
+                let Some(d) = self.dst(*dst) else { return };
+                match elem {
+                    Elem::I16 => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m), // movsx d64, word
+                    Elem::I32 => enc(&mut self.a, true, false, &[0x63], d, m),       // movsxd d64, dword
+                    Elem::F32 => {
+                        sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
+                        sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
+                    }
+                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
+                }
+            }
+            Inst::StoreAs { elem, addr, val } => {
+                let m = self.heap(*addr);
+                match (elem, self.src(*val)) {
+                    (Elem::I16, s) => {
+                        self.a.put(&[0x66]);
+                        match s {
+                            Src::I(v) => {
+                                enc(&mut self.a, false, false, &[0xC7], 0, m);
+                                self.a.put(&(v as i16).to_le_bytes());
+                            }
+                            s => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
+                        }
+                    }
+                    (Elem::I32, Src::I(v)) => {
+                        enc(&mut self.a, false, false, &[0xC7], 0, m);
+                        self.a.put(&(v as i32).to_le_bytes());
+                    }
+                    (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
+                    (Elem::F32, s) => {
+                        sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
+                        sse(&mut self.a, SS, false, 0x11, FTEMP, m);                // movss
+                    }
+                    (Elem::U8 | Elem::Word, _) => unreachable!("an `Inst::Store`"),
+                }
+            }
             Inst::Update { op, addr, val } => {
                 let m = self.heap(*addr);
                 let ext = alu_number(*op);
@@ -1293,6 +1343,18 @@ impl Gen<'_> {
                     .zip(v_places(self.f, rets))
                     .filter(|(r, _)| self.alloc.loc[**r as usize] != Loc::None)
                     .map(|(r, p)| (self.home(Op::V(*r)), to(p, skip)))
+                    .collect();
+                self.moves(moves, self.alloc.free_at(4 * number + 2));
+            }
+            Inst::Vector { kernel, args, rets } => {
+                let moves: Vec<Move> = args.iter().zip(VECTOR_ARGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                self.moves(moves, self.alloc.free_at(4 * number));
+                self.a.mark(Mark::Call { to: self.kernels.label(kernel), tail: false });
+                let moves: Vec<Move> = rets
+                    .iter()
+                    .zip(vector_results(args.len(), rets.len()))
+                    .filter(|(r, _)| self.alloc.loc[**r as usize] != Loc::None)
+                    .map(|(r, at)| (self.home(Op::V(*r)), Src::R(at)))
                     .collect();
                 self.moves(moves, self.alloc.free_at(4 * number + 2));
             }
@@ -1530,11 +1592,12 @@ impl Gen<'_> {
                 // Moves leave the flags alone, except for zeroing a register.
                 let kept = match inst {
                     Inst::Load { .. } | Inst::Store { .. } | Inst::Lea { .. } => true,
+                    Inst::LoadAs { .. } | Inst::StoreAs { .. } => true,
                     Inst::Const { val, .. } => *val != 0,
                     Inst::Copy { src, .. } => !matches!(self.src(*src), Src::I(_)),
                     Inst::Select { cond, .. } | Inst::Set { cond, .. } => cond.known().is_none(),
                     Inst::FBin { .. } | Inst::FBinMem { .. } | Inst::FConst { .. } => true,
-                    Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg),
+                    Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow),
                     Inst::Conv { op, .. } => *op != ConvOp::ToInt,
                     _ => false,
                 };
@@ -1659,6 +1722,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let records = Records::new(program, &validated.layout);
     let traits = Traits::x86(options.bounds_checks, ARG_REGS.len());
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
+    let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
+    let detect = vector::run(&mut module, vector::x86_isas(vectors));
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -1686,6 +1751,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
+    }
+    if detect {
+        vector::x86::emit_detect(&mut asm);
     }
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
@@ -1726,17 +1794,21 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
     // Those that ask the system for memory (`freq::asks`).
     let mut asks = vec![false; func_labels.len()];
+    let mut kernels = vector::x86::Kernels::default();
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         let frame = mopt::finish(&mut f, &module.effects, &traits);
+        kernels.add(&f, &mut asm);
         let here = origin + asm.code.len() as u64;
         pad(&mut asm, padding(here, 0) as usize);
         asm.bind(func_labels[i]);
-        function(&f, frame, &mut asks, &mut destroys, i, &func_labels, rt, &mut asm, origin).map_err(|e| in_func(program, i, e))?;
+        function(&f, frame, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
+            .map_err(|e| in_func(program, i, e))?;
         if asm.code.len() as u64 > MAX_PROGRAM_BYTES {
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
     }
+    kernels.emit(&mut asm, origin);
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
@@ -1757,14 +1829,16 @@ pub(crate) fn unlikely(t: &Term) -> Option<usize> {
 }
 
 /// The order of the code: reverse postorder where, of two successors, the one that leaves
-/// more loops comes later, and then the one that is [`unlikely`].
+/// more loops comes later, and then the one that is [`unlikely`]. The blocks marked `rare` are
+/// at the end.
 fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::with_capacity(f.blocks.len());
     let succ = |b: B| -> Vec<B> {
         let t = &f.blocks[b as usize].term;
         let rare = unlikely(t);
-        let mut s: Vec<(B, bool)> = t.edges().enumerate().map(|(i, e)| (e.to, rare == Some(i))).collect();
+        let seldom = |b: B| f.blocks[b as usize].rare;
+        let mut s: Vec<(B, bool)> = t.edges().enumerate().map(|(i, e)| (e.to, rare == Some(i) || seldom(e.to) && !seldom(b))).collect();
         // Visited first is placed last.
         let cold = |b: B| matches!(f.blocks[b as usize].term, Term::Exit(_));
         s.reverse();
@@ -1787,7 +1861,10 @@ fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
         }
     }
     post.reverse();
-    post
+    // What is there for long runs only does not stand between the blocks of the loops around it.
+    let (mut order, late): (Vec<B>, Vec<B>) = post.into_iter().partition(|b| !f.blocks[*b as usize].rare);
+    order.extend(late);
+    order
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1798,6 +1875,7 @@ fn function(
     destroys: &mut [u32],
     index: usize,
     func_labels: &[Label],
+    kernels: &vector::x86::Kernels,
     rt: Runtime,
     asm: &mut Asm,
     origin: u64,
@@ -1811,6 +1889,7 @@ fn function(
         Inst::Call { func, args, rets } => {
             destroys[*func as usize] | registers(&op_places(f, args)) | registers(&v_places(f, rets))
         }
+        Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
     let alloc = allocate(f, &cfg, &order, &freq, &destroyed);
@@ -1824,11 +1903,12 @@ fn function(
                 out = out.max(on_stack(&op_places(f, args)) + on_stack(&v_places(f, rets)));
                 writes |= destroyed(i);
             }
+            Inst::Vector { .. } => writes |= destroyed(i),
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             Inst::Div { .. } | Inst::MulHi { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
-            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } => writes |= 1 << FTEMP,
-            Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg) => writes |= 1 << FTEMP | 1 << RAX,
+            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } => writes |= 1 << FTEMP,
+            Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
         }
     }
@@ -1844,7 +1924,9 @@ fn function(
     if alloc.slots > 0 || out > 0 || stack_params {
         writes |= CALLER_SAVED_INT;
     }
-    let saved: Vec<u8> = CALLEE_SAVED.iter().copied().filter(|r| alloc.used & (1 << r) != 0).collect();
+    // Those that vector loops use are among the ones written here.
+    let used = alloc.used | writes & !CALLER_SAVED;
+    let saved: Vec<u8> = CALLEE_SAVED.iter().copied().filter(|r| used & (1 << r) != 0).collect();
     let slots = out as u64 + u64::from(alloc.slots) + saved.len() as u64;
     if slots > MAX_FRAME_SLOTS {
         return Err(BackendError::limit("stack frame too large for the optimising x86 backend"));
@@ -1870,6 +1952,7 @@ fn function(
             block.insts.iter().for_each(|i| {
                 i.uses(|v| ok &= plain(v));
                 i.defs(|v| ok &= plain(v));
+                ok &= !matches!(i, Inst::Vector { .. }) || saved_mask & destroyed(i) == 0;
             });
             block.term.uses(|v| ok &= plain(v));
             ok &= !matches!(&block.term, Term::Ret(vals) if on_stack(&op_places(f, vals)) > 0);
@@ -1886,6 +1969,7 @@ fn function(
         f,
         alloc,
         func_labels,
+        kernels,
         rt,
         out: out as u32,
         saved,

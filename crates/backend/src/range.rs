@@ -334,6 +334,7 @@ impl<'a> Walk<'a> {
             Inst::Const { val, .. } => Range::of(*val),
             Inst::Copy { src, .. } => self.at(*src),
             Inst::Load { wide: false, .. } => Range::up_to(255),
+            Inst::LoadAs { elem, .. } => Range { lo: elem.range().0, hi: elem.range().1 },
             Inst::MemSize { .. } => Range::up_to(i64::MAX),
             _ => ALL,
         }
@@ -381,7 +382,7 @@ impl<'a> Walk<'a> {
         if let Some(d) = i.dst() {
             self.now[d as usize] = r;
         }
-        if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = i {
+        if let Some((addr, _)) = i.access() {
             self.accessed(addr);
         }
     }

@@ -56,12 +56,13 @@ mod stack;
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::{call_sites, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
 use crate::x86par::Records;
-use crate::{BackendError, Options};
+use crate::vector::{self, wasm::Kernels, Isa};
+use crate::{BackendError, Options, Vectors};
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
 use stack::{Ins, Uses};
@@ -121,9 +122,12 @@ impl Arg {
 enum Code {
     /// An instruction of one byte.
     Num(u8),
+    /// Two of them, the second with the result of the first.
+    Both(u8, u8),
     /// An instruction with this first byte, for those that came later, and this number.
     Prefixed(u8, u32),
-    /// A load or store at the first operand plus the offset.
+    /// A load or store at the first operand plus the offset. With numbers of 32 bits also the
+    /// conversion from or to 64.
     Mem { op: u8, offset: u32 },
     Call(u32),
     GlobalGet(u32),
@@ -168,6 +172,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
     let mut module = middle(program, validated, &Records::new(program, &validated.layout), &traits, &roots)?;
+    if options.vectors != Vectors::Off && !options.bounds_checks {
+        vector::run(&mut module, &[Isa::Wasm]);
+    }
     let order = std::mem::take(&mut module.order);
     let rare = rare(&module.funs, &order, &roots);
     let layout = &validated.layout;
@@ -180,10 +187,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             }
         }
     }
-    let mut total = 0;
+    let (mut total, mut kernels) = (0, Kernels::default());
     wasm::assemble(program, validated, &order, |i, shared, idx| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         mopt::finish(&mut f, &module.effects, &traits);
+        let vectors = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Vector { kernel, .. } = i { Some(kernel) } else { None });
+        vectors.for_each(|k| kernels.add(k, idx.extra, shared));
         let cfg = Cfg::new(&f);
         let returned = f.blocks.iter().find_map(|b| match &b.term {
             Term::Ret(vals) => Some(types(&f, vals.iter().copied())),
@@ -197,16 +206,16 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
             // `main` is called once, and a turn of its loops may take long. Others are more
             // likely to be called again, and then with loops that make few turns.
             let again = Again { results: &results, start: if i == program.main.0 as usize { 2 } else { 16 } };
-            let code = function(&f, &cfg, Some(again), options, shared, idx)?;
+            let code = function(&f, &cfg, Some(again), options, shared, idx, &kernels)?;
             total += code.len() as u64;
             let body = idx.extra + shared.extra.len() as u32;
             shared.extra.push((ty, code));
             resume::again(body, f.params.len() as u32, &results, shared)
         } else {
-            function(&f, &cfg, None, options, shared, idx)?
+            function(&f, &cfg, None, options, shared, idx, &kernels)?
         };
         total += code.len() as u64;
-        if total > MAX_PROGRAM_BYTES {
+        if total + kernels.size > MAX_PROGRAM_BYTES {
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
         Ok(code)
@@ -273,7 +282,15 @@ fn ends(f: &Fun) -> Vec<End> {
 
 /// The code of a function, with its locals and length but without the length of the whole.
 /// With `again` its loops can be left and entered again (`resume.rs`).
-fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
+fn function(
+    f: &Fun,
+    cfg: &Cfg,
+    again: Option<Again>,
+    options: &Options,
+    shared: &mut Shared,
+    idx: &Indices,
+    kernels: &Kernels,
+) -> Result<Vec<u8>, BackendError> {
     let ends = ends(f);
     // `x != 0` is longer than `x == 0`.
     let long = |b: B| match &f.blocks[b as usize].term {
@@ -288,13 +305,13 @@ fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared:
     let (nodes, ty, items, plan) = match plan {
         None => {
             let shape = shape::shape(cfg, &ends, long)?;
-            let (nodes, ty) = select(f, cfg, options, idx, |b| shape.negate[b as usize]);
+            let (nodes, ty) = select(f, cfg, options, idx, kernels, |b| shape.negate[b as usize]);
             (nodes, ty, shape.items, None)
         }
         Some(p) => {
             let again = again.expect("asked for");
             let shape = shape::shape(&p.cfg, &p.ends, |b| p.original(b).is_some_and(long))?;
-            let (nodes, mut ty) = select(f, cfg, options, idx, |b| shape.negate[p.home(b) as usize]);
+            let (nodes, mut ty) = select(f, cfg, options, idx, kernels, |b| shape.negate[p.home(b) as usize]);
             let nodes = p.fill(nodes, &mut ty, &f.params, again.results, again.start, &shape.negate, shared);
             (nodes, ty, shape.items, Some(p))
         }
@@ -355,6 +372,7 @@ struct Select<'a> {
     /// Addresses are tested where nothing shows that they have 32 bits.
     tests: bool,
     idx: &'a Indices,
+    kernels: &'a Kernels,
     ty: Vec<Vt>,
     /// What a value of the graph stands for, if not for itself: a copy or a constant.
     same: Vec<Option<Op>>,
@@ -370,12 +388,13 @@ struct Select<'a> {
 
 /// The instructions of each block, and the type of each value. Values keep the numbers they
 /// have in `f`; new ones follow.
-fn select(f: &Fun, cfg: &Cfg, options: &Options, idx: &Indices, negate: impl Fn(B) -> bool) -> (Vec<Vec<Node>>, Vec<Vt>) {
+fn select(f: &Fun, cfg: &Cfg, options: &Options, idx: &Indices, kernels: &Kernels, negate: impl Fn(B) -> bool) -> (Vec<Vec<Node>>, Vec<Vt>) {
     let mut s = Select {
         walk: Walk::new(f, cfg, LAST),
         addresses: Addresses::new(f, cfg),
         tests: options.bounds_checks,
         idx,
+        kernels,
         ty: (0..f.nv).map(|v| Vt::of(f.class(v))).collect(),
         same: vec![None; f.nv as usize],
         truth: vec![None; f.nv as usize],
@@ -808,6 +827,32 @@ impl Select<'_> {
                 };
                 self.put(Code::Mem { op, offset }, Order::Effect, vec![at, val], vec![]);
             }
+            Inst::LoadAs { elem, dst, addr } => {
+                let (at, offset) = self.address(addr);
+                let op = match elem {
+                    Elem::I16 => op::I64_LOAD16_S,
+                    Elem::I32 => op::I64_LOAD32_S,
+                    Elem::F32 => op::F32_LOAD,
+                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
+                };
+                self.put(Code::Mem { op, offset }, Order::Read, vec![at], vec![*dst]);
+            }
+            Inst::StoreAs { elem, addr, val } => {
+                let (at, offset) = self.address(addr);
+                let op = match elem {
+                    Elem::I16 => op::I64_STORE16,
+                    Elem::I32 => op::I64_STORE32,
+                    Elem::F32 => op::F32_STORE,
+                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Store`"),
+                };
+                let val = self.wide(*val);
+                self.put(Code::Mem { op, offset }, Order::Effect, vec![at, val], vec![]);
+            }
+            Inst::Vector { kernel, args, rets } => {
+                let args = args.iter().map(|a| self.wide(*a)).collect();
+                self.put(Code::Call(self.kernels.function(kernel)), Order::Effect, args, rets.clone());
+                self.addresses.call();
+            }
             Inst::MemSize { dst } => self.put(Code::GlobalGet(0), Order::Read, vec![], vec![*dst]),
             Inst::Own { .. } => unreachable!("`validate_for` rejects threads for this target"),
             Inst::Call { func, args, rets } => {
@@ -849,6 +894,10 @@ impl Select<'_> {
                 };
                 self.put(Code::Num(o), Order::Pure, vec![self.wide(*a), self.wide(*b)], vec![*dst]);
             }
+            Inst::FUn { op: FUnOp::Narrow, dst, a } => {
+                let code = Code::Both(op::F32_DEMOTE_F64, op::F64_PROMOTE_F32);
+                self.put(code, Order::Pure, vec![self.wide(*a)], vec![*dst]);
+            }
             Inst::FUn { op, dst, a } => {
                 let o = match op {
                     FUnOp::Sqrt => op::F64_SQRT,
@@ -858,6 +907,7 @@ impl Select<'_> {
                     FUnOp::Ceil => op::F64_CEIL,
                     FUnOp::Trunc => op::F64_TRUNC,
                     FUnOp::Nearest => op::F64_NEAREST,
+                    FUnOp::Narrow => unreachable!("two instructions"),
                 };
                 self.put(Code::Num(o), Order::Pure, vec![self.wide(*a)], vec![*dst]);
             }

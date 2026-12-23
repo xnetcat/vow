@@ -1,0 +1,240 @@
+// The Sun and the four gas giants, moved 5,000,000 steps of 0.01 days each (tuned port).
+// Prints the total energy before and after, with 9 decimals.
+//
+// Tuned: the ten distances of a step are computed first, in an array, so that the square roots and
+// divisions are done several at a time. The results are the same bit for bit: every pull
+// depends only on the positions before the step.
+
+import "std/float.vow";
+
+// Five bodies of seven numbers: position, velocity, mass.
+proc add(
+  a: Array(f64, 35), at: i64, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64,
+  ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= 28, true)
+) -> Array(f64, 35) {
+  let a = Array.set(f64, 35, a, at, x);
+  let a = Array.set(f64, 35, a, at + 1, y);
+  let a = Array.set(f64, 35, a, at + 2, z);
+  let a = Array.set(f64, 35, a, at + 3, vx *. 365.24);
+  let a = Array.set(f64, 35, a, at + 4, vy *. 365.24);
+  let a = Array.set(f64, 35, a, at + 5, vz *. 365.24);
+  Array.set(f64, 35, a, at + 6, mass *. 39.47841760435743)
+}
+
+proc bodies() -> Array(f64, 35) {
+  let a = Array.new(f64, 35, 0.0);
+  let a = add(a, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+  let a = add(
+    a, 7, 4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
+    1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05,
+    9.54791938424326609e-04
+  );
+  let a = add(
+    a, 14, 8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01,
+    -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05,
+    2.85885980666130812e-04
+  );
+  let a = add(
+    a, 21, 1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01,
+    2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05,
+    4.36624404335156298e-05
+  );
+  add(
+    a, 28, 1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01,
+    2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05,
+    5.15138902046611451e-05
+  )
+}
+
+// Gives the Sun the velocity that makes the momentum of all bodies zero.
+proc settle(b: Array(f64, 35)) -> Array(f64, 35) {
+  loop (
+    i: i64 = 0, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, a: Array(f64, 35) = b,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Array(f64, 35) {
+    if i < 5 {
+      let m = Array.get(f64, 35, a, i * 7 + 6);
+      continue(
+        i + 1, x +. m *. Array.get(f64, 35, a, i * 7 + 3),
+        y +. m *. Array.get(f64, 35, a, i * 7 + 4), z +. m *. Array.get(f64, 35, a, i * 7 + 5), a
+      )
+    } else {
+      let a = Array.set(f64, 35, a, 3, f64.neg(x) /. 39.47841760435743);
+      let a = Array.set(f64, 35, a, 4, f64.neg(y) /. 39.47841760435743);
+      break(Array.set(f64, 35, a, 5, f64.neg(z) /. 39.47841760435743))
+    }
+  }
+}
+
+fn square(x: f64, y: f64, z: f64) -> f64 { x *. x +. y *. y +. z *. z }
+
+proc energy(ref a: Array(f64, 35)) -> f64 {
+  loop (i: i64 = 0, e: f64 = 0.0, ghost i_lo: Eq(Bool, 0 <= i, true)) -> f64 {
+    if i < 5 {
+      let x = Array.get(f64, 35, a, i * 7);
+      let y = Array.get(f64, 35, a, i * 7 + 1);
+      let z = Array.get(f64, 35, a, i * 7 + 2);
+      let m = Array.get(f64, 35, a, i * 7 + 6);
+      let v = square(
+        Array.get(f64, 35, a, i * 7 + 3), Array.get(f64, 35, a, i * 7 + 4),
+        Array.get(f64, 35, a, i * 7 + 5)
+      );
+      let rest = loop (
+        j: i64 = i + 1, e: f64 = e +. (0.5 *. m) *. v, ghost j_lo: Eq(Bool, 0 <= j, true)
+      ) -> f64 {
+        if j < 5 {
+          let d = square(
+            x -. Array.get(f64, 35, a, j * 7), y -. Array.get(f64, 35, a, j * 7 + 1),
+            z -. Array.get(f64, 35, a, j * 7 + 2)
+          );
+          continue(j + 1, e -. (m *. Array.get(f64, 35, a, j * 7 + 6)) /. f64.sqrt(d))
+        } else {
+          break(e)
+        }
+      };
+      continue(i + 1, rest)
+    } else {
+      break(e)
+    }
+  }
+}
+
+// The ten distances from one body to another in each direction: x, y and z, each in ten places.
+proc distances(d: Array(f64, 30), ref a: Array(f64, 35)) -> Array(f64, 30) {
+  loop (k: i64 = 0, d: Array(f64, 30) = d, ghost lo: Eq(Bool, 0 <= k, true)) -> Array(f64, 30) {
+    if k < 3 {
+      let p0 = Array.get(f64, 35, a, k);
+      let p1 = Array.get(f64, 35, a, 7 + k);
+      let p2 = Array.get(f64, 35, a, 14 + k);
+      let p3 = Array.get(f64, 35, a, 21 + k);
+      let p4 = Array.get(f64, 35, a, 28 + k);
+      let d = Array.set(f64, 30, d, k * 10 + 0, p0 -. p1);
+      let d = Array.set(f64, 30, d, k * 10 + 1, p0 -. p2);
+      let d = Array.set(f64, 30, d, k * 10 + 2, p0 -. p3);
+      let d = Array.set(f64, 30, d, k * 10 + 3, p0 -. p4);
+      let d = Array.set(f64, 30, d, k * 10 + 4, p1 -. p2);
+      let d = Array.set(f64, 30, d, k * 10 + 5, p1 -. p3);
+      let d = Array.set(f64, 30, d, k * 10 + 6, p1 -. p4);
+      let d = Array.set(f64, 30, d, k * 10 + 7, p2 -. p3);
+      let d = Array.set(f64, 30, d, k * 10 + 8, p2 -. p4);
+      let d = Array.set(f64, 30, d, k * 10 + 9, p3 -. p4);
+      continue(k + 1, d)
+    } else {
+      break(d)
+    }
+  }
+}
+
+proc pulls(p: Array(f64, 10), ref d: Array(f64, 30), dt: f64) -> Array(f64, 10) {
+  loop (i: i64 = 0, p: Array(f64, 10) = p, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(f64, 10) {
+    if i < 10 {
+      let r = square(
+        Array.get(f64, 30, d, i), Array.get(f64, 30, d, i + 10), Array.get(f64, 30, d, i + 20)
+      );
+      continue(i + 1, Array.set(f64, 10, p, i, dt /. (r *. f64.sqrt(r))))
+    } else {
+      break(p)
+    }
+  }
+}
+
+// Each pair of bodies pulls on both, then every body moves.
+proc move(a: Array(f64, 35), ref d: Array(f64, 30), ref p: Array(f64, 10), dt: f64) -> Array(
+  f64, 35
+) {
+  let m0 = Array.get(f64, 35, a, 6);
+  let m1 = Array.get(f64, 35, a, 13);
+  let m2 = Array.get(f64, 35, a, 20);
+  let m3 = Array.get(f64, 35, a, 27);
+  let m4 = Array.get(f64, 35, a, 34);
+  loop (k: i64 = 0, a: Array(f64, 35) = a, ghost lo: Eq(Bool, 0 <= k, true)) -> Array(f64, 35) {
+    if k < 3 {
+      let v0 = Array.get(f64, 35, a, 3 + k);
+      let v1 = Array.get(f64, 35, a, 10 + k);
+      let v2 = Array.get(f64, 35, a, 17 + k);
+      let v3 = Array.get(f64, 35, a, 24 + k);
+      let v4 = Array.get(f64, 35, a, 31 + k);
+      let d0 = Array.get(f64, 30, d, k * 10 + 0);
+      let p0 = Array.get(f64, 10, p, 0);
+      let v0 = v0 -. d0 *. (m1 *. p0);
+      let v1 = v1 +. d0 *. (m0 *. p0);
+      let d1 = Array.get(f64, 30, d, k * 10 + 1);
+      let p1 = Array.get(f64, 10, p, 1);
+      let v0 = v0 -. d1 *. (m2 *. p1);
+      let v2 = v2 +. d1 *. (m0 *. p1);
+      let d2 = Array.get(f64, 30, d, k * 10 + 2);
+      let p2 = Array.get(f64, 10, p, 2);
+      let v0 = v0 -. d2 *. (m3 *. p2);
+      let v3 = v3 +. d2 *. (m0 *. p2);
+      let d3 = Array.get(f64, 30, d, k * 10 + 3);
+      let p3 = Array.get(f64, 10, p, 3);
+      let v0 = v0 -. d3 *. (m4 *. p3);
+      let v4 = v4 +. d3 *. (m0 *. p3);
+      let d4 = Array.get(f64, 30, d, k * 10 + 4);
+      let p4 = Array.get(f64, 10, p, 4);
+      let v1 = v1 -. d4 *. (m2 *. p4);
+      let v2 = v2 +. d4 *. (m1 *. p4);
+      let d5 = Array.get(f64, 30, d, k * 10 + 5);
+      let p5 = Array.get(f64, 10, p, 5);
+      let v1 = v1 -. d5 *. (m3 *. p5);
+      let v3 = v3 +. d5 *. (m1 *. p5);
+      let d6 = Array.get(f64, 30, d, k * 10 + 6);
+      let p6 = Array.get(f64, 10, p, 6);
+      let v1 = v1 -. d6 *. (m4 *. p6);
+      let v4 = v4 +. d6 *. (m1 *. p6);
+      let d7 = Array.get(f64, 30, d, k * 10 + 7);
+      let p7 = Array.get(f64, 10, p, 7);
+      let v2 = v2 -. d7 *. (m3 *. p7);
+      let v3 = v3 +. d7 *. (m2 *. p7);
+      let d8 = Array.get(f64, 30, d, k * 10 + 8);
+      let p8 = Array.get(f64, 10, p, 8);
+      let v2 = v2 -. d8 *. (m4 *. p8);
+      let v4 = v4 +. d8 *. (m2 *. p8);
+      let d9 = Array.get(f64, 30, d, k * 10 + 9);
+      let p9 = Array.get(f64, 10, p, 9);
+      let v3 = v3 -. d9 *. (m4 *. p9);
+      let v4 = v4 +. d9 *. (m3 *. p9);
+      let a = Array.set(f64, 35, a, 3 + k, v0);
+      let x0 = Array.get(f64, 35, a, 0 + k);
+      let a = Array.set(f64, 35, a, 0 + k, x0 +. dt *. v0);
+      let a = Array.set(f64, 35, a, 10 + k, v1);
+      let x1 = Array.get(f64, 35, a, 7 + k);
+      let a = Array.set(f64, 35, a, 7 + k, x1 +. dt *. v1);
+      let a = Array.set(f64, 35, a, 17 + k, v2);
+      let x2 = Array.get(f64, 35, a, 14 + k);
+      let a = Array.set(f64, 35, a, 14 + k, x2 +. dt *. v2);
+      let a = Array.set(f64, 35, a, 24 + k, v3);
+      let x3 = Array.get(f64, 35, a, 21 + k);
+      let a = Array.set(f64, 35, a, 21 + k, x3 +. dt *. v3);
+      let a = Array.set(f64, 35, a, 31 + k, v4);
+      let x4 = Array.get(f64, 35, a, 28 + k);
+      let a = Array.set(f64, 35, a, 28 + k, x4 +. dt *. v4);
+      continue(k + 1, a)
+    } else {
+      break(a)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = settle(bodies());
+  std.print_line(float.to_fixed(energy(a), 9));
+  let b = loop (
+    n: i64 = 0, a: Array(f64, 35) = a, d: Array(f64, 30) = Array.new(f64, 30, 0.0),
+    p: Array(f64, 10) = Array.new(f64, 10, 0.0)
+  ) -> Array(f64, 35) {
+    if n < 5000000 {
+      let d = distances(d, a);
+      let p = pulls(p, d, 0.01);
+      let a = move(a, d, p, 0.01);
+      continue(n + 1, a, d, p)
+    } else {
+      Array.drop(f64, 30, d);
+      Array.drop(f64, 10, p);
+      break(a)
+    }
+  };
+  std.print_line(float.to_fixed(energy(b), 9));
+  Array.drop(f64, 35, b);
+  0
+}

@@ -280,7 +280,7 @@ fn unchanged_fields_are_not_stored() {
         });
         pb.finish(m)
     };
-    let options = vow_backend::Options { optimize: true, bounds_checks: false };
+    let options = vow_backend::Options::default();
     let [whole, one] = [true, false].map(|w| vow_backend::emit_elf_x86_64(&program(w), &options).unwrap());
     assert_eq!(whole, one);
 }

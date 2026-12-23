@@ -247,6 +247,9 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::Wait
             | PrimOp::Wake
             | PrimOp::SetOwn
+            | PrimOp::Store16
+            | PrimOp::Store32
+            | PrimOp::FStore32
     )
 }
 

@@ -166,7 +166,7 @@ proc main() -> i64 { 0 }
     assert_eq!(it.call_export("half", &[f(-3.0)]).unwrap(), Exit::Return(f(-1.5)));
     assert_eq!(it.call_export("ask", &[f(-2.5)]).unwrap(), Exit::Return(-7));
     assert_eq!(it.output(), b"g -2.5 [2]\nf -2.5 [1]\n");
-    let wasm = vow_backend::emit_wasm(&p, &vow_backend::Options { optimize: true, bounds_checks: false }).unwrap();
+    let wasm = vow_backend::emit_wasm(&p, &vow_backend::Options::default()).unwrap();
     // The types of the interface: (f64, i64, i64) -> f64, (i64, i64, f64) -> () and (f64) -> f64.
     for ty in [&[0x60, 3, 0x7C, 0x7E, 0x7E, 1, 0x7C][..], &[0x60, 3, 0x7E, 0x7E, 0x7C, 0], &[0x60, 1, 0x7C, 1, 0x7C]] {
         assert!(wasm.windows(ty.len()).any(|w| w == ty), "{ty:x?}");

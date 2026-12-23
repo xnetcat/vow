@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use vow_backend::{Exit, Interpreter, Options, Target};
+use vow_backend::{Exit, Interpreter, Options, Target, Vectors};
 use vow_core::Diag;
 use vow_ir::Program;
 use vow_kernel::Env;
@@ -108,7 +108,7 @@ fn scratch(ext: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("lower-{}-{n}.{ext}", std::process::id()))
 }
 
-const OPTS: Options = Options { optimize: false, bounds_checks: true };
+const OPTS: Options = Options { optimize: false, bounds_checks: true, vectors: Vectors::Auto };
 
 /// Builds and runs the native executable. The exit is `Return(status)` (low eight bits).
 pub fn native(p: &Program) -> Outcome {
@@ -299,7 +299,7 @@ pub fn run_all_files(files: &[&str]) -> (String, i64) {
         assert_eq!(n.output, i.output, "native output differs");
         assert_eq!(n.exit, Exit::Return(i.exit.code() & 0xFF), "native exit differs");
         // As `vow build` makes it: optimised, and without the checks of the interpreter.
-        let o = native_with(&linux, &Options { optimize: true, bounds_checks: false });
+        let o = native_with(&linux, &Options::default());
         assert_eq!(o, n, "the optimised executable behaves differently");
     }
     let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };

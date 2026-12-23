@@ -127,6 +127,14 @@ pub const VEC_DROP: &str = "vec.drop";
 /// place, a part of the value that its one `ref` parameter borrows.
 pub const PROJECTIONS: &[&str] = &[VEC_AT];
 
+/// The builtin types of arrays of narrow numbers, declared by the standard library, with the
+/// functions `new`, `len`, `get`, `set` and `drop` of each.
+pub const I32S: &str = "I32s";
+pub const I16S: &str = "I16s";
+pub const F32S: &str = "F32s";
+/// To the nearest number that an `F32s` holds.
+pub const F32S_ROUND: &str = "F32s.round";
+
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 9.9).
 pub const UNFOLD_SUFFIX: &str = ".unfold";

@@ -27,7 +27,7 @@
 //! numbers from [`XMM0`] on are those of floats. Everything above holds for both, and spill
 //! slots are shared.
 
-use crate::mir::{Cfg, Class as Kind, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -64,6 +64,15 @@ pub(crate) const CALLEE_SAVED: [u8; 6] = [RBX, RBP, R12, R13, R14, R15];
 pub(crate) const CALLER_SAVED_INT: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
 /// Every register a call may destroy, as a bit set: all for floats are among them.
 pub(crate) const CALLER_SAVED: u32 = CALLER_SAVED_INT | 0xFFFF << XMM0;
+
+/// Where the operands of an `Inst::Vector` are: first those a call may destroy.
+pub(crate) const VECTOR_ARGS: [u8; 13] = [RDI, RSI, RCX, R8, R9, R10, R11, RBX, RBP, R12, R13, R14, R15];
+
+/// Where its results are: the number of turns done in `rax`, and each reduction where the
+/// operand with its first value was, which are the last ones.
+pub(crate) fn vector_results(args: usize, rets: usize) -> impl Iterator<Item = u8> {
+    std::iter::once(RAX).chain((args + 1 - rets..args).map(|k| VECTOR_ARGS[k]))
+}
 
 /// Where a value passed to a call, or returned by it, travels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,17 +159,21 @@ pub(crate) struct Alloc {
 }
 
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
-struct Fixed(Vec<(u32, u32, u32)>);
+struct Fixed {
+    list: Vec<(u32, u32, u32)>,
+    /// Those that any of them destroys.
+    any: u32,
+}
 
 impl Fixed {
     /// The registers destroyed at some position in `segs`.
     fn within(&self, segs: &[(u32, u32)]) -> u32 {
         let mut all = 0;
         for &(s, e) in segs {
-            let first = self.0.partition_point(|f| f.1 <= s);
-            for f in self.0[first..].iter().take_while(|f| f.0 < e) {
+            let first = self.list.partition_point(|f| f.1 <= s);
+            for f in self.list[first..].iter().take_while(|f| f.0 < e) {
                 all |= f.2;
-                if all & CALLER_SAVED == CALLER_SAVED {
+                if all == self.any {
                     return all;
                 }
             }
@@ -253,7 +266,8 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
         Inst::Div { .. } | Inst::MulHi { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
-        Inst::Call { .. } | Inst::Rt { .. } => (calls(i), Until::Clobber),
+        Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
+        Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         _ => (0, Until::Start),
     }
 }
@@ -276,7 +290,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut uses: Vec<(V, (Use, B))> = Vec::with_capacity(2 * nv);
     let mut cost = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
-    let mut fixed = Fixed(Vec::new());
+    let mut fixed = Fixed { list: Vec::new(), any: 0 };
     let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
     for (p, at) in f.params.iter().zip(v_places(f, &f.params)) {
         def_pos[*p as usize] = 0;
@@ -299,7 +313,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
         for (k, i) in block.insts.iter().enumerate() {
             let number = s + 1 + k as u32;
-            let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. });
+            let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
             i.operands(|o, until, memory| {
                 if let Op::V(v) = o {
                     uses.push((v, (Use { number, until, memory, moved }, b)));
@@ -319,7 +333,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             }
             let (mask, until) = clobbers(i, calls);
             if mask != 0 {
-                fixed.0.push((4 * number + 1, 4 * number + until as u32, mask));
+                fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
+                fixed.any |= mask;
             }
             let mut hint = |o: Op, h: Hint| {
                 if let Op::V(v) = o {
@@ -377,6 +392,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 Inst::Call { args, rets, .. } => {
                     args.iter().zip(op_places(f, args)).for_each(|(a, p)| args_at(p).into_iter().for_each(|h| hint(*a, h)));
                     rets.iter().zip(v_places(f, rets)).for_each(|(v, p)| args_at(p).into_iter().for_each(|h| hint(Op::V(*v), h)));
+                }
+                Inst::Vector { args, rets, .. } => {
+                    args.iter().zip(VECTOR_ARGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
+                    rets.iter().zip(vector_results(args.len(), rets.len())).for_each(|(v, r)| hint(Op::V(*v), Hint::Reg(r)));
                 }
                 Inst::Rt { args, ret, .. } => {
                     args.iter().zip(crate::x86rt::SYS_REGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
@@ -581,6 +600,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
     }
     brief.sort_by_key(|b| (b.number, b.result, b.v));
+    debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
     Alloc { loc, slots: slots.len() as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
 }
 
@@ -628,6 +648,14 @@ impl Assigner {
     fn is_free(&self, r: u8, segs: &Segs) -> bool {
         let busy = &self.busy[r as usize];
         segs.iter().all(|&(s, e)| busy.range(..e).next_back().is_none_or(|(_, &(end, _))| end <= s))
+    }
+
+    /// No register holds a value where an instruction destroys it.
+    fn nothing_lost(&self) -> bool {
+        self.fixed.list.iter().all(|&(s, e, mask)| {
+            let here = vec![(s, e)];
+            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| self.is_free(r, &here))
+        })
     }
 
     fn occupy(&mut self, c: u32, r: u8) {
@@ -732,5 +760,26 @@ impl Assigner {
         });
         let found = self.assign(c);
         debug_assert!(found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call destroys all that calls destroy, a kernel behind it registers that calls keep as
+    /// well: a value that is needed after both must not be in any of them.
+    #[test]
+    fn what_a_later_instruction_destroys_counts_too() {
+        let mut fixed = Fixed { list: Vec::new(), any: 0 };
+        for (at, mask) in [(5, CALLER_SAVED), (9, 1 << RAX | 1 << RBX), (13, 1 << RBP)] {
+            fixed.list.push((at, at + 2, mask));
+            fixed.any |= mask;
+        }
+        assert_eq!(fixed.within(&[(0, 8)]), CALLER_SAVED);
+        assert_eq!(fixed.within(&[(0, 12)]), CALLER_SAVED | 1 << RBX);
+        assert_eq!(fixed.within(&[(0, 8), (12, 20)]), CALLER_SAVED | 1 << RBP);
+        assert_eq!(fixed.within(&[(0, 20)]), CALLER_SAVED | 1 << RBX | 1 << RBP);
+        assert_eq!(fixed.within(&[(7, 9), (11, 13)]), 0);
     }
 }

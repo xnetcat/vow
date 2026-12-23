@@ -178,6 +178,8 @@ impl Stack<'_> {
                 }
                 self.out.push(Ins::Num(o));
             }
+            // The last instruction comes first.
+            Code::Both(first, second) => self.out.extend([Ins::Num(second), Ins::Num(first)]),
             Code::Prefixed(p, n) => {
                 if low {
                     self.out.push(Ins::Num(op::I32_WRAP_I64));
@@ -188,9 +190,17 @@ impl Stack<'_> {
                 let o = match o {
                     op::I64_LOAD if low => op::I32_LOAD,
                     op::I64_LOAD8_U if low => op::I32_LOAD8_U,
+                    op::I64_LOAD16_S if low => op::I32_LOAD16_S,
+                    op::I64_LOAD32_S if low => op::I32_LOAD,
                     o => o,
                 };
+                if o == op::F32_LOAD {
+                    self.out.push(Ins::Num(op::F64_PROMOTE_F32));
+                }
                 self.out.push(Ins::Mem(o, offset));
+                if o == op::F32_STORE {
+                    self.out.push(Ins::Num(op::F32_DEMOTE_F64));
+                }
             }
             Code::Call(f) => {
                 if low {

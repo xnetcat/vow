@@ -69,7 +69,7 @@ type Unary = (PrimOp, fn(f64) -> f64);
 type Binary = (PrimOp, fn(f64, f64) -> f64);
 type Compare = (PrimOp, fn(f64, f64) -> bool);
 
-const UNARY: [Unary; 7] = [
+const UNARY: [Unary; 8] = [
     (PrimOp::FSqrt, f64::sqrt),
     (PrimOp::FAbs, f64::abs),
     (PrimOp::FNeg, |x| -x),
@@ -77,6 +77,7 @@ const UNARY: [Unary; 7] = [
     (PrimOp::FCeil, f64::ceil),
     (PrimOp::FTrunc, f64::trunc),
     (PrimOp::FNearest, f64::round_ties_even),
+    (PrimOp::FRound32, |x| f64::from(x as f32)),
 ];
 const BINARY: [Binary; 6] = [
     (PrimOp::FAdd, |a, b| a + b),
@@ -565,4 +566,62 @@ fn a_loop_keeps_its_floats_in_registers() {
     // gave a value another register than the variable it becomes.
     assert!(copied <= 10, "{copied} copies");
     check_all(&[("pull".to_string(), program)]);
+}
+
+/// Halves of the last place of a binary32 number, and what is close to its largest and least.
+const NARROWED: [f64; 14] = [
+    // 1 and a half of the last place: to the even one, then just above and below.
+    1.0000000596046448,
+    1.000000059604645,
+    1.0000000596046446,
+    1.0000001788139343,
+    // The largest finite one is 3.4028234663852886e38; a half more is infinity.
+    3.4028234663852886e38,
+    3.4028235677973362e38,
+    3.4028235677973366e38,
+    -3.4028235677973366e38,
+    // Subnormal ones, the least of which is 1.401298464324817e-45.
+    1.1754943508222875e-38,
+    1.1754942807573643e-38,
+    1.401298464324817e-45,
+    7.006492321624085e-46,
+    7.006492321624087e-46,
+    -7.006492321624085e-46,
+];
+
+/// A store of 32 bits rounds to the nearest binary32 number, as Rust's `as f32` does, and a load
+/// is exact. `FRound32` does the same without the memory.
+#[test]
+fn narrow_floats_are_rounded_once() {
+    let all: Vec<f64> = VALUES.into_iter().chain(NARROWED).collect();
+    let want: Vec<i64> = all.iter().flat_map(|x| [canonical(f64::from(*x as f32)), i64::from(0x7F7F_7F7Fu32) << 32 | i64::from(if x.is_nan() { 0 } else { (*x as f32).to_bits() }), canonical(f64::from(*x as f32))]).collect();
+    // The number again, and the word around it, whose other half stays. (The bits of a NaN in
+    // memory are not specified.)
+    let show = |x: Expr, at: i64| {
+        let rounded = print(bits(prim(PrimOp::FRound32, vec![x.clone()])));
+        let word = if_(prim(PrimOp::FEq, vec![x.clone(), x.clone()]), load64(int(at)), int(0x7F7F_7F7F << 32), Ty::I64);
+        vec![
+            store64(int(at), int(0x7F7F_7F7F_7F7F_7F7F)),
+            prim(PrimOp::FStore32, vec![int(at), x]),
+            print(bits(prim(PrimOp::FLoad32, vec![int(at)]))),
+            print(word),
+            rounded,
+        ]
+    };
+    let constants = main_only(|fb| {
+        let stmts = all.iter().flat_map(|x| show(float(*x), 512)).collect();
+        block(fb, stmts, int(0))
+    });
+    // Numbers that the optimiser does not know: they come from memory.
+    let unknown = main_only(|fb| {
+        let mut stmts: Vec<Expr> = all.iter().enumerate().map(|(i, x)| prim(PrimOp::FStore, vec![int(1024 + 8 * i as i64), float(*x)])).collect();
+        stmts.push(prim(PrimOp::PrintBytes, vec![int(0), int(0)]));
+        for i in 0..all.len() as i64 {
+            stmts.extend(show(prim(PrimOp::FLoad, vec![int(1024 + 8 * i)]), 512));
+        }
+        block(fb, stmts, int(0))
+    });
+    for (name, p) in [("narrowed constants", constants), ("narrowed numbers", unknown)] {
+        assert_eq!(check(name, p).output, lines(&want), "{name}");
+    }
 }

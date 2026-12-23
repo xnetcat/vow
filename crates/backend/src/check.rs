@@ -112,7 +112,13 @@ impl Uses {
             | PrimOp::Store8
             | PrimOp::MemSize
             | PrimOp::FLoad
-            | PrimOp::FStore => self.memory = true,
+            | PrimOp::FStore
+            | PrimOp::Load16
+            | PrimOp::Load32
+            | PrimOp::Store16
+            | PrimOp::Store32
+            | PrimOp::FLoad32
+            | PrimOp::FStore32 => self.memory = true,
             PrimOp::MemGrow => {
                 self.memory = true;
                 self.grow = true;
@@ -163,6 +169,7 @@ impl Uses {
             | PrimOp::FCeil
             | PrimOp::FTrunc
             | PrimOp::FNearest
+            | PrimOp::FRound32
             | PrimOp::FEq
             | PrimOp::FLt
             | PrimOp::FLe
@@ -190,8 +197,10 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         | PrimOp::ShrS => (&[Ty::I64, Ty::I64], Ty::I64),
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
-        PrimOp::Load64 | PrimOp::Load8 | PrimOp::MemGrow => (&[Ty::I64], Ty::I64),
-        PrimOp::Store64 | PrimOp::Store8 | PrimOp::PrintBytes => (&[Ty::I64, Ty::I64], Ty::Unit),
+        PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow => (&[Ty::I64], Ty::I64),
+        PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => {
+            (&[Ty::I64, Ty::I64], Ty::Unit)
+        }
         PrimOp::Fill64 => (&[Ty::I64, Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::MemSize => (&[], Ty::I64),
         PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv | PrimOp::FMin | PrimOp::FMax => {
@@ -203,11 +212,12 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         | PrimOp::FFloor
         | PrimOp::FCeil
         | PrimOp::FTrunc
-        | PrimOp::FNearest => (&[Ty::F64], Ty::F64),
+        | PrimOp::FNearest
+        | PrimOp::FRound32 => (&[Ty::F64], Ty::F64),
         PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => (&[Ty::F64, Ty::F64], Ty::Bool),
-        PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad => (&[Ty::I64], Ty::F64),
+        PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad | PrimOp::FLoad32 => (&[Ty::I64], Ty::F64),
         PrimOp::FToI64 | PrimOp::FToBits => (&[Ty::F64], Ty::I64),
-        PrimOp::FStore => (&[Ty::I64, Ty::F64], Ty::Unit),
+        PrimOp::FStore | PrimOp::FStore32 => (&[Ty::I64, Ty::F64], Ty::Unit),
         PrimOp::Sys(op) => (&[Ty::I64; vow_ir::MAX_SYS_ARGS][..op.row().args.len()], Ty::I64),
         PrimOp::Lock | PrimOp::Unlock | PrimOp::SetOwn => (&[Ty::I64], Ty::Unit),
         PrimOp::Wait | PrimOp::Wake => (&[Ty::I64, Ty::I64], Ty::Unit),

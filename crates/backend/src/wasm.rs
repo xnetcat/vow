@@ -100,9 +100,14 @@ pub(crate) mod op {
     pub const I64_LOAD: u8 = 0x29;
     pub const I32_LOAD8_U: u8 = 0x2D;
     pub const I64_LOAD8_U: u8 = 0x31;
+    pub const I64_LOAD16_S: u8 = 0x32;
+    pub const I32_LOAD16_S: u8 = 0x2E;
+    pub const I64_LOAD32_S: u8 = 0x34;
     pub const I64_STORE: u8 = 0x37;
     pub const I32_STORE8: u8 = 0x3A;
     pub const I64_STORE8: u8 = 0x3C;
+    pub const I64_STORE16: u8 = 0x3D;
+    pub const I64_STORE32: u8 = 0x3E;
     pub const MEMORY_SIZE: u8 = 0x3F;
     pub const MEMORY_GROW: u8 = 0x40;
     pub const I32_CONST: u8 = 0x41;
@@ -141,6 +146,8 @@ pub(crate) mod op {
     pub const I64_SHR_U: u8 = 0x88;
     pub const I32_WRAP_I64: u8 = 0xA7;
     pub const I64_EXTEND_I32_U: u8 = 0xAD;
+    pub const I64_EXTEND_I32_S: u8 = 0xAC;
+    pub const I32_CTZ: u8 = 0x68;
     /// `0xFC 11 0`: `memory.fill` on memory 0.
     pub const MEMORY_FILL: [u8; 3] = [0xFC, 0x0B, 0x00];
     /// Value types.
@@ -150,6 +157,10 @@ pub(crate) mod op {
     pub const F64: u8 = 0x7C;
     pub const F64_CONST: u8 = 0x44;
     pub const F64_LOAD: u8 = 0x2B;
+    pub const F32_LOAD: u8 = 0x2A;
+    pub const F32_STORE: u8 = 0x38;
+    pub const F64_PROMOTE_F32: u8 = 0xBB;
+    pub const F32_DEMOTE_F64: u8 = 0xB6;
     pub const F64_STORE: u8 = 0x39;
     pub const F64_EQ: u8 = 0x61;
     pub const F64_NE: u8 = 0x62;
@@ -1019,19 +1030,29 @@ impl<'a> FuncGen<'a> {
                 self.code.push(op::I64_EXTEND_I32_U);
             }
             PrimOp::PrintI64 => self.call(self.idx.print_i64),
-            PrimOp::Load64 | PrimOp::Load8 => {
+            PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 => {
                 let a = self.scratch(sd);
                 self.local_set(a);
                 self.address(a);
-                self.memory_op(if op == PrimOp::Load64 { op::I64_LOAD } else { op::I64_LOAD8_U });
+                self.memory_op(match op {
+                    PrimOp::Load64 => op::I64_LOAD,
+                    PrimOp::Load16 => op::I64_LOAD16_S,
+                    PrimOp::Load32 => op::I64_LOAD32_S,
+                    _ => op::I64_LOAD8_U,
+                });
             }
-            PrimOp::Store64 | PrimOp::Store8 => {
+            PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 => {
                 let (a, v) = (self.scratch(sd), self.scratch(sd + 1));
                 self.local_set(v);
                 self.local_set(a);
                 self.address(a);
                 self.local_get(v);
-                self.memory_op(if op == PrimOp::Store64 { op::I64_STORE } else { op::I64_STORE8 });
+                self.memory_op(match op {
+                    PrimOp::Store64 => op::I64_STORE,
+                    PrimOp::Store16 => op::I64_STORE16,
+                    PrimOp::Store32 => op::I64_STORE32,
+                    _ => op::I64_STORE8,
+                });
             }
             PrimOp::PrintBytes => {
                 let (a, n) = (self.scratch(sd), self.scratch(sd + 1));
@@ -1066,6 +1087,7 @@ impl<'a> FuncGen<'a> {
             PrimOp::FCeil => self.code.push(op::F64_CEIL),
             PrimOp::FTrunc => self.code.push(op::F64_TRUNC),
             PrimOp::FNearest => self.code.push(op::F64_NEAREST),
+            PrimOp::FRound32 => self.code.extend_from_slice(&[op::F32_DEMOTE_F64, op::F64_PROMOTE_F32]),
             PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => {
                 self.code.push(match op {
                     PrimOp::FEq => op::F64_EQ,
@@ -1087,6 +1109,23 @@ impl<'a> FuncGen<'a> {
                 self.local_set(a);
                 self.address(a);
                 self.memory_op(op::F64_LOAD);
+            }
+            PrimOp::FLoad32 => {
+                let a = self.scratch(sd);
+                self.local_set(a);
+                self.address(a);
+                self.memory_op(op::F32_LOAD);
+                self.code.push(op::F64_PROMOTE_F32);
+            }
+            PrimOp::FStore32 => {
+                self.code.push(op::I64_REINTERPRET_F64);
+                let (a, v) = (self.scratch(sd), self.scratch(sd + 1));
+                self.local_set(v);
+                self.local_set(a);
+                self.address(a);
+                self.local_get(v);
+                self.code.extend_from_slice(&[op::F64_REINTERPRET_I64, op::F32_DEMOTE_F64]);
+                self.memory_op(op::F32_STORE);
             }
             PrimOp::FStore => {
                 self.code.push(op::I64_REINTERPRET_F64);

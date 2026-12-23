@@ -186,13 +186,16 @@ fn the_hole_output_in_the_guide_is_what_vow_prints() {
     }
 }
 
-/// The reference section at the end of the guide, and that of docs/v2/float.md.
+/// The reference section at the end of the guide, and those of docs/v2/float.md and
+/// docs/v2/vectors.md.
 fn reference() -> String {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     let at = guide.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
-    let floats = float_text();
-    let more = floats.find("\n## Reference\n").expect("reference section");
-    guide[at..].to_string() + &floats[more..]
+    let mut all = guide[at..].to_string();
+    for text in [float_text(), vectors_text()] {
+        all += &text[text.find("\n## Reference\n").expect("reference section")..];
+    }
+    all
 }
 
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
@@ -346,4 +349,14 @@ fn every_sample_on_speed_checks() {
     let doc = std::fs::read_to_string(root().join("docs/v2/speed.md")).expect("speed.md");
     let (good, bad) = check_samples("speed-doc", &doc);
     assert!(good >= 1, "{good} samples, {bad} failing samples");
+}
+
+fn vectors_text() -> String {
+    std::fs::read_to_string(root().join("docs/v2/vectors.md")).expect("vectors.md")
+}
+
+#[test]
+fn every_sample_on_vectors_and_narrow_arrays_checks() {
+    let (good, bad) = check_samples("guide-vectors", &vectors_text());
+    assert!(good >= 3 && bad >= 1, "{good} samples, {bad} failing samples");
 }

@@ -52,10 +52,17 @@ struct Gen {
     floats: bool,
 }
 
+/// Loads and stores of fewer than 8 bytes, bytes most often.
+const NARROW: [((PrimOp, i64), (PrimOp, i64)); 4] = [
+    ((PrimOp::Load8, 1), (PrimOp::Store8, 1)),
+    ((PrimOp::Load8, 1), (PrimOp::Store8, 1)),
+    ((PrimOp::Load16, 2), (PrimOp::Store16, 2)),
+    ((PrimOp::Load32, 4), (PrimOp::Store32, 4)),
+];
 /// Operations from floats to a float, or to a truth value.
 const FBIN: [PrimOp; 6] = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax];
-const FUN: [PrimOp; 7] =
-    [PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FCeil, PrimOp::FTrunc, PrimOp::FNearest];
+const FUN: [PrimOp; 8] =
+    [PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FCeil, PrimOp::FTrunc, PrimOp::FNearest, PrimOp::FRound32];
 const FCMP: [PrimOp; 3] = [PrimOp::FEq, PrimOp::FLt, PrimOp::FLe];
 
 /// Values around which the operations change what they do.
@@ -159,7 +166,7 @@ impl Gen {
             0..=6 => prim(FBIN[self.rng.below(6)], vec![self.expr(f, d, env), self.expr(f, d, env)]),
             7 | 8 => prim(FBIN[self.rng.below(6)], vec![self.expr(f, d, env), float(self.float())]),
             9 => prim(FBIN[self.rng.below(6)], vec![float(self.float()), self.expr(f, d, env)]),
-            10..=12 => prim(FUN[self.rng.below(7)], vec![self.expr(f, d, env)]),
+            10..=12 => prim(FUN[self.rng.below(8)], vec![self.expr(f, d, env)]),
             13 => prim(PrimOp::FFromI64, vec![self.expr(Ty::I64, d, env)]),
             14 => prim(PrimOp::FFromBits, vec![self.expr(Ty::I64, d, env)]),
             15 | 16 => prim(PrimOp::FLoad, vec![self.float_address(d, env)]),
@@ -192,7 +199,7 @@ impl Gen {
                 // The same twice, from locals and constants only.
                 let (a, b) = (self.leaf(f, env), self.leaf(f, env));
                 let e = prim(FBIN[self.rng.below(6)], vec![a, b]);
-                prim(FBIN[self.rng.below(6)], vec![e.clone(), prim(FUN[self.rng.below(7)], vec![e])])
+                prim(FBIN[self.rng.below(6)], vec![e.clone(), prim(FUN[self.rng.below(8)], vec![e])])
             }
             _ => {
                 let effect = self.shaped(Ty::Unit, d, env);
@@ -354,7 +361,10 @@ impl Gen {
                 17 => self.many_live(d, env),
                 18 => self.live_across_call(d, env),
                 7 => load64(self.address(8, d, env)),
-                8 => load8(self.address(1, d, env)),
+                8 => {
+                    let (op, bytes) = NARROW[self.rng.below(NARROW.len())].0;
+                    prim(op, vec![self.address(bytes, d, env)])
+                }
                 9 => mem_size(),
                 10 => {
                     let n = self.expr(Ty::I64, d, env);
@@ -397,7 +407,10 @@ impl Gen {
                     let n = Self::reduce(self.expr(Ty::I64, d, env), 220);
                     fill64(a, sub(n, int(20)), self.expr(Ty::I64, d, env))
                 }
-                30..=49 => store8(self.address(1, d, env), self.expr(Ty::I64, d, env)),
+                30..=49 => {
+                    let (op, bytes) = NARROW[self.rng.below(NARROW.len())].1;
+                    prim(op, vec![self.address(bytes, d, env), self.expr(Ty::I64, d, env)])
+                }
                 50..=60 => {
                     let a = self.address(64, d, env);
                     let n = self.expr(Ty::I64, d, env);
@@ -680,8 +693,8 @@ fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
         Expr::Prim { op, args } => {
             stats.divisions += usize::from(matches!(op, PrimOp::Div | PrimOp::Rem));
             stats.prints += usize::from(*op == PrimOp::PrintI64);
-            stats.loads += usize::from(matches!(op, PrimOp::Load64 | PrimOp::Load8));
-            stats.stores += usize::from(matches!(op, PrimOp::Store64 | PrimOp::Store8));
+            stats.loads += usize::from(matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32));
+            stats.stores += usize::from(matches!(op, PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32));
             stats.fills += usize::from(*op == PrimOp::Fill64);
             stats.grows += usize::from(*op == PrimOp::MemGrow);
             stats.print_bytes += usize::from(*op == PrimOp::PrintBytes);

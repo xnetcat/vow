@@ -44,6 +44,7 @@
 mod chan;
 mod funcs;
 mod host;
+mod narrow;
 mod par;
 mod rt;
 mod sys;
@@ -573,6 +574,7 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         F64_TO_I64 => (PrimOp::FToI64, 1),
         F64_FROM_BITS => (PrimOp::FFromBits, 1),
         F64_TO_BITS => (PrimOp::FToBits, 1),
+        F32S_ROUND => (PrimOp::FRound32, 1),
         _ => return None,
     })
 }
@@ -597,6 +599,7 @@ fn prim_param(op: PrimOp) -> Ty {
         | PrimOp::FCeil
         | PrimOp::FTrunc
         | PrimOp::FNearest
+        | PrimOp::FRound32
         | PrimOp::FToI64
         | PrimOp::FToBits => Ty::F64,
         _ => Ty::I64,
@@ -1106,6 +1109,7 @@ impl<'e> Lowerer<'e> {
                     return Ok(Some(Ty::I64));
                 }
                 (BYTES, 1) => return Ok(Some(Ty::I64)),
+                (I32S | I16S | F32S, 1) => return Ok(Some(Ty::I64)),
                 // The elements are looked at by the operations that touch one: the type of
                 // the elements may be a data type whose fields are being laid out now.
                 (VEC, 1) if self.is_vec(name) => {
@@ -1130,7 +1134,7 @@ impl<'e> Lowerer<'e> {
         Err(err(
             E_NOT_RUNTIME_TYPE,
             span,
-            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes or a data type"),
+            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes, I32s, I16s, F32s or a data type"),
         )
         .note(format!("type: {}", nf.show())))
     }
@@ -1616,6 +1620,7 @@ impl<'e> Lowerer<'e> {
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
+                    Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
                         None => self.lower_builtin(cx, &e, &args, span),

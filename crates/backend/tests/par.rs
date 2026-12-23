@@ -485,7 +485,7 @@ fn everywhere(name: &str, (few, many): (i64, i64), times: usize, make: impl Fn(i
             assert_eq!((String::from_utf8(output).unwrap(), status), (text(many), 0), "{name} {mode:?} run {i}");
         }
     }
-    let wasm = vow_backend::emit_wasm(&p, &Options { optimize: true, bounds_checks: true });
+    let wasm = vow_backend::emit_wasm(&p, &Options { bounds_checks: true, ..Options::default() });
     assert_eq!(wasm.map(|_| ()).map_err(|e| e.kind), Err(ErrorKind::Unsupported), "{name}: WebAssembly has no threads");
 }
 

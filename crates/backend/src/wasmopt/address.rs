@@ -226,7 +226,7 @@ impl<'a> Addresses<'a> {
         let mut firsts = Vec::new();
         let safe = |r: (i128, i128)| r.0 >= -i128::from(GUARD) && r.1 < 1 << 32;
         for i in always.iter().rev().flat_map(|b| &f.blocks[*b as usize].insts) {
-            let (Inst::Load { addr, .. } | Inst::Store { addr, .. }) = i else { continue };
+            let Some((addr, _)) = i.access() else { continue };
             let sum = (root(addr.base), root(addr.index), addr.shift);
             if seen.contains(&sum) || !near(addr.disp) {
                 continue;

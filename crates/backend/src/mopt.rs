@@ -46,7 +46,7 @@
 
 use crate::float;
 use crate::mir::{
-    min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
+    min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
     NONE, V,
 };
 use crate::range::{dividends, Range, ALL};
@@ -101,7 +101,8 @@ pub(crate) const ANY_EFFECT: Effects = Effects { writes: true, grows: true };
 /// The effects of `i`, given those of the functions.
 fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
     match i {
-        Inst::Store { .. } | Inst::Update { .. } => Effects { writes: true, grows: false },
+        Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } => Effects { writes: true, grows: false },
+        Inst::Vector { kernel, .. } => Effects { writes: kernel.writes, grows: false },
         Inst::Call { func, .. } => funcs[*func as usize],
         Inst::Rt { f: RtFn::Grow, .. } => Effects { writes: false, grows: true },
         Inst::Rt { f: RtFn::Fill, .. } => Effects { writes: true, grows: false },
@@ -243,7 +244,7 @@ impl Rep {
 fn clear_unreachable(f: &mut Fun, cfg: &Cfg) {
     for (b, block) in f.blocks.iter_mut().enumerate() {
         if !cfg.reachable(b as B) && !(block.insts.is_empty() && matches!(block.term, Term::Exit(Op::I(0)))) {
-            *block = Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)) };
+            *block = Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false };
         }
     }
 }
@@ -434,17 +435,16 @@ fn swap_floats(a: Op, b: Op) -> bool {
 #[derive(Clone, Copy)]
 struct Known {
     addr: Addr,
-    wide: bool,
+    elem: Elem,
     val: Op,
 }
 
 /// Whether accesses at `a` and `b` cannot overlap.
-fn apart(a: &Addr, a_wide: bool, b: &Addr, b_wide: bool) -> bool {
-    let size = |w: bool| if w { 8i64 } else { 1 };
+fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
     a.base == b.base && a.index == b.index && a.shift == b.shift && {
         let d = b.disp.wrapping_sub(a.disp);
         // Far enough apart in both directions, modulo 2^64.
-        d >= size(a_wide) || d <= -size(b_wide) && d != i64::MIN
+        d >= a_elem.bytes() || d <= -b_elem.bytes() && d != i64::MIN
     }
 }
 
@@ -605,7 +605,7 @@ impl Numberer<'_> {
             _ => match self.def(op) {
                 Some(Inst::Conv { op: ConvOp::FromInt, .. }) => true,
                 Some(Inst::FConst { bits, .. }) => *bits != float::NAN,
-                Some(Inst::FUn { op: FUnOp::Abs | FUnOp::Neg | FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc | FUnOp::Nearest, a, .. }) => {
+                Some(Inst::FUn { op: FUnOp::Abs | FUnOp::Neg | FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc | FUnOp::Nearest | FUnOp::Narrow, a, .. }) => {
                     fuel > 0 && self.number(*a, fuel - 1)
                 }
                 _ => false,
@@ -879,6 +879,7 @@ impl Numberer<'_> {
             (Abs, Some(Inst::FUn { op: Neg, a: x, .. })) => Simple::Inst(Inst::FUn { op, dst, a: *x }),
             (_, Some(Inst::FUn { op: inner, .. })) if rounds(op) && rounds(*inner) => Simple::Is(a),
             (_, Some(Inst::Conv { op: ConvOp::FromInt, .. })) if rounds(op) => Simple::Is(a),
+            (Narrow, Some(Inst::FUn { op: Narrow, .. } | Inst::LoadAs { elem: Elem::F32, .. })) => Simple::Is(a),
             _ => Simple::Inst(Inst::FUn { op, dst, a }),
         }
     }
@@ -975,6 +976,15 @@ impl Numberer<'_> {
                 _ => Simple::Inst(i.clone()),
             },
             Inst::Load { wide, dst, addr } => Simple::Inst(Inst::Load { wide, dst, addr: self.plain_addr(addr) }),
+            Inst::LoadAs { elem, dst, addr } => Simple::Inst(Inst::LoadAs { elem, dst, addr: self.plain_addr(addr) }),
+            Inst::StoreAs { elem, addr, val } => {
+                // The store rounds.
+                let val = match self.def(val) {
+                    Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
+                    _ => val,
+                };
+                Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
+            }
             Inst::Store { wide, addr, val } => {
                 // Only the low byte is stored.
                 let val = match self.def(val) {
@@ -1007,6 +1017,19 @@ impl Numberer<'_> {
     fn new_state(&mut self) -> u32 {
         self.next += 1;
         self.next
+    }
+
+    /// What a load of `elem` at `addr` into `dst` would give, if that is known.
+    fn loaded(&self, elem: Elem, addr: &Addr, dst: V) -> Option<Op> {
+        let class = self.classes.get(dst);
+        let same = |k: &&Known| k.addr == *addr && k.elem == elem && self.classes.of(k.val) == class;
+        self.known.iter().rev().find(same).map(|k| k.val)
+    }
+
+    /// Forgets what a store of `elem` at `addr` may have changed.
+    fn wrote(&mut self, elem: Elem, addr: &Addr) {
+        Rc::make_mut(&mut self.known).retain(|k| apart(&k.addr, k.elem, addr, elem));
+        self.writes = self.new_state();
     }
 
     fn remember(&mut self, k: Known) {
@@ -1043,11 +1066,8 @@ impl Numberer<'_> {
                 continue;
             }
             let replacement = match &inst {
-                Inst::Load { wide, addr, dst } => {
-                    let class = self.classes.get(*dst);
-                    let same = |k: &&Known| k.addr == *addr && k.wide == *wide && self.classes.of(k.val) == class;
-                    self.known.iter().rev().find(same).map(|k| k.val)
-                }
+                Inst::Load { wide, addr, dst } => self.loaded(Elem::of(*wide), addr, *dst),
+                Inst::LoadAs { elem, addr, dst } => self.loaded(*elem, addr, *dst),
                 Inst::MemSize { .. } => self.size,
                 // Divisors are never zero, so an equal division before this one is as good.
                 Inst::Check { .. } | Inst::Div { .. } => self.find(&key(&inst)),
@@ -1062,27 +1082,36 @@ impl Numberer<'_> {
             }
             // Writing back what is there: a record of which one field changes is stored whole.
             if let Inst::Store { wide, addr, val } = &inst {
-                if self.known.iter().any(|k| k.addr == *addr && k.wide == *wide && k.val == *val) {
+                if self.known.iter().any(|k| k.addr == *addr && k.elem == Elem::of(*wide) && k.val == *val) {
                     self.changed = true;
                     continue;
                 }
             }
             match &inst {
                 Inst::Load { wide, addr, dst } => {
-                    self.remember(Known { addr: *addr, wide: *wide, val: Op::V(*dst) });
+                    self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: Op::V(*dst) });
+                }
+                Inst::LoadAs { elem, addr, dst } => {
+                    self.remember(Known { addr: *addr, elem: *elem, val: Op::V(*dst) });
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
                 // Read again each time.
                 Inst::Own { .. } => {}
                 Inst::Store { wide, addr, val } => {
-                    Rc::make_mut(&mut self.known).retain(|k| apart(&k.addr, k.wide, addr, *wide));
-                    self.writes = self.new_state();
+                    self.wrote(Elem::of(*wide), addr);
                     if *wide || self.bound(*val) <= 255 {
-                        self.remember(Known { addr: *addr, wide: *wide, val: *val });
+                        self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: *val });
+                    }
+                }
+                Inst::StoreAs { elem, addr, val } => {
+                    self.wrote(*elem, addr);
+                    // What is read back is the value if it fits. A float was rounded.
+                    if *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
+                        self.remember(Known { addr: *addr, elem: *elem, val: *val });
                     }
                 }
                 Inst::Check { .. } => self.insert(key(&inst), Op::I(0)),
-                Inst::Call { .. } | Inst::Rt { .. } => {
+                Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => {
                     let e = effects(&inst, self.funcs);
                     if e.writes {
                         self.known = Rc::default();
@@ -1220,7 +1249,7 @@ fn number_values(f: &mut Fun, funcs: &[Effects], late: bool) -> bool {
                     }
                 }
             }
-            let mut block = std::mem::replace(&mut f.blocks[b as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)) });
+            let mut block = std::mem::replace(&mut f.blocks[b as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false });
             nb.block(&mut block);
             f.blocks[b as usize] = block;
             exits[b as usize] = Some(Exit { writes: nb.writes, sizes: nb.sizes, known: nb.known.clone(), size: nb.size });
@@ -1317,7 +1346,7 @@ fn clean_blocks(f: &mut Fun) -> bool {
             if npreds[t as usize] == 1 {
                 // The target's only predecessor: one block.
                 let Term::Jmp(e) = std::mem::replace(&mut f.blocks[b as usize].term, Term::Exit(Op::I(0))) else { unreachable!() };
-                let target = std::mem::replace(&mut f.blocks[t as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)) });
+                let target = std::mem::replace(&mut f.blocks[t as usize], Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false });
                 for (p, a) in target.params.iter().zip(e.args) {
                     rep.set(*p, a);
                 }
@@ -1446,7 +1475,7 @@ impl Repair<'_> {
 /// definition that reaches it, adding block parameters where several do. `values` lists,
 /// for each value, the block that defines it and the other blocks at whose end it is equal
 /// to some other operand.
-fn repair(f: &mut Fun, values: Vec<Redefined>) {
+pub(crate) fn repair(f: &mut Fun, values: Vec<Redefined>) {
     let cfg = Cfg::new(f);
     let mut wanted: Vec<u32> = vec![NONE; f.nv as usize];
     for (i, (v, _, _)) in values.iter().enumerate() {
@@ -1744,7 +1773,8 @@ fn speculation_cost(i: &Inst) -> Option<u32> {
         Inst::Const { .. } | Inst::Copy { .. } => 0,
         Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => 12,
         Inst::FBin { .. } | Inst::Conv { .. } => 3,
-        Inst::FUn { op, .. } if !matches!(op, FUnOp::Abs | FUnOp::Neg) => 6,
+        Inst::FUn { op, .. } if !matches!(op, FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => 6,
+        Inst::FUn { op: FUnOp::Narrow, .. } => 2,
         _ => 1,
     })
 }
@@ -1766,16 +1796,15 @@ fn leads_to_table(f: &Fun, b: B) -> bool {
 /// Whether the load is inside the memory whenever control reaches the end of `b`: there
 /// are accesses before it, relative to the same registers, at or below and at or above it.
 /// (Displacements are small next to the address space, so nothing wraps in between.)
-fn safe_load(f: &Fun, cfg: &Cfg, b: B, addr: &Addr, wide: bool) -> bool {
-    let size = |wide: bool| if wide { 8 } else { 1 };
+fn safe_load(f: &Fun, cfg: &Cfg, b: B, addr: &Addr, elem: Elem) -> bool {
     let (mut below, mut above) = (false, false);
     let mut at = b;
     for _ in 0..8 {
         for i in &f.blocks[at as usize].insts {
-            if let Inst::Load { addr: a, wide: w, .. } | Inst::Store { addr: a, wide: w, .. } = i {
+            if let Some((a, e)) = i.access() {
                 if (a.base, a.index, a.shift) == (addr.base, addr.index, addr.shift) && disp_ok(a.disp) && disp_ok(addr.disp) {
                     below |= a.disp <= addr.disp;
-                    above |= a.disp + size(*w) >= addr.disp + size(wide);
+                    above |= a.disp + e.bytes() >= addr.disp + elem.bytes();
                 }
             }
         }
@@ -1832,7 +1861,8 @@ fn convert_branches(f: &mut Fun) -> bool {
             if let Term::Jmp(on) = &x.term {
                 let cost = x.insts.iter().try_fold(0, |sum, i| {
                     let c = match i {
-                        Inst::Load { addr, wide, .. } if safe_load(f, &cfg, b, addr, *wide) => Some(2),
+                        Inst::Load { addr, wide, .. } if safe_load(f, &cfg, b, addr, Elem::of(*wide)) => Some(2),
+                        Inst::LoadAs { addr, elem, .. } if safe_load(f, &cfg, b, addr, *elem) => Some(2),
                         _ => speculation_cost(i),
                     };
                     c.map(|c| sum + c)
@@ -2054,7 +2084,7 @@ fn conditions(f: &Fun, preds: &[usize], b: B) -> Option<Conditions> {
 
 /// A value, the block that defines it, and other blocks at whose end it is equal to some
 /// other operand.
-type Redefined = (V, B, Vec<(B, Op)>);
+pub(crate) type Redefined = (V, B, Vec<(B, Op)>);
 
 /// For each group of edges into `j` (block, edge number) makes a copy of `j` they go to
 /// instead. Uses of what `j` defines are wrong until [`repair`] gets the result.
@@ -2105,7 +2135,7 @@ fn spread_dispatch(f: &mut Fun) -> bool {
     clear_unreachable(f, &cfg);
     let small = |f: &Fun, b: B| {
         let insts = &f.blocks[b as usize].insts;
-        insts.len() <= MAX_DISPATCH && !insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. }))
+        insts.len() <= MAX_DISPATCH && !insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }))
     };
     let table = |t: &Term| matches!(t, Term::Switch { edges, .. } if edges.len() >= MIN_CASES);
     let Some(&d) = cfg.rpo.iter().find(|b| {
@@ -2171,7 +2201,7 @@ fn rotate(f: &mut Fun) -> bool {
         if t_in == e_in || block.insts.len() > MAX_ROTATED || is_header[body as usize] {
             continue;
         }
-        if block.insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. })) {
+        if block.insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. })) {
             continue;
         }
         let mut entries = Vec::new();
@@ -2206,6 +2236,7 @@ fn preheader(f: &mut Fun, cfg: &Cfg, l: u32) -> B {
     let params: Vec<V> = (0..f.blocks[h as usize].params.len()).map(|k| f.fresh_like(f.blocks[h as usize].params[k])).collect();
     let args = params.iter().map(|p| Op::V(*p)).collect();
     let pre = f.add_block(params, vec![], Term::Jmp(Edge { to: h, args }));
+    f.blocks[pre as usize].rare = f.blocks[h as usize].rare;
     for p in entries {
         for e in f.blocks[p as usize].term.edges_mut() {
             if e.to == h {
@@ -2237,13 +2268,15 @@ fn hoist(f: &mut Fun, funcs: &[Effects], loads: bool) {
         // Blocks added for preheaders are outside every loop `cfg` knows; those of outer
         // loops never hold definitions used to decide here, except through `def`.
         let inside = |b: B| (b as usize) < cfg.loop_of.len() && cfg.in_loop(b, l);
-        for &b in &lp.blocks {
+        let rare = |b: B| f.blocks[b as usize].rare;
+        let seldom: Vec<bool> = lp.blocks.iter().map(|b| rare(*b) && !rare(lp.header)).collect();
+        for (&b, _) in lp.blocks.iter().zip(seldom).filter(|(_, seldom)| !seldom) {
             let mut called = false;
             let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
             kept.reserve(insts.len());
             for i in insts.drain(..) {
                 let kind = match &i {
-                    Inst::Load { .. } => loads && !e.writes && b == lp.header && !called,
+                    Inst::Load { .. } | Inst::LoadAs { .. } => loads && !e.writes && b == lp.header && !called,
                     Inst::MemSize { .. } => !e.grows,
                     i => i.pure(),
                 };
@@ -2356,8 +2389,8 @@ fn needed_values(f: &Fun, cfg: &Cfg) -> Vec<bool> {
         block.term.uses(|v| needed[v as usize] = true);
         for i in block.insts.iter().rev() {
             match i {
-                Inst::Load { .. } => {}
-                Inst::Store { val, .. } => {
+                Inst::Load { .. } | Inst::LoadAs { .. } => {}
+                Inst::Store { val, .. } | Inst::StoreAs { val, .. } => {
                     if let Op::V(v) = val {
                         needed[*v as usize] = true;
                     }
@@ -2692,7 +2725,7 @@ fn lower(f: &mut Fun, traits: &Traits) {
                 }
                 _ => {}
             }
-            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = &mut i {
+            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::LoadAs { addr, .. } | Inst::StoreAs { addr, .. } = &mut i {
                 if addresses {
                     *addr = lo.address(*addr);
                 }
@@ -2808,7 +2841,7 @@ fn legalize(f: &mut Fun) {
                         }
                     }
                 },
-                Inst::Lea { addr, .. } | Inst::Load { addr, .. } => x.addr(addr),
+                Inst::Lea { addr, .. } | Inst::Load { addr, .. } | Inst::LoadAs { addr, .. } => x.addr(addr),
                 Inst::Store { wide, addr, val } => {
                     x.addr(addr);
                     match (wide, &mut *val) {
@@ -2822,6 +2855,16 @@ fn legalize(f: &mut Fun) {
                             }
                         }
                         _ => x.immediate(val),
+                    }
+                }
+                Inst::StoreAs { elem, addr, val } => {
+                    x.addr(addr);
+                    match (*elem, &mut *val) {
+                        (Elem::I16, Op::I(k)) => *k = i64::from(*k as i16),
+                        (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
+                        // The number that is stored, by its bits.
+                        (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
+                        _ => {}
                     }
                 }
                 Inst::Check { addr, .. } => x.register(addr),
@@ -2840,6 +2883,7 @@ fn legalize(f: &mut Fun) {
                 | Inst::MemSize { .. }
                 | Inst::Own { .. }
                 | Inst::Call { .. }
+                | Inst::Vector { .. }
                 | Inst::Rt { .. } => {}
             }
             x.out.push(i);
@@ -3066,7 +3110,7 @@ fn fold_memory(f: &mut Fun) {
                 if let Some(new) = new {
                     insts[k] = new;
                 }
-                if matches!(insts[k], Inst::Store { .. } | Inst::Update { .. } | Inst::Call { .. } | Inst::Rt { .. }) {
+                if insts[k].effect() && !matches!(insts[k], Inst::Check { .. }) {
                     last_write = k as u32 + 1;
                 }
                 insts[k].defs(|v| def[v as usize] = (b, k as u32));
@@ -3106,7 +3150,7 @@ fn split_frame(f: &mut Fun) -> Option<B> {
     clear_unreachable(f, &cfg);
     let mut at = NONE;
     for &b in &cfg.rpo {
-        if f.blocks[b as usize].insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. })) {
+        if f.blocks[b as usize].insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. })) {
             let (mut x, mut y) = (if at == NONE { b } else { at }, b);
             while x != y {
                 if cfg.index[x as usize] > cfg.index[y as usize] {
@@ -3177,7 +3221,9 @@ fn split_edges(f: &mut Fun) {
                 continue;
             }
             let on = e.clone();
+            let rare = f.blocks[b].rare || f.blocks[on.to as usize].rare;
             let via = f.add_block(vec![], vec![], Term::Jmp(on));
+            f.blocks[via as usize].rare = rare;
             *edge_mut(&mut f.blocks[b].term, i) = Edge { to: via, args: vec![] };
         }
     }

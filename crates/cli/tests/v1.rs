@@ -67,7 +67,7 @@ fn a_diamond_of_imports_checks_builds_and_runs() {
     let c = vow_in(&cache, &["check", s(&main)]);
     assert_eq!(c.status, Some(0), "{}", c.stderr);
     assert!(c.stdout.starts_with("ok: ") && c.stdout.contains("axioms used: none"), "{}", c.stdout);
-    for opt in [&[][..], &["--no-opt"][..]] {
+    for opt in [&[][..], &["--no-opt"][..], &["--no-simd"][..]] {
         let r = vow_in(&cache, &[&["run", s(&main)][..], opt].concat());
         assert_eq!(r.status, Some(6), "{}", r.stderr);
         assert_eq!(r.stdout, "12\n10\n");
@@ -76,8 +76,10 @@ fn a_diamond_of_imports_checks_builds_and_runs() {
         assert_eq!(b.status, Some(0), "{}", b.stderr);
         assert!(std::fs::read(&wasm).expect("wasm").starts_with(b"\0asm"));
     }
-    // `--no-opt` is for build and run only.
-    assert_eq!(vow_in(&cache, &["check", s(&main), "--no-opt"]).status, Some(2));
+    // These are for build and run only.
+    for opt in ["--no-opt", "--no-simd"] {
+        assert_eq!(vow_in(&cache, &["check", s(&main), opt]).status, Some(2));
+    }
 }
 
 #[test]

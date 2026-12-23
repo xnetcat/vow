@@ -431,7 +431,7 @@ fn a_block_is_freed_while_the_next_one_is_cut() {
 fn native(s: &Shape, runs: usize) {
     let p = program(s);
     for optimize in [true, false] {
-        let elf = vow_backend::emit_elf_x86_64(&p, &Options { optimize, bounds_checks: false }).expect("emit ELF");
+        let elf = vow_backend::emit_elf_x86_64(&p, &Options { optimize, bounds_checks: false, ..Options::default() }).expect("emit ELF");
         // Next to the test itself, in the target directory.
         let path = std::env::current_exe().expect("the path of this test").with_file_name(format!("shared-{}-{optimize}-{}", std::process::id(), s.spread));
         std::fs::write(&path, elf).unwrap();

@@ -1,0 +1,85 @@
+// Sound as numbers of 16 bits: a tone is made louder, mixed with a second one, and measured.
+// The loops are written one sample at a time; the compiler does many at once
+// (docs/v2/vectors.md).
+
+// A number that fits 16 bits.
+type Sample {
+  mk(v: i64, ghost lo: Eq(Bool, -32768 <= v, true), ghost hi: Eq(Bool, v < 32768, true)),
+}
+
+fn clip(x: i64) -> Sample {
+  if x < -32768 { Sample.mk(-32768) } else if x < 32768 { Sample.mk(x) } else { Sample.mk(32767) }
+}
+
+// A wave that goes up and down in lines, `step` at a time, between -limit and limit.
+proc tone(step: i64, limit: i64) -> I16s(48000) {
+  loop (
+    i: i64 = 0, x: i64 = 0, d: i64 = step, a: I16s(48000) = I16s.new(48000, 0),
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> I16s(48000) {
+    if i < 48000 {
+      let y = x + d;
+      let mk(v) = clip(y);
+      continue(
+        i + 1, y, if limit <= y { -step } else if y <= -limit { step } else { d },
+        I16s.set(48000, a, i, v)
+      )
+    } else {
+      break(a)
+    }
+  }
+}
+
+// a[i] = clip(a[i] * gain / 256 + b[i])
+proc mix(a: I16s(48000), ref b: I16s(48000), gain: i64) -> I16s(48000) {
+  loop (i: i64 = 0, out: I16s(48000) = a, ghost lo: Eq(Bool, 0 <= i, true)) -> I16s(48000) {
+    if i < 48000 {
+      let x = i64.shr_s(I16s.get(48000, out, i) * gain, 8) + I16s.get(48000, b, i);
+      let mk(v) = clip(x);
+      continue(i + 1, I16s.set(48000, out, i, v))
+    } else {
+      break(out)
+    }
+  }
+}
+
+// The greatest and the least sample, the sum of the squares, and how many are at the limit.
+type Level {
+  level(top: i64, bottom: i64, power: i64, clipped: i64),
+}
+
+proc measure(ref a: I16s(48000)) -> Level {
+  loop (
+    i: i64 = 0, top: i64 = -32768, bottom: i64 = 32767, power: i64 = 0, clipped: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Level {
+    if i < 48000 {
+      let x = I16s.get(48000, a, i);
+      continue(
+        i + 1, if top < x { x } else { top }, if x < bottom { x } else { bottom }, power + x * x,
+        if x == 32767 { clipped + 1 } else if x == -32768 { clipped + 1 } else { clipped }
+      )
+    } else {
+      break(Level.level(top, bottom, power, clipped))
+    }
+  }
+}
+
+proc show(ref a: I16s(48000)) -> Unit {
+  let level(top, bottom, power, clipped) = measure(a);
+  io.print_i64(top);
+  io.print_i64(bottom);
+  io.print_i64(i64.div(power, 48000));
+  io.print_i64(clipped)
+}
+
+proc main() -> i64 {
+  let a = tone(300, 12000);
+  let b = tone(170, 15000);
+  show(a);
+  let c = mix(a, b, 640);
+  show(c);
+  I16s.drop(48000, b);
+  I16s.drop(48000, c);
+  0
+}

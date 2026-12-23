@@ -1,0 +1,107 @@
+// A gray picture of 640x480 bytes, squares with noise, blurred 400 times: each point becomes the
+// mean of the nine around it, weighted 1 2 1, 2 4 2, 1 2 1. The points at the edges stay as they are.
+// Prints the sum of all points every 100 rounds, and a checksum of the last picture.
+
+proc random() -> Bytes(307200) {
+  loop (
+    i: i64 = 0, x: i64 = 42, a: Bytes(307200) = Bytes.new(307200, 0),
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Bytes(307200) {
+    if i < 307200 {
+      let y = i64.rem(x * 1366 + 150889, 714025);
+      continue(
+        i + 1, y,
+        Bytes.set(
+          307200, a, i,
+          i64.and(i64.div(i64.rem(i, 640), 80) + i64.div(i, 51200), 1) * 160 + i64.and(y, 63)
+        ),
+      )
+    } else {
+      break(a)
+    }
+  }
+}
+
+proc copy(ref a: Bytes(307200)) -> Bytes(307200) {
+  loop (
+    i: i64 = 0, b: Bytes(307200) = Bytes.new(307200, 0), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Bytes(307200) {
+    if i < 307200 {
+      continue(i + 1, Bytes.set(307200, b, i, Bytes.get(307200, a, i)))
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Three points of the row that starts at `r`, around column `x`, weighted 1 2 1.
+type Part {
+  mk(v: i64, ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v <= 1020, true)),
+}
+
+proc part(
+  ref a: Bytes(307200), r: i64, x: i64, ghost r_lo: Eq(Bool, 0 <= r, true),
+  ghost r_hi: Eq(Bool, r <= 306560, true), ghost x_lo: Eq(Bool, 1 <= x, true),
+  ghost x_hi: Eq(Bool, x < 639, true)
+) -> Part {
+  Part.mk(
+    Bytes.get(307200, a, r + x - 1) + 2 * Bytes.get(307200, a, r + x)
+      + Bytes.get(307200, a, r + x + 1),
+  )
+}
+
+// The row that starts at `m`, which is neither the first nor the last.
+proc row(
+  ref a: Bytes(307200), b: Bytes(307200), m: i64, ghost lo: Eq(Bool, 640 <= m, true),
+  ghost hi: Eq(Bool, m <= 305920, true)
+) -> Bytes(307200) {
+  loop (x: i64 = 1, b: Bytes(307200) = b, ghost lo: Eq(Bool, 1 <= x, true)) -> Bytes(307200) {
+    if x < 639 {
+      let mk(up) = part(a, m - 640, x);
+      let mk(mid) = part(a, m, x);
+      let mk(down) = part(a, m + 640, x);
+      continue(x + 1, Bytes.set(307200, b, m + x, i64.div(up + 2 * mid + down + 8, 16)))
+    } else {
+      break(b)
+    }
+  }
+}
+
+proc blur(ref a: Bytes(307200), b: Bytes(307200)) -> Bytes(307200) {
+  loop (y: i64 = 1, b: Bytes(307200) = b, ghost lo: Eq(Bool, 1 <= y, true)) -> Bytes(307200) {
+    if y < 479 { continue(y + 1, row(a, b, y * 640)) } else { break(b) }
+  }
+}
+
+proc total(ref a: Bytes(307200)) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 307200 { continue(i + 1, sum + Bytes.get(307200, a, i)) } else { break(sum) }
+  }
+}
+
+proc checksum(ref a: Bytes(307200)) -> i64 {
+  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 307200 {
+      continue(i + 1, i64.rem(h * 31 + Bytes.get(307200, a, i), 1000003))
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = random();
+  let b = copy(a);
+  loop (round: i64 = 1, a: Bytes(307200) = a, b: Bytes(307200) = b) -> Unit {
+    if round <= 400 {
+      let c = blur(a, b);
+      if i64.rem(round, 100) == 0 { io.print_i64(total(c)) }
+      continue(round + 1, c, a)
+    } else {
+      io.print_i64(checksum(a));
+      Bytes.drop(307200, b);
+      break(Bytes.drop(307200, a))
+    }
+  }
+  0
+}

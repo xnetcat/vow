@@ -191,7 +191,7 @@ impl Gen {
                 let op = self.one(&[PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax]);
                 prim(op, vec![self.float(env, d), self.float(env, d)])
             }
-            5 => prim(self.one(&[PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FNearest]), vec![self.float(env, d)]),
+            5 => prim(self.one(&[PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FNearest, PrimOp::FRound32]), vec![self.float(env, d)]),
             6 => prim(PrimOp::FFromI64, vec![self.value(env, d)]),
             7 => if_(self.cond(env, d), self.float(env, d), self.float(env, d), Ty::F64),
             // Stays near where it is.

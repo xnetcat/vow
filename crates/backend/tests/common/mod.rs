@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod vectors;
+
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -286,19 +288,19 @@ pub fn emit_elf_x86_64(p: &Program) -> Result<Vec<u8>, BackendError> {
 }
 
 pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks: true })
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks: true, ..Options::default() })
 }
 
 pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true })
+    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true, ..Options::default() })
 }
 
 pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks })
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, ..Options::default() })
 }
 
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks })
+    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks, ..Options::default() })
 }
 
 /// SplitMix64: small, deterministic, good enough for test generation.
@@ -439,7 +441,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     p.funcs.iter().for_each(|f| walk(&f.body, &mut used));
     let memory = [PrimOp::Load64, PrimOp::Store64, PrimOp::Load8, PrimOp::Store8, PrimOp::Fill64, PrimOp::MemSize, PrimOp::MemGrow, PrimOp::PrintBytes]
         .iter()
-        .chain(&[PrimOp::FLoad, PrimOp::FStore])
+        .chain(&[PrimOp::FLoad, PrimOp::FStore, PrimOp::Load16, PrimOp::Store16, PrimOp::Load32, PrimOp::Store32, PrimOp::FLoad32, PrimOp::FStore32])
         .any(|op| used.contains(op));
     let sys = used.iter().any(|op| matches!(op, PrimOp::Sys(_)));
     let memory = memory || sys || !p.data.is_empty();

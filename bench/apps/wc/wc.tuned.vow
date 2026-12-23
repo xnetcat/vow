@@ -1,0 +1,69 @@
+// Counts the lines, words and bytes of the file named in the first argument. A word is a
+// longest run of bytes that are not spaces. The file is read in pieces of 64 KiB (tuned port).
+//
+// Tuned: whether a word starts at a byte is seen from it and the byte before, so that no turn of
+// the loop waits for the one before. The last byte of a piece is kept in front of the next.
+
+import "std/fs.vow";
+import "std/env.vow";
+
+type wc.State { mk(lines: i64, words: i64) }
+
+// Counts in the bytes 1..count of `b`.
+proc wc.piece(
+  ref b: Bytes(65537), count: i64, lines: i64, words: i64,
+  ghost fits: Eq(Bool, count <= 65536, true)
+) -> wc.State {
+  loop (
+    i: i64 = 0, lines: i64 = lines, words: i64 = words, ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> wc.State {
+    if i < count {
+      let x = Bytes.get(65537, b, i + 1);
+      let starts = text.is_space(Bytes.get(65537, b, i)) && !text.is_space(x);
+      continue(
+        i + 1, if x == '\n' { lines + 1 } else { lines }, if starts { words + 1 } else { words }
+      )
+    } else {
+      break(wc.State.mk(lines, words))
+    }
+  }
+}
+
+proc wc.count(h: io.Handle) -> i64 {
+  let b = Bytes.new(65537, ' ');
+  loop (
+    h: io.Handle = h, b: Bytes(65537) = b, lines: i64 = 0, words: i64 = 0, bytes: i64 = 0
+  ) -> i64 {
+    let ok(b, count) = io.read(65537, h, b, 1, 65536) else {
+      error(b, code) => {
+        Bytes.drop(65537, b);
+        io.close(h);
+        break(1)
+      },
+    };
+    if count == 0 {
+      Bytes.drop(65537, b);
+      io.close(h);
+      io.print_i64(lines);
+      io.print_i64(words);
+      io.print_i64(bytes);
+      break(0)
+    } else {
+      let mk(lines, words) = wc.piece(b, count, lines, words);
+      let last = Bytes.get(65537, b, count);
+      continue(h, Bytes.set(65537, b, 0, last), lines, words, bytes + count)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => 1 };
+  let path = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = fs.open(path);
+  Str.drop(path);
+  match opened {
+    ok(h) => wc.count(h),
+    error(code) => 1,
+  }
+}

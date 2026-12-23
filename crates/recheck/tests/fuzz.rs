@@ -364,8 +364,10 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
 }
 
 /// Whether two terms are equal except for what the kernel recomputes: binder and arm
-/// multiplicities, the recorded scrutinee type, `auto` elaborated to `refl` (9.9), and the laws
-/// that the kernel found for an `auto` and put before it (docs/v2/surface.md).
+/// multiplicities, the recorded scrutinee type, and `auto`, elaborated to `refl` or to
+/// itself behind the facts of the laws it used, `let ghost _ : fact = law ..; auto` (9.9).
+/// The rechecker solves without looking for laws, so it can miss the first `auto`; it must
+/// accept the second one, which `campaign` asks it.
 fn same_term(a: &TermRef, b: &TermRef) -> bool {
     match (&**a, &**b) {
         (Term::Auto { .. }, Term::Refl { .. }) => true,

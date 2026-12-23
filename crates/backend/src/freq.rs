@@ -15,6 +15,8 @@ const MAX_DEPTH: u32 = 7;
 const RARE: f64 = 1.0 / 8.0;
 /// The same for making room in a container: the loops there run many times.
 const ROOM: f64 = 1.0 / 64.0;
+/// How often a branch goes to a block marked `rare` (`vector.rs`) from one that is not.
+const SELDOM: f64 = 1.0 / 64.0;
 
 /// Whether `b` may ask the system for memory. `asks` says it for the functions that come
 /// before this one, which are those it calls, but for some that call each other.
@@ -125,7 +127,9 @@ impl Flow<'_> {
             let rare = if rare == Some(i) { RARE } else { 1.0 };
             let room = if plain && copies(to) { ROOM } else { 1.0 };
             let skips = if work && !enters(to) { 1.0 / TURNS } else { 1.0 };
-            (to, ends * leaves * rare * room * skips)
+            let marked = |b: B| self.f.blocks[b as usize].rare;
+            let seldom = if marked(to) && !marked(b) { SELDOM } else { 1.0 };
+            (to, ends * leaves * rare * room * skips * seldom)
         };
         next.iter().enumerate().map(weight).collect()
     }
