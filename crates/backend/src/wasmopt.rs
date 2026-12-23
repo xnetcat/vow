@@ -585,6 +585,10 @@ impl Select<'_> {
             Cc::Ge => op::I64_GE_S,
             Cc::Le => op::I64_LE_S,
             Cc::G => op::I64_GT_S,
+            Cc::UL => op::I64_LT_U,
+            Cc::UGe => op::I64_GE_U,
+            Cc::ULe => op::I64_LE_U,
+            Cc::UG => op::I64_GT_U,
             _ => unreachable!("the others compare floats"),
         };
         self.num(Vt::I32, o, &[x, y])

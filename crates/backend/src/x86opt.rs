@@ -1541,6 +1541,10 @@ impl Gen<'_> {
                 if !kept {
                     self.flags = None;
                 }
+                // These leave the flags as `test dst, dst` would.
+                if let Inst::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, dst, .. } = inst {
+                    self.flags = Some((false, Op::V(*dst), Op::I(0)));
+                }
             }
             let number = start + 1 + block.insts.len() as u32;
             self.begin(number);

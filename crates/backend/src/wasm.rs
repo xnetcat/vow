@@ -117,7 +117,9 @@ pub(crate) mod op {
     pub const I64_GT_S: u8 = 0x55;
     pub const I64_GT_U: u8 = 0x56;
     pub const I64_LE_S: u8 = 0x57;
+    pub const I64_LE_U: u8 = 0x58;
     pub const I64_GE_S: u8 = 0x59;
+    pub const I64_GE_U: u8 = 0x5A;
     pub const I32_ADD: u8 = 0x6A;
     pub const I32_SUB: u8 = 0x6B;
     pub const I32_MUL: u8 = 0x6C;
