@@ -37,6 +37,8 @@ fn example_projects() -> Vec<PathBuf> {
 fn runnable() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> =
         vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
+    // Programs for these tests that import the standard library, which the fixtures of the parser cannot.
+    v.extend(vow_files(&root().join("crates/cli/tests/programs")));
     v.retain(|p| p.with_extension("expected").exists());
     v
 }
@@ -80,7 +82,7 @@ fn every_example_and_fixture_checks() {
 #[test]
 fn runnable_programs_agree_on_wasm_native_and_the_interpreter() {
     let programs = runnable();
-    assert!(programs.len() >= 10, "{programs:?}");
+    assert!(programs.len() >= 11, "{programs:?}");
     let handles: Vec<_> = programs
         .into_iter()
         .map(|p| {
