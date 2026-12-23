@@ -491,3 +491,78 @@ fn floats_cross_the_host_interface_as_numbers() {
     assert_eq!(it.call_export("back", &[-1]).unwrap(), Exit::Return(0x7ff8_0000_0000_0000));
     assert_eq!(it.call_export("raw", &[-1]).unwrap(), Exit::Return(0x7ff8_0000_0000_0000));
 }
+
+/// How often `code` moves a float between an SSE register and an integer one, reads or
+/// writes one relative to the stack pointer, and copies one from register to register.
+fn moves(code: &[u8]) -> (usize, usize, usize) {
+    let (mut crossed, mut stack, mut copied) = (0, 0, 0);
+    for w in code.windows(6) {
+        let prefixed = matches!(w[0], 0x66 | 0xF2 | 0xF3);
+        let rex = usize::from(prefixed && w[1] & 0xF0 == 0x40);
+        let at = usize::from(prefixed) + rex;
+        let [0x0F, op, modrm] = w[at..at + 3] else { continue };
+        if w[0] == 0x66 && rex == 1 && w[1] & 8 != 0 && matches!(op, 0x6E | 0x7E) {
+            crossed += 1;
+        }
+        // The base is the stack pointer and there is no index.
+        if w[0] == 0xF2 && matches!(op, 0x10 | 0x11 | 0x51..=0x5F) && modrm >> 6 != 3 && modrm & 7 == 4 && w[at + 3] == 0x24 {
+            stack += 1;
+        }
+        if op == 0x28 && modrm >> 6 == 3 {
+            copied += 1;
+        }
+    }
+    (crossed, stack, copied)
+}
+
+/// The bodies of a system pull on one body: 13 floats at once at most, in a loop.
+#[test]
+fn a_loop_keeps_its_floats_in_registers() {
+    let mut pb = ProgramBuilder::new();
+    let f = |op, a: &Expr, b: &Expr| prim(op, vec![a.clone(), b.clone()]);
+    let mut params = vec![Ty::I64];
+    params.extend([Ty::F64; 6]);
+    let pull = pb.declare("pull", &params, Ty::F64);
+    pb.define(pull, |fb, p| {
+        let place = |k: i64| add(mul(p[0].clone(), int(56)), int(k * 8));
+        let load = |k: i64| prim(PrimOp::FLoad, vec![place(k)]);
+        let names = [load(0), load(1), load(2), load(6)];
+        let step = fb.let_(Ty::F64, f(PrimOp::FSub, &p[1], &names[0]), |fb, dx| {
+            fb.let_(Ty::F64, f(PrimOp::FSub, &p[2], &names[1]), |fb, dy| {
+                fb.let_(Ty::F64, f(PrimOp::FSub, &p[3], &names[2]), |fb, dz| {
+                    let square = [&dx, &dy, &dz].map(|d| f(PrimOp::FMul, d, d));
+                    let square = f(PrimOp::FAdd, &f(PrimOp::FAdd, &square[0], &square[1]), &square[2]);
+                    fb.let_(Ty::F64, square, |fb, square| {
+                        let far = f(PrimOp::FMul, &square, &prim(PrimOp::FSqrt, vec![square.clone()]));
+                        fb.let_(Ty::F64, f(PrimOp::FDiv, &names[3], &far), |fb, m| {
+                            let stores = [&dx, &dy, &dz].into_iter().zip(3..).map(|(d, k)| {
+                                prim(PrimOp::FStore, vec![place(k), f(PrimOp::FAdd, &load(k), &f(PrimOp::FMul, d, &m))])
+                            });
+                            let mut args = vec![sub(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()];
+                            args.extend([&dx, &dy, &dz].into_iter().zip(4..).map(|(d, k)| f(PrimOp::FSub, &p[k], &f(PrimOp::FMul, d, &m))));
+                            block(fb, stores.collect(), call(pull, args))
+                        })
+                    })
+                })
+            })
+        });
+        let done = f(PrimOp::FAdd, &f(PrimOp::FAdd, &p[4], &p[5]), &p[6]);
+        if_(eq(p[0].clone(), int(0)), done, step, Ty::F64)
+    });
+    let m = pb.func("main", &[], Ty::I64, |fb, _| {
+        let x = |k: i64| prim(PrimOp::FFromI64, vec![load64(int(k))]);
+        let mut stmts: Vec<Expr> = (0..56)
+            .map(|k| prim(PrimOp::FStore, vec![int(k * 8), prim(PrimOp::FFromI64, vec![int(k * k + 3)])]))
+            .collect();
+        stmts.push(print(bits(call(pull, vec![int(7), x(8), x(16), x(24), x(32), x(40), x(48)]))));
+        fb.let_(Ty::I64, mem_grow(int(4096)), |fb, _| block(fb, stmts, int(0)))
+    });
+    let program = pb.finish(m);
+    let (crossed, stack, copied) = moves(&emit_elf_with(&program, true).expect("builds"));
+    // The bits that are printed, after the loop, are the only ones that leave the class.
+    assert_eq!((crossed, stack), (1, 0));
+    // One for each operation whose left side is still needed. More mean that the allocator
+    // gave a value another register than the variable it becomes.
+    assert!(copied <= 10, "{copied} copies");
+    check_all(&[("pull".to_string(), program)]);
+}

@@ -650,27 +650,35 @@ impl Assigner {
     fn assign(&mut self, c: u32) -> bool {
         let class = &self.classes[c as usize];
         let kind = class.kind;
-        let mut score = [0u64; REGS];
-        let mut v = class.first;
-        while v != NONE {
-            for &(h, w) in &self.hints[v as usize] {
-                let r = match h {
-                    Hint::Reg(r) => Some(r),
-                    Hint::Same(v) => match self.class_of[v as usize] {
-                        NONE => None,
-                        d => self.classes[d as usize].reg,
-                    },
-                };
-                if let Some(r) = r {
-                    score[r as usize] += w;
-                }
-            }
-            v = self.next[v as usize];
-        }
         let mut order: Vec<u8> = match kind {
             Kind::Int => ORDER.to_vec(),
             Kind::Float => (XMM0..=FTEMP).collect(),
         };
+        let mut score = [0u64; REGS];
+        let mut v = class.first;
+        while v != NONE {
+            for &(h, w) in &self.hints[v as usize] {
+                match h {
+                    Hint::Reg(r) => score[r as usize] += 2 * w,
+                    Hint::Same(v) => match self.class_of[v as usize] {
+                        NONE => {}
+                        d if d == c => {}
+                        d => match self.classes[d as usize].reg {
+                            Some(r) => score[r as usize] += 2 * w,
+                            // Its turn comes later: a register that will still do for it.
+                            None if kind == Kind::Float => {
+                                let segs = &self.classes[d as usize].segs;
+                                if !overlap(segs, &class.segs) {
+                                    order.iter().filter(|r| self.is_free(**r, segs)).for_each(|r| score[*r as usize] += w);
+                                }
+                            }
+                            None => {}
+                        },
+                    },
+                }
+            }
+            v = self.next[v as usize];
+        }
         order.sort_by_key(|r| std::cmp::Reverse(score[*r as usize]));
         let destroyed = self.fixed.within(&class.segs);
         let allowed = |r: &u8| destroyed & (1 << *r) == 0;
