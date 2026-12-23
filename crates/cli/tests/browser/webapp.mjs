@@ -4,8 +4,9 @@
 import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { loadVow } from "../../../../web/vow.js";
 
@@ -21,8 +22,8 @@ const pick = (list) => list[random(list.length)];
 // ----- The server -----
 
 let server = null;
-async function start(port = 0, file = FILE) {
-  const child = spawn(SERVER, [SITE, file, String(port)], { stdio: ["ignore", "pipe", "pipe"] });
+async function start(port = 0, file = FILE, site = SITE) {
+  const child = spawn(SERVER, [site, file, String(port)], { stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
   child.stderr.on("data", (d) => { err += d; });
   const gone = new Promise((r) => child.on("close", (code) => r(code)));
@@ -59,6 +60,25 @@ const job = (id, title, who = "", done = false) => ({ id, title, who, done });
   assert.equal(page.headers["cache-control"], "no-cache");
   assert.match(page.headers["content-security-policy"], /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(page.text, /No jobs yet/);
+
+  // Connections that say nothing for a while: a browser opens some before it needs them, and a busy machine takes long to go on with one.
+  // They hold up no other request, and each is still good when its request comes.
+  const silent = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
+    const s = connect(server.port, "127.0.0.1", () => resolve(s));
+    s.setEncoding("utf8");
+    s.text = "";
+    s.on("data", (d) => { s.text += d; });
+    s.over = new Promise((r) => { s.on("end", () => { s.ended = true; r(); }); s.on("error", r); });
+    s.on("error", reject);
+  })));
+  for (let n = 0; n < 20; n++) assert.equal((await raw("GET", "/api/jobs")).status, 200);
+  await wait(1000);
+  for (const s of silent) {
+    assert.ok(!s.ended, "the server closed a connection before its request came");
+    s.write(`GET /api/jobs HTTP/1.1\r\nhost: 127.0.0.1:${server.port}\r\n\r\n`);
+    await s.over;
+    assert.match(s.text, /^HTTP\/1\.1 200 OK\r\n[^]*"jobs":\[\]\}$/);
+  }
 
   // Every file that the page names comes with its type, and may be kept for ever, because its name has the hash of its content.
   const named = [...page.text.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]).filter((p) => p !== "/");
@@ -178,6 +198,30 @@ const job = (id, title, who = "", done = false) => ({ id, title, who, done });
     assert.match(r.err, /bad\.json: /);
     assert.equal(readFileSync(bad, "utf8"), text);
   }
+  // Only a file that is not there is an empty board: one that cannot be looked at would be written over by the next change.
+  const loop = join(DIR, "loop.json");
+  symlinkSync("loop.json", loop);
+  const looped = await start(0, loop);
+  assert.equal(looped.code, 1);
+  assert.match(looped.err, /loop\.json: /);
+  assert.equal(readlinkSync(loop), "loop.json");
+  if (process.getuid() !== 0) {
+    const shut = join(DIR, "shut");
+    mkdirSync(shut);
+    chmodSync(shut, 0);
+    const r = await start(0, join(shut, "jobs.json"));
+    chmodSync(shut, 0o700);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /jobs\.json: permission denied/);
+  }
+  // The same for the page: why it cannot be served is said as it is.
+  const site = join(DIR, "site");
+  mkdirSync(site);
+  assert.match((await start(0, FILE, site)).err, /There is no index\.html/);
+  writeFileSync(join(site, "index.html"), "<p>");
+  assert.match((await start(0, FILE, site)).err, /There is no index\.html/);
+  chmodSync(join(site, "index.html"), 0);
+  if (process.getuid() !== 0) assert.match((await start(0, FILE, site)).err, /index\.html: permission denied/);
   rmSync(FILE);
 }
 

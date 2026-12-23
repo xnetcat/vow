@@ -1,6 +1,8 @@
 // Sends requests over one connection and prints what comes back. The arguments: the host,
-// the port, the longest body, the two times of `http.Limits` in milliseconds, and then a
-// method, a target and a body for each request.
+// the port, the longest body, the two times of `http.Limits` in milliseconds (a negative one
+// is the longest there is), and then a method, a target and a body for each request. The text
+// `host` in the place of a body stands for an empty one, and a `Host` field with the request;
+// `hosts` for two of them.
 
 import "std/http.vow";
 import "std/env.vow";
@@ -37,6 +39,16 @@ proc a.skip(l: text.List, n: i64) -> text.List {
   }
 }
 
+proc a.count(ref body: Str) -> i64 { if text.same_from("hosts", body, 0) { 2 } else if text.same_from("host", body, 0) { 1 } else { 0 } }
+
+proc a.hosts(hs: http.Headers, ref body: Str) -> http.Headers {
+  loop (hs: http.Headers = hs, n: i64 = a.count(body)) -> http.Headers {
+    if 0 < n { continue(http.add(hs, "Host", "other:8080"), n - 1) } else { break(hs) }
+  }
+}
+
+fn a.time(ms: i64) -> i64 { if ms < 0 { 9223372036854775807 } else { ms * 1000000 } }
+
 proc a.asks(c: http.Client, args: text.List) -> i64 {
   loop (c: http.Client = c, args: text.List = args) -> i64 {
     match args {
@@ -44,7 +56,9 @@ proc a.asks(c: http.Client, args: text.List) -> i64 {
       cons(method, rest) => {
         let target = text.nth(rest, 0, "");
         let body = text.nth(rest, 1, "");
-        match http.ask(c, method, target, http.add(http.Headers.nil, "x-from", "vow"), body) {
+        let hs = a.hosts(http.add(http.Headers.nil, "x-from", "vow"), body);
+        let body = if 0 < a.count(body) { Str.drop(body); "" } else { body };
+        match http.ask(c, method, target, hs, body) {
           error(code) => { text.drop_list(rest); break(a.error(code)) },
           ok(c, r) => { a.show(r); continue(c, a.skip(rest, 2)) },
         }
@@ -66,7 +80,7 @@ proc main() -> i64 {
     ok(args) => {
       let host = text.nth(args, 0, "");
       let port = a.number(args, 1);
-      let limits = http.with_times(http.with_body(http.limits(), a.number(args, 2)), a.number(args, 3) * 1000000, a.number(args, 4) * 1000000);
+      let limits = http.with_times(http.with_body(http.limits(), a.number(args, 2)), a.time(a.number(args, 3)), a.time(a.number(args, 4)));
       let rest = a.skip(args, 5);
       let c = http.connect(host, port, limits);
       Str.drop(host);

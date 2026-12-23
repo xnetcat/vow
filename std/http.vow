@@ -233,7 +233,7 @@ type http.More : Own {
 proc http.more(i: http.In) -> http.More {
   let mk(r, until, total) = i;
   let now = time.monotonic();
-  let until = if until == 0 { now + total } else { until };
+  let until = if until == 0 { time.after(now, total) } else { until };
   if until <= now { http.More.bad(http.In.mk(r, until, total), 408) } else {
     match io.fill(r) {
       some(r) => http.More.some(http.In.mk(r, until, total)),
@@ -248,12 +248,15 @@ type http.Piece : Own {
   bad(i: http.In, problem: i64),
 }
 
+// One more than the limit `most`, to see that something is over it. Nothing is over the largest number.
+fn http.over(most: i64) -> i64 { if most < 9223372036854775807 { most + 1 } else { most } }
+
 // The next line without its end, CR LF. It has at most `most` bytes, else the problem is
 // `long`. A CR elsewhere in it is left to the checks of what the line means: none allows it.
 proc http.line(i: http.In, most: i64, long: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
     let mk(r, until, total) = i;
-    match io.take_until(r, s, '\n', most + 1) {
+    match io.take_until(r, s, '\n', http.over(most)) {
       found(r, s) => {
         let i = http.In.mk(r, until, total);
         let n = Str.len(s);
@@ -352,24 +355,48 @@ proc http.digits(ref s: Str) -> i64 {
   if 18 < Str.len(s) { 0 - 2 } else if text.is_digit(text.byte_at(s, 0)) { option.or(i64, text.parse_i64(s), 0 - 2) } else { 0 - 2 }
 }
 
-// Whether `s` can be the name of a host with a port: nothing in it ends the name for one
-// reader and not for another.
-proc http.is_host(ref s: Str) -> Bool {
-  loop (i: i64 = 0) -> Bool {
-    if i < Str.len(s) {
+// Whether `b` may be in the name of a host: letters, digits and !$&'*+-._~ and not `%`, which RFC 3986
+// would allow: decoded, `%40` is the `@` that ends the name for some readers.
+fn http.host_byte(b: i64) -> Bool {
+  let l = text.lower_byte(b);
+  if 96 < l { l < 123 || b == '~' } else
+  if text.is_digit(b) { true } else
+  { b == '-' || b == '.' || b == '_' || b == '!' || b == '$' || b == '&' || b == 39 || b == '*' || b == '+' }
+}
+
+// Whether `s[from .. to]` is the number of a port, or empty.
+proc http.is_port(ref s: Str, from: i64, to: i64) -> Bool {
+  loop (i: i64 = from, port: i64 = 0) -> Bool {
+    if i < to {
       let b = text.byte_at(s, i);
-      // : [ ]
-      let more = b == ':' || b == '[' || b == ']';
-      if more || http.token_byte(b) { continue(i + 1) } else { break(false) }
+      if text.is_digit(b) { let port = port * 10 + (b - '0'); if port < 65536 { continue(i + 1, port) } else { break(false) } } else { break(false) }
     } else { break(true) }
   }
+}
+
+// Whether `s[from .. to]` is a host: a name, an IPv4 address, or an IPv6 address in brackets,
+// and after it perhaps a colon and a port. Nothing in it ends the name for one reader and not
+// for another, such as `@`, `#` or a second colon.
+proc http.is_host(ref s: Str, from: i64, to: i64) -> Bool {
+  let end = if text.byte_at(s, from) == '[' {
+    let close = option.or(i64, text.find_byte(s, ']', from), to);
+    if close < to {
+      let address = text.slice(s, from + 1, close);
+      let good = match net.parse_v6(address) { none => false, some(high, low) => true };
+      Str.drop(address);
+      if good { close + 1 } else { from }
+    } else { from }
+  } else {
+    loop (i: i64 = from) -> i64 { if i < to { if http.host_byte(text.byte_at(s, i)) { continue(i + 1) } else { break(i) } } else { break(i) } }
+  };
+  if end <= from { false } else if end < to { if text.byte_at(s, end) == ':' { http.is_port(s, end + 1, to) } else { false } } else { true }
 }
 
 proc http.fact(ref name: Str, ref value: Str, f: http.Facts) -> http.Facts {
   let mk(hosts, length, coding, closes, keeps, expects) = f;
   let n = Str.len(name);
   if n == 4 {
-    if http.is(name, "host") { http.Facts.mk(if http.is_host(value) { hosts + 1 } else { 1000 }, length, coding, closes, keeps, expects) } else { f }
+    if http.is(name, "host") { http.Facts.mk(if (if Str.len(value) == 0 { true } else { http.is_host(value, 0, Str.len(value)) }) { hosts + 1 } else { 1000 }, length, coding, closes, keeps, expects) } else { f }
   } else
   if n == 6 {
     if http.is(name, "expect") { http.Facts.mk(hosts, length, coding, closes, keeps, if http.is(value, "100-continue") { if expects == 0 { 1 } else { expects } } else { 2 }) } else { f }
@@ -418,15 +445,15 @@ fn http.frame(f: http.Facts, minor: i64, missing: http.Frame) -> http.Frame {
 
 // Appends the next `n` bytes to `s`.
 proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
-  let whole = Str.len(s) + n;
-  loop (i: http.In = i, s: Str = s) -> http.Piece {
+  loop (i: http.In = i, s: Str = s, missing: i64 = n) -> http.Piece {
     let mk(r, until, total) = i;
-    let missing = whole - Str.len(s);
+    let before = Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
+    let missing = missing - (Str.len(s) - before);
     let i = http.In.mk(r, until, total);
-    if whole <= Str.len(s) { break(http.Piece.ok(i, s)) } else {
+    if missing <= 0 { break(http.Piece.ok(i, s)) } else {
       match http.more(i) {
-        some(i) => continue(i, s),
+        some(i) => continue(i, s, missing),
         bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
       }
     }
@@ -437,12 +464,12 @@ proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
 proc http.to_end(i: http.In, most: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
     let mk(r, until, total) = i;
-    let room = most + 1 - Str.len(s);
+    let room = http.over(most) - Str.len(s);
     let mk(r, s) = io.take(r, s, room);
     if most < Str.len(s) { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 413)) } else {
       // The end is no problem here.
       let now = time.monotonic();
-      let until = if until == 0 { now + total } else { until };
+      let until = if until == 0 { time.after(now, total) } else { until };
       if until <= now { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 408)) } else {
         match io.fill(r) {
           some(r) => continue(http.In.mk(r, until, total), s),
@@ -522,7 +549,7 @@ proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
             error(code) => if code == io.interrupted() { continue(at, stop, until) } else { break(io.Done.error(code)) },
             ok(count) => if at + count == stop { continue(stop, stop, 0) } else {
               let now = time.monotonic();
-              if until == 0 { continue(at + count, stop, now + total) } else if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
+              if until == 0 { continue(at + count, stop, time.after(now, total)) } else if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
             },
           }
         } else { break(io.Done.error(io.invalid())) }
@@ -627,6 +654,63 @@ proc http.go_on(ref i: http.In) -> Unit {
   }
 }
 
+// How long `http://` or `https://` is at the start of `s`: 7, 8, or 0 when it is not there. A
+// target that starts so has the form with a host, `http://host/path`, which clients send to a
+// proxy, and which a server must understand, too.
+fn http.scheme(ref s: Str) -> i64 {
+  if text.same_from("http://", s, 0) { 7 } else if text.same_from("https://", s, 0) { 8 } else { 0 }
+}
+
+// Where the host with its port, which starts at `from`, ends in `s[.. to]`.
+proc http.host_end(ref s: Str, from: i64, to: i64) -> i64 {
+  loop (i: i64 = from) -> i64 {
+    let b = text.byte_at(s, i);
+    if i < to { if b == '/' { break(i) } else if b == '?' { break(i) } else { continue(i + 1) } } else { break(to) }
+  }
+}
+
+// Whether a request with this method can have this target: `/path?query`,
+// `http://host/path?query`, or `*` for `OPTIONS`; of visible ASCII bytes, and without a `#`,
+// which would end the path for some readers.
+proc http.is_target(ref method: Str, ref s: Str) -> Bool {
+  let start = text.byte_at(s, 0);
+  let n = Str.len(s);
+  let formed = if start == '/' { true } else if start == '*' { if n == 1 { http.is_exactly(method, "OPTIONS") } else { false } } else {
+    let host = http.scheme(s);
+    if host == 0 { false } else { http.is_host(s, host, http.host_end(s, host, n)) }
+  };
+  if formed {
+    loop (i: i64 = 0) -> Bool {
+      if i < n {
+        let b = text.byte_at(s, i);
+        if b < 33 { break(false) } else if b == '#' { break(false) } else if b < 127 { continue(i + 1) } else { break(false) }
+      } else { break(true) }
+    }
+  } else { false }
+}
+
+// `hs` in the opposite order, with `host` in place of what a field of this name says.
+proc http.with_host(hs: http.Headers, host: Str) -> http.Headers {
+  loop (hs: http.Headers = hs, onto: http.Headers = http.Headers.nil, host: Str = host) -> http.Headers {
+    match hs {
+      nil => break(http.Headers.cons("host", host, onto)),
+      cons(name, value, rest) => if http.is(name, "host") { Str.drop(name); Str.drop(value); continue(rest, onto, host) } else {
+        continue(rest, http.Headers.cons(name, value, onto), host)
+      },
+    }
+  }
+}
+
+// The fields of a request in the order of the message, from those that come last first. When
+// the target names the host, that is the one the request is for, whatever the field says (RFC
+// 9112, 3.2.2): a program that looks at the field must see the same.
+proc http.request_headers(hs: http.Headers, ref target: Str) -> http.Headers {
+  let host = if text.byte_at(target, 0) == '/' { 0 } else { http.scheme(target) };
+  if host == 0 { http.reverse_headers(hs) } else {
+    http.with_host(hs, text.slice(target, host, http.host_end(target, host, Str.len(target))))
+  }
+}
+
 // The rest of a request after its first line.
 proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor: i64) -> http.Got {
   let mk(line, headers, count, body, wait, total) = l;
@@ -654,18 +738,11 @@ proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor:
   }
   match http.body(i, frame, l) {
     bad(i, problem) => { Str.drop(method); Str.drop(target); http.drop_headers(hs); http.Got.bad(i, problem) },
-    ok(i, s) => http.Got.ok(i, http.Request.mk(method, target, minor, http.reverse_headers(hs), s), closes || minor == 0 && !keeps),
+    ok(i, s) => {
+      let hs = http.request_headers(hs, target);
+      http.Got.ok(i, http.Request.mk(method, target, minor, hs, s), closes || minor == 0 && !keeps)
+    },
   }
-}
-
-// Whether a target has the form with a host, `http://host/path`, which clients send to a proxy.
-proc http.is_absolute(ref target: Str) -> Bool {
-  let plain = "http://";
-  let safe = "https://";
-  let r = text.starts_with(target, plain) || text.starts_with(target, safe);
-  Str.drop(plain);
-  Str.drop(safe);
-  r
 }
 
 // Reads a request, of which at least one byte is there.
@@ -681,18 +758,13 @@ proc http.read_request(i: http.In, l: http.Limits, again: Bool) -> http.Got {
     let first = option.or(i64, text.find_byte(s, ' ', 0), 0);
     let second = option.or(i64, text.find_byte(s, ' ', first + 1), 0);
     let version = if second + 9 == n { http.version(s, second + 1) } else { 400 };
-    let start = text.byte_at(s, first + 1);
-    let good = if http.is_token(s, 0, first) { http.is_visible(s, first + 1, second) } else { false };
     let method = text.slice(s, 0, first);
     let target = text.slice(s, first + 1, second);
-    let star = if start == '*' { if second == first + 2 { http.is(method, "OPTIONS") } else { false } } else { false };
-    let formed = if start == '/' { true } else if star { true } else { http.is_absolute(target) };
+    let named = http.is_token(s, 0, first);
     Str.drop(s);
-    let problem = if good {
-      // A tunnel is not this library's work.
-      if text.byte_at(method, 0) == 'C' { if http.is(method, "CONNECT") { 501 } else { 0 } } else { 0 }
-    } else { 400 };
-    let problem = if problem == 0 { if version < 2 { if formed { 0 } else { 400 } } else { version } } else { problem };
+    // A tunnel is not this library's work.
+    let tunnel = if text.byte_at(method, 0) == 'C' { if http.is(method, "CONNECT") { http.is_visible(target, 0, Str.len(target)) } else { false } } else { false };
+    let problem = if named { if version < 2 { if tunnel { 501 } else if http.is_target(method, target) { 0 } else { 400 } } else { version } } else { 400 };
     if problem == 0 { http.read_rest(i, l, method, target, version) } else {
       Str.drop(method);
       Str.drop(target);
@@ -777,6 +849,12 @@ proc http.mistake() -> http.Response { http.text(500, "The server made a respons
 // Whether the status may be sent as an answer.
 fn http.is_final(status: i64) -> Bool { if status < 200 { false } else { status < 600 } }
 
+// What `http.head` is to say about the length of an answer that would have `length`. 204 and 304
+// have no body and say nothing about one, and 205 says that its body is empty.
+fn http.length(status: i64, length: i64) -> i64 {
+  if status == 204 || status == 304 { 0 - 3 } else if status == 205 { 0 } else { length }
+}
+
 type http.Ready : Own {
   // The fields without `connection`, and whether it said `close`.
   ok(hs: http.Headers, closes: Bool),
@@ -804,7 +882,7 @@ proc http.ready(hs: http.Headers) -> http.Ready {
 // `connection: close` in the response ends the connection after it. A response that cannot
 // be sent becomes the status 500: a status that is not from 200 to 599, a name that is no
 // token, a control character in a value, `content-length`, or `transfer-encoding`. A
-// response to `HEAD`, and one with status 204 or 304, is sent without its body.
+// response to `HEAD`, and one with status 204, 205 or 304, is sent without its body.
 //
 // When sending fails, the next `http.next` says that the connection is closed.
 proc http.respond(w: http.Waiting, r: http.Response) -> http.Conn {
@@ -815,10 +893,10 @@ proc http.respond(w: http.Waiting, r: http.Response) -> http.Conn {
     };
     let mk(i, l, closes, minor, bare) = w;
     let closes = asked || closes;
-    let none = status == 204 || status == 304;
-    let head = http.head(status, hs, if none { 0 - 3 } else { Str.len(body) }, closes, minor);
+    let length = http.length(status, Str.len(body));
+    let head = http.head(status, hs, length, closes, minor);
     http.drop_headers(hs);
-    let sent = if none || bare { let r = http.write_in(i, head); Str.drop(head); r } else { http.write_both(i, head, body) };
+    let sent = if length <= 0 || bare { let r = http.write_in(i, head); Str.drop(head); r } else { http.write_both(i, head, body) };
     Str.drop(body);
     match sent { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
   } else { http.drop_headers(headers); Str.drop(body); http.respond(w, http.mistake()) }
@@ -841,12 +919,12 @@ proc http.start(w: http.Waiting, status: i64, headers: http.Headers) -> http.Str
   let mk(i, l, closes, minor, bare) = w;
       // HTTP/1.0 knows no chunks: the end of the connection is the end of the body.
   let closes = asked || minor == 0 || closes;
-  let none = status == 204 || status == 304;
-  let head = http.head(status, hs, if none { 0 - 3 } else if minor == 0 { 0 - 2 } else { 0 - 1 }, closes, minor);
+  let length = http.length(status, if minor == 0 { 0 - 2 } else { 0 - 1 });
+  let head = http.head(status, hs, length, closes, minor);
   http.drop_headers(hs);
   let sent = http.write_in(i, head);
   Str.drop(head);
-  let form = if none || bare { 2 } else if minor == 0 { 1 } else { 0 };
+  let form = if bare { 2 } else if length == 0 - 1 { 0 } else if length == 0 - 2 { 1 } else { 2 };
   match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
 }
 
@@ -882,13 +960,11 @@ proc http.finish(t: http.Stream) -> http.Conn {
 // decoded: `/a%2Fb` and `/a/b` are different.
 proc http.path(ref target: Str) -> Str {
   let end = option.or(i64, text.find_byte(target, '?', 0), Str.len(target));
-  if http.is_absolute(target) {
-    let slashes = "//";
-    let host = option.or(i64, text.find(target, slashes, 0), 0) + 2;
-    Str.drop(slashes);
-    let from = option.or(i64, text.find_byte(target, '/', host), end);
+  let host = http.scheme(target);
+  if host == 0 { text.slice(target, 0, end) } else {
+    let from = http.host_end(target, host, end);
     if from < end { text.slice(target, from, end) } else { "/" }
-  } else { text.slice(target, 0, end) }
+  }
 }
 
 type http.Maybe : Own { none, some(s: Str) }
@@ -1030,18 +1106,16 @@ proc http.read_answer(i: http.In, l: http.Limits, bare: Bool, left: i64) -> http
 proc http.ask(c: http.Client, method: Str, target: Str, headers: http.Headers, body: Str) -> http.Asked {
   let mk(i, l, host, closes) = c;
   let start = text.byte_at(target, 0);
-  let good = if http.is_token(method, 0, Str.len(method)) {
-    if http.is_visible(target, 0, Str.len(target)) { if start == '/' { http.sendable(headers) } else if start == '*' { http.sendable(headers) } else { false } } else { false }
-  } else { false };
+  let form = if http.is_token(method, 0, Str.len(method)) { if http.is_target(method, target) { start == '/' || start == '*' } else { false } } else { false };
+  // One host at most, and one that is no other for the next reader.
+  let hosts = match http.facts(headers, http.no_facts()) { mk(hosts, length, coding, closes, keeps, expects) => hosts };
+  let good = if form { if hosts < 2 { http.sendable(headers) } else { false } } else { false };
   let code = if good { if closes { io.broken_pipe() } else { 0 } } else { io.invalid() };
   if code == 0 {
     let bare = http.is_exactly(method, "HEAD");
-    let name = "host";
-    let hosted = 0 < http.count(headers, name);
-    Str.drop(name);
     let s = http.put(Str.push(method, ' '), target);
     let s = http.put(s, " HTTP/1.1\r\n");
-    let s = if hosted { s } else { http.put(Str.concat(http.put(s, "host: "), host), "\r\n") };
+    let s = if hosts == 1 { s } else { http.put(Str.concat(http.put(s, "host: "), host), "\r\n") };
     let s = http.put_fields(s, headers);
     http.drop_headers(headers);
     // Methods that have a body say so when it is empty, too.
@@ -1073,21 +1147,13 @@ type http.Url : Own {
 // The parts of `http://host:port/path?query`. The host may be an address in brackets; what
 // is after a `#` is not sent. A name with a password is refused.
 proc http.parse_url(ref url: Str) -> http.Url {
-  let plain = "http://";
-  let safe = "https://";
-  let is_plain = text.starts_with(url, plain);
-  let is_safe = text.starts_with(url, safe);
-  Str.drop(plain);
-  Str.drop(safe);
+  let scheme = http.scheme(url);
   let n = option.or(i64, text.find_byte(url, '#', 0), Str.len(url));
-  let bad = if is_plain { if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() } } else if is_safe { io.no_protocol() } else { io.invalid() };
+  let bad = if scheme == 7 { if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() } } else if scheme == 8 { io.no_protocol() } else { io.invalid() };
   if bad == 0 {
-    let slash = option.or(i64, text.find_byte(url, '/', 7), n);
-    let question = option.or(i64, text.find_byte(url, '?', 7), n);
-    let end = if slash < question { slash } else { question };
-    let end = if end < n { end } else { n };
+    let end = http.host_end(url, 7, n);
     let whole = text.slice(url, 7, end);
-    let target = if end == n { "/" } else if end == question { http.put("/", text.slice(url, end, n)) } else { text.slice(url, end, n) };
+    let target = if end == n { "/" } else if text.byte_at(url, end) == '?' { http.put("/", text.slice(url, end, n)) } else { text.slice(url, end, n) };
     // The colon before the port is after the bracket, if there is one.
     let bracket = if text.byte_at(whole, 0) == '[' { option.or(i64, text.find_byte(whole, ']', 0), 0 - 1) } else { 0 };
     let colon = option.or(i64, text.find_byte(whole, ':', if bracket < 0 { 0 } else { bracket }), Str.len(whole));
@@ -1095,7 +1161,8 @@ proc http.parse_url(ref url: Str) -> http.Url {
     let port = if colon == Str.len(whole) { 80 } else { http.digits(digits) };
     Str.drop(digits);
     let host = if bracket == 0 { text.slice(whole, 0, colon) } else { text.slice(whole, 1, bracket) };
-    let shape = if bracket == 0 { net.good_name(host) } else if bracket < 0 { false } else { colon == bracket + 1 };
+    // Only an IPv6 address stands in brackets, and nothing is after them but the port.
+    let shape = if bracket == 0 { net.good_name(host) } else { http.is_host(whole, 0, Str.len(whole)) };
     Str.drop(whole);
     if shape && (if port < 0 { false } else { port < 65536 }) { http.Url.ok(host, port, target) } else {
       Str.drop(host);
