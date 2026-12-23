@@ -546,9 +546,10 @@ program like running out of memory.
 ### `std/sort.vow`
 
 `sort.vec(T, v, le)` sorts a vector and `sort.array(T, n, a, le)` an `Array(T, n)`, in place, with a
-heapsort: at most about `2 n log2 n` comparisons whatever the input is, constant extra space. `le(x, y)`
-says whether `x` may stand before `y`, and borrows both. The order of elements that may stand
-before each other is not specified (the sort is not *stable*).
+quicksort that turns into a heapsort when it makes no progress: O(n log n) comparisons whatever
+the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `x` may stand before
+`y`, and borrows both. The order of elements that may stand before each other is not specified (the
+sort is not *stable*).
 
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it

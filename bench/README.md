@@ -107,8 +107,8 @@ is not in them.
   of 100 MiB that `run.py` makes, given as its argument, with reads of 64 KiB.
 - `maps` and `sorting` are the exception: each language uses the hash map and the sort of its
   own standard library, so the algorithms differ. C has a sort (`qsort`) but no hash map;
-  its port has one with open addressing, written for it. Vow's sort is a heapsort that is
-  proved correct, the others are hybrids of quicksort or merge sort.
+  its port has one with open addressing, written for it. All sorts are hybrids of quicksort
+  or merge sort; the result of Vow's is proved to be in order.
 - Each port is written as a competent programmer of that language would write it for
   speed: bytes and flags are bytes in every language that has them. A port is never
   weakened to make Vow look better.

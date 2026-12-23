@@ -1,0 +1,287 @@
+//! `std/sort.vow` on vectors longer than its insertion sort takes, compared with Rust's sort:
+//! inputs with a pattern, elements that own memory, orders that are none, and an input made
+//! against the choice of the pivots. Everything runs on all targets with leak checks.
+
+mod common;
+
+use common::*;
+use vow_backend::Interpreter;
+
+const VEC: &str = "std/vec.vow";
+const SORT: &str = "std/sort.vow";
+
+const PATTERNS: i64 = 9;
+
+/// The key at `i` of `n`, from the pseudo-random `x`; `VALUE` is the same in Vow.
+fn value(pattern: i64, i: i64, n: i64, x: i64) -> i64 {
+    match pattern {
+        0 => x,
+        1 => i,
+        2 => n - i,
+        3 => x & 3,
+        4 => i.min(n - i),
+        5 => if i < n - 5 { i * 1000 } else { x & 0xFFFF },
+        6 => 7,
+        7 => i & 15,
+        _ => if i == 0 { 1 << 40 } else { i },
+    }
+}
+
+const VALUE: &str = "
+fn value(pattern: i64, i: i64, n: i64, x: i64) -> i64 {
+  match pattern {
+    0 => x,
+    1 => i,
+    2 => n - i,
+    3 => i64.and(x, 3),
+    4 => if i < n - i { i } else { n - i },
+    5 => if i < n - 5 { i * 1000 } else { i64.and(x, 65535) },
+    6 => 7,
+    7 => i64.and(i, 15),
+    _ => if i == 0 { 1099511627776 } else { i },
+  }
+}
+fn next(x: i64) -> i64 { x * 6364136223846793005 + 1442695040888963407 }
+";
+
+fn keys(pattern: i64, n: i64) -> Vec<i64> {
+    let mut x = n;
+    (0..n)
+        .map(|i| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            value(pattern, i, n, (x as u64 >> 20) as i64)
+        })
+        .collect()
+}
+
+/// Lengths around the one from which on a range is divided, and around the growth of vectors.
+const LENGTHS: [i64; 14] = [0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 64, 65, 129, 1000];
+
+/// Records of a key, a string that they own, and where they were: in order, and still the
+/// same records.
+#[test]
+fn records_that_own_memory() {
+    let src = format!(
+        r#"{VALUE}
+type Item : Own {{ item(key: i64, name: Str, at: i64) }}
+proc items(pattern: i64, n: i64) -> vec.Vec(Item) {{
+  loop (i: i64 = 0, x: i64 = n, v: vec.Vec(Item) = vec.new(Item)) -> vec.Vec(Item) {{
+    if i < n {{
+      let x = next(x);
+      let k = value(pattern, i, n, i64.shr_u(x, 20));
+      continue(i + 1, x, vec.push(Item, v, Item.item(k, Str.from_i64(k), i)))
+    }} else {{ break(v) }}
+  }}
+}}
+fn by_key(ref a: Item, ref b: Item) -> Bool {{ a.key <= b.key }}
+fn by_name(ref a: Item, ref b: Item) -> Bool {{ sort.str_le(a.name, b.name) }}
+fn drop(i: Item) -> Unit {{ let item(key, name, at) = i; Str.drop(name) }}
+// One number for the keys in their order, and one for the pairs of key and place in any order.
+proc report(ref v: vec.Vec(Item)) -> Unit {{
+  io.print_i64(vec.fold(Item, i64, v, 7, fn(h: i64, ref i: Item) => h * 31 + i.key));
+  io.print_i64(vec.fold(Item, i64, v, 0, fn(h: i64, ref i: Item) => h + (i.key + 1) * (i.at * i.at + 5) + Str.len(i.name)));
+}}
+proc one(pattern: i64, n: i64) -> Unit {{
+  let v = sort.vec(Item, items(pattern, n), by_key);
+  report(v);
+  let v = sort.vec(Item, v, by_name);
+  report(v);
+  vec.free_all(Item, v, drop)
+}}
+proc main() -> i64 {{
+  loop (p: i64 = 0) -> Unit {{
+    if p < {PATTERNS} {{ {} continue(p + 1) }} else {{ break(Unit.unit) }}
+  }};
+  0
+}}
+"#,
+        LENGTHS.map(|n| format!("one(p, {n}); ")).concat()
+    );
+    let mut want = String::new();
+    for p in 0..PATTERNS {
+        for n in LENGTHS {
+            let mut all: Vec<(i64, i64)> = keys(p, n).into_iter().zip(0..).collect();
+            let mut report = |all: &[(i64, i64)]| {
+                let order = all.iter().fold(7i64, |h, (k, _)| h.wrapping_mul(31).wrapping_add(*k));
+                let same = all.iter().fold(0i64, |h, (k, at)| {
+                    h.wrapping_add((k + 1).wrapping_mul(at * at + 5)).wrapping_add(k.to_string().len() as i64)
+                });
+                want.push_str(&format!("{order}\n{same}\n"));
+            };
+            all.sort_by_key(|(k, _)| *k);
+            report(&all);
+            all.sort_by_key(|(k, _)| k.to_string());
+            report(&all);
+        }
+    }
+    assert_eq!(run_all_files(&[VEC, SORT, &src]), (want, 0));
+}
+
+/// What is no order ends as well, with the same elements: answers that depend on the pair,
+/// that are always the same, and that contradict each other.
+#[test]
+fn answers_that_are_no_order() {
+    let src = r#"
+fn first(ref s: Str) -> i64 { if 0 < Str.len(s) { Str.byte(s, 0) } else { 0 } }
+fn mixed(a: i64, b: i64) -> i64 { i64.shr_u((a * 7919 + b) * 6364136223846793005, 40) }
+proc go(n: i64, le: (ref a: Str, ref b: Str) -> Bool) -> Unit {
+  let v = loop (i: i64 = 0, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+    if i < n { continue(i + 1, vec.push(Str, v, Str.from_i64(i * i * i))) } else { break(v) }
+  };
+  let v = sort.vec(Str, v, le);
+  io.print_i64(vec.fold(Str, i64, v, 0, fn(a: i64, ref s: Str) => a + Str.len(s) * Str.len(s) + first(s)));
+  vec.free_all(Str, v, Str.drop)
+}
+proc all(n: i64) -> Unit {
+  go(n, fn(ref a: Str, ref b: Str) => i64.and(mixed(Str.len(a), first(b)), 1) == 0);
+  go(n, fn(ref a: Str, ref b: Str) => i64.and(mixed(first(a), Str.len(b)), 7) == 0);
+  go(n, fn(ref a: Str, ref b: Str) => true);
+  go(n, fn(ref a: Str, ref b: Str) => false);
+  go(n, fn(ref a: Str, ref b: Str) => !sort.str_le(a, b));
+}
+proc main() -> i64 { all(5); all(18); all(100); all(700); 0 }
+"#;
+    let mut want = String::new();
+    for n in [5i64, 18, 100, 700] {
+        let sum: i64 = (0..n).map(|i| (i * i * i).to_string()).map(|s| (s.len() * s.len()) as i64 + i64::from(s.as_bytes()[0])).sum();
+        want.push_str(&format!("{sum}\n").repeat(5));
+    }
+    assert_eq!(run_all_files(&[VEC, SORT, src]), (want, 0));
+}
+
+/// The same steps as `sort.quick`, without its limit, on elements whose order an adversary
+/// chooses while it is asked (M. D. McIlroy, "A Killer Adversary for Quicksort").
+struct Killer {
+    v: Vec<usize>,
+    /// The value of each element, `GAS` as long as it is open.
+    val: Vec<i64>,
+    solid: i64,
+    candidate: usize,
+    asked: u64,
+}
+
+const GAS: i64 = i64::MAX;
+
+impl Killer {
+    fn against(n: usize) -> Killer {
+        let mut k = Killer { v: (0..n).collect(), val: vec![GAS; n], solid: 0, candidate: 0, asked: 0 };
+        k.quick(0, n);
+        k
+    }
+
+    fn test(&mut self, i: usize, j: usize) -> bool {
+        self.asked += 1;
+        let (x, y) = (self.v[i], self.v[j]);
+        if self.val[x] == GAS && self.val[y] == GAS && x != y {
+            let fixed = if x == self.candidate { x } else { y };
+            self.val[fixed] = self.solid;
+            self.solid += 1;
+        }
+        if self.val[x] == GAS {
+            self.candidate = x;
+        } else if self.val[y] == GAS {
+            self.candidate = y;
+        }
+        self.val[x] <= self.val[y]
+    }
+
+    fn median(&mut self, i: usize, j: usize, k: usize) -> usize {
+        match (self.test(i, j), self.test(i, k)) {
+            (true, true) => if self.test(j, k) { j } else { k },
+            (true, false) | (false, true) => i,
+            _ => if self.test(j, k) { k } else { j },
+        }
+    }
+
+    fn pivot(&mut self, x: usize, step: usize) -> usize {
+        let at = [x, x + step * 4, x + step * 7];
+        let [i, j, k] = if step < 8 { at } else { at.map(|x| self.pivot(x, step / 8)) };
+        self.median(i, j, k)
+    }
+
+    fn quick(&mut self, mut lo: usize, mut hi: usize) {
+        while hi - lo >= 18 {
+            let p = self.pivot(lo, (hi - lo) / 8);
+            let least = lo > 0 && self.test(p, lo - 1);
+            self.v.swap(lo, p);
+            let mut m = lo + 1;
+            for i in lo + 1..hi {
+                let first = if least { self.test(i, lo) } else { !self.test(lo, i) };
+                self.v.swap(i, m);
+                m += usize::from(first);
+            }
+            if least {
+                lo = m;
+                continue;
+            }
+            self.v.swap(lo, m - 1);
+            if m - lo < hi - m {
+                self.quick(lo, m - 1);
+                lo = m;
+            } else {
+                self.quick(m, hi);
+                hi = m - 1;
+            }
+        }
+        for i in lo..hi {
+            let mut j = i;
+            while lo < j && !self.test(j - 1, j) {
+                self.v.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    }
+}
+
+/// An input made against the pivots does not take more than O(n log n) steps: the division
+/// stops, and what is left is a heapsort. The interpreter counts the calls.
+#[test]
+fn no_input_takes_much_longer_than_others() {
+    let n = 12000usize;
+    let killer = Killer::against(n);
+    // `sort.budget`: with 14 halvings of `n`.
+    let limit = 2 * 14 * n as u64;
+    assert!(killer.asked > 5 * limit, "{} comparisons: this is no bad input", killer.asked);
+    let random: Vec<i64> = keys(0, n as i64).iter().map(|k| k & 0xFFFF_FFFF).collect();
+    let calls = |keys: &[i64]| {
+        let list: Vec<String> = keys.iter().map(|k| if *k == GAS { n.to_string() } else { k.to_string() }).collect();
+        let src = format!(
+            r#"
+proc numbers(ref s: Str) -> vec.Vec(i64) {{
+  loop (i: i64 = 0, k: i64 = 0, v: vec.Vec(i64) = vec.new(i64), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {{
+    if i < Str.len(s) {{
+      let b = Str.byte(s, i);
+      if b == ',' {{ continue(i + 1, 0, vec.push(i64, v, k)) }} else {{ continue(i + 1, k * 10 + b - '0', v) }}
+    }} else {{ break(v) }}
+  }}
+}}
+proc main() -> i64 {{
+  let s = "{},";
+  let v = numbers(s);
+  Str.drop(s);
+  let v = sort.vec(i64, v, fn(a: i64, b: i64) => a <= b);
+  io.print_i64(vec.len(i64, v));
+  io.print_i64(vec.fold(i64, i64, v, 7, fn(h: i64, x: i64) => h * 31 + x));
+  vec.drop(i64, v);
+  0
+}}
+"#,
+            list.join(",")
+        );
+        let mut sorted: Vec<i64> = list.iter().map(|k| k.parse().unwrap()).collect();
+        sorted.sort_unstable();
+        let sum = sorted.iter().fold(7i64, |h, x| h.wrapping_mul(31).wrapping_add(*x));
+        let env = check_files(&[VEC, SORT, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
+        let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("{d:#?}"));
+        let mut it = Interpreter::new(&p).expect("valid program");
+        it.set_fuel(1 << 40);
+        it.run_main().expect("interpreter run");
+        assert_eq!(String::from_utf8_lossy(it.output()), format!("{n}\n{sum}\n"));
+        (1u64 << 40) - it.fuel()
+    };
+    let (bad, common) = (calls(&killer.val), calls(&random));
+    // Twice as much and more: so the pivots here are those of the library, and the limit was
+    // reached.
+    println!("{bad} calls, {common} for a random input");
+    assert!(bad > 2 * common && bad < 6 * common, "{bad} calls, and {common} for a random input");
+}
