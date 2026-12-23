@@ -1,0 +1,829 @@
+// A page in a browser whose program is written in Vow: a state, messages that change it, and a function
+// that shows it. `import "std/ui.vow";`, together with `web/vow-ui.js` and `std/html.vow`.
+//
+//   type Model : Own { model(..) }        // what the page knows
+//   type Msg { add, typed, remove(id: i64), .. }   // what can happen
+//
+//   proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { .. }
+//   proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) { .. }
+//   fn view(ref s: Model) -> html.Node(Msg) { .. }
+//
+//   export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(Model, Msg, data, url, init) }
+//   export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) { ui.step(Model, Msg, p, event, update, view) }
+//
+// `update` takes the state and gives the next one, with the effects to start: `ui.done(Model, Msg, s)` for
+// none, and `ui.fetch`, `ui.after`, `ui.go`, .. add one. Their results come back as messages. `view` shows a
+// state, always from the beginning; what is different from the page as it is, and only that, is changed in the
+// browser, at most once for each frame that it draws.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/html.vow";
+
+// ----- The browser -----
+
+// Changes the page: `ops` are words of 8 bytes, `texts` all the texts in them one after the other.
+extern proc ui.host_apply(ref ops: Str, ref texts: Str) -> Unit = "vow-ui" "apply";
+
+// Starts the effect of the given kind, whose results come back under `id`.
+extern proc ui.host_effect(id: i64, kind: i64, number: i64, ref a: Str, ref b: Str, ref c: Str) -> Unit = "vow-ui" "effect";
+
+// Ends an effect that may still give results.
+extern proc ui.host_cancel(id: i64) -> Unit = "vow-ui" "cancel";
+
+// What became of the event that is being handled: 1 a message was sent, 3 and the browser's own action is
+// prevented, 4 the page is not what it was shown as.
+extern proc ui.host_caught(what: i64) -> Unit = "vow-ui" "caught";
+
+// ----- Messages and effects -----
+
+// What came with a message. `text`: for "input" and "change" the text of the field; for keys the name of the key as
+// in `html.on_key`; for "submit" the fields of the form as a browser would send them (`a=1&b=2`, see
+// `ui.field`); for a click in a link its address; else "". For the result of an effect, what it says.
+// `number`: for a checkbox 1 or 0; for the answer of a server its status. `x`, `y`: the place of the pointer in
+// the window.
+type ui.Input : Own { input(text: Str, number: i64, x: i64, y: i64) }
+
+type ui.Answer(M: Type) { answer(ok: M, failed: M) }
+
+type ui.Effect(M: Type) : Own {
+  effect(kind: i64, number: i64, name: Str, a: Str, b: Str, c: Str, answer: option.Option(ui.Answer(M))),
+}
+
+// The next state, and what to do besides.
+type ui.Step(S: Own, M: Type) : Own { step(state: S, effects: vec.Vec(ui.Effect(M))) }
+
+// The next state, and nothing else to do.
+fn ui.done(ghost S: Own, ghost M: Type, state: S) -> ui.Step(S, M) { ui.Step.step(S, M, state, vec.new(ui.Effect(M))) }
+
+fn ui.start_effect(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), kind: i64, number: i64, name: Str, a: Str, b: Str, c: Str,
+  answer: option.Option(ui.Answer(M)),
+) -> ui.Step(S, M) {
+  match s {
+    step(state, effects) =>
+      ui.Step.step(S, M, state, vec.push(ui.Effect(M), effects, ui.Effect.effect(M, kind, number, name, a, b, c, answer))),
+  }
+}
+
+fn ui.answers(ghost M: Type, ok: M, failed: M) -> option.Option(ui.Answer(M)) {
+  option.Option.some(ui.Answer(M), ui.Answer.answer(M, ok, failed))
+}
+
+// An effect with a `name` takes the place of the one before it with the same name, which gives no result any
+// more: of two requests for the same thing only the later one counts, and a timer starts again.
+
+// Sends an HTTP request (`method` such as "GET") to `url`, with the JSON text `body` unless it is empty. Then comes
+// `ok` with the body of the answer when its status is 200 to 299, else `failed` with the status and the body;
+// the status 0 means that there was no answer within 30 seconds, and the text says why.
+fn ui.fetch(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, method: Str, url: Str, body: Str, ok: M, failed: M,
+) -> ui.Step(S, M) { ui.start_effect(S, M, s, 1, 0, name, method, url, body, ui.answers(M, ok, failed)) }
+
+// `m` comes once after `ms` milliseconds.
+fn ui.after(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, ms: i64, m: M) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 2, ms, name, "", "", "", ui.answers(M, m, m))
+}
+
+// `m` comes every `ms` milliseconds.
+fn ui.every(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, ms: i64, m: M) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 3, ms, name, "", "", "", ui.answers(M, m, m))
+}
+
+// `m` comes each time `event` happens to the window: "keydown" (wherever the focus is), "online", "offline",
+// "resize" (`x`, `y`: the size), "popstate" (another address: the text is its path, query and fragment, also
+// after `ui.go`), "visibilitychange", ..
+fn ui.listen(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, event: Str, m: M) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 4, 0, name, event, "", "", ui.answers(M, m, m))
+}
+
+// `m` comes each time `key` (as in `html.on_key`) is pressed anywhere in the window, instead of what the browser does.
+fn ui.shortcut(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, key: Str, m: M) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 4, 0, name, "keydown", key, "", ui.answers(M, m, m))
+}
+
+// An effect of the application's own: the function `kind` among the `effects` given to `mount` in JavaScript is called with
+// `text`, and what it returns or throws comes back as the text of `ok` or `failed`.
+fn ui.custom(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, kind: Str, text: Str, ok: M, failed: M,
+) -> ui.Step(S, M) { ui.start_effect(S, M, s, 5, 0, name, kind, text, "", ui.answers(M, ok, failed)) }
+
+// What is stored in this browser under `key` comes as the text of `ok`; `failed` when there is nothing, or no storage.
+fn ui.stored(ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, ok: M, failed: M) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 6, 0, "", key, "", "", ui.answers(M, ok, failed))
+}
+
+// Ends the effect with this name: no message comes from it any more.
+fn ui.cancel(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, 7, 0, name, "", "", "", option.Option.none(ui.Answer(M)))
+}
+
+fn ui.tell(ghost S: Own, ghost M: Type, s: ui.Step(S, M), kind: i64, number: i64, a: Str, b: Str) -> ui.Step(S, M) {
+  ui.start_effect(S, M, s, kind, number, "", a, b, "", option.Option.none(ui.Answer(M)))
+}
+
+// Stores `text` in this browser under `key`. When there is no room, nothing is stored.
+fn ui.store(ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, value: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 10, 0, key, value) }
+
+fn ui.forget(ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 11, 0, key, "") }
+
+// Shows the address `url` of the same site without loading it, as a new entry of the history, and tells who listens to "popstate".
+fn ui.go(ghost S: Own, ghost M: Type, s: ui.Step(S, M), url: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 12, 0, url, "") }
+
+// The same in place of the current entry, and without a message.
+fn ui.replace(ghost S: Own, ghost M: Type, s: ui.Step(S, M), url: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 13, 0, url, "") }
+
+// Goes back by `n` entries of the history.
+fn ui.back(ghost S: Own, ghost M: Type, s: ui.Step(S, M), n: i64) -> ui.Step(S, M) { ui.tell(S, M, s, 14, n, "", "") }
+
+// Leaves the page for `url`. An address that `html.attr` would refuse for a link is refused here too.
+fn ui.load(ghost S: Own, ghost M: Type, s: ui.Step(S, M), url: Str) -> ui.Step(S, M) {
+  if html.is_safe_url(url, false) { ui.tell(S, M, s, 15, 0, url, "") } else {
+    Str.drop(url);
+    ui.tell(S, M, s, 15, 0, "about:invalid#refused", "")
+  }
+}
+
+// Gives the focus to the element with this `id`, after the page was changed.
+fn ui.focus(ghost S: Own, ghost M: Type, s: ui.Step(S, M), id: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 16, 0, id, "") }
+
+// The same, and selects the text in it.
+fn ui.select(ghost S: Own, ghost M: Type, s: ui.Step(S, M), id: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 16, 1, id, "") }
+
+// Scrolls until the element with this `id` can be seen, after the page was changed.
+fn ui.reveal(ghost S: Own, ghost M: Type, s: ui.Step(S, M), id: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 17, 0, id, "") }
+
+fn ui.title(ghost S: Own, ghost M: Type, s: ui.Step(S, M), title: Str) -> ui.Step(S, M) { ui.tell(S, M, s, 18, 0, title, "") }
+
+// ----- What to change in the page -----
+//
+// The page is described by the string of `html.frame`, and changing it from one string to another is a list
+// of operations, each a word: the operation in the lowest 8 bits, a number `x` in 24, a number `y` in 32.
+// They move a place in the document: the element that is open, and the child before which something is done.
+//
+//    1 skip y children            7 begin an element with a tag of x units        13 begin a list of the next y children
+//    2 open the child              8 end it: it becomes a child here               14 remove child y of the list
+//    3 close the element           9 a new text of y units                         15 go to child y of the list
+//    4 text of y units, next       10 begin a copy of the child before             16 put child y of the list here
+//    5 attribute, x and y units    11 remove y children                            17 end the list
+//    6 no attribute, x units       12 listen to an event, x units, y: 1 prevent    18 markup inside, y units
+//   19 text inside, y units        20 live value, y units; x: 1 no longer          21 live state x (1 checked, 2 selected): y (2 no longer)
+//
+// Lengths of texts are in UTF-16 units: the browser decodes `texts` once and cuts it.
+
+type ui.Out : Own { out(ops: Str, texts: Str) }
+
+fn ui.op(o: ui.Out, op: i64, x: i64, y: i64) -> ui.Out {
+  match o {
+    out(ops, texts) => ui.Out.out(text.push_word(ops, i64.or(op, i64.or(i64.shl(x, 8), i64.shl(y, 32)))), texts),
+  }
+}
+
+// An operation with the text of `s` from `from` to `to`.
+fn ui.op_text(o: ui.Out, op: i64, x: i64, y: i64, ref s: Str, from: i64, to: i64) -> ui.Out {
+  match o {
+    out(ops, texts) =>
+      ui.Out.out(text.push_word(ops, i64.or(op, i64.or(i64.shl(x, 8), i64.shl(y, 32)))), text.append_range(texts, s, from, to)),
+  }
+}
+
+// How many UTF-16 units the UTF-8 text from `from` to `to` has.
+proc ui.units(ref s: Str, from: i64, to: i64) -> i64 {
+  loop (i: i64 = from, n: i64 = 0) -> i64 {
+    if i < to {
+      let whole = if i + 8 <= to { i64.and(html.word(s, i), -9187201950435737472) == 0 } else { false };
+      if whole { continue(i + 8, n + 8) } else {
+        let b = text.byte_at(s, i);
+        continue(i + 1, if b < 128 { n + 1 } else { if b < 192 { n } else { if b < 240 { n + 1 } else { n + 2 } } })
+      }
+    } else { break(n) }
+  }
+}
+
+fn ui.skip(o: ui.Out, n: i64) -> ui.Out { if n == 0 { o } else { ui.op(o, 1, 0, n) } }
+
+// How many bytes from `i` in `a` and from `j` in `b` are the same, `n` at most.
+fn ui.common(ref a: Str, i: i64, ref b: Str, j: i64, n: i64) -> i64 {
+  if 0 <= i with ilo { if 0 <= j with jlo { if 0 <= n with some {
+    if n <= Str.len(a) - i with ihi { if n <= Str.len(b) - j with jhi {
+      text.common(a, i, b, j, n, ilo, jlo, some, ihi, jhi)
+    } else { 0 } } else { 0 }
+  } else { 0 } } else { 0 } } else { 0 }
+}
+
+fn ui.same_bytes(ref a: Str, i: i64, ref b: Str, j: i64, n: i64) -> Bool { ui.common(a, i, b, j, n) == n }
+
+// An element frame taken apart.
+type ui.Element { element(tag: i64, attrs: i64, inside: i64, end: i64, flags: i64, key: i64) }
+
+fn ui.element(ref s: Str, at: i64) -> ui.Element {
+  let w = html.word(s, at);
+  let words = html.word(s, at + 8);
+  let tag = html.tag_at(at, w);
+  ui.Element.element(tag, tag + i64.shr_u(words, 32), html.within(s, tag + html.low(words)), html.within(s, at + html.size(w)), html.flags(w), html.word(s, at + 16))
+}
+
+// Whether two form elements are of the same `type`: a browser moves a value between its places when that changes.
+fn ui.same_type(ref a: Str, e: ui.Element, ref b: Str, f: ui.Element) -> Bool {
+  let name = "type";
+  let v = html.find_attr(a, e.attrs, e.inside, name);
+  let w = html.find_attr(b, f.attrs, f.inside, name);
+  Str.drop(name);
+  if v.word == w.word { ui.same_bytes(a, v.at, b, w.at, if w.word == 0 { 0 } else { html.attr_size(w.word) }) } else { false }
+}
+
+// Whether the frame at `j` of `b` can be made of the one at `i` of `a` by changing it: two texts, or two elements
+// with the same tag, the same kind of content and the same key, or both without one.
+fn ui.alike(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let v = html.flags(html.word(a, i));
+  let w = html.flags(html.word(b, j));
+  if i64.and(v, 251) == i64.and(w, 251) {
+    if w == 0 { true } else {
+      let e = ui.element(a, i);
+      let f = ui.element(b, j);
+      let n = f.attrs - f.tag;
+      if e.attrs - e.tag == n {
+        if ui.same_bytes(a, e.tag, b, f.tag, n) {
+          if if html.has(w, 2) { e.key == f.key } else { true } { if html.has(w, 4) { ui.same_type(a, e, b, f) } else { true } } else { false }
+        } else { false }
+      } else { false }
+    }
+  } else { false }
+}
+
+// Whether the two frames are the same, byte for byte.
+fn ui.equal(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
+  let w = html.word(a, i);
+  if w == html.word(b, j) { ui.same_bytes(a, i, b, j, html.size(w)) } else { false }
+}
+
+// The attribute of `s` between `at` and `end` with the kind and the name of the one at `j` of `t`. A `word` of 0: none.
+proc ui.find_attr(ref s: Str, at: i64, end: i64, ref t: Str, j: i64) -> html.Attr {
+  let v = html.word(t, j);
+  let n = html.attr_name(v);
+  loop (at: i64 = at) -> html.Attr {
+    if at < end {
+      let w = html.word(s, at);
+      let here = if html.attr_kind(w) == html.attr_kind(v) {
+        if html.attr_name(w) == n { ui.same_bytes(s, at + 8, t, j + 8, n) } else { false }
+      } else { false };
+      if here { break(html.Attr.attr(at, w)) } else { continue(at + html.attr_size(w)) }
+    } else { break(html.Attr.attr(at, 0)) }
+  }
+}
+
+// The attribute at `at` with the word `w`, except live values and states.
+proc ui.put_attr(o: ui.Out, ref s: Str, at: i64, w: i64) -> ui.Out {
+  let kind = html.attr_kind(w);
+  let name = html.attr_name(w);
+  let from = at + 8;
+  let value = from + name;
+  let end = at + html.attr_size(w);
+  if kind == 1 { ui.op_text(o, 5, name, ui.units(s, value, end), s, from, end) } else {
+  if kind == 4 { ui.op_text(o, 12, name, html.attr_flags(w), s, from, value) } else {
+  if kind == 5 { ui.op_text(o, 18, 0, ui.units(s, value, end), s, value, end) } else {
+  if kind == 6 { ui.op_text(o, 19, 0, ui.units(s, value, end), s, value, end) } else { o }}}}
+}
+
+// The attributes of the open element, which has those of `a` from `i` to `ie`, become those of `b` from `j` to `je`.
+proc ui.attrs(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> ui.Out {
+  let unchanged = if ie - i == je - j { ui.same_bytes(a, i, b, j, ie - i) } else { false };
+  if unchanged { o } else {
+    let o = loop (o: ui.Out = o, at: i64 = i) -> ui.Out {
+      if at < ie {
+        let w = html.word(a, at);
+        let gone = if html.attr_kind(w) == 1 { match ui.find_attr(b, j, je, a, at) { attr(k, v) => v == 0 } } else { false };
+        let next = at + html.attr_size(w);
+        if gone { continue(ui.op_text(o, 6, html.attr_name(w), 0, a, at + 8, at + 8 + html.attr_name(w)), next) } else { continue(o, next) }
+      } else { break(o) }
+    };
+    loop (o: ui.Out = o, at: i64 = j) -> ui.Out {
+      if at < je {
+        let w = html.word(b, at);
+        let old = match ui.find_attr(a, i, ie, b, at) { attr(k, v) => if v == w { ui.same_bytes(a, k, b, at, html.attr_size(w)) } else { false } };
+        if old { continue(o, at + html.attr_size(w)) } else { continue(ui.put_attr(o, b, at, w), at + html.attr_size(w)) }
+      } else { break(o) }
+    }
+  }
+}
+
+// 1 for `checked`, 2 for `selected`: 7 and 8 letters.
+fn ui.state(w: i64) -> i64 { if html.attr_name(w) == 7 { 1 } else { 2 } }
+
+// The live value and state, after the attributes and the children, on which they can depend (`max`, options).
+proc ui.live(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> ui.Out {
+  let o = loop (o: ui.Out = o, at: i64 = i) -> ui.Out {
+    if at < ie {
+      let w = html.word(a, at);
+      let kind = html.attr_kind(w);
+      let next = at + html.attr_size(w);
+      let live = if kind == 2 { true } else { kind == 3 };
+      let gone = if live { match ui.find_attr(b, j, je, a, at) { attr(k, v) => v == 0 } } else { false };
+      if gone { continue(if kind == 2 { ui.op(o, 20, 1, 0) } else { ui.op(o, 21, ui.state(w), 2) }, next) } else { continue(o, next) }
+    } else { break(o) }
+  };
+  loop (o: ui.Out = o, at: i64 = j) -> ui.Out {
+    if at < je {
+      let w = html.word(b, at);
+      let kind = html.attr_kind(w);
+      let next = at + html.attr_size(w);
+      let live = if kind == 2 { true } else { kind == 3 };
+      if live {
+        let old = match ui.find_attr(a, i, ie, b, at) { attr(k, v) => if v == w { ui.same_bytes(a, k, b, at, html.attr_size(w)) } else { false } };
+        if old { continue(o, next) } else {
+          if kind == 3 { continue(ui.op(o, 21, ui.state(w), html.attr_flags(w)), next) } else {
+            let from = at + 8 + html.attr_name(w);
+            continue(ui.op_text(o, 20, 0, ui.units(b, from, next), b, from, next), next)
+          }
+        }
+      } else { continue(o, next) }
+    } else { break(o) }
+  }
+}
+
+proc ui.count(ref s: Str, at: i64, end: i64) -> i64 {
+  loop (at: i64 = at, n: i64 = 0) -> i64 { if at < end { continue(at + html.size(html.word(s, at)), n + 1) } else { break(n) } }
+}
+
+// ----- Children in another order -----
+
+fn ui.get(ref v: vec.Vec(i64), i: i64) -> i64 {
+  if 0 <= i with lo { if i < vec.len(i64, v) with hi { vec.at(i64, v, i, lo, hi) } else { 0 - 1 } } else { 0 - 1 }
+}
+
+fn ui.set(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
+  if 0 <= i with lo { if i < vec.len(i64, v) with hi { vec.set(i64, v, i, x, lo, hi) } else { v } } else { v }
+}
+
+proc ui.filled(n: i64, x: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, vec.push(i64, v, x)) } else { break(v) }
+  }
+}
+
+fn ui.slot(key: i64, mask: i64) -> i64 {
+  let h = key * -7046029254386353131;
+  i64.and(i64.xor(h, i64.shr_u(h, 32)), mask)
+}
+
+// What to do for each new child: -1 make it, 2 * k change the old child `k` where it is, 2 * k + 1 put it here first.
+// `olds`: where the old children begin.
+type ui.Plan : Own { plan(o: ui.Out, olds: vec.Vec(i64), steps: vec.Vec(i64)) }
+
+type ui.Found : Own { found(steps: vec.Vec(i64), used: vec.Vec(i64), ends: vec.Vec(i64), before: vec.Vec(i64)) }
+
+// The old child for the one at `j` of `b`, or -1. `table`: old children + 1 by key; `used`: those that have a place.
+proc ui.look_up(ref table: vec.Vec(i64), ref used: vec.Vec(i64), ref olds: vec.Vec(i64), ref a: Str, ref b: Str, j: i64, mask: i64) -> i64 {
+  if html.has(html.flags(html.word(b, j)), 2) {
+    loop (h: i64 = ui.slot(html.word(b, j + 16), mask)) -> i64 {
+      let k = ui.get(table, h) - 1;
+      if k < 0 { break(0 - 1) } else {
+        let hit = if ui.get(used, k) == 0 { ui.alike(a, ui.get(olds, k), b, j) } else { false };
+        if hit { break(k) } else { continue(i64.and(h + 1, mask)) }
+      }
+    }
+  } else { 0 - 1 }
+}
+
+// The least number of children are moved: the others are a longest sequence that is in the same order before and after
+// (found with the tails of the best sequences of each length, in n log n steps).
+proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> ui.Plan {
+  let olds = loop (at: i64 = i, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if at < ie { continue(at + html.size(html.word(a, at)), vec.push(i64, v, at)) } else { break(v) }
+  };
+  let n = vec.len(i64, olds);
+  let size = loop (size: i64 = 8) -> i64 { if size < n * 2 { continue(size * 2) } else { break(size) } };
+  let mask = size - 1;
+  // Of two with the same key the first is found first.
+  let table = loop (k: i64 = 0, table: vec.Vec(i64) = ui.filled(size, 0)) -> vec.Vec(i64) {
+    if n <= k { break(table) } else {
+      let at = ui.get(olds, k);
+      if html.has(html.flags(html.word(a, at)), 2) {
+        let free = loop (h: i64 = ui.slot(html.word(a, at + 16), mask)) -> i64 {
+          if ui.get(table, h) == 0 { break(h) } else { continue(i64.and(h + 1, mask)) }
+        };
+        continue(k + 1, ui.set(table, free, k + 1))
+      } else { continue(k + 1, table) }
+    }
+  };
+  // `ends[l]`: the new child at which the best sequence of l + 1 ends; `before`: the one before it in its sequence.
+  match loop (
+    at: i64 = j, steps: vec.Vec(i64) = vec.new(i64), used: vec.Vec(i64) = ui.filled(n, 0), ends: vec.Vec(i64) = vec.new(i64),
+    before: vec.Vec(i64) = vec.new(i64),
+  ) -> ui.Found {
+    if at < je {
+      let k = ui.look_up(table, used, olds, a, b, at, mask);
+      let next = at + html.size(html.word(b, at));
+      let c = vec.len(i64, steps);
+      if k < 0 { continue(next, vec.push(i64, steps, 0 - 1), used, ends, vec.push(i64, before, 0 - 1)) } else {
+        let l = loop (lo: i64 = 0, hi: i64 = vec.len(i64, ends)) -> i64 {
+          if lo < hi {
+            let mid = i64.shr_u(lo + hi, 1);
+            if ui.get(steps, ui.get(ends, mid)) < k { continue(mid + 1, hi) } else { continue(lo, mid) }
+          } else { break(lo) }
+        };
+        let p = ui.get(ends, l - 1);
+        let ends = if l < vec.len(i64, ends) { ui.set(ends, l, c) } else { vec.push(i64, ends, c) };
+        continue(next, vec.push(i64, steps, k), ui.set(used, k, 1), ends, vec.push(i64, before, p))
+      }
+    } else { break(ui.Found.found(steps, used, ends, before)) }
+  } {
+    found(steps, used, ends, before) => {
+      vec.drop(i64, table);
+      // Steps become 2 * k + 1, and those of the best sequence 2 * k.
+      let steps = loop (c: i64 = 0, steps: vec.Vec(i64) = steps) -> vec.Vec(i64) {
+        if c < vec.len(i64, steps) {
+          let k = ui.get(steps, c);
+          continue(c + 1, if k < 0 { steps } else { ui.set(steps, c, (k * 2) + 1) })
+        } else { break(steps) }
+      };
+      let steps = loop (c: i64 = ui.get(ends, vec.len(i64, ends) - 1), steps: vec.Vec(i64) = steps, left: i64 = vec.len(i64, ends)) -> vec.Vec(i64) {
+        if 0 < left {
+          let k = ui.get(steps, c) - 1;
+          continue(ui.get(before, c), ui.set(steps, c, k), left - 1)
+        } else { break(steps) }
+      };
+      let o = loop (k: i64 = 0, o: ui.Out = ui.op(o, 13, 0, n)) -> ui.Out {
+        if k < n { continue(k + 1, if ui.get(used, k) == 0 { ui.op(o, 14, 0, k) } else { o }) } else { break(o) }
+      };
+      vec.drop(i64, used);
+      vec.drop(i64, ends);
+      vec.drop(i64, before);
+      ui.Plan.plan(o, olds, steps)
+    }
+  }
+}
+
+// ----- From one page to the next -----
+
+// The first frame of `s` after the one at `at`, or `end`.
+fn ui.next(ref s: Str, at: i64, end: i64) -> i64 { if at < end { at + html.size(html.word(s, at)) } else { end } }
+
+// How the child at `j` of `b` comes to be where the one at `i` of `a` is: 0 the old one is changed, 1 the old one goes
+// first, 2 a new one is made before it, 3 instead of it, 4 the order of all that follow has to be compared.
+fn ui.choose(ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> i64 {
+  let alike = ui.alike(a, i, b, j);
+  let new_key = html.has(html.flags(html.word(b, j)), 2);
+  let old_key = html.has(html.flags(html.word(a, i)), 2);
+  if if new_key { alike } else { false } { 0 } else {
+    if if new_key { old_key } else { false } { 4 } else {
+      // Without keys: when the next one is the same to the last byte, one element came or went.
+      let i2 = ui.next(a, i, ie);
+      let j2 = ui.next(b, j, je);
+      if if i2 < ie { ui.equal(a, i2, b, j) } else { false } { 1 } else {
+        if if j2 < je { ui.equal(a, i, b, j2) } else { false } { 2 } else { if alike { 0 } else { 3 } }
+      }
+    }
+  }
+}
+
+// Whether copying the element at `i` of `s` and changing the copy is a good way to make the one at `j`: they have the same
+// tag, both hold more than a little, and there is nothing inside that a copy would take over from the user.
+fn ui.copyable(ref s: Str, i: i64, j: i64) -> Bool {
+  if i < 0 { false } else {
+    let v = html.word(s, i);
+    let w = html.word(s, j);
+    if html.flags(v) == html.flags(w) { if html.has(html.flags(w), 4) { false } else { if html.flags(w) == 0 { false } else {
+      if 96 < html.size(v) { if 96 < html.size(w) {
+        let e = ui.element(s, i);
+        let f = ui.element(s, j);
+        if e.attrs - e.tag == f.attrs - f.tag { ui.same_bytes(s, e.tag, s, f.tag, f.attrs - f.tag) } else { false }
+      } else { false } } else { false }
+    } } } else { false }
+  }
+}
+
+// The operations that turn the children between `i` and `ie` of `a` into those between `j` and `je` of `b`, for the element
+// that is open and the place before the first of them. `copy`: new elements can be made by copying.
+proc ui.children(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, copy: Bool) -> ui.Out {
+  // `skip`: unchanged children that the place in the document has still to pass. `before`: the child of `b` before the one
+  // at `j`, or -1. `c`: -1, or once the order has changed the number of the step in `steps`; `last`: the old child that is
+  // right before the place.
+  loop (
+    o: ui.Out = o, i: i64 = i, j: i64 = j, skip: i64 = 0, before: i64 = 0 - 1, c: i64 = 0 - 1, last: i64 = 0 - 2,
+    olds: vec.Vec(i64) = vec.new(i64), steps: vec.Vec(i64) = vec.new(i64),
+  ) -> ui.Out {
+    if j < je {
+      let step = if c < 0 { 0 - 2 } else { ui.get(steps, c) };
+      let k = if step < 0 { 0 - 2 } else { i64.shr_u(step, 1) };
+      let i = if k < 0 { i } else { ui.get(olds, k) };
+      let how = if step == 0 - 1 { 2 } else {
+        if if k < 0 { ie <= i } else { false } { 2 } else {
+          if ui.equal(a, i, b, j) { 5 } else { if k < 0 { ui.choose(a, i, ie, b, j, je) } else { 0 } }
+        }
+      };
+      let next = j + html.size(html.word(b, j));
+      let c2 = if c < 0 { c } else { c + 1 };
+      // To the old child of this step.
+      let stay = if k < 0 { false } else { i64.and(step, 1) == 0 };
+      let there = if stay { k == last + 1 } else { false };
+      let o = if k < 0 { o } else { if there { o } else { if stay { ui.op(o, 15, 0, k) } else { ui.op(ui.skip(o, skip), 16, 0, k) } } };
+      let skip = if k < 0 { skip } else { if there { skip } else { 0 } };
+      let last2 = if stay { k } else { 0 - 2 };
+      if how == 5 { continue(o, if k < 0 { i + (next - j) } else { i }, next, skip + 1, j, c2, last2, olds, steps) } else {
+        let o = ui.skip(o, skip);
+        let i2 = if k < 0 { ui.next(a, i, ie) } else { i };
+        if how == 4 {
+          match ui.plan(o, a, i, ie, b, j, je) {
+            plan(o, new_olds, new_steps) => {
+              vec.drop(i64, olds);
+              vec.drop(i64, steps);
+              continue(o, ie, j, 0, before, 0, 0 - 2, new_olds, new_steps)
+            }
+          }
+        } else {
+          if how == 1 { continue(ui.op(o, 11, 0, 1), i2, j, 0, before, c, last, olds, steps) } else {
+            if html.flags(html.word(b, j)) == 0 {
+              let o = ui.op_text(o, if how == 0 { 4 } else { 9 }, 0, ui.units(b, j + 8, next), b, j + 8, next);
+              let o = if how == 3 { ui.op(o, 11, 0, 1) } else { o };
+              continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps)
+            } else {
+              let f = ui.element(b, j);
+              if how == 0 {
+                let e = ui.element(a, i);
+                let o = ui.attrs(ui.op(o, 2, 0, 0), a, e.attrs, e.inside, b, f.attrs, f.inside);
+                let o = ui.children(o, a, e.inside, e.end, b, f.inside, f.end, copy);
+                let o = if html.has(f.flags, 4) { ui.live(o, a, e.attrs, e.inside, b, f.attrs, f.inside) } else { o };
+                continue(ui.op(o, 3, 0, 0), i2, next, 0, j, c2, last2, olds, steps)
+              } else {
+                let like = if copy { ui.copyable(b, before, j) } else { false };
+                let e = if like { ui.element(b, before) } else { ui.Element.element(0, 0, 0, 0, 0, 0) };
+                let o = if like { ui.op(o, 10, 0, 0) } else { ui.op_text(o, 7, f.attrs - f.tag, 0, b, f.tag, f.attrs) };
+                let o = ui.attrs(o, b, e.attrs, e.inside, b, f.attrs, f.inside);
+                let o = ui.children(o, b, e.inside, e.end, b, f.inside, f.end, copy);
+                let o = if html.has(f.flags, 4) { ui.live(o, b, 0, 0, b, f.attrs, f.inside) } else { o };
+                let o = ui.op(o, 8, 0, 0);
+                let o = if how == 3 { ui.op(o, 11, 0, 1) } else { o };
+                continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps)
+              }
+            }
+          }
+        }
+      }
+    } else {
+      vec.drop(i64, olds);
+      vec.drop(i64, steps);
+      if c < 0 {
+        let rest = ui.count(a, i, ie);
+        break(if rest == 0 { o } else { ui.op(ui.skip(o, skip), 11, 0, rest) })
+      } else { break(ui.op(o, 17, 0, 0)) }
+    }
+  }
+}
+
+// ----- The page -----
+
+// An effect that can still give results: it repeats, or its result has not come yet.
+type ui.Pending(M: Type) : Own { pending(id: i64, repeats: Bool, name: Str, answer: ui.Answer(M)) }
+
+// `shown`: the page as it was last shown, one frame, and `msgs` its messages. `next`: the number of the next effect.
+type ui.Page(S: Own, M: Type) : Own {
+  page(state: S, shown: Str, msgs: vec.Vec(M), pending: vec.Vec(ui.Pending(M)), next: i64),
+}
+
+// The pending effect with this number (`by_name` false) or name, or -1.
+proc ui.find_pending(ghost M: Type, ref v: vec.Vec(ui.Pending(M)), id: i64, ref name: Str, by_name: Bool) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+    if i < vec.len(ui.Pending(M), v) with hi {
+      let hit = match vec.at(ui.Pending(M), v, i, lo, hi) {
+        pending(id2, repeats, name2, answer) => if by_name { Str.eq(name, name2) } else { id == id2 },
+      };
+      if hit { break(i) } else { continue(i + 1, auto) }
+    } else { break(0 - 1) }
+  }
+}
+
+fn ui.remove_pending(ghost M: Type, v: vec.Vec(ui.Pending(M)), i: i64) -> vec.Vec(ui.Pending(M)) {
+  if 0 <= i with lo { if i < vec.len(ui.Pending(M), v) with hi {
+    match vec.remove(ui.Pending(M), v, i, lo, hi) {
+      removed(rest, old, len) => { match old { pending(id, repeats, name, answer) => Str.drop(name) }; rest }
+    }
+  } else { v } } else { v }
+}
+
+// Ends the effect with this name, if there is one.
+proc ui.stop_named(ghost M: Type, v: vec.Vec(ui.Pending(M)), ref name: Str) -> vec.Vec(ui.Pending(M)) {
+  if Str.len(name) == 0 { v } else {
+    let i = ui.find_pending(M, v, 0, name, true);
+    if 0 <= i with lo {
+      if i < vec.len(ui.Pending(M), v) with hi {
+        match vec.at(ui.Pending(M), v, i, lo, hi) { pending(id, repeats, name2, answer) => ui.host_cancel(id) };
+        ui.remove_pending(M, v, i)
+      } else { v }
+    } else { v }
+  }
+}
+
+fn ui.free_effect(ghost M: Type, e: ui.Effect(M)) -> Unit {
+  match e {
+    effect(kind, number, name, a, b, c, answer) => { Str.drop(name); Str.drop(a); Str.drop(b); Str.drop(c) }
+  }
+}
+
+type ui.Started(M: Type) : Own { started(pending: vec.Vec(ui.Pending(M)), next: i64) }
+
+// Starts the effects of a step, in their order.
+proc ui.run(ghost S: Own, ghost M: Type, step: ui.Step(S, M), shown: Str, msgs: vec.Vec(M), pending: vec.Vec(ui.Pending(M)), next: i64)
+  -> ui.Page(S, M) {
+  match step {
+    step(state, effects) => {
+      let r = loop (i: i64 = 0, pending: vec.Vec(ui.Pending(M)) = pending, next: i64 = next, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> ui.Started(M) {
+        if i < vec.len(ui.Effect(M), effects) with hi {
+          match vec.at(ui.Effect(M), effects, i, lo, hi) {
+            effect(kind, number, name, a, b, c, answer) => {
+              let pending = ui.stop_named(M, pending, name);
+              match answer {
+                none => {
+                  if kind == 7 { Unit.unit } else { ui.host_effect(0, kind, number, a, b, c) };
+                  continue(i + 1, pending, next, auto)
+                },
+                some(x) => {
+                  let repeats = if kind == 3 { true } else { kind == 4 };
+                  let pending = vec.push(ui.Pending(M), pending, ui.Pending.pending(M, next, repeats, Str.clone(name), x));
+                  ui.host_effect(next, kind, number, a, b, c);
+                  continue(i + 1, pending, next + 1, auto)
+                }
+              }
+            }
+          }
+        } else { break(ui.Started.started(M, pending, next)) }
+      };
+      vec.free_all(ui.Effect(M), effects, fn(e: ui.Effect(M)) => ui.free_effect(M, e));
+      match r { started(pending, next) => ui.Page.page(S, M, state, shown, msgs, pending, next) }
+    }
+  }
+}
+
+// The page before it is shown for the first time. `data`: the text of the element with the id `vow-data` (`html.data`), or
+// "". `url`: the path, query and fragment of the address.
+proc ui.start(ghost S: Own, ghost M: Type, data: Str, url: Str, init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M)) -> ui.Page(S, M) {
+  let step = init(data, url);
+  Str.drop(data);
+  Str.drop(url);
+  ui.run(S, M, step, "", vec.new(M), vec.new(ui.Pending(M)), 1)
+}
+
+// Shows the state. `anew`: what is there was not made by this page, or was changed by something else: the browser is told
+// about every element, and keeps those that are as they should be.
+proc ui.show(ghost S: Own, ghost M: Type, p: ui.Page(S, M), anew: Bool, view: proc(ref s: S) -> html.Node(M)) -> ui.Page(S, M) {
+  match p {
+    page(state, shown, msgs, pending, next) => {
+      let e = view(state);
+      let new = html.frame(M, e);
+      let old = if anew { 0 } else { Str.len(shown) };
+      match ui.children(ui.Out.out("", ""), shown, 0, old, new, 0, Str.len(new), std.not(anew)) {
+        out(ops, texts) => {
+          ui.host_apply(ops, texts);
+          Str.drop(ops);
+          Str.drop(texts)
+        }
+      };
+      Str.drop(shown);
+      vec.drop(M, msgs);
+      match e { unchecked(body, msgs, tag, head, own, last, flags, key) => { Str.drop(body); ui.Page.page(S, M, state, new, msgs, pending, next) } }
+    }
+  }
+}
+
+// The handler that an event goes to: its number among all of the page, or -1 for none and -2 when the path leads to
+// nothing; `prevent`: the browser's own action is prevented.
+type ui.Handler { handler(at: i64, prevent: Bool) }
+
+// The handler of the element with the attributes from `at` to `end` for the event whose name is in `event` from `name` on,
+// followed by its key. `first`: the number of the element's first handler.
+proc ui.own_handler(ref s: Str, at: i64, end: i64, first: i64, ref event: Str, name: i64, name_len: i64, key_len: i64) -> ui.Handler {
+  loop (at: i64 = at, n: i64 = first) -> ui.Handler {
+    if at < end {
+      let w = html.word(s, at);
+      let next = at + html.attr_size(w);
+      if html.attr_kind(w) == 4 {
+        let key = html.low(w);
+        let hit = if html.attr_name(w) == name_len {
+          if ui.same_bytes(s, at + 8, event, name, name_len) {
+            if key == 0 { true } else { if key == key_len { ui.same_bytes(s, at + 8 + name_len, event, name + name_len, key) } else { false } }
+          } else { false }
+        } else { false };
+        if hit { break(ui.Handler.handler(n, html.has(html.attr_flags(w), 1))) } else { continue(next, n + 1) }
+      } else { continue(next, n) }
+    } else { break(ui.Handler.handler(0 - 1, false)) }
+  }
+}
+
+proc ui.own_count(ref s: Str, at: i64, end: i64) -> i64 {
+  loop (at: i64 = at, n: i64 = 0) -> i64 {
+    if at < end { let w = html.word(s, at); continue(at + html.attr_size(w), if html.attr_kind(w) == 4 { n + 1 } else { n }) } else { break(n) }
+  }
+}
+
+type ui.Place { place(at: i64, first: i64) }
+
+// Follows the path of an event (see `ui.step`) down the page; the last handler on it is the nearest one.
+proc ui.find_handler(ref s: Str, ref event: Str, depth: i64, bubbles: Bool, name_len: i64, key_len: i64) -> ui.Handler {
+  let name = 32 + (depth * 8);
+  loop (level: i64 = 0, at: i64 = 0, end: i64 = Str.len(s), first: i64 = 0, best: ui.Handler = ui.Handler.handler(0 - 1, false)) -> ui.Handler {
+    if level < depth {
+      let found = loop (k: i64 = html.word(event, 32 + (level * 8)), at: i64 = at, first: i64 = first) -> ui.Place {
+        if at < end {
+          let w = html.word(s, at);
+          if k == 0 { break(ui.Place.place(at, first)) } else { continue(k - 1, at + html.size(w), first + html.handlers(w)) }
+        } else { break(ui.Place.place(0 - 1, 0)) }
+      };
+      if found.at < 0 { break(ui.Handler.handler(0 - 2, false)) } else {
+        if html.flags(html.word(s, found.at)) == 0 { break(ui.Handler.handler(0 - 2, false)) } else {
+          let e = ui.element(s, found.at);
+          // The browser made what is inside of `html.unchecked_html` and other elements without children here.
+          let here = level + 1 == depth;
+          let target = if here { true } else { html.has(e.flags, 8) };
+          let mine = if if bubbles { true } else { here } { ui.own_handler(s, e.attrs, e.inside, found.first, event, name, name_len, key_len) }
+            else { ui.Handler.handler(0 - 1, false) };
+          let best = if mine.at < 0 { best } else { mine };
+          if target { break(best) } else {
+            continue(level + 1, e.inside, e.end, found.first + ui.own_count(s, e.attrs, e.inside), best)
+          }
+        }
+      }
+    } else { break(best) }
+  }
+}
+
+// The message that an event sends, if any, and where its text begins.
+type ui.Sent(M: Type) : Own { sent(m: option.Option(M), pending: vec.Vec(ui.Pending(M)), from: i64) }
+
+// One thing that happened in the browser. `event` comes from `web/vow-ui.js`, in words of 8 bytes and then texts:
+//
+//   an event:  [1 | bubbles, 8 bits | length of the path, 32 bits from 32 on] [number] [x, 32 bits | y, 32 bits]
+//              [length of the name, 32 bits | of the key, 32 bits] the path: the number of the child at each level;
+//              the name, the key (`html.on_key`), the text
+//   a result:  [2 | failed, 8 bits] [number of the effect] [number] [x, 32 bits | y, 32 bits] the text
+//   a frame:   [3 | anew, 8 bits]: the browser is about to draw
+//
+// Whatever else is in it is passed over; no event can do more than send one of the messages that the page shows.
+proc ui.step(
+  ghost S: Own, ghost M: Type, p: ui.Page(S, M), event: Str,
+  update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M), view: proc(ref s: S) -> html.Node(M),
+) -> ui.Page(S, M) {
+  let w = html.word(event, 0);
+  let kind = i64.and(w, 255);
+  let flag = if i64.and(i64.shr_u(w, 8), 255) == 0 { false } else { true };
+  if kind == 3 { Str.drop(event); ui.show(S, M, p, flag, view) } else {
+    match p {
+      page(state, shown, msgs, pending, next) => {
+        let found: ui.Sent(M) = if kind == 1 {
+          let depth = i64.shr_u(w, 32);
+          let lens = html.word(event, 24);
+          let h = ui.find_handler(shown, event, if depth < 65536 { depth } else { 0 }, flag, html.low(lens), i64.shr_u(lens, 32));
+          if h.at == 0 - 2 { ui.host_caught(4) } else { Unit.unit };
+          let i = h.at;
+          let from = 32 + (depth * 8) + html.low(lens) + i64.shr_u(lens, 32);
+          if 0 <= i with lo { if i < vec.len(M, msgs) with hi {
+            ui.host_caught(if h.prevent { 3 } else { 1 });
+            ui.Sent.sent(M, option.Option.some(M, vec.at(M, msgs, i, lo, hi)), pending, from)
+          } else { ui.Sent.sent(M, option.Option.none(M), pending, 0) } } else { ui.Sent.sent(M, option.Option.none(M), pending, 0) }
+        } else {
+          let none = "";
+          let i = if kind == 2 { ui.find_pending(M, pending, html.word(event, 8), none, false) } else { 0 - 1 };
+          Str.drop(none);
+          if 0 <= i with lo { if i < vec.len(ui.Pending(M), pending) with hi {
+            match vec.at(ui.Pending(M), pending, i, lo, hi) {
+              pending(id, repeats, name, answer) => {
+                let m = match answer { answer(ok, failed) => if flag { failed } else { ok } };
+                ui.host_caught(1);
+                ui.Sent.sent(M, option.Option.some(M, m), if repeats { pending } else { ui.remove_pending(M, pending, i) }, 32)
+              }
+            }
+          } else { ui.Sent.sent(M, option.Option.none(M), pending, 0) } } else { ui.Sent.sent(M, option.Option.none(M), pending, 0) }
+        };
+        match found {
+          sent(m, pending, from) => match m {
+            none => { Str.drop(event); ui.Page.page(S, M, state, shown, msgs, pending, next) },
+            some(m) => {
+              let at = html.word(event, if kind == 1 { 16 } else { 24 });
+              let number = html.word(event, if kind == 1 { 8 } else { 16 });
+              let input = ui.Input.input(
+                html.clean(text.slice(event, from, Str.len(event))), number,
+                i64.shr_s(i64.shl(at, 32), 32), i64.shr_s(at, 32));
+              Str.drop(event);
+              let step = update(state, m, input);
+              match input { input(t, number, x, y) => Str.drop(t) };
+              ui.run(S, M, step, shown, msgs, pending, next)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Frees a page that is no longer shown. Effects that are still running give no results any more.
+proc ui.stop(ghost S: Own, ghost M: Type, p: ui.Page(S, M), free: proc(s: S) -> Unit) -> Unit {
+  match p {
+    page(state, shown, msgs, pending, next) => {
+      Str.drop(shown);
+      vec.drop(M, msgs);
+      vec.each(ui.Pending(M), pending, proc(i: i64, ref e: ui.Pending(M)) => ui.host_cancel(e.id));
+      vec.free_all(ui.Pending(M), pending, fn(e: ui.Pending(M)) => match e { pending(id, repeats, name, answer) => Str.drop(name) });
+      free(state)
+    }
+  }
+}

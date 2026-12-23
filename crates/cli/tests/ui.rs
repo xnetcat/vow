@@ -45,3 +45,10 @@ fn no_string_can_add_markup() {
     script("html", &[&wasm], 300);
     let _ = std::fs::remove_file(wasm);
 }
+
+#[test]
+fn pages_change_as_told() {
+    let wasm = build("ui");
+    script("ui", &[&wasm], 300);
+    let _ = std::fs::remove_file(wasm);
+}
