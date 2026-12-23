@@ -218,11 +218,15 @@ proc main() -> i64 {
   par let a = lines(1, 0), b = lines(2, 0), c = long(3, 0), d = lines(4, 0), e = long(5, 0);
   7
 }";
-    let mut want: Vec<Vec<String>> = vec![vec![]; 6];
-    for n in 1..6usize {
-        let ks: Vec<usize> = if n == 3 || n == 5 { (0..6).map(|i| 90000 + i).collect() } else { (0..400).map(|i| i * 37 % 150).collect() };
-        want[n] = ks.iter().map(|k| format!("{n}{}", ((b'A' + n as u8) as char).to_string().repeat(*k))).collect();
-    }
+    let lines = |n: usize| -> Vec<String> {
+        let ks: Vec<usize> = match n {
+            0 => vec![],
+            3 | 5 => (0..6).map(|i| 90000 + i).collect(),
+            _ => (0..400).map(|i| i * 37 % 150).collect(),
+        };
+        ks.iter().map(|k| format!("{n}{}", ((b'A' + n as u8) as char).to_string().repeat(*k))).collect()
+    };
+    let want: Vec<Vec<String>> = (0..6).map(lines).collect();
     let b = built("whole-prints", src);
     let mut mixed = 0;
     for mode in MODES {
@@ -252,8 +256,8 @@ proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let r = deep(n + 1); if n < r 
 proc busy(n: i64, acc: i64) -> i64 { if n < 1 { acc } else { busy(n - 1, i64.and((acc * 3) + n, 65535)) } }
 proc main() -> i64 {
   io.print_i64(7);
-  par let a = busy(30000000, 0), b = deep(1), c = busy(30000000, 1);
-  io.print_i64(a + b + c);
+  par let a = busy(30000000, 0), b = deep(1), c = deep(2), d = busy(30000000, 1);
+  io.print_i64(a + b + c + d);
   0
 }";
     ends("par-deep", src, 139, "stack overflow: ");
@@ -496,6 +500,14 @@ proc main() -> i64 {
   } } }
 }";
     built("refused", src).prints(15, 0, "2000\n");
+}
+
+/// The example with a thread that owns what others share.
+#[test]
+fn the_example_with_workers() {
+    let src = std::fs::read_to_string(root().join("examples/workers.vow")).expect("the example");
+    let digits: usize = (0..20000).map(|n: i32| n.to_string().len()).sum();
+    built("workers", &src).prints(10, 0, &format!("{digits}\n"));
 }
 
 /// A program that uses a channel and starts no thread.

@@ -59,6 +59,10 @@
 //! size are never written, so new bytes are zero. Limits: at most 1 TiB, and under
 //! overcommit a growth the kernel grants may still meet the OOM killer when touched.
 //!
+//! In a program with threads (`x86par.rs`) every thread has these registers. The two sizes
+//! are in memory, too, and are read again from there after everything that may have waited
+//! for another thread; `grow` changes them with a lock held.
+//!
 //! # Runtime
 //!
 //! `_start` sets up the memory (if any), calls `main` and passes its result to

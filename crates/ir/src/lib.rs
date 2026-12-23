@@ -76,9 +76,11 @@
 //!
 //! `Par` and `Spawn` make calls that run at the same time as others, on one memory. The
 //! producer guarantees that no two threads access the same byte at the same time unless both
-//! only read it. What orders two accesses is: the start of a `Par` before its calls, and its
-//! calls before what follows it; a `Spawn` before the thread it starts; and an `Unlock`
-//! before the next `Lock` at that address that returns. So a backend may treat loads and
+//! only read it, or one stores a word at a multiple of 8 and the others load that word: these
+//! then get the value from before or from after, and nothing else follows from which it is.
+//! What orders two accesses is: the start of a `Par` before its calls, and its calls before
+//! what follows it; a `Spawn` before the thread it starts; and an `Unlock` before the next
+//! `Lock` at that address that returns. So a backend may treat loads and
 //! stores between these as those of a single thread, and the memory after a `Par` is that of
 //! making its calls one after the other. A backend may do just that.
 //!

@@ -1075,6 +1075,15 @@ fn a_server_on_several_threads() {
                 });
             }
         });
+        // Every connection was closed: what is open is as much as at the start, the standard
+        // streams and one listener for each thread.
+        let fds = format!("/proc/{}/fd", s.child.id());
+        let open = || std::fs::read_dir(&fds).expect("fds").count();
+        let start = Instant::now();
+        while open() > 3 + 6 {
+            assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // A client that is there when the server is told to stop is served to its end.
         let c = s.connect();
         let mut from = BufReader::new(&c);

@@ -49,6 +49,15 @@
 //! dominates it (the memory never shrinks); a failed check executes `ud2`, as in
 //! `x86.rs`. Without, loads and stores are plain.
 //!
+//! # Threads
+//!
+//! `Par`, `Spawn` and the operations that synchronise are calls of the routines in
+//! `x86par.rs` ([`RtFn::Thread`]). Those that may let another thread run first
+//! ([`Routine::synchronises`](crate::x86par::Routine::synchronises)) count as writing all memory and growing it, so no load is
+//! moved across them or replaced by what was read before. A call that another thread may make
+//! has no arguments in registers: they are stored in a record, and a stub for the function
+//! loads them. A program without any of these has the same code as before there were threads.
+//!
 //! # Floating point
 //!
 //! Floats are in the `xmm` registers, one in the low half of each, and all of these a call may

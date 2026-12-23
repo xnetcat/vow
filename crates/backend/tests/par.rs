@@ -429,6 +429,39 @@ fn nothing_is_hoisted_out_of_a_loop_with_a_par() {
     expect("loop", pb.finish(main), &[], want);
 }
 
+/// A `Par` in which at most one call can take long is made of plain calls: the executable is no
+/// longer than that of the program with `Let`s, but for some moves, so it has no runtime for
+/// threads, which takes some 2000 bytes.
+#[test]
+fn a_par_that_is_not_worth_it_is_plain_calls() {
+    let make = |with_par: bool, large: usize| {
+        let mut pb = ProgramBuilder::new();
+        let (sum, _) = sum_and_put(&mut pb);
+        let small = pb.func("small", &[Ty::I64], Ty::I64, |_, p| mul(p[0].clone(), int(7)));
+        let main = pb.func("main", &[], Ty::I64, |fb, _| {
+            let all: Vec<(FuncId, Vec<Expr>)> =
+                (0..4).map(|i| if i < large { (sum, vec![int(1024), int(50), int(i as i64)]) } else { (small, vec![load64(int(8 * i as i64))]) }).collect();
+            if with_par {
+                let calls = all.into_iter().map(|(f, args)| (Ty::I64, f, args)).collect();
+                return par(fb, calls, |_, r| add(add(r[0].clone(), r[1].clone()), add(r[2].clone(), r[3].clone())));
+            }
+            let calls: Vec<ParCall> = all.into_iter().map(|(func, args)| ParCall { local: fb.fresh(Ty::I64), func, args }).collect();
+            let r: Vec<Expr> = calls.iter().map(|c| Expr::Local(c.local)).collect();
+            let sum = add(add(r[0].clone(), r[1].clone()), add(r[2].clone(), r[3].clone()));
+            calls.into_iter().rev().fold(sum, |body, c| Expr::Let { local: c.local, val: Box::new(call(c.func, c.args)), body: Box::new(body) })
+        });
+        pb.finish(main)
+    };
+    for mode in NATIVE_MODES {
+        for (large, same) in [(0, true), (1, true), (2, false)] {
+            let size = |with_par| emit_native(&make(with_par, large), mode).expect("emit").len() as i64;
+            let more = size(true) - size(false);
+            assert_eq!(more < 200, same, "{mode:?}, {large} calls that take long: {more} bytes more");
+            assert!(same || more > 1500, "{mode:?}: {more} bytes more");
+        }
+    }
+}
+
 // ----- Locks, events and threads -----
 
 /// `make(n)` is a program with `Spawn` that prints `printed(n)` whatever its threads do, with work in

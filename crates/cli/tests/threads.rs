@@ -102,6 +102,32 @@ fn what_one_branch_borrows_no_other_consumes() {
     assert_eq!(with(v), OK);
 }
 
+/// A call in an argument is made before any branch starts, also one that consumes what another
+/// branch borrows. And in loops, in proofs, and on the parts of a value.
+#[test]
+fn branches_among_other_statements() {
+    let eat = "proc eat(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n } proc id(s: Str) -> Str { s }";
+    let t = |s: &str| codes(&format!("{eat} proc t() -> i64 {{ {s} }}"));
+    assert_eq!(t("let s = make(1); par let a = len(s), b = twice(eat(s)); a + b"), ["E2501"]);
+    assert_eq!(t("let s = make(1); par let a = twice(eat(s)), b = len(s); a + b"), ["E2501"]);
+    // The variable of a loop: `continue` consumes it, after the statement.
+    let turn = |s: &str| t(&format!("loop (i: i64 = 0, s: Str = make(1)) -> i64 {{ if i < 9 {{ {s} }} else {{ break(eat(s)) }} }}"));
+    assert_eq!(turn("par let a = len(s), b = one(); continue(i + a + b, s)"), OK);
+    assert_eq!(turn("par let a = one(), t = id(s); continue(i + a, t)"), OK);
+    assert_eq!(turn("par let a = len(s), t = id(s); continue(i + a, t)"), ["E2532"]);
+    // Both parts of a value that was taken apart, one of them consumed.
+    let parts = "match Two.two(make(1), make(22)) { two(x, y) => { par let a = len(x), b = eat(y); Str.drop(x); a + b } }";
+    assert_eq!(t(parts), OK);
+    // A part cannot be consumed while it belongs to the whole, as in a `let`.
+    assert_eq!(t("let p = Two.two(make(1), make(22)); par let a = len(p.a), b = eat(p.b); a + b"), ["E2050"]);
+    // What a branch gives must be consumed.
+    assert_eq!(t("par let s = make(3), n = one(); n"), ["E2503"]);
+    // In a proof the statement is the `let`s that it means.
+    let g = "fn g(n: i64) -> i64 { par let a = twice(n), b = twice(n); a + b }";
+    assert_eq!(codes(&format!("{g} fn t() -> Eq(i64, g(3), 12) {{ refl(i64, 12) }}")), OK);
+    assert!(!codes(&format!("{g} fn t() -> Eq(i64, g(3), 13) {{ refl(i64, 13) }}")).is_empty());
+}
+
 #[test]
 fn what_may_be_spawned() {
     let t = |s: &str| body(&format!("let s = make(1); {s}"));
@@ -174,4 +200,31 @@ proc main() -> i64 {{
 }}"
     );
     runs("par-results", &src, 0, "422\n375\n");
+}
+
+/// Threads that start threads, with arguments that are functions.
+#[test]
+fn threads_that_start_threads() {
+    let src = format!(
+        "import \"std/chan.vow\";
+{PRELUDE}
+proc call(f: proc(n: i64) -> i64, s: chan.Sender(i64), n: i64) -> Unit {{
+  if n < 1 {{ chan.close(i64, s) }} else {{
+    let sent = chan.put(i64, s, f(n));
+    spawn call(f, s, n - 1);
+    Unit.unit
+  }}
+}}
+proc main() -> i64 {{
+  let k = 7;
+  match chan.new(i64, 2, auto) {{ ends(s, r) => {{
+    spawn call(proc(n: i64) => n * k, s, 200);
+    let n = loop (n: i64 = 0) -> i64 {{ match chan.recv(i64, r) {{ closed => break(n), got(x) => continue(n + x) }} }};
+    chan.drop(i64, r);
+    io.print_i64(n);
+    0
+  }} }}
+}}"
+    );
+    runs("spawn-chain", &src, 0, &format!("{}\n", 7 * 200 * 201 / 2));
 }
