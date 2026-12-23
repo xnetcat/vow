@@ -21,6 +21,9 @@ const REGIONS: [(i64, i64); 4] = [(256, 4352), (8192, 12288), (16384, 20480), (I
 /// Three numbers among the integers that may be the limit of a loop.
 const LIMIT: i64 = 2000;
 
+/// Arguments of calls.
+const ARGS: i64 = 24576;
+
 fn region(e: Elem) -> usize {
     match e {
         Elem::F64 => 1,
@@ -40,7 +43,7 @@ struct Stream {
 
 const INTS: [i64; 22] =
     [0, 1, 2, 3, 5, 7, 10, 16, 48, 100, 127, 128, 255, 256, 1000, 65535, 65536, 1 << 31, -1, -2, -128, i64::MIN];
-const FLOATS: [f64; 14] = [
+const FLOATS: [f64; 18] = [
     0.0,
     -0.0,
     1.0,
@@ -55,6 +58,12 @@ const FLOATS: [f64; 14] = [
     f64::MIN_POSITIVE,
     5.0e-324,
     1.0e-40,
+    // The least and the largest number of binary32, one that lies in the middle of two, and
+    // one a little above.
+    1.401_298_464_324_817e-45,
+    3.402_823_466_385_288_6e38,
+    1.000_000_059_604_644_8,
+    1.000_000_059_604_645,
 ];
 
 struct Gen {
@@ -68,6 +77,8 @@ struct Gen {
     invariant: [Vec<Expr>; 2],
     /// What was read or computed so far.
     known: [Vec<Expr>; 2],
+    /// Most floats are rounded to binary32.
+    single: bool,
 }
 
 fn local(k: usize) -> Expr {
@@ -159,6 +170,11 @@ impl Gen {
     }
 
     fn float(&mut self, depth: u32) -> Expr {
+        let x = self.float64(depth);
+        if self.single && self.rng.chance(80) { prim(PrimOp::FRound32, vec![x]) } else { x }
+    }
+
+    fn float64(&mut self, depth: u32) -> Expr {
         if depth == 0 || self.rng.chance(15) {
             return match self.rng.below(8) {
                 0 => float(self.pick(&FLOATS)),
@@ -266,7 +282,9 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
         turn: if direct { local(0) } else { sub(local(0), local(1)) },
         invariant: [vec![local(first), local(first + 1), local(2)], vec![local(first + 2), local(first + 3)]],
         known: [Vec::new(), Vec::new()],
+        single: false,
     };
+    g.single = g.rng.chance(40);
     let kinds = [Elem::U8, Elem::U8, Elem::I16, Elem::I32, Elem::I64, Elem::I64, Elem::F32, Elem::F64, Elem::F64];
     let main_kind = g.pick(&kinds);
     let mut of_base = Vec::new();
@@ -533,10 +551,24 @@ fn random_program(seed: u64) -> Program {
     let mut funcs = Vec::new();
     let mut calls = Vec::new();
     let show = show_floats(&mut funcs);
+    let mut table: Vec<u8> = Vec::new();
     for _ in 0..1 + rng.below(3) {
         let f = FuncId(funcs.len() as u32);
         let exits = rng.chance(35);
-        for c in random_loop(&mut rng, &mut funcs, exits) {
+        // Arguments that are read from memory: with constants, the compiler does the tests of
+        // whether arrays overlap itself, once the call is part of its caller.
+        let known = rng.chance(20);
+        for mut c in random_loop(&mut rng, &mut funcs, exits) {
+            for x in c.args.iter_mut().filter(|_| !known) {
+                let at = int(ARGS + table.len() as i64);
+                let (bytes, read) = match x {
+                    Expr::Int(n) => (n.to_le_bytes(), PrimOp::Load64),
+                    Expr::F64(n) => (n.to_le_bytes(), PrimOp::FLoad),
+                    _ => continue,
+                };
+                table.extend(bytes);
+                *x = prim(read, vec![at]);
+            }
             calls.push(print(call(f, c.args)));
         }
     }
@@ -554,7 +586,9 @@ fn random_program(seed: u64) -> Program {
     }
     funcs.push(Func { name: "main".into(), params: 0, locals, ret: Ty::I64, body });
     let main = FuncId(funcs.len() as u32 - 1);
-    Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: contents(&mut rng) }
+    let mut data = contents(&mut rng);
+    data.insert(3, (ARGS, table));
+    Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data }
 }
 
 /// Programs per test.

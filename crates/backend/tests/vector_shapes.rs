@@ -16,6 +16,8 @@ const C: i64 = 0x3000;
 /// binary64 and binary32 numbers.
 const D: i64 = 0x4000;
 const F: i64 = 0x5000;
+/// The arguments of the calls.
+const ARGS: i64 = 0x6000;
 
 /// What a loop does in a turn: the writes, and the next values of the reductions.
 struct Turn {
@@ -88,8 +90,36 @@ fn contents() -> Vec<(i64, Vec<u8>)> {
 }
 
 /// `main` calls `f` once for each list of arguments, and prints what it returns and the memory
-/// that holds integers; floats are printed by the loops that made them.
-fn runs(mut pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>]) -> Program {
+/// that holds integers; floats are printed by the loops that made them. The arguments are read
+/// from memory: a loop whose arrays and counts were known would be tested as it is compiled.
+fn runs(pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>]) -> Program {
+    runs_with(pb, f, calls, contents())
+}
+
+fn runs_with(mut pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>], mut data: Vec<(i64, Vec<u8>)>) -> Program {
+    let width = calls[0].len();
+    let table: Vec<u8> = calls
+        .iter()
+        .inspect(|args| assert_eq!(args.len(), width))
+        .flatten()
+        .flat_map(|x| match x {
+            Expr::Int(n) => n.to_le_bytes(),
+            Expr::F64(bits) => bits.to_le_bytes(),
+            _ => panic!("an argument that is no constant"),
+        })
+        .collect();
+    assert!(ARGS + table.len() as i64 <= INITIAL_MEMORY - 1024);
+    data.push((ARGS, table));
+    data.sort_by_key(|(at, _)| *at);
+    let all = pb.declare("all", &[Ty::I64], Ty::Unit);
+    pb.define(all, |fb, p| {
+        let args = calls[0].iter().enumerate().map(|(k, x)| {
+            let at = add(int(ARGS + 8 * k as i64), mul(p[0].clone(), int(8 * width as i64)));
+            prim(if matches!(x, Expr::F64(_)) { PrimOp::FLoad } else { PrimOp::Load64 }, vec![at])
+        });
+        let go = fb.seq(print(call(f, args.collect())), call(all, vec![add(p[0].clone(), int(1))]));
+        if_(lt(p[0].clone(), int(calls.len() as i64)), go, Expr::Unit, Ty::Unit)
+    });
     let show = pb.declare("show", &[Ty::I64, Ty::I64, Ty::I64, Ty::I64], Ty::I64);
     pb.define(show, |_, p| {
         // Not a loop of vectors: every sum needs the one before.
@@ -107,14 +137,11 @@ fn runs(mut pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>]) -> Program {
         let mut e = print(call(show, vec![int(D), int(D + 4096), int(0), int(8)]));
         e = fb.seq(e, print(call(show, vec![int(F), int(F + 4096), int(0), int(4)])));
         e = fb.seq(e, print_bytes(int(A), int(3 * 4096)));
-        for args in calls.iter().rev() {
-            let r = print(call(f, args.clone()));
-            e = fb.seq(r, e);
-        }
+        e = fb.seq(call(all, vec![int(0)]), e);
         fb.seq(e, int(0))
     });
     let mut p = pb.finish(main);
-    p.data = contents();
+    p.data = data;
     p
 }
 
@@ -237,6 +264,20 @@ fn shapes() -> Vec<(String, Program)> {
             let x = prim(PrimOp::FMul, vec![float(1.1), load(e, &p[2], p[0].clone())]);
             turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FAdd, vec![x, load(e, &p[3], p[0].clone())]))], vec![])
         }));
+        if e == Elem::F32 {
+            // Each result is rounded, so all of it is done in binary32.
+            let round = |x: Expr| prim(PrimOp::FRound32, vec![x]);
+            all.push(shape("a x + y in binary32", z, from, &[], |_, p| {
+                let x = round(prim(PrimOp::FMul, vec![round(float(1.1)), load(e, &p[2], p[0].clone())]));
+                turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FAdd, vec![x, load(e, &p[3], p[0].clone())]))], vec![])
+            }));
+            all.push(shape("quotients and roots in binary32", z, from, &[], |_, p| {
+                let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+                let q = round(prim(PrimOp::FDiv, vec![x, y.clone()]));
+                let r = round(prim(PrimOp::FSqrt, vec![prim(PrimOp::FAbs, vec![q])]));
+                turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FMin, vec![prim(PrimOp::FNeg, vec![r]), y]))], vec![])
+            }));
+        }
         all.push(shape(&format!("least and greatest {e:?}"), z, from, &[(Ty::F64, float(f64::INFINITY)), (Ty::F64, float(-0.0))], |_, p| {
             let x = load(e, &p[2], p[0].clone());
             turn(vec![], vec![prim(PrimOp::FMin, vec![p[4].clone(), x.clone()]), prim(PrimOp::FMax, vec![x, p[5].clone()])])
@@ -286,6 +327,36 @@ fn the_loops_that_are_promised() {
         }
     }
     assert!(missing.is_empty(), "loops without vectors:\n{}", missing.join("\n"));
+    compare(&all);
+}
+
+/// The same loops on the least and the greatest numbers of each width, where a sum or a product
+/// needs one bit more than it seems to: twice the square of -32768 is 2^31.
+#[test]
+fn numbers_at_the_ends_of_their_ranges() {
+    let mut rng = Rng(7);
+    let mut all = Vec::new();
+    for (k, (name, mut p)) in shapes().into_iter().flat_map(|s| [s.clone(), s]).enumerate() {
+        for (at, bytes) in &mut p.data {
+            if ![A, B, C].contains(at) {
+                continue;
+            }
+            for chunk in bytes.chunks_mut(16) {
+                // First 16-bit numbers only, all of them the least one.
+                let (w, x) = if k % 2 == 0 {
+                    (2, i64::from(i16::MIN))
+                } else {
+                    let w = [1, 2, 4, 8][rng.below(4)];
+                    let least = i64::MIN >> (64 - 8 * w);
+                    (w, [least, !least, least + 1, -1, 0][rng.below(5)])
+                };
+                for lane in chunk.chunks_mut(w) {
+                    lane.copy_from_slice(&x.to_le_bytes()[..w]);
+                }
+            }
+        }
+        all.push((format!("{name}, data {k}"), p));
+    }
     compare(&all);
 }
 
@@ -361,27 +432,32 @@ fn programs_that_end_in_some_turn() {
                 let stop = fb.let_(Ty::Unit, print(p[4].clone()), |_, _| abort(int(3)));
                 turn(vec![if_(eq(x.clone(), int(-1)), stop, Expr::Unit, Ty::Unit)], vec![add(p[4].clone(), x)])
             });
-            let mut p = runs(pb, f, &[vec![int(0), int(70), int(A), int(0), int(0)]]);
-            p.data = vec![(A, (0..80).flat_map(|i| (if i == k { -1i32 } else { 7 * i }).to_le_bytes()).collect())];
-            (format!("turn {k}"), p)
+            let data = vec![(A, (0..80).flat_map(|i| (if i == k { -1i32 } else { 7 * i }).to_le_bytes()).collect())];
+            (format!("turn {k}"), runs_with(pb, f, &[vec![int(0), int(70), int(A), int(0), int(0)]], data))
         })
         .collect();
     assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
     compare(&all);
 }
 
-/// `a[i] = a[i] op b[i]` with `b` at every distance from `a` in both directions, forwards and
-/// backwards: what a turn writes is what a later one reads.
+/// `a[i] = b[i]`, `a[i] + b[i]`, `b[i - 1] + b[i] + b[i + 1]` and `a[i] + b[3]` with `b` at every
+/// distance from `a` in both directions, forwards and backwards: what a turn writes is what a
+/// later one reads.
 #[test]
 fn arrays_that_overlap_by_any_number_of_bytes() {
     let mut all = Vec::new();
     for e in [Elem::U8, Elem::I16, Elem::I32, Elem::I64] {
         for step in [1, -1] {
-            for two in [false, true] {
+            for kind in ["copy", "sum of both", "sum of three neighbours", "one element for all"] {
                 let mut pb = ProgramBuilder::new();
                 let f = counted(&mut pb, step, &[], |_, p| {
-                    let x = load(e, &p[3], p[0].clone());
-                    let x = if two { add(x, load(e, &p[2], p[0].clone())) } else { x };
+                    let at = |d: i64| load(e, &p[3], add(p[0].clone(), int(d)));
+                    let x = match kind {
+                        "copy" => at(0),
+                        "sum of both" => add(at(0), load(e, &p[2], p[0].clone())),
+                        "sum of three neighbours" => wrapped(e, add(add(at(-1), at(0)), at(1))),
+                        _ => add(load(e, &p[3], int(3)), load(e, &p[2], p[0].clone())),
+                    };
                     turn(vec![store(e, &p[2], p[0].clone(), x)], vec![])
                 });
                 let mut calls = Vec::new();
@@ -391,7 +467,7 @@ fn arrays_that_overlap_by_any_number_of_bytes() {
                         calls.push(vec![int(from), int(to), int(A + 1024), int(A + 1024 + d)]);
                     }
                 }
-                all.push((format!("{e:?} step {step} {two}"), runs(pb, f, &calls)));
+                all.push((format!("{e:?} step {step} {kind}"), runs(pb, f, &calls)));
             }
         }
     }
@@ -455,19 +531,16 @@ fn searches_that_stop_before_the_end_of_the_memory() {
                 calls.push(vec![int(0), int(limit), int(INITIAL_MEMORY - n * z), int(A), int(0)]);
             }
         }
-        let mut p = runs(pb, f, &calls);
         // Zeros everywhere but at the end.
-        p.data = vec![(A, vec![0; 4096]), (INITIAL_MEMORY - z, vec![1; z as usize])];
-        all.push((format!("{e:?}"), p));
+        let data = vec![(A, vec![0; 4096]), (INITIAL_MEMORY - z, vec![1; z as usize])];
+        all.push((format!("{e:?}"), runs_with(pb, f, &calls, data)));
     }
     // Backwards to the start of the memory, with a limit below it.
     let mut pb = ProgramBuilder::new();
     let f = counted(&mut pb, -1, &[], |_, p| Turn { leave: Some(eq(load8(add(p[2].clone(), p[0].clone())), int(9))), ..turn(vec![], vec![]) });
     let calls: Vec<Vec<Expr>> =
         (0..=70).flat_map(|n| [-1, -2, -100, i64::MIN].map(|to| vec![int(n), int(to), int(0), int(0)])).collect();
-    let mut p = runs(pb, f, &calls);
-    p.data = vec![(0, vec![9]), (1, vec![0; 200])];
-    all.push(("backwards".into(), p));
+    all.push(("backwards".into(), runs_with(pb, f, &calls, vec![(0, vec![9]), (1, vec![0; 200])])));
     assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
     compare(&all);
 }

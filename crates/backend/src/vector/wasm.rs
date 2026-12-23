@@ -136,6 +136,11 @@ impl<'a> Gen<'a> {
         uleb(&mut self.out, code.into());
     }
 
+    /// The instruction for binary32 or the one for binary64.
+    fn float(&mut self, l: Lane, single: u32, double: u32) {
+        self.simd(if l == Lane::W8 { double } else { single });
+    }
+
     /// Adds `by` to pointer `p`, whose local is `l`.
     fn advance(&mut self, l: u32, by: i32) {
         if by != 0 {
@@ -444,18 +449,18 @@ impl<'a> Gen<'a> {
                 [i.b, i.a, i.c].into_iter().for_each(|r| self.read(r));
                 self.simd(0x52);
             }
-            Vop::FAdd => self.simd(0xF0),
-            Vop::FSub => self.simd(0xF1),
-            Vop::FMul => self.simd(0xF2),
-            Vop::FDiv => self.simd(0xF3),
-            Vop::FMin => self.simd(0xF4),
-            Vop::FMax => self.simd(0xF5),
-            Vop::FSqrt => self.simd(0xEF),
-            Vop::FEq => self.simd(0x47),
-            Vop::FLt => self.simd(0x49),
-            Vop::FLe => self.simd(0x4B),
-            Vop::Round(k) => self.simd([0x94, 0x75, 0x74, 0x7A][k as usize]),
-            Vop::FromI32 => self.simd(0xFE),
+            Vop::FAdd(l) => self.float(l, 0xE4, 0xF0),
+            Vop::FSub(l) => self.float(l, 0xE5, 0xF1),
+            Vop::FMul(l) => self.float(l, 0xE6, 0xF2),
+            Vop::FDiv(l) => self.float(l, 0xE7, 0xF3),
+            Vop::FMin(l) => self.float(l, 0xE8, 0xF4),
+            Vop::FMax(l) => self.float(l, 0xE9, 0xF5),
+            Vop::FSqrt(l) => self.float(l, 0xE3, 0xEF),
+            Vop::FEq(l) => self.float(l, 0x41, 0x47),
+            Vop::FLt(l) => self.float(l, 0x43, 0x49),
+            Vop::FLe(l) => self.float(l, 0x45, 0x4B),
+            Vop::Round(l, k) => self.float(l, [0x6A, 0x68, 0x67, 0x69][k as usize], [0x94, 0x75, 0x74, 0x7A][k as usize]),
+            Vop::FromI32(l) => self.float(l, 0xFA, 0xFE),
             Vop::FromF32 => self.simd(0x5F),
             Vop::ToF32 => self.simd(0x5E),
             Vop::Leave { exact: false, .. } => {

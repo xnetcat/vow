@@ -117,6 +117,11 @@ fn insn(b: &mut Body, vex: bool, wide: bool, w: bool, f: Form, reg: u8, v: u8, r
     modrm(b, reg, rm);
 }
 
+/// The instruction for binary32 or binary64.
+fn float(l: Lane, op: u8) -> Form {
+    form(u8::from(l == Lane::W8), 1, op)
+}
+
 /// `op reg, v, rm`: its form, whether its operands may change places, and what follows it.
 fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
     let of = |l: Lane, codes: [u8; 4]| codes[l as usize];
@@ -160,15 +165,15 @@ fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
         Vop::ShufBytes => (form(1, 2, 0x00), false, None),
         Vop::ShufPs(k) => (form(0, 1, 0xC6), false, Some(k)),
         Vop::Join => (form(1, 3, 0x38), false, Some(1)),
-        Vop::FAdd => (int(0x58), true, None),
-        Vop::FSub => (int(0x5C), false, None),
-        Vop::FMul => (int(0x59), true, None),
-        Vop::FDiv => (int(0x5E), false, None),
-        Vop::FMin => (int(0x5D), false, None),
-        Vop::FMax => (int(0x5F), false, None),
-        Vop::FEq => (int(0xC2), true, Some(0)),
-        Vop::FLt => (int(0xC2), false, Some(1)),
-        Vop::FLe => (int(0xC2), false, Some(2)),
+        Vop::FAdd(l) => (float(l, 0x58), true, None),
+        Vop::FSub(l) => (float(l, 0x5C), false, None),
+        Vop::FMul(l) => (float(l, 0x59), true, None),
+        Vop::FDiv(l) => (float(l, 0x5E), false, None),
+        Vop::FMin(l) => (float(l, 0x5D), false, None),
+        Vop::FMax(l) => (float(l, 0x5F), false, None),
+        Vop::FEq(l) => (float(l, 0xC2), true, Some(0)),
+        Vop::FLt(l) => (float(l, 0xC2), false, Some(1)),
+        Vop::FLe(l) => (float(l, 0xC2), false, Some(2)),
         _ => return None,
     })
 }
@@ -182,10 +187,11 @@ fn unary(op: Vop) -> Option<(Form, Option<u8>, bool)> {
         Vop::Swap => (PSHUFD, Some(0x4E), false),
         Vop::ShufLow16(k) => (form(3, 1, 0x70), Some(k), false),
         Vop::ShufHigh16(k) => (form(2, 1, 0x70), Some(k), false),
-        Vop::FSqrt => (form(1, 1, 0x51), None, false),
+        Vop::FSqrt(l) => (float(l, 0x51), None, false),
         // Without an exception for an inexact result.
-        Vop::Round(k) => (form(1, 3, 0x09), Some(8 | k), false),
-        Vop::FromI32 => (form(2, 1, 0xE6), None, false),
+        Vop::Round(l, k) => (form(1, 3, 0x08 | u8::from(l == Lane::W8)), Some(8 | k), false),
+        Vop::FromI32(Lane::W8) => (form(2, 1, 0xE6), None, false),
+        Vop::FromI32(_) => (form(0, 1, 0x5B), None, false),
         Vop::FromF32 => (form(0, 1, 0x5A), None, false),
         Vop::ToF32 => (form(1, 1, 0x5A), None, false),
         _ => return None,
@@ -362,13 +368,8 @@ impl Gen<'_> {
                 continue;
             }
             let class = if v.carried.contains(&i.dst) { 0 } else { 1 + u8::from(constant.is_some()) };
-            self.home[r] = match constant {
-                Some(k) => Home::Const(k),
-                None => {
-                    self.slots += 1;
-                    Home::Slot(self.slots - 1)
-                }
-            };
+            // The slots are numbered when it is known what has none.
+            self.home[r] = constant.map_or(Home::Slot(0), Home::Const);
             if inside[r] > 0 {
                 wish.push((class, inside[r], i.dst));
             }
@@ -398,6 +399,12 @@ impl Gen<'_> {
             let x = 15 - k as u8;
             self.home[r as usize] = Home::Reg(x);
             self.fixed |= 1 << x;
+        }
+        for home in &mut self.home {
+            if let Home::Slot(s) = home {
+                *s = self.slots;
+                self.slots += 1;
+            }
         }
     }
 
@@ -753,7 +760,7 @@ impl Gen<'_> {
         let is_reg = |m: Rm| matches!(m, Rm::R(_));
         let home = if let Home::Reg(x) = self.home[i.dst as usize] { Some(Rm::R(x)) } else { None };
         // The first operand is the one to overwrite, or with VEX has to be in a register.
-        let swap = commutes && imm.is_none() && if self.vex { !is_reg(a) && is_reg(b) } else { home == Some(b) || !(is_reg(a) && da) && is_reg(b) && db };
+        let swap = commutes && imm.is_none() && if self.vex { !is_reg(a) && is_reg(b) } else { home == Some(b) || home != Some(a) && !(is_reg(a) && da) && is_reg(b) && db };
         if swap {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut da, &mut db);

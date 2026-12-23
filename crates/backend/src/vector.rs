@@ -189,21 +189,22 @@ enum Vop {
     ShrBytes(u8),
     /// `b` where `c` is all ones, else `a` (not SSE2).
     Blend,
-    FAdd,
-    FSub,
-    FMul,
-    FDiv,
+    /// Floats have lanes of 32 or 64 bits.
+    FAdd(Lane),
+    FSub(Lane),
+    FMul(Lane),
+    FDiv(Lane),
     /// On x86 the instruction, which is no `FMin`: see `Lower::float_bin`.
-    FMin,
-    FMax,
-    FSqrt,
-    FEq,
-    FLt,
-    FLe,
+    FMin(Lane),
+    FMax(Lane),
+    FSqrt(Lane),
+    FEq(Lane),
+    FLt(Lane),
+    FLe(Lane),
     /// To the nearest whole number, down, up, or towards 0 (not SSE2).
-    Round(u8),
-    /// From the low half: signed numbers of 32 bits to floats.
-    FromI32,
+    Round(Lane, u8),
+    /// Signed numbers of 32 bits to floats; to binary64 those in the low half.
+    FromI32(Lane),
     /// From the low half: binary32 to binary64.
     FromF32,
     /// To binary32, in the low half.

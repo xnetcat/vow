@@ -136,6 +136,8 @@ pub(super) struct Count {
 pub(super) struct Body {
     pub(super) nodes: Vec<Node>,
     pub(super) range: Vec<Range>,
+    /// Whether the node is a float and always one that binary32 has, or a NaN.
+    pub(super) single: Vec<bool>,
     /// In the order of the program.
     pub(super) accesses: Vec<Access>,
     /// For each parameter of the header.
@@ -335,7 +337,12 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
     if roots.iter().any(|n| depends[*n as usize]) || count.start.params().any(|(k, _)| reduced[k as usize]) {
         return None;
     }
+    let mut single: Vec<bool> = Vec::with_capacity(r.nodes.len());
+    for n in &r.nodes {
+        single.push(r.single(*n, &single));
+    }
     Some(Body {
+        single,
         nodes: r.nodes,
         range: r.range,
         accesses: r.accesses,
@@ -394,6 +401,33 @@ impl Reader<'_> {
         let k = self.nodes.len() as N - 1;
         self.numbers.insert(n, k);
         k
+    }
+
+    /// Whether `n` is a float that binary32 has, where `known` says so of the nodes before it.
+    fn single(&self, n: Node, known: &[bool]) -> bool {
+        let is = |n: N| known[n as usize];
+        match n {
+            Node::Inv(Op::F(bits)) => {
+                let x = f64::from_bits(bits);
+                x.is_nan() || f64::from(x as f32).to_bits() == bits
+            }
+            Node::Inv(Op::V(v)) => {
+                let here = |i: &Inst| if i.dst() == Some(v) { Some(i.clone()) } else { None };
+                let def = self.front.iter().find_map(here).or_else(|| (self.defs)(v));
+                matches!(def, Some(Inst::FUn { op: FUnOp::Narrow, .. } | Inst::LoadAs { elem: Elem::F32, .. }))
+            }
+            Node::Load(a) => self.accesses[a as usize].elem == Elem::F32,
+            Node::FUn(FUnOp::Narrow, _) => true,
+            // The whole numbers near a number of binary32 are such numbers, too.
+            Node::FUn(FUnOp::Sqrt, _) => false,
+            Node::FUn(_, x) => is(x),
+            Node::FBin(FBinOp::Min | FBinOp::Max, a, b) | Node::Select(_, a, b) => is(a) && is(b),
+            Node::Conv(ConvOp::FromInt, x) => {
+                let r = self.r(x);
+                -(1 << 24) <= r.lo && r.hi <= 1 << 24
+            }
+            _ => false,
+        }
     }
 
     fn get(&self, n: N) -> Node {
