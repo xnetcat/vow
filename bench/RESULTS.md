@@ -123,8 +123,8 @@ while C and Rust call glibc's `malloc`. A faster `malloc` would narrow that gap.
 than clang's code from the plain C, but in 40% and 22% fewer cycles. The tuned C shows what
 is still possible in `life` (0.06) when the loop is written so that it can be vectorised.
 
-**Where Vow loses.** clang vectorises the inner loop of `matmul`; Vow has no vector
-instructions. `wordcount` depends on the shared cache and varies most between runs (Vow's
+**Where Vow loses.** clang vectorises the inner loop of `matmul`; Vow had no vector
+instructions in this run (see "Vector instructions" below). `wordcount` depends on the shared cache and varies most between runs (Vow's
 slowest was 80% above its fastest, against 5 to 36% in the other programs); Vow and Rust are
 both about 1.2 there. Rust is ahead in `path` (0.89 against 1.04). In `queens` Bun
 (0.88) and Deno (0.97) are ahead of Vow, C and Rust.
@@ -258,6 +258,81 @@ ahead in `matmul`, and Bun, which starts in 8 million cycles, is slightly ahead 
 
 The modules are 1.2 to 4.3 times the size of clang's, except for `mandelbrot`. Together they are a
 third smaller than what the compiler made before it had this optimiser.
+
+## Vector instructions, 23 December 2026
+
+The compiler now turns loops into vector loops on its own, on x86-64 and in Wasm
+([`docs/v2/vectors.md`](../docs/v2/vectors.md)). The minimum of 7 runs of all 17 programs
+(`results/vectors.json`) at a load of 11 to 13, relative to clang -O2 with the plain C port. "Tuned" is
+`NAME.tuned.vow`, `NAME.tuned.c` with clang -O3, and `NAME.tuned.rs`; "native" is
+`-march=native`, which Vow does not need, because its programs look for AVX2 when they start. Where
+there is no tuned port, the mean counts the plain one.
+
+| App | Vow | Vow, tuned | clang -O3 | clang -O3 native | tuned C | tuned C, native | Rust | tuned Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 0.85 | - | 0.95 | 0.94 | 0.15 | 0.15 | 1.01 | 0.16 |
+| matmul | 0.54 | 0.08 | 0.95 | 0.45 | 0.09 | 0.10 | 0.90 | 0.12 |
+| json | 0.83 | - | 0.99 | 0.94 | 0.60 | 0.57 | 0.85 | 0.67 |
+| wordcount | 1.04 | - | 0.89 | 0.91 | 0.59 | 0.57 | 1.06 | 0.59 |
+| vm | 0.80 | - | 0.98 | 1.06 | 0.66 | 0.72 | 1.04 | 0.89 |
+| trees | 0.35 | - | 0.94 | 0.99 | 0.64 | 0.61 | 0.93 | - |
+| queens | 1.02 | - | 0.98 | 0.97 | 0.33 | 0.33 | 1.07 | 0.37 |
+| life | 0.07 | 0.04 | 0.96 | 1.09 | 0.06 | 0.03 | 1.31 | 0.05 |
+| editdist | 0.94 | 0.05 | 1.03 | 0.87 | 0.11 | 0.06 | 1.01 | 0.11 |
+| path | 0.98 | - | 0.98 | 0.97 | 0.61 | 0.65 | 0.89 | 0.63 |
+| nbody | 1.10 | 0.91 | 0.99 | 0.84 | 0.79 | 0.65 | 0.99 | 0.97 |
+| mandelbrot | 1.02 | 0.39 | 1.01 | 0.95 | 0.39 | 0.25 | 1.00 | 0.37 |
+| wc | 1.29 | 0.04 | 1.01 | 0.99 | 0.07 | 0.06 | 0.97 | 0.05 |
+| maps | 1.62 | - | 0.99 | 1.08 | - | - | 1.91 | - |
+| sorting | 1.25 | - | 0.98 | 0.98 | - | - | 0.60 | - |
+| blur | 0.21 | - | 0.97 | 0.51 | 0.32 | 0.25 | 0.35 | 0.28 |
+| saxpy | 0.70 | - | 1.02 | 0.69 | - | - | 0.99 | - |
+| geometric mean | 0.72 | 0.41 | 0.98 | 0.87 | 0.35 | 0.31 | 0.95 | 0.37 |
+
+- **The loops over arrays and bytes reach the tuned C with clang -O3.** Vow's best port takes 0.90
+  of its cycles in `matmul`, 0.76 in `life`, 0.53 in `editdist`, 1.00 in `mandelbrot`, 0.59 in `wc`,
+  0.66 in `blur` and 0.68 in `saxpy`. With `-march=native` clang is ahead in `life` (Vow takes 1.26
+  times as many) and `mandelbrot` (1.56 times), behind in the others or level.
+- **`nbody` does not**: 1.16 of the tuned C, 1.41 with `-march=native`. It has no long loops. clang
+  joins the assignments for two or four coordinates into one instruction, which Vow does not
+  do. The tuned port does the ten square roots and divisions in a vector loop.
+- In `life` and `matmul` the plain port, written the obvious way, has the vector instructions
+  already: 0.13 and 0.49 of the cycles it took before. In `editdist`, `mandelbrot`, `wc` and `nbody`
+  the obvious loop carries something from turn to turn, in C as in Vow, and the tuned port is
+  another loop.
+- `mandelbrot` with AVX2 is held back by one loop of vectors for each iteration of 16 points, where
+  clang keeps the points in registers from one iteration to the next.
+- The programs without such loops stayed as they were: `json` takes 1% fewer instructions than without
+  vectors, `sorting` 2% and `wordcount` 5% more, because short strings are compared with a few
+  more. Their cycles changed by less than they vary from run to run.
+
+In WebAssembly, under Node and without what an empty module needs, relative to the plain C port with
+clang -O2:
+
+| App | Vow | Vow, tuned | clang -O3 -msimd128 | tuned C, -msimd128 | JavaScript |
+|---|---:|---:|---:|---:|---:|
+| sieve | 0.58 | - | 0.58 | 0.22 | 0.84 |
+| matmul | 0.47 | 0.07 | 0.66 | 0.25 | 1.35 |
+| json | 1.04 | - | 0.99 | 0.73 | 2.24 |
+| wordcount | 0.73 | - | 0.84 | 0.51 | 1.66 |
+| vm | 0.62 | - | 0.93 | 0.87 | 1.34 |
+| trees | 0.80 | - | 1.03 | 0.77 | 1.22 |
+| queens | 1.01 | - | 0.96 | 0.43 | 1.22 |
+| life | 0.08 | 0.05 | 0.99 | 0.10 | 1.11 |
+| editdist | 0.57 | 0.07 | 1.04 | 0.21 | 1.60 |
+| path | 0.88 | - | 0.96 | 0.91 | 1.01 |
+| nbody | 0.46 | 0.46 | 0.89 | 0.54 | 0.58 |
+| mandelbrot | 0.69 | 0.49 | 1.00 | 0.53 | 0.76 |
+| wc | 0.54 | 0.08 | 0.99 | 0.08 | 0.61 |
+| maps | 1.44 | - | 1.02 | - | 3.33 |
+| sorting | 1.24 | - | 0.93 | - | 3.20 |
+| blur | 0.09 | - | 0.57 | 0.19 | 1.02 |
+| saxpy | 0.16 | - | 0.27 | - | 1.08 |
+| geometric mean | 0.52 | 0.35 | 0.82 | 0.39 | 1.26 |
+
+With the plain ports Vow is ahead of clang's module with `-msimd128` in 12 of the 17 programs and level
+in `sieve`; clang is ahead in `json`, `queens`, `maps` and `sorting`. With the tuned ports Vow is
+ahead in all that have one in Vow but `wc`, where it is 9% behind.
 
 ## Machine
 

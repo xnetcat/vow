@@ -137,7 +137,7 @@ machine code:
 - In `auto`: division and remainder by anything but a non-zero literal, products of two
   unknowns and function calls are unknown values, so it cannot show, for instance, that
   `g * (a + b)` is `(g * a) + (g * b)`.
-- Vector instructions and threads. C or Rust written for speed by an expert, with loops the
-  compiler can vectorise, is several times faster ([`bench/RESULTS.md`](bench/RESULTS.md)).
+- Vector instructions for anything but loops: C compilers join straight-line code, too
+  ([`docs/v2/vectors.md`](docs/v2/vectors.md), [`bench/RESULTS.md`](bench/RESULTS.md)).
 - Field access syntax, operator precedence, pattern wildcards.
 - A package system: imports are relative file paths in one flat namespace.

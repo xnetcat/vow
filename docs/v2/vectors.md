@@ -52,30 +52,41 @@ counter round, run no turn at all) it still does itself. What has to be shown is
   (two arrays, or two parts of one) a test in front of the vector loop looks at the distance,
   and the scalar loop does everything if it is a bad one. Accesses that move at different
   speeds must not share any byte in the whole loop.
-- **What is read.** In a loop with one exit every access of the vector loop is one that the
-  scalar loop makes, too. An access under a condition is made only if the same turn makes
-  accesses below and above it without a condition (a stencil's middle), and a write under a
-  condition becomes a read, a choice and a write only where the turn reads or writes that place
-  anyway. In a loop with a second exit the vector loop may read elements behind the place where
-  the scalar loop stops. It ignores them. One test in front makes sure that all the
-  elements up to the counter's limit lie inside the memory, so that such a read can neither
-  fault nor trap.
+- **What is read and written.** In a loop with one exit every access of the vector loop is one that
+  the scalar loop makes, too, but for those under a condition. A write under a condition
+  becomes a read, a choice and a write only where the turn reads or writes that place anyway;
+  otherwise the loop stays scalar, because the place may not exist or may belong to another
+  thread. In a loop with a second exit the vector loop reads elements behind the place where
+  the scalar loop stops, and it ignores them, as it does what is read under a condition that does
+  not hold. A test in front makes sure that all elements up to the counter's limit lie
+  inside the memory, so that such a read can neither fault nor trap. It is left out where the same
+  turn reads below and above the place without a condition.
 
 ### Whether two arrays are the same
 
 Every array has one owner, so two different owned arrays do not overlap. But the operand of
 a load is an address, two `ref` parameters may be one array, and after inlining and with
 two halves of one array the question is about parts, which ownership does not answer. The test
-at run time answers all of these with four instructions for each pair of arrays, it moves
+at run time answers all of these with three to five instructions for each pair of arrays, it moves
 out of the outer loops with everything else that does not change there, and it is always
-right. So nothing about ownership is handed down from the language. (The numbers are below.)
+right. So nothing about ownership is handed down from the language.
 
 ## Short loops and remainders
 
-The number of turns is compared with the width first: a loop of fewer turns costs one
-comparison and one jump more than before. With AVX2 the wide loop is followed by one of 16
-bytes for what is left, if there is one, and then by the scalar loop. No
-vector instruction is executed for fewer turns than its width.
+The number of turns is compared first with the least that pays: what the vector loop costs once
+(the tests, the call, the constants, adding up the lanes) divided by what it saves in a turn, and
+at least one full vector. A loop of fewer turns costs one comparison and one jump more than
+before. With AVX2 the wide loop is followed by one of 16 bytes for what is left, if there is
+one, and then by the scalar loop. No vector instruction is executed for fewer turns than its
+width.
+
+If nothing is known about the number of turns, the blocks for the vector loop stand behind
+the rest of the function's code, so that the short case reads no more code than before.
+
+A search tells nothing by its limit: it often ends after a few bytes of a long text. So the
+first 18 turns of a loop with a second exit are done by copies of the scalar loop, two of them
+before anything is tested at all, and only then the tests and the vector loop follow
+(`crates/backend/src/vector/first.rs`).
 
 ## Arrays of narrow numbers
 
@@ -185,6 +196,52 @@ An array has the layout of `Array`: a word with the length, then the elements ne
 each other. A length whose size in bytes does not fit in memory stops the program with
 "out of memory", as for the others.
 
+### Arithmetic in binary32
+
+An element of `F32s` is an `f64` in the program, and `+.` and `*.` round to 53 bits. A vector
+loop computes with 4 or 8 floats at once instead of 2 or 4 only where every single operation is
+rounded to binary32, by `F32s.set` or by `F32s.round`. For one `+.`, `-.`, `*.`, `/.` or
+`f64.sqrt` of binary32 numbers, rounding first to 53 bits and then to 24 gives the same number as
+rounding once to 24, because 53 >= 2 * 24 + 2; so the narrow instruction is right. For two
+operations in a row it is not, and `F32s.set(n, y, i, a *. x +. b)` is computed with 8 bytes and
+rounded once. To have what C's `float` does, and its speed, round every step:
+
+```vow
+// y[i] = a * x[i] + y[i], as with C's `float`.
+proc axpy(n: i64, a: f64, ref x: F32s(n), y: F32s(n)) -> F32s(n) {
+  let a = F32s.round(a);
+  loop (i: i64 = 0, y: F32s(n) = y, ghost lo: Eq(Bool, 0 <= i, true)) -> F32s(n) {
+    if i < n {
+      let product = F32s.round(a *. F32s.get(n, x, i));
+      let sum = product +. F32s.get(n, y, i);
+      continue(i + 1, F32s.set(n, y, i, sum))
+    } else {
+      break(y)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let x = F32s.new(100, 0.1);
+  let y = axpy(100, 3.0, x, F32s.new(100, 0.2));
+  io.print_i64(f64.to_i64(F32s.get(100, y, 99) *. 1.0e9));
+  F32s.drop(100, x);
+  F32s.drop(100, y);
+  0
+}
+// prints: 500000000
+```
+
+Here the constant is rounded once in front of the loop. A constant that is a binary32
+number anyway (`0.5`, `3.0`) needs nothing.
+
+### Sums of narrow numbers
+
+A sum has 64 bits, and the vector loop adds up 64 bits, with products and elements of 2 or 4
+bytes widened on the way. Where the program knows that 32 bits are enough and says so with a mask,
+twice as many are added at once: `i64.and(sum + x * y, 4294967295)`, as C does with a sum
+of the type `uint32_t`. What the mask cuts off is cut off, in both languages.
+
 ## How it works
 
 The pass runs on the control-flow graph of a function after inlining, on the same graph for
@@ -207,7 +264,8 @@ new reductions as results. No other pass has to know about vectors, no vector re
 live outside of it, and calls and spills around it are those of integers. Inside, the
 registers are given out in one pass over straight-line code; constants and invariant values
 that do not fit are read from memory, and others are spilled to an aligned area of the
-stack.
+stack. Loops that are the same up to their operands share one kernel, a routine of its own on both
+targets: after inlining a program has many copies of the loop that copies a string.
 
 ### x86-64
 
@@ -223,6 +281,59 @@ transition is paid. FMA is not used: it rounds once where the program rounds twi
 `simd128` is on by default: all browsers since 2023, Node, Bun and Deno have it. With `vow
 build --no-simd` a module does not contain any of its instructions. A vector loop is a
 function of its own in the module, which engines compile to fast code after a few calls.
+
+### Tests
+
+`crates/backend/tests/vector_shapes.rs` has every kind of loop named here with 0 to 70 turns, arrays
+that overlap by any number of bytes, elements at both ends of the memory, counters at the ends of
+the numbers, and loops that must stay as they are. `vectors.rs` makes random loops and near misses
+of them. Each program gives in the interpreter, natively (with AVX2, without it, and compiled for SSE2
+only) and in Wasm the same output. `VOW_SEEDS=from..to cargo test -p vow-backend --test vectors --
+--ignored chosen_seeds` runs more of them.
+
+## What it brings
+
+`bench/RESULTS.md` ("Vector instructions") has all programs against clang and Rust. The loops over
+arrays and bytes reach the C ports that are tuned for clang's vectoriser with `-O3`: from half of
+their cycles (`editdist`) to as many (`mandelbrot`). `nbody`, which has no long loops, does not.
+
+The routines of the library that work on bytes are loops like all others, in Vow or in the
+compiler's own runtime, and the pass finds them there. So nothing in the runtime is written with
+vector instructions by hand. Cycles for one call, strings of so many bytes, with and without:
+
+| | 7 | 31 | 100 | 1,000 | 50,000 |
+|---|---:|---:|---:|---:|---:|
+| `text.find_byte` | 18 / 18 | 61 / 64 | 61 / 175 | 115 / 1667 | 3404 / 83318 |
+| `text.compare` | 19 / 21 | 72 / 73 | 115 / 264 | 558 / 3331 | 23640 / 121307 |
+| `text.same_ignoring_case` | 44 / 42 | 151 / 161 | 264 / 510 | 1124 / 5180 | 49472 / 245430 |
+| `==` on `Str` | 8 / 10 | 17 / 16 | 37 / 37 | 145 / 334 | 4766 / 15352 |
+| `text.common` | 23 / 21 | 33 / 26 | 40 / 38 | 116 / 261 | 3743 / 12619 |
+| a copy | 32 / 25 | 34 / 33 | 55 / 46 | 164 / 310 | 4131 / 11187 |
+
+Short strings pay up to 9 cycles for the tests in front. (`==`, `text.common` and copies go 8 bytes at a
+time without vectors.) The check for UTF-8 is not a loop that qualifies and stays as it was, and
+`text.contains`, which starts a comparison at every byte, ends nearly all of them in the first turn
+and gains nothing.
+
+## Limits
+
+- **Sums of floats** stay scalar, as in C without `-ffast-math`. A program that may add up in
+  another order can keep 16 sums in an array and add 16 elements to them in an inner loop,
+  which is a vector loop. For an array of 4,096 numbers that took half the time of one sum.
+- **Loops only.** Four assignments in a row that do the same are not joined (clang's SLP
+  vectoriser does that).
+- **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
+  stays scalar; `mandelbrot.tuned.vow` keeps 16 points in an array and has a loop over them inside.
+- **Steps through memory** other than one element ahead or back are read one element after another,
+  which pays only where the loop does much else. A write with such a step keeps the loop
+  scalar, and so does an address that comes out of memory (a table, a permutation).
+- **Integers of 64 bits.** SSE2 has no product and no comparison of them; they are put together from
+  narrower ones, or the loop waits for AVX2. Intervals decide what is narrow: a value read from a
+  narrow array, or masked, is.
+- **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
+  need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
+  call that is not inlined. `f64.floor` and its like need AVX2 (or Wasm).
+- **Two ways out.** A search must not write before it knows that it goes on.
 
 ## Reference
 

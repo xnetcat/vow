@@ -386,7 +386,9 @@ def versions(langs):
             found[name] = (done.stdout or done.stderr).strip().split("\n")[0]
     if any(lang.startswith("vow") for lang in langs):
         digest = subprocess.run(["sha256sum", VOW], capture_output=True, text=True)
-        found["vow"] = {"path": VOW, "sha256": digest.stdout.split()[0] if digest.stdout else None}
+        # Results are kept in the repository: no directory of this machine in them.
+        inside = VOW.startswith(ROOT + os.sep)
+        found["vow"] = {"path": os.path.relpath(VOW, ROOT) if inside else os.path.basename(VOW), "sha256": digest.stdout.split()[0] if digest.stdout else None}
     return found
 
 
