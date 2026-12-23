@@ -1,4 +1,4 @@
-//! The lexer. See `docs/LANGUAGE.md` sections 2 and 9.1.
+//! The lexer. See `docs/LANGUAGE.md` sections 2 and 3.
 
 use crate::codes;
 use crate::habits;

@@ -1,4 +1,4 @@
-//! The rules of docs/v2/types.md on places (section 4) and on passing functions (section 6),
+//! The rules of docs/LANGUAGE.md on places (7.3) and on passing functions (5.5),
 //! from that text.
 //!
 //! What a borrowed part may be used for is checked by the ownership checker. Here: that no

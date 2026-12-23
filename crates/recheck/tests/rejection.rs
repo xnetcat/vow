@@ -693,7 +693,7 @@ fn ref_on_non_linear_parameter() {
 
 #[test]
 fn ref_in_a_pi() {
-    // Allowed on a parameter of linear type (docs/v2/types.md, section 6), like in a
+    // Allowed on a parameter of linear type (docs/LANGUAGE.md 5.5), like in a
     // declaration, and without a meaning on one that may be copied.
     let pi = |ty: &str| kc::axiom("a", kc::pi_m(Mult::Ref, "s", x(ty), x("i64")));
     direct("", kc::axiom("a", kc::pi_m(Mult::Ref, "s", typ(), x("i64"))), "E2625", Kernel::Rejects);
@@ -718,7 +718,7 @@ fn linear_parameter_marked_many() {
 #[test]
 fn non_linear_parameter_marked_linear_is_harmless() {
     // A value that may be copied may also be used exactly once, and the types of generic
-    // functions contain such binders in their instances (docs/v2/types.md, section 1).
+    // functions contain such binders in their instances (docs/LANGUAGE.md 7.1).
     let mut s = setup("", "fn d(a: i64) -> i64 { a }");
     let mut f = fn_decl(&s.target[0]);
     f.params[0].mult = Mult::Linear;
@@ -953,7 +953,7 @@ fn proof_replaced_by_auto_on_non_arithmetic_goal() {
 
 #[test]
 fn auto_on_equal_sides_of_bool_is_accepted() {
-    // LANGUAGE.md 9.9: equal sides at Bool or i64 are accepted (the kernel writes refl).
+    // LANGUAGE.md 8.1: equal sides at Bool or i64 are accepted (the kernel writes refl).
     let mut s = setup("", "fn r(b: Bool) -> Eq(Bool, b, b) { refl(Bool, b) }");
     let d = with_body(&s.target[0], mk(Term::Auto { span: Span::NONE }));
     s.rc.add(&d).expect("accepted");
@@ -970,7 +970,7 @@ fn unused_params_helpers_compile() {
     let _: Option<N> = None;
 }
 
-// ----- marks of `par let` and `spawn` (docs/v2/threads.md) -----
+// ----- marks of `par let` and `spawn` (docs/THREADS.md) -----
 
 const RUNS: &str = "proc one() -> i64 { 1 } proc nop() -> Unit { Unit.unit } fn two(n: i64) -> i64 { n + n }
 proc eat(s: Str) -> Unit { Str.drop(s) } proc see(ref s: Str) -> Unit { io.print_str(s) }";

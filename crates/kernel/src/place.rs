@@ -1,4 +1,4 @@
-//! Places and field access (docs/v2/types.md, sections 4 and 5).
+//! Places and field access (docs/LANGUAGE.md 7.3 and 6.4).
 //!
 //! A place is a term that names a part of a value that something else owns: a variable, a
 //! projection such as `vec.at(T, v, i, ..)` of a place, or a field of a place. At run time

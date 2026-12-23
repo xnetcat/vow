@@ -1,4 +1,4 @@
-//! Every code sample in docs/AGENT_GUIDE.md and docs/v2 is checked: a `vow` block must pass
+//! Every code sample in the documents under docs/ is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
 //! `// prints: LINE` comments, in order, are exactly what it prints. One with the comment
 //! `// native only` uses threads: building it for WebAssembly is `E3050`. A `vow-error` block
@@ -86,17 +86,21 @@ fn every_sample_in_the_agent_guide_checks() {
     assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
 }
 
+fn doc(name: &str) -> String {
+    std::fs::read_to_string(root().join("docs").join(name)).unwrap_or_else(|e| panic!("docs/{name}: {e}"))
+}
+
 #[test]
-fn every_sample_in_the_types_document_checks() {
-    let doc = std::fs::read_to_string(root().join("docs/v2/types.md")).expect("doc");
-    let (good, bad) = check_samples("types-doc", &doc);
-    assert!(good >= 8 && bad >= 1, "{good} samples, {bad} failing samples");
+fn every_sample_in_the_reference_and_the_library_text_checks() {
+    let (good, bad) = check_samples("reference-doc", &doc("LANGUAGE.md"));
+    assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+    let (good, bad) = check_samples("library-doc", &doc("LIBRARY.md"));
+    assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
 #[test]
 fn every_sample_on_threads_checks() {
-    let doc = std::fs::read_to_string(root().join("docs/v2/threads.md")).expect("doc");
-    let (good, bad) = check_samples("threads-doc", &doc);
+    let (good, bad) = check_samples("threads-doc", &doc("THREADS.md"));
     assert!(good >= 4 && bad >= 3, "{good} samples, {bad} failing samples");
 }
 
@@ -107,10 +111,10 @@ fn every_sample_on_floating_point_checks() {
 }
 
 fn float_text() -> String {
-    std::fs::read_to_string(root().join("docs/v2/float.md")).expect("float.md")
+    doc("FLOATS.md")
 }
 
-/// Every `float.name` and `math.name` that docs/v2/float.md gives in code font is declared,
+/// Every `float.name` and `math.name` that docs/FLOATS.md gives in code font is declared,
 /// and it names every function of `std/math.vow` that C has.
 #[test]
 fn the_text_on_floating_point_names_what_is_there() {
@@ -123,27 +127,27 @@ fn the_text_on_floating_point_names_what_is_there() {
     for code in prose.split('`').skip(1).step_by(2) {
         let name = code.split('(').next().unwrap_or(code);
         if ["float.", "math."].iter().any(|m| name.starts_with(m)) {
-            assert!(names.contains(name), "docs/v2/float.md names `{name}`, which is not declared");
+            assert!(names.contains(name), "docs/FLOATS.md names `{name}`, which is not declared");
             seen.insert(name.to_string());
         }
     }
     for f in "exp exp2 log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh hypot cbrt fmod".split(' ') {
-        assert!(seen.contains(&format!("math.{f}")), "docs/v2/float.md does not name math.{f}");
+        assert!(seen.contains(&format!("math.{f}")), "docs/FLOATS.md does not name math.{f}");
     }
 }
 
 #[test]
 fn every_sample_of_input_and_output_checks() {
-    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let text = doc("IO.md");
     let (good, bad) = check_samples("guide-io", &text);
     assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
 }
 
-/// Every `module.name` that docs/v2/io.md gives in code font is declared, and it says how
+/// Every `module.name` that docs/IO.md gives in code font is declared, and it says how
 /// many declarations are trusted.
 #[test]
 fn the_text_on_input_and_output_names_what_is_there() {
-    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let text = doc("IO.md");
     let modules = ["io", "fs", "env", "time", "random", "net", "http", "text"];
     let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -162,7 +166,7 @@ fn the_text_on_input_and_output_names_what_is_there() {
         let name = code.split('(').next().unwrap_or(code);
         let Some((module, rest)) = name.split_once('.') else { continue };
         if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
-            assert!(names.contains(name), "docs/v2/io.md names `{name}`, which is not declared");
+            assert!(names.contains(name), "docs/IO.md names `{name}`, which is not declared");
             seen += 1;
         }
     }
@@ -170,12 +174,15 @@ fn the_text_on_input_and_output_names_what_is_there() {
 }
 
 #[test]
-fn the_hole_output_in_the_guide_is_what_vow_prints() {
+fn the_diagnostic_shown_in_the_guide_is_what_vow_prints() {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     let all = blocks(&guide);
-    let (_, sample, _) = all.iter().find(|(i, _, _)| i == "vow-error").expect("hole sample");
-    let (_, shown, _) = all.iter().find(|(i, _, _)| i == "text").expect("hole output");
-    let dir = TempDir::new("guide-hole");
+    // The first `text` block is the output of the failing sample before it.
+    let at = all.iter().position(|(i, _, _)| i == "text").expect("shown output");
+    let (info, sample, _) = &all[at - 1];
+    assert_eq!(info, "vow-error", "the shown output follows its sample");
+    let shown = &all[at].1;
+    let dir = TempDir::new("guide-shown");
     let file = dir.path("prog.vow");
     std::fs::write(&file, sample).expect("write");
     let out = vow(&["check", s(&file)]);
@@ -186,16 +193,11 @@ fn the_hole_output_in_the_guide_is_what_vow_prints() {
     }
 }
 
-/// The reference section at the end of the guide, and those of docs/v2/float.md and
-/// docs/v2/vectors.md.
+/// The list of declarations at the end of the language reference.
 fn reference() -> String {
-    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
-    let at = guide.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
-    let mut all = guide[at..].to_string();
-    for text in [float_text(), vectors_text()] {
-        all += &text[text.find("\n## Reference\n").expect("reference section")..];
-    }
-    all
+    let doc = doc("LANGUAGE.md");
+    let at = doc.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
+    doc[at..].to_string()
 }
 
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
@@ -273,13 +275,16 @@ fn the_reference_names_every_kernel_builtin() {
     }
 }
 
-/// The samples of part D's text (docs/v2/D.md) check, and their tests pass and are in the
-/// canonical layout.
+/// The samples of the reference's section on the tools check, their tests pass and they are
+/// in the canonical layout.
 #[test]
 fn the_samples_of_the_package_and_tool_text_pass() {
-    let text = std::fs::read_to_string(root().join("docs/v2/D.md")).expect("doc");
+    let all = doc("LANGUAGE.md");
+    let at = all.find("\n## 10. Tools\n").expect("tools section");
+    let end = all[at..].find("\n## 11.").expect("next section");
+    let text = &all[at..at + end];
     let dir = TempDir::new("guide-d");
-    let samples: Vec<_> = blocks(&text).into_iter().filter(|(info, _, _)| info == "vow").collect();
+    let samples: Vec<_> = blocks(text).into_iter().filter(|(info, _, _)| info == "vow").collect();
     assert!(!samples.is_empty());
     for (n, (_, body, line)) in samples.into_iter().enumerate() {
         let file = dir.path(&format!("sample{n}.vow"));
@@ -292,10 +297,10 @@ fn the_samples_of_the_package_and_tool_text_pass() {
 }
 
 fn web_text() -> String {
-    std::fs::read_to_string(root().join("docs/v2/web.md")).expect("web.md")
+    doc("WEB.md")
 }
 
-/// The samples of docs/v2/web.md. Each one that is a page is also built as `vow build --target web` does it.
+/// The samples of docs/WEB.md. Each one that is a page is also built as `vow build --target web` does it.
 #[test]
 fn every_sample_on_the_web_checks() {
     let text = web_text();
@@ -312,7 +317,7 @@ fn every_sample_on_the_web_checks() {
     }
 }
 
-/// Every `html.name`, `ui.name`, `json.name` and `site.name` that docs/v2/web.md gives in code font is declared, and
+/// Every `html.name`, `ui.name`, `json.name` and `site.name` that docs/WEB.md gives in code font is declared, and
 /// every effect and every function that makes an element or adds to it is in it.
 #[test]
 fn the_text_on_the_web_names_what_is_there() {
@@ -332,7 +337,7 @@ fn the_text_on_the_web_names_what_is_there() {
     for code in prose.split('`').skip(1).step_by(2) {
         let name = code.split('(').next().unwrap_or(code);
         if modules.iter().any(|m| name.strip_prefix(m).is_some_and(|n| n.starts_with('.') && n != ".vow")) {
-            assert!(names.contains(name), "docs/v2/web.md names `{name}`, which is not declared");
+            assert!(names.contains(name), "docs/WEB.md names `{name}`, which is not declared");
             seen.insert(name.to_string());
         }
     }
@@ -340,23 +345,46 @@ fn the_text_on_the_web_names_what_is_there() {
     let elements = heads("html").into_iter().filter(|h| h.ends_with("-> html.Node(M)") && h.contains("(ghost M: Type, e: html.Node(M), "));
     let inner = ["html.cut_attr", "html.put_attr", "html.set_attr", "html.refuse", "html.set_flag", "html.first_class", "html.more_class", "html.handler", "html.add_text"];
     let missing: Vec<String> = effects.chain(elements).map(|h| name(&h)).filter(|n| !seen.contains(n) && !inner.contains(&n.as_str())).collect();
-    assert!(missing.is_empty(), "docs/v2/web.md does not name {missing:?}");
+    assert!(missing.is_empty(), "docs/WEB.md does not name {missing:?}");
     assert!(seen.len() >= 50, "{seen:?}");
 }
 
 #[test]
 fn every_sample_on_speed_checks() {
-    let doc = std::fs::read_to_string(root().join("docs/v2/speed.md")).expect("speed.md");
-    let (good, bad) = check_samples("speed-doc", &doc);
+    let (good, bad) = check_samples("speed-doc", &doc("internals/speed.md"));
     assert!(good >= 1, "{good} samples, {bad} failing samples");
 }
 
 fn vectors_text() -> String {
-    std::fs::read_to_string(root().join("docs/v2/vectors.md")).expect("vectors.md")
+    doc("VECTORS.md")
 }
 
 #[test]
 fn every_sample_on_vectors_and_narrow_arrays_checks() {
     let (good, bad) = check_samples("guide-vectors", &vectors_text());
     assert!(good >= 3 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+/// The example of README.md is refused with the message shown under it, and with the check
+/// written as the text says, it runs.
+#[test]
+fn the_example_of_the_readme_is_what_it_says() {
+    let readme = std::fs::read_to_string(root().join("README.md")).expect("readme");
+    let all = blocks(&readme);
+    let at = all.iter().position(|(i, _, _)| i == "vow").expect("sample");
+    let (wrong, shown) = (&all[at].1, &all[at + 1].1);
+    let dir = TempDir::new("readme");
+    let file = dir.path("window.vow");
+    std::fs::write(&file, wrong).expect("write");
+    let out = vow(&["check", s(&file)]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    let first = shown.lines().next().expect("first line").replacen("window.vow", s(&file), 1);
+    assert!(out.stderr.starts_with(&first), "{}\nvs\n{first}", out.stderr);
+    for note in shown.lines().filter(|l| l.starts_with("  = ")) {
+        assert!(out.stderr.contains(note), "missing `{note}` in\n{}", out.stderr);
+    }
+    assert!(readme.contains("`len <= n - from`"));
+    std::fs::write(&file, wrong.replace("from + len <= n", "len <= n - from")).expect("write");
+    let out = vow(&["run", s(&file)]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "30\n-1\n"), "{}", out.stderr);
 }

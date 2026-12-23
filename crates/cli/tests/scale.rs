@@ -28,7 +28,7 @@ fn build_and_run(name: &str, src: &str) -> (Duration, String, Option<i32>) {
 }
 
 /// Each statement nests one `let` deeper, and a declaration's core term may be at most
-/// 4000 deep (LANGUAGE.md section 3.5), so this is about the longest proc there can be.
+/// 4000 deep (LANGUAGE.md section 3.7), so this is about the longest proc there can be.
 const STATEMENTS: usize = 3990;
 
 #[test]

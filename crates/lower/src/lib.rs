@@ -1,5 +1,5 @@
 //! Lowering: from checked core declarations (`vow-kernel`) to the first-order IR of
-//! `vow-ir`, following `docs/LANGUAGE.md` sections 6 and 9.10 to 9.11.
+//! `vow-ir`, following `docs/LANGUAGE.md` sections 9.1 to 9.4.
 //!
 //! Starting from `proc main() -> i64` and every `export` function, every reachable `fn`
 //! and `proc` is compiled after erasing everything ghost: ghost parameters, arguments,
@@ -139,7 +139,7 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, one_thread: false }, Start::Main))
 }
 
-/// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.11), so
+/// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.4), so
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
 /// lowered to an import, which `vow_backend::validate_for` then rejects for Linux. On
 /// [`Target::Wasm`] a `spawn` and the operations of channels are errors where they stand.
@@ -188,7 +188,7 @@ struct TestEntry<'a> {
 }
 
 /// Checks every `extern proc` and every `export` in `env` against the rules of the host
-/// interface (9.11), whether or not `main` reaches it (or exists), without lowering
+/// interface (9.4), whether or not `main` reaches it (or exists), without lowering
 /// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
 pub fn check_interface(env: &Env) -> Vec<Diag> {
     on_big_stack(|| {
@@ -802,7 +802,7 @@ impl<'e> Lowerer<'e> {
         id
     }
 
-    // ----- Host interface (9.11) -----
+    // ----- Host interface (9.4) -----
 
     /// Checks every `extern proc`, reachable or not: its signature, and that all externs
     /// bound to one import agree on it (they are then aliases of one host function).
@@ -840,7 +840,7 @@ impl<'e> Lowerer<'e> {
                             e.span,
                             format!("`extern proc {}`: the import \"{module}\" \"{name}\" is already bound with a different signature by `{first}`", e.name),
                         )
-                        .note("externs bound to the same import must have the same parameter types and result type (LANGUAGE.md 9.11)"),
+                        .note("externs bound to the same import must have the same parameter types and result type (LANGUAGE.md 9.4)"),
                     );
                 }
                 hash_map::Entry::Occupied(_) => {}
@@ -852,7 +852,7 @@ impl<'e> Lowerer<'e> {
     fn extern_sig(&mut self, e: &ExternDecl) -> LResult<HostSig> {
         let bad = |span: Span, what: String| {
             err(E_EXTERN_SIG, span, format!("`extern proc {}`: {what}", e.name)).note(
-                "an extern's parameters may be `i64`, `f64`, `Bool` or `ref Str`, and its result `i64`, `f64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
+                "an extern's parameters may be `i64`, `f64`, `Bool` or `ref Str`, and its result `i64`, `f64`, `Bool` or `Unit` (LANGUAGE.md 9.4)",
             )
         };
         if matches!(&e.link, Link::Import { module, .. } if &**module == RUNTIME_MODULE) {
@@ -861,7 +861,7 @@ impl<'e> Lowerer<'e> {
                 e.span,
                 format!("`extern proc {}`: the import module \"{RUNTIME_MODULE}\" is reserved for the runtime", e.name),
             )
-            .note("import the function from a module of your own (LANGUAGE.md 9.11)"));
+            .note("import the function from a module of your own (LANGUAGE.md 9.4)"));
         }
         let mut entries = Vec::new();
         let mut out = Vec::new();
@@ -1723,7 +1723,7 @@ impl<'e> Lowerer<'e> {
         Ok(lets.into_iter().rev().fold(body, |acc, (local, v)| Expr::Let { local, val: Box::new(v), body: Box::new(acc) }))
     }
 
-    /// The builtins of `std/builtins.vow` (LANGUAGE.md 9.10).
+    /// The builtins of `std/builtins.vow` (LANGUAGE.md 9.3).
     fn lower_builtin(&mut self, cx: &mut Cx, e: &ExternDecl, args: &[&TermRef], span: Span) -> LResult<Expr> {
         let name = &*e.name;
         // The arities of `std/builtins.vow`; anything else is not the declaration this

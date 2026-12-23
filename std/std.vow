@@ -4,7 +4,7 @@
 //
 // Everything here is proved by the kernel: there are no axioms in this file. The laws
 // of the order of i64 at the end are theorems proved by `auto`, the kernel's arithmetic
-// solver (LANGUAGE.md 9.9).
+// solver (LANGUAGE.md 8.1).
 
 // ----- The empty type -----
 

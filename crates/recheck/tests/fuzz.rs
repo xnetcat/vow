@@ -9,7 +9,7 @@
 //!   annotation (a binder or arm multiplicity, a recorded scrutinee type) that the kernel,
 //!   being an elaborator, recomputes and the rechecker, being a checker, verifies. This
 //!   is the documented, justified difference.
-//! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 9.5), which
+//! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
 //! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
 //!   disagreements, listed with samples for investigation.
@@ -365,7 +365,7 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
 
 /// Whether two terms are equal except for what the kernel recomputes: binder and arm
 /// multiplicities, the recorded scrutinee type, and `auto`, elaborated to `refl` or to
-/// itself behind the facts of the laws it used, `let ghost _ : fact = law ..; auto` (9.9).
+/// itself behind the facts of the laws it used, `let ghost _ : fact = law ..; auto` (8.1).
 /// The rechecker solves without looking for laws, so it can miss the first `auto`; it must
 /// accept the second one, which `campaign` asks it.
 fn same_term(a: &TermRef, b: &TermRef) -> bool {
@@ -520,7 +520,7 @@ fn campaign(n: usize, seed: u64) -> Report {
                             let mut kc: Vec<&str> = k.iter().map(|d| d.code).collect();
                             kc.sort();
                             kc.dedup();
-                            // Ownership (E25xx, LANGUAGE.md 9.5) is out of the rechecker's scope.
+                            // Ownership (E25xx, LANGUAGE.md 7.2) is out of the rechecker's scope.
                             let class = if kc.iter().all(|c| c.starts_with("E25")) {
                                 "ownership-only"
                             } else {

@@ -1,5 +1,5 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 9.2) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target.
+//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.

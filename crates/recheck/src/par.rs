@@ -1,4 +1,4 @@
-//! The marks on a `let` that say when it runs (docs/v2/threads.md), from that text. They are
+//! The marks on a `let` that say when it runs (docs/THREADS.md), from that text. They are
 //! looked at in runtime mode only: in ghost code a mark says nothing.
 //!
 //! Checked: that a branch and what `spawn` starts are complete calls of a function, that no

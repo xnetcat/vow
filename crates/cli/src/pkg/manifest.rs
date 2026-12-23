@@ -1,4 +1,4 @@
-//! The two package files (docs/v2/D.md). Both are line based: one statement per line,
+//! The two package files (LANGUAGE.md 4.3). Both are line based: one statement per line,
 //! words separated by spaces or tabs, strings in double quotes without escapes, and `//`
 //! comments.
 //!

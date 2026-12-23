@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use vow_core::{DataDecl, Mult, Name, Param, Sort, Span, Term, TermRef};
 
-/// A primitive operation of LANGUAGE.md 5.3, computed on literals.
+/// A primitive operation of LANGUAGE.md 5.2, computed on literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Prim {
     Add,
@@ -159,7 +159,7 @@ pub(crate) fn spine(t: &TermRef) -> (TermRef, Vec<TermRef>) {
     (h, args)
 }
 
-/// The universe level of a sort; `Own` counts as level 0 (LANGUAGE.md 9.4).
+/// The universe level of a sort; `Own` counts as level 0 (LANGUAGE.md 7.1).
 pub(crate) fn level(s: Sort) -> u32 {
     match s {
         Sort::Type(n) => n,

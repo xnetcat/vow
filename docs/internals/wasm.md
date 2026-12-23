@@ -1,4 +1,4 @@
-# Version 2, part E: the Wasm optimiser
+# The Wasm optimiser
 
 `vow build --target wasm` optimises as `--target linux-x86_64` does. Nothing changes in how a
 module is used: its imports, its exports and what they do are the same with and without

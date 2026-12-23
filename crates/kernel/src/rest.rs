@@ -1,4 +1,4 @@
-//! The arm `_` of a `match` (docs/v2/surface.md): it stands for the constructors without an
+//! The arm `_` of a `match` (LANGUAGE.md 3.4): it stands for the constructors without an
 //! arm of their own. The kernel replaces it with one arm for each of them before it checks
 //! anything, so that the elaborated term, which the ownership checker, the second checker and
 //! the compiler see, has an arm for every constructor.

@@ -2,13 +2,13 @@
 //! version, unchanged but for this note). Tests compare the solver in `src/` with it: what
 //! this one proved, that one has to prove. Nothing outside of the tests uses it.
 //!
-//! The arithmetic solver behind `auto` and `decreases` (LANGUAGE.md 9.9). It is part of
+//! The arithmetic solver behind `auto` and `decreases` (LANGUAGE.md 8.1). It is part of
 //! the trusted base: when [`prove`] answers `true` the kernel accepts a proof.
 //!
 //! Terms denote signed integers of a fixed bit width with wrapping arithmetic, exactly as
 //! the builtins `i64.add`, `i64.sub`, `i64.mul`, `i64.div` and `i64.rem` compute, and the bit
 //! operations `i64.and`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u` and `i64.shr_s` on
-//! their two's complement representation (LANGUAGE.md 5.3). Atoms are unknown values.
+//! their two's complement representation (LANGUAGE.md 5.2). Atoms are unknown values.
 //!
 //! # Procedure and why it is sound
 //!

@@ -158,7 +158,7 @@ fn extreme_values_are_handled() {
         let r = timed(&mut rc, d, Duration::from_secs(5));
         assert!(r.is_err(), "`{}` accepted", d.name());
     }
-    // i64.div(MIN, -1) computes to MIN (5.3) when the proof is right.
+    // i64.div(MIN, -1) computes to MIN (5.2) when the proof is right.
     let nz = mk(Term::Refl { ty: gl("Bool"), val: gl("Bool.false"), span: Span::NONE });
     let goal = mk(Term::Eq {
         ty: gl("i64"),

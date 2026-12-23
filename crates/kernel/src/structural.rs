@@ -1,5 +1,5 @@
-//! Syntactic checks: structural recursion (section 5.7) and strict positivity in its
-//! restricted v0 form (section 5.4). Both are conservative: when unsure they reject.
+//! Syntactic checks: structural recursion (section 6.5) and strict positivity in its
+//! restricted v0 form (section 5.3). Both are conservative: when unsure they reject.
 
 use vow_core::Term;
 
@@ -113,7 +113,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
 /// type either does not mention `data`, or is exactly `data` applied to its own
 /// parameters in order, or is a vector (`is_vec` says which global that is) of such a type,
 /// or a vector of such vectors and so on. A vector of `X` is a finite sequence of values of
-/// `X`, so it has no use of `X` to the left of an arrow (docs/v2/types.md, section 3).
+/// `X`, so it has no use of `X` to the left of an arrow (docs/LIBRARY.md, section 1).
 pub(crate) fn positive(t: &Term, data: &str, nparams: usize, field_idx: usize, is_vec: &dyn Fn(&str) -> bool) -> bool {
     if !mentions_global(t, data) {
         return true;

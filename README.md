@@ -1,143 +1,184 @@
 # Vow
 
-Vow is a programming language meant to be written by AI agents. Every program is checked
-by a small dependent type theory before it is compiled, and proofs are ordinary terms of
-that theory: a precondition is a ghost argument whose type is a proposition, an
-invariant is a ghost field or a ghost loop variable, and a specification is the result
-type. An arithmetic solver (`auto`) proves the linear facts that make up most bounds
-proofs. Memory is managed by linear ownership, checked at compile time: strings, arrays
-and recursive data are freed exactly once, with no garbage collector. Proofs and types
-are erased, and the compiler emits WebAssembly modules and static x86-64 Linux
-executables directly, with no external toolchain and no runtime library.
+Vow is a programming language meant to be written by AI agents. Every program is checked by a small
+dependent type theory before it is compiled. Proofs are ordinary terms of that theory: a precondition
+is a ghost argument whose type is a proposition, an invariant is a ghost field or a ghost loop variable,
+a specification is the result type. An arithmetic solver (`auto`) proves most bounds on its own, and
+says what it could not prove, with values that show why. Memory is managed by linear ownership,
+checked at compile time, so there is no garbage collector. Proofs and types are erased, and the compiler
+emits static x86-64 Linux executables, WebAssembly modules and browser pages itself, with no external
+toolchain and no runtime library.
+
+## A proof that catches a mistake
+
+A function that adds up `len` numbers of an array from position `from` on, where the caller, say a
+request from the network, chooses `from` and `len`. It checks its arguments before the loop:
 
 ```vow
-// Every element read is proved in bounds: `lo` is a loop invariant carried as a ghost
-// loop variable, `h` is the bound branch condition, `auto` proves `0 <= i + 1`.
-proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), acc: i64 = 0) -> i64 {
-    if i < n with h { continue(i + 1, auto, acc + Array.get(i64, n, a, i, lo, h)) } else { break(acc) }
+import "std/io.vow";
+
+proc window(n: i64, ref a: Array(i64, n), from: i64, len: i64) -> i64 {
+  if 0 <= from && from < n && 0 <= len && from + len <= n with ok {
+    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true), sum: i64 = 0) -> i64 {
+      if i < len with more {
+        continue(i + 1, auto, sum + Array.get(i64, n, a, from + i))
+      } else {
+        break(sum)
+      }
+    }
+  } else {
+    -1
   }
 }
 
 proc main() -> i64 {
-  let a = Array.new(i64, 4, 10, refl(Bool, true));   // `ref a` above only borrows it,
-  let s = sum(4, a);                                 // so main still owns it
-  Array.drop(i64, 4, a);                             // and must free it
-  std.print_line(std.push_i64("sum = ", s));
+  let a = Array.new(i64, 8, 10);
+  io.print_i64(window(8, a, 2, 3)); // 30
+  io.print_i64(window(8, a, 2, 9223372036854775807)); // -1
+  Array.drop(i64, 8, a);
   0
 }
 ```
 
-## Quick start
+The check looks right and is wrong, and `vow check` says so:
+
+```text
+window.vow:7:66: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`, which was left out
+  = goal: Eq(Bool, 0 <= from + i, true)
+  = fact: ok: Eq(Bool, 0 <= from && from < n && 0 <= len && from + len <= n, true)
+  = fact: lo: Eq(Bool, 0 <= i, true)
+  = fact: more: Eq(Bool, i < len, true)
+  = fact: Array.len_nonneg: Eq(Bool, 0 <= n, true)
+  = the goal is false, and the facts hold, when from = 3, i = 9223372036854775805, len = 9223372036854775807, n = 4
+  = `from + i` does not fit into an `i64` then: it wraps around to -9223372036854775808
+```
+
+`from + len` wraps around for a huge `len`, passes the check, and the loop reads outside of the array. Writing
+the check as `len <= n - from` cannot overflow; the program then checks, has no bounds checks at run time,
+and prints `30` and `-1`.
+
+## Build and use
+
+Vow is built with Cargo and has no dependencies outside this repository. Native programs need x86-64 Linux;
+Wasm modules are run here with Node.
 
 ```sh
 cargo build --release -p vow-cli          # the binary is target/release/vow
-vow check examples/search.vow             # type-check; lists the axioms the program assumes
-vow run examples/strings.vow              # build a native executable and run it
-vow build examples/gcd.vow --target wasm -o gcd.wasm
-vow build examples/ledger/main.vow --target linux-x86_64 -o ledger
-vow check examples/rejected/use_after_move.vow --json   # machine-readable diagnostics
+target/release/vow check examples/search.vow
+target/release/vow run examples/strings.vow
+target/release/vow build examples/gcd.vow --target wasm -o gcd.wasm
+target/release/vow build examples/ledger/main.vow --target linux-x86_64 -o ledger
+target/release/vow check examples/rejected/use_after_move.vow --json
 ```
 
-```
-vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd]
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
-vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
+```text
+vow check FILE                      type-check, prove, and list what the program assumes
+vow run FILE [-- ARG...]            build a native executable and run it
+vow build FILE --target wasm|linux-x86_64|web [-o OUT]
+vow test [FILE...]                  run every `proc test.NAME() -> Bool`
+vow fmt FILE... [--check]           the one canonical layout
+vow new NAME, vow add NAME .., vow fetch
+                                    packages, from paths or git commits, locked by SHA-256
 ```
 
-`FILE` is the root file of the program; the files it imports (`import "lib.vow";`,
-relative to the importing file) are loaded with it, and the standard library
-(`std/builtins.vow`, `std/std.vow`, and modules such as `import "std/option.vow";`) is built
-into the binary. `--json` prints one JSON
-document instead of text, `--no-cache` checks every declaration without reading or
-writing the proof cache (`$VOW_CACHE_DIR`, default `.vow-cache`), `--no-recheck` checks
-with the kernel alone (see below), `--no-opt` turns code optimisation off, and `--no-simd`
-compiles for WebAssembly engines without vector instructions (`docs/v2/vectors.md`). Every
-declaration the kernel accepts is re-checked, in its elaborated form, by the independent
-second checker before it counts as verified; the summary line (and `rechecked` in the
-JSON) says how many were, and a disagreement is an error. Exit status: 0 success, 1 diagnostics, 2 usage or IO error.
-`vow run` exits with `main`'s result modulo 256, or 125 when the program does not check
-or build and 126 when its input cannot be read or its executable cannot be started.
+`vow` without arguments lists all options. Checked declarations are cached in `$VOW_CACHE_DIR` (default
+`.vow-cache`). The standard library is built into the compiler and imported by name, as in
+`import "std/http.vow";`.
 
-Agents should read [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), one document with
-everything needed to write Vow, before writing it. The language is specified in
-[`docs/LANGUAGE.md`](docs/LANGUAGE.md).
+An agent should read [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), one document with what is needed to write
+Vow, before writing it.
+
+## What there is
+
+- Integers, `f64`, strings, arrays, growable vectors, lists, hash maps, sorting; data types, pattern matching,
+  generics over values that are copied and over linear values.
+- Files, arguments, time, random numbers, TCP and UDP, an HTTP/1.1 server and client, JSON, HTML.
+- `par let`, `spawn` and channels, without data races; loops turned into vector instructions.
+- A page in the browser and its server from one program.
+
+## Status and limits
+
+Vow is young: one implementation, written for this language and its examples, with no users yet to have
+found what its tests did not. Expect to meet errors in the compiler. Besides:
+
+- Arithmetic wraps around. An overflow that does not break a bound that is stated is not an error.
+- A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack.
+- `auto` does no induction and does not look into recursive functions; such facts need lemmas.
+- Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
+  polymorphism or integer types besides `i64`.
+- Native code is x86-64 Linux only. There is no TLS. WebAssembly has no threads and no sockets.
+
+The full list of what is open is [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+## What is trusted
+
+A program that checks is only as correct as these. Line counts are of Rust without blank lines, comment
+lines and test modules.
+
+| Part | Size | What a mistake in it can do |
+|---|---:|---|
+| `crates/kernel`, the type checker | 5,309 lines | accept a false proof, if the second checker does too |
+| `crates/recheck`, the second checker | 3,098 lines | written separately; re-checks every declaration the kernel accepts |
+| `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
+| `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
+| `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
+| trusted `builtin`s in `std/` | 115 functions, 11 types | a signature that promises more than the code does |
+
+Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
+of the builtins, the two backends and the optimiser (tested against a reference interpreter), and whoever
+can write to the proof cache (`--no-cache` checks everything again). `--no-recheck` leaves the kernel alone.
+`vow check` lists the library laws a program uses and every axiom its own files declare.
+
+## Speed and safety
+
+All numbers are from [`bench/RESULTS.md`](bench/RESULTS.md), measured on one busy virtual machine; ratios of
+a few percent are noise. They are CPU cycles relative to plain C built with `clang -O2`; below 1 is faster.
+
+| Run | Vow | Rust | tuned C | tuned Rust |
+|---|---:|---:|---:|---:|
+| 10 programs, plain ports, geometric mean | 0.87 | 1.06 | 0.28 | 0.32 |
+| 17 programs, with vector instructions, plain ports | 0.72 | 0.95 | 0.35 | 0.37 |
+| 17 programs, with vector instructions, Vow's tuned ports | 0.41 | - | 0.35 | 0.37 |
+
+The runs are of different states of the compiler; the last one did not contain the last work on the library.
+
+Where Vow loses:
+
+- Expert-tuned C and Rust are far ahead of plain Vow, and still ahead of tuned Vow on average.
+- `maps` takes 1.62 times the cycles of clang, `wc` 1.29 and `sorting` 1.25 in the vector run (in the library
+  run before it, without vector instructions: 1.52, 0.81 and 0.65). `nbody` takes 1.10.
+- With four processors `trees` speeds up 2.0 times, where C manages 2.7 and Rust 2.4; it is still the fastest.
+- As WebAssembly under Node, clang's modules are ahead in `json`, `queens`, `maps` and `sorting`.
+- The browser page takes five to ten times as long as hand-written DOM code for a small change
+  ([`bench/WEB.md`](bench/WEB.md)).
+
+Of 14 common mistakes, 11 do not compile in Vow, a data race among them. Not caught: an overflow that only
+makes a number wrong, endless recursion that the optimiser turns into a loop, and an endless loop in a
+`proc` ([`bench/safety/`](bench/safety/README.md)).
+
+## Documents
+
+| Document | Contents |
+|---|---|
+| [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) | how to write Vow, for an agent |
+| [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
+| [`docs/LIBRARY.md`](docs/LIBRARY.md) | vectors, lists, maps, sorting |
+| [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
+| [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
+| [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | what is open |
+| [`examples/README.md`](examples/README.md), [`bench/README.md`](bench/README.md) | example programs; how benchmarks are run |
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `crates/core` | shared data: spans, diagnostics, core terms, declarations, builtin names |
-| `crates/syntax` | lexer, parser, desugaring (proc call and loop hoisting), name resolution |
-| `crates/kernel` | the trusted type checker: bidirectional, normalisation by evaluation |
-| `crates/arith` | the arithmetic solver behind `auto` and `decreases` |
-| `crates/linear` | the ownership checker, run by the kernel on every function body |
-| `crates/recheck` | an independent second checker of the kernel's output, run on every declaration |
-| `crates/cache` | caching of checked declarations between runs |
-| `crates/lower` | erasure, instantiation, ownership-aware lowering to the IR, the allocator |
-| `crates/ir` | the first-order, monomorphic IR the backends consume |
-| `crates/backend` | IR validation, optimisation, a reference interpreter, Wasm and x86-64 ELF emitters |
-| `crates/cli` | the `vow` command: loading imports, diagnostics in text and JSON |
-| `std/` | `builtins.vow` (strings, arrays and their laws), `std.vow` (proved lemmas, helpers) and the modules a program imports by name, such as `option.vow` |
-| `web/` | `vow.js`, the loader for a compiled Wasm module in a browser or Node |
-| `bench/` | ten apps in Vow, C, Rust, C#, JavaScript and Python, and common mistakes in each |
-| `examples/` | programs with expected outputs, a multi-file program, rejected programs |
-| `docs/` | the language reference and the agent guide |
+| `crates/core`, `crates/syntax` | terms and diagnostics; lexer, parser, desugaring, names |
+| `crates/kernel`, `crates/recheck`, `crates/arith`, `crates/linear` | the checkers |
+| `crates/cache` | caching of checked declarations |
+| `crates/lower`, `crates/ir`, `crates/backend` | erasure and lowering, the IR, optimiser, interpreter, emitters |
+| `crates/cli` | the `vow` command |
+| `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
+| `examples/`, `bench/` | programs with expected outputs; benchmarks |
 
-The workspace has no dependencies outside itself. `examples/README.md` lists what each
-example proves; every one runs natively and as WebAssembly, optimised and not, in the
-tests, which also check that no heap block is left allocated.
-
-## What is trusted
-
-A program that checks is only as correct as the parts between its source and the
-machine code:
-
-- **The kernel** (`crates/kernel`) decides what is a proof, and **the second checker**
-  (`crates/recheck`), written separately from the specification, re-checks every
-  declaration the kernel accepts, in its elaborated form; a declaration is verified only
-  when both accept it. So a kernel bug accepts a false theorem only if the second checker
-  has the same bug. The limits: both share the term definitions (`crates/core`) and the
-  arithmetic solver, turning the parsed program into its elaborated form is the kernel's
-  work alone, and the second checker does not re-check linear ownership. `--no-recheck`
-  drops the second checker, leaving the kernel alone in the trusted base. The parser
-  (`crates/syntax`) feeds both; a bug there makes them check something other than what
-  you wrote.
-- **The arithmetic solver** (`crates/arith`): every `auto` and every `decreases` measure
-  is accepted on its word, by both checkers (each translates the facts itself). It reasons
-  about 64-bit wrapping arithmetic; a bug accepts a false fact.
-- **The ownership checker** (`crates/linear`): memory safety (no use after free, no double
-  free, no leak) rests on it and on lowering implementing what it checked. It is the only
-  check of ownership: the second checker does not repeat it.
-- **The axioms in `std/builtins.vow`**: the 20 laws of arrays, byte buffers and strings
-  (`Array.get_set_same`, `Bytes.get_hi`, ...), which a test evaluates in the intended
-  model, and the trusted signatures of the builtin functions themselves.
-  `std/std.vow` has no axioms. `vow check` lists the laws a program uses, and separately
-  every axiom its own files declare.
-- **Lowering** (`crates/lower`): erasure of proofs and types, instantiation, the layout of
-  linear values and the allocator.
-- **The two backends** (`crates/backend`): the Wasm and x86-64 emitters and the optimiser,
-  each tested against the reference interpreter. Optimised machine code has no bounds
-  checks, because every index is proved (a program that declares an axiom of its own gets
-  them back), so a mistake in any of the parts above can become a bad memory access.
-- **The cache directory** (`.vow-cache` or `$VOW_CACHE_DIR`): a reused declaration is
-  trusted to be one the kernel (and, unless it was stored with `--no-recheck`, the second
-  checker) accepted, so anyone who can write there can make a program "check". Entries
-  are keyed by whether the second checker ran and by its version, so one stored by the
-  kernel alone is never reused as verified by both. `--no-cache` checks everything from
-  scratch.
-
-## What is missing
-
-- Input other than through a host: a native program reads nothing; a Wasm module gets
-  values only through `export` parameters and `extern` calls.
-- Polymorphism over linear types at run time, arrays of strings or other linear values,
-  closures at run time, mutual recursion, universe polymorphism.
-- In `auto`: division and remainder by anything but a non-zero literal, products of two
-  unknowns and function calls are unknown values, so it cannot show, for instance, that
-  `g * (a + b)` is `(g * a) + (g * b)`.
-- Vector instructions for anything but loops: C compilers join straight-line code, too
-  ([`docs/v2/vectors.md`](docs/v2/vectors.md), [`bench/RESULTS.md`](bench/RESULTS.md)).
-- Field access syntax, operator precedence, pattern wildcards.
-- A package system: imports are relative file paths in one flat namespace.
+License: Apache-2.0.

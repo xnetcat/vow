@@ -1,7 +1,8 @@
 # Threads
 
-Reference and guide text for part F of version 2, in the style of `LANGUAGE.md` sections 5
-and 9. Each section gives the rule, why it is sound, and what checks it.
+Each section gives the rule, why it is sound, and what checks it. The rules of ownership that
+they build on are in [`LANGUAGE.md`](LANGUAGE.md) section 7; how the threads of a program share the
+runtime, with the table of memory orders, is in [`internals/threads.md`](internals/threads.md).
 
 A program of this language cannot have a data race. That is not a new check: a value that can
 change or be freed has one owner, a borrowed one is only read, and the two forms below keep it
@@ -45,11 +46,11 @@ proc main() -> i64 {
    of a variable of function type, with all arguments. It is not a constructor, a `builtin` or an
    `extern proc`: write a `fn` that calls it.
 3. **All arguments of all branches are evaluated first**, from left to right, before any
-   branch starts. A proc call in an argument is hoisted to before the whole statement (5.7).
+   branch starts. A proc call in an argument is hoisted to before the whole statement (LANGUAGE.md 6.5).
 4. **A branch does not mention the result of an earlier branch**, neither in its call nor in its
    type (`E2531`).
 5. **What one branch borrows no other branch consumes** (`E2532`). A branch borrows the roots
-   (types.md, section 4) of what is passed for the `ref` parameters of its call, from the start
+   (LANGUAGE.md 7.3) of what is passed for the `ref` parameters of its call, from the start
    of the statement to its end. A place inside another argument is only read while the arguments
    are evaluated: after `par let a = f(Array.get(i64, n, v, 0, auto, auto)), b = g(v);` nothing is wrong. Two
    branches may borrow the same variable, and a variable that two branches consume is `E2502`, as it
@@ -99,9 +100,9 @@ rule about parallel evaluation is added to the logic.
 branches `f(a)` and `g(b)` whose arguments are values.
 
 - *Memory a branch can change or free* is reached from a linear value it owns: every block has one
-  owner, and in place updates and `free` consume it (9.6). The linear values that `f(a)` owns are
+  owner, and in place updates and `free` consume it (LANGUAGE.md 7). The linear values that `f(a)` owns are
   those among `a`, what it makes, and what those contain. Each was consumed when the arguments were
-  evaluated, so by the rules of 9.5 the same value is not an argument of `g(b)`, and rule 5 says
+  evaluated, so by the rules of LANGUAGE.md 7.2 the same value is not an argument of `g(b)`, and rule 5 says
   that `g(b)` does not borrow it or a part of it. Results of earlier branches could only be reached through
   their names, and rule 4 excludes that.
 - *Memory both can reach* is reached through borrowed values. A borrowed value is only read:
@@ -110,7 +111,7 @@ branches `f(a)` and `g(b)` whose arguments are values.
   of a caller of that, and it is not consumed before the statement ends: not by a branch, by
   rule 5, and not by the caller, which waits.
 - *The runtime library* has state of its own: the free lists of the allocator, the counters and
-  the output that is held back. Section 5 says how threads share it.
+  the output that is held back. [`internals/threads.md`](internals/threads.md) says how threads share it.
 
 So no memory is written by one branch and read or written by the other, their steps commute, and
 the effect on memory of any interleaving is that of one after the other. The waiting at the end
@@ -118,7 +119,7 @@ makes everything a branch wrote visible to the caller.
 
 **What checks it.** Rules 2, 4 and 5 are checked by the ownership checker (`crates/linear`), which sees
 the elaborated term. The second checker (`crates/recheck`) checks rules 2 and 4 again, on its own
-(`E2538`). It does not check rule 5, as it does not check the other rules of ownership (9.5): that `E2532` is
+(`E2538`). It does not check rule 5, as it does not check the other rules of ownership (LANGUAGE.md 7.2): that `E2532` is
 right rests on the ownership checker alone, and `crates/linear/tests/random.rs` compares it with a
 reference that enumerates paths. The parser gives `par let` its meaning, so rule 3 is a
 matter of lowering: it binds every argument to a variable before the branches.
@@ -322,81 +323,13 @@ proc run(l: net.Listener) -> i64 {
   for them, not for the processors. When all threads are busy, connections wait in the queue
   of the system, and the memory of the server stays within what `threads` requests need.
 - **The threads share nothing.** `answer` gets the connection and the request and, being a function, holds
-  nothing else. For state that all requests use, spawn a thread that owns it, and let `answer` send that
-  thread a message with the sender for the reply in it. A database connection for each thread, and more, needs a
-  loop of your own around `net.share_listener`, `net.accept` and `http.converse`.
+  nothing else: a lambda that captured a `chan.Sender` would be refused (E2509). A server whose requests
+  change one state, or ask another thread for it, is a loop of your own around `net.share_listener`,
+  `net.accept` and `http.converse`, in which the state or a sender is a value of the loop.
 - **After `stop`** no connection is accepted; those that are open are served until their client is done
   or a limit is reached, and then `http.serve` returns.
 
-## 5. How threads share the runtime
-
-This section is about the trusted code that the rules above rely on: the runtime
-(`crates/backend/src/x86par.rs`), the allocator (`crates/lower/src/rt/shared.rs`) and channels
-(`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
-reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
-its machine code is the one it had before threads existed.
-
-**The pool.** The first `par let` that offers a call to other threads starts one thread for each processor the process may use
-(`sched_getaffinity`) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,
-and takes the others back from the end of its list, one by one; a thread that has nothing to do takes them from the
-beginning of anybody's list. When a call was taken, the owner waits for its result, and meanwhile helps the
-thread that took it: it runs a call that is part of the one it waits for, and never another one. So a stack is
-no deeper than it would be without threads, and `par let`s inside each other cannot deadlock.
-
-**What a program may rely on.** One rule connects it with the machine: *what a thread did before it
-handed something over is visible to whoever gets it.* Things are handed over by a call that is taken and its result
-that comes back, by `spawn`, by a lock (channels, the shared part of the allocator, the
-output), and by nothing else.
-
-**Atomic operations.** On x86-64 loads are not reordered with loads, stores not with stores, and a load not with a store that
-follows it in the program; an instruction with the `lock` prefix, and `xchg` with memory, is
-atomic and a full barrier; all processors see stores in one order. (Intel SDM volume 3, section 9.2; AMD's manual, volume 2, section
-7.2.) From that:
-
-| What | Written with | Read with | Why it suffices |
-|---|---|---|---|
-| a call that is offered | plain stores, then `lock add` on the list's word | `lock cmpxchg` on that word, then plain loads | the stores come before the `lock add`, and who takes the call has read the word after it |
-| a call taken back or taken away | `lock xadd`, `lock cmpxchg` on the same word | | all changes of one word have one order, so exactly one of the two gets it |
-| a result | plain stores, then `xchg` of the state | a plain load of the state, then plain loads | stores keep their order, and so do loads |
-| what a lock protects | plain stores, then `xchg` of the lock | `lock cmpxchg` or `xchg` of the lock, then plain loads | as above |
-| a thread falls asleep while another offers something | `lock add` on both sides, each followed by a look at what the other wrote | | store then load is the one order that x86-64 does not keep by itself, and the barrier between them does: one of the two sees the other |
-| an event of a channel | the number changes under the lock, then `futex` wakes | `futex` compares the number with the one seen under the lock, and sleeps, in one step for the kernel | whoever saw the old state saw the old number, so it either does not fall asleep or is woken |
-
-The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
-write all memory: no load or store moves across it, and nothing that was read before is
-assumed to hold after it. Between two of them a thread's loads and stores are
-optimised as if it were alone, which is right because no other thread may touch what it
-touches.
-
-**Memory.** Each thread takes blocks from and gives them back to lists of its own, without atomic
-instructions. A block may be freed by another thread than the one that allocated it: it goes into the lists of the one
-that frees it. Full lists go to a store that all threads share, under a lock, about once in 32 KiB of
-blocks. A thread first gets back from it what it put there itself, and what others put there when the
-store holds more than half of the memory in use; so what one thread only allocates and
-another only frees goes round, and the memory of such a pair does not grow. The price of lists that are not shared:
-a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
-and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
-the size is stored before an address behind the old end is given out.
-
-**Output.** What a program prints is held back in one buffer, under a lock that a print takes once. So a line that
-is printed by one call stays whole, and one that is put together from several prints may not: make the text first,
-then print it. The buffer is written before anything that may wait, as without threads.
-
-**The end.** `main` returning, memory running out, a stack that overflows and an abort end the process with all its threads
-(`exit_group`), from whichever thread. The one that does it takes the lock of the output, writes what is held back,
-and never gives the lock back, so that it is written once and nothing comes after it. Every stack has
-the size of the first one, a page below it that cannot be touched, and a second stack for the
-handler that reports the overflow.
-
-**What was tested.** `crates/backend/tests/par.rs` compares random programs with nested `Par`s with the interpreter, natively and
-in WebAssembly, and runs locks, events and growing memory from many threads.
-`crates/lower/src/rt/shared/tests.rs` and `crates/lower/tests/chan.rs` run the allocator and channels in the interpreter,
-which interrupts threads at any memory access in an order given by a seed. `crates/cli/tests/parallel.rs` has whole programs: 15 million
-forks, more branches than processors, random pauses, faults, signals, the end of the program while threads
-work, on one processor and on several. Mutations of the runtime (a lock left out, a wake-up left out, an instruction
-without its `lock` prefix, a result announced too early) were planted to see that these tests fail.
-
-## 6. Limits
+## 5. Limits
 
 - Deadlock is possible with channels (section 3). It is not with `par let` alone.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take

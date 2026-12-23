@@ -581,7 +581,7 @@ impl<'g> Machine<'g> {
     }
 
     /// One unfolding step of the global `name` applied to `args`, if the rules allow it
-    /// (LANGUAGE.md 5.3 and 5.7).
+    /// (LANGUAGE.md 5.2 and 6.5).
     fn unfold(&self, ctx: &Ctx, name: &str, args: &[TermRef]) -> R<Option<TermRef>> {
         let Some(g) = self.g.get(name) else { return Ok(None) };
         match &g.kind {
@@ -753,8 +753,8 @@ impl<'g> Machine<'g> {
         r
     }
 
-    /// Definitional equality (LANGUAGE.md 5.6): untyped, by weak-head reduction of both
-    /// sides, with eta for functions and any two `auto` proofs equal (9.9).
+    /// Definitional equality (LANGUAGE.md 5.4): untyped, by weak-head reduction of both
+    /// sides, with eta for functions and any two `auto` proofs equal (8.1).
     pub fn conv(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let _g = self.enter()?;
         if self.syn_eq(a, b)? {
@@ -875,7 +875,7 @@ impl<'g> Machine<'g> {
         })
     }
 
-    /// Full normal form (used for the arithmetic facts of LANGUAGE.md 9.9).
+    /// Full normal form (used for the arithmetic facts of LANGUAGE.md 8.1).
     pub fn nf(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
         self.written(ctx, t, false)
     }

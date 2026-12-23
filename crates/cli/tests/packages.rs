@@ -1,4 +1,4 @@
-//! Packages (docs/v2/D.md): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
+//! Packages (LANGUAGE.md 4.3): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
 //! the content hashes, and every way a package might reach outside itself. Git
 //! dependencies come from bare repositories in temporary directories, never the network.
 

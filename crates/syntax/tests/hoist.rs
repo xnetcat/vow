@@ -1,4 +1,4 @@
-//! Proc call hoisting (section 3.4) and the positions where proc calls are forbidden.
+//! Proc call hoisting (section 3.6) and the positions where proc calls are forbidden.
 
 mod common;
 use common::*;
@@ -193,7 +193,7 @@ fn forbidden_message() {
 
 #[test]
 fn effectful_containers_are_hoisted_whole() {
-    // Regression: a proc call's arguments must not contain proc calls (section 5.7).
+    // Regression: a proc call's arguments must not contain proc calls (section 6.5).
     assert_eq!(
         hb("", "let y = p({ q() }); y"),
         "(let t1 = (let t0 = q. t0@0). (let y = (p t1@0). y@0))"

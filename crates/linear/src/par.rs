@@ -1,4 +1,4 @@
-//! `par let` and `spawn` (docs/v2/threads.md, sections 1 and 2): what the marks on a `let`
+//! `par let` and `spawn` (docs/THREADS.md, sections 1 and 2): what the marks on a `let`
 //! ask for beyond the rules for the `let` itself.
 //!
 //! The branches of a `par let` are walked in order, like the `let`s they are. What each

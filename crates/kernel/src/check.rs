@@ -1,4 +1,4 @@
-//! The bidirectional checker of LANGUAGE.md section 5. Every successful check returns the
+//! The bidirectional checker of LANGUAGE.md section 6. Every successful check returns the
 //! elaborated term, with `Let.ty`, `Match.scrut_ty` and `Match.motive` filled in.
 
 use std::rc::Rc;
@@ -30,7 +30,7 @@ pub(crate) enum Mode {
     Ghost,
 }
 
-/// Whether a term sits where a proc call may appear (section 5.7).
+/// Whether a term sits where a proc call may appear (section 6.5).
 ///
 /// `Stmt` positions are: a proc body; the body of a `let` and the arms of a `match` in a
 /// `Stmt` position; and the value of a non-ghost `let` in a `Stmt` position. The last
@@ -40,7 +40,7 @@ pub(crate) enum Mode {
 /// mentions a proc is opaque, so such values are never evaluated for typing.
 /// Everything else, notably arguments, scrutinees, lambda bodies and types, is `Other`.
 ///
-/// `LoopTail` is a tail position of a loop body (section 9.8): the body itself, and from
+/// `LoopTail` is a tail position of a loop body (section 6.6): the body itself, and from
 /// there the body of a `let` and the arms of a `match`. Such a position must be a
 /// `continue` or a `break` (or a `let` or `match` leading to them), and those may appear
 /// nowhere else. The value of a non-ghost `let` in a `LoopTail` position is a `Stmt`
@@ -50,12 +50,12 @@ pub(crate) enum Pos {
     Stmt,
     LoopTail,
     /// An argument for a `ref` parameter, or what a `match` or a field access looks at: a
-    /// place may stand here (docs/v2/types.md, section 4).
+    /// place may stand here (docs/LANGUAGE.md 7.3).
     Place,
     Other,
 }
 
-/// The largest universe level (LANGUAGE.md 3.5).
+/// The largest universe level (LANGUAGE.md 3.7).
 pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
 
 /// The level above `l`, when it is a level: `Type(l)` has a type only then. Every level
@@ -65,7 +65,7 @@ pub(crate) fn level_succ(l: u32) -> Option<u32> {
     l.checked_add(1).filter(|&up| up <= MAX_LEVEL)
 }
 
-/// The universe level of a sort: `Own` counts as level 0 (section 9.4).
+/// The universe level of a sort: `Own` counts as level 0 (section 7.1).
 pub(crate) fn level(s: Sort) -> u32 {
     match s {
         Sort::Type(n) => n,
@@ -86,7 +86,7 @@ pub(crate) struct LoopFrame {
     ret: V,
 }
 
-/// The function being checked when it has a `decreases` measure (section 9.9).
+/// The function being checked when it has a `decreases` measure (section 6.5).
 pub(crate) struct RecInfo {
     pub name: Name,
     pub arity: usize,
@@ -439,7 +439,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// The rules of section 9.8 on where `continue` and `break` may appear.
+    /// The rules of section 6.6 on where `continue` and `break` may appear.
     fn tail_ok(&mut self, t: &Term, pos: Pos) -> R<()> {
         let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
         if jump && pos != Pos::LoopTail {
@@ -650,13 +650,13 @@ impl<'g> Checker<'g> {
     /// Checks an argument against the type `dom` of its parameter. This is the only place
     /// where one sort is accepted for another: a parameter declared `T: Own` also takes a
     /// type of sort `Type(0)`, whose values may be copied and so may also be used exactly
-    /// once (docs/v2/types.md, section 1). It applies to the argument itself, never inside a
+    /// once (docs/LANGUAGE.md 7.1). It applies to the argument itself, never inside a
     /// function type, and to nothing else, so a type is never taken for less linear than
     /// it is.
     ///
     /// A function type gets a similar reading: where a parameter's type may be copied,
     /// `ref` says nothing, so `(a: i64) -> R` is accepted for `(ref a: T) -> R` when `T` is
-    /// `i64` (section 6).
+    /// `i64` (LANGUAGE.md 5.5).
     pub(crate) fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
         let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. } | Term::Lam { .. });
         if whole || !matches!(**dom, Val::Own | Val::Pi(..)) {
@@ -704,7 +704,7 @@ impl<'g> Checker<'g> {
         ok
     }
 
-    /// A global or an application, with the proc call rules of sections 5.1 and 5.7.
+    /// A global or an application, with the proc call rules of sections 6.2 and 6.5.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let (head, args) = spine(t);
         let nargs = args.len();
@@ -911,7 +911,7 @@ impl<'g> Checker<'g> {
             return false;
         }
         // The motive may also land in `Own`, so a linear value can be transported along
-        // an equation (section 9.5 lists the base of an `Eq.elim` as consuming).
+        // an equation (section 7.2 lists the base of an `Eq.elim` as consuming).
         matches!(&*self.ev.inst(c2, vvar(d + 1)), Val::Type(_) | Val::Own)
     }
 
@@ -995,7 +995,7 @@ impl<'g> Checker<'g> {
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
 
-        // The motive (section 5.5).
+        // The motive (section 6.3).
         let (mname, mbody) = if let Some(m) = motive {
             ctx.push_var(m.name.clone(), Mult::Ghost, sty.clone());
             let r = self.check_type(ctx, &m.body);
@@ -1174,7 +1174,7 @@ impl<'g> Checker<'g> {
         let arm = Arm { ctor: arm.ctor.clone(), binders: arm.binders.clone(), mults, body: e, span: arm.span };
         Ok((arm, strengthened))
     }
-    /// `loop (vars) -> R { body }` (section 9.8).
+    /// `loop (vars) -> R { body }` (section 6.6).
     fn loop_(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let Term::Loop { vars, ret, body, span } = t else { return Err(()) };
         if !self.in_proc || mode != Mode::Runtime || pos != Pos::Stmt || self.lam_depth > 0 {
@@ -1303,7 +1303,7 @@ impl<'g> Checker<'g> {
         })
     }
 
-    /// `auto` against `goal` (section 9.9).
+    /// `auto` against `goal` (section 8.1).
     fn auto(&mut self, ctx: &Ctx, goal: &V, argument: Option<Param>, span: Span) -> R<TermRef> {
         let e = mk(Term::Auto { span });
         if is_hole(goal) {
@@ -1369,7 +1369,7 @@ impl<'g> Checker<'g> {
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves
     /// `m' < m` and `0 <= m'` from the facts in scope, where `m'` is the measure at the
-    /// call's arguments `args` (section 9.9). Returns the laws that the proofs need in scope.
+    /// call's arguments `args` (section 8.1). Returns the laws that the proofs need in scope.
     fn decreases(&mut self, ctx: &Ctx, rec: &RecInfo, args: &[V], span: Span) -> R<Vec<Law>> {
         let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == rec.arity) else {
             return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");

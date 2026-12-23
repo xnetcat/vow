@@ -1,4 +1,4 @@
-//! Strict positivity (LANGUAGE.md 5.4) and structural recursion (5.7), from the spec text.
+//! Strict positivity (LANGUAGE.md 5.3) and structural recursion (6.5), from the spec text.
 
 use vow_core::builtins::VEC;
 use vow_core::{Term, TermRef};

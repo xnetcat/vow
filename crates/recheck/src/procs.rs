@@ -1,4 +1,4 @@
-//! The rules of docs/v2/types.md, section 6, on functions with effects as arguments, from
+//! The rules of docs/LANGUAGE.md 5.5, on functions with effects as arguments, from
 //! that text. `proc(B)` is a constant applied to a type; the two rules here are the only
 //! ones that know it, and both need runtime mode in the body of a proc.
 

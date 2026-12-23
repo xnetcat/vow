@@ -1,4 +1,4 @@
-//! The builtins of `std/vec.vow` (docs/v2/types.md, section 3).
+//! The builtins of `std/vec.vow` (docs/LIBRARY.md, section 1).
 
 use vow_core::builtins::*;
 use vow_core::{Decl, ExternDecl, Mult, Span, Term, TermRef};

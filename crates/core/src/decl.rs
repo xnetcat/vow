@@ -1,4 +1,4 @@
-//! Top-level declarations. See `docs/LANGUAGE.md` sections 5.4 and 5.7.
+//! Top-level declarations. See `docs/LANGUAGE.md` sections 5.3 and 6.5.
 //!
 //! Scoping of de Bruijn indices:
 //! - `params[i].ty` is in scope of `params[0..i]`, with `params[i - 1]` as index 0.
@@ -57,7 +57,7 @@ pub struct Param {
 pub enum Sort {
     /// `Type(level)`: values may be copied and discarded.
     Type(u32),
-    /// `Own`: values are linear (LANGUAGE.md 9.4).
+    /// `Own`: values are linear (LANGUAGE.md 7.1).
     Own,
 }
 
@@ -95,10 +95,10 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub ret: TermRef,
     pub body: TermRef,
-    /// `export`: callable by the host (LANGUAGE.md 9.11).
+    /// `export`: callable by the host (LANGUAGE.md 9.4).
     pub export: bool,
     /// `decreases m`, in scope of the parameters; only on a `Total` function
-    /// (LANGUAGE.md 9.9).
+    /// (LANGUAGE.md 8.1).
     pub decreases: Option<TermRef>,
     pub span: Span,
 }

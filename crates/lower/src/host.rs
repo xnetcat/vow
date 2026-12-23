@@ -1,5 +1,5 @@
 //! What crosses between the host and an `export` function besides numbers (LANGUAGE.md
-//! 9.11): strings, and one linear value as a *handle*.
+//! 9.4): strings, and one linear value as a *handle*.
 //!
 //! For an export that takes or returns one of these, the host does not call the function
 //! itself but an entry function built here, whose parameters and result are the scalars that
@@ -120,7 +120,7 @@ impl Lowerer<'_> {
     pub(crate) fn export_sig(&mut self, f: &FnDecl) -> LResult<ExportSig> {
         let bad = |span: Span, what: String| {
             err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
-                "an export's parameters may be `i64`, `f64`, `Bool`, `Str`, `ref Str` and one value of a linear type (`T` or `ref T`), and its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a value of a linear type (LANGUAGE.md 9.11)",
+                "an export's parameters may be `i64`, `f64`, `Bool`, `Str`, `ref Str` and one value of a linear type (`T` or `ref T`), and its result `i64`, `f64`, `Bool`, `Unit`, `Str` or a value of a linear type (LANGUAGE.md 9.4)",
             )
         };
         if &*f.name == "memory" {

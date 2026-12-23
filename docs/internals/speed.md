@@ -2,7 +2,7 @@
 
 This part made the sort, the maps, the text functions, the allocator and the scalar code of the
 optimiser faster, by measurement. It says what a program can count on, what the numbers are,
-and what was tried and left out. [`types.md`](types.md) and [`io.md`](io.md) describe the libraries themselves.
+and what was tried and left out. [`../LIBRARY.md`](../LIBRARY.md) and [`../IO.md`](../IO.md) describe the libraries themselves.
 
 ## 1. What changed for a program
 

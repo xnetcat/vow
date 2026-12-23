@@ -1,4 +1,4 @@
-//! Ownership diagnostic codes (LANGUAGE.md 9.5). Codes are stable: never renumber, only
+//! Ownership diagnostic codes (LANGUAGE.md 7.2). Codes are stable: never renumber, only
 //! append. The range `E2501` to `E2549` belongs to this crate.
 
 pub const E_USE_AFTER_CONSUME: &str = "E2501";

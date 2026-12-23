@@ -1,4 +1,4 @@
-//! Hand-written tests for each ownership rule of LANGUAGE.md 9.5.
+//! Hand-written tests for each ownership rule of LANGUAGE.md 7.2.
 
 mod common;
 
@@ -508,7 +508,7 @@ fn missing_arm_multiplicities() {
 
 #[test]
 fn wrong_argument_counts() {
-    // Extra call arguments are not malformed: they are evaluated as consumed (9.5 rule 9,
+    // Extra call arguments are not malformed: they are evaluated as consumed (7.2 rule 9,
     // see `over_application_is_a_call_whose_result_is_applied_to_the_rest`).
     ok(&[("a", L)], call("consume", vec![v("a"), N::Int]));
     // A `continue` with more arguments than the loop has variables is.

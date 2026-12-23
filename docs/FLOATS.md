@@ -1,7 +1,8 @@
 # Floating point
 
-`f64` is an IEEE 754 binary64 number, with rounding to nearest, ties to even. The examples
-here are checked by `crates/cli/tests/guide.rs`.
+`f64` is an IEEE 754 binary64 number, with rounding to nearest, ties to even. The declarations are listed with all
+others at the end of [`LANGUAGE.md`](LANGUAGE.md). The examples here are checked by
+`crates/cli/tests/guide.rs`.
 
 ## Writing it
 
@@ -18,7 +19,7 @@ Nothing is overloaded: the operators on `f64` have a dot after them.
 | `a <. b` `a <=. b` `a ==. b` | `f64.lt` `f64.le` `f64.eq` | `Bool` |
 | `a >. b` `a >=. b` | `f64.lt(b, a)` `f64.le(b, a)` | `Bool` |
 
-They bind like `*`, `+` and `<` (docs/v2/surface.md): `a *. x +. b` is `(a *. x) +. b`. There is no conversion from `1` to `1.0`; `f64.from_i64` and `f64.to_i64`
+They bind like `*`, `+` and `<` ([`LANGUAGE.md`](LANGUAGE.md) 3.3): `a *. x +. b` is `(a *. x) +. b`. There is no conversion from `1` to `1.0`; `f64.from_i64` and `f64.to_i64`
 convert values.
 
 ```vow
@@ -190,32 +191,6 @@ proc main() -> i64 {
 // prints: 1.4142135623730951
 // prints: 0.75
 // prints: NaN
-```
-
-## Reference
-
-```text
-type f64 : Type  // binary64 numbers; literals `1.0`, `2.5e-3`, `-0.0`
-fn f64.add(a: f64, b: f64) -> f64  // `a +. b`
-fn f64.sub(a: f64, b: f64) -> f64  // `a -. b`
-fn f64.mul(a: f64, b: f64) -> f64  // `a *. b`
-fn f64.div(a: f64, b: f64) -> f64  // `a /. b`; no proof needed
-fn f64.eq(a: f64, b: f64) -> Bool  // `a ==. b`; false for NaN, true for 0.0 and -0.0
-fn f64.lt(a: f64, b: f64) -> Bool  // `a <. b`; false for NaN
-fn f64.le(a: f64, b: f64) -> Bool  // `a <=. b`; false for NaN
-fn f64.min(a: f64, b: f64) -> f64  // NaN if either is; -0.0 is less than 0.0
-fn f64.max(a: f64, b: f64) -> f64  // NaN if either is; -0.0 is less than 0.0
-fn f64.neg(x: f64) -> f64  // the other sign
-fn f64.abs(x: f64) -> f64  // the sign removed
-fn f64.sqrt(x: f64) -> f64  // the square root, correctly rounded; NaN below 0
-fn f64.floor(x: f64) -> f64  // integral value at or below
-fn f64.ceil(x: f64) -> f64  // integral value at or above
-fn f64.trunc(x: f64) -> f64  // integral value towards 0
-fn f64.round(x: f64) -> f64  // nearest integral value, ties to even
-fn f64.from_i64(n: i64) -> f64  // the nearest f64, ties to even
-fn f64.to_i64(x: f64) -> i64  // towards 0; the nearest i64 when out of range; 0 for NaN
-fn f64.from_bits(bits: i64) -> f64  // the value with these bits; every NaN becomes one
-fn f64.to_bits(x: f64) -> i64  // the bits; 0x7ff8000000000000 for NaN
 ```
 
 ## How it is compiled

@@ -1,6 +1,6 @@
 // Sound as numbers of 16 bits: a tone is made louder, mixed with a second one, and measured.
 // The loops are written one sample at a time; the compiler does many at once
-// (docs/v2/vectors.md).
+// (docs/VECTORS.md).
 
 // A number that fits 16 bits.
 type Sample {

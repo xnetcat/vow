@@ -1,4 +1,4 @@
-//! The builtins of `std/chan.vow` (docs/v2/threads.md, section 3).
+//! The builtins of `std/chan.vow` (docs/THREADS.md, section 3).
 
 use vow_core::{Decl, ExternDecl, Mult, Span, TermRef};
 use vow_ir::{Expr, Ty, TypeId};

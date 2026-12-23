@@ -1,4 +1,4 @@
-//! Channels (docs/v2/threads.md, section 3). Both kinds of ends are the address of one block,
+//! Channels (docs/THREADS.md, section 3). Both kinds of ends are the address of one block,
 //! which is freed when the last end is given back:
 //!
 //! | Offset | Content |

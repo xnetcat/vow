@@ -1,4 +1,4 @@
-//! Exports that take and return strings and linear values (LANGUAGE.md 9.11): what the host
+//! Exports that take and return strings and linear values (LANGUAGE.md 9.4): what the host
 //! sees, that every block has one owner, and what is refused.
 
 mod common;

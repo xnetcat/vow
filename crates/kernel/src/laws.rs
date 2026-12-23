@@ -1,5 +1,5 @@
 //! What `auto` knows about the values of functions, and what it says when it fails
-//! (docs/v2/surface.md).
+//! (LANGUAGE.md 8.1 and 8.2).
 //!
 //! **Laws.** When the facts in scope do not prove a goal, `auto` looks at the unknowns in
 //! the goal and the facts. For an unknown `f(a, ..)` it uses the declarations `f_nonneg`,

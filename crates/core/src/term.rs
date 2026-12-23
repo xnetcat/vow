@@ -1,4 +1,4 @@
-//! Core terms. See `docs/LANGUAGE.md` sections 4 and 5.
+//! Core terms. See `docs/LANGUAGE.md` sections 5 and 6.
 //!
 //! Variables are de Bruijn indices: `Var { idx: 0 }` is the innermost binder. Binder
 //! names are kept for diagnostics only and never affect meaning.
@@ -16,7 +16,7 @@ pub enum Mult {
     Ghost,
     /// An ordinary runtime value that may be used any number of times.
     Many,
-    /// A runtime value of a linear type: consumed exactly once (LANGUAGE.md 9.5). The
+    /// A runtime value of a linear type: consumed exactly once (LANGUAGE.md 7.2). The
     /// parser never produces this; the kernel replaces `Many` with it on every binder
     /// whose type is linear.
     Linear,
@@ -68,8 +68,7 @@ pub enum Term {
         /// `returns T`. The kernel fills this in when the source omits it.
         motive: Option<Motive>,
         arms: Vec<Arm>,
-        /// Whether the match borrows its scrutinee, which is then a place (docs/v2/types.md,
-        /// section 4). The kernel fills this in; the parser writes `false`.
+        /// Whether the match borrows its scrutinee, which is then a place (docs/LANGUAGE.md 7.3). The kernel fills this in; the parser writes `false`.
         borrow: bool,
         span: Span,
     },
@@ -79,9 +78,9 @@ pub enum Term {
     Own { span: Span },
     /// A string literal, of type `Global("Str")`.
     Str { bytes: Rc<[u8]>, span: Span },
-    /// `auto`: a proof found by the arithmetic solver (LANGUAGE.md 9.9).
+    /// `auto`: a proof found by the arithmetic solver (LANGUAGE.md 8.1).
     Auto { span: Span },
-    /// `loop (vars) -> ret { body }` (LANGUAGE.md 9.8). `vars[i].ty` is in scope of
+    /// `loop (vars) -> ret { body }` (LANGUAGE.md 6.6). `vars[i].ty` is in scope of
     /// `vars[0..i]`; every `init` and `ret` are in the scope outside the loop; `body`
     /// binds all the variables, the first outermost.
     Loop { vars: Vec<LoopVar>, ret: TermRef, body: TermRef, span: Span },
@@ -94,11 +93,11 @@ pub enum Term {
     /// infinity.
     Float { bits: u64, span: Span },
     /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
-    /// a `Match` that has one arm (docs/v2/types.md, section 5).
+    /// a `Match` that has one arm (docs/LANGUAGE.md 6.4).
     Field { scrut: TermRef, field: Name, span: Span },
 }
 
-/// The bits of the one NaN that a program can see (LANGUAGE.md 2 and VERSION2.md A).
+/// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).
 pub const CANONICAL_NAN: u64 = 0x7ff8_0000_0000_0000;
 
 /// The bits that identify the `f64` value `bits`: the bits themselves, except that every
@@ -113,7 +112,7 @@ pub fn canonical_f64(bits: u64) -> u64 {
     }
 }
 
-/// When the call that is the value of a `let` runs (docs/v2/threads.md). Typing, reduction
+/// When the call that is the value of a `let` runs (docs/THREADS.md). Typing, reduction
 /// and equality ignore it: a term means the same whatever its marks are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Run {

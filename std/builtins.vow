@@ -1,4 +1,4 @@
-// Builtin types and functions (LANGUAGE.md 9.10). The compiler implements them; their
+// Builtin types and functions (LANGUAGE.md 5.6). The compiler implements them; their
 // signatures are trusted. The axioms state laws that hold in the intended model: an
 // `Array(T, n)` is a function from the indices `0..n-1` to `T`, a `Bytes(n)` is a function
 // from the indices `0..n-1` to the integers `0..255`, and a `Str` is a finite sequence of
@@ -245,7 +245,7 @@ builtin fn f64.to_i64(x: f64) -> i64;
 builtin fn f64.from_bits(bits: i64) -> f64;
 builtin fn f64.to_bits(x: f64) -> i64;
 
-// Arrays of narrow numbers (docs/v2/vectors.md): `Bytes` with elements of 4 and of 2 bytes. They
+// Arrays of narrow numbers (docs/VECTORS.md): `Bytes` with elements of 4 and of 2 bytes. They
 // take less memory than an `Array(i64, n)`, and vector instructions do more of them at once.
 // An element of `I32s(n)` is an `i64` in `-2^31..2^31-1`.
 builtin type I32s(n: i64) : Own;

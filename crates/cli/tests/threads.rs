@@ -1,4 +1,4 @@
-//! `par let` and `spawn` (docs/v2/threads.md): the rules, each attacked, and programs that
+//! `par let` and `spawn` (docs/THREADS.md): the rules, each attacked, and programs that
 //! run on threads.
 
 mod common;

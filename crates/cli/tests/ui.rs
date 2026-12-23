@@ -188,10 +188,10 @@ fn the_example_application_works_on_both_sides() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The complete application in docs/v2/web.md: one file, built for the server and as a page.
+/// The complete application in docs/WEB.md: one file, built for the server and as a page.
 #[test]
 fn the_application_in_the_guide_works() {
-    let text = std::fs::read_to_string(root().join("docs/v2/web.md")).unwrap();
+    let text = std::fs::read_to_string(root().join("docs/WEB.md")).unwrap();
     let mut samples = text.split("```vow\n").skip(1).map(|b| b.split("```").next().unwrap());
     let source = samples.find(|s| s.contains("page.start") && s.contains("net.listen(")).expect("the complete application");
     let dir = work_dir("guide-build");

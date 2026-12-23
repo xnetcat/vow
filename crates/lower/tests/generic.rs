@@ -1,4 +1,4 @@
-//! Type parameters that range over linear types (docs/v2/types.md, sections 1 and 2), run
+//! Type parameters that range over linear types (docs/LANGUAGE.md 7.1 and 9.2), run
 //! on all three targets with leak checks.
 
 mod common;

@@ -1,4 +1,4 @@
-//! Places (docs/v2/types.md, section 4): what may be done with a part of a value.
+//! Places (docs/LANGUAGE.md 7.3): what may be done with a part of a value.
 
 mod common;
 
