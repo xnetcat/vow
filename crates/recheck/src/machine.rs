@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE};
 use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -75,6 +75,8 @@ pub(crate) struct Machine<'g> {
     /// `fv(t)`, by node: one more than the largest free index (0 when closed). The term
     /// is kept alive so that its address is not reused.
     fv_memo: RefCell<HashMap<*const Term, (TermRef, u32), Fast>>,
+    /// Which parameters of a global are proofs: see `equal_but_proofs`.
+    proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
 
 fn hole() -> TermRef {
@@ -89,6 +91,7 @@ impl<'g> Machine<'g> {
             depth: Rc::new(Cell::new(0)),
             span: Cell::new(span),
             fv_memo: RefCell::new(HashMap::default()),
+            proofs: RefCell::default(),
         }
     }
 
@@ -401,17 +404,67 @@ impl<'g> Machine<'g> {
     /// Syntactic equality up to names, spans and the ownership marks that `conv` ignores as
     /// well (alpha-equivalence on de Bruijn terms).
     pub fn syn_eq(&self, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.equal(a, b, false)
+    }
+
+    /// The same, but the arguments for parameters of type `Eq(Bool, x, y)` may differ in a
+    /// call of a global. Two proofs that two truth values are equal are the same value, so two
+    /// calls that differ in these only have the same value too.
+    pub fn equal_but_proofs(&self, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.equal(a, b, true)
+    }
+
+    /// For each parameter of the global `name`, whether its type is `Eq(Bool, x, y)`.
+    fn proof_params(&self, name: &Name) -> R<Rc<[bool]>> {
+        if let Some(known) = self.proofs.borrow().get(name) {
+            return Ok(known.clone());
+        }
+        let mut found = Vec::new();
+        let mut ty = self.g.get(name).map(|g| g.ty.clone());
+        while let Some(t) = ty {
+            let t = self.whnf(&Ctx::default(), &t)?;
+            ty = None;
+            if let Term::Pi { dom, cod, .. } = &*t {
+                let dom = self.whnf(&Ctx::default(), dom)?;
+                found.push(match &*dom {
+                    Term::Eq { ty, .. } => matches!(&*self.whnf(&Ctx::default(), ty)?, Term::Global { name, .. } if &**name == BOOL),
+                    _ => false,
+                });
+                ty = Some(cod.clone());
+            }
+        }
+        let found: Rc<[bool]> = found.into();
+        self.proofs.borrow_mut().insert(name.clone(), found.clone());
+        Ok(found)
+    }
+
+    fn equal(&self, a: &TermRef, b: &TermRef, but_proofs: bool) -> R<bool> {
         if Rc::ptr_eq(a, b) {
             return Ok(true);
         }
         let _g = self.enter()?;
         self.tick(1)?;
-        let e = |x: &TermRef, y: &TermRef| self.syn_eq(x, y);
+        let e = |x: &TermRef, y: &TermRef| self.equal(x, y, but_proofs);
         let oe = |x: &Option<TermRef>, y: &Option<TermRef>| match (x, y) {
-            (Some(x), Some(y)) => self.syn_eq(x, y),
+            (Some(x), Some(y)) => self.equal(x, y, but_proofs),
             (None, None) => Ok(true),
             _ => Ok(false),
         };
+        if let (true, Term::App { .. }, Term::App { .. }) = (but_proofs, &**a, &**b) {
+            let ((f, xs), (g, ys)) = (spine(a), spine(b));
+            if let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) {
+                if f != g || xs.len() != ys.len() {
+                    return Ok(false);
+                }
+                let proofs = self.proof_params(f)?;
+                for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
+                    if proofs.get(i) != Some(&true) && !e(x, y)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
         Ok(match (&**a, &**b) {
             (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
             (Term::Global { name: x, .. }, Term::Global { name: y, .. }) => x == y,
@@ -744,7 +797,7 @@ impl<'g> Machine<'g> {
                 Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
                 Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
             ) => {
-                if q1.is_some() != q2.is_some() || a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
+                if a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
                     return Ok(false);
                 }
                 match (m1, m2) {
@@ -761,8 +814,13 @@ impl<'g> Machine<'g> {
                     if x.binders.len() != y.binders.len() {
                         return Ok(false);
                     }
-                    let k = arm_binders(x, q1.is_some()) as usize;
-                    if !self.under(ctx, k, |c| self.conv(c, &x.body, &y.body))? {
+                    // A match that gives its arms the equation has the same value as one that
+                    // does not when no arm uses it: both are the arm for what the scrutinee
+                    // is. So the arm without the proof is put in scope of it, unused.
+                    let proof = q1.is_some() || q2.is_some();
+                    let arm = |a: &Arm, has: bool| self.shift(&a.body, u32::from(proof && !has));
+                    let (bx, by) = (arm(x, q1.is_some())?, arm(y, q2.is_some())?);
+                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv(c, &bx, &by))? {
                         return Ok(false);
                     }
                 }

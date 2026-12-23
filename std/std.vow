@@ -43,11 +43,11 @@ fn std.not(b: Bool) -> Bool {
 }
 
 fn std.and(a: Bool, b: Bool) -> Bool {
-  if a { b } else { false }
+  a && b
 }
 
 fn std.or(a: Bool, b: Bool) -> Bool {
-  if a { true } else { b }
+  a || b
 }
 
 // ----- The order of i64 -----
@@ -85,30 +85,30 @@ fn std.min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 fn std.max(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
 
 // The magnitude. `std.abs(MIN)` is `MIN`, since 2^63 is not an `i64`.
-fn std.abs(a: i64) -> i64 { if a < 0 { 0 - a } else { a } }
+fn std.abs(a: i64) -> i64 { if a < 0 { -a } else { a } }
 
 fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true) {
-  match a < b as z with h returns Eq(Bool, (if z { a } else { b }) <= a, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= a, true) { true => auto, false => auto }
 }
 
 fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true) {
-  match a < b as z with h returns Eq(Bool, (if z { a } else { b }) <= b, true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, if z { a } else { b } <= b, true) { true => auto, false => auto }
 }
 
 fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true) {
-  match a < b as z with h returns Eq(Bool, c <= (if z { a } else { b }), true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, c <= if z { a } else { b }, true) { true => auto, false => auto }
 }
 
 fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true) {
-  match a < b as z with h returns Eq(Bool, a <= (if z { b } else { a }), true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, a <= if z { b } else { a }, true) { true => auto, false => auto }
 }
 
 fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true) {
-  match a < b as z with h returns Eq(Bool, b <= (if z { b } else { a }), true) { true => auto, false => auto }
+  match a < b as z returns Eq(Bool, b <= if z { b } else { a }, true) { true => auto, false => auto }
 }
 
 fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true) {
-  match a < 0 as z with neg returns Eq(Bool, 0 <= (if z { 0 - a } else { a }), true) { true => auto, false => auto }
+  match a < 0 as z returns Eq(Bool, 0 <= if z { -a } else { a }, true) { true => auto, false => auto }
 }
 
 // ----- Strings -----
@@ -124,7 +124,7 @@ fn std.push_i64(s: Str, n: i64) -> Str {
 
 // Appends a newline.
 fn std.push_newline(s: Str) -> Str {
-  Str.push(s, 10, refl(Bool, true), refl(Bool, true))
+  Str.push(s, '\n')
 }
 
 // Prints `s` and a newline, and frees `s`.

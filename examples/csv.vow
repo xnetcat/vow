@@ -1,0 +1,63 @@
+// Sums the amounts of a CSV text by category, and counts the lines that are not
+// `date,category,number`.
+import "std/map.vow";
+import "std/text.vow";
+
+type Total { total(count: i64, sum: i64) }
+
+type Totals : Own { totals(by_name: map.Map(Total), bad: i64) }
+
+proc add_line(t: Totals, ref line: Str) -> Totals {
+  let totals(by_name, bad) = t;
+  let fields = text.split(line, ",");
+  let category = text.nth(fields, 1, "");
+  let amount = text.nth(fields, 2, "");
+  text.drop_list(fields);
+  let parsed = text.parse_i64(amount);
+  Str.drop(amount);
+  let result = match parsed {
+    none => Totals.totals(by_name, bad + 1),
+    some(n) => {
+      let add = fn(t: Total) => Total.total(t.count + 1, t.sum + n);
+      Totals.totals(map.update(Total, by_name, category, Total.total(0, 0), add), bad)
+    },
+  };
+  Str.drop(category);
+  result
+}
+
+proc add_all(lines: text.List, t: Totals) -> Totals {
+  match lines {
+    nil => t,
+    cons(line, rest) => {
+      let t = add_line(t, line);
+      Str.drop(line);
+      add_all(rest, t)
+    },
+  }
+}
+
+fn average(t: Total) -> i64 { if t.count == 0 { 0 } else { i64.div(t.sum, t.count) } }
+
+proc main() -> i64 {
+  let csv = "date,category,amount\n2024-01-03,food,1250\n2024-01-04,rent,90000\n2024-01-09,food,830\n2024-01-11,travel,oops\n2024-01-20,food,2000\n";
+  let lines = text.lines(csv);
+  Str.drop(csv);
+  let rows = match lines {
+    nil => text.List.nil,
+    cons(header, rest) => {
+      Str.drop(header);
+      rest
+    },
+  };
+  let totals(by_name, bad) = add_all(rows, Totals.totals(map.new(Total), 0));
+  map.each(
+    Total, by_name, proc(ref name: Str, t: Total) => {
+      let line = std.push_i64(Str.concat(Str.clone(name), ": "), t.sum);
+      std.print_line(std.push_i64(Str.concat(line, ", average "), average(t)));
+    },
+  );
+  map.free(Total, by_name, fn(t: Total) => {});
+  std.print_line(std.push_i64("bad lines: ", bad));
+  0
+}

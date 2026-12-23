@@ -15,9 +15,8 @@ type Option(A: Type) {
 }
 
 fn Pair.swap(ghost A: Type, ghost B: Type, p: Pair(A, B)) -> Pair(B, A) {
-  match p {
-    mk(a, b) => Pair.mk(B, A, b, a),
-  }
+  let mk(a, b) = p;
+  Pair.mk(B, A, b, a)
 }
 
 fn Option.get_or(ghost A: Type, o: Option(A), d: A) -> A {
@@ -43,8 +42,7 @@ proc main() -> i64 {
   let p = Pair.mk(i64, Bool, 7, true);
   let q = Pair.swap(i64, Bool, p);
   let r = Pair.swap(Bool, i64, q);
-  let n: i64 = match r { mk(a, b) => if b { a } else { 0 } };
-  show(n);
+  show(if r.snd { r.fst } else { 0 });
   let nested = Option.some(Option(i64), Option.some(i64, 41));
   let inner = Option.get_or(Option(i64), nested, Option.none(i64));
   show(Option.get_or(i64, Option.map_inc(inner), 0));

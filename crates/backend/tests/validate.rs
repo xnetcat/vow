@@ -26,6 +26,7 @@ fn base() -> Program {
         main: FuncId(0),
         imports: vec![],
         exports: vec![],
+        data: vec![],
     }
 }
 

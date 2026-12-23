@@ -1,0 +1,64 @@
+// A turnstile as a state machine: a coin lets one person through, a kick breaks it.
+type State {
+  locked,
+  open(left: i64),
+  broken,
+}
+type Event { coin, push, kick }
+
+fn step(s: State, e: Event) -> State {
+  match s {
+    locked => match e {
+      coin => State.open(1),
+      push => State.locked,
+      kick => State.broken,
+    },
+    open(left) => match e {
+      coin => State.open(left + 1),
+      push => if left <= 1 { State.locked } else { State.open(left - 1) },
+      kick => State.broken,
+    },
+    broken => State.broken,
+  }
+}
+
+fn describe(s: State) -> Str {
+  match s {
+    locked => "locked",
+    open(left) => std.push_i64("open for ", left),
+    broken => "broken",
+  }
+}
+
+fn event(b: i64) -> Event {
+  match b {
+    'c' => Event.coin,
+    'p' => Event.push,
+    _ => Event.kick,
+  }
+}
+
+// Nothing leaves the broken state.
+fn stays_broken(e: Event) -> Eq(State, step(State.broken, e), State.broken) {
+  refl(State, State.broken)
+}
+
+proc run(ref events: Str) -> State {
+  loop (i: i64 = 0, s: State = State.locked, ghost lo: Eq(Bool, 0 <= i, true)) -> State {
+    if i < Str.len(events) {
+      let s = step(s, event(Str.byte(events, i)));
+      std.print_line(describe(s));
+      continue(i + 1, s)
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc main() -> i64 {
+  match run("pccppkc") {
+    locked => 0,
+    open(left) => 1,
+    broken => 2,
+  }
+}

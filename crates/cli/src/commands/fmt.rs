@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::Failure;
 use crate::files::write_file;
-use crate::fmt::{format, FormatError};
+use crate::fmt::{format_file, FormatError};
 use crate::{render, Source};
 
 /// Formats each file, or with `--check` only says which would change. Status 1 when a
@@ -29,7 +29,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
         let io = |e: std::io::Error| Failure::Io(format!("cannot read {file}: {e}"));
         let bytes = std::fs::read(path).map_err(io)?;
         let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?;
-        let out = match format(&text) {
+        let out = match format_file(file, &text) {
             Ok(out) => out,
             Err(FormatError::Syntax(diags)) => {
                 let sources = [Source { path: file.clone(), text }];

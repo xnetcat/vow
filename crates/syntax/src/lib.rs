@@ -3,20 +3,25 @@
 //! `docs/LANGUAGE.md` sections 2 to 4 and 9.1 to 9.3 are the specification.
 //!
 //! Pipeline for one file: [`lexer`] produces tokens, [`parser`] the imports and a surface
-//! tree per declaration with error recovery, then each declaration in source order is
-//! registered in [`Globals`], has its proc calls and loops hoisted ([`hoist`]) and is
-//! resolved ([`resolve`]).
+//! tree per declaration with error recovery, then each declaration in source order has the
+//! final arguments it leaves out filled in ([`implied`]), is registered in [`Globals`], has
+//! its proc calls and loops hoisted ([`hoist`]) and is resolved ([`resolve`]).
 
 mod ast;
 pub mod codes;
 mod depth;
+mod habits;
 mod hoist;
+mod implied;
 mod lexer;
 mod parser;
+mod patterns;
 mod resolve;
+mod similar;
 
 use std::collections::{HashMap, HashSet};
-use vow_core::builtins::{GlobalKind, BUILTINS, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use implied::Implied;
+use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::Span;
 use vow_core::{Decl, Diag};
 
@@ -33,6 +38,8 @@ pub use parser::{MAX_LEVEL, MAX_NESTING};
 pub struct Globals {
     /// Each global's kind and declaring file; `None` for the builtin table.
     map: HashMap<String, (GlobalKind, Option<u32>)>,
+    /// What calls of a global may leave out; those that are not here, nothing.
+    implied: HashMap<String, Implied>,
     /// First path segments that later files may not declare names under.
     reserved: Vec<String>,
 }
@@ -43,8 +50,11 @@ impl Globals {
             .iter()
             .map(|(n, k)| (n.to_string(), (*k, None)))
             .collect();
+        // `i64.div(a, b, nonzero)`.
+        let division = Implied { params: 3, facts: 1 };
         Globals {
             map,
+            implied: [I64_DIV, I64_REM].into_iter().map(|n| (n.to_string(), division)).collect(),
             reserved: Vec::new(),
         }
     }
@@ -89,6 +99,11 @@ impl Globals {
         }
     }
 
+    /// The names that the file of `vis` sees.
+    pub(crate) fn visible_names<'a>(&'a self, vis: Vis<'a>) -> impl Iterator<Item = &'a str> {
+        self.map.iter().filter(move |(_, (_, f))| f.is_none_or(|f| vis.sees(f))).map(|(n, _)| n.as_str())
+    }
+
     /// The kind of `name` if it is visible from the file of `vis`.
     pub(crate) fn visible_kind(&self, name: &str, vis: Vis) -> Option<GlobalKind> {
         match self.lookup(name, vis) {
@@ -104,6 +119,19 @@ impl Globals {
 
     pub(crate) fn insert(&mut self, name: String, kind: GlobalKind, file: u32) {
         self.map.insert(name, (kind, Some(file)));
+    }
+
+    /// What a call of `name` from the file of `vis` may leave out.
+    pub(crate) fn implied(&self, name: &str, vis: Vis) -> Implied {
+        let visible = self.visible_kind(name, vis).is_some();
+        self.implied.get(name).filter(|_| visible).copied().unwrap_or_default()
+    }
+
+    /// Records what calls of `name` may leave out, unless something is known already.
+    pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
+        if implied.facts > 0 {
+            self.implied.entry(name).or_insert(implied);
+        }
     }
 }
 
@@ -178,20 +206,83 @@ pub fn parse_file(
     src: &str,
     options: &ParseOptions,
 ) -> Result<Vec<Decl>, Vec<Diag>> {
+    parse_file_noting(globals, file, src, options, &mut Vec::new())
+}
+
+/// [`parse_file`], adding to `implied` where the text writes what it could leave out, final
+/// arguments `auto`, a final `Unit.unit`, an `else` that does nothing and the start of a ghost
+/// variable of a loop as `auto`: the spans whose removal does not change the program.
+pub fn parse_file_noting(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    implied: &mut Vec<Span>,
+) -> Result<Vec<Decl>, Vec<Diag>> {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
+    implied.extend(final_units(&tokens));
+    implied.extend(initial_autos(&tokens));
     let items = parser::parse(&tokens, &mut diags);
     let vis = Vis {
         file,
         visible: options.visible,
     };
-    let decls = resolve::resolve_items(globals, items, vis, options.allow_builtin, &mut diags);
+    let decls = resolve::resolve_items(globals, items, vis, options.allow_builtin, implied, &mut diags);
     if diags.is_empty() {
         Ok(decls)
     } else {
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
+}
+
+/// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for
+/// that: the text means the same without it.
+fn final_units(tokens: &[Token]) -> Vec<Span> {
+    use lexer::Tok;
+    let word = |i: usize, w: &str| matches!(tokens.get(i), Some(Token { tok: Tok::Ident(n), .. }) if n == w);
+    let at = |i: usize, t: Tok| tokens.get(i).is_some_and(|x| x.tok == t);
+    let mut out = Vec::new();
+    for i in 0..tokens.len() {
+        // The token after the `Unit.unit` that starts at `i + 1`, if one does.
+        let unit = word(i + 1, "Unit") && at(i + 2, Tok::Dot) && word(i + 3, "unit");
+        let end = if unit { i + 4 } else { i + 1 };
+        if !at(end, Tok::RBrace) || !(at(i, Tok::Semi) || at(i, Tok::LBrace)) {
+            continue;
+        }
+        if at(i, Tok::LBrace) && i > 0 && at(i - 1, Tok::Else) {
+            out.push(tokens[i - 1].span.to(tokens[end].span));
+        }
+        if unit {
+            out.push(tokens[i + 1].span.to(tokens[i + 3].span));
+        }
+    }
+    out
+}
+
+/// Where a ghost variable of a loop starts as `auto`: `= auto`.
+fn initial_autos(tokens: &[Token]) -> Vec<Span> {
+    use lexer::Tok;
+    let ghost = |assign: usize| {
+        // The start of the variable, on the way out of the brackets in its type.
+        let mut depth = 0usize;
+        for i in (0..assign).rev() {
+            match tokens[i].tok {
+                Tok::RParen | Tok::RBrace => depth += 1,
+                Tok::LParen | Tok::LBrace if depth > 0 => depth -= 1,
+                Tok::LParen | Tok::Comma if depth == 0 => return tokens[i + 1].tok == Tok::Ghost,
+                Tok::LBrace | Tok::Semi => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    let written = |i: &usize| {
+        let at = |n: usize| tokens.get(i + n).map(|t| &t.tok);
+        at(0) == Some(&Tok::Assign) && at(1) == Some(&Tok::Auto) && matches!(at(2), Some(Tok::Comma | Tok::RParen)) && ghost(*i)
+    };
+    (0..tokens.len()).filter(written).map(|i| tokens[i].span.to(tokens[i + 1].span)).collect()
 }
 
 /// Whether `src` declares something called `test.*`, from its tokens alone: which files

@@ -32,72 +32,49 @@ proc grep.matches(ref line: Str, ref wanted: Str, ignore_case: Bool) -> Bool {
   } else { text.contains(line, wanted) }
 }
 
-fn grep.differ(a: Bool, b: Bool) -> Bool { if a { if b { false } else { true } } else { b } }
+fn grep.differ(a: Bool, b: Bool) -> Bool { if a { !b } else { b } }
 
 type grep.Done { mk(found: i64, code: i64) }
 
 // Puts `name:` before a line, if names are wanted.
 proc grep.prefix(o: grep.Options, ref name: Str, number: i64) -> Str {
-  match o {
-    mk(ignore_case, inverted, numbered, counted, named) => {
-      let s = if named { Str.push(Str.clone(name), 58, refl(Bool, true), refl(Bool, true)) } else { "" };
-      if (if counted { false } else { numbered }) { Str.push(std.push_i64(s, number), 58, refl(Bool, true), refl(Bool, true)) } else { s }
-    }
-  }
+  let s = if o.named { Str.push(Str.clone(name), ':') } else { "" };
+  if o.numbered && !o.counted { Str.push(std.push_i64(s, number), ':') } else { s }
 }
 
 // Searches everything in `h`, and closes it.
 proc grep.search(h: io.Handle, o: grep.Options, ref wanted: Str, ref name: Str) -> grep.Done {
-  match o {
-    mk(ignore_case, inverted, numbered, counted, named) => {
-      let r = loop (r: io.Reader = io.reader(h), number: i64 = 1, found: i64 = 0) -> grep.Done {
-        match io.read_line(r) {
-          end(r) => { io.close_reader(r); break(grep.Done.mk(found, 0)) },
-          error(r, code) => { io.close_reader(r); break(grep.Done.mk(found, code)) },
-          line(r, s) => {
-            let good = grep.differ(grep.matches(s, wanted, ignore_case), inverted);
-            if (if good { if counted { false } else { true } } else { false }) {
-              let line = Str.concat(grep.prefix(o, name, number), s);
-              Str.drop(s);
-              std.print_line(line);
-              continue(r, number + 1, found + 1)
-            } else { Str.drop(s); continue(r, number + 1, if good { found + 1 } else { found }) }
-          },
-        }
-      };
-      match r {
-        mk(found, code) => if (if counted { code == 0 } else { false }) { std.print_line(std.push_i64(grep.prefix(o, name, 0), found)) } else { Unit.unit }
-      };
-      r
-    }
-  }
+  let r = loop (r: io.Reader = io.reader(h), number: i64 = 1, found: i64 = 0) -> grep.Done {
+    let line(r, s) = io.read_line(r) else {
+      end(r) => { io.close_reader(r); break(grep.Done.mk(found, 0)) }
+      error(r, code) => { io.close_reader(r); break(grep.Done.mk(found, code)) }
+    };
+    let good = grep.differ(grep.matches(s, wanted, o.ignore_case), o.inverted);
+    if good && !o.counted {
+      let line = Str.concat(grep.prefix(o, name, number), s);
+      Str.drop(s);
+      std.print_line(line);
+      continue(r, number + 1, found + 1)
+    } else { Str.drop(s); continue(r, number + 1, if good { found + 1 } else { found }) }
+  };
+  if o.counted && r.code == 0 { std.print_line(std.push_i64(grep.prefix(o, name, 0), r.found)) }
+  r
 }
 
 proc grep.complain(ref name: Str, code: i64) -> Unit {
-  let s = "grep: ";
-  let colon = ": ";
   let why = io.message(code);
-  let s = Str.concat(Str.concat(Str.concat(s, name), colon), why);
-  Str.drop(colon);
+  let s = Str.concat(Str.concat(Str.concat("grep: ", name), ": "), why);
   Str.drop(why);
   io.eprint_line(s)
 }
 
 proc grep.files(names: text.List, o: grep.Options, ref wanted: Str) -> i64 {
   loop (names: text.List = names, found: Bool = false, failed: Bool = false) -> i64 {
-    match names {
-      nil => break(if failed { 2 } else { if found { 0 } else { 1 } }),
-      cons(name, rest) => {
-        let r = match fs.open(name) { ok(h) => grep.search(h, o, wanted, name), error(code) => grep.Done.mk(0, code) };
-        match r {
-          mk(n, code) => {
-            if code == 0 { Unit.unit } else { grep.complain(name, code) };
-            Str.drop(name);
-            continue(rest, if found { true } else { 0 < n }, if failed { true } else { 0 < code })
-          }
-        }
-      }
-    }
+    let cons(name, rest) = names else { nil => break(if failed { 2 } else if found { 0 } else { 1 }) };
+    let r = match fs.open(name) { ok(h) => grep.search(h, o, wanted, name), error(code) => grep.Done.mk(0, code) };
+    if r.code != 0 { grep.complain(name, r.code) }
+    Str.drop(name);
+    continue(rest, found || 0 < r.found, failed || 0 < r.code)
   }
 }
 
@@ -107,38 +84,32 @@ type grep.Parsed : Own {
 }
 
 fn grep.set(o: grep.Options, letter: i64) -> option.Option(grep.Options) {
-  match o {
-    mk(i, v, n, c, h) => {
-      if letter == 105 { option.Option.some(grep.Options, grep.Options.mk(true, v, n, c, h)) } else {
-      if letter == 118 { option.Option.some(grep.Options, grep.Options.mk(i, true, n, c, h)) } else {
-      if letter == 110 { option.Option.some(grep.Options, grep.Options.mk(i, v, true, c, h)) } else {
-      if letter == 99 { option.Option.some(grep.Options, grep.Options.mk(i, v, n, true, h)) } else {
-        option.Option.none(grep.Options)
-      }}}}
-    }
+  let mk(i, v, n, c, h) = o;
+  match letter {
+    'i' => option.Option.some(grep.Options, grep.Options.mk(true, v, n, c, h)),
+    'v' => option.Option.some(grep.Options, grep.Options.mk(i, true, n, c, h)),
+    'n' => option.Option.some(grep.Options, grep.Options.mk(i, v, true, c, h)),
+    'c' => option.Option.some(grep.Options, grep.Options.mk(i, v, n, true, h)),
+    _ => option.Option.none(grep.Options),
   }
 }
 
 fn grep.with_names(o: grep.Options, named: Bool) -> grep.Options {
-  match o { mk(i, v, n, c, h) => grep.Options.mk(i, v, n, c, named) }
+  grep.Options.mk(o.ignore_case, o.inverted, o.numbered, o.counted, named)
 }
 
 // The options, up to the first argument that is not `-` and one letter.
 proc grep.parse(args: text.List) -> grep.Parsed {
   loop (args: text.List = args, o: grep.Options = grep.Options.mk(false, false, false, false, false)) -> grep.Parsed {
-    match args {
-      nil => break(grep.Parsed.bad(text.List.nil)),
-      cons(first, rest) => {
-        if (if text.byte_at(first, 0) == 45 { Str.len(first) == 2 } else { false }) {
-          match grep.set(o, text.byte_at(first, 1)) {
-            some(o) => { Str.drop(first); continue(rest, o) },
-            none => break(grep.Parsed.bad(text.List.cons(first, rest))),
-          }
-        } else {
-          let several = 1 < text.length(rest);
-          break(grep.Parsed.ok(grep.with_names(o, several), first, rest))
-        }
+    let cons(first, rest) = args else { nil => break(grep.Parsed.bad(text.List.nil)) };
+    if text.byte_at(first, 0) == '-' && Str.len(first) == 2 {
+      match grep.set(o, text.byte_at(first, 1)) {
+        some(o) => { Str.drop(first); continue(rest, o) },
+        none => break(grep.Parsed.bad(text.List.cons(first, rest))),
       }
+    } else {
+      let several = 1 < text.length(rest);
+      break(grep.Parsed.ok(grep.with_names(o, several), first, rest))
     }
   }
 }
@@ -150,30 +121,19 @@ proc grep.usage(args: text.List) -> i64 {
 }
 
 proc main() -> i64 {
-  match env.args() {
-    error(code) => 2,
-    ok(args) => match grep.parse(args) {
-      bad(args) => grep.usage(args),
-      ok(o, wanted, names) => {
-        let ignore_case = match o { mk(i, v, n, c, h) => i };
-        let wanted = if ignore_case { grep.lower(wanted) } else { wanted };
-        let status = match names {
-          nil => match io.stdin() {
-            error(code) => 2,
-            ok(h) => {
-              let name = "standard input";
-              let r = match grep.search(h, o, wanted, name) {
-                mk(found, code) => if code == 0 { if found == 0 { 1 } else { 0 } } else { grep.complain(name, code); 2 }
-              };
-              Str.drop(name);
-              r
-            },
-          },
-          cons(name, rest) => grep.files(text.List.cons(name, rest), o, wanted),
-        };
-        Str.drop(wanted);
-        status
+  let ok(args) = env.args() else { error(code) => 2 };
+  let ok(o, wanted, names) = grep.parse(args) else { bad(args) => grep.usage(args) };
+  let wanted = if o.ignore_case { grep.lower(wanted) } else { wanted };
+  let status = match names {
+    cons(name, rest) => grep.files(text.List.cons(name, rest), o, wanted),
+    nil => match io.stdin() {
+      error(code) => 2,
+      ok(h) => {
+        let r = grep.search(h, o, wanted, "standard input");
+        if r.code != 0 { grep.complain("standard input", r.code); 2 } else if r.found == 0 { 1 } else { 0 }
       }
     },
-  }
+  };
+  Str.drop(wanted);
+  status
 }

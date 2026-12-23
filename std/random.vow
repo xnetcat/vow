@@ -12,17 +12,16 @@ builtin proc random.fill_once(
 
 // Fills all of `b` with random bytes from the system.
 proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
-  ghost let whole = Bytes.len_nonneg(n, b);
   loop (
     b: Bytes(n) = b,
     at: i64 = 0,
-    ghost lo: Eq(Bool, 0 <= at, true) = refl(Bool, true),
-    ghost hi: Eq(Bool, at <= n, true) = whole,
+    ghost lo: Eq(Bool, 0 <= at, true),
+    ghost hi: Eq(Bool, at <= n, true),
   ) -> io.Filled(n) {
     if at == n { break(io.Filled.ok(n, b)) } else {
-      match random.fill_once(n, b, at, n - at, lo, auto, auto) {
-        ok(b, count, clo, chi) => if count == 0 { break(io.Filled.error(n, b, io.failed())) } else { continue(b, at + count, auto, auto) },
-        error(b, code) => if code == io.interrupted() { continue(b, at, lo, hi) } else { break(io.Filled.error(n, b, code)) },
+      match random.fill_once(n, b, at, n - at) {
+        ok(b, count) => if count == 0 { break(io.Filled.error(n, b, io.failed())) } else { continue(b, at + count) },
+        error(b, code) => if code == io.interrupted() { continue(b, at) } else { break(io.Filled.error(n, b, code)) },
       }
     }
   }
@@ -30,15 +29,15 @@ proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
 
 fn random.word(ref b: Bytes(8), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= 8, true)) -> i64
   decreases 8 - i {
-  if i < 8 with more {
-    i64.or(i64.shl(Bytes.get(8, b, i, lo, more), 8 * i), random.word(b, i + 1, auto, auto))
+  if i < 8 {
+    i64.or(i64.shl(Bytes.get(8, b, i), 8 * i), random.word(b, i + 1))
   } else { 0 }
 }
 
 // A random number from the system: a seed for `random.from`.
 proc random.seed() -> io.Value {
-  match random.fill(8, Bytes.new(8, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true))) {
-    ok(b) => { let x = random.word(b, 0, refl(Bool, true), refl(Bool, true)); Bytes.drop(8, b); io.Value.ok(x) },
+  match random.fill(8, Bytes.new(8, 0)) {
+    ok(b) => { let x = random.word(b, 0); Bytes.drop(8, b); io.Value.ok(x) },
     error(b, code) => { Bytes.drop(8, b); io.Value.error(code) }
   }
 }
@@ -55,14 +54,11 @@ fn random.from(seed: i64) -> random.Rng { random.Rng.mk(seed) }
 
 // Any `i64`, and the generator to go on with.
 fn random.next(rng: random.Rng) -> random.Next {
-  match rng {
-    mk(state) => {
-      let s = state - 7046029254386353131;
-      let a = i64.xor(s, i64.shr_u(s, 30)) * (0 - 4658895280553007687);
-      let b = i64.xor(a, i64.shr_u(a, 27)) * (0 - 7723592293110705685);
-      random.Next.mk(i64.xor(b, i64.shr_u(b, 31)), random.Rng.mk(s))
-    }
-  }
+  let mk(state) = rng;
+  let s = state - 7046029254386353131;
+  let a = i64.xor(s, i64.shr_u(s, 30)) * (0 - 4658895280553007687);
+  let b = i64.xor(a, i64.shr_u(a, 27)) * (0 - 7723592293110705685);
+  random.Next.mk(i64.xor(b, i64.shr_u(b, 31)), random.Rng.mk(s))
 }
 
 type random.Below(n: i64) {
@@ -72,12 +68,9 @@ type random.Below(n: i64) {
 // A number in `0 .. n - 1`. It is the remainder of a number of 63 bits: small numbers are
 // more likely than large ones by less than one part in 2^63 / n.
 fn random.below(n: i64, rng: random.Rng, ghost pos: Eq(Bool, 0 < n, true)) -> random.Below(n) {
-  match random.next(rng) {
-    mk(x, rng) => {
-      let r = i64.rem(i64.shr_u(x, 1), n, auto);
-      if 0 <= r with lo {
-        if r < n with hi { random.Below.mk(n, r, rng, lo, hi) } else { random.Below.mk(n, 0, rng, refl(Bool, true), pos) }
-      } else { random.Below.mk(n, 0, rng, refl(Bool, true), pos) }
-    }
-  }
+  let mk(x, rng) = random.next(rng);
+  let r = i64.rem(i64.shr_u(x, 1), n);
+  if 0 <= r {
+    if r < n { random.Below.mk(n, r, rng) } else { random.Below.mk(n, 0, rng) }
+  } else { random.Below.mk(n, 0, rng) }
 }

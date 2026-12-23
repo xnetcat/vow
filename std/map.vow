@@ -32,19 +32,19 @@ fn map.find(ghost V: Own, ref m: map.Map(V), ref key: Str) -> table.Place(Str, V
 }
 
 fn map.has(ghost V: Own, ref m: map.Map(V), ref key: Str) -> Bool {
-  match map.find(V, m, key) { absent => false, at(i, lo, khi, vhi, same) => true }
+  match map.find(V, m, key) { absent => false, at(i) => true }
 }
 
 // The value at `key`, or `other` when there is none.
 fn map.get(ghost V: Type, ref m: map.Map(V), ref key: Str, other: V) -> V {
-  match map.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) => vec.at(V, m.values, i, lo, vhi) }
+  match map.find(V, m, key) { absent => other, at(i) => vec.at(V, m.values, i) }
 }
 
 // What `f` makes of the value at `key`, or `other` when there is none.
 fn map.look(ghost V: Own, ghost A: Type, ref m: map.Map(V), ref key: Str, other: A, f: (ref value: V) -> A)
     -> A {
-  match map.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) =>
-    f(vec.at(V, m.values, i, lo, vhi)) }
+  match map.find(V, m, key) { absent => other, at(i) =>
+    f(vec.at(V, m.values, i)) }
 }
 
 fn map.set(ghost V: Type, m: map.Map(V), ref key: Str, value: V) -> map.Map(V) {

@@ -9,15 +9,15 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 
 | File | Shows |
 |---|---|
-| `div.vow` | checked division: the non-zero proof comes from `if b == 0 with h` |
-| `bounded.vow` | a bounded type with ghost proof fields, built with the standard library's order lemmas; `std.subst` at run time |
+| `div.vow` | checked division: the proof that the divisor is not zero comes from `if b == 0` |
+| `bounded.vow` | a bounded type with ghost proof fields, whose proofs the compiler finds; `std.subst` at run time |
 | `loop.vow` | a tail-recursive loop over 200 million iterations, and Collatz steps |
 | `light.vow` | a state machine over an enum, with a proof that three steps return to the start |
 | `nat.vow` | natural numbers with proofs by induction, next to runtime code on i64 |
 | `generic.vow` | polymorphic data and functions instantiated at closed types; `Unit` results |
 | `fib.vow` | procs, loops and proc call hoisting |
 | `search.vow` | insertion sort and binary search on an array, every index proved in bounds; loop invariants as ghost loop variables; a search result that carries `a[i] == key`, used to append `a[i]` to a string with no range check |
-| `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`) in its result type, used at the call site to divide without a zero check |
+| `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`, and `g` divides both) in its result type, used by its caller to divide without a zero check |
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
 | `floats.vow` | numbers read from text, their mean and deviation, a zero by Newton's method, and a table of `std/math.vow` functions |
@@ -27,6 +27,16 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `page.vow` | a page as a value (`std/html.vow`) written as HTML text; what is in a string cannot become markup |
+| `csv.vow` | the sums and averages of a CSV text by category, with bad lines counted |
+| `matrix.vow` | the product of two matrices in flat arrays: `r * w + c < h * w` for every index |
+| `wrap.vow` | wraps text to a width |
+| `queue.vow` | a priority queue as a binary heap in a vector |
+| `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
+| `word_index.vow` | every word of a text with the lines it stands on: a map from strings to vectors |
+| `dates.vow` | days between two dates and days of the week; bounds of a `match` on numbers |
+| `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |
+| `config.vow` | reads `key = value` lines: a `match` on strings, `let .. else` for errors, everything freed on every path |
+| `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |

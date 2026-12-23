@@ -7,18 +7,19 @@
 type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
 
 fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem((x * 1366) + 150889, 714025, refl(Bool, false)), auto, auto)
+  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
 }
 
 // Appends a letter a..d.
 proc letter(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
-  Str.push(s, 97 + i64.rem(i64.div(x, 7, refl(Bool, false)), 4, refl(Bool, false)), auto, auto)
+  Str.push(s, 97 + i64.rem(i64.div(x, 7), 4))
 }
 
 proc original(n: i64) -> Str {
-  loop (i: i64 = 0, x: i64 = 1, ghost lo: Eq(Bool, 0 <= x, true) = refl(Bool, true), ghost hi: Eq(Bool, x < 714025, true) = refl(Bool, true), s: Str = "") -> Str {
+  loop (i: i64 = 0, x: i64 = 1, s: Str = "", ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
     if i < n {
-      match next(x, lo, hi) { mk(y, ylo, yhi) => continue(i + 1, y, ylo, yhi, letter(s, y, ylo)) }
+      let mk(y, ylo, yhi) = next(x);
+      continue(i + 1, y, letter(s, y), ylo, yhi)
     } else {
       break(s)
     }
@@ -30,25 +31,19 @@ proc original(n: i64) -> Str {
 proc mutated(n: i64) -> Str {
   loop (
     i: i64 = 0,
-    x: i64 = 1, ghost x_lo: Eq(Bool, 0 <= x, true) = refl(Bool, true), ghost x_hi: Eq(Bool, x < 714025, true) = refl(Bool, true),
-    y: i64 = 2, ghost y_lo: Eq(Bool, 0 <= y, true) = refl(Bool, true), ghost y_hi: Eq(Bool, y < 714025, true) = refl(Bool, true),
-    s: Str = "",
+    x: i64 = 1, y: i64 = 2, s: Str = "",
+    ghost x_lo: Eq(Bool, 0 <= x, true), ghost x_hi: Eq(Bool, x < 714025, true), ghost y_lo: Eq(Bool, 0 <= y, true),
+    ghost y_hi: Eq(Bool, y < 714025, true),
   ) -> Str {
     if i < n {
-      match next(x, x_lo, x_hi) {
-        mk(x1, xl, xh) => match next(y, y_lo, y_hi) {
-          mk(y1, yl, yh) => {
-            let kind = i64.rem(y1, 20, refl(Bool, false));
-            let t = if kind == 0 { s } else {
-              if kind == 1 { letter(s, y1, yl) } else {
-                let one = letter(s, x1, xl);
-                if kind == 2 { letter(one, y1, yl) } else { one }
-              }
-            };
-            continue(i + 1, x1, xl, xh, y1, yl, yh, t)
-          },
-        },
-      }
+      let mk(x1, xl, xh) = next(x);
+      let mk(y1, yl, yh) = next(y);
+      let kind = i64.rem(y1, 20);
+      let t = if kind == 0 { s } else if kind == 1 { letter(s, y1) } else {
+        let one = letter(s, x1);
+        if kind == 2 { letter(one, y1) } else { one }
+      };
+      continue(i + 1, x1, y1, t, xl, xh, yl, yh)
     } else {
       break(s)
     }
@@ -61,12 +56,12 @@ type Line(m: i64) : Own { mk(cells: Array(i64, m), last: i64) }
 
 // Fills `cur`, the row of letter `c` (number `i`), from the row before it.
 proc fill(m: i64, ref b: Str, ref prev: Array(i64, m), cur: Array(i64, m), i: i64, c: i64, ghost fits: Eq(Bool, m <= Str.len(b), true)) -> Line(m) {
-  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), diag: i64 = i - 1, left: i64 = i, r: Array(i64, m) = cur) -> Line(m) {
-    if j < m with hi {
-      let up = Array.get(i64, m, prev, j, lo, hi);
-      let change = if Str.byte(b, j, lo, auto) == c { diag } else { diag + 1 };
+  loop (j: i64 = 0, diag: i64 = i - 1, left: i64 = i, r: Array(i64, m) = cur, ghost lo: Eq(Bool, 0 <= j, true)) -> Line(m) {
+    if j < m {
+      let up = Array.get(i64, m, prev, j);
+      let change = if Str.byte(b, j) == c { diag } else { diag + 1 };
       let v = min(change, min(up, left) + 1);
-      continue(j + 1, auto, up, v, Array.set(i64, m, r, j, v, lo, hi))
+      continue(j + 1, up, v, Array.set(i64, m, r, j, v))
     } else {
       break(Line.mk(m, r, left))
     }
@@ -74,24 +69,21 @@ proc fill(m: i64, ref b: Str, ref prev: Array(i64, m), cur: Array(i64, m), i: i6
 }
 
 proc first_row(m: i64, ghost nonneg: Eq(Bool, 0 <= m, true)) -> Array(i64, m) {
-  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), r: Array(i64, m) = Array.new(i64, m, 0, nonneg)) -> Array(i64, m) {
-    if j < m with hi { continue(j + 1, auto, Array.set(i64, m, r, j, j + 1, lo, hi)) } else { break(r) }
+  loop (j: i64 = 0, r: Array(i64, m) = Array.new(i64, m, 0), ghost lo: Eq(Bool, 0 <= j, true)) -> Array(i64, m) {
+    if j < m { continue(j + 1, Array.set(i64, m, r, j, j + 1)) } else { break(r) }
   }
 }
 
 proc distance(ref a: Str, ref b: Str) -> i64 {
   let m = Str.len(b);
   loop (
-    i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), last: i64 = m,
-    prev: Array(i64, m) = first_row(m, Str.len_nonneg(b)), cur: Array(i64, m) = Array.new(i64, m, 0, Str.len_nonneg(b)),
+    i: i64 = 0, last: i64 = m, prev: Array(i64, m) = first_row(m),
+    cur: Array(i64, m) = Array.new(i64, m, 0), ghost lo: Eq(Bool, 0 <= i, true),
   ) -> i64 {
-    if i < Str.len(a) with hi {
-      match fill(m, b, prev, cur, i + 1, Str.byte(a, i, lo, hi), auto) {
-        mk(row, d) => {
-          if i64.rem(i + 1, 2500, refl(Bool, false)) == 0 { io.print_i64(d) } else { Unit.unit };
-          continue(i + 1, auto, d, row, prev)
-        },
-      }
+    if i < Str.len(a) {
+      let mk(row, d) = fill(m, b, prev, cur, i + 1, Str.byte(a, i));
+      if i64.rem(i + 1, 2500) == 0 { io.print_i64(d) }
+      continue(i + 1, d, row, prev)
     } else {
       Array.drop(i64, m, prev);
       Array.drop(i64, m, cur);

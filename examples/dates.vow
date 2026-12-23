@@ -1,0 +1,63 @@
+// Days between two dates, and the day of the week, in the Gregorian calendar.
+type Date {
+  date(year: i64, month: i64, day: i64),
+}
+
+fn leap(y: i64) -> Bool { i64.rem(y, 4) == 0 && (i64.rem(y, 100) != 0 || i64.rem(y, 400) == 0) }
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+  match m {
+    2 => if leap(y) { 29 } else { 28 },
+    4 => 30,
+    6 => 30,
+    9 => 30,
+    11 => 30,
+    _ => 31,
+  }
+}
+
+// No month is shorter than 28 days or longer than 31.
+fn days_in_month_lo(y: i64, m: i64) -> Eq(Bool, 28 <= days_in_month(y, m), true) {
+  auto
+}
+fn days_in_month_hi(y: i64, m: i64) -> Eq(Bool, days_in_month(y, m) <= 31, true) { auto }
+
+// The number of days since 1970-01-01, by counting years that start in March.
+fn day_number(d: Date) -> i64 {
+  let y = if d.month <= 2 { d.year - 1 } else { d.year };
+  let era = i64.div(if 0 <= y { y } else { y - 399 }, 400);
+  let yoe = y - era * 400;
+  let mp = if 2 < d.month { d.month - 3 } else { d.month + 9 };
+  let doy = i64.div(153 * mp + 2, 5) + d.day - 1;
+  let doe = yoe * 365 + i64.div(yoe, 4) - i64.div(yoe, 100) + doy;
+  era * 146097 + doe - 719468
+}
+
+fn weekday(d: Date) -> Str {
+  let n = i64.rem(day_number(d) + 4, 7);
+  match if n < 0 { n + 7 } else { n } {
+    0 => "Sunday",
+    1 => "Monday",
+    2 => "Tuesday",
+    3 => "Wednesday",
+    4 => "Thursday",
+    5 => "Friday",
+    _ => "Saturday",
+  }
+}
+
+fn valid(d: Date) -> Bool {
+  1 <= d.month && d.month <= 12 && 1 <= d.day && d.day <= days_in_month(d.year, d.month)
+}
+
+proc main() -> i64 {
+  let a = Date.date(2024, 2, 29);
+  let b = Date.date(2026, 12, 23);
+  if !valid(a) || !valid(b) || valid(Date.date(2023, 2, 29)) {
+    io.print_str("calendar broken\n");
+  }
+  io.print_i64(day_number(b) - day_number(a));
+  std.print_line(weekday(a));
+  std.print_line(weekday(b));
+  0
+}

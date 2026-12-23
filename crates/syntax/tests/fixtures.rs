@@ -71,8 +71,7 @@ fn fib_fixture_hoists_in_order() {
         .expect("fib_slow");
     assert_eq!(
         slow,
-        "proc fib_slow(n: i64) -> i64 = (match (i64.lt n@0 2) | true => n@0 | false => \
-(let t0 = (fib_slow (i64.sub n@0 1)). (let t1 = (fib_slow (i64.sub n@1 2)). (i64.add t0@1 t1@0))))"
+        "proc fib_slow(n: i64) -> i64 = (match (i64.lt n@0 2) with _ | true => n@1 | false => (let t0 = (fib_slow (i64.sub n@1 1)). (let t1 = (fib_slow (i64.sub n@2 2)). (i64.add t0@1 t1@0))))"
     );
 }
 

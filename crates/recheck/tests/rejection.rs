@@ -919,7 +919,12 @@ fn auto_false_equation() {
 
 #[test]
 fn auto_goal_not_a_fact() {
-    direct("", func("f", vec![], eq(x("Bool"), x("Bool.true"), x("Bool.false")), kc::auto()), "E2630", Kernel::Rejects);
+    direct("", func("f", vec![], eq(x("Unit"), x("Unit.unit"), x("Unit.unit")), kc::auto()), "E2630", Kernel::Rejects);
+}
+
+#[test]
+fn auto_on_a_false_closed_goal() {
+    direct("", func("f", vec![], eq(x("Bool"), x("Bool.true"), x("Bool.false")), kc::auto()), "E2631", Kernel::Rejects);
 }
 
 #[test]

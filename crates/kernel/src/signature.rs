@@ -1,0 +1,147 @@
+//! What a diagnostic about a call says of the function: its parameters as declared. A call
+//! with an argument too few or too many otherwise shows as a type that does not fit, far from
+//! what has to change.
+
+use vow_core::builtins::UNIT_UNIT;
+use vow_core::{Decl, Diag, Param, Span, Term};
+
+use crate::check::Checker;
+use crate::codes::*;
+use crate::pretty::{mult_prefix, render_in};
+use crate::term_util::spine;
+
+/// The longest signature that a note shows in full.
+const SHOWN: usize = 400;
+
+pub(crate) struct Signature {
+    name: String,
+    /// Each parameter as it is declared, such as `ref a: Array(T, n)`.
+    params: Vec<String>,
+    ret: Option<String>,
+}
+
+impl Signature {
+    fn text(&self) -> String {
+        let params = self.params.join(", ");
+        let ret = self.ret.as_ref().map_or_else(String::new, |r| format!(" -> {r}"));
+        let all = format!("{}({params}){ret}", self.name);
+        if all.len() <= SHOWN { all } else { self.name.clone() }
+    }
+}
+
+/// Whether `t` is the value of a block without a final expression or of an `else` that is left
+/// out: the parser puts it at an empty place.
+pub(crate) fn is_no_value(t: &Term) -> bool {
+    matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
+}
+
+/// What to write instead of an operator on `i64` when an operand has the type `actual`.
+fn operand_hint(head: &Term, actual: &str) -> Option<&'static str> {
+    let Term::Global { name, .. } = head else { return None };
+    match actual {
+        _ if !name.starts_with("i64.") => None,
+        "Str" => Some("hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `Str.eq(a, b)` compares them, and `std.push_i64(s, n)` appends a number"),
+        "f64" => Some("hint: the operators on `f64` end with a dot, such as `+.` and `<.`; `f64.from_i64(n)` converts a number"),
+        _ => None,
+    }
+}
+
+impl Checker<'_> {
+    /// How the function `head` is declared: a function, a constructor or a type. `None` for
+    /// what has no declaration with parameters, and for the operators.
+    fn signature(&self, head: &Term) -> Option<Signature> {
+        let Term::Global { name, .. } = head else { return None };
+        let (params, ret): (Vec<&Param>, _) = match self.ev.g.get(name)?.decl.as_deref()? {
+            Decl::Fn(f) => (f.params.iter().collect(), Some(&f.ret)),
+            Decl::Extern(e) => (e.params.iter().collect(), Some(&e.ret)),
+            Decl::TypeConst(t) => (t.params.iter().collect(), None),
+            Decl::Data(d) if d.name == *name => (d.params.iter().collect(), None),
+            Decl::Data(d) => {
+                let c = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).is_some_and(|n| n[1..] == *c.name))?;
+                (d.params.iter().chain(&c.fields).collect(), None)
+            }
+            Decl::Axiom(_) => return None,
+        };
+        let operator = params.len() <= 2 && (name.starts_with("i64.") || name.starts_with("f64."));
+        if params.is_empty() || operator {
+            return None;
+        }
+        let mut scope = Vec::new();
+        let params = params.into_iter().map(|p| {
+            let text = format!("{}{}: {}", mult_prefix(p.mult), p.name, render_in(&p.ty, &mut scope));
+            scope.push(p.name.to_string());
+            text
+        });
+        let params = params.collect();
+        Some(Signature { name: name.to_string(), params, ret: ret.map(|r| render_in(r, &mut scope)) })
+    }
+
+    /// Adds to the last diagnostic, a type that does not fit at `at`, which parameter of
+    /// `head` the argument number `i` is for.
+    pub(crate) fn note_parameter(&mut self, head: &Term, i: usize, at: Span) {
+        if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
+            return;
+        }
+        let note = match self.signature(head) {
+            Some(s) => {
+                let Some(p) = s.params.get(i) else { return };
+                format!("argument {} is for the parameter `{p}` of `{}`", i + 1, s.text())
+            }
+            None => {
+                let actual = self.diags.last().and_then(|d| d.notes.iter().find_map(|n| n.strip_prefix("actual: ")));
+                let Some(hint) = actual.and_then(|a| operand_hint(head, a)) else { return };
+                hint.to_string()
+            }
+        };
+        self.note_last(note);
+    }
+
+    /// Adds to the last diagnostic, a function where a value of another type is expected,
+    /// which arguments `t` lacks.
+    pub(crate) fn note_missing(&mut self, t: &Term) {
+        let (head, args) = spine(t);
+        let Some(s) = self.signature(head) else { return };
+        let Some(next) = s.params.get(args.len()) else { return };
+        let given = match args.len() {
+            0 => "no arguments".to_string(),
+            1 => "1 argument".to_string(),
+            n => format!("{n} arguments"),
+        };
+        let note = format!("this is a function: it has {given} and needs {}, next `{next}`, of `{}`", s.params.len(), s.text());
+        self.note_last(note);
+    }
+
+    /// The error for the argument at `at`, one of the `given` that `head` is applied to, which
+    /// is more than it takes.
+    pub(crate) fn too_many(&self, head: &Term, given: usize, at: Span) -> Option<Diag> {
+        if let Some(d) = self.type_as_function(head, given, at) {
+            return Some(d);
+        }
+        let s = self.signature(head).filter(|s| s.params.len() < given)?;
+        let message = format!("too many arguments for `{}`: expected {}, found {given}", s.name, s.params.len());
+        Some(Diag::new(E_NOT_FUNCTION, at, message).note(format!("it is declared `{}`", s.text())))
+    }
+
+    /// The error for a type that is used like one of its constructors.
+    fn type_as_function(&self, head: &Term, given: usize, at: Span) -> Option<Diag> {
+        let Term::Global { name, .. } = head else { return None };
+        let decl = self.ev.g.get(name)?.decl.clone()?;
+        let Decl::Data(d) = &*decl else { return None };
+        if d.name != *name || given <= d.params.len() {
+            return None;
+        }
+        let ctors = d.ctors.iter().map(|c| {
+            let ctor = Term::Global { name: format!("{name}.{}", c.name).into(), span: at };
+            self.signature(&ctor).map_or_else(|| format!("`{name}.{}`", c.name), |s| format!("`{}`", s.text()))
+        });
+        let ctors: Vec<String> = ctors.take(4).collect();
+        let message = format!("`{name}` is a type, not a function: expected {} arguments, found {given}", d.params.len());
+        Some(Diag::new(E_NOT_FUNCTION, at, message).note(format!("hint: a constructor makes a value of it: {}", ctors.join(", "))))
+    }
+
+    pub(crate) fn note_last(&mut self, note: String) {
+        if let Some(d) = self.diags.last_mut() {
+            d.notes.push(note);
+        }
+    }
+}

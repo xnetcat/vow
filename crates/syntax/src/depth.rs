@@ -55,8 +55,8 @@ pub fn bound(e: &Expr) -> u64 {
             depth
         }
         ExprKind::Binary { operands, .. } => {
-            // The i-th operand sits under at most `2 * (n - i)` nodes.
-            let n = operands.len() as u64;
+            // The i-th operand sits under at most `2 * (n - i)` nodes, and `a != b` under one more.
+            let n = operands.len() as u64 + 1;
             operands
                 .iter()
                 .enumerate()
@@ -64,6 +64,13 @@ pub fn bound(e: &Expr) -> u64 {
                 .max()
                 .unwrap_or(1)
         }
+        // `a && b && c` is `match a { true => match b { .. }, .. }`: the i-th operand sits
+        // under `i + 1` matches (the last under one less). The kernel fills in the types.
+        ExprKind::Logic { operands, .. } => {
+            operands.iter().enumerate().map(|(i, o)| bound(o).saturating_add(i as u64 + 1)).max().unwrap_or(1)
+        }
+        ExprKind::Not { operand, .. } => bound(operand).saturating_add(1),
+        ExprKind::Rename { body, .. } => bound(body),
         // `-a` is `App(App(i64.sub, 0), a)`.
         ExprKind::Neg { operand, .. } => bound(operand).saturating_add(2),
         ExprKind::Pi { dom, cod, .. } => bound(dom).max(bound(cod)).saturating_add(1),

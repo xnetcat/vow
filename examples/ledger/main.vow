@@ -10,14 +10,11 @@ import "lib/account.vow";
 
 proc main() -> i64 {
   let a0 = Account.empty();
-  let a1 = Outcome.report(Account.deposit(a0, 12050, refl(Bool, true), refl(Bool, true)));
-  let a2 = Outcome.report(Account.withdraw(a1, 2005, refl(Bool, true)));
-  let a3 = Outcome.report(Account.withdraw(a2, 99999, refl(Bool, true)));
-  let a4 = Outcome.report(Account.deposit(a3, 1000000000000, refl(Bool, true), refl(Bool, true)));
-  let a5 = Outcome.report(Account.withdraw(a4, 10045, refl(Bool, true)));
-  let s = Money.append("", -705);
-  let line = Str.push(s, 10, refl(Bool, true), refl(Bool, true));
-  io.print_str(line);
-  Str.drop(line);
+  let a1 = Outcome.report(Account.deposit(a0, 12050));
+  let a2 = Outcome.report(Account.withdraw(a1, 2005));
+  let a3 = Outcome.report(Account.withdraw(a2, 99999));
+  let a4 = Outcome.report(Account.deposit(a3, 1000000000000));
+  let a5 = Outcome.report(Account.withdraw(a4, 10045));
+  std.print_line(Money.append("", -705));
   Account.cents(a5)
 }

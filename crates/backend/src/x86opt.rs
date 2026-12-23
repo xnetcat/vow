@@ -79,7 +79,7 @@ use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86rt::{self, Labels};
 use crate::{BackendError, Options};
-use vow_ir::{Program, INITIAL_MEMORY};
+use vow_ir::Program;
 
 const CC_AE: u8 = 0x3;
 const CC_B: u8 = 0x2;
@@ -1647,14 +1647,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
     };
-    let (on_fault, end_of_handler) = (asm.label(), asm.label());
+    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
     let segment = x86rt::segment(&uses, uses.memory);
     let origin = x86::code_address(segment.is_some());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler);
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134);
+        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
@@ -1698,6 +1699,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         }
     }
     // Functions no longer called have no code; nothing refers to them either.
+    x86::emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
     Ok(x86::elf_with_bss(&code, segment))
 }
@@ -2035,9 +2037,9 @@ fn emit_reserve(asm: &mut Asm) {
 }
 
 /// Reserves and commits the initial memory and fills in the state.
-fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
+fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
-    let initial = INITIAL_MEMORY as i32;
+    let initial = initial as i32;
     mov_r_imm(asm, RBX, x86::RESERVE as i64, false);
     asm.bind(attempt);
     emit_reserve(asm);
@@ -2068,7 +2070,7 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
     mov_r_imm(asm, RAX, 28, false); // madvise
     asm.bytes(&[0x0F, 0x05]); // syscall
     mov_r_imm(asm, RDI, i64::from(HEAP), false);
-    mov_r_imm(asm, RSI, INITIAL_MEMORY, false);
+    mov_r_imm(asm, RSI, i64::from(initial), false);
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
     mov_r_imm(asm, RAX, 10, false); // mprotect
     asm.bytes(&[0x0F, 0x05]); // syscall

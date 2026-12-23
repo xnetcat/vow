@@ -4,23 +4,23 @@
 // heap never holds more than 4 * settled + 1: that is the proof that a push fits.
 // Prints four distances, the largest distance and a checksum of all of them.
 
-fn next(x: i64) -> i64 { i64.rem((x * 1366) + 150889, 714025, refl(Bool, false)) }
+fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
 
 // A heap entry: a distance and a cell number with its bounds.
 type Entry { mk(d: i64, v: i64, ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 2250000, true)) }
 
-fn Entry.d(e: Entry) -> i64 { match e { mk(d, v, lo, hi) => d } }
+fn Entry.d(e: Entry) -> i64 { let mk(d, v) = e; d }
 
 proc costs() -> Bytes(2250000) {
   loop (
-    i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true),
-    x: i64 = 3, ghost x_lo: Eq(Bool, 0 <= x, true) = refl(Bool, true), ghost x_hi: Eq(Bool, x < 714025, true) = refl(Bool, true),
-    a: Bytes(2250000) = Bytes.new(2250000, 0, auto, auto, auto),
+    i: i64 = 0, x: i64 = 3,
+    a: Bytes(2250000) = Bytes.new(2250000, 0), ghost lo: Eq(Bool, 0 <= i, true), ghost x_lo: Eq(Bool, 0 <= x, true),
+    ghost x_hi: Eq(Bool, x < 714025, true),
   ) -> Bytes(2250000) {
-    if i < 2250000 with hi {
+    if i < 2250000 {
       let y = next(x);
-      let c = 1 + i64.rem(i64.div(y, 11, refl(Bool, false)), 9, refl(Bool, false));
-      continue(i + 1, auto, y, auto, auto, Bytes.set(2250000, a, i, c, lo, hi, auto, auto))
+      let c = 1 + i64.rem(i64.div(y, 11), 9);
+      continue(i + 1, y, Bytes.set(2250000, a, i, c))
     } else {
       break(a)
     }
@@ -29,52 +29,48 @@ proc costs() -> Bytes(2250000) {
 
 // Puts `e` into the heap of `n` entries.
 proc push(h: Array(Entry, 9000001), n: i64, e: Entry, ghost lo: Eq(Bool, 0 <= n, true), ghost hi: Eq(Bool, n < 9000001, true)) -> Array(Entry, 9000001) {
-  loop (i: i64 = n, ghost i_lo: Eq(Bool, 0 <= i, true) = lo, ghost i_hi: Eq(Bool, i < 9000001, true) = hi, a: Array(Entry, 9000001) = h) -> Array(Entry, 9000001) {
-    if 0 < i with pos {
-      let up = i64.div(i - 1, 2, refl(Bool, false));
-      let p = Array.get(Entry, 9000001, a, up, auto, auto);
+  loop (i: i64 = n, a: Array(Entry, 9000001) = h, ghost i_lo: Eq(Bool, 0 <= i, true), ghost i_hi: Eq(Bool, i < 9000001, true)) -> Array(Entry, 9000001) {
+    if 0 < i {
+      let up = i64.div(i - 1, 2);
+      let p = Array.get(Entry, 9000001, a, up);
       if Entry.d(e) < Entry.d(p) {
-        continue(up, auto, auto, Array.set(Entry, 9000001, a, i, p, i_lo, i_hi))
+        continue(up, Array.set(Entry, 9000001, a, i, p))
       } else {
-        break(Array.set(Entry, 9000001, a, i, e, i_lo, i_hi))
+        break(Array.set(Entry, 9000001, a, i, e))
       }
     } else {
-      break(Array.set(Entry, 9000001, a, i, e, i_lo, i_hi))
+      break(Array.set(Entry, 9000001, a, i, e))
     }
   }
 }
 
 // Removes the first entry; `n` is the number of entries left, so the last one is at `n`.
 proc pop(h: Array(Entry, 9000001), n: i64, ghost lo: Eq(Bool, 0 <= n, true), ghost hi: Eq(Bool, n < 9000001, true)) -> Array(Entry, 9000001) {
-  let e = Array.get(Entry, 9000001, h, n, lo, hi);
-  loop (i: i64 = 0, ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), ghost i_hi: Eq(Bool, i <= n, true) = lo, a: Array(Entry, 9000001) = h) -> Array(Entry, 9000001) {
+  let e = Array.get(Entry, 9000001, h, n);
+  loop (i: i64 = 0, a: Array(Entry, 9000001) = h, ghost i_lo: Eq(Bool, 0 <= i, true), ghost i_hi: Eq(Bool, i <= n, true)) -> Array(Entry, 9000001) {
     let l = i + i + 1;
-    if l < n with l_hi {
-      let el = Array.get(Entry, 9000001, a, l, auto, auto);
-      if l + 1 < n with r_hi {
-        let er = Array.get(Entry, 9000001, a, l + 1, auto, auto);
+    if l < n {
+      let el = Array.get(Entry, 9000001, a, l);
+      if l + 1 < n {
+        let er = Array.get(Entry, 9000001, a, l + 1);
         if Entry.d(er) < Entry.d(el) {
           if Entry.d(er) < Entry.d(e) {
-            continue(l + 1, auto, auto, Array.set(Entry, 9000001, a, i, er, i_lo, auto))
+            continue(l + 1, Array.set(Entry, 9000001, a, i, er))
           } else {
-            break(Array.set(Entry, 9000001, a, i, e, i_lo, auto))
+            break(Array.set(Entry, 9000001, a, i, e))
           }
+        } else if Entry.d(el) < Entry.d(e) {
+          continue(l, Array.set(Entry, 9000001, a, i, el))
         } else {
-          if Entry.d(el) < Entry.d(e) {
-            continue(l, auto, auto, Array.set(Entry, 9000001, a, i, el, i_lo, auto))
-          } else {
-            break(Array.set(Entry, 9000001, a, i, e, i_lo, auto))
-          }
+          break(Array.set(Entry, 9000001, a, i, e))
         }
+      } else if Entry.d(el) < Entry.d(e) {
+        continue(l, Array.set(Entry, 9000001, a, i, el))
       } else {
-        if Entry.d(el) < Entry.d(e) {
-          continue(l, auto, auto, Array.set(Entry, 9000001, a, i, el, i_lo, auto))
-        } else {
-          break(Array.set(Entry, 9000001, a, i, e, i_lo, auto))
-        }
+        break(Array.set(Entry, 9000001, a, i, e))
       }
     } else {
-      break(Array.set(Entry, 9000001, a, i, e, i_lo, auto))
+      break(Array.set(Entry, 9000001, a, i, e))
     }
   }
 }
@@ -90,63 +86,55 @@ proc relax(
   ghost max: i64, ghost next: i64, ref cost: Bytes(2250000), w: Work(max), d: i64, v: i64,
   ghost m_lt: Eq(Bool, max < next, true), ghost m_hi: Eq(Bool, next <= 9000001, true), ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 2250000, true),
 ) -> Work(next) {
-  match w {
-    mk(dist, heap, n, n_lo, n_hi) => {
-      let e = d + Bytes.get(2250000, cost, v, lo, hi);
-      if e < Array.get(i64, 2250000, dist, v, lo, hi) {
-        Work.mk(next, Array.set(i64, 2250000, dist, v, e, lo, hi), push(heap, n, Entry.mk(e, v, lo, hi), n_lo, auto), n + 1, auto, auto)
-      } else {
-        Work.mk(next, dist, heap, n, n_lo, auto)
-      }
-    },
+  let mk(dist, heap, n) = w;
+  let e = d + Bytes.get(2250000, cost, v);
+  if e < Array.get(i64, 2250000, dist, v) {
+    Work.mk(next, Array.set(i64, 2250000, dist, v, e), push(heap, n, Entry.mk(e, v)), n + 1)
+  } else {
+    Work.mk(next, dist, heap, n)
   }
 }
 
 // No way there: only the bound moves.
 proc skip(ghost max: i64, ghost next: i64, w: Work(max), ghost m_lt: Eq(Bool, max < next, true), ghost m_hi: Eq(Bool, next <= 9000001, true)) -> Work(next) {
-  match w { mk(dist, heap, n, n_lo, n_hi) => Work.mk(next, dist, heap, n, n_lo, auto) }
+  let mk(dist, heap, n) = w;
+  Work.mk(next, dist, heap, n)
 }
 
 // The distances of all cells from cell 0.
 proc search(ref cost: Bytes(2250000)) -> Array(i64, 2250000) {
   loop (
-    settled: i64 = 0, ghost s_lo: Eq(Bool, 0 <= settled, true) = refl(Bool, true),
-    w: Work((4 * settled) + 1) = Work.mk(
+    settled: i64 = 0, w: Work(4 * settled + 1) = Work.mk(
       1,
-      Array.set(i64, 2250000, Array.new(i64, 2250000, 1000000000, refl(Bool, true)), 0, 0, refl(Bool, true), refl(Bool, true)),
-      Array.new(Entry, 9000001, Entry.mk(0, 0, refl(Bool, true), refl(Bool, true)), refl(Bool, true)),
-      1, refl(Bool, true), refl(Bool, true),
+      Array.set(i64, 2250000, Array.new(i64, 2250000, 1000000000), 0, 0),
+      Array.new(Entry, 9000001, Entry.mk(0, 0)),
+      1,
     ),
+    ghost s_lo: Eq(Bool, 0 <= settled, true),
   ) -> Array(i64, 2250000) {
-    match w {
-      mk(dist, heap, n, n_lo, n_hi) => {
-        if settled < 2250000 with more {
-          if 0 < n with some {
-            match Array.get(Entry, 9000001, heap, 0, refl(Bool, true), refl(Bool, true)) {
-              mk(d, v, lo, hi) => {
-                let rest = pop(heap, n - 1, auto, auto);
-                if Array.get(i64, 2250000, dist, v, lo, hi) < d {
-                  continue(settled, s_lo, Work.mk((4 * settled) + 1, dist, rest, n - 1, auto, auto))
-                } else {
-                  let x = i64.rem(v, 1500, refl(Bool, false));
-                  let w0: Work((4 * settled) + 1) = Work.mk((4 * settled) + 1, dist, rest, n - 1, auto, auto);
-                  let w1: Work((4 * settled) + 2) = if 0 < x with a { relax((4 * settled) + 1, (4 * settled) + 2, cost, w0, d, v - 1, auto, auto, auto, auto) } else { skip((4 * settled) + 1, (4 * settled) + 2, w0, auto, auto) };
-                  let w2: Work((4 * settled) + 3) = if x < 1499 with a { relax((4 * settled) + 2, (4 * settled) + 3, cost, w1, d, v + 1, auto, auto, auto, auto) } else { skip((4 * settled) + 2, (4 * settled) + 3, w1, auto, auto) };
-                  let w3: Work((4 * settled) + 4) = if 1500 <= v with a { relax((4 * settled) + 3, (4 * settled) + 4, cost, w2, d, v - 1500, auto, auto, auto, auto) } else { skip((4 * settled) + 3, (4 * settled) + 4, w2, auto, auto) };
-                  let w4: Work((4 * (settled + 1)) + 1) = if v < 2248500 with a { relax((4 * settled) + 4, (4 * (settled + 1)) + 1, cost, w3, d, v + 1500, auto, auto, auto, auto) } else { skip((4 * settled) + 4, (4 * (settled + 1)) + 1, w3, auto, auto) };
-                  continue(settled + 1, auto, w4)
-                }
-              },
-            }
-          } else {
-            Array.drop(Entry, 9000001, heap);
-            break(dist)
-          }
+    let mk(dist, heap, n) = w;
+    if settled < 2250000 {
+      if 0 < n {
+        let mk(d, v) = Array.get(Entry, 9000001, heap, 0);
+        let rest = pop(heap, n - 1);
+        if Array.get(i64, 2250000, dist, v) < d {
+          continue(settled, Work.mk(4 * settled + 1, dist, rest, n - 1), s_lo)
         } else {
-          Array.drop(Entry, 9000001, heap);
-          break(dist)
+          let x = i64.rem(v, 1500);
+          let w0: Work(4 * settled + 1) = Work.mk(4 * settled + 1, dist, rest, n - 1);
+          let w1: Work(4 * settled + 2) = if 0 < x { relax(4 * settled + 1, 4 * settled + 2, cost, w0, d, v - 1) } else { skip(4 * settled + 1, 4 * settled + 2, w0) };
+          let w2: Work(4 * settled + 3) = if x < 1499 { relax(4 * settled + 2, 4 * settled + 3, cost, w1, d, v + 1) } else { skip(4 * settled + 2, 4 * settled + 3, w1) };
+          let w3: Work(4 * settled + 4) = if 1500 <= v { relax(4 * settled + 3, 4 * settled + 4, cost, w2, d, v - 1500) } else { skip(4 * settled + 3, 4 * settled + 4, w2) };
+          let w4: Work(4 * (settled + 1) + 1) = if v < 2248500 { relax(4 * settled + 4, 4 * (settled + 1) + 1, cost, w3, d, v + 1500) } else { skip(4 * settled + 4, 4 * (settled + 1) + 1, w3) };
+          continue(settled + 1, w4)
         }
-      },
+      } else {
+        Array.drop(Entry, 9000001, heap);
+        break(dist)
+      }
+    } else {
+      Array.drop(Entry, 9000001, heap);
+      break(dist)
     }
   }
 }
@@ -155,20 +143,20 @@ proc main() -> i64 {
   let cost = costs();
   let dist = search(cost);
   Bytes.drop(2250000, cost);
-  io.print_i64(Array.get(i64, 2250000, dist, 1499, refl(Bool, true), refl(Bool, true)));
-  io.print_i64(Array.get(i64, 2250000, dist, 1125750, refl(Bool, true), refl(Bool, true)));
-  io.print_i64(Array.get(i64, 2250000, dist, 2248500, refl(Bool, true), refl(Bool, true)));
-  io.print_i64(Array.get(i64, 2250000, dist, 2249999, refl(Bool, true), refl(Bool, true)));
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), max: i64 = 0, h: i64 = 7) -> Unit {
-    if i < 2250000 with hi {
-      let d = Array.get(i64, 2250000, dist, i, lo, hi);
-      continue(i + 1, auto, if max < d { d } else { max }, i64.rem((h * 31) + d, 1000003, refl(Bool, false)))
+  io.print_i64(Array.get(i64, 2250000, dist, 1499));
+  io.print_i64(Array.get(i64, 2250000, dist, 1125750));
+  io.print_i64(Array.get(i64, 2250000, dist, 2248500));
+  io.print_i64(Array.get(i64, 2250000, dist, 2249999));
+  loop (i: i64 = 0, max: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < 2250000 {
+      let d = Array.get(i64, 2250000, dist, i);
+      continue(i + 1, if max < d { d } else { max }, i64.rem(h * 31 + d, 1000003))
     } else {
       io.print_i64(max);
       io.print_i64(h);
       break(Unit.unit)
     }
-  };
+  }
   Array.drop(i64, 2250000, dist);
   0
 }

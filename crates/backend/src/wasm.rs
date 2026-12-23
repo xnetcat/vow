@@ -33,8 +33,8 @@
 //!
 //! # Memory
 //!
-//! A program that uses any memory operation gets one memory, of `INITIAL_MEMORY` bytes
-//! (one page) initially and at most `MAX_WASM_MEMORY` (65,535 pages), and a mutable `i64`
+//! A program that uses any memory operation or has data gets one memory, of `INITIAL_MEMORY` bytes
+//! (one page, or as many as its data needs) initially and at most `MAX_WASM_MEMORY` (65,535 pages), and a mutable `i64`
 //! global (global 0) holding the program-visible size in bytes, which `MemSize` reads.
 //! `MemGrow(n)` (the helper) grows the global by exactly `n` and the Wasm memory by the
 //! whole pages that needs; Wasm pages start zeroed and bytes past the logical size are
@@ -72,7 +72,7 @@ use crate::limits::MAX_WASM_MEMORY;
 use crate::resources::Resources;
 use crate::BackendError;
 use std::collections::HashMap;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, MAX_SYS_ARGS};
 
 /// The size of a Wasm page.
 const PAGE: i64 = 65536;
@@ -457,7 +457,7 @@ pub(crate) fn assemble(
         let mut sec = Vec::new();
         uleb(&mut sec, 1);
         sec.push(0x01);
-        uleb(&mut sec, (INITIAL_MEMORY / PAGE) as u64);
+        uleb(&mut sec, (program.initial_memory() / PAGE) as u64);
         uleb(&mut sec, (MAX_WASM_MEMORY / PAGE) as u64);
         section(&mut module, 5, &sec);
     }
@@ -480,7 +480,7 @@ pub(crate) fn assemble(
         };
         if uses.memory {
             // Global 0: the logical size, a mutable i64.
-            global(op::I64, INITIAL_MEMORY);
+            global(op::I64, program.initial_memory());
         }
         globals.iter().for_each(|ty| global(*ty, 0));
         section(&mut module, 6, &sec);
@@ -510,6 +510,20 @@ pub(crate) fn assemble(
         sec.extend_from_slice(body);
     }
     section(&mut module, 10, &sec);
+
+    if !program.data.is_empty() {
+        // Active segments of memory 0: a constant `i32` address and the bytes.
+        let mut sec = Vec::new();
+        uleb(&mut sec, program.data.len() as u64);
+        for (at, bytes) in &program.data {
+            sec.extend_from_slice(&[0x00, op::I32_CONST]);
+            sleb(&mut sec, *at);
+            sec.push(op::END);
+            uleb(&mut sec, bytes.len() as u64);
+            sec.extend_from_slice(bytes);
+        }
+        section(&mut module, 11, &sec);
+    }
 
     Ok(module)
 }

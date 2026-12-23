@@ -1,0 +1,131 @@
+//! What the diagnostics say to change: constructs of other languages, names that do not
+//! exist, and calls with an argument too few, too many or in the wrong place.
+
+mod common;
+use common::*;
+
+/// What `vow check` prints for `src`, which it must refuse.
+fn refused(src: &str) -> String {
+    let dir = TempDir::new("hints");
+    let file = dir.path("main.vow");
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["check", s(&file), "--no-cache"]);
+    assert_eq!(out.status, Some(1), "accepted: {src}\n{}", out.stdout);
+    out.stderr
+}
+
+#[test]
+fn constructs_of_other_languages() {
+    for (src, says) in [
+        ("fn f(a: ref Str) -> i64 { 1 }", "`ref a: T`"),
+        ("fn f(a: ghost i64) -> i64 { 1 }", "`ghost h: T`"),
+        ("ghost fn f(a: i64) -> i64 { 1 }", "a lemma a `fn`"),
+        ("def f(a: i64) -> i64 { 1 }", "`fn name(a: T) -> R { .. }`"),
+        ("struct P { x: i64, y: i64 }", "a type lists its constructors"),
+        ("enum P { a, b }", "a type lists its constructors"),
+        ("type P { x: i64, y: i64 }", "a type lists its constructors"),
+        ("use std.vec;", "`import \"std/vec.vow\";`"),
+        ("fn f<T>(a: T) -> T { a }", "`fn f(ghost T: Type, x: T) -> T`"),
+        ("proc f(a: i64) { io.print_i64(a) }", "`-> Unit`"),
+        ("proc f(a: i64) -> () { io.print_i64(a) }", "`Unit.unit`"),
+        ("fn f(a: i64) -> (i64, i64) { a }", "there are no tuples"),
+        ("fn f(a: i64) -> i64 requires 0 < a { a }", "`ghost h: Eq(Bool, 0 < n, true)`"),
+        ("fn f(a: i64) -> i64 { let mut x = a; x }", "a variable never changes"),
+        ("fn f(a: i64) -> i64 { let x = 0; x = 3; x }", "a variable never changes"),
+        ("fn f(a: i64) -> i64 { let x = 0; x += 3; x }", "a variable never changes"),
+        ("fn f(a: i64) -> i64 { while a < 3 { 1 } a }", "the only loop is `loop"),
+        ("fn f(a: i64) -> i64 { while (a < 3) { 1 } a }", "the only loop is `loop"),
+        ("fn f(a: i64) -> i64 { for i in a { 1 } a }", "the only loop is `loop"),
+        ("fn f(a: i64) -> i64 { return a; }", "there is no `return`"),
+        ("fn f(a: i64) -> i64 { if a < 0 { return 0; } a }", "there is no `return`"),
+        ("fn f(a: i64) -> i64 { if a < 0 { 1 } elif a < 3 { 2 } else { 3 } }", "`else if`"),
+        ("fn f(a: Bool) -> i64 { match a { true -> 1, false -> 2 } }", "`pattern => value`"),
+        ("fn f(a: i64) -> i64 { match a { x if x < 3 => 1, _ => 2 } }", "a pattern has no condition"),
+        ("type R { ok, bad(c: i64) } fn f(r: R) -> i64 { let ok = r else { bad(c) => c }; 0 }", "`let ok() = e else { .. };`"),
+        ("type R { ok, bad(c: i64) } fn f(r: R) -> i64 { match r { ok() => 0, bad(c) => c } }", "`nil => ..`"),
+        ("fn f(a: i64) -> i64 { let g = (x: i64) => x + 1; g(a) }", "`fn(x: A) => e`"),
+        ("fn f(a: Bool) -> Bool { a and a }", "`&&` is \"and\""),
+        ("fn f(a: Bool) -> Bool { not a }", "`!a` is \"not\""),
+        ("fn f(a: i64) -> i64 { i64::add(a, 1) }", "a dot joins the parts of a name"),
+        ("type P { mk(x: i64) } fn f(a: i64) -> P { P { x: a } }", "a constructor makes a value"),
+        ("type P { mk(x: i64) } fn f(a: i64) -> P { P(a) }", "a constructor makes a value of it: `P.mk(x: i64)`"),
+        ("fn f(a: i64) -> i64 { a << 2 }", "`i64.shl(a, n)`"),
+        ("fn f(a: i64) -> i64 { a >> 2 }", "`i64.shr_s(a, n)`"),
+        ("fn f(a: i64) -> i64 { a / 2 }", "`i64.div(a, b)`"),
+        ("fn f(a: i64) -> i64 { a % 2 }", "`i64.rem(a, b)`"),
+        ("fn f() -> Str { 'abc' }", "a string stands in double quotes"),
+        ("fn f(ref a: Array(i64, 3)) -> i64 { a[0] }", "`Array.get(T, n, a, i)`"),
+        ("fn f(ref a: Str) -> Bool { a == \"x\" }", "`Str.eq(a, b)`"),
+        ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
+    ] {
+        let e = refused(src);
+        assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
+    }
+    // What the hints recommend is accepted.
+    let dir = TempDir::new("hints");
+    let file = dir.path("main.vow");
+    let src = "import \"std/vec.vow\";\nimport \"std/map.vow\";\nimport \"std/intmap.vow\";\nimport \"std/option.vow\";\n\
+        type Pair { pair(a: i64, b: i64) }\ntype Colour { red, green }\n\
+        fn first(ghost T: Type, x: T) -> T { x }\n\
+        fn part(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { ghost let _: Eq(Bool, 1 <= n, true) = auto; i64.div(100, n) + i64.rem(100, n) }\n\
+        fn at(ref v: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(i64, v), true)) -> i64 { vec.at(i64, v, i) }\n\
+        fn bits(a: i64, n: i64) -> i64 { i64.shl(a, n) + i64.shr_s(a, n) + i64.shr_u(a, n) + i64.xor(a, -1) }\n\
+        fn some(x: i64) -> option.Option(i64) { if x < 0 { option.Option.none(i64) } else { option.Option.some(i64, x) } }\n\
+        proc count(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } } }\n\
+        proc main() -> i64 { let f = fn(x: i64) => x + 1; if f(1) == 2 { io.print_str(\"two\\n\"); } count(first(i64, 5)) }\n";
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["run", s(&file)]);
+    assert_eq!((out.status, out.stdout.ends_with("two\n")), (Some(5), true), "{}{}", out.stdout, out.stderr);
+}
+
+#[test]
+fn names_that_do_not_exist() {
+    let e = refused(
+        "proc main() -> i64 {\n  let counter = 1;\n  io.print(1);\n  let v = vec.new(i64);\n  let o = option.Option.some(i64, 1);\n  \
+         let l = Str.length(\"a\");\n  helper(cuonter);\n  Colour.red;\n  nothing_like_it;\n  let s: String = \"\";\n  0\n}\n\
+         fn helper(n: i64) -> i64 { n }\ntype Colour { red, green }\n",
+    );
+    for (name, says) in [
+        ("io.print", "hint: did you mean `io.print_i64` or `io.print_str`?"),
+        ("vec.new", "`vec.new` is in the standard library; add `import \"std/vec.vow\";` to use it"),
+        ("option.Option.some", "add `import \"std/option.vow\";` to use it"),
+        ("Str.length", "hint: did you mean `Str.len`?"),
+        ("helper", "`helper` is declared further down in this file"),
+        ("cuonter", "hint: did you mean `counter`?"),
+        ("Colour.red", "`Colour.red` is declared further down in this file"),
+        ("String", "hint: the type of strings is `Str`"),
+    ] {
+        let at = e.find(&format!("found `{name}`")).unwrap_or_else(|| panic!("no error for {name}: {e}"));
+        let note = e[at..].lines().find(|l| l.trim_start().starts_with("= ")).unwrap_or_default();
+        assert!(note.contains(says), "{name}: expected {says}, got {note}");
+    }
+    let last = &e[e.find("found `nothing_like_it`").expect("reported")..];
+    let own = &last[..last.find("error[").unwrap_or(last.len())];
+    assert!(!own.contains("  = "), "a hint for a name unlike all others: {own}");
+}
+
+#[test]
+fn arguments_of_a_call() {
+    const HALF: &str = "fn half(n: i64, d: i64, ghost ok: Eq(Bool, 0 < d, true)) -> i64 { i64.div(n, d) }\n";
+    for (src, says) in [
+        ("fn f(n: i64) -> i64 { half(n) }", "it has 1 argument and needs 3, next `d: i64`, of `half(n: i64, d: i64, ghost ok: Eq(Bool, 0 < d, true)) -> i64`"),
+        ("proc f() -> Unit { io.print_i64(half) }", "it has no arguments and needs 3, next `n: i64`"),
+        ("fn f() -> i64 { half(4, 2, auto, 3) }", "too many arguments for `half`: expected 3, found 4"),
+        ("fn f() -> i64 { half(\"a\", 2) }", "argument 1 is for the parameter `n: i64` of `half("),
+        ("fn f(ref a: Array(i64, 4)) -> i64 { Array.get(a, 0) }", "argument 1 is for the parameter `ghost T: Type` of `Array.get("),
+        ("type Box(T: Type) { box(value: T) } fn f() -> Box(i64) { Box.box(i64, 1, 2) }", "too many arguments for `Box.box`: expected 2, found 3"),
+    ] {
+        let e = refused(&format!("{HALF}{src}"));
+        assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
+    }
+}
+
+#[test]
+fn the_way_in() {
+    for arg in ["--help", "-h", "help"] {
+        let out = vow(&[arg]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stdout.starts_with("usage:\n  vow check FILE"), "{}", out.stdout);
+    }
+    assert_eq!(vow(&["halp"]).status, Some(2));
+}

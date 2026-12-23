@@ -17,7 +17,8 @@
 //!
 //! A `ref` argument and the scrutinee of a borrowing match are places: a variable, a
 //! projection of a place, or a field of a place (docs/v2/types.md, section 4). A use of a
-//! place is a use of the variable at its root. A binder of a borrowing match that refers to
+//! place is a use of the variable at its root. A `ref` argument may also be a string literal,
+//! or a `match` that ends in literals only: static data, which nobody owns. A binder of a borrowing match that refers to
 //! a part of an owned variable remembers that variable, its owner: once the owner is
 //! consumed on a path, the binder cannot be used on it any more.
 //!
@@ -417,8 +418,8 @@ impl<'a> Checker<'a> {
                 }
                 (_, None) => {
                     self.diags.push(
-                        Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable, a field or an element")
-                            .note("hint: bind the value with `let` first and pass the variable as `ref`"),
+                        Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable, a field, an element or a string literal")
+                            .note("hint: bind the value with `let` first, pass the variable as `ref`, and free it afterwards if it is owned"),
                     );
                     self.tasks.push(Task::Eval(t, false));
                 }
@@ -682,6 +683,8 @@ impl<'a> Checker<'a> {
                 for (i, a) in args.iter().enumerate() {
                     match ps.get(i).copied().unwrap_or(Mult::Linear) {
                         Mult::Ghost => {}
+                        // Static data: nobody owns it, so there is nothing to consume or keep.
+                        Mult::Ref if a.is_text() => plan.push(Task::Eval(a, false)),
                         Mult::Ref => {
                             refs.extend(self.root(a).and_then(|(l, s)| Some((self.owner(l)?, s))));
                             plan.push(Task::RefArg(a, seq0));

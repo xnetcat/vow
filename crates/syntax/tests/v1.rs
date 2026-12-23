@@ -362,10 +362,7 @@ fn loop_de_bruijn() {
                  continue(i + 1, row) \
                } else { break(total) } }"
         ),
-        "(loop (i: i64 = 0, total: i64 = 0) -> i64. (match (i64.lt i@1 n@2) | true => \
-(let row = (loop (j: i64 = i@1, s: i64 = total@0) -> i64. (match (i64.lt j@1 n@4) | true => \
-(continue (i64.add j@1 1) (i64.add s@0 j@1)) | false => (break s@0))). (continue (i64.add i@2 1) row@0)) \
-| false => (break total@0)))"
+        "(loop (i: i64 = 0, total: i64 = 0) -> i64. (match (i64.lt i@1 n@2) with _ | true => (let row = (loop (j: i64 = i@2, s: i64 = total@1) -> i64. (match (i64.lt j@1 n@5) with _ | true => (continue (i64.add j@2 1) (i64.add s@1 j@2)) | false => (break s@1))). (continue (i64.add i@3 1) row@0)) | false => (break total@1)))"
     );
     // Shadowing: a loop variable shadows a parameter, and an inner variable an outer one;
     // each init still sees the outer binding.
@@ -407,7 +404,7 @@ fn loops_hoisted_like_proc_calls() {
     );
     assert_eq!(
         pb("c: Bool", "i64", &format!("if c {{ {lp} }} else {{ 0 }}")),
-        format!("(match c@0 | true => {core} | false => 0)")
+        format!("(match c@0 with _ | true => {core} | false => 0)")
     );
     // Nested inside an expression: bound first, in left-to-right order with proc calls.
     assert_eq!(
@@ -424,7 +421,7 @@ fn loops_hoisted_like_proc_calls() {
             "i64",
             "match loop () -> Bool { break(true) } { true => 1, false => 0 }"
         ),
-        "(let t0 = (loop () -> Bool. (break Bool.true)). (match t0@0 | true => 1 | false => 0))"
+        "(let t0 = (loop () -> Bool. (break Bool.true)). (match t0@0 with _ | true => 1 | false => 0))"
     );
     // A non-tail sequence point hoists within its own arm.
     assert_eq!(
@@ -433,7 +430,7 @@ fn loops_hoisted_like_proc_calls() {
             "i64",
             &format!("let a = if c {{ {lp} }} else {{ 0 }}; a")
         ),
-        format!("(let a = (match c@0 | true => (let t0 = {core}. t0@0) | false => 0). a@0)")
+        format!("(let a = (match c@0 with _ | true => (let t0 = {core}. t0@0) | false => 0). a@0)")
     );
     // A block containing a loop and nested in an expression is hoisted whole.
     assert_eq!(
@@ -458,8 +455,7 @@ fn hoisting_inside_loops() {
             "i64",
             "loop (i: i64 = 0) -> i64 { p(i); if i < n { continue(p(i) + 1) } else { break(p(i)) } }"
         ),
-        "(loop (i: i64 = 0) -> i64. (let _ = (p i@0). (match (i64.lt i@1 n@2) | true => \
-(let t0 = (p i@1). (continue (i64.add t0@0 1))) | false => (let t1 = (p i@1). (break t1@0)))))"
+        "(loop (i: i64 = 0) -> i64. (let _ = (p i@0). (match (i64.lt i@1 n@2) with _ | true => (let t0 = (p i@2). (continue (i64.add t0@0 1))) | false => (let t1 = (p i@2). (break t1@0)))))"
     );
     // An inner loop in `break` is hoisted inside the outer body, not out of it.
     assert_eq!(

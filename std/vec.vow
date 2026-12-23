@@ -155,8 +155,8 @@ axiom vec.at_prefix:
 // What the operations that take an element out, or change one, do.
 axiom vec.pop_is:
   (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost some: Eq(Bool, 0 < vec.len(T, v), true))
-  -> (ghost lo: Eq(Bool, 0 <= (vec.len(T, v) - 1), true)) -> (ghost le: Eq(Bool, (vec.len(T, v) - 1) <= vec.len(T, v), true))
-  -> (ghost lt: Eq(Bool, (vec.len(T, v) - 1) < vec.len(T, v), true))
+  -> (ghost lo: Eq(Bool, 0 <= vec.len(T, v) - 1, true)) -> (ghost le: Eq(Bool, vec.len(T, v) - 1 <= vec.len(T, v), true))
+  -> (ghost lt: Eq(Bool, vec.len(T, v) - 1 < vec.len(T, v), true))
   -> Eq(vec.Taken(T), vec.pop(T, v, some),
         vec.Taken.taken(T, vec.prefix(T, v, vec.len(T, v) - 1, lo, le), vec.at(T, v, vec.len(T, v) - 1, lo, lt)));
 
@@ -200,16 +200,13 @@ fn vec.len_pop(
   ghost rest: vec.Vec(T), ghost x: T, ghost is: Eq(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(T, rest, x)),
 ) -> Eq(i64, vec.len(T, rest), vec.len(T, v) - 1) {
   ghost let n: i64 = vec.len(T, v) - 1;
-  ghost let lo: Eq(Bool, 0 <= n, true) = auto;
-  ghost let le: Eq(Bool, n <= vec.len(T, v), true) = auto;
-  ghost let lt: Eq(Bool, n < vec.len(T, v), true) = auto;
-  eq.trans(i64, vec.len(T, rest), vec.len(T, vec.prefix(T, v, n, lo, le)), n,
+  eq.trans(i64, vec.len(T, rest), vec.len(T, vec.prefix(T, v, n)), n,
     eq.cong(vec.Taken(T), i64, fn(t: vec.Taken(T)) => vec.len(T, t.rest),
-      vec.Taken.taken(T, rest, x), vec.Taken.taken(T, vec.prefix(T, v, n, lo, le), vec.at(T, v, n, lo, lt)),
+      vec.Taken.taken(T, rest, x), vec.Taken.taken(T, vec.prefix(T, v, n), vec.at(T, v, n)),
       eq.trans(vec.Taken(T), vec.Taken.taken(T, rest, x), vec.pop(T, v, some),
-        vec.Taken.taken(T, vec.prefix(T, v, n, lo, le), vec.at(T, v, n, lo, lt)),
-        eq.sym(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(T, rest, x), is), vec.pop_is(T, v, some, lo, le, lt))),
-    vec.len_prefix(T, v, n, lo, le))
+        vec.Taken.taken(T, vec.prefix(T, v, n), vec.at(T, v, n)),
+        eq.sym(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(T, rest, x), is), vec.pop_is(T, v, some))),
+    vec.len_prefix(T, v, n))
 }
 
 fn vec.len_swap(
@@ -245,11 +242,10 @@ fn vec.len_exchange(
   ghost let y: T = vec.at(T, v, j, jlo, jhi);
   ghost let w: vec.Vec(T) = vec.put(T, v, i, y, ilo, ihi);
   ghost let same: Eq(i64, vec.len(T, w), vec.len(T, v)) = vec.len_put(T, v, i, y, ilo, ihi);
-  ghost let jw: Eq(Bool, j < vec.len(T, w), true) = auto;
-  eq.trans(i64, vec.len(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)), vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, v),
+  eq.trans(i64, vec.len(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)), vec.len(T, vec.put(T, w, j, x, jlo)), vec.len(T, v),
     eq.cong(vec.Vec(T), i64, fn(u: vec.Vec(T)) => vec.len(T, u),
-      vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), vec.put(T, w, j, x, jlo, jw), vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi, jw)),
-    eq.trans(i64, vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, w), vec.len(T, v), vec.len_put(T, w, j, x, jlo, jw), same))
+      vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), vec.put(T, w, j, x, jlo), vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi)),
+    eq.trans(i64, vec.len(T, vec.put(T, w, j, x, jlo)), vec.len(T, w), vec.len(T, v), vec.len_put(T, w, j, x, jlo), auto))
 }
 
 // `vec.pop` with what is known about the length.
@@ -266,15 +262,13 @@ fn vec.remove(
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(T, v), true),
 ) -> vec.Removed(T, vec.len(T, v) - 1) {
   let last = vec.len(T, v) - 1;
-  match vec.take_last(T, v, auto) {
-    removed(rest, x, len) =>
-      if i < last with before {
-        match vec.swap(T, rest, i, x, lo, auto) with is {
-          taken(all, y) => vec.Removed.removed(T, vec.len(T, v) - 1, all, y,
-            eq.trans(i64, vec.len(T, all), vec.len(T, rest), vec.len(T, v) - 1, vec.len_swap(T, rest, i, x, lo, auto, all, y, is), len)),
-        }
-      } else { vec.Removed.removed(T, vec.len(T, v) - 1, rest, x, len) },
-  }
+  let removed(rest, x) = vec.take_last(T, v);
+  if i < last {
+    match vec.swap(T, rest, i, x, lo) with is {
+      taken(all, y) => vec.Removed.removed(T, vec.len(T, v) - 1, all, y,
+        eq.trans(i64, vec.len(T, all), vec.len(T, rest), vec.len(T, v) - 1, vec.len_swap(T, rest, i, x, lo, auto, all, y, is), auto)),
+    }
+  } else { vec.Removed.removed(T, vec.len(T, v) - 1, rest, x) }
 }
 
 // A vector of `n` elements.
@@ -290,55 +284,48 @@ fn vec.update(
 ) -> vec.Sized(T, vec.len(T, v)) {
   let n = vec.len(T, v);
   let last = n - 1;
-  ghost let l1 = vec.len_exchange(T, v, i, last, lo, hi, auto, auto);
-  match vec.take_last(T, vec.exchange(T, v, i, last, lo, hi, auto, auto), auto) {
-    removed(rest, x, len) => {
-      let y = f(x);
-      ghost let l2 = vec.len_push(T, rest, y, auto);
-      let w: vec.Vec(T) = vec.push(T, rest, y);
-      ghost let l3 = vec.len_exchange(T, w, i, last, lo, auto, auto, auto);
-      vec.Sized.sized(T, vec.len(T, v), vec.exchange(T, w, i, last, lo, auto, auto, auto), auto)
-    },
-  }
+  ghost let l1 = vec.len_exchange(T, v, i, last, lo, hi);
+  let removed(rest, x) = vec.take_last(T, vec.exchange(T, v, i, last, lo, hi));
+  let y = f(x);
+  ghost let l2 = vec.len_push(T, rest, y);
+  let w: vec.Vec(T) = vec.push(T, rest, y);
+  ghost let l3 = vec.len_exchange(T, w, i, last, lo);
+  vec.Sized.sized(T, vec.len(T, v), vec.exchange(T, w, i, last, lo))
 }
 
 // Shortens `v` to at most `n` elements, giving the last ones to `drop`, last one first.
 fn vec.truncate(ghost T: Own, v: vec.Vec(T), n: i64, drop: (x: T) -> Unit) -> vec.Vec(T) decreases vec.len(T, v) {
-  ghost let nn = vec.len_nonneg(T, v);
-  if 0 < vec.len(T, v) with some {
+  if 0 < vec.len(T, v) {
     if n < vec.len(T, v) {
-      match vec.take_last(T, v, some) {
-        removed(rest, x, len) => { let u = drop(x); vec.truncate(T, rest, n, drop) },
-      }
+      let removed(rest, x) = vec.take_last(T, v);
+      let u = drop(x); vec.truncate(T, rest, n, drop)
     } else { v }
   } else { v }
 }
 
 // Gives every element to `drop`, last one first, and frees the memory.
 fn vec.free_all(ghost T: Own, v: vec.Vec(T), drop: (x: T) -> Unit) -> Unit decreases vec.len(T, v) {
-  ghost let nn = vec.len_nonneg(T, v);
-  if 0 < vec.len(T, v) with some {
-    match vec.take_last(T, v, some) {
-      removed(rest, x, len) => { let u = drop(x); vec.free_all(T, rest, drop) },
-    }
-  } else { vec.free(T, v, auto) }
+  if 0 < vec.len(T, v) {
+    let removed(rest, x) = vec.take_last(T, v);
+    let u = drop(x); vec.free_all(T, rest, drop)
+  } else { vec.free(T, v) }
 }
 
 // Calls `run` for each element, first one first.
 proc vec.each(ghost T: Own, ref v: vec.Vec(T), run: proc(i: i64, ref x: T) -> Unit) -> Unit {
   let n = vec.len(T, v);
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Unit {
-    if i < n with h { run(i, vec.at(T, v, i, lo, h)); continue(i + 1, auto) } else { break(Unit.unit) }
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < n { run(i, vec.at(T, v, i)); continue(i + 1) } else { break(Unit.unit) }
   }
 }
 
 fn vec.fold_from(
   ghost T: Own, ghost A: Own, ref v: vec.Vec(T), i: i64, acc: A, f: (acc: A, ref x: T) -> A, ghost lo: Eq(Bool, 0 <= i, true),
 ) -> A decreases vec.len(T, v) - i {
-  if i < vec.len(T, v) with h { vec.fold_from(T, A, v, i + 1, f(acc, vec.at(T, v, i, lo, h)), f, auto) } else { acc }
+  if i < vec.len(T, v) { vec.fold_from(T, A, v, i + 1, f(acc, vec.at(T, v, i)), f) } else { acc }
 }
 
 // `f(.. f(f(start, v[0]), v[1]) .., v[n - 1])`.
 fn vec.fold(ghost T: Own, ghost A: Own, ref v: vec.Vec(T), start: A, f: (acc: A, ref x: T) -> A) -> A {
-  vec.fold_from(T, A, v, 0, start, f, auto)
+  vec.fold_from(T, A, v, 0, start, f)
 }

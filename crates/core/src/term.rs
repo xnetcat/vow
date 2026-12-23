@@ -174,6 +174,22 @@ impl Term {
             | Term::Auto { span } => *span,
         }
     }
+
+    /// Whether the value is always one of the string literals in the term: it is a literal,
+    /// or a `match` or a block that ends in such terms only. As a `ref` argument it is static
+    /// data: the linear checker allows it there, and the lowering builds no string.
+    pub fn is_text(&self) -> bool {
+        let mut open = vec![self];
+        while let Some(t) = open.pop() {
+            match t {
+                Term::Str { .. } => {}
+                Term::Let { body, .. } => open.push(body),
+                Term::Match { arms, .. } if !arms.is_empty() => open.extend(arms.iter().map(|a| &*a.body)),
+                _ => return false,
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]

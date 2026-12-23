@@ -26,7 +26,7 @@ fn two_and_three_calls_in_order() {
     // `>` swaps the operands of `i64.lt`, but evaluation order stays left to right.
     assert_eq!(
         hb("", "if p(1) > p(2) { 1 } else { 0 }"),
-        "(let t0 = (p 1). (let t1 = (p 2). (match (i64.lt t1@0 t0@1) | true => 1 | false => 0)))"
+        "(let t0 = (p 1). (let t1 = (p 2). (match (i64.lt t1@0 t0@1) with _ | true => 1 | false => 0)))"
     );
 }
 
@@ -93,7 +93,7 @@ fn hoisting_inside_match_arms() {
     );
     assert_eq!(
         hb("b: Bool", "f(match b { true => p(1), false => 0 }, p(2))"),
-        "(let t1 = (match b@0 | true => (let t0 = (p 1). t0@0) | false => 0). (let t2 = (p 2). (f t1@1 t2@0)))"
+        "(let t1 = (match b@0 with _ | true => (let t0 = (p 1). t0@0) | false => 0). (let t2 = (p 2). (f t1@1 t2@0)))"
     );
 }
 
@@ -101,16 +101,16 @@ fn hoisting_inside_match_arms() {
 fn hoisting_inside_if_branches() {
     assert_eq!(
         hb("", "if p(1) == 0 { p(2) + 1 } else { p(3) }"),
-        "(let t0 = (p 1). (match (i64.eq t0@0 0) | true => (let t1 = (p 2). (i64.add t1@0 1)) | false => (p 3)))"
+        "(let t0 = (p 1). (match (i64.eq t0@0 0) with _ | true => (let t1 = (p 2). (i64.add t1@0 1)) | false => (p 3)))"
     );
     // An `else if` condition is evaluated only in the else branch, so it stays there.
     assert_eq!(
         hb("a: i64", "if a == 0 { 1 } else if p(a) == 0 { 2 } else { 3 }"),
-        "(match (i64.eq a@0 0) | true => 1 | false => (let t0 = (p a@0). (match (i64.eq t0@0 0) | true => 2 | false => 3)))"
+        "(match (i64.eq a@0 0) with _ | true => 1 | false => (let t0 = (p a@1). (match (i64.eq t0@0 0) with _ | true => 2 | false => 3)))"
     );
     assert_eq!(
         hb("c: Bool", "let x = if c { p(1) } else { 2 }; x"),
-        "(let x = (match c@0 | true => (let t0 = (p 1). t0@0) | false => 2). x@0)"
+        "(let x = (match c@0 with _ | true => (let t0 = (p 1). t0@0) | false => 2). x@0)"
     );
 }
 
@@ -200,7 +200,7 @@ fn effectful_containers_are_hoisted_whole() {
     );
     assert_eq!(
         hb("c: Bool", "p(if c { q() } else { 0 })"),
-        "(let t1 = (match c@0 | true => (let t0 = q. t0@0) | false => 0). (p t1@0))"
+        "(let t1 = (match c@0 with _ | true => (let t0 = q. t0@0) | false => 0). (p t1@0))"
     );
     // Regression: left-to-right order across a block and a later call.
     assert_eq!(
@@ -209,22 +209,21 @@ fn effectful_containers_are_hoisted_whole() {
     );
     assert_eq!(
         hb("c: Bool", "(if c { p(1) } else { 0 }) + p(2)"),
-        "(let t1 = (match c@0 | true => (let t0 = (p 1). t0@0) | false => 0). \
-(let t2 = (p 2). (i64.add t1@1 t2@0)))"
+        "(let t1 = (match c@0 with _ | true => (let t0 = (p 1). t0@0) | false => 0). (let t2 = (p 2). (i64.add t1@1 t2@0)))"
     );
     // A pure container is left in place, even when its scrutinee was hoisted.
     assert_eq!(
         hb("b: Bool", "f(match b { true => 1, false => 0 }, p(2))"),
-        "(let t0 = (p 2). (f (match b@1 | true => 1 | false => 0) t0@0))"
+        "(let t0 = (p 2). (f (match b@1 with _ | true => 1 | false => 0) t0@0))"
     );
     assert_eq!(
         hb("", "f(if p(1) == 0 { 1 } else { 0 }, 2)"),
-        "(let t0 = (p 1). (f (match (i64.eq t0@0 0) | true => 1 | false => 0) 2))"
+        "(let t0 = (p 1). (f (match (i64.eq t0@0 0) with _ | true => 1 | false => 0) 2))"
     );
     // Not nested in anything: the container stays and its arms keep their calls.
     assert_eq!(
         hb("c: Bool", "let x = if c { p(1) } else { 0 }; x"),
-        "(let x = (match c@0 | true => (let t0 = (p 1). t0@0) | false => 0). x@0)"
+        "(let x = (match c@0 with _ | true => (let t0 = (p 1). t0@0) | false => 0). x@0)"
     );
 }
 

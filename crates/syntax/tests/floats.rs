@@ -67,6 +67,11 @@ fn operators_are_the_named_functions() {
         ("a -. -1.0", "f64.sub(a, -1.0)"),
         ("a *.2.0", "f64.mul(a, 2.0)"),
         ("a +. f64.neg(b)", "f64.add(a, f64.neg(b))"),
+        ("a +. b *. a", "f64.add(a, f64.mul(b, a))"),
+        ("a *. b +. a", "f64.add(f64.mul(a, b), a)"),
+        ("a +. b -. a", "f64.sub(f64.add(a, b), a)"),
+        ("a /. b *. a", "f64.mul(f64.div(a, b), a)"),
+        ("a -. b *. a /. b", "f64.sub(a, f64.div(f64.mul(b, a), b))"),
     ] {
         assert_eq!(body("f64", e), body("f64", named), "{e}");
     }
@@ -77,20 +82,22 @@ fn operators_are_the_named_functions() {
         ("a >. b", "f64.lt(b, a)"),
         ("a >=. b", "f64.le(b, a)"),
         ("a +. b <. a *. b", "f64.lt(f64.add(a, b), f64.mul(a, b))"),
+        ("a !=. b", "if f64.eq(a, b) { false } else { true }"),
+        ("a <. b && b <=. a", "if f64.lt(a, b) { f64.le(b, a) } else { false }"),
     ] {
-        assert_eq!(body("Bool", e), body("Bool", named), "{e}");
+        // The equation of a negation has no binder, as nothing in its branches can use it.
+        let plain = |e: &str| body("Bool", e).replace(" with _ |", " |");
+        assert_eq!(plain(e), plain(named), "{e}");
     }
 }
 
-/// The rules of the operators on integers hold for these, too.
+/// Comparisons do not chain, as on integers.
 #[test]
-fn operators_do_not_mix() {
+fn comparisons_do_not_chain() {
     for (e, code) in [
-        ("a +. b *. a", "E0101"),
-        ("a +. b -. a", "E0101"),
-        ("a +. b + a", "E0101"),
         ("a <. b <. a", "E0102"),
         ("a ==. b ==. a", "E0102"),
+        ("a !=. b !=. a", "E0102"),
         ("a <. b < a", "E0101"),
     ] {
         let diags = errs_std(&format!("fn t(a: f64, b: f64) -> f64 {{ {e} }}"));

@@ -13,20 +13,16 @@ proc echo.serve(h: io.Handle) -> Bool {
   net.set_timeouts(h, 30000000000, 30000000000);
   net.set_no_delay(h);
   loop (r: io.Reader = io.reader(h)) -> Bool {
-    match io.read_line_max(r, 65536) {
-      end(r) => { io.close_reader(r); break(true) },
-      error(r, code) => { io.close_reader(r); break(true) },
-      line(r, s) => {
-        let word = "stop";
-        let stop = text.compare(s, word) == 0;
-        Str.drop(word);
-        let line = std.push_newline(s);
-        let sent = io.write_back(r, line);
-        Str.drop(line);
-        let ends = match sent { ok => stop, error(code) => true };
-        if ends { io.close_reader(r); break(if stop { false } else { true }) } else { continue(r) }
-      },
-    }
+    let line(r, s) = io.read_line_max(r, 65536) else {
+      end(r) => { io.close_reader(r); break(true) }
+      error(r, code) => { io.close_reader(r); break(true) }
+    };
+    let stop = Str.eq(s, "stop");
+    let line = std.push_newline(s);
+    let sent = io.write_back(r, line);
+    Str.drop(line);
+    let failed = match sent { ok => false, error(code) => true };
+    if stop || failed { io.close_reader(r); break(!stop) } else { continue(r) }
   }
 }
 
@@ -46,25 +42,17 @@ proc main() -> i64 {
       port
     },
   };
-  match net.listen(net.local(port)) {
-    error(code) => echo.fail(code),
-    ok(l) => {
-      match net.listener_address(l) {
-        error(code) => { echo.fail(code); Unit.unit },
-        ok(a) => {
-          let s = "listening on ";
-          let t = net.show(a);
-          let line = Str.concat(s, t);
-          Str.drop(t);
-          std.print_line(line)
-        },
-      };
-      loop (l: net.Listener = l) -> i64 {
-        match net.accept(l) {
-          ok(h) => if echo.serve(h) { continue(l) } else { net.close_listener(l); break(0) },
-          error(code) => { net.close_listener(l); break(echo.fail(code)) },
-        }
-      }
+  let ok(l) = net.listen(net.local(port)) else { error(code) => echo.fail(code) };
+  match net.listener_address(l) {
+    error(code) => { echo.fail(code); }
+    ok(a) => {
+      let t = net.show(a);
+      std.print_line(Str.concat("listening on ", t));
+      Str.drop(t)
     }
+  }
+  loop (l: net.Listener = l) -> i64 {
+    let ok(h) = net.accept(l) else { error(code) => { net.close_listener(l); break(echo.fail(code)) } };
+    if echo.serve(h) { continue(l) } else { net.close_listener(l); break(0) }
   }
 }

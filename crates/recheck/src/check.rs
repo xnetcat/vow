@@ -763,8 +763,9 @@ impl<'g> Checker<'g> {
         let now = self.m.nf(ctx, &now)?;
         let next = self.m.nf(ctx, &next)?;
         let mut atoms = Atoms::default();
-        let a = atoms.expr(&self.m, &next)?;
-        let b = atoms.expr(&self.m, &now)?;
+        let (Some(a), Some(b)) = (atoms.expr(&self.m, &next)?, atoms.expr(&self.m, &now)?) else {
+            return err(E_INTERNAL, span, "a measure that depends on a proof out of scope");
+        };
         let hyps = self.hypotheses(ctx, &mut atoms)?;
         use vow_arith::{Expr, Fact, Rel};
         let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
@@ -828,6 +829,9 @@ fn distances(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> Vec<usize> {
                 }
                 Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => stack.extend([&**a, &**b]),
                 Expr::Shl(a, b) | Expr::ShrU(a, b) | Expr::ShrS(a, b) => stack.extend([&**a, &**b]),
+                // Counted down, so that a truth value is not taken for a number.
+                Expr::Flag(a) => out.push(!*a),
+                Expr::If(c, a, b) => stack.extend([&c.lhs, &c.rhs, &**a, &**b]),
             }
         }
         out

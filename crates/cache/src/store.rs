@@ -1,7 +1,8 @@
 //! The on-disk store: one file per entry, `<dir>/<FORMAT_DIR>/<hex key>`.
 //!
 //! A file is `MAGIC`, then the payload, then the SHA-256 of the payload. The payload is
-//! the entry's key followed by the serialised elaborated declaration, so a file renamed
+//! the entry's key, the hash of the globals that elaboration added (see
+//! `CachedEnv::added_hash`) and the serialised elaborated declaration, so a file renamed
 //! or copied under another key's name is rejected. Files are written under a unique
 //! temporary name in the same directory and renamed into place, so a reader sees either
 //! no file or a complete one; a file torn by a crash (rename without a data sync) fails
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use vow_kernel::sha256;
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v5";
+pub(crate) const FORMAT_DIR: &str = "v6";
 pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
 /// Larger files are not read (and are a miss).
 const MAX_FILE: u64 = 256 << 20;
@@ -33,10 +34,11 @@ pub(crate) fn hex(key: &[u8; 32]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The bytes of an entry file holding `decl` (already serialised) under `key`.
-pub(crate) fn encode_entry(key: &[u8; 32], decl: &[u8]) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(KEY + decl.len());
+/// The bytes of an entry file holding `added` and `decl` (already serialised) under `key`.
+pub(crate) fn encode_entry(key: &[u8; 32], added: &[u8; 32], decl: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(KEY + added.len() + decl.len());
     payload.extend_from_slice(key);
+    payload.extend_from_slice(added);
     payload.extend_from_slice(decl);
     let sum = sha256(&payload);
     let mut out = Vec::with_capacity(MAGIC.len() + payload.len() + SUM);
@@ -46,8 +48,9 @@ pub(crate) fn encode_entry(key: &[u8; 32], decl: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The serialised declaration in an entry file, if the file is intact and is for `key`.
-pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<&'a [u8]> {
+/// The hash of the added globals and the serialised declaration in an entry file, if the file
+/// is intact and is for `key`.
+pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<(&'a [u8; 32], &'a [u8])> {
     if file.len() < MAGIC.len() + KEY + SUM || &file[..MAGIC.len()] != MAGIC {
         return None;
     }
@@ -55,7 +58,7 @@ pub(crate) fn decode_entry<'a>(file: &'a [u8], key: &[u8; 32]) -> Option<&'a [u8
     if sha256(payload) != sum || &payload[..KEY] != key {
         return None;
     }
-    Some(&payload[KEY..])
+    payload[KEY..].split_first_chunk()
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -287,8 +287,8 @@ proc main() -> i64 {
 - A ghost field can be read in types, proofs and ghost arguments, not at run time (`E2012`).
 - On a borrowed or linear `x` it borrows (section 4): a copyable field is read, a linear one
   stays where it is.
-- `auto` uses the facts in scope, that is the variables whose type is an arithmetic fact. To use
-  a field that is a fact, bind it first, as `next` does.
+- `auto` uses the facts in scope, and the fields that are facts of every value of which it sees a
+  field (docs/v2/surface.md).
 
 ## 6. Functions as arguments
 
@@ -597,7 +597,5 @@ uses one.
   look into another container. A loop over the positions can.
 - `match` on a variable does not rewrite the facts already in scope about it: use
   `match x as y with h` and a lemma such as `eq.cong`.
-- A `ref` argument is a variable or a part of one. A literal or the result of a call is bound by
-  a `let` first, so that somebody frees it.
-- An `auto` whose goal is false or cannot be shown is tried with the normal forms before it fails,
-  which can take seconds next to very large values.
+- A `ref` argument is a variable, a part of one or a string literal. The result of a call is bound
+  by a `let` first, so that somebody frees it.

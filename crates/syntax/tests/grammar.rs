@@ -88,6 +88,8 @@ fn literals_and_atoms() {
     assert_eq!(body(p, "Bool", "true"), "Bool.true");
     assert_eq!(body(p, "Bool", "false"), "Bool.false");
     assert_eq!(body(p, "Unit", "Unit.unit"), "Unit.unit");
+    assert_eq!(body(p, "Unit", ""), "Unit.unit");
+    assert_eq!(body(p, "Unit", "let y = a;"), body(p, "Unit", "let y = a; Unit.unit"));
     assert_eq!(body(p, "Type(1)", "Type"), "Type(0)");
     assert_eq!(body(p, "Type(8)", "Type(7)"), "Type(7)");
     assert_eq!(body(p, "i64", "?"), "?");
@@ -397,13 +399,13 @@ fn matches() {
     );
     assert_eq!(
         body("b: Bool", "i64", "match b { true => 1, false => 0 }"),
-        "(match b@0 | true => 1 | false => 0)"
+        "(match b@0 with _ | true => 1 | false => 0)"
     );
     assert_eq!(body("e: Nat", "i64", "match e {}"), "(match e@0)");
     // The scrutinee may be any expression.
     assert_eq!(
         body("a: i64", "i64", "match a == 0 { true => 1, false => 2 }"),
-        "(match (i64.eq a@0 0) | true => 1 | false => 2)"
+        "(match (i64.eq a@0 0) with _ | true => 1 | false => 2)"
     );
 }
 
@@ -411,11 +413,11 @@ fn matches() {
 fn ifs() {
     assert_eq!(
         body("c: Bool", "i64", "if c { 1 } else { 2 }"),
-        "(match c@0 | true => 1 | false => 2)"
+        "(match c@0 with _ | true => 1 | false => 2)"
     );
     assert_eq!(
         body("a: i64", "i64", "if a == 0 with h { 1 } else if a < 0 { 2 } else { 3 }"),
-        "(match (i64.eq a@0 0) with h | true => 1 | false => (match (i64.lt a@1 0) | true => 2 | false => 3))"
+        "(match (i64.eq a@0 0) with h | true => 1 | false => (match (i64.lt a@1 0) with _ | true => 2 | false => 3))"
     );
     assert_eq!(
         body(
@@ -427,7 +429,7 @@ fn ifs() {
     );
     assert_eq!(
         body("c: Bool", "i64", "if c { let x = 1; x } else { 2 }"),
-        "(match c@0 | true => (let x = 1. x@0) | false => 2)"
+        "(match c@0 with _ | true => (let x = 1. x@0) | false => 2)"
     );
 }
 

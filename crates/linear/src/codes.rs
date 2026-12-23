@@ -20,7 +20,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NOT_CONSUMED, "a linear variable is not consumed on some path through its scope"),
     (E_ARMS_DISAGREE, "one arm of a match consumes an outer linear variable and another does not"),
     (E_BORROW_CONSUMED, "a borrowed (`ref`) variable is returned, stored, bound or otherwise consumed"),
-    (E_REF_NOT_VAR, "an argument for a `ref` parameter is not a variable, a field or a projection of one"),
+    (E_REF_NOT_VAR, "an argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal"),
     (E_BORROW_AND_CONSUME, "a variable is passed as a `ref` argument and consumed in the same call"),
     (E_LOOP_OUTER_CONSUMED, "a loop body consumes a linear variable declared outside the loop"),
     (E_CAPTURED, "a function value (lambda or partial application) holds a linear or borrowed value"),

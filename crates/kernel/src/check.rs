@@ -10,7 +10,9 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
+use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
 use crate::procs::proc_result;
+use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
@@ -18,9 +20,9 @@ use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, 
 pub(crate) type R<T> = Result<T, ()>;
 
 /// The largest normal form, in term nodes, printed in a diagnostic.
-const SHOW_LIMIT: usize = 4_000;
+pub(crate) const SHOW_LIMIT: usize = 4_000;
 /// Printed in place of a normal form larger than [`SHOW_LIMIT`].
-const TOO_LARGE: &str = "<a term too large to print>";
+pub(crate) const TOO_LARGE: &str = "<a term too large to print>";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Mode {
@@ -79,6 +81,7 @@ pub(crate) struct LoopFrame {
     /// variables before it.
     tys: Vec<TermRef>,
     mults: Vec<Mult>,
+    names: Vec<Name>,
     /// The type of the loop.
     ret: V,
 }
@@ -146,6 +149,18 @@ pub(crate) struct Checker<'g> {
     /// Set while checking the body of a function with a `decreases` measure: every
     /// occurrence of the function must be a call whose measure provably decreases.
     pub rec: Option<Rc<RecInfo>>,
+    /// The parameter whose argument is being checked, when that is an `auto`.
+    pub(crate) argument: Option<Param>,
+    /// How many laws are being checked, one in the other.
+    pub(crate) in_laws: u8,
+    /// Nodes that arms `_` have added to the declaration.
+    pub(crate) copied: u64,
+}
+
+/// `c` as the pattern of an arm.
+fn written_ctor(c: &vow_core::CtorDecl) -> String {
+    let fields: Vec<&str> = c.fields.iter().map(|f| &*f.name).collect();
+    if fields.is_empty() { c.name.to_string() } else { format!("{}({})", c.name, fields.join(", ")) }
 }
 
 /// The parts of a match shared by all its arms.
@@ -167,7 +182,18 @@ impl<'g> Checker<'g> {
 
     /// A checker drawing on `budget`, shared by everything checking one declaration.
     pub fn with_budget(g: &'g Globals, in_proc: bool, budget: Rc<Budget>) -> Self {
-        Checker { ev: Ev::with_budget(g, budget), diags: Vec::new(), in_proc, lam_depth: 0, loops: Vec::new(), proc_uses: 0, rec: None }
+        Checker {
+            ev: Ev::with_budget(g, budget),
+            diags: Vec::new(),
+            in_proc,
+            lam_depth: 0,
+            loops: Vec::new(),
+            proc_uses: 0,
+            rec: None,
+            argument: None,
+            in_laws: 0,
+            copied: 0,
+        }
     }
 
     pub(crate) fn err<T>(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
@@ -261,18 +287,23 @@ impl<'g> Checker<'g> {
         ))
     }
 
-    /// After checking `t` against `goal` failed. When `t` is a `refl` and `goal` a false
+    /// After checking `t` against `goal` failed. When `t` is a `refl` or `auto` and `goal` a false
     /// comparison, shows the comparison before it computed: `written` is the type `goal`
     /// is the value of, in `env`. Changes only the text of the diagnostic already reported.
     pub fn show_false_fact(&mut self, ctx: &Ctx, t: &Term, goal: &V, env: &[V], written: &Term) {
-        let Term::Refl { span, .. } = t else { return };
+        let (Term::Refl { span, .. } | Term::Auto { span }) = t else { return };
         let (Term::Eq { lhs, .. }, Val::Eq(_, value, _)) = (written, &**goal) else { return };
         let Some((op, a, b)) = auto::binop(lhs) else { return };
         if ![I64_EQ, I64_LT, I64_LE].contains(&op) {
             return;
         }
-        let Some(last) = self.diags.last().filter(|d| d.code == E_MISMATCH && d.span == *span) else { return };
-        if !last.notes.last().is_some_and(|n| n.starts_with("this fact is false")) {
+        let Some(last) = self.diags.last().filter(|d| d.span == *span) else { return };
+        let closed = match last.code {
+            E_MISMATCH => last.notes.last().is_some_and(|n| n.starts_with("this fact is false")),
+            E_AUTO_UNPROVED => last.notes.last().is_some_and(|n| n == GOAL_FALSE),
+            _ => false,
+        };
+        if !closed {
             return;
         }
         let unreduced = Rc::new(Val::Neu(Head::Global(op.into()), vec![self.ev.eval(env, a), self.ev.eval(env, b)]));
@@ -281,7 +312,12 @@ impl<'g> Checker<'g> {
             self.show(ctx, &unreduced),
             self.show(ctx, value)
         );
-        if let Some(n) = self.diags.last_mut().and_then(|d| d.notes.last_mut()) {
+        let Some(d) = self.diags.last_mut() else { return };
+        if d.code == E_AUTO_UNPROVED {
+            // The goal shows only the computed value, which says nothing.
+            d.notes.retain(|n| !n.starts_with("goal: "));
+        }
+        if let Some(n) = d.notes.last_mut() {
             *n = note;
         }
     }
@@ -407,11 +443,13 @@ impl<'g> Checker<'g> {
     fn tail_ok(&mut self, t: &Term, pos: Pos) -> R<()> {
         let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
         if jump && pos != Pos::LoopTail {
-            return self.err(
+            let _: R<()> = self.err(
                 E_LOOP_TAIL,
                 t.span(),
                 "`continue` and `break` may appear only in tail position of a loop body",
             );
+            self.note_last("hint: a branch of a loop body ends with one of them, without `;` after it".into());
+            return Err(());
         }
         if pos == Pos::LoopTail && !jump && !matches!(t, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. }) {
             return self.err(E_LOOP_TAIL, t.span(), "every tail position of a loop body must be `continue(..)` or `break(..)`");
@@ -582,7 +620,10 @@ impl<'g> Checker<'g> {
                 self.hole(ctx, *span, Some(goal));
                 Ok(Rc::new(t.clone()))
             }
-            Term::Auto { span } => self.auto(ctx, goal, *span),
+            Term::Auto { span } => {
+                let argument = self.argument.take();
+                self.auto(ctx, goal, argument, *span)
+            }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
@@ -593,6 +634,12 @@ impl<'g> Checker<'g> {
                     let r = self.mismatch(ctx, t.span(), goal, &ty);
                     if let (Some(n), Some(d)) = (note, self.diags.last_mut()) {
                         d.notes.push(n);
+                    }
+                    if matches!((&*ty, &**goal), (Val::Pi(..), g) if !matches!(g, Val::Pi(..))) {
+                        self.note_missing(t);
+                    }
+                    if is_no_value(t) {
+                        self.note_last("a block that ends with `;`, and an `else` that is left out, have the value `Unit.unit`; the last expression of a block is its value when no `;` follows it".into());
                     }
                     r
                 }
@@ -701,10 +748,13 @@ impl<'g> Checker<'g> {
         };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
-        for (arg, span) in args {
+        for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
             match &*ty {
-                Val::Pi(m, _, dom, c) => {
+                Val::Pi(m, pname, dom, c) => {
+                    if let Term::Auto { .. } = &**arg {
+                        self.argument = Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1 });
+                    }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
                     let ae = match self.check_arg(ctx, arg, dom, am, apos) {
@@ -725,6 +775,7 @@ impl<'g> Checker<'g> {
                                     }
                                 }
                             }
+                            self.note_parameter(head, i, arg.span());
                             return Err(());
                         }
                     };
@@ -741,6 +792,10 @@ impl<'g> Checker<'g> {
                 }
                 v if is_hole(v) => return Err(()),
                 _ => {
+                    if let Some(d) = self.too_many(head, nargs, arg.span()) {
+                        self.diags.push(d);
+                        return Err(());
+                    }
                     let d = Diag::new(E_NOT_FUNCTION, span, "applying a term that is not a function")
                         .note(format!("actual: {}", self.show(ctx, &ty)));
                     self.diags.push(d);
@@ -749,7 +804,8 @@ impl<'g> Checker<'g> {
             }
         }
         if let Some(r) = &rec {
-            self.decreases(ctx, r, &rec_args, t.span())?;
+            let laws = self.decreases(ctx, r, &rec_args, t.span())?;
+            fe = under_laws(&laws, fe, t.span());
         }
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
@@ -892,6 +948,7 @@ impl<'g> Checker<'g> {
         };
         let d = ctx.depth();
         let sv = self.eval(ctx, &se);
+        let arms = &*self.all_arms(ctx, (dname, ddecl, dargs), arms, eq_name.is_some(), borrow)?;
 
         // Coverage.
         let mut ok = true;
@@ -900,11 +957,9 @@ impl<'g> Checker<'g> {
         for (ai, arm) in arms.iter().enumerate() {
             let Some(ci) = ddecl.ctors.iter().position(|c| c.name == arm.ctor) else {
                 ok = false;
-                self.diags.push(Diag::new(
-                    E_UNKNOWN_CTOR,
-                    arm.span,
-                    format!("`{}` is not a constructor of `{dname}`", arm.ctor),
-                ));
+                let ctors: Vec<String> = ddecl.ctors.iter().map(written_ctor).collect();
+                let d = Diag::new(E_UNKNOWN_CTOR, arm.span, format!("`{}` is not a constructor of `{dname}`", arm.ctor));
+                self.diags.push(d.note(format!("its constructors: {}", ctors.join(", "))));
                 continue;
             };
             if seen[ci] {
@@ -916,11 +971,12 @@ impl<'g> Checker<'g> {
             let want = ddecl.ctors[ci].fields.len();
             if arm.binders.len() != want {
                 ok = false;
-                self.diags.push(Diag::new(
+                let d = Diag::new(
                     E_ARM_ARITY,
                     arm.span,
                     format!("constructor `{}` has {want} fields but the arm binds {}", arm.ctor, arm.binders.len()),
-                ));
+                );
+                self.diags.push(d.note(format!("expected: {}", written_ctor(&ddecl.ctors[ci]))));
                 continue;
             }
             chosen[ai] = Some(ci);
@@ -928,7 +984,9 @@ impl<'g> Checker<'g> {
         for (ci, c) in ddecl.ctors.iter().enumerate() {
             if !seen[ci] {
                 ok = false;
-                self.diags.push(Diag::new(E_MISSING_ARM, span, format!("missing arm for `{}`", c.name)));
+                let c = (&c.name, written_ctor(c));
+                let d = Diag::new(E_MISSING_ARM, span, format!("missing arm for `{}`", c.0));
+                self.diags.push(d.note(format!("add the arm `{0} => ..`; after a `let`, `else {{ {0} => .. }}`", c.1)));
             }
         }
 
@@ -1045,8 +1103,9 @@ impl<'g> Checker<'g> {
     /// Binds the fields of constructor `ci` (and the `with` equation) for an arm and
     /// returns the constructor applied to them, with the multiplicity of each field binder:
     /// the field's own, except that a linear field of a borrowed scrutinee is `Ref`.
-    fn open_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm) -> (V, Vec<Mult>) {
+    fn open_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm) -> R<(V, Vec<Mult>)> {
         let ctor = &m.decl.ctors[ci];
+        let base = ctx.depth();
         let mut fenv: Vec<V> = m.args.to_vec();
         let mut mults = Vec::new();
         for (f, x) in ctor.fields.iter().zip(&arm.binders) {
@@ -1064,6 +1123,11 @@ impl<'g> Checker<'g> {
                 }
                 _ => Mult::Many,
             };
+            let after = arm.binders.len() - mults.len() - 1 + usize::from(m.eq_name.is_some());
+            if !has_var(&arm.body, u32::try_from(after).unwrap_or(u32::MAX)) && self.looks_like_constructor(x, &fty, arm).is_err() {
+                ctx.pop(ctx.depth() - base);
+                return Err(());
+            }
             let v = vvar(ctx.depth());
             ctx.push_var(x.clone(), mult, fty);
             fenv.push(v);
@@ -1075,13 +1139,13 @@ impl<'g> Checker<'g> {
             let eq = Val::Eq(m.scrut_ty.clone(), m.scrut.clone(), cval.clone());
             ctx.push_var(h.clone(), Mult::Ghost, Rc::new(eq));
         }
-        (cval, mults)
+        Ok((cval, mults))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, motive: &Clo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<Arm> {
         let base = ctx.depth();
-        let (cval, mults) = self.open_arm(ctx, m, ci, arm);
+        let (cval, mults) = self.open_arm(ctx, m, ci, arm)?;
         let cgoal = self.ev.inst(motive, cval);
         let r = self.check(ctx, &arm.body, &cgoal, mode, pos);
         ctx.pop(ctx.depth() - base);
@@ -1092,7 +1156,7 @@ impl<'g> Checker<'g> {
     /// own binders, and returns it strengthened to the context of the match.
     fn infer_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<(Arm, TermRef)> {
         let base = ctx.depth();
-        let (_, mults) = self.open_arm(ctx, m, ci, arm);
+        let (_, mults) = self.open_arm(ctx, m, ci, arm)?;
         let k = ctx.depth() - base;
         let r = self.infer(ctx, &arm.body, mode, pos);
         let r = r.and_then(|(e, ty)| Ok((e, self.quote_outside(ctx, &ty, k, arm.body.span())?)));
@@ -1136,6 +1200,9 @@ impl<'g> Checker<'g> {
             let m = self.binder_mult(v.mult, sort, false, v.span)?;
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
+            if let Term::Auto { .. } = &*v.init {
+                self.argument = Some(Param { of: Of::Start, name: v.name.clone(), position: out.len() + 1 });
+            }
             let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
@@ -1148,7 +1215,7 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
-        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, ret: rv.clone() };
+        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names: vars.iter().map(|v| v.name.clone()).collect(), ret: rv.clone() };
         self.loops.push(Rc::new(frame));
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
@@ -1177,6 +1244,9 @@ impl<'g> Checker<'g> {
                 for ((a, te), m) in args.iter().zip(&frame.tys).zip(&frame.mults) {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
+                    if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
+                        self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1 });
+                    }
                     let ae = self.check(ctx, a, &g, amode, Pos::Other);
                     if ae.is_err() {
                         self.show_false_fact(ctx, a, &g, &env, te);
@@ -1197,7 +1267,7 @@ impl<'g> Checker<'g> {
 
     /// The facts among the types of the variables in scope, each with the level of its
     /// variable, all in normal form in the full context (or in the short form of `folding`).
-    fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<(Fact, usize)> {
+    pub(crate) fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<(Fact, usize)> {
         let d = ctx.depth();
         let mut out = Vec::new();
         for (l, ty) in ctx.tys.iter().enumerate() {
@@ -1214,7 +1284,7 @@ impl<'g> Checker<'g> {
     }
 
     /// Runs `f` with everything but numbers written shortly (`Ev::folding`).
-    fn folding<T>(&self, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn folding<T>(&self, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
         self.ev.folding(&ctx.env, &ctx.tys, true, f)
     }
 
@@ -1222,9 +1292,9 @@ impl<'g> Checker<'g> {
     /// form is equal to the normal form by definition, so what this proves is true. The
     /// short form of a value is not unique, so two unknowns may be one; then the proof may
     /// need the normal forms.
-    fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
+    pub(crate) fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
         self.folding(ctx, || {
-            let mut atoms = Atoms::default();
+            let mut atoms = Atoms::new(self.ev.g);
             let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
                 return false;
             };
@@ -1233,70 +1303,95 @@ impl<'g> Checker<'g> {
         })
     }
 
-    fn fact_notes(&self, ctx: &Ctx, mut d: Diag, hyps: &[(Fact, usize)]) -> Diag {
-        let names = unique_names(&ctx.names);
-        for (_, l) in hyps {
-            d = d.note(format!("fact: {}: {}", names[*l], self.show(ctx, &ctx.tys[*l])));
-        }
-        d
-    }
-
     /// `auto` against `goal` (section 9.9).
-    fn auto(&mut self, ctx: &Ctx, goal: &V, span: Span) -> R<TermRef> {
+    fn auto(&mut self, ctx: &Ctx, goal: &V, argument: Option<Param>, span: Span) -> R<TermRef> {
         let e = mk(Term::Auto { span });
-        if is_hole(goal) || self.proved_shortly(ctx, goal) {
+        if is_hole(goal) {
             return Ok(e);
         }
-        let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
-            let hyps = self.folding(ctx, || self.hypotheses(ctx, &mut Atoms::default()));
-            return self.unproved(ctx, goal, &hyps, span);
-        };
-        let mut atoms = Atoms::default();
-        let Some(gf) = auto::fact(&gt, &mut atoms) else {
-            // A goal of type `Eq(Bool, ..)` or `Eq(i64, ..)` whose two sides are already
-            // equal is proved by `refl`. This is the case of every fact about literals,
-            // such as `0 <= 4`, whose normal form is `Eq(Bool, true, true)` and so is not
-            // a comparison the solver can read. The elaborated term is that `refl`,
-            // checked by the rule for `refl`; the solver is not involved.
-            let arith = matches!(&*gt, Term::Eq { ty, .. } if auto::is_global(ty, BOOL) || auto::is_global(ty, I64));
-            if let (true, Val::Eq(a, x, y)) = (arith, &**goal) {
-                if self.conv(ctx, x, y) {
-                    let ty = self.quote(ctx, a, span)?;
-                    let val = self.quote(ctx, x, span)?;
-                    return Ok(mk(Term::Refl { ty, val, span }));
+        // A goal whose two sides are the same literal is proved by `refl`. This is the case
+        // of every fact about literals, such as `0 <= 4`, which computes to
+        // `Eq(Bool, true, true)`. The elaborated term is that `refl`, checked by the rule for
+        // `refl`; the solver is not involved.
+        if let Val::Eq(_, x, y) = &**goal {
+            let literal = |v: &V| match &**v {
+                Val::Int(_) => true,
+                Val::Neu(Head::Global(n), args) => args.is_empty() && matches!(&**n, BOOL_TRUE | BOOL_FALSE),
+                _ => false,
+            };
+            if literal(x) && literal(y) {
+                if let Some(e) = self.by_refl(ctx, goal, span) {
+                    return e;
                 }
             }
+        }
+        if self.proved_shortly(ctx, goal) {
+            return Ok(e);
+        }
+        let laws = self.laws(ctx, std::slice::from_ref(goal), span);
+        let known = extended(ctx, &laws);
+        if let Some(laws) = self.proved_with(ctx, goal, laws) {
+            return Ok(under_laws(&laws, e, span));
+        }
+        let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
+            return self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument);
+        };
+        let mut atoms = Atoms::new(self.ev.g);
+        let Some(gf) = auto::fact(&gt, &mut atoms) else {
             let d = Diag::new(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact")
                 .note(format!("goal: {}", self.show(ctx, goal)));
             self.diags.push(d);
             return Err(());
         };
-        let hyps = self.hypotheses(ctx, &mut atoms);
-        let facts: Vec<Fact> = hyps.iter().map(|(f, _)| f.clone()).collect();
+        let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
         if auto::prove(&facts, &gf) {
             return Ok(e);
         }
-        self.unproved(ctx, goal, &hyps, span)
+        // Two sides that are equal by definition can have different normal forms.
+        match self.by_refl(ctx, goal, span) {
+            Some(e) => e,
+            None => self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument),
+        }
     }
 
-    fn unproved<T>(&mut self, ctx: &Ctx, goal: &V, hyps: &[(Fact, usize)], span: Span) -> R<T> {
-        let d = Diag::new(E_AUTO_UNPROVED, span, "the arithmetic solver could not prove the goal of `auto`")
-            .note(format!("goal: {}", self.show(ctx, goal)));
-        let d = self.fact_notes(ctx, d, hyps);
-        self.diags.push(d);
-        Err(())
+    /// `refl` for `goal`, an equation, when its two sides are equal by definition.
+    fn by_refl(&mut self, ctx: &Ctx, goal: &V, span: Span) -> Option<R<TermRef>> {
+        let Val::Eq(a, x, y) = &**goal else { return None };
+        if !self.conv(ctx, x, y) {
+            return None;
+        }
+        let quoted = (self.quote(ctx, a, span), self.quote(ctx, x, span));
+        Some(match quoted {
+            (Ok(ty), Ok(val)) => Ok(mk(Term::Refl { ty, val, span })),
+            _ => Err(()),
+        })
     }
 
     /// At a recursive call of a function with a `decreases` measure `m`, proves
     /// `m' < m` and `0 <= m'` from the facts in scope, where `m'` is the measure at the
-    /// call's arguments `args` (section 9.9).
-    fn decreases(&mut self, ctx: &Ctx, rec: &RecInfo, args: &[V], span: Span) -> R<()> {
+    /// call's arguments `args` (section 9.9). Returns the laws that the proofs need in scope.
+    fn decreases(&mut self, ctx: &Ctx, rec: &RecInfo, args: &[V], span: Span) -> R<Vec<Law>> {
         let (Some(params), true) = (ctx.env.get(..rec.arity), args.len() == rec.arity) else {
             return self.err(E_INTERNAL, span, "a recursive call checked outside the function body");
         };
         let now = self.ev.eval(params, &rec.measure);
         let next = self.ev.eval(args, &rec.measure);
-        let mut atoms = Atoms::default();
+        // The goals are not computed here, so that literals stay visible.
+        let cmp = |op: &str, a: V, b: V| {
+            let c = Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
+            Rc::new(Val::Eq(vglobal(BOOL), c, vglobal(BOOL_TRUE)))
+        };
+        let goals = [cmp(I64_LT, next.clone(), now.clone()), cmp(I64_LE, Rc::new(Val::Int(0)), next.clone())];
+        let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.proved_shortly(ctx, g));
+        if proved(self, ctx).is_none() {
+            return Ok(Vec::new());
+        }
+        let laws = self.laws(ctx, &goals, span);
+        let known = extended(ctx, &laws);
+        if !laws.is_empty() && proved(self, &known).is_none() {
+            return Ok(laws);
+        }
+        let mut atoms = Atoms::new(self.ev.g);
         let d = ctx.depth();
         let (Some(nt), Some(mt)) = (self.ev.quote(d, &next), self.ev.quote(d, &now)) else {
             return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
@@ -1304,30 +1399,23 @@ impl<'g> Checker<'g> {
         let exprs = (auto::expr(&nt, &mut atoms), auto::expr(&mt, &mut atoms));
         let hyps = self.hypotheses(ctx, &mut atoms);
         let facts: Vec<Fact> = hyps.iter().map(|(f, _)| f.clone()).collect();
-        let proved = match exprs {
+        let failed = match exprs {
             (Some(a), Some(b)) => {
                 let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
                 let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
-                auto::prove(&facts, &lt) && auto::prove(&facts, &nonneg)
+                [lt, nonneg].iter().position(|f| !auto::prove(&facts, f))
             }
-            _ => false,
+            _ => Some(0),
         };
-        if proved {
-            return Ok(());
-        }
-        // The goals are shown without computing them, so that literals stay visible.
-        let cmp = |op: &str, a: V, b: V| Rc::new(Val::Neu(Head::Global(op.into()), vec![a, b]));
-        let lt = cmp(I64_LT, next.clone(), now);
-        let nonneg = cmp(I64_LE, Rc::new(Val::Int(0)), next);
+        let Some(failed) = failed.and_then(|i| goals.get(i)) else { return Ok(Vec::new()) };
         let d = Diag::new(
             E_DECREASES_UNPROVED,
             span,
             format!("cannot show that the measure of `{}` decreases at this recursive call", rec.name),
-        )
-        .note(format!("goal: {}", self.show(ctx, &lt)))
-        .note(format!("goal: {}", self.show(ctx, &nonneg)));
-        let d = self.fact_notes(ctx, d, &hyps);
-        self.diags.push(d);
-        Err(())
+        );
+        let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)].into_iter().fold(d, |d, (a, op, b)| {
+            d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b)))
+        });
+        self.unproved(&known, d, failed, &None)
     }
 }

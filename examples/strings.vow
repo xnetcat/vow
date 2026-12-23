@@ -3,19 +3,17 @@
 // - A `Str` is linear: every string is consumed exactly once. `Str.concat(a, ref b)`
 //   consumes `a` and only borrows `b`, so a piece appended with it is freed afterwards
 //   with `Str.drop`; `Str.push` and `Str.concat` return the grown string, which the
-//   loop passes on to its next iteration.
+//   loop passes on to its next iteration. A literal is lent as it is: nobody frees it.
 // - The whole FizzBuzz text is built in one string owned by a loop variable and printed
 //   with one `io.print_str`.
-// - `Str.push(s, b, lo, hi)` needs `0 <= b` and `b < 256`; for a literal byte both
-//   proofs are `refl(Bool, true)`.
+// - `Str.push(s, b)` needs proofs of `0 <= b` and `b < 256`, which the compiler finds for
+//   a literal byte.
 // - `pad` right-aligns a cell: it borrows the cell to measure it with `Str.len`.
-// - A `ref` argument must be a variable, so a literal appended with `Str.concat` is
-//   bound by `let` first (`fizz`, `buzz`).
 
 // Appends `k` copies of the byte ' '.
 proc spaces(s: Str, k: i64) -> Str {
   loop (i: i64 = 0, acc: Str = s) -> Str {
-    if i < k { continue(i + 1, Str.push(acc, 32, refl(Bool, true), refl(Bool, true))) } else { break(acc) }
+    if i < k { continue(i + 1, Str.push(acc, ' ')) } else { break(acc) }
   }
 }
 
@@ -30,19 +28,12 @@ proc fizzbuzz(n: i64) -> Str {
     if n < i {
       break(out)
     } else {
-      let by3 = i64.rem(i, 3, refl(Bool, false)) == 0;
-      let by5 = i64.rem(i, 5, refl(Bool, false)) == 0;
-      let fizz = "Fizz";
-      let buzz = "Buzz";
-      let num = Str.from_i64(i);
-      let o1 = if by3 { Str.concat(out, fizz) } else { out };
-      let o2 = if by5 { Str.concat(o1, buzz) } else { o1 };
-      let o3 = if by3 { o2 } else { if by5 { o2 } else { Str.concat(o2, num) } };
-      let o4 = Str.push(o3, 32, refl(Bool, true), refl(Bool, true));
-      Str.drop(fizz);
-      Str.drop(buzz);
-      Str.drop(num);
-      continue(i + 1, o4)
+      let by3 = i64.rem(i, 3) == 0;
+      let by5 = i64.rem(i, 5) == 0;
+      let out = if by3 { Str.concat(out, "Fizz") } else { out };
+      let out = if by5 { Str.concat(out, "Buzz") } else { out };
+      let out = if by3 || by5 { out } else { std.push_i64(out, i) };
+      continue(i + 1, Str.push(out, ' '))
     }
   }
 }
@@ -52,24 +43,20 @@ proc row(line: Str, i: i64) -> Str {
   let a = Str.from_i64(i);
   let b = Str.from_i64(i * i);
   let c = Str.from_i64(i * i * i);
-  let l1 = pad(line, a, 6);
-  let l2 = pad(l1, b, 6);
-  let l3 = pad(l2, c, 6);
+  let line = pad(pad(pad(line, a, 6), b, 6), c, 6);
   Str.drop(a);
   Str.drop(b);
   Str.drop(c);
-  Str.push(l3, 10, refl(Bool, true), refl(Bool, true))
+  Str.push(line, '\n')
 }
 
 proc main() -> i64 {
-  let fb = fizzbuzz(15);
-  let line = Str.push(fb, 10, refl(Bool, true), refl(Bool, true));
+  let line = Str.push(fizzbuzz(15), '\n');
   io.print_str(line);
   let total = Str.len(line);
   Str.drop(line);
 
-  let header = "     n   n^2   n^3\n";
-  let table = loop (i: i64 = 1, t: Str = header) -> Str {
+  let table = loop (i: i64 = 1, t: Str = "     n   n^2   n^3\n") -> Str {
     if i <= 12 { continue(i + 1, row(t, i)) } else { break(t) }
   };
   io.print_str(table);

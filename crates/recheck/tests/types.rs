@@ -181,7 +181,11 @@ fn linear_values_stay_linear() {
         ("fn Id(T: Own) -> Own { T } fn f(x: Id(Str)) -> Unit { let y: Str = x; Unit.unit }", "E2503"),
         ("fn Pick(b: Bool, T: Own) -> Own { if b { T } else { Str } } fn f(b: Bool, x: Pick(b, i64)) -> i64 { 1 }", "E2503"),
         // A `ref` argument that is not a variable would leak at a linear type.
-        ("proc f() -> i64 { peek(Str, \"a\") }", "E2506"),
+        ("proc f() -> i64 { peek(Str, Str.clone(\"a\")) }", "E2506"),
+        ("proc f(c: Bool) -> i64 { peek(Str, if c { \"a\" } else { Str.clone(\"b\") }) }", "E2506"),
+        ("proc f() -> i64 { peek(Box(Str), Box.box(Str, \"a\")) }", "E2506"),
+        // A borrowed literal is not a value to keep.
+        ("proc g(ref s: Str) -> Str { s } proc f() -> Str { g(\"a\") }", "E2505"),
         // A borrow and a use of the same linear variable.
         ("proc g(ghost T: Own, ref a: T, b: T) -> T { b } proc f(s: Str) -> Str { g(Str, s, s) }", "E2507"),
         // `Eq.elim` moves a value: from `Str` to an unknown `T` it stays linear.
@@ -442,13 +446,13 @@ fn a_part_is_never_a_value() {
         ("i64 { let g = vec.at(Str, v); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at(Str); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at; 0 }".to_string(), "E2051"),
-        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2051"),
+        // With the last proof left out it is a whole call, whose result cannot be bound.
+        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2050"),
         (format!("i64 {{ let g = fn(i: i64) => Str.len({v0}); 0 }}"), "E2509"),
         (format!("i64 {{ let g = fn(i: i64) => {P0}.age; 0 }}"), "E2509"),
         // A place needs a variable that lives long enough.
         ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
         ("i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(), "E2506"),
-        ("i64 { Str.len(\"a\") }".to_string(), "E2506"),
     ] {
         rejects(&format!("{PEOPLE}fn f({LENT}) -> {body}"), code);
     }
@@ -826,7 +830,7 @@ fn ownership_through_functions() {
         ("fn f(g: (x: Str) -> i64, ref s: Str) -> i64 { g(s) }", "E2505"),
         ("fn f(g: (ref x: Str, y: Str) -> i64, s: Str) -> i64 { g(s, s) }", "E2507"),
         ("fn f(g: (x: Str, y: i64) -> i64, s: Str) -> i64 { let h = g(s); 1 }", "E2509"),
-        ("fn f(g: (ref x: Str) -> i64) -> i64 { g(\"abc\") }", "E2506"),
+        ("fn f(g: (ref x: Str) -> i64) -> i64 { g(Str.clone(\"abc\")) }", "E2506"),
     ]);
 }
 

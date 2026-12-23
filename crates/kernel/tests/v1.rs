@@ -344,7 +344,7 @@ fn printing_new_terms() {
     );
     assert_eq!(
         pretty(&lp.closed(), &[]),
-        "loop (i: i64 = 0, ghost h: Eq(i64, i, i) = refl(i64, 0)) -> i64 { match (i < 3) { true => continue(i + 1, refl(i64, i + 1)), false => break(i) } }"
+        "loop (i: i64 = 0, ghost h: Eq(i64, i, i) = refl(i64, 0)) -> i64 { if i < 3 { continue(i + 1, refl(i64, i + 1)) } else { break(i) } }"
     );
     assert_eq!(pretty(&ap(x("f"), vec![own(), auto()]).closed(), &[]), "f(Own, auto)");
 }
@@ -507,11 +507,7 @@ fn fact_translation() {
         eq(x("Bool"), bin("i64.eq", ap(x("f"), vec![a()]), ap(x("f"), vec![a()])), x("Bool.false")),
         eq(x("i64"), ap(x("i64.div"), vec![a(), b(), x("h")]), a()),
         // Not facts.
-        eq(x("Bool"), x("c"), x("Bool.true")),
         eq(x("Nat"), zero(), zero()),
-        eq(x("Bool"), lt_t(a(), b()), lt_t(b(), a())),
-        eq(x("Bool"), bin("i64.lt", a(), b()), bin("i64.lt", b(), a())),
-        eq(x("Bool"), x("Bool.true"), x("Bool.false")),
         eq(x("i64"), a(), hole()),
         lt_t(a(), b()).clone(),
     ];
@@ -534,8 +530,8 @@ fn fact_translation() {
     // the two, its proof dropped.
     assert_eq!(fs[3], Some(Fact { rel: Rel::Eq, lhs: at(2), rhs: at(2), holds: false }));
     assert_eq!(fs[4], Some(Fact { rel: Rel::Eq, lhs: Expr::Div(bx(at(0)), bx(at(1))), rhs: at(0), holds: true }));
-    assert!(fs[5..11].iter().all(Option::is_none), "{:?}", &fs[5..11]);
-    assert_eq!(fs[11], fs[0]);
+    assert!(fs[5..7].iter().all(Option::is_none), "{:?}", &fs[5..7]);
+    assert_eq!(fs[7], fs[0]);
     // Atoms are identified by structure, not by spans or names.
     let spaced = Rc::new(Term::Var { idx: 2, span: Span::new(3, 4, 5) });
     let other = Rc::new(Term::Eq {
@@ -548,11 +544,83 @@ fn fact_translation() {
     assert_eq!(fs[1], Some(Fact { rel: Rel::Eq, lhs: at(0), rhs: Expr::Const(7), holds: true }));
 }
 
+/// Truth values are numbers: a comparison is 1 or 0, `match` on a `Bool` one of its arms, and
+/// anything else a flag.
+#[test]
+fn truth_translation() {
+    let sc = ["a", "b", "p", "q"];
+    let (a, b, p, q) = (|| x("a"), || x("b"), || x("p"), || x("q"));
+    let tt = || x("Bool.true");
+    let ff = || x("Bool.false");
+    let lt = || bin("i64.lt", a(), b());
+    // What the kernel makes of `if c with h { yes } else { no }`, its type filled in; the
+    // proof `h`, when there is one, is the innermost variable.
+    let choose = |c: N, h: Option<&str>, yes: N, no: N| -> TermRef {
+        let mut names: Vec<&str> = sc.to_vec();
+        names.extend(h);
+        let bool_ty = || closed(x("Bool"), &[]);
+        let arm = |c: &str, body: N| vow_core::Arm {
+            ctor: c.into(),
+            binders: vec![],
+            mults: vec![],
+            body: closed(body, &names),
+            span: Span::NONE,
+        };
+        Rc::new(Term::Match {
+            scrut: closed(c, &sc),
+            scrut_ty: Some(bool_ty()),
+            eq_name: h.map(Into::into),
+            motive: Some(vow_core::Motive { name: "_".into(), body: bool_ty() }),
+            arms: vec![arm("true", yes), arm("false", no)],
+            borrow: false,
+            span: Span::NONE,
+        })
+    };
+    let boolean = |lhs: TermRef, rhs: N| -> TermRef {
+        Rc::new(Term::Eq { ty: closed(x("Bool"), &[]), lhs, rhs: closed(rhs, &sc), span: Span::NONE })
+    };
+    let plain = |n: N| closed(n, &sc);
+    let of = |arg: N| ap(x("f"), vec![arg]);
+    let terms = [
+        boolean(plain(p()), tt()),
+        boolean(plain(ff()), q()),
+        boolean(plain(p()), q()),
+        boolean(plain(lt()), p()),
+        boolean(plain(tt()), ff()),
+        boolean(choose(p(), None, lt(), ff()), tt()),
+        // The proof is in scope of the arms and not used there.
+        boolean(choose(p(), Some("h"), lt(), ff()), tt()),
+        // The arm depends on the proof, so the whole is one unknown.
+        boolean(choose(p(), Some("h"), of(x("h")), ff()), tt()),
+        boolean(choose(p(), Some("h"), of(x("h")), ff()), ff()),
+        // The same function of something else is another unknown.
+        boolean(choose(p(), Some("h"), of(a()), ff()), tt()),
+        boolean(plain(of(a())), tt()),
+    ];
+    let fs: Vec<Fact> = arith_facts(&terms).into_iter().map(|f| f.expect("a fact")).collect();
+    let (flag, num) = (Expr::Flag, Expr::Const);
+    let is = |lhs: Expr, rhs: Expr| Fact { rel: Rel::Eq, lhs, rhs, holds: true };
+    let less = || Fact { rel: Rel::Lt, lhs: Expr::Atom(0), rhs: Expr::Atom(1), holds: true };
+    let ite = |c: Fact, t: Expr, e: Expr| Expr::If(Box::new(c), Box::new(t), Box::new(e));
+    let truth = || ite(less(), num(1), num(0));
+    assert_eq!(fs[0], is(flag(0), num(1)));
+    assert_eq!(fs[1], is(flag(1), num(0)));
+    assert_eq!(fs[2], is(flag(0), flag(1)));
+    assert_eq!(fs[3], is(truth(), flag(0)));
+    assert_eq!(fs[4], is(num(1), num(0)));
+    assert_eq!(fs[5], is(ite(is(flag(0), num(1)), truth(), num(0)), num(1)));
+    assert_eq!(fs[6], fs[5]);
+    assert_eq!(fs[7], is(flag(2), num(1)));
+    assert_eq!(fs[8], is(flag(2), num(0)));
+    assert_eq!(fs[9], is(ite(is(flag(0), num(1)), flag(3), num(0)), num(1)));
+    assert_eq!(fs[10], is(flag(3), num(1)));
+}
+
 #[test]
 fn auto_goal_shape() {
     let mut env = linear_prelude();
     rejects(&mut env, func("a", vec![], eq(x("Nat"), zero(), zero()), auto()), "E2034");
-    rejects(&mut env, func("b", vec![p("c", x("Bool"))], eq(x("Bool"), x("c"), x("Bool.true")), auto()), "E2034");
+    rejects(&mut env, func("b", vec![p("c", x("Bool"))], eq(x("Bool"), x("c"), x("Bool.true")), auto()), "E2035");
     rejects(&mut env, func("c", vec![], x("Unit"), glet("h", auto(), unit())), "E2034");
     rejects(&mut env, func("d", vec![], x("i64"), auto()), "E2034");
 }
@@ -566,7 +634,7 @@ fn auto_proves_closed_facts_by_refl() {
     let d = ok(&mut env, func("lit", vec![], le_t(int(0), int(4)), auto()));
     assert!(matches!(&*fn_of(d).body, Term::Refl { .. }), "elaborated to refl");
     ok(&mut env, func("lit_eq", vec![], eq(x("i64"), bin("i64.add", int(2), int(2)), int(4)), auto()));
-    rejects(&mut env, func("lit_false", vec![], le_t(int(4), int(0)), auto()), "E2034");
+    rejects(&mut env, func("lit_false", vec![], le_t(int(4), int(0)), auto()), "E2035");
     // An argument position: `Array.get(i64, 5, a, 0, auto, auto)`.
     let get = ap(x("Array.get"), vec![x("i64"), int(5), x("a"), int(0), auto(), auto()]);
     ok(&mut env, func("first", vec![rp("a", ap(x("Array"), vec![x("i64"), int(5)]))], x("i64"), get));
@@ -586,7 +654,9 @@ fn auto_unproved_lists_goal_and_facts() {
     let ds = rejects(&mut env, d, "E2035");
     let notes = &ds[0].notes;
     assert_eq!(notes[0], "goal: Eq(Bool, v < u, true)");
-    assert_eq!(notes[1..].to_vec(), vec!["fact: h: Eq(Bool, u < v, true)".to_string()]);
+    assert_eq!(notes[1], "fact: h: Eq(Bool, u < v, true)");
+    assert_eq!(notes[2], "the goal is false, and the facts hold, when v = 1, u = 0");
+    assert!(notes[3].starts_with("hint: `auto` knows"), "{notes:?}");
 }
 
 // ---------------------------------------------------------------------------------------

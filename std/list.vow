@@ -107,12 +107,10 @@ fn list.to_vec(ghost T: Own, l: list.List(T)) -> vec.Vec(T) { list.into_vec(T, l
 
 // The elements of `v` in the same order, and then those of `onto`.
 fn list.of_vec_onto(ghost T: Own, v: vec.Vec(T), onto: list.List(T)) -> list.List(T) decreases vec.len(T, v) {
-  ghost let nn = vec.len_nonneg(T, v);
-  if 0 < vec.len(T, v) with some {
-    match vec.take_last(T, v, some) {
-      removed(rest, x, len) => list.of_vec_onto(T, rest, list.List.cons(T, x, onto)),
-    }
-  } else { let u = vec.free(T, v, auto); onto }
+  if 0 < vec.len(T, v) {
+    let removed(rest, x) = vec.take_last(T, v);
+    list.of_vec_onto(T, rest, list.List.cons(T, x, onto))
+  } else { let u = vec.free(T, v); onto }
 }
 
 fn list.of_vec(ghost T: Own, v: vec.Vec(T)) -> list.List(T) { list.of_vec_onto(T, v, list.List.nil(T)) }

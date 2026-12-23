@@ -1,14 +1,14 @@
 // A tail-recursive loop over 200 million iterations.
 //
-// Vow has no loop syntax: a proc that calls itself in tail position is a loop, and the
-// backends compile a self tail call to a jump, so the stack does not grow. The sum
-// wraps around like all i64 arithmetic.
+// A proc that calls itself in tail position is a loop: the backends compile a self tail
+// call to a jump, so the stack does not grow. `loop (..) -> T { .. }` is another way to
+// write the same. The sum wraps around like all i64 arithmetic.
 
 proc sum_to(i: i64, n: i64, acc: i64) -> i64 {
   if i == n {
     acc
   } else {
-    sum_to(i + 1, n, acc + (i * i))
+    sum_to(i + 1, n, acc + i * i)
   }
 }
 
@@ -16,12 +16,10 @@ proc sum_to(i: i64, n: i64, acc: i64) -> i64 {
 proc collatz(x: i64, steps: i64) -> i64 {
   if x <= 1 {
     steps
+  } else if i64.rem(x, 2) == 0 {
+    collatz(i64.div(x, 2), steps + 1)
   } else {
-    if i64.rem(x, 2, refl(Bool, false)) == 0 {
-      collatz(i64.div(x, 2, refl(Bool, false)), steps + 1)
-    } else {
-      collatz((3 * x) + 1, steps + 1)
-    }
+    collatz(3 * x + 1, steps + 1)
   }
 }
 

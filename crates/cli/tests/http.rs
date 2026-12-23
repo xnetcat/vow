@@ -349,7 +349,9 @@ fn serve_in_world(inputs: &[Vec<u8>], mut cut: impl FnMut(&[u8]) -> Vec<Event>) 
         assert!(c.closed);
         let why = check_answers(input, &c.sent, "interpreter");
         assert_eq!(end, why, "{:?}", String::from_utf8_lossy(input));
-        assert_eq!(c.finished, why != 0);
+        // It says that it sends no more, and reads the rest, unless the client was the first to end.
+        let last = reference(input, &LIMITS).0.last().is_some_and(Request::closes);
+        assert_eq!(c.finished, why != 0 || last, "{:?}", String::from_utf8_lossy(input));
     }
 }
 
@@ -888,6 +890,27 @@ impl Drop for Running {
 
 const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
 
+/// A client that goes on sending after the last request that is answered still gets the
+/// answer: a server that closes with something unread makes the system throw it away.
+#[test]
+fn an_answer_is_not_lost_when_more_is_sent_after_it() {
+    for (target, last) in NATIVE.into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")]) {
+        let mut s = Running::start(server(), target, &["1"]);
+        let mut c = s.connect();
+        c.write_all(last.as_bytes()).expect("write");
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(20));
+            c.write_all(b"GET /b HTTP/1.1\r\n").expect("write");
+        }
+        c.shutdown(Shutdown::Write).expect("shutdown");
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).unwrap_or_else(|e| panic!("{target:?} {last:?}: {e}"));
+        assert!(got.starts_with(b"HTTP/1.1 200 ") && count(&got, b"HTTP/1.1") == 1, "{}", String::from_utf8_lossy(&got));
+        assert_eq!(s.line(), "0");
+        assert_eq!(s.end(), Some(0));
+    }
+}
+
 /// The same requests over real connections, in pieces.
 #[test]
 fn requests_over_real_connections() {
@@ -907,7 +930,7 @@ fn requests_over_real_connections() {
             }
             let _ = c.shutdown(Shutdown::Write);
             let mut got = Vec::new();
-            c.read_to_end(&mut got).expect("read");
+            c.read_to_end(&mut got).unwrap_or_else(|e| panic!("{target:?}: {e} after {:?}", String::from_utf8_lossy(input)));
             let why = check_answers(input, &got, &format!("{target:?}"));
             assert_eq!(s.line(), why.to_string());
         }

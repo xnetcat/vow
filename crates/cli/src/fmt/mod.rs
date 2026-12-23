@@ -1,9 +1,15 @@
 //! `vow fmt`: one canonical layout. It works on the token stream and the nesting of its
 //! brackets, not on the grammar of expressions, so that a new form of syntax needs at
 //! most a line here (how its tokens are spaced). Every token is printed as written;
-//! only space, line breaks and the commas after the last item of a list change. The
+//! only space, line breaks, the commas after the last item of a list and the `;` that a
+//! statement does not need change. The
 //! result is checked against the input: the same parse trees and the same comments, or
 //! nothing is written.
+//!
+//! Before that, final arguments `auto` that a call could leave out are dropped, a final
+//! `Unit.unit` of a block, and an `else` that does nothing ([`implied`]). These, and the `;`
+//! after an `if`, `match`, `loop` or block that is a statement, are the only things that are
+//! not written as they were.
 //!
 //! The layout (docs/v2/D.md): two spaces of indentation; a construct is on one line
 //! when it fits in 100 columns, except that a block with statements and a `match` with
@@ -12,6 +18,7 @@
 //! between declarations, statements, arms and constructors and around comments.
 
 mod doc;
+mod implied;
 
 use std::cell::RefCell;
 
@@ -177,7 +184,7 @@ fn is_operator(t: &Tok) -> bool {
         Ident(_) | Int(_) | Float(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
             | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
             | Decreases | LParen | RParen | LBrace | RBrace | Comma | Semi | Colon | Dot | Question | Error | Eof
-            | Assign | FatArrow
+            | Assign | FatArrow | Bang
     )
 }
 
@@ -194,7 +201,7 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
-            (LParen | Dot, _) | (_, RParen | Comma | Semi | Dot) => false,
+            (LParen | Dot | Bang, _) | (_, RParen | Comma | Semi | Dot) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             (Ident(_) | RParen | Universe | Continue | Break | Fn | Proc, LParen) => false,
@@ -272,7 +279,7 @@ impl Formatter<'_> {
                     let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::Loop | Tok::Continue));
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
-                    out.push(self.bracket(node, call && !binders && !lambda, header));
+                    out.push(self.bracket(node, call && !binders && !lambda));
                 }
             }
             i += 1;
@@ -330,7 +337,7 @@ impl Formatter<'_> {
         let mut out = Vec::new();
         self.token(nodes[start].first(), &mut out);
         out.push(text(" "));
-        out.push(self.bracket(vars, true, header));
+        out.push(self.bracket(vars, true));
         out.push(text(" "));
         out.push(self.line(&nodes[start + 2..body], header));
         out.push(text(" "));
@@ -338,7 +345,7 @@ impl Formatter<'_> {
         Some((group(Doc::Concat(out)), body + 1))
     }
 
-    fn bracket(&self, node: &Node, list: bool, header: bool) -> Doc {
+    fn bracket(&self, node: &Node, list: bool) -> Doc {
         let Node::Group { open, close, inside } = node else { return Doc::Concat(Vec::new()) };
         if *self.s.tok(*open) == Tok::LBrace {
             return group(self.braces(node));
@@ -355,7 +362,8 @@ impl Formatter<'_> {
             } else {
                 list.then_some(Doc::IfBroken(","))
             };
-            self.item(part, *comma, comma_doc, false, header, &mut item);
+            // Also in the head of a `type`, the `:` of a parameter has no space before it.
+            self.item(part, *comma, comma_doc, false, false, &mut item);
             items.push(Doc::Concat(item));
         }
         let mut body = vec![Doc::Soft, Doc::Fill { items, indent: false }];
@@ -396,15 +404,18 @@ impl Formatter<'_> {
         self.token(*open, &mut head);
         let arm = |v: &[Node]| {
             let fat = |n: Option<&Node>| matches!(n, Some(Node::Tok(i)) if *self.s.tok(*i) == Tok::FatArrow);
-            matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False))
+            let minus = matches!(v.first(), Some(Node::Tok(i)) if *self.s.tok(*i) == Tok::Minus);
+            let v = if minus { &v[1..] } else { v };
+            matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False | Tok::Int(_) | Tok::Str(_)))
                 && (fat(v.get(1)) || (matches!(v.get(1), Some(Node::Group { .. })) && fat(v.get(2))))
         };
         // The constructors of a data type: names with fields, separated by commas.
         let ctors = self.is_type_body(*open);
         let commas = arm(inside) || ctors;
-        let parts = split(&self.s, inside, if commas { &Tok::Comma } else { &Tok::Semi });
+        let parts = if ctors { split(&self.s, inside, &Tok::Comma) } else { self.statements(inside, commas) };
         let mut body = Vec::new();
-        let many = parts.len() > 1;
+        // A block whose last statement ends with `;` has no final expression.
+        let many = parts.len() > 1 || (!commas && parts.iter().any(|(_, sep)| sep.is_some()));
         for (n, (part, sep)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             // Several arms or statements are never on one line.
@@ -412,8 +423,7 @@ impl Formatter<'_> {
             let doc = match (commas, last) {
                 (true, true) => Some(Doc::IfBroken(",")),
                 (true, false) => Some(text(",")),
-                (false, true) => None,
-                (false, false) => Some(text(";")),
+                (false, _) => (sep.is_some() && self.needs_semi(part, parts.get(n + 1))).then(|| text(";")),
             };
             self.item(part, *sep, doc, n > 0, false, &mut body);
         }
@@ -426,6 +436,68 @@ impl Formatter<'_> {
         head.push(text("}"));
         self.close(*close, &mut head);
         Doc::Concat(head)
+    }
+
+    /// The statements of a block, each with its `;`, and the final expression; or the `arms`
+    /// of a `match`, each with its comma.
+    fn statements<'n>(&self, nodes: &'n [Node], arms: bool) -> Vec<(&'n [Node], Option<usize>)> {
+        let mut out = Vec::new();
+        for (part, sep) in split(&self.s, nodes, if arms { &Tok::Comma } else { &Tok::Semi }) {
+            let mut rest = part;
+            let body = |v: &[Node]| {
+                let arrow = |n: &Node| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::FatArrow);
+                if arms { v.iter().position(arrow).map(|i| i + 1) } else { Some(0) }
+            };
+            while let Some(end) = body(rest).and_then(|b| Some(b + self.closed(&rest[b..])?)).filter(|&end| end < rest.len() && !self.goes_on(&rest[end])) {
+                out.push((&rest[..end], None));
+                rest = &rest[end..];
+            }
+            out.push((rest, sep));
+        }
+        out
+    }
+
+    /// Whether the statement `part` needs its `;`: it is not an `if`, `match`, `loop` or
+    /// block, it is the last one, or what follows would be read as a part of it.
+    fn needs_semi(&self, part: &[Node], next: Option<&(&[Node], Option<usize>)>) -> bool {
+        self.closed(part) != Some(part.len()) || next.and_then(|(p, _)| p.first()).is_none_or(|n| self.goes_on(n))
+    }
+
+    /// Whether an expression goes on with `n` after a `}`.
+    fn goes_on(&self, n: &Node) -> bool {
+        match n {
+            Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)),
+            Node::Group { open, .. } => *self.s.tok(*open) == Tok::LParen,
+        }
+    }
+
+    /// Where the `if`, `match`, `loop` or block that `nodes` starts with ends.
+    fn closed(&self, nodes: &[Node]) -> Option<usize> {
+        let tok = |i: usize| match nodes.get(i) {
+            Some(Node::Tok(t)) => Some(self.s.tok(*t)),
+            _ => None,
+        };
+        let block = |i: usize| matches!(nodes.get(i), Some(Node::Group { open, .. }) if *self.s.tok(*open) == Tok::LBrace);
+        if block(0) {
+            return Some(1);
+        }
+        if !matches!(tok(0), Some(Tok::If | Tok::Match | Tok::Loop)) {
+            return None;
+        }
+        // The braces after the condition, the value or the type: not those of an operand.
+        let mut i = 1;
+        while !block(i) || i == 1 || tok(i - 1).is_some_and(|t| is_operator(t) || *t == Tok::Bang) {
+            i += self.closed(nodes.get(i..)?).unwrap_or(1);
+            if i >= nodes.len() {
+                return None;
+            }
+        }
+        i += 1;
+        if tok(0) == Some(&Tok::If) && tok(i) == Some(&Tok::Else) {
+            i += 1;
+            i += self.closed(&nodes[i..])?;
+        }
+        Some(i)
     }
 
     /// Whether the `{` at `open` starts the constructor list of a `type` declaration: the
@@ -521,6 +593,12 @@ fn layout(src: &str) -> String {
     let f = Formatter { s, placed };
     let nodes = tree(&f.s);
     doc::print(&f.file(&nodes))
+}
+
+/// The canonical form of the file `path` with contents `src`: [`format`], without the final
+/// arguments that it could leave out.
+pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
+    format(&implied::shorten(path, src)?)
 }
 
 /// The canonical layout of `src`.

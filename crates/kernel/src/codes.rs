@@ -42,6 +42,10 @@ pub const E_NOT_PLACE: &str = "E2050";
 pub const E_PROJECTION_PARTIAL: &str = "E2051";
 pub const E_FIELD_ACCESS: &str = "E2052";
 pub const E_UNKNOWN_FIELD: &str = "E2053";
+pub const E_REST_USELESS: &str = "E2080";
+pub const E_REST_LINEAR: &str = "E2081";
+pub const E_REST_TOO_LARGE: &str = "E2082";
+pub const E_VARIABLE_IS_CTOR: &str = "E2083";
 pub const E_INTERNAL: &str = "E2099";
 pub const E_FLOAT_TYPE: &str = "E2040";
 
@@ -91,4 +95,8 @@ pub const ALL: &[(&str, &str)] = &[
     (E_UNKNOWN_FIELD, "field access with a name that is not a field; lists the fields"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
+    (E_REST_USELESS, "an arm `_` although every constructor has an arm"),
+    (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
+    (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
+    (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
 ];

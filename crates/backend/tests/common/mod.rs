@@ -84,7 +84,7 @@ impl ProgramBuilder {
     }
 
     pub fn finish(self, main: FuncId) -> Program {
-        Program { types: self.types, funcs: self.funcs, main, imports: self.imports, exports: self.exports }
+        Program { types: self.types, funcs: self.funcs, main, imports: self.imports, exports: self.exports, data: vec![] }
     }
 }
 
@@ -438,7 +438,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         .chain(&[PrimOp::FLoad, PrimOp::FStore])
         .any(|op| used.contains(op));
     let sys = used.iter().any(|op| matches!(op, PrimOp::Sys(_)));
-    let memory = memory || sys;
+    let memory = memory || sys || !p.data.is_empty();
     let mut imports = Vec::new();
     if used.contains(&PrimOp::PrintI64) {
         imports.push("vow.print_i64:function".to_string());

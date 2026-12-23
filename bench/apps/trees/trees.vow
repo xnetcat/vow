@@ -18,7 +18,7 @@ proc free(t: Tree) -> Unit {
 
 proc show(label: Str, depth: i64, nodes: i64) -> Unit {
   let a = std.push_i64(label, depth);
-  std.print_line(std.push_i64(Str.push(a, 32, refl(Bool, true), refl(Bool, true)), nodes))
+  std.print_line(std.push_i64(Str.push(a, ' '), nodes))
 }
 
 // `iterations` halves twice as the depth grows by two.
@@ -36,7 +36,7 @@ proc rounds(max: i64) -> Unit {
         }
       };
       show("trees of depth ", depth, nodes);
-      continue(depth + 2, i64.div(iterations, 4, refl(Bool, false)))
+      continue(depth + 2, i64.div(iterations, 4))
     } else {
       break(Unit.unit)
     }

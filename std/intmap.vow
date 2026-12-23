@@ -33,20 +33,20 @@ fn intmap.find(ghost V: Own, ref m: intmap.Map(V), key: i64) -> table.Place(i64,
 }
 
 fn intmap.has(ghost V: Own, ref m: intmap.Map(V), key: i64) -> Bool {
-  match intmap.find(V, m, key) { absent => false, at(i, lo, khi, vhi, same) => true }
+  match intmap.find(V, m, key) { absent => false, at(i) => true }
 }
 
 // The value at `key`, or `other` when there is none.
 fn intmap.get(ghost V: Type, ref m: intmap.Map(V), key: i64, other: V) -> V {
-  match intmap.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) =>
-    vec.at(V, m.values, i, lo, vhi) }
+  match intmap.find(V, m, key) { absent => other, at(i) =>
+    vec.at(V, m.values, i) }
 }
 
 // What `f` makes of the value at `key`, or `other` when there is none.
 fn intmap.look(ghost V: Own, ghost A: Type, ref m: intmap.Map(V), key: i64, other: A, f: (ref value: V) -> A)
     -> A {
-  match intmap.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) =>
-    f(vec.at(V, m.values, i, lo, vhi)) }
+  match intmap.find(V, m, key) { absent => other, at(i) =>
+    f(vec.at(V, m.values, i)) }
 }
 
 fn intmap.set(ghost V: Type, m: intmap.Map(V), key: i64, value: V) -> intmap.Map(V) {

@@ -73,8 +73,6 @@ fn float_literal_errors() {
 fn parse_errors() {
     let m = only("E0100", "fn t( -> i64 { 0 }");
     assert_eq!(m, "expected a parameter, found `->`");
-    only("E0100", "fn t() -> i64 { }");
-    only("E0100", "fn t() -> i64 { let x = 1; }");
     only("E0100", "fn t() -> i64 { 1 ");
     only("E0100", "fn t() -> i64 1");
     only("E0100", "type T() { a }");
@@ -88,14 +86,10 @@ fn parse_errors() {
     );
     only(
         "E0100",
-        "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,) => n } }",
-    );
-    only(
-        "E0100",
-        "fn t(n: Nat) -> Nat { match n { Nat.zero => n, succ(k) => n } }",
+        "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,,) => n } }",
     );
     only("E0100", "fn t(n: Nat) -> Nat { match n { _ } }");
-    only("E0100", "fn t(c: Bool) -> i64 { if c { 1 } }");
+    only("E0100", "fn t(c: Bool) -> i64 { if c 1 else { 2 } }");
     only("E0100", "fn t(c: Bool) -> i64 { if c { 1 } else 2 }");
     only("E0100", "fn t(c: Bool) -> i64 { if c 1 else { 2 } }");
     only("E0100", "fn t() -> Bool { Bool.true }");
@@ -113,33 +107,25 @@ fn parse_errors() {
 
 #[test]
 fn operator_errors() {
-    let rule = "rule: one arithmetic operator per chain, and a comparison may join two such chains";
-    let m = only("E0101", "fn t(a: i64, b: i64, c: i64) -> i64 { a + b * c }");
-    assert!(m.contains("add parentheses") && m.contains(rule), "{m}");
-    only("E0101", "fn t(a: i64, b: i64, c: i64) -> i64 { a + b - c }");
-    only("E0101", "fn t(a: i64, b: i64, c: i64) -> i64 { a * b + c }");
-    // Mixed arithmetic stays an error on either side of a comparison.
-    only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a + b * c < a }");
-    only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b + c * a }");
-    only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b + c - a }");
-    let m = only(
-        "E0101",
-        "fn t(a: i64, b: i64, c: i64) -> Bool { a < b <= c }",
-    );
-    assert!(m.contains(rule), "{m}");
+    let m = only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b <= c }");
+    assert!(m.contains("for both comparisons write `a < b && b <= c`"), "{m}");
     only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a == b < c }");
+    only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a == b != c }");
     only("E0101", "fn t(a: i64, b: i64, c: i64) -> Bool { a + 1 == b < c - 1 }");
     only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a + 1 < b < c }");
-    only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b + 1 < c }");
-    let m = only(
-        "E0102",
-        "fn t(a: i64, b: i64, c: i64) -> Bool { a < b < c }",
-    );
-    assert!(m.contains("add parentheses"), "{m}");
-    only(
-        "E0102",
-        "fn t(a: i64, b: i64, c: i64) -> Bool { a == b == c }",
-    );
+    only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b * 2 + 1 < c }");
+    let m = only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a < b < c }");
+    assert!(m.contains("for both comparisons write `a < b && b < c`"), "{m}");
+    only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a == b == c }");
+    only("E0102", "fn t(a: i64, b: i64, c: i64) -> Bool { a != b != c }");
+    // `&` and `|` alone are not operators.
+    let m = only("E0001", "fn t(a: Bool, b: Bool) -> Bool { a & b }");
+    assert!(m.contains("`&&`") && m.contains("`i64.and(a, b)`"), "{m}");
+    let m = only("E0001", "fn t(a: Bool, b: Bool) -> Bool { a | b }");
+    assert!(m.contains("`||`") && m.contains("`i64.or(a, b)`"), "{m}");
+    only("E0100", "fn t(a: Bool, b: Bool) -> Bool { a && }");
+    only("E0100", "fn t(a: Bool, b: Bool) -> Bool { && b }");
+    only("E0100", "fn t(a: Bool, b: Bool) -> Bool { a ! b }");
 }
 
 #[test]
@@ -188,7 +174,6 @@ fn resolution_errors() {
     only("E1002", "fn _() -> i64 { 1 }");
     only("E1002", "fn a._() -> i64 { 1 }");
     only("E1002", "type T { _ }");
-    only("E1002", "fn t(n: Nat) -> i64 { match n { _ => 1 } }");
     only("E1003", "fn five() -> i64 { 6 }");
     only("E1003", "type Nat { z }");
     only("E1003", "fn i64.add(a: i64) -> i64 { a }");
@@ -530,6 +515,24 @@ fn every_code_is_documented_and_unique() {
     }
 }
 
+#[test]
+fn pattern_errors() {
+    let nat = |arms: &str| format!("fn t(n: Nat) -> i64 {{ match n {{ {arms} }} }}");
+    let int = |arms: &str| format!("fn t(n: i64) -> i64 {{ match n {{ {arms} }} }}");
+    let m = only("E0110", &nat("Nat.zero => 0, succ(k) => 1"));
+    assert!(m.contains("`zero`") && m.contains("`Nat.zero`"), "{m}");
+    only("E0110", &nat("succ(Nat.zero()) => 0, _ => 1"));
+    only("E0111", &nat("succ(1) => 0, succ(succ(k)) => 1, _ => 2"));
+    only("E0111", "fn t(p: Pair(Nat, Nat)) -> i64 { match p { mk(succ(a), _) => 1, mk(succ(a, b), _) => 2, _ => 3 } }");
+    only("E0112", &int("_ => 1, 3 => 2"));
+    only("E0112", &int("3 => 1, 3 => 2, _ => 3"));
+    only("E0112", &nat("succ(k) => 1, succ(zero()) => 2, zero => 3"));
+    only("E0113", &int("0 => 1, 1 => 2"));
+    only("E0114", "fn t(n: i64) -> i64 { match n with h { 0 => 1, _ => 2 } }");
+    let many: String = (0..300).map(|i| format!("{i} => 1, ")).collect();
+    only("E0115", &int(&format!("{many}_ => 0")));
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -547,6 +550,7 @@ fn every_code_is_exercised() {
     version_1_syntax_errors();
     version_1_resolution_errors();
     not_visible_error();
+    pattern_errors();
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

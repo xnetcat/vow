@@ -2,16 +2,9 @@
 
 // Appends `cents` as dollars and cents, as in "12.05". A negative amount gets a "-".
 proc Money.append(s: Str, cents: i64) -> Str {
-  let sign = if cents < 0 { Str.push(s, 45, refl(Bool, true), refl(Bool, true)) } else { s };
-  let abs = if cents < 0 { 0 - cents } else { cents };
-  let dollars = Str.from_i64(i64.div(abs, 100, refl(Bool, false)));
-  let rest = i64.rem(abs, 100, refl(Bool, false));
-  let s1 = Str.concat(sign, dollars);
-  Str.drop(dollars);
-  let s2 = Str.push(s1, 46, refl(Bool, true), refl(Bool, true));
-  let s3 = if rest < 10 { Str.push(s2, 48, refl(Bool, true), refl(Bool, true)) } else { s2 };
-  let r = Str.from_i64(rest);
-  let s4 = Str.concat(s3, r);
-  Str.drop(r);
-  s4
+  let s = if cents < 0 { Str.push(s, '-') } else { s };
+  let abs = if cents < 0 { -cents } else { cents };
+  let rest = i64.rem(abs, 100);
+  let s = Str.push(std.push_i64(s, i64.div(abs, 100)), '.');
+  std.push_i64(if rest < 10 { Str.push(s, '0') } else { s }, rest)
 }

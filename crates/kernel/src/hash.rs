@@ -1,10 +1,11 @@
 //! Dependencies and content hashes of declarations.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use vow_core::{Decl, FnKind, Link, Mult, Name, Param, Sort, Term};
 
-use crate::term_util::collect_globals;
+use crate::term_util::{collect_globals, spine};
 
 /// Identifies this build of the kernel. It ends in a fingerprint of the kernel's source
 /// and of the term definitions in `vow-core` (computed by `build.rs`), so it changes
@@ -72,7 +73,7 @@ pub fn decl_hash(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u
 }
 
 fn hash_here(decl: &Decl, dep_hash: &dyn Fn(&str) -> Option<[u8; 32]>) -> [u8; 32] {
-    let mut b = Out { bytes: Vec::new(), canonical: false };
+    let mut b = Out { bytes: Vec::new(), canonical: false, proofs: None };
     put_str(&mut b, KERNEL_VERSION);
     ser_decl(decl, &mut b);
     let ds = deps_here(decl);
@@ -139,27 +140,32 @@ fn put_opt(b: &mut Out, t: Option<&Term>) {
     }
 }
 
+/// Which parameters of a global are proofs whose identity does not matter.
+pub(crate) type ProofParams<'a> = dyn Fn(&str) -> Rc<[bool]> + 'a;
+
 /// Where a term is written: the bytes, and whether to leave out what definitional equality
 /// ignores.
-struct Out {
+struct Out<'a> {
     bytes: Vec<u8>,
     canonical: bool,
+    /// Where given, an argument for a proof is not written.
+    proofs: Option<&'a ProofParams<'a>>,
 }
 
-impl std::ops::Deref for Out {
+impl std::ops::Deref for Out<'_> {
     type Target = Vec<u8>;
     fn deref(&self) -> &Vec<u8> {
         &self.bytes
     }
 }
 
-impl std::ops::DerefMut for Out {
+impl std::ops::DerefMut for Out<'_> {
     fn deref_mut(&mut self) -> &mut Vec<u8> {
         &mut self.bytes
     }
 }
 
-impl Out {
+impl Out<'_> {
     /// The multiplicity of a binder. `Many` and `Linear` differ only in what the type of the
     /// binder is, which is written next to it.
     fn mult(&mut self, m: Mult) {
@@ -174,7 +180,15 @@ impl Out {
 /// what a term means: the same field access is a borrowing match on a borrowed variable
 /// and an ordinary one on a variable that may be copied.
 pub(crate) fn term_bytes(t: &Term) -> Vec<u8> {
-    let mut b = Out { bytes: Vec::new(), canonical: true };
+    let mut b = Out { bytes: Vec::new(), canonical: true, proofs: None };
+    ser_term(t, &mut b);
+    b.bytes
+}
+
+/// The same, but for the arguments for the parameters that `proofs` names: two terms that
+/// differ in these only have the same serialisation.
+pub(crate) fn term_bytes_without(t: &Term, proofs: &ProofParams<'_>) -> Vec<u8> {
+    let mut b = Out { bytes: Vec::new(), canonical: true, proofs: Some(proofs) };
     ser_term(t, &mut b);
     b.bytes
 }
@@ -266,6 +280,20 @@ fn ser_term(t: &Term, b: &mut Out) {
             ser_term(body, b);
         }
         Term::App { fun, arg, .. } => {
+            if let (Some(proofs), (head @ Term::Global { name, .. }, args)) = (b.proofs, spine(t)) {
+                let proofs = proofs(name);
+                if proofs.contains(&true) {
+                    b.push(21);
+                    ser_term(head, b);
+                    put_len(b, args.len());
+                    for (i, (a, _)) in args.iter().enumerate() {
+                        if proofs.get(i) != Some(&true) {
+                            ser_term(a, b);
+                        }
+                    }
+                    return;
+                }
+            }
             b.push(5);
             ser_term(fun, b);
             ser_term(arg, b);

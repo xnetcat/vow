@@ -163,6 +163,10 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "--help" || a == "-h" || a == "help") {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
     if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
             eprintln!("error: an argument is not valid UTF-8");

@@ -1,30 +1,21 @@
 // Checked division.
 //
-// `i64.div(a, b, nz)` needs a ghost proof `nz : Eq(Bool, b == 0, false)`. There is no
-// such proof for an arbitrary `b`, but `if b == 0 with h` binds one in each branch: in
-// the `else` branch, `h : Eq(Bool, b == 0, false)` is exactly what `i64.div` needs.
-// For a literal divisor the kernel computes `7 == 0` to `false`, so `refl` is a proof.
+// `i64.div(a, b)` needs a proof of `b == 0` being false, its last parameter. There is none
+// for an arbitrary `b`. In the `else` branch of `if b == 0` there is, and the compiler finds
+// it; to give it by hand, write `if b == 0 with h { .. } else { i64.div(a, b, h) }`.
 
 fn safe_div(a: i64, b: i64) -> i64 {
-  if b == 0 with h {
-    0
-  } else {
-    i64.div(a, b, h)
-  }
+  if b == 0 { 0 } else { i64.div(a, b) }
 }
 
 // The remainder with the same guard; i64.rem truncates toward zero like i64.div.
 fn safe_rem(a: i64, b: i64) -> i64 {
-  if b == 0 with h {
-    a
-  } else {
-    i64.rem(a, b, h)
-  }
+  if b == 0 { a } else { i64.rem(a, b) }
 }
 
-// The average of two numbers; the divisor is a literal, so the proof is refl.
+// The average of two numbers; that 2 is not 0 is found by computing `2 == 0`.
 fn average(a: i64, b: i64) -> i64 {
-  i64.div(a + b, 2, refl(Bool, false))
+  i64.div(a + b, 2)
 }
 
 proc main() -> i64 {

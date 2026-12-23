@@ -1,0 +1,29 @@
+// Wraps text to a width: words are kept whole, and a word longer than the width gets a line
+// of its own.
+import "std/text.vow";
+
+proc wrap(ref s: Str, width: i64) -> Str {
+  loop (words: text.List = text.words(s), out: Str = "", used: i64 = 0) -> Str {
+    match words {
+      nil => break(out),
+      cons(word, rest) => {
+        let n = Str.len(word);
+        let fits = used == 0 || used + 1 + n <= width;
+        let out = Str.concat(out, if used == 0 { "" } else if fits { " " } else { "\n" });
+        let out = Str.concat(out, word);
+        Str.drop(word);
+        continue(rest, out, if used == 0 { n } else if fits { used + 1 + n } else { n })
+      },
+    }
+  }
+}
+
+proc main() -> i64 {
+  std.print_line(
+    wrap(
+      "The quick brown fox jumps over the lazy dog, and then it sleeps until the extraordinarily late evening.",
+      20
+    ),
+  );
+  0
+}

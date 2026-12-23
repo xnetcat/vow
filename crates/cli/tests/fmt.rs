@@ -126,6 +126,7 @@ fn the_layout() {
         ("fn f(a:i64)->i64{ - a}", "fn f(a: i64) -> i64 { -a }\n"),
         ("fn f(a:i64)->i64{-(a+a)-(- 5)}", "fn f(a: i64) -> i64 { -(a + a) - (-5) }\n"),
         ("type L:Own{nil,cons(head:i64,tail:L),}", "type L : Own { nil, cons(head: i64, tail: L) }\n"),
+        ("type R(n:i64,T:Type):Own{mk(x:T)}", "type R(n: i64, T: Type) : Own { mk(x: T) }\n"),
         ("fn f(b:Bool)->i64{match b{true=>1,false=>0}}", "fn f(b: Bool) -> i64 {\n  match b {\n    true => 1,\n    false => 0,\n  }\n}\n"),
         ("proc f()->i64{let x=1;x}", "proc f() -> i64 {\n  let x = 1;\n  x\n}\n"),
         ("axiom a:(ghost n:i64)->Eq(i64,n,n);", "axiom a: (ghost n: i64) -> Eq(i64, n, n);\n"),
@@ -133,6 +134,17 @@ fn the_layout() {
         ("fn f()->i64->i64{fn(x:i64)=>x}", "fn f() -> i64 -> i64 { fn(x: i64) => x }\n"),
         ("fn f(x:i64)->i64{ if x<0 {0} else if x<1 {1} else {2} }", "fn f(x: i64) -> i64 { if x < 0 { 0 } else if x < 1 { 1 } else { 2 } }\n"),
         ("fn f(x:f64)->f64{g(- 1.5,x +. - 2.0e-3)-. 1.0}", "fn f(x: f64) -> f64 { g(-1.5, x +. -2.0e-3) -. 1.0 }\n"),
+        ("fn f(a:Bool,c:i64)->Bool{! a&&(c!=- 1||c*2+1<=3)||!g(a)}", "fn f(a: Bool, c: i64) -> Bool { !a && (c != -1 || c * 2 + 1 <= 3) || !g(a) }\n"),
+        ("fn f(n:i64)->i64{match n{- 1=>1,0=>2,_=>3}}", "fn f(n: i64) -> i64 {\n  match n {\n    -1 => 1,\n    0 => 2,\n    _ => 3,\n  }\n}\n"),
+        ("fn f(ref s:Str)->i64{match s{\"a\"=>1,_=>3}}", "fn f(ref s: Str) -> i64 {\n  match s {\n    \"a\" => 1,\n    _ => 3,\n  }\n}\n"),
+        ("fn f(p:P)->i64{let mk(x,_)=p;x}", "fn f(p: P) -> i64 {\n  let mk(x, _) = p;\n  x\n}\n"),
+        ("fn f(p:P)->i64{let mk(x,y,)=p;match p{mk(x,)=>x}}", "fn f(p: P) -> i64 {\n  let mk(x, y) = p;\n  match p { mk(x) => x }\n}\n"),
+        ("fn f(p:P)->i64{let some(mk(x // c\n))=p;x}", "fn f(p: P) -> i64 {\n  let some(\n    mk(\n      x, // c\n    ),\n  ) = p;\n  x\n}\n"),
+        ("fn f(o:O)->i64{let some(mk(x))=o else{none=>0};x}", "fn f(o: O) -> i64 {\n  let some(mk(x)) = o else { none => 0 };\n  x\n}\n"),
+        (
+            "fn f(o:O)->i64{let a(x)=o else{b=>0,c(nil())=>1};x}",
+            "fn f(o: O) -> i64 {\n  let a(x) = o else {\n    b => 0,\n    c(nil()) => 1,\n  };\n  x\n}\n",
+        ),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),
@@ -144,6 +156,97 @@ fn the_layout() {
     let long = format!("proc f() -> i64 {{ g({}) }}", ["argument_number"; 12].join(", "));
     let got = stable("long", &long).expect("parses");
     assert!(got.lines().all(|l| l.len() <= 100) && got.contains("argument_number\n  )\n}"), "{got}");
+}
+
+/// An `auto` that a call can leave out is dropped, one that it cannot stays; the names decide,
+/// those of imported files too.
+#[test]
+fn final_autos_are_dropped() {
+    let dir = TempDir::new("fmt-auto");
+    let (lib, main) = (dir.path("lib.vow"), dir.path("main.vow"));
+    std::fs::write(&lib, "proc some(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(i64, n, n)) -> i64 { n }\n").expect("write");
+    let text = |a: &str, b: &str, c: &str, d: &str| {
+        format!(
+            "import \"lib.vow\";\n\n\
+             fn fact(ghost p: Eq(Bool, 1 <= 2, true)) -> i64 {{ 1 }}\n\n\
+             fn other(n: i64, ghost p: Eq(Unit, Unit.unit, Unit.unit)) -> i64 {{ n }}\n\n\
+             fn local(f: (n: i64, ghost p: Eq(Bool, 0 <= 1, true)) -> i64) -> i64 {{ f(1, auto) }}\n\n\
+             proc main() -> i64 {{\n\
+             \x20 let x = some(3{a});\n\
+             \x20 let y = some(\n\
+             \x20   3, // why\n\
+             \x20   auto{b}\n\
+             \x20 );\n\
+             \x20 let z = i64.div(x + fact({c}), 2{d});\n\
+             \x20 let w = some(3, refl(Bool, true){b});\n\
+             \x20 x + y + z + w + other(1, refl(Unit, Unit.unit))\n\
+             }}\n"
+        )
+    };
+    let long = text(", auto, auto", ", auto", "auto", ", auto");
+    std::fs::write(&main, &long).expect("write");
+    assert_eq!(vow(&["fmt", s(&main)]).status, Some(0));
+    // One of them has a comment before it.
+    assert_eq!(read(&main), text("", ", auto", "", "").replace("refl(Bool, true), auto", "refl(Bool, true)"));
+    let out = vow(&["run", s(&main)]);
+    assert_eq!(out.status, Some(12), "{}", out.stderr);
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    // A name that is not known: nothing is dropped.
+    std::fs::write(&main, "proc main() -> i64 { some(3, auto, auto) }\n").expect("write");
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+}
+
+/// A block that ends with `;` keeps it, and a final `Unit.unit` of a block is dropped.
+#[test]
+fn blocks_without_a_final_expression() {
+    let dir = TempDir::new("fmt-unit");
+    let main = dir.path("main.vow");
+    std::fs::write(
+        &main,
+        "fn a() -> Unit { Unit.unit }\nfn b(n: i64) -> Unit { if n < 0 { a(); Unit.unit } else { Unit.unit // kept\n } }\n\
+         proc main() -> i64 { match 1 { 1 => { b(2); }, _ => {} }; { let u = Unit.unit; }; let v = {Unit.unit}; a(); 0 }\n",
+    )
+    .expect("write");
+    let out = vow(&["fmt", s(&main)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let text = "fn a() -> Unit {}\nfn b(n: i64) -> Unit {\n  if n < 0 {\n    a();\n  } else { // kept\n  }\n}\nproc main() -> i64 {\n  \
+        match 1 {\n    1 => {\n      b(2);\n    },\n    _ => {},\n  }\n  {\n    let u = Unit.unit;\n  }\n  let v = {};\n  a();\n  0\n}\n";
+    assert_eq!(read(&main), text);
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    assert_eq!(vow(&["run", s(&main)]).status, Some(0));
+}
+
+/// A statement that is an `if`, `match`, `loop` or block has no `;` unless what follows
+/// would be read as a part of it, and an `else` that does nothing is dropped.
+#[test]
+fn statements_that_are_blocks() {
+    let dir = TempDir::new("fmt-block");
+    let main = dir.path("main.vow");
+    let head = "fn f(n: i64) -> Unit {}\nproc main() -> i64 {\n  let n = 3;\n";
+    for (from, to) in [
+        ("if n < 1 { f(n); } else { Unit.unit }; f(n);", "if n < 1 {\n    f(n);\n  }\n  f(n);"),
+        ("if n < 1 { f(1) } else if n < 2 { f(2) } else {} f(n);", "if n < 1 { f(1) } else if n < 2 { f(2) }\n  f(n);"),
+        ("if n < 1 { 1 } else { 2 }; -n;", "if n < 1 { 1 } else { 2 };\n  -n;"),
+        ("if n < 1 { 1 } else { 2 }; (n);", "if n < 1 { 1 } else { 2 };\n  (n);"),
+        ("if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 }; f(n);", "if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 };\n  f(n);"),
+        ("{ f(n) }; { f(n) } { f(n) }", "{ f(n) }\n  { f(n) }\n  { f(n) }"),
+        ("match n { 1 => f(1), _ => {} }; if match n < 1 { true => false, false => true } { f(n) } if { n < 1 } && { true } { f(n) }; let x = { n };",
+         "match n {\n    1 => f(1),\n    _ => {},\n  }\n  if match n < 1 {\n    true => false,\n    false => true,\n  } { f(n) }\n  if { n < 1 } && { true } { f(n) }\n  let x = { n };"),
+        ("match n { 1 => { f(1); } 2 => match n { _ => {} } _ => { n } + n };",
+         "match n {\n    1 => {\n      f(1);\n    },\n    2 => match n { _ => {} },\n    _ => { n } + n,\n  }"),
+        ("loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } }; // why\n f(n);",
+         "loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } } // why\n  f(n);"),
+        ("loop (i: i64 = 0, ghost a: Eq(Bool, i < (i + 1), true) = auto, ghost b: Eq(i64, n, n) = auto) -> Unit { break({}) } let p: Eq(i64, n, n) = auto;",
+         "loop (i: i64 = 0, ghost a: Eq(Bool, i < (i + 1), true), ghost b: Eq(i64, n, n)) -> Unit {\n    break({})\n  }\n  let p: Eq(i64, n, n) = auto;"),
+        ("f('a' - '\\n');", "f('a' - '\\n');"),
+        ("match n { _ => f } (1);", "match n { _ => f } (1);"),
+    ] {
+        std::fs::write(&main, format!("{head}  {from} 0\n}}\n")).expect("write");
+        let out = vow(&["fmt", s(&main)]);
+        assert_eq!(out.status, Some(0), "{from}\n{}", out.stderr);
+        assert_eq!(read(&main), format!("{head}  {to}\n  0\n}}\n"), "{from}");
+        assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    }
 }
 
 #[test]

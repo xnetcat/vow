@@ -9,7 +9,10 @@ use crate::ast::{self, Arm as SArm, BinOp, Expr, ExprKind, Param as SParam, Stmt
 use crate::codes;
 use crate::depth::{self, MAX_CORE_DEPTH};
 use crate::hoist;
+use crate::implied;
 use crate::parser::{Header, HeaderKind, Item};
+use crate::habits::instead_of_name;
+use crate::similar::similar;
 use crate::{Globals, Lookup, Vis};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -24,9 +27,11 @@ fn name(s: &str) -> Name {
 }
 
 /// The core binder name of a local: hoisting temporaries are `%tN` in the surface tree, so
-/// that no user name can refer to them, and `tN` in core terms.
+/// that no user name can refer to them, and `tN` in core terms. The binder `%x%N` of a
+/// pattern is `x`.
 fn binder_name(s: &str) -> Name {
-    name(s.strip_prefix('%').unwrap_or(s))
+    let s = s.strip_prefix('%').unwrap_or(s);
+    name(s.split('%').next().unwrap_or(s))
 }
 
 /// The global that a `decreases` function `f` declares beside itself.
@@ -61,26 +66,62 @@ fn app(fun: TermRef, arg: TermRef, span: Span) -> TermRef {
     Rc::new(Term::App { fun, arg, span })
 }
 
+fn boolean(value: bool, span: Span) -> TermRef {
+    global(if value { BOOL_TRUE } else { BOOL_FALSE }, span)
+}
+
+/// A match on a `Bool`: `if scrut with proof { then_ } else { else_ }`. `!a`, `a && b` and
+/// `a || b` are that, too.
+fn cond(scrut: TermRef, proof: Option<&str>, then_: (TermRef, Span), else_: (TermRef, Span), span: Span) -> TermRef {
+    let arm = |ctor: &str, (body, span): (TermRef, Span)| Arm {
+        ctor: name(ctor),
+        binders: Vec::new(),
+        mults: Vec::new(),
+        body,
+        span,
+    };
+    let arms = vec![arm("true", then_), arm("false", else_)];
+    Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive: None, arms, borrow: false, span })
+}
+
+/// `!scrut`.
+fn not(scrut: TermRef, span: Span) -> TermRef {
+    cond(scrut, None, (boolean(false, span), span), (boolean(true, span), span), span)
+}
+
+/// The name of the proof that a branch has of its condition when the program gives it none.
+/// No expression can mention it; `auto` finds it by its type.
+const UNNAMED: &str = "_";
+
 pub fn resolve_items(
     globals: &mut Globals,
     items: Vec<Item>,
     vis: Vis,
     allow_builtin: bool,
+    written: &mut Vec<Span>,
     diags: &mut Vec<Diag>,
 ) -> Vec<Decl> {
     let mut out = Vec::new();
+    let mut later: HashSet<String> = items.iter().flat_map(declared).collect();
     for item in items {
+        for n in declared(&item) {
+            later.remove(&n);
+        }
         match item {
             Item::Failed(Some(header)) => register_header(globals, header, vis.file),
             Item::Failed(None) => {}
-            Item::Decl(d) => {
+            Item::Decl(mut d) => {
                 let before = diags.len();
+                let own = implied::of_decl(&d);
+                implied::complete(&mut d, &own, globals, vis, written);
                 let mut r = Resolver {
                     globals,
                     vis,
                     allow_builtin,
                     locals: Vec::new(),
+                    aliases: Vec::new(),
                     loops: Vec::new(),
+                    later: &later,
                     diags,
                 };
                 if let Some(decl) = r.decl(*d) {
@@ -88,10 +129,32 @@ pub fn resolve_items(
                         out.push(decl);
                     }
                 }
+                for (n, i) in own {
+                    globals.insert_implied(n, i);
+                }
             }
         }
     }
     out
+}
+
+/// The names that `item` declares, of its constructors too.
+fn declared(item: &Item) -> Vec<String> {
+    let (name, ctors): (&str, Vec<&str>) = match item {
+        Item::Failed(None) => return Vec::new(),
+        Item::Failed(Some(h)) => match &h.kind {
+            HeaderKind::Data { ctors, .. } => (&h.name, ctors.iter().map(|(c, _)| c.as_str()).collect()),
+            _ => (&h.name, Vec::new()),
+        },
+        Item::Decl(d) => match &**d {
+            ast::Decl::Data { name, ctors, .. } => (&name.name, ctors.iter().map(|c| c.name.name.as_str()).collect()),
+            ast::Decl::Fn { name, .. }
+            | ast::Decl::Extern { name, .. }
+            | ast::Decl::TypeConst { name, .. }
+            | ast::Decl::Axiom { name, .. } => (&name.name, Vec::new()),
+        },
+    };
+    ctors.into_iter().map(|c| format!("{name}.{c}")).chain([name.to_string()]).collect()
 }
 
 fn has_underscore_segment(path: &str) -> bool {
@@ -128,6 +191,8 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
             decreases,
         } => {
             let unfold = unfold_name(&h.name);
+            // The types are not known, so a call that gives fewer arguments is no error.
+            globals.insert_implied(h.name.clone(), implied::Implied { params, facts: params });
             globals.insert(h.name, fn_kind(kind, params), file);
             if decreases && !globals.is_taken(&unfold) {
                 globals.insert(unfold, GlobalKind::Fn { params }, file);
@@ -157,11 +222,19 @@ struct Resolver<'a> {
     vis: Vis<'a>,
     allow_builtin: bool,
     locals: Vec<String>,
+    /// Other names of locals (`ExprKind::Rename`): the name, the position in `locals` of what
+    /// it means, and how many locals were there when it was given.
+    aliases: Vec<(String, usize, usize)>,
     /// The enclosing loops, innermost last, with their number of variables. A lambda
     /// pushes `None`: `continue` and `break` cannot reach through it.
     loops: Vec<Option<usize>>,
+    /// The names that this file declares after the current declaration.
+    later: &'a HashSet<String>,
     diags: &'a mut Vec<Diag>,
 }
+
+/// How many diagnostics a file may have for an unknown name to get a hint.
+const MAX_NOTED: usize = 50;
 
 impl<'a> Resolver<'a> {
     fn error(&mut self, code: &'static str, span: Span, message: String) {
@@ -550,7 +623,15 @@ impl<'a> Resolver<'a> {
     // ---- names ----
 
     fn lookup(&self, n: &str) -> Option<u32> {
-        self.locals.iter().rev().position(|l| l == n).map(count)
+        let local = self.locals.iter().rposition(|l| l == n);
+        let alias = self.aliases.iter().rfind(|(a, ..)| a == n);
+        let at = match (local, alias) {
+            // The later of the two hides the other.
+            (Some(l), Some((_, _, since))) if l >= *since => l,
+            (_, Some((_, target, _))) => *target,
+            (l, None) => l?,
+        };
+        Some(count(self.locals.len().saturating_sub(at + 1)))
     }
 
     fn classify(&self, path: &str) -> Head {
@@ -595,6 +676,25 @@ impl<'a> Resolver<'a> {
             span,
             format!("unknown name: expected a local variable or a global declared earlier, found `{path}`"),
         );
+        // Looking at every name takes time, and a file with this many errors has one cause.
+        if self.diags.len() > MAX_NOTED {
+            return;
+        }
+        let note = if self.later.contains(path) {
+            format!("`{path}` is declared further down in this file; move its declaration up, before this one")
+        } else if let Some(hint) = instead_of_name(path) {
+            hint.to_string()
+        } else {
+            let known = self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis));
+            let names: Vec<String> = similar(path, known.filter(|n| !n.contains('%'))).iter().map(|n| format!("`{n}`")).collect();
+            if names.is_empty() {
+                return;
+            }
+            format!("hint: did you mean {}?", names.join(" or "))
+        };
+        if let Some(d) = self.diags.last_mut() {
+            d.notes.push(note);
+        }
     }
 
     fn hidden_error(&mut self, path: &str, span: Span) {
@@ -813,7 +913,7 @@ impl<'a> Resolver<'a> {
                 value: *value,
                 span,
             }),
-            ExprKind::Bool(b) => global(if *b { BOOL_TRUE } else { BOOL_FALSE }, span),
+            ExprKind::Bool(b) => boolean(*b, span),
             ExprKind::Hole => hole(span),
             ExprKind::Str(bytes) => Rc::new(Term::Str {
                 bytes: bytes.clone(),
@@ -883,8 +983,13 @@ impl<'a> Resolver<'a> {
                         BinOp::LeF => (F64_LE, acc, rhs),
                         BinOp::GtF => (F64_LT, rhs, acc),
                         BinOp::GeF => (F64_LE, rhs, acc),
+                        BinOp::Ne => (I64_EQ, acc, rhs),
+                        BinOp::NeF => (F64_EQ, acc, rhs),
                     };
                     acc = app(app(global(f, *op_span), a, s), b, s);
+                    if matches!(op, BinOp::Ne | BinOp::NeF) {
+                        acc = not(acc, s);
+                    }
                 }
                 acc
             }
@@ -895,6 +1000,40 @@ impl<'a> Resolver<'a> {
                     span: *op_span,
                 });
                 app(app(global(I64_SUB, *op_span), zero, span), x, span)
+            }
+            ExprKind::Not { operand, .. } => {
+                let x = self.expr(operand);
+                not(x, span)
+            }
+            ExprKind::Rename { names, body } => {
+                let mark = self.aliases.len();
+                for (id, of) in names {
+                    if let Some(at) = self.locals.iter().rposition(|l| l == of) {
+                        self.aliases.push((id.name.clone(), at, self.locals.len()));
+                    }
+                }
+                let body = self.expr(body);
+                self.aliases.truncate(mark);
+                body
+            }
+            ExprKind::Logic { and, operands, .. } => {
+                // Each operand is in the branches where the ones before it did not decide,
+                // and in scope of the proofs of that.
+                let mark = self.locals.len();
+                let mut parts = Vec::with_capacity(operands.len());
+                for o in operands {
+                    parts.push((self.expr(o), o.span));
+                    self.locals.push(UNNAMED.to_string());
+                }
+                self.locals.truncate(mark);
+                let (mut acc, end) = parts.pop().unwrap_or_else(|| (hole(span), span));
+                for (x, at) in parts.into_iter().rev() {
+                    let s = at.to(end);
+                    let decided = (boolean(!and, at), at);
+                    let (then_, else_) = if *and { ((acc, s), decided) } else { (decided, (acc, s)) };
+                    acc = cond(x, Some(UNNAMED), then_, else_, s);
+                }
+                acc
             }
             ExprKind::Pi { binder, dom, cod } => {
                 let dom = self.expr(dom);
@@ -994,15 +1133,14 @@ impl<'a> Resolver<'a> {
                         body,
                     }
                 });
-                let arms = m
-                    .arms
-                    .iter()
-                    .map(|arm| self.arm(arm, m.with_name.as_ref()))
-                    .collect();
+                // Arms for `true` and `false` have the proof as the branches of `if` do.
+                let on_bool = m.arms.iter().any(|a| matches!(a.ctor.name.as_str(), "true" | "false"));
+                let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or(on_bool.then_some(UNNAMED));
+                let arms = m.arms.iter().map(|arm| self.arm(arm, m.with_name.as_ref(), proof)).collect();
                 Rc::new(Term::Match {
                     scrut,
                     scrut_ty: None,
-                    eq_name: m.with_name.as_ref().map(|h| name(&h.name)),
+                    eq_name: proof.map(name),
                     motive,
                     arms,
                     borrow: false,
@@ -1010,35 +1148,17 @@ impl<'a> Resolver<'a> {
                 })
             }
             ExprKind::If {
-                cond,
+                cond: test,
                 with_name,
                 then_,
                 else_,
             } => {
-                let scrut = self.expr(cond);
-                let mut arms = Vec::new();
-                for (ctor, body) in [("true", then_), ("false", else_)] {
-                    let mark = self.locals.len();
-                    self.locals.extend(with_name.iter().map(|h| h.name.clone()));
-                    let b = self.expr(body);
-                    self.locals.truncate(mark);
-                    arms.push(Arm {
-                        ctor: name(ctor),
-                        binders: Vec::new(),
-                        mults: Vec::new(),
-                        body: b,
-                        span: body.span,
-                    });
-                }
-                Rc::new(Term::Match {
-                    scrut,
-                    scrut_ty: None,
-                    eq_name: with_name.as_ref().map(|h| name(&h.name)),
-                    motive: None,
-                    arms,
-                    borrow: false,
-                    span,
-                })
+                let scrut = self.expr(test);
+                let h = with_name.as_ref().map_or(UNNAMED, |h| h.name.as_str());
+                self.locals.push(h.to_string());
+                let (yes, no) = (self.expr(then_), self.expr(else_));
+                self.locals.pop();
+                cond(scrut, Some(h), (yes, then_.span), (no, else_.span), span)
             }
         }
     }
@@ -1089,14 +1209,8 @@ impl<'a> Resolver<'a> {
         })
     }
 
-    fn arm(&mut self, arm: &SArm, with_name: Option<&ast::Ident>) -> Arm {
-        if arm.ctor.name == "_" {
-            self.error(
-                codes::UNDERSCORE,
-                arm.ctor.span,
-                "invalid pattern: expected a constructor name (there are no wildcard patterns), found `_`".to_string(),
-            );
-        }
+    /// An arm in scope of the proof `proof`, which the program named `with_name`.
+    fn arm(&mut self, arm: &SArm, with_name: Option<&ast::Ident>, proof: Option<&str>) -> Arm {
         let mut seen = HashSet::new();
         for b in arm.binders.iter().chain(with_name) {
             if b.name != "_" && !seen.insert(b.name.as_str()) {
@@ -1113,12 +1227,12 @@ impl<'a> Resolver<'a> {
         let mark = self.locals.len();
         self.locals
             .extend(arm.binders.iter().map(|b| b.name.clone()));
-        self.locals.extend(with_name.map(|h| h.name.clone()));
+        self.locals.extend(proof.map(str::to_string));
         let body = self.expr(&arm.body);
         self.locals.truncate(mark);
         Arm {
             ctor: name(&arm.ctor.name),
-            binders: arm.binders.iter().map(|b| name(&b.name)).collect(),
+            binders: arm.binders.iter().map(|b| binder_name(&b.name)).collect(),
             mults: Vec::new(),
             body,
             span: arm.span,

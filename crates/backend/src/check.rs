@@ -13,18 +13,20 @@
 //! 6. Exports: at most `MAX_EXPORTS`; each names an existing function whose parameters
 //!    are `I64`, `F64` or `Bool` and whose result is one of these or `Unit`; names are distinct
 //!    and are neither `main` nor `memory` (the names the Wasm module uses itself).
-//! 7. Every body nests at most `MAX_NESTING` deep (a `Let` body does not count).
-//! 8. Every body has the function's return type, where each expression has the type the
+//! 7. Data: pieces in ascending order of their addresses, which are not negative, without
+//!    overlap; the last ends at `MAX_PROGRAM_BYTES` or before.
+//! 8. Every body nests at most `MAX_NESTING` deep (a `Let` body does not count).
+//! 9. Every body has the function's return type, where each expression has the type the
 //!    IR documents. Each non-parameter local is assigned by exactly one `Let` or match
 //!    binder, and a `Local` is used only inside the scope of its binder (or is a
 //!    parameter). A `Match` has one arm per constructor and one binder per field. A
 //!    `CallImport` names an existing import and passes arguments of its parameter types. An
 //!    operand of a `Sys` that the table gives a value (`SysArg::Is`) is that literal.
 //!    An `F64` constant that is a NaN has the canonical bits.
-//! 9. The resources each function needs (see `resources`) are within the limits: its x86
-//!    frame and its Wasm locals each take at most `MAX_FRAME_SLOTS` slots, its Wasm body at
-//!    most `MAX_WASM_FUNCTION_BYTES`, and the whole program's code on either target at
-//!    most `MAX_PROGRAM_BYTES`.
+//! 10. The resources each function needs (see `resources`) are within the limits: its x86
+//!     frame and its Wasm locals each take at most `MAX_FRAME_SLOTS` slots, its Wasm body at
+//!     most `MAX_WASM_FUNCTION_BYTES`, and the whole program's code and data on either target at
+//!     most `MAX_PROGRAM_BYTES`.
 //!
 //! `validate_for` adds the target's restrictions: Linux rejects any import.
 
@@ -204,6 +206,10 @@ pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validate
     Ok(validated)
 }
 
+/// The most bytes that the code of either target takes for one piece of data, besides the
+/// data: a segment's header, or the copy at the start.
+const DATA_PIECE_BYTES: u64 = 24;
+
 pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
     for (t, def) in program.types.iter().enumerate() {
         if def.ctors.is_empty() {
@@ -232,8 +238,9 @@ pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
         check_signature(program, &layout, func).map_err(|e| in_func(index, func, e))?;
     }
     check_exports(program)?;
+    let data = check_data(program)?;
     let mut all = Vec::with_capacity(program.funcs.len());
-    let mut uses = Uses::default();
+    let mut uses = Uses { memory: !program.data.is_empty(), ..Uses::default() };
     // Import and export names, and the entry functions of exports, are part of the Wasm module.
     let names = program
         .imports
@@ -244,7 +251,7 @@ pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
             (e.name.len() as u64).saturating_add(16 + ENTRY_BYTES + params * ENTRY_BYTES_PER_PARAM)
         }))
         .fold(0u64, u64::saturating_add);
-    let (mut wasm_total, mut x86_total) = (names, 0u64);
+    let (mut wasm_total, mut x86_total) = (names.saturating_add(data), data);
     for (index, func) in program.funcs.iter().enumerate() {
         scan(&func.body, &mut uses)
             .and_then(|()| check_body(program, func))
@@ -264,6 +271,26 @@ pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
         )));
     }
     Ok(Validated { layout, resources: all, uses })
+}
+
+/// The bytes that the program's data takes, with [`DATA_PIECE_BYTES`] for each piece.
+fn check_data(program: &Program) -> Result<u64, BackendError> {
+    let (mut end, mut total) = (0i64, 0u64);
+    for (index, (at, bytes)) in program.data.iter().enumerate() {
+        if *at < end {
+            return Err(BackendError::new(format!(
+                "piece {index} of the data is at address {at}, before the end {end} of what comes before it"
+            )));
+        }
+        end = at.saturating_add(bytes.len() as i64);
+        if end as u64 > MAX_PROGRAM_BYTES {
+            return Err(BackendError::limit(format!(
+                "the program's data ends at address {end}, beyond {MAX_PROGRAM_BYTES} (implementation limit)"
+            )));
+        }
+        total += bytes.len() as u64 + DATA_PIECE_BYTES;
+    }
+    Ok(total)
 }
 
 /// `I64`, `F64` or `Bool`: what crosses the host interface as a parameter.
