@@ -69,8 +69,6 @@ pub(crate) struct Traits {
     /// The function has a frame to set up, and a call in tail position reuses it if its
     /// arguments and results fit this many registers.
     pub(crate) frame: Option<usize>,
-    /// Functions may be called with other types than the IR gives them (`thin.rs`).
-    pub(crate) thin_calls: bool,
     /// Functions of at most this many instructions are inlined at calls that are likely to run
     /// often: inside a loop or a recursive function.
     pub(crate) inline_in_loop: usize,
@@ -78,14 +76,14 @@ pub(crate) struct Traits {
 
 impl Traits {
     pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), thin_calls: false, inline_in_loop: 160 }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, thin_calls: true, inline_in_loop: 60 }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
     }
 }
 

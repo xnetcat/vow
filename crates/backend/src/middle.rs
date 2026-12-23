@@ -97,18 +97,14 @@ pub(crate) fn middle(
         inl.bodies[i] = Some(f);
     }
     let mut funs = inl.bodies;
-    if traits.thin_calls {
-        inline_in_cycles(&mut funs, &effects, total);
-    }
+    inline_in_cycles(&mut funs, &effects, total);
     let reached = reached(&funs, &roots);
     for (f, r) in funs.iter_mut().zip(&reached) {
         if !r {
             *f = None;
         }
     }
-    if traits.thin_calls {
-        thin::thin(&mut funs, &roots, &effects);
-    }
+    thin::thin(&mut funs, &roots, &effects);
     Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
 }
 
@@ -167,4 +163,67 @@ fn inline_in_cycles(funs: &mut [Option<Fun>], effects: &[Effects], mut room: usi
 pub(crate) fn in_func(program: &Program, i: usize, e: BackendError) -> BackendError {
     let name = program.funcs.get(i).map_or("run", |f| &f.name);
     BackendError { kind: e.kind, message: format!("function {} ({}): {}", i, name, e.message) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_ir::{Expr, Func, LocalId, PrimOp, Ty};
+
+    fn local(n: u32) -> Expr {
+        Expr::Local(LocalId(n))
+    }
+
+    fn prim(op: PrimOp, a: Expr, b: Expr) -> Expr {
+        Expr::Prim { op, args: vec![a, b] }
+    }
+
+    fn call(f: u32, args: Vec<Expr>) -> Expr {
+        Expr::Call { func: FuncId(f), args }
+    }
+
+    fn if_(cond: Expr, then: Expr, els: Expr) -> Expr {
+        Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result: Ty::I64 }
+    }
+
+    fn func(name: &str, params: usize, body: Expr) -> Func {
+        Func { name: name.into(), params: params as u32, locals: vec![Ty::I64; params], ret: Ty::I64, body }
+    }
+
+    /// A tree walked by a function whose loop over the children is a function of its own:
+    /// `walk(n, k) = if n < 1 { k } else { each(n, k, 0, 0) }` and
+    /// `each(n, k, i, sum) = if i < n { each(n, k, i + 1, sum + walk(n - 1, k)) } else { sum }`.
+    /// On every target one call leads from a node to its child, and `k`, which `main` gives
+    /// as a constant, is not passed.
+    #[test]
+    fn a_recursive_function_with_a_loop_makes_one_call_for_each_step_down() {
+        let walk = if_(prim(PrimOp::Lt, local(0), Expr::Int(1)), local(1), call(1, vec![local(0), local(1), Expr::Int(0), Expr::Int(0)]));
+        let below = call(0, vec![prim(PrimOp::Sub, local(0), Expr::Int(1)), local(1)]);
+        let next = vec![local(0), local(1), prim(PrimOp::Add, local(2), Expr::Int(1)), prim(PrimOp::Add, local(3), below)];
+        let each = if_(prim(PrimOp::Lt, local(2), local(0)), call(1, next), local(3));
+        // The optimiser does not know this number.
+        let start = Expr::Prim { op: PrimOp::MemSize, args: vec![] };
+        let main = call(0, vec![start, Expr::Int(5)]);
+        let program = Program {
+            types: vec![],
+            funcs: vec![func("walk", 2, walk), func("each", 4, each), func("main", 0, main)],
+            main: FuncId(2),
+            imports: vec![],
+            exports: vec![],
+            data: vec![],
+        };
+        let validated = crate::check::validate(&program).unwrap();
+        for traits in [Traits::x86(false, 6), Traits::x86(true, 6), Traits::wasm()] {
+            let records = Records::new(&program, &validated.layout);
+            let module = middle(&program, &validated, &records, &traits, &[2]).unwrap();
+            let mut recursive = 0;
+            for (i, f) in module.funs.iter().enumerate().filter(|f| f.0 != 2) {
+                let Some(f) = f else { continue };
+                recursive += 1;
+                assert!(f.params.len() < 4, "{} parameters with {traits:?}", f.params.len());
+                call_sites(f, |g| assert_eq!(g as usize, i, "a second call for a step down with {traits:?}"));
+            }
+            assert_eq!(recursive, 1, "{traits:?}");
+        }
+    }
 }
