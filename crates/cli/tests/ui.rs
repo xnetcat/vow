@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -120,6 +121,40 @@ fn a_page_is_a_directory_of_files_with_hashes_in_their_names() {
     assert_eq!(res.status, Some(2));
     assert!(res.stderr.contains("index.html that `vow build` did not write"), "{}", res.stderr);
     assert_eq!((names(&foreign), std::fs::read_to_string(foreign.join("index.html")).unwrap()), (vec!["index.html".to_string()], "<p>mine</p>".to_string()));
+    // Nor is one that is not UTF-8, that cannot be read, or that is a link to nothing: only no file is no page.
+    let page = foreign.join("index.html");
+    let refused = |what: &str| {
+        let res = build_site(&source, &foreign, &options);
+        assert!(res.status == Some(2) && res.stderr.contains(what), "{:?} {}", res.status, res.stderr);
+        assert_eq!(names(&foreign), ["index.html"]);
+    };
+    std::fs::write(&page, b"<p>caf\xe9</p>").unwrap();
+    refused("index.html that `vow build` did not write");
+    assert_eq!(std::fs::read(&page).unwrap(), b"<p>caf\xe9</p>");
+    let hidden = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(&page, hidden).unwrap();
+    // The administrator reads everything.
+    if std::fs::read(&page).is_err() {
+        refused("index.html that cannot be read (Permission denied");
+    }
+    std::fs::remove_file(&page).unwrap();
+    std::fs::create_dir(&page).unwrap();
+    refused("index.html that cannot be read (Is a directory");
+    std::fs::remove_dir(&page).unwrap();
+    std::os::unix::fs::symlink("elsewhere", &page).unwrap();
+    refused("index.html that cannot be read (No such file");
+    std::fs::remove_file(&page).unwrap();
+    // The files of another program can have names like ours: only those that the page of the build before names go.
+    let other = "app.0123456789abcdef.js";
+    std::fs::write(foreign.join(other), "x").unwrap();
+    for _ in 0..2 {
+        let res = build_site(&source, &foreign, &options);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        assert!(names(&foreign).len() == 6 && names(&foreign).contains(&other.into()), "{:?}", names(&foreign));
+    }
+    let res = build_site(&source, &foreign, &["--script", own.to_str().unwrap(), "--title", "Another"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    assert!(names(&foreign).len() == 5 && names(&foreign).contains(&other.into()), "without the style sheet: {:?}", names(&foreign));
 
     // An `extern proc` that nothing implements is an error now, not when the page is opened.
     let res = build_site(&source, &dir.join("none"), &[]);
