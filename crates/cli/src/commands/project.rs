@@ -37,14 +37,15 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
     write_file(path, text.as_bytes(), 0o644).map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
 }
 
-/// The lock of the package at `dir`, if there is one. A damaged lock is an error: writing
-/// a new one over it would forget which contents were pinned.
+/// The lock of the package at `dir`, if there is one. A lock that is damaged or cannot be read
+/// is an error: writing a new one over it would forget which contents were pinned.
 fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<Lock>, Failure> {
     let path = dir.join(LOCK);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = read(&path)?;
+    // Only one that is not there is none: one that cannot be looked at would be overwritten.
+    let text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?,
+    };
     let file = sources.add(&path, text.clone());
     manifest::parse_lock(file, &text).map(Some).map_err(|ds| rejected(ds, sources))
 }

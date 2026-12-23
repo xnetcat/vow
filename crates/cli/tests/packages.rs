@@ -197,6 +197,16 @@ fn the_lock_must_match_the_manifests() {
     w.put("app/vow.lock", "lock 1\nnonsense\n");
     w.fails("app", &["check", "main.vow"], "E4019");
     w.fails("app", &["fetch"], "E4019");
+    // One that cannot be looked at is not one that is missing: nothing is written over it.
+    std::fs::remove_file(w.path("app/vow.lock")).expect("remove");
+    std::os::unix::fs::symlink("vow.lock", w.path("app/vow.lock")).expect("link");
+    for args in [&["fetch"][..], &["add", "a", "--path", "../a"]] {
+        let out = w.vow_in("app", args);
+        assert_eq!(out.status, Some(2), "{args:?}: {}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains("cannot read ") && out.stderr.contains("vow.lock"), "{args:?}: {}", out.stderr);
+        assert!(std::fs::read_link(w.path("app/vow.lock")).is_ok(), "{args:?}: the link is still there");
+    }
+    std::fs::remove_file(w.path("app/vow.lock")).expect("remove");
     w.put("app/vow.lock", &lock);
     w.ok("app", &["check", "main.vow"]);
     // Broken manifests are diagnostics with positions, in the file that is broken.
@@ -207,6 +217,16 @@ fn the_lock_must_match_the_manifests() {
     w.fails("app", &["check", "main.vow"], "E4015");
     std::fs::remove_file(w.path("a/vow.pkg")).expect("rm");
     w.fails("app", &["check", "main.vow"], "E4015");
+    // A package whose manifest leads nowhere is broken, and not a directory without one.
+    w.package("outer/inner", "inner", "", &[("main.vow", "proc main() -> i64 { 0 }\nproc test.t() -> Bool { false }\n")]);
+    w.package("outer", "outer", "", &[]);
+    w.ok("outer/inner", &["check", "main.vow"]);
+    w.ok("outer", &["test"]);
+    std::fs::remove_file(w.path("outer/inner/vow.pkg")).expect("rm");
+    std::os::unix::fs::symlink("nowhere", w.path("outer/inner/vow.pkg")).expect("link");
+    let out = w.fails("outer/inner", &["check", "main.vow"], "E4015");
+    assert!(out.stderr.contains("vow.pkg: No such file"), "{}", out.stderr);
+    w.ok("outer", &["test"]);
 }
 
 #[test]
