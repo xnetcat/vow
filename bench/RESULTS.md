@@ -57,6 +57,30 @@ The runtimes of C#, Bun, Deno and Node are included, with their start and JIT co
 Python takes 10 to 67 times Vow's cycles in the six programs it runs at full size, and is
 left out of the table because the other four run at a smaller size.
 
+## Floating point
+
+`nbody` and `mandelbrot` were added with `f64` and measured on 23 December, in a run of their
+own (`results/float.json`, the minimum of 5 runs, relative to clang -O2). They are not part of
+the tables and means above, which are of the ten programs before them.
+
+| App | Vow | Rust | gcc -O2 | C# | Bun | Deno | Node | Vow as Wasm | tuned C | tuned C, native | tuned Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| nbody | 1.11 | 1.01 | 1.01 | 1.20 | 2.13 | 1.68 | 1.67 | 2.80 | 0.81 | 0.64 | 0.98 |
+| mandelbrot | 1.01 | 1.00 | 0.98 | 1.19 | 1.10 | 1.25 | 1.22 | 1.19 | 0.45 | 0.24 | 0.38 |
+
+In `nbody` clang, gcc and rustc do two of the three coordinates at once with vector
+instructions, which Vow does not have. With that turned off in them, all are within 7% of each
+other (millions of cycles, the minimum of 9 interleaved runs):
+
+| App | Vow | clang -O2, scalar | gcc -O2, scalar | rustc -O3, scalar |
+|---|---:|---:|---:|---:|
+| nbody | 1278 | 1275 | 1231 | 1308 |
+| mandelbrot | 691 | 687 | 673 | 687 |
+
+Scalar is `-fno-vectorize -fno-slp-vectorize`, `-fno-tree-vectorize -fno-tree-slp-vectorize` and
+`-C no-vectorize-loops -C no-vectorize-slp`. The machine code of the ten earlier programs did not
+change by a byte when `f64` was added.
+
 ## Compile time, size and memory
 
 | | Vow | clang | Rust | C# | Node |
@@ -94,8 +118,7 @@ Node's start. It is slower than the JavaScript port under Node in seven of the t
   language gained byte arrays and records in arrays. Their improvement is partly the
   source, not only the compiler.
 - The Vow sources are plain, like the C and Rust ones; there is no expert-tuned Vow.
-- These are ten small programs without input, threads or floating point, which Vow does
-  not have.
+- These are small programs without input or threads.
 - The proofs in these programs are about memory: every access is in bounds, everything is
   freed exactly once. That the answers are right is checked by comparing the outputs.
 

@@ -17,7 +17,8 @@ import threading
 BENCH = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH)
 APPS_DIR = os.path.join(BENCH, "apps")
-APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path"]
+APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
+        "nbody", "mandelbrot"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
          "python"]
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
@@ -32,6 +33,8 @@ PYTHON_REDUCED = {
     "json": ("3", "3 of 30 parse passes"),
     "life": ("20", "20 of 200 generations"),
     "editdist": ("2500", "strings of 2,500 instead of 10,000 bytes (1/16 of the cells)"),
+    "nbody": ("500000", "500,000 of 5,000,000 steps"),
+    "mandelbrot": ("400", "400 of 1,000 rows"),
 }
 
 FLAGS = {
