@@ -539,6 +539,43 @@ fn many_parameters_and_data_parameters() {
     expect("params", pb.finish(m), &[w1, w2], 456_789_123);
 }
 
+/// Functions that return one of their parameters in some cases, all cases or none, directly or
+/// through a call of themselves: all ways to have three of these in one function.
+#[test]
+fn results_that_are_sometimes_an_argument() {
+    type Case = fn(FuncId, &[Expr]) -> Expr;
+    const CASES: [Case; 6] = [
+        |_, p| p[1].clone(),
+        |_, p| p[2].clone(),
+        |_, _| int(7),
+        |_, p| add(p[1].clone(), int(1)),
+        |f, p| call(f, vec![int(0), p[1].clone(), p[2].clone()]),
+        |f, p| call(f, vec![int(0), p[2].clone(), p[1].clone()]),
+    ];
+    let mut programs = Vec::new();
+    // The first may not call: it is what the calls lead to.
+    for first in 0..4 {
+        let mut pb = ProgramBuilder::new();
+        let mut shown = Vec::new();
+        for (second, third) in (0..36).map(|k| (k / 6, k % 6)) {
+            let f = pb.declare("f", &[Ty::I64; 3], Ty::I64);
+            pb.define(f, |fb, p| {
+                let n = || p[0].clone();
+                // Not at the end, so that this stays a function that calls itself.
+                let again = call(f, vec![sub(n(), int(3)), p[1].clone(), p[2].clone()]);
+                let again = fb.let_(Ty::I64, again, |fb, r| fb.seq(print(n()), r));
+                let more = if_(eq(n(), int(2)), CASES[third](f, p), again, Ty::I64);
+                let more = if_(eq(n(), int(1)), CASES[second](f, p), more, Ty::I64);
+                if_(eq(n(), int(0)), CASES[first](f, p), more, Ty::I64)
+            });
+            shown.extend((0..6).map(|n| print(call(f, vec![add(sub(mem_size(), mem_size()), int(n)), mem_size(), sub(mem_size(), int(5 + n))]))));
+        }
+        let main = pb.func("main", &[], Ty::I64, |fb, _| shown.into_iter().rev().fold(int(0), |rest, s| fb.seq(s, rest)));
+        programs.push((format!("the first case is {first}"), pb.finish(main)));
+    }
+    check_all(&programs);
+}
+
 #[test]
 fn unit_and_bool_values_cross_calls() {
     let mut pb = ProgramBuilder::new();

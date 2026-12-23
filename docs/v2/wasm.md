@@ -69,7 +69,9 @@ variables of loops then work for it.
 
 `cargo test -p vow-backend` compares modules with the interpreter; with `VOW_ENGINE=bun` or
 `VOW_ENGINE=deno` they run there instead of in Node. `tests/graphs.rs` is about this part: random
-control flow in loops, in every engine that is installed.
+control flow in loops, in every engine that is installed. Debug builds of the compiler also
+check each function they make: the graph after each pass, and on every path through the code
+that a local holds the value that is read from it.
 
 ```sh
 VOW_SEEDS=0..10000 cargo test --release -p vow-backend --test graphs chosen -- --ignored
