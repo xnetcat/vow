@@ -1,0 +1,109 @@
+// 400x400 integer matrices in flat arrays: a = (a * b) mod 1009, eight times (tuned port).
+// Prints the trace after every multiplication and a checksum of the final matrix.
+//
+// Tuned: elements are below 1009, so they have 16 bits, and the innermost loop is a dot product
+// with a column of b (b is transposed once).
+
+proc random(seed: i64) -> I16s(160000) {
+  loop (
+    i: i64 = 0, x: i64 = seed, a: I16s(160000) = I16s.new(160000, 0),
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> I16s(160000) {
+    if i < 160000 {
+      let y = i64.rem(x * 1366 + 150889, 714025);
+      continue(i + 1, y, I16s.set(160000, a, i, i64.rem(y, 1009)))
+    } else {
+      break(a)
+    }
+  }
+}
+
+proc transpose(ref b: I16s(160000)) -> I16s(160000) {
+  loop (
+    i: i64 = 0, t: I16s(160000) = I16s.new(160000, 0), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> I16s(160000) {
+    if i < 160000 {
+      let x = I16s.get(160000, b, i64.rem(i, 400) * 400 + i64.div(i, 400));
+      continue(i + 1, I16s.set(160000, t, i, x))
+    } else {
+      break(t)
+    }
+  }
+}
+
+// The sum of a[i + k] * t[j + k] for k in 0..400: below 2^32, so that 32 bits are enough while
+// it is added up.
+proc dot(
+  ref a: I16s(160000), ref t: I16s(160000), i: i64, j: i64, ghost i_lo: Eq(Bool, 0 <= i, true),
+  ghost i_hi: Eq(Bool, i <= 159600, true), ghost j_lo: Eq(Bool, 0 <= j, true),
+  ghost j_hi: Eq(Bool, j <= 159600, true)
+) -> i64 {
+  loop (k: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 {
+    if k < 400 {
+      continue(
+        k + 1, i64.and(sum + I16s.get(160000, a, i + k) * I16s.get(160000, t, j + k), 4294967295)
+      )
+    } else {
+      break(sum)
+    }
+  }
+}
+
+// c = a * b mod 1009, where `t` is b transposed.
+proc multiply(c: I16s(160000), ref a: I16s(160000), ref t: I16s(160000)) -> I16s(160000) {
+  loop (i: i64 = 0, c: I16s(160000) = c, ghost lo: Eq(Bool, 0 <= i, true)) -> I16s(160000) {
+    if i < 400 {
+      let row = loop (j: i64 = 0, d: I16s(160000) = c, ghost lo: Eq(Bool, 0 <= j, true)) -> I16s(
+        160000
+      ) {
+        if j < 400 {
+          continue(
+            j + 1, I16s.set(160000, d, i * 400 + j, i64.rem(dot(a, t, i * 400, j * 400), 1009))
+          )
+        } else {
+          break(d)
+        }
+      };
+      continue(i + 1, row)
+    } else {
+      break(c)
+    }
+  }
+}
+
+proc trace(ref a: I16s(160000)) -> i64 {
+  loop (i: i64 = 0, t: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 400 { continue(i + 1, t + I16s.get(160000, a, i * 401)) } else { break(t) }
+  }
+}
+
+proc checksum(ref a: I16s(160000)) -> i64 {
+  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 160000 {
+      continue(i + 1, i64.rem(h * 31 + I16s.get(160000, a, i), 1000003))
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let b = random(2);
+  let t = transpose(b);
+  I16s.drop(160000, b);
+  loop (
+    round: i64 = 0, a: I16s(160000) = random(1), old: I16s(160000) = I16s.new(160000, 0)
+  ) -> Unit {
+    if round < 8 {
+      let c = multiply(old, a, t);
+      io.print_i64(trace(c));
+      continue(round + 1, c, a)
+    } else {
+      io.print_i64(checksum(a));
+      I16s.drop(160000, a);
+      break(I16s.drop(160000, old))
+    }
+  }
+  I16s.drop(160000, t);
+  0
+}

@@ -1,10 +1,11 @@
 # Benchmarks
 
-Fifteen programs, each written in Vow, C, Rust, C#, JavaScript and Python
-(`apps/NAME/NAME.*`), and most of them once more in C and Rust as an expert would tune them
-(`apps/NAME/NAME.tuned.*`). Two, `maps` and `sorting`, measure the standard
-libraries. `run.py` builds them, checks that every language prints the same
-bytes, and measures them.
+Seventeen programs, each written in Vow, C, Rust, C#, JavaScript and Python
+(`apps/NAME/NAME.*`), and most of them once more in C and Rust, and those that are loops over
+arrays in Vow, as an expert would tune them (`apps/NAME/NAME.tuned.*`). Two, `maps` and
+`sorting`, measure the standard libraries. `blur` (a picture of bytes) and `saxpy` (`y = a x + y`
+on 4-byte floats) are for vector instructions. `run.py` builds them, checks that every language
+prints the same bytes, and measures them.
 
 ## Running
 
@@ -27,7 +28,8 @@ The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). P
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
-`sorting`), `results/wasm.json` (Wasm and JavaScript) and `results/threads.json` (several processors);
+`sorting`), `results/wasm.json` (Wasm and JavaScript), `results/vectors.json` (all programs with
+vector instructions, native and in Wasm) and `results/threads.json` (several processors);
 [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
@@ -38,6 +40,10 @@ quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native
 `rust-tuned`. Where there is no tuned port, because no change helped or because the program
 measures a library, it is the plain port, and the output says so. `c-wasm` is the C port
 compiled by clang for Wasm with the small C library in `wasm/`, under Node like `vow-wasm`.
+For vector instructions there are, not in the quick mode either: `vow-tuned` and `vow-tuned-wasm`
+(`NAME.tuned.vow`), `c-O3-native` (the plain C port with clang `-O3 -march=native`), and
+`c-wasm-simd` and `c-tuned-wasm` (the plain and the tuned C port for Wasm with clang
+`-O3 -msimd128`).
 
 ## What is measured
 
@@ -119,8 +125,8 @@ is not in them.
   no allocator of their own in `trees`, and safe Rust with the standard library only.
   Anything else goes: narrower integers, other layouts, branch-free or vectorisable loops,
   `restrict`, blocking, another order of the same steps, computed goto.
-- The default flags of a release build: no `-march=native` (but for `c-native`), no
-  profile-guided optimisation, no runtime tuning variables.
+- The default flags of a release build: no `-march=native` (but for `c-native` and
+  `c-O3-native`), no profile-guided optimisation, no runtime tuning variables.
 - Every Vow array index is proved in bounds; a test added only for the checker is marked
   `// RUNTIME CHECK:`. No user `axiom`s. Every Vow program frees everything.
 - All outputs must be byte-identical. A change of size is made in every language.

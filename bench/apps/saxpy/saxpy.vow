@@ -1,0 +1,54 @@
+// y = a x + y on vectors of 4,000 binary32 numbers, 200,000 times, with a small `a` that changes.
+// Prints a checksum of y after every 50,000 rounds.
+
+proc random(seed: i64) -> F32s(4000) {
+  loop (
+    i: i64 = 0, x: i64 = seed, v: F32s(4000) = F32s.new(4000, 0.0), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> F32s(4000) {
+    if i < 4000 {
+      let y = i64.rem(x * 1366 + 150889, 714025);
+      continue(i + 1, y, F32s.set(4000, v, i, f64.from_i64(i64.rem(y, 2001) - 1000) /. 8.0))
+    } else {
+      break(v)
+    }
+  }
+}
+
+// Every product and every sum is rounded to binary32, as in C.
+proc saxpy(y: F32s(4000), ref x: F32s(4000), a: f64) -> F32s(4000) {
+  loop (i: i64 = 0, v: F32s(4000) = y, ghost lo: Eq(Bool, 0 <= i, true)) -> F32s(4000) {
+    if i < 4000 {
+      let p = F32s.round(F32s.round(a) *. F32s.get(4000, x, i));
+      let q = F32s.get(4000, v, i);
+      continue(i + 1, F32s.set(4000, v, i, p +. q))
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc checksum(ref y: F32s(4000)) -> i64 {
+  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 4000 {
+      continue(i + 1, i64.rem(h * 31 + f64.to_i64(F32s.get(4000, y, i) *. 64.0) + 1000000, 1000003))
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let x = random(1);
+  let y = loop (round: i64 = 0, y: F32s(4000) = random(2)) -> F32s(4000) {
+    if round < 200000 {
+      let z = saxpy(y, x, f64.from_i64(i64.rem(round, 7) - 3) *. F32s.round(0.1));
+      if i64.rem(round, 50000) == 49999 { io.print_i64(checksum(z)) }
+      continue(round + 1, z)
+    } else {
+      break(y)
+    }
+  };
+  F32s.drop(4000, x);
+  F32s.drop(4000, y);
+  0
+}

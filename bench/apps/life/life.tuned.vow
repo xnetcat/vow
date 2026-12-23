@@ -1,0 +1,131 @@
+// Game of Life on a 512x512 grid that wraps around, for 200 generations (tuned port).
+// Prints the population every 40 generations and a checksum of the last grid.
+//
+// Tuned: the sums of the columns of three rows are shared between neighbouring cells. The cell
+// is alive when the 3x3 block has 3, or has 4 and the cell is one of them.
+
+fn next(x: i64) -> i64 {
+  i64.rem(x * 1366 + 150889, 714025)
+}
+
+// A value that fits in a byte.
+type Byte {
+  mk(v: i64, ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 256, true)),
+}
+
+proc random() -> Bytes(262144) {
+  loop (
+    i: i64 = 0, x: i64 = 42, g: Bytes(262144) = Bytes.new(262144, 0),
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Bytes(262144) {
+    if i < 262144 {
+      let y = next(x);
+      let mk(v) = (if y < 200000 { Byte.mk(1) } else { Byte.mk(0) });
+      continue(i + 1, y, Bytes.set(262144, g, i, v))
+    } else {
+      break(g)
+    }
+  }
+}
+
+// The sums of the columns -1..512 of the rows that begin at `u`, `m` and `d`.
+proc columns(
+  s: Bytes(514), ref g: Bytes(262144), u: i64, m: i64, d: i64, ghost u1: Eq(Bool, 0 <= u, true),
+  ghost u2: Eq(Bool, u <= 261632, true), ghost m1: Eq(Bool, 0 <= m, true),
+  ghost m2: Eq(Bool, m <= 261632, true), ghost d1: Eq(Bool, 0 <= d, true),
+  ghost d2: Eq(Bool, d <= 261632, true)
+) -> Bytes(514) {
+  loop (x: i64 = 0, s: Bytes(514) = s, ghost lo: Eq(Bool, 0 <= x, true)) -> Bytes(514) {
+    if x < 512 {
+      let n = Bytes.get(262144, g, u + x) + Bytes.get(262144, g, m + x)
+        + Bytes.get(262144, g, d + x);
+      continue(x + 1, Bytes.set(514, s, x + 1, i64.and(n, 255)))
+    } else {
+      let first = Bytes.get(514, s, 1);
+      let last = Bytes.get(514, s, 512);
+      break(Bytes.set(514, Bytes.set(514, s, 0, last), 513, first))
+    }
+  }
+}
+
+fn alive(n: i64, cell: Byte) -> Byte {
+  if n == 3 { Byte.mk(1) } else if n == 4 { cell } else { Byte.mk(0) }
+}
+
+proc row(
+  ref g: Bytes(262144), h: Bytes(262144), ref s: Bytes(514), m: i64,
+  ghost m1: Eq(Bool, 0 <= m, true), ghost m2: Eq(Bool, m <= 261632, true)
+) -> Bytes(262144) {
+  loop (x: i64 = 0, h: Bytes(262144) = h, ghost lo: Eq(Bool, 0 <= x, true)) -> Bytes(262144) {
+    if x < 512 {
+      let n = Bytes.get(514, s, x) + Bytes.get(514, s, x + 1) + Bytes.get(514, s, x + 2);
+      let mk(v) = alive(n, Byte.mk(Bytes.get(262144, g, m + x)));
+      continue(x + 1, Bytes.set(262144, h, m + x, v))
+    } else {
+      break(h)
+    }
+  }
+}
+
+// The index of a row's first cell. (`auto` learns nothing from the arms of an `if`, so the
+// bounds travel in the result.)
+type Row {
+  mk(at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= 261632, true)),
+}
+
+fn above(y: i64, ghost lo: Eq(Bool, 0 <= y, true), ghost hi: Eq(Bool, y < 512, true)) -> Row {
+  if y == 0 { Row.mk(261632) } else { Row.mk((y - 1) * 512) }
+}
+
+fn below(y: i64, ghost lo: Eq(Bool, 0 <= y, true), ghost hi: Eq(Bool, y < 512, true)) -> Row {
+  if y == 511 { Row.mk(0) } else { Row.mk((y + 1) * 512) }
+}
+
+proc step(ref g: Bytes(262144), h: Bytes(262144)) -> Bytes(262144) {
+  loop (
+    y: i64 = 0, h: Bytes(262144) = h, s: Bytes(514) = Bytes.new(514, 0),
+    ghost lo: Eq(Bool, 0 <= y, true)
+  ) -> Bytes(262144) {
+    if y < 512 {
+      let mk(u) = above(y);
+      let mk(d) = below(y);
+      let s = columns(s, g, u, y * 512, d);
+      let h = row(g, h, s, y * 512);
+      continue(y + 1, h, s)
+    } else {
+      Bytes.drop(514, s);
+      break(h)
+    }
+  }
+}
+
+proc population(ref g: Bytes(262144)) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 262144 { continue(i + 1, n + Bytes.get(262144, g, i)) } else { break(n) }
+  }
+}
+
+proc checksum(ref g: Bytes(262144)) -> i64 {
+  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 262144 {
+      continue(i + 1, i64.rem(h * 31 + Bytes.get(262144, g, i), 1000003))
+    } else {
+      break(h)
+    }
+  }
+}
+
+proc main() -> i64 {
+  loop (t: i64 = 1, g: Bytes(262144) = random(), h: Bytes(262144) = Bytes.new(262144, 0)) -> Unit {
+    if t <= 200 {
+      let k = step(g, h);
+      if i64.rem(t, 40) == 0 { io.print_i64(population(k)) }
+      continue(t + 1, k, g)
+    } else {
+      io.print_i64(checksum(g));
+      Bytes.drop(262144, h);
+      break(Bytes.drop(262144, g))
+    }
+  }
+  0
+}

@@ -41,7 +41,7 @@ use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
 use crate::Vectors;
 use first::First;
-use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, FALSE, TRUE};
+use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, TRUE};
 use lower::Place;
 use std::rc::Rc;
 
@@ -815,6 +815,7 @@ fn weight(v: &Version) -> u32 {
         Vop::Copy | Vop::Const(_) => 0,
         // `movmskpd`, a test and a jump.
         Vop::Leave { .. } => 3,
+        Vop::FDiv(_) | Vop::FSqrt(_) => DIVISION * v.isa.bytes() / 16,
         _ => 1,
     };
     v.body.iter().map(own).sum::<u32>() + 2
@@ -953,8 +954,17 @@ fn apart(
             let width = i64::try_from(hi - lo - 1).ok().filter(|w| *w < 1 << 30)? as u64;
             let d = front.bin(BinOp::Sub, ptrs[q], ptrs[p]);
             let d = front.bin(BinOp::Sub, d, Op::I(i64::try_from(lo + 1).ok()?));
-            let mask = -(width.next_power_of_two() as i64);
-            front.test(Cond { test: true, cc: Cc::Ne, a: d, b: Op::I(mask) })?;
+            // The bad distances are now 0 to `width - 1`.
+            let round = width.next_power_of_two();
+            if round - width < 8 {
+                front.test(Cond { test: true, cc: Cc::Ne, a: d, b: Op::I(-(round as i64)) })?;
+            } else {
+                // Two small arrays with nothing in between are often not much further apart. Below 0
+                // if `d` is, or if it is `width` or more.
+                let rest = front.bin(BinOp::Sub, Op::I(width as i64 - 1), d);
+                let either = front.bin(BinOp::Or, rest, d);
+                front.test(Cond::cmp(Cc::L, either, Op::I(0)))?;
+            }
         }
         // What is read once in front of the loop is not written in it.
         for (at, elem) in body.fixed.iter().filter(|_| a.store) {

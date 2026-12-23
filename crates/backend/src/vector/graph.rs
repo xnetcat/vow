@@ -47,6 +47,10 @@ pub(super) enum Sym {
     Param(u32),
 }
 
+/// How long a division or a square root of floats keeps its unit busy, in instructions. That of
+/// two lanes takes as long, that of four twice as long.
+pub(super) const DIVISION: u32 = 5;
+
 /// The sum of `terms`, each times its factor, and `c`, wrapping.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Linear {
@@ -664,7 +668,10 @@ impl Reader<'_> {
             self.value.insert(d, n);
             return Some(());
         }
-        self.cost += 1;
+        self.cost += match i {
+            Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => DIVISION,
+            _ => 1,
+        };
         let (d, n) = match i {
             Inst::Bin { op, dst, a, b } => {
                 let (mut a, mut b) = (self.op(*a), self.op(*b));
