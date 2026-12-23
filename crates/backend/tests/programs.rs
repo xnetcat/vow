@@ -554,7 +554,7 @@ fn results_that_are_sometimes_an_argument() {
     ];
     let mut programs = Vec::new();
     // The first may not call: it is what the calls lead to.
-    for first in 0..4 {
+    for (number, first) in CASES[..4].iter().enumerate() {
         let mut pb = ProgramBuilder::new();
         let mut shown = Vec::new();
         for (second, third) in (0..36).map(|k| (k / 6, k % 6)) {
@@ -566,12 +566,12 @@ fn results_that_are_sometimes_an_argument() {
                 let again = fb.let_(Ty::I64, again, |fb, r| fb.seq(print(n()), r));
                 let more = if_(eq(n(), int(2)), CASES[third](f, p), again, Ty::I64);
                 let more = if_(eq(n(), int(1)), CASES[second](f, p), more, Ty::I64);
-                if_(eq(n(), int(0)), CASES[first](f, p), more, Ty::I64)
+                if_(eq(n(), int(0)), first(f, p), more, Ty::I64)
             });
             shown.extend((0..6).map(|n| print(call(f, vec![add(sub(mem_size(), mem_size()), int(n)), mem_size(), sub(mem_size(), int(5 + n))]))));
         }
         let main = pb.func("main", &[], Ty::I64, |fb, _| shown.into_iter().rev().fold(int(0), |rest, s| fb.seq(s, rest)));
-        programs.push((format!("the first case is {first}"), pb.finish(main)));
+        programs.push((format!("the first case is {number}"), pb.finish(main)));
     }
     check_all(&programs);
 }
