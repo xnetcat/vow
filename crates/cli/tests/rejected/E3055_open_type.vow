@@ -1,0 +1,12 @@
+// expect: E3055
+// An exported function whose linear parameter has a type that depends on another
+// parameter: the host's handle table knows a handle by one closed type. `vow check`
+// rejects it, so it builds for no target.
+
+export fn put(n: i64, a: Array(i64, n)) -> Unit {
+  Array.drop(i64, n, a)
+}
+
+proc main() -> i64 {
+  0
+}

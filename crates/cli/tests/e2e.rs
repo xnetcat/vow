@@ -161,7 +161,7 @@ fn every_lowering_code_has_a_rejected_program() {
         // Checking succeeds: these are lowering errors, except the host interface rules
         // (9.11), which `check` applies too.
         let c = vow(&["check", s(p)]);
-        if code == "E3014" || code == "E3015" {
+        if ["E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
             assert_eq!(c.status, Some(1), "{}", p.display());
             assert!(c.stderr.contains(&format!("error[{code}]")), "{}: {}", p.display(), c.stderr);
         } else {

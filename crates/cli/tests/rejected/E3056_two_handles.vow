@@ -1,0 +1,15 @@
+// expect: E3056
+// An exported function with two linear parameters besides strings: the host interface has
+// one state per call. `vow check` rejects it, so it builds for no target.
+
+type Page : Own {
+  page(text: Str),
+}
+
+export fn swap(a: Page, ref b: Page) -> Page {
+  a
+}
+
+proc main() -> i64 {
+  0
+}
