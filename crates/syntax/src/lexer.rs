@@ -1,6 +1,7 @@
 //! The lexer. See `docs/LANGUAGE.md` sections 2 and 9.1.
 
 use crate::codes;
+use crate::habits;
 use vow_core::{Diag, Span};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +73,12 @@ pub enum Tok {
     LeDot,
     GtDot,
     GeDot,
+    // The operators on `Bool`, and "not equal".
+    AndAnd,
+    OrOr,
+    Bang,
+    NotEq,
+    NotEqDot,
     /// A lexing error that has already been reported.
     Error,
     Eof,
@@ -141,6 +148,11 @@ impl Tok {
             Tok::LeDot => p("<=."),
             Tok::GtDot => p(">."),
             Tok::GeDot => p(">=."),
+            Tok::AndAnd => p("&&"),
+            Tok::OrOr => p("||"),
+            Tok::Bang => p("!"),
+            Tok::NotEq => p("!="),
+            Tok::NotEqDot => p("!=."),
             Tok::Error => "an invalid token".to_string(),
             Tok::Eof => "end of file".to_string(),
         }
@@ -315,6 +327,15 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                         i += 1;
                         Tok::Question
                     }
+                    b'!' => two(b'=', Tok::NotEq, Tok::Bang, &mut i),
+                    b'&' if bytes.get(i + 1) == Some(&b'&') => {
+                        i += 2;
+                        Tok::AndAnd
+                    }
+                    b'|' if bytes.get(i + 1) == Some(&b'|') => {
+                        i += 2;
+                        Tok::OrOr
+                    }
                     b'-' => two(b'>', Tok::Arrow, Tok::Minus, &mut i),
                     b'<' => two(b'=', Tok::Le, Tok::Lt, &mut i),
                     b'>' => two(b'=', Tok::Ge, Tok::Gt, &mut i),
@@ -334,10 +355,11 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                             .and_then(|s| s.chars().next())
                             .unwrap_or('\u{FFFD}');
                         i += c.len_utf8().max(1);
+                        let instead = habits::instead_of_char(c);
                         diags.push(Diag::new(
                             codes::UNEXPECTED_CHAR,
                             Span::new(file, pos(start), pos(i)),
-                            format!("unexpected character: expected a token, found {c:?}"),
+                            format!("unexpected character: expected a token, found {c:?}{instead}"),
                         ));
                         Tok::Error
                     }
@@ -359,8 +381,9 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
 /// The operator on `f64` that `rest` starts with, and its length. No valid program has a
 /// `.` right after an integer operator, so none changes its meaning.
 fn float_operator(rest: &[u8]) -> Option<(Tok, usize)> {
-    const OPERATORS: [(&[u8], Tok); 9] = [
+    const OPERATORS: [(&[u8], Tok); 10] = [
         (b"==.", Tok::EqEqDot),
+        (b"!=.", Tok::NotEqDot),
         (b"<=.", Tok::LeDot),
         (b">=.", Tok::GeDot),
         (b"+.", Tok::PlusDot),

@@ -5,6 +5,9 @@
 //! result is checked against the input: the same parse trees and the same comments, or
 //! nothing is written.
 //!
+//! Before that, final arguments `auto` that a call could leave out are dropped
+//! ([`implied`]): the one thing that is not written as it was.
+//!
 //! The layout (docs/v2/D.md): two spaces of indentation; a construct is on one line
 //! when it fits in 100 columns, except that a block with statements and a `match` with
 //! several arms are always broken; broken lists have a trailing comma where the grammar
@@ -12,6 +15,7 @@
 //! between declarations, statements, arms and constructors and around comments.
 
 mod doc;
+mod implied;
 
 use std::cell::RefCell;
 
@@ -177,7 +181,7 @@ fn is_operator(t: &Tok) -> bool {
         Ident(_) | Int(_) | Float(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
             | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
             | Decreases | LParen | RParen | LBrace | RBrace | Comma | Semi | Colon | Dot | Question | Error | Eof
-            | Assign | FatArrow
+            | Assign | FatArrow | Bang
     )
 }
 
@@ -194,7 +198,7 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
-            (LParen | Dot, _) | (_, RParen | Comma | Semi | Dot) => false,
+            (LParen | Dot | Bang, _) | (_, RParen | Comma | Semi | Dot) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             (Ident(_) | RParen | Universe | Continue | Break | Fn | Proc, LParen) => false,
@@ -396,7 +400,9 @@ impl Formatter<'_> {
         self.token(*open, &mut head);
         let arm = |v: &[Node]| {
             let fat = |n: Option<&Node>| matches!(n, Some(Node::Tok(i)) if *self.s.tok(*i) == Tok::FatArrow);
-            matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False))
+            let minus = matches!(v.first(), Some(Node::Tok(i)) if *self.s.tok(*i) == Tok::Minus);
+            let v = if minus { &v[1..] } else { v };
+            matches!(v.first(), Some(Node::Tok(i)) if matches!(self.s.tok(*i), Tok::Ident(_) | Tok::True | Tok::False | Tok::Int(_) | Tok::Str(_)))
                 && (fat(v.get(1)) || (matches!(v.get(1), Some(Node::Group { .. })) && fat(v.get(2))))
         };
         // The constructors of a data type: names with fields, separated by commas.
@@ -521,6 +527,12 @@ fn layout(src: &str) -> String {
     let f = Formatter { s, placed };
     let nodes = tree(&f.s);
     doc::print(&f.file(&nodes))
+}
+
+/// The canonical form of the file `path` with contents `src`: [`format`], without the final
+/// arguments that it could leave out.
+pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
+    format(&implied::shorten(path, src)?)
 }
 
 /// The canonical layout of `src`.

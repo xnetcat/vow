@@ -9,7 +9,9 @@
 
 use crate::ast::*;
 use crate::codes;
+use crate::habits;
 use crate::lexer::{Tok, Token};
+use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
 use vow_core::builtins::PROC;
@@ -51,6 +53,14 @@ pub enum HeaderKind {
     },
 }
 
+/// `let pattern = value else { others };`.
+struct LetPattern {
+    pattern: Pattern,
+    value: Expr,
+    others: Vec<Case>,
+    span: Span,
+}
+
 #[derive(Debug)]
 pub enum Item {
     Decl(Box<Decl>),
@@ -66,6 +76,8 @@ struct Parser<'a> {
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
+    /// What the patterns of the declaration being parsed have used up.
+    spent: Spent,
 }
 
 fn count(n: usize) -> u32 {
@@ -110,6 +122,7 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
         } else if is_decl_start(p.cur()) {
             p.nesting = 0;
             p.header = None;
+            p.spent = Spent::default();
             match p.decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(()) => {
@@ -145,6 +158,7 @@ impl<'a> Parser<'a> {
             diags,
             nesting: 0,
             header: None,
+            spent: Spent::default(),
         }
     }
 
@@ -262,11 +276,9 @@ impl<'a> Parser<'a> {
         }
         let found = self.cur().describe();
         let span = self.span();
-        self.diags.push(Diag::new(
-            codes::UNEXPECTED_TOKEN,
-            span,
-            format!("expected {expected}, found {found}"),
-        ));
+        let mut d = Diag::new(codes::UNEXPECTED_TOKEN, span, format!("expected {expected}, found {found}"));
+        d.notes.extend(habits::instead(self.toks, self.pos, expected).map(str::to_string));
+        self.diags.push(d);
     }
 
     fn fail<T>(&mut self, expected: &str) -> P<T> {
@@ -814,52 +826,59 @@ impl<'a> Parser<'a> {
             Tok::LeDot => BinOp::LeF,
             Tok::GtDot => BinOp::GtF,
             Tok::GeDot => BinOp::GeF,
+            Tok::NotEq => BinOp::Ne,
+            Tok::NotEqDot => BinOp::NeF,
             _ => return None,
         })
     }
 
-    /// The operator rule of LANGUAGE.md 3.1, stated in every `E0101`.
-    const OPERATOR_RULE: &'static str =
-        "rule: one arithmetic operator per chain, and a comparison may join two such chains";
-
-    /// `chain` or `chain CMP chain`, where a chain uses one arithmetic operator
-    /// (LANGUAGE.md 3.1): `a + b + c`, `i + 1 < n`, `a - b < c - d`. Anything else needs
-    /// parentheses.
+    /// The operators of LANGUAGE.md 3.1 and docs/v2/surface.md 1, from the loosest: `||`,
+    /// `&&`, one comparison, `+` and `-`, `*`. All but the comparisons associate to the left.
     fn binary(&mut self) -> P<Expr> {
-        let lhs = self.arith_chain()?;
+        self.logic(false)
+    }
+
+    /// `a || b || ..`, or `a && b && ..` when `and`, or a single operand.
+    fn logic(&mut self, and: bool) -> P<Expr> {
+        let op = if and { Tok::AndAnd } else { Tok::OrOr };
+        let operand = |p: &mut Self| if and { p.comparison() } else { p.logic(true) };
+        let first = operand(self)?;
+        if !self.at(&op) {
+            return Ok(first);
+        }
+        let start = first.span;
+        let (mut ops, mut operands) = (Vec::new(), vec![first]);
+        while self.at(&op) {
+            ops.push(self.bump());
+            operands.push(operand(self)?);
+        }
+        Ok(Expr { kind: ExprKind::Logic { and, ops, operands }, span: self.since(start) })
+    }
+
+    /// `sum` or `sum CMP sum`. Comparisons do not chain.
+    fn comparison(&mut self) -> P<Expr> {
+        let lhs = self.chain(Level::Sum)?;
+        // A chain stops only at a looser operator or at the end of the expression.
         let Some(cmp) = self.bin_op() else {
             return Ok(lhs);
         };
-        // `arith_chain` stops only at a comparison or at the end of the expression.
         let start = lhs.span;
         let cmp_span = self.bump();
-        let rhs = self.arith_chain()?;
+        let rhs = self.chain(Level::Sum)?;
         if let Some(op) = self.bin_op() {
-            let op_span = self.span();
-            if op == cmp {
-                self.diags.push(Diag::new(
-                    codes::CHAINED_COMPARISON,
-                    op_span,
-                    format!(
-                        "comparisons do not chain: expected the end of the comparison, \
-                         found a second `{}`; add parentheses",
-                        op.text()
-                    ),
-                ));
+            let (code, what) = if op == cmp {
+                (codes::CHAINED_COMPARISON, format!("comparisons do not chain: expected the end of the comparison, found a second `{}`", op.text()))
             } else {
-                self.diags.push(Diag::new(
-                    codes::MIXED_OPERATORS,
-                    op_span,
-                    format!(
-                        "cannot mix `{}` and `{}` without parentheses: expected the end of the \
-                         comparison, found `{}`; {}; add parentheses",
-                        cmp.text(),
-                        op.text(),
-                        op.text(),
-                        Self::OPERATOR_RULE
-                    ),
-                ));
-            }
+                let what = format!(
+                    "cannot mix `{}` and `{}` without parentheses: expected the end of the comparison, found `{}`",
+                    cmp.text(),
+                    op.text(),
+                    op.text()
+                );
+                (codes::MIXED_OPERATORS, what)
+            };
+            let hint = format!("; for both comparisons write `a {} b && b {} c`", cmp.text(), op.text());
+            self.diags.push(Diag::new(code, self.span(), what + &hint));
             return Err(());
         }
         Ok(Expr {
@@ -871,37 +890,18 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `a OP a OP ... OP a` with one arithmetic operator `OP`, or a single operand.
-    fn arith_chain(&mut self) -> P<Expr> {
-        let arith = |p: &Self| p.bin_op().filter(|op| !op.is_comparison());
-        let first = self.unary()?;
-        let Some(first_op) = arith(self) else {
-            return Ok(first);
-        };
+    /// Operands joined by operators of one arithmetic level, or a single operand.
+    fn chain(&mut self, level: Level) -> P<Expr> {
+        let operand = |p: &mut Self| if level == Level::Sum { p.chain(Level::Product) } else { p.unary() };
+        let first = operand(self)?;
         let start = first.span;
-        let mut ops: Vec<(BinOp, Span)> = Vec::new();
-        let mut operands = vec![first];
-        while let Some(op) = arith(self) {
-            let op_span = self.span();
-            if op != first_op {
-                self.diags.push(Diag::new(
-                    codes::MIXED_OPERATORS,
-                    op_span,
-                    format!(
-                        "cannot mix `{}` and `{}` without parentheses: expected `{}`, a comparison \
-                         or the end of the expression, found `{}`; {}; add parentheses",
-                        first_op.text(),
-                        op.text(),
-                        first_op.text(),
-                        op.text(),
-                        Self::OPERATOR_RULE
-                    ),
-                ));
-                return Err(());
-            }
-            self.bump();
-            ops.push((op, op_span));
-            operands.push(self.unary()?);
+        let (mut ops, mut operands) = (Vec::new(), vec![first]);
+        while let Some(op) = self.bin_op().filter(|op| op.level() == level) {
+            ops.push((op, self.bump()));
+            operands.push(operand(self)?);
+        }
+        if ops.is_empty() {
+            return operands.pop().ok_or(());
         }
         Ok(Expr {
             kind: ExprKind::Binary { ops, operands },
@@ -909,7 +909,15 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `-a`, `!a`, or an operand with its calls and field accesses.
     fn unary(&mut self) -> P<Expr> {
+        if self.at(&Tok::Bang) {
+            let op_span = self.bump();
+            self.enter()?;
+            let operand = Box::new(self.unary()?);
+            self.leave();
+            return Ok(Expr { kind: ExprKind::Not { op_span, operand }, span: self.since(op_span) });
+        }
         if !self.at(&Tok::Minus) {
             return self.postfix();
         }
@@ -1123,8 +1131,15 @@ impl<'a> Parser<'a> {
     fn block(&mut self) -> P<Expr> {
         let start = self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
-        let tail = loop {
-            if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
+        // The statements before each `let` with a pattern, and that `let`: what follows it is
+        // the body of its first arm.
+        let mut outer: Vec<(Vec<Stmt>, LetPattern)> = Vec::new();
+        let mut tail = loop {
+            if self.at(&Tok::Let) && matches!(self.peek(1), Tok::Ident(_)) && matches!(self.peek(2), Tok::LParen | Tok::Dot) {
+                self.enter()?;
+                let l = self.let_pattern()?;
+                outer.push((std::mem::take(&mut stmts), l));
+            } else if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
                 stmts.push(self.let_stmt()?);
             } else {
                 let e = self.expr()?;
@@ -1138,13 +1153,32 @@ impl<'a> Parser<'a> {
                 }
             }
         };
+        let whole = self.since(start);
+        while let Some((before, l)) = outer.pop() {
+            let body = Expr { span: tail.span, kind: ExprKind::Block(Block { stmts: std::mem::replace(&mut stmts, before), tail: Box::new(tail) }) };
+            let mut cases = vec![Case { pattern: l.pattern, body, span: l.span }];
+            cases.extend(l.others);
+            tail = self.match_with(l.value, None, None, None, cases, Span::new(l.span.file, l.span.start, whole.end))?;
+            self.leave();
+        }
         Ok(Expr {
             kind: ExprKind::Block(Block {
                 stmts,
                 tail: Box::new(tail),
             }),
-            span: self.since(start),
+            span: whole,
         })
+    }
+
+    /// `let C(..) = value;` or `let C(..) = value else { .. };`.
+    fn let_pattern(&mut self) -> P<LetPattern> {
+        let start = self.expect(Tok::Let, "`let`")?;
+        let pattern = self.pattern(true)?;
+        self.expect(Tok::Assign, "`=`")?;
+        let value = self.expr()?;
+        let others = if self.eat(Tok::Else) { self.arms("`{` after `else`")? } else { Vec::new() };
+        self.expect(Tok::Semi, if others.is_empty() { "`else` or `;`" } else { "`;`" })?;
+        Ok(LetPattern { pattern, value, others, span: self.since(start) })
     }
 
     fn let_stmt(&mut self) -> P<Stmt> {
@@ -1193,74 +1227,119 @@ impl<'a> Parser<'a> {
             (_, _, None) => "`returns` or `{`",
             _ => "`{`",
         };
+        let cases = self.arms(expected)?;
+        let span = self.since(start);
+        self.match_with(scrut, as_name, with_name, returns, cases, span)
+    }
+
+    /// A match with `cases`, as the core language has it.
+    fn match_with(
+        &mut self,
+        scrut: Expr,
+        as_name: Option<Ident>,
+        with_name: Option<Ident>,
+        returns: Option<Expr>,
+        cases: Vec<Case>,
+        span: Span,
+    ) -> P<Expr> {
+        let m = Match { scrut, as_name, with_name, returns, arms: Vec::new() };
+        let e = patterns::match_(m, cases, span, &mut self.spent, self.diags);
+        // Only one with new patterns is deeper than what was read.
+        let plain = matches!(&e.kind, ExprKind::Match(m) if m.arms.iter().all(|a| a.ctor.name != patterns::REST_IF_ANY));
+        if !plain && patterns::size(&e).1 > 2 * MAX_NESTING as usize {
+            self.too_deep()?;
+        }
+        Ok(e)
+    }
+
+    /// `{ pattern => body, .. }`.
+    fn arms(&mut self, expected: &str) -> P<Vec<Case>> {
         self.expect(Tok::LBrace, expected)?;
-        let mut arms = Vec::new();
-        loop {
-            if self.at(&Tok::RBrace) {
-                break;
-            }
-            arms.push(self.arm()?);
+        let mut cases = Vec::new();
+        while !self.at(&Tok::RBrace) {
+            let start = self.span();
+            let pattern = self.pattern(true)?;
+            let bare = matches!(&pattern, Pattern::Ctor { args, .. } if args.is_empty());
+            self.expect(Tok::FatArrow, if bare { "`(` or `=>`" } else { "`=>`" })?;
+            let body = self.expr()?;
+            cases.push(Case { pattern, body, span: self.since(start) });
             if !self.eat(Tok::Comma) {
                 break;
             }
         }
         self.expect(Tok::RBrace, "`,` or `}`")?;
-        let m = Match {
-            scrut,
-            as_name,
-            with_name,
-            returns,
-            arms,
-        };
-        Ok(Expr {
-            kind: ExprKind::Match(Box::new(m)),
-            span: self.since(start),
-        })
+        Ok(cases)
     }
 
-    fn arm(&mut self) -> P<Arm> {
+    /// The pattern of an arm, where a name alone is a constructor (`outer`), or of a field,
+    /// where it is a variable and a constructor without fields is written `nil()`.
+    fn pattern(&mut self, outer: bool) -> P<Pattern> {
+        self.enter()?;
         let start = self.span();
-        let ctor = match self.cur() {
-            Tok::Ident(name) => Ident {
-                name: name.clone(),
-                span: start,
-            },
-            Tok::True => Ident {
-                name: "true".to_string(),
-                span: start,
-            },
-            Tok::False => Ident {
-                name: "false".to_string(),
-                span: start,
-            },
-            _ => return self.fail("a constructor name or `}`"),
-        };
-        self.bump();
-        let mut binders = Vec::new();
-        if self.eat(Tok::LParen) {
-            loop {
-                binders.push(self.ident("a binder name")?);
-                if !self.eat(Tok::Comma) {
-                    break;
+        let name = |name: &str| Ident { name: name.to_string(), span: start };
+        let p = match self.cur() {
+            Tok::True | Tok::False => {
+                let name = name(if self.at(&Tok::True) { "true" } else { "false" });
+                self.bump();
+                Pattern::Ctor { name, args: Vec::new() }
+            }
+            Tok::Str(bytes) => {
+                let bytes: Rc<[u8]> = Rc::from(bytes.as_slice());
+                Pattern::Str(bytes, self.bump())
+            }
+            Tok::Int(_) | Tok::Minus if matches!((self.cur(), self.peek(1)), (Tok::Int(_), _) | (_, Tok::Int(_))) => {
+                match self.unary()? {
+                    Expr { kind: ExprKind::Int(n), span } => Pattern::Int(n, span),
+                    _ => return self.fail("a pattern"),
                 }
             }
-            self.expect(Tok::RParen, "`,` or `)`")?;
+            Tok::Ident(n) => {
+                let mut name = name(n);
+                self.bump();
+                if self.at(&Tok::Dot) {
+                    name = self.qualified_constructor(name)?;
+                }
+                if self.eat(Tok::LParen) {
+                    let mut args = Vec::new();
+                    if outer || !self.at(&Tok::RParen) {
+                        loop {
+                            args.push(self.pattern(false)?);
+                            if !self.eat(Tok::Comma) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(Tok::RParen, "`,` or `)`")?;
+                    Pattern::Ctor { name, args }
+                } else if outer && name.name != "_" {
+                    Pattern::Ctor { name, args: Vec::new() }
+                } else {
+                    Pattern::Any(name)
+                }
+            }
+            _ if outer => return self.fail("a constructor name, a number, a string, `_` or `}`"),
+            _ => return self.fail("a variable name or a pattern"),
+        };
+        self.leave();
+        Ok(p)
+    }
+
+    /// Reports `D.c` in a pattern and reads on as if it were `c`.
+    fn qualified_constructor(&mut self, first: Ident) -> P<Ident> {
+        let start = first.span;
+        let mut path = first.name;
+        let mut last = Ident { name: path.clone(), span: start };
+        while self.eat(Tok::Dot) {
+            last = self.ident("a constructor name")?;
+            path = format!("{path}.{}", last.name);
         }
-        self.expect(
-            Tok::FatArrow,
-            if binders.is_empty() {
-                "`(` or `=>`"
-            } else {
-                "`=>`"
-            },
-        )?;
-        let body = self.expr()?;
-        Ok(Arm {
-            ctor,
-            binders,
-            body,
-            span: self.since(start),
-        })
+        let span = self.since(start);
+        self.diags.push(Diag::new(
+            codes::PATTERN_PATH,
+            span,
+            format!("a pattern names a constructor without its type: expected `{}`, found `{path}`", last.name),
+        ));
+        Ok(last)
     }
 
     fn if_expr(&mut self) -> P<Expr> {

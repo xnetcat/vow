@@ -133,6 +133,15 @@ fn the_layout() {
         ("fn f()->i64->i64{fn(x:i64)=>x}", "fn f() -> i64 -> i64 { fn(x: i64) => x }\n"),
         ("fn f(x:i64)->i64{ if x<0 {0} else if x<1 {1} else {2} }", "fn f(x: i64) -> i64 { if x < 0 { 0 } else if x < 1 { 1 } else { 2 } }\n"),
         ("fn f(x:f64)->f64{g(- 1.5,x +. - 2.0e-3)-. 1.0}", "fn f(x: f64) -> f64 { g(-1.5, x +. -2.0e-3) -. 1.0 }\n"),
+        ("fn f(a:Bool,c:i64)->Bool{! a&&(c!=- 1||c*2+1<=3)||!g(a)}", "fn f(a: Bool, c: i64) -> Bool { !a && (c != -1 || c * 2 + 1 <= 3) || !g(a) }\n"),
+        ("fn f(n:i64)->i64{match n{- 1=>1,0=>2,_=>3}}", "fn f(n: i64) -> i64 {\n  match n {\n    -1 => 1,\n    0 => 2,\n    _ => 3,\n  }\n}\n"),
+        ("fn f(ref s:Str)->i64{match s{\"a\"=>1,_=>3}}", "fn f(ref s: Str) -> i64 {\n  match s {\n    \"a\" => 1,\n    _ => 3,\n  }\n}\n"),
+        ("fn f(p:P)->i64{let mk(x,_)=p;x}", "fn f(p: P) -> i64 {\n  let mk(x, _) = p;\n  x\n}\n"),
+        ("fn f(o:O)->i64{let some(mk(x))=o else{none=>0};x}", "fn f(o: O) -> i64 {\n  let some(mk(x)) = o else { none => 0 };\n  x\n}\n"),
+        (
+            "fn f(o:O)->i64{let a(x)=o else{b=>0,c(nil())=>1};x}",
+            "fn f(o: O) -> i64 {\n  let a(x) = o else {\n    b => 0,\n    c(nil()) => 1,\n  };\n  x\n}\n",
+        ),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),
@@ -144,6 +153,44 @@ fn the_layout() {
     let long = format!("proc f() -> i64 {{ g({}) }}", ["argument_number"; 12].join(", "));
     let got = stable("long", &long).expect("parses");
     assert!(got.lines().all(|l| l.len() <= 100) && got.contains("argument_number\n  )\n}"), "{got}");
+}
+
+/// An `auto` that a call can leave out is dropped, one that it cannot stays; the names decide,
+/// those of imported files too.
+#[test]
+fn final_autos_are_dropped() {
+    let dir = TempDir::new("fmt-auto");
+    let (lib, main) = (dir.path("lib.vow"), dir.path("main.vow"));
+    std::fs::write(&lib, "proc some(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(i64, n, n)) -> i64 { n }\n").expect("write");
+    let text = |a: &str, b: &str, c: &str, d: &str| {
+        format!(
+            "import \"lib.vow\";\n\n\
+             fn fact(ghost p: Eq(Bool, 1 <= 2, true)) -> i64 {{ 1 }}\n\n\
+             fn other(n: i64, ghost p: Eq(Unit, Unit.unit, Unit.unit)) -> i64 {{ n }}\n\n\
+             fn local(f: (n: i64, ghost p: Eq(Bool, 0 <= 1, true)) -> i64) -> i64 {{ f(1, auto) }}\n\n\
+             proc main() -> i64 {{\n\
+             \x20 let x = some(3{a});\n\
+             \x20 let y = some(\n\
+             \x20   3, // why\n\
+             \x20   auto{b}\n\
+             \x20 );\n\
+             \x20 let z = i64.div(x + fact({c}), 2{d});\n\
+             \x20 let w = some(3, refl(Bool, true){b});\n\
+             \x20 x + y + z + w + other(1, refl(Unit, Unit.unit))\n\
+             }}\n"
+        )
+    };
+    let long = text(", auto, auto", ", auto", "auto", ", auto");
+    std::fs::write(&main, &long).expect("write");
+    assert_eq!(vow(&["fmt", s(&main)]).status, Some(0));
+    // One of them has a comment before it.
+    assert_eq!(read(&main), text("", ", auto", "", "").replace("refl(Bool, true), auto", "refl(Bool, true)"));
+    let out = vow(&["run", s(&main)]);
+    assert_eq!(out.status, Some(12), "{}", out.stderr);
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    // A name that is not known: nothing is dropped.
+    std::fs::write(&main, "proc main() -> i64 { some(3, auto, auto) }\n").expect("write");
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
 }
 
 #[test]

@@ -44,6 +44,20 @@ pub const IMPORT_AFTER_DECL: &str = "E0107";
 /// name) and is not.
 pub const NOT_UTF8: &str = "E0108";
 
+/// A constructor in a pattern written with its type, as in expressions.
+pub const PATTERN_PATH: &str = "E0110";
+/// Patterns of one match that do not fit together: a constructor and a number for the same
+/// value, or a constructor with different numbers of fields.
+pub const PATTERNS_DISAGREE: &str = "E0111";
+/// An arm that no value reaches, because the arms before it take them all.
+pub const UNREACHABLE_ARM: &str = "E0112";
+/// A match on numbers or strings without a last arm `_`.
+pub const NO_DEFAULT: &str = "E0113";
+/// `as`, `with` or `returns` on a match with nested patterns, numbers or strings.
+pub const PATTERN_ANNOTATION: &str = "E0114";
+/// Patterns whose translation would be too large.
+pub const TOO_MANY_CASES: &str = "E0115";
+
 /// A name that is neither a local binder nor a global declared earlier.
 pub const UNKNOWN_NAME: &str = "E1001";
 /// `_` referenced, or used to name a declaration, a constructor or an arm pattern.
@@ -100,7 +114,7 @@ pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_TOKEN, "a token the grammar does not allow here"),
     (
         MIXED_OPERATORS,
-        "two different arithmetic operators in one chain, or two different comparisons, without parentheses",
+        "two different comparisons in one chain, without parentheses",
     ),
     (CHAINED_COMPARISON, "a comparison used as an operand of the same comparison"),
     (
@@ -184,4 +198,10 @@ pub const ALL: &[(&str, &str)] = &[
     ),
     (FLOAT_OUT_OF_RANGE, "a float literal too large for an f64"),
     (PROC_WITHOUT_TYPE, "a `proc(..) => ..` as the value of a `let` without a type"),
+    (PATTERN_PATH, "a constructor in a pattern written with its type"),
+    (PATTERNS_DISAGREE, "patterns of one match that do not fit together"),
+    (UNREACHABLE_ARM, "an arm that is never reached"),
+    (NO_DEFAULT, "a match on numbers or strings without a last arm `_`"),
+    (PATTERN_ANNOTATION, "`as`, `with` or `returns` on a match with nested patterns, numbers or strings"),
+    (TOO_MANY_CASES, "patterns whose translation would be too large"),
 ];

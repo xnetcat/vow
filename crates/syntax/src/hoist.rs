@@ -255,7 +255,18 @@ impl<'a> Hoister<'a> {
                     self.forbid(o, ctx);
                 }
             }
-            ExprKind::Neg { operand, .. } => self.forbid(operand, ctx),
+            ExprKind::Logic { operands, .. } => {
+                for o in operands {
+                    self.forbid(o, ctx);
+                }
+            }
+            ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.forbid(operand, ctx),
+            ExprKind::Rename { names, body } => {
+                let mark = self.scope.len();
+                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                self.forbid(body, ctx);
+                self.scope.truncate(mark);
+            }
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
                 let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());
@@ -454,6 +465,19 @@ impl<'a> Hoister<'a> {
                 op_span,
                 operand: Box::new(self.expr(*operand, out, Pos::Inner)),
             },
+            ExprKind::Not { op_span, operand } => ExprKind::Not {
+                op_span,
+                operand: Box::new(self.expr(*operand, out, Pos::Inner)),
+            },
+            ExprKind::Logic { and, ops, operands } => return self.logic(and, ops, operands, span, out),
+            // Only ever the body of an arm or a branch, so nothing is moved out of it.
+            ExprKind::Rename { names, body } => {
+                let mark = self.scope.len();
+                self.scope.extend(names.iter().map(|(id, _)| (id.name.clone(), false)));
+                let body = Box::new(self.seq_point(*body, pos == Pos::Tail));
+                self.scope.truncate(mark);
+                ExprKind::Rename { names, body }
+            }
             kind @ ExprKind::Pi { .. } => {
                 let e = Expr { kind, span };
                 self.forbid(&e, Ctx::Type);
@@ -571,6 +595,59 @@ impl<'a> Hoister<'a> {
             kind => kind,
         };
         Expr { kind, span }
+    }
+
+    /// `a && b` or `a || b`. The first operand always runs, so what it calls is hoisted like
+    /// the calls of any operand. A later one runs only when those before it leave the value
+    /// open: when `b` calls a proc, `a && b` becomes
+    ///
+    /// ```text
+    /// let ta = a; let tb = if ta { b } else { false }; ta && tb
+    /// ```
+    ///
+    /// (for `||`, `if ta { true } else { b }` and `ta || tb`), the calls of `b` inside its
+    /// branch. `a` is evaluated once and stays in the value, so that a hypothesis about the
+    /// whole still says what `a` was: `tb` alone would not, as its value is a proc's result.
+    fn logic(&mut self, and: bool, ops: Vec<Span>, operands: Vec<Expr>, span: Span, out: &mut Vec<Stmt>) -> Expr {
+        let join = |mut parts: Vec<Expr>, ops: Vec<Span>| match (parts.len(), parts.pop()) {
+            (1, Some(only)) => only,
+            (_, last) => {
+                parts.extend(last);
+                let span = parts.first().map_or(span, |f| f.span).to(parts.last().map_or(span, |l| l.span));
+                Expr { kind: ExprKind::Logic { and, ops, operands: parts }, span }
+            }
+        };
+        let (mut done, mut done_ops): (Vec<Expr>, Vec<Span>) = (Vec::new(), Vec::new());
+        let mut ops = ops.into_iter();
+        for operand in operands {
+            let at = operand.span;
+            if done.is_empty() {
+                done.push(self.expr(operand, out, Pos::Inner));
+                continue;
+            }
+            let before = self.effects;
+            let operand = self.seq_point(operand, false);
+            let operand = if self.effects == before {
+                operand
+            } else {
+                let decided = join(std::mem::take(&mut done), std::mem::take(&mut done_ops));
+                let decided_at = decided.span;
+                let known = self.bind_fresh(decided, decided_at, out);
+                let constant = Expr { kind: ExprKind::Bool(!and), span: at };
+                let (then_, else_) = if and { (operand, constant) } else { (constant, operand) };
+                let kind = ExprKind::If {
+                    cond: Box::new(known.clone()),
+                    with_name: None,
+                    then_: Box::new(then_),
+                    else_: Box::new(else_),
+                };
+                done.push(known);
+                self.bind_fresh(Expr { kind, span: at }, at, out)
+            };
+            done.push(operand);
+            done_ops.extend(ops.next());
+        }
+        Expr { span, ..join(done, done_ops) }
     }
 
     /// A loop runs like a proc call: it stays as the whole value of a non-ghost `let` or in

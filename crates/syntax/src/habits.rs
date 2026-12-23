@@ -1,0 +1,119 @@
+//! What to write instead of something that other languages have and Vow has not. Programs are
+//! written by agents who know those languages, so these are the parse errors they meet first,
+//! and a list of the tokens allowed at the place says little about them.
+
+use crate::lexer::{Tok, Token};
+
+/// How far back the start of the statement with an error is searched.
+const BACK: usize = 60;
+
+const LOOP: &str = "hint: the only loop is `loop (i: i64 = 0) -> T { if i < n { continue(i + 1) } else { break(x) } }`; what changes from one round to the next is a loop variable";
+const CHANGE: &str = "hint: a variable never changes: `let x = ..;` makes a new one with the same name, and a loop gets new values with `continue(..)`";
+const BLOCK_VALUE: &str = "hint: the last expression of a block is its value, without `;` after it; there is no `return`";
+const TYPE_DECL: &str = "hint: a type lists its constructors: `type Point { at(x: i64, y: i64) }`, `type Colour { red, green }`";
+const FUNCTION: &str = "hint: `fn name(a: T) -> R { .. }`, or `proc` when it has effects or a loop; a constant is a `fn` without parameters, a lemma a `fn` that returns a proof";
+const MODIFIER: &str = "hint: `ref` and `ghost` stand before the name: `ref a: T`, `ghost h: T`";
+
+/// What to write instead at the token `at`, where the parser expected `expected`.
+pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'static str> {
+    let tok = |i: usize| toks.get(i).map(|t| &t.tok);
+    let word = |i: usize| match tok(i) {
+        Some(Tok::Ident(n)) => n.as_str(),
+        _ => "",
+    };
+    let before = |n: usize| at.checked_sub(n).and_then(tok);
+    let here = tok(at)?;
+    if expected.starts_with("a declaration") {
+        return match (here, word(at)) {
+            (_, "struct" | "enum" | "data" | "class" | "record" | "union") => Some(TYPE_DECL),
+            (_, "use" | "from" | "include" | "require" | "using" | "module") => Some("hint: `import \"std/vec.vow\";`, at the top of the file"),
+            (Tok::Let | Tok::Ghost, _) => Some(FUNCTION),
+            (_, "def" | "func" | "function" | "fun" | "const" | "var" | "pub" | "public" | "static" | "lemma" | "theorem" | "async") => Some(FUNCTION),
+            _ => None,
+        };
+    }
+    match (here, before(1)) {
+        (Tok::Ref | Tok::Ghost, Some(Tok::Colon)) => return Some(MODIFIER),
+        (Tok::Colon, _) if tok(at + 1) == Some(&Tok::Colon) => return Some("hint: a dot joins the parts of a name: `i64.div`, `Point.at`"),
+        (Tok::Lt, Some(Tok::Lt)) => return Some("hint: `i64.shl(a, n)` shifts to the left"),
+        (Tok::Gt, Some(Tok::Gt)) => return Some("hint: `i64.shr_s(a, n)` shifts to the right and keeps the sign, `i64.shr_u(a, n)` does not"),
+        (Tok::RParen, Some(Tok::LParen)) => return Some("hint: the type of nothing is `Unit`, its value `Unit.unit`"),
+        (Tok::RBrace, Some(Tok::Semi)) => {
+            return Some("hint: a block ends with its value, without `;` after it; one that gives nothing ends with a call that returns `Unit`, or with `Unit.unit`")
+        }
+        _ => {}
+    }
+    if expected == "`else`" {
+        return Some(match word(at) {
+            "elif" | "elseif" | "elsif" => "hint: `else if`",
+            _ => "hint: an `if` has a value, so it has both branches; one that does nothing is `else { Unit.unit }`",
+        });
+    }
+    match here {
+        Tok::Lt if expected == "`(`" => return Some("hint: a type is a parameter like any other: `fn f(ghost T: Type, x: T) -> T`"),
+        Tok::LBrace if expected == "`->`" => return Some("hint: every function has a result type; `-> Unit` for one that gives nothing"),
+        Tok::Comma if expected == "`)`" => return Some("hint: there are no tuples; declare a type such as `type Pair { pair(a: i64, b: i64) }`"),
+        Tok::Colon if expected == "`,` or `}`" => return Some(TYPE_DECL),
+        Tok::Arrow if expected.contains("`=>`") => return Some("hint: an arm is `pattern => value`"),
+        Tok::If if expected.contains("`=>`") => return Some("hint: a pattern has no condition; test it with `if` in the arm"),
+        Tok::FatArrow if expected.starts_with("`->`") => return Some("hint: a function value is `fn(x: A) => e`, or `proc(x: A) => e` when it has effects"),
+        Tok::Ident(n) if matches!(n.as_str(), "requires" | "ensures" | "where") => {
+            return Some("hint: a condition on the arguments is a parameter: `ghost h: Eq(Bool, 0 < n, true)`; one on the result is a lemma, a `fn` that returns a proof")
+        }
+        _ => {}
+    }
+    // Inside a statement: its first word tells what it was meant to be.
+    let from = (at.saturating_sub(BACK)..at).rev().find(|&i| matches!(tok(i), Some(Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::FatArrow)));
+    let first = from.map_or(0, |i| i + 1);
+    match (word(first), here) {
+        ("while" | "for", _) => return Some(LOOP),
+        ("return", _) => return Some(BLOCK_VALUE),
+        ("var" | "const" | "mut" | "assert", _) if first < at => {
+            return Some(if word(first) == "assert" { "hint: `ghost let _: Eq(Bool, c, true) = auto;` makes the compiler prove `c`" } else { CHANGE })
+        }
+        (n, Tok::Assign) if !n.is_empty() => return Some(CHANGE),
+        _ => {}
+    }
+    match (here, word(at), before(1)) {
+        (_, "and" | "or", _) => Some("hint: `&&` is \"and\", `||` is \"or\""),
+        (_, _, Some(Tok::Ident(n))) if n == "not" => Some("hint: `!a` is \"not\""),
+        (_, _, Some(Tok::Ident(n))) if n == "mut" && before(2) == Some(&Tok::Let) => Some(CHANGE),
+        (Tok::LBrace, _, Some(Tok::Ident(_))) => Some("hint: a constructor makes a value, with its arguments in order: `Point.at(1, 2)`"),
+        _ => None,
+    }
+}
+
+/// What to write instead of the character `c`, after a message about it.
+pub(crate) fn instead_of_char(c: char) -> &'static str {
+    match c {
+        '&' => "; `&&` is \"and\" on `Bool`, `i64.and(a, b)` the bits of two numbers",
+        '|' => "; `||` is \"or\" on `Bool`, `i64.or(a, b)` the bits of two numbers, `fn(x: A) => e` a function value",
+        '/' => "; `i64.div(a, b)` is the quotient, `/.` divides `f64`s, and `//` starts a comment",
+        '%' => "; `i64.rem(a, b)` is the remainder",
+        '^' => "; `i64.xor(a, b)` is the exclusive or",
+        '~' => "; `i64.xor(a, -1)` flips the bits of a number",
+        '\'' => "; a byte is a number, such as 97 for the letter a, and a string stands in double quotes",
+        '[' | ']' => "; an element is `Array.get(T, n, a, i)`, or `vec.at(T, v, i)` of std/vec.vow",
+        '#' => "; `//` starts a comment",
+        _ => "",
+    }
+}
+
+/// What to write instead of the unknown name `name`.
+pub(crate) fn instead_of_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "int" | "Int" | "integer" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" | "number" | "nat" | "Nat" | "byte" | "char" => {
+            "hint: the type of numbers is `i64`"
+        }
+        "float" | "double" | "f32" | "Float" => "hint: the type of floating-point numbers is `f64`",
+        "string" | "String" | "str" => "hint: the type of strings is `Str`",
+        "void" | "unit" | "None" | "null" | "nil" => "hint: the type of nothing is `Unit`, its value `Unit.unit`; a value that may be missing is an `option.Option(T)` of std/option.vow",
+        "Vec" | "Vector" | "List" | "list" | "array" | "vector" => "hint: a list that grows is a `vec.Vec(T)` of std/vec.vow; one of fixed length an `Array(T, n)`",
+        "Map" | "HashMap" | "Dict" | "dict" | "map" => "hint: a map from strings is a `map.Map(V)` of std/map.vow, one from numbers an `intmap.Map(V)` of std/intmap.vow",
+        "Option" | "Maybe" | "Some" | "some" | "none" => "hint: a value that may be missing is an `option.Option(T)` of std/option.vow, with the constructors `option.Option.some(T, x)` and `option.Option.none(T)`",
+        "println" | "printf" | "puts" | "print" => "hint: `io.print_str(s)` writes a string, `io.print_i64(n)` a number and a line feed",
+        "assert" => "hint: `ghost let _: Eq(Bool, c, true) = auto;` makes the compiler prove `c`",
+        "not" => "hint: `!a` is \"not\"",
+        _ => return None,
+    })
+}

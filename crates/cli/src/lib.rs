@@ -346,11 +346,36 @@ fn quoted_name(message: &str) -> Option<&str> {
     Some(&rest[..rest.find('`')?])
 }
 
+/// `name` and the file of the library's module that declares it (or its type, when it is a
+/// constructor), if there is one. A module `m.vow` declares only names `m.*`.
+fn module_of(name: &str) -> Option<(&str, &'static str)> {
+    let (module, _) = name.split_once('.')?;
+    let (file, text) = STD_MODULES.iter().find(|(f, _)| f.strip_suffix(".vow") == Some(module))?;
+    let declares = |n: &str| {
+        text.lines().any(|l| {
+            let words = l.trim_start_matches("builtin ");
+            let rest = ["fn ", "proc ", "type ", "axiom "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
+            rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || c == '_' || c.is_ascii_alphanumeric()))
+        })
+    };
+    let parent = name.rsplit_once('.').map_or("", |(p, _)| p);
+    (declares(name) || (parent.contains('.') && declares(parent))).then_some((name, *file))
+}
+
 /// Adds to a front-end diagnostic about a global of another file the file it is
 /// declared in: for a name that is not visible, the import that would make it visible;
 /// for a duplicate declaration, where the first one is.
 fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
-    use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE};
+    use vow_syntax::codes::{DUPLICATE_DECL, NOT_VISIBLE, UNKNOWN_NAME};
+    if d.code == UNKNOWN_NAME {
+        return match quoted_name(&d.message).and_then(module_of) {
+            Some((name, file)) => {
+                let note = format!("`{name}` is in the standard library; add `import \"std/{file}\";` to use it");
+                Diag { notes: vec![note], ..d }
+            }
+            None => d,
+        };
+    }
     if d.code != NOT_VISIBLE && d.code != DUPLICATE_DECL {
         return d;
     }

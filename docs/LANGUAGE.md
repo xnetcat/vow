@@ -355,7 +355,7 @@ code is missing here):
 | `E0007` | A float literal not of the form `1.0` or `2.5e-3` |
 | `E0008` | A float literal too large for an f64 |
 | `E0100` | A token the grammar does not allow here |
-| `E0101` | Two different arithmetic operators in one chain, or two different comparisons, without parentheses |
+| `E0101` | Two different comparisons in one chain, without parentheses |
 | `E0102` | A comparison used as an operand of the same comparison, such as `a < b < c` |
 | `E0103` | Expressions nested too deeply or a core term too deep |
 | `E0104` | A universe level larger than u32::MAX - 1 |
@@ -363,6 +363,12 @@ code is missing here):
 | `E0106` | `decreases` on a proc |
 | `E0107` | An import after a declaration |
 | `E0108` | An import path or extern name that is not valid UTF-8 |
+| `E0110` | A constructor in a pattern written with its type (`Opt.some(x)`); it is written without |
+| `E0111` | Patterns of one match that do not fit together: a constructor and a number, or different numbers of fields |
+| `E0112` | An arm that nothing reaches, because the arms before it take every value |
+| `E0113` | A match on numbers or strings without a last arm `_` |
+| `E0114` | `as`, `with` or `returns` on a match with nested patterns, numbers or strings |
+| `E0115` | Patterns whose translation would be too large |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |
@@ -422,13 +428,17 @@ code is missing here):
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
+| `E2080` | An arm `_` although every constructor has an arm |
+| `E2081` | An arm `_` for a constructor with a linear field, which it would lose |
+| `E2082` | Arms `_` that stand for too much text |
+| `E2083` | An unused variable in a pattern that has the name of a constructor of its type |
 | `E2099` | The kernel failed without a more specific diagnostic (a kernel bug) |
 | `E2501` | A linear variable is borrowed after it was consumed |
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
 | `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument for a `ref` parameter is not a variable, a field or a projection of one |
+| `E2506` | An argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |

@@ -31,12 +31,28 @@ pub enum BinOp {
     LeF,
     GtF,
     GeF,
+    /// `a != b` is `!(a == b)`, on `i64` and on `f64`.
+    Ne,
+    NeF,
+}
+
+/// How tightly the operators of one kind bind: all of one level associate to the left,
+/// except that comparisons do not chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Product,
+    Sum,
+    Comparison,
 }
 
 impl BinOp {
-    pub fn is_comparison(self) -> bool {
+    pub fn level(self) -> Level {
         use BinOp::*;
-        !matches!(self, Add | Sub | Mul | AddF | SubF | MulF | DivF)
+        match self {
+            Mul | MulF | DivF => Level::Product,
+            Add | Sub | AddF | SubF => Level::Sum,
+            Eq | Lt | Le | Gt | Ge | EqF | LtF | LeF | GtF | GeF | Ne | NeF => Level::Comparison,
+        }
     }
 
     pub fn text(self) -> &'static str {
@@ -58,6 +74,8 @@ impl BinOp {
             BinOp::LeF => "<=.",
             BinOp::GtF => ">.",
             BinOp::GeF => ">=.",
+            BinOp::Ne => "!=",
+            BinOp::NeF => "!=.",
         }
     }
 }
@@ -107,7 +125,8 @@ pub enum ExprKind {
         callee: Box<Expr>,
         groups: Vec<ArgGroup>,
     },
-    /// `a op b op c`: `operands.len() == ops.len() + 1`, all ops equal.
+    /// `a op b op c`, read from the left: `operands.len() == ops.len() + 1`, all ops of
+    /// one [`Level`], and a single one when that is `Comparison`.
     Binary {
         ops: Vec<(BinOp, Span)>,
         operands: Vec<Expr>,
@@ -145,6 +164,23 @@ pub enum ExprKind {
         scrut: Box<Expr>,
         field: Ident,
     },
+    /// `a && b && c` when `and`, `a || b || c` otherwise: an operand is evaluated only when
+    /// those before it do not decide the value. `operands.len() == ops.len() + 1`.
+    Logic {
+        and: bool,
+        ops: Vec<Span>,
+        operands: Vec<Expr>,
+    },
+    Not {
+        op_span: Span,
+        operand: Box<Expr>,
+    },
+    /// `body`, where each identifier is another name of the variable with the name beside it
+    /// ([`crate::patterns`]).
+    Rename {
+        names: Vec<(Ident, String)>,
+        body: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -179,7 +215,8 @@ pub struct Match {
 
 #[derive(Clone, Debug)]
 pub struct Arm {
-    /// The bare constructor name, `true` or `false`.
+    /// The bare constructor name, `true` or `false`, [`crate::patterns::REST`] or
+    /// [`crate::patterns::REST_IF_ANY`].
     pub ctor: Ident,
     pub binders: Vec<Ident>,
     pub body: Expr,
