@@ -316,3 +316,23 @@ proc main() -> i64 {
     }
     assert_eq!(run_all(src), (want, 0));
 }
+
+/// Every number of digits, on both sides of where it changes, with both signs.
+#[test]
+fn numbers_of_every_length() {
+    let src = r#"
+proc show(n: i64) -> Unit { let s = Str.from_i64(n); io.print_str(s); io.print_i64(Str.len(s)); Str.drop(s) }
+proc around(n: i64) -> Unit { show(n - 1); show(n); show(n + 1); show(1 - n); show(0 - n); show(0 - n - 1) }
+proc main() -> i64 {
+  loop (p: i64 = 1, k: i64 = 0) -> Unit { if k < 19 { around(p); continue(p * 10, k + 1) } else { break(Unit.unit) } };
+  around(9223372036854775807);
+  0
+}
+"#;
+    let mut want = String::new();
+    let powers = (0..19).map(|k| 10i64.pow(k)).chain([i64::MAX]);
+    for n in powers.flat_map(|n| [n - 1, n, n.wrapping_add(1), 1 - n, -n, -n - 1]) {
+        want += &format!("{n}{}\n", n.to_string().len());
+    }
+    assert_eq!(run_all(src), (want, 0));
+}

@@ -60,6 +60,7 @@
 
 mod check;
 mod float;
+mod freq;
 mod interp;
 mod layout;
 mod middle;

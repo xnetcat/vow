@@ -190,9 +190,10 @@ impl ConvOp {
     }
 }
 
-/// A comparison. The numbers of the signed integer ones are x86 condition codes. The others
+/// A comparison. The numbers of the integer ones are x86 condition codes. The `F` ones
 /// compare floats: a NaN on either side makes `FEq`, `FLt` and `FLe` false, and so their
-/// negations `FNe`, `FNlt` and `FNle` true.
+/// negations `FNe`, `FNlt` and `FNle` true. The `U` ones compare integers without sign: only
+/// the optimiser makes them (`ranges` in `mopt.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub(crate) enum Cc {
@@ -208,6 +209,10 @@ pub(crate) enum Cc {
     FNlt = 0x13,
     FLe = 0x14,
     FNle = 0x15,
+    UL = 0x2,
+    UGe = 0x3,
+    ULe = 0x6,
+    UG = 0x7,
 }
 
 impl Cc {
@@ -225,6 +230,10 @@ impl Cc {
             Cc::FNlt => Cc::FLt,
             Cc::FLe => Cc::FNle,
             Cc::FNle => Cc::FLe,
+            Cc::UL => Cc::UGe,
+            Cc::UGe => Cc::UL,
+            Cc::ULe => Cc::UG,
+            Cc::UG => Cc::ULe,
         }
     }
 
@@ -242,6 +251,10 @@ impl Cc {
             Cc::G => Cc::L,
             Cc::Le => Cc::Ge,
             Cc::Ge => Cc::Le,
+            Cc::UL => Cc::UG,
+            Cc::UG => Cc::UL,
+            Cc::ULe => Cc::UGe,
+            Cc::UGe => Cc::ULe,
             other => other,
         }
     }
@@ -254,6 +267,10 @@ impl Cc {
             Cc::Ge => a >= b,
             Cc::Le => a <= b,
             Cc::G => a > b,
+            Cc::UL => (a as u64) < b as u64,
+            Cc::UGe => a as u64 >= b as u64,
+            Cc::ULe => a as u64 <= b as u64,
+            Cc::UG => a as u64 > b as u64,
             _ => unreachable!("a comparison of floats"),
         }
     }

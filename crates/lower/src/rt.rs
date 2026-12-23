@@ -93,9 +93,15 @@
 //! bytes, the heap never takes more than `M + 9/8 B R` bytes, or 540 KB more than that
 //! (`QUICK_LIMIT` and one small free block for each of the at most `QUICK_LIMIT / 32` blocks
 //! in the quick lists), for however long it runs. (For ordinary programs it stays within a
-//! small multiple of `M`; that is measured, not proved.) A string that grows is copied to a
-//! new block, never extended in place at the heap top: that would raise the top although a
-//! free block fits, and a program that repeats it would grow without bound.
+//! small multiple of `M`; that is measured, not proved.)
+//!
+//! A string or a vector that grows is copied to a new block, unless it is the last block and
+//! the new one would raise the top: then `rt.extend` makes it longer where it is, and the top
+//! rises by the difference. It looks for a free block first, like any other request. Raising
+//! the top although one fits would let a program that repeats it grow without bound. The
+//! argument above holds for this way to raise the top, too: afterwards the block is one of
+//! `r` bytes like one that was just allocated there, every free block is smaller than `r`,
+//! and the quick lists are empty.
 //!
 //! The memory itself grows by at least [`GROW_MIN`] bytes at a time and never shrinks. A
 //! block over [`MAX_REQUEST`] bytes, or a failed growth, ends the program with status 134
@@ -287,6 +293,23 @@ fn block_size(fb: &mut Fb, n: Expr) -> Expr {
 /// The size of the block of a string that can hold `cap >= 0` bytes: at least [`MIN_BLOCK`].
 fn str_block(cap: i64) -> i64 {
     (cap + STR_BYTES + 23) & -16
+}
+
+/// The same for a capacity that the program computes.
+fn str_size(cap: Expr) -> Expr {
+    and(add(cap, int(STR_BYTES + 23)), -16)
+}
+
+/// Moves the heap top up to `end`, an expression without effects, and gets the memory for it.
+fn raise_top(fb: &mut Fb, end: Expr) -> Expr {
+    fb.let_(Ty::I64, prim(PrimOp::MemSize, vec![]), |fb, size| {
+        let need = sub(end.clone(), size.clone());
+        let rounded = mul(div(add(need, int(65535)), 65536), int(65536));
+        let amount = max(fb, rounded, int(GROW_MIN));
+        let grow = fb.let_(Ty::I64, prim(PrimOp::MemGrow, vec![amount]), |_, _| Expr::Unit);
+        let maybe = if_(lt(size, end.clone()), grow, Expr::Unit, Ty::Unit);
+        fb.seq(maybe, store(int(HEAP_TOP), end))
+    })
 }
 
 /// Adds `n` to the counter at the address `at`.
@@ -845,21 +868,59 @@ impl FnTable {
                 let top = if_(eq(top0.clone(), int(0)), int(t.heap_start()), top0, Ty::I64);
                 fb.let_(Ty::I64, top, |fb, top| {
                     fb.let_(Ty::I64, add(top.clone(), total.clone()), |fb, end| {
-                        fb.let_(Ty::I64, prim(PrimOp::MemSize, vec![]), |fb, size| {
-                            let need = sub(end.clone(), size.clone());
-                            let rounded = mul(div(add(need, int(65535)), 65536), int(65536));
-                            let amount = max(fb, rounded, int(GROW_MIN));
-                            let grow = fb.let_(Ty::I64, prim(PrimOp::MemGrow, vec![amount]), |_, _| Expr::Unit);
-                            let maybe = if_(lt(size, end.clone()), grow, Expr::Unit, Ty::Unit);
-                            let set_top = store(int(HEAP_TOP), end);
-                            let header = store(top.clone(), total.clone());
-                            fb.seqs(vec![maybe, set_top, header], top)
-                        })
+                        let raise = raise_top(fb, end);
+                        let header = store(top.clone(), total.clone());
+                        fb.seqs(vec![raise, header], top)
                     })
                 })
             });
             fb.finish("rt.bump", Ty::I64, body)
         })
+    }
+
+    /// `rt.extend(p, total) -> Bool`: makes the block with the contents at `p`, which is in
+    /// use, `total` bytes long where it is, or changes nothing and says so. It does that when
+    /// a new block of that size would raise the heap top anyway: when no free block can hold
+    /// it, also not after the quick lists are given back; and when this block is the last, so
+    /// that the top rises by the difference only. Blocks of the quick lists' sizes are left
+    /// to them. The caller has checked nothing: any `p` with a word before it and any `total`
+    /// will do.
+    fn extend(&mut self) -> FuncId {
+        self.memo("rt.extend", |t, _| {
+            let flush = t.flush();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (b, total) = (sub(fb.p(0), int(8)), fb.p(1));
+            let no = || Expr::Bool(false);
+            let and = |a: Expr, b: Expr| if_(a, b, no(), Ty::Bool);
+            let size = size_of(load(b.clone()));
+            let body = fb.let_(Ty::I64, size, |fb, size| {
+                let end = add(b.clone(), size.clone());
+                let large = le(int(SMALL_LIMIT), size.clone());
+                let more = and(lt(size.clone(), total.clone()), le(total.clone(), int(MAX_REQUEST)));
+                let last = and(large, and(eq(end, load(int(HEAP_TOP))), more));
+                let none = || lt(load(int(FREE_BYTES)), total.clone());
+                let by = sub(total.clone(), size);
+                let raise = raise_top(fb, add(b.clone(), total.clone()));
+                // The block before this one may have become free just now, so the flags are
+                // read again.
+                let longer = store(b.clone(), add(load(b), by.clone()));
+                let stretch = fb.seqs(vec![raise, longer, count(LIVE_BYTES, by)], Expr::Bool(true));
+                let given_back = fb.seq(call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]), if_(none(), stretch, no(), Ty::Bool));
+                if_(last, if_(none(), given_back, no(), Ty::Bool), no(), Ty::Bool)
+            });
+            fb.finish("rt.extend", Ty::Bool, body)
+        })
+    }
+
+    /// `p`, after storing `cap` as its capacity, when the block with the contents at `p` could
+    /// be made `total` bytes long where it is, else `moved`. With threads that is not tried:
+    /// the heap top is theirs together. `p`, `total` and `cap` are expressions without effects.
+    fn extended(&mut self, fb: &mut Fb, p: Expr, total: Expr, cap: Expr, moved: Expr) -> Expr {
+        if self.threaded {
+            return moved;
+        }
+        let here = fb.seq(store(add(p.clone(), int(8)), cap), p.clone());
+        if_(call(self.extend(), vec![p, total]), here, moved, Ty::I64)
     }
 
     /// `rt.free(p: I64) -> Unit`: gives back a block returned by `rt.alloc`: a small one to
@@ -1006,8 +1067,7 @@ impl FnTable {
             let alloc = t.alloc();
             let mut fb = Fb::new(&[Ty::I64]);
             let cap = fb.p(0);
-            // As `str_block`.
-            let size = and(add(cap, int(STR_BYTES + 23)), -16);
+            let size = str_size(cap);
             let body = fb.let_(Ty::I64, size, |fb, size| {
                 fb.let_(Ty::I64, call(alloc, vec![size.clone()]), |fb, s| {
                     let len = store(s.clone(), int(0));
@@ -1087,18 +1147,23 @@ impl FnTable {
         vec![(HEAP_TOP, start.to_le_bytes().to_vec()), (self.heap_start(), self.statics.clone())]
     }
 
-    /// `rt.str_grow(s, need) -> Str`: a copy of `s` with room for `need` bytes and at least
-    /// twice as many as before; frees `s`.
+    /// `rt.str_grow(s, need) -> Str`: `s` with room for `need` bytes and at least twice as many
+    /// as before, in its block if that can be made longer, or in a new one.
     fn str_grow(&mut self) -> FuncId {
         self.memo("rt.str_grow", |t, _| {
             let (with_cap, drop) = (t.str_with_cap(), t.str_drop());
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (s, need) = (fb.p(0), fb.p(1));
             let cap = max(&mut fb, need, mul(load(add(s.clone(), int(8))), int(2)));
-            let body = fb.let_(Ty::I64, call(with_cap, vec![cap]), |fb, new| {
-                fb.let_(Ty::I64, load(s.clone()), |fb, len| {
-                    let copy = t.copy_str(add(new.clone(), int(STR_BYTES)), s.clone(), len.clone());
-                    fb.seqs(vec![store(new.clone(), len), copy, call(drop, vec![s])], new)
+            let body = fb.let_(Ty::I64, cap, |fb, cap| {
+                fb.let_(Ty::I64, str_size(cap.clone()), |fb, size| {
+                    let moved = fb.let_(Ty::I64, call(with_cap, vec![cap]), |fb, new| {
+                        fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+                            let copy = t.copy_str(add(new.clone(), int(STR_BYTES)), s.clone(), len.clone());
+                            fb.seqs(vec![store(new.clone(), len), copy, call(drop, vec![s.clone()])], new)
+                        })
+                    });
+                    t.extended(fb, s, size.clone(), sub(size, int(STR_BYTES + 8)), moved)
                 })
             });
             fb.finish("rt.str_grow", Ty::I64, body)
@@ -1212,11 +1277,14 @@ impl FnTable {
     /// special case.
     pub(crate) fn str_from_i64(&mut self) -> FuncId {
         let count = self.memo("rt.count_digits", |_, me| {
-            // (m <= 0, c) -> c + the number of digits of m after the first
-            let fb = Fb::new(&[Ty::I64, Ty::I64]);
-            let (m, c) = (fb.p(0), fb.p(1));
-            let body = if_(le(m.clone(), int(-10)), call(me, vec![div(m, 10), add(c.clone(), int(1))]), c, Ty::I64);
-            fb.finish("rt.count_digits", Ty::I64, body)
+            // (m <= 0, p = -10^c, 1 <= c <= 18) -> the number of digits of m, at least c. It
+            // compares with powers of ten, which takes a third of the time of dividing.
+            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (m, p, c) = (fb.p(0), fb.p(1), fb.p(2));
+            let next = call(me, vec![m.clone(), mul(p.clone(), int(10)), add(c.clone(), int(1))]);
+            // The next power does not fit an `i64`, nor do numbers with 20 digits.
+            let more = if_(lt(c.clone(), int(18)), next, int(19), Ty::I64);
+            fb.finish("rt.count_digits", Ty::I64, if_(le(m, p), more, c, Ty::I64))
         });
         let write = self.memo("rt.write_digits", |_, me| {
             // (addr of the last digit, m <= 0) -> Unit
@@ -1236,7 +1304,7 @@ impl FnTable {
             let body = fb.let_(Ty::Bool, lt(n.clone(), int(0)), |fb, neg| {
                 let m = if_(neg.clone(), n.clone(), sub(int(0), n), Ty::I64);
                 fb.let_(Ty::I64, m, |fb, m| {
-                    fb.let_(Ty::I64, call(count, vec![m.clone(), int(1)]), |fb, digits| {
+                    fb.let_(Ty::I64, call(count, vec![m.clone(), int(-10), int(1)]), |fb, digits| {
                         let len = if_(neg.clone(), add(digits.clone(), int(1)), digits, Ty::I64);
                         fb.let_(Ty::I64, len, |fb, len| {
                             fb.let_(Ty::I64, call(with_cap, vec![len.clone()]), |fb, t| {
@@ -1520,11 +1588,13 @@ mod tests {
     /// then it fills every word the block can hold with `w`, as strings may. Exports `free(p)`
     /// and `flush()`, too. `main` performs the operations the host gives: it calls
     /// `next(result of the last operation)`, which answers `n >= 0` to allocate `n` bytes
-    /// filled with `word()`, `-p` to free `p`, or `STOP`.
+    /// filled with `word()`, `-p` to free `p`, or `STOP`. And it exports `extend(p, n, w)`, which
+    /// makes the block at `p` one for `n` bytes with `rt.extend`, fills it with `w` and
+    /// answers 1, or 0 when it stays as it is.
     fn program() -> Program {
         let mut t = FnTable::default();
         let main = t.reserve();
-        let (alloc, free, fill, flush) = (t.alloc(), t.free(), t.fill(), t.flush());
+        let (alloc, free, fill, flush, extend) = (t.alloc(), t.free(), t.fill(), t.flush(), t.extend());
         let import = |k: u32, args: Vec<Expr>| Expr::CallImport { import: ImportId(k), args };
         let filled = t.memo("filled", |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
@@ -1555,6 +1625,15 @@ mod tests {
         let flush_all = t.memo("flush_all", |_, _| {
             Fb::new(&[]).finish("flush_all", Ty::Unit, call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]))
         });
+        let longer = t.memo("longer", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (p, n, w) = (fb.p(0), fb.p(1), fb.p(2));
+            let size = block_size(&mut fb, n);
+            let words = div(sub(size_of(load(sub(p.clone(), int(8)))), int(8)), 8);
+            let marks = fb.seq(call(fill, vec![p.clone(), words, w, int(i64::MAX)]), int(1));
+            let body = if_(call(extend, vec![p, size]), marks, int(0), Ty::I64);
+            fb.finish("longer", Ty::I64, body)
+        });
         t.define(main, Fb::new(&[]).finish("main", Ty::I64, call(run, vec![int(0)])));
         let import = |name: &str, params: usize, ret: Ty| Import {
             module: "t".into(),
@@ -1563,7 +1642,7 @@ mod tests {
             ret,
         };
         let imports = vec![import("next", 1, Ty::I64), import("word", 0, Ty::I64), import("zeroed", 2, Ty::Unit)];
-        let exports = [("alloc", filled), ("free", free), ("flush", flush_all)]
+        let exports = [("alloc", filled), ("free", free), ("flush", flush_all), ("extend", longer)]
             .map(|(name, func)| Export { name: name.into(), func })
             .to_vec();
         let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
@@ -1583,6 +1662,18 @@ mod tests {
     /// The size of the block in use at `b`.
     fn header_size(mem: &[u8], b: i64) -> i64 {
         word(mem, b) & -16
+    }
+
+    /// The sizes of the free blocks.
+    fn free_blocks(mem: &[u8]) -> Vec<i64> {
+        let (mut b, mut sizes) = (HEAP_START, vec![]);
+        while b < word(mem, HEAP_TOP) {
+            if word(mem, b) & FREE != 0 {
+                sizes.push(header_size(mem, b));
+            }
+            b += header_size(mem, b);
+        }
+        sizes
     }
 
     /// The size class of a block, as the module comment defines it.
@@ -1775,6 +1866,29 @@ mod tests {
             self.m.check(self.it.memory());
         }
 
+        /// Makes live block `i` one for `n` bytes where it is; whether that was done.
+        fn extend(&mut self, i: usize, n: i64) -> bool {
+            let b = &self.m.live[i];
+            let (addr, size, top) = (b.addr, b.len + 8, self.word(HEAP_TOP));
+            let exit = self.it.call_export("extend", &[addr, n, self.m.fill()]).expect("extend runs");
+            let Exit::Return(done) = exit else { panic!("aborted") };
+            let largest = free_blocks(self.it.memory()).into_iter().max().unwrap_or(0);
+            if done == 1 {
+                assert!(size >= SMALL_LIMIT && size < size_for(n) && addr - 8 + size == top, "block of {size} bytes for {n}");
+                assert!(largest < size_for(n), "a free block of {largest} bytes would have done for {n}");
+                let byte = self.m.fill() as u8;
+                let len = header_size(self.it.memory(), addr - 8) - 8;
+                assert_eq!(len + 8, size_for(n));
+                self.m.live[i] = Block { addr, len, byte };
+                self.m.largest = self.m.largest.max(len + 8);
+            } else if size >= SMALL_LIMIT && (size + 1..=MAX_REQUEST).contains(&size_for(n)) && addr - 8 + size == top {
+                assert!(self.word(FREE_BYTES) >= size_for(n), "nothing stood in the way");
+            }
+            self.m.ops += 1;
+            self.m.check(self.it.memory());
+            done == 1
+        }
+
         /// Gives the quick lists back to the free lists.
         fn flush(&mut self) {
             self.it.call_export("flush", &[]).expect("flush runs");
@@ -1905,6 +2019,73 @@ mod tests {
         assert!(sim.m.peak_live <= budget);
         // Measured: about twice the peak live bytes.
         assert!(sim.m.peak_heap <= 3 * sim.m.peak_live, "{} for {}", sim.m.peak_heap, sim.m.peak_live);
+        sim.free_all();
+    }
+
+    /// Blocks that grow, as strings and vectors do, among others that come and go: every
+    /// invariant holds after each step, no block loses a byte (`take`), and the heap stays
+    /// within its bound.
+    #[test]
+    fn blocks_grow_where_they_are_only_at_the_end() {
+        let p = program();
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut done = [0; 2];
+        for target in [2, 5, 20] {
+            let mut sim = Sim::new(&p);
+            for _ in 0..1500 {
+                let live = sim.m.live.len() as u64;
+                match rng.below(8) {
+                    0..=3 if live > 0 => {
+                        // Mostly the one nearest to the end; to twice its size, to a little
+                        // more, or to less.
+                        let last = (0..live as usize).max_by_key(|i| sim.m.live[*i].addr).expect("one");
+                        let i = if rng.below(3) > 0 { last } else { rng.below(live) as usize };
+                        let len = sim.m.live[i].len;
+                        let n = match rng.below(4) {
+                            0 => len + 1 + rng.below(40) as i64,
+                            1 => len - rng.below(9) as i64,
+                            _ => 2 * len,
+                        };
+                        if n < 60_000 {
+                            done[usize::from(sim.extend(i, n))] += 1;
+                        }
+                    }
+                    4 if live > 0 => sim.free(rng.below(live) as usize),
+                    _ if live >= target => sim.free(rng.below(live) as usize),
+                    k => {
+                        let n = if k == 5 { rng.below(200) } else { 900 + rng.below(3000) };
+                        sim.alloc(n as i64);
+                    }
+                }
+            }
+            sim.free_all();
+        }
+        assert!(done.iter().all(|n| *n > 100), "refused and done: {done:?}");
+    }
+
+    /// Where the top goes, and what is used before it rises.
+    #[test]
+    fn a_block_at_the_end_grows_by_the_difference() {
+        let p = program();
+        let mut sim = Sim::new(&p);
+        let at = |sim: &Sim, a: i64| sim.m.live.iter().position(|b| b.addr == a).expect("a live block");
+        let hole = sim.alloc(10_000);
+        let small = sim.alloc(40);
+        let end = sim.alloc(2_000);
+        let top = sim.word(HEAP_TOP);
+        sim.free_at(hole);
+        assert!(!sim.extend(at(&sim, end), 4_000), "the hole has room for it");
+        assert!(sim.extend(at(&sim, end), 20_000));
+        assert_eq!(sim.word(HEAP_TOP), top + size_for(20_000) - size_for(2_000));
+        // Quick lists are given back before the top rises; here that makes room enough.
+        let many: Vec<i64> = (0..50).map(|_| sim.alloc(1_000)).collect();
+        let end = sim.alloc(2_000);
+        many.iter().for_each(|a| sim.free_at(*a));
+        assert!(!sim.extend(at(&sim, end), 45_000), "fifty freed neighbours have room for it");
+        assert!(!sim.extend(at(&sim, small), 100), "a small block");
+        assert!(!sim.extend(at(&sim, end), 1_500), "shorter");
+        assert!(!sim.extend(at(&sim, end), MAX_REQUEST), "too large");
+        assert!(sim.extend(at(&sim, end), 60_000), "no hole has room for this");
         sim.free_all();
     }
 

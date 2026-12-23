@@ -149,6 +149,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         self.state.fuel = fuel;
     }
 
+    /// The calls that are left of what `set_fuel` gave, which measures the work done.
+    pub fn fuel(&self) -> u64 {
+        self.state.fuel
+    }
+
     /// Lets threads that `Spawn` started run in an order that `seed` decides, interrupting
     /// one another at any memory access. With 0, the default, a thread runs until it waits.
     pub fn set_schedule(&mut self, seed: u64) {

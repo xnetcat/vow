@@ -69,8 +69,6 @@ pub(crate) struct Traits {
     /// The function has a frame to set up, and a call in tail position reuses it if its
     /// arguments and results fit this many registers.
     pub(crate) frame: Option<usize>,
-    /// Functions may be called with other types than the IR gives them (`thin.rs`).
-    pub(crate) thin_calls: bool,
     /// Functions of at most this many instructions are inlined at calls that are likely to run
     /// often: inside a loop or a recursive function.
     pub(crate) inline_in_loop: usize,
@@ -78,14 +76,14 @@ pub(crate) struct Traits {
 
 impl Traits {
     pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), thin_calls: false, inline_in_loop: 160 }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, thin_calls: true, inline_in_loop: 60 }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
     }
 }
 
@@ -292,6 +290,8 @@ fn simplify_as(f: &mut Fun, funcs: &[Effects], late: bool, rounds: usize) {
         check(f, "merge_args");
         switches(f);
         check(f, "switches");
+        changed |= ranges(f);
+        check(f, "ranges");
         changed |= convert_branches(f);
         check(f, "convert_branches");
         remove_dead(f);
@@ -561,6 +561,18 @@ impl Numberer<'_> {
         if c.test {
             return;
         }
+        // What `ranges` has made of `lo <= x && x < hi`.
+        if let (Cc::UL, Op::I(width)) = (c.cc, c.b) {
+            if let Some(&Inst::Bin { op: BinOp::Add, a: x, b: Op::I(k), .. }) = self.def(c.a) {
+                if let (Some(lo), Some(hi)) = (k.checked_neg(), width.checked_sub(k)) {
+                    for (cc, bound) in [(Cc::Ge, lo), (Cc::L, hi)] {
+                        fact(self, Cond::cmp(cc, x, Op::I(bound)), true);
+                        fact(self, Cond::cmp(cc.negate(), x, Op::I(bound)), false);
+                    }
+                }
+            }
+            return;
+        }
         // The other orders of the same two operands that follow.
         let (a, b) = (c.a, c.b);
         let implied: &[(Cc, bool)] = match c.cc {
@@ -619,6 +631,67 @@ impl Numberer<'_> {
         }
     }
 
+    /// Whether `op` is 0 or 1.
+    fn truth(&self, op: Op, fuel: u32) -> bool {
+        match (self.def(op), op) {
+            (_, Op::I(k)) => k & 1 == k,
+            (Some(Inst::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. }), _) if fuel > 0 => {
+                self.truth(*a, fuel - 1) && self.truth(*b, fuel - 1)
+            }
+            _ => self.bound(op) <= 1,
+        }
+    }
+
+    /// The outcome of `c` where `x` is `k`, if that decides it.
+    fn decided_at(&self, c: Cond, x: Op, k: i64, fuel: u32) -> Option<bool> {
+        let (a, b) = (self.value_at(c.a, x, k, fuel)?, self.value_at(c.b, x, k, fuel)?);
+        Cond { a: Op::I(a), b: Op::I(b), ..c }.known()
+    }
+
+    fn value_at(&self, op: Op, x: Op, k: i64, fuel: u32) -> Option<i64> {
+        match op {
+            _ if op == x => Some(k),
+            Op::I(j) => Some(j),
+            _ if fuel == 0 => None,
+            _ => match self.def(op)? {
+                Inst::Bin { op, a, b, .. } => Some(op.eval(self.value_at(*a, x, k, fuel - 1)?, self.value_at(*b, x, k, fuel - 1)?)),
+                Inst::Set { cond, .. } => self.decided_at(*cond, x, k, fuel - 1).map(i64::from),
+                _ => None,
+            },
+        }
+    }
+
+    /// A choice between two values one of which is a choice itself, made simpler.
+    fn nested_select(&mut self, dst: V, c: Cond, t: Op, f: Op) -> Option<Inst> {
+        // As `v != 0`, if the condition only tests a value.
+        let tested = |c: Cond, t: Op, f: Op| match c {
+            Cond { test: false, cc: Cc::Ne, a, b: Op::I(0) } => Some((a, t, f)),
+            Cond { test: false, cc: Cc::E, a, b: Op::I(0) } => Some((a, f, t)),
+            _ => None,
+        };
+        for (inner, other, on) in [(t, f, true), (f, t, false)] {
+            let Some(&Inst::Select { cond, t: x, f: y, .. }) = self.def(inner) else { continue };
+            // `x == k` alone decides if `c` then leads to it.
+            let (hit, miss) = if cond.cc == Cc::E { (x, y) } else { (y, x) };
+            if let (Cc::E | Cc::Ne, Op::I(k), false) = (cond.cc, cond.b, cond.test) {
+                if miss == other && hit != other && self.decided_at(c, cond.a, k, 4) == Some(on) {
+                    return Some(Inst::Select { dst, cond, t: x, f: y });
+                }
+            }
+            if let (Some((a, t, f)), Some((b, x, y))) = (tested(c, t, f), tested(cond, x, y)) {
+                // `a ? t : (b ? t : y)`, `a ? (b ? x : f) : f`
+                if f == inner && x == t {
+                    let either = self.value(BinOp::Or, a, b);
+                    return Some(Inst::Select { dst, cond: Cond::cmp(Cc::Ne, either, Op::I(0)), t, f: y });
+                }
+                if t == inner && y == f && self.truth(a, 3) && self.truth(b, 3) {
+                    return Some(Inst::Select { dst, cond: Cond { test: true, cc: Cc::Ne, a, b }, t: x, f });
+                }
+            }
+        }
+        None
+    }
+
     fn cond(&self, mut c: Cond) -> Cond {
         for _ in 0..8 {
             if matches!(c.a, Op::I(_)) && !matches!(c.b, Op::I(_)) {
@@ -637,6 +710,10 @@ impl Numberer<'_> {
                     }
                 }
                 Some(Inst::Bin { op: BinOp::And, a, b, .. }) if zero_test => Cond { test: true, cc: c.cc, a: *a, b: *b },
+                // A truth value turned round.
+                Some(Inst::Bin { op: BinOp::Xor, a, b: Op::I(1), .. }) if zero_test && self.truth(*a, 3) => {
+                    Cond::cmp(c.cc.negate(), *a, Op::I(0))
+                }
                 // `x % 2^k == 0` is a test of the low bits, for negative `x` too.
                 Some(Inst::Div { rem: true, a, b: Op::I(d), .. }) if zero_test && d.unsigned_abs().is_power_of_two() => {
                     return Cond { test: true, cc: c.cc, a: *a, b: Op::I((d.unsigned_abs() - 1) as i64) };
@@ -860,9 +937,12 @@ impl Numberer<'_> {
                     Some(b) => Simple::Is(Op::I(i64::from(b))),
                     None => {
                         // A truth value tested again.
-                        if let (Cc::Ne, Op::I(0), false) = (c.cc, c.b, c.test) {
-                            if self.bound(c.a) <= 1 {
-                                return Simple::Is(c.a);
+                        if let (Cc::E | Cc::Ne, Op::I(0), false) = (c.cc, c.b, c.test) {
+                            if self.truth(c.a, 3) {
+                                return match c.cc {
+                                    Cc::Ne => Simple::Is(c.a),
+                                    _ => self.bin(BinOp::Xor, dst, c.a, Op::I(1)),
+                                };
                             }
                         }
                         Simple::Inst(Inst::Set { dst, cond: c })
@@ -871,6 +951,9 @@ impl Numberer<'_> {
             }
             Inst::Select { dst, cond, t, f } => {
                 let c = self.cond(cond);
+                if let (None, Some(i)) = (self.decided(c), self.nested_select(dst, c, t, f)) {
+                    return self.simple(&i);
+                }
                 match (self.decided(c), t, f) {
                     (Some(b), ..) => Simple::Is(if b { t } else { f }),
                     _ if t == f => Simple::Is(t),
@@ -1594,6 +1677,59 @@ fn switches(f: &mut Fun) {
     }
 }
 
+/// Two branches that ask whether a value lies between two constants become one, which compares
+/// without sign: `lo <= x && x < hi` is `x - lo < hi - lo`.
+fn ranges(f: &mut Fun) -> bool {
+    let cfg = Cfg::new(f);
+    clear_unreachable(f, &cfg);
+    let mut changed = false;
+    for &b in &cfg.rpo {
+        let Term::Br { cond, t, f: e } = &f.blocks[b as usize].term else { continue };
+        let found = [(t, e, *cond), (e, t, cond.negate())].into_iter().find_map(|(next, other, first)| {
+            let block = &f.blocks[next.to as usize];
+            let Term::Br { cond, t, f: e } = &block.term else { return None };
+            if next.to == b || cfg.preds[next.to as usize].len() != 1 || !block.params.is_empty() || !block.insts.is_empty() {
+                return None;
+            }
+            let (inside, second) = if e == other {
+                (t, *cond)
+            } else if t == other {
+                (e, cond.negate())
+            } else {
+                return None;
+            };
+            let (x, lo, width) = range_of(first, second)?;
+            Some((x, lo, width, next.to, inside.clone(), other.clone()))
+        });
+        let Some((x, lo, width, next, inside, other)) = found else { continue };
+        let sum = f.fresh();
+        let block = &mut f.blocks[b as usize];
+        block.insts.push(Inst::Bin { op: BinOp::Add, dst: sum, a: x, b: Op::I(-lo) });
+        block.term = Term::Br { cond: Cond::cmp(Cc::UL, Op::V(sum), Op::I(width)), t: inside, f: other };
+        f.blocks[next as usize].term = Term::Exit(Op::I(0));
+        changed = true;
+    }
+    changed
+}
+
+/// `(x, lo, width)` if both conditions hold just for the `width` numbers from `lo` on. The
+/// constants fit in an instruction.
+fn range_of(first: Cond, second: Cond) -> Option<(Op, i64, i64)> {
+    let bound = |c: Cond| match canonical(c) {
+        Cond { test: false, cc: cc @ (Cc::L | Cc::Ge), a: a @ Op::V(_), b: Op::I(k) } => Some((a, cc, k)),
+        _ => None,
+    };
+    let (first, second) = (bound(first)?, bound(second)?);
+    let ((x, _, lo), (y, _, hi)) = match (first.1, second.1) {
+        (Cc::Ge, Cc::L) => (first, second),
+        (Cc::L, Cc::Ge) => (second, first),
+        _ => return None,
+    };
+    let small = |k: i64| i32::try_from(k).is_ok() && k != i64::from(i32::MIN);
+    let width = hi.checked_sub(lo)?;
+    (x == y && width > 0 && small(lo) && small(width)).then_some((x, lo, width))
+}
+
 /// What it costs to compute `i` when its result may not be needed, or `None` if that is
 /// not allowed.
 fn speculation_cost(i: &Inst) -> Option<u32> {
@@ -1654,15 +1790,45 @@ fn safe_load(f: &Fun, cfg: &Cfg, b: B, addr: &Addr, wide: bool) -> bool {
     false
 }
 
-/// Turns a branch whose sides only compute a few values into conditional moves.
+/// Whether each result of an instruction is used outside of the block that defines it.
+fn escaping(f: &Fun) -> Vec<bool> {
+    let mut home = vec![NONE; f.nv as usize];
+    for (b, block) in f.blocks.iter().enumerate() {
+        block.insts.iter().for_each(|i| i.defs(|v| home[v as usize] = b as B));
+    }
+    let mut out = vec![false; f.nv as usize];
+    for (b, block) in f.blocks.iter().enumerate() {
+        let mut used = |v: V| out[v as usize] |= home[v as usize] != b as B;
+        block.insts.iter().for_each(|i| i.uses(&mut used));
+        block.term.uses(&mut used);
+    }
+    out
+}
+
+/// Turns a branch whose sides only compute a few values into conditional moves. A side that
+/// other branches lead to as well is copied, unless a block after it uses its values, which
+/// then would not have one definition.
 fn convert_branches(f: &mut Fun) -> bool {
     let cfg = Cfg::new(f);
     clear_unreachable(f, &cfg);
     let mut changed = false;
+    let escapes = escaping(f);
+    let mut is_header = vec![false; f.blocks.len()];
+    cfg.loops.iter().for_each(|l| is_header[l.header as usize] = true);
+    // Predecessors. After a change there can be fewer than this, which makes `side` cautious.
+    let mut preds: Vec<usize> = (0..f.blocks.len()).map(|b| cfg.preds[b].len()).collect();
     // A side: where it ends up, with which arguments, and the block it goes through.
-    let side = |f: &Fun, b: B, e: &Edge| -> (Edge, Option<B>, u32) {
+    let side = |f: &Fun, preds: &[usize], b: B, e: &Edge| -> (Edge, Option<B>, u32) {
         let x = &f.blocks[e.to as usize];
-        if cfg.preds[e.to as usize].len() == 1 && x.params.is_empty() {
+        // A jump past the header of a loop would be a second way into it.
+        let alone = preds[e.to as usize] == 1;
+        let copied = !is_header[e.to as usize];
+        let own = |i: &Inst| {
+            let mut own = true;
+            i.defs(|v| own &= !escapes.get(v as usize).copied().unwrap_or(true));
+            own
+        };
+        if x.params.is_empty() && (alone || copied && x.insts.iter().all(own)) {
             if let Term::Jmp(on) = &x.term {
                 let cost = x.insts.iter().try_fold(0, |sum, i| {
                     let c = match i {
@@ -1680,71 +1846,207 @@ fn convert_branches(f: &mut Fun) -> bool {
         }
         (e.clone(), None, 0)
     };
-    // Inner branches first.
-    for &b in cfg.rpo.iter().rev() {
-        let Term::Br { cond, t, f: e } = &f.blocks[b as usize].term else { continue };
-        let cond = *cond;
-        let direct = (t.clone(), e.clone());
-        let (through_t, through_e) = (side(f, b, &direct.0), side(f, b, &direct.1));
-        let plain = |e: &Edge| (e.clone(), None, 0);
-        let pick = if through_t.0.to == through_e.0.to {
-            Some((through_t, through_e))
-        } else if through_t.0.to == direct.1.to {
-            Some((through_t, plain(&direct.1)))
-        } else if direct.0.to == through_e.0.to {
-            Some((plain(&direct.0), through_e))
-        } else {
-            None
-        };
-        let Some((x, y)) = pick else { continue };
-        // In front of a jump table the branch is worth keeping: the processor predicts the
-        // table's target by the branches before it.
-        if leads_to_table(f, x.0.to) {
-            continue;
-        }
-        let differ = x.0.args.iter().zip(&y.0.args).filter(|(a, b)| a != b).count();
-        // Registers for floats have no conditional move.
-        let float = |a: &Op, b: &Op| a != b && f.class_of(*a) == Class::Float && min_max(cond, *a, *b).is_none();
-        if x.0.args.iter().zip(&y.0.args).any(|(a, b)| float(a, b)) {
-            continue;
-        }
-        if differ > MAX_SELECTS || x.2 + y.2 > MAX_SPECULATED || (x.1.is_none() && y.1.is_none() && differ == 0) {
-            continue;
-        }
-        let mut insts = Vec::new();
-        for s in [x.1, y.1].into_iter().flatten() {
-            insts.append(&mut f.blocks[s as usize].insts);
-            f.blocks[s as usize].term = Term::Exit(Op::I(0));
-        }
-        let mut args = Vec::with_capacity(x.0.args.len());
-        for (a, b) in x.0.args.iter().zip(&y.0.args) {
-            if a == b {
-                args.push(*a);
+    // Inner branches first. In the first round those that only decide a part of a condition
+    // wait for the branch that it begins with.
+    for whole in [true, false] {
+        for &b in cfg.rpo.iter().rev() {
+            let Term::Br { cond, t, f: e } = &f.blocks[b as usize].term else { continue };
+            let mut cond = *cond;
+            let mut direct = (t.clone(), e.clone());
+            let mut tree = None;
+            if whole {
+                let first = |b: B| preds[b as usize] == 1 && conditions(f, &preds, cfg.preds[b as usize][0]).is_some_and(|t| t.inner.contains(&b));
+                if first(b) {
+                    continue;
+                }
+                tree = conditions(f, &preds, b);
+                if let Some(t) = &tree {
+                    direct = (t.t.clone(), t.f.clone());
+                    // Only a value that is known later; no pair of floats is chosen by it.
+                    cond = Cond::cmp(Cc::Ne, Op::I(0), Op::I(1));
+                }
+            }
+            let (through_t, through_e) = (side(f, &preds, b, &direct.0), side(f, &preds, b, &direct.1));
+            let plain = |e: &Edge| (e.clone(), None, 0);
+            let pick = if through_t.0.to == through_e.0.to {
+                Some((through_t, through_e))
+            } else if through_t.0.to == direct.1.to {
+                Some((through_t, plain(&direct.1)))
+            } else if direct.0.to == through_e.0.to {
+                Some((plain(&direct.0), through_e))
+            } else {
+                None
+            };
+            let Some((mut x, mut y)) = pick else { continue };
+            // In front of a jump table the branch is worth keeping: the processor predicts the
+            // table's target by the branches before it.
+            if leads_to_table(f, x.0.to) {
                 continue;
             }
-            let dst = f.fresh_of(f.class_of(*a));
-            let select = match (*a, *b) {
-                (Op::I(j), Op::I(k)) if (j, k) == (1, 0) => Inst::Set { dst, cond },
-                (Op::I(j), Op::I(k)) if (j, k) == (0, 1) => Inst::Set { dst, cond: cond.negate() },
-                (Op::I(j), Op::I(_)) => {
-                    let c = f.fresh();
-                    insts.push(Inst::Const { dst: c, val: j });
-                    Inst::Select { dst, cond, t: Op::V(c), f: *b }
+            let differ = x.0.args.iter().zip(&y.0.args).filter(|(a, b)| a != b).count();
+            // Registers for floats have no conditional move.
+            let float = |a: &Op, b: &Op| a != b && f.class_of(*a) == Class::Float && min_max(cond, *a, *b).is_none();
+            if x.0.args.iter().zip(&y.0.args).any(|(a, b)| float(a, b)) {
+                continue;
+            }
+            if differ > MAX_SELECTS || x.2 + y.2 > MAX_SPECULATED || (x.1 == y.1 && (x.1.is_some() || differ == 0)) {
+                continue;
+            }
+            let mut insts = Vec::new();
+            if let Some(t) = tree {
+                for i in t.inner {
+                    insts.append(&mut f.blocks[i as usize].insts);
+                    f.blocks[i as usize].term = Term::Exit(Op::I(0));
                 }
-                (Op::I(_), Op::V(_)) => Inst::Select { dst, cond: cond.negate(), t: *b, f: *a },
-                _ => Inst::Select { dst, cond, t: *a, f: *b },
-            };
-            insts.push(select);
-            args.push(Op::V(dst));
+                let v = t.when.value(f, &mut insts);
+                cond = Cond::cmp(Cc::Ne, v, Op::I(0));
+            }
+            for (edge, s) in [(&mut x.0, x.1), (&mut y.0, y.1)] {
+                let Some(s) = s else { continue };
+                if preds[s as usize] == 1 {
+                    insts.append(&mut f.blocks[s as usize].insts);
+                    f.blocks[s as usize].term = Term::Exit(Op::I(0));
+                    continue;
+                }
+                preds[edge.to as usize] += 1;
+                let mut names: Vec<(V, V)> = Vec::new();
+                let rename = |names: &[(V, V)], o: &mut Op| {
+                    if let Op::V(v) = o {
+                        if let Some((_, new)) = names.iter().find(|(old, _)| old == v) {
+                            *v = *new;
+                        }
+                    }
+                };
+                for mut i in f.blocks[s as usize].insts.clone() {
+                    i.ops_mut(|o| rename(&names, o));
+                    i.defs_mut(|v| {
+                        let new = f.fresh_like(*v);
+                        names.push((*v, new));
+                        *v = new;
+                    });
+                    insts.push(i);
+                }
+                edge.args.iter_mut().for_each(|o| rename(&names, o));
+            }
+            let mut args = Vec::with_capacity(x.0.args.len());
+            for (a, b) in x.0.args.iter().zip(&y.0.args) {
+                if a == b {
+                    args.push(*a);
+                    continue;
+                }
+                let dst = f.fresh_of(f.class_of(*a));
+                let select = match (*a, *b) {
+                    (Op::I(j), Op::I(k)) if (j, k) == (1, 0) => Inst::Set { dst, cond },
+                    (Op::I(j), Op::I(k)) if (j, k) == (0, 1) => Inst::Set { dst, cond: cond.negate() },
+                    (Op::I(j), Op::I(_)) => {
+                        let c = f.fresh();
+                        insts.push(Inst::Const { dst: c, val: j });
+                        Inst::Select { dst, cond, t: Op::V(c), f: *b }
+                    }
+                    (Op::I(_), Op::V(_)) => Inst::Select { dst, cond: cond.negate(), t: *b, f: *a },
+                    _ => Inst::Select { dst, cond, t: *a, f: *b },
+                };
+                insts.push(select);
+                args.push(Op::V(dst));
+            }
+            let block = &mut f.blocks[b as usize];
+            block.insts.extend(insts);
+            block.term = Term::Jmp(Edge { to: x.0.to, args });
+            changed = true;
         }
-        let block = &mut f.blocks[b as usize];
-        block.insts.extend(insts);
-        block.term = Term::Jmp(Edge { to: x.0.to, args });
-        changed = true;
-        // The predecessor counts in `cfg` can only be too high for blocks merged here,
-        // which makes `side` cautious.
     }
     changed
+}
+
+/// What the branches of several blocks decide together.
+enum When {
+    One(Cond),
+    Both(Box<When>, Box<When>),
+    Either(Box<When>, Box<When>),
+}
+
+impl When {
+    fn negate(self) -> When {
+        match self {
+            When::One(c) => When::One(c.negate()),
+            When::Both(a, b) => When::Either(Box::new(a.negate()), Box::new(b.negate())),
+            When::Either(a, b) => When::Both(Box::new(a.negate()), Box::new(b.negate())),
+        }
+    }
+
+    /// 1 or 0, computed at the end of `insts`.
+    fn value(self, f: &mut Fun, insts: &mut Vec<Inst>) -> Op {
+        let (op, a, b) = match self {
+            When::One(cond) => {
+                let dst = f.fresh();
+                insts.push(Inst::Set { dst, cond });
+                return Op::V(dst);
+            }
+            When::Both(a, b) => (BinOp::And, a, b),
+            When::Either(a, b) => (BinOp::Or, a, b),
+        };
+        let (a, b) = (a.value(f, insts), b.value(f, insts));
+        let dst = f.fresh();
+        insts.push(Inst::Bin { op, dst, a, b });
+        Op::V(dst)
+    }
+}
+
+/// Branches that follow each other and lead to two places, such as those of `a || (b && c)`:
+/// `when` leads to `t`, everything else to `f`. `inner` are the blocks but the first one, in
+/// order, each reached from one of them only.
+struct Conditions {
+    when: When,
+    t: Edge,
+    f: Edge,
+    inner: Vec<B>,
+}
+
+/// The most branches that become one condition, and the most work done for one that would not
+/// have been looked at.
+const MAX_CONDITIONS: usize = 4;
+const MAX_CONDITION_COST: u32 = 2;
+
+/// The conditions that begin with the branch of `b`, if there is more than one. `preds` are the
+/// numbers of predecessors.
+fn conditions(f: &Fun, preds: &[usize], b: B) -> Option<Conditions> {
+    fn from(f: &Fun, preds: &[usize], b: B, left: &mut usize) -> Option<Conditions> {
+        let Term::Br { cond, t, f: e } = &f.blocks[b as usize].term else { return None };
+        if *left == 0 {
+            return None;
+        }
+        *left -= 1;
+        let mut all = Conditions { when: When::One(*cond), t: t.clone(), f: e.clone(), inner: vec![] };
+        for on in [false, true] {
+            let (next, other) = if on { (&all.t, &all.f) } else { (&all.f, &all.t) };
+            let block = &f.blocks[next.to as usize];
+            let cost = block.insts.iter().try_fold(0, |sum, i| Some(sum + speculation_cost(i)?));
+            if preds[next.to as usize] != 1 || !block.params.is_empty() || next.to == b || cost.is_none_or(|c| c > MAX_CONDITION_COST) {
+                continue;
+            }
+            let Some(more) = from(f, preds, next.to, left) else { continue };
+            // `when` of the two leads to `other`.
+            let (when, rest) = if more.t == *other {
+                (more.when, more.f)
+            } else if more.f == *other {
+                (more.when.negate(), more.t)
+            } else {
+                continue;
+            };
+            let inner = std::iter::once(next.to).chain(more.inner);
+            let first = std::mem::replace(&mut all.when, When::One(*cond));
+            if on {
+                all.when = When::Both(Box::new(first), Box::new(when.negate()));
+                all.t = rest;
+            } else {
+                all.when = When::Either(Box::new(first), Box::new(when));
+                all.f = rest;
+            }
+            all.inner.extend(inner);
+        }
+        Some(all)
+    }
+    from(f, preds, b, &mut { MAX_CONDITIONS }).filter(|c| !c.inner.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------

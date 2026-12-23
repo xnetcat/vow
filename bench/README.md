@@ -27,7 +27,8 @@ The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). P
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
-`sorting`), `results/wasm.json` (Wasm and JavaScript) and `results/threads.json` (several processors);
+`sorting`), `results/wasm.json` (Wasm and JavaScript), `results/threads.json` (several processors) and
+`results/speed.json` (before and after the work on the library and scalar code);
 [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
@@ -107,8 +108,8 @@ is not in them.
   of 100 MiB that `run.py` makes, given as its argument, with reads of 64 KiB.
 - `maps` and `sorting` are the exception: each language uses the hash map and the sort of its
   own standard library, so the algorithms differ. C has a sort (`qsort`) but no hash map;
-  its port has one with open addressing, written for it. Vow's sort is a heapsort that is
-  proved correct, the others are hybrids of quicksort or merge sort.
+  its port has one with open addressing, written for it. All sorts are hybrids of quicksort
+  or merge sort; the result of Vow's is proved to be in order.
 - Each port is written as a competent programmer of that language would write it for
   speed: bytes and flags are bytes in every language that has them. A port is never
   weakened to make Vow look better.

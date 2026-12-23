@@ -772,7 +772,17 @@ fn a_duplicate_is_never_a_standard_stream() {
     });
     assert_eq!(out, b"0\n3\n");
     for mode in NATIVE_MODES {
-        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&install(&p, mode).0));
+        let program = install(&p, mode);
+        let run = || output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&program.0));
+        let mut got = run();
+        // A busy executable, as in `spawn`; the shell reports it with this status.
+        for _ in 0..200 {
+            if got.status.code() != Some(126) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            got = run();
+        }
         assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
     }
 }

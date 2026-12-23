@@ -89,19 +89,19 @@ language runs an algorithm of its own.
 
 | App | Vow | gcc -O2 | Rust | C# | Bun | Deno | Node | Vow as Wasm | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| maps | 1.60 | 0.88 | 1.83 | 1.75 | 2.94 | 5.35 | 5.56 | 4.73 | 10.48 |
-| sorting | 1.29 | 0.96 | 0.53 | 1.49 | 5.12 | 3.99 | 3.81 | 2.27 | 10.00 |
+| maps | 1.48 | 1.08 | 1.95 | 1.70 | 3.16 | 5.23 | 5.82 | 2.62 | 12.06 |
+| sorting | 0.64 | 0.97 | 0.58 | 1.78 | 5.65 | 3.84 | 4.04 | 1.02 | 9.56 |
 
-- `maps` updates, looks up and removes numbers in a map of up to 250,000 keys. Vow's map keeps
+- `maps` updates, looks up and removes numbers in a map of up to 250,000 keys. **Vow loses to C here.** Its map keeps
   the keys and the values in two vectors in the order in which they came, next to the index, so
-  it touches more memory for each operation than the C port, whose table holds the entries
-  themselves. Rust's `HashMap` hashes with SipHash, which resists keys chosen by an attacker;
-  Vow's fixed hash and the one of the C port do not.
-- `sorting` sorts 300,000 records by a number and then by a string. Vow's sort is a heapsort:
-  `n log n` in the worst case, in place, proved to give the same elements in order, but not as fast
-  as Rust's `sort_unstable_by`, which takes less than half of its cycles, or glibc's merge sort.
-- The Vow programs are 17 and 10 KiB and need the least memory of all, 12 and 18 MiB. Building one,
-  with the library's proofs checked again, takes 0.2 and 0.6 CPU seconds.
+  it needs two accesses to memory, one after the other, where the C port, whose table holds the entries
+  themselves, needs one. A model of Vow's layout in C takes as long as Vow. Rust's `HashMap` hashes with SipHash, which
+  resists keys chosen by an attacker; Vow's fixed hash and the one of the C port do not.
+- `sorting` sorts 300,000 records by a number and then by a string. Vow's sort is a quicksort whose result is
+  checked to be in order, with a heapsort behind it that bounds the worst case. It takes a tenth more cycles than
+  Rust's `sort_unstable_by` and two thirds of glibc's merge sort.
+- The Vow programs are 18 and 15 KiB and need the least memory of all, 12 and 18 MiB. Building one,
+  with the library's proofs checked again, takes 0.3 and 1.2 CPU seconds.
 
 ## Compile time, size and memory
 
@@ -148,15 +148,15 @@ Node in seven of the ten programs.
 ## Input and output, 23 December 2026
 
 `wc` counts the lines, words and bytes of a file of 100 MiB, read 64 KiB at a time. The minimum of 7
-runs (`results/wc.json`), relative to clang -O2, at a load of 40 to 70:
+runs (`results/wc.json`), relative to clang -O2, at a load of 13 to 24:
 
 | Vow | gcc -O2 | clang -O3 | Rust | C# | Bun | Deno | Node | Python | Vow as Wasm | tuned C | tuned Rust |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1.21 | 0.85 | 0.92 | 1.00 | 1.47 | 1.24 | 1.89 | 1.57 | 2.79 | 2.11 | 0.06 | 0.05 |
+| 0.84 | 0.87 | 0.97 | 0.89 | 1.41 | 1.29 | 1.88 | 1.51 | 2.84 | 1.34 | 0.06 | 0.05 |
 
-**Vow loses this one**: it is about a fifth slower than plain C and Rust. All of them look at one byte
-at a time and spend most cycles on branches the processor cannot predict. The tuned ports look at
-many bytes at once; Vow has no vector instructions. Python's port uses the string functions of its
+All of them look at one byte at a time. Vow is ahead of plain C and Rust because its loop has no
+branch that depends on the text; it was a fifth behind when it had one. The tuned ports look at
+many bytes at once with vector instructions, which this version of Vow does not have. Python's port uses the string functions of its
 runtime, which are written in C. Cycles are those in user mode: the 1600 reads of the file are not
 counted, and are the same in every language.
 
@@ -230,7 +230,8 @@ among them. Three are not caught:
 30 to 45. The first column is what the Vow module needs under Node, in millions of cycles; the
 others are that of clang's module under Node, and of the JavaScript ports, as multiples of it, so
 **above 1 Vow is faster**. "Own" is without what the same engine needs for an empty program, which
-is 107 million cycles for a module and 69 for a script under Node.
+is 107 million cycles for a module and 69 for a script under Node. `wc` and `sorting` have become faster since
+([below](#the-library-and-scalar-code-23-december-2026)).
 
 | App | Vow | clang | clang, own | Node | Node, own | Bun | Deno | Vow, KB | clang, KB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -258,6 +259,43 @@ ahead in `matmul`, and Bun, which starts in 8 million cycles, is slightly ahead 
 
 The modules are 1.2 to 4.3 times the size of clang's, except for `mandelbrot`. Together they are a
 third smaller than what the compiler made before it had this optimiser.
+
+## The library and scalar code, 23 December 2026
+
+What faster library code and work on scalar code in the optimiser changed ([`docs/v2/speed.md`](../docs/v2/speed.md)).
+Two runs, one after the other, with the compiler before and after (`results/speed.json`, the minimum of 9 runs, at a
+load of 13 to 34). Millions of cycles, and ratios of them; clang and Rust are those of the second run, and clang's Wasm runs under
+Node like Vow's. Start-up of Node is included.
+
+| App | before | now | now / before | now / clang -O2 | now / Rust | Wasm before | now | now / before | now / clang's Wasm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 379 | 362 | 0.96 | 0.85 | 0.89 | 656 | 600 | 0.92 | 0.55 |
+| matmul | 1113 | 997 | 0.90 | 1.05 | 1.06 | 2355 | 2120 | 0.90 | 0.82 |
+| json | 731 | 722 | 0.99 | 0.97 | 0.99 | 1102 | 1045 | 0.95 | 0.94 |
+| wordcount | 272 | 227 | 0.84 | 0.89 | 0.83 | 586 | 545 | 0.93 | 0.70 |
+| vm | 458 | 465 | 1.01 | 0.79 | 0.77 | 1064 | 1102 | 1.04 | 0.69 |
+| trees | 550 | 532 | 0.97 | 0.35 | 0.37 | 928 | 1041 | 1.12 | 0.88 |
+| queens | 1003 | 1026 | 1.02 | 1.04 | 0.95 | 1224 | 1250 | 1.02 | 1.05 |
+| life | 389 | 386 | 0.99 | 0.56 | 0.44 | 736 | 726 | 0.99 | 0.48 |
+| editdist | 544 | 530 | 0.97 | 0.89 | 0.85 | 895 | 893 | 1.00 | 0.60 |
+| path | 731 | 709 | 0.97 | 0.95 | 1.08 | 1010 | 1018 | 1.01 | 0.91 |
+| nbody | 1257 | 1286 | 1.02 | 1.12 | 1.12 | 1525 | 1543 | 1.01 | 0.46 |
+| mandelbrot | 696 | 696 | 1.00 | 1.01 | 1.01 | 808 | 811 | 1.00 | 0.71 |
+| wc | 962 | 671 | 0.70 | 0.81 | 0.90 | 1155 | 1107 | 0.96 | 0.53 |
+| maps | 2142 | 1940 | 0.91 | 1.52 | 0.79 | 3065 | 3196 | 1.04 | 1.39 |
+| sorting | 908 | 411 | 0.45 | 0.65 | 1.10 | 1171 | 658 | 0.56 | 0.68 |
+| geometric mean | | | 0.90 | 0.86 | 0.84 | | | 0.95 | 0.72 |
+
+- Against clang the mean was 0.96 before, against Rust 0.96, and against clang's Wasm 0.76.
+- The same binary of clang or Rust differs by up to 11% between the two runs, so ratios to the version before between 0.9
+  and 1.1 say nothing by themselves. With the two compilers' programs run in turns, 30 to 40 times each, `sieve`,
+  `trees`, `editdist`, `nbody` and `queens` were within 1.3% of the version before. The 1.12 of `trees` as Wasm did
+  not come back: two copies of one module differed by 5% there, and the instructions are the same.
+- Still behind clang: `maps`, for the reason [above](#maps-and-sorting), also as Wasm; `nbody`, which clang does with
+  vector instructions; and `queens`, `matmul` and `mandelbrot`, by no more than the noise.
+- Peak memory fell from 28 to 14 MiB in `wordcount` and from 8.0 to 3.2 in `json`, where C needs 13.1 and 4.6.
+  The others need what they needed.
+- Checking the proofs of the new sort costs a build of `sorting` about 0.7 CPU seconds more.
 
 ## Machine
 

@@ -293,10 +293,11 @@ proc main() -> i64 {
   about 10 ns more than the two calls; handing it to another thread costs several cache misses on both sides, and
   a system call when that thread was asleep. `grain` below 1
   is treated as 1.
-- **`par.sort`** sorts pieces with the heap sort of `std/sort.vow` and merges them, with memory for as many
+- **`par.sort`** sorts pieces with `sort.vec` of `std/sort.vow` and merges them, with memory for as many
   elements again. It proves the length of the result and nothing more: use `sort.sorted` when the
-  order is needed in a proof. Elements that may stand in either order may change places. For long vectors it is
-  faster than `sort.vec` on one processor too, because merging reads memory in order.
+  order is needed in a proof. Elements that may stand in either order may change places. On one processor it is
+  slower than `sort.vec`, by the merging, so choose a large grain, such as the length divided by the
+  number of processors.
 
 ### Servers: `http.serve`
 

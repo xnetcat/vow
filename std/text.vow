@@ -5,6 +5,8 @@
 // no function here needs a proof, except the trusted ones.
 
 import "std/option.vow";
+import "std/eq.vow";
+import "std/vec.vow";
 
 // ----- Trusted copies -----
 
@@ -95,6 +97,22 @@ fn text.push_byte(s: Str, b: i64) -> Str { Str.push(s, i64.and(b, 255)) }
 
 // ----- Searching -----
 
+// The number whose eight bytes are all `b`.
+fn text.eight_times(b: i64) -> i64 { i64.and(b, 255) * 72340172838076673 }
+
+// Whether `x` has a byte 0. Subtracting 1 from every byte borrows from a 0 first, which sets
+// its high bit; bytes that had theirs set before do not count.
+fn text.has_zero(x: i64) -> Bool {
+  i64.and(i64.and(x - 72340172838076673, i64.xor(x, -1)), -9187201950435737472) != 0
+}
+
+// The end of the words of eight bytes from `i` on without the byte that `all` consists of.
+fn text.words_without(ref s: Str, all: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
+  if i <= Str.len(s) - 8 {
+    if text.has_zero(i64.xor(text.word(s, i), all)) { i } else { text.words_without(s, all, i + 8) }
+  } else { i }
+}
+
 fn text.find_byte_from(ref s: Str, b: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> option.Option(i64)
   decreases Str.len(s) - i {
   if i < Str.len(s) {
@@ -104,7 +122,8 @@ fn text.find_byte_from(ref s: Str, b: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, tr
 
 // The first position of the byte `b` at or after `from`.
 fn text.find_byte(ref s: Str, b: i64, from: i64) -> option.Option(i64) {
-  if 0 <= from { text.find_byte_from(s, b, from) } else { text.find_byte_from(s, b, 0) }
+  let i = text.words_without(s, text.eight_times(b), if 0 <= from { from } else { 0 });
+  if 0 <= i { text.find_byte_from(s, b, i) } else { option.Option.none(i64) }
 }
 
 fn text.matches_from(
@@ -122,15 +141,29 @@ fn text.matches_at(ref s: Str, ref what: Str, at: i64) -> Bool {
   0 <= at && at <= Str.len(s) && Str.len(what) <= Str.len(s) - at && text.matches_from(s, what, at, 0)
 }
 
-fn text.find_from(ref s: Str, ref what: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> option.Option(i64)
+// Goes from `i` on over eight places at a time where the first byte of `what`, of which `first`
+// consists, does not stand together with its last one, `far` bytes after it.
+fn text.places_without(ref s: Str, first: i64, last: i64, far: i64, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost flo: Eq(Bool, 0 <= far, true)) -> i64 decreases Str.len(s) - i {
+  if i <= Str.len(s) - 8 && far <= Str.len(s) - 8 - i {
+    let x = i64.or(i64.xor(text.word(s, i), first), i64.xor(text.word(s, i + far), last));
+    if text.has_zero(x) { i } else { text.places_without(s, first, last, far, i + 8) }
+  } else { i }
+}
+
+fn text.find_from(ref s: Str, ref what: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost some: Eq(Bool, 0 < Str.len(what), true)) -> option.Option(i64)
   decreases Str.len(s) - i {
-  if text.matches_at(s, what, i) { option.Option.some(i64, i) } else if i < Str.len(s) { text.find_from(s, what, i + 1) } else { option.Option.none(i64) }
+  let far = Str.len(what) - 1;
+  let at = text.places_without(s, text.eight_times(Str.byte(what, 0)), text.eight_times(Str.byte(what, far)), far, i);
+  if text.matches_at(s, what, at) { option.Option.some(i64, at) }
+  else if i <= at && at < Str.len(s) { text.find_from(s, what, at + 1) } else { option.Option.none(i64) }
 }
 
 // The first position of `what` at or after `from`. The empty string is found at once.
 fn text.find(ref s: Str, ref what: Str, from: i64) -> option.Option(i64) {
   let i = text.clamp(from, 0, Str.len(s));
-  if 0 <= i { text.find_from(s, what, i) } else { option.Option.none(i64) }
+  if Str.len(what) == 0 { option.Option.some(i64, i) }
+  else if 0 <= i && 0 < Str.len(what) { text.find_from(s, what, i) } else { option.Option.none(i64) }
 }
 
 fn text.contains(ref s: Str, ref what: Str) -> Bool { option.is_some(i64, text.find(s, what, 0)) }
@@ -155,8 +188,16 @@ fn text.compare_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, 
   } else if i < Str.len(b) { 0 - 1 } else { 0 }
 }
 
+// The end of the words of eight bytes from `i` on that are the same in both.
+fn text.same_words(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i {
+  if i <= Str.len(a) - 8 && i <= Str.len(b) - 8 && text.word(a, i) == text.word(b, i) { text.same_words(a, b, i + 8) } else { i }
+}
+
 // The byte order: negative when `a` comes before `b`, 0 when they are equal, else positive.
-fn text.compare(ref a: Str, ref b: Str) -> i64 { text.compare_from(a, b, 0) }
+fn text.compare(ref a: Str, ref b: Str) -> i64 {
+  let i = text.same_words(a, b, 0);
+  if 0 <= i { text.compare_from(a, b, i) } else { 0 }
+}
 
 // ----- Letters and spaces -----
 
@@ -410,46 +451,235 @@ proc text.join(ref l: text.List, ref separator: Str) -> Str {
   match l { nil => "", cons(head, tail) => text.join_onto(Str.clone(head), tail, separator) }
 }
 
-type text.Runs : Own {
-  nil,
-  // A sorted run, later in `runs` the older ones. `rank`: it has 2^rank strings.
-  cons(rank: i64, run: text.List, runs: text.Runs),
+// ----- Sorting -----
+
+// What stands for a string while a list is sorted: a few of its bytes as a number, and which
+// string it is.
+type text.Key { key(bytes: i64, number: i64) }
+
+// The eight bytes of `x` in the opposite order.
+fn text.swapped(x: i64) -> i64 {
+  let low = 71777214294589695;
+  let x = i64.or(i64.shl(i64.and(x, low), 8), i64.and(i64.shr_u(x, 8), low));
+  let low = 281470681808895;
+  let x = i64.or(i64.shl(i64.and(x, low), 16), i64.and(i64.shr_u(x, 16), low));
+  i64.or(i64.shl(x, 32), i64.shr_u(x, 32))
 }
 
-// Merges two sorted lists; of equal strings those of `a` come first.
-proc text.merge(a: text.List, b: text.List) -> text.List {
-  loop (a: text.List = a, b: text.List = b, done: text.List = text.List.nil) -> text.List {
-    let cons(x, more_a) = a else { nil => break(text.reverse_onto(done, b)) };
-    let cons(y, more_b) = b else { nil => break(text.reverse_onto(done, text.List.cons(x, more_a))) };
-    if 0 < text.compare(x, y) {
-      continue(text.List.cons(x, more_a), more_b, text.List.cons(y, done))
-    } else {
-      continue(more_a, text.List.cons(y, more_b), text.List.cons(x, done))
-    }
+// The bytes of `s` from `i` on in a number, the first one lowest: above the `n` bits of `x`,
+// which has room for the rest.
+fn text.last_bytes(ref s: Str, i: i64, x: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
+  if i < Str.len(s) { text.last_bytes(s, i + 1, i64.or(x, i64.shl(Str.byte(s, i), n)), n + 8) } else { x }
+}
+
+// The seven bytes of `s` from `i` on, with zeros after its end, and below them how many there
+// are, or 8 when `s` goes on after them: a number that orders strings with the same bytes
+// before `i`. When it is the same for two of them, they are equal or both go on.
+fn text.leading(ref s: Str, i: i64) -> i64 {
+  let left = Str.len(s) - i;
+  let bytes = if 0 <= i {
+    if i <= Str.len(s) - 8 { i64.or(i64.and(text.swapped(text.word(s, i)), -256), 8) }
+    else if i < Str.len(s) { i64.or(text.swapped(text.last_bytes(s, i, 0, 0)), left) } else { 0 }
+  } else { 0 };
+  i64.xor(bytes, -9223372036854775808)
+}
+
+// The empty vector that has room for `n` keys has none.
+fn text.no_keys(ghost n: i64) -> Eq(i64, vec.len(text.Key, vec.with_capacity(text.Key, n)), 0) {
+  eq.trans(i64, vec.len(text.Key, vec.with_capacity(text.Key, n)), vec.len(text.Key, vec.new(text.Key)), 0,
+    eq.cong(vec.Vec(text.Key), i64, fn(v: vec.Vec(text.Key)) => vec.len(text.Key, v), vec.with_capacity(text.Key, n), vec.new(text.Key),
+      vec.with_capacity_new(text.Key, n)), vec.len_new(text.Key))
+}
+
+// Two vectors of `n` keys.
+type text.Keys(n: i64) : Own {
+  keys(
+    a: vec.Vec(text.Key), b: vec.Vec(text.Key),
+    ghost la: Eq(i64, vec.len(text.Key, a), n), ghost lb: Eq(i64, vec.len(text.Key, b), n),
+  )
+}
+
+// Replaces key `i` of the first one.
+fn text.put(ghost n: i64, k: text.Keys(n), i: i64, x: text.Key, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true))
+  -> text.Keys(n) {
+  let keys(a, b, la, lb) = k;
+  ghost let same = vec.len_set(text.Key, a, i, x, auto, auto);
+  text.Keys.keys(n, vec.set(text.Key, a, i, x, auto, auto), b)
+}
+
+fn text.exchanged(ghost n: i64, k: text.Keys(n)) -> text.Keys(n) {
+  let keys(a, b, la, lb) = k;
+  text.Keys.keys(n, b, a)
+}
+
+// Puts `x` in its place among the keys of the first one from `lo` to `i`, which are in order.
+fn text.insert(ghost n: i64, k: text.Keys(n), x: text.Key, lo: i64, i: i64,
+  ghost l0: Eq(Bool, 0 <= lo, true), ghost li: Eq(Bool, lo <= i, true), ghost hi: Eq(Bool, i < n, true)) -> text.Keys(n) decreases i {
+  if lo < i && x.bytes < vec.at(text.Key, k.a, i - 1, auto, auto).bytes {
+    let y = vec.at(text.Key, k.a, i - 1, auto, auto);
+    text.insert(n, text.put(n, k, i, y), x, lo, i - 1)
+  } else { text.put(n, k, i, x) }
+}
+
+fn text.insert_all(ghost n: i64, k: text.Keys(n), lo: i64, i: i64, hi: i64,
+  ghost l0: Eq(Bool, 0 <= lo, true), ghost li: Eq(Bool, lo <= i, true), ghost hn: Eq(Bool, hi <= n, true)) -> text.Keys(n) decreases hi - i {
+  if i < hi {
+    let x = vec.at(text.Key, k.a, i, auto, auto);
+    text.insert_all(n, text.insert(n, k, x, lo, i), lo, i + 1, hi)
+  } else { k }
+}
+
+// Copies the keys from `i` to `hi` of the second one to the first one, from `to` on.
+fn text.copy_keys(ghost n: i64, k: text.Keys(n), i: i64, hi: i64, to: i64,
+  ghost l0: Eq(Bool, 0 <= i, true), ghost hn: Eq(Bool, hi <= n, true), ghost t0: Eq(Bool, 0 <= to, true),
+  ghost fit: Eq(Bool, hi - i <= n - to, true)) -> text.Keys(n) decreases hi - i {
+  if i < hi {
+    let x = vec.at(text.Key, k.b, i, auto, auto);
+    text.copy_keys(n, text.put(n, k, to, x), i + 1, hi, to + 1)
+  } else { k }
+}
+
+// Merges the keys of the second one from `i` to `mid` with those from `j` to `hi`, each in
+// order, into the first one. Of keys with the same bytes those from `i` on come first.
+fn text.merge(ghost n: i64, k: text.Keys(n), i: i64, mid: i64, j: i64, hi: i64,
+  ghost i0: Eq(Bool, 0 <= i, true), ghost im: Eq(Bool, i <= mid, true), ghost mj: Eq(Bool, mid <= j, true),
+  ghost jh: Eq(Bool, j <= hi, true), ghost hn: Eq(Bool, hi <= n, true)) -> text.Keys(n) decreases (mid - i) + (hi - j) {
+  let to = i + (j - mid);
+  if i < mid {
+    if j < hi {
+      let x = vec.at(text.Key, k.b, i, auto, auto);
+      let y = vec.at(text.Key, k.b, j, auto, auto);
+      let right = y.bytes < x.bytes;
+      let k = text.put(n, k, to, if right { y } else { x });
+      if right { text.merge(n, k, i, mid, j + 1, hi) } else { text.merge(n, k, i + 1, mid, j, hi) }
+    } else { text.copy_keys(n, k, i, mid, to) }
+  } else { text.copy_keys(n, k, j, hi, to) }
+}
+
+// Sorts the keys from `lo` to `hi`, which are the same in both vectors, in the first one. The
+// halves are sorted in the second one and merged into the first.
+fn text.sort_keys(ghost n: i64, k: text.Keys(n), lo: i64, hi: i64,
+  ghost l0: Eq(Bool, 0 <= lo, true), ghost lh: Eq(Bool, lo <= hi, true), ghost hn: Eq(Bool, hi <= n, true)) -> text.Keys(n) decreases hi - lo {
+  if hi - lo <= 8 { text.insert_all(n, k, lo, lo, hi) } else {
+    let mid = lo + i64.shr_u(hi - lo, 1);
+    let k = text.sort_keys(n, text.exchanged(n, k), lo, mid);
+    let k = text.exchanged(n, text.sort_keys(n, k, mid, hi));
+    text.merge(n, k, lo, mid, mid, hi)
   }
 }
 
-proc text.merge_all(runs: text.Runs, run: text.List) -> text.List {
-  loop (run: text.List = run, runs: text.Runs = runs) -> text.List {
-    match runs { nil => break(run), cons(rank, older, rest) => continue(text.merge(older, run), rest) }
+// The keys from `lo` to `hi`: their strings have the first `at` bytes in common.
+type text.Group(n: i64) {
+  group(lo: i64, hi: i64, at: i64,
+    ghost l0: Eq(Bool, 0 <= lo, true), ghost lh: Eq(Bool, lo <= hi, true), ghost hn: Eq(Bool, hi <= n, true))
+}
+
+// A key for each string, twice.
+proc text.keys_of(ref v: vec.Vec(Str)) -> text.Keys(vec.len(Str, v)) {
+  let n = vec.len(Str, v);
+  loop (
+    i: i64 = 0, a: vec.Vec(text.Key) = vec.with_capacity(text.Key, n), b: vec.Vec(text.Key) = vec.with_capacity(text.Key, n),
+    ghost i0: Eq(Bool, 0 <= i, true) = auto, ghost il: Eq(Bool, i <= n, true) = auto,
+    ghost la: Eq(i64, vec.len(text.Key, a), i) = text.no_keys(n), ghost lb: Eq(i64, vec.len(text.Key, b), i) = text.no_keys(n),
+  ) -> text.Keys(vec.len(Str, v)) {
+    if i < n {
+      let x = text.Key.key(text.leading(vec.at(Str, v, i), 0), i);
+      ghost let one = vec.len_push(text.Key, a, x);
+      ghost let other = vec.len_push(text.Key, b, x);
+      continue(i + 1, vec.push(text.Key, a, x), vec.push(text.Key, b, x), auto, auto, auto, auto)
+    } else { break(text.Keys.keys(n, a, b)) }
   }
 }
 
-proc text.add_run(run: text.List, runs: text.Runs) -> text.Runs {
-  loop (rank: i64 = 0, run: text.List = run, runs: text.Runs = runs) -> text.Runs {
-    let cons(other, older, rest) = runs else { nil => break(text.Runs.cons(rank, run, text.Runs.nil)) };
-    if other == rank { continue(rank + 1, text.merge(older, run), rest) } else {
-      break(text.Runs.cons(rank, run, text.Runs.cons(other, older, rest)))
-    }
+// Gives the keys from `i` to `hi`, whose order is that of the first vector, the bytes from `at` on.
+proc text.refill(ref v: vec.Vec(Str), ghost n: i64, k: text.Keys(n), i: i64, hi: i64, at: i64,
+  ghost l0: Eq(Bool, 0 <= i, true), ghost hn: Eq(Bool, hi <= n, true)) -> text.Keys(n) {
+  if i < hi {
+    let number = vec.at(text.Key, k.a, i, auto, auto).number;
+    let x = text.Key.key(if 0 <= number && number < vec.len(Str, v) { text.leading(vec.at(Str, v, number), at) } else { 0 }, number);
+    let k = text.exchanged(n, text.put(n, text.exchanged(n, text.put(n, k, i, x)), i, x));
+    text.refill(v, n, k, i + 1, hi, at)
+  } else { k }
+}
+
+// Whether the keys of the first one from `i` to `hi` are in order.
+fn text.in_order(ghost n: i64, ref k: text.Keys(n), i: i64, hi: i64,
+  ghost l0: Eq(Bool, 0 <= i, true), ghost ih: Eq(Bool, i <= hi, true), ghost hn: Eq(Bool, hi <= n, true)) -> Bool decreases hi - i {
+  if i < hi - 1 {
+    vec.at(text.Key, k.a, i, auto, auto).bytes <= vec.at(text.Key, k.a, i + 1, auto, auto).bytes && text.in_order(n, k, i + 1, hi)
+  } else { true }
+}
+
+// The end of the keys from `i` on, before `hi`, that have these bytes.
+fn text.same_until(ghost n: i64, ref k: text.Keys(n), bytes: i64, lo: i64, i: i64, hi: i64,
+  ghost l0: Eq(Bool, 0 <= lo, true), ghost li: Eq(Bool, lo < i, true), ghost ih: Eq(Bool, i <= hi, true), ghost hn: Eq(Bool, hi <= n, true)) -> i64 decreases hi - i {
+  if i < hi {
+    if vec.at(text.Key, k.a, i, auto, auto).bytes == bytes { text.same_until(n, k, bytes, lo, i + 1, hi) } else { i }
+  } else { hi }
+}
+
+// Adds to `more` the groups of keys from `i` to `hi` with the same bytes whose strings go on.
+proc text.groups(ghost n: i64, ref k: text.Keys(n), i: i64, hi: i64, at: i64, more: vec.Vec(text.Group(n)),
+  ghost l0: Eq(Bool, 0 <= i, true), ghost ih: Eq(Bool, i <= hi, true), ghost hn: Eq(Bool, hi <= n, true)) -> vec.Vec(text.Group(n)) {
+  if i < hi - 1 {
+    let bytes = vec.at(text.Key, k.a, i, auto, auto).bytes;
+    let end = text.same_until(n, k, bytes, i, i + 1, hi);
+    if i + 1 < end && end <= hi {
+      let more = if i64.and(bytes, 8) == 0 { more } else { vec.push(text.Group(n), more, text.Group.group(n, i, end, at)) };
+      text.groups(n, k, end, hi, at, more)
+    } else { text.groups(n, k, i + 1, hi, at, more) }
+  } else { more }
+}
+
+// Moves string `order[i].number` to place `i`, for every `i`: one cycle after the other. The
+// number of a place that is done is -1.
+proc text.arrange(v: vec.Vec(Str), order: vec.Vec(text.Key)) -> vec.Vec(Str) {
+  loop (start: i64 = 0, i: i64 = 0, v: vec.Vec(Str) = v, order: vec.Vec(text.Key) = order) -> vec.Vec(Str) {
+    if 0 <= i && i < vec.len(text.Key, order) {
+      let from = vec.at(text.Key, order, i).number;
+      let order = vec.set(text.Key, order, i, text.Key.key(0, -1));
+      if from != start && 0 <= from && from < vec.len(Str, v) && i < vec.len(Str, v) {
+        continue(start, from, vec.exchange(Str, v, i, from), order)
+      } else { continue(start + 1, start + 1, v, order) }
+    } else { vec.drop(text.Key, order); break(v) }
   }
 }
 
-// `l` in byte order; equal strings keep their order. Merge sort: runs of 1, 2, 4, ..
-// strings are merged, each level of `levels` holding one sorted run or none.
+proc text.to_vec(l: text.List) -> vec.Vec(Str) {
+  loop (l: text.List = l, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+    match l { nil => break(v), cons(x, rest) => continue(rest, vec.push(Str, v, x)) }
+  }
+}
+
+proc text.of_vec(v: vec.Vec(Str)) -> text.List {
+  loop (v: vec.Vec(Str) = v, l: text.List = text.List.nil) -> text.List {
+    if 0 < vec.len(Str, v) {
+      let taken(v, x) = vec.pop(Str, v);
+      continue(v, text.List.cons(x, l))
+    } else { vec.free(Str, v); break(l) }
+  }
+}
+
+// `l` in byte order; equal strings keep their order. A stable merge sort of keys, seven bytes
+// of each string at a time: strings are never compared, and only those that are the same so far are looked at again.
+// The time is O(n log n) for n strings, and for the bytes they have in common with others no more
+// than that for each seven of them.
 proc text.sort(l: text.List) -> text.List {
-  loop (l: text.List = l, levels: text.Runs = text.Runs.nil) -> text.List {
-    let cons(head, tail) = l else { nil => break(text.merge_all(levels, text.List.nil)) };
-    let one = text.List.cons(head, text.List.nil);
-    continue(tail, text.add_run(one, levels))
-  }
+  let v = text.to_vec(l);
+  let n = vec.len(Str, v);
+  let first = text.Group.group(n, 0, n, 0);
+  let k = loop (
+    k: text.Keys(n) = text.keys_of(v), g: text.Group(n) = first, more: vec.Vec(text.Group(n)) = vec.new(text.Group(n)),
+  ) -> text.Keys(n) {
+    let group(lo, hi, at, l0, lh, hn) = g;
+    let k = if text.in_order(n, k, lo, hi) { k } else { text.sort_keys(n, k, lo, hi) };
+    let more = text.groups(n, k, lo, hi, at + 7, more);
+    if 0 < vec.len(text.Group(n), more) {
+      let taken(more, g) = vec.pop(text.Group(n), more);
+      continue(text.refill(v, n, k, g.lo, g.hi, g.at, g.l0, g.hn), g, more)
+    } else { vec.free(text.Group(n), more); break(k) }
+  };
+  let keys(a, b, la, lb) = k;
+  vec.drop(text.Key, b);
+  text.of_vec(text.arrange(v, a))
 }

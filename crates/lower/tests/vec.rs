@@ -435,3 +435,47 @@ proc main() -> i64 {
     out += &format!("{}\n", model.len());
     assert_eq!(run(&src), (out, 0));
 }
+
+/// Vectors and strings that grow far beyond the small blocks, one after the other and in
+/// turns: alone at the end of the heap, where they can grow in place, with others behind
+/// them, and in branches that share the heap with other threads.
+#[test]
+fn what_grows_keeps_its_contents() {
+    let src = with_tools(
+        r#"
+proc fill(n: i64, seed: i64) -> i64 {
+  loop (i: i64 = 0, a: vec.Vec(i64) = vec.new(i64), b: vec.Vec(i64) = vec.new(i64), s: Str = "") -> i64 {
+    if i < n {
+      continue(i + 1, vec.push(i64, a, seed + i), if i < i64.shr_u(n, 1) { b } else { vec.push(i64, b, seed - i) }, Str.push(s, i64.and(i, 255)))
+    } else {
+      let wrong = loop (i: i64 = 0, wrong: i64 = 0) -> i64 {
+        if 0 <= i && i < vec.len(i64, a) with h {
+          let first = if vec.at(i64, a, i, auto, auto) == seed + i { 0 } else { 1 };
+          let third = if i < Str.len(s) with k { if Str.byte(s, i, auto, k) == i64.and(i, 255) { 0 } else { 1 } } else { 1 };
+          continue(i + 1, wrong + first + third)
+        } else { break(wrong) }
+      };
+      let wrong = loop (i: i64 = 0, wrong: i64 = wrong) -> i64 {
+        if 0 <= i && i < vec.len(i64, b) with h {
+          continue(i + 1, if vec.at(i64, b, i, auto, auto) == seed - i - i64.shr_u(n, 1) { wrong } else { wrong + 1 })
+        } else { break(wrong) }
+      };
+      let r = wrong * 1000000 + vec.len(i64, a) + vec.len(i64, b) + Str.len(s);
+      vec.drop(i64, a); vec.drop(i64, b); Str.drop(s);
+      break(r)
+    }
+  }
+}
+"#,
+    );
+    let alone = "proc main() -> i64 { io.print_i64(fill(5000, 7)); io.print_i64(fill(300, 1)); io.print_i64(fill(20000, 3)); 0 }";
+    assert_eq!(run(&format!("{src}{alone}")), ("12500\n750\n50000\n".to_string(), 0));
+    let threads = r#"
+proc main() -> i64 {
+  par let a = fill(5000, 7), b = fill(300, 1), c = fill(20000, 3);
+  io.print_i64(a); io.print_i64(b); io.print_i64(c);
+  0
+}
+"#;
+    assert_eq!(run(&format!("{src}{threads}")), ("12500\n750\n50000\n".to_string(), 0));
+}

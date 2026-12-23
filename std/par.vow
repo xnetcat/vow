@@ -317,7 +317,7 @@ proc par.sort_part(
 // The elements of `v` in order, if `le` is a total preorder (`sort.Preorder`). Elements that may
 // stand before each other can end up in any order, but in the same one in every run.
 // Unlike `sort.sorted` this proves nothing but the length of the result, and it takes memory
-// for as many elements again. It is faster than `sort.vec` also on one processor.
+// for as many elements again. On one processor `sort.vec` is faster.
 proc par.sort(ghost T: Own, v: vec.Vec(T), grain: i64, le: sort.Compare(T)) -> vec.Sized(T, vec.len(T, v)) {
   par.sort_part(T, v, grain, false, le)
 }

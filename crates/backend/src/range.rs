@@ -278,7 +278,7 @@ impl<'a> Walk<'a> {
         if c.test || c.cc.float() {
             return;
         }
-        if matches!(c.cc, Cc::G | Cc::Ge) {
+        if matches!(c.cc, Cc::G | Cc::Ge | Cc::UG | Cc::UGe) {
             c = Cond::cmp(c.cc.swap(), c.b, c.a);
         }
         let (a, b) = (self.at(c.a), self.at(c.b));
@@ -292,10 +292,28 @@ impl<'a> Walk<'a> {
             Cc::Ne => (but(a, b), but(b, a)),
             // At the ends of `i64` the condition cannot hold.
             Cc::L => (a.within(i64::MIN, b.hi.saturating_sub(1)), b.within(a.lo.saturating_add(1), i64::MAX)),
+            // Below a number that is not negative, without sign: not negative either.
+            Cc::UL if b.nonneg() => (a.within(0, b.hi - 1), b),
+            Cc::ULe if b.nonneg() => (a.within(0, b.hi), b),
+            Cc::UL | Cc::ULe => return,
             _ => (a.within(i64::MIN, b.hi), b.within(a.lo, i64::MAX)),
         };
         self.narrow(c.a, x);
         self.narrow(c.b, y);
+    }
+
+    /// Takes in the outcome of the branch on `c` at the end of block `b`, where `c` may
+    /// compare `x + k` instead of `x`.
+    fn branched(&mut self, b: B, c: Cond, holds: bool) {
+        self.assume(c, holds);
+        let sum = |i: &&Inst| matches!(i, Inst::Bin { op: BinOp::Add, dst, b: Op::I(_), .. } if Op::V(*dst) == c.a);
+        let f: &'a Fun = self.f;
+        if let Some(Inst::Bin { a: x, b: Op::I(k), .. }) = f.blocks[b as usize].insts.iter().rev().find(sum) {
+            let sum = self.at(c.a);
+            if let (Some(lo), Some(hi)) = (sum.lo.checked_sub(*k), sum.hi.checked_sub(*k)) {
+                self.narrow(*x, self.at(*x).within(lo, hi));
+            }
+        }
     }
 
     fn value(&mut self, i: &Inst) -> Range {
@@ -329,7 +347,7 @@ impl<'a> Walk<'a> {
             Term::Br { cond, t, f } => {
                 for (e, holds) in [(t, true), (f, false)] {
                     let mark = self.undo.len();
-                    self.assume(*cond, holds);
+                    self.branched(b, *cond, holds);
                     self.pass(e);
                     self.restore(mark);
                 }
@@ -347,7 +365,7 @@ impl<'a> Walk<'a> {
         if let [p] = self.cfg.preds[b as usize] {
             if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
                 if t.to != f.to {
-                    self.assume(*cond, t.to == b);
+                    self.branched(p, *cond, t.to == b);
                 }
             }
         }
@@ -438,7 +456,7 @@ mod tests {
         f.add_block(vec![], vec![], Term::Exit(Op::I(0)));
         let cfg = Cfg::new(&f);
         for (a, b) in ranges().flat_map(|a| ranges().map(move |b| (a, b))) {
-            for cc in [Cc::E, Cc::Ne, Cc::L, Cc::Ge, Cc::Le, Cc::G] {
+            for cc in [Cc::E, Cc::Ne, Cc::L, Cc::Ge, Cc::Le, Cc::G, Cc::UL, Cc::UGe, Cc::ULe, Cc::UG] {
                 for holds in [true, false] {
                     let mut w = Walk {
                         f: &f,

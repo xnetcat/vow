@@ -1,5 +1,5 @@
-//! Calls that pass only what is needed, for targets where more parameters and results than
-//! a few cost memory traffic at every call.
+//! Calls that pass only what is needed. Every parameter and result costs a move, and on some
+//! targets those beyond a few cost memory traffic at every call.
 //!
 //! The IR passes a data structure to a function that changes it and gets it back as a
 //! result, though it is the same address all the way. So:
