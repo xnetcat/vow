@@ -75,6 +75,7 @@ proc items(pattern: i64, n: i64) -> vec.Vec(Item) {{
 }}
 fn by_key(ref a: Item, ref b: Item) -> Bool {{ a.key <= b.key }}
 fn by_name(ref a: Item, ref b: Item) -> Bool {{ sort.str_le(a.name, b.name) }}
+fn by_last_digit(ref a: Item, ref b: Item) -> Bool {{ i64.and(a.key, 7) <= i64.and(b.key, 7) }}
 fn drop(i: Item) -> Unit {{ let item(key, name, at) = i; Str.drop(name) }}
 // One number for the keys in their order, and one for the pairs of key and place in any order.
 proc report(ref v: vec.Vec(Item)) -> Unit {{
@@ -85,6 +86,13 @@ proc one(pattern: i64, n: i64) -> Unit {{
   let v = sort.vec(Item, items(pattern, n), by_key);
   report(v);
   let v = sort.vec(Item, v, by_name);
+  report(v);
+  vec.free_all(Item, v, drop);
+  // Equal ones keep their order: that of `items` first, then that by the keys.
+  let v = sort.stable(Item, items(pattern, n), by_last_digit);
+  io.print_i64(vec.fold(Item, i64, v, 7, fn(h: i64, ref i: Item) => h * 31 + i.at));
+  let v = sort.stable(Item, v, by_name);
+  io.print_i64(vec.fold(Item, i64, v, 7, fn(h: i64, ref i: Item) => h * 31 + i.at));
   report(v);
   vec.free_all(Item, v, drop)
 }}
@@ -101,7 +109,8 @@ proc main() -> i64 {{
     for p in 0..PATTERNS {
         for n in LENGTHS {
             let mut all: Vec<(i64, i64)> = keys(p, n).into_iter().zip(0..).collect();
-            let mut report = |all: &[(i64, i64)]| {
+            let start = all.clone();
+            let report = |want: &mut String, all: &[(i64, i64)]| {
                 let order = all.iter().fold(7i64, |h, (k, _)| h.wrapping_mul(31).wrapping_add(*k));
                 let same = all.iter().fold(0i64, |h, (k, at)| {
                     h.wrapping_add((k + 1).wrapping_mul(at * at + 5)).wrapping_add(k.to_string().len() as i64)
@@ -109,12 +118,47 @@ proc main() -> i64 {{
                 want.push_str(&format!("{order}\n{same}\n"));
             };
             all.sort_by_key(|(k, _)| *k);
-            report(&all);
+            report(&mut want, &all);
             all.sort_by_key(|(k, _)| k.to_string());
-            report(&all);
+            report(&mut want, &all);
+            let places = |all: &[(i64, i64)]| all.iter().fold(7i64, |h, (_, at)| h.wrapping_mul(31).wrapping_add(*at));
+            let mut all = start;
+            all.sort_by_key(|(k, _)| k & 7);
+            want += &format!("{}\n", places(&all));
+            all.sort_by_key(|(k, _)| k.to_string());
+            want += &format!("{}\n", places(&all));
+            report(&mut want, &all);
         }
     }
     assert_eq!(run_all_files(&[VEC, SORT, &src]), (want, 0));
+}
+
+/// No order of the elements makes the stable sort much slower: the interpreter counts.
+#[test]
+fn stable_for_any_input() {
+    let calls: Vec<u64> = (0..PATTERNS)
+        .map(|p| {
+            let src = format!(
+                "{VALUE}
+proc main() -> i64 {{
+  let v = loop (i: i64 = 0, x: i64 = 3, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {{
+    if i < 6000 {{ let x = next(x); continue(i + 1, x, vec.push(i64, v, value({p}, i, 6000, i64.shr_u(x, 20)))) }} else {{ break(v) }}
+  }};
+  vec.drop(i64, sort.stable(i64, v, fn(a: i64, b: i64) => i64.shr_s(a, 2) <= i64.shr_s(b, 2)));
+  0
+}}
+"
+            );
+            let env = check_files(&[VEC, SORT, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
+            let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("{d:#?}"));
+            let mut it = Interpreter::new(&p).expect("valid program");
+            it.set_fuel(1 << 40);
+            it.run_main().expect("interpreter run");
+            (1u64 << 40) - it.fuel()
+        })
+        .collect();
+    println!("{calls:?}");
+    assert!(calls.iter().all(|n| *n < 2 * calls[0]), "{calls:?}");
 }
 
 /// What is no order ends as well, with the same elements: answers that depend on the pair,
@@ -128,7 +172,7 @@ proc go(n: i64, le: (ref a: Str, ref b: Str) -> Bool) -> Unit {
   let v = loop (i: i64 = 0, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
     if i < n { continue(i + 1, vec.push(Str, v, Str.from_i64(i * i * i))) } else { break(v) }
   };
-  let v = sort.vec(Str, v, le);
+  let v = sort.stable(Str, sort.vec(Str, v, le), le);
   io.print_i64(vec.fold(Str, i64, v, 0, fn(a: i64, ref s: Str) => a + Str.len(s) * Str.len(s) + first(s)));
   vec.free_all(Str, v, Str.drop)
 }

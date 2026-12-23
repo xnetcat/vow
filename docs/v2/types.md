@@ -549,7 +549,10 @@ program like running out of memory.
 quicksort that turns into a heapsort when it makes no progress: O(n log n) comparisons whatever
 the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `x` may stand before
 `y`, and borrows both. The order of elements that may stand before each other is not specified (the
-sort is not *stable*).
+sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates nothing either and takes
+several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
+have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
+gives the same proofs as `sort.sorted`; that equal elements keep their order is tested, not proved.
 
 `sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
 `sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
