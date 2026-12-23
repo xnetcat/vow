@@ -17,7 +17,7 @@ import threading
 BENCH = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH)
 APPS_DIR = os.path.join(BENCH, "apps")
-APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path"]
+APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path", "maps", "sorting"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
          "python"]
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
@@ -39,8 +39,8 @@ FLAGS = {
     "vow-wasm": "vow build --target wasm --no-cache; node run_wasm.mjs",
     "c-O2": "clang -O2",
     "c-O3": "clang -O3",
-    "c-tuned": "clang -O3, NAME.tuned.c",
-    "c-native": "clang -O3 -march=native, NAME.tuned.c",
+    "c-tuned": "clang -O3, NAME.tuned.c (NAME.c where there is none)",
+    "c-native": "clang -O3 -march=native, NAME.tuned.c (NAME.c where there is none)",
     "gcc-O2": "gcc -O2",
     "rust": "rustc --edition 2021 -C opt-level=3",
     "rust-tuned": "rustc --edition 2021 -C opt-level=3, NAME.tuned.rs (NAME.rs where there is none)",
@@ -80,7 +80,8 @@ def source(app, ext):
 
 def untuned(app, lang):
     """Whether the column of tuned ports has only the plain port of this app to show."""
-    return lang == "rust-tuned" and not os.path.exists(source(app, "tuned.rs"))
+    tuned = {"rust-tuned": "tuned.rs", "c-tuned": "tuned.c", "c-native": "tuned.c"}
+    return lang in tuned and not os.path.exists(source(app, tuned[lang]))
 
 
 def timed(command, cwd):
@@ -128,7 +129,7 @@ def build(app, lang, out):
         run = [binary]
     elif lang in ("c-tuned", "c-native"):
         command = ["clang", "-O3"] + (["-march=native"] if lang == "c-native" else [])
-        command += [source(app, "tuned.c"), "-o", binary]
+        command += [source(app, "c" if untuned(app, lang) else "tuned.c"), "-o", binary]
         run = [binary]
     elif lang in ("rust", "rust-tuned"):
         file = source(app, "rs" if lang == "rust" or untuned(app, lang) else "tuned.rs")
@@ -279,9 +280,10 @@ def report(results, apps, langs):
     table("size of the built file, KiB (stripped where it is native code)", apps, langs,
           lambda a, l: (lambda v: "-" if v is None else f"{v / 1024:.1f}")(get(a, l, "stripped_bytes") or get(a, l, "binary_bytes")))
     table("compile CPU seconds (Vow: proofs checked, no cache)", apps, langs, plain("compile_cpu_s", lambda v: f"{v:.2f}"))
-    plain_ports = [a for a in apps if "rust-tuned" in langs and untuned(a, "rust-tuned")]
-    if plain_ports:
-        print(f"\nrust-tuned is the plain port, for want of a tuned one: {', '.join(plain_ports)}")
+    for lang in ("c-tuned", "c-native", "rust-tuned"):
+        plain_ports = [a for a in apps if lang in langs and untuned(a, lang)]
+        if plain_ports:
+            print(f"\n{lang} is the plain port, for want of a tuned one: {', '.join(plain_ports)}")
     reduced = [f"{a}: {why}" for a, (_, why) in PYTHON_REDUCED.items() if a in apps and "python" in langs]
     if reduced:
         print("\n* Python at a reduced size, not comparable: " + "; ".join(reduced))

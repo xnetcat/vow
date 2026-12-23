@@ -57,6 +57,28 @@ The runtimes of C#, Bun, Deno and Node are included, with their start and JIT co
 Python takes 10 to 67 times Vow's cycles in the six programs it runs at full size, and is
 left out of the table because the other four run at a smaller size.
 
+## Maps and sorting
+
+Two programs that spend their time in the standard library (`results/library.json`, the
+minimum of 5 runs, relative to clang -O2). They are not part of the means above, because every
+language runs an algorithm of its own.
+
+| App | Vow | gcc -O2 | Rust | C# | Bun | Deno | Node | Vow as Wasm | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| maps | 1.60 | 0.88 | 1.83 | 1.75 | 2.94 | 5.35 | 5.56 | 4.73 | 10.48 |
+| sorting | 1.29 | 0.96 | 0.53 | 1.49 | 5.12 | 3.99 | 3.81 | 2.27 | 10.00 |
+
+- `maps` updates, looks up and removes numbers in a map of up to 250,000 keys. Vow's map keeps
+  the keys and the values in two vectors in the order in which they came, next to the index, so
+  it touches more memory for each operation than the C port, whose table holds the entries
+  themselves. Rust's `HashMap` hashes with SipHash, which resists keys chosen by an attacker;
+  Vow's fixed hash and the one of the C port do not.
+- `sorting` sorts 300,000 records by a number and then by a string. Vow's sort is a heapsort:
+  `n log n` in the worst case, in place, proved to give the same elements in order, but not as fast
+  as Rust's `sort_unstable_by`, which takes less than half of its cycles, or glibc's merge sort.
+- The Vow programs are 17 and 10 KiB and need the least memory of all, 12 and 18 MiB. Building one,
+  with the library's proofs checked again, takes 0.2 and 0.6 CPU seconds.
+
 ## Compile time, size and memory
 
 | | Vow | clang | Rust | C# | Node |

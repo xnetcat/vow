@@ -1,0 +1,67 @@
+// Sorts 300,000 records by two keys: the score, highest first, and then the name.
+import "std/sort.vow";
+
+type Person : Own { person(name: Str, score: i64) }
+
+type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+
+fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
+  Seed.mk(i64.rem((x * 1366) + 150889, 714025, auto), auto, auto)
+}
+
+// A consonant-like letter b..u and one of a..e, for 0 <= k < 100.
+fn syllable(s: Str, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 100, true)) -> Str {
+  Str.push(Str.push(s, 98 + i64.div(k, 5, auto), auto, auto), 97 + i64.rem(k, 5, auto), auto, auto)
+}
+
+fn name(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
+  let rest = i64.div(x, 100, auto);
+  syllable(syllable(syllable("", i64.rem(x, 100, auto), auto, auto), i64.rem(rest, 100, auto), auto, auto),
+    i64.div(rest, 100, auto), auto, auto)
+}
+
+proc people(n: i64) -> vec.Vec(Person) {
+  loop (i: i64 = 0, x: i64 = 5, ghost lo: Eq(Bool, 0 <= x, true) = auto, ghost hi: Eq(Bool, x < 714025, true) = auto,
+        v: vec.Vec(Person) = vec.new(Person)) -> vec.Vec(Person) {
+    if i < n {
+      match next(x, lo, hi) {
+        mk(y, ylo, yhi) => match next(y, ylo, yhi) {
+          mk(z, zlo, zhi) =>
+            continue(i + 1, z, zlo, zhi, vec.push(Person, v, Person.person(name(y, ylo, yhi), i64.rem(z, 1000, auto)))),
+        },
+      }
+    } else {
+      break(v)
+    }
+  }
+}
+
+fn before(ref a: Person, ref b: Person) -> Bool {
+  if a.score == b.score { sort.str_le(a.name, b.name) } else { b.score < a.score }
+}
+
+fn mix(h: i64, x: i64) -> i64 { i64.and((h * 31) + x, 2147483647) }
+
+fn hash_name(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
+  if i < Str.len(s) with hi { hash_name(s, i + 1, mix(h, Str.byte(s, i, lo, hi)), auto) } else { h }
+}
+
+proc print(ref p: Person) -> Unit {
+  let s = std.push_newline(std.push_i64(Str.push(Str.clone(p.name), 32, auto, auto), p.score));
+  io.print_str(s);
+  Str.drop(s)
+}
+
+proc main() -> i64 {
+  let v = sort.vec(Person, people(300000), before);
+  let n = vec.len(Person, v);
+  if 0 < n with some {
+    print(vec.at(Person, v, 0, auto, some));
+    print(vec.at(Person, v, n - 1, auto, auto))
+  } else { Unit.unit };
+  let s = std.push_newline(std.push_i64("", vec.fold(Person, i64, v, 0, fn(h: i64, ref p: Person) => hash_name(p.name, 0, mix(h, p.score), auto))));
+  io.print_str(s);
+  Str.drop(s);
+  vec.free_all(Person, v, fn(p: Person) => match p { person(name, score) => Str.drop(name) });
+  0
+}

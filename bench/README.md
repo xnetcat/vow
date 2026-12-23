@@ -1,8 +1,9 @@
 # Benchmarks
 
-Ten programs, each written in Vow, C, Rust, C#, JavaScript and Python
-(`apps/NAME/NAME.*`), and once more in C and Rust as an expert would tune them
-(`apps/NAME/NAME.tuned.*`). `run.py` builds them, checks that every language prints the same
+Twelve programs, each written in Vow, C, Rust, C#, JavaScript and Python
+(`apps/NAME/NAME.*`), and ten of them once more in C and Rust as an expert would tune them
+(`apps/NAME/NAME.tuned.*`). The other two, `maps` and `sorting`, measure the standard
+libraries. `run.py` builds them, checks that every language prints the same
 bytes, and measures them.
 
 ## Running
@@ -22,16 +23,17 @@ python3 bench/run.py --json new.json      # where to write the results
 The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). Programs are built under
 `target/bench` (`--out`), and the results are written there as `results.json` unless
 `--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
-compiler), `results/current.json` (every language) and `results/vow-c-rust.json` (Vow, clang
-and Rust, 15 runs); [`RESULTS.md`](RESULTS.md) explains them.
+compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
+and Rust, 15 runs) and `results/library.json` (`maps` and `sorting`);
+[`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
 fails a program that leaves a heap block live), `c-O2`, `c-O3` (clang), `gcc-O2`, `rust`,
 `cs` (.NET, JIT), `node`, `bun`, `deno`, `python`; and the tuned ports, which are not in the
 quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native`) and
-`rust-tuned` (where there is no `NAME.tuned.rs`, because no change helped, it is the plain
-port, and the output says so).
+`rust-tuned`. Where there is no tuned port, because no change helped or because the program
+measures a library, it is the plain port, and the output says so.
 
 ## What is measured
 
@@ -51,6 +53,10 @@ hardly do. Compare results from one run, or repeat the baseline on the same mach
 
 - The same algorithm, the same data structure shapes, the same input generator and the
   same sizes in every language. Inputs are generated inside the program.
+- `maps` and `sorting` are the exception: each language uses the hash map and the sort of its
+  own standard library, so the algorithms differ. C has a sort (`qsort`) but no hash map;
+  its port has one with open addressing, written for it. Vow's sort is a heapsort that is
+  proved correct, the others are hybrids of quicksort or merge sort.
 - Each port is written as a competent programmer of that language would write it for
   speed: bytes and flags are bytes in every language that has them. A port is never
   weakened to make Vow look better.
