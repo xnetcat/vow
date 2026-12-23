@@ -11,11 +11,11 @@
  *     imports: {                                               // every import of the program, see below
  *       "page.row": { params: ["i64", "str"], result: "unit", fn: (step, text) => {} },
  *     },
- *     exports: {                                               // the `export`s you want to call
- *       render: { params: ["i64", "i64"], result: "i64" },
+ *     exports: {                                               // only for exports with numbers beyond
+ *       hash: { params: ["str"], result: "big" },              // 2**53: how to pass and get each value
  *     },
  *   });
- *   app.exports.render(110, 64);   // wrapped export
+ *   app.exports.render(110, 64);   // every `export` of the program, by its name
  *   app.live();                    // { blocks, bytes } still allocated; both 0 when nothing leaked
  *   app.memory;                    // the exported WebAssembly.Memory, or null if the program has none
  *
@@ -40,24 +40,42 @@
  *   "big"  an i64 as a BigInt, always, with no range limit.
  *   "f64"  an f64: a JS number, every one of them. A BigInt is refused.
  *   "bool" true or false. Wasm sees 1 or 0; any non-zero value from the program counts as true.
- *   "str"  imports only, as a parameter: a `ref Str`, which the program passes as an address and a
- *          byte count, arrives as one JS string (UTF-8 decoded, copied, so it is yours to keep).
+ *   "str"  a `Str` or `ref Str`: one JS string (UTF-8 decoded, copied, so it is yours to keep). An import
+ *          cannot return one.
  *   "unit" result only: nothing.
- * An import's `fn` must be a function. Exports take only "i64", "big", "f64" and "bool" parameters.
- * An f64 of the program must be declared "f64" and nothing else may be: a value of the wrong kind
- * throws a TypeError.
+ *   "bytes" as "str", but as a Uint8Array of its own, for text that need not be UTF-8.
+ *   "view" imports only, as a parameter: a Uint8Array on the program's memory itself, without a copy.
+ *          Use it before `fn` returns and before anything else calls the program; keep nothing of it.
+ * An import's `fn` must be a function. An f64 of the program must be declared "f64" and nothing else
+ * may be: a value of the wrong kind throws a TypeError.
+ *
+ * Exports. The module describes its exports, so none has to be declared: an i64 is an "i64", a `Str`
+ * a "str" (a string or a Uint8Array when you pass one), and so on. `exports` changes that for the ones it
+ * names: "big" for "i64", "bytes" for "str". There, a handle is a "handle".
+ *
+ * Handles. An export may return a linear value, such as the state of an application, and take one.
+ * Here it is a VowHandle: an object that says nothing about the value but its type (`handle.type`). The
+ * program owns such a value exactly once, and so do you: an export that takes it as `s: State` uses it up
+ * (`handle.used` is then true), and passing it again is an error, thrown before the program runs. An
+ * export that takes it as `ref s: State` only borrows it. A handle of another type or of another program is
+ * refused in the same way, and so is one that is borrowed at that moment by a call that is still running. To
+ * free a value, call an export of the program that does. The proofs of the program hold for the
+ * handles made here; code that calls `app.instance.exports` with numbers of its own, or writes to
+ * `app.memory`, is outside what they cover.
  *
  * Loading fails with a LinkError-style Error, before the program runs, when: the module imports
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
  * fits two imports; a declared export is missing or takes a different number of parameters; a type
  * name is unknown. The program's
  * `abort(code)` throws a VowAbort (an Error with `.code`, a number). After an abort or any exception
- * thrown from inside an import, the instance has stopped midway and may have leaked memory: discard it.
+ * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
+ * of an export throws, and there is nothing to do but to load the program again.
  */
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const BUILTIN = new Set(["print_i64", "print_bytes", "abort", "sys"]);
-const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64"]);
+const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64", "bytes", "view", "handle"]);
+const TEXT = new Set(["str", "bytes", "view"]);
 
 export class VowAbort extends Error {
   constructor(code) {
@@ -65,6 +83,25 @@ export class VowAbort extends Error {
     this.name = "VowAbort";
     this.code = code;
   }
+}
+
+// The insides of a handle, for this file only: { address, type, app, borrowed }.
+let inside;
+/** A linear value of a program: see "Handles" above. */
+export class VowHandle {
+  #value;
+  constructor(value) {
+    if (!making) throw new TypeError("only a program makes a VowHandle");
+    this.#value = value;
+  }
+  get type() { return this.#value.name; }
+  get used() { return this.#value.address === null; }
+  static { inside = (h) => (typeof h === "object" && h !== null && #value in h ? h.#value : undefined); }
+}
+let making = false;
+function handle(value) {
+  making = true;
+  try { return new VowHandle(value); } finally { making = false; }
 }
 
 const fail = (msg) => { throw new Error(`vow.js: ${msg}`); };
@@ -109,8 +146,9 @@ function checkSig(where, sig, isExport) {
   const result = sig.result ?? "unit";
   for (const t of [...sig.params, result]) if (!TYPES.has(t)) fail(`${where}: unknown type "${t}"`);
   if (sig.params.includes("unit")) fail(`${where}: "unit" is only allowed as a result`);
-  if (result === "str") fail(`${where}: "str" is only allowed as a parameter of an import`);
-  if (isExport && sig.params.includes("str")) fail(`${where}: an export cannot take "str"`);
+  if (!isExport && [...sig.params, result].includes("handle")) fail(`${where}: "handle" is only for exports`);
+  if (!isExport && TEXT.has(result)) fail(`${where}: an import cannot return "${result}"`);
+  if (isExport && [...sig.params, result].includes("view")) fail(`${where}: "view" is only for parameters of an import`);
   if ((!isExport && typeof sig.fn !== "function")) fail(`${where}: needs a function \`fn\``);
   return result;
 }
@@ -153,6 +191,114 @@ function link(wanted, declared) {
     if (!linked.has(k)) fail(`the module imports "${module}.${name}" but no import with that name was declared (module, name: ${k})`);
   }
   return linked;
+}
+
+// ----- Exports -----
+
+// What the module says about its exports: { types: [name], exports: Map(name -> { params, result }) }, where a
+// handle is "own:N" or "ref:N" with the number N of its type.
+function described(module) {
+  const [section] = WebAssembly.Module.customSections(module, "vow");
+  if (!section) return { types: [], exports: new Map() };
+  const { types, exports } = JSON.parse(new TextDecoder().decode(section));
+  return { types, exports: new Map(exports.map(([name, params, result]) => [name, { params, result }])) };
+}
+
+// The way to pass one value of type `is` (from the module), given what the caller declared for it.
+function chosen(where, is, wants) {
+  if (wants === undefined || wants === is) return is;
+  if (wants === "handle" && is?.includes(":")) return is;
+  if (wants === "handle") fail(`${where} is ${is === undefined ? "not described by the module" : `"${is}"`}: it is no handle`);
+  if (is === undefined) return wants; // a module without a description: the call itself fails if it is wrong
+  const kind = (t) => (TEXT.has(t) ? "str" : t === "f64" ? "f64" : "i64");
+  if (is.includes(":") || (kind(wants) !== kind(is) && wants !== "unit")) {
+    fail(`${where} is ${is.includes(":") ? "a handle" : `"${is}"`} in the program: it cannot be "${wants}"`);
+  }
+  return wants;
+}
+
+/**
+ * Wraps the exports: `ours` is what the module says, `wanted` what the caller declared. `app` stands for
+ * this instance in its handles.
+ */
+function wrapExports({ instance, view, ours, wanted, decoder }) {
+  const app = {};
+  const encoder = new TextEncoder();
+  const wrapped = {};
+  let stopped = null; // what ended a call before its time
+
+  const taken = (name, value, kind) => {
+    const [mode, type] = kind.split(":");
+    const h = inside(value);
+    const want = ours.types[type];
+    if (!h) throw new TypeError(`${name}: expected a handle of type ${want}, got ${typeof value === "object" ? "an object" : `${typeof value} ${String(value)}`}`);
+    if (h.app !== app) throw new TypeError(`${name}: the handle belongs to another program`);
+    if (h.type !== Number(type)) throw new TypeError(`${name}: expected a handle of type ${want}, got one of type ${h.name}`);
+    if (h.address === null) throw new Error(`${name}: this ${want} was used before; the program gave a new handle for what became of it`);
+    if (mode === "own" && h.borrowed > 0) throw new Error(`${name}: this ${want} is borrowed by a call that is still running`);
+    return h;
+  };
+  // A string of the program holding `bytes`; the callee owns it.
+  const given = (bytes) => {
+    const s = instance.exports["vow.str_new"](BigInt(bytes.length));
+    new Uint8Array(view(), Number(s) + 16, bytes.length).set(bytes);
+    return s;
+  };
+  const received = (s, kind) => {
+    const at = Number(s);
+    const bytes = new Uint8Array(view(), at + 16, Number(new DataView(view()).getBigInt64(at, true)));
+    const value = kind === "bytes" ? bytes.slice() : decoder.decode(bytes);
+    instance.exports["vow.str_drop"](s);
+    return value;
+  };
+
+  for (const name of new Set([...ours.exports.keys(), ...Object.keys(wanted)])) {
+    const where = `export "${name}"`;
+    const f = instance.exports[name];
+    if (typeof f !== "function" || name === "memory") fail(`the module has no exported function "${name}"`);
+    const is = ours.exports.get(name) ?? {};
+    const sig = Object.hasOwn(wanted, name) ? wanted[name] : is;
+    if (sig !== is) checkSig(where, sig, true);
+    if (f.length !== sig.params.length) fail(`export "${name}" takes ${f.length} parameters, declared ${sig.params.length}`);
+    const params = sig.params.map((t, i) => chosen(`${where}: parameter ${i + 1}`, is.params?.[i], t));
+    const result = chosen(`${where}: the result`, is.result, sig.result ?? (sig === is ? undefined : "unit"));
+    const resultType = result.startsWith("own:") ? Number(result.slice(4)) : -1;
+
+    wrapped[name] = (...args) => {
+      if (args.length !== params.length) throw new TypeError(`${name} takes ${params.length} arguments, got ${args.length}`);
+      if (stopped) throw new Error(`${name}: the program has stopped and cannot be called again`, { cause: stopped.error });
+      // First everything that can be refused, so that a refused call changes nothing.
+      let held = null;
+      let own = false;
+      const values = args.map((a, i) => {
+        const t = params[i];
+        if (t.includes(":")) {
+          held = taken(name, a, t);
+          own = t.startsWith("own");
+          return BigInt(held.address);
+        }
+        if (!TEXT.has(t)) return toWasm[t](a);
+        if (a instanceof Uint8Array) return a;
+        if (typeof a !== "string") throw new TypeError(`${name}: expected a string or a Uint8Array, got ${typeof a}`);
+        return encoder.encode(a);
+      });
+      let r;
+      if (held) own ? (held.address = null) : held.borrowed++;
+      try {
+        r = f(...values.map((v) => (v instanceof Uint8Array ? given(v) : v)));
+        if (TEXT.has(result)) r = received(r, result);
+      } catch (error) {
+        stopped = { error };
+        throw error;
+      } finally {
+        if (held && !own) held.borrowed--;
+      }
+      if (TEXT.has(result)) return r;
+      if (resultType >= 0) return handle({ address: r, type: resultType, name: ours.types[resultType], app, borrowed: 0 });
+      return fromWasm[result](r);
+    };
+  }
+  return wrapped;
 }
 
 // ----- The outside world -----
@@ -428,9 +574,8 @@ export async function loadVow(source, options = {}) {
     if (!mem) fail("the program has no memory");
     return mem.buffer;
   };
-  const decoder = new TextDecoder("utf-8");
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // a text keeps all of its bytes
   const streaming = new TextDecoder("utf-8");
-  const read = (addr, len) => decoder.decode(new Uint8Array(view(), Number(addr), Number(len)));
 
   // What the program writes to stream 1 is text for `stdout`, unless `output` takes the bytes; to
   // stream 2, the process's standard error or the console.
@@ -456,7 +601,11 @@ export async function loadVow(source, options = {}) {
       const args = [];
       let at = 0;
       for (const t of sig.params) {
-        if (t === "str") { args.push(read(raw[at], raw[at + 1])); at += 2; }
+        if (TEXT.has(t)) {
+          const bytes = new Uint8Array(view(), Number(raw[at]), Number(raw[at + 1]));
+          args.push(t === "str" ? decoder.decode(bytes) : t === "bytes" ? bytes.slice() : bytes);
+          at += 2;
+        }
         else args.push(fromWasm[t](raw[at++]));
       }
       return toWasm[result](sig.fn(...args));
@@ -466,17 +615,7 @@ export async function loadVow(source, options = {}) {
   instance = await WebAssembly.instantiate(module, env);
   const memory = instance.exports.memory ?? null;
 
-  const wrapped = {};
-  for (const [name, sig] of Object.entries(exportSigs)) {
-    const result = checkSig(`export "${name}"`, sig, true);
-    const f = instance.exports[name];
-    if (typeof f !== "function" || name === "memory") fail(`the module has no exported function "${name}"`);
-    if (f.length !== sig.params.length) fail(`export "${name}" takes ${f.length} parameters, declared ${sig.params.length}`);
-    wrapped[name] = (...args) => {
-      if (args.length !== sig.params.length) throw new TypeError(`${name} takes ${sig.params.length} arguments, got ${args.length}`);
-      return fromWasm[result](f(...args.map((a, i) => toWasm[sig.params[i]](a))));
-    };
-  }
+  const wrapped = wrapExports({ instance, view, ours: described(module), wanted: exportSigs, decoder });
 
   return {
     instance,

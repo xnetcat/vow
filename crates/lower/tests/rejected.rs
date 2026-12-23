@@ -27,9 +27,7 @@ fn extern_signatures_outside_the_host_interface() {
 #[test]
 fn export_signatures_outside_the_host_interface() {
     for decl in [
-        "export proc bad(ref s: Str) -> Unit { Unit.unit }",
         "export fn bad(u: Unit) -> i64 { 0 }",
-        r#"export proc bad() -> Str { "x" }"#,
         "export fn bad(ghost n: i64) -> i64 { 0 }",
         "export fn memory() -> i64 { 0 }",
         "export fn bad(x: i64) -> Eq(i64, x, x) { refl(i64, x) }",
@@ -98,7 +96,7 @@ extern proc one(a: i64) -> Unit = "m" "same";
 extern proc two(a: Bool) -> Unit = "m" "same";
 export fn memory() -> i64 { 0 }
 export fn proof(x: i64) -> Eq(i64, x, x) { refl(i64, x) }
-export proc text(s: Str) -> Unit { Str.drop(s) }
+export proc hook(f: (x: i64) -> i64) -> i64 { f(1) }
 export fn fine(x: i64, b: Bool) -> Bool { b }
 extern proc good(ref s: Str) -> Bool = "m" "good";
 "#;

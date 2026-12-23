@@ -9,6 +9,7 @@ pub mod json;
 pub mod load;
 pub mod pkg;
 pub mod render;
+pub mod web;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -426,7 +427,11 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
     };
     let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
-    emit(checked, &program, target, options)
+    let mut bytes = emit(checked, &program, target, options)?;
+    if target == Target::Wasm {
+        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+    }
+    Ok(bytes)
 }
 
 /// Builds the linux-x86_64 executable that runs the test `name` of a checked program

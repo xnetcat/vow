@@ -33,7 +33,7 @@ fn build_wasm(source: &Path, dir: &Path, name: &str) -> PathBuf {
 fn node(dir: &Path, name: &str, body: &str) {
     let loader = root().join("web/vow.js");
     let script = format!(
-        "import {{ loadVow, VowAbort }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
+        "import {{ loadVow, VowAbort, VowHandle }} from {loader:?};\nimport assert from \"node:assert/strict\";\n\
          import {{ readFileSync }} from \"node:fs\";\n{body}\n"
     );
     let path = dir.join(format!("{name}.mjs"));
@@ -246,10 +246,9 @@ assert.equal(app.exports.whole(NaN), 0);
 // Only numbers are floats.
 for (const bad of [1n, "1", undefined, null, {{}}]) assert.throws(() => app.exports.half(bad), TypeError);
 // The wrong kind in a declaration is an error, never a rounded value.
-const wrong = await load(scale, {{ half: {{ params: ["i64"], result: "f64" }}, whole: {{ params: ["f64"], result: "f64" }}, nan: {{ params: [], result: "i64" }} }});
-assert.throws(() => wrong.exports.half(4), TypeError);
-assert.throws(() => wrong.exports.whole(4), TypeError);
-assert.throws(() => wrong.exports.nan(), TypeError);
+for (const wrong of [{{ half: {{ params: ["i64"], result: "f64" }} }}, {{ whole: {{ params: ["f64"], result: "f64" }} }}, {{ nan: {{ params: [], result: "i64" }} }}]) {{
+  await assert.rejects(load(scale, wrong), /in the program: it cannot be/);
+}}
 for (const params of [["i64", "i64"], ["big", "i64"], ["bool", "i64"], ["f64", "f64"]]) {{
   const app = await load({{ ...scale, params }}, {{ scaled: {{ params: ["f64", "i64"], result: "f64" }} }});
   assert.throws(() => app.exports.scaled(1, 1), TypeError);
@@ -288,7 +287,11 @@ await rejects({{ imports: {{ ...good, "host.say": {{ params: ["i64", "nope", "bo
 await rejects({{ imports: {{ ...good, "host.say": {{ params: ["i64", "str", "bool"] }} }} }}, /needs a function/);
 await rejects({{ imports: good, exports: {{ missing: {{ params: [] }} }} }}, /no exported function "missing"/);
 await rejects({{ imports: good, exports: {{ square: {{ params: ["i64", "i64"], result: "i64" }} }} }}, /takes 1 parameters, declared 2/);
-await rejects({{ imports: good, exports: {{ square: {{ params: ["str"], result: "i64" }} }} }}, /cannot take "str"/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["str"], result: "i64" }} }} }}, /"square": parameter 1 is "i64" in the program: it cannot be "str"/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["f64"], result: "i64" }} }} }}, /parameter 1 is "i64" in the program: it cannot be "f64"/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["i64"], result: "f64" }} }} }}, /the result is "i64" in the program/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["handle"], result: "i64" }} }} }}, /is no handle/);
+await rejects({{ imports: good, exports: {{ square: {{ params: ["i64"], result: "view" }} }} }}, /only for parameters of an import/);
 await rejects({{ imports: good, exports: {{ memory: {{ params: [] }} }} }}, /no exported function "memory"/);
 await assert.rejects(loadVow(new Uint8Array([1, 2, 3]), {{ imports: good }}), WebAssembly.CompileError);
 await assert.rejects(loadVow(new Response("nope", {{ status: 404 }}), {{ imports: good }}), /HTTP 404/);
@@ -296,6 +299,149 @@ await assert.rejects(loadVow(new Response("nope", {{ status: 404 }}), {{ imports
 // A Promise of a Response is accepted.
 const app = await loadVow(Promise.resolve(new Response(bytes)), {{ imports: good }});
 assert.deepEqual(app.live(), {{ blocks: 0, bytes: 0 }});
+"##
+        ),
+    );
+}
+
+/// An application's state as a handle, and strings in both directions.
+const HANDLES: &str = r#"
+import "std/vec.vow";
+
+type Item : Own { item(name: Str, n: i64) }
+type State : Own { state(items: vec.Vec(Item), last: Str), empty }
+type Other : Own { other(x: i64) }
+extern proc page.visit(n: i64, ref raw: Str) -> Unit = "page" "visit";
+
+fn drop_item(i: Item) -> Unit { match i { item(name, n) => Str.drop(name) } }
+export fn start() -> State { State.empty }
+export fn add(s: State, name: Str, n: i64) -> State {
+  match s {
+    empty => State.state(vec.push(Item, vec.new(Item), Item.item(Str.clone(name), n)), name),
+    state(items, last) => { let u = Str.drop(last); State.state(vec.push(Item, items, Item.item(Str.clone(name), n)), name) },
+  }
+}
+export fn len(ref s: State) -> i64 { match s { empty => 0, state(items, last) => vec.len(Item, items) } }
+export fn last(ref s: State) -> Str { match s { empty => "", state(items, last) => Str.clone(last) } }
+export proc visit(ref s: State) -> Unit { let t = last(s); page.visit(len(s), t); Str.drop(t) }
+export proc visit_owned(s: State) -> State { visit(s); s }
+export fn free(s: State) -> Unit {
+  match s { empty => Unit.unit, state(items, last) => { let u = Str.drop(last); vec.free_all(Item, items, drop_item) } }
+}
+export fn other(x: i64) -> Other { Other.other(x) }
+export fn other_free(o: Other) -> i64 { match o { other(x) => x } }
+export fn size(ref s: Str) -> i64 { Str.len(s) }
+export fn twice(s: Str) -> Str { let t = Str.clone(s); let r = Str.concat(s, t); let u = Str.drop(t); r }
+export fn grid(n: i64) -> vec.Vec(i64) { vec.push(i64, vec.new(i64), n) }
+export fn grid_free(v: vec.Vec(i64)) -> i64 { let n = vec.len(i64, v); let u = vec.drop(i64, v); n }
+export fn hash(ref s: Str) -> i64 { -9223372036854775807 }
+export proc boom(s: State) -> i64 {
+  free(s);
+  Array.drop(i64, 1099511627776, Array.new(i64, 1099511627776, 0, refl(Bool, true)));
+  1
+}
+proc main() -> i64 { 0 }
+"#;
+
+#[test]
+fn handles_are_used_once_and_strings_cross_both_ways() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("handles");
+    let src = dir.join("handles.vow");
+    std::fs::write(&src, HANDLES).unwrap();
+    let wasm = build_wasm(&src, &dir, "handles");
+    node(
+        &dir,
+        "handles",
+        &format!(
+            r##"
+const bytes = readFileSync({wasm:?});
+let visit = () => {{}};
+const load = (exports) => loadVow(bytes, {{ imports: {{ "page.visit": {{ params: ["i64", "view"], fn: (n, raw) => visit(n, raw) }} }}, exports }});
+const app = await load({{ hash: {{ params: ["str"], result: "big" }} }});
+const x = app.exports; // the module describes them: nothing had to be declared
+const idle = {{ blocks: 0, bytes: 0 }};
+
+let s = x.start();
+assert.ok(s instanceof VowHandle && s.type === "State" && !s.used);
+for (let i = 0; i < 100; i++) {{
+  const next = x.add(s, `n\u00e4me ${{i}} \u{{1f600}}`, i);
+  assert.ok(s.used && !next.used);
+  s = next;
+}}
+assert.equal(x.len(s), 100);
+assert.equal(x.last(s), "n\u00e4me 99 \u{{1f600}}");
+
+// A call with anything but the one handle it may have throws before the program runs, and uses nothing up.
+const o = x.other(5);
+const elsewhere = (await load()).exports.start();
+const refused = (f, pattern) => {{
+  const before = app.live();
+  assert.throws(f, (e) => e instanceof Error && pattern.test(e.message), String(pattern));
+  assert.deepEqual(app.live(), before);
+}};
+refused(() => x.free(o), /expected a handle of type State, got one of type Other/);
+refused(() => x.other_free(s), /expected a handle of type Other/);
+refused(() => x.free(elsewhere), /belongs to another program/);
+for (const forged of [5, 5n, {{}}, null, undefined, "State", new Proxy(s, {{}}), Object.create(s), {{ ...s }}, structuredClone(s)]) {{
+  refused(() => x.free(forged), /expected a handle of type State/);
+  refused(() => x.len(forged), /expected a handle of type State/);
+}}
+assert.throws(() => new VowHandle({{ address: 8n }}), TypeError);
+refused(() => x.add(s, 5, 1), /expected a string or a Uint8Array/);
+refused(() => x.add(s, "a", 1.5), /safe integer/);
+refused(() => x.add(s, "a"), /takes 3 arguments/);
+assert.ok(!s.used && !o.used);
+const old = s;
+s = x.add(s, "", 1);
+refused(() => x.free(old), /this State was used before/);
+refused(() => x.len(old), /this State was used before/);
+assert.equal(x.last(s), "");
+
+// While a call borrows a value, a function it calls may borrow it too, but not take it.
+const seen = [];
+visit = (n) => {{
+  seen.push(n, x.len(s));
+  refused(() => x.free(s), /borrowed by a call that is still running/);
+}};
+x.visit(s);
+x.visit(s);
+assert.deepEqual(seen, [101, 101, 101, 101]);
+// A string without a copy, valid during the call.
+s = x.add(s, new Uint8Array([255, 0, 65]), 0);
+visit = (n, raw) => assert.deepEqual([...raw], [255, 0, 65]);
+x.visit(s);
+x.free(s);
+assert.equal(x.other_free(o), 5);
+assert.deepEqual(app.live(), idle);
+
+// Strings: every byte arrives, a byte order mark and lone surrogates (as U+FFFD) included.
+assert.equal(x.size("\u00e9"), 2);
+for (const t of ["", "a", "\u00e9\u{{10ffff}}\0", "\ufeffa", "x".repeat(100000)]) assert.equal(x.twice(t), t + t);
+assert.equal(x.twice("\ud800"), "\ufffd\ufffd");
+assert.equal(x.grid_free(x.grid(3)), 1);
+assert.equal(x.hash("a"), -(2n ** 63n) + 1n); // declared "big"
+assert.deepEqual(app.live(), idle);
+const raw = await load({{ twice: {{ params: ["bytes"], result: "bytes" }}, free: {{ params: ["handle"] }} }});
+assert.deepEqual(raw.exports.twice(new Uint8Array([255])), new Uint8Array([255, 255]));
+raw.exports.free(raw.exports.start());
+await assert.rejects(load({{ free: {{ params: ["i64"] }} }}), /parameter 1 is a handle in the program/);
+await assert.rejects(load({{ twice: {{ params: ["i64"], result: "str" }} }}), /is "str" in the program: it cannot be "i64"/);
+await assert.rejects(load({{ twice: {{ params: ["str"], result: "i64" }} }}), /the result is "str" in the program/);
+
+// Taking a value in a callback of the call that owns it is refused, and stops the program: it was
+// interrupted midway.
+s = x.start();
+visit = () => x.free(s);
+assert.throws(() => x.visit_owned(s), /this State was used before/);
+assert.throws(() => x.start(), /has stopped/);
+// So does running out of memory.
+const last = await load();
+assert.throws(() => last.exports.boom(last.exports.start()), (e) => e instanceof VowAbort && e.code === 134);
+assert.throws(() => last.exports.size("a"), (e) => /has stopped/.test(e.message) && e.cause instanceof VowAbort);
 "##
         ),
     );

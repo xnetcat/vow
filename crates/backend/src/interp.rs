@@ -193,6 +193,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         &self.state.memory
     }
 
+    /// The same, for a host that writes to it between calls, as it may in WebAssembly.
+    pub fn memory_mut(&mut self) -> &mut [u8] {
+        &mut self.state.memory
+    }
+
     /// Calls `fid` with `args` (scalars, as a host passes them; `validate` restricted the
     /// parameters of `main` and of exports to `I64`, `F64` and `Bool`). A `Bool` is
     /// `arg != 0`, an `F64` has the bits `arg`.

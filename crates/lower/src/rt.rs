@@ -939,6 +939,21 @@ impl FnTable {
         })
     }
 
+    /// `rt.host_str_new(len) -> Str`: a string of `len` unspecified bytes, for the host to
+    /// write. A negative length is out of memory, like one that is too large.
+    pub(crate) fn host_str_new(&mut self) -> FuncId {
+        self.memo("rt.host_str_new", |t, _| {
+            let with_cap = t.str_with_cap();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let len = fb.p(0);
+            let fail = oom(&mut fb, Ty::I64);
+            let ok = if_(le(int(0), len.clone()), le(len.clone(), int(MAX_REQUEST - 64)), Expr::Bool(false), Ty::Bool);
+            let make = fb.let_(Ty::I64, call(with_cap, vec![len.clone()]), |fb, s| fb.seq(store(s.clone(), len), s));
+            let body = if_(ok, make, fail, Ty::I64);
+            fb.finish("vow.str_new", Ty::I64, body)
+        })
+    }
+
     /// A new string holding `bytes` (at least one), in the local `s`; `seq(e, then)` evaluates `e` first.
     pub(crate) fn str_literal(&mut self, bytes: &[u8], s: LocalId, mut seq: impl FnMut(Expr, Expr) -> Expr) -> Expr {
         let len = bytes.len() as i64;
