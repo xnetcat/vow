@@ -82,18 +82,94 @@ Vow's map (section 7).
 
 ### Keys that an attacker chooses
 
-The hash functions are fixed and public: FNV-1a and a mixing step for strings, the mixing step alone for
-numbers. **Nothing protects against keys chosen to collide.** Whoever can choose n keys can make each operation take
-time proportional to n. Building a map of 50,000 such numbers took 4 seconds, and of 100,000 numbers 16 seconds, where
-other keys take milliseconds. The hash has no random seed, because a function has the same result in every run. What helps:
+Both hashes take a secret that each process draws when it starts ([types.md](types.md), section 8): strings
+go through SipHash-1-3 with two of its words as the key, as in Rust's `HashMap`, and numbers through
+`a = x + s0; b = (a ^ a >>> 32) * (s1 | 1); h = (b ^ b >>> 32) * (s2 | 1)`. Whoever chooses keys without
+seeing the secret cannot tell which of them share a slot. Before, the hashes were fixed and 100,000
+numbers chosen to start at one slot took 16 seconds to put into a map; 100,000 numbers made in the same way
+for a secret that is known (the interpreter's) take 0.08 seconds natively, with making them and starting the
+process (`crates/lower/tests/hashes.rs`). In the interpreter, 1,500 such keys take 65 times the steps of other
+keys under the secret they were made for, and the same steps as other keys under another one.
 
-- Limit how many keys one stranger can add, as `std/http.vow` limits the size of a request.
-- Sort instead: no input makes `sort.vec` or `text.sort` quadratic, and halving finds a key in the result.
+Instead of a secret, a hash that is fixed could be made safe by the structure around it:
 
-A secret mixed into each key makes collisions harder to guess, but these functions were not made to resist an attacker
-who tries, so do not count on that. A map with a keyed hash, whose secret is an argument, would be the real answer; there is none yet.
+- *Buckets that become trees* (Java's `HashMap`): an attack then costs a search in a tree, `O(log n)` with
+  a miss of the cache at each level, instead of `O(n)`. But this table has no buckets: linear probing
+  shares a run of slots among keys of different homes. It would need chains, which cost a pointer and a
+  miss more for every key, attacked or not, an order of the keys, and a balanced tree with removal whose
+  bounds, ends and frees are all proved: more than `std/table.vow` is now.
+- *Cuckoo hashing* finds a key in two places at most, but an insertion can go round in a cycle and then
+  needs other hash functions, so it needs randomness anyway; with fixed ones an attacker makes the cycle.
+  Robin Hood probing makes the runs even but not shorter when all keys have the same home.
+
+The secret costs almost nothing in the common case and no proof, so it was taken.
+
+What is known about the two functions:
+
+- SipHash was made to be a pseudo-random function of its key (Aumasson and Bernstein, 2012); SipHash-1-3 has
+  fewer rounds than the SipHash-2-4 of the paper and so less margin. No collision that holds for every key is
+  known, and finding one would be an attack on SipHash itself. MurmurHash2 and 3 and CityHash64 have such
+  collisions ([Aumasson, Bernstein, Boßlet](https://martinbosslet.dev/en/blog/2012/breaking-murmur-hash-flooding-dos-reloaded/));
+  [wyhash and rapidhash](https://liams.website/articles/seed-independent-collisions-on-wyhash-and-rapidhash)
+  have them while their secret is the published default; and [foldhash and several other hashes built on
+  products](https://thomasahle.com/blog/adversarial-examples-for-hashes/) have pairs that collide for every
+  seed. These are the reasons for SipHash here; it also needs only additions, rotations and exclusive ors of
+  64 bits, where the fast ones need the 128-bit product, which Vow does not have.
+- The mix of numbers is not cryptographic. It is a bijection, so two numbers never have the same hash, and
+  the last product by a random odd number gives two different inputs to it the same high `k` bits with a
+  probability of about 2/2^k (Dietzfelbinger and others, 1997), as long as they differ in their low 32 + k bits.
+  That is a bound for pairs, which is not enough for linear probing in theory: Pătraşcu and Thorup (2010) give
+  inputs where products and shifts make linear probing slow, and 5-wise independence is what suffices. What
+  holds is tested: over 64 secrets, 46 families of numbers with a structure (numbers in a row, multiples of
+  every power of two from 2 to 2^52, pointers, floats, grids, the same number in both halves) give searches as
+  long as a random function does, within 6% on average and 1.5 times in the worst secret, and so do 9 families
+  of short strings. A first version without the shift before the first product failed this: under the worst of
+  256 secrets, multiples of 2^48 plus one took 59 slots per search instead of 2.4, since a product moves no bit
+  downwards. No collision of slots that holds for every secret is known, but the mix was not
+  analysed further than this.
+- Time tells which keys share a slot. Someone who can time a great many operations of one process finely may
+  learn enough about the mix of numbers to choose keys that collide; for SipHash that would again be an attack on
+  SipHash. Where numbers come from strangers and that matters, use `std/map.vow` with their digits.
+
+The secret is no protection when it is shown: a program that prints `table.mix` of something, the index of a map, or
+a word of the secret gives it away. `table.secret0` and the others are ordinary functions of the library that a
+program can call; nothing stops one from printing them. Iteration is in the order of insertion, so it shows nothing.
+
+What it costs, at the median of interleaved runs on a machine that others used heavily (load 13 to
+50, which moves single runs by 10%): `maps` natively 2122 against 2110 million cycles at the median of 100 runs
+(+0.6%, 1.4% fewer instructions), in Wasm 3526 against 3483 at the median of 40 (+1.2%, 0.7% more instructions);
+a second set with the final compilers gave 2022 against 2084 natively (40 runs) and 3261 against 3244 in Wasm (16);
+`wordcount` has its own table and its executable and module are the same bytes as before.
+Maps with short strings as keys pay for SipHash, which is not in `bench/apps/maps`: a program that makes 5 million
+updates of a map with 30,000 words of 4 to 10 bytes as keys runs 21% more instructions natively (1900 against 1573
+million, 65 more per update) and 19% more cycles at the median of 30 runs (3379 against 2850 million); in Wasm 7% more
+instructions with Node's own, and the same cycles within the noise (5072 against 5058 at the median of 12). The
+hash before was FNV-1a over the bytes and a fixed mix, which costs less for short texts and nothing against
+collisions.
+`bench/results/maps.json` has the runs.
 
 What such keys cannot do is break anything but time: all that is proved holds for them.
+
+### Other input from strangers
+
+Each measured in steps of the interpreter at sizes from 500 to 4000 that double (`crates/lower/tests/strangers.rs`),
+where steps that grow fourfold per doubling show work that grows with the square of the size:
+
+| What | Before | Now |
+|---|---|---|
+| `http.query` of a target `/?a&a&..` without `=`, up to the 8 KiB of a first line | 4.2 million steps for 4000 parameters, squared: each searched to the end for `=` | 172,000, linear: the search stops at the `&` |
+| `std/ui.vow`, children with keys that the fixed hash put into one slot | 352 million steps for 4000, squared | 640,000, linear: the slot comes from `table.mix` |
+| `std/ui.vow`, children with one key | 41 million for 4000, squared: each searched past all that were used | 564,000, linear: only the first child of a key is in the table, as the documentation of `html.key` allowed |
+| `html.key_text` | the 64-bit FNV-1a hash of the text: texts can be made to have the same key | SipHash with the secret |
+| `json.parse` | linear: 270 steps per member of 25 bytes; numbers that are hard to round about 1700 steps each, a bounded number | the same |
+| `text.split` and `text.find` | steps that grow with the length of the text times that of the separator | the same: linear in the text for a separator of the program's; when a stranger chooses both, use a separator of bounded length |
+| `html.add` | copies the child into the parent, so a tree as deep as it is large costs the square of its size | the same; a view that nests what strangers send should bound the depth |
+| Fields of HTTP | at most 100 fields and 64 KiB, each read once, `http.get` goes through them | the same |
+
+The server reads a message within `http.limits()`: a first line of 8 KiB, fields of 64 KiB together and at most
+100 of them, a body of 1 MiB, 10 seconds without a byte and 60 for a message. A connection takes one thread of
+`http.serve` while it lasts, so as many clients as there are threads that each send a byte every 9 seconds keep
+the server busy for a minute per message; nothing here stops that. Put a proxy in front that buffers requests.
 
 ## 4. Text: `std/text.vow`
 
@@ -194,7 +270,15 @@ Maps:
   1.1 to 1.7 times as long in Vow, and growing needs every hash again. (In a C model with real 32-bit loads it was
   10% faster.)
 - The hash compared before the test for a free slot: 5% slower, by branches that are predicted wrong.
-- Key and value side by side in one vector: no faster in a C model.
+- Key and value side by side in one vector: no faster in a C model. Measured again with the secret: 2055 against
+  2022 million cycles at the median of 40 runs.
+- More of the key in the index, so that a hit does not read the key: not reading it at all takes 10% fewer cycles
+  but is wrong, since 31 bits of tag are not enough (of the 500,000 numbers that `maps` looks up, dozens of pairs
+  have the same tag, and its output changed); slots of 16 bytes with a copy of the key, in a C model, take 13%
+  more (2343 against 2077 at the median of 40), since the index is twice as large. And a copy in the index would not prove that the key in `keys` is
+  the one looked for, which is what `table.Place` says.
+- Reading the key of every slot that is in use before looking at its tag, so that its load starts earlier: 36%
+  slower (2825 against 2077), since most of those slots belong to other keys.
 
 The optimiser and the allocator:
 

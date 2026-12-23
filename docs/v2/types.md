@@ -538,11 +538,29 @@ open addressing and linear probing holds, for each key, its number and the upper
 in one word, at most three quarters full; removing a key moves later entries of the index back, so
 there are no marks for removed keys.
 
-*The hash* is fixed: FNV-1a for strings, then a bijective mix, which is also the hash of an `i64`.
-Different numbers have different hashes, but they can be chosen to start at the same slot, and
-strings can be chosen to have the same hash. Then every operation takes time proportional to
-the number of keys. There is no random seed, because a program has the same meaning in
-every run. Where an attacker chooses the keys and time matters, sort instead.
+*The hash* takes a secret: five numbers that the process draws once, before `main` and before any other
+thread starts (`table.secret0` to `table.secret4` in `std/table.vow`). Strings are hashed with
+SipHash-1-3 keyed by words 3 and 4; a number `x` with `a = x + s0; b = (a ^ a >>> 32) * (s1 | 1);
+h = (b ^ b >>> 32) * (s2 | 1)`, which is a bijection, so different numbers have different hashes. The
+search for a key starts at the slot that the high half of the hash gives. Someone who chooses keys and
+does not know the secret cannot tell which ones share a slot; [speed.md](speed.md#keys-that-an-attacker-chooses)
+says how far that goes, what it costs and how it is tested.
+
+The secret comes from `getrandom` natively (a program ends with status 134 and "the system gives no random
+numbers" when that fails, rather than go on with numbers that others know), from the host in WebAssembly
+(the immutable globals `vow.secret0` .. `vow.secret4`, which `web/vow.js` fills from
+`crypto.getRandomValues`; a module imports only the words it reads, so a module without maps imports nothing
+new), and it is fixed in the interpreter (digits of pi), so that the reference gives the same output in every
+run. It is the same everywhere in one process, also in other threads.
+
+Why this is sound: each word is a `builtin fn` without a body and without a law. Neither checker unfolds it,
+so a proof can say that two calls are equal (`refl`) but never what a call is, and every theorem holds for
+any numbers, so for the ones the process draws. The compiler never computes it either: `Secret(k)` in the
+intermediate language is an operation, not a constant, which the optimiser may share or move like any pure
+operation but cannot fold. The proof cache stores proofs, in which no word appears as a number. Nothing in
+the library compares two maps at run time, and what a map does (find, change, fold in the order of
+insertion) does not depend on the hash; only a program that prints a hash, the index of a map or a word
+of the secret gives output that differs from run to run, and that gives the secret away.
 
 *What is proved* is that no access is out of bounds, that everything is freed exactly once, that every
 function ends, and that a key that is found is the one that was looked for. That a key
