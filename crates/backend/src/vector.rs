@@ -981,7 +981,7 @@ fn apart(
 
 impl Made {
     /// Returns the headers of the copies of the loop that do the first turns, if there are any.
-    fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32) -> Option<[B; 2]> {
+    fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32) -> Option<Vec<B>> {
         let Made { mut front, kernel, args, updates, single, entry, first, often } = self;
         let h = cfg.loops[l as usize].header;
         // The new values of the header's parameters.

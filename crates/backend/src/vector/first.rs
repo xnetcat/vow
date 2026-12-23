@@ -6,7 +6,7 @@
 //! loop, and only a search that is still going on then becomes one of vectors:
 //!
 //! ```text
-//! one turn --either exit--> as before
+//! two turns --either exit--> as before
 //!   |
 //! limit - counter >= (TURNS + least) * step ? --no--+
 //!   |                                               |
@@ -17,15 +17,20 @@
 //! the scalar loop <---------------------------------+
 //! ```
 //!
-//! A search that ends in its first turn, as most do that skip what is seldom there, costs what
-//! it did before, and one whose limit is near costs one test more.
+//! A search that ends in one of its first two turns, as most do that skip what is seldom there,
+//! costs what it did before, and one whose limit is near costs one test more. (With one turn in
+//! front of the test a JSON parser, which skips a space at most places, took 4% more
+//! instructions than without vectors; with two it takes 1% less.)
 
 use super::graph::{Count, Linear, Sym};
 use super::Front;
 use crate::mir::{BinOp, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
 use crate::mopt::{repair, Redefined};
 
-/// How many turns are done behind the first before a search may become one of vectors.
+/// How many turns come before the test of what is left.
+const AHEAD: usize = 2;
+
+/// How many turns are done behind them before a search may become one of vectors.
 pub(super) const TURNS: i64 = 16;
 
 /// How to know that there are many turns left.
@@ -47,10 +52,10 @@ impl First {
     pub(super) fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32, next: B) -> Copies {
         let lp = &cfg.loops[l as usize];
         let h = lp.header;
-        let once = Copy::new(f, &lp.blocks);
+        let ahead: Vec<Copy> = (0..AHEAD).map(|_| Copy::new(f, &lp.blocks)).collect();
         let some = Copy::new(f, &lp.blocks);
 
-        // The test. In front of it one turn was done, so that the counter is behind the limit by
+        // The test. A turn was done in front of it, so that the counter is behind the limit by
         // less than a step: the difference is only wrong if it is 2^63 or more, and negative then.
         let fresh_params = |f: &mut Fun| -> Vec<V> {
             f.blocks[h as usize].params.clone().into_iter().map(|p| f.fresh_like(p)).collect()
@@ -94,11 +99,13 @@ impl First {
         f.blocks[go as usize].rare = true;
         some.blocks().for_each(|b| f.blocks[b as usize].rare = true);
 
-        // One turn, and then the test.
-        let enter = once.block(h).expect("the header is in its loop");
-        once.lead(f, enter, ask);
+        // One turn after another, and then the test.
+        let headers: Vec<B> = ahead.iter().map(|c| c.block(h).expect("the header is in its loop")).collect();
+        for (k, copy) in ahead.iter().enumerate() {
+            copy.lead(f, headers[k], headers.get(k + 1).copied().unwrap_or(ask));
+        }
 
-        // The second copy ends at the bound, and then the vector loop has its turn.
+        // The last copy ends at the bound, and then the vector loop has its turn.
         if self.moving {
             let params = fresh_params(f);
             let mut front = Front { blocks: Vec::new(), insts: Vec::new(), nv: f.nv, floats: Vec::new() };
@@ -121,7 +128,7 @@ impl First {
         let mut used: Map<V, ()> = Map::default();
         for (b, block) in f.blocks.iter().enumerate() {
             let b = b as B;
-            if !lp.blocks.contains(&b) && !once.blocks().contains(&b) && !some.blocks().contains(&b) {
+            if !lp.blocks.contains(&b) && !ahead.iter().chain([&some]).any(|c| c.blocks().contains(&b)) {
                 let mut note = |v: V| {
                     used.insert(v, ());
                 };
@@ -134,11 +141,12 @@ impl First {
             defined(f, *b, |v| {
                 if used.contains_key(&v) {
                     let other = |c: &Copy| (c.block(*b).expect("in the loop"), Op::V(c.names[&v]));
-                    values.push((v, *b, vec![other(&once), other(&some)]));
+                    values.push((v, *b, ahead.iter().chain([&some]).map(other).collect()));
                 }
             });
         }
-        Copies { enter, headers: [enter, header], values }
+        let enter = headers[0];
+        Copies { enter, headers: headers.into_iter().chain([header]).collect(), values }
     }
 }
 
@@ -146,13 +154,13 @@ impl First {
 pub(super) struct Copies {
     /// The block to enter, with the parameters of the loop's header.
     pub(super) enter: B,
-    headers: [B; 2],
+    headers: Vec<B>,
     values: Vec<Redefined>,
 }
 
 impl Copies {
     /// Returns the headers of the copies.
-    pub(super) fn finish(self, f: &mut Fun) -> [B; 2] {
+    pub(super) fn finish(self, f: &mut Fun) -> Vec<B> {
         repair(f, self.values);
         self.headers
     }
