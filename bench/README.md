@@ -27,7 +27,8 @@ The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). P
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
-`sorting`), `results/wasm.json` (Wasm and JavaScript) and `results/threads.json` (several processors);
+`sorting`), `results/wasm.json` (Wasm and JavaScript), `results/threads.json` (several processors) and
+`results/speed.json` (before and after the work on the library and scalar code);
 [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 

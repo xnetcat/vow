@@ -340,3 +340,10 @@ fn the_text_on_the_web_names_what_is_there() {
     assert!(missing.is_empty(), "docs/v2/web.md does not name {missing:?}");
     assert!(seen.len() >= 50, "{seen:?}");
 }
+
+#[test]
+fn every_sample_on_speed_checks() {
+    let doc = std::fs::read_to_string(root().join("docs/v2/speed.md")).expect("speed.md");
+    let (good, bad) = check_samples("speed-doc", &doc);
+    assert!(good >= 1, "{good} samples, {bad} failing samples");
+}
