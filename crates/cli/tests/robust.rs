@@ -199,3 +199,20 @@ fn a_check_that_would_copy_gigabytes_of_environments_gives_up_in_bounded_memory(
         assert!(!all.contains("memory allocation"), "({extra}) {all:.400}");
     }
 }
+
+/// Where address space is limited, as in many build services, the compiler makes do with a
+/// smaller stack (`vow_core::stack`): a small program needs little.
+#[test]
+fn a_small_program_builds_in_little_address_space() {
+    let dir = TempDir::new("robust-limit");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, "proc main() -> i64 { io.print_i64(1); 0 }\n").expect("write");
+    for kib in ["2000000", "1000000", "400000"] {
+        for target in ["linux-x86_64", "wasm"] {
+            let mut c = Command::new("sh");
+            c.args(["-c", "ulimit -v $0 && exec \"$@\"", kib, vow_bin(), "build", s(&file), "--no-cache", "--target", target, "-o", s(&dir.path("p.out"))]);
+            let out = run_cmd(&mut c, Duration::from_secs(120));
+            assert_eq!(out.status, Some(0), "{kib} KiB: {}{}", out.stdout, out.stderr);
+        }
+    }
+}
