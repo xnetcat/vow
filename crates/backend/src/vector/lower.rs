@@ -1041,6 +1041,8 @@ impl Lower<'_> {
                 let (a, b) = (r(self, x), r(self, y));
                 xs.into_iter().zip(ys).map(|(x, y)| self.multiply(x, y, w, a, b)).collect::<Option<_>>()?
             }
+            // A mask that keeps all bits of a lane.
+            Node::Bin(BinOp::And, x, y) if matches!(self.b.nodes[y as usize], Node::Inv(Op::I(k)) if !k << (64 - 8 * w) == 0) => self.rep(x, w)?,
             Node::Bin(op, x, y) => {
                 let (xs, ys) = (self.rep(x, w)?, self.rep(y, w)?);
                 let op = match op {
