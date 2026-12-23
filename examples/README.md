@@ -20,6 +20,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`) in its result type, used at the call site to divide without a zero check |
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
+| `floats.vow` | numbers read from text, their mean and deviation, a zero by Newton's method, and a table of `std/math.vow` functions |
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |

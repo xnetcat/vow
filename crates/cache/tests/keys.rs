@@ -215,3 +215,33 @@ fn a_string_literal_depends_on_the_declaration_of_str() {
     assert_ne!(builtins, changed);
     assert_ne!(key_of_lit(builtins), key_of_lit(&changed), "the meaning of `Str` is part of the key");
 }
+
+#[test]
+fn a_float_literal_depends_on_the_declaration_of_f64() {
+    use vow_syntax::{parse_file, Globals, ParseOptions};
+    // As above, for a literal typed `f64`. The kernel refuses the literal when `f64` is
+    // declared in another way, so a proof stored for one must not be found for the other.
+    let src = "fn lit(b: Bool) -> i64 { let x = 1.5; 0 }\n";
+    let key_of_lit = |builtins: &str| {
+        let mut g = Globals::with_builtins();
+        let lib = ParseOptions { allow_builtin: true, visible: None };
+        let mut decls = parse_file(&mut g, 0, builtins, &lib).expect("builtins parse");
+        decls.extend(parse_file(&mut g, 1, src, &ParseOptions::default()).expect("parses"));
+        let dir = TempDir::new("keys-f64");
+        let mut env = cached(dir.path());
+        let (mut key, mut checked) = (None, false);
+        for d in &decls {
+            key = env.key_for(d);
+            checked = env.check_decl(d).is_ok();
+        }
+        let deps = vow_cache::testing::deps(decls.last().expect("lit"));
+        assert_eq!(deps.iter().map(|d| &**d).collect::<Vec<_>>(), ["Bool", "i64"], "`f64` is not named");
+        (key.expect("lit has a key"), checked)
+    };
+    let builtins = STD[0].1;
+    let changed = builtins.replace("builtin type f64 : Type;", "builtin type f64 : Own;");
+    assert_ne!(builtins, changed);
+    let ((before, checked), (after, still)) = (key_of_lit(builtins), key_of_lit(&changed));
+    assert!(checked && !still);
+    assert_ne!(before, after, "the meaning of `f64` is part of the key");
+}

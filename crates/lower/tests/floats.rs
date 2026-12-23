@@ -81,11 +81,54 @@ proc pick(n: i64) -> Shape {
   show(area(pick(-7)));
   show(area(pick(3)));
   let p = swap(f64, i64, Pair.mk(f64, i64, 2.5, 7));
-  match p { mk(n, x) => { io.print_i64(n); show(x); } };
+  io.print_i64(match p { mk(n, x) => n });
+  show(match p { mk(n, x) => x });
 "#,
     );
-    let src = src.replace("  match p { mk(n, x) => { io.print_i64(n); show(x); } };\n", "  io.print_i64(match p { mk(n, x) => n });\n  show(match p { mk(n, x) => x });\n");
     assert_eq!(run_all(&src), (bits(&[-1.0, -7.0, 9.75]) + "7\n" + &bits(&[2.5]), 0));
+}
+
+/// Records and sums in an array, where a word may hold a float of one constructor and an
+/// integer of another, and a float may be a NaN with any bits.
+#[test]
+fn arrays_of_records_with_floats() {
+    let src = program(
+        r#"
+type Mixed { a(x: f64), b(n: i64), c(x: f64, y: f64), d }
+type Cell { cell(w: f64, n: i64, m: Mixed) }
+
+fn weight(m: Mixed) -> f64 {
+  match m { a(x) => x, b(n) => f64.from_bits(n), c(x, y) => x *. y, d => 0.0 -. 0.0 }
+}
+fn make(i: i64) -> Mixed {
+  if i == 0 { Mixed.a(-0.25) } else { if i == 1 { Mixed.b(-1) } else { if i == 2 { Mixed.c(-0.0, 3.0) } else { Mixed.d } } }
+}
+proc fill(a: Array(Cell, 4)) -> Array(Cell, 4) {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(Cell, 4) = a) -> Array(Cell, 4) {
+    if i < 4 with hi {
+      let w = weight(make(i));
+      continue(i + 1, auto, Array.set(Cell, 4, a, i, Cell.cell(f64.neg(w), f64.to_bits(w), make(3 - i)), lo, hi))
+    } else { break(a) }
+  }
+}
+"#,
+        r#"
+  let a = fill(Array.new(Cell, 4, Cell.cell(1.0, 2, Mixed.d), refl(Bool, true)));
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true)) -> Unit {
+    if i < 4 with hi {
+      match Array.get(Cell, 4, a, i, lo, hi) {
+        cell(w, n, m) => { let u = show(w); let v = io.print_i64(n); let w = show(weight(m)); continue(i + 1, auto) },
+      }
+    } else { break(Unit.unit) }
+  };
+  Array.drop(Cell, 4, a);
+"#,
+    );
+    let want = bits(&[0.25, -0.25, 0.0])
+        + &bits(&[f64::NAN, f64::NAN, -0.0])
+        + &bits(&[0.0, -0.0, f64::NAN])
+        + &bits(&[-0.0, 0.0, -0.25]);
+    assert_eq!(run_all(&src), (want, 0));
 }
 
 /// A proof about a float is erased, and a branch on one keeps its evidence.
