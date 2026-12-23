@@ -1852,7 +1852,8 @@ fn frequencies(f: &Fun, cfg: &Cfg) -> Vec<u64> {
 }
 
 /// The order of the code: reverse postorder where, of two successors, the one that leaves
-/// more loops comes later, and then the one that is [`unlikely`].
+/// more loops comes later, and then the one that is [`unlikely`]. The blocks marked `rare` are
+/// at the end.
 fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::with_capacity(f.blocks.len());
@@ -1883,7 +1884,10 @@ fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
         }
     }
     post.reverse();
-    post
+    // What is there for long runs only does not stand between the blocks of the loops around it.
+    let (mut order, late): (Vec<B>, Vec<B>) = post.into_iter().partition(|b| !f.blocks[*b as usize].rare);
+    order.extend(late);
+    order
 }
 
 #[allow(clippy::too_many_arguments)]

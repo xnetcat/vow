@@ -159,17 +159,21 @@ pub(crate) struct Alloc {
 }
 
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
-struct Fixed(Vec<(u32, u32, u32)>);
+struct Fixed {
+    list: Vec<(u32, u32, u32)>,
+    /// Those that any of them destroys.
+    any: u32,
+}
 
 impl Fixed {
     /// The registers destroyed at some position in `segs`.
     fn within(&self, segs: &[(u32, u32)]) -> u32 {
         let mut all = 0;
         for &(s, e) in segs {
-            let first = self.0.partition_point(|f| f.1 <= s);
-            for f in self.0[first..].iter().take_while(|f| f.0 < e) {
+            let first = self.list.partition_point(|f| f.1 <= s);
+            for f in self.list[first..].iter().take_while(|f| f.0 < e) {
                 all |= f.2;
-                if all & CALLER_SAVED == CALLER_SAVED {
+                if all == self.any {
                     return all;
                 }
             }
@@ -286,7 +290,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut uses: Vec<(V, (Use, B))> = Vec::with_capacity(2 * nv);
     let mut cost = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
-    let mut fixed = Fixed(Vec::new());
+    let mut fixed = Fixed { list: Vec::new(), any: 0 };
     let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
     for (p, at) in f.params.iter().zip(v_places(f, &f.params)) {
         def_pos[*p as usize] = 0;
@@ -329,7 +333,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             }
             let (mask, until) = clobbers(i, calls);
             if mask != 0 {
-                fixed.0.push((4 * number + 1, 4 * number + until as u32, mask));
+                fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
+                fixed.any |= mask;
             }
             let mut hint = |o: Op, h: Hint| {
                 if let Op::V(v) = o {
@@ -595,6 +600,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
     }
     brief.sort_by_key(|b| (b.number, b.result, b.v));
+    debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
     Alloc { loc, slots: slots.len() as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
 }
 
@@ -642,6 +648,14 @@ impl Assigner {
     fn is_free(&self, r: u8, segs: &Segs) -> bool {
         let busy = &self.busy[r as usize];
         segs.iter().all(|&(s, e)| busy.range(..e).next_back().is_none_or(|(_, &(end, _))| end <= s))
+    }
+
+    /// No register holds a value where an instruction destroys it.
+    fn nothing_lost(&self) -> bool {
+        self.fixed.list.iter().all(|&(s, e, mask)| {
+            let here = vec![(s, e)];
+            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| self.is_free(r, &here))
+        })
     }
 
     fn occupy(&mut self, c: u32, r: u8) {
@@ -746,5 +760,26 @@ impl Assigner {
         });
         let found = self.assign(c);
         debug_assert!(found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call destroys all that calls destroy, a kernel behind it registers that calls keep as
+    /// well: a value that is needed after both must not be in any of them.
+    #[test]
+    fn what_a_later_instruction_destroys_counts_too() {
+        let mut fixed = Fixed { list: Vec::new(), any: 0 };
+        for (at, mask) in [(5, CALLER_SAVED), (9, 1 << RAX | 1 << RBX), (13, 1 << RBP)] {
+            fixed.list.push((at, at + 2, mask));
+            fixed.any |= mask;
+        }
+        assert_eq!(fixed.within(&[(0, 8)]), CALLER_SAVED);
+        assert_eq!(fixed.within(&[(0, 12)]), CALLER_SAVED | 1 << RBX);
+        assert_eq!(fixed.within(&[(0, 8), (12, 20)]), CALLER_SAVED | 1 << RBP);
+        assert_eq!(fixed.within(&[(0, 20)]), CALLER_SAVED | 1 << RBX | 1 << RBP);
+        assert_eq!(fixed.within(&[(7, 9), (11, 13)]), 0);
     }
 }

@@ -491,6 +491,9 @@ struct Made {
     maybe_none: bool,
     /// The turns that come before it, if the loop has a second exit.
     first: Option<First>,
+    /// The first blocks of `front`, which are there for every number of turns; 0 if it is known to
+    /// be large enough.
+    often: usize,
 }
 
 /// The accesses whose addresses differ by constants and move alike.
@@ -676,9 +679,10 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     only_used(&mut versions, &mut values);
     let last = versions.last()?;
     let rounds = u128::from(last.turns);
-    // The setup has to be worth it, too.
+    // What is done once has to be worth it, too: the tests, the call, and what is around the loop.
     let gain = f64::from(body.cost) - f64::from(weight(last)) / f64::from(last.turns);
-    let setup = (last.setup.len() + last.finish.len() + 8) as f64;
+    let pairs = groups.iter().enumerate().map(|(k, a)| groups[k + 1..].iter().filter(|b| a.store || b.store).count()).sum::<usize>();
+    let setup = (last.setup.len() + last.finish.len() + 12 + 2 * groups.len() + 5 * pairs) as f64;
     let least = ((setup / gain).ceil() as i64).max(last.turns.into());
     if rounds > most || least as u128 > most {
         return None;
@@ -722,19 +726,28 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     }
     let far = front.bin(BinOp::Sub, large, small);
     let closed = matches!(c.cc, Cc::Le | Cc::Ge);
-    let far = if closed || step == 1 { far } else { front.bin(BinOp::Add, far, Op::I(step as i64 - 1)) };
-    let whole = match far {
-        _ if step == 1 => far,
-        _ if step.is_power_of_two() => front.bin(BinOp::ShrS, far, Op::I(step.trailing_zeros().into())),
-        Op::I(k) => Op::I(k / step as i64),
-        _ => {
-            let dst = front.fresh();
-            front.insts.push(Inst::Div { rem: false, dst, a: far, b: Op::I(step as i64) });
-            Op::V(dst)
-        }
+    // `least` turns or more, which can be seen without a division.
+    let stride = i64::try_from(step).ok()?;
+    let enough = Op::I((least - 1).checked_mul(stride)?);
+    front.test(Cond::cmp(if closed { Cc::Ge } else { Cc::G }, far, enough))?;
+    let often = front.blocks.len();
+    // The turns behind the first one, and that. `far` is not 0 here, and may be so large that
+    // nothing can be added to it.
+    let count = if step == 1 && !closed {
+        far
+    } else {
+        let far = if closed { far } else { front.bin(BinOp::Sub, far, Op::I(1)) };
+        let others = match far {
+            Op::I(k) => Op::I(k / stride),
+            _ if step.is_power_of_two() => front.bin(BinOp::ShrS, far, Op::I(step.trailing_zeros().into())),
+            _ => {
+                let dst = front.fresh();
+                front.insts.push(Inst::Div { rem: false, dst, a: far, b: Op::I(stride) });
+                Op::V(dst)
+            }
+        };
+        front.bin(BinOp::Add, others, Op::I(1))
     };
-    let count = if closed { front.bin(BinOp::Add, whole, Op::I(1)) } else { whole };
-    front.test(Cond::cmp(Cc::Ge, count, Op::I(least)))?;
     front.insts.extend(later);
 
     let ptrs: Vec<Op> = groups.iter().zip(&bases).map(|(g, b)| front.sum(&g.terms, *b)).collect();
@@ -781,7 +794,7 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     if kernel.args() > MAX_ARGS {
         return None;
     }
-    Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, maybe_none, first })
+    Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, maybe_none, first, often })
 }
 
 /// Leaves out the values that no version puts into a register.
@@ -962,7 +975,7 @@ fn apart(
 impl Made {
     /// Returns the headers of the copies of the loop that do the first turns, if there are any.
     fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32) -> Option<[B; 2]> {
-        let Made { mut front, kernel, args, updates, single, entry, maybe_none, first } = self;
+        let Made { mut front, kernel, args, updates, single, entry, maybe_none, first, often } = self;
         let h = cfg.loops[l as usize].header;
         // The new values of the header's parameters.
         let done = front.fresh();
@@ -1017,9 +1030,12 @@ impl Made {
         let to = Edge { to: h, args: params.iter().map(|p| Op::V(*p)).collect() };
         let join = f.add_block(params, vec![], Term::Jmp(to));
         let mut at = f.add_block(vec![], last, Term::Jmp(Edge { to: join, args: next }));
-        for (insts, cond) in front.blocks.into_iter().rev() {
+        f.blocks[at as usize].rare = often > 0;
+        for (k, (insts, cond)) in front.blocks.into_iter().enumerate().rev() {
             let no = Edge { to: join, args: entry.clone() };
             at = f.add_block(vec![], insts, Term::Br { cond, t: Edge { to: at, args: vec![] }, f: no });
+            // Short loops are not to be slower for it.
+            f.blocks[at as usize].rare = often > 0 && k >= often;
         }
         if !single {
             f.blocks[at as usize].params = entry.iter().map(|o| if let Op::V(v) = o { *v } else { unreachable!("a parameter") }).collect();
