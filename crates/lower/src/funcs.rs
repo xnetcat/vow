@@ -83,10 +83,11 @@ impl Lowerer<'_> {
     /// The representation of the function type `nf`, or `None` when it is not one.
     pub(crate) fn func_ty(&mut self, nf: &Nf, span: Span, what: &str) -> LResult<Option<Rc<FuncTy>>> {
         let mut params = Vec::new();
-        let mut names = nf.names.clone();
+        let mut scope = nf.scope.clone();
         let mut t = nf.term.clone();
         while let Term::Pi { mult, name, dom, cod, .. } = &*t {
-            let dom = Nf { term: dom.clone(), names: names.clone() };
+            let ty = dom;
+            let dom = Nf { term: ty.clone(), scope: scope.clone() };
             let rep = if *mult == Mult::Ghost {
                 ParamRep::Ghost
             } else {
@@ -97,7 +98,7 @@ impl Lowerer<'_> {
                 }
             };
             params.push((*mult, rep));
-            names.push(name.clone());
+            scope.push(Entry::new(name, ty, Def::Abstract, Slot::Erased));
             let next = cod.clone();
             t = next;
         }
@@ -108,7 +109,7 @@ impl Lowerer<'_> {
             Term::App { fun, arg, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == PROC) => (true, arg.clone()),
             _ => (false, t.clone()),
         };
-        let ret = self.classify(&Nf { term: ret, names }, span, &format!("the result of {what}"))?;
+        let ret = self.classify(&Nf { term: ret, scope }, span, &format!("the result of {what}"))?;
         Ok(Some(Rc::new(FuncTy { params, ret, effects })))
     }
 
@@ -206,10 +207,7 @@ impl Lowerer<'_> {
         for &l in &context.levels {
             let e = &cx.entries[l];
             let ety = context.rename(&e.ty, l);
-            let def = match &e.def {
-                Def::Defined(v) => Def::Defined(context.rename(v, l)),
-                d => d.clone(),
-            };
+            let def = e.def.renamed(&context, l);
             id.push(';');
             id.push_str(&key(&ety));
             if let Some(v) = def.term() {

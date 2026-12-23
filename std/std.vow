@@ -18,21 +18,21 @@ fn std.absurd(ghost A: Type, e: std.Empty) -> A {
 
 // ----- Equality, derived from Eq.elim -----
 
-fn std.sym(ghost A: Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a) {
+fn std.sym(ghost A: Own, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
 }
 
-fn std.trans(ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
+fn std.trans(ghost A: Own, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
   Eq.elim(A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
     Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a)))
 }
 
-fn std.cong(ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
+fn std.cong(ghost A: Own, ghost B: Own, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
 }
 
 // Rewrites the type of `x` along `h`. `x` is a runtime value; only its type changes.
-fn std.subst(ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b) {
+fn std.subst(ghost A: Own, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => P(y), h, x)
 }
 

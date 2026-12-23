@@ -1,6 +1,4 @@
 // expect: E3009
-// The type argument of a data type depends on a runtime value.
-type Box(A: Type) { mk(x: A) }
-fn T(b: Bool) -> Type { if b { i64 } else { Bool } }
-proc get(b: Bool, x: Box(T(b))) -> i64 { 0 }
-proc main() -> i64 { get(true, Box.mk(i64, 1)) }
+// The caller of `f` would have to choose how an `x` of any type is passed.
+fn twice(f: (ghost T: Type, x: T) -> i64) -> i64 { f(i64, 1) + f(Bool, true) }
+proc main() -> i64 { twice(fn(ghost T: Type, x: T) => 0) }

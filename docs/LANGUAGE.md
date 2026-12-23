@@ -478,7 +478,7 @@ code is missing here):
 | `E3006` | A runtime parameter, field or value whose type is a universe |
 | `E3007` | A runtime value whose type does not normalise to i64, Bool, Unit, Str, Array, Bytes, an Eq or a data type |
 | `E3008` | An axiom used at run time |
-| `E3009` | A type argument that is not closed at run time (polymorphism at run time) |
+| `E3009` | A type that is not known at run time (polymorphism at run time) |
 | `E3010` | A runtime value of a data type with no constructors |
 | `E3011` | An Eq.elim at run time whose result has a different representation than its base |
 | `E3012` | The lowered program exceeds a backend implementation limit |

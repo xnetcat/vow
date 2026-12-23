@@ -106,6 +106,16 @@ impl<'g> Checker<'g> {
         }
     }
 
+    /// `binder_ok` for the binder of a lambda or a function type, which may also be `ref`
+    /// with a type of sort `Type(0)`, for the same reason: a borrow of a value that may be
+    /// copied is a copy.
+    fn function_binder_ok(&self, m: Mult, sort: Sort, span: Span) -> R<()> {
+        if m == Mult::Ref && sort == Sort::Type(0) {
+            return Ok(());
+        }
+        self.binder_ok(m, sort, true, span)
+    }
+
     /// Whether the values of the type `ty` may be copied: whether its weak-head normal
     /// form is a type of a sort other than `Own`. (`ty` itself may have the sort `Own`
     /// although it computes to such a type, as `F(i64)` does with `fn F(ghost T: Own) ->
@@ -163,7 +173,7 @@ impl<'g> Checker<'g> {
             Term::Own { .. } => Ok(sort_term(Sort::Type(1))),
             Term::Pi { mult, name, dom, cod, span } => {
                 let s1 = self.check_type(ctx, dom)?;
-                self.binder_ok(*mult, s1, true, *span)?;
+                self.function_binder_ok(*mult, s1, *span)?;
                 ctx.push(name.clone(), dom.clone(), *mult);
                 let s2 = self.check_type(ctx, cod);
                 ctx.pop(1);
@@ -172,7 +182,7 @@ impl<'g> Checker<'g> {
             }
             Term::Lam { mult, name, dom, body, span } => {
                 let s = self.check_type(ctx, dom)?;
-                self.binder_ok(*mult, s, true, *span)?;
+                self.function_binder_ok(*mult, s, *span)?;
                 ctx.push(name.clone(), dom.clone(), *mult);
                 let bt = self.infer(ctx, body, mode, Pos::Other);
                 ctx.pop(1);
@@ -272,7 +282,7 @@ impl<'g> Checker<'g> {
                         return err(E_LAM_MULT, *span, "lambda ghost-ness differs from the expected function type");
                     }
                     let s = self.check_type(ctx, dom)?;
-                    self.binder_ok(*mult, s, true, *span)?;
+                    self.function_binder_ok(*mult, s, *span)?;
                     self.eq_ty(ctx, dom, pdom, dom.span())?;
                     if (*pm == Mult::Ref) != (*mult == Mult::Ref) && mode == Mode::Runtime && !self.copyable(ctx, dom)? {
                         return err(E_LAM_MULT, *span, "only one of a lambda and its expected type borrows a linear parameter");

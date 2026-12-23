@@ -28,6 +28,9 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 pub const STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
     ("vec.vow", include_str!("../../../std/vec.vow")),
+    ("sort.vow", include_str!("../../../std/sort.vow")),
+    ("list.vow", include_str!("../../../std/list.vow")),
+    ("map.vow", include_str!("../../../std/map.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";

@@ -1,0 +1,118 @@
+// Linked lists of values of any type. `import "std/list.vow";`
+//
+// A list is a pointer to a block with the first element and the rest of the list. Adding and
+// removing at the front takes constant time; everything else goes through the list. For most
+// uses a `vec.Vec` is faster and smaller. No function here needs stack space for each element.
+
+import "std/vec.vow";
+
+type list.List(T: Own) : Own {
+  nil,
+  cons(head: T, tail: list.List(T)),
+}
+
+fn list.push(ghost T: Own, l: list.List(T), x: T) -> list.List(T) { list.List.cons(T, x, l) }
+
+// The first element, if there is one, and the rest.
+type list.Popped(T: Own) : Own {
+  empty,
+  popped(head: T, tail: list.List(T)),
+}
+
+fn list.pop(ghost T: Own, l: list.List(T)) -> list.Popped(T) {
+  match l {
+    nil => list.Popped.empty(T),
+    cons(head, tail) => list.Popped.popped(T, head, tail),
+  }
+}
+
+fn list.is_empty(ghost T: Own, ref l: list.List(T)) -> Bool {
+  match l {
+    nil => true,
+    cons(head, tail) => false,
+  }
+}
+
+// `n` and the number of elements.
+fn list.len_from(ghost T: Own, ref l: list.List(T), n: i64) -> i64 {
+  match l {
+    nil => n,
+    cons(head, tail) => list.len_from(T, tail, n + 1),
+  }
+}
+
+fn list.len(ghost T: Own, ref l: list.List(T)) -> i64 { list.len_from(T, l, 0) }
+
+// The elements of `l`, last one first, and then those of `onto`.
+fn list.reverse_onto(ghost T: Own, l: list.List(T), onto: list.List(T)) -> list.List(T) {
+  match l {
+    nil => onto,
+    cons(head, tail) => list.reverse_onto(T, tail, list.List.cons(T, head, onto)),
+  }
+}
+
+fn list.reverse(ghost T: Own, l: list.List(T)) -> list.List(T) { list.reverse_onto(T, l, list.List.nil(T)) }
+
+// The elements of `a` and then those of `b`. It goes through `a` twice.
+fn list.append(ghost T: Own, a: list.List(T), b: list.List(T)) -> list.List(T) {
+  list.reverse_onto(T, list.reverse(T, a), b)
+}
+
+// What `f` makes of each element, last one first, and then the elements of `onto`.
+fn list.map_onto(ghost T: Own, ghost U: Own, l: list.List(T), f: (x: T) -> U, onto: list.List(U)) -> list.List(U) {
+  match l {
+    nil => onto,
+    cons(head, tail) => list.map_onto(T, U, tail, f, list.List.cons(U, f(head), onto)),
+  }
+}
+
+// What `f` makes of each element, in the same order.
+fn list.map(ghost T: Own, ghost U: Own, l: list.List(T), f: (x: T) -> U) -> list.List(U) {
+  list.reverse(U, list.map_onto(T, U, l, f, list.List.nil(U)))
+}
+
+// `f(.. f(f(start, x0), x1) .., xn)`.
+fn list.fold(ghost T: Own, ghost A: Own, ref l: list.List(T), start: A, f: (acc: A, ref x: T) -> A) -> A {
+  match l {
+    nil => start,
+    cons(head, tail) => list.fold(T, A, tail, f(start, head), f),
+  }
+}
+
+// Calls `run` for each element, first one first.
+proc list.each(ghost T: Own, ref l: list.List(T), run: proc(ref x: T) -> Unit) -> Unit {
+  match l {
+    nil => Unit.unit,
+    cons(head, tail) => { run(head); list.each(T, tail, run) },
+  }
+}
+
+// Gives every element to `drop`, first one first, and frees the list.
+fn list.free_all(ghost T: Own, l: list.List(T), drop: (x: T) -> Unit) -> Unit {
+  match l {
+    nil => Unit.unit,
+    cons(head, tail) => { let u = drop(head); list.free_all(T, tail, drop) },
+  }
+}
+
+// `v` and the elements of `l`.
+fn list.into_vec(ghost T: Own, l: list.List(T), v: vec.Vec(T)) -> vec.Vec(T) {
+  match l {
+    nil => v,
+    cons(head, tail) => list.into_vec(T, tail, vec.push(T, v, head)),
+  }
+}
+
+fn list.to_vec(ghost T: Own, l: list.List(T)) -> vec.Vec(T) { list.into_vec(T, l, vec.new(T)) }
+
+// The elements of `v` in the same order, and then those of `onto`.
+fn list.of_vec_onto(ghost T: Own, v: vec.Vec(T), onto: list.List(T)) -> list.List(T) decreases vec.len(T, v) {
+  ghost let nn = vec.len_nonneg(T, v);
+  if 0 < vec.len(T, v) with some {
+    match vec.take_last(T, v, some) {
+      removed(rest, x, len) => list.of_vec_onto(T, rest, list.List.cons(T, x, onto)),
+    }
+  } else { let u = vec.free(T, v, auto); onto }
+}
+
+fn list.of_vec(ghost T: Own, v: vec.Vec(T)) -> list.List(T) { list.of_vec_onto(T, v, list.List.nil(T)) }

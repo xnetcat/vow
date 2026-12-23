@@ -313,7 +313,7 @@ impl<'g> Checker<'g> {
     /// `sort`: a non-ghost binder of a linear type is `Linear`, every other non-ghost one
     /// `Many` (whichever of the two the input says). `Ref` is accepted only where
     /// `allow_ref` (a parameter of a function declaration, a lambda or a function type) and
-    /// only on a linear type.
+    /// only on a linear type; see also `function_binder`.
     pub fn binder_mult(&mut self, m: Mult, sort: Sort, allow_ref: bool, span: Span) -> R<Mult> {
         match m {
             Mult::Ghost => Ok(Mult::Ghost),
@@ -326,6 +326,14 @@ impl<'g> Checker<'g> {
             Mult::Ref => Ok(Mult::Ref),
             Mult::Many | Mult::Linear => Ok(if sort == Sort::Own { Mult::Linear } else { Mult::Many }),
         }
+    }
+
+    /// `binder_mult` for a lambda and for a function type. There `ref` is accepted on a type
+    /// whose values may be copied, and means nothing: `(ref x: T) -> Bool` with `T: Own`
+    /// becomes such a type when `T` is `i64`, and what may arise may be written.
+    fn function_binder(&mut self, m: Mult, sort: Sort, span: Span) -> R<Mult> {
+        let m = if m == Mult::Ref && sort == Sort::Type(0) { Mult::Many } else { m };
+        self.binder_mult(m, sort, true, span)
     }
 
     /// Whether `ty`, a type in context `ctx`, is linear: whether its own type is `Own`.
@@ -417,7 +425,7 @@ impl<'g> Checker<'g> {
             },
             Term::Pi { mult, name, dom, cod, span } => {
                 let (de, i) = self.check_type(ctx, dom)?;
-                let m = self.binder_mult(*mult, i, true, *span)?;
+                let m = self.function_binder(*mult, i, *span)?;
                 let dv = self.eval(ctx, &de);
                 ctx.push_var(name.clone(), m, dv);
                 let r = self.check_type(ctx, cod);
@@ -428,7 +436,7 @@ impl<'g> Checker<'g> {
             }
             Term::Lam { mult, name, dom, body, span } => {
                 let (de, sort) = self.check_type(ctx, dom)?;
-                let mult = &self.binder_mult(*mult, sort, true, *span)?;
+                let mult = &self.function_binder(*mult, sort, *span)?;
                 let dv = self.eval(ctx, &de);
                 let de = self.written_out(ctx, de, &dv, *mult, *span)?;
                 ctx.push_var(name.clone(), *mult, dv.clone());
@@ -496,7 +504,7 @@ impl<'g> Checker<'g> {
             Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
                 let Val::Pi(pm, _, pdom, pclo) = &**goal else { return Err(()) };
                 let (de, sort) = self.check_type(ctx, dom)?;
-                let mult = &self.binder_mult(*mult, sort, true, *span)?;
+                let mult = &self.function_binder(*mult, sort, *span)?;
                 // Ghost-ness must agree, and so must borrowing where it means something:
                 // for a linear type at run time. The rest of a multiplicity follows from
                 // the domain.

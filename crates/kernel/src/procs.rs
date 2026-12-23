@@ -153,7 +153,7 @@ impl Checker<'_> {
 
     /// The elaborated type `te` of a binder that exists at run time, whose value is `tv`:
     /// a function type is written out down to its result, so that the ownership checker and
-    /// lowering see how each argument is passed.
+    /// lowering see how each argument is passed: `ref` only where the type is linear.
     pub(crate) fn written_out(&mut self, ctx: &Ctx, te: TermRef, tv: &V, mult: Mult, span: Span) -> R<TermRef> {
         if mult == Mult::Ghost || !matches!(**tv, Val::Pi(..)) {
             return Ok(te);
@@ -167,9 +167,29 @@ impl Checker<'_> {
                     v = next;
                     d += 1;
                 }
-                (_, Val::Pi(..)) => return self.quote(ctx, tv, span),
+                (_, Val::Pi(..)) => break,
                 _ => return Ok(te),
             }
         }
+        let mut binders = Vec::new();
+        let mut inner = ctx.clone();
+        let mut cur = tv.clone();
+        while let Val::Pi(m, name, d, c) = &*cur {
+            let m = match m {
+                Mult::Ghost => Mult::Ghost,
+                _ if !self.is_linear(&inner, d) => Mult::Many,
+                Mult::Ref => Mult::Ref,
+                _ => Mult::Linear,
+            };
+            binders.push((m, name.clone(), self.quote(&inner, d, span)?));
+            let next = self.ev.inst(c, vvar(inner.depth()));
+            inner.push_var(name.clone(), m, d.clone());
+            cur = next;
+        }
+        let mut out = self.quote(&inner, &cur, span)?;
+        for (mult, name, dom) in binders.into_iter().rev() {
+            out = mk(Term::Pi { mult, name, dom, cod: out, span });
+        }
+        Ok(out)
     }
 }

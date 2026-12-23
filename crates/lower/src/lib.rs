@@ -97,7 +97,7 @@ pub mod codes {
         (E_TYPE_VALUE, "a runtime parameter, field or value whose type is a universe"),
         (E_NOT_RUNTIME_TYPE, "a runtime value whose type does not normalise to i64, Bool, Unit, Str, Array, an Eq or a data type"),
         (E_AXIOM_AT_RUNTIME, "an axiom used at run time"),
-        (E_OPEN_TYPE_ARG, "a type argument that is not closed at run time (polymorphism at run time)"),
+        (E_OPEN_TYPE_ARG, "a type that is not known at run time (polymorphism at run time)"),
         (E_EMPTY_TYPE, "a runtime value of a data type with no constructors"),
         (E_ELIM_REPR, "an Eq.elim at run time whose result has a different representation than its base"),
         (E_LIMIT, "the lowered program exceeds a backend implementation limit"),
@@ -196,7 +196,8 @@ enum Def {
     Abstract,
     /// A transparent let.
     Defined(TermRef),
-    /// A type parameter and the argument that it stands for, a closed term in normal form.
+    /// A type parameter and the argument that it stands for, a term in normal form. The
+    /// entries that it mentions come before the parameters (see `Lowerer::func_instance`).
     Argument(TermRef),
 }
 
@@ -205,6 +206,15 @@ impl Def {
         match self {
             Def::Abstract => None,
             Def::Defined(t) | Def::Argument(t) => Some(t),
+        }
+    }
+
+    /// The same definition of the entry `level` in `context`.
+    fn renamed(&self, context: &Context, level: usize) -> Def {
+        match self {
+            Def::Abstract => Def::Abstract,
+            Def::Defined(t) => Def::Defined(context.rename(t, level)),
+            Def::Argument(t) => Def::Argument(context.rename(t, level)),
         }
     }
 }
@@ -230,6 +240,28 @@ struct Entry {
 impl Entry {
     fn new(name: &Name, ty: &TermRef, def: Def, slot: Slot) -> Entry {
         Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false }
+    }
+}
+
+/// The parameters of a function for one call of it.
+struct Params {
+    /// What the type arguments depend on, then the parameters. None has a slot yet.
+    entries: Vec<Entry>,
+    /// Identifies the instance.
+    key: String,
+    /// The type arguments, for the name of the instance.
+    shown: Vec<String>,
+    /// Per parameter, the function passed for it when it is of function type.
+    funcs: Vec<Option<Rc<FuncVal>>>,
+    /// How many entries come before the parameters.
+    before: usize,
+}
+
+fn param_span(f: &FnDecl, p: &vow_core::Param) -> Span {
+    if p.span == Span::NONE {
+        f.span
+    } else {
+        p.span
     }
 }
 
@@ -390,7 +422,7 @@ impl Cx {
     }
 
     fn names(&self) -> Vec<Name> {
-        self.entries.iter().map(|e| e.name.clone()).collect()
+        names(&self.entries)
     }
 
     fn span_or(&self, s: Span) -> Span {
@@ -441,17 +473,36 @@ fn prim_mults(op: PrimOp, arity: usize) -> Vec<Mult> {
     out
 }
 
-/// A normal form under `names.len()` variables. One with a definition does not occur.
+/// A normal form in scope of the entries `scope`, none of which exists at run time. One
+/// with a definition does not occur in the term.
 #[derive(Clone)]
 struct Nf {
     term: TermRef,
-    names: Vec<Name>,
+    scope: Vec<Entry>,
 }
 
 impl Nf {
     fn show(&self) -> String {
-        pretty(&self.term, &self.names)
+        pretty(&self.term, &names(&self.scope))
     }
+
+    /// The type of the first variable in the term that stands for a type, if there is one.
+    /// Nothing is known about how its values look.
+    fn unknown_type(&self) -> Option<Name> {
+        let mut out = None;
+        free_vars(&self.term, 0, &mut |i| {
+            if let Some(e) = self.scope.len().checked_sub(1 + i as usize).and_then(|l| self.scope.get(l)) {
+                if out.is_none() && ends_in_universe(&e.ty) {
+                    out = Some(e.name.clone());
+                }
+            }
+        });
+        out
+    }
+}
+
+fn names(entries: &[Entry]) -> Vec<Name> {
+    entries.iter().map(|e| e.name.clone()).collect()
 }
 
 /// The entries of a context that a term depends on, through its free variables and the
@@ -465,6 +516,10 @@ struct Context {
 
 impl Context {
     fn of(entries: &[Entry], t: &TermRef) -> Context {
+        Context::of_all(entries, std::slice::from_ref(t))
+    }
+
+    fn of_all(entries: &[Entry], terms: &[TermRef]) -> Context {
         let mut seen: HashSet<usize> = HashSet::new();
         let mut levels: Vec<usize> = Vec::new();
         let mut work = Vec::new();
@@ -475,7 +530,9 @@ impl Context {
                 }
             }
         };
-        free_vars(t, 0, &mut |i| mark(entries.len(), &mut seen, &mut work, i));
+        for t in terms {
+            free_vars(t, 0, &mut |i| mark(entries.len(), &mut seen, &mut work, i));
+        }
         while let Some(l) = work.pop() {
             levels.push(l);
             let e = &entries[l];
@@ -498,6 +555,24 @@ impl Context {
             let pos = base.checked_sub(1 + r as usize).and_then(|l| self.rank.get(&l)).copied().unwrap_or(0);
             var(below.saturating_sub(1 + pos) + k)
         })
+    }
+
+    /// The entries of this context, for use in types only, and what identifies them.
+    fn scope(&self, entries: &[Entry]) -> (Vec<Entry>, String) {
+        let mut id = String::new();
+        let scope = self.levels.iter().map(|&l| {
+            let e = &entries[l];
+            let ty = self.rename(&e.ty, l);
+            let def = e.def.renamed(self, l);
+            id.push(';');
+            id.push_str(&key(&ty));
+            if let Some(d) = def.term() {
+                id.push('=');
+                id.push_str(&key(d));
+            }
+            Entry::new(&e.name, &ty, def, Slot::Erased)
+        });
+        (scope.collect(), id)
     }
 }
 
@@ -848,30 +923,30 @@ impl<'e> Lowerer<'e> {
     fn normalize_in(&mut self, entries: &[Entry], t: &TermRef, span: Span) -> LResult<Nf> {
         let context = Context::of(entries, t);
         let term = context.rename(t, entries.len());
-        let mut memo_key = key(&term);
-        let mut bindings = Vec::new();
-        for &l in &context.levels {
-            let e = &entries[l];
-            let ty = context.rename(&e.ty, l);
-            let def = e.def.term().map(|d| context.rename(d, l));
-            memo_key.push(';');
-            memo_key.push_str(&key(&ty));
-            if let Some(d) = &def {
-                memo_key.push('=');
-                memo_key.push_str(&key(d));
-            }
-            bindings.push(Binding { name: e.name.clone(), ty, def });
-        }
-        let names: Vec<Name> = bindings.iter().map(|b| b.name.clone()).collect();
+        let (scope, id) = context.scope(entries);
+        let memo_key = key(&term) + &id;
         if let Some(nf) = self.nf_memo.get(&memo_key) {
-            return Ok(Nf { term: nf.clone(), names });
+            return Ok(Nf { term: nf.clone(), scope });
         }
+        let bindings: Vec<Binding> =
+            scope.iter().map(|e| Binding { name: e.name.clone(), ty: e.ty.clone(), def: e.def.term().cloned() }).collect();
         let Some(nf) = self.env.normalize_in(&bindings, &term) else {
             return Err(err(E_NOT_RUNTIME_TYPE, span, "cannot normalise this type for code generation")
-                .note(format!("type: {}", pretty(t, &entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()))));
+                .note(format!("type: {}", pretty(t, &names(entries)))));
         };
         self.nf_memo.insert(memo_key, nf.clone());
-        Ok(Nf { term: nf, names })
+        Ok(Nf { term: nf, scope })
+    }
+
+    /// Rejects a type argument that depends on a type nothing is known about.
+    fn known_type(&self, nf: &Nf, span: Span, what: &str) -> LResult<()> {
+        let Some(name) = nf.unknown_type() else { return Ok(()) };
+        Err(err(
+            E_OPEN_TYPE_ARG,
+            span,
+            format!("{what} depends on the type `{name}`, which is not known at run time (no polymorphism at run time)"),
+        )
+        .note(format!("type: {}", nf.show())))
     }
 
     /// The runtime type of a normal-form type. `what` describes the value for messages.
@@ -897,7 +972,7 @@ impl<'e> Lowerer<'e> {
                 (UNIT, 0) => return Ok(Some(Ty::Unit)),
                 (STR, 0) => return Ok(Some(Ty::I64)),
                 (ARRAY, 2) => {
-                    let elem = Nf { term: args[0].clone(), names: nf.names.clone() };
+                    let elem = Nf { term: args[0].clone(), scope: nf.scope.clone() };
                     self.elem_rt(&elem, span)?;
                     return Ok(Some(Ty::I64));
                 }
@@ -905,14 +980,7 @@ impl<'e> Lowerer<'e> {
                 // The elements are looked at by the operations that touch one: the type of
                 // the elements may be a data type whose fields are being laid out now.
                 (VEC, 1) if self.is_vec(name) => {
-                    if !is_closed(args[0]) {
-                        return Err(err(
-                            E_OPEN_TYPE_ARG,
-                            span,
-                            "the element type of a vector must be closed at run time (no polymorphism at run time)",
-                        )
-                        .note(format!("type: {}", nf.show())));
-                    }
+                    self.known_type(nf, span, "the type of a vector's elements")?;
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
@@ -925,24 +993,18 @@ impl<'e> Lowerer<'e> {
                 }
             }
         }
+        self.known_type(nf, span, &format!("the type of {what}"))?;
         Err(err(
             E_NOT_RUNTIME_TYPE,
             span,
-            format!("{what} has a type that does not normalise to i64, Bool, Unit, Str, Array, Bytes or a closed data type"),
+            format!("{what} has a type that does not normalise to i64, Bool, Unit, Str, Array, Bytes or a data type"),
         )
         .note(format!("type: {}", nf.show())))
     }
 
     /// The representation of an array's elements, from the normal form of `T`.
     fn elem_rt(&mut self, elem: &Nf, span: Span) -> LResult<Rt> {
-        if !is_closed(&elem.term) {
-            return Err(err(
-                E_OPEN_TYPE_ARG,
-                span,
-                "the element type of an array must be closed at run time (no polymorphism at run time)",
-            )
-            .note(format!("element type: {}", elem.show())));
-        }
+        self.known_type(elem, span, "the type of the elements")?;
         self.classify(elem, span, "an array element")
     }
 
@@ -996,26 +1058,35 @@ impl<'e> Lowerer<'e> {
             }
         }
         let layout = self.layout_params(d)?;
+        // What the type arguments depend on comes before the parameters.
+        let types: Vec<TermRef> = args.iter().zip(&layout).filter(|(_, k)| **k == LayoutParam::Type).map(|(a, _)| a.clone()).collect();
+        let context = Context::of_all(&at.scope, &types);
+        let (mut base, id) = context.scope(&at.scope);
+        let scope_names = names(&base);
         let mut key = d.name.to_string();
         let mut shown_args = Vec::new();
+        let mut defs = Vec::new();
         for (a, kind) in args.iter().zip(&layout) {
             key.push('|');
-            match kind {
-                LayoutParam::Type if !is_closed(a) => {
-                    return Err(err(
-                        E_OPEN_TYPE_ARG,
-                        span,
-                        format!("the type arguments of `{}` must be closed at run time (no polymorphism at run time)", d.name),
-                    )
-                    .note(shown()));
+            let known = match kind {
+                LayoutParam::Type => {
+                    let nf = Nf { term: a.clone(), scope: at.scope.clone() };
+                    self.known_type(&nf, span, &format!("a type argument of `{}`", d.name))?;
+                    true
                 }
-                LayoutParam::Type | LayoutParam::Function if is_closed(a) => {
-                    key.push_str(&self::term::key(a));
-                    shown_args.push(pretty(a, &[]));
-                }
-                _ => {}
-            }
+                LayoutParam::Function => is_closed(a),
+                LayoutParam::Value => false,
+            };
+            defs.push(if known {
+                let a = context.rename(a, at.scope.len());
+                key.push_str(&self::term::key(&a));
+                shown_args.push(pretty(&a, &scope_names));
+                Def::Argument(shift(&a, defs.len() as u32))
+            } else {
+                Def::Abstract
+            });
         }
+        key.push_str(&id);
         if let Some(t) = self.type_by_args.get(&key) {
             return Ok(*t);
         }
@@ -1023,11 +1094,7 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_TOO_MANY_INSTANCES, span, format!("too many or too large instances of `{}`", d.name))
                 .note(format!("limit: type arguments of at most {MAX_KEY_LEN} characters")));
         }
-        let mut base = Vec::new();
-        for ((p, a), kind) in d.params.iter().zip(args).zip(&layout) {
-            let def = if *kind != LayoutParam::Value && is_closed(a) { Def::Argument(a.clone()) } else { Def::Abstract };
-            base.push(Entry::new(&p.name, &p.ty, def, Slot::Erased));
-        }
+        base.extend(d.params.iter().zip(defs).map(|(p, def)| Entry::new(&p.name, &p.ty, def, Slot::Erased)));
         let mut fields = Vec::new();
         let mut boxed = Vec::new();
         let mut ctor_defs = Vec::new();
@@ -1085,44 +1152,14 @@ impl<'e> Lowerer<'e> {
     /// The instance of `f` called with `args` (terms in `caller`'s context).
     /// Also returns how each argument is passed to it.
     fn func_instance(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], span: Span) -> LResult<(FuncId, Vec<ArgPos>)> {
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut key = f.name.to_string();
-        let mut shown = Vec::new();
-        // The functions passed for parameters of function type.
-        let mut funcs: Vec<Option<Rc<FuncVal>>> = Vec::new();
-        let span_of = |p: &vow_core::Param| if p.span == Span::NONE { f.span } else { p.span };
-        for (i, p) in f.params.iter().enumerate() {
-            let nf = self.normalize_in(&entries, &p.ty, span_of(p))?;
-            let layout = LayoutParam::of(&nf.term);
-            let mut entry = Entry { lin: p.mult == Mult::Linear, ..Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased) };
-            let mut func = None;
-            let arg = || args.get(i).copied().ok_or_else(|| internal(span, "missing argument"));
-            if p.mult == Mult::Ghost && layout != LayoutParam::Value {
-                let a = self.normalize_in(&caller.entries, arg()?, span)?;
-                if is_closed(&a.term) {
-                    key.push('|');
-                    key.push_str(&self::term::key(&a.term));
-                    shown.push(pretty(&a.term, &[]));
-                    entry.def = Def::Argument(a.term);
-                } else if layout == LayoutParam::Type {
-                    return Err(err(
-                        E_OPEN_TYPE_ARG,
-                        caller.span_or(arg()?.span()),
-                        format!("the type argument `{}` of `{}` must be closed at run time (no polymorphism at run time)", p.name, f.name),
-                    )
-                    .note(format!("argument: {}", a.show())));
-                }
-            } else if p.mult != Mult::Ghost && matches!(&*nf.term, Term::Pi { .. }) {
-                let what = format!("parameter `{}` of `{}`", p.name, f.name);
-                if let Some(ty) = self.func_ty(&nf, span_of(p), &what)? {
-                    let v = self.func_value(caller, arg()?, &ty)?;
-                    key.push_str(&Self::func_key(&v));
-                    func = Some(v);
-                }
+        // The type arguments that depend on variables of the caller, in its scope. What they
+        // depend on comes before the parameters: the instance is for all values of it.
+        let mut open: Vec<TermRef> = Vec::new();
+        let Params { mut entries, key, shown, funcs, before } = loop {
+            if let Some(p) = self.func_params(f, caller, args, &mut open, span)? {
+                break p;
             }
-            entries.push(entry);
-            funcs.push(func);
-        }
+        };
         let passed = |params: &[Rt]| -> Vec<ArgPos> {
             let pos = f.params.iter().zip(params).zip(&funcs);
             pos.map(|((p, rt), v)| v.as_ref().map_or_else(|| ArgPos::of(p.mult, *rt), |v| ArgPos::Func(v.clone()))).collect()
@@ -1146,14 +1183,15 @@ impl<'e> Lowerer<'e> {
         let mut locals = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let mut rt = None;
+            let l = before + i;
             if let Some(v) = &funcs[i] {
-                entries[i].slot = self.func_param(v, &mut locals);
+                entries[l].slot = self.func_param(v, &mut locals);
             } else if p.mult != Mult::Ghost {
                 let what = format!("parameter `{}` of `{}`", p.name, f.name);
-                rt = self.rt_of(&entries[..i], &p.ty, span_of(p), &what)?;
+                rt = self.rt_of(&entries[..l], &p.ty, param_span(f, p), &what)?;
             }
             if let Some(ty) = rt {
-                entries[i].slot = Slot::Local(LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX)));
+                entries[l].slot = Slot::Local(LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX)));
                 locals.push(ty);
             }
             params.push(rt);
@@ -1166,6 +1204,64 @@ impl<'e> Lowerer<'e> {
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
         Ok((id, pos))
+    }
+
+    /// The parameters of the instance of `f` called with `args`, or `None` when one more
+    /// argument was added to `open`.
+    fn func_params(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], open: &mut Vec<TermRef>, span: Span) -> LResult<Option<Params>> {
+        let context = Context::of_all(&caller.entries, open);
+        let (mut entries, id) = context.scope(&caller.entries);
+        let scope_names = names(&entries);
+        let before = entries.len();
+        let mut key = f.name.to_string();
+        key.push_str(&id);
+        let mut shown = Vec::new();
+        // The functions passed for parameters of function type.
+        let mut funcs: Vec<Option<Rc<FuncVal>>> = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let nf = self.normalize_in(&entries, &p.ty, param_span(f, p))?;
+            let layout = LayoutParam::of(&nf.term);
+            let mut entry = Entry { lin: p.mult == Mult::Linear, ..Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased) };
+            let mut func = None;
+            let arg = || args.get(i).copied().ok_or_else(|| internal(span, "missing argument"));
+            if p.mult == Mult::Ghost && layout != LayoutParam::Value {
+                let needs = Context::of(&caller.entries, arg()?);
+                let known = needs.levels.iter().all(|l| caller.entries[*l].def.term().is_some());
+                if known || layout == LayoutParam::Type {
+                    let a = self.normalize_in(&caller.entries, arg()?, span)?;
+                    let what = format!("the type argument `{}` of `{}`", p.name, f.name);
+                    self.known_type(&a, caller.span_or(arg()?.span()), &what)?;
+                    // In the caller's scope, then in that of the instance.
+                    let n = caller.entries.len() as u32;
+                    let len = a.scope.len();
+                    let whole = map_free(&a.term, 0, &mut |r, k| {
+                        let l = len.checked_sub(1 + r as usize).and_then(|x| needs.levels.get(x)).copied().unwrap_or(0) as u32;
+                        var(n.saturating_sub(1 + l) + k)
+                    });
+                    let mut covered = true;
+                    free_vars(&whole, 0, &mut |r| covered &= context.rank.contains_key(&((n - 1 - r) as usize)));
+                    if !covered {
+                        open.push(whole);
+                        return Ok(None);
+                    }
+                    let a = context.rename(&whole, caller.entries.len());
+                    key.push('|');
+                    key.push_str(&self::term::key(&a));
+                    shown.push(pretty(&a, &scope_names));
+                    entry.def = Def::Argument(shift(&a, i as u32));
+                }
+            } else if p.mult != Mult::Ghost && matches!(&*nf.term, Term::Pi { .. }) {
+                let what = format!("parameter `{}` of `{}`", p.name, f.name);
+                if let Some(ty) = self.func_ty(&nf, param_span(f, p), &what)? {
+                    let v = self.func_value(caller, arg()?, &ty)?;
+                    key.push_str(&Self::func_key(&v));
+                    func = Some(v);
+                }
+            }
+            entries.push(entry);
+            funcs.push(func);
+        }
+        Ok(Some(Params { entries, key, shown, funcs, before }))
     }
 
     fn lower_func(&mut self, id: FuncId) -> LResult<()> {

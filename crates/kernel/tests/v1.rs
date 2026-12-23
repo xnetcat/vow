@@ -175,12 +175,16 @@ fn ref_only_on_linear_parameters() {
     assert_eq!(pretty(&env.global_type("len").unwrap(), &[]), "(ref s: Str) -> i64");
     ok(&mut env, proc_("pr", vec![rp("s", x("Str"))], x("Unit"), ap(x("io.print_str"), vec![x("s")])));
     rejects(&mut env, func("r1", vec![rp("n", x("i64"))], x("i64"), x("n")), "E2029");
-    rejects(&mut env, func("r2", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", x("i64"), unit()), unit())), "E2029");
+    rejects(&mut env, func("r2", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", ty(0), unit()), unit())), "E2029");
     rejects(&mut env, func("r3", vec![p("s", x("Str"))], x("Str"), let_m(Mult::Ref, "t", x("s"), x("t"))), "E2029");
-    rejects(&mut env, func("r4", vec![gp("g", pi_m(Mult::Ref, "s", x("i64"), x("i64")))], x("Unit"), unit()), "E2029");
+    rejects(&mut env, func("r4", vec![gp("g", pi_m(Mult::Ref, "s", ty(0), x("i64")))], x("Unit"), unit()), "E2029");
     // A function type and a lambda may have a `ref` parameter of linear type.
     ok(&mut env, func("r2l", vec![], x("Unit"), glet("g", lam_m(Mult::Ref, "s", x("Str"), unit()), unit())));
     ok(&mut env, func("r4l", vec![gp("g", pi_m(Mult::Ref, "s", x("Str"), x("i64")))], x("Unit"), unit()));
+    // On a type whose values may be copied it says nothing there.
+    ok(&mut env, func("r2c", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", x("i64"), unit()), unit())));
+    let f = fn_of(ok(&mut env, func("r4c", vec![p("g", pi_m(Mult::Ref, "s", x("i64"), x("i64")))], x("Unit"), unit())));
+    assert_eq!(pretty(&f.params[0].ty, &[]), "i64 -> i64");
     rejects(&mut env, data_own("R5", vec![], vec![("mk", vec![rp("s", x("Str"))])]), "E2029");
     rejects(&mut env, data("R6", vec![rp("s", x("Str"))], 0, vec![]), "E2029");
     rejects(&mut env, type_const("R7", vec![rp("s", x("Str"))], Sort::Own), "E2029");

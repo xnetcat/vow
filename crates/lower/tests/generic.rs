@@ -123,10 +123,6 @@ proc f(ghost T: Own, n: i64, x: T) -> i64 { if n < 1 { drop(T, x) } else { f(Box
 proc main() -> i64 { f(i64, 3, 1) }
 "#;
     rejects(src, vow_lower::codes::E_TOO_MANY_INSTANCES);
-    rejects(
-        "proc f(ghost T: Own, x: T) -> T { x }\nproc g(ghost T: Own) -> i64 { 0 }\nproc h(n: i64) -> i64 { g(Array(i64, n)) }\nproc main() -> i64 { h(3) }",
-        vow_lower::codes::E_OPEN_TYPE_ARG,
-    );
 }
 
 #[test]

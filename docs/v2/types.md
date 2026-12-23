@@ -76,8 +76,17 @@ cache contains a fingerprint of the sources of both checkers.
 ## 2. Linear type parameters at run time
 
 **Rule.** A parameter of type `Own`, of a function or of a data type, is a type parameter like
-one of type `Type`: its argument must be closed at run time (E3009), and lowering makes one
-instance per argument. E3016 is no longer reported, and the number is not used again.
+one of type `Type`: lowering makes one instance per argument. E3016 is no longer reported, and
+the number is not used again.
+
+The argument may depend on values that are only known at run time: with a parameter `n: i64`,
+`vec.Vec(Array(i64, n))` and `identity(Array(i64, n), a)` are fine. Lowering makes one instance
+for all values of `n`. This cannot confuse two representations, because a representation never
+depends on a value: in the instance `n` is a variable that nothing is known about, and a field
+or parameter whose type then does not normalise is an error (E3007), as it always was for
+`x: pick(b)`. What a type parameter stands for must be known, though. A type that comes out of
+a value, or the type parameter of a function that is itself an argument, has no representation
+to use (E3009, "polymorphism at run time").
 
 This holds for recursive linear types with parameters: in
 `type List(T: Own) : Own { nil, cons(head: T, tail: List(T)) }` each `tail` is a pointer to a
@@ -332,9 +341,9 @@ proc main() -> i64 {
 **Function types.** `(x: A, ghost h: P, ref y: B) -> C` is short for one arrow after the other.
 `ref` is allowed on a parameter of linear type, there and on the parameter of a lambda, and says
 that a call borrows it. Two function types have to agree on `ghost` and on `ref`. The one
-exception: where the type of the parameter may be copied, as after `T` became `i64`, `ref` says
-nothing, and a function without it may be passed where one with it is expected, and the other way
-round. In ghost code `ref` never matters.
+exception: where the type of the parameter may be copied, as after `T` became `i64`, `ref` may be
+written but says nothing: such an argument is any value, and a function without `ref` may be passed
+where one with it is expected, and the other way round. In ghost code `ref` never matters.
 
 **Procs as arguments.** `proc(x: A) -> B` is the type of a function that has effects when it is
 called: a *proc type*. It has at least one parameter. What may be passed for it: a `proc`, a

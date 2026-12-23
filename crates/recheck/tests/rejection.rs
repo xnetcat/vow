@@ -688,9 +688,11 @@ fn ref_on_non_linear_parameter() {
 #[test]
 fn ref_in_a_pi() {
     // Allowed on a parameter of linear type (docs/v2/types.md, section 6), like in a
-    // declaration.
+    // declaration, and without a meaning on one that may be copied.
     let pi = |ty: &str| kc::axiom("a", kc::pi_m(Mult::Ref, "s", x(ty), x("i64")));
-    direct("", pi("i64"), "E2625", Kernel::Rejects);
+    direct("", kc::axiom("a", kc::pi_m(Mult::Ref, "s", typ(), x("i64"))), "E2625", Kernel::Rejects);
+    let mut s = setup("", "");
+    s.rc.add(&pi("i64")).unwrap_or_else(|e| panic!("{e:?}"));
     let mut s = setup("", "");
     s.rc.add(&pi("Str")).unwrap_or_else(|e| panic!("{e:?}"));
     s.env.check_decl(&pi("Str")).unwrap_or_else(|e| panic!("{e:?}"));

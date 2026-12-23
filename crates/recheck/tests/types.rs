@@ -699,6 +699,14 @@ fn functions_as_arguments() {
         "fn f(ref s: Str) -> i64 { look(Str, Str.len, s) + look(Str, fn(ref x: Str) => Str.len(x) + 1, s) }",
         // At a type that may be copied `ref` says nothing.
         "fn f(n: i64) -> i64 { look(i64, double, n) + look(i64, fn(x: i64) => x, n) }",
+        "fn f(n: i64) -> i64 { look(i64, fn(ref x: i64) => x, n) }",
+        "fn f(g: (ref x: i64) -> i64) -> i64 { g(1 + 2) }",
+        // Also when it comes from a type that is named, in a function over types that may
+        // be copied: the argument need not be a variable.
+        "fn By(T: Own) -> Type { (ref x: T, ref y: T) -> Bool }
+type Min(T: Type, le: By(T)) { min(x: T, ghost least: (y: T) -> Eq(Bool, le(x, y), true)) }
+fn min(ghost T: Type, le: By(T), f: (n: i64) -> T) -> T { if le(f(0), f(1)) { f(0) } else { f(1) } }
+fn f() -> i64 { min(i64, fn(ref a: i64, ref b: i64) => a <= b, double) }",
         "fn f(s: Str) -> Unit { give(Str, Unit, Str.drop, s) }",
         "fn f(s: Str) -> Str { give(Str, Str, fn(x: Str) => x, s) }",
         "fn f(h: (x: i64) -> i64, g: (x: i64) -> i64) -> i64 { let c = fn(x: i64) => h(g(x)); apply(c, 1) }",
