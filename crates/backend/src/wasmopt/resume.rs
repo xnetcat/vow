@@ -97,9 +97,12 @@ struct Point {
     counter: Option<(V, i64)>,
 }
 
-/// The loops of `f` that are points, as (loop, position of the one around it or `NONE`,
-/// counter).
-fn choose(f: &Fun, cfg: &Cfg) -> Vec<(u32, u32, Option<(V, i64)>)> {
+/// A loop that is a point: the loop, the position of the point around it or `NONE`, and its
+/// counter with the bits to test.
+type Choice = (u32, u32, Option<(V, i64)>);
+
+/// The loops of `f` that are points.
+fn choose(f: &Fun, cfg: &Cfg) -> Vec<Choice> {
     let mut inside = vec![Vec::new(); cfg.loops.len() + 1];
     for (i, l) in cfg.loops.iter().enumerate() {
         inside[if l.parent == NONE { cfg.loops.len() } else { l.parent as usize }].push(i as u32);
@@ -157,7 +160,7 @@ struct Counter {
 fn constant(o: Op) -> Option<i64> {
     match o {
         Op::I(k) => Some(k),
-        Op::V(_) => None,
+        Op::V(_) | Op::F(_) => None,
     }
 }
 
@@ -167,7 +170,7 @@ fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, l: u32) -> Option<Counte
     f.blocks[h as usize].params.iter().enumerate().find_map(|(k, &p)| {
         let by = |o: Op| match o {
             Op::V(v) => sums.get(&v).filter(|s| s.0 == p).map(|s| s.1),
-            Op::I(_) => None,
+            Op::I(_) | Op::F(_) => None,
         };
         let mut steps = back(cfg, h).flat_map(|b| args(b, k)).map(by);
         let step = steps.next()??;
@@ -279,8 +282,8 @@ impl Plan {
 
     /// Puts the instructions of the function's blocks in their new places and adds those of
     /// the new blocks. `negate` says which conditions are needed the other way round;
-    /// `results` is the number of results of the function.
-    pub(super) fn fill(&self, mut nodes: Vec<Vec<Node>>, ty: &mut Vec<Vt>, params: &[V], results: usize, negate: &[bool], shared: &mut Shared) -> Vec<Vec<Node>> {
+    /// `results` are the types of the results of the function.
+    pub(super) fn fill(&self, mut nodes: Vec<Vec<Node>>, ty: &mut Vec<Vt>, params: &[V], results: &[Vt], negate: &[bool], shared: &mut Shared) -> Vec<Vec<Node>> {
         nodes.resize(self.ends.len(), Vec::new());
         nodes.swap(0, self.entry as usize);
         let live = self.live(&nodes, ty.len(), params);
@@ -324,7 +327,7 @@ impl Plan {
             w.copy(b, Arg::V(x), fuel);
             w.test(b, if negate[b as usize] { op::I32_LE_S } else { op::I32_GT_S }, vec![Arg::V(x), Arg::I32(0)]);
 
-            let mut taken = [(Vt::I64, 0), (Vt::I32, AMOUNT + 1)];
+            let mut taken = Vt::ALL.map(|t| (t, if t == Vt::I32 { AMOUNT + 1 } else { 0 }));
             for &v in &live[k] {
                 let t = w.ty[v as usize];
                 let n = taken.iter_mut().find(|n| n.0 == t).expect("all types are listed");
@@ -334,7 +337,7 @@ impl Plan {
                 w.get(p.restore, global, v);
             }
             w.set(p.save, point, Arg::I32(k as i32 + 1));
-            w.put(p.save, Code::End, Order::Pure, vec![Arg::I64(0); results], vec![]);
+            w.put(p.save, Code::End, Order::Pure, results.iter().map(|t| t.zero()).collect(), vec![]);
             if nested {
                 w.copy(p.restore, Arg::I32(0), at);
             }
@@ -471,10 +474,10 @@ impl Writer<'_> {
 
 /// The function in front of `body`, with the same type: calls it until it has not stopped at
 /// a point.
-pub(super) fn again(body: u32, params: u32, results: u32, shared: &mut Shared) -> Vec<u8> {
+pub(super) fn again(body: u32, params: u32, results: &[Vt], shared: &mut Shared) -> Vec<u8> {
     // No locals.
     let mut out = vec![0, op::LOOP];
-    shared.types.block_type(&mut out, results);
+    shared.types.block_type(&mut out, &super::codes(results));
     for i in 0..params {
         out.push(op::LOCAL_GET);
         uleb(&mut out, u64::from(i));

@@ -120,7 +120,7 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt]) ->
 /// byte.
 fn number(mut of: Vec<u32>, locals: Vec<Local>, params: usize) -> Locals {
     let total = |ty: Vt| locals.iter().filter(|l| !l.fixed && l.ty == ty).map(|l| l.weight).sum::<u32>();
-    let mut types = [Vt::I64, Vt::I32];
+    let mut types = Vt::ALL;
     types.sort_by_key(|t| std::cmp::Reverse(total(*t)));
     let mut new = vec![0u32; locals.len()];
     (0..params).for_each(|i| new[i] = i as u32);

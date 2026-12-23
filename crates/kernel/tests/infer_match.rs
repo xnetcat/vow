@@ -75,6 +75,7 @@ fn arms_of_different_types_point_at_the_second_arm() {
             Arm { ctor: "false".into(), binders: vec![], mults: vec![], body: Rc::new(Term::Global { name: "Bool.true".into(), span: sp(20) }), span: sp(2) },
             Arm { ctor: "true".into(), binders: vec![], mults: vec![], body: Rc::new(Term::Int { value: 1, span: sp(10) }), span: sp(3) },
         ],
+        borrow: false,
         span: sp(0),
     };
     let body = Rc::new(Term::Let {

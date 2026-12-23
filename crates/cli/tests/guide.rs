@@ -1,4 +1,4 @@
-//! Every code sample in docs/AGENT_GUIDE.md is checked: a `vow` block must pass
+//! Every code sample in docs/AGENT_GUIDE.md and docs/v2 is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
 //! `// prints: LINE` comments, in order, are exactly what it prints. A `vow-error` block
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
@@ -26,13 +26,11 @@ fn blocks(text: &str) -> Vec<(String, String, usize)> {
     out
 }
 
-#[test]
-fn every_sample_in_the_agent_guide_checks() {
-    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
-    assert!(guide.lines().count() <= 850, "the guide must stay short enough to read at once");
-    let dir = TempDir::new("guide");
+/// Checks every sample of `text`: how many are programs, and how many are rejected ones.
+fn check_samples(name: &str, text: &str) -> (usize, usize) {
+    let dir = TempDir::new(name);
     let (mut good, mut bad) = (0, 0);
-    for (n, (info, body, line)) in blocks(&guide).into_iter().enumerate() {
+    for (n, (info, body, line)) in blocks(text).into_iter().enumerate() {
         let file = dir.path(&format!("sample{n}.vow"));
         match info.as_str() {
             "vow" => {
@@ -72,7 +70,91 @@ fn every_sample_in_the_agent_guide_checks() {
             other => panic!("code block at line {line} has an unknown tag `{other}`"),
         }
     }
+    (good, bad)
+}
+
+#[test]
+fn every_sample_in_the_agent_guide_checks() {
+    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
+    assert!(guide.lines().count() <= 850, "the guide must stay short enough to read at once");
+    let (good, bad) = check_samples("guide", &guide);
     assert!(good >= 5 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_in_the_types_document_checks() {
+    let doc = std::fs::read_to_string(root().join("docs/v2/types.md")).expect("doc");
+    let (good, bad) = check_samples("types-doc", &doc);
+    assert!(good >= 8 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_on_floating_point_checks() {
+    let (good, bad) = check_samples("guide-float", &float_text());
+    assert!(good >= 5 && bad >= 2, "{good} samples, {bad} failing samples");
+}
+
+fn float_text() -> String {
+    std::fs::read_to_string(root().join("docs/v2/float.md")).expect("float.md")
+}
+
+/// Every `float.name` and `math.name` that docs/v2/float.md gives in code font is declared,
+/// and it names every function of `std/math.vow` that C has.
+#[test]
+fn the_text_on_floating_point_names_what_is_there() {
+    let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+    let names: std::collections::BTreeSet<String> =
+        ["float", "math"].iter().flat_map(|m| declarations(&source(m))).map(|(name, _)| name).collect();
+    let text = float_text();
+    let mut seen = std::collections::BTreeSet::new();
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        if ["float.", "math."].iter().any(|m| name.starts_with(m)) {
+            assert!(names.contains(name), "docs/v2/float.md names `{name}`, which is not declared");
+            seen.insert(name.to_string());
+        }
+    }
+    for f in "exp exp2 log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh hypot cbrt fmod".split(' ') {
+        assert!(seen.contains(&format!("math.{f}")), "docs/v2/float.md does not name math.{f}");
+    }
+}
+
+#[test]
+fn every_sample_of_input_and_output_checks() {
+    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let (good, bad) = check_samples("guide-io", &text);
+    assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+/// Every `module.name` that docs/v2/io.md gives in code font is declared, and it says how
+/// many declarations are trusted.
+#[test]
+fn the_text_on_input_and_output_names_what_is_there() {
+    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let modules = ["io", "fs", "env", "time", "random", "net", "http", "text"];
+    let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut trusted = 0;
+    for m in modules {
+        let code = source(m);
+        names.extend(declarations(&code).into_iter().map(|(name, _)| name));
+        trusted += code.lines().filter(|l| l.starts_with("builtin ") && !l.starts_with("builtin type ")).count();
+    }
+    names.extend(["std", "builtins"].iter().flat_map(|m| declarations(&source(m))).map(|(name, _)| name));
+    names.extend(vow_core::builtins::BUILTINS.iter().map(|(name, _)| name.to_string()));
+    assert!(text.contains(&format!("There are {trusted} and the type")), "{trusted} builtins");
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
+            assert!(names.contains(name), "docs/v2/io.md names `{name}`, which is not declared");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 50, "{seen} names");
 }
 
 #[test]
@@ -92,11 +174,13 @@ fn the_hole_output_in_the_guide_is_what_vow_prints() {
     }
 }
 
-/// The reference section at the end of the guide.
+/// The reference section at the end of the guide, and that of docs/v2/float.md.
 fn reference() -> String {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     let at = guide.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
-    guide[at..].to_string()
+    let floats = float_text();
+    let more = floats.find("\n## Reference\n").expect("reference section");
+    guide[at..].to_string() + &floats[more..]
 }
 
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
@@ -171,5 +255,23 @@ fn the_reference_names_every_kernel_builtin() {
                 && !(next == Some('.') && then.is_some_and(part))
         });
         assert!(whole, "the reference does not mention the builtin `{name}`");
+    }
+}
+
+/// The samples of part D's text (docs/v2/D.md) check, and their tests pass and are in the
+/// canonical layout.
+#[test]
+fn the_samples_of_the_package_and_tool_text_pass() {
+    let text = std::fs::read_to_string(root().join("docs/v2/D.md")).expect("doc");
+    let dir = TempDir::new("guide-d");
+    let samples: Vec<_> = blocks(&text).into_iter().filter(|(info, _, _)| info == "vow").collect();
+    assert!(!samples.is_empty());
+    for (n, (_, body, line)) in samples.into_iter().enumerate() {
+        let file = dir.path(&format!("sample{n}.vow"));
+        std::fs::write(&file, &body).expect("write");
+        let out = vow(&["test", s(&file)]);
+        assert_eq!(out.status, Some(0), "sample at line {line}:\n{}{}", out.stdout, out.stderr);
+        let out = vow(&["fmt", "--check", s(&file)]);
+        assert_eq!(out.status, Some(0), "sample at line {line} is not formatted:\n{body}");
     }
 }

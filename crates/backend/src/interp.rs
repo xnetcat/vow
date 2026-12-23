@@ -8,15 +8,15 @@
 //! every access is bounds-checked: the IR promises in-bounds accesses, so a violation is
 //! reported as a runtime error. `MemGrow` grows it byte-exactly up to a configurable
 //! maximum, beyond which the program ends as `Abort(134)`. Output from `PrintI64` and
-//! `PrintBytes` is collected, in order, as bytes.
+//! `PrintBytes` is collected, in order, as bytes. `Sys` acts on a [`World`] in memory.
 //!
 //! Only programs that passed `validate` reach this module. Running out of fuel, nesting
 //! calls too deep for the interpreter, dividing by zero and accessing memory out of
 //! bounds (which the IR contract rules out) are reported as errors.
 
-use crate::{check, on_big_stack, BackendError};
+use crate::{check, float, on_big_stack, BackendError, World};
 use std::rc::Rc;
-use vow_ir::{Expr, Func, FuncId, ImportId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, PrimOp, Program, SysArg, SysOp, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -29,7 +29,7 @@ pub const DEFAULT_MAX_MEMORY: i64 = 1 << 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     /// The function returned this value: an `I64` as is, a `Bool` as 0 or 1, `Unit` as 0
-    /// (the values a WebAssembly host sees).
+    /// (the values a WebAssembly host sees), and an `F64` as its bits, canonical for a NaN.
     Return(i64),
     /// The program executed `Abort(code)`, or `MemGrow` failed (`Abort(134)`).
     Abort(i64),
@@ -63,7 +63,8 @@ pub struct HostCall<'a> {
     pub import: ImportId,
     pub module: &'a str,
     pub name: &'a str,
-    /// The arguments as a WebAssembly host sees them: `Bool` as 0 or 1.
+    /// The arguments as a WebAssembly host sees them: `Bool` as 0 or 1. An `F64` is given as
+    /// its bits, canonical for a NaN.
     pub args: &'a [i64],
     /// The program's linear memory, as the exported `memory` is in WebAssembly.
     pub memory: &'a mut [u8],
@@ -73,7 +74,8 @@ pub struct HostCall<'a> {
 }
 
 /// A host function: returns the import's result (`Bool`: any non-zero value is true, as
-/// in the Wasm module; `Unit`: ignored), or an error message that ends the run.
+/// in the Wasm module; `F64`: its bits; `Unit`: ignored), or an error message that ends the
+/// run.
 type HostFn<'h> = Box<dyn FnMut(HostCall<'_>) -> Result<i64, String> + Send + 'h>;
 
 /// Runs `main` with at most `fuel` calls (tail calls included), so that tests cannot
@@ -98,6 +100,7 @@ struct State<'h> {
     memory: Vec<u8>,
     output: Vec<u8>,
     host: Option<HostFn<'h>>,
+    world: World,
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
 }
@@ -115,6 +118,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 memory: vec![0; INITIAL_MEMORY as usize],
                 output: Vec::new(),
                 host: None,
+                world: World::new(),
                 aborted: None,
             },
         })
@@ -136,13 +140,24 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         self.state.host = Some(Box::new(host));
     }
 
+    /// The world the program's `Sys` operations act on.
+    pub fn world(&self) -> &World {
+        &self.state.world
+    }
+
+    /// The world, to set it up.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.state.world
+    }
+
     /// Runs `main`.
     pub fn run_main(&mut self) -> Result<Exit, BackendError> {
         self.run(self.program.main, Vec::new())
     }
 
     /// Calls the export named `name` with `args`, as a WebAssembly host calls an exported
-    /// function. Any non-zero value for a `Bool` parameter is true.
+    /// function. Any non-zero value for a `Bool` parameter is true; an `F64` is given as its
+    /// bits.
     pub fn call_export(&mut self, name: &str, args: &[i64]) -> Result<Exit, BackendError> {
         let export = self
             .program
@@ -179,7 +194,8 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     }
 
     /// Calls `fid` with `args` (scalars, as a host passes them; `validate` restricted the
-    /// parameters of `main` and of exports to `I64` and `Bool`). A `Bool` is `arg != 0`.
+    /// parameters of `main` and of exports to `I64`, `F64` and `Bool`). A `Bool` is
+    /// `arg != 0`, an `F64` has the bits `arg`.
     fn run(&mut self, fid: FuncId, args: Vec<i64>) -> Result<Exit, BackendError> {
         if let Some(code) = self.state.aborted {
             return Err(BackendError::runtime(format!("the program has ended (Abort({}))", code)));
@@ -191,7 +207,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             let args = args
                 .iter()
                 .zip(&func.locals)
-                .map(|(&a, ty)| if *ty == Ty::Bool { Value::Bool(a != 0) } else { Value::Int(a) })
+                .map(|(&a, ty)| match ty {
+                    Ty::Bool => Value::Bool(a != 0),
+                    Ty::F64 => Value::float(a as u64),
+                    _ => Value::Int(a),
+                })
                 .collect();
             let mut interp = Interp { program, state, depth: 0 };
             match interp.call(fid, args) {
@@ -207,12 +227,13 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     }
 }
 
-/// A value as a host sees it. Only `I64`, `Bool` and `Unit` cross the host interface.
+/// A value as a host sees it. Only `I64`, `F64`, `Bool` and `Unit` cross the host interface.
 fn host_value(v: &Value) -> Result<i64, BackendError> {
     match v {
         Value::Int(n) => Ok(*n),
         Value::Bool(b) => Ok(i64::from(*b)),
         Value::Unit => Ok(0),
+        Value::Float(bits) => Ok(*bits as i64),
         Value::Data(..) => Err(bug("a data value crossing the host interface")),
     }
 }
@@ -224,6 +245,15 @@ enum Value {
     Unit,
     /// A constructor number and its fields.
     Data(u32, Rc<[Value]>),
+    /// An `F64` by its bits, canonical for a NaN: equal exactly when the value is the same.
+    Float(u64),
+}
+
+impl Value {
+    /// The `F64` with these bits, whatever NaN they are.
+    fn float(bits: u64) -> Value {
+        Value::Float(float::bits(f64::from_bits(bits)))
+    }
 }
 
 /// What evaluating an expression produced: a value, or a self tail call's arguments.
@@ -325,6 +355,7 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
             Expr::Int(n) => Value::Int(*n),
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Unit => Value::Unit,
+            Expr::F64(bits) => Value::float(*bits),
             Expr::Call { func, args } => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -398,6 +429,7 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
             Ty::I64 => Value::Int(result),
             // As in the Wasm module: any non-zero result is true.
             Ty::Bool => Value::Bool(result != 0),
+            Ty::F64 => Value::float(result as u64),
             _ => Value::Unit,
         })
     }
@@ -432,15 +464,118 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
         Ok(Value::Int(size))
     }
 
+    fn float(&mut self, fid: FuncId, e: &Expr, env: &mut Env) -> R<u64> {
+        match self.value(fid, e, env)? {
+            Value::Float(bits) => Ok(bits),
+            _ => Err(bug("expected a float").into()),
+        }
+    }
+
+    /// The primitives on `F64`, or `None` for any other.
+    fn float_prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Option<Value>> {
+        Ok(Some(match op {
+            PrimOp::FAdd
+            | PrimOp::FSub
+            | PrimOp::FMul
+            | PrimOp::FDiv
+            | PrimOp::FMin
+            | PrimOp::FMax
+            | PrimOp::FEq
+            | PrimOp::FLt
+            | PrimOp::FLe => {
+                let [a, b] = args else { return Err(bug("primitive arity").into()) };
+                let (a, b) = (self.float(fid, a, env)?, self.float(fid, b, env)?);
+                match (float::binary(op, a, b), float::compare(op, a, b)) {
+                    (Some(r), _) => Value::Float(r),
+                    (_, Some(r)) => Value::Bool(r),
+                    _ => return Err(bug("float primitive").into()),
+                }
+            }
+            PrimOp::FSqrt
+            | PrimOp::FAbs
+            | PrimOp::FNeg
+            | PrimOp::FFloor
+            | PrimOp::FCeil
+            | PrimOp::FTrunc
+            | PrimOp::FNearest
+            | PrimOp::FToI64
+            | PrimOp::FToBits => {
+                let [a] = args else { return Err(bug("primitive arity").into()) };
+                let a = self.float(fid, a, env)?;
+                match op {
+                    PrimOp::FToI64 => Value::Int(float::to_i64(a)),
+                    // The bits held are canonical.
+                    PrimOp::FToBits => Value::Int(a as i64),
+                    _ => Value::Float(float::unary(op, a).ok_or_else(|| bug("float primitive"))?),
+                }
+            }
+            PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad => {
+                let [a] = args else { return Err(bug("primitive arity").into()) };
+                let a = self.int(fid, a, env)?;
+                match op {
+                    PrimOp::FFromI64 => Value::Float(float::from_i64(a)),
+                    PrimOp::FFromBits => Value::float(a as u64),
+                    _ => {
+                        let r = self.range(op, a, 8)?;
+                        let mut bytes = [0u8; 8];
+                        bytes.copy_from_slice(&self.state.memory[r]);
+                        Value::float(u64::from_le_bytes(bytes))
+                    }
+                }
+            }
+            PrimOp::FStore => {
+                let [a, v] = args else { return Err(bug("primitive arity").into()) };
+                let (a, v) = (self.int(fid, a, env)?, self.float(fid, v, env)?);
+                let r = self.range(op, a, 8)?;
+                self.state.memory[r].copy_from_slice(&v.to_le_bytes());
+                Value::Unit
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// An operation of the outside world, once its ranges are known to lie in the memory.
+    fn sys(&mut self, op: SysOp, args: &[i64]) -> Result<i64, BackendError> {
+        let prim = PrimOp::Sys(op);
+        for (arg, &addr) in op.row().args.iter().zip(args) {
+            let extent = match arg {
+                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Text => {
+                    let start = self.range(prim, addr, 1)?.start;
+                    if !self.state.memory[start..].contains(&0) {
+                        return Err(BackendError::runtime(format!("{:?} reads text without an end at address {}", prim, addr)));
+                    }
+                    continue;
+                }
+                SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => e,
+            };
+            let len = match extent {
+                Extent::Bytes(n) => *n,
+                Extent::Operand(i) => args[*i as usize],
+                Extent::At(i) => {
+                    let r = self.range(prim, args[*i as usize], 4)?;
+                    let m = &self.state.memory[r];
+                    i64::from(u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
+                }
+            };
+            self.range(prim, addr, len)?;
+        }
+        let state = &mut *self.state;
+        Ok(state.world.perform(op, args, &mut state.memory, &mut state.output))
+    }
+
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
-        let mut ints = [0i64; 3];
+        if let Some(v) = self.float_prim(fid, op, args, env)? {
+            return Ok(v);
+        }
+        let mut ints = [0i64; MAX_SYS_ARGS];
         if args.len() > ints.len() {
             return Err(bug("primitive arity").into());
         }
         for (slot, arg) in ints.iter_mut().zip(args) {
             *slot = self.int(fid, arg, env)?;
         }
-        let [a, b, c] = ints;
+        let [a, b, c, ..] = ints;
         Ok(match op {
             PrimOp::Add => Value::Int(a.wrapping_add(b)),
             PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
@@ -502,6 +637,8 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
                 Value::Unit
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
+            PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
+            _ => return Err(bug("float primitive").into()),
         })
     }
 }

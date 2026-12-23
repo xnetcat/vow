@@ -4,7 +4,8 @@
 //!
 //! Imported functions come first: the builtin host functions the program uses, in the
 //! order `vow.print_i64: (i64) -> ()`, `vow.print_bytes: (i32 addr, i32 len) -> ()` and
-//! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail), then every program
+//! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail) and `vow.sys: (i64
+//! number, i64 x 6) -> i64` (every operation of the outside world), then every program
 //! import in `ImportId` order, each parameter an `i64` and the result an `i64` or nothing.
 //! IR function `f` is Wasm function `imports + f`; after them comes the `MemGrow` helper
 //! when the program uses `MemGrow`, the `Fill64` helper when it uses that, then one entry function for each distinct exported
@@ -15,6 +16,10 @@
 //! 0 or 1. The entry function of `f` has the type of `f`; it replaces every `Bool` argument
 //! by `arg != 0` and calls `f`. Only the host reaches it: calls inside the program, which
 //! always pass 0 or 1, go to `f` directly.
+//!
+//! `vow.sys` receives the Linux number of an operation and its operands, followed by zeros.
+//! An operand that is an address is one in the module's memory; the host reads and writes
+//! only the ranges `SYS_TABLE` in `vow-ir` names, checking them.
 //!
 //! `vow.print_bytes` receives `i32` values that the host must read as unsigned (in
 //! JavaScript, `addr >>> 0`). `vow.abort` must not return (a JavaScript host throws); if
@@ -37,7 +42,8 @@
 //!
 //! # Values and calls
 //!
-//! Every slot (see `layout`) is one `i64`. A function's Wasm parameters are its IR
+//! Every slot (see `layout`) is one `i64`, except that a value of type `F64` itself is an
+//! `f64`: a float inside a data value is kept as its bits. A function's Wasm parameters are its IR
 //! parameters' slots in order, and its results are its return type's slots (multi-value).
 //! IR local `l` occupies consecutive Wasm locals starting at `local_base[l]`; after all IR
 //! locals come scratch locals, used by `Match` (to hold the scrutinee), by `Div`, and by
@@ -60,7 +66,7 @@ use crate::limits::MAX_WASM_MEMORY;
 use crate::resources::Resources;
 use crate::BackendError;
 use std::collections::HashMap;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
 
 /// The size of a Wasm page.
 const PAGE: i64 = 65536;
@@ -135,6 +141,66 @@ pub(crate) mod op {
     pub const I32: u8 = 0x7F;
     pub const I64: u8 = 0x7E;
     pub const BLOCK_EMPTY: u8 = 0x40;
+    pub const F64: u8 = 0x7C;
+    pub const F64_CONST: u8 = 0x44;
+    pub const F64_LOAD: u8 = 0x2B;
+    pub const F64_STORE: u8 = 0x39;
+    pub const F64_EQ: u8 = 0x61;
+    pub const F64_NE: u8 = 0x62;
+    pub const F64_LT: u8 = 0x63;
+    pub const F64_LE: u8 = 0x65;
+    pub const F64_ABS: u8 = 0x99;
+    pub const F64_NEG: u8 = 0x9A;
+    pub const F64_CEIL: u8 = 0x9B;
+    pub const F64_FLOOR: u8 = 0x9C;
+    pub const F64_TRUNC: u8 = 0x9D;
+    pub const F64_NEAREST: u8 = 0x9E;
+    pub const F64_SQRT: u8 = 0x9F;
+    pub const F64_ADD: u8 = 0xA0;
+    pub const F64_SUB: u8 = 0xA1;
+    pub const F64_MUL: u8 = 0xA2;
+    pub const F64_DIV: u8 = 0xA3;
+    pub const F64_MIN: u8 = 0xA4;
+    pub const F64_MAX: u8 = 0xA5;
+    pub const F64_CONVERT_I64_S: u8 = 0xB9;
+    pub const I64_REINTERPRET_F64: u8 = 0xBD;
+    pub const F64_REINTERPRET_I64: u8 = 0xBF;
+    /// `0xFC 6`: `i64.trunc_sat_f64_s`, which truncates, saturates and gives 0 for NaN.
+    pub const I64_TRUNC_SAT_F64_S: [u8; 2] = [0xFC, 0x06];
+}
+
+/// The Wasm types of a value of `ty`, one per slot.
+fn values(layout: &Layout, ty: Ty) -> Vec<u8> {
+    match ty {
+        Ty::F64 => vec![op::F64],
+        _ => vec![op::I64; layout.slots(ty) as usize],
+    }
+}
+
+/// Bounds on the bytes of [`canonical_bits`] between the conversions of a float to bits
+/// and back.
+pub(crate) const CANONICAL_BYTES: u64 = 48;
+
+/// Replaces the `i64` on the stack, the bits of an `f64`, by the bits a program may see of
+/// it: the same, or the one pattern for NaN. Uses the `i64` local `scratch`.
+fn canonical_bits(c: &mut Vec<u8>, scratch: u32) {
+    let get = |c: &mut Vec<u8>, set: bool| {
+        c.push(if set { op::LOCAL_SET } else { op::LOCAL_GET });
+        uleb(c, u64::from(scratch));
+    };
+    let konst = |c: &mut Vec<u8>, v: u64| {
+        c.push(op::I64_CONST);
+        sleb(c, v as i64);
+    };
+    // if (bits & !SIGN) > INFINITY { NAN } else { bits }
+    get(c, true);
+    konst(c, crate::float::NAN);
+    get(c, false);
+    get(c, false);
+    konst(c, i64::MAX as u64);
+    c.push(op::I64_AND);
+    konst(c, f64::INFINITY.to_bits());
+    c.extend_from_slice(&[op::I64_GT_S, op::SELECT]);
 }
 
 pub(crate) fn uleb(out: &mut Vec<u8>, mut v: u64) {
@@ -186,7 +252,7 @@ impl Types {
         self.index_of(vec![op::I64; params as usize], vec![op::I64; results as usize])
     }
 
-    fn index_of(&mut self, params: Vec<u8>, results: Vec<u8>) -> u32 {
+    pub(crate) fn index_of(&mut self, params: Vec<u8>, results: Vec<u8>) -> u32 {
         let t = (params, results);
         match self.list.iter().position(|u| *u == t) {
             Some(i) => i as u32,
@@ -197,13 +263,13 @@ impl Types {
         }
     }
 
-    /// The block type of a block producing `results` slots.
-    pub(crate) fn block_type(&mut self, out: &mut Vec<u8>, results: u32) {
+    /// The block type of a block producing values of the types `results`.
+    pub(crate) fn block_type(&mut self, out: &mut Vec<u8>, results: &[u8]) {
         match results {
-            0 => out.push(op::BLOCK_EMPTY),
-            1 => out.push(op::I64),
-            n => {
-                let index = self.index(0, n);
+            [] => out.push(op::BLOCK_EMPTY),
+            [one] => out.push(*one),
+            _ => {
+                let index = self.index_of(vec![], results.to_vec());
                 sleb(out, i64::from(index));
             }
         }
@@ -215,6 +281,7 @@ pub(crate) struct Indices {
     pub(crate) print_i64: u32,
     pub(crate) print_bytes: u32,
     pub(crate) abort: u32,
+    pub(crate) sys: u32,
     /// The first program import.
     pub(crate) user_imports: u32,
     /// The Wasm function of each IR function, `u32::MAX` for one without code.
@@ -276,20 +343,22 @@ pub(crate) fn assemble(
 
     // Imports: (module, name, type), builtins first.
     let mut imports: Vec<(&str, &str, u32)> = Vec::new();
-    let mut builtin = |used: bool, name: &'static str, params: Vec<u8>, imports: &mut Vec<(&str, &str, u32)>| {
+    let mut builtin = |used: bool, name: &'static str, params: Vec<u8>, results: Vec<u8>, imports: &mut Vec<(&str, &str, u32)>| {
         if used {
-            imports.push(("vow", name, types.index_of(params, vec![])));
+            imports.push(("vow", name, types.index_of(params, results)));
             imports.len() as u32 - 1
         } else {
             u32::MAX
         }
     };
-    let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], &mut imports);
-    let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], &mut imports);
-    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], &mut imports);
+    let print_i64 = builtin(uses.print_i64, "print_i64", vec![op::I64], vec![], &mut imports);
+    let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
+    let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
+    let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let user_imports = imports.len() as u32;
     for import in &program.imports {
-        let t = types.index(import.params.len() as u32, layout.slots(import.ret));
+        let params = import.params.iter().flat_map(|t| values(layout, *t)).collect();
+        let t = types.index_of(params, values(layout, import.ret));
         imports.push((&import.module, &import.name, t));
     }
     let first = imports.len() as u32;
@@ -300,13 +369,13 @@ pub(crate) fn assemble(
     let grow = first + order.len() as u32;
     let fill = grow + u32::from(uses.grow);
     let extra = fill + u32::from(uses.fill);
-    let idx = Indices { print_i64, print_bytes, abort, user_imports, funcs, grow, fill, extra };
+    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra };
 
-    let slots = |tys: &[Ty]| tys.iter().map(|t| layout.slots(*t)).sum::<u32>();
+    let slots = |tys: &[Ty]| tys.iter().flat_map(|t| values(layout, *t)).collect::<Vec<u8>>();
     let mut func_types: Vec<u32> = order
         .iter()
         .map(|f| &program.funcs[*f])
-        .map(|f| types.index(slots(&f.locals[..f.params as usize]), layout.slots(f.ret)))
+        .map(|f| types.index_of(slots(&f.locals[..f.params as usize]), values(layout, f.ret)))
         .collect();
 
     let mut bodies = Vec::with_capacity(order.len() + 1);
@@ -336,10 +405,10 @@ pub(crate) fn assemble(
         let func = &program.funcs[export.func.0 as usize];
         let params = &func.locals[..func.params as usize];
         let target = idx.funcs[export.func.0 as usize];
-        export_index.push(if params.contains(&Ty::Bool) {
+        export_index.push(if params.contains(&Ty::Bool) || func.ret == Ty::F64 {
             *entries.entry(export.func).or_insert_with(|| {
                 func_types.push(func_types[(target - first) as usize]);
-                bodies.push(entry_function(params, target));
+                bodies.push(entry_function(params, func.ret, target));
                 first + bodies.len() as u32 - 1
             })
         } else {
@@ -392,8 +461,17 @@ pub(crate) fn assemble(
         let mut sec = Vec::new();
         uleb(&mut sec, u64::from(uses.memory) + globals.len() as u64);
         let mut global = |ty: u8, value: i64| {
-            sec.extend_from_slice(&[ty, 0x01, if ty == op::I64 { op::I64_CONST } else { op::I32_CONST }]);
-            sleb(&mut sec, value);
+            sec.extend_from_slice(&[ty, 0x01]);
+            match ty {
+                op::F64 => {
+                    sec.push(op::F64_CONST);
+                    sec.extend_from_slice(&(value as f64).to_le_bytes());
+                }
+                _ => {
+                    sec.push(if ty == op::I64 { op::I64_CONST } else { op::I32_CONST });
+                    sleb(&mut sec, value);
+                }
+            }
             sec.push(op::END);
         };
         if uses.memory {
@@ -433,11 +511,13 @@ pub(crate) fn assemble(
 }
 
 /// The entry function the host calls instead of the exported Wasm function `target`: passes
-/// the arguments on, each `Bool` normalised to 0 or 1 (any non-zero value is true).
-/// `params` are the parameters of `target`, each `I64` or `Bool` and so one slot. At most
-/// [`ENTRY_BYTES_PER_PARAM`] bytes for each parameter and [`ENTRY_BYTES`] more.
-fn entry_function(params: &[Ty], target: u32) -> Vec<u8> {
-    let mut c = vec![0]; // no locals besides the parameters
+/// the arguments on, each `Bool` normalised to 0 or 1 (any non-zero value is true), and
+/// makes an `F64` result canonical. `params` are the parameters of `target`, each `I64`,
+/// `F64` or `Bool` and so one slot. At most [`ENTRY_BYTES_PER_PARAM`] bytes for each
+/// parameter and [`ENTRY_BYTES`] more.
+fn entry_function(params: &[Ty], ret: Ty, target: u32) -> Vec<u8> {
+    // No locals besides the parameters, or one `i64`.
+    let mut c = if ret == Ty::F64 { vec![1, 1, op::I64] } else { vec![0] };
     for (i, ty) in params.iter().enumerate() {
         c.push(op::LOCAL_GET);
         uleb(&mut c, i as u64);
@@ -447,13 +527,18 @@ fn entry_function(params: &[Ty], target: u32) -> Vec<u8> {
     }
     c.push(op::CALL);
     uleb(&mut c, u64::from(target));
+    if ret == Ty::F64 {
+        c.push(op::I64_REINTERPRET_F64);
+        canonical_bits(&mut c, params.len() as u32);
+        c.push(op::F64_REINTERPRET_I64);
+    }
     c.push(op::END);
     c
 }
 
 /// Bounds on the size of an entry function, with its type index and body length.
 pub(crate) const ENTRY_BYTES_PER_PARAM: u64 = 16;
-pub(crate) const ENTRY_BYTES: u64 = 32;
+pub(crate) const ENTRY_BYTES: u64 = 32 + CANONICAL_BYTES;
 
 /// Replaces the `i64` on the stack, a `Bool` given by the host, by 0 if it is 0, else 1.
 fn normalise_bool(c: &mut Vec<u8>) {
@@ -634,22 +719,27 @@ impl<'a> FuncGen<'a> {
     /// The function body. `bounds` is what `validate` measured; exceeding it would be a
     /// bug in `resources`, reported as an internal error.
     fn generate(mut self, bounds: &Resources) -> Result<Vec<u8>, BackendError> {
-        let ret = self.layout.slots(self.func.ret);
+        let ret = values(self.layout, self.func.ret);
         self.code.push(op::LOOP);
-        self.types.block_type(&mut self.code, ret);
+        self.types.block_type(&mut self.code, &ret);
         self.expr(&self.func.body, true, 0)?;
         self.code.push(op::END);
         self.code.push(op::END);
 
-        let param_slots: u32 = self.func.locals[..self.func.params as usize].iter().map(|t| self.layout.slots(*t)).sum();
-        let declared = u64::from(self.fixed - param_slots) + u64::from(self.scratch_used);
+        // The locals after the parameters, in runs of one type; the scratch locals are last.
+        let mut runs: Vec<(u64, u8)> = Vec::new();
+        let locals = self.func.locals[self.func.params as usize..].iter().flat_map(|t| values(self.layout, *t));
+        for t in locals.chain(std::iter::repeat_n(op::I64, self.scratch_used as usize)) {
+            match runs.last_mut() {
+                Some((n, last)) if *last == t => *n += 1,
+                _ => runs.push((1, t)),
+            }
+        }
         let mut body = Vec::with_capacity(self.code.len() + 8);
-        if declared == 0 {
-            uleb(&mut body, 0);
-        } else {
-            uleb(&mut body, 1);
-            uleb(&mut body, declared);
-            body.push(op::I64);
+        uleb(&mut body, runs.len() as u64);
+        for (n, t) in runs {
+            uleb(&mut body, n);
+            body.push(t);
         }
         body.extend_from_slice(&self.code);
         if u64::from(self.scratch_used) > bounds.scratch || body.len() as u64 > bounds.wasm_bytes {
@@ -708,12 +798,12 @@ impl<'a> FuncGen<'a> {
         self.fixed + s
     }
 
-    /// Opens an `if` whose branches produce `results` slots; the condition (an i64 that
-    /// is 0 or 1) is on the stack.
-    fn open_if(&mut self, results: u32) {
+    /// Opens an `if` whose branches produce values of the Wasm types `results`; the
+    /// condition (an i64 that is 0 or 1) is on the stack.
+    fn open_if(&mut self, results: Vec<u8>) {
         self.code.push(op::I32_WRAP_I64);
         self.code.push(op::IF);
-        self.types.block_type(&mut self.code, results);
+        self.types.block_type(&mut self.code, &results);
         self.depth += 1;
     }
 
@@ -744,6 +834,10 @@ impl<'a> FuncGen<'a> {
             Expr::Int(n) => self.i64_const(*n),
             Expr::Bool(b) => self.i64_const(i64::from(*b)),
             Expr::Unit => {}
+            Expr::F64(bits) => {
+                self.code.push(op::F64_CONST);
+                self.code.extend_from_slice(&bits.to_le_bytes());
+            }
             Expr::Call { func, args } => {
                 for arg in args {
                     self.expr(arg, false, sd)?;
@@ -761,13 +855,29 @@ impl<'a> FuncGen<'a> {
                 }
             }
             Expr::CallImport { import, args } => {
-                for arg in args {
+                for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {
                     self.expr(arg, false, sd)?;
+                    if *ty == Ty::F64 {
+                        self.code.push(op::I64_REINTERPRET_F64);
+                        let s = self.scratch(sd);
+                        canonical_bits(&mut self.code, s);
+                        self.code.push(op::F64_REINTERPRET_I64);
+                    }
                 }
                 self.call(self.idx.user_imports + import.0);
                 if self.program.imports[import.0 as usize].ret == Ty::Bool {
                     normalise_bool(&mut self.code);
                 }
+            }
+            Expr::Prim { op: PrimOp::Sys(op), args } => {
+                self.i64_const(op.row().number);
+                for arg in args {
+                    self.expr(arg, false, sd)?;
+                }
+                for _ in args.len()..MAX_SYS_ARGS {
+                    self.i64_const(0);
+                }
+                self.call(self.idx.sys);
             }
             Expr::Prim { op, args } => {
                 for arg in args {
@@ -781,6 +891,9 @@ impl<'a> FuncGen<'a> {
                 let mut used = 1;
                 for (arg, field) in args.iter().zip(fields) {
                     self.expr(arg, false, sd)?;
+                    if *field == Ty::F64 {
+                        self.code.push(op::I64_REINTERPRET_F64);
+                    }
                     used += self.layout.slots(*field);
                 }
                 for _ in used..self.layout.slots(Ty::Data(*ty)) {
@@ -789,7 +902,7 @@ impl<'a> FuncGen<'a> {
             }
             Expr::If { cond, then, els, result } => {
                 self.expr(cond, false, sd)?;
-                self.open_if(self.layout.slots(*result));
+                self.open_if(values(self.layout, *result));
                 self.expr(then, tail, sd)?;
                 self.code.push(op::ELSE);
                 self.expr(els, tail, sd)?;
@@ -804,7 +917,7 @@ impl<'a> FuncGen<'a> {
                     self.local_set(local);
                 }
                 let tag = self.fixed + sd;
-                let results = self.layout.slots(*result);
+                let results = values(self.layout, *result);
                 let last = arms.len() - 1;
                 // `if tag == 0 { arm 0 } else if tag == 1 { arm 1 } ... else { last arm }`
                 for (c, arm) in arms.iter().enumerate() {
@@ -813,7 +926,7 @@ impl<'a> FuncGen<'a> {
                         self.i64_const(c as i64);
                         self.code.push(op::I64_EQ);
                         self.code.push(op::I64_EXTEND_I32_U);
-                        self.open_if(results);
+                        self.open_if(results.clone());
                     }
                     let fields = &self.program.types[ty.0 as usize].ctors[c].fields;
                     for (j, (binder, field)) in arm.binders.iter().zip(fields).enumerate() {
@@ -821,6 +934,9 @@ impl<'a> FuncGen<'a> {
                         let to = self.local_base[binder.0 as usize];
                         for s in 0..self.layout.slots(*field) {
                             self.local_get(from + s);
+                            if *field == Ty::F64 {
+                                self.code.push(op::F64_REINTERPRET_I64);
+                            }
                             self.local_set(to + s);
                         }
                     }
@@ -852,7 +968,7 @@ impl<'a> FuncGen<'a> {
                 self.i64_const(-1);
                 self.code.push(op::I64_EQ);
                 self.code.push(op::I64_EXTEND_I32_U);
-                self.open_if(1);
+                self.open_if(vec![op::I64]);
                 self.i64_const(0);
                 self.local_get(a);
                 self.code.push(op::I64_SUB);
@@ -905,9 +1021,50 @@ impl<'a> FuncGen<'a> {
             PrimOp::MemSize => self.code.extend_from_slice(&[op::GLOBAL_GET, 0]),
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
+            PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
             PrimOp::Abort => {
                 self.call(self.idx.abort);
                 self.code.push(op::UNREACHABLE);
+            }
+            PrimOp::FAdd => self.code.push(op::F64_ADD),
+            PrimOp::FSub => self.code.push(op::F64_SUB),
+            PrimOp::FMul => self.code.push(op::F64_MUL),
+            PrimOp::FDiv => self.code.push(op::F64_DIV),
+            // As the IR: NaN if either is, and -0.0 below 0.0.
+            PrimOp::FMin => self.code.push(op::F64_MIN),
+            PrimOp::FMax => self.code.push(op::F64_MAX),
+            PrimOp::FSqrt => self.code.push(op::F64_SQRT),
+            PrimOp::FAbs => self.code.push(op::F64_ABS),
+            PrimOp::FNeg => self.code.push(op::F64_NEG),
+            PrimOp::FFloor => self.code.push(op::F64_FLOOR),
+            PrimOp::FCeil => self.code.push(op::F64_CEIL),
+            PrimOp::FTrunc => self.code.push(op::F64_TRUNC),
+            PrimOp::FNearest => self.code.push(op::F64_NEAREST),
+            PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => {
+                self.code.push(match op {
+                    PrimOp::FEq => op::F64_EQ,
+                    PrimOp::FLt => op::F64_LT,
+                    _ => op::F64_LE,
+                });
+                self.code.push(op::I64_EXTEND_I32_U);
+            }
+            PrimOp::FFromI64 => self.code.push(op::F64_CONVERT_I64_S),
+            PrimOp::FToI64 => self.code.extend_from_slice(&op::I64_TRUNC_SAT_F64_S),
+            PrimOp::FFromBits => self.code.push(op::F64_REINTERPRET_I64),
+            PrimOp::FToBits => {
+                self.code.push(op::I64_REINTERPRET_F64);
+                let s = self.scratch(sd);
+                canonical_bits(&mut self.code, s);
+            }
+            PrimOp::FLoad => {
+                let a = self.scratch(sd);
+                self.local_set(a);
+                self.address(a);
+                self.memory_op(op::F64_LOAD);
+            }
+            PrimOp::FStore => {
+                self.code.push(op::I64_REINTERPRET_F64);
+                self.prim(PrimOp::Store64, sd);
             }
         }
     }

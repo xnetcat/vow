@@ -1,0 +1,291 @@
+//! Resolving the dependencies of a package: every package of the program, each in one
+//! version, with the `vow.lock` they give. A build resolves offline, from the path
+//! dependencies and the cache; `vow fetch` and `vow add` may fetch.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use vow_core::{Diag, Span};
+
+use super::manifest::{self, Lock, Locked, Manifest, Source, MANIFEST};
+use super::tree::{self, Tree};
+use crate::codes;
+use crate::load::relative_path;
+
+/// The manifests and lock read, so that diagnostics can point into them. They get the
+/// file numbers from `first`.
+pub struct Sources {
+    pub first: u32,
+    pub files: Vec<(String, String)>,
+}
+
+impl Sources {
+    pub fn new(first: u32) -> Sources {
+        Sources { first, files: Vec::new() }
+    }
+
+    pub fn add(&mut self, path: &Path, text: String) -> u32 {
+        let n = self.first.saturating_add(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.files.push((path.display().to_string(), text));
+        n
+    }
+}
+
+/// One package of a program.
+#[derive(Clone, Debug)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    /// The canonical directory; of a git package, its entry in the cache.
+    pub dir: PathBuf,
+    /// The direct dependencies, sorted.
+    pub deps: Vec<String>,
+    /// The verified contents of a git package: what is compiled is what was hashed.
+    pub files: Option<Rc<Tree>>,
+    /// Where it comes from; a path is canonical.
+    source: Source,
+    sha256: Option<String>,
+    /// The names from the root package to this one.
+    chain: Vec<String>,
+}
+
+/// The packages of a program.
+#[derive(Clone, Debug)]
+pub struct Graph {
+    pub root: String,
+    /// Every package by name, the root included.
+    pub packages: BTreeMap<String, Package>,
+}
+
+impl Graph {
+    pub fn get(&self, name: &str) -> Option<&Package> {
+        self.packages.get(name)
+    }
+
+    /// The lock that records this graph.
+    pub fn lock(&self) -> Lock {
+        let root_dir = self.packages.get(&self.root).map(|p| p.dir.clone()).unwrap_or_default();
+        let packages = self
+            .packages
+            .values()
+            .filter(|p| p.name != self.root)
+            .map(|p| Locked {
+                name: p.name.clone(),
+                source: match &p.source {
+                    Source::Path(dir) => Source::Path(relative_path(&root_dir, Path::new(dir))),
+                    git => git.clone(),
+                },
+                version: p.version.clone(),
+                sha256: p.sha256.clone(),
+                deps: p.deps.clone(),
+            })
+            .collect();
+        Lock { packages }
+    }
+}
+
+/// How git dependencies are obtained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// From the cache only, as `vow.lock` says. Nothing is fetched.
+    Offline,
+    /// Fetching what is missing.
+    Fetch,
+}
+
+fn diag(code: &'static str, span: Span, message: impl Into<String>) -> Diag {
+    Diag::new(code, span, message)
+}
+
+fn route(chain: &[String]) -> String {
+    chain.join(" -> ")
+}
+
+fn source_note(chain: &[String], source: &Source, version: &str) -> String {
+    format!("{}: {}, version {version}", route(chain), source.describe())
+}
+
+/// Resolves the package at `root_dir` (canonical), whose manifest is `root`, numbered
+/// `root_file` in `sources`. `lock` is the current `vow.lock`, when there is a readable
+/// one.
+pub fn resolve(
+    root_dir: &Path,
+    root: &Manifest,
+    lock: Option<&Lock>,
+    mode: Mode,
+    sources: &mut Sources,
+) -> Result<Graph, Vec<Diag>> {
+    let mut graph = Graph { root: root.name.clone(), packages: BTreeMap::new() };
+    graph.packages.insert(
+        root.name.clone(),
+        Package {
+            name: root.name.clone(),
+            version: root.version.clone(),
+            dir: root_dir.to_path_buf(),
+            deps: root.deps.iter().map(|d| d.name.clone()).collect(),
+            files: None,
+            source: Source::Path(root_dir.display().to_string()),
+            sha256: None,
+            chain: vec![root.name.clone()],
+        },
+    );
+    let mut todo: VecDeque<(String, Manifest)> = VecDeque::from([(root.name.clone(), root.clone())]);
+    while let Some((from, manifest)) = todo.pop_front() {
+        let (from_dir, from_source, from_chain) = match graph.packages.get(&from) {
+            Some(p) => (p.dir.clone(), p.source.clone(), p.chain.clone()),
+            None => continue,
+        };
+        let from_git = graph.packages.get(&from).is_some_and(|p| p.files.is_some());
+        for dep in &manifest.deps {
+            let fail = |code, msg: String| vec![diag(code, dep.span, msg)];
+            let mut chain = from_chain.clone();
+            chain.push(dep.name.clone());
+            // A git package may reach only other git packages: a path would leave it.
+            let source = match &dep.source {
+                Source::Path(rel) => {
+                    if from_git {
+                        return Err(fail(
+                            codes::E_GIT_PATH_DEPENDENCY,
+                            format!("`{from}` is a git package, so its dependencies must be git packages, but `{}` is a path", dep.name),
+                        ));
+                    }
+                    let dir = std::fs::canonicalize(from_dir.join(rel)).map_err(|e| {
+                        fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read dependency `{}` at `{rel}`: {e}", dep.name))
+                    })?;
+                    Source::Path(dir.display().to_string())
+                }
+                Source::Git { url, .. } => {
+                    let local_parent = matches!(&from_source, Source::Git { url, .. } if url.starts_with("file:"));
+                    if from_git && url.starts_with("file:") && !local_parent {
+                        return Err(fail(
+                            codes::E_GIT_PATH_DEPENDENCY,
+                            format!("`{from}` was fetched from a remote, so it may not depend on the local repository of `{}`", dep.name),
+                        ));
+                    }
+                    dep.source.clone()
+                }
+            };
+            if let Some(known) = graph.packages.get(&dep.name) {
+                if known.source != source {
+                    return Err(vec![diag(
+                        codes::E_VERSION_CONFLICT,
+                        dep.span,
+                        format!("two versions of package `{}` in one program", dep.name),
+                    )
+                    .note(source_note(&known.chain, &known.source, &known.version))
+                    .note(format!("{}: {}", route(&chain), source.describe()))]);
+                }
+                continue;
+            }
+            let (dir, files, sha256) = match &source {
+                Source::Path(dir) => (PathBuf::from(dir), None, None),
+                Source::Git { url, rev } => {
+                    let (dir, tree) = git_package(&dep.name, url, rev, lock, mode, dep.span)?;
+                    let sha = tree.hash();
+                    (dir, Some(Rc::new(tree)), Some(sha))
+                }
+            };
+            let manifest_path = dir.join(MANIFEST);
+            let text = match &files {
+                Some(t) => t.0.get(MANIFEST).map(|b| String::from_utf8(b.clone()).map_err(|_| "not valid UTF-8".to_string())),
+                None => Some(std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())),
+            };
+            let text = match text {
+                Some(Ok(t)) => t,
+                Some(Err(e)) => {
+                    return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", manifest_path.display())))
+                }
+                None => return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("`{}` has no {MANIFEST} at its root", dep.name))),
+            };
+            let file = sources.add(&manifest_path, text.clone());
+            let found = manifest::parse_manifest(file, &text)?;
+            if found.name != dep.name {
+                return Err(fail(
+                    codes::E_DEPENDENCY_UNREADABLE,
+                    format!("the dependency `{}` is package `{}` according to its {MANIFEST}", dep.name, found.name),
+                ));
+            }
+            if let Source::Path(d) = &source {
+                let rel = relative_path(root_dir, Path::new(d));
+                if rel.chars().any(|c| c.is_control() || matches!(c, '"' | '\\')) {
+                    return Err(fail(codes::E_DEPENDENCY_UNREADABLE, format!("`{rel}` cannot be written in {}", manifest::LOCK)));
+                }
+            }
+            graph.packages.insert(
+                dep.name.clone(),
+                Package {
+                    name: dep.name.clone(),
+                    version: found.version.clone(),
+                    dir,
+                    deps: found.deps.iter().map(|d| d.name.clone()).collect(),
+                    files,
+                    source,
+                    sha256,
+                    chain,
+                },
+            );
+            todo.push_back((dep.name.clone(), found));
+        }
+    }
+    Ok(graph)
+}
+
+/// The cache directory and verified contents of a git dependency.
+fn git_package(
+    name: &str,
+    url: &str,
+    rev: &str,
+    lock: Option<&Lock>,
+    mode: Mode,
+    span: Span,
+) -> Result<(PathBuf, Tree), Vec<Diag>> {
+    let fail = |code, msg: String| vec![diag(code, span, msg)];
+    let cache = tree::cache_dir().map_err(|e| fail(codes::E_NOT_FETCHED, e))?;
+    let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
+    let wanted = Source::Git { url: url.to_string(), rev: rev.to_string() };
+    let locked = lock.and_then(|l| l.get(name)).filter(|p| p.source == wanted).and_then(|p| p.sha256.clone());
+    if let Some(sha) = &locked {
+        let dir = cache.join(sha);
+        if dir.is_dir() {
+            match Tree::read(&dir) {
+                Ok(t) if t.hash() == *sha => return Ok((dir, t)),
+                found if mode == Mode::Offline => {
+                    let (what, files) = match found {
+                        Ok(t) => (format!("their SHA-256 is {}", t.hash()), t.describe()),
+                        Err(e) => (e, Vec::new()),
+                    };
+                    let mut d = diag(
+                        codes::E_HASH_MISMATCH,
+                        span,
+                        format!("the contents of `{name}` in {} do not match vow.lock", dir.display()),
+                    )
+                    .note(format!("vow.lock records {sha}; {what}"));
+                    for line in files {
+                        d = d.note(line);
+                    }
+                    return Err(vec![d.note("`vow fetch` fetches it again")]);
+                }
+                _ => {}
+            }
+        }
+    }
+    if mode == Mode::Offline {
+        return Err(match locked {
+            Some(_) => fail(codes::E_NOT_FETCHED, format!("`{name}` has not been fetched: run `vow fetch` (a build never uses the network)")),
+            None => fail(codes::E_LOCK_STALE, format!("vow.lock has no entry for the commit of `{name}`: run `vow fetch`")),
+        });
+    }
+    let fetched = super::git::fetch(url, rev, &cache).map_err(|e| fail(codes::E_FETCH, format!("cannot fetch `{name}`: {e}")))?;
+    let sha = fetched.hash();
+    if let Some(expected) = locked.filter(|l| *l != sha) {
+        let mut d = diag(codes::E_HASH_MISMATCH, span, format!("the fetched contents of `{name}` do not match vow.lock"))
+            .note(format!("vow.lock records {expected}; the repository gives {sha} for the same commit"));
+        for line in fetched.describe() {
+            d = d.note(line);
+        }
+        return Err(vec![d]);
+    }
+    let dir = tree::store(&cache, &fetched).map_err(|e| fail(codes::E_FETCH, e))?;
+    Ok((dir, fetched))
+}

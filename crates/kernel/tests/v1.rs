@@ -166,17 +166,25 @@ fn binders_of_linear_type_become_linear() {
 }
 
 #[test]
-fn ref_only_on_linear_parameters_of_declarations() {
+fn ref_only_on_linear_parameters() {
     let mut env = linear_prelude();
     let f = fn_of(ok(&mut env, func("len", vec![rp("s", x("Str"))], x("i64"), ap(x("Str.len"), vec![x("s")]))));
     assert_eq!(f.params[0].mult, Mult::Ref);
-    // The function's type has no `ref`: it is a linear binder.
-    assert_eq!(pretty(&env.global_type("len").unwrap(), &[]), "Str -> i64");
+    // The function's type says so too.
+    assert!(matches!(&*env.global_type("len").unwrap(), Term::Pi { mult: Mult::Ref, .. }));
+    assert_eq!(pretty(&env.global_type("len").unwrap(), &[]), "(ref s: Str) -> i64");
     ok(&mut env, proc_("pr", vec![rp("s", x("Str"))], x("Unit"), ap(x("io.print_str"), vec![x("s")])));
     rejects(&mut env, func("r1", vec![rp("n", x("i64"))], x("i64"), x("n")), "E2029");
-    rejects(&mut env, func("r2", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", x("Str"), unit()), unit())), "E2029");
+    rejects(&mut env, func("r2", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", ty(0), unit()), unit())), "E2029");
     rejects(&mut env, func("r3", vec![p("s", x("Str"))], x("Str"), let_m(Mult::Ref, "t", x("s"), x("t"))), "E2029");
-    rejects(&mut env, func("r4", vec![gp("g", pi_m(Mult::Ref, "s", x("Str"), x("i64")))], x("Unit"), unit()), "E2029");
+    rejects(&mut env, func("r4", vec![gp("g", pi_m(Mult::Ref, "s", ty(0), x("i64")))], x("Unit"), unit()), "E2029");
+    // A function type and a lambda may have a `ref` parameter of linear type.
+    ok(&mut env, func("r2l", vec![], x("Unit"), glet("g", lam_m(Mult::Ref, "s", x("Str"), unit()), unit())));
+    ok(&mut env, func("r4l", vec![gp("g", pi_m(Mult::Ref, "s", x("Str"), x("i64")))], x("Unit"), unit()));
+    // On a type whose values may be copied it says nothing there.
+    ok(&mut env, func("r2c", vec![], x("Unit"), let_("g", lam_m(Mult::Ref, "s", x("i64"), unit()), unit())));
+    let f = fn_of(ok(&mut env, func("r4c", vec![p("g", pi_m(Mult::Ref, "s", x("i64"), x("i64")))], x("Unit"), unit())));
+    assert_eq!(pretty(&f.params[0].ty, &[]), "i64 -> i64");
     rejects(&mut env, data_own("R5", vec![], vec![("mk", vec![rp("s", x("Str"))])]), "E2029");
     rejects(&mut env, data("R6", vec![rp("s", x("Str"))], 0, vec![]), "E2029");
     rejects(&mut env, type_const("R7", vec![rp("s", x("Str"))], Sort::Own), "E2029");
@@ -217,8 +225,8 @@ fn arm_multiplicities() {
     assert_eq!(arms[1].mults, vec![Mult::Many]);
 }
 
-/// Conversion compares only ghost-ness of binders: a user-written function type and the
-/// inferred type of a function with `ref` parameters agree.
+/// In ghost code a function with a `ref` parameter fits a function type with a linear one:
+/// ownership means nothing there. Ghost-ness always has to agree.
 #[test]
 fn function_types_agree_on_linear_binders() {
     let mut env = linear_prelude();
@@ -229,10 +237,10 @@ fn function_types_agree_on_linear_binders() {
     // A lambda checked against a function type whose binder is linear.
     ok(&mut env, func("u3", vec![], x("Unit"), ap(x("h"), vec![lam("s", x("Str"), ap(x("Str.len"), vec![x("s")]))])));
     rejects(&mut env, func("u4", vec![], x("Unit"), ap(x("h"), vec![glam("s", x("Str"), int(0))])), "E2023");
-    // An inferred let type keeps the linear binder and re-checks.
+    // An inferred let type keeps the borrowed binder and re-checks.
     let f = fn_of(ok(&mut env, func("u5", vec![], x("Unit"), glet("g", x("Str.len"), unit()))));
     let Term::Let { ty: Some(t), .. } = &*f.body else { panic!() };
-    assert!(matches!(&**t, Term::Pi { mult: Mult::Linear, .. }));
+    assert!(matches!(&**t, Term::Pi { mult: Mult::Ref, .. }));
     let mut env2 = linear_prelude();
     ok(&mut env2, Decl::Fn(f));
 }
@@ -674,9 +682,9 @@ fn hash_covers_new_fields() {
     // The arm multiplicities are part of the hash.
     let with_mults = |m: Vec<Mult>| {
         let mut f = fn_of(r.clone());
-        if let Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } = &*f.body {
+        if let Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } = &*f.body {
             let arms = arms.iter().map(|a| vow_core::Arm { mults: m.clone(), ..a.clone() }).collect();
-            f.body = Rc::new(Term::Match { scrut: scrut.clone(), scrut_ty: scrut_ty.clone(), eq_name: eq_name.clone(), motive: motive.clone(), arms, span: *span });
+            f.body = Rc::new(Term::Match { scrut: scrut.clone(), scrut_ty: scrut_ty.clone(), eq_name: eq_name.clone(), motive: motive.clone(), arms, borrow: *borrow, span: *span });
         }
         Decl::Fn(f)
     };

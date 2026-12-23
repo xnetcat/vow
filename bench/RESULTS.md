@@ -57,6 +57,52 @@ The runtimes of C#, Bun, Deno and Node are included, with their start and JIT co
 Python takes 10 to 67 times Vow's cycles in the six programs it runs at full size, and is
 left out of the table because the other four run at a smaller size.
 
+## Floating point
+
+`nbody` and `mandelbrot` were added with `f64` and measured on 23 December, in a run of their
+own (`results/float.json`, the minimum of 5 runs, relative to clang -O2). They are not part of
+the tables and means above, which are of the ten programs before them.
+
+| App | Vow | Rust | gcc -O2 | C# | Bun | Deno | Node | Vow as Wasm | tuned C | tuned C, native | tuned Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| nbody | 1.11 | 1.01 | 1.01 | 1.20 | 2.13 | 1.68 | 1.67 | 2.80 | 0.81 | 0.64 | 0.98 |
+| mandelbrot | 1.01 | 1.00 | 0.98 | 1.19 | 1.10 | 1.25 | 1.22 | 1.19 | 0.45 | 0.24 | 0.38 |
+
+In `nbody` clang, gcc and rustc do two of the three coordinates at once with vector
+instructions, which Vow does not have. With that turned off in them, all are within 7% of each
+other (millions of cycles, the minimum of 9 interleaved runs):
+
+| App | Vow | clang -O2, scalar | gcc -O2, scalar | rustc -O3, scalar |
+|---|---:|---:|---:|---:|
+| nbody | 1278 | 1275 | 1231 | 1308 |
+| mandelbrot | 691 | 687 | 673 | 687 |
+
+Scalar is `-fno-vectorize -fno-slp-vectorize`, `-fno-tree-vectorize -fno-tree-slp-vectorize` and
+`-C no-vectorize-loops -C no-vectorize-slp`. The machine code of the ten earlier programs did not
+change by a byte when `f64` was added.
+
+## Maps and sorting
+
+Two programs that spend their time in the standard library (`results/library.json`, the
+minimum of 5 runs, relative to clang -O2). They are not part of the means above, because every
+language runs an algorithm of its own.
+
+| App | Vow | gcc -O2 | Rust | C# | Bun | Deno | Node | Vow as Wasm | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| maps | 1.60 | 0.88 | 1.83 | 1.75 | 2.94 | 5.35 | 5.56 | 4.73 | 10.48 |
+| sorting | 1.29 | 0.96 | 0.53 | 1.49 | 5.12 | 3.99 | 3.81 | 2.27 | 10.00 |
+
+- `maps` updates, looks up and removes numbers in a map of up to 250,000 keys. Vow's map keeps
+  the keys and the values in two vectors in the order in which they came, next to the index, so
+  it touches more memory for each operation than the C port, whose table holds the entries
+  themselves. Rust's `HashMap` hashes with SipHash, which resists keys chosen by an attacker;
+  Vow's fixed hash and the one of the C port do not.
+- `sorting` sorts 300,000 records by a number and then by a string. Vow's sort is a heapsort:
+  `n log n` in the worst case, in place, proved to give the same elements in order, but not as fast
+  as Rust's `sort_unstable_by`, which takes less than half of its cycles, or glibc's merge sort.
+- The Vow programs are 17 and 10 KiB and need the least memory of all, 12 and 18 MiB. Building one,
+  with the library's proofs checked again, takes 0.2 and 0.6 CPU seconds.
+
 ## Compile time, size and memory
 
 | | Vow | clang | Rust | C# | Node |
@@ -94,10 +140,42 @@ Node's start. It is slower than the JavaScript port under Node in seven of the t
   language gained byte arrays and records in arrays. Their improvement is partly the
   source, not only the compiler.
 - The Vow sources are plain, like the C and Rust ones; there is no expert-tuned Vow.
-- These are ten small programs without input, threads or floating point, which Vow does
-  not have.
+- These are small programs without threads.
 - The proofs in these programs are about memory: every access is in bounds, everything is
   freed exactly once. That the answers are right is checked by comparing the outputs.
+
+## Input and output, 23 December 2026
+
+`wc` counts the lines, words and bytes of a file of 100 MiB, read 64 KiB at a time. The minimum of 7
+runs (`results/wc.json`), relative to clang -O2, at a load of 40 to 70:
+
+| Vow | gcc -O2 | clang -O3 | Rust | C# | Bun | Deno | Node | Python | Vow as Wasm | tuned C | tuned Rust |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1.21 | 0.85 | 0.92 | 1.00 | 1.47 | 1.24 | 1.89 | 1.57 | 2.79 | 2.11 | 0.06 | 0.05 |
+
+**Vow loses this one**: it is about a fifth slower than plain C and Rust. All of them look at one byte
+at a time and spend most cycles on branches the processor cannot predict. The tuned ports look at
+many bytes at once; Vow has no vector instructions. Python's port uses the string functions of its
+runtime, which are written in C. Cycles are those in user mode: the 1600 reads of the file are not
+counted, and are the same in every language.
+
+The HTTP server (`http/run.py`, the best of 5 runs at a load of 60 to 80):
+
+| | | requests per second | CPU of the server for a request: user | system |
+|---|---|---:|---:|---:|
+| One request at a time | Vow | 6,125 | 5.1 us | 28.7 us |
+| | C | 13,883 | 3.9 us | 21.9 us |
+| 16 requests at a time | Vow | 20,756 | 3.2 us | 16.3 us |
+| | C | 14,982 | 3.5 us | 18.4 us |
+| A connection for each | Vow | 4,574 | 10.7 us | 81.9 us |
+| | C | 3,158 | 11.1 us | 94.6 us |
+
+The requests per second say little here. Client and server take turns, so with this load they
+measure when each got a processor: in an earlier run the first case gave 11,031 for Vow and
+11,990 for C. The times of the server's processor are steadier. Both servers make the same system
+calls, except that Vow asks for the time of the `date` field with one more, which C reads from memory
+the kernel shares. Nearly all the time is the kernel's, and the two are equal within the noise,
+except that Vow needs about 1.3 times the user time when requests come one at a time.
 
 ## Safety
 

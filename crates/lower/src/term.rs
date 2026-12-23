@@ -51,7 +51,8 @@ pub(crate) fn free_vars(t: &Term, k: u32, f: &mut dyn FnMut(u32)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
             free_vars(dom, k, f);
             free_vars(body, k + 1, f);
@@ -70,6 +71,7 @@ pub(crate) fn free_vars(t: &Term, k: u32, f: &mut dyn FnMut(u32)) {
             }
         }
         Term::Break { value, .. } => free_vars(value, k, f),
+        Term::Field { scrut, .. } => free_vars(scrut, k, f),
         Term::App { fun, arg, .. } => {
             free_vars(fun, k, f);
             free_vars(arg, k, f);
@@ -134,7 +136,8 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => t.clone(),
+        | Term::Auto { .. }
+        | Term::Float { .. } => t.clone(),
         Term::Loop { vars, ret, body, span } => {
             let n = vars.len() as u32;
             let vars = vars
@@ -146,6 +149,9 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         }
         Term::Continue { args, span } => mk(Term::Continue { args: args.iter().map(|a| go(a, k, f)).collect(), span: *span }),
         Term::Break { value, span } => mk(Term::Break { value: go(value, k, f), span: *span }),
+        Term::Field { scrut, field, span } => {
+            mk(Term::Field { scrut: go(scrut, k, f), field: field.clone(), span: *span })
+        }
         Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
             mult: *mult,
             name: name.clone(),
@@ -182,7 +188,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
             base: go(base, k, f),
             span: *span,
         }),
-        Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => mk(Term::Match {
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => mk(Term::Match {
             scrut: go(scrut, k, f),
             scrut_ty: scrut_ty.as_ref().map(|st| go(st, k, f)),
             eq_name: eq_name.clone(),
@@ -191,6 +197,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
                 .iter()
                 .map(|a| Arm { body: go(&a.body, k + arm_binds(a, eq_name.is_some()), f), ..a.clone() })
                 .collect(),
+            borrow: *borrow,
             span: *span,
         }),
     }
@@ -259,6 +266,9 @@ fn key_into(t: &Term, out: &mut String) {
         Term::Hole { .. } => out.push_str("? "),
         Term::Own { .. } => out.push_str("O "),
         Term::Auto { .. } => out.push_str("U "),
+        Term::Float { bits, .. } => {
+            let _ = write!(out, "f{:x} ", vow_core::canonical_f64(*bits));
+        }
         Term::Str { bytes, .. } => {
             out.push('s');
             for b in bytes.iter() {
@@ -289,6 +299,11 @@ fn key_into(t: &Term, out: &mut String) {
         Term::Break { value, .. } => {
             out.push_str("(B ");
             key_into(value, out);
+            out.push(')');
+        }
+        Term::Field { scrut, field, .. } => {
+            let _ = write!(out, "(F {field} ");
+            key_into(scrut, out);
             out.push(')');
         }
         Term::Pi { mult, dom, cod, .. } => {

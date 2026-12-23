@@ -1,0 +1,572 @@
+// Input and output: open files and connections, the standard streams, buffered reading
+// and writing. `import "std/io.vow";`
+//
+// Every operation that can fail returns its error as a value, `error(code)`, where `code`
+// is the Linux error number. The common ones have names at the end of this file, and
+// `io.message` gives the text of any.
+//
+// The declarations with `builtin` are trusted. Those named `.._once` perform exactly one
+// operation, which may move fewer bytes than asked for or be interrupted; the procs after
+// them do the whole job.
+
+import "std/text.vow";
+
+// ----- Handles -----
+
+// An open file, stream or connection. It is linear: closed exactly once, by `io.close`, and
+// not used afterwards. A program gets a handle only from an operation that opens something,
+// never from a number, and it is never one of the standard streams' numbers 0 to 2: so what
+// is printed cannot end in a data file.
+builtin type io.Handle : Own;
+
+// An operation without a result.
+type io.Done {
+  ok,
+  error(code: i64),
+}
+
+type io.Value {
+  ok(value: i64),
+  error(code: i64),
+}
+
+type io.Open : Own {
+  ok(h: io.Handle),
+  error(code: i64),
+}
+
+type io.Text : Own {
+  ok(s: Str),
+  error(code: i64),
+}
+
+// How many bytes were moved, of at most `most`.
+type io.Count(most: i64) {
+  ok(count: i64, ghost lo: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= most, true)),
+  error(code: i64),
+}
+
+// The buffer given to an operation that fills it, with the number of bytes that it wrote.
+// After an error the buffer has the bytes it had. (Which bytes an operation leaves in a
+// buffer is never stated: they come from outside.)
+type io.Read(n: i64, most: i64) : Own {
+  ok(b: Bytes(n), count: i64, ghost lo: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= most, true)),
+  error(b: Bytes(n), code: i64),
+}
+
+// A buffer an operation fills with a structure of a known size.
+type io.Filled(n: i64) : Own {
+  ok(b: Bytes(n)),
+  error(b: Bytes(n), code: i64),
+}
+
+// A string an operation appends to.
+type io.Grown : Own {
+  ok(s: Str, count: i64),
+  error(s: Str, code: i64),
+}
+
+// ----- Trusted operations -----
+
+// A second handle for the standard input (0), output (1) or error (2). Safe: the proofs
+// leave no other number, which could be a handle somebody else owns.
+builtin proc io.standard(
+  which: i64, ghost lo: Eq(Bool, 0 <= which, true), ghost hi: Eq(Bool, which < 3, true),
+) -> io.Open;
+
+// Reads at most `len` bytes into `b` from the index `from` on. 0 bytes: the end of the
+// input (or `len` is 0). Safe: the range lies in `b`, which the caller owns. `n` is at
+// least 0 (`Bytes.len_nonneg`) and `from`, too, so `n - from` does not wrap.
+builtin proc io.read_once(
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> io.Read(n, len);
+
+// Writes at most `len` bytes of `b` from the index `from` on. Safe: it reads that range of
+// a buffer the caller has, and changes nothing.
+builtin proc io.write_once(
+  ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> io.Count(len);
+
+// The same for a string.
+builtin proc io.write_text_once(
+  ref h: io.Handle, ref s: Str, from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= Str.len(s) - from, true),
+) -> io.Count(len);
+
+// Makes room for at least `room` more bytes in `s` and appends what one read yields, at
+// most as many bytes as there is room. Safe: only bytes past the end of `s`, inside its
+// block, are written, and the length grows by the number that was. The bound on `room`
+// keeps the size of the block from wrapping.
+builtin proc io.read_text_once(
+  ref h: io.Handle, s: Str, room: i64,
+  ghost lo: Eq(Bool, 0 <= room, true), ghost hi: Eq(Bool, room <= 1073741824, true),
+) -> io.Grown;
+
+// Ends the handle. After an error, too: Linux closes the file and then reports, for
+// instance, that earlier writes to it did not reach the disk. Safe: it consumes `h`.
+builtin proc io.close(h: io.Handle) -> io.Done;
+
+// Makes everything printed so far visible to the outside. Printed output is held back when
+// it goes to a file or a pipe, and written out at the latest when the program ends or
+// before it performs an operation that can wait: so this is for a program that computes for
+// long between two lines. Safe: it has no argument.
+builtin proc io.flush() -> io.Done;
+
+// ----- Opening and moving bytes -----
+
+proc io.stdin() -> io.Open { io.standard(0, refl(Bool, true), refl(Bool, true)) }
+
+// `io.print_str`, `io.print_i64` and `std.print_line` need no handle. This is for giving
+// the standard output to a proc that takes one; both ways can be mixed.
+proc io.stdout() -> io.Open { io.standard(1, refl(Bool, true), refl(Bool, true)) }
+
+proc io.stderr() -> io.Open { io.standard(2, refl(Bool, true), refl(Bool, true)) }
+
+fn io.denied() -> i64 { 13 }
+fn io.not_found() -> i64 { 2 }
+fn io.interrupted() -> i64 { 4 }
+fn io.failed() -> i64 { 5 }
+fn io.bad_handle() -> i64 { 9 }
+// Nothing came within the time allowed.
+fn io.timed_out() -> i64 { 11 }
+fn io.exists() -> i64 { 17 }
+fn io.not_directory() -> i64 { 20 }
+fn io.is_directory() -> i64 { 21 }
+fn io.invalid() -> i64 { 22 }
+fn io.no_space() -> i64 { 28 }
+fn io.broken_pipe() -> i64 { 32 }
+fn io.unsupported() -> i64 { 38 }
+fn io.not_empty() -> i64 { 39 }
+fn io.malformed() -> i64 { 71 }
+fn io.too_long() -> i64 { 90 }
+fn io.no_protocol() -> i64 { 93 }
+fn io.address_in_use() -> i64 { 98 }
+fn io.reset() -> i64 { 104 }
+fn io.refused() -> i64 { 111 }
+
+// `io.read_once`, again when a signal interrupted it.
+proc io.read(
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> io.Read(n, len) {
+  loop (b: Bytes(n) = b) -> io.Read(n, len) {
+    match io.read_once(n, h, b, from, len, lo, some, fits) {
+      ok(b, count, clo, chi) => break(io.Read.ok(n, len, b, count, clo, chi)),
+      error(b, code) => {
+        if code == io.interrupted() { continue(b) } else { break(io.Read.error(n, len, b, code)) }
+      }
+    }
+  }
+}
+
+// Writes all of `b[from .. from + len]`. After an error some of it may have been written.
+proc io.write(
+  ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> io.Done {
+  ghost let whole = Bytes.len_nonneg(n, b);
+  loop (
+    at: i64 = from,
+    left: i64 = len,
+    ghost alo: Eq(Bool, 0 <= at, true) = lo,
+    ghost llo: Eq(Bool, 0 <= left, true) = some,
+    ghost afits: Eq(Bool, left <= n - at, true) = fits,
+  ) -> io.Done {
+    if left == 0 {
+      break(io.Done.ok)
+    } else {
+      match io.write_once(n, h, b, at, left, alo, llo, afits) {
+        ok(count, clo, chi) => {
+          if count == 0 { break(io.Done.error(io.failed())) } else {
+            continue(at + count, left - count, auto, auto, auto)
+          }
+        },
+        error(code) => {
+          if code == io.interrupted() { continue(at, left, alo, llo, afits) } else { break(io.Done.error(code)) }
+        }
+      }
+    }
+  }
+}
+
+// Writes all of `s`. After an error some of it may have been written. Writing to a pipe or
+// connection whose other side is closed is the error `io.broken_pipe()`.
+proc io.write_all(ref h: io.Handle, ref s: Str) -> io.Done {
+  let n = Str.len(s);
+  ghost let whole = Str.len_nonneg(s);
+  loop (
+    at: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= at, true) = refl(Bool, true),
+    ghost hi: Eq(Bool, at <= n, true) = whole,
+  ) -> io.Done {
+    if at == n {
+      break(io.Done.ok)
+    } else {
+      match io.write_text_once(h, s, at, n - at, lo, auto, auto) {
+        ok(count, clo, chi) => {
+          if count == 0 { break(io.Done.error(io.failed())) } else { continue(at + count, auto, auto) }
+        },
+        error(code) => {
+          if code == io.interrupted() { continue(at, lo, hi) } else { break(io.Done.error(code)) }
+        }
+      }
+    }
+  }
+}
+
+// Appends everything up to the end of the input to `s`. `size` is a guess of how much there
+// is; the string grows as needed. After an error `s` has what was read before it.
+proc io.read_onto(ref h: io.Handle, s: Str, size: i64) -> io.Grown {
+  let start = Str.len(s);
+  // One more byte, to see the end without growing.
+  let guess = if size < 0 { 1 } else { if size < 1073741824 { size + 1 } else { 1073741824 } };
+  if 0 <= guess with glo {
+    if guess <= 1073741824 with ghi {
+      loop (
+        s: Str = s,
+        room: i64 = guess,
+        ghost lo: Eq(Bool, 0 <= room, true) = glo,
+        ghost hi: Eq(Bool, room <= 1073741824, true) = ghi,
+      ) -> io.Grown {
+        match io.read_text_once(h, s, room, lo, hi) {
+          ok(s, count) => {
+            if count == 0 {
+              let total = Str.len(s) - start;
+              break(io.Grown.ok(s, total))
+            } else {
+              continue(s, 1, auto, auto)
+            }
+          },
+          error(s, code) => {
+            if code == io.interrupted() { continue(s, room, lo, hi) } else { break(io.Grown.error(s, code)) }
+          }
+        }
+      }
+    } else { io.Grown.error(s, io.invalid()) }
+  } else { io.Grown.error(s, io.invalid()) }
+}
+
+// Everything up to the end of the input.
+proc io.read_all(ref h: io.Handle) -> io.Text {
+  match io.read_onto(h, "", 65535) {
+    ok(s, count) => io.Text.ok(s),
+    error(s, code) => { Str.drop(s); io.Text.error(code) }
+  }
+}
+
+// The whole standard input.
+proc io.read_stdin() -> io.Text {
+  match io.stdin() {
+    ok(h) => {
+      let r = io.read_all(h);
+      io.close(h);
+      r
+    },
+    error(code) => io.Text.error(code),
+  }
+}
+
+// Writes `s` to the standard error, at once. An error is ignored: there is no better place
+// to report it.
+proc io.eprint_str(ref s: Str) -> Unit {
+  match io.stderr() {
+    ok(h) => { io.write_all(h, s); io.close(h); Unit.unit },
+    error(code) => Unit.unit,
+  }
+}
+
+// Writes `s` and a newline to the standard error, and frees `s`.
+proc io.eprint_line(s: Str) -> Unit {
+  let line = std.push_newline(s);
+  io.eprint_str(line);
+  Str.drop(line)
+}
+
+// ----- Buffered reading -----
+
+// An input read in pieces of 64 KiB. `b[at .. end]` was read and not taken yet; `ended`:
+// the input has no more.
+type io.Reader : Own {
+  mk(
+    h: io.Handle, b: Bytes(65536), at: i64, end: i64, ended: Bool,
+    ghost lo: Eq(Bool, 0 <= at, true), ghost mid: Eq(Bool, at <= end, true), ghost hi: Eq(Bool, end <= 65536, true),
+  ),
+}
+
+proc io.reader(h: io.Handle) -> io.Reader {
+  let b = Bytes.new(65536, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  io.Reader.mk(h, b, 0, 0, false, refl(Bool, true), refl(Bool, true), refl(Bool, true))
+}
+
+// Ends the reader and closes its handle.
+proc io.close_reader(r: io.Reader) -> io.Done {
+  match r {
+    mk(h, b, at, end, ended, lo, mid, hi) => { Bytes.drop(65536, b); io.close(h) }
+  }
+}
+
+// Writes all of `s` to the connection that `r` reads from.
+proc io.write_back(ref r: io.Reader, ref s: Str) -> io.Done {
+  match r { mk(h, b, at, end, ended, lo, mid, hi) => io.write_all(h, s) }
+}
+
+// How many bytes can be taken without reading.
+fn io.buffered(ref r: io.Reader) -> i64 {
+  match r { mk(h, b, at, end, ended, lo, mid, hi) => end - at }
+}
+
+type io.Fill : Own {
+  // At least one byte can be taken.
+  some(r: io.Reader),
+  // The input has ended, and all of it was taken.
+  end(r: io.Reader),
+  error(r: io.Reader, code: i64),
+}
+
+// Reads the next piece, unless there are bytes to take. At most one operation waits.
+proc io.fill(r: io.Reader) -> io.Fill {
+  match r {
+    mk(h, b, at, end, ended, lo, mid, hi) => {
+      if at < end { io.Fill.some(io.Reader.mk(h, b, at, end, ended, lo, mid, hi)) } else {
+        if ended { io.Fill.end(io.Reader.mk(h, b, at, end, ended, lo, mid, hi)) } else {
+          match io.read(65536, h, b, 0, 65536, refl(Bool, true), refl(Bool, true), refl(Bool, true)) {
+            ok(b, count, clo, chi) => {
+              if count == 0 {
+                io.Fill.end(io.Reader.mk(h, b, 0, 0, true, refl(Bool, true), refl(Bool, true), refl(Bool, true)))
+              } else {
+                io.Fill.some(io.Reader.mk(h, b, 0, count, false, refl(Bool, true), clo, chi))
+              }
+            },
+            error(b, code) => {
+              io.Fill.error(io.Reader.mk(h, b, 0, 0, false, refl(Bool, true), refl(Bool, true), refl(Bool, true)), code)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+type io.Taken : Own {
+  // The byte asked for came next and was taken.
+  found(r: io.Reader, s: Str),
+  // There was no such byte: everything buffered was moved.
+  more(r: io.Reader, s: Str),
+  // `s` has as many bytes as it may, and the byte asked for does not come next.
+  full(r: io.Reader, s: Str),
+}
+
+// Moves the buffered bytes before the first byte `stop` to the end of `s`, as long as `s` has
+// at most `most` bytes, and takes `stop`, too, without appending it. It does not read.
+proc io.take_until(r: io.Reader, s: Str, stop: i64, most: i64) -> io.Taken {
+  match r {
+    mk(h, b, at, end, ended, lo, mid, hi) => {
+      let have = Str.len(s);
+      ghost let have_lo = Str.len_nonneg(s);
+      let room = if have < most { most - have } else { 0 };
+      let limit = if room < end - at { at + room } else { end };
+      if at <= limit with llo {
+        if limit <= end with lhi {
+          loop (
+            i: i64 = at,
+            ghost ilo: Eq(Bool, at <= i, true) = auto,
+            ghost ihi: Eq(Bool, i <= limit, true) = llo,
+            h: io.Handle = h,
+            b: Bytes(65536) = b,
+            s: Str = s,
+          ) -> io.Taken {
+            if i < end with more {
+              if Bytes.get(65536, b, i, auto, auto) == stop {
+                let s = text.append_bytes(s, 65536, b, at, i - at, lo, auto, auto);
+                break(io.Taken.found(io.Reader.mk(h, b, i + 1, end, ended, auto, auto, hi), s))
+              } else {
+                if i < limit with space { continue(i + 1, auto, auto, h, b, s) } else {
+                  let s = text.append_bytes(s, 65536, b, at, i - at, lo, auto, auto);
+                  break(io.Taken.full(io.Reader.mk(h, b, i, end, ended, auto, auto, hi), s))
+                }
+              }
+            } else {
+              let s = text.append_bytes(s, 65536, b, at, i - at, lo, auto, auto);
+              break(io.Taken.more(io.Reader.mk(h, b, i, end, ended, auto, auto, hi), s))
+            }
+          }
+        } else { io.Taken.full(io.Reader.mk(h, b, at, end, ended, lo, mid, hi), s) }
+      } else { io.Taken.full(io.Reader.mk(h, b, at, end, ended, lo, mid, hi), s) }
+    }
+  }
+}
+
+type io.Moved : Own { mk(r: io.Reader, s: Str) }
+
+// Moves at most `most` buffered bytes to the end of `s`. It does not read.
+proc io.take(r: io.Reader, s: Str, most: i64) -> io.Moved {
+  match r {
+    mk(h, b, at, end, ended, lo, mid, hi) => {
+      let n = if most < end - at { most } else { end - at };
+      if 0 <= n with some {
+        if n <= end - at with fits {
+          let s = text.append_bytes(s, 65536, b, at, n, lo, some, auto);
+          io.Moved.mk(io.Reader.mk(h, b, at + n, end, ended, auto, auto, hi), s)
+        } else { io.Moved.mk(io.Reader.mk(h, b, at, end, ended, lo, mid, hi), s) }
+      } else { io.Moved.mk(io.Reader.mk(h, b, at, end, ended, lo, mid, hi), s) }
+    }
+  }
+}
+
+type io.Exact : Own {
+  ok(r: io.Reader, s: Str),
+  // The input ended before.
+  end(r: io.Reader, s: Str),
+  error(r: io.Reader, s: Str, code: i64),
+}
+
+// Appends the next `n` bytes to `s`. When there are fewer, or reading fails, `s` has those
+// that came.
+proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact {
+  let whole = Str.len(s) + n;
+  loop (r: io.Reader = r, s: Str = s) -> io.Exact {
+    let missing = whole - Str.len(s);
+    match io.take(r, s, missing) {
+      mk(r, s) => {
+        if whole <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
+          match io.fill(r) {
+            some(r) => continue(r, s),
+            end(r) => break(io.Exact.end(r, s)),
+            error(r, code) => break(io.Exact.error(r, s, code)),
+          }
+        }
+      }
+    }
+  }
+}
+
+type io.Line : Own {
+  // The next line, without its newline. The last line may lack one.
+  line(r: io.Reader, s: Str),
+  // There are no more lines.
+  end(r: io.Reader),
+  // Reading failed (`io.too_long()`: the line has more bytes than allowed). What was read
+  // of the line is lost.
+  error(r: io.Reader, code: i64),
+}
+
+// The next line, of at most `most` bytes and a newline.
+proc io.read_line_max(r: io.Reader, most: i64) -> io.Line {
+  loop (r: io.Reader = r, s: Str = "") -> io.Line {
+    match io.take_until(r, s, 10, most) {
+      found(r, s) => break(io.Line.line(r, s)),
+      full(r, s) => { Str.drop(s); break(io.Line.error(r, io.too_long())) },
+      more(r, s) => {
+        match io.fill(r) {
+          some(r) => continue(r, s),
+          end(r) => {
+            if Str.len(s) == 0 { Str.drop(s); break(io.Line.end(r)) } else { break(io.Line.line(r, s)) }
+          },
+          error(r, code) => { Str.drop(s); break(io.Line.error(r, code)) }
+        }
+      }
+    }
+  }
+}
+
+// The next line, however long.
+proc io.read_line(r: io.Reader) -> io.Line { io.read_line_max(r, 9223372036854775807) }
+
+// ----- Buffered writing -----
+
+// An output that gathers what is put into it and writes it in pieces of 64 KiB. The first
+// error stays: after it nothing is written, and `io.finish` reports it.
+type io.Writer : Own {
+  mk(h: io.Handle, held: Str, code: i64),
+}
+
+proc io.writer(h: io.Handle) -> io.Writer { io.Writer.mk(h, "", 0) }
+
+// Writes out what is held back.
+proc io.push_out(w: io.Writer) -> io.Writer {
+  match w {
+    mk(h, held, code) => {
+      let code = if code == 0 {
+        match io.write_all(h, held) { ok => 0, error(c) => c }
+      } else { code };
+      io.Writer.mk(h, text.clear(held), code)
+    }
+  }
+}
+
+// How many bytes are held back.
+fn io.held(ref w: io.Writer) -> i64 {
+  match w { mk(h, held, code) => Str.len(held) }
+}
+
+proc io.put(w: io.Writer, ref s: Str) -> io.Writer {
+  match w {
+    mk(h, held, code) => {
+      let w = io.Writer.mk(h, Str.concat(held, s), code);
+      if io.held(w) < 65536 { w } else { io.push_out(w) }
+    }
+  }
+}
+
+// Puts `s` and a newline, and frees `s`.
+proc io.put_line(w: io.Writer, s: Str) -> io.Writer {
+  let line = std.push_newline(s);
+  let w = io.put(w, line);
+  Str.drop(line);
+  w
+}
+
+// Writes out what is held back and closes the handle: `ok` when everything put into the
+// writer was written.
+proc io.finish(w: io.Writer) -> io.Done {
+  match io.push_out(w) {
+    mk(h, held, code) => {
+      Str.drop(held);
+      let closed = io.close(h);
+      if code == 0 { closed } else { io.Done.error(code) }
+    }
+  }
+}
+
+// ----- Error codes -----
+
+// The text of an error code.
+fn io.message(code: i64) -> Str {
+  if code == 1 { "operation not permitted" } else {
+  if code == 2 { "no such file or directory" } else {
+  if code == 4 { "interrupted" } else {
+  if code == 5 { "input or output error" } else {
+  if code == 9 { "bad handle" } else {
+  if code == 11 { "timed out" } else {
+  if code == 13 { "permission denied" } else {
+  if code == 17 { "already exists" } else {
+  if code == 18 { "on another file system" } else {
+  if code == 20 { "not a directory" } else {
+  if code == 21 { "is a directory" } else {
+  if code == 22 { "invalid argument" } else {
+  if code == 24 { "too many open files" } else {
+  if code == 27 { "file too large" } else {
+  if code == 28 { "no space left" } else {
+  if code == 29 { "not a file with a position" } else {
+  if code == 30 { "read-only file system" } else {
+  if code == 32 { "broken pipe" } else {
+  if code == 36 { "file name too long" } else {
+  if code == 38 { "not supported here" } else {
+  if code == 39 { "directory not empty" } else {
+  if code == 40 { "too many symbolic links" } else {
+  if code == 71 { "malformed message" } else {
+  if code == 90 { "too long" } else {
+  if code == 93 { "protocol not supported" } else {
+  if code == 98 { "address in use" } else {
+  if code == 99 { "address not available" } else {
+  if code == 101 { "network unreachable" } else {
+  if code == 104 { "connection reset" } else {
+  if code == 107 { "not connected" } else {
+  if code == 110 { "connection timed out" } else {
+  if code == 111 { "connection refused" } else {
+  if code == 113 { "no route to host" } else {
+    std.push_i64("error ", code)
+  }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+}

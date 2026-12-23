@@ -52,6 +52,24 @@ fn lexer_errors() {
 }
 
 #[test]
+fn float_literal_errors() {
+    for text in ["1.", "1e5", "1.0e", "1.0e+", "1_.0", "1._5", "1.0_", "1__0.0", "1.0e1_", "1.e5", "0.5.", "1.0f64"] {
+        let src = format!("fn t() -> i64 {{ {text} }}");
+        let diags = errs(&format!("{PRELUDE}\n{src}"));
+        let code = diags[0].code;
+        // The last two are a whole literal and something that cannot follow it.
+        assert!(if text.ends_with(['.', '4']) && text.len() > 2 { code != "E0008" } else { code == "E0007" }, "{text}: {}", render(&diags));
+    }
+    let m = only("E0007", "fn t() -> i64 { 1e5 }");
+    assert!(m.contains("found `1e5`"), "{m}");
+    only("E0008", "fn t() -> i64 { 1.0e309 }");
+    only("E0008", "fn t() -> i64 { -1.7976931348623158079372897140530341507993413271003782693617377898045e308 }");
+    only("E0008", &format!("fn t() -> i64 {{ 1{}.0 }}", "0".repeat(400)));
+    // Where a value is expected there is no literal that starts with a point.
+    only("E0007", "fn t() -> i64 { .5 }");
+}
+
+#[test]
 fn parse_errors() {
     let m = only("E0100", "fn t( -> i64 { 0 }");
     assert_eq!(m, "expected a parameter, found `->`");
@@ -160,7 +178,7 @@ fn depth_and_level_errors() {
 #[test]
 fn resolution_errors() {
     only("E1001", "fn t() -> i64 { nope }");
-    only("E1001", "fn t(x: i64) -> i64 { x.y }");
+    only("E1001", "fn t(x: i64) -> i64 { y.x }");
     only("E1001", "fn t() -> i64 { later() } fn later() -> i64 { 1 }");
     only("E1001", "type T { mk(x: T.mk) }");
     only("E1001", "axiom a: a;");
@@ -402,11 +420,9 @@ fn string_errors() {
 
 #[test]
 fn version_1_syntax_errors() {
-    let m = only("E0105", "fn t() -> i64 { let f = fn(ref x: i64) => x; 0 }");
-    assert!(m.contains("a lambda parameter"), "{m}");
-    only("E0105", "type T { mk(ref x: i64) }");
+    let m = only("E0105", "type T { mk(ref x: i64) }");
+    assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only("E0105", "fn t(f: (ref x: i64) -> i64) -> i64 { 0 }");
     only(
         "E0105",
         "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }",
@@ -519,6 +535,7 @@ fn every_code_is_documented_and_unique() {
 #[test]
 fn every_code_is_exercised() {
     lexer_errors();
+    float_literal_errors();
     parse_errors();
     operator_errors();
     depth_and_level_errors();
@@ -530,6 +547,7 @@ fn every_code_is_exercised() {
     version_1_syntax_errors();
     version_1_resolution_errors();
     not_visible_error();
+    only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();
     assert_eq!(seen, all);

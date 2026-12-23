@@ -20,15 +20,32 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`) in its result type, used at the call site to divide without a zero check |
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
+| `floats.vow` | numbers read from text, their mean and deviation, a zero by Newton's method, and a table of `std/math.vow` functions |
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
+| `inventory.vow` | hash maps from strings to records (`std/map.vow`): counts proved not to be negative, a map whose values own strings changed and read in place, removal |
+| `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
+| `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
+| `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
+| `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
+| `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
+| `copy.vow` | copies a file, reads both back and compares them byte by byte |
+| `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1 |
+| `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
+
+The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
+`net.rs` and `http.rs` compare them with the tools of the system and talk to them.
 
 ```sh
 vow check examples/bounded.vow          # prints the axioms the program uses (none)
 vow run examples/loop.vow; echo $?      # 118, the low 8 bits of main's result
 vow check examples/rejected/hole.vow    # exit status 1, with the hole's goal
+vow run examples/wc.vow -- std/*.vow    # arguments for the program come after `--`
+vow run examples/http_server.vow -- 8080 # then open http://127.0.0.1:8080/
+(cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
 `web/index.html` runs a WebAssembly build in a browser:

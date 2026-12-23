@@ -1,0 +1,137 @@
+// Runs one operation on files per line of the standard input and prints its result: `ok`,
+// perhaps with a value, or the number of the error. A line is `operation argument
+// argument`, the arguments percent-encoded.
+
+import "std/http.vow";
+import "std/fs.vow";
+
+proc f.encoded(s: Str) -> Str {
+  let n = Str.len(s);
+  let r = loop (i: i64 = 0, r: Str = "") -> Str {
+    if i < n {
+      let b = text.byte_at(s, i);
+      let plain = if text.is_digit(b) { true } else { let l = text.lower_byte(b); if l < 97 { false } else { l < 123 } };
+      if plain { continue(i + 1, text.push_byte(r, b)) } else {
+        let r = Str.push(r, 37, refl(Bool, true), refl(Bool, true));
+        let r = if b < 16 { Str.push(r, 48, refl(Bool, true), refl(Bool, true)) } else { r };
+        continue(i + 1, text.push_hex(r, b))
+      }
+    } else { break(r) }
+  };
+  Str.drop(s);
+  r
+}
+
+proc f.done(r: io.Done) -> Unit { match r { ok => std.print_line("ok"), error(code) => std.print_line(Str.from_i64(code)) } }
+
+proc f.value(r: io.Value) -> Unit {
+  match r { ok(n) => std.print_line(std.push_i64("ok ", n)), error(code) => std.print_line(Str.from_i64(code)) }
+}
+
+proc f.text(r: io.Text) -> Unit {
+  match r { ok(s) => std.print_line(http.put("ok ", f.encoded(s))), error(code) => std.print_line(Str.from_i64(code)) }
+}
+
+proc f.names(r: fs.Names) -> Unit {
+  match r {
+    error(code) => std.print_line(Str.from_i64(code)),
+    ok(l) => {
+      let s = loop (l: text.List = text.sort(l), s: Str = "ok ") -> Str {
+        match l { nil => break(s), cons(x, rest) => continue(rest, Str.push(http.put(s, f.encoded(x)), 44, refl(Bool, true), refl(Bool, true))) }
+      };
+      std.print_line(s)
+    }
+  }
+}
+
+// The kind, and the size of what is not a directory: file systems differ there.
+proc f.metadata(m: fs.Metadata) -> Unit {
+  match m {
+    error(code) => std.print_line(Str.from_i64(code)),
+    ok(kind, size, mode, modified) => {
+      let s = Str.push(std.push_i64("ok ", kind), 32, refl(Bool, true), refl(Bool, true));
+      std.print_line(std.push_i64(s, if kind == fs.directory() { 0 } else { size }))
+    }
+  }
+}
+
+proc f.new(ref a: Str, ref b: Str) -> io.Done {
+  match fs.create_new(a) {
+    error(code) => io.Done.error(code),
+    ok(h) => { let r = io.write_all(h, b); let c = io.close(h); match r { ok => c, error(code) => r } }
+  }
+}
+
+// Writes `b` over what is at 3 in the file, and gives the size after that.
+proc f.patch(ref a: Str, ref b: Str) -> io.Value {
+  match fs.open_with(a, 2, 0) {
+    error(code) => io.Value.error(code),
+    ok(h) => {
+      let r = match fs.seek(h, 3) {
+        error(code) => io.Value.error(code),
+        ok(at) => match io.write_all(h, b) {
+          error(code) => io.Value.error(code),
+          ok => match fs.position(h) {
+            error(code) => io.Value.error(code),
+            ok(at) => if at == 3 + Str.len(b) { fs.seek_end(h) } else { io.Value.error(0 - 1) },
+          },
+        },
+      };
+      io.close(h);
+      r
+    }
+  }
+}
+
+proc f.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; Str.drop(what); r }
+
+proc f.run(ref op: Str, ref a: Str, ref b: Str) -> Unit {
+  if f.is(op, "read") { f.text(fs.read(a)) } else {
+  if f.is(op, "write") { f.done(fs.write(a, b)) } else {
+  if f.is(op, "append") { f.done(fs.append_text(a, b)) } else {
+  if f.is(op, "new") { f.done(f.new(a, b)) } else {
+  if f.is(op, "patch") { f.value(f.patch(a, b)) } else {
+  if f.is(op, "copy") { f.value(fs.copy(a, b)) } else {
+  if f.is(op, "rename") { f.done(fs.rename(a, b)) } else {
+  if f.is(op, "mkdir") { f.done(fs.create_dir(a)) } else {
+  if f.is(op, "mkdirs") { f.done(fs.create_dir_all(a)) } else {
+  if f.is(op, "remove") { f.done(fs.remove(a)) } else {
+  if f.is(op, "rmdir") { f.done(fs.remove_dir(a)) } else {
+  if f.is(op, "list") { f.names(fs.list(a)) } else {
+  if f.is(op, "stat") { f.metadata(fs.metadata(a)) } else {
+  if f.is(op, "exists") { std.print_line(if fs.exists(a) { "yes" } else { "no" }) } else {
+    std.print_line("unknown operation")
+  }}}}}}}}}}}}}}
+}
+
+proc f.line(line: Str) -> Unit {
+  let space = " ";
+  let l = text.split(line, space);
+  Str.drop(space);
+  Str.drop(line);
+  let op = text.nth(l, 0, "");
+  let a = text.nth(l, 1, "");
+  let b = text.nth(l, 2, "");
+  text.drop_list(l);
+  let a2 = match http.decoded(a, false) { some(s) => s, none => "bad" };
+  let b2 = match http.decoded(b, false) { some(s) => s, none => "bad" };
+  Str.drop(a);
+  Str.drop(b);
+  f.run(op, a2, b2);
+  Str.drop(op);
+  Str.drop(a2);
+  Str.drop(b2)
+}
+
+proc main() -> i64 {
+  match io.stdin() {
+    error(code) => code,
+    ok(h) => loop (r: io.Reader = io.reader(h)) -> i64 {
+      match io.read_line(r) {
+        end(r) => { io.close_reader(r); break(0) },
+        error(r, code) => { io.close_reader(r); break(code) },
+        line(r, s) => { f.line(s); continue(r) },
+      }
+    },
+  }
+}

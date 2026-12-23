@@ -39,7 +39,7 @@ mod stack;
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::middle;
-use crate::mir::{Addr, BinOp, Cc, Cfg, Cond, Edge, Fun, Inst, Op, RtFn, Term, B, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, V};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
@@ -47,7 +47,7 @@ use crate::BackendError;
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
 use stack::{Ins, Uses};
-use vow_ir::Program;
+use vow_ir::{Program, MAX_SYS_ARGS};
 
 /// A value type; the number is its encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +55,29 @@ use vow_ir::Program;
 enum Vt {
     I32 = op::I32,
     I64 = op::I64,
+    F64 = op::F64,
 }
 
+impl Vt {
+    /// Every value type there is.
+    const ALL: [Vt; 3] = [Vt::I64, Vt::I32, Vt::F64];
+
+    /// The type of a value of the graph.
+    fn of(class: Class) -> Vt {
+        match class {
+            Class::Int => Vt::I64,
+            Class::Float => Vt::F64,
+        }
+    }
+
+    fn zero(self) -> Arg {
+        match self {
+            Vt::I32 => Arg::I32(0),
+            Vt::I64 => Arg::I64(0),
+            Vt::F64 => Arg::F64(0),
+        }
+    }
+}
 
 /// An operand: a value, or a constant of the type the instruction takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +85,8 @@ enum Arg {
     V(u32),
     I32(i32),
     I64(i64),
+    /// By its bits.
+    F64(u64),
 }
 
 impl Arg {
@@ -80,6 +103,8 @@ impl Arg {
 enum Code {
     /// An instruction of one byte.
     Num(u8),
+    /// An instruction with this first byte, for those that came later, and this number.
+    Prefixed(u8, u32),
     /// A load or store at the first operand plus the offset.
     Mem { op: u8, offset: u32 },
     Call(u32),
@@ -123,10 +148,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let mut module = middle(program, validated, &traits, &roots)?;
     let order = std::mem::take(&mut module.order);
     let levels = levels(&module.funs, &order);
-    let mut results: Vec<usize> = program.funcs.iter().map(|f| validated.layout.slots(f.ret) as usize).collect();
-    for i in module.funs.iter().flatten().flat_map(|f| &f.blocks).flat_map(|b| &b.insts) {
-        if let Inst::Call { func, rets, .. } = i {
-            results[*func as usize] = rets.len();
+    let layout = &validated.layout;
+    let slots = |ty| (0..layout.slots(ty)).map(|s| Vt::of(layout.class(ty, s))).collect();
+    let mut results: Vec<Vec<Vt>> = program.funcs.iter().map(|f| slots(f.ret)).collect();
+    for f in module.funs.iter().flatten() {
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Call { func, rets, .. } = i {
+                results[*func as usize] = types(f, rets.iter().map(|r| Op::V(*r)));
+            }
         }
     }
     let mut total = 0;
@@ -136,19 +165,19 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         let cfg = Cfg::new(&f);
         let deep = cfg.depth.iter().max().is_some_and(|d| *d > levels[i]);
         let returned = f.blocks.iter().find_map(|b| match &b.term {
-            Term::Ret(vals) => Some(vals.len()),
+            Term::Ret(vals) => Some(types(&f, vals.iter().copied())),
             _ => None,
         });
         // For a function that never returns, what its callers expect.
-        let results = returned.unwrap_or(results[i]);
-        let (params, ty) = (f.params.len() as u32, shared.types.index(f.params.len() as u32, results as u32));
+        let results = returned.unwrap_or_else(|| std::mem::take(&mut results[i]));
+        let ty = shared.types.index_of(codes(&types(&f, f.params.iter().map(|p| Op::V(*p)))), codes(&results));
         shared.retyped.push((i, ty));
         let code = if levels[i] <= 1 && deep {
-            let code = function(&f, &cfg, Some(results), shared, idx)?;
+            let code = function(&f, &cfg, Some(&results), shared, idx)?;
             total += code.len() as u64;
             let body = idx.extra + shared.extra.len() as u32;
             shared.extra.push((ty, code));
-            resume::again(body, params, results as u32, shared)
+            resume::again(body, f.params.len() as u32, &results, shared)
         } else {
             function(&f, &cfg, None, shared, idx)?
         };
@@ -158,6 +187,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         }
         Ok(code)
     })
+}
+
+/// The value types of operands of `f`.
+fn types(f: &Fun, ops: impl Iterator<Item = Op>) -> Vec<Vt> {
+    ops.map(|o| Vt::of(f.class_of(o))).collect()
+}
+
+fn codes(types: &[Vt]) -> Vec<u8> {
+    types.iter().map(|t| *t as u8).collect()
 }
 
 /// In how many loops, one inside the other, the calls of each function are, along the calls
@@ -195,9 +233,9 @@ fn levels(funs: &[Option<Fun>], order: &[usize]) -> Vec<u32> {
 }
 
 /// The code of a function, with its locals and length but without the length of the whole.
-/// With `results`, the number of results, its loops can be left and entered again
+/// With `results`, the types of the results, its loops can be left and entered again
 /// (`resume.rs`).
-fn function(f: &Fun, cfg: &Cfg, results: Option<usize>, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
+fn function(f: &Fun, cfg: &Cfg, results: Option<&[Vt]>, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
     let ends: Vec<End> = f
         .blocks
         .iter()
@@ -210,7 +248,14 @@ fn function(f: &Fun, cfg: &Cfg, results: Option<usize>, shared: &mut Shared, idx
         })
         .collect();
     // `x != 0` is longer than `x == 0`.
-    let long = |b: B| matches!(&f.blocks[b as usize].term, Term::Br { cond: Cond { test: false, cc: Cc::Ne, b: Op::I(0), .. }, .. });
+    let long = |b: B| match &f.blocks[b as usize].term {
+        Term::Br { cond, .. } => match cond.cc {
+            Cc::Ne => !cond.test && cond.b == Op::I(0),
+            Cc::FNlt | Cc::FNle => true,
+            _ => false,
+        },
+        _ => false,
+    };
     let plan = results.and_then(|_| resume::Plan::new(f, cfg, &ends));
     let (nodes, ty, items, plan) = match &plan {
         None => {
@@ -280,7 +325,7 @@ fn select(f: &Fun, cfg: &Cfg, idx: &Indices, negate: impl Fn(B) -> bool) -> (Vec
         walk: Walk::new(f, cfg, LAST),
         addresses: Addresses::new(f, cfg),
         idx,
-        ty: vec![Vt::I64; f.nv as usize],
+        ty: (0..f.nv).map(|v| Vt::of(f.class(v))).collect(),
         same: vec![None; f.nv as usize],
         truth: vec![None; f.nv as usize],
         nodes: vec![Vec::new(); f.blocks.len()],
@@ -393,11 +438,12 @@ impl Select<'_> {
         root(&self.same, o)
     }
 
-    /// `o` as an `i64`.
+    /// All of `o`: an `i64` or an `f64`.
     fn wide(&self, o: Op) -> Arg {
         match self.root(o) {
             Op::V(v) => Arg::V(v),
             Op::I(k) => Arg::I64(k),
+            Op::F(k) => Arg::F64(k),
         }
     }
 
@@ -409,6 +455,7 @@ impl Select<'_> {
                 Some(t) => Arg::V(t),
                 None => self.num(Vt::I32, op::I32_WRAP_I64, &[Arg::V(v)]),
             },
+            Op::F(_) => unreachable!("a float where an integer belongs"),
         }
     }
 
@@ -428,6 +475,20 @@ impl Select<'_> {
             return Arg::I32(i32::from(b));
         }
         let (mut a, mut b, mut cc) = (c.a, c.b, c.cc);
+        if cc.float() {
+            // `a >= b` is not the opposite of `a < b`: with a NaN neither holds.
+            let (o, opposite) = match cc {
+                Cc::FEq => (op::F64_EQ, false),
+                Cc::FNe => (op::F64_NE, false),
+                Cc::FLt => (op::F64_LT, false),
+                Cc::FNlt => (op::F64_LT, true),
+                Cc::FLe => (op::F64_LE, false),
+                Cc::FNle => (op::F64_LE, true),
+                _ => unreachable!("the others compare integers"),
+            };
+            let holds = self.num(Vt::I32, o, &[self.wide(a), self.wide(b)]);
+            return if opposite { self.num(Vt::I32, op::I32_EQZ, &[holds]) } else { holds };
+        }
         if matches!(self.root(a), Op::I(_)) {
             std::mem::swap(&mut a, &mut b);
             cc = cc.swap();
@@ -472,6 +533,7 @@ impl Select<'_> {
             Cc::Ge => op::I64_GE_S,
             Cc::Le => op::I64_LE_S,
             Cc::G => op::I64_GT_S,
+            _ => unreachable!("the others compare floats"),
         };
         self.num(Vt::I32, o, &[x, y])
     }
@@ -626,11 +688,14 @@ impl Select<'_> {
                         self.same[*dst as usize] = Some(Op::I(i64::from(k)));
                         return;
                     }
-                    Arg::I64(_) => unreachable!("conditions are 32 bits wide"),
+                    _ => unreachable!("conditions are 32 bits wide"),
                 }
                 self.put(Code::Num(op::I64_EXTEND_I32_U), Order::Pure, vec![c], vec![*dst]);
             }
             Inst::Select { dst, cond, t, f } => {
+                if let Some((o, a, b)) = self.min_max(*cond, *t, *f) {
+                    return self.put(Code::Num(o), Order::Pure, vec![a, b], vec![*dst]);
+                }
                 let (t, f) = (self.wide(*t), self.wide(*f));
                 let c = self.cond(*cond, false);
                 self.put(Code::Num(op::SELECT), Order::Pure, vec![t, f, c], vec![*dst]);
@@ -639,13 +704,22 @@ impl Select<'_> {
             Inst::Copy { dst, src } => self.same[*dst as usize] = Some(*src),
             Inst::Load { wide, dst, addr } => {
                 let (at, offset) = self.address(addr);
-                let op = if *wide { op::I64_LOAD } else { op::I64_LOAD8_U };
+                let op = match (wide, self.ty[*dst as usize]) {
+                    (true, Vt::F64) => op::F64_LOAD,
+                    (true, _) => op::I64_LOAD,
+                    (false, _) => op::I64_LOAD8_U,
+                };
                 self.put(Code::Mem { op, offset }, Order::Read, vec![at], vec![*dst]);
             }
             Inst::Store { wide, addr, val } => {
                 let (at, offset) = self.address(addr);
                 let short = matches!(self.root(*val), Op::I(_)) || matches!(self.root(*val), Op::V(v) if self.truth[v as usize].is_some());
+                let float = match self.root(*val) {
+                    Op::V(v) => self.ty[v as usize] == Vt::F64,
+                    o => matches!(o, Op::F(_)),
+                };
                 let (op, val) = match (wide, short) {
+                    (true, _) if float => (op::F64_STORE, self.wide(*val)),
                     (true, _) => (op::I64_STORE, self.wide(*val)),
                     (false, false) => (op::I64_STORE8, self.wide(*val)),
                     (false, true) => (op::I32_STORE8, match self.low(*val) {
@@ -664,6 +738,12 @@ impl Select<'_> {
             Inst::Rt { f, args, ret } => {
                 let args = match f {
                     RtFn::PrintBytes => args.iter().map(|a| self.host_address(*a)).collect(),
+                    RtFn::Sys(op) => {
+                        let mut all = vec![Arg::I64(op.row().number)];
+                        all.extend(args.iter().map(|a| self.wide(*a)));
+                        all.resize(1 + MAX_SYS_ARGS, Arg::I64(0));
+                        all
+                    }
                     _ => args.iter().map(|a| self.wide(*a)).collect(),
                 };
                 let f = match f {
@@ -672,14 +752,59 @@ impl Select<'_> {
                     RtFn::Grow => self.idx.grow,
                     RtFn::Fill => self.idx.fill,
                     RtFn::Host(i) => self.idx.user_imports + i,
+                    RtFn::Sys(_) => self.idx.sys,
                 };
                 self.put(Code::Call(f), Order::Effect, args, ret.iter().copied().collect());
                 self.addresses.call();
             }
-            Inst::MulHi { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } => {
+            Inst::FBin { op, dst, a, b } => {
+                let o = match op {
+                    FBinOp::Add => op::F64_ADD,
+                    FBinOp::Sub => op::F64_SUB,
+                    FBinOp::Mul => op::F64_MUL,
+                    FBinOp::Div => op::F64_DIV,
+                    FBinOp::Min => op::F64_MIN,
+                    FBinOp::Max => op::F64_MAX,
+                };
+                self.put(Code::Num(o), Order::Pure, vec![self.wide(*a), self.wide(*b)], vec![*dst]);
+            }
+            Inst::FUn { op, dst, a } => {
+                let o = match op {
+                    FUnOp::Sqrt => op::F64_SQRT,
+                    FUnOp::Abs => op::F64_ABS,
+                    FUnOp::Neg => op::F64_NEG,
+                    FUnOp::Floor => op::F64_FLOOR,
+                    FUnOp::Ceil => op::F64_CEIL,
+                    FUnOp::Trunc => op::F64_TRUNC,
+                    FUnOp::Nearest => op::F64_NEAREST,
+                };
+                self.put(Code::Num(o), Order::Pure, vec![self.wide(*a)], vec![*dst]);
+            }
+            Inst::Conv { op, dst, a } => {
+                let code = match op {
+                    ConvOp::FromInt => Code::Num(op::F64_CONVERT_I64_S),
+                    ConvOp::ToInt => Code::Prefixed(op::I64_TRUNC_SAT_F64_S[0], u32::from(op::I64_TRUNC_SAT_F64_S[1])),
+                    // `mir.rs` makes the bits of a NaN canonical where they can be seen.
+                    ConvOp::ToBits => Code::Num(op::I64_REINTERPRET_F64),
+                    ConvOp::FromBits => Code::Num(op::F64_REINTERPRET_I64),
+                };
+                self.put(code, Order::Pure, vec![self.wide(*a)], vec![*dst]);
+            }
+            Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
+            Inst::MulHi { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }
         }
+    }
+
+    /// A choice that `f64.min` or `f64.max` makes, too: `mopt.rs` turns those of a constant that
+    /// is no zero and no NaN into a comparison. A NaN has to come from the other operand,
+    /// which is therefore the second one here.
+    fn min_max(&self, cond: Cond, t: Op, f: Op) -> Option<(u8, Arg, Arg)> {
+        let (op, a, b) = min_max(cond, t, f)?;
+        let Op::F(k) = self.root(a) else { return None };
+        let x = f64::from_bits(k);
+        (!x.is_nan() && x != 0.0).then(|| (if op == FBinOp::Min { op::F64_MIN } else { op::F64_MAX }, self.wide(b), Arg::F64(k)))
     }
 
     /// `i64.div_s` traps for `MIN / -1`, which is `MIN` in Vow; `i64.rem_s` gives 0, as in Vow.
@@ -769,12 +894,12 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], locals: &locals::Locals, shared: 
             Item::Code(b) => instructions(&code[*b as usize], &locals.of, &mut out),
             Item::Block(b) | Item::Loop(b) => {
                 out.push(if matches!(item, Item::Loop(_)) { op::LOOP } else { op::BLOCK });
-                shared.types.block_type(&mut out, 0);
+                shared.types.block_type(&mut out, &[]);
                 open.push(Some(*b));
             }
             Item::If => {
                 out.push(op::IF);
-                shared.types.block_type(&mut out, 0);
+                shared.types.block_type(&mut out, &[]);
                 open.push(None);
             }
             // Where nothing follows, the `else` is not needed either.
@@ -864,7 +989,12 @@ fn instructions(code: &[Ins], local: &[u32], out: &mut Vec<u8>) {
                 out.push(op::I64_CONST);
                 sleb(out, n);
             }
+            Ins::F64(bits) => {
+                out.push(op::F64_CONST);
+                out.extend_from_slice(&bits.to_le_bytes());
+            }
             Ins::Num(o) => out.push(o),
+            Ins::Prefixed(o, n) => with(out, o, n),
             Ins::Mem(o, offset) => {
                 // Aligned to 1, which is always true.
                 out.extend_from_slice(&[o, 0]);

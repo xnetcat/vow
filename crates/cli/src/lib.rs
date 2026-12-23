@@ -2,11 +2,15 @@
 //! and JSON. `main.rs` only parses arguments and calls into this library.
 
 pub mod codes;
+pub mod commands;
+pub mod files;
+pub mod fmt;
 pub mod json;
 pub mod load;
+pub mod pkg;
 pub mod render;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
@@ -27,9 +31,45 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 /// imports other modules the same way.
 pub const STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
+    ("float.vow", include_str!("../../../std/float.vow")),
+    ("math.vow", include_str!("../../../std/math.vow")),
+    ("text.vow", include_str!("../../../std/text.vow")),
+    ("io.vow", include_str!("../../../std/io.vow")),
+    ("fs.vow", include_str!("../../../std/fs.vow")),
+    ("env.vow", include_str!("../../../std/env.vow")),
+    ("time.vow", include_str!("../../../std/time.vow")),
+    ("random.vow", include_str!("../../../std/random.vow")),
+    ("net.vow", include_str!("../../../std/net.vow")),
+    ("http.vow", include_str!("../../../std/http.vow")),
+    ("eq.vow", include_str!("../../../std/eq.vow")),
+    ("vec.vow", include_str!("../../../std/vec.vow")),
+    ("sort.vow", include_str!("../../../std/sort.vow")),
+    ("list.vow", include_str!("../../../std/list.vow")),
+    ("table.vow", include_str!("../../../std/table.vow")),
+    ("map.vow", include_str!("../../../std/map.vow")),
+    ("intmap.vow", include_str!("../../../std/intmap.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
+
+/// Whether the standard library declares a name under the first segment `name`, so that no
+/// package can have it.
+pub fn is_library_prefix(name: &str) -> bool {
+    static PREFIXES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let prefixes = PREFIXES.get_or_init(|| {
+        let mut out: HashSet<String> =
+            vow_core::builtins::BUILTINS.iter().map(|(n, _)| n.split('.').next().unwrap_or(n).to_string()).collect();
+        let mut globals = Globals::with_builtins();
+        for (i, (_, text)) in STD_FILES.iter().enumerate() {
+            let options = ParseOptions { allow_builtin: true, visible: None };
+            if let Ok(decls) = parse_file(&mut globals, i as u32, text, &options) {
+                out.extend(decls.iter().map(|d| d.name().split('.').next().unwrap_or("").to_string()));
+            }
+        }
+        out
+    });
+    prefixes.contains(name)
+}
 
 /// The file number of the root file; the files it imports follow.
 pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
@@ -148,6 +188,17 @@ pub struct Checked {
     pub laws: Vec<String>,
     /// The user's declarations as checked (elaborated when they checked), in check order.
     pub user_decls: Vec<Decl>,
+    /// What the dependencies make the program assume: their axioms (also in
+    /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
+    pub packages: Vec<PackageAssumptions>,
+}
+
+/// The unchecked statements and host functions one dependency brings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageAssumptions {
+    pub name: String,
+    pub axioms: Vec<String>,
+    pub externs: Vec<String>,
 }
 
 impl Checked {
@@ -193,6 +244,7 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
     let mut globals = Globals::with_builtins();
     let mut diags = loaded.diags.clone();
     let mut decls: Vec<(bool, Decl)> = Vec::new();
+    let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     if diags.is_empty() {
         for (i, (_, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
@@ -208,7 +260,17 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
             match parse_file(&mut globals, file, &f.text, &options) {
-                Ok(ds) => decls.extend(ds.into_iter().map(|d| (!f.library, d))),
+                Ok(ds) => {
+                    if let Some(p) = &f.package {
+                        if file != loaded.first_file {
+                            diags.extend(ds.iter().filter_map(|d| outside_package(p, d)));
+                        }
+                        if p.dependency {
+                            record_assumptions(&mut packages, &p.name, &ds);
+                        }
+                    }
+                    decls.extend(ds.into_iter().map(|d| (!f.library, d)))
+                }
                 Err(ds) => diags.extend(ds.into_iter().map(|d| explain(d, &globals, loaded))),
             }
         }
@@ -238,7 +300,44 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
         diags.extend(vow_lower::check_interface(checker.env()));
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls }
+    let packages = packages.into_values().collect();
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages }
+}
+
+/// `E4027` if `decl`, of an imported file of package `p`, has a name outside the
+/// package's: `p` or `p.*`, so that packages can never clash. The program's own package
+/// may also declare `main` and tests.
+fn outside_package(p: &load::FilePackage, decl: &Decl) -> Option<Diag> {
+    let name: &str = decl.name();
+    let first = name.split('.').next().unwrap_or(name);
+    if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
+        return None;
+    }
+    let d = Diag::new(
+        codes::E_PACKAGE_DECL_NAME,
+        decl.span(),
+        format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
+    );
+    Some(if p.dependency && first == "test" {
+        d.note("put tests in a file of their own that other packages do not import")
+    } else {
+        d
+    })
+}
+
+fn record_assumptions(packages: &mut BTreeMap<String, PackageAssumptions>, name: &str, decls: &[Decl]) {
+    for d in decls {
+        let is_axiom = matches!(d, Decl::Axiom(_));
+        let is_extern = matches!(d, Decl::Extern(e) if matches!(e.link, Link::Import { .. }));
+        if !is_axiom && !is_extern {
+            continue;
+        }
+        let p = packages
+            .entry(name.to_string())
+            .or_insert_with(|| PackageAssumptions { name: name.to_string(), axioms: Vec::new(), externs: Vec::new() });
+        let list = if is_axiom { &mut p.axioms } else { &mut p.externs };
+        list.push(d.name().to_string());
+    }
 }
 
 /// The first name between backquotes in `message`.
@@ -272,6 +371,10 @@ fn explain(d: Diag, globals: &Globals, loaded: &load::Loaded) -> Diag {
         return d.note(format!("`{name}` is in the standard library; add `import \"{}\";` to use it", load::library_import(declared)));
     }
     let Some(here) = loaded.file(d.span.file) else { return d };
+    if let Some(p) = declared.package.as_ref().filter(|p| p.dependency && here.package.as_ref().map(|h| &h.name) != Some(&p.name)) {
+        let rel = load::relative_path(&p.dir, &declared.canon);
+        return d.note(format!("`{name}` is in package `{}`; add `import \"pkg:{}/{rel}\";` to use it here", p.name, p.name));
+    }
     let dir = here.canon.parent().unwrap_or(std::path::Path::new("/"));
     let rel = load::relative_path(dir, &declared.canon);
     d.note(format!("`{name}` is declared in {}; add `import \"{rel}\";` to use it here", declared.path))
@@ -323,6 +426,22 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
     };
     let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
+    emit(checked, &program, target, options)
+}
+
+/// Builds the linux-x86_64 executable that runs the test `name` of a checked program
+/// (`vow test`): it exits with `pass` when the test returns `true` and `fail` when it
+/// returns `false`.
+pub fn build_test(checked: &Checked, name: &str, pass: u8, fail: u8, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
+    emit(checked, &program, Target::LinuxX86_64, options)
+}
+
+/// Emits the lowered program of a checked one.
+fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if target == Target::LinuxX86_64 {
         if let Some(import) = program.imports.first() {
             return Err(vec![extern_on_linux(checked, &import.module, &import.name)]);
@@ -333,8 +452,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         ..options.clone()
     };
     let bytes = match target {
-        Target::Wasm => vow_backend::emit_wasm(&program, &options),
-        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(&program, &options),
+        Target::Wasm => vow_backend::emit_wasm(program, &options),
+        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(program, &options),
     };
     bytes.map_err(|e| {
         vec![match e.kind {

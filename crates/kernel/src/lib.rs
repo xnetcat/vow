@@ -6,6 +6,8 @@
 //! - `check`: the bidirectional checker with modes, proc placement, loops, `auto` and
 //!   `decreases` obligations;
 //! - `auto`: translation of normal forms into the facts of the arithmetic solver;
+//! - `place`: borrowing a part of a value, and field access;
+//! - `procs`: functions with effects as arguments;
 //! - `structural`: termination and positivity;
 //! - `pretty`, `hash`, `codes`: printing, hashing and diagnostic codes;
 //! - `stack`: every public entry point runs on a thread with a large stack.
@@ -16,7 +18,9 @@ mod check;
 pub mod codes;
 mod globals;
 mod hash;
+mod place;
 mod pretty;
+mod procs;
 mod stack;
 mod structural;
 mod term_util;
@@ -91,6 +95,7 @@ fn check_params(ck: &mut Checker, ctx: &mut Ctx, params: &[Param], allow_ref: bo
         let (e, sort) = ck.check_type(ctx, &p.ty).ok()?;
         let mult = ck.binder_mult(p.mult, sort, allow_ref, p.span).ok()?;
         let v = ck.eval(ctx, &e);
+        let e = ck.written_out(ctx, e, &v, mult, p.span).ok()?;
         ctx.push_var(p.name.clone(), mult, v);
         out.push(Param { mult, ty: e, ..p.clone() });
     }
@@ -163,6 +168,19 @@ impl vow_linear::Signatures for Sigs<'_> {
         let (Kind::Ctor { bare, .. }, Some(Decl::Data(d))) = (&g.kind, g.decl.as_deref()) else { return None };
         d.ctors.iter().find(|c| c.name == *bare)?.fields.get(index).cloned()
     }
+
+    fn projection(&self, global: &str) -> bool {
+        let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
+        ck.projection(global).is_some()
+    }
+}
+
+/// A variable of the context given to [`Env::normalize_in`], its type and definition in
+/// scope of the ones before it.
+pub struct Binding {
+    pub name: Name,
+    pub ty: TermRef,
+    pub def: Option<TermRef>,
 }
 
 impl Env {
@@ -171,6 +189,10 @@ impl Env {
         let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT) };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
+        // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
+        let own = mk(Term::Own { span: Span::NONE });
+        let ty = Ev::new(&env.globals).eval(&[], &pi(Mult::Many, "T", own, mk(Term::Type { level: 0, span: Span::NONE })));
+        env.globals.insert(PROC.into(), Global { ty, kind: Kind::Opaque, decl: None, checked: true });
         let ctor = |name: &str| CtorDecl { name: name.into(), fields: Vec::new(), span: Span::NONE };
         for (name, ctors) in [(BOOL, vec![ctor("true"), ctor("false")]), (UNIT, vec![ctor("unit")])] {
             let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors, span: Span::NONE };
@@ -388,6 +410,32 @@ impl Env {
             },
             _ => term.clone(),
         }
+    }
+
+    /// Normal form of `term` in the context `context`, outermost first. Both must come from
+    /// declarations this environment accepted: they are computed, not checked again (a type
+    /// recorded in one can hold an `auto` that stands outside the place where it was
+    /// proved). A variable with a definition is replaced by it when it stands for a type or
+    /// a function; another one, and a call that computes to a stuck match, may stay as it
+    /// is, so that a type that mentions a large value is not large itself. `None` when a
+    /// term makes no sense, or the work or the result is too large.
+    pub fn normalize_in(&self, context: &[Binding], term: &TermRef) -> Option<TermRef> {
+        stack::on_big_stack(|| {
+            let parts = context.iter().flat_map(|b| std::iter::once(&b.ty).chain(&b.def)).chain([term]);
+            if parts.map(|t| stack::nesting(t)).any(|n| n > stack::MAX_NESTING) {
+                return None;
+            }
+            let ev = Ev::new(&self.globals);
+            let (mut env, mut tys) = (Vec::new(), Vec::new());
+            for b in context {
+                let ty = ev.eval(&env, &b.ty);
+                let val = b.def.as_ref().map_or_else(|| value::vvar(env.len()), |d| ev.eval(&env, d));
+                tys.push(ty);
+                env.push(val);
+            }
+            let nf = ev.quote_folded(env.len(), &env, &tys, &ev.eval(&env, term))?;
+            (!ev.budget.spent() && !term_util::has_hole(&nf)).then_some(nf)
+        })
     }
 
     /// Refuses once the declaration's budget is spent. Called before anything is
@@ -618,18 +666,20 @@ impl Env {
         let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
         self.globals.insert(d.name.clone(), g);
         // Constructors.
+        // The builtin type, not a declaration of the program that has its name.
+        let is_vec = |n: &str| n == VEC && matches!(self.globals.get(n).and_then(|g| g.decl.as_deref()), Some(Decl::TypeConst(_)));
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
         for c in &d.ctors {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
-                if !structural::positive(&f.ty, &d.name, np, i) {
+                if !structural::positive(&f.ty, &d.name, np, i, &is_vec) {
                     ck.diags.push(Diag::new(
                         E_POSITIVITY,
                         f.ty.span(),
                         format!(
-                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order",
+                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order, or as the element type of a `vec.Vec` that is the type of a field",
                             d.name
                         ),
                     ));

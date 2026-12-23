@@ -3,19 +3,22 @@
 //! or build and 126 when its input cannot be read or its executable cannot be written or
 //! started.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vow_cli::files::write_file;
 use vow_cli::json::Json;
-use vow_cli::{build, check_loaded, load, new_checker, new_checker_with, render, Checked, DeclChecker, Target, FIRST_USER_FILE};
+use vow_cli::{build, commands, check_loaded, load, new_checker, new_checker_with, render, Checked, DeclChecker, Target, FIRST_USER_FILE};
 use vow_core::Diag;
 
 const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
   vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
-  vow run FILE [--no-cache] [--no-recheck] [--no-opt]
+  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
+{COMMANDS}
 FILE is the root file; the files it imports are loaded with it. Every declaration is
 checked by the kernel and re-checked by an independent second checker; it is accepted
 only when both accept it (linear ownership is checked by the kernel's ownership checker
@@ -24,9 +27,14 @@ only).
 --no-cache    check every declaration, reading and writing no proof cache
 --no-recheck  check with the kernel alone, without the second checker
 --no-opt      do not optimise the generated code
+-- ARG...     arguments for the program (`env.args` of std/env.vow)
 exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
 program's status (main's result, low 8 bits), or 125 if the program does not check or
 build, 126 if FILE cannot be read or the executable cannot be written or started";
+
+fn usage() -> String {
+    USAGE.replace("{COMMANDS}", commands::USAGE)
+}
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -48,9 +56,21 @@ struct Args {
     no_opt: bool,
     target: Option<Target>,
     out: Option<String>,
+    /// What follows `--`, for the program that `vow run` starts.
+    program_args: Vec<OsString>,
 }
 
-fn parse_args(argv: &[String]) -> Result<Args, String> {
+fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
+    // The program's arguments are any bytes; vow's own must be text.
+    let mut program_args = Vec::new();
+    if argv.first().is_some_and(|a| a == "run") {
+        if let Some(i) = argv.iter().position(|a| a == "--") {
+            program_args = argv.split_off(i + 1);
+            argv.pop();
+        }
+    }
+    let text = |a: OsString| a.into_string().map_err(|a| format!("not valid UTF-8: `{}`", a.to_string_lossy()));
+    let argv = argv.into_iter().map(text).collect::<Result<Vec<String>, String>>()?;
     let cmd = match argv.first().map(String::as_str) {
         Some("check") => Cmd::Check,
         Some("build") => Cmd::Build,
@@ -59,7 +79,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         None => return Err("missing command".into()),
     };
     let mut args =
-        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None };
+        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None, program_args };
     let mut file = None;
     let mut it = argv[1..].iter();
     while let Some(a) = it.next() {
@@ -103,11 +123,18 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse_args(&argv) {
+    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
+        let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
+            eprintln!("error: an argument is not valid UTF-8");
+            return ExitCode::from(2);
+        };
+        return commands::run(&argv, &usage());
+    }
+    let args = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("vow: {e}\n{USAGE}");
+            eprintln!("vow: {e}\n{}", usage());
             return ExitCode::from(2);
         }
     };
@@ -127,9 +154,10 @@ fn run() -> ExitCode {
         let inputs = std::iter::once(Path::new(&args.file)).chain(loaded.files.iter().map(|f| f.canon.as_path()));
         if let Some(input) = inputs.into_iter().find(|i| same_file(i, &out)) {
             eprintln!(
-                "vow: the output {} is the input file {}; choose another -o\n{USAGE}",
+                "vow: the output {} is the input file {}; choose another -o\n{}",
                 out.display(),
-                input.display()
+                input.display(),
+                usage()
             );
             return ExitCode::from(2);
         }
@@ -168,7 +196,15 @@ fn summary(c: &Checked) -> String {
         Some(n) => format!("{n} re-checked by the second checker"),
         None => "second checker off".to_string(),
     };
-    format!("ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}", c.declarations, c.checker.reused())
+    let mut packages = String::new();
+    for p in &c.packages {
+        for (what, names) in [("axioms", &p.axioms), ("externs", &p.externs)] {
+            if !names.is_empty() {
+                packages.push_str(&format!("; assumed from package {}: {what} {}", p.name, names.join(", ")));
+            }
+        }
+    }
+    format!("ok: {} declarations, {} reused from cache, {second}; axioms used: {axioms}{laws}{packages}", c.declarations, c.checker.reused())
 }
 
 /// Prints diagnostics and the summary (text) or the JSON document.
@@ -183,6 +219,18 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
             ("rechecked", Json::Num(c.checker.rechecked().unwrap_or(0) as i64)),
             ("axioms", Json::Arr(c.axioms.iter().map(|a| Json::str(a.clone())).collect())),
             ("laws", Json::Arr(c.laws.iter().map(|a| Json::str(a.clone())).collect())),
+            (
+                "packages",
+                Json::Arr(
+                    c.packages
+                        .iter()
+                        .map(|p| {
+                            let names = |v: &[String]| Json::Arr(v.iter().map(|a| Json::str(a.clone())).collect());
+                            Json::Obj(vec![("name", Json::str(p.name.clone())), ("axioms", names(&p.axioms)), ("externs", names(&p.externs))])
+                        })
+                        .collect(),
+                ),
+            ),
         ]);
         println!("{}", doc.encode());
         return;
@@ -254,32 +302,6 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     ExitCode::from(0)
 }
 
-/// Writes `bytes` to a temporary file next to `path` and renames it into place, so that
-/// a failed write never leaves a partial output. When `path` exists and is not a
-/// regular file (a device such as `/dev/null`, or a pipe), writes to it directly.
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
-        return f.write_all(bytes);
-    }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
-    let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
-}
-
 fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
     let bytes = match compile(args, c, Target::LinuxX86_64) {
         Ok(b) => b,
@@ -298,7 +320,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
     let opened = std::fs::File::open(&exe);
     let _ = std::fs::remove_file(&exe);
     let e = match opened {
-        Ok(f) => become_program(&f),
+        Ok(f) => become_program(&f, &args.program_args),
         Err(e) => e,
     };
     eprintln!("vow: cannot run {}: {e}", exe.display());
@@ -310,13 +332,13 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
 /// and the terminal are the program's own. A child process would outlive a `vow run`
 /// that is killed. Returns only when the program cannot be started; retries briefly on
 /// `ETXTBSY`.
-fn become_program(f: &std::fs::File) -> std::io::Error {
+fn become_program(f: &std::fs::File, args: &[OsString]) -> std::io::Error {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let path = format!("/proc/self/fd/{}", f.as_raw_fd());
     let mut tries = 0;
     loop {
-        let e = std::process::Command::new(&path).arg0("vow-program").exec();
+        let e = std::process::Command::new(&path).arg0("vow-program").args(args).exec();
         if e.raw_os_error() != Some(26) || tries == 50 {
             return e;
         }

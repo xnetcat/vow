@@ -197,6 +197,9 @@ pub fn print_bytes(a: Expr, n: Expr) -> Expr {
 pub fn abort(code: Expr) -> Expr {
     prim(PrimOp::Abort, vec![code])
 }
+pub fn sys(op: SysOp, args: Vec<Expr>) -> Expr {
+    prim(PrimOp::Sys(op), args)
+}
 pub fn call_import(i: ImportId, args: Vec<Expr>) -> Expr {
     Expr::CallImport { import: i, args }
 }
@@ -205,6 +208,13 @@ pub fn call(f: FuncId, args: Vec<Expr>) -> Expr {
 }
 pub fn ctor(ty: TypeId, c: u32, args: Vec<Expr>) -> Expr {
     Expr::Ctor { ty, ctor: c, args }
+}
+/// The constant `x`; a NaN with the bits a program sees.
+pub fn float(x: f64) -> Expr {
+    Expr::F64(if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() })
+}
+pub fn bits(x: Expr) -> Expr {
+    prim(PrimOp::FToBits, vec![x])
 }
 pub fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
     Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
@@ -307,6 +317,22 @@ impl Rng {
     }
 }
 
+/// What every compared run finds on its standard input.
+pub fn stdin_bytes() -> Vec<u8> {
+    (0..300u32).map(|i| (i * 7 + i / 64) as u8).collect()
+}
+
+/// A file with `stdin_bytes`, open for reading.
+fn stdin_file() -> std::process::Stdio {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let path = PATH.get_or_init(|| {
+        let path = scratch_path("stdin", "bin");
+        std::fs::write(&path, stdin_bytes()).expect("write stdin");
+        path
+    });
+    std::fs::File::open(path).expect("open stdin").into()
+}
+
 /// The decimal lines `PrintI64` writes for `values`.
 pub fn lines(values: &[i64]) -> Vec<u8> {
     values.iter().flat_map(|v| format!("{}\n", v).into_bytes()).collect()
@@ -359,6 +385,7 @@ pub fn test_host(call: HostCall<'_>) -> Result<i64, String> {
 /// Runs `calls` on the interpreter with the test host.
 pub fn interp_session(p: &Program, calls: &[Call], max_memory: Option<i64>) -> Result<Session, BackendError> {
     let mut it = Interpreter::new(p)?;
+    it.world_mut().set_stdin(stdin_bytes());
     it.set_fuel(FUEL);
     it.set_host(test_host);
     if let Some(m) = max_memory {
@@ -381,7 +408,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     let mut used = std::collections::HashSet::new();
     fn walk(e: &Expr, used: &mut std::collections::HashSet<PrimOp>) {
         match e {
-            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
             Expr::Let { val, body, .. } => {
                 walk(val, used);
                 walk(body, used);
@@ -403,7 +430,10 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     p.funcs.iter().for_each(|f| walk(&f.body, &mut used));
     let memory = [PrimOp::Load64, PrimOp::Store64, PrimOp::Load8, PrimOp::Store8, PrimOp::Fill64, PrimOp::MemSize, PrimOp::MemGrow, PrimOp::PrintBytes]
         .iter()
+        .chain(&[PrimOp::FLoad, PrimOp::FStore])
         .any(|op| used.contains(op));
+    let sys = used.iter().any(|op| matches!(op, PrimOp::Sys(_)));
+    let memory = memory || sys;
     let mut imports = Vec::new();
     if used.contains(&PrimOp::PrintI64) {
         imports.push("vow.print_i64:function".to_string());
@@ -413,6 +443,9 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     }
     if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) {
         imports.push("vow.abort:function".to_string());
+    }
+    if sys {
+        imports.push("vow.sys:function".to_string());
     }
     imports.extend(p.imports.iter().map(|i| format!("{}.{}:function", i.module, i.name)));
     let mut exports = vec!["main:function".to_string()];
@@ -443,6 +476,8 @@ const NODE_RUNNER: &str = r#"
 const fs = require('fs');
 class VowAbort { constructor(code) { this.code = code; } }
 const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
+for (const job of jobs) job.stdin = stdin;
 const lines = [];
 for (const job of jobs) {
   const out = [];
@@ -467,7 +502,29 @@ for (const job of jobs) {
         out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
       },
       abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+      // The few operations random programs use; `sys.rs` tests the others.
+      sys: (n, a, b, c, d, e, f) => {
+        [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
+        switch (n) {
+          case 0n: {
+            if (a !== 0n) return -9n;
+            const part = job.stdin.slice(at, at + Number(c));
+            bytesAt(Number(b), Number(c)).set(part);
+            at += part.length;
+            return BigInt(part.length);
+          }
+          case 1n:
+            if (a !== 1n) return -9n;
+            out.push(Buffer.from(bytesAt(Number(b), Number(c))));
+            return c;
+          case 3n: case 8n: return -9n;
+          case 228n: bytesAt(Number(b), 16); return -22n;
+          case 318n: bytesAt(Number(a), Number(b)); return 0n;
+          default: throw new Error('operation ' + n);
+        }
+      },
     };
+    let at = 0;
     const env = {
       add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
       truthy: (x) => bigint(x, 'truthy'),
@@ -698,7 +755,7 @@ fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, 
     }
     let mut attempt = 0;
     let child = loop {
-        match Command::new(&path).stdout(std::process::Stdio::piped()).spawn() {
+        match Command::new(&path).stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn() {
             Err(e) if e.raw_os_error() == Some(26) && attempt < 100 => {}
             other => break other.expect("spawn elf"),
         }
@@ -758,8 +815,8 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 /// all `NATIVE_MODES`. Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
-        let run = vow_backend::interpret(p, FUEL).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
-        Outcome { output: run.output, exit: run.exit }
+        let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
+        Outcome { output: run.output, exit: run.exits[0] }
     });
     // Modules in the order of `MODES`, executables in that of `NATIVE_MODES`.
     type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);

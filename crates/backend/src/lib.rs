@@ -14,7 +14,7 @@
 //! # Value layout (both targets)
 //!
 //! Every type is flattened into a fixed number of 64-bit slots (see [`layout`]):
-//! `I64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
+//! `I64`, `F64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
 //! one tag slot (the constructor number) followed by enough slots for its widest
 //! constructor. A constructor's fields are laid out in order after the tag, each flattened
 //! recursively, and unused trailing slots are zero. Types are acyclic, so this is finite.
@@ -31,10 +31,15 @@
 //! configurable ([`Interpreter::set_max_memory`], 1 GiB by default), Wasm stops at
 //! [`limits::MAX_WASM_MEMORY`] or the engine's limit, and Linux at what the kernel grants.
 //!
+//! # The outside world
+//!
+//! `PrimOp::Sys` performs one operation of the table in `vow-ir`: a system call on Linux
+//! (`x86rt.rs`, which also holds back printed output and writes it out in time), a call of
+//! the import `vow.sys` in Wasm, and an action on a [`World`] in memory in the interpreter.
+//!
 //! # Optimisation
 //!
-//! With `Options { optimize: false }` both emitters produce exactly the code they always
-//! have. With `optimize: true` the validated program first goes through the IR-to-IR
+//! With `Options { optimize: false }` both emitters translate the program as it is. With `optimize: true` the validated program first goes through the IR-to-IR
 //! passes in `opt.rs` (constant folding and propagation, copy propagation, known-branch
 //! resolution, removal of unused terminating effect-free bindings, sinking of calls out
 //! of `If`, bounded inlining, removal of unreachable functions), run to a fixed point
@@ -47,6 +52,7 @@
 //! same in both modes.
 
 mod check;
+mod float;
 mod interp;
 mod layout;
 mod middle;
@@ -56,16 +62,19 @@ mod opt;
 mod ra;
 mod range;
 mod resources;
-mod wasm;
 mod thin;
+mod wasm;
 mod wasmopt;
+mod world;
 mod x86;
 mod x86opt;
+mod x86rt;
 
 use std::fmt;
 use vow_ir::Program;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, DEFAULT_MAX_MEMORY};
+pub use world::{Connection, Event, World};
 
 /// Why a program was rejected or could not be run or compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]

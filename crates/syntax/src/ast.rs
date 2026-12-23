@@ -21,11 +21,22 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    // On `f64`.
+    AddF,
+    SubF,
+    MulF,
+    DivF,
+    EqF,
+    LtF,
+    LeF,
+    GtF,
+    GeF,
 }
 
 impl BinOp {
     pub fn is_comparison(self) -> bool {
-        !matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul)
+        use BinOp::*;
+        !matches!(self, Add | Sub | Mul | AddF | SubF | MulF | DivF)
     }
 
     pub fn text(self) -> &'static str {
@@ -38,6 +49,15 @@ impl BinOp {
             BinOp::Le => "<=",
             BinOp::Gt => ">",
             BinOp::Ge => ">=",
+            BinOp::AddF => "+.",
+            BinOp::SubF => "-.",
+            BinOp::MulF => "*.",
+            BinOp::DivF => "/.",
+            BinOp::EqF => "==.",
+            BinOp::LtF => "<.",
+            BinOp::LeF => "<=.",
+            BinOp::GtF => ">.",
+            BinOp::GeF => ">=.",
         }
     }
 }
@@ -96,15 +116,18 @@ pub enum ExprKind {
         op_span: Span,
         operand: Box<Expr>,
     },
-    /// `(ghost x: A) -> B` when `binder` is set, otherwise `A -> B`.
+    /// `(ghost x: A) -> B` when `binder` is set, otherwise `A -> B`. A type `proc(x: A) -> B`
+    /// is `(x: A) -> proc(B)`, a call of the name `proc`, which is not an identifier.
     Pi {
-        binder: Option<(bool, Ident)>,
+        binder: Option<(Mult, Ident)>,
         dom: Box<Expr>,
         cod: Box<Expr>,
     },
+    /// `fn(x: A) => body`, or `proc(x: A) => body` when `is_proc`: its body may call procs.
     Lam {
         params: Vec<Param>,
         body: Box<Expr>,
+        is_proc: bool,
     },
     Block(Block),
     Match(Box<Match>),
@@ -113,6 +136,14 @@ pub enum ExprKind {
         with_name: Option<Ident>,
         then_: Box<Expr>,
         else_: Box<Expr>,
+    },
+    /// A float literal by its bits, already negated when written `-5.0`.
+    Float(u64),
+    /// `scrut.field` where `scrut` is not a name: `x.field` is a `Name` until names are
+    /// resolved.
+    Field {
+        scrut: Box<Expr>,
+        field: Ident,
     },
 }
 

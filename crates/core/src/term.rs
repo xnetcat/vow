@@ -67,6 +67,9 @@ pub enum Term {
         /// `returns T`. The kernel fills this in when the source omits it.
         motive: Option<Motive>,
         arms: Vec<Arm>,
+        /// Whether the match borrows its scrutinee, which is then a place (docs/v2/types.md,
+        /// section 4). The kernel fills this in; the parser writes `false`.
+        borrow: bool,
         span: Span,
     },
     /// `?`.
@@ -85,6 +88,28 @@ pub enum Term {
     Continue { args: Vec<TermRef>, span: Span },
     /// `break(value)`.
     Break { value: TermRef, span: Span },
+    /// An `f64` literal, by its bits, of type `Global("f64")`. Only [`canonical_f64`] of
+    /// the bits has a meaning: all NaNs are one value. The parser never makes a NaN or an
+    /// infinity.
+    Float { bits: u64, span: Span },
+    /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
+    /// a `Match` that has one arm (docs/v2/types.md, section 5).
+    Field { scrut: TermRef, field: Name, span: Span },
+}
+
+/// The bits of the one NaN that a program can see (LANGUAGE.md 2 and VERSION2.md A).
+pub const CANONICAL_NAN: u64 = 0x7ff8_0000_0000_0000;
+
+/// The bits that identify the `f64` value `bits`: the bits themselves, except that every
+/// NaN has the bits [`CANONICAL_NAN`]. Two `f64` values are the same value exactly when
+/// these are equal, so `0.0` and `-0.0` differ.
+pub fn canonical_f64(bits: u64) -> u64 {
+    // A NaN has all exponent bits set and a mantissa that is not zero, whatever its sign.
+    if bits & 0x7fff_ffff_ffff_ffff > 0x7ff0_0000_0000_0000 {
+        CANONICAL_NAN
+    } else {
+        bits
+    }
 }
 
 /// One variable of a loop.
@@ -142,9 +167,27 @@ impl Term {
             | Term::Continue { span, .. }
             | Term::Break { span, .. }
             | Term::Str { span, .. }
+            | Term::Float { span, .. }
+            | Term::Field { span, .. }
             | Term::Hole { span }
             | Term::Own { span }
             | Term::Auto { span } => *span,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_nan_is_one_value_and_nothing_else_changes() {
+        for nan in [0x7ff0_0000_0000_0001, 0x7ff8_0000_0000_0000, 0x7fff_ffff_ffff_ffff, 0xfff0_0000_0000_0001, 0xfff8_0000_0000_0000, u64::MAX] {
+            assert!(f64::from_bits(nan).is_nan());
+            assert_eq!(canonical_f64(nan), CANONICAL_NAN);
+        }
+        for x in [0.0, -0.0, 1.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE, 5e-324] {
+            assert_eq!(canonical_f64(x.to_bits()), x.to_bits());
         }
     }
 }

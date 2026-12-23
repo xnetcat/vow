@@ -131,7 +131,7 @@ impl Program<'_> {
                     for (s, v) in same[i].iter_mut().zip(vals) {
                         again |= s.meet(match v {
                             Op::V(v) => is[*v as usize],
-                            Op::I(_) => Fact::No,
+                            Op::I(_) | Op::F(_) => Fact::No,
                         });
                     }
                 }
@@ -156,7 +156,7 @@ impl Program<'_> {
 
     /// Replaces parameters that are the same constant in every call.
     fn constants(&mut self, changed: &mut [bool]) {
-        let mut is: Vec<Vec<Fact<i64>>> = vec![Vec::new(); self.funs.len()];
+        let mut is: Vec<Vec<Fact<Op>>> = vec![Vec::new(); self.funs.len()];
         for (i, f) in self.each() {
             is[i] = vec![if self.root[i] { Fact::No } else { Fact::Open }; f.params.len()];
         }
@@ -171,7 +171,7 @@ impl Program<'_> {
                 for (g, args, _) in calls(f) {
                     for (k, a) in args.iter().enumerate() {
                         let case = match a {
-                            Op::I(n) => Fact::Is(*n),
+                            Op::I(_) | Op::F(_) => Fact::Is(*a),
                             Op::V(v) => f.params.iter().position(|p| p == v).map_or(Fact::No, |j| is[i][j]),
                         };
                         again |= is[g][k].meet(case);
@@ -185,7 +185,7 @@ impl Program<'_> {
             let mut any = false;
             for (p, s) in f.params.iter().zip(&is[i]) {
                 if let Fact::Is(n) = s {
-                    by[*p as usize] = Some(Op::I(*n));
+                    by[*p as usize] = Some(*n);
                     any = true;
                 }
             }
@@ -298,7 +298,7 @@ fn params(f: &Fun, same: &[Vec<Fact<usize>>]) -> Vec<Fact<usize>> {
     f.params.iter().enumerate().for_each(|(k, p)| is[*p as usize] = Fact::Is(k));
     let of = |is: &[Fact<usize>], o: Op| match o {
         Op::V(v) => is[v as usize],
-        Op::I(_) => Fact::No,
+        Op::I(_) | Op::F(_) => Fact::No,
     };
     let mut again = true;
     while std::mem::take(&mut again) {

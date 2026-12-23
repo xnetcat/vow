@@ -1,0 +1,83 @@
+// Random numbers: bytes from the system, and a fast generator that repeats itself from the
+// same seed. `import "std/random.vow";`
+
+import "std/io.vow";
+
+// `getrandom`: fills at most `len` bytes of `b` from `from` on, at least one if `len` is
+// positive. They are fit for keys. Safe: the range lies in `b`.
+builtin proc random.fill_once(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+) -> io.Read(n, len);
+
+// Fills all of `b` with random bytes from the system.
+proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
+  ghost let whole = Bytes.len_nonneg(n, b);
+  loop (
+    b: Bytes(n) = b,
+    at: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= at, true) = refl(Bool, true),
+    ghost hi: Eq(Bool, at <= n, true) = whole,
+  ) -> io.Filled(n) {
+    if at == n { break(io.Filled.ok(n, b)) } else {
+      match random.fill_once(n, b, at, n - at, lo, auto, auto) {
+        ok(b, count, clo, chi) => if count == 0 { break(io.Filled.error(n, b, io.failed())) } else { continue(b, at + count, auto, auto) },
+        error(b, code) => if code == io.interrupted() { continue(b, at, lo, hi) } else { break(io.Filled.error(n, b, code)) },
+      }
+    }
+  }
+}
+
+fn random.word(ref b: Bytes(8), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= 8, true)) -> i64
+  decreases 8 - i {
+  if i < 8 with more {
+    i64.or(i64.shl(Bytes.get(8, b, i, lo, more), 8 * i), random.word(b, i + 1, auto, auto))
+  } else { 0 }
+}
+
+// A random number from the system: a seed for `random.from`.
+proc random.seed() -> io.Value {
+  match random.fill(8, Bytes.new(8, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true))) {
+    ok(b) => { let x = random.word(b, 0, refl(Bool, true), refl(Bool, true)); Bytes.drop(8, b); io.Value.ok(x) },
+    error(b, code) => { Bytes.drop(8, b); io.Value.error(code) }
+  }
+}
+
+// ----- A generator -----
+// SplitMix64. The same seed gives the same numbers on every machine. Not for keys: anyone
+// who sees a number can compute the next.
+
+type random.Rng { mk(state: i64) }
+
+type random.Next { mk(value: i64, rng: random.Rng) }
+
+fn random.from(seed: i64) -> random.Rng { random.Rng.mk(seed) }
+
+// Any `i64`, and the generator to go on with.
+fn random.next(rng: random.Rng) -> random.Next {
+  match rng {
+    mk(state) => {
+      let s = state - 7046029254386353131;
+      let a = i64.xor(s, i64.shr_u(s, 30)) * (0 - 4658895280553007687);
+      let b = i64.xor(a, i64.shr_u(a, 27)) * (0 - 7723592293110705685);
+      random.Next.mk(i64.xor(b, i64.shr_u(b, 31)), random.Rng.mk(s))
+    }
+  }
+}
+
+type random.Below(n: i64) {
+  mk(value: i64, rng: random.Rng, ghost lo: Eq(Bool, 0 <= value, true), ghost hi: Eq(Bool, value < n, true)),
+}
+
+// A number in `0 .. n - 1`. It is the remainder of a number of 63 bits: small numbers are
+// more likely than large ones by less than one part in 2^63 / n.
+fn random.below(n: i64, rng: random.Rng, ghost pos: Eq(Bool, 0 < n, true)) -> random.Below(n) {
+  match random.next(rng) {
+    mk(x, rng) => {
+      let r = i64.rem(i64.shr_u(x, 1), n, auto);
+      if 0 <= r with lo {
+        if r < n with hi { random.Below.mk(n, r, rng, lo, hi) } else { random.Below.mk(n, 0, rng, refl(Bool, true), pos) }
+      } else { random.Below.mk(n, 0, rng, refl(Bool, true), pos) }
+    }
+  }
+}

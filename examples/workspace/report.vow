@@ -1,0 +1,8 @@
+// What the application does with the two packages.
+import "pkg:numbers/numbers.vow";
+import "pkg:shapes/shapes.vow";
+
+// The area of a `width` by `height` rectangle, shown as at most `cap`.
+fn app.shown(width: i64, height: i64, cap: i64) -> i64 {
+  numbers.clamp(shapes.area(shapes.rect(width, height)), 0, cap)
+}

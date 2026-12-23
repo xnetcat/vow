@@ -1,0 +1,87 @@
+// A hash map from numbers to numbers: three million updates, three million lookups of which
+// half find nothing, half a million removals and a million more updates.
+import "std/intmap.vow";
+
+fn next(x: i64) -> i64 { i64.rem((x * 1366) + 150889, 714025, auto) }
+
+fn key(x: i64) -> i64 { i64.rem(x, 250000, auto) }
+
+type State : Own { state(x: i64, sum: i64, counts: intmap.Map(i64)) }
+
+proc count(x: i64, n: i64, counts: intmap.Map(i64)) -> State {
+  loop (i: i64 = 0, x: i64 = x, m: intmap.Map(i64) = counts) -> State {
+    if i < n {
+      let y = next(x);
+      let by = i64.rem(i, 7, auto);
+      continue(i + 1, y, intmap.update(i64, m, key(y), 0, fn(c: i64) => c + by))
+    } else {
+      break(State.state(x, 0, m))
+    }
+  }
+}
+
+proc look_up(s: State, n: i64) -> State {
+  match s {
+    state(x0, sum0, counts) => {
+      loop (i: i64 = 0, x: i64 = x0, sum: i64 = sum0, m: intmap.Map(i64) = counts) -> State {
+        if i < n {
+          let y = next(x);
+          let c = intmap.get(i64, m, i64.rem(y, 500000, auto), 0);
+          continue(i + 1, y, sum + c, m)
+        } else {
+          break(State.state(x, sum, m))
+        }
+      }
+    },
+  }
+}
+
+proc remove(s: State, n: i64) -> State {
+  match s {
+    state(x0, sum0, counts) => {
+      loop (i: i64 = 0, x: i64 = x0, sum: i64 = sum0, m: intmap.Map(i64) = counts) -> State {
+        if i < n {
+          let y = next(x);
+          match intmap.remove(i64, m, key(y)) {
+            missing(rest) => continue(i + 1, y, sum, rest),
+            removed(rest, k, c) => continue(i + 1, y, sum + c, rest),
+          }
+        } else {
+          break(State.state(x, sum, m))
+        }
+      }
+    },
+  }
+}
+
+proc print(n: i64) -> Unit {
+  let s = std.push_newline(std.push_i64("", n));
+  io.print_str(s);
+  Str.drop(s)
+}
+
+proc report(s: State) -> State {
+  match s {
+    state(x, sum, m) => {
+      print(sum);
+      print(intmap.len(i64, m));
+      print(intmap.fold(i64, i64, m, 0, fn(a: i64, k: i64, c: i64) => a + (k * c)));
+      State.state(x, 0, m)
+    },
+  }
+}
+
+proc main() -> i64 {
+  let a = count(5, 3000000, intmap.new(i64));
+  let b = look_up(a, 3000000);
+  let c = report(b);
+  let d = remove(c, 500000);
+  let e = report(d);
+  match e {
+    state(x, sum, m) => {
+      let f = count(x, 1000000, m);
+      match report(f) { state(x2, sum2, m2) => intmap.free(i64, m2, fn(c: i64) => Unit.unit) };
+      0
+    },
+  }
+}

@@ -29,8 +29,11 @@ pub(super) enum Ins {
     Drop,
     I32(i32),
     I64(i64),
+    F64(u64),
     /// An instruction of one byte.
     Num(u8),
+    /// An instruction with this first byte and this number.
+    Prefixed(u8, u32),
     Mem(u8, u32),
     Call(u32),
     GlobalGet(u32),
@@ -162,6 +165,12 @@ impl Stack<'_> {
                 }
                 self.out.push(Ins::Num(o));
             }
+            Code::Prefixed(p, n) => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::Prefixed(p, n));
+            }
             Code::Mem { op: o, offset } => {
                 let o = match o {
                     op::I64_LOAD if low => op::I32_LOAD,
@@ -197,7 +206,8 @@ impl Stack<'_> {
             return self.out.push(Ins::I32(k as i32));
         };
         self.left[v as usize] -= 1;
-        match self.here(v, depth) {
+        // Of several results the one that is needed may not be on top.
+        match self.here(v, depth).filter(|d| self.nodes[*d].dsts.len() == 1) {
             Some(d) if self.uses.total[v as usize] == 1 => {
                 self.done[d] = true;
                 self.node(d, true, depth + 1);
@@ -228,6 +238,10 @@ impl Stack<'_> {
                 }
                 Arg::I32(k) => {
                     self.out.push(Ins::I32(k));
+                    continue;
+                }
+                Arg::F64(k) => {
+                    self.out.push(Ins::F64(k));
                     continue;
                 }
             };

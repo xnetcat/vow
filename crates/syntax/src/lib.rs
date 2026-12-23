@@ -21,6 +21,7 @@ use vow_core::Span;
 use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
+pub use lexer::{Tok, Token};
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
 /// The globals known so far: builtins plus every declaration parsed through this table,
@@ -191,4 +192,48 @@ pub fn parse_file(
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
+}
+
+/// Whether `src` declares something called `test.*`, from its tokens alone: which files
+/// `vow test` has to look at.
+pub fn declares_tests(src: &str) -> bool {
+    let tokens = lexer::lex(0, src, &mut Vec::new());
+    tokens.windows(3).any(|w| {
+        matches!(w[0].tok, lexer::Tok::Proc | lexer::Tok::Fn)
+            && matches!(&w[1].tok, lexer::Tok::Ident(n) if n == "test")
+            && w[2].tok == lexer::Tok::Dot
+    })
+}
+
+/// The tokens of `src`, the last one `Eof`, for tools that work on the text (`vow fmt`).
+/// Comments and space are what lies between the tokens' spans.
+pub fn tokens(src: &str) -> Vec<Token> {
+    lexer::lex(0, src, &mut Vec::new())
+}
+
+/// The surface trees of `src`, imports included, written out without their positions:
+/// two texts give the same string exactly when they parse to the same program. `vow fmt`
+/// uses it to make sure that it changed nothing but the layout.
+pub fn tree_text(src: &str) -> Result<String, Vec<Diag>> {
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(0, src, &mut diags);
+    let imports = parser::imports(&tokens, &mut Vec::new()).0;
+    let items = parser::parse(&tokens, &mut diags);
+    if !diags.is_empty() {
+        diags.sort_by_key(|d| (d.span.start, d.span.end));
+        return Err(diags);
+    }
+    let paths: Vec<&str> = imports.iter().map(|i| i.path.as_str()).collect();
+    let tree = format!("{paths:?} {items:?}");
+    // Identifiers have no spaces and strings are written as numbers, so this text occurs
+    // only where a position is.
+    let mut out = String::with_capacity(tree.len());
+    let mut rest = tree.as_str();
+    while let Some(at) = rest.find("Span { ") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find('}').map_or(rest.len(), |e| at + e + 1);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }

@@ -14,6 +14,11 @@ pub const UNTERMINATED_STRING: &str = "E0004";
 pub const NEWLINE_IN_STRING: &str = "E0005";
 /// A backslash in a string literal not followed by one of the escapes of section 9.1.
 pub const BAD_ESCAPE: &str = "E0006";
+/// A float literal without a digit on both sides of its decimal point, without a decimal
+/// point, without a digit in its exponent, or with a misplaced `_`.
+pub const MALFORMED_FLOAT: &str = "E0007";
+/// A float literal too large for an `f64`.
+pub const FLOAT_OUT_OF_RANGE: &str = "E0008";
 /// A token that the grammar does not allow at this point, including end of file.
 pub const UNEXPECTED_TOKEN: &str = "E0100";
 /// Two different arithmetic operators in one chain, or two different comparisons,
@@ -72,6 +77,8 @@ pub const OUTSIDE_LOOP: &str = "E1013";
 pub const CONTINUE_ARITY: &str = "E1014";
 /// A global declared in a file that is neither this file nor visible to it.
 pub const NOT_VISIBLE: &str = "E1015";
+/// A `proc(..) => ..` as the value of a `let` without a type.
+pub const PROC_WITHOUT_TYPE: &str = "E1016";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -171,4 +178,10 @@ pub const ALL: &[(&str, &str)] = &[
         NOT_VISIBLE,
         "a global declared in a file that is not imported",
     ),
+    (
+        MALFORMED_FLOAT,
+        "a float literal not of the form `1.0` or `2.5e-3`",
+    ),
+    (FLOAT_OUT_OF_RANGE, "a float literal too large for an f64"),
+    (PROC_WITHOUT_TYPE, "a `proc(..) => ..` as the value of a `let` without a type"),
 ];

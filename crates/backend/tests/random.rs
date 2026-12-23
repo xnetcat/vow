@@ -10,7 +10,8 @@
 //! Memory operations are in bounds by construction: addresses are reduced into a scratch
 //! region at the bottom of the memory (`((e % m) + m) % m`, inside the initial 64 KiB) or
 //! measured down from `MemSize` at the top, `MemGrow` adds at most 999 bytes, and
-//! `PrintBytes` prints at most 63 bytes from the scratch region. A rare `Abort` ends a
+//! `PrintBytes` prints at most 63 bytes from the scratch region. `Sys` operations read a
+//! fixed standard input into the region or write parts of it out. A rare `Abort` ends a
 //! program early with an arbitrary code.
 //!
 //! Every program is compared in every mode (see `check_all`). To
@@ -21,6 +22,11 @@
 //! across calls. A few programs call a function that loops forever: the interpreter runs
 //! out of fuel, and every compiled version must still be running after a timeout (or, if
 //! it ended, have printed an extension of what the interpreter printed).
+//!
+//! Every second batch also uses floats ([`Gen::floats`]): in data types, parameters, loops
+//! and calls, more of them at once than there are registers, with special values among the
+//! constants. What a program can see of a float is its bits, which are printed. Floats in
+//! memory have a region of their own, as the bits of a NaN there are not specified.
 
 mod common;
 use common::*;
@@ -42,7 +48,47 @@ struct Gen {
     current: usize,
     locals: Vec<Ty>,
     calls_left: u32,
+    /// Whether there are floats.
+    floats: bool,
 }
+
+/// Operations from floats to a float, or to a truth value.
+const FBIN: [PrimOp; 6] = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax];
+const FUN: [PrimOp; 7] =
+    [PrimOp::FSqrt, PrimOp::FAbs, PrimOp::FNeg, PrimOp::FFloor, PrimOp::FCeil, PrimOp::FTrunc, PrimOp::FNearest];
+const FCMP: [PrimOp; 3] = [PrimOp::FEq, PrimOp::FLt, PrimOp::FLe];
+
+/// Values around which the operations change what they do.
+const FLOATS: [f64; 28] = [
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    2.0,
+    0.5,
+    -0.5,
+    1.5,
+    -2.5,
+    0.1,
+    3.0,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NAN,
+    f64::MAX,
+    f64::MIN,
+    f64::MIN_POSITIVE,
+    5e-324,
+    -2.225073858507201e-308,
+    0.49999999999999994,
+    4503599627370495.5,
+    4503599627370497.0,
+    -9007199254740992.0,
+    9223372036854775808.0,
+    -9223372036854775808.0,
+    9223372036854774784.0,
+    1.8446744073709552e19,
+    1e-300,
+];
 
 /// Constant divisors that the backends special-case or that are edge cases.
 const DIVISORS: [i64; 14] = [1, -1, 2, -2, 4, 8, -16, 1 << 32, -(1 << 40), 1 << 62, i64::MIN, 3, 7, -7];
@@ -54,6 +100,9 @@ const INTERESTING: [i64; 14] = [0, 1, -1, 2, -2, 3, 7, 10, 255, 256, i64::MIN, i
 
 impl Gen {
     fn ty(&mut self) -> Ty {
+        if self.floats && self.rng.chance(40) {
+            return Ty::F64;
+        }
         let n = self.types.len();
         match self.rng.below(if n == 0 { 3 } else { 6 }) {
             0 | 1 => Ty::I64,
@@ -88,6 +137,72 @@ impl Gen {
         }
     }
 
+    fn float(&mut self) -> f64 {
+        match self.rng.below(6) {
+            0 => f64::from_bits(self.rng.next()),
+            1 => (self.rng.below(400) as f64 - 200.0) / 8.0,
+            2 => (self.rng.next() as i64) as f64,
+            _ => FLOATS[self.rng.below(FLOATS.len())],
+        }
+    }
+
+    /// The address of a float in the region for them, away from what other accesses reach.
+    fn float_address(&mut self, d: u32, env: &[(LocalId, Ty)]) -> Expr {
+        let e = self.expr(Ty::I64, d, env);
+        add(mul(Self::reduce(e, 100), int(8)), int(16384))
+    }
+
+    /// An operation producing a float.
+    fn float_shaped(&mut self, d: u32, env: &[(LocalId, Ty)]) -> Expr {
+        let f = Ty::F64;
+        match self.rng.below(24) {
+            0..=6 => prim(FBIN[self.rng.below(6)], vec![self.expr(f, d, env), self.expr(f, d, env)]),
+            7 | 8 => prim(FBIN[self.rng.below(6)], vec![self.expr(f, d, env), float(self.float())]),
+            9 => prim(FBIN[self.rng.below(6)], vec![float(self.float()), self.expr(f, d, env)]),
+            10..=12 => prim(FUN[self.rng.below(7)], vec![self.expr(f, d, env)]),
+            13 => prim(PrimOp::FFromI64, vec![self.expr(Ty::I64, d, env)]),
+            14 => prim(PrimOp::FFromBits, vec![self.expr(Ty::I64, d, env)]),
+            15 | 16 => prim(PrimOp::FLoad, vec![self.float_address(d, env)]),
+            17 | 18 => {
+                // `if a < b { a } else { b }` and its like, which can be one instruction.
+                let (a, b) = (self.fresh(f), self.fresh(f));
+                let (va, vb) = (self.expr(f, d, env), self.expr(f, d, env));
+                let mut pair = [Expr::Local(a), Expr::Local(b)];
+                let cond = prim(FCMP[self.rng.below(3)], pair.to_vec());
+                if self.rng.chance(50) {
+                    pair.reverse();
+                }
+                let [x, y] = pair;
+                let body = if_(cond, x, y, f);
+                Expr::Let { local: a, val: Box::new(va), body: Box::new(Expr::Let { local: b, val: Box::new(vb), body: Box::new(body) }) }
+            }
+            19 => {
+                // More of them at once than there are registers, some across a call.
+                let n = 12 + self.rng.below(12);
+                let locals: Vec<LocalId> = (0..n).map(|_| self.fresh(f)).collect();
+                let vals: Vec<Expr> = (0..n).map(|i| self.expr(f, if i % 4 == 0 { d.min(2) } else { d.min(1) }, env)).collect();
+                let mut sum = Expr::Local(locals[0]);
+                for l in &locals[1..] {
+                    let op = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMax, PrimOp::FMul, PrimOp::FAdd][self.rng.below(5)];
+                    sum = if self.rng.chance(50) { prim(op, vec![sum, Expr::Local(*l)]) } else { prim(op, vec![Expr::Local(*l), sum]) };
+                }
+                locals.into_iter().zip(vals).rev().fold(sum, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+            }
+            20 => {
+                // The same twice, from locals and constants only.
+                let (a, b) = (self.leaf(f, env), self.leaf(f, env));
+                let e = prim(FBIN[self.rng.below(6)], vec![a, b]);
+                prim(FBIN[self.rng.below(6)], vec![e.clone(), prim(FUN[self.rng.below(7)], vec![e])])
+            }
+            _ => {
+                let effect = self.shaped(Ty::Unit, d, env);
+                let rest = self.expr(f, d, env);
+                let u = self.fresh(Ty::Unit);
+                Expr::Let { local: u, val: Box::new(effect), body: Box::new(rest) }
+            }
+        }
+    }
+
     fn fresh(&mut self, ty: Ty) -> LocalId {
         self.locals.push(ty);
         LocalId(self.locals.len() as u32 - 1)
@@ -102,6 +217,7 @@ impl Gen {
             Ty::I64 => Expr::Int(self.int()),
             Ty::Bool => Expr::Bool(self.rng.chance(50)),
             Ty::Unit => Expr::Unit,
+            Ty::F64 => float(self.float()),
             Ty::Data(t) => {
                 let c = self.rng.below(self.types[t.0 as usize].ctors.len());
                 let fields = self.types[t.0 as usize].ctors[c].fields.clone();
@@ -143,7 +259,11 @@ impl Gen {
                 let local = self.fresh(t);
                 let mut inner = env.to_vec();
                 inner.push((local, t));
-                let body = self.expr(ty, d, &inner);
+                let mut body = self.expr(ty, d, &inner);
+                if t == Ty::F64 && self.rng.chance(40) {
+                    let u = self.fresh(Ty::Unit);
+                    body = Expr::Let { local: u, val: Box::new(print(bits(Expr::Local(local)))), body: Box::new(body) };
+                }
                 Expr::Let { local, val: Box::new(val), body: Box::new(body) }
             }
             3 => {
@@ -210,8 +330,22 @@ impl Gen {
 
     /// An expression built by an operation producing `ty`.
     fn shaped(&mut self, ty: Ty, d: u32, env: &[(LocalId, Ty)]) -> Expr {
+        if self.floats && self.rng.chance(35) {
+            match ty {
+                Ty::I64 if self.rng.chance(60) => return bits(self.expr(Ty::F64, d, env)),
+                Ty::I64 => return prim(PrimOp::FToI64, vec![self.expr(Ty::F64, d, env)]),
+                Ty::Bool => return prim(FCMP[self.rng.below(3)], vec![self.expr(Ty::F64, d, env), self.expr(Ty::F64, d, env)]),
+                Ty::Unit if self.rng.chance(40) => {
+                    return prim(PrimOp::FStore, vec![self.float_address(d, env), self.expr(Ty::F64, d, env)]);
+                }
+                Ty::Unit => return print(bits(self.expr(Ty::F64, d, env))),
+                _ => {}
+            }
+        }
         match ty {
-            Ty::I64 => match self.rng.below(23) {
+            Ty::F64 => self.float_shaped(d, env),
+            Ty::I64 => match self.rng.below(24) {
+                23 => self.outside(d, env),
                 19 | 20 => prim(BITS[self.rng.below(BITS.len())], vec![self.expr(Ty::I64, d, env), self.expr(Ty::I64, d, env)]),
                 13 => self.duplicated(d, env),
                 14 => self.edge_arith(d, env),
@@ -278,6 +412,28 @@ impl Gen {
                 let args = fields.iter().map(|f| self.expr(*f, d, env)).collect();
                 ctor(t, c as u32, args)
             }
+        }
+    }
+
+    /// An operation of the outside world that yields the same on every target: reading the
+    /// standard input into memory, writing memory to the standard output, and some that
+    /// fail or do nothing.
+    fn outside(&mut self, d: u32, env: &[(LocalId, Ty)]) -> Expr {
+        let which = self.rng.below(11);
+        if which == 10 {
+            return sys(SysOp::Close, vec![int(-1)]);
+        }
+        let a = self.address(64, d, env);
+        match which {
+            0 => return sys(SysOp::Getrandom, vec![a, int(0), int(0)]),
+            1 => return sys(SysOp::ClockGettime, vec![int(99), a]),
+            _ => {}
+        }
+        let n = Self::reduce(self.expr(Ty::I64, d, env), 65);
+        match which {
+            2..=5 => sys(SysOp::Read, vec![int(0), a, n]),
+            6..=8 => sys(SysOp::Write, vec![int(1), a, n]),
+            _ => sys(SysOp::Lseek, vec![int(-1), a, n]),
         }
     }
 
@@ -422,6 +578,7 @@ impl Gen {
         }
     }
 
+    /// Seeds in odd batches are for programs with floats.
     fn program(seed: u64) -> Program {
         let mut g = Gen {
             rng: Rng(seed),
@@ -430,6 +587,7 @@ impl Gen {
             current: 0,
             locals: Vec::new(),
             calls_left: 0,
+            floats: seed / BATCH % 2 == 1,
         };
         g.types();
         let helpers = g.rng.below(5);
@@ -480,7 +638,7 @@ impl Gen {
     }
 }
 
-/// Programs per test; the tests below run in parallel and cover 3,000 seeds in all.
+/// Programs per test; the tests below run in parallel and cover 5,000 seeds in all.
 const BATCH: u64 = 500;
 /// Counts of interesting nodes, to check the generator's coverage.
 #[derive(Default, Debug)]
@@ -496,12 +654,15 @@ struct Stats {
     fills: usize,
     grows: usize,
     print_bytes: usize,
+    operations: usize,
     aborts: usize,
+    floats: usize,
 }
 
 fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
     match e {
         Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+        Expr::F64(_) => stats.floats += 1,
         Expr::Let { val, body, .. } => {
             count(stats, f, val);
             count(stats, f, body);
@@ -520,7 +681,9 @@ fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
             stats.fills += usize::from(*op == PrimOp::Fill64);
             stats.grows += usize::from(*op == PrimOp::MemGrow);
             stats.print_bytes += usize::from(*op == PrimOp::PrintBytes);
+            stats.operations += usize::from(matches!(op, PrimOp::Sys(_)));
             stats.aborts += usize::from(*op == PrimOp::Abort);
+            stats.floats += usize::from(*op != PrimOp::Fill64 && format!("{op:?}").starts_with('F'));
             args.iter().for_each(|a| count(stats, f, a));
         }
         Expr::Ctor { args, .. } => {
@@ -556,7 +719,7 @@ fn run_batch(batch: u64) {
             count(&mut stats, FuncId(i as u32), &func.body);
         }
         let p = print_result(p);
-        match vow_backend::interpret(&p, FUEL) {
+        match interp_session(&p, &[("main", vec![])], None) {
             Err(e) if e.message == "out of fuel" => hanging.push((seed, p)),
             _ => programs.push((format!("seed {}", seed), p)),
         }
@@ -581,12 +744,16 @@ fn run_batch(batch: u64) {
     );
     // The generator should be exercising non-trivial programs.
     let n = BATCH as usize;
-    assert!(prints > n * 2, "too few prints executed: {}", prints);
+    assert!(prints > n, "too few prints executed: {}", prints);
+    // Where some of the operations are on floats, there are fewer of the others.
+    let n = if batch % 2 == 1 { n / 4 } else { n };
     assert!(types > n && stats.matches > n && stats.calls > n && stats.divisions > n, "{:?}", stats);
     assert!(stats.self_calls > n / 4, "{:?}", stats);
-    assert!(stats.loads > n && stats.stores > n && stats.fills > n / 8, "{:?}", stats);
-    assert!(stats.grows > n / 4 && stats.print_bytes > n / 5, "{:?}", stats);
-    assert!(aborted > 0 && aborted < n / 4, "{} of {} programs aborted", aborted, n);
+    assert!(stats.loads > n && stats.stores > n * 4 / 5 && stats.fills > n / 8, "{:?}", stats);
+    assert!(stats.grows > n / 4 && stats.print_bytes > n / 5 && stats.operations > n / 4, "{:?}", stats);
+    assert!(if batch % 2 == 1 { stats.floats > 20 * n } else { stats.floats == 0 }, "{:?}", stats);
+    // The programs with floats have few aborts, and none that is reached in some batches.
+    assert!((aborted > 0 || batch % 2 == 1) && aborted < BATCH as usize / 4, "{} of {} programs aborted", aborted, n);
 }
 
 /// Programs the interpreter could not finish: every compiled version, in every mode, must
@@ -602,6 +769,7 @@ fn check_hanging(programs: &[(u64, Program)]) {
             let partial = Interpreter::new(p)
                 .map(|mut it| {
                     it.set_fuel(FUEL);
+                    it.world_mut().set_stdin(stdin_bytes());
                     let _ = it.run_main();
                     it.take_output()
                 })
@@ -648,6 +816,22 @@ fn random_programs_4() {
 fn random_programs_5() {
     run_batch(5);
 }
+#[test]
+fn random_programs_6() {
+    run_batch(6);
+}
+#[test]
+fn random_programs_7() {
+    run_batch(7);
+}
+#[test]
+fn random_programs_8() {
+    run_batch(8);
+}
+#[test]
+fn random_programs_9() {
+    run_batch(9);
+}
 
 /// `VOW_SEEDS=from..to`: more seeds, or one failing seed (manual).
 #[test]
@@ -655,7 +839,7 @@ fn random_programs_5() {
 fn chosen_seeds() {
     let programs: Vec<(String, Program)> = seeds()
         .map(|s| (format!("seed {}", s), print_result(Gen::program(s))))
-        .filter(|(_, p)| vow_backend::interpret(p, FUEL).is_ok())
+        .filter(|(_, p)| interp_session(p, &[("main", vec![])], None).is_ok())
         .collect();
     programs.chunks(500).for_each(|c| drop(check_all(c)));
 }

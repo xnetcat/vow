@@ -1,0 +1,6 @@
+// expect: E3007
+// A runtime value decides what a type argument is.
+type Box(A: Type) { mk(x: A) }
+fn T(b: Bool) -> Type { if b { i64 } else { Bool } }
+proc get(b: Bool, x: Box(T(b))) -> i64 { 0 }
+proc main() -> i64 { get(true, Box.mk(i64, 1)) }

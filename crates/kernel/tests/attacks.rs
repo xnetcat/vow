@@ -261,13 +261,14 @@ fn motive_tricks() {
     // Supplying a bogus `scrut_ty` changes nothing: it is recomputed.
     let mut m = func("m6", vec![p("b", x("Bool"))], x("Empty"), mat(x("b"), vec![]));
     if let Decl::Fn(f) = &mut m {
-        if let Term::Match { scrut, eq_name, motive, arms, span, .. } = &*f.body {
+        if let Term::Match { scrut, eq_name, motive, arms, borrow, span, .. } = &*f.body {
             f.body = Rc::new(Term::Match {
                 scrut: scrut.clone(),
                 scrut_ty: Some(x("Empty").closed()),
                 eq_name: eq_name.clone(),
                 motive: motive.clone(),
                 arms: arms.clone(),
+                borrow: *borrow,
                 span: *span,
             });
         }

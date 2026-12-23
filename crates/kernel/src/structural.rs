@@ -33,7 +33,8 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => true,
+        | Term::Auto { .. }
+        | Term::Float { .. } => true,
         Term::Loop { vars, ret, body, .. } => {
             vars.iter().enumerate().all(|(i, v)| go(&v.ty, depth + i, smaller) && go(&v.init, depth, smaller))
                 && go(ret, depth, smaller)
@@ -41,6 +42,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         }
         Term::Continue { args, .. } => args.iter().all(|a| go(a, depth, smaller)),
         Term::Break { value, .. } => go(value, depth, smaller),
+        Term::Field { scrut, .. } => go(scrut, depth, smaller),
         Term::Global { name, .. } => &**name != f,
         Term::App { .. } => {
             let (head, args) = spine(t);
@@ -109,12 +111,19 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
 
 /// Positivity for field `field_idx` of a data type `data` with `nparams` parameters: the
 /// type either does not mention `data`, or is exactly `data` applied to its own
-/// parameters in order.
-pub(crate) fn positive(t: &Term, data: &str, nparams: usize, field_idx: usize) -> bool {
+/// parameters in order, or is a vector (`is_vec` says which global that is) of such a type,
+/// or a vector of such vectors and so on. A vector of `X` is a finite sequence of values of
+/// `X`, so it has no use of `X` to the left of an arrow (docs/v2/types.md, section 3).
+pub(crate) fn positive(t: &Term, data: &str, nparams: usize, field_idx: usize, is_vec: &dyn Fn(&str) -> bool) -> bool {
     if !mentions_global(t, data) {
         return true;
     }
     let (head, args) = spine(t);
+    if let (Term::Global { name, .. }, [(elem, _)]) = (head, args.as_slice()) {
+        if &**name != data && is_vec(name) {
+            return positive(elem, data, nparams, field_idx, is_vec);
+        }
+    }
     matches!(head, Term::Global { name, .. } if &**name == data)
         && args.len() == nparams
         && args.iter().enumerate().all(|(j, (a, _))| {

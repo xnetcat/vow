@@ -98,7 +98,7 @@
 //!
 //! # Value layouts
 //!
-//! - A flattened value takes `slots(ty)` 8-byte slots: `I64` and `Bool` (0 or 1) one, `Unit`
+//! - A flattened value takes `slots(ty)` 8-byte slots: `I64`, `F64` (its bits) and `Bool` (0 or 1) one, `Unit`
 //!   none, `Data(t)` a tag slot (the constructor number) followed by the fields of the
 //!   constructor, each flattened in order, padded to its widest constructor. A type with
 //!   one constructor has no tag slot, so a record takes the space of its fields. (Only in
@@ -111,6 +111,7 @@
 //!   the address [`EMPTY_STR`], which `Str.drop` does not free.
 //! - `Bytes(n)`: a string block of length `n`, so that `Bytes.to_str` and `Str.to_bytes`
 //!   change nothing at run time.
+//! - `vec.Vec(T)`: a pointer to a block `[len][cap][elements...]`; see the module `vec`.
 //! - A recursive field of a linear data type: a pointer to a block holding one flattened
 //!   value of the type.
 //!
@@ -119,6 +120,8 @@
 //! them), so filling packed bytes a word at a time stays inside the block ([`round_up8`]).
 //! Strings are copied and compared by words, too. What lies after the last byte is
 //! unspecified: it may be copied, but no result depends on it.
+
+mod vec;
 
 use std::collections::HashMap;
 
@@ -204,11 +207,11 @@ fn eq(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Eq, vec![a, b])
 }
 
-fn lt(a: Expr, b: Expr) -> Expr {
+pub(crate) fn lt(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Lt, vec![a, b])
 }
 
-fn le(a: Expr, b: Expr) -> Expr {
+pub(crate) fn le(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Le, vec![a, b])
 }
 
@@ -320,6 +323,7 @@ fn oom(fb: &mut Fb, ty: Ty) -> Expr {
     let dummy = match ty {
         Ty::I64 => int(0),
         Ty::Bool => Expr::Bool(false),
+        Ty::F64 => Expr::F64(0),
         _ => Expr::Unit,
     };
     fb.seq(prim(PrimOp::Abort, vec![int(OOM_STATUS)]), dummy)
@@ -388,7 +392,7 @@ fn tagged(types: &[TypeDef], t: TypeId) -> bool {
 /// The number of 8-byte slots a value of `ty` takes in memory.
 pub(crate) fn slots(types: &[TypeDef], ty: Ty) -> i64 {
     match ty {
-        Ty::I64 | Ty::Bool => 1,
+        Ty::I64 | Ty::Bool | Ty::F64 => 1,
         Ty::Unit => 0,
         Ty::Data(t) => {
             i64::from(tagged(types, t))
@@ -431,7 +435,7 @@ impl FnTable {
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
     /// tail calls) the first time it is needed.
-    fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {
+    pub(crate) fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {
         if let Some(id) = self.memo.get(key) {
             return *id;
         }
@@ -854,7 +858,7 @@ impl FnTable {
 
     /// `rt.copy(dst, src, end) -> Unit`: copies the words at `src`, `src + 8`, .. below `end`
     /// to `dst`. The ranges do not overlap.
-    fn copy(&mut self) -> FuncId {
+    pub(crate) fn copy(&mut self) -> FuncId {
         self.memo("rt.copy", |_, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
             let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
@@ -971,7 +975,7 @@ impl FnTable {
 
     /// `s` if it has room for `need` bytes, else `rt.str_grow(s, need)`. Both are expressions
     /// without effects.
-    fn str_reserve(&mut self, s: Expr, need: Expr) -> Expr {
+    pub(crate) fn str_reserve(&mut self, s: Expr, need: Expr) -> Expr {
         let room = le(need.clone(), load(add(s.clone(), int(8))));
         if_(room, s.clone(), call(self.str_grow(), vec![s, need]), Ty::I64)
     }
@@ -1128,6 +1132,7 @@ impl FnTable {
     pub(crate) fn store_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr, v: Expr) -> Expr {
         match ty {
             Ty::I64 => store(addr, v),
+            Ty::F64 => prim(PrimOp::FStore, vec![addr, v]),
             Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
@@ -1141,6 +1146,7 @@ impl FnTable {
     pub(crate) fn load_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr) -> Expr {
         match ty {
             Ty::I64 => load(addr),
+            Ty::F64 => prim(PrimOp::FLoad, vec![addr]),
             Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
@@ -1279,6 +1285,10 @@ impl FnTable {
                     let start = add(p.clone(), int(8));
                     let fill = match elem {
                         Ty::I64 => call(t.fill(), vec![start, n.clone(), v, untouched]),
+                        Ty::F64 => {
+                            let bits = prim(PrimOp::FToBits, vec![v]);
+                            call(t.fill(), vec![start, n.clone(), bits, untouched])
+                        }
                         Ty::Bool => {
                             let word = if_(v, int(EVERY_BYTE), int(0), Ty::I64);
                             call(t.fill(), vec![start, words(n.clone()), word, untouched])
@@ -1317,7 +1327,8 @@ impl FnTable {
         if !(1..=MAX_TESTED).contains(&k) {
             return one_by_one;
         }
-        // The words a constructor does not use are unspecified: 0 here.
+        // The words a constructor does not use are unspecified: 0 here. The bits of a NaN are,
+        // too, but not that some are 1.
         let word = |i: i64| add(start.clone(), int(8 * i));
         let mut first: Vec<Expr> = (0..k).map(|i| store(word(i), int(0))).collect();
         first.push(self.store_val(types, elem, start.clone(), v));

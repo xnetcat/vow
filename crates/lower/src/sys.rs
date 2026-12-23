@@ -1,0 +1,391 @@
+//! The builtins of the library modules `io`, `fs`, `time`, `random`, `net` and `text`:
+//! operations of the outside world (`vow_ir::SYS_TABLE`) and bulk copies of bytes.
+//!
+//! [`BUILTINS`] says how each is implemented. The declarations in `std/*.vow` are trusted:
+//! what makes each safe is written next to it there, and comes down to this. Every address
+//! an operation gets is that of the contents of a `Bytes` or `Str` the caller owns or
+//! borrows, plus an offset, and the signature demands proofs that the range fits. A handle
+//! is linear and opaque, so an operation gets only numbers of files the program opened and
+//! has not closed.
+//!
+//! An operation yields a value or minus an error number. The builtin yields a data type
+//! declared in the library, with the constructors `ok` and `error(.., code)`: the type the
+//! declaration's result has here. Lowering checks that it has the shape this file expects.
+//! A count the host gives is checked against the number asked for before the `ok` that says
+//! it is not larger is made, so that promise rests on no host.
+
+use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
+use crate::{ArgPos, Cx, Lowerer, LResult, Rt};
+use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
+use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE};
+
+/// `EIO`, for a host whose answer makes no sense.
+const BAD_ANSWER: i64 = 5;
+/// Where a socket operation finds the space for an address in the buffer it is given, how
+/// large it is, and where the length lies.
+const ADDRESS_BYTES: i64 = 28;
+const ADDRESS_LENGTH: i64 = 32;
+
+/// One operand of an operation, from the builtin's runtime arguments.
+#[derive(Clone, Copy)]
+enum A {
+    /// This number.
+    K(i64),
+    /// The argument, a number or a handle.
+    V(usize),
+    /// The address of the contents of the `Str` or `Bytes`, and this many bytes more.
+    Data(usize, i64),
+    /// The address of the contents of the first argument at the offset the second gives.
+    At(usize, usize),
+}
+
+/// What becomes of the operation's result `r`.
+#[derive(Clone, Copy)]
+enum Give {
+    /// `ok`
+    Done,
+    /// `ok(r)`
+    Value,
+    /// `ok(r)`, for the number of a new open file, made at least 3.
+    Handle,
+    /// `ok(r)` with `r <=` the argument.
+    Count(usize),
+    /// `ok(buffer)`, else `error(buffer, code)`.
+    Filled(usize),
+    /// `ok(buffer, r)` with `r <=` the argument, else `error(buffer, code)`.
+    Read(usize, usize),
+}
+
+enum How {
+    Op(SysOp, &'static [A], Give),
+    /// The operation gets space for an address in its buffer (the argument), whose length
+    /// is stored first.
+    Address(usize, SysOp, &'static [A], Give),
+    /// Appends to a `Str` what one read yields.
+    ReadText,
+    /// Appends `args[3]` bytes of the block `args[1]` from `args[2]` to the string `args[0]`.
+    Append,
+    /// The string with only its first bytes, as many as the second argument says.
+    Cut,
+}
+
+pub(crate) struct Builtin {
+    name: &'static str,
+    /// The parameters of the declaration, and those that exist at run time.
+    params: usize,
+    runtime: usize,
+    how: How,
+}
+
+use Give::*;
+use How::*;
+use A::*;
+
+const fn op(name: &'static str, params: usize, runtime: usize, op: SysOp, args: &'static [A], give: Give) -> Builtin {
+    Builtin { name, params, runtime, how: Op(op, args, give) }
+}
+
+/// Close-on-exec, for sockets.
+const CLOEXEC: A = K(0o2_000_000);
+
+const BUILTINS: &[Builtin] = &[
+    op("io.standard", 3, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    op("io.read_once", 8, 4, SysOp::Read, &[V(0), At(1, 2), V(3)], Read(1, 3)),
+    op("io.write_once", 8, 4, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
+    op("io.write_text_once", 7, 4, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
+    Builtin { name: "io.read_text_once", params: 5, runtime: 3, how: ReadText },
+    op("io.close", 1, 1, SysOp::Close, &[V(0)], Done),
+    op("io.flush", 0, 0, SysOp::Write, &[K(1), K(0), K(0)], Done),
+    op("fs.open_once", 7, 3, SysOp::Open, &[Data(0, 0), V(1), V(2)], Handle),
+    op("fs.stat_once", 6, 2, SysOp::Stat, &[Data(0, 0), Data(1, 0)], Filled(1)),
+    op("fs.lstat_once", 6, 2, SysOp::Lstat, &[Data(0, 0), Data(1, 0)], Filled(1)),
+    op("fs.fstat_once", 2, 2, SysOp::Fstat, &[V(0), Data(1, 0)], Filled(1)),
+    op("fs.seek_once", 3, 3, SysOp::Lseek, &[V(0), V(1), V(2)], Value),
+    op("fs.sync_once", 1, 1, SysOp::Fsync, &[V(0)], Done),
+    op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
+    op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
+    op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),
+    op("fs.unlink_once", 5, 1, SysOp::Unlink, &[Data(0, 0)], Done),
+    op("fs.entries_once", 6, 3, SysOp::Getdents, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
+    op("time.clock_once", 2, 2, SysOp::ClockGettime, &[V(0), Data(1, 0)], Filled(1)),
+    op("time.wait_once", 1, 1, SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
+    op("random.fill_once", 7, 3, SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),
+    op("net.socket_once", 2, 2, SysOp::Socket, &[V(0), V(1), K(0)], Handle),
+    op("net.bind_once", 6, 3, SysOp::Bind, &[V(0), Data(1, 0), V(2)], Done),
+    op("net.connect_once", 6, 3, SysOp::Connect, &[V(0), Data(1, 0), V(2)], Done),
+    op("net.listen_once", 2, 2, SysOp::Listen, &[V(0), V(1)], Done),
+    op("net.accept_once", 1, 1, SysOp::Accept, &[V(0), K(0), K(0), CLOEXEC], Handle),
+    op("net.shutdown_once", 2, 2, SysOp::Shutdown, &[V(0), V(1)], Done),
+    op("net.option_once", 5, 4, SysOp::Setsockopt, &[V(0), V(1), V(2), Data(3, 0), K(16)], Done),
+    Builtin {
+        name: "net.near_once",
+        params: 2,
+        runtime: 2,
+        how: Address(1, SysOp::Getsockname, &[V(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Filled(1)),
+    },
+    Builtin {
+        name: "net.far_once",
+        params: 2,
+        runtime: 2,
+        how: Address(1, SysOp::Getpeername, &[V(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Filled(1)),
+    },
+    op("net.send_to_once", 12, 6, SysOp::Sendto, &[V(0), At(3, 4), V(5), K(0), Data(1, 0), V(2)], Count(5)),
+    Builtin {
+        name: "net.receive_from_once",
+        params: 6,
+        runtime: 3,
+        how: Address(
+            1,
+            SysOp::Recvfrom,
+            &[V(0), Data(1, 40), V(2), K(0), Data(1, 0), Data(1, ADDRESS_LENGTH)],
+            Read(1, 2),
+        ),
+    },
+    Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
+    Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
+    Builtin { name: "text.cut", params: 4, runtime: 2, how: Cut },
+];
+
+pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.name == name)
+}
+
+fn internal(span: Span, name: &str, what: &str) -> Diag {
+    crate::internal(span, format!("the builtin `{name}` {what}"))
+}
+
+/// The `ok` and `error` of the result type of a builtin.
+struct Outcome {
+    ty: vow_ir::TypeId,
+}
+
+impl Outcome {
+    fn ok(&self, args: Vec<Expr>) -> Expr {
+        Expr::Ctor { ty: self.ty, ctor: 0, args }
+    }
+
+    fn error(&self, args: Vec<Expr>) -> Expr {
+        Expr::Ctor { ty: self.ty, ctor: 1, args }
+    }
+}
+
+impl Cx {
+    /// `let x: i64 = val; body(x)`
+    fn bind(&mut self, val: Expr, body: impl FnOnce(&mut Cx, Expr) -> Expr) -> Expr {
+        let local = self.fresh(Ty::I64);
+        let body = body(self, Expr::Local(local));
+        Expr::Let { local, val: Box::new(val), body: Box::new(body) }
+    }
+}
+
+fn data(block: &Expr, offset: Expr) -> Expr {
+    add(add(block.clone(), int(STR_BYTES)), offset)
+}
+
+fn operand(a: A, v: &[Expr]) -> Expr {
+    match a {
+        K(n) => int(n),
+        V(i) => v[i].clone(),
+        Data(i, more) => add(v[i].clone(), int(STR_BYTES + more)),
+        At(i, j) => data(&v[i], v[j].clone()),
+    }
+}
+
+impl Lowerer<'_> {
+    pub(crate) fn lower_sys(
+        &mut self,
+        cx: &mut Cx,
+        e: &ExternDecl,
+        b: &'static Builtin,
+        args: &[&TermRef],
+        want: Rt,
+        span: Span,
+    ) -> LResult<Expr> {
+        let runtime = e.params.iter().filter(|p| p.mult != Mult::Ghost).count();
+        if args.len() != b.params || runtime != b.runtime {
+            return Err(internal(span, b.name, "has no implementation for this signature"));
+        }
+        let args: Vec<(&TermRef, ArgPos)> = args
+            .iter()
+            .zip(&e.params)
+            .map(|(a, p)| (*a, if p.mult == Mult::Ghost { ArgPos::Ghost } else { ArgPos::Passed(Some(Ty::I64)) }))
+            .collect();
+        self.with_args(cx, &args, true, |l, cx, v| {
+            let give = match b.how {
+                Append => {
+                    let f = l.fns.str_append();
+                    return Ok(call(f, vec![v[0].clone(), data(&v[1], v[2].clone()), v[3].clone()]));
+                }
+                Cut => return Ok(cx.seq(store(v[0].clone(), v[1].clone()), v[0].clone())),
+                ReadText => Read(1, 2),
+                Op(_, _, give) | Address(_, _, _, give) => give,
+            };
+            let out = l.outcome(b.name, give, want, span)?;
+            Ok(match &b.how {
+                Op(op, args, give) => {
+                    let args = args.iter().map(|a| operand(*a, &v)).collect();
+                    let handle = matches!(give, Handle).then(|| l.fns.handle());
+                    perform(cx, *op, args, *give, handle, &out, &v)
+                }
+                Address(at, op, args, give) => {
+                    let room = store(add(v[*at].clone(), int(STR_BYTES + ADDRESS_LENGTH)), int(ADDRESS_BYTES));
+                    let args = args.iter().map(|a| operand(*a, &v)).collect();
+                    let rest = perform(cx, *op, args, *give, None, &out, &v);
+                    cx.seq(room, rest)
+                }
+                ReadText => cx.bind(load(v[1].clone()), |cx, len| {
+                    let need = add(len.clone(), v[2].clone());
+                    cx.bind(l.fns.str_reserve(v[1].clone(), need), |cx, s| {
+                        cx.bind(sub(load(add(s.clone(), int(8))), len.clone()), |cx, room| {
+                            let to = data(&s, len.clone());
+                            let read = prim(PrimOp::Sys(SysOp::Read), vec![v[0].clone(), to, room.clone()]);
+                            cx.bind(read, |cx, r| {
+                                let error = out.error(vec![s.clone(), sub(int(0), r.clone())]);
+                                let bad = out.error(vec![s.clone(), int(BAD_ANSWER)]);
+                                let longer = store(s.clone(), add(len, r.clone()));
+                                let ok = cx.seq(longer, out.ok(vec![s, r.clone()]));
+                                let ty = Ty::Data(out.ty);
+                                if_(lt(r.clone(), int(0)), error, if_(lt(room, r), bad, ok, ty), ty)
+                            })
+                        })
+                    })
+                }),
+                Append | Cut => return Err(internal(span, b.name, "has no result type")),
+            })
+        })
+    }
+
+    /// The representation of the builtin's result, once it is known to be a data type
+    /// `{ ok(..), error(.., code) }` with the fields that `give` fills.
+    fn outcome(&self, name: &str, give: Give, want: Rt, span: Span) -> LResult<Outcome> {
+        let (ok, error) = match give {
+            Done => (0, 1),
+            Value | Handle | Count(_) => (1, 1),
+            Filled(_) => (1, 2),
+            Read(..) => (2, 2),
+        };
+        let shape = |t: &vow_ir::TypeDef| {
+            let is = |c: usize, name: &str, n: usize| t.ctors[c].name == name && t.ctors[c].fields == vec![Ty::I64; n];
+            t.ctors.len() == 2 && is(0, "ok", ok) && is(1, "error", error)
+        };
+        match want {
+            Some(Ty::Data(ty)) if shape(&self.types[ty.0 as usize]) => Ok(Outcome { ty }),
+            _ => Err(internal(span, name, "has no implementation for this result type")),
+        }
+    }
+}
+
+/// Performs `op` and gives its result the form the library sees.
+fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, handle: Option<FuncId>, out: &Outcome, v: &[Expr]) -> Expr {
+    let result = prim(PrimOp::Sys(op), args);
+    let result = match handle {
+        Some(f) => call(f, vec![result]),
+        None => result,
+    };
+    cx.bind(result, |_, r| {
+        let ty = Ty::Data(out.ty);
+        let code = sub(int(0), r.clone());
+        let buffer = match give {
+            Filled(b) | Read(b, _) => Some(v[b].clone()),
+            _ => None,
+        };
+        let with = |value: Option<Expr>| buffer.clone().into_iter().chain(value).collect::<Vec<Expr>>();
+        let ok = match give {
+            Done | Filled(_) => out.ok(with(None)),
+            Value | Handle => out.ok(vec![r.clone()]),
+            Count(most) | Read(_, most) => {
+                let bad = out.error(with(Some(int(BAD_ANSWER))));
+                if_(le(r.clone(), v[most].clone()), out.ok(with(Some(r.clone()))), bad, ty)
+            }
+        };
+        if_(lt(r, int(0)), out.error(with(Some(code))), ok, ty)
+    })
+}
+
+impl FnTable {
+    /// `rt.handle(r) -> I64`: the result of an operation that opens something, which is not
+    /// one of the numbers 0 to 2: a program started without a standard output must not find
+    /// its next file there, where everything it prints would go.
+    fn handle(&mut self) -> FuncId {
+        self.memo("rt.handle", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let r = fb.p(0);
+            let sys = |op, args| prim(PrimOp::Sys(op), args);
+            let again = sys(SysOp::Dup, vec![r.clone(), int(1030), int(FIRST_HANDLE)]);
+            let again = fb.let_(Ty::I64, again, |fb, other| {
+                fb.let_(Ty::I64, sys(SysOp::Close, vec![r.clone()]), |_, _| other)
+            });
+            let low = if_(lt(r.clone(), int(0)), r.clone(), again, Ty::I64);
+            let body = if_(le(int(FIRST_HANDLE), r.clone()), r, low, Ty::I64);
+            fb.finish("rt.handle", Ty::I64, body)
+        })
+    }
+
+    /// `rt.str_append(s, from, len) -> Str`: `s` with the `len` bytes at the address `from`
+    /// appended. No byte beyond them is read.
+    fn str_append(&mut self) -> FuncId {
+        self.memo("rt.str_append", |t, _| {
+            let (words, bytes) = (t.copy(), t.copy_bytes());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (s, from, n) = (fb.p(0), fb.p(1), fb.p(2));
+            let body = fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+                fb.let_(Ty::I64, add(len.clone(), n.clone()), |fb, need| {
+                    fb.let_(Ty::I64, t.str_reserve(s, need.clone()), |fb, s| {
+                        fb.let_(Ty::I64, data(&s, len), |fb, to| {
+                            let whole = prim(PrimOp::And, vec![n.clone(), int(-8)]);
+                            fb.let_(Ty::I64, whole, |fb, whole| {
+                                let end = |a: &Expr, n: &Expr| add(a.clone(), n.clone());
+                                let first = call(words, vec![to.clone(), from.clone(), end(&from, &whole)]);
+                                let last = call(bytes, vec![end(&to, &whole), end(&from, &whole), end(&from, &n)]);
+                                fb.seqs(vec![first, last, store(s.clone(), need)], s)
+                            })
+                        })
+                    })
+                })
+            });
+            fb.finish("rt.str_append", Ty::I64, body)
+        })
+    }
+
+    /// `rt.copy_bytes(dst, src, end) -> Unit`: as `rt.copy`, byte by byte.
+    fn copy_bytes(&mut self) -> FuncId {
+        self.memo("rt.copy_bytes", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (d, s, end) = (fb.p(0), fb.p(1), fb.p(2));
+            let next = call(me, vec![add(d.clone(), int(1)), add(s.clone(), int(1)), end.clone()]);
+            let step = fb.seq(crate::rt::store8(d, crate::rt::load8(s.clone())), next);
+            fb.finish("rt.copy_bytes", Ty::Unit, if_(lt(s, end), step, Expr::Unit, Ty::Unit))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The operands of every row fit the operation's row in the table: numbers where it
+    /// wants numbers, addresses where it wants addresses.
+    #[test]
+    fn operands_fit_the_operations() {
+        use vow_ir::SysArg;
+        for b in BUILTINS {
+            let (Op(op, args, _) | Address(_, op, args, _)) = &b.how else { continue };
+            let row = op.row();
+            assert_eq!(args.len(), row.args.len(), "{}", b.name);
+            for (a, want) in args.iter().zip(row.args) {
+                let fits = match want {
+                    SysArg::Int => matches!(a, K(_) | V(_)),
+                    SysArg::Is(n) => matches!(a, K(k) if k == n),
+                    _ => matches!(a, Data(..) | At(..)) || matches!((op, a), (SysOp::Write, K(0))),
+                };
+                assert!(fits, "{}", b.name);
+                let used = match a {
+                    K(_) => 0,
+                    V(i) | Data(i, _) => i + 1,
+                    At(i, j) => i.max(j) + 1,
+                };
+                assert!(used <= b.runtime && b.runtime <= b.params, "{}", b.name);
+            }
+        }
+    }
+}

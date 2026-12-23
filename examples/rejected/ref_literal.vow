@@ -1,5 +1,5 @@
 // expect: E2506
-// error: 7:16: a `ref` argument must be a variable
+// error: 7:16: a `ref` argument must be a variable, a field or an element
 // A `ref` argument that is not a variable: `Str.len`, `Str.concat`'s second argument and
 // `io.print_str` borrow, and only a variable can be borrowed. Fix:
 // `let s = "hello\n"; io.print_str(s); Str.drop(s);`.

@@ -275,7 +275,7 @@ impl<'b> W<'b> {
                 }
                 self.span(*span);
             }
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
                 self.u8(11);
                 self.term(scrut);
                 self.opt_term(scrut_ty);
@@ -302,6 +302,7 @@ impl<'b> W<'b> {
                     self.term(&a.body);
                     self.span(a.span);
                 }
+                self.u8(u8::from(*borrow));
                 self.span(*span);
             }
             Term::Hole { span } => {
@@ -347,6 +348,17 @@ impl<'b> W<'b> {
             Term::Break { value, span } => {
                 self.u8(18);
                 self.term(value);
+                self.span(*span);
+            }
+            Term::Float { bits, span } => {
+                self.u8(19);
+                self.out.extend_from_slice(&bits.to_le_bytes());
+                self.span(*span);
+            }
+            Term::Field { scrut, field, span } => {
+                self.u8(20);
+                self.term(scrut);
+                self.str(field);
                 self.span(*span);
             }
         }
@@ -684,7 +696,8 @@ impl<'a> Reader<'a> {
                     let span = self.span()?;
                     arms.push(Arm { ctor, binders, mults, body, span });
                 }
-                Term::Match { scrut, scrut_ty, eq_name, motive, arms, span: self.span()? }
+                let borrow = self.flag()?;
+                Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span: self.span()? }
             }
             12 => Term::Hole { span: self.span()? },
             13 => Term::Own { span: self.span()? },
@@ -720,6 +733,15 @@ impl<'a> Reader<'a> {
                 let value = self.term()?;
                 Term::Break { value, span: self.span()? }
             }
+            19 => {
+                let bits = self.i64()? as u64;
+                Term::Float { bits, span: self.span()? }
+            }
+            20 => {
+                let scrut = self.term()?;
+                let field = self.name()?;
+                Term::Field { scrut, field, span: self.span()? }
+            }
             _ => return Err(Bad::Malformed),
         })
     }
@@ -741,7 +763,8 @@ fn children(t: &Term) -> Vec<&Term> {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => vec![],
+        | Term::Auto { .. }
+        | Term::Float { .. } => vec![],
         Term::Loop { vars, ret, body, .. } => {
             let mut v: Vec<&Term> = Vec::new();
             for x in vars {
@@ -754,6 +777,7 @@ fn children(t: &Term) -> Vec<&Term> {
         }
         Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
         Term::Break { value, .. } => vec![&**value],
+        Term::Field { scrut, .. } => vec![&**scrut],
         Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![&**dom, &**b],
         Term::App { fun, arg, .. } => vec![&**fun, &**arg],
         Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).map(|x| &**x).collect(),
@@ -825,16 +849,24 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
 }
 
 /// Globals whose meaning checking `d` depends on although `d` does not name them: `Str`,
-/// the type the kernel gives every string literal. Sorted.
+/// the type the kernel gives every string literal, and `f64`, that of a float literal.
+/// Sorted.
 pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
+    let (mut string, mut float) = (false, false);
     let mut todo = decl_terms(d);
     while let Some(t) = todo.pop() {
-        if let Term::Str { .. } = t {
-            return vec![Name::from(vow_core::builtins::STR)];
-        }
+        string |= matches!(t, Term::Str { .. });
+        float |= matches!(t, Term::Float { .. });
         todo.extend(children(t));
     }
-    Vec::new()
+    let mut out = Vec::new();
+    if string {
+        out.push(Name::from(vow_core::builtins::STR));
+    }
+    if float {
+        out.push(Name::from(vow_core::builtins::F64));
+    }
+    out
 }
 
 /// The deepest nesting of any term in `d`, computed without recursion.

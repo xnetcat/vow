@@ -123,6 +123,9 @@ struct Vars {
     pointer: Expr,
 }
 
+/// A statement of a loop: what comes after it, given the accumulator, goes in.
+type Step<'a> = Box<dyn FnOnce(&mut Fb, Expr) -> Expr + 'a>;
+
 /// `loop(i, left, base, other, pointer, acc)`: a self tail call.
 fn loop_function(pb: &mut ProgramBuilder, g: &mut Gen, k: usize) -> FuncId {
     let f = pb.declare(&format!("loop{}", k), &[Ty::I64; 6], Ty::I64);
@@ -135,7 +138,7 @@ fn loop_function(pb: &mut ProgramBuilder, g: &mut Gen, k: usize) -> FuncId {
             call(f, vec![add(i.clone(), int(by)), sub(left.clone(), int(1)), base.clone(), other.clone(), add(pointer.clone(), int(along)), acc])
         };
         // The statements, last first.
-        let mut steps: Vec<Box<dyn FnOnce(&mut Fb, Expr) -> Expr>> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         for _ in 0..1 + g.rng.below(4) {
             let seed = Rng(g.rng.next());
             let (v, sums) = (&v, &sums);

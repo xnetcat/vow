@@ -1,5 +1,5 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 9.2); the one `E3xxx` code here is about the chosen target.
+//! of a program (LANGUAGE.md 9.2) and from its packages (E4010 to E4049); the one `E3xxx` code here is about the chosen target.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.
@@ -18,6 +18,47 @@ pub const E_TOO_MANY_FILES: &str = "E4006";
 /// on `linux-x86_64`.
 pub const E_UNSUPPORTED_ON_TARGET: &str = "E3900";
 
+/// A malformed `vow.pkg`.
+pub const E_MANIFEST_SYNTAX: &str = "E4010";
+/// A name that no package may have.
+pub const E_PACKAGE_NAME: &str = "E4011";
+/// A package version that is not MAJOR.MINOR.PATCH.
+pub const E_PACKAGE_VERSION: &str = "E4012";
+/// A dependency listed twice, out of order or on itself.
+pub const E_DEPENDENCY_ENTRY: &str = "E4013";
+/// A dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash.
+pub const E_DEPENDENCY_SOURCE: &str = "E4014";
+/// A dependency that cannot be read, has no `vow.pkg` or has another name there.
+pub const E_DEPENDENCY_UNREADABLE: &str = "E4015";
+/// Two versions of one package in a program.
+pub const E_VERSION_CONFLICT: &str = "E4016";
+/// A git package with a path dependency or a `file:` dependency it may not have.
+pub const E_GIT_PATH_DEPENDENCY: &str = "E4017";
+/// A `vow.lock` that is missing or does not match the manifests.
+pub const E_LOCK_STALE: &str = "E4018";
+/// A malformed `vow.lock`.
+pub const E_LOCK_SYNTAX: &str = "E4019";
+/// A git dependency that has not been fetched.
+pub const E_NOT_FETCHED: &str = "E4020";
+/// Package contents that do not match `vow.lock`.
+pub const E_HASH_MISMATCH: &str = "E4021";
+/// A package with contents that are not allowed: a symbolic link, a special file, too much.
+pub const E_PACKAGE_CONTENTS: &str = "E4022";
+/// A `pkg:` import in a file that belongs to no package.
+pub const E_NO_PACKAGE: &str = "E4023";
+/// An import of a package that is not a direct dependency.
+pub const E_NOT_A_DEPENDENCY: &str = "E4024";
+/// A malformed `pkg:` import path.
+pub const E_PACKAGE_IMPORT_PATH: &str = "E4025";
+/// An import of a file outside the importing package's directory.
+pub const E_LEAVES_PACKAGE: &str = "E4026";
+/// A declaration in a package file outside the package's names.
+pub const E_PACKAGE_DECL_NAME: &str = "E4027";
+/// A `test.` declaration that is not a `proc` with no parameters returning `Bool`.
+pub const E_NOT_A_TEST: &str = "E4028";
+/// Fetching a git dependency failed.
+pub const E_FETCH: &str = "E4029";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_CYCLE, "an import cycle"),
@@ -27,4 +68,24 @@ pub const ALL: &[(&str, &str)] = &[
     (E_IMPORT_NOT_UTF8, "an imported file that is not valid UTF-8"),
     (E_TOO_MANY_FILES, "a program of more than 10,000 files"),
     (E_UNSUPPORTED_ON_TARGET, "an `extern proc` in a program built for linux-x86_64"),
+    (E_MANIFEST_SYNTAX, "a malformed `vow.pkg`"),
+    (E_PACKAGE_NAME, "a name that no package may have"),
+    (E_PACKAGE_VERSION, "a package version that is not MAJOR.MINOR.PATCH"),
+    (E_DEPENDENCY_ENTRY, "a dependency listed twice, out of order or on itself"),
+    (E_DEPENDENCY_SOURCE, "a dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash"),
+    (E_DEPENDENCY_UNREADABLE, "a dependency that cannot be read, has no `vow.pkg` or has another name there"),
+    (E_VERSION_CONFLICT, "two versions of one package in a program"),
+    (E_GIT_PATH_DEPENDENCY, "a git package with a path dependency or a `file:` dependency it may not have"),
+    (E_LOCK_STALE, "a `vow.lock` that is missing or does not match the manifests"),
+    (E_LOCK_SYNTAX, "a malformed `vow.lock`"),
+    (E_NOT_FETCHED, "a git dependency that has not been fetched"),
+    (E_HASH_MISMATCH, "package contents that do not match `vow.lock`"),
+    (E_PACKAGE_CONTENTS, "a package with contents that are not allowed: a symbolic link, a special file, too much"),
+    (E_NO_PACKAGE, "a `pkg:` import in a file that belongs to no package"),
+    (E_NOT_A_DEPENDENCY, "an import of a package that is not a direct dependency"),
+    (E_PACKAGE_IMPORT_PATH, "a malformed `pkg:` import path"),
+    (E_LEAVES_PACKAGE, "an import of a file outside the importing package's directory"),
+    (E_PACKAGE_DECL_NAME, "a declaration in a package file outside the package's names"),
+    (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` with no parameters returning `Bool`"),
+    (E_FETCH, "fetching a git dependency failed"),
 ];

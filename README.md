@@ -42,7 +42,7 @@ vow check examples/rejected/use_after_move.vow --json   # machine-readable diagn
 ```
 vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
-vow run FILE [--no-cache] [--no-recheck] [--no-opt]
+vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
 ```
 
 `FILE` is the root file of the program; the files it imports (`import "lib.vow";`,
@@ -131,7 +131,7 @@ machine code:
 - Input other than through a host: a native program reads nothing; a Wasm module gets
   values only through `export` parameters and `extern` calls.
 - Polymorphism over linear types at run time, arrays of strings or other linear values,
-  closures at run time, mutual recursion, universe polymorphism, floating point.
+  closures at run time, mutual recursion, universe polymorphism.
 - In `auto`: division and remainder by anything but a non-zero literal, products of two
   unknowns and function calls are unknown values, so it cannot show, for instance, that
   `g * (a + b)` is `(g * a) + (g * b)`.

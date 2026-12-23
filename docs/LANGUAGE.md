@@ -352,6 +352,8 @@ code is missing here):
 | `E0004` | A string literal without a closing quote |
 | `E0005` | A line break inside a string literal |
 | `E0006` | An invalid escape in a string literal |
+| `E0007` | A float literal not of the form `1.0` or `2.5e-3` |
+| `E0008` | A float literal too large for an f64 |
 | `E0100` | A token the grammar does not allow here |
 | `E0101` | Two different arithmetic operators in one chain, or two different comparisons, without parentheses |
 | `E0102` | A comparison used as an operand of the same comparison, such as `a < b < c` |
@@ -376,6 +378,7 @@ code is missing here):
 | `E1013` | Continue or break outside a loop |
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
+| `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -414,16 +417,22 @@ code is missing here):
 | `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
+| `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
+| `E2050` | A part of a value (a projection or a field) of linear type where a value is needed: only a `ref` argument or what is matched on may be one |
+| `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
+| `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
+| `E2053` | Access to a field that the type does not have; lists its fields |
 | `E2099` | The kernel failed without a more specific diagnostic (a kernel bug) |
 | `E2501` | A linear variable is borrowed after it was consumed |
 | `E2502` | A linear variable is consumed a second time |
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
 | `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument for a `ref` parameter is not a variable |
+| `E2506` | An argument for a `ref` parameter is not a variable, a field or a projection of one |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
+| `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
@@ -460,21 +469,24 @@ code is missing here):
 | `E2632` | A decreases measure on a proc, or a recursive occurrence that is not a full call |
 | `E2633` | A recursive call whose measure the solver did not show to decrease and stay non-negative |
 | `E2634` | A match's recorded scrutinee type that is not the scrutinee's type |
+| `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
+| `E2650` | A projection at run time that is partial, or whose linear result is not in a place position |
+| `E2651` | A match whose `borrow` mark disagrees with what it matches on |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main` |
 | `E3002` | `main` is not `proc main() -> i64` |
-| `E3003` | A lambda or a value of function type at run time |
+| `E3003` | A function used at run time other than by passing it as an argument and calling it |
 | `E3004` | A call at run time with fewer or more arguments than parameters |
 | `E3005` | A value of a recursive data type that is not linear at run time |
 | `E3006` | A runtime parameter, field or value whose type is a universe |
 | `E3007` | A runtime value whose type does not normalise to i64, Bool, Unit, Str, Array, Bytes, an Eq or a data type |
 | `E3008` | An axiom used at run time |
-| `E3009` | A type argument that is not closed at run time (polymorphism at run time) |
+| `E3009` | A type that is not known at run time (polymorphism at run time) |
 | `E3010` | A runtime value of a data type with no constructors |
 | `E3011` | An Eq.elim at run time whose result has a different representation than its base |
 | `E3012` | The lowered program exceeds a backend implementation limit |
-| `E3013` | A function or data type needs too many instances (polymorphic recursion at run time) |
+| `E3013` | A function or data type needs too many instances: it calls itself with ever new type or function arguments |
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.11) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.11) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
@@ -486,6 +498,26 @@ code is missing here):
 | `E4004` | An absolute import path |
 | `E4005` | An imported file that is not valid UTF-8 |
 | `E4006` | A program of more than 10,000 files |
+| `E4010` | A malformed `vow.pkg` |
+| `E4011` | A name that no package may have |
+| `E4012` | A package version that is not MAJOR.MINOR.PATCH |
+| `E4013` | A dependency listed twice, out of order or on itself |
+| `E4014` | A dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash |
+| `E4015` | A dependency that cannot be read, has no `vow.pkg` or has another name there |
+| `E4016` | Two versions of one package in a program |
+| `E4017` | A git package with a path dependency or a `file:` dependency it may not have |
+| `E4018` | A `vow.lock` that is missing or does not match the manifests |
+| `E4019` | A malformed `vow.lock` |
+| `E4020` | A git dependency that has not been fetched |
+| `E4021` | Package contents that do not match `vow.lock` |
+| `E4022` | A package with contents that are not allowed: a symbolic link, a special file, too much |
+| `E4023` | A `pkg:` import in a file that belongs to no package |
+| `E4024` | An import of a package that is not a direct dependency |
+| `E4025` | A malformed `pkg:` import path |
+| `E4026` | An import of a file outside the importing package's directory |
+| `E4027` | A declaration in a package file outside the package's names |
+| `E4028` | A `test.` declaration that is not a `proc` with no parameters returning `Bool` |
+| `E4029` | Fetching a git dependency failed |
 
 ## 8. Not yet in the language
 

@@ -7,6 +7,13 @@
 //! one argument per parameter of its target. Operands (`Op`) are vregs or constants, so
 //! constants, locals, constructors and match binders cost no instruction.
 //!
+//! A vreg has a [`Class`]: it holds an integer or a float ([`Fun::class`]). Instructions
+//! that move a value (`Copy`, `Select`, `Load`, `Store`, calls, edges) take either, and the
+//! operands say which; the others have float forms of their own (`FBin`, `FUn`, `Conv`,
+//! `FConst`, `FBinMem`). A comparison of floats is a condition like any other, with a `Cc` of
+//! its own. Nothing here depends on a target: how the operations are done is the emitter's
+//! business. A NaN may have any bits; see `ToBits`.
+//!
 //! [`build`] makes the graph from the IR tree. A self tail call becomes a jump back to a
 //! loop header whose parameters are the function's, so a Vow loop is a loop here; after
 //! inlining (`mopt.rs`) a caller contains the loops of its callees. So does a self call
@@ -15,12 +22,15 @@
 //! [`verify`] checks the invariants (one definition, definitions dominate uses, edge
 //! arities) and runs after every pass in builds with debug assertions.
 
+use crate::check::prim_signature;
+use crate::float;
+pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
 use crate::BackendError;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 
 pub(crate) type V = u32;
 pub(crate) type B = u32;
@@ -32,6 +42,18 @@ pub(crate) const MAX_INSTS: usize = 1_000_000;
 pub(crate) enum Op {
     V(V),
     I(i64),
+    /// A float constant by its bits; a NaN has the canonical ones.
+    F(u64),
+}
+
+impl Op {
+    /// The constant that a slot of this class holds where a constructor does not use it.
+    pub(crate) fn zero(class: Class) -> Op {
+        match class {
+            Class::Int => Op::I(0),
+            Class::Float => Op::F(0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,7 +94,103 @@ impl BinOp {
     }
 }
 
-/// A signed comparison; the numbers are x86 condition codes.
+/// An operation of two floats, as in the IR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+}
+
+impl FBinOp {
+    /// Whether the operands can be exchanged. Only the bits of a NaN can depend on the order.
+    pub(crate) fn commutes(self) -> bool {
+        !matches!(self, FBinOp::Sub | FBinOp::Div)
+    }
+
+    /// The bits of the result on constants.
+    pub(crate) fn eval(self, x: u64, y: u64) -> u64 {
+        let op = match self {
+            FBinOp::Add => PrimOp::FAdd,
+            FBinOp::Sub => PrimOp::FSub,
+            FBinOp::Mul => PrimOp::FMul,
+            FBinOp::Div => PrimOp::FDiv,
+            FBinOp::Min => PrimOp::FMin,
+            FBinOp::Max => PrimOp::FMax,
+        };
+        float::binary(op, x, y).expect("a binary operation on floats")
+    }
+}
+
+/// An operation from a float to a float, as in the IR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FUnOp {
+    Sqrt,
+    Abs,
+    Neg,
+    Floor,
+    Ceil,
+    Trunc,
+    Nearest,
+}
+
+impl FUnOp {
+    pub(crate) fn eval(self, x: u64) -> u64 {
+        let op = match self {
+            FUnOp::Sqrt => PrimOp::FSqrt,
+            FUnOp::Abs => PrimOp::FAbs,
+            FUnOp::Neg => PrimOp::FNeg,
+            FUnOp::Floor => PrimOp::FFloor,
+            FUnOp::Ceil => PrimOp::FCeil,
+            FUnOp::Trunc => PrimOp::FTrunc,
+            FUnOp::Nearest => PrimOp::FNearest,
+        };
+        float::unary(op, x).expect("a unary operation on floats")
+    }
+}
+
+/// A conversion between an integer and a float.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ConvOp {
+    /// `FFromI64`
+    FromInt,
+    /// `FToI64`: saturating, 0 for NaN.
+    ToInt,
+    /// The bits as they are in the register, whatever they are for a NaN. So the result
+    /// may only be stored, turned back into a float, or used where the value is known not to
+    /// be a NaN; the IR's `FToBits` is this and a `Select` ([`Builder::to_bits`]).
+    ToBits,
+    /// `FFromBits`
+    FromBits,
+}
+
+impl ConvOp {
+    /// The class of the operand and of the result.
+    pub(crate) fn classes(self) -> (Class, Class) {
+        match self {
+            ConvOp::FromInt | ConvOp::FromBits => (Class::Int, Class::Float),
+            ConvOp::ToInt | ConvOp::ToBits => (Class::Float, Class::Int),
+        }
+    }
+
+    /// The result on a constant of the operand's class.
+    pub(crate) fn eval(self, a: Op) -> Option<Op> {
+        Some(match (self, a) {
+            (ConvOp::FromInt, Op::I(n)) => Op::F(float::from_i64(n)),
+            (ConvOp::FromBits, Op::I(n)) => Op::F(float::bits(f64::from_bits(n as u64))),
+            (ConvOp::ToInt, Op::F(x)) => Op::I(float::to_i64(x)),
+            (ConvOp::ToBits, Op::F(x)) => Op::I(x as i64),
+            _ => return None,
+        })
+    }
+}
+
+/// A comparison. The numbers of the signed integer ones are x86 condition codes. The others
+/// compare floats: a NaN on either side makes `FEq`, `FLt` and `FLe` false, and so their
+/// negations `FNe`, `FNlt` and `FNle` true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub(crate) enum Cc {
@@ -82,6 +200,12 @@ pub(crate) enum Cc {
     Ge = 0xD,
     Le = 0xE,
     G = 0xF,
+    FEq = 0x10,
+    FNe = 0x11,
+    FLt = 0x12,
+    FNlt = 0x13,
+    FLe = 0x14,
+    FNle = 0x15,
 }
 
 impl Cc {
@@ -93,11 +217,24 @@ impl Cc {
             Cc::Ge => Cc::L,
             Cc::Le => Cc::G,
             Cc::G => Cc::Le,
+            Cc::FEq => Cc::FNe,
+            Cc::FNe => Cc::FEq,
+            Cc::FLt => Cc::FNlt,
+            Cc::FNlt => Cc::FLt,
+            Cc::FLe => Cc::FNle,
+            Cc::FNle => Cc::FLe,
         }
     }
 
-    /// The condition for `b cc a`, given the one for `a cc b`.
+    /// Whether it compares floats.
+    pub(crate) fn float(self) -> bool {
+        self as u8 >= Cc::FEq as u8
+    }
+
+    /// The condition for `b cc a`, given the one for `a cc b`, of integers. The ordered
+    /// comparisons of floats have no such condition here.
     pub(crate) fn swap(self) -> Cc {
+        debug_assert!(!self.float());
         match self {
             Cc::L => Cc::G,
             Cc::G => Cc::L,
@@ -115,7 +252,21 @@ impl Cc {
             Cc::Ge => a >= b,
             Cc::Le => a <= b,
             Cc::G => a > b,
+            _ => unreachable!("a comparison of floats"),
         }
+    }
+
+    pub(crate) fn eval_float(self, a: u64, b: u64) -> bool {
+        let (op, want) = match self {
+            Cc::FEq => (PrimOp::FEq, true),
+            Cc::FNe => (PrimOp::FEq, false),
+            Cc::FLt => (PrimOp::FLt, true),
+            Cc::FNlt => (PrimOp::FLt, false),
+            Cc::FLe => (PrimOp::FLe, true),
+            Cc::FNle => (PrimOp::FLe, false),
+            _ => unreachable!("a comparison of integers"),
+        };
+        float::compare(op, a, b).expect("a comparison of floats") == want
     }
 }
 
@@ -142,8 +293,27 @@ impl Cond {
         match (self.a, self.b) {
             (Op::I(x), Op::I(y)) if self.test => Some(self.cc.eval(x & y, 0)),
             (Op::I(x), Op::I(y)) => Some(self.cc.eval(x, y)),
+            (Op::F(x), Op::F(y)) => Some(self.cc.eval_float(x, y)),
             _ => None,
         }
+    }
+}
+
+/// `Some((op, a, b))` if a choice between floats is what one machine instruction does:
+/// `a < b ? a : b` or `a > b ? a : b`, which is not `FMin` or `FMax` if one of them is a NaN
+/// or they are zeros. `op` is `Min` or `Max`.
+pub(crate) fn min_max(cond: Cond, t: Op, f: Op) -> Option<(FBinOp, Op, Op)> {
+    let (t, f) = match cond.cc {
+        Cc::FLt => (t, f),
+        Cc::FNlt => (f, t),
+        _ => return None,
+    };
+    if (cond.a, cond.b) == (t, f) {
+        Some((FBinOp::Min, t, f))
+    } else if (cond.b, cond.a) == (t, f) {
+        Some((FBinOp::Max, t, f))
+    } else {
+        None
     }
 }
 
@@ -187,6 +357,10 @@ pub(crate) enum RtFn {
     Fill,
     /// An import of the program, by `ImportId` (Wasm only).
     Host(u32),
+    /// One operation of the outside world. The operands are as in the IR: an address is an
+    /// offset into the memory, which the emitter turns into what its target needs. What it
+    /// may do to the memory is in its row ([`SysOp::row`]).
+    Sys(SysOp),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -200,6 +374,7 @@ pub(crate) enum Inst {
     Lea { dst: V, addr: Addr },
     /// 1 if the condition holds, else 0.
     Set { dst: V, cond: Cond },
+    /// Between floats only what [`min_max`] knows.
     Select { dst: V, cond: Cond, t: Op, f: Op },
     /// A constant in a register, where an instruction cannot take it as an immediate.
     Const { dst: V, val: i64 },
@@ -215,6 +390,13 @@ pub(crate) enum Inst {
     MemSize { dst: V },
     Call { func: u32, args: Vec<Op>, rets: Vec<V> },
     Rt { f: RtFn, args: Vec<Op>, ret: Option<V> },
+    FBin { op: FBinOp, dst: V, a: Op, b: Op },
+    FUn { op: FUnOp, dst: V, a: Op },
+    Conv { op: ConvOp, dst: V, a: Op },
+    /// A float constant in a register.
+    FConst { dst: V, bits: u64 },
+    /// `dst = a op fload(addr)`.
+    FBinMem { op: FBinOp, dst: V, a: Op, addr: Addr },
 }
 
 /// How long an operand must keep its register within its instruction.
@@ -257,15 +439,44 @@ impl Inst {
                 f(cond.b, Until::Start, false);
             }
             Inst::Select { cond, t, f: e, .. } => {
+                if let Some((_, a, b)) = min_max(*cond, *t, *e) {
+                    f(a, Until::Start, true);
+                    return f(b, Until::End, true);
+                }
                 f(cond.a, Until::Start, true);
                 f(cond.b, Until::Start, false);
+                if matches!(cond.cc, Cc::FEq | Cc::FNe) && cond.a != cond.b {
+                    // Two conditional moves of the same value.
+                    let first = |chosen: bool| if chosen { Until::Start } else { Until::End };
+                    f(*t, first(cond.cc == Cc::FEq), true);
+                    return f(*e, first(cond.cc == Cc::FNe), true);
+                }
                 // `mov dst, f; cmov dst, t`, or if `dst` holds `t`, `cmov dst, f`, which
                 // cannot take a constant.
                 f(*t, if matches!(e, Op::I(_)) { Until::End } else { Until::Start }, true);
                 f(*e, Until::Start, true);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } => {}
             Inst::Copy { src, .. } => f(*src, Until::Start, true),
+            Inst::FBin { op: FBinOp::Min | FBinOp::Max, a, b, .. } => {
+                f(*a, Until::End, true);
+                f(*b, Until::End, true);
+            }
+            Inst::FBin { op, a, b, .. } => {
+                f(*a, Until::Start, true);
+                f(*b, if op.commutes() || a == b { Until::Start } else { Until::End }, true);
+            }
+            Inst::FUn { op, a, .. } => {
+                // The rounding sequences read their operand again after they wrote the result.
+                let once = matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg);
+                f(*a, if once { Until::Start } else { Until::End }, once);
+            }
+            Inst::Conv { op: ConvOp::ToInt, a, .. } => f(*a, Until::End, false),
+            Inst::Conv { a, .. } => f(*a, Until::Start, true),
+            Inst::FBinMem { a, addr: m, .. } => {
+                f(*a, Until::Start, true);
+                addr(m, Until::Start, &mut f);
+            }
             Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
                 addr(a, Until::Start, &mut f);
                 f(*val, Until::Start, false);
@@ -310,8 +521,17 @@ impl Inst {
                 f(t);
                 f(e);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } => {}
             Inst::Copy { src, .. } => f(src),
+            Inst::FBin { a, b, .. } => {
+                f(a);
+                f(b);
+            }
+            Inst::FUn { a, .. } | Inst::Conv { a, .. } => f(a),
+            Inst::FBinMem { a, addr: m, .. } => {
+                f(a);
+                addr(m, &mut f);
+            }
             Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
                 addr(a, &mut f);
                 f(val);
@@ -347,6 +567,11 @@ impl Inst {
             | Inst::Copy { dst, .. }
             | Inst::Load { dst, .. }
             | Inst::BinMem { dst, .. }
+            | Inst::FBin { dst, .. }
+            | Inst::FUn { dst, .. }
+            | Inst::Conv { dst, .. }
+            | Inst::FConst { dst, .. }
+            | Inst::FBinMem { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. } => None,
         }
@@ -364,6 +589,11 @@ impl Inst {
             | Inst::Copy { dst, .. }
             | Inst::Load { dst, .. }
             | Inst::BinMem { dst, .. }
+            | Inst::FBin { dst, .. }
+            | Inst::FUn { dst, .. }
+            | Inst::Conv { dst, .. }
+            | Inst::FConst { dst, .. }
+            | Inst::FBinMem { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             Inst::Call { rets, .. } => rets.iter_mut().for_each(f),
@@ -381,6 +611,10 @@ impl Inst {
             | Inst::Set { .. }
             | Inst::Select { .. }
             | Inst::Const { .. }
+            | Inst::FBin { .. }
+            | Inst::FUn { .. }
+            | Inst::Conv { .. }
+            | Inst::FConst { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -485,6 +719,34 @@ pub(crate) struct Block {
     pub(crate) term: Term,
 }
 
+/// What each vreg holds. Those not mentioned are integers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Classes(Vec<Class>);
+
+impl Classes {
+    pub(crate) fn get(&self, v: V) -> Class {
+        self.0.get(v as usize).copied().unwrap_or(Class::Int)
+    }
+
+    pub(crate) fn of(&self, o: Op) -> Class {
+        match o {
+            Op::V(v) => self.get(v),
+            Op::I(_) => Class::Int,
+            Op::F(_) => Class::Float,
+        }
+    }
+
+    fn set(&mut self, v: V, class: Class) {
+        if class == self.get(v) {
+            return;
+        }
+        if self.0.len() <= v as usize {
+            self.0.resize(v as usize + 1, Class::Int);
+        }
+        self.0[v as usize] = class;
+    }
+}
+
 /// A function. Block 0 is the entry; it has no parameters and no predecessors.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Fun {
@@ -493,9 +755,36 @@ pub(crate) struct Fun {
     pub(crate) params: Vec<V>,
     /// What [`Cfg::new`] returned last.
     cfg: RefCell<Option<Rc<Cfg>>>,
+    pub(crate) classes: Classes,
 }
 
 impl Fun {
+    /// What `v` holds.
+    pub(crate) fn class(&self, v: V) -> Class {
+        self.classes.get(v)
+    }
+
+    pub(crate) fn set_class(&mut self, v: V, class: Class) {
+        self.classes.set(v, class);
+    }
+
+    /// What `o` is.
+    pub(crate) fn class_of(&self, o: Op) -> Class {
+        self.classes.of(o)
+    }
+
+    /// A new vreg that holds what `v` does.
+    pub(crate) fn fresh_like(&mut self, v: V) -> V {
+        self.fresh_of(self.class(v))
+    }
+
+    /// A new vreg of a class.
+    pub(crate) fn fresh_of(&mut self, class: Class) -> V {
+        let v = self.fresh();
+        self.set_class(v, class);
+        v
+    }
+
     pub(crate) fn fresh(&mut self) -> V {
         self.nv += 1;
         self.nv - 1
@@ -530,8 +819,36 @@ fn cc_of(op: PrimOp) -> Cc {
     match op {
         PrimOp::Eq => Cc::E,
         PrimOp::Lt => Cc::L,
+        PrimOp::FEq => Cc::FEq,
+        PrimOp::FLt => Cc::FLt,
+        PrimOp::FLe => Cc::FLe,
         _ => Cc::Le,
     }
+}
+
+fn fbin_of(op: PrimOp) -> Option<FBinOp> {
+    Some(match op {
+        PrimOp::FAdd => FBinOp::Add,
+        PrimOp::FSub => FBinOp::Sub,
+        PrimOp::FMul => FBinOp::Mul,
+        PrimOp::FDiv => FBinOp::Div,
+        PrimOp::FMin => FBinOp::Min,
+        PrimOp::FMax => FBinOp::Max,
+        _ => return None,
+    })
+}
+
+fn fun_of(op: PrimOp) -> Option<FUnOp> {
+    Some(match op {
+        PrimOp::FSqrt => FUnOp::Sqrt,
+        PrimOp::FAbs => FUnOp::Abs,
+        PrimOp::FNeg => FUnOp::Neg,
+        PrimOp::FFloor => FUnOp::Floor,
+        PrimOp::FCeil => FUnOp::Ceil,
+        PrimOp::FTrunc => FUnOp::Trunc,
+        PrimOp::FNearest => FUnOp::Nearest,
+        _ => return None,
+    })
 }
 
 fn bin_of(op: PrimOp) -> Option<BinOp> {
@@ -561,19 +878,19 @@ pub(crate) fn build(
         program,
         layout,
         fid,
-        f: Fun { blocks: Vec::new(), nv: 0, params: Vec::new(), cfg: RefCell::default() },
+        f: Fun::default(),
         cur: 0,
         env: vec![Vec::new(); func.locals.len()],
         header: 1,
         bounds_checks,
         insts: 0,
     };
-    let slots: u32 = func.locals[..func.params as usize].iter().map(|t| layout.slots(*t)).sum();
-    b.f.params = b.fresh(slots);
+    let params = &func.locals[..func.params as usize];
+    b.f.params = params.iter().flat_map(|t| b.fresh(*t)).collect();
     let entry_args = b.f.params.iter().map(|v| Op::V(*v)).collect();
     b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: 1, args: entry_args }));
     // The loop header; `simplify` removes it from a function that is no loop.
-    let loop_params = b.fresh(slots);
+    let loop_params: Vec<V> = params.iter().flat_map(|t| b.fresh(*t)).collect();
     b.cur = b.block(loop_params.clone());
     let mut next = 0;
     for i in 0..func.params as usize {
@@ -641,6 +958,7 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
         }
     }
     let Some(product) = product else { return };
+    // Integers: only their sums and products may be regrouped.
     let mut fresh = || {
         f.nv += 1;
         f.nv - 1
@@ -682,9 +1000,37 @@ fn accumulate(f: &mut Fun, fid: u32, header: B) {
 }
 
 impl Builder<'_> {
-    fn fresh(&mut self, n: u32) -> Vec<V> {
-        self.f.nv += n;
-        (self.f.nv - n..self.f.nv).collect()
+    /// New vregs for a value of `ty`, one per slot.
+    fn fresh(&mut self, ty: Ty) -> Vec<V> {
+        (0..self.layout.slots(ty)).map(|s| self.f.fresh_of(self.layout.class(ty, s))).collect()
+    }
+
+    /// The field `field` of a constructor, whose slots start at slot `from` of a value of the
+    /// data type `data`. `ops` are its slots as the field holds them, and the result as the
+    /// data value does, or with `out` the other way round: a slot that holds a float in this
+    /// constructor and an integer in another one is an integer slot.
+    fn recast(&mut self, data: Ty, from: u32, field: Ty, ops: Vec<Op>, out: bool) -> Result<Vec<Op>, BackendError> {
+        let mut recast = ops;
+        for (s, o) in recast.iter_mut().enumerate() {
+            let s = s as u32;
+            let inner = self.layout.class(field, s);
+            if inner != self.layout.class(data, from + s) {
+                let (op, class) = if out { (ConvOp::FromBits, Class::Float) } else { (ConvOp::ToBits, Class::Int) };
+                let dst = self.f.fresh_of(class);
+                self.push(Inst::Conv { op, dst, a: *o })?;
+                *o = Op::V(dst);
+            }
+        }
+        Ok(recast)
+    }
+
+    /// The bits a program sees of the float `x`: those of the one NaN for every NaN.
+    fn canonical_bits(&mut self, x: Op) -> Result<Op, BackendError> {
+        let (raw, dst) = (self.f.fresh(), self.f.fresh());
+        self.push(Inst::Conv { op: ConvOp::ToBits, dst: raw, a: x })?;
+        let cond = Cond::cmp(Cc::FNe, x, x);
+        self.push(Inst::Select { dst, cond, t: Op::I(float::NAN as i64), f: Op::V(raw) })?;
+        Ok(Op::V(dst))
     }
 
     /// A new block, whose terminator is a placeholder until it is finished.
@@ -732,13 +1078,22 @@ impl Builder<'_> {
             Expr::Int(n) => vec![Op::I(*n)],
             Expr::Bool(b) => vec![Op::I(i64::from(*b))],
             Expr::Unit => vec![],
+            Expr::F64(bits) => vec![Op::F(*bits)],
             Expr::CallImport { import, args } => {
                 let mut a = Vec::with_capacity(args.len());
-                for arg in args {
-                    a.push(self.one(arg)?);
+                for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {
+                    let mut o = self.one(arg)?;
+                    if *ty == Ty::F64 {
+                        // The host sees one NaN.
+                        let bits = self.canonical_bits(o)?;
+                        let dst = self.f.fresh_of(Class::Float);
+                        self.push(Inst::Conv { op: ConvOp::FromBits, dst, a: bits })?;
+                        o = Op::V(dst);
+                    }
+                    a.push(o);
                 }
                 let ty = self.program.imports[import.0 as usize].ret;
-                let ret = (self.slots(ty) == 1).then(|| self.f.fresh());
+                let ret = self.fresh(ty).first().copied();
                 self.push(Inst::Rt { f: RtFn::Host(import.0), args: a, ret })?;
                 match ret {
                     None => vec![],
@@ -762,25 +1117,28 @@ impl Builder<'_> {
                     self.jump(header, a, cur);
                     return Ok(vec![]);
                 }
-                let n = self.slots(self.program.funcs[func.0 as usize].ret);
-                let rets = self.fresh(n);
+                let rets = self.fresh(self.program.funcs[func.0 as usize].ret);
                 self.push(Inst::Call { func: func.0, args: a, rets: rets.clone() })?;
                 rets.into_iter().map(Op::V).collect()
             }
             Expr::Prim { op, args } => self.prim(*op, args)?,
             Expr::Ctor { ty, ctor, args } => {
                 let mut out = vec![Op::I(i64::from(*ctor))];
-                for arg in args {
-                    out.extend(self.eval(arg, false)?);
+                let data = Ty::Data(*ty);
+                let fields = &self.program.types[ty.0 as usize].ctors[*ctor as usize].fields;
+                for (arg, field) in args.iter().zip(fields) {
+                    let ops = self.eval(arg, false)?;
+                    out.extend(self.recast(data, out.len() as u32, *field, ops, false)?);
                 }
-                out.resize(self.slots(Ty::Data(*ty)) as usize, Op::I(0));
+                for s in out.len() as u32..self.slots(data) {
+                    out.push(Op::zero(self.layout.class(data, s)));
+                }
                 out
             }
             Expr::If { cond, then, els, result } => {
                 let (t, f) = (self.block(vec![]), self.block(vec![]));
                 self.cond(cond, t, f)?;
-                let n = if tail { 0 } else { self.slots(*result) };
-                let params = self.fresh(n);
+                let params = self.fresh(if tail { Ty::Unit } else { *result });
                 let join = if tail { 0 } else { self.block(params.clone()) };
                 self.cur = t;
                 self.branch(then, tail, join)?;
@@ -798,8 +1156,7 @@ impl Builder<'_> {
                 let edges: Vec<Edge> = blocks.iter().map(|b| Edge { to: *b, args: vec![] }).collect();
                 let cur = self.cur;
                 self.finish(Term::Switch { v: s[0], edges, exact: true }, cur);
-                let n = if tail { 0 } else { self.slots(*result) };
-                let params = self.fresh(n);
+                let params = self.fresh(if tail { Ty::Unit } else { *result });
                 let join = if tail { 0 } else { self.block(params.clone()) };
                 for (c, arm) in arms.iter().enumerate() {
                     self.cur = blocks[c];
@@ -807,7 +1164,8 @@ impl Builder<'_> {
                     for (j, (binder, field)) in arm.binders.iter().zip(fields).enumerate() {
                         let from = self.layout.field_offset(*ty, c as u32, j) as usize;
                         let n = self.slots(*field) as usize;
-                        self.env[binder.0 as usize] = s[from..from + n].to_vec();
+                        let ops = s[from..from + n].to_vec();
+                        self.env[binder.0 as usize] = self.recast(Ty::Data(*ty), from as u32, *field, ops, true)?;
                     }
                     self.branch(&arm.body, tail, join)?;
                 }
@@ -852,7 +1210,7 @@ impl Builder<'_> {
                 self.cur = y;
                 return self.cond(els, t, f);
             }
-            Expr::Prim { op: op @ (PrimOp::Eq | PrimOp::Lt | PrimOp::Le), args } => {
+            Expr::Prim { op: op @ (PrimOp::Eq | PrimOp::Lt | PrimOp::Le | PrimOp::FEq | PrimOp::FLt | PrimOp::FLe), args } => {
                 let a = self.one(&args[0])?;
                 let b = self.one(&args[1])?;
                 Cond::cmp(cc_of(*op), a, b)
@@ -880,15 +1238,19 @@ impl Builder<'_> {
         for arg in args {
             a.push(self.one(arg)?);
         }
-        let dst = self.f.fresh();
+        if op == PrimOp::FToBits {
+            return Ok(vec![self.canonical_bits(a[0])?]);
+        }
+        let float = prim_signature(op).1 == Ty::F64;
+        let dst = self.f.fresh_of(if float { Class::Float } else { Class::Int });
         let inst = match op {
-            PrimOp::Load64 | PrimOp::Load8 => {
-                let wide = op == PrimOp::Load64;
+            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
+                let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
                 Inst::Load { wide, dst, addr: Addr::of(a[0]) }
             }
-            PrimOp::Store64 | PrimOp::Store8 => {
-                let wide = op == PrimOp::Store64;
+            PrimOp::Store64 | PrimOp::Store8 | PrimOp::FStore => {
+                let wide = op != PrimOp::Store8;
                 self.check(a[0], wide)?;
                 self.push(Inst::Store { wide, addr: Addr::of(a[0]), val: a[1] })?;
                 return Ok(vec![]);
@@ -905,6 +1267,8 @@ impl Builder<'_> {
                 return Ok(vec![]);
             }
             PrimOp::MemGrow => Inst::Rt { f: RtFn::Grow, args: a, ret: Some(dst) },
+            // Checks its ranges itself.
+            PrimOp::Sys(op) => Inst::Rt { f: RtFn::Sys(op), args: a, ret: Some(dst) },
             PrimOp::Abort => {
                 // What follows is unreachable.
                 let next = self.block(vec![]);
@@ -912,7 +1276,16 @@ impl Builder<'_> {
                 return Ok(vec![]);
             }
             PrimOp::Div | PrimOp::Rem => Inst::Div { rem: op == PrimOp::Rem, dst, a: a[0], b: a[1] },
-            PrimOp::Eq | PrimOp::Lt | PrimOp::Le => Inst::Set { dst, cond: Cond::cmp(cc_of(op), a[0], a[1]) },
+            PrimOp::Eq | PrimOp::Lt | PrimOp::Le | PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => {
+                Inst::Set { dst, cond: Cond::cmp(cc_of(op), a[0], a[1]) }
+            }
+            PrimOp::FFromI64 => Inst::Conv { op: ConvOp::FromInt, dst, a: a[0] },
+            PrimOp::FToI64 => Inst::Conv { op: ConvOp::ToInt, dst, a: a[0] },
+            PrimOp::FFromBits => Inst::Conv { op: ConvOp::FromBits, dst, a: a[0] },
+            _ if fbin_of(op).is_some() => {
+                Inst::FBin { op: fbin_of(op).expect("tested"), dst, a: a[0], b: a[1] }
+            }
+            _ if fun_of(op).is_some() => Inst::FUn { op: fun_of(op).expect("tested"), dst, a: a[0] },
             _ => {
                 let op = bin_of(op).ok_or_else(|| BackendError::new("internal error: unhandled operation"))?;
                 Inst::Bin { op, dst, a: a[0], b: a[1] }
@@ -1255,8 +1628,57 @@ pub(crate) fn verify(f: &Fun, what: &str) {
         }
         block.term.uses(|v| check(v, block.insts.len()));
         for e in block.term.edges() {
-            assert_eq!(e.args.len(), f.blocks[e.to as usize].params.len(), "{what}: arity of b{b} -> b{}\n{}", e.to, show(f));
+            let params = &f.blocks[e.to as usize].params;
+            assert_eq!(e.args.len(), params.len(), "{what}: arity of b{b} -> b{}\n{}", e.to, show(f));
+            for (a, p) in e.args.iter().zip(params) {
+                assert_eq!(f.class_of(*a), f.class(*p), "{what}: class of {a:?} given to v{p} in b{b}\n{}", show(f));
+            }
         }
+        for i in &block.insts {
+            assert!(well_classed(f, i), "{what}: classes in b{b}: {i:?}\n{}", show(f));
+        }
+        if let Term::Br { cond, .. } = &block.term {
+            assert!(cond_classed(f, cond), "{what}: classes in b{b}: {cond:?}\n{}", show(f));
+        }
+    }
+}
+
+/// Whether both sides of `cond` are what it compares.
+fn cond_classed(f: &Fun, cond: &Cond) -> bool {
+    let want = if cond.cc.float() { Class::Float } else { Class::Int };
+    f.class_of(cond.a) == want && f.class_of(cond.b) == want && !(cond.test && cond.cc.float())
+}
+
+/// Whether each operand and the result of `i` is of the class that `i` works on. A call's
+/// are not checked here: its signature is elsewhere.
+fn well_classed(f: &Fun, i: &Inst) -> bool {
+    use Class::{Float, Int};
+    let is = |o: &Op, c: Class| f.class_of(*o) == c;
+    let addr = |a: &Addr| is(&a.base, Int) && is(&a.index, Int);
+    let dst = |c: Class| i.dst().is_some_and(|d| f.class(d) == c);
+    match i {
+        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
+        Inst::MulHi { a, .. } => is(a, Int) && dst(Int),
+        Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
+        Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),
+        Inst::Select { cond, dst, t, f: e } => {
+            let float = f.class(*dst) == Float;
+            cond_classed(f, cond) && is(t, f.class(*dst)) && is(e, f.class(*dst)) && (!float || min_max(*cond, *t, *e).is_some())
+        }
+        Inst::Const { .. } | Inst::MemSize { .. } => dst(Int),
+        Inst::Copy { dst, src } => is(src, f.class(*dst)),
+        Inst::Load { wide, addr: a, .. } => addr(a) && (*wide || dst(Int)),
+        Inst::Store { wide, addr: a, val } => addr(a) && (*wide || is(val, Int)),
+        Inst::BinMem { a, addr: m, .. } => is(a, Int) && addr(m) && dst(Int),
+        Inst::Update { addr: a, val, .. } => addr(a) && is(val, Int),
+        Inst::Check { addr: a, .. } => is(a, Int),
+        Inst::Call { .. } | Inst::Rt { f: RtFn::Host(_), .. } => true,
+        Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),
+        Inst::FBin { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
+        Inst::FUn { a, .. } => is(a, Float) && dst(Float),
+        Inst::Conv { op, a, .. } => is(a, op.classes().0) && dst(op.classes().1),
+        Inst::FConst { .. } => dst(Float),
+        Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),
     }
 }
 

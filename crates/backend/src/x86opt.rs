@@ -21,10 +21,11 @@
 //!
 //! # Calling convention
 //!
-//! Argument slot `i < 6` is passed in `rdi rsi rcx r8 r9 r10` (`ARG_REGS[i]`), result slot
-//! `j < 6` is returned in the same registers. Wider values use the stack: the caller
-//! reserves, at `rsp` when it calls, argument slots `6..` at `rsp + 8 * (i - 6)` and after
-//! them the result slots `6..`; the callee reads and writes them above its return address.
+//! The first six argument slots that are integers are passed in `rdi rsi rcx r8 r9 r10`
+//! (`ARG_REGS`), the first eight that are floats in `xmm0`-`xmm7`, and results are returned
+//! in the same registers ([`places`]). The others use the stack: the caller
+//! reserves, at `rsp` when it calls, the argument slots that are left, 8 bytes each, and after
+//! them the result slots; the callee reads and writes them above its return address.
 //! Callee-saved registers (`rbx rbp r12`-`r15`) a function uses are pushed in its prologue
 //! and popped before each `ret`. The others a call destroys, except that a call to a
 //! function whose code is already generated only destroys those its code (and what it
@@ -48,6 +49,15 @@
 //! dominates it (the memory never shrinks); a failed check executes `ud2`, as in
 //! `x86.rs`. Without, loads and stores are plain.
 //!
+//! # Floating point
+//!
+//! Floats are in the `xmm` registers, one in the low half of each, and all of these a call may
+//! destroy. The instructions are those of SSE2, which every x86-64 processor has: rounding to
+//! a whole number, saturating conversion, `FMin` and `FMax` take several
+//! ([`Gen::round`], [`Gen::float_to_int`], [`Gen::min_max`]). Constants are in a pool behind each
+//! function's code. `ucomisd` sets the flags as for an unsigned comparison and, for a NaN, all
+//! of them, so the orders are tested with "above" ([`Test`]).
+//!
 //! # Running out
 //!
 //! A program that overflows its stack is ended by `SIGSEGV`, and one that gets no more
@@ -62,11 +72,12 @@
 
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
-use crate::mir::{Addr, BinOp, Cc, Cfg, Cond, Fun, Inst, Op, RtFn, Term, B, NONE, V};
 use crate::middle::{in_func, middle};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Cond, ConvOp, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
+use crate::x86rt::{self, Labels};
 use crate::{BackendError, Options};
 use vow_ir::{Program, INITIAL_MEMORY};
 
@@ -77,56 +88,74 @@ const CC_NE: u8 = 0x5;
 const CC_BE: u8 = 0x6;
 const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
+const CC_O: u8 = 0x0;
+const CC_P: u8 = 0xA;
+const CC_NP: u8 = 0xB;
 const CC_L: u8 = 0xC;
 
 /// The linear memory's address: above the largest program (`MAX_PROGRAM_BYTES` from
 /// 0x40_0000), low enough for `mopt::disp_ok` displacements to fit in 31 bits with it.
-const HEAP: i32 = 0x2000_0000;
-/// The writable segment, a page below the memory.
-const STATE: i32 = HEAP - 0x1000;
+pub(crate) const HEAP: i32 = 0x2000_0000;
+/// The writable segment, a page below the memory. Its first 32 bytes are here, and
+/// `x86rt.rs` keeps the output buffer in front of it and its state from offset 64 on.
+pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
 const RESERVED: Rm = Rm::Abs(STATE);
 const COMMITTED: Rm = Rm::Abs(STATE + 8);
-const SIZE: Rm = Rm::Abs(STATE + 16);
+pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
 const SIZE_7: Rm = Rm::Abs(STATE + 24);
+
+/// The sign bit of a float.
+const SIGN: u64 = 1 << 63;
 
 // ---------------------------------------------------------------------------------------
 // Encoding
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Rm {
+pub(crate) enum Rm {
     R(u8),
     /// `[base + (index << shift) + disp]`
     M { base: Option<u8>, index: Option<(u8, u8)>, disp: i32 },
     /// An absolute 32-bit address.
     Abs(i32),
+    /// An entry of the function's pool of constants ([`Body::constant`]).
+    Pool(u32),
 }
 
 fn stack(disp: i32) -> Rm {
     Rm::M { base: Some(RSP), index: None, disp }
 }
 
-fn based(base: u8, disp: i32) -> Rm {
+pub(crate) fn based(base: u8, disp: i32) -> Rm {
     Rm::M { base: Some(base), index: None, disp }
 }
 
 /// Code under construction: the program's `Asm`, or one function's.
-trait Code {
+pub(crate) trait Code {
     fn put(&mut self, b: &[u8]);
+
+    /// The four bytes that say where entry `k` of the pool is, relative to what follows them.
+    fn put_pool(&mut self, k: u32);
 }
 
 impl Code for Asm {
     fn put(&mut self, b: &[u8]) {
         self.bytes(b)
     }
+
+    fn put_pool(&mut self, _: u32) {
+        unreachable!("only functions have a pool of constants")
+    }
 }
 
-/// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field.
-fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
+/// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. A constant from the
+/// pool only where no immediate follows.
+pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
     let (x, b) = match rm {
-        Rm::R(r) => (0, r >> 3),
+        // The numbers of the registers for floats have one bit more.
+        Rm::R(r) => (0, (r >> 3) & 1),
         Rm::M { base, index, .. } => (index.map_or(0, |i| i.0 >> 3), base.map_or(0, |b| b >> 3)),
-        Rm::Abs(_) => (0, 0),
+        Rm::Abs(_) | Rm::Pool(_) => (0, 0),
     };
     let rex = 0x40 | (u8::from(w) << 3) | (((reg >> 3) & 1) << 2) | (x << 1) | b;
     if rex != 0x40 || byte_regs {
@@ -139,6 +168,10 @@ fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: 
         Rm::Abs(d) => {
             a.put(&[0x04 | reg, 0x25]);
             a.put(&d.to_le_bytes());
+        }
+        Rm::Pool(k) => {
+            a.put(&[0x05 | reg]);
+            a.put_pool(k);
         }
         Rm::M { base: None, index, disp } => {
             let (i, s) = index.map_or((4, 0), |(i, s)| (i & 7, s));
@@ -167,22 +200,49 @@ fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: 
     }
 }
 
-/// `mov r, rm`
-fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
-    if rm != Rm::R(r) {
-        enc(a, true, false, &[0x8B], r, rm);
+/// Whether `r` is a register for floats.
+fn is_float(r: u8) -> bool {
+    r >= XMM0
+}
+
+/// `prefix [rex] 0F opcode modrm`, a float instruction. `w`: with a 64-bit integer.
+fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
+    if prefix != 0 {
+        a.put(&[prefix]);
+    }
+    enc(a, w, false, &[0x0F, opcode], reg, rm);
+}
+
+/// The prefix of instructions on one 64-bit float.
+const SD: u8 = 0xF2;
+const UCOMISD: (u8, u8) = (0x66, 0x2E);
+const ANDPS: u8 = 0x54;
+const ORPS: u8 = 0x56;
+const XORPS: u8 = 0x57;
+
+/// `mov r, rm` for registers of both kinds: the bits as they are.
+pub(crate) fn mov_r_rm(a: &mut impl Code, r: u8, rm: Rm) {
+    match (is_float(r), rm) {
+        _ if rm == Rm::R(r) => {}
+        (true, Rm::R(s)) if is_float(s) => sse(a, 0, false, 0x28, r, rm), // movaps
+        (true, Rm::R(_)) => sse(a, 0x66, true, 0x6E, r, rm),             // movq xmm, r64
+        (true, _) => sse(a, SD, false, 0x10, r, rm),                     // movsd
+        (false, Rm::R(s)) if is_float(s) => sse(a, 0x66, true, 0x7E, s, Rm::R(r)), // movq r64, xmm
+        _ => enc(a, true, false, &[0x8B], r, rm),
     }
 }
 
 /// `mov rm, r`
-fn mov_rm_r(a: &mut impl Code, rm: Rm, r: u8) {
-    if rm != Rm::R(r) {
-        enc(a, true, false, &[0x89], r, rm);
+pub(crate) fn mov_rm_r(a: &mut impl Code, rm: Rm, r: u8) {
+    match rm {
+        Rm::R(d) => mov_r_rm(a, d, Rm::R(r)),
+        _ if is_float(r) => sse(a, SD, false, 0x11, r, rm),
+        _ => enc(a, true, false, &[0x89], r, rm),
     }
 }
 
 /// `mov r, v`, without touching the flags if `keep_flags`.
-fn mov_r_imm(a: &mut impl Code, r: u8, v: i64, keep_flags: bool) {
+pub(crate) fn mov_r_imm(a: &mut impl Code, r: u8, v: i64, keep_flags: bool) {
     if v == 0 && !keep_flags {
         enc(a, false, false, &[0x31], r, Rm::R(r)); // xor r32, r32
     } else if (0..=i64::from(u32::MAX)).contains(&v) {
@@ -213,7 +273,7 @@ fn alu_number(op: BinOp) -> u8 {
     }
 }
 
-fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
+pub(crate) fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
     if let Ok(b) = i8::try_from(v) {
         enc(a, true, false, &[0x83], ext, rm);
         a.put(&[b as u8]);
@@ -226,7 +286,7 @@ fn alu_imm(a: &mut impl Code, ext: u8, rm: Rm, v: i32) {
 const ADD: u8 = 0x03;
 const SUB: u8 = 0x2B;
 const CMP: u8 = 0x3B;
-const LEA: u8 = 0x8D;
+pub(crate) const LEA: u8 = 0x8D;
 
 /// Where a jump inside a function goes.
 #[derive(Clone, Copy)]
@@ -244,6 +304,8 @@ enum Mark {
     Align { end: u32 },
     /// `jmp [index * 8 + table]`, with the table's entries.
     Table { index: u8, table: u32 },
+    /// Where an entry of the pool is, relative to the end of these four bytes.
+    Pool(u32),
 }
 
 /// One function's code: bytes, and between them the jumps, whose encoding depends on
@@ -255,11 +317,17 @@ struct Body {
     /// The targets of each jump table.
     tables: Vec<Vec<u32>>,
     labels: u32,
+    /// The constants the code reads. A wide one is 16 bytes, twice the same bits.
+    pool: Vec<(u64, bool)>,
 }
 
 impl Code for Body {
     fn put(&mut self, b: &[u8]) {
         self.code.extend_from_slice(b);
+    }
+
+    fn put_pool(&mut self, k: u32) {
+        self.mark(Mark::Pool(k));
     }
 }
 
@@ -309,6 +377,7 @@ fn length(m: &Mark, long: bool, here: u64, size: u64) -> u64 {
     match m {
         Mark::Jump { .. } if !long => 2,
         Mark::Jump { cc: None, .. } | Mark::Call { .. } => 5,
+        Mark::Pool(_) => 4,
         Mark::Jump { cc: Some(_), .. } | Mark::Far { .. } => 6,
         Mark::Here(_) => 0,
         Mark::Align { .. } => padding(here, size),
@@ -324,6 +393,24 @@ impl Body {
 
     fn mark(&mut self, m: Mark) {
         self.marks.push((self.code.len(), m));
+    }
+
+    /// The place of a float in the pool.
+    fn constant(&mut self, bits: u64) -> Rm {
+        self.pooled((bits, false))
+    }
+
+    /// The place of 16 bytes that hold `bits` twice, for the operations on whole registers.
+    fn mask(&mut self, bits: u64) -> Rm {
+        self.pooled((bits, true))
+    }
+
+    fn pooled(&mut self, entry: (u64, bool)) -> Rm {
+        let k = self.pool.iter().position(|e| *e == entry).unwrap_or_else(|| {
+            self.pool.push(entry);
+            self.pool.len() - 1
+        });
+        Rm::Pool(k as u32)
     }
 
     fn jmp(&mut self, to: u32) {
@@ -404,6 +491,17 @@ impl Body {
             table_at.push(table);
             table += 8 * t.len() as u64;
         }
+        // Behind them the constants, the wide ones first.
+        let mut pool_at = vec![0; self.pool.len()];
+        for wide in [true, false] {
+            if wide && self.pool.iter().any(|e| e.1) {
+                table += table.wrapping_neg() % 16;
+            }
+            for (at, _) in pool_at.iter_mut().zip(&self.pool).filter(|(_, e)| e.1 == wide) {
+                *at = table;
+                table += if wide { 16 } else { 8 };
+            }
+        }
         let mut done = 0;
         for (i, (p, m)) in self.marks.iter().enumerate() {
             asm.bytes(&self.code[done..*p]);
@@ -436,15 +534,32 @@ impl Body {
                     let to = table_at[table as usize] as i32;
                     enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
                 }
+                Mark::Pool(k) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4) as i32).to_le_bytes()),
             }
         }
         asm.bytes(&self.code[done..]);
-        if !self.tables.is_empty() {
-            while !(origin + asm.code.len() as u64).is_multiple_of(8) {
+        let fill = |asm: &mut Asm, to: u64| {
+            while !(origin + asm.code.len() as u64).is_multiple_of(to) {
                 asm.bytes(&[0xCC]);
             }
+        };
+        if !self.tables.is_empty() {
+            fill(asm, 8);
             for t in self.tables.iter().flatten() {
                 asm.bytes(&at[*t as usize].to_le_bytes());
+            }
+        }
+        for wide in [true, false] {
+            let entries = || self.pool.iter().zip(&pool_at).filter(|(e, _)| e.1 == wide);
+            if entries().next().is_some() {
+                fill(asm, if wide { 16 } else { 8 });
+            }
+            for ((bits, _), at) in entries() {
+                debug_assert_eq!(*at, origin + asm.code.len() as u64);
+                asm.bytes(&bits.to_le_bytes());
+                if wide {
+                    asm.bytes(&bits.to_le_bytes());
+                }
             }
         }
     }
@@ -460,6 +575,8 @@ enum Src {
     /// `[rsp + disp]`
     M(i32),
     I(i64),
+    /// A float by its bits.
+    F(u64),
 }
 
 impl Src {
@@ -467,15 +584,37 @@ impl Src {
         match self {
             Src::R(r) => Rm::R(r),
             Src::M(d) => stack(d),
-            Src::I(_) => unreachable!("a constant has no address"),
+            Src::I(_) | Src::F(_) => unreachable!("a constant has no address"),
         }
     }
 }
 
+/// What to test after a comparison: x86 conditions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Test {
+    One(u8),
+    /// Either holds.
+    Either(u8, u8),
+    Both(u8, u8),
+}
+
+/// Code for the unlikely values of a conversion or a rounding, away from the likely path.
+struct Far {
+    from: u32,
+    back: u32,
+    dst: u8,
+    x: u8,
+    /// `FToI64` of a NaN or a number out of range. Otherwise a rounding that leaves the value
+    /// as it is.
+    to_int: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Runtime {
-    print_i64: Label,
-    print_bytes: Label,
+    /// Output and the outside world.
+    io: Labels,
+    /// Whether output may be held back, so that it must be written out at the end.
+    prints: bool,
     grow: Label,
     fill: Label,
     fault: Label,
@@ -504,9 +643,11 @@ struct Gen<'a> {
     /// Blocks before the prologue: they return without an epilogue.
     bare: Vec<bool>,
     /// Registers moves may borrow when they hold nothing.
-    scratch: u16,
+    scratch: u32,
     /// The comparison (`test` and the operands of a [`Cond`]) the flags come from.
     flags: Option<(bool, Op, Op)>,
+    /// What goes behind the last block.
+    far: Vec<Far>,
 }
 
 type Move = (Src, Src);
@@ -532,10 +673,12 @@ impl Gen<'_> {
     fn home(&self, op: Op) -> Src {
         match op {
             Op::I(v) => Src::I(v),
+            Op::F(x) => Src::F(x),
             Op::V(v) => match self.alloc.loc[v as usize] {
                 Loc::R(r) => Src::R(r),
                 Loc::S(s) => Src::M(self.slot(s)),
                 Loc::K(k) => Src::I(k),
+                Loc::F(x) => Src::F(x),
                 // Only for a vreg nothing reads; its value does not matter.
                 Loc::None => Src::I(0),
             },
@@ -581,20 +724,38 @@ impl Gen<'_> {
         }
     }
 
+    /// A float operand as an instruction takes it.
+    fn frm(&mut self, s: Src) -> Rm {
+        match s {
+            Src::F(bits) => self.a.constant(bits),
+            Src::I(k) => self.a.constant(k as u64),
+            other => other.rm(),
+        }
+    }
+
     /// `mov r, src`
     fn load(&mut self, r: u8, src: Src, keep_flags: bool) {
         match src {
+            Src::F(0) | Src::I(0) if is_float(r) => sse(&mut self.a, 0, false, XORPS, r, Rm::R(r)),
+            Src::F(k) if is_float(r) => {
+                let m = self.a.constant(k);
+                mov_r_rm(&mut self.a, r, m);
+            }
+            // What defines a result that nothing reads may be anything.
+            Src::I(k) if is_float(r) => self.load(r, Src::F(k as u64), keep_flags),
+            Src::F(k) => mov_r_imm(&mut self.a, r, k as i64, keep_flags),
             Src::I(v) => mov_r_imm(&mut self.a, r, v, keep_flags),
             other => mov_r_rm(&mut self.a, r, other.rm()),
         }
     }
 
     /// `mov dst, src` for any two places; `free` are registers it may overwrite.
-    fn mov(&mut self, dst: Src, src: Src, free: u16) {
+    fn mov(&mut self, dst: Src, src: Src, free: u32) {
         match (dst, src) {
             _ if dst == src => {}
             (Src::R(r), s) => self.load(r, s, false),
             (m, Src::R(s)) => mov_rm_r(&mut self.a, m.rm(), s),
+            (m, Src::F(k)) => self.mov(m, Src::I(k as i64), free),
             (Src::M(d), Src::I(v)) => match i32::try_from(v) {
                 Ok(small) => {
                     enc(&mut self.a, true, false, &[0xC7], 0, stack(d));
@@ -607,7 +768,7 @@ impl Gen<'_> {
                     }
                 }
             },
-            (Src::M(d), Src::M(s)) if free != 0 => {
+            (Src::M(d), Src::M(s)) if free & CALLER_SAVED_INT != 0 => {
                 let r = free.trailing_zeros() as u8;
                 mov_r_rm(&mut self.a, r, stack(s));
                 mov_rm_r(&mut self.a, stack(d), r);
@@ -617,13 +778,20 @@ impl Gen<'_> {
                 enc(&mut self.a, false, false, &[0xFF], 6, stack(s));
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(d));
             }
-            (Src::I(_), _) => unreachable!("a constant is no destination"),
+            (Src::I(_) | Src::F(_), _) => unreachable!("a constant is no destination"),
         }
     }
 
     /// Exchanges two places.
     fn swap(&mut self, x: Src, y: Src) {
         match (x, y) {
+            (Src::R(r), Src::R(s)) if is_float(r) && is_float(s) => {
+                for (r, s) in [(r, s), (s, r), (r, s)] {
+                    sse(&mut self.a, 0, false, XORPS, r, Rm::R(s));
+                }
+            }
+            (Src::R(r), other) | (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
+            (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
             (Src::R(r), other) | (other, Src::R(r)) => enc(&mut self.a, true, false, &[0x87], r, other.rm()),
             (Src::M(d), Src::M(e)) => {
                 enc(&mut self.a, false, false, &[0xFF], 6, stack(d));
@@ -635,9 +803,29 @@ impl Gen<'_> {
         }
     }
 
+    /// Exchanges a float register and a place that is none, through the stack.
+    fn swap_float(&mut self, x: u8, other: Src) {
+        // The pushed value is at `rsp`, and stack slots are 8 bytes further from it.
+        let other = match other {
+            Src::M(d) => {
+                enc(&mut self.a, false, false, &[0xFF], 6, stack(d));
+                stack(d + 8)
+            }
+            other => {
+                let r = in_reg(other);
+                self.a.put(if r >= 8 { &[0x41] } else { &[] });
+                self.a.put(&[0x50 | (r & 7)]); // push r
+                Rm::R(r)
+            }
+        };
+        mov_rm_r(&mut self.a, other, x);
+        mov_r_rm(&mut self.a, x, stack(0));
+        enc(&mut self.a, true, false, &[LEA], RSP, stack(8)); // keeps the flags
+    }
+
     /// Does all of `moves` (destination, source) at once. `free` are registers that hold
     /// nothing before or after (those among the moves are left out here).
-    fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: u16) {
+    fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: u32) {
         let mut pending: Vec<Move> = moves.into_iter().filter(|(d, s)| d != s).collect();
         free &= self.scratch;
         for (d, s) in &pending {
@@ -671,11 +859,11 @@ impl Gen<'_> {
         }
     }
 
-    /// Where slot `i` of this function's incoming arguments (or results) lives.
-    fn incoming(&self, i: usize) -> Src {
-        match ARG_REGS.get(i) {
-            Some(r) => Src::R(*r),
-            None => Src::M(self.frame() + 8 + 8 * (i - ARG_REGS.len()) as i32),
+    /// Where an incoming argument is, or a result with `skip` stack slots before it goes.
+    fn incoming(&self, p: Place, skip: usize) -> Src {
+        match p {
+            Place::Reg(r) => Src::R(r),
+            Place::Stack(i) => Src::M(self.frame() + 8 + 8 * (skip as i32 + i as i32)),
         }
     }
 
@@ -706,9 +894,12 @@ impl Gen<'_> {
     }
 
     /// Sets the flags for `c`; returns the x86 condition, or the outcome if it is known.
-    fn compare(&mut self, c: Cond) -> Result<u8, bool> {
+    fn compare(&mut self, c: Cond) -> Result<Test, bool> {
         if let Some(b) = c.known() {
             return Err(b);
+        }
+        if c.cc.float() {
+            return Ok(self.compare_floats(c));
         }
         let (mut sa, mut sb, mut cc) = (self.src(c.a), self.src(c.b), c.cc);
         if let Src::I(_) = sa {
@@ -736,9 +927,211 @@ impl Gen<'_> {
             (false, Src::R(r), Src::I(0)) => enc(&mut self.a, true, false, &[0x85], r, Rm::R(r)),
             (false, _, Src::I(k)) => alu_imm(&mut self.a, 7, sa.rm(), k as i32),
             (false, _, Src::R(r)) => enc(&mut self.a, true, false, &[0x39], r, sa.rm()),
-            (_, _, Src::M(_)) => unreachable!("the second operand of a comparison has a register"),
+            (_, _, Src::M(_) | Src::F(_)) => unreachable!("the second operand of a comparison has a register"),
         }
-        Ok(cc as u8)
+        Ok(Test::One(cc as u8))
+    }
+
+    /// `ucomisd b, a`: "above" is `a < b`, and not true for a NaN.
+    fn compare_floats(&mut self, c: Cond) -> Test {
+        let key = Some((false, c.a, c.b));
+        let symmetric = matches!(c.cc, Cc::FEq | Cc::FNe) && self.flags == Some((false, c.b, c.a));
+        if self.flags != key && !symmetric {
+            let (x, rm) = (self.reg(c.b), self.src(c.a));
+            let rm = self.frm(rm);
+            sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, x, rm);
+            self.flags = key;
+        }
+        match c.cc {
+            Cc::FLt => Test::One(CC_A),
+            Cc::FNlt => Test::One(CC_BE),
+            Cc::FLe => Test::One(CC_AE),
+            Cc::FNle => Test::One(CC_B),
+            // Only a NaN is not equal to itself.
+            Cc::FEq if c.a == c.b => Test::One(CC_NP),
+            Cc::FNe if c.a == c.b => Test::One(CC_P),
+            Cc::FEq => Test::Both(CC_E, CC_NP),
+            _ => Test::Either(CC_NE, CC_P),
+        }
+    }
+
+    /// Jumps to `t` if the test holds and to `f` if not; `next` is the block that follows.
+    fn branch(&mut self, test: Test, t: u32, f: u32, next: u32) {
+        match test {
+            Test::Both(x, y) => self.branch(Test::Either(x ^ 1, y ^ 1), f, t, next),
+            Test::One(cc) if t == next => self.a.jcc(cc ^ 1, f),
+            Test::Either(x, y) if t == next => {
+                self.a.jcc(x, t);
+                self.a.jcc(y ^ 1, f);
+            }
+            _ => {
+                match test {
+                    Test::One(cc) => self.a.jcc(cc, t),
+                    Test::Either(x, y) | Test::Both(x, y) => {
+                        self.a.jcc(x, t);
+                        self.a.jcc(y, t);
+                    }
+                }
+                if f != next {
+                    self.a.jmp(f);
+                }
+            }
+        }
+    }
+
+    /// `d = d op rm`, one instruction. Its `Min` and `Max` give the second operand if the two
+    /// are not ordered.
+    fn fop(&mut self, op: FBinOp, d: u8, rm: Rm) {
+        let opcode = match op {
+            FBinOp::Add => 0x58,
+            FBinOp::Mul => 0x59,
+            FBinOp::Sub => 0x5C,
+            FBinOp::Min => 0x5D,
+            FBinOp::Div => 0x5E,
+            FBinOp::Max => 0x5F,
+        };
+        sse(&mut self.a, SD, false, opcode, d, rm);
+    }
+
+    fn fbin(&mut self, op: FBinOp, d: u8, mut a: Src, mut b: Src) {
+        if matches!(op, FBinOp::Min | FBinOp::Max) {
+            return self.min_max(op, d, a, b);
+        }
+        if op.commutes() && b == Src::R(d) && a != b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        self.load(d, a, true);
+        let b = self.frm(b);
+        self.fop(op, d, b);
+    }
+
+    /// `FMin` and `FMax`: the instruction in both orders, which gives two different results
+    /// only for zeros and NaNs. `d` is not the register of an operand.
+    ///
+    /// The bits of two zeros or a NaN and another value or-ed together are the smaller zero
+    /// or a NaN. For the larger one: let the results be `x` and `y`. If they are the same,
+    /// `x ^ y` is 0 and `(x | 0) - 0 = x`; for two zeros that is `-0 - (-0) = 0`, and with a
+    /// NaN `x | (x ^ y) = x | y` is one.
+    fn min_max(&mut self, op: FBinOp, d: u8, a: Src, b: Src) {
+        let (ra, rb) = (self.frm(a), self.frm(b));
+        self.load(d, a, true);
+        self.fop(op, d, rb);
+        self.load(FTEMP, b, true);
+        self.fop(op, FTEMP, ra);
+        let (d, t) = (Rm::R(d), FTEMP);
+        let Rm::R(r) = d else { unreachable!() };
+        if op == FBinOp::Min {
+            sse(&mut self.a, 0, false, ORPS, r, Rm::R(t));
+        } else {
+            sse(&mut self.a, 0, false, XORPS, t, d);
+            sse(&mut self.a, 0, false, ORPS, r, Rm::R(t));
+            self.fop(FBinOp::Sub, r, Rm::R(t));
+        }
+    }
+
+    fn fun(&mut self, op: FUnOp, d: u8, a: Src) {
+        match op {
+            FUnOp::Sqrt => {
+                self.load(d, a, true);
+                sse(&mut self.a, SD, false, 0x51, d, Rm::R(d));
+            }
+            FUnOp::Abs => {
+                self.load(d, a, true);
+                let m = self.a.mask(!SIGN);
+                sse(&mut self.a, 0, false, ANDPS, d, m);
+            }
+            FUnOp::Neg => {
+                self.load(d, a, true);
+                let m = self.a.mask(SIGN);
+                sse(&mut self.a, 0, false, XORPS, d, m);
+            }
+            _ => self.round(op, d, in_reg(a)),
+        }
+    }
+
+    /// Rounding to a whole number, without the instruction that SSE4.1 has for it. `d` is not
+    /// `x`. A value that has no fraction, being too large, or is a NaN stays as it is; the
+    /// others go through an integer or, for `Nearest`, through a sum with 2^52, whose last
+    /// place is 1. The sign of the operand is put on the result for the sake of `-0.0`.
+    fn round(&mut self, op: FUnOp, d: u8, x: u8) {
+        let (from, back) = (self.a.label(), self.a.label());
+        if op == FUnOp::Nearest {
+            let all = self.a.mask(!SIGN);
+            sse(&mut self.a, 0, false, 0x28, d, all); // movaps
+            sse(&mut self.a, 0, false, ANDPS, d, Rm::R(x));
+            let limit = self.a.constant(f64::to_bits(4_503_599_627_370_496.0));
+            sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, d, limit);
+            self.a.jcc(CC_AE, from);
+            self.fop(FBinOp::Add, d, limit);
+            self.fop(FBinOp::Sub, d, limit);
+        } else {
+            sse(&mut self.a, SD, true, 0x2C, RAX, Rm::R(x)); // cvttsd2si rax, x
+            alu_imm(&mut self.a, 7, Rm::R(RAX), 1); // overflows for `i64::MIN` only
+            self.a.jcc(CC_O, from);
+            self.int_to_float(d, Rm::R(RAX));
+            if op != FUnOp::Trunc {
+                // One too many or too few: the mask of a comparison picks 1.0 or 0.0.
+                let (low, high, fix) = if op == FUnOp::Floor { (x, d, FBinOp::Sub) } else { (d, x, FBinOp::Add) };
+                mov_r_rm(&mut self.a, FTEMP, Rm::R(low));
+                sse(&mut self.a, SD, false, 0xC2, FTEMP, Rm::R(high)); // cmpltsd
+                self.a.put(&[1]);
+                let one = self.a.mask(f64::to_bits(1.0));
+                sse(&mut self.a, 0, false, ANDPS, FTEMP, one);
+                self.fop(fix, d, Rm::R(FTEMP));
+            }
+        }
+        let sign = self.a.mask(SIGN);
+        sse(&mut self.a, 0, false, 0x28, FTEMP, sign); // movaps
+        sse(&mut self.a, 0, false, ANDPS, FTEMP, Rm::R(x));
+        sse(&mut self.a, 0, false, ORPS, d, Rm::R(FTEMP));
+        self.a.bind(back);
+        self.far.push(Far { from, back, dst: d, x, to_int: false });
+    }
+
+    /// `cvtsi2sd d, rm`, which leaves the upper half of `d` alone; the zero makes it
+    /// independent of what `d` held.
+    fn int_to_float(&mut self, d: u8, rm: Rm) {
+        sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
+        sse(&mut self.a, SD, true, 0x2A, d, rm);
+    }
+
+    /// `FToI64`. The instruction gives `i64::MIN` for everything out of range.
+    fn float_to_int(&mut self, d: u8, x: u8) {
+        let (from, back) = (self.a.label(), self.a.label());
+        sse(&mut self.a, SD, true, 0x2C, d, Rm::R(x)); // cvttsd2si
+        alu_imm(&mut self.a, 7, Rm::R(d), 1);
+        self.a.jcc(CC_O, from);
+        self.a.bind(back);
+        self.far.push(Far { from, back, dst: d, x, to_int: true });
+    }
+
+    /// The code [`Far`] describes.
+    fn emit_far(&mut self) {
+        for Far { from, back, dst, x, to_int } in std::mem::take(&mut self.far) {
+            self.a.bind(from);
+            if to_int {
+                mov_r_imm(&mut self.a, dst, 0, false);
+                sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, x, Rm::R(x));
+                self.a.jcc(CC_P, back);
+                let zero = self.a.constant(0);
+                sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, x, zero);
+                mov_r_imm(&mut self.a, dst, i64::MAX, true);
+                self.a.jcc(CC_A, back);
+                mov_r_imm(&mut self.a, dst, i64::MIN, true);
+            } else {
+                mov_r_rm(&mut self.a, dst, Rm::R(x));
+            }
+            self.a.jmp(back);
+        }
+    }
+
+    fn convert(&mut self, op: ConvOp, d: u8, a: Src) {
+        match (op, a) {
+            (ConvOp::FromInt, Src::I(k)) => self.load(d, Src::F(crate::float::from_i64(k)), true),
+            (ConvOp::FromInt, a) => self.int_to_float(d, a.rm()),
+            (ConvOp::ToInt, a) => self.float_to_int(d, in_reg(a)),
+            (ConvOp::ToBits | ConvOp::FromBits, a) => self.load(d, a, true),
+        }
     }
 
     fn inst(&mut self, i: &Inst, number: u32) {
@@ -774,19 +1167,41 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 match self.compare(*cond) {
                     Err(v) => mov_r_imm(&mut self.a, d, i64::from(v), false),
-                    Ok(cc) => {
+                    Ok(test) => {
+                        let (Test::One(cc) | Test::Either(cc, _) | Test::Both(cc, _)) = test;
                         enc(&mut self.a, false, d >= 4, &[0x0F, 0x90 | cc], 0, Rm::R(d)); // setcc d8
                         enc(&mut self.a, false, d >= 4, &[0x0F, 0xB6], d, Rm::R(d)); // movzx d32, d8
+                        if test != Test::One(cc) {
+                            // With a NaN the other half of the test decides.
+                            let done = self.a.label();
+                            self.a.jcc(CC_NP, done);
+                            mov_r_imm(&mut self.a, d, i64::from(matches!(test, Test::Either(..))), true);
+                            self.a.bind(done);
+                        }
                     }
                 }
             }
             Inst::Select { dst, cond, t, f } => {
                 let Some(d) = self.dst(*dst) else { return };
+                if let Some((op, a, b)) = min_max(*cond, *t, *f) {
+                    let (a, b) = (self.src(a), self.src(b));
+                    self.load(d, a, true);
+                    let b = self.frm(b);
+                    return self.fop(op, d, b);
+                }
                 let (t, f) = (self.src(*t), self.src(*f));
                 match self.compare(*cond) {
                     Err(b) => self.load(d, if b { t } else { f }, false),
-                    Ok(cc) if t == Src::R(d) => enc(&mut self.a, true, false, &[0x0F, 0x40 | (cc ^ 1)], d, f.rm()),
-                    Ok(cc) => {
+                    Ok(test @ (Test::Both(x, y) | Test::Either(x, y))) => {
+                        // The two conditions under which the first value is replaced.
+                        let (first, then, flip) = if matches!(test, Test::Either(..)) { (f, t, 0) } else { (t, f, 1) };
+                        self.load(d, first, true);
+                        for cc in [x ^ flip, y ^ flip] {
+                            enc(&mut self.a, true, false, &[0x0F, 0x40 | cc], d, then.rm());
+                        }
+                    }
+                    Ok(Test::One(cc)) if t == Src::R(d) => enc(&mut self.a, true, false, &[0x0F, 0x40 | (cc ^ 1)], d, f.rm()),
+                    Ok(Test::One(cc)) => {
                         self.load(d, f, true);
                         enc(&mut self.a, true, false, &[0x0F, 0x40 | cc], d, t.rm());
                     }
@@ -807,7 +1222,7 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.heap(*addr);
                 if *wide {
-                    enc(&mut self.a, true, false, &[0x8B], d, m);
+                    mov_r_rm(&mut self.a, d, m);
                 } else {
                     enc(&mut self.a, false, false, &[0x0F, 0xB6], d, m); // movzx d32, byte
                 }
@@ -823,7 +1238,7 @@ impl Gen<'_> {
                         enc(&mut self.a, false, false, &[0xC6], 0, m);
                         self.a.put(&[v as u8]);
                     }
-                    (s, true) => enc(&mut self.a, true, false, &[0x89], in_reg(s), m),
+                    (s, true) => mov_rm_r(&mut self.a, m, in_reg(s)),
                     (s, false) => enc(&mut self.a, false, true, &[0x88], in_reg(s), m),
                 }
             }
@@ -847,35 +1262,60 @@ impl Gen<'_> {
                 }
             }
             Inst::Call { func, args, rets } => {
-                let to = |i: usize, skip: usize| match ARG_REGS.get(i) {
-                    Some(r) => Src::R(*r),
-                    None => Src::M(8 * (skip + i - ARG_REGS.len()) as i32),
+                let to = |p: Place, skip: usize| match p {
+                    Place::Reg(r) => Src::R(r),
+                    Place::Stack(i) => Src::M(8 * (skip as i32 + i as i32)),
                 };
-                let moves: Vec<Move> = args.iter().enumerate().map(|(i, a)| (to(i, 0), self.home(*a))).collect();
+                let places = op_places(self.f, args);
+                let skip = on_stack(&places);
+                let moves: Vec<Move> = args.iter().zip(places).map(|(a, p)| (to(p, 0), self.home(*a))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 self.a.mark(Mark::Call { to: self.func_labels[*func as usize], tail: false });
-                let skip = args.len().saturating_sub(ARG_REGS.len());
                 let moves: Vec<Move> = rets
                     .iter()
-                    .enumerate()
-                    .filter(|(_, r)| self.alloc.loc[**r as usize] != Loc::None)
-                    .map(|(j, r)| (self.home(Op::V(*r)), to(j, skip)))
+                    .zip(v_places(self.f, rets))
+                    .filter(|(r, _)| self.alloc.loc[**r as usize] != Loc::None)
+                    .map(|(r, p)| (self.home(Op::V(*r)), to(p, skip)))
                     .collect();
                 self.moves(moves, self.alloc.free_at(4 * number + 2));
             }
             Inst::Rt { f, args, ret } => {
-                let moves: Vec<Move> = args.iter().zip([RDI, RSI, RDX]).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                let moves: Vec<Move> = args.iter().zip(x86rt::SYS_REGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 let to = match f {
-                    RtFn::Print => self.rt.print_i64,
+                    RtFn::Print => self.rt.io.print_i64,
                     RtFn::Grow => self.rt.grow,
-                    RtFn::PrintBytes => self.rt.print_bytes,
+                    RtFn::PrintBytes => self.rt.io.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
+                    RtFn::Sys(op) => self.rt.io.sys(*op),
                 };
                 self.a.mark(Mark::Call { to, tail: false });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(RAX), 0);
+                }
+            }
+            Inst::FBin { op, dst, a, b } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.fbin(*op, d, self.src(*a), self.src(*b));
+            }
+            Inst::FBinMem { op, dst, a, addr } => {
+                let Some(d) = self.dst(*dst) else { return };
+                let m = self.heap(*addr);
+                self.load(d, self.src(*a), true);
+                self.fop(*op, d, m);
+            }
+            Inst::FUn { op, dst, a } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.fun(*op, d, self.src(*a));
+            }
+            Inst::Conv { op, dst, a } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.convert(*op, d, self.src(*a));
+            }
+            Inst::FConst { dst, bits } => {
+                if let Some(d) = self.dst(*dst) {
+                    self.load(d, Src::F(*bits), true);
                 }
             }
         }
@@ -925,7 +1365,7 @@ impl Gen<'_> {
                 match b {
                     Src::I(c) => return enc(&mut self.a, true, false, &[LEA], d, based(x, c as i32)),
                     Src::R(y) => return enc(&mut self.a, true, false, &[LEA], d, Rm::M { base: Some(x), index: Some((y, 0)), disp: 0 }),
-                    Src::M(_) => {}
+                    Src::M(_) | Src::F(_) => {}
                 }
             }
         }
@@ -1037,9 +1477,9 @@ impl Gen<'_> {
             .f
             .params
             .iter()
-            .enumerate()
-            .filter(|(_, p)| self.alloc.loc[**p as usize] != Loc::None)
-            .map(|(i, p)| (self.home(Op::V(*p)), self.incoming(i)))
+            .zip(v_places(self.f, &self.f.params))
+            .filter(|(p, _)| self.alloc.loc[**p as usize] != Loc::None)
+            .map(|(p, at)| (self.home(Op::V(*p)), self.incoming(at, 0)))
             .collect();
         self.moves(moves, self.alloc.free_at(0));
         for (k, &b) in order.iter().enumerate() {
@@ -1075,6 +1515,9 @@ impl Gen<'_> {
                     Inst::Const { val, .. } => *val != 0,
                     Inst::Copy { src, .. } => !matches!(self.src(*src), Src::I(_)),
                     Inst::Select { cond, .. } | Inst::Set { cond, .. } => cond.known().is_none(),
+                    Inst::FBin { .. } | Inst::FBinMem { .. } | Inst::FConst { .. } => true,
+                    Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg),
+                    Inst::Conv { op, .. } => *op != ConvOp::ToInt,
                     _ => false,
                 };
                 if !kept {
@@ -1094,6 +1537,7 @@ impl Gen<'_> {
                 self.a.bind(ends[b as usize]);
             }
         }
+        self.emit_far();
     }
 
     fn term(&mut self, t: &Term, number: u32, next: B, bare: bool) {
@@ -1115,13 +1559,7 @@ impl Gen<'_> {
                             self.a.jmp(to);
                         }
                     }
-                    Ok(cc) if t == next => self.a.jcc(cc ^ 1, f),
-                    Ok(cc) => {
-                        self.a.jcc(cc, t);
-                        if f != next {
-                            self.a.jmp(f);
-                        }
-                    }
+                    Ok(test) => self.branch(test, t, f, next),
                 }
             }
             Term::Switch { v, edges, exact } => {
@@ -1148,15 +1586,9 @@ impl Gen<'_> {
                 self.a.mark(Mark::Table { index: v, table });
             }
             Term::Ret(vals) => {
-                let base = self.f.params.len().max(ARG_REGS.len());
-                let moves: Vec<Move> = vals
-                    .iter()
-                    .enumerate()
-                    .map(|(j, v)| {
-                        let to = if j < ARG_REGS.len() { self.incoming(j) } else { self.incoming(base + j - ARG_REGS.len()) };
-                        (to, self.home(*v))
-                    })
-                    .collect();
+                let skip = on_stack(&v_places(self.f, &self.f.params));
+                let places = op_places(self.f, vals);
+                let moves: Vec<Move> = vals.iter().zip(places).map(|(v, p)| (self.incoming(p, skip), self.home(*v))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 if !bare {
                     self.epilogue();
@@ -1164,7 +1596,8 @@ impl Gen<'_> {
                 self.a.put(&[0xC3]);
             }
             Term::Tail { func, args } => {
-                let moves: Vec<Move> = args.iter().zip(ARG_REGS).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                // All of them are in registers (`mopt::tail_calls`).
+                let moves: Vec<Move> = args.iter().zip(op_places(self.f, args)).map(|(a, p)| (self.incoming(p, 0), self.home(*a))).collect();
                 self.moves(moves, self.alloc.free_at(4 * number));
                 if !bare {
                     self.epilogue();
@@ -1178,7 +1611,11 @@ impl Gen<'_> {
             Term::Exit(code) => {
                 let s = self.home(*code);
                 self.load(RDI, s, false);
-                exit(&mut self.a);
+                if self.rt.prints {
+                    self.a.mark(Mark::Call { to: self.rt.io.quit, tail: true });
+                } else {
+                    exit(&mut self.a);
+                }
             }
         }
     }
@@ -1203,41 +1640,37 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
     let rt = Runtime {
-        print_i64: asm.label(),
-        print_bytes: asm.label(),
+        io: Labels::new(&mut asm),
+        prints: uses.prints(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
     };
-    let write_all = asm.label();
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
-    let origin = x86::code_address(uses.memory);
+    let segment = x86rt::segment(&uses, uses.memory);
+    let origin = x86::code_address(segment.is_some());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler);
+    x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134);
     }
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
-    exit(&mut asm);
+    x86rt::emit_quit(&mut asm, &uses, &rt.io);
 
-    asm.bind(write_all);
-    x86::emit_write_all(&mut asm);
-    asm.bind(rt.print_i64);
-    x86::emit_print_i64(&mut asm, write_all);
-    emit_fault_handler(&mut asm, on_fault, end_of_handler);
+    x86rt::emit_runtime(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, rt.fault);
+    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io);
     if uses.memory {
         asm.bind(abort_134);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         exit(&mut asm);
         asm.bind(rt.fault);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
         asm.bytes(&[0x0F, 0x0B]); // ud2
-    }
-    if uses.print_bytes {
-        asm.bind(rt.print_bytes);
-        emit_print_bytes(&mut asm, write_all, rt.fault);
     }
     if uses.grow {
         asm.bind(rt.grow);
@@ -1266,7 +1699,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     }
     // Functions no longer called have no code; nothing refers to them either.
     let code = asm.finish()?;
-    Ok(x86::elf_with_bss(&code, uses.memory.then_some((STATE as u64, 4096))))
+    Ok(x86::elf_with_bss(&code, segment))
 }
 
 /// The edge (0 or 1) that `t` rarely takes: where two values are equal, as in the tests for
@@ -1348,7 +1781,7 @@ fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
 fn function(
     f: &Fun,
     frame: Option<B>,
-    destroys: &mut [u16],
+    destroys: &mut [u32],
     index: usize,
     func_labels: &[Label],
     rt: Runtime,
@@ -1361,7 +1794,7 @@ fn function(
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
-            ARG_REGS.iter().take(args.len().max(rets.len())).fold(destroys[*func as usize], |m, r| m | 1 << r)
+            destroys[*func as usize] | registers(&op_places(f, args)) | registers(&v_places(f, rets))
         }
         _ => CALLER_SAVED,
     };
@@ -1373,29 +1806,28 @@ fn function(
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         match i {
             Inst::Call { args, rets, .. } => {
-                let stack = |n: usize| n.saturating_sub(ARG_REGS.len());
-                out = out.max(stack(args.len()) + stack(rets.len()));
+                out = out.max(on_stack(&op_places(f, args)) + on_stack(&v_places(f, rets)));
                 writes |= destroyed(i);
             }
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             Inst::Div { .. } | Inst::MulHi { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
+            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } => writes |= 1 << FTEMP,
+            Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
         }
     }
     for b in &f.blocks {
         match &b.term {
-            Term::Ret(vals) => ARG_REGS.iter().take(vals.len()).for_each(|r| writes |= 1 << r),
-            Term::Tail { func, args } => {
-                writes |= destroys[*func as usize];
-                ARG_REGS.iter().take(args.len()).for_each(|r| writes |= 1 << r);
-            }
+            Term::Ret(vals) => writes |= registers(&op_places(f, vals)),
+            Term::Tail { func, args } => writes |= destroys[*func as usize] | registers(&op_places(f, args)),
             _ => {}
         }
     }
     // Moves from one stack slot to another borrow registers.
-    if alloc.slots > 0 || out > 0 || f.params.len() > ARG_REGS.len() {
-        writes |= CALLER_SAVED;
+    let stack_params = on_stack(&v_places(f, &f.params)) > 0;
+    if alloc.slots > 0 || out > 0 || stack_params {
+        writes |= CALLER_SAVED_INT;
     }
     let saved: Vec<u8> = CALLEE_SAVED.iter().copied().filter(|r| alloc.used & (1 << r) != 0).collect();
     let slots = out as u64 + u64::from(alloc.slots) + saved.len() as u64;
@@ -1406,12 +1838,12 @@ fn function(
     // The prologue goes to `frame` if nothing before it needs the stack or a callee-saved
     // register.
     let mut bare = vec![false; f.blocks.len()];
-    if let Some(at) = frame.filter(|_| f.params.len() <= ARG_REGS.len()) {
-        let saved_mask = saved.iter().fold(0u16, |m, r| m | 1 << r);
+    if let Some(at) = frame.filter(|_| !stack_params) {
+        let saved_mask = saved.iter().fold(0u32, |m, r| m | 1 << r);
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved_mask & (1 << r) == 0,
             Loc::S(_) => false,
-            Loc::None | Loc::K(_) => true,
+            Loc::None | Loc::K(_) | Loc::F(_) => true,
         };
         let outside: Vec<B> = cfg.rpo.iter().copied().filter(|b| !cfg.dominates(at, *b)).collect();
         // The parameters of the block itself are passed before the prologue runs.
@@ -1425,7 +1857,7 @@ fn function(
                 i.defs(|v| ok &= plain(v));
             });
             block.term.uses(|v| ok &= plain(v));
-            ok &= !matches!(&block.term, Term::Ret(vals) if vals.len() > ARG_REGS.len());
+            ok &= !matches!(&block.term, Term::Ret(vals) if on_stack(&op_places(f, vals)) > 0);
         }
         if ok {
             outside.iter().for_each(|b| bare[*b as usize] = true);
@@ -1449,6 +1881,7 @@ fn function(
         bare,
         scratch: CALLER_SAVED,
         flags: None,
+        far: Vec::new(),
     };
     let skipped: Vec<Option<B>> = f
         .blocks
@@ -1522,7 +1955,7 @@ const NEAR_STACK: i32 = 64 << 10;
 
 /// Has the kernel call `handler` on the first `SIGSEGV`, and `end` when that returns. The
 /// handler needs a stack of its own, as the usual reason is that the stack is full.
-fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
+pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -1552,13 +1985,17 @@ fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
     alu_imm(asm, 0, Rm::R(RSP), 7 * 8); // add rsp, 56
 }
 
-/// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: says so if the stack is
-/// full. Either way the access is then tried again, and the signal, no longer handled, ends
+/// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
+/// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
 /// the program as it would have at first.
-fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label) {
+pub(crate) fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label, uses: &crate::check::Uses, io: &Labels) {
     asm.bind(handler);
-    mov_r_rm(asm, RAX, based(RSI, 16)); // si_addr
-    enc(asm, true, false, &[SUB], RAX, based(RDX, 160)); // the interrupted rsp
+    // The interrupted registers come back from the ucontext_t, so any may be used here.
+    mov_r_rm(asm, RBX, Rm::R(RSI));
+    mov_r_rm(asm, RBP, Rm::R(RDX));
+    x86rt::emit_call_flush(asm, uses, io);
+    mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
+    enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RAX), 2 * NEAR_STACK);
     asm.jcc(CC_A, end);
@@ -1570,7 +2007,7 @@ fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label) {
 }
 
 /// `write(2, message, its length)`
-fn emit_complain(asm: &mut Asm, message: &[u8]) {
+pub(crate) fn emit_complain(asm: &mut Asm, message: &[u8]) {
     let (text, after) = (asm.label(), asm.label());
     mov_r_imm(asm, RDI, 2, false);
     asm.address(RSI, text);
@@ -1642,24 +2079,6 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
         enc(asm, true, false, &[0xC7], 0, place);
         asm.bytes(&v.to_le_bytes());
     }
-}
-
-/// `print_bytes(rdi = addr, rsi = len)`: checks the range against the size and writes it.
-fn emit_print_bytes(asm: &mut Asm, write_all: Label, fault: Label) {
-    let empty = asm.label();
-    mov_r_rm(asm, RAX, SIZE);
-    enc(asm, true, false, &[CMP], RSI, Rm::R(RAX));
-    asm.jcc(CC_A, fault); // len > size (unsigned: negative too)
-    enc(asm, true, false, &[SUB], RAX, Rm::R(RSI));
-    enc(asm, true, false, &[CMP], RDI, Rm::R(RAX));
-    asm.jcc(CC_A, fault); // addr > size - len (unsigned)
-    enc(asm, true, false, &[0x85], RSI, Rm::R(RSI));
-    asm.jcc(CC_E, empty);
-    mov_r_rm(asm, RDX, Rm::R(RSI));
-    enc(asm, true, false, &[LEA], RSI, based(RDI, HEAP));
-    asm.jmp(write_all);
-    asm.bind(empty);
-    asm.bytes(&[0xC3]);
 }
 
 /// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.

@@ -1,0 +1,69 @@
+// Copies the lines of the standard input to a file or, with `-`, to the standard output,
+// each after its number, through a reader and a writer. The first argument is the longest
+// line allowed. Then it reads the file again, all at once, and prints how long it is.
+
+import "std/fs.vow";
+import "std/env.vow";
+
+proc l.copy(from: io.Handle, to: io.Handle, most: i64) -> io.Value {
+  loop (r: io.Reader = io.reader(from), w: io.Writer = io.writer(to), n: i64 = 0) -> io.Value {
+    match io.read_line_max(r, most) {
+      end(r) => {
+        let read = io.close_reader(r);
+        match io.finish(w) { error(code) => break(io.Value.error(code)), ok => match read { ok => break(io.Value.ok(n)), error(code) => break(io.Value.error(code)) } }
+      },
+      error(r, code) => { io.close_reader(r); io.finish(w); break(io.Value.error(code)) },
+      line(r, s) => {
+        let head = Str.push(Str.from_i64(n + 1), 32, refl(Bool, true), refl(Bool, true));
+        let w = io.put(w, head);
+        Str.drop(head);
+        continue(r, io.put_line(w, s), n + 1)
+      },
+    }
+  }
+}
+
+proc l.report(what: Str, r: io.Value) -> i64 {
+  match r {
+    ok(n) => { std.print_line(std.push_i64(what, n)); 0 },
+    error(code) => { Str.drop(what); let m = io.message(code); io.eprint_line(m); code }
+  }
+}
+
+proc l.run(ref path: Str, most: i64) -> i64 {
+  let dash = "-";
+  let plain = text.compare(path, dash) == 0;
+  Str.drop(dash);
+  match io.stdin() {
+    error(code) => l.report("", io.Value.error(code)),
+    ok(from) => match (if plain { io.stdout() } else { fs.create(path) }) {
+      error(code) => { io.close(from); l.report("", io.Value.error(code)) },
+      ok(to) => {
+        let status = l.report("lines ", l.copy(from, to, most));
+        if status == 0 {
+          if plain { 0 } else {
+            match fs.read(path) {
+              error(code) => l.report("", io.Value.error(code)),
+              ok(s) => { let n = Str.len(s); Str.drop(s); l.report("bytes ", io.Value.ok(n)) },
+            }
+          }
+        } else { status }
+      },
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(args) => {
+      let most = text.nth(args, 0, "");
+      let path = text.nth(args, 1, "-");
+      text.drop_list(args);
+      let status = l.run(path, option.or(i64, text.parse_i64(most), 9223372036854775807));
+      Str.drop(most);
+      Str.drop(path);
+      status
+    }
+  }
+}

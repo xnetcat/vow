@@ -26,21 +26,10 @@ pub(crate) fn pi(mult: Mult, name: &str, dom: TermRef, cod: TermRef) -> TermRef 
     mk(Term::Pi { mult, name: name.into(), dom, cod, span: Span::NONE })
 }
 
-/// The multiplicity a parameter has in a function type. `ref` describes how a declaration
-/// treats its argument, not the type: a function type never carries it, and a borrowed
-/// parameter appears as the linear binder it is in every other respect.
-pub(crate) fn pi_mult(m: Mult) -> Mult {
-    if m == Mult::Ref {
-        Mult::Linear
-    } else {
-        m
-    }
-}
-
 /// `(p1: T1) -> .. -> (pn: Tn) -> cod`. With `all_ghost`, every binder is ghost.
 pub(crate) fn pis(params: &[Param], all_ghost: bool, cod: TermRef) -> TermRef {
     params.iter().rev().fold(cod, |acc, p| {
-        let mult = if all_ghost { Mult::Ghost } else { pi_mult(p.mult) };
+        let mult = if all_ghost { Mult::Ghost } else { p.mult };
         mk(Term::Pi { mult, name: p.name.clone(), dom: p.ty.clone(), cod: acc, span: Span::NONE })
     })
 }
@@ -77,7 +66,8 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Loop { vars, ret, body, .. } => {
             for (i, v) in vars.iter().enumerate() {
                 walk(&v.ty, bump(k, i), f);
@@ -92,6 +82,7 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
             }
         }
         Term::Break { value, .. } => walk(value, k, f),
+        Term::Field { scrut, .. } => walk(scrut, k, f),
         Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
             walk(dom, k, f);
             walk(body, bump(k, 1), f);
@@ -132,6 +123,53 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
             for a in arms {
                 walk(&a.body, bump(k, arm_binds(a, eq_name.is_some())), f);
             }
+        }
+    }
+}
+
+/// Calls `f` on the terms directly inside `t`.
+fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
+    match t {
+        Term::Var { .. }
+        | Term::Global { .. }
+        | Term::Type { .. }
+        | Term::Int { .. }
+        | Term::Hole { .. }
+        | Term::Own { .. }
+        | Term::Str { .. }
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
+        Term::Loop { vars, ret, body, .. } => {
+            for v in vars {
+                f(&v.ty);
+                f(&v.init);
+            }
+            f(ret);
+            f(body);
+        }
+        Term::Continue { args, .. } => args.iter().for_each(|a| f(a)),
+        Term::Break { value: x, .. } | Term::Field { scrut: x, .. } => f(x),
+        Term::Pi { dom: a, cod: b, .. }
+        | Term::Lam { dom: a, body: b, .. }
+        | Term::App { fun: a, arg: b, .. }
+        | Term::Refl { ty: a, val: b, .. } => {
+            f(a);
+            f(b);
+        }
+        Term::Let { ty, val, body, .. } => {
+            ty.iter().for_each(|t| f(t));
+            f(val);
+            f(body);
+        }
+        Term::Eq { ty, lhs, rhs, .. } => [ty, lhs, rhs].into_iter().for_each(|x| f(x)),
+        Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
+            [ty, lhs, rhs, motive, proof, base].into_iter().for_each(|x| f(x));
+        }
+        Term::Match { scrut, scrut_ty, motive, arms, .. } => {
+            f(scrut);
+            scrut_ty.iter().for_each(|t| f(t));
+            motive.iter().for_each(|m| f(&m.body));
+            arms.iter().for_each(|a| f(&a.body));
         }
     }
 }
@@ -184,12 +222,18 @@ pub(crate) fn collect_globals(t: &Term, out: &mut BTreeSet<Name>) {
 /// Rebuilds `t`, replacing every free variable `Var(k + j)` (where `k` binders have been
 /// crossed) by `Var(k + f(j))`.
 pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
-    let go = |x: &TermRef| map_free(x, k, f);
-    let under = |x: &TermRef, n: usize| map_free(x, bump(k, n), f);
+    map_vars(t, k, &|j, k, span| mk(Term::Var { idx: k.saturating_add(f(j)), span }))
+}
+
+/// Rebuilds `t`, replacing every free variable `Var(k + j)` (where `k` binders have been
+/// crossed) by `f(j, k, its span)`, a term in scope of those `k` binders too.
+pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRef) -> TermRef {
+    let go = |x: &TermRef| map_vars(x, k, f);
+    let under = |x: &TermRef, n: usize| map_vars(x, bump(k, n), f);
     match &**t {
         Term::Var { idx, span } => {
             if *idx >= k {
-                mk(Term::Var { idx: k.saturating_add(f(*idx - k)), span: *span })
+                f(*idx - k, k, *span)
             } else {
                 t.clone()
             }
@@ -200,7 +244,8 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => t.clone(),
+        | Term::Auto { .. }
+        | Term::Float { .. } => t.clone(),
         Term::Loop { vars, ret, body, span } => mk(Term::Loop {
             vars: vars
                 .iter()
@@ -213,6 +258,9 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
         }),
         Term::Continue { args, span } => mk(Term::Continue { args: args.iter().map(go).collect(), span: *span }),
         Term::Break { value, span } => mk(Term::Break { value: go(value), span: *span }),
+        Term::Field { scrut, field, span } => {
+            mk(Term::Field { scrut: go(scrut), field: field.clone(), span: *span })
+        }
         Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
             mult: *mult,
             name: name.clone(),
@@ -249,7 +297,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
             base: go(base),
             span: *span,
         }),
-        Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => mk(Term::Match {
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => mk(Term::Match {
             scrut: go(scrut),
             scrut_ty: scrut_ty.as_ref().map(go),
             eq_name: eq_name.clone(),
@@ -260,9 +308,25 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
                 .iter()
                 .map(|a| Arm { body: under(&a.body, arm_binds(a, eq_name.is_some())), ..a.clone() })
                 .collect(),
+            borrow: *borrow,
             span: *span,
         }),
     }
+}
+
+/// The number of nodes of `t` written out as a tree, or a number above `limit` when there
+/// are more than that.
+pub(crate) fn tree_size(t: &Term, limit: u64) -> u64 {
+    let mut n = 0;
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        n += 1;
+        if n > limit {
+            break;
+        }
+        for_children(t, &mut |c| todo.push(c));
+    }
+    n
 }
 
 /// Moves `t` under `n` new binders.

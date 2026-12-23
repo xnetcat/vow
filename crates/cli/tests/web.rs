@@ -197,6 +197,69 @@ assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e
 }
 
 #[test]
+fn floats_are_numbers() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("floats");
+    let src = dir.join("floats.vow");
+    std::fs::write(
+        &src,
+        r#"
+extern proc host.scale(x: f64, n: i64) -> f64 = "host" "scale";
+export fn half(x: f64) -> f64 { x /. 2.0 }
+export proc scaled(x: f64, n: i64) -> f64 { host.scale(x, n) +. 0.5 }
+export fn above(x: f64, y: f64) -> Bool { x >. y }
+export fn whole(x: f64) -> i64 { f64.to_i64(x) }
+export fn nan() -> f64 { f64.from_bits(-1) }
+proc main() -> i64 { 0 }
+"#,
+    )
+    .unwrap();
+    let wasm = build_wasm(&src, &dir, "floats");
+    node(
+        &dir,
+        "floats",
+        &format!(
+            r##"
+const seen = [];
+const load = (scale, sigs) => loadVow(readFileSync({wasm:?}), {{ imports: {{ "host.scale": scale }}, exports: sigs }});
+const scale = {{ params: ["f64", "i64"], result: "f64", fn: (x, n) => {{ seen.push([x, n]); return x * n; }} }};
+const app = await load(scale, {{
+  half: {{ params: ["f64"], result: "f64" }},
+  scaled: {{ params: ["f64", "i64"], result: "f64" }},
+  above: {{ params: ["f64", "f64"], result: "bool" }},
+  whole: {{ params: ["f64"], result: "i64" }},
+  nan: {{ params: [], result: "f64" }},
+}});
+assert.equal(app.exports.half(5), 2.5);
+assert.ok(Object.is(app.exports.half(-0), -0));
+assert.equal(app.exports.half(Infinity), Infinity);
+assert.ok(Number.isNaN(app.exports.half(NaN)) && Number.isNaN(app.exports.nan()));
+assert.equal(app.exports.scaled(0.25, 6), 2);
+assert.deepEqual(seen, [[0.25, 6]]);
+assert.equal(app.exports.above(1.5, 1), true);
+assert.equal(app.exports.above(NaN, 1), false);
+assert.equal(app.exports.whole(-7.9), -7);
+assert.equal(app.exports.whole(NaN), 0);
+// Only numbers are floats.
+for (const bad of [1n, "1", undefined, null, {{}}]) assert.throws(() => app.exports.half(bad), TypeError);
+// The wrong kind in a declaration is an error, never a rounded value.
+const wrong = await load(scale, {{ half: {{ params: ["i64"], result: "f64" }}, whole: {{ params: ["f64"], result: "f64" }}, nan: {{ params: [], result: "i64" }} }});
+assert.throws(() => wrong.exports.half(4), TypeError);
+assert.throws(() => wrong.exports.whole(4), TypeError);
+assert.throws(() => wrong.exports.nan(), TypeError);
+for (const params of [["i64", "i64"], ["big", "i64"], ["bool", "i64"], ["f64", "f64"]]) {{
+  const app = await load({{ ...scale, params }}, {{ scaled: {{ params: ["f64", "i64"], result: "f64" }} }});
+  assert.throws(() => app.exports.scaled(1, 1), TypeError);
+}}
+"##
+        ),
+    );
+}
+
+#[test]
 fn load_time_failures() {
     if !node_available() {
         eprintln!("skipping: node is not installed");
@@ -293,4 +356,86 @@ await rejects({{ ...ab, ...rest, "my.host.log": {{ result: "i64", fn: () => 1n }
 "##
         ),
     );
+}
+
+/// The outside world as the loader gives it: in Node, and where there is no Node, as in a
+/// browser. The operations are called directly, on a memory of this test.
+#[test]
+fn the_loader_implements_the_outside_world() {
+    if !node_available() {
+        eprintln!("skipped: no node");
+        return;
+    }
+    let dir = work_dir("world");
+    let loader = root().join("web/vow.js");
+    let script = format!(
+        r#"
+import {{ systemCalls }} from {loader:?};
+import assert from "node:assert/strict";
+const memory = new ArrayBuffer(65536);
+const bytes = new Uint8Array(memory);
+const put = (at, s) => {{ bytes.set(new TextEncoder().encode(s + "\0"), at); return BigInt(at); }};
+const text = (at, n) => new TextDecoder().decode(bytes.slice(at, at + Number(n)));
+const world = (options) => {{
+  const written = [];
+  const sys = systemCalls({{ memory: () => memory, output: (stream, b) => written.push([stream, new TextDecoder().decode(b)]), ...options }});
+  return {{ written, sys: (n, ...a) => sys(BigInt(n), ...[...a, 0, 0, 0, 0, 0, 0].slice(0, 6).map(BigInt)) }};
+}};
+const real = globalThis.process;
+for (const browser of [false, true]) {{
+  if (browser) globalThis.process = undefined;
+  const {{ sys, written }} = world({{ stdin: "input", args: ["a", "ü"], env: {{ A: "b", C: "" }} }});
+  if (browser) globalThis.process = real;
+  // Streams.
+  assert.equal(sys(0, 0, 100, 3), 3n);
+  assert.equal(sys(0, 0, 103, 50), 2n);
+  assert.equal(sys(0, 0, 105, 50), 0n);
+  assert.equal(text(100, 5), "input");
+  assert.equal(sys(1, 1, put(200, "out"), 3), 3n);
+  assert.equal(sys(1, 2, 200, 2), 2n);
+  assert.deepEqual(written, [[1, "out"], [2, "ou"]]);
+  // Handles: a copy lives on when the first is closed, and none is used after it.
+  const copy = sys(72, 1, 1030, 3);
+  assert.equal(copy, 3n);
+  assert.equal(sys(3, 1), 0n);
+  assert.equal(sys(3, 1), -9n);
+  assert.equal(sys(1, 1, 200, 1), -9n);
+  assert.equal(sys(1, copy, 200, 1), 1n);
+  assert.equal(sys(3, copy), 0n);
+  for (const h of [-1, 99, 2n ** 40n]) assert.equal(sys(0, h, 0, 1), -9n);
+  // Arguments and environment.
+  const list = (name) => {{
+    const h = sys(2, put(300, name), 0, 0);
+    assert.ok(h >= 3n);
+    const n = sys(0, h, 400, 1000);
+    assert.equal(sys(3, h), 0n);
+    return text(400, n);
+  }};
+  assert.equal(list("/proc/self/cmdline"), "vow-program\0a\0ü\0");
+  assert.equal(list("/proc/self/environ"), "A=b\0C=\0");
+  // Clocks and random bytes.
+  assert.equal(sys(228, 0, 500), 0n);
+  assert.ok(Math.abs(Number(new DataView(memory).getBigInt64(500, true)) - Date.now() / 1000) < 100);
+  assert.equal(sys(228, 7, 500), -22n);
+  bytes.fill(0, 600, 701);
+  assert.equal(sys(318, 600, 100), 100n);
+  assert.ok(bytes.slice(600, 700).some((b) => b !== 0) && bytes[700] === 0);
+  // Files are for Node only, and sockets for neither.
+  const files = [[2, put(700, "/nothing/here"), 0, 0], [4, 700, 800], [83, 700, 511], [87, 700], [82, 700, 700]];
+  for (const f of files) assert.equal(sys(...f), browser ? -38n : -2n, f);
+  for (const n of [41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 60, 9, 1000]) assert.equal(sys(n), -38n, n);
+  // An address outside of the memory is no error of the world: the module is broken.
+  for (const a of [[0, 0, 65536, 1], [0, 0, -1, 1], [0, 0, 0, 65537], [1, 2, 65530, 10], [228, 0, 65530], [318, 65530, 10]]) {{
+    assert.throws(() => sys(...a), RangeError, a);
+  }}
+  bytes.fill(1);
+  assert.throws(() => sys(2, 100, 0, 0), RangeError);
+}}
+"#
+    );
+    let path = dir.join("world.mjs");
+    std::fs::write(&path, script).unwrap();
+    let res = run_cmd(Command::new("node").arg(&path), Duration::from_secs(60));
+    assert!(res.status == Some(0), "{}{}", res.stdout, res.stderr);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

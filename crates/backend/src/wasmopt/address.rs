@@ -349,7 +349,7 @@ impl<'a> Addresses<'a> {
         let y = self.fold(b, turn, root, left, outside, param, make)?;
         let by = match root(b) {
             Op::I(n) => Some(n),
-            Op::V(_) => None,
+            Op::V(_) | Op::F(_) => None,
         };
         make(op, x, y, by)
     }

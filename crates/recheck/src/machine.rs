@@ -146,7 +146,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(0),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(0),
             _ => {}
         }
         let key = Rc::as_ptr(t);
@@ -220,6 +221,7 @@ impl<'g> Machine<'g> {
                 }
             }
             Term::Break { value, .. } => sub(value, 0)?,
+            Term::Field { scrut, .. } => sub(scrut, 0)?,
             _ => {}
         }
         self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
@@ -256,7 +258,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(t.clone()),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(t.clone()),
             Term::Pi { mult, name, dom, cod, span } => {
                 Term::Pi { mult: *mult, name: name.clone(), dom: f(dom, 0)?, cod: f(cod, 1)?, span: *span }
             }
@@ -283,7 +286,7 @@ impl<'g> Machine<'g> {
                 base: f(base, 0)?,
                 span: *span,
             },
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
                 let mut out_arms = Vec::with_capacity(arms.len());
                 for a in arms {
                     let k = arm_binders(a, eq_name.is_some());
@@ -298,6 +301,7 @@ impl<'g> Machine<'g> {
                         None => None,
                     },
                     arms: out_arms,
+                    borrow: *borrow,
                     span: *span,
                 }
             }
@@ -314,6 +318,7 @@ impl<'g> Machine<'g> {
                 Term::Continue { args: args.iter().map(|a| f(a, 0)).collect::<R<_>>()?, span: *span }
             }
             Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
+            Term::Field { scrut, field, span } => Term::Field { scrut: f(scrut, 0)?, field: field.clone(), span: *span },
         };
         Ok(Rc::new(out))
     }
@@ -334,7 +339,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => false,
+            | Term::Auto { .. }
+            | Term::Float { .. } => false,
             Term::Pi { dom, cod, .. } => f(dom, 0)? || f(cod, 1)?,
             Term::Lam { dom, body, .. } => f(dom, 0)? || f(body, 1)?,
             Term::App { fun, arg, .. } => f(fun, 0)? || f(arg, 0)?,
@@ -388,10 +394,12 @@ impl<'g> Machine<'g> {
                 false
             }
             Term::Break { value, .. } => f(value, 0)?,
+            Term::Field { scrut, .. } => f(scrut, 0)?,
         })
     }
 
-    /// Syntactic equality up to names and spans (alpha-equivalence on de Bruijn terms).
+    /// Syntactic equality up to names, spans and the ownership marks that `conv` ignores as
+    /// well (alpha-equivalence on de Bruijn terms).
     pub fn syn_eq(&self, a: &TermRef, b: &TermRef) -> R<bool> {
         if Rc::ptr_eq(a, b) {
             return Ok(true);
@@ -410,19 +418,20 @@ impl<'g> Machine<'g> {
             (Term::Type { level: x, .. }, Term::Type { level: y, .. }) => x == y,
             (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Hole { .. }, Term::Hole { .. }) => false,
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                m1 == m2 && e(d1, d2)? && e(c1, c2)?
+                same_kind(*m1, *m2) && e(d1, d2)? && e(c1, c2)?
             }
             (Term::Lam { mult: m1, dom: d1, body: b1, .. }, Term::Lam { mult: m2, dom: d2, body: b2, .. }) => {
-                m1 == m2 && e(d1, d2)? && e(b1, b2)?
+                same_kind(*m1, *m2) && e(d1, d2)? && e(b1, b2)?
             }
             (Term::App { fun: f1, arg: a1, .. }, Term::App { fun: f2, arg: a2, .. }) => e(f1, f2)? && e(a1, a2)?,
             (
                 Term::Let { mult: m1, ty: t1, val: v1, body: b1, .. },
                 Term::Let { mult: m2, ty: t2, val: v2, body: b2, .. },
-            ) => m1 == m2 && oe(t1, t2)? && e(v1, v2)? && e(b1, b2)?,
+            ) => same_kind(*m1, *m2) && oe(t1, t2)? && e(v1, v2)? && e(b1, b2)?,
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
                 e(t1, t2)? && e(l1, l2)? && e(r1, r2)?
             }
@@ -448,7 +457,7 @@ impl<'g> Machine<'g> {
                     _ => return Ok(false),
                 }
                 for (x, y) in a1.iter().zip(a2) {
-                    if x.ctor != y.ctor || x.binders.len() != y.binders.len() || x.mults != y.mults || !e(&x.body, &y.body)? {
+                    if x.ctor != y.ctor || x.binders.len() != y.binders.len() || !e(&x.body, &y.body)? {
                         return Ok(false);
                     }
                 }
@@ -477,6 +486,7 @@ impl<'g> Machine<'g> {
                 true
             }
             (Term::Break { value: x, .. }, Term::Break { value: y, .. }) => e(x, y)?,
+            (Term::Field { scrut: x, field: f, .. }, Term::Field { scrut: y, field: g, .. }) => f == g && e(x, y)?,
             _ => false,
         })
     }
@@ -682,8 +692,9 @@ impl<'g> Machine<'g> {
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Int { value: i, .. }, Term::Int { value: j, .. }) => i == j,
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost)
+                same_kind(*m1, *m2)
                     && self.conv(ctx, d1, d2)?
                     && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
             }
@@ -773,7 +784,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(t),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(t),
             Term::App { fun, arg, span } => Term::App { fun: self.nf(ctx, fun)?, arg: self.nf(ctx, arg)?, span: *span },
             Term::Pi { mult, name, dom, cod, span } => Term::Pi {
                 mult: *mult,
@@ -802,7 +814,7 @@ impl<'g> Machine<'g> {
                 base: self.nf(ctx, base)?,
                 span: *span,
             },
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
                 let mut out = Vec::new();
                 for a in arms {
                     let k = arm_binders(a, eq_name.is_some()) as usize;
@@ -819,6 +831,7 @@ impl<'g> Machine<'g> {
                         None => None,
                     },
                     arms: out,
+                    borrow: *borrow,
                     span: *span,
                 }
             }
@@ -829,7 +842,20 @@ impl<'g> Machine<'g> {
     }
 }
 
+/// Whether two binders with equal types differ at most in a mark that follows from the type:
+/// a binder that is neither ghost nor borrowed is `Linear` exactly when its type is linear.
+fn same_kind(a: Mult, b: Mult) -> bool {
+    let class = |m: Mult| if m == Mult::Linear { Mult::Many } else { m };
+    class(a) == class(b)
+}
+
 /// Number of variables an arm's body binds.
 pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
     u32::try_from(a.binders.len() + usize::from(has_eq)).unwrap_or(u32::MAX)
+}
+
+/// Whether two float literals are the same value: every NaN is, and otherwise the bits
+/// decide, so `0.0` and `-0.0` differ.
+fn same_float(x: u64, y: u64) -> bool {
+    x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
 }

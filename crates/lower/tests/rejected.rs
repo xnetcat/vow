@@ -122,14 +122,6 @@ extern proc good(ref s: Str) -> Bool = "m" "good";
 }
 
 #[test]
-fn polymorphism_over_linear_types() {
-    rejects(
-        "fn id_len(ghost T: Own, x: i64) -> i64 { x }\nproc main() -> i64 { id_len(Str, 3) }",
-        E_LINEAR_POLY,
-    );
-}
-
-#[test]
 fn recursive_data_that_is_not_linear() {
     rejects(
         "type Nat { z, s(n: Nat) }\nfn one() -> Nat { Nat.s(Nat.z) }\nproc main() -> i64 { match one() { z => 0, s(n) => 1 } }",
@@ -143,7 +135,7 @@ fn every_code_is_listed_once() {
     for (code, _) in ALL {
         assert!(seen.insert(*code), "{code} listed twice");
     }
-    for c in [E_EXTERN_SIG, E_EXPORT_SIG, E_LINEAR_POLY] {
+    for c in [E_EXTERN_SIG, E_EXPORT_SIG] {
         assert!(seen.contains(c));
     }
 }
