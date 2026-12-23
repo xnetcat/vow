@@ -141,7 +141,8 @@ pub mod limits {
     /// function bodies over 7,654,321 bytes.
     pub const MAX_WASM_FUNCTION_BYTES: u64 = 7_000_000;
     /// The most bytes of code a whole program may need on either target (in Wasm,
-    /// import and export names included).
+    /// import and export names included), its data included; and the end of the data in
+    /// the memory at most.
     pub const MAX_PROGRAM_BYTES: u64 = 256 << 20;
     /// The deepest nesting of expressions, where the body of a `Let` does not count as
     /// nested (so long `let` chains are fine). Keeps every recursive pass within the stack.

@@ -4,7 +4,7 @@
 //! so that comparing it with them tests the layout too. Self tail calls are run by a loop
 //! in [`Interp::call`] rather than by recursion, matching the emitters' guarantee.
 //!
-//! The linear memory is a byte vector that starts as `INITIAL_MEMORY` zero bytes, and
+//! The linear memory is a byte vector that starts as the program's data says, 0 elsewhere, and
 //! every access is bounds-checked: the IR promises in-bounds accesses, so a violation is
 //! reported as a runtime error. `MemGrow` grows it byte-exactly up to a configurable
 //! maximum, beyond which the program ends as `Abort(134)`. Output from `PrintI64` and
@@ -16,7 +16,7 @@
 
 use crate::{check, float, on_big_stack, BackendError, World};
 use std::rc::Rc;
-use vow_ir::{Expr, Extent, Func, FuncId, ImportId, PrimOp, Program, SysArg, SysOp, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -105,6 +105,15 @@ struct State<'h> {
     aborted: Option<i64>,
 }
 
+/// The memory of a valid program at its start.
+fn initial_memory(program: &Program) -> Vec<u8> {
+    let mut memory = vec![0; program.initial_memory() as usize];
+    for (at, bytes) in &program.data {
+        memory[*at as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+    memory
+}
+
 impl<'p, 'h> Interpreter<'p, 'h> {
     /// Validates `program` (target independently) and creates an instance with fresh
     /// memory, unlimited fuel and the default maximum memory.
@@ -115,7 +124,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             state: State {
                 fuel: u64::MAX,
                 max_memory: DEFAULT_MAX_MEMORY,
-                memory: vec![0; INITIAL_MEMORY as usize],
+                memory: initial_memory(program),
                 output: Vec::new(),
                 host: None,
                 world: World::new(),

@@ -1,0 +1,10 @@
+// expect: E2506
+// error: 8:16: a `ref` argument must be a variable, a field, an element or a string literal
+// The result of a call as a `ref` argument: `Str.len`, `Str.concat`'s second argument and
+// `io.print_str` only borrow, and nothing would free the new string afterwards. (A string
+// literal is allowed there: it is static data that nobody owns.) Fix:
+// `let s = Str.concat("hello", "\n"); io.print_str(s); Str.drop(s);`.
+proc main() -> i64 {
+  io.print_str(Str.concat("hello", "\n"));
+  0
+}

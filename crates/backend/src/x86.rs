@@ -40,7 +40,7 @@
 //! of address space with `mmap(PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)`:
 //! 1 TiB, or if the kernel refuses (for example under `RLIMIT_AS`), the largest power of
 //! two that it grants, halved once more so that the stack keeps room to grow. Reserving
-//! costs no memory. It then commits the first `INITIAL_MEMORY` bytes with `mprotect(READ |
+//! costs no memory. It then commits the initial memory with `mprotect(READ |
 //! WRITE)`. The memory never moves, and five registers hold its state for the whole run:
 //!
 //! ```text
@@ -80,7 +80,7 @@ use crate::resources::Resources;
 use crate::x86opt::{based, emit_fault_handler, emit_handle_faults, mov_r_rm};
 use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
 pub(crate) const RESERVE: u64 = 1 << 40;
@@ -271,14 +271,19 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         fault: asm.label(),
     };
     let abort_134 = asm.label();
-    let (on_fault, end_of_handler) = (asm.label(), asm.label());
+    let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
 
     if uses.prints() {
         emit_handle_faults(&mut asm, on_fault, end_of_handler);
     }
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
-        emit_memory_setup(&mut asm, abort_134);
+        emit_memory_setup(&mut asm, abort_134, program.initial_memory());
+        // lea rdi, [r15 + at]
+        emit_data(&mut asm, program, data, |asm, at| {
+            asm.bytes(&[0x49, 0x8D, 0xBF]);
+            asm.bytes(&(at as i32).to_le_bytes());
+        });
     }
     // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
     // bytes of padding, call main (P = 0, R = 1), and exit with its result.
@@ -319,6 +324,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
     }
 
+    emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
     Ok(elf_with_bss(&code, x86rt::segment(&uses, false)))
@@ -338,7 +344,8 @@ fn emit_reserve(asm: &mut Asm) {
 }
 
 /// Reserves and commits the initial memory and sets up `rbx` and `r12`-`r15`.
-fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
+fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
+    let initial = (initial as i32).to_le_bytes();
     let (attempt, got, done) = (asm.label(), asm.label(), asm.label());
     asm.bytes(&[0x48, 0xBB]); // mov rbx, RESERVE
     asm.bytes(&RESERVE.to_le_bytes());
@@ -347,8 +354,8 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0x48, 0x3D, 0x00, 0xF0, 0xFF, 0xFF]); // cmp rax, -4096
     asm.jcc(CC_BE, got); // unsigned: not an error code
     asm.bytes(&[0x48, 0xD1, 0xEB]); // shr rbx, 1
-    asm.bytes(&[0x48, 0x81, 0xFB]); // cmp rbx, INITIAL_MEMORY
-    asm.bytes(&(INITIAL_MEMORY as i32).to_le_bytes());
+    asm.bytes(&[0x48, 0x81, 0xFB]); // cmp rbx, initial
+    asm.bytes(&initial);
     asm.jcc(CC_B, abort_134);
     asm.jmp(attempt);
     asm.bind(got);
@@ -357,8 +364,8 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&RESERVE.to_le_bytes());
     asm.bytes(&[0x48, 0x39, 0xCB]); // cmp rbx, rcx
     asm.jcc(CC_E, done);
-    asm.bytes(&[0x48, 0x81, 0xFB]); // cmp rbx, 2 * INITIAL_MEMORY
-    asm.bytes(&(2 * INITIAL_MEMORY as i32).to_le_bytes());
+    asm.bytes(&[0x48, 0x81, 0xFB]); // cmp rbx, 2 * initial
+    asm.bytes(&(2 * i32::from_le_bytes(initial)).to_le_bytes());
     asm.jcc(CC_B, done);
     asm.bytes(&[0x48, 0x89, 0xC7]); // mov rdi, rax
     asm.bytes(&[0x48, 0x89, 0xDE]); // mov rsi, rbx
@@ -371,18 +378,41 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label) {
     asm.bind(done);
     asm.bytes(&[0x49, 0x89, 0xC7]); // mov r15, rax
     asm.bytes(&[0x4C, 0x89, 0xFF]); // mov rdi, r15
-    asm.bytes(&[0xBE]); // mov esi, INITIAL_MEMORY
-    asm.bytes(&(INITIAL_MEMORY as i32).to_le_bytes());
+    asm.bytes(&[0xBE]); // mov esi, initial
+    asm.bytes(&initial);
     asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3 (PROT_READ | PROT_WRITE)
     asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
     asm.bytes(&[0x0F, 0x05]); // syscall
     asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
     asm.jcc(CC_NE, abort_134);
-    asm.bytes(&[0x41, 0xBC]); // mov r12d, INITIAL_MEMORY
-    asm.bytes(&(INITIAL_MEMORY as i32).to_le_bytes());
-    asm.bytes(&[0x41, 0xBE]); // mov r14d, INITIAL_MEMORY
-    asm.bytes(&(INITIAL_MEMORY as i32).to_le_bytes());
+    asm.bytes(&[0x41, 0xBC]); // mov r12d, initial
+    asm.bytes(&initial);
+    asm.bytes(&[0x41, 0xBE]); // mov r14d, initial
+    asm.bytes(&initial);
     asm.bytes(&[0x4D, 0x8D, 0x6E, 0xF9]); // lea r13, [r14 - 7]
+}
+
+/// Copies the program's data, which [`emit_data_bytes`] puts at `data`, into the memory;
+/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rcx`, `rsi` and `rdi`.
+pub(crate) fn emit_data(asm: &mut Asm, program: &Program, data: Label, to: impl Fn(&mut Asm, i64)) {
+    if program.data.is_empty() {
+        return;
+    }
+    asm.address(6, data); // rsi
+    for (at, bytes) in &program.data {
+        to(asm, *at);
+        asm.bytes(&[0xB9]); // mov ecx, length
+        asm.bytes(&(bytes.len() as u32).to_le_bytes());
+        asm.bytes(&[0xF3, 0xA4]); // rep movsb
+    }
+}
+
+/// The program's data, one piece after another, after all code.
+pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, data: Label) {
+    if !program.data.is_empty() {
+        asm.bind(data);
+        program.data.iter().for_each(|(_, bytes)| asm.bytes(bytes));
+    }
 }
 
 /// `print_i64(rdi)`: gives the decimal value of `rdi` and `\n` to `out(rsi = bytes, rdx = how

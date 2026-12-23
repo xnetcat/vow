@@ -292,11 +292,11 @@ impl Lowerer<'_> {
         }
         let mut pos = Vec::new();
         let mut funcs = Vec::new();
-        for (a, (_, rep)) in args.iter().zip(&f.ty.params) {
+        for (a, (mult, rep)) in args.iter().zip(&f.ty.params) {
             pos.push(match rep {
                 ParamRep::Ghost => ArgPos::Ghost,
                 ParamRep::Erased => ArgPos::Erased,
-                ParamRep::Value(t) => ArgPos::Passed(Some(*t)),
+                ParamRep::Value(t) => ArgPos::of(*mult, Some(*t)),
                 ParamRep::Func(ty) => {
                     let v = self.func_value(cx, a, ty)?;
                     funcs.push(v.clone());

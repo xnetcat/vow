@@ -286,6 +286,7 @@ impl Gen {
         for k in 0..n {
             let a = match ps.get(k).copied().unwrap_or(M) {
                 Mult::Ghost => self.ghost(),
+                Mult::Ref if self.r.pct(15) => self.text(),
                 Mult::Ref => {
                     let b = if self.noisy() { self.levels(|_| true) } else { self.lendable() };
                     if b.is_empty() || self.noisy() {
@@ -311,6 +312,34 @@ impl Gen {
             self.ctx[l].avail = true;
         }
         apps(head, args)
+    }
+
+    /// What ends in string literals only.
+    fn text(&mut self) -> TermRef {
+        self.budget -= 1;
+        if self.budget <= 0 || self.r.pct(50) {
+            return rc(Term::Str { bytes: Rc::from(&b"s"[..]), span: sp() });
+        }
+        let val = self.value();
+        if self.r.pct(50) {
+            let mult = self.mult(&[M, L]);
+            self.push(mult);
+            let body = self.text();
+            self.ctx.pop();
+            return rc(Term::Let { mult, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp() });
+        }
+        let saved = self.ctx.clone();
+        let arms = (0..1 + self.r.below(3)).map(|a| {
+            self.ctx = saved.clone();
+            let mults: Vec<Mult> = (0..self.r.below(2)).map(|_| self.mult(&[M, L, G])).collect();
+            mults.iter().for_each(|m| self.push(*m));
+            let body = if self.noisy() { self.value() } else { self.text() };
+            self.ctx.truncate(saved.len());
+            let binders = mults.iter().map(|_| Rc::from("y")).collect();
+            Arm { ctor: Rc::from(format!("c{a}")), binders, mults, body, span: sp() }
+        });
+        let arms = arms.collect();
+        rc(Term::Match { scrut: val, scrut_ty: None, eq_name: None, motive: None, arms, borrow: false, span: sp() })
     }
 
     fn let_(&mut self, tail: bool) -> TermRef {
@@ -762,7 +791,7 @@ impl Reference<'_> {
                                 p
                             }
                             None => {
-                                self.bad = true;
+                                self.bad |= !literals_only(a);
                                 self.walk(a, &plain)
                             }
                         },
@@ -989,6 +1018,15 @@ fn lambda_params(t: &Term) -> Vec<Mult> {
     let mut out = vec![*mult];
     out.extend(lambda_params(body));
     out
+}
+
+/// Whether every way through `t` ends in a string literal.
+fn literals_only(t: &Term) -> bool {
+    match t {
+        Term::Let { body, .. } => literals_only(body),
+        Term::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| literals_only(&a.body)),
+        t => matches!(t, Term::Str { .. }),
+    }
 }
 
 /// `Some(accepted)`, or `None` when the term has too many paths to enumerate.

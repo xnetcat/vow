@@ -46,7 +46,8 @@
 //! # Memory
 //!
 //! A program has one linear memory of bytes, addressed by `I64` offsets from zero. It
-//! starts as `INITIAL_MEMORY` zero bytes. `MemSize` gives its current size. `MemGrow(n)`
+//! starts as [`Program::initial_memory`] bytes, which are 0 except where `Program::data` says
+//! otherwise. `MemSize` gives its current size. `MemGrow(n)`
 //! with `n > 0` extends it by exactly `n` zero bytes and yields the previous size, which
 //! is the address of the first new byte; `MemGrow(0)` yields the size and changes
 //! nothing; if `n < 0` or the memory cannot grow, the program ends as `Abort(134)` does. `Load64` and `Store64` read and write eight bytes, little endian;
@@ -129,10 +130,22 @@ pub struct Program {
     pub imports: Vec<Import>,
     /// Functions the host may call, besides `main`. Names are distinct and not `main`.
     pub exports: Vec<Export>,
+    /// What the memory holds at the start where it is not 0: bytes at an address, in
+    /// ascending order and without overlap.
+    pub data: Vec<(i64, Vec<u8>)>,
 }
 
-/// The size in bytes of the linear memory when a program starts.
+/// The size in bytes of the linear memory when a program starts, unless its data needs more.
 pub const INITIAL_MEMORY: i64 = 65536;
+
+impl Program {
+    /// The size in bytes of the linear memory when the program starts: a multiple of
+    /// `INITIAL_MEMORY`, and the least one that holds the data.
+    pub fn initial_memory(&self) -> i64 {
+        let end = self.data.last().map_or(0, |(at, bytes)| at + bytes.len() as i64);
+        INITIAL_MEMORY * ((end.max(1) - 1) / INITIAL_MEMORY + 1)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ImportId(pub u32);

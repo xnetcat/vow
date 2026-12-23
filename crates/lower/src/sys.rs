@@ -208,7 +208,13 @@ impl Lowerer<'_> {
         let args: Vec<(&TermRef, ArgPos)> = args
             .iter()
             .zip(&e.params)
-            .map(|(a, p)| (*a, if p.mult == Mult::Ghost { ArgPos::Ghost } else { ArgPos::Passed(Some(Ty::I64)) }))
+            .map(|(a, p)| {
+                (*a, match p.mult {
+                    Mult::Ghost => ArgPos::Ghost,
+                    Mult::Ref => ArgPos::Borrowed(Some(Ty::I64)),
+                    Mult::Many | Mult::Linear => ArgPos::Passed(Some(Ty::I64)),
+                })
+            })
             .collect();
         self.with_args(cx, &args, true, |l, cx, v| {
             let give = match b.how {

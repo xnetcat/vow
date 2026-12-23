@@ -11,7 +11,7 @@ use vow_backend::{Exit, Interpreter, Options, Target};
 use vow_core::Diag;
 use vow_ir::Program;
 use vow_kernel::Env;
-use vow_lower::runtime::{LIVE_BLOCKS, LIVE_BYTES};
+use vow_lower::runtime::{HEAP_TOP, LIVE_BLOCKS, LIVE_BYTES};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
 pub fn repo() -> PathBuf {
@@ -84,13 +84,19 @@ pub struct Outcome {
     pub exit: Exit,
 }
 
-/// Runs `main` in the reference interpreter. Returns the outcome and the live block and
-/// byte counters at the end.
+/// The live block and byte counters at the start: the static strings.
+pub fn start(p: &Program) -> (i64, i64) {
+    let slots = p.data.iter().find(|(at, _)| *at == HEAP_TOP).map(|(_, slots)| slots);
+    slots.map_or((0, 0), |s| (word(s, LIVE_BLOCKS - HEAP_TOP), word(s, LIVE_BYTES - HEAP_TOP)))
+}
+
+/// Runs `main` in the reference interpreter. Returns the outcome and how much more the live
+/// block and byte counters say at the end than at the start.
 pub fn interp_counted(p: &Program) -> (Outcome, i64, i64, usize) {
     let mut it = Interpreter::new(p).expect("valid program");
     let exit = it.run_main().expect("interpreter run");
     let mem = it.memory();
-    let (blocks, bytes) = (word(mem, LIVE_BLOCKS), word(mem, LIVE_BYTES));
+    let (blocks, bytes) = (word(mem, LIVE_BLOCKS) - start(p).0, word(mem, LIVE_BYTES) - start(p).1);
     (Outcome { output: it.output().to_vec(), exit }, blocks, bytes, mem.len())
 }
 
@@ -149,6 +155,7 @@ pub struct WasmSession {
     pub output: Vec<u8>,
     /// One result per call made (`Abort(code)` stops the session).
     pub exits: Vec<Exit>,
+    /// Blocks and bytes allocated and not freed.
     pub live_blocks: i64,
     pub live_bytes: i64,
     pub memory_size: i64,
@@ -266,8 +273,8 @@ pub fn wasm_session(p: &Program, calls: &[Call]) -> WasmSession {
     WasmSession {
         output: unhex(json_field(&json, "out")),
         exits,
-        live_blocks: json_field(&json, "blocks").parse().unwrap(),
-        live_bytes: json_field(&json, "bytes").parse().unwrap(),
+        live_blocks: json_field(&json, "blocks").parse::<i64>().unwrap() - start(p).0,
+        live_bytes: json_field(&json, "bytes").parse::<i64>().unwrap() - start(p).1,
         memory_size: json_field(&json, "size").parse().unwrap(),
         imports: json_field(&json, "imports").to_string(),
         exports: json_field(&json, "exports").to_string(),

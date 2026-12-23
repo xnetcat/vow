@@ -950,7 +950,7 @@ mod tests {
                 CtorDef { name: "Some".into(), fields: vec![Ty::I64, Ty::Bool] },
             ],
         }];
-        Program { types, funcs, main: FuncId(main), imports: vec![], exports: vec![] }
+        Program { types, funcs, main: FuncId(main), imports: vec![], exports: vec![], data: vec![] }
     }
     fn layout(p: &Program) -> Layout {
         Layout::new(&p.types).unwrap()

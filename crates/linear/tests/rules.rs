@@ -133,10 +133,23 @@ fn ref_parameter_borrowed_many_times() {
     ok(&[("r", R)], call("two_refs", vec![v("r"), v("r")]));
 }
 
+/// A literal is static data, and so is what ends in literals only; anything else there would
+/// have no owner, and what is evaluated on the way obeys the usual rules.
+#[test]
+fn a_string_literal_as_a_ref_argument() {
+    ok(&[], call("peek", vec![N::Str]));
+    ok(&[("a", L)], let_(M, "_", call("sink", vec![v("a")]), call("two_refs", vec![N::Str, N::Str])));
+    let choose = |t: N, e: N| ite(v("c"), t, e);
+    ok(&[("c", M)], call("peek", vec![choose(N::Str, choose(let_(M, "x", N::Int, N::Str), N::Str))]));
+    errs(&[("c", M)], call("peek", vec![choose(N::Str, new_arr())]), &[(E_REF_NOT_VAR, "")]);
+    errs(&[("c", M), ("a", R)], call("peek", vec![choose(N::Str, v("a"))]), &[(E_REF_NOT_VAR, ""), (E_BORROW_CONSUMED, "a")]);
+    let one = call("peek", vec![choose(let_(M, "_", call("sink", vec![v("a")]), N::Str), N::Str)]);
+    errs(&[("c", M), ("a", L)], one, &[(E_ARMS_DISAGREE, "a")]);
+}
+
 #[test]
 fn ref_argument_must_be_a_variable() {
     errs(&[], call("peek", vec![new_arr()]), &[(E_REF_NOT_VAR, "")]);
-    errs(&[], call("peek", vec![N::Str]), &[(E_REF_NOT_VAR, "")]);
     errs(&[("a", L)], let_(M, "_", call("peek", vec![set(v("a"))]), N::Int), &[(E_REF_NOT_VAR, "")]);
 }
 

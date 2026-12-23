@@ -634,7 +634,7 @@ impl Gen {
             });
         }
         let main = FuncId(funcs.len() as u32 - 1);
-        Program { types: g.types, funcs, main, imports: vec![], exports: vec![] }
+        Program { types: g.types, funcs, main, imports: vec![], exports: vec![], data: vec![] }
     }
 }
 

@@ -179,8 +179,9 @@ fn lower_here(env: &Env, with_exports: bool, test: Option<TestEntry>) -> Result<
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
+    let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
-    let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports };
+    let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports, data };
     let main_span = l.main_span;
     match vow_backend::validate(&program) {
         Ok(()) => Ok(program),
@@ -331,6 +332,8 @@ enum ArgPos {
     Erased,
     /// A value of this representation, passed on (as `Unit` when it is erased).
     Passed(Rt),
+    /// As `Passed`, but borrowed (`ref`): a string literal is static data here.
+    Borrowed(Rt),
     /// A value of this type, passed on as a pointer to a new block holding it.
     Boxed(TypeId),
     /// This function, of which only the captures are passed on.
@@ -343,6 +346,7 @@ impl ArgPos {
         match (mult, rt) {
             (Mult::Ghost, _) => ArgPos::Ghost,
             (_, None) => ArgPos::Erased,
+            (Mult::Ref, Some(_)) => ArgPos::Borrowed(rt),
             (_, Some(_)) => ArgPos::Passed(rt),
         }
     }
@@ -1372,6 +1376,12 @@ impl<'e> Lowerer<'e> {
     /// type (`want` is `None`) becomes `Unit`, or, when it may have an effect, an expression
     /// of type `Unit` that performs it.
     fn lower(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+        self.lower_as(cx, t, want, false)
+    }
+
+    /// `lower`; when the value is only `lent` (it is a `ref` argument), the string literals
+    /// that it may be are static data.
+    fn lower_as(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         if want.is_none() && !self.has_effect(cx, t) {
             return Ok(Expr::Unit);
         }
@@ -1387,10 +1397,11 @@ impl<'e> Lowerer<'e> {
                 }
             }
             Term::Int { value, .. } => Ok(Expr::Int(*value)),
+            Term::Str { bytes, .. } if lent => Ok(self.fns.static_str(bytes)),
             Term::Str { bytes, .. } => Ok(self.lower_str(cx, bytes)),
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
-            Term::Let { .. } => self.lower_let(cx, t, want),
-            Term::Match { .. } => self.lower_match(cx, t, want),
+            Term::Let { .. } => self.lower_let(cx, t, want, lent),
+            Term::Match { .. } => self.lower_match(cx, t, want, lent),
             Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want),
             Term::Loop { .. } => self.lower_loop(cx, t, want),
             Term::Continue { args, .. } => {
@@ -1457,7 +1468,7 @@ impl<'e> Lowerer<'e> {
         self.fns.str_literal(bytes, s, |e, then| cx.seq(e, then))
     }
 
-    fn lower_let(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_let(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let Term::Let { mult, name, ty, val, body, span } = &**t else { return Err(internal(t.span(), "not a let")) };
         let span = cx.span_or(*span);
         let ty = ty.clone().ok_or_else(|| internal(span, "let without an elaborated type"))?;
@@ -1465,7 +1476,7 @@ impl<'e> Lowerer<'e> {
         let def = if opaque { Def::Abstract } else { Def::Defined(val.clone()) };
         if *mult == Mult::Ghost {
             cx.entries.push(Entry::new(name, &ty, def, Slot::Erased));
-            let r = self.lower(cx, body, want);
+            let r = self.lower_as(cx, body, want, lent);
             cx.entries.pop();
             return r;
         }
@@ -1476,7 +1487,7 @@ impl<'e> Lowerer<'e> {
             let v = self.func_value(cx, val, &fty)?;
             let def = if fty.effects { Def::Abstract } else { def };
             cx.entries.push(Entry::new(name, &ty, def, Slot::Func(v)));
-            let r = self.lower(cx, body, want);
+            let r = self.lower_as(cx, body, want, lent);
             cx.entries.pop();
             return r;
         }
@@ -1484,7 +1495,7 @@ impl<'e> Lowerer<'e> {
         let lin = *mult == Mult::Linear;
         if rt.is_none() && !self.has_effect(cx, val) {
             cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
-            let r = self.lower(cx, body, want);
+            let r = self.lower_as(cx, body, want, lent);
             cx.entries.pop();
             return r;
         }
@@ -1492,7 +1503,7 @@ impl<'e> Lowerer<'e> {
         let local = cx.fresh(ir(rt));
         let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
         cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, slot) });
-        let r = self.lower(cx, body, want);
+        let r = self.lower_as(cx, body, want, lent);
         cx.entries.pop();
         Ok(Expr::Let { local, val: Box::new(v), body: Box::new(r?) })
     }
@@ -1633,6 +1644,7 @@ impl<'e> Lowerer<'e> {
                     }
                 }
                 ArgPos::Passed(rt) => vals.push((self.lower(cx, a, *rt)?, ir(*rt), true)),
+                ArgPos::Borrowed(rt) => vals.push((self.lower_as(cx, a, *rt, true)?, ir(*rt), true)),
                 ArgPos::Boxed(tid) => {
                     let v = self.lower(cx, a, Some(Ty::Data(*tid)))?;
                     let b = self.fns.box_fn(&self.types, *tid);
@@ -1704,7 +1716,12 @@ impl<'e> Lowerer<'e> {
             .enumerate()
             .map(|(i, (a, p))| {
                 let rt = if i == elem_at { elem_rt } else { Some(Ty::I64) };
-                (*a, if p.mult == Mult::Ghost { ArgPos::Ghost } else { ArgPos::Passed(rt) })
+                let pos = match p.mult {
+                    Mult::Ghost => ArgPos::Ghost,
+                    Mult::Ref => ArgPos::Borrowed(rt),
+                    Mult::Many | Mult::Linear => ArgPos::Passed(rt),
+                };
+                (*a, pos)
             })
             .collect();
         let runtime = args.iter().filter(|(_, p)| !matches!(p, ArgPos::Ghost)).count();
@@ -1762,7 +1779,12 @@ impl<'e> Lowerer<'e> {
         let runtime: Vec<(&TermRef, ArgPos)> = args
             .iter()
             .zip(&params)
-            .map(|(a, p)| (*a, ArgPos::Passed(Some(if let HostParam::Scalar(t) = p { *t } else { Ty::I64 }))))
+            .map(|(a, p)| {
+                (*a, match p {
+                    HostParam::Scalar(t) => ArgPos::Passed(Some(*t)),
+                    HostParam::RefStr => ArgPos::Borrowed(Some(Ty::I64)),
+                })
+            })
             .collect();
         let ret = self.imports[id.0 as usize].ret;
         if ir(want) != ret {
@@ -1872,7 +1894,7 @@ impl<'e> Lowerer<'e> {
         Ok(Expr::Call { func: id, args: inits })
     }
 
-    fn lower_match(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
+    fn lower_match(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
         let Term::Match { scrut, scrut_ty, eq_name, arms, span, .. } = &**t else {
             return Err(internal(t.span(), "not a match"));
         };
@@ -1894,7 +1916,7 @@ impl<'e> Lowerer<'e> {
                 for c in ["true", "false"] {
                     let arm = find(c)?;
                     let n = self.push_eq(cx, eq_name, &st, scrut, global(if c == "true" { BOOL_TRUE } else { BOOL_FALSE }));
-                    let r = self.lower(cx, &arm.body, want);
+                    let r = self.lower_as(cx, &arm.body, want, lent);
                     cx.entries.truncate(cx.entries.len() - n);
                     branches.push(r?);
                 }
@@ -1906,7 +1928,7 @@ impl<'e> Lowerer<'e> {
                 let arm = find("unit")?;
                 let local = cx.fresh(Ty::Unit);
                 let n = self.push_eq(cx, eq_name, &st, scrut, global(UNIT_UNIT));
-                let r = self.lower(cx, &arm.body, want);
+                let r = self.lower_as(cx, &arm.body, want, lent);
                 cx.entries.truncate(cx.entries.len() - n);
                 Ok(Expr::Let { local, val: Box::new(s), body: Box::new(r?) })
             }
@@ -1949,7 +1971,7 @@ impl<'e> Lowerer<'e> {
                         |acc, j| app(acc, var(nf - 1 - j)),
                     );
                     self.push_eq(cx, eq_name, &shift(&st, nf), &shift(scrut, nf), ctor);
-                    let r = self.lower(cx, &arm.body, want);
+                    let r = self.lower_as(cx, &arm.body, want, lent);
                     cx.entries.truncate(base);
                     let mut body = r?;
                     // A consuming match takes the value out of its block and frees the

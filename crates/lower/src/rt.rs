@@ -10,7 +10,7 @@
 //! | Address | Content |
 //! |---|---|
 //! | 0 | unused: no block or pointer is ever 0 |
-//! | [`HEAP_TOP`] (8) | the end of the bump region; 0 until the first allocation, then at least [`HEAP_START`] |
+//! | [`HEAP_TOP`] (8) | the end of the bump region; 0 until the first allocation when there are no static strings, then at least [`HEAP_START`] |
 //! | [`LIVE_BLOCKS`] (16) | the number of blocks allocated and not freed |
 //! | [`LIVE_BYTES`] (24) | their total size in bytes, headers included |
 //! | [`HIGH_GROUP`] (32) | the address of a group counter above which every counter is 0 |
@@ -40,8 +40,17 @@
 //!
 //! Two invariants hold between operations: **no two adjacent blocks are both free**, and
 //! **the last block before the heap top is in use** (so an empty heap ends at
-//! [`HEAP_START`]). `rt.release` keeps them by merging a block with a free neighbour on
+//! [`HEAP_START`], or after the static strings). `rt.release` keeps them by merging a block with a free neighbour on
 //! either side, and by lowering the top when the result ends there.
+//!
+//! # Static strings
+//!
+//! A string literal that is only borrowed (a `ref` argument) is not built at run time. It is
+//! a block like any other, in use and never freed, that is there when the program starts:
+//! the blocks of all these literals, each different one once, are the first ones after
+//! [`HEAP_START`], and [`HEAP_TOP`], [`LIVE_BLOCKS`] and [`LIVE_BYTES`] start with the values
+//! that account for them ([`FnTable::data`]). So every invariant above holds from the start.
+//! A program without such literals starts with memory that is all zero.
 //!
 //! # Quick lists
 //!
@@ -421,6 +430,9 @@ pub(crate) fn stride(types: &[TypeDef], ty: Ty) -> i64 {
 pub(crate) struct FnTable {
     pub funcs: Vec<Option<Func>>,
     memo: HashMap<String, FuncId>,
+    /// The blocks of the static strings, from [`HEAP_START`] on, and the address of each.
+    statics: Vec<u8>,
+    static_strs: HashMap<Vec<u8>, i64>,
 }
 
 impl FnTable {
@@ -955,6 +967,38 @@ impl FnTable {
         Expr::Let { local: s, val: Box::new(self.alloc_known(size)), body: Box::new(body) }
     }
 
+    /// The address of a static string holding `bytes`: a block that is there when the
+    /// program starts (see [`FnTable::data`]). It is only ever borrowed.
+    pub(crate) fn static_str(&mut self, bytes: &[u8]) -> Expr {
+        if bytes.is_empty() {
+            return int(EMPTY_STR);
+        }
+        if let Some(at) = self.static_strs.get(bytes) {
+            return int(*at);
+        }
+        let block = HEAP_START + self.statics.len() as i64;
+        let size = str_block(bytes.len() as i64);
+        for word in [size, bytes.len() as i64, size - STR_BYTES - 8] {
+            self.statics.extend_from_slice(&word.to_le_bytes());
+        }
+        self.statics.extend_from_slice(bytes);
+        self.statics.resize((block + size - HEAP_START) as usize, 0);
+        self.static_strs.insert(bytes.to_vec(), block + 8);
+        int(block + 8)
+    }
+
+    /// What the memory holds when the program starts: nothing, or the static strings and the
+    /// slots that say so.
+    pub(crate) fn data(&self) -> Vec<(i64, Vec<u8>)> {
+        if self.statics.is_empty() {
+            return Vec::new();
+        }
+        let bytes = self.statics.len() as i64;
+        let slots = [HEAP_START + bytes, self.static_strs.len() as i64, bytes];
+        let slots = slots.iter().flat_map(|w| w.to_le_bytes()).collect();
+        vec![(HEAP_TOP, slots), (HEAP_START, self.statics.clone())]
+    }
+
     /// `rt.str_grow(s, need) -> Str`: a copy of `s` with room for `need` bytes and at least
     /// twice as many as before; frees `s`.
     fn str_grow(&mut self) -> FuncId {
@@ -1441,7 +1485,7 @@ mod tests {
             .map(|(name, func)| Export { name: name.into(), func })
             .to_vec();
         let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
-        Program { types: vec![], funcs, main, imports, exports }
+        Program { types: vec![], funcs, main, imports, exports, data: vec![] }
     }
 
     /// The host's `zeroed(p, words)`.
@@ -1974,7 +2018,7 @@ mod tests {
         let func = t.class_slot();
         let funcs = t.funcs.into_iter().map(|f| f.unwrap()).collect();
         let exports = vec![Export { name: "slot".into(), func }];
-        let p = Program { types: vec![], funcs, main, imports: vec![], exports };
+        let p = Program { types: vec![], funcs, main, imports: vec![], exports, data: vec![] };
         let mut it = Interpreter::new(&p).unwrap();
         let mut check = |size: i64| {
             let slot = CLASS_BASE + 8 * class_of(size);
