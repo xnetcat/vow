@@ -1,25 +1,20 @@
 //! The translation of a problem into linear constraints, and the search for a contradiction.
 //! The steps and why each is sound: the crate documentation.
 
-use crate::eliminate::refute;
-use crate::form::Form;
-use crate::num::{clip, div_ceil, div_floor, inverse, is_infinite, scale_bound, Lin, Poly, INF};
+use crate::linear::{Answer, Deps, Linear, Row, ALWAYS};
+use crate::form::{when, Form};
+use crate::num::{clip, div_ceil, div_floor, inverse, is_infinite, scale_bound, Lin, Map, Poly, Set, INF};
 use crate::{Budget, Expr, Fact, Rel};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+
+mod search;
 
 /// Distinct variables (atoms, products and opaque subterms).
 const MAX_VARS: usize = 192;
 /// Rounds of translation and bound propagation.
 const ROUNDS: usize = 4;
-/// Passes over the constraints in one propagation.
-const PASSES: usize = 12;
-/// Disjunctions split one inside the other; further ones are dropped (a weakening).
-const MAX_SPLITS: usize = 6;
-/// Range checks by elimination (see `Solver::fit`) per attempt.
+/// Range checks by refutation (see `Solver::fit`) per attempt.
 const MAX_FIT_QUERIES: usize = 32;
-/// Pairs one range check by elimination may combine, and all of the last elimination.
-const FIT_WORK: usize = 4_000;
-const CASE_WORK: usize = 40_000;
 /// Products of two sums that are multiplied out into products of their variables.
 const MAX_EXPANDED: usize = 16;
 /// Variables in one product, counted with repetition.
@@ -27,6 +22,9 @@ const MAX_DEGREE: usize = 4;
 /// Constraints that are multiplied with others per variable, and products of two
 /// constraints per product of variables.
 const MAX_FACTORS: usize = 8;
+/// Greater bounds are not multiplied with other constraints: it takes a product of two sides
+/// of a square of that size to leave 64 bits, and the numbers would soon be too large.
+const MAX_FACTOR: i128 = 1 << 40;
 /// Products that do not occur and are made to relate those that do.
 const MAX_RELATED: usize = 6;
 const MAX_PRODUCTS: usize = 24;
@@ -76,6 +74,45 @@ enum Key {
     If(Fact, Lin, Lin),
 }
 
+impl Key {
+    /// Whether it is an operation of forms, which may be equal to others.
+    fn is_operation(&self) -> bool {
+        !matches!(self, Key::Atom(_) | Key::Flag(_) | Key::Wrap(_) | Key::Low(..) | Key::Product(_))
+    }
+
+    /// The key for the same operation of the forms `f` of its operands; `None` for what is not
+    /// an operation of forms, or when `f` gives none.
+    fn with(&self, f: &mut dyn FnMut(&Lin) -> Option<Lin>) -> Option<Key> {
+        let mut sorted = |a: &Lin, b: &Lin| {
+            let (a, b) = (f(a)?, f(b)?);
+            Some(if a <= b { (a, b) } else { (b, a) })
+        };
+        Some(match self {
+            Key::And(a, b) => sorted(a, b).map(|(a, b)| Key::And(a, b))?,
+            Key::Or(a, b) => sorted(a, b).map(|(a, b)| Key::Or(a, b))?,
+            Key::Xor(a, b) => sorted(a, b).map(|(a, b)| Key::Xor(a, b))?,
+            Key::WrapProduct(a, b) => sorted(a, b).map(|(a, b)| Key::WrapProduct(a, b))?,
+            Key::XorMany(ls) => {
+                let mut ls = ls.iter().map(f).collect::<Option<Vec<_>>>()?;
+                ls.sort();
+                Key::XorMany(ls)
+            }
+            Key::WrapLin(l) => Key::WrapLin(f(l)?),
+            Key::Quot(l) => Key::Quot(f(l)?),
+            // One function of dividend and divisor, whatever is known of the divisor.
+            Key::Div(a, b) | Key::DivOpaque(false, a, b) => Key::Div(f(a)?, f(b)?),
+            Key::Rem(a, b) | Key::DivOpaque(true, a, b) => Key::Rem(f(a)?, f(b)?),
+            Key::High(l, c) => Key::High(f(l)?, *c),
+            Key::LowLin(l, c) => Key::LowLin(f(l)?, *c),
+            Key::Sign(l) => Key::Sign(f(l)?),
+            Key::Logical(l, c) => Key::Logical(f(l)?, *c),
+            Key::Shift(op, a, b) => Key::Shift(*op, f(a)?, f(b)?),
+            Key::If(c, a, b) => Key::If(c.clone(), f(a)?, f(b)?),
+            Key::Atom(_) | Key::Flag(_) | Key::Wrap(_) | Key::Low(..) | Key::Product(_) => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shift {
     Left,
@@ -94,41 +131,82 @@ enum Con {
     Any(Vec<Con>),
 }
 
+/// One of `alts` holds, in every case that has made the decisions `deps`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Split {
+    alts: Vec<Con>,
+    deps: Deps,
+}
+
 /// Constraints that all hold: `= 0`, `<= 0`, and disjunctions in order of priority.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct System {
-    eqs: Vec<Lin>,
-    les: Vec<Lin>,
-    splits: Vec<Vec<Con>>,
+    eqs: Vec<Row>,
+    les: Vec<Row>,
+    splits: Vec<Split>,
     /// A contradiction was assumed.
-    absurd: bool,
+    absurd: Option<Deps>,
 }
 
 impl System {
-    fn assume(&mut self, c: Con) {
+    /// Adds `c`, which holds in every case that has made the decisions `deps`.
+    fn assume(&mut self, c: Con, deps: Deps) {
         match c {
             Con::Le(l) => match l.as_const() {
-                Some(k) => self.absurd |= k > 0,
-                None => self.les.push(l),
+                Some(k) if k > 0 => self.absurd = self.absurd.or(Some(deps)),
+                Some(_) => {}
+                None => self.les.push(Row { lin: l, deps }),
             },
             Con::Eq(l) => match l.as_const() {
-                Some(k) => self.absurd |= k != 0,
-                None => self.eqs.push(l),
+                Some(k) if k != 0 => self.absurd = self.absurd.or(Some(deps)),
+                Some(_) => {}
+                None => self.eqs.push(Row { lin: l, deps }),
             },
-            Con::All(cs) => cs.into_iter().for_each(|c| self.assume(c)),
-            Con::Any(mut cs) => match cs.len() {
-                0 => self.absurd = true,
-                1 => self.assume(cs.swap_remove(0)),
-                _ => self.splits.push(cs),
-            },
+            Con::All(cs) => cs.into_iter().for_each(|c| self.assume(c, deps)),
+            Con::Any(alts) => self.split(Split { alts, deps }),
         }
+    }
+
+    /// Adds what `other` says and `seen` does not have yet, all of it without decisions.
+    /// Whether there was something.
+    fn absorb(&mut self, other: System, seen: &mut Set<(bool, Lin)>) -> bool {
+        let before = (self.eqs.len(), self.les.len(), self.splits.len());
+        self.eqs.extend(other.eqs.into_iter().filter(|r| seen.insert((true, r.lin.clone()))));
+        self.les.extend(other.les.into_iter().filter(|r| seen.insert((false, r.lin.clone()))));
+        for s in other.splits {
+            if !self.splits.contains(&s) {
+                self.splits.push(s);
+            }
+        }
+        self.absurd = self.absurd.or(other.absurd);
+        before != (self.eqs.len(), self.les.len(), self.splits.len())
+    }
+
+    fn split(&mut self, mut s: Split) {
+        match s.alts.len() {
+            0 => self.absurd = self.absurd.or(Some(s.deps)),
+            1 => self.assume(s.alts.swap_remove(0), s.deps),
+            _ => self.splits.push(s),
+        }
+    }
+
+    /// `l = 0`, a definition that holds in every case. Left out when its numbers are too large.
+    fn is_zero(&mut self, l: Option<Lin>) {
+        self.eqs.extend(l.map(Row::always));
+    }
+
+    /// The same for `l <= 0`.
+    fn is_at_most_zero(&mut self, l: Option<Lin>) {
+        self.les.extend(l.map(Row::always));
     }
 }
 
 struct Info {
-    /// Bounds, valid for every assignment being refuted.
+    /// Bounds, valid for every assignment being refuted that agrees with these decisions.
     lo: i128,
     hi: i128,
+    lo_deps: Deps,
+    hi_deps: Deps,
     /// The value modulo `2^bits`, as a polynomial over variables.
     res: Poly,
 }
@@ -140,28 +218,28 @@ pub(crate) struct Solver<'b> {
     mask: u64,
     min: i128,
     max: i128,
-    vars: HashMap<Key, usize>,
+    vars: Map<Key, usize>,
     info: Vec<Info>,
     /// The variables of each product.
     products: BTreeMap<usize, Vec<usize>>,
     /// Those that `relate_products` made.
-    related: HashSet<usize>,
+    related: Set<usize>,
     /// The operands of the exclusive ors that are variables.
-    xors: HashMap<usize, Vec<Lin>>,
+    xors: Map<usize, Vec<Lin>>,
     /// A form with the wrapped value of everything that has this residue.
-    known: HashMap<Poly, Lin>,
+    known: Map<Poly, Lin>,
     /// What `fit` answered in this round.
-    fits: HashMap<Lin, Lin>,
+    fits: Map<Lin, Lin>,
     /// Whether a wrapped linear form is tied to its exact value by a quotient.
     link: bool,
     /// Definitions of variables, as constraints, for the current round.
     defs: System,
-    /// The constraints of the previous round, all satisfied by any assignment refuted.
-    prev: Option<(Vec<Lin>, Vec<Lin>)>,
+    /// The constraints of the previous rounds, all satisfied by any assignment refuted.
+    prev: Option<Linear>,
     /// Whether this round left something open that better bounds could settle.
     open: bool,
     fit_queries: usize,
-    /// Steps left to range checks by elimination.
+    /// Steps left to range checks by refutation.
     fit: Budget,
     budget: &'b mut Budget,
 }
@@ -177,13 +255,13 @@ impl<'b> Solver<'b> {
             mask: u64::MAX.checked_shr(64u32.checked_sub(bits)?)?,
             min,
             max,
-            vars: HashMap::new(),
+            vars: Map::default(),
             info: Vec::new(),
             products: BTreeMap::new(),
-            related: HashSet::new(),
-            xors: HashMap::new(),
-            known: HashMap::new(),
-            fits: HashMap::new(),
+            related: Set::default(),
+            xors: Map::default(),
+            known: Map::default(),
+            fits: Map::default(),
             link,
             defs: System::default(),
             prev: None,
@@ -195,140 +273,112 @@ impl<'b> Solver<'b> {
     }
 
     /// Whether no assignment satisfies all of `facts`. `None` when the solver gives up.
+    ///
+    /// Each round writes the terms down with what the rounds before found out about them, and
+    /// adds what it says to what they said: a term that a round reads in a simpler way, because
+    /// a constraint of an earlier one allows it, no longer says that constraint.
     pub fn refute(&mut self, facts: &[Form]) -> Option<bool> {
+        let mut all = System::default();
+        let mut seen: Set<(bool, Lin)> = Set::default();
+        // Whether the last round found bounds that it did not have yet when it multiplied
+        // constraints and asked for their products.
+        let mut better = false;
+        // Whether `self.prev` has every constraint of `all`.
+        let mut current = false;
+        let all_plain = facts.iter().all(is_plain);
         // The plain comparisons first, so that the bounds they give are known when the
         // products and quotients are translated.
-        let mut plain = System::default();
-        for f in facts.iter().filter(|f| is_plain(f)) {
-            if let Some(c) = self.form(f)? {
-                plain.assume(c);
-            }
-        }
-        self.take_defs(&mut plain);
-        if plain.absurd || !self.propagate(&plain.eqs, &plain.les)? {
-            return Some(true);
-        }
-        self.prev = Some((plain.eqs, plain.les));
-        let mut last: Option<System> = None;
-        for _ in 0..ROUNDS {
+        for round in 0..=ROUNDS {
             self.fits.clear();
             self.open = false;
             let mut sys = System::default();
-            for f in facts {
+            for f in facts.iter().filter(|f| round > 0 || is_plain(f)) {
                 if let Some(c) = self.form(f)? {
-                    sys.assume(c);
+                    sys.assume(c, ALWAYS);
                 }
             }
-            self.take_defs(&mut sys);
-            if sys.absurd || !self.propagate(&sys.eqs, &sys.les)? {
+            sys.absorb(std::mem::take(&mut self.defs), &mut Set::default());
+            let new = all.absorb(sys, &mut seen);
+            current &= !new;
+            if self.contradictory(&all)? {
                 return Some(true);
             }
-            let stable = last.as_ref() == Some(&sys);
-            let fresh = self.orient(&sys.eqs)?;
-            let (mut eqs, mut les) = (sys.eqs.clone(), sys.les.clone());
-            self.relate_products(&les)?;
-            self.multiply(&mut eqs, &mut les)?;
-            self.prev = Some((eqs, les));
-            last = Some(sys);
-            if stable || (!self.open && !fresh) {
+            // Whether an equation was read as a rule that residues did not have yet.
+            let fresh = round > 0 && self.orient(&all.eqs)?;
+            if round > 0 && !new && !better && !fresh {
+                break;
+            }
+            let settled = (round > 0 || all_plain) && !self.open && !fresh;
+            if settled && !self.vars.keys().any(Key::is_operation) {
+                break;
+            }
+            let (mut eqs, mut les) = (all.eqs.clone(), all.les.clone());
+            let known = (eqs.len(), les.len());
+            if round > 0 {
+                self.relate_products(&les)?;
+                self.multiply(&mut eqs, &mut les)?;
+            }
+            let before = self.bounds();
+            let products = self.propagate(eqs.get(known.0..)?, les.get(known.1..)?)?;
+            self.add_bounds(&mut eqs, &mut les);
+            let prev = Linear::new(eqs, les, self.budget)?;
+            if products != Answer::Open || self.propagate(&[], &prev.bounds())? != Answer::Open {
+                return Some(true);
+            }
+            better = before != self.bounds();
+            let same = self.congruences(&prev)?;
+            self.prev = Some(prev);
+            current = true;
+            if settled && !same {
                 break;
             }
         }
-        let sys = last?;
-        self.cases(sys, 0)
+        current &= !all.absorb(std::mem::take(&mut self.defs), &mut seen);
+        let linear = self.prev.take().filter(|_| current);
+        Some(matches!(self.search(all, linear)?, Answer::Absurd(_)))
     }
 
-    /// Moves the definitions made while translating to `sys`.
-    fn take_defs(&mut self, sys: &mut System) {
-        let defs = std::mem::take(&mut self.defs);
-        sys.eqs.extend(defs.eqs);
-        sys.les.extend(defs.les);
-        sys.splits.extend(defs.splits);
-        sys.absurd |= defs.absurd;
+    /// Equal operands give equal values: for two variables whose keys are the same operation of
+    /// forms that `known` shows to be equal, adds that they are equal to the definitions.
+    /// Whether there were any that `known` does not say.
+    fn congruences(&mut self, known: &Linear) -> Option<bool> {
+        let mut keys: Vec<(usize, &Key)> = self.vars.iter().map(|(k, v)| (*v, k)).collect();
+        keys.sort_unstable_by_key(|k| k.0);
+        let mut first: Map<Key, usize> = Map::default();
+        let mut found = Vec::new();
+        for (v, key) in keys {
+            let mut same = |l: &Lin| {
+                // Out of steps: the next charge says so.
+                let _ = self.budget.charge(l.terms.len());
+                known.reduced(&Row::always(l.clone())).map(|r| r.lin)
+            };
+            let Some(key) = key.with(&mut same) else { continue };
+            match first.get(&key) {
+                Some(u) => found.extend(Lin::var(*u).add_scaled(&Lin::var(v), -1)),
+                None => {
+                    first.insert(key, v);
+                }
+            }
+        }
+        found.retain(|l| known.reduced(&Row::always(l.clone())).is_none_or(|r| r.lin.as_const() != Some(0)));
+        let any = !found.is_empty();
+        self.defs.eqs.extend(found.into_iter().map(Row::always));
+        Some(any)
     }
 
-    // ---- the search ----
-
-    /// Whether every case of `sys` is contradictory.
-    fn cases(&mut self, mut sys: System, depth: usize) -> Option<bool> {
-        // Drop the alternatives that the bounds exclude. A disjunction left with one adds it.
-        loop {
-            let before = sys.splits.len();
-            for mut alts in std::mem::take(&mut sys.splits) {
-                alts.retain(|c| !self.excluded(c));
-                sys.assume(Con::Any(alts));
-            }
-            if sys.absurd || !self.propagate(&sys.eqs, &sys.les)? {
-                return Some(true);
-            }
-            if sys.splits.len() >= before {
-                break;
-            }
-        }
-        let (mut eqs, mut les) = (sys.eqs.clone(), sys.les.clone());
-        self.multiply(&mut eqs, &mut les)?;
-        les.retain(|c| self.range(c).1 > 0);
-        let extra = self.bound_constraints(eqs.iter().chain(&les));
-        les.extend(extra);
-        match refute(eqs, les, CASE_WORK, self.budget) {
-            Some(true) => return Some(true),
-            None if self.budget.spent() => return None,
-            _ => {}
-        }
-        if sys.splits.is_empty() || depth >= MAX_SPLITS {
-            return Some(false);
-        }
-        let deeper = depth.checked_add(1)?;
-        for c in sys.splits.remove(0) {
-            let bounds: Vec<(i128, i128)> = self.info.iter().map(|i| (i.lo, i.hi)).collect();
-            let mut case = sys.clone();
-            case.assume(c);
-            let refuted = case.absurd || self.cases(case, deeper)?;
-            for (i, (lo, hi)) in self.info.iter_mut().zip(bounds) {
-                (i.lo, i.hi) = (lo, hi);
-            }
-            if !refuted {
-                return Some(false);
-            }
-        }
-        Some(true)
+    fn bounds(&self) -> Vec<(i128, i128)> {
+        self.info.iter().map(|i| (i.lo, i.hi)).collect()
     }
 
-    /// Whether no assignment within the bounds satisfies `c`.
-    fn excluded(&self, c: &Con) -> bool {
-        match c {
-            Con::Le(l) => self.range(l).0 > 0,
-            Con::Eq(l) => {
-                let (lo, hi) = self.range(l);
-                lo > 0 || hi < 0
-            }
-            Con::All(cs) => cs.iter().any(|c| self.excluded(c)),
-            Con::Any(cs) => cs.iter().all(|c| self.excluded(c)),
-        }
-    }
-
-    /// The finite bounds of every variable of `cs`, as constraints.
-    fn bound_constraints<'a>(&self, cs: impl Iterator<Item = &'a Lin>) -> Vec<Lin> {
-        let mut used: Vec<usize> = cs.flat_map(|c| c.terms.iter().map(|t| t.0)).collect();
-        used.sort_unstable();
-        used.dedup();
-        let mut out = Vec::with_capacity(used.len().saturating_mul(2));
-        for v in used {
-            let i = &self.info[v];
-            if !is_infinite(i.lo) {
-                out.push(Lin { terms: vec![(v, -1)], k: i.lo });
-            }
-            if !is_infinite(i.hi) {
-                out.push(Lin { terms: vec![(v, 1)], k: i.hi.saturating_neg() });
-            }
-        }
-        out
+    /// Whether the bounds already show that nothing satisfies `sys`, after tightening them.
+    fn contradictory(&mut self, sys: &System) -> Option<bool> {
+        Some(sys.absurd.is_some() || self.propagate(&sys.eqs, &sys.les)? != Answer::Open)
     }
 
     /// Adds to a system the products of its constraints that say something about products
     /// that occur: for `f >= 0` and `g >= 0` the constraint `f g >= 0`, and for `e = 0` the
     /// equality `e x = 0`, when every product of variables in them is a variable already.
-    fn multiply(&mut self, eqs: &mut Vec<Lin>, les: &mut Vec<Lin>) -> Option<()> {
+    fn multiply(&mut self, eqs: &mut Vec<Row>, les: &mut Vec<Row>) -> Option<()> {
         if self.products.is_empty() {
             return Some(());
         }
@@ -348,14 +398,16 @@ impl<'b> Solver<'b> {
         pairs.sort_unstable();
         pairs.dedup();
         let (n_eqs, n_les) = (eqs.len(), les.len());
-        let mut seen: HashSet<(Lin, Lin)> = HashSet::new();
-        let mut scaled: HashSet<(usize, usize)> = HashSet::new();
+        let mut seen: Set<(Row, Row)> = Set::default();
+        let mut scaled: Set<(usize, usize)> = Set::default();
         for (x, y) in pairs {
             for (v, w) in [(x, y), (y, x)] {
                 for i in 0..n_eqs {
                     self.budget.charge(1)?;
-                    if eqs[i].coef(v) != 0 && eqs[i].terms.len() <= 6 && scaled.insert((i, w)) {
-                        eqs.extend(self.product_of(&eqs[i], &Lin::var(w)));
+                    let e = &eqs[i];
+                    if e.lin.coef(v) != 0 && e.lin.terms.len() <= 6 && scaled.insert((i, w)) {
+                        let product = self.product_of(&e.lin, &Lin::var(w)).map(|lin| Row { lin, deps: e.deps });
+                        eqs.extend(product);
                     }
                 }
             }
@@ -366,12 +418,12 @@ impl<'b> Solver<'b> {
             let mut made = 0usize;
             for (i, j) in order {
                 let (f, g) = (&fs[i], &gs[j]);
-                self.budget.charge(f.terms.len().saturating_mul(g.terms.len()).saturating_add(1))?;
+                self.budget.charge(f.lin.terms.len().saturating_mul(g.lin.terms.len()).saturating_add(1))?;
                 let pair = if f <= g { (f.clone(), g.clone()) } else { (g.clone(), f.clone()) };
                 if made < MAX_PRODUCTS && seen.insert(pair) {
-                    let product = self.product_of(f, g).and_then(|p| p.scale(-1));
+                    let product = self.product_of(&f.lin, &g.lin).and_then(|p| p.scale(-1));
                     made = made.saturating_add(usize::from(product.is_some()));
-                    les.extend(product);
+                    les.extend(product.map(|lin| Row { lin, deps: f.deps | g.deps }));
                 }
             }
         }
@@ -382,7 +434,7 @@ impl<'b> Solver<'b> {
     /// `y >= 0`, makes variables of the products `z y` for constraints that say that `x` is at
     /// most `z` (or at least, when `x y` may be too small): `r w` is below `h w` when `r < h`,
     /// and `h w` may be known to be in range.
-    fn relate_products(&mut self, les: &[Lin]) -> Option<()> {
+    fn relate_products(&mut self, les: &[Row]) -> Option<()> {
         let mut wanted: Vec<(usize, usize)> = Vec::new();
         for (p, vs) in self.products.iter().filter(|(_, vs)| vs.len() == 2) {
             let i = &self.info[*p];
@@ -395,7 +447,7 @@ impl<'b> Solver<'b> {
                     continue;
                 }
                 let (above, below) = (self.info[*p].hi > self.max, self.info[*p].lo < self.min);
-                for c in les.iter().filter(|c| c.terms.len() == 2) {
+                for c in les.iter().map(|r| &r.lin).filter(|c| c.terms.len() == 2) {
                     let (a, z) = match c.terms.as_slice() {
                         [(v, a), (z, b)] if *v == x && (*a > 0) != (*b > 0) => (*a, *z),
                         [(z, b), (v, a)] if *v == x && (*a > 0) != (*b > 0) => (*a, *z),
@@ -422,19 +474,20 @@ impl<'b> Solver<'b> {
 
     /// Forms in `v` that are known to be at least 0, the shortest first: its bounds, when
     /// they say more than that it is a number of the width, and constraints of `les`.
-    fn factors(&mut self, v: usize, les: &[Lin]) -> Option<Vec<Lin>> {
+    fn factors(&mut self, v: usize, les: &[Row]) -> Option<Vec<Row>> {
         let i = &self.info[v];
         let mut out = Vec::new();
-        if i.lo > self.min {
-            out.extend(Lin::var(v).plus(i.lo.checked_neg()?));
+        if i.lo > self.min && i.lo.checked_abs()? <= MAX_FACTOR {
+            out.extend(Lin::var(v).plus(i.lo.checked_neg()?).map(|lin| Row { lin, deps: i.lo_deps }));
         }
-        if i.hi < self.max {
-            out.push(Lin { terms: vec![(v, -1)], k: i.hi });
+        if i.hi < self.max && i.hi.checked_abs()? <= MAX_FACTOR {
+            out.push(Row { lin: Lin { terms: vec![(v, -1)], k: i.hi }, deps: i.hi_deps });
         }
         self.budget.charge(les.len())?;
-        let mut near: Vec<&Lin> = les.iter().filter(|c| c.coef(v) != 0 && (2..=4).contains(&c.terms.len())).collect();
-        near.sort_by_key(|c| c.terms.len());
-        out.extend(near.into_iter().filter_map(|c| c.scale(-1)));
+        let mut near: Vec<&Row> =
+            les.iter().filter(|c| c.lin.coef(v) != 0 && (2..=4).contains(&c.lin.terms.len())).collect();
+        near.sort_by_key(|c| c.lin.terms.len());
+        out.extend(near.into_iter().filter_map(|c| Some(Row { lin: c.lin.scale(-1)?, deps: c.deps })));
         out.truncate(MAX_FACTORS);
         Some(out)
     }
@@ -467,10 +520,10 @@ impl<'b> Solver<'b> {
     /// Reads equations as rules for residues: in `e = 0` a variable with an odd coefficient
     /// that occurs nowhere else in the residue of `e` is replaced by the rest, everywhere.
     /// Whether there was one.
-    fn orient(&mut self, eqs: &[Lin]) -> Option<bool> {
+    fn orient(&mut self, eqs: &[Row]) -> Option<bool> {
         let mut any = false;
         for e in eqs {
-            let Some(p) = self.residue(e) else { continue };
+            let Some(p) = self.residue(&e.lin) else { continue };
             self.budget.charge(p.terms.len())?;
             let rule = p.terms.iter().rev().find_map(|(m, c)| match m.as_slice() {
                 [v] if c & 1 == 1 && p.terms.iter().filter(|(n, _)| n.contains(v)).count() == 1 => Some((*v, *c)),
@@ -638,15 +691,34 @@ impl<'b> Solver<'b> {
                 if a == b {
                     return Some(a);
                 }
-                let ((alo, ahi), (blo, bhi)) = (self.range(&a), self.range(&b));
-                self.unknown(Key::If((**c).clone(), a, b), (alo.min(blo), ahi.max(bhi)))
+                self.choice(c, a, b)
             }
         }
     }
 
-    /// The variable for `key`, whose value lies within the bounds.
+    /// The value of `e`, which is that of `a` when `c` holds and that of `b` otherwise.
+    fn choice(&mut self, c: &Fact, a: Lin, b: Lin) -> Option<Lin> {
+        let ((alo, ahi), (blo, bhi)) = (self.range(&a), self.range(&b));
+        let x = self.unknown(Key::If(c.clone(), a.clone(), b.clone()), (alo.min(blo), ahi.max(bhi)))?;
+        let mut alts = Vec::new();
+        for (value, y) in [(true, &a), (false, &b)] {
+            let known = match when(self.bits, c, value) {
+                Some(f) => self.form(&f)?,
+                None => None,
+            };
+            let same = x.add_scaled(y, -1).map(Con::Eq);
+            alts.push(Con::All(known.into_iter().chain(same).collect()));
+        }
+        self.defs.split(Split { alts, deps: ALWAYS });
+        Some(x)
+    }
+
+    /// The variable for `key`, whose value lies within the bounds, or its value when they leave
+    /// only one.
     fn unknown(&mut self, key: Key, bounds: (i128, i128)) -> Option<Lin> {
-        self.var(key, bounds).map(Lin::var)
+        let v = self.var(key, bounds)?;
+        let i = &self.info[v];
+        Some(if i.lo == i.hi { Lin::constant(i.lo) } else { Lin::var(v) })
     }
 
     fn var(&mut self, key: Key, (lo, hi): (i128, i128)) -> Option<usize> {
@@ -659,7 +731,7 @@ impl<'b> Solver<'b> {
             return None;
         }
         let v = self.info.len();
-        self.info.push(Info { lo: clip(lo), hi: clip(hi), res: Poly::var(v) });
+        self.info.push(Info { lo: clip(lo), hi: clip(hi), lo_deps: ALWAYS, hi_deps: ALWAYS, res: Poly::var(v) });
         self.vars.insert(key, v);
         if self.min <= lo && hi <= self.max {
             self.known.insert(Poly::var(v), Lin::var(v));
@@ -675,7 +747,7 @@ impl<'b> Solver<'b> {
                 self.info[v].res = p;
             }
         }
-        self.defs.eqs.extend(Lin::var(v).add_scaled(l, -1));
+        self.defs.is_zero(Lin::var(v).add_scaled(l, -1));
         Some(Lin::var(v))
     }
 
@@ -698,7 +770,7 @@ impl<'b> Solver<'b> {
     fn learn(&mut self, p: Poly, l: &Lin) {
         if let Some(old) = self.known.get(&p) {
             if old != l {
-                self.defs.eqs.extend(old.add_scaled(l, -1));
+                self.defs.is_zero(old.add_scaled(l, -1));
             }
             return;
         }
@@ -765,23 +837,25 @@ impl<'b> Solver<'b> {
 
     fn fit_new(&mut self, exact: &Lin) -> Option<Lin> {
         let p = self.residue(exact);
-        if let Some(c) = p.as_ref().and_then(Poly::as_const) {
-            return Some(Lin::constant(self.wrap(i128::from(c))?));
-        }
+        let constant = p.as_ref().and_then(Poly::as_const).and_then(|c| self.wrap(i128::from(c)));
         let (lo, hi) = self.range(exact);
         let mut fits = self.min <= lo && hi <= self.max;
         // A form in one variable gains little: propagation already bounds that variable.
         if !fits && (exact.terms.len() > 1 || self.products.contains_key(&exact.terms[0].0)) {
-            fits = self.in_range_by_elimination(exact, lo, hi)?;
-            if fits {
-                // The range itself is now a fact the intervals do not know: record it.
-                self.defs.les.extend(exact.plus(self.max.checked_neg()?)); // exact <= max
-                self.defs.les.extend(exact.scale(-1).and_then(|n| n.plus(self.min))); // exact >= min
-            }
+            fits = self.in_range_by_refutation(exact, lo, hi)?;
         }
         if fits {
             if let Some(p) = p {
                 self.learn(p, exact);
+            }
+            // The number of wraps that an earlier round, which did not know this, gave it.
+            if let Some(q) = self.vars.get(&Key::Quot(exact.clone())) {
+                let i = &mut self.info[*q];
+                (i.lo, i.hi) = (i.lo.max(0), i.hi.min(0));
+            }
+            if let Some(c) = constant {
+                self.defs.is_zero(exact.plus(c.checked_neg()?));
+                return Some(Lin::constant(c));
             }
             return Some(exact.clone());
         }
@@ -797,15 +871,15 @@ impl<'b> Solver<'b> {
             let q_hi = div_floor(hi.checked_sub(self.min)?, m)?;
             let q = self.var(Key::Quot(exact.clone()), (q_lo, q_hi))?;
             let def = value.add_scaled(exact, -1).and_then(|d| d.add_scaled(&Lin::var(q), m));
-            self.defs.eqs.extend(def);
+            self.defs.is_zero(def);
         }
         Some(value)
     }
 
-    /// Whether elimination shows that `l`, whose range by intervals is `lo..=hi`, stays
-    /// within the width: it refutes `l >= max + 1` (if `hi > max`) and `l <= min - 1`
+    /// Whether the constraints show that `l`, whose range by intervals is `lo..=hi`, stays
+    /// within the width: they refute `l >= max + 1` (if `hi > max`) and `l <= min - 1`
     /// (if `lo < min`). See `implied`.
-    fn in_range_by_elimination(&mut self, l: &Lin, lo: i128, hi: i128) -> Option<bool> {
+    fn in_range_by_refutation(&mut self, l: &Lin, lo: i128, hi: i128) -> Option<bool> {
         let mut queries = Vec::new();
         if hi > self.max {
             // max + 1 - l <= 0
@@ -821,7 +895,7 @@ impl<'b> Solver<'b> {
         }
     }
 
-    /// Whether elimination refutes each of the constraints `qs` (`q <= 0`) together with
+    /// Whether each of the constraints `qs` (`q <= 0`) is refuted together with
     /// the previous round's constraints and the current bounds, all of which hold under
     /// any assignment being refuted: then that assignment satisfies `q >= 1` for each.
     /// `Some(false)` when it does not, or gives up within its own work limits (`None`
@@ -838,24 +912,29 @@ impl<'b> Solver<'b> {
         if self.fit_queries >= MAX_FIT_QUERIES || self.fit.spent() {
             return false;
         }
-        let Some((eqs, all)) = self.prev.take() else {
+        let Some(mut prev) = self.prev.take() else {
             return false;
         };
         self.fit_queries = self.fit_queries.saturating_add(1);
-        let les: Vec<Lin> = all.iter().filter(|c| self.range(c).1 > 0).cloned().collect();
         // Giving up on a query is not giving up on the proof.
         let implied = qs.iter().all(|q| {
-            let mut les = les.clone();
-            les.push(q.clone());
-            les.extend(self.bound_constraints(eqs.iter().chain(&les)));
-            refute(eqs.clone(), les, FIT_WORK, &mut self.fit) == Some(true)
+            let mark = prev.mark();
+            let _ = prev.add(Row::always(q.clone()), &mut self.fit);
+            let answer = prev.solve(&mut self.fit);
+            prev.undo(&mark);
+            let refuted = matches!(answer, Some(Answer::Absurd(_)));
+            if refuted {
+                // The bounds do not know it, and the terms may not say it again: q >= 1.
+                self.defs.is_at_most_zero(q.scale(-1).and_then(|n| n.plus(1)));
+            }
+            refuted
         });
-        self.prev = Some((eqs, all));
+        self.prev = Some(prev);
         implied
     }
 
     /// Whether the value of `a` is shown to be at least `k`: by its bounds, or, for a form
-    /// in two or more variables, by elimination refuting `a <= k - 1`.
+    /// in two or more variables, by refuting `a <= k - 1`.
     fn at_least(&mut self, a: &Lin, k: i128) -> Option<bool> {
         let (lo, hi) = self.range(a);
         if lo >= k || hi < k || a.terms.len() < 2 {
@@ -1006,7 +1085,7 @@ impl<'b> Solver<'b> {
         };
         // a - b q - r = 0
         let def = whole.and_then(|w| a.add_scaled(&w, -1)).and_then(|d| d.add_scaled(&rv, -1));
-        self.defs.eqs.extend(def);
+        self.defs.is_zero(def);
         if self.info[r].res == Poly::var(r) {
             // a - b q, modulo 2^bits.
             let p = self.residue(&b).and_then(|p| p.mul(&self.info[q].res, self.mask));
@@ -1040,13 +1119,13 @@ impl<'b> Solver<'b> {
             out
         };
         match sign {
-            Some(positive) => self.defs.les.extend(case(positive)),
+            Some(positive) => case(positive).into_iter().for_each(|l| self.defs.is_at_most_zero(Some(l))),
             None => {
                 let (mut above, mut below) = (case(true), case(false));
                 above.extend(a.scale(-1)); // a >= 0
                 below.extend(a.plus(1)); // a <= -1
                 let all = |cs: Vec<Lin>| Con::All(cs.into_iter().map(Con::Le).collect());
-                self.defs.splits.push(vec![all(above), all(below)]);
+                self.defs.split(Split { alts: vec![all(above), all(below)], deps: ALWAYS });
             }
         }
         Some(if rem { rv } else { qv })
@@ -1097,7 +1176,7 @@ impl<'b> Solver<'b> {
             let bounds = if keep { (0, self.range(&a).1) } else { (self.min, self.max) };
             let r = self.unknown(Key::Shift(op, a.clone(), k), bounds)?;
             if keep {
-                self.defs.les.extend(r.add_scaled(&a, -1)); // r <= a
+                self.defs.is_at_most_zero(r.add_scaled(&a, -1)); // r <= a
             }
             return Some(r);
         };
@@ -1125,8 +1204,8 @@ impl<'b> Solver<'b> {
                 // 0 ..= max for exactly one t of 0 and 1.
                 let t = self.var(Key::Sign(a.clone()), (0, 1))?;
                 if let Some(shifted) = a.add_scaled(&Lin::var(t), self.min.checked_neg()?) {
-                    self.defs.les.extend(shifted.scale(-1));
-                    self.defs.les.extend(shifted.plus(self.max.checked_neg()?));
+                    self.defs.is_at_most_zero(shifted.scale(-1));
+                    self.defs.is_at_most_zero(shifted.plus(self.max.checked_neg()?));
                 }
                 let value = high.add_scaled(&Lin::var(t), top)?;
                 self.named(Key::Logical(a, c), &value, (0, top.checked_sub(1)?))
@@ -1167,7 +1246,7 @@ impl<'b> Solver<'b> {
         let (lo, hi) = self.range(a);
         let q = self.unknown(Key::High(a.clone(), c), (div_floor(lo, d)?, div_floor(hi, d)?))?;
         // a - 2^c q - low = 0
-        self.defs.eqs.extend(a.add_scaled(low, -1).and_then(|w| w.add_scaled(&q, d.checked_neg()?)));
+        self.defs.is_zero(a.add_scaled(low, -1).and_then(|w| w.add_scaled(&q, d.checked_neg()?)));
         Some(q)
     }
 
@@ -1258,7 +1337,7 @@ impl<'b> Solver<'b> {
         let r = self.unknown(Key::And(a.clone(), b.clone()), bounds)?;
         for (x, positive) in [(&a, pos_a), (&b, pos_b)] {
             if positive {
-                self.defs.les.extend(r.add_scaled(x, -1)); // r <= x
+                self.defs.is_at_most_zero(r.add_scaled(x, -1)); // r <= x
             }
         }
         Some(r)
@@ -1298,7 +1377,7 @@ impl<'b> Solver<'b> {
         let positive = self.at_least(b, 0)?;
         let r = self.named(Key::And(Lin::constant(m), b.clone()), &sum, (0, m))?;
         if positive {
-            self.defs.les.extend(r.add_scaled(b, -1));
+            self.defs.is_at_most_zero(r.add_scaled(b, -1));
         }
         Some(Some(r))
     }
@@ -1383,97 +1462,6 @@ impl<'b> Solver<'b> {
             self.xors.insert(v, parts);
         }
         Some(r)
-    }
-
-    // ---- bounds ----
-
-    /// Tightens the bounds with consequences of `eqs = 0` and `les <= 0`; `false` when that
-    /// is contradictory.
-    fn propagate(&mut self, eqs: &[Lin], les: &[Lin]) -> Option<bool> {
-        if self.info.iter().any(|i| i.lo > i.hi) {
-            return Some(false);
-        }
-        for _ in 0..PASSES {
-            let mut changed = false;
-            for (c, eq) in eqs.iter().map(|c| (c, true)).chain(les.iter().map(|c| (c, false))) {
-                self.budget.charge(c.terms.len())?;
-                for sign in if eq { &[1i128, -1][..] } else { &[1i128][..] } {
-                    match self.tighten(c, *sign) {
-                        Some(c) => changed |= c,
-                        None => return Some(false),
-                    }
-                }
-            }
-            for (p, vs) in &self.products {
-                let (lo, hi) = self.product_bounds(vs);
-                let i = &mut self.info[*p];
-                if lo > i.lo || hi < i.hi {
-                    (i.lo, i.hi, changed) = (i.lo.max(lo), i.hi.min(hi), true);
-                    if i.lo > i.hi {
-                        return Some(false);
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        Some(true)
-    }
-
-    /// Tightens the bounds of the variables of `sign * c <= 0`; `None` when it cannot hold.
-    fn tighten(&mut self, c: &Lin, sign: i128) -> Option<bool> {
-        let mut changed = false;
-        // The least value of the finite terms, and the term without one, if only one.
-        let mut low = c.k.checked_mul(sign).map_or(INF.saturating_neg(), clip);
-        if is_infinite(low) {
-            return Some(false);
-        }
-        let mut unbounded: Option<usize> = None;
-        for &(v, a) in &c.terms {
-            let a = a.saturating_mul(sign);
-            let i = &self.info[v];
-            let least = scale_bound(a, if a > 0 { i.lo } else { i.hi });
-            if is_infinite(least) {
-                if unbounded.is_some() {
-                    return Some(false);
-                }
-                unbounded = Some(v);
-            } else {
-                low = clip(low.saturating_add(least));
-                if is_infinite(low) {
-                    return Some(false);
-                }
-            }
-        }
-        if unbounded.is_none() && low > 0 {
-            return None;
-        }
-        for &(v, a) in &c.terms {
-            if unbounded.is_some_and(|u| u != v) {
-                continue;
-            }
-            let a = a.saturating_mul(sign);
-            let i = &mut self.info[v];
-            // `a v <= -(the least value of the other terms)`.
-            let least = if unbounded.is_some() { 0 } else { scale_bound(a, if a > 0 { i.lo } else { i.hi }) };
-            let rhs = least.saturating_sub(low);
-            if a > 0 {
-                let hi = div_floor(rhs, a).map_or(INF, clip);
-                if hi < i.hi {
-                    (i.hi, changed) = (hi, true);
-                }
-            } else {
-                let lo = div_ceil(rhs, a).map_or(INF.saturating_neg(), clip);
-                if lo > i.lo {
-                    (i.lo, changed) = (lo, true);
-                }
-            }
-            if i.lo > i.hi {
-                return None;
-            }
-        }
-        Some(changed)
     }
 }
 

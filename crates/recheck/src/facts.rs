@@ -20,9 +20,12 @@
 //! when `h` occurs in none of their atoms. When it does, the match itself is the atom.
 //!
 //! Normal forms can be large, so a first attempt is made with facts in which only the
-//! arithmetic is in the open (`light`). They are equal to the normal forms by definition,
-//! so a proof from them is a proof; but two atoms that are equal may be written differently
-//! there, so when it fails the normal forms decide.
+//! arithmetic is in the open (`light`), and a second one with facts that are computed but for
+//! the calls that come to a stop at a `match` (`Machine::nf_short`): the kernel has such a form
+//! too, and what it proves with it may be out of reach when the calls are written out. All
+//! forms are equal to the normal form by definition, so a proof from them is a proof; but two
+//! atoms that are equal may be written differently in one that is not normal, so when both
+//! fail the normal forms decide. No two forms are mixed in one attempt.
 
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::*;
@@ -32,6 +35,17 @@ use crate::env::{apps, mk, spine};
 use crate::machine::{Ctx, Machine, R};
 
 type BinOp = fn(Box<Expr>, Box<Expr>) -> Expr;
+
+/// How a fact is written before it is translated.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Written {
+    /// As it stands, with only the arithmetic in the open.
+    Light,
+    /// Computed, but for calls that nothing decides (`Machine::nf_short`).
+    Short,
+    /// In normal form.
+    Normal,
+}
 
 /// The atoms seen so far, by normal form: numbers, and truth values.
 #[derive(Default)]
@@ -134,11 +148,6 @@ impl Atoms {
         Ok(Some(unknown(u32::try_from(seen.len() - 1).unwrap_or(u32::MAX))))
     }
 
-    /// The solver term of an `i64` term in normal form.
-    pub fn expr(&mut self, m: &Machine, t: &TermRef) -> R<Option<Expr>> {
-        self.value(m, t, Sort::Number, 0)
-    }
-
     /// The solver term of `t` under `proofs` binders of proofs, or `None` when an atom in it
     /// mentions one of them.
     fn value(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Expr>> {
@@ -204,7 +213,7 @@ impl Atoms {
     }
 
     /// The fact a type in normal form states, if it is one.
-    pub fn fact(&mut self, m: &Machine, t: &TermRef) -> R<Option<Fact>> {
+    fn fact(&mut self, m: &Machine, t: &TermRef) -> R<Option<Fact>> {
         let Term::Eq { ty, lhs, rhs, .. } = &**t else { return Ok(None) };
         let sort = match global_name(ty) {
             Some(I64) => Sort::Number,
@@ -278,14 +287,20 @@ fn light(m: &Machine, ctx: &Ctx, t: &TermRef, inner: u32) -> R<TermRef> {
 }
 
 impl Atoms {
-    /// The fact that the type `t` states, if it is one, with only the arithmetic in the open.
-    pub fn light_fact(&mut self, m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<Fact>> {
+    /// The fact that the type `t` states, if it is one, written in this form.
+    pub fn fact_in(&mut self, m: &Machine, ctx: &mut Ctx, t: &TermRef, form: Written) -> R<Option<Fact>> {
         let w = if matches!(&**t, Term::Eq { .. }) { t.clone() } else { m.whnf(ctx, t)? };
         let Term::Eq { ty, lhs, rhs, span } = &*w else { return Ok(None) };
         let ty = m.whnf(ctx, ty)?;
         if !matches!(global_name(&ty), Some(I64 | BOOL)) {
             return Ok(None);
         }
-        self.fact(m, &mk(Term::Eq { ty, lhs: light(m, ctx, lhs, 0)?, rhs: light(m, ctx, rhs, 0)?, span: *span }))
+        let mut write = |t: &TermRef| match form {
+            Written::Light => light(m, ctx, t, 0),
+            Written::Short => m.nf_short(ctx, t),
+            Written::Normal => m.nf(ctx, t),
+        };
+        let (lhs, rhs) = (write(lhs)?, write(rhs)?);
+        self.fact(m, &mk(Term::Eq { ty, lhs, rhs, span: *span }))
     }
 }

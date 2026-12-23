@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{Arm, Diag, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -626,6 +626,33 @@ impl<'g> Machine<'g> {
         }
     }
 
+    /// One step of `t`, a transparent `let`, a `match` on a constructor or an `Eq.elim` of
+    /// `refl`. `None` for anything else.
+    fn step(&self, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
+        Ok(match &**t {
+            Term::Let { val, body, .. } if !self.opaque_value(val) => Some(self.subst1(body, val)?),
+            Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
+                let s = self.whnf(ctx, scrut)?;
+                let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
+                let Some(c) = data.ctors.get(ci) else { return Ok(None) };
+                let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(None) };
+                if arm.binders.len() != c.fields.len() {
+                    return Ok(None);
+                }
+                let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
+                if eq_name.is_some() {
+                    let ty = scrut_ty.clone().unwrap_or_else(hole);
+                    vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
+                }
+                Some(self.rebind(&arm.body, &vals, 0)?)
+            }
+            Term::EqElim { proof, base, .. } => {
+                matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone())
+            }
+            _ => None,
+        })
+    }
+
     /// Weak-head normal form.
     pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
         let _g = self.enter()?;
@@ -637,12 +664,6 @@ impl<'g> Machine<'g> {
                     Some(d) => self.shift(&d, idx.saturating_add(1))?,
                     None => return Ok(t),
                 },
-                Term::Let { val, body, .. } => {
-                    if self.opaque_value(val) {
-                        return Ok(t);
-                    }
-                    self.subst1(body, val)?
-                }
                 Term::App { .. } | Term::Global { .. } => {
                     let (head, args) = spine(&t);
                     // A global head is already in weak-head form; only unfolding applies.
@@ -662,32 +683,55 @@ impl<'g> Machine<'g> {
                         _ => return Ok(apps(h, &args)),
                     }
                 }
-                Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
-                    let s = self.whnf(ctx, scrut)?;
-                    let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(t) };
-                    let Some(c) = data.ctors.get(ci) else { return Ok(t) };
-                    let Some(arm) = arms.iter().find(|a| a.ctor == c.name) else { return Ok(t) };
-                    if arm.binders.len() != c.fields.len() {
-                        return Ok(t);
-                    }
-                    let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
-                    if eq_name.is_some() {
-                        let ty = scrut_ty.clone().unwrap_or_else(hole);
-                        vals.push(mk(Term::Refl { ty, val: scrut.clone(), span: Span::NONE }));
-                    }
-                    self.rebind(&arm.body, &vals, 0)?
-                }
-                Term::EqElim { proof, base, .. } => {
-                    let p = self.whnf(ctx, proof)?;
-                    if matches!(&*p, Term::Refl { .. }) {
-                        base.clone()
-                    } else {
-                        return Ok(t);
-                    }
-                }
+                Term::Let { .. } | Term::Match { .. } | Term::EqElim { .. } => match self.step(ctx, &t)? {
+                    Some(next) => next,
+                    None => return Ok(t),
+                },
                 _ => return Ok(t),
             };
             t = next;
+        }
+    }
+
+    /// Weak-head normal form, except that a call of a `fn` that comes to a stop at a `match`,
+    /// because nothing decides it, is left as the call; and so is a variable that is defined as
+    /// a stuck `match`, but for a number. When functions call one another, it is the last call.
+    fn whnf_short(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        let _g = self.enter()?;
+        let is_match = |t: &TermRef| matches!(&*spine(t).0, Term::Match { .. });
+        let mut t = t.clone();
+        loop {
+            self.tick(1)?;
+            let (head, args) = spine(&t);
+            t = match &*head {
+                Term::Var { idx, .. } => {
+                    let Some((def, ty)) = ctx.get(*idx).and_then(|e| Some((e.def.clone()?, e.ty.clone()))) else {
+                        return Ok(t);
+                    };
+                    let up = idx.saturating_add(1);
+                    let value = self.whnf_short(ctx, &self.shift(&def, up)?)?;
+                    if is_match(&value) {
+                        let ty = self.whnf(ctx, &self.shift(&ty, up)?)?;
+                        if !matches!(&*ty, Term::Global { name, .. } if &**name == I64) {
+                            return Ok(t);
+                        }
+                    }
+                    if args.is_empty() {
+                        return Ok(value);
+                    }
+                    apps(value, &args)
+                }
+                Term::Global { name, .. } => {
+                    let Some(value) = self.unfold(ctx, name, &args)? else { return Ok(t) };
+                    let value = self.whnf_short(ctx, &value)?;
+                    return Ok(if is_match(&value) { t } else { value });
+                }
+                Term::Lam { body, .. } if !args.is_empty() => apps(self.subst1(body, &args[0])?, &args[1..]),
+                _ => match self.step(ctx, &head)? {
+                    Some(next) => apps(next, &args),
+                    None => return Ok(t),
+                },
+            };
         }
     }
 
@@ -833,8 +877,19 @@ impl<'g> Machine<'g> {
 
     /// Full normal form (used for the arithmetic facts of LANGUAGE.md 9.9).
     pub fn nf(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        self.written(ctx, t, false)
+    }
+
+    /// `t` with every part of it in the form of `whnf_short`. It is equal to `t` by definition.
+    pub fn nf_short(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        self.written(ctx, t, true)
+    }
+
+    /// `t` with every part of it in weak-head normal form, or in the short one.
+    fn written(&self, ctx: &mut Ctx, t: &TermRef, short: bool) -> R<TermRef> {
         let _g = self.enter()?;
-        let t = self.whnf(ctx, t)?;
+        let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, short);
+        let t = if short { self.whnf_short(ctx, t)? } else { self.whnf(ctx, t)? };
         let out = match &*t {
             Term::Var { .. }
             | Term::Global { .. }
@@ -845,47 +900,47 @@ impl<'g> Machine<'g> {
             | Term::Str { .. }
             | Term::Auto { .. }
             | Term::Float { .. } => return Ok(t),
-            Term::App { fun, arg, span } => Term::App { fun: self.nf(ctx, fun)?, arg: self.nf(ctx, arg)?, span: *span },
+            Term::App { fun, arg, span } => Term::App { fun: go(ctx, fun)?, arg: go(ctx, arg)?, span: *span },
             Term::Pi { mult, name, dom, cod, span } => Term::Pi {
                 mult: *mult,
                 name: name.clone(),
-                dom: self.nf(ctx, dom)?,
-                cod: self.under(ctx, 1, |c| self.nf(c, cod))?,
+                dom: go(ctx, dom)?,
+                cod: self.under(ctx, 1, |c| go(c, cod))?,
                 span: *span,
             },
             Term::Lam { mult, name, dom, body, span } => Term::Lam {
                 mult: *mult,
                 name: name.clone(),
-                dom: self.nf(ctx, dom)?,
-                body: self.under(ctx, 1, |c| self.nf(c, body))?,
+                dom: go(ctx, dom)?,
+                body: self.under(ctx, 1, |c| go(c, body))?,
                 span: *span,
             },
             Term::Eq { ty, lhs, rhs, span } => {
-                Term::Eq { ty: self.nf(ctx, ty)?, lhs: self.nf(ctx, lhs)?, rhs: self.nf(ctx, rhs)?, span: *span }
+                Term::Eq { ty: go(ctx, ty)?, lhs: go(ctx, lhs)?, rhs: go(ctx, rhs)?, span: *span }
             }
-            Term::Refl { ty, val, span } => Term::Refl { ty: self.nf(ctx, ty)?, val: self.nf(ctx, val)?, span: *span },
+            Term::Refl { ty, val, span } => Term::Refl { ty: go(ctx, ty)?, val: go(ctx, val)?, span: *span },
             Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim {
-                ty: self.nf(ctx, ty)?,
-                lhs: self.nf(ctx, lhs)?,
-                rhs: self.nf(ctx, rhs)?,
-                motive: self.nf(ctx, motive)?,
-                proof: self.nf(ctx, proof)?,
-                base: self.nf(ctx, base)?,
+                ty: go(ctx, ty)?,
+                lhs: go(ctx, lhs)?,
+                rhs: go(ctx, rhs)?,
+                motive: go(ctx, motive)?,
+                proof: go(ctx, proof)?,
+                base: go(ctx, base)?,
                 span: *span,
             },
             Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
                 let mut out = Vec::new();
                 for a in arms {
                     let k = arm_binders(a, eq_name.is_some()) as usize;
-                    out.push(Arm { body: self.under(ctx, k, |c| self.nf(c, &a.body))?, ..a.clone() });
+                    out.push(Arm { body: self.under(ctx, k, |c| go(c, &a.body))?, ..a.clone() });
                 }
                 Term::Match {
-                    scrut: self.nf(ctx, scrut)?,
-                    scrut_ty: scrut_ty.as_ref().map(|s| self.nf(ctx, s)).transpose()?,
+                    scrut: go(ctx, scrut)?,
+                    scrut_ty: scrut_ty.as_ref().map(|s| go(ctx, s)).transpose()?,
                     eq_name: eq_name.clone(),
                     motive: match motive {
                         Some(m) => {
-                            Some(Motive { name: m.name.clone(), body: self.under(ctx, 1, |c| self.nf(c, &m.body))? })
+                            Some(Motive { name: m.name.clone(), body: self.under(ctx, 1, |c| go(c, &m.body))? })
                         }
                         None => None,
                     },

@@ -18,11 +18,12 @@
 //! 1. **Conditions** (`form.rs`). A fact about `if c { x } else { y }` is
 //!    `c and x.. or not c and y..`. It is written out when one side becomes true or false by
 //!    that, as in `(if a { b } else { 0 }) == 1`, which is `a && b`, or when only truth
-//!    values are compared. Any other `if` stays a term. The solver first treats it as an
-//!    unknown between the bounds of its two values, equal terms being equal unknowns; when
-//!    that fails, it refutes the problem once with `c` assumed, where the `if` is `x`, and
-//!    once with `not c`, where it is `y`. `s` satisfies one of the two problems. At most
-//!    `MAX_CONDITIONS` conditions are split one inside the other.
+//!    values are compared. Any other `if` stays a term: a variable `u` between the bounds of
+//!    its two values, with the disjunction `(c and u = x) or (not c and u = y)`, which is
+//!    split as in step 10. When that is not enough, the solver refutes the problem once with
+//!    `c` assumed, where the `if` is `x`, and once with `not c`, where it is `y`: what is
+//!    computed from `u` is then read again. `s` satisfies one of the two problems. At most
+//!    `MAX_CONDITIONS` conditions are split like this one inside the other.
 //! 2. **Variables.** Terms become linear forms `sum a_i v_i + k` over the integers, whose
 //!    variables are atoms, products, quotients and the like. Under `s` each variable has a
 //!    value that its key determines (`Key`: the operation and the forms or residues of the
@@ -43,10 +44,10 @@
 //!    - an equation `c v + rest = 0` with `c` odd says `v = -c^-1 rest` modulo `2^bits`
 //!      (an odd number has an inverse), and is used to replace `v` in all residues.
 //! 4. **Wrapping.** The exact value `l` of a sum or product is kept as the form of the term
-//!    when it is in range: by the bounds of its variables, or because elimination (step 9)
-//!    refutes each of `l >= max + 1` and `l <= min - 1` together with the constraints of the
-//!    previous round and the bounds. `s` satisfies all of those, so it satisfies neither, and
-//!    wrapping does not change `l`; `min <= l <= max` is then a constraint. Otherwise the term
+//!    when it is in range: by the bounds of its variables, or because step 9 refutes each of
+//!    `l >= max + 1` and `l <= min - 1` together with the constraints of the previous round
+//!    and the bounds. `s` satisfies all of those, so it satisfies neither, and wrapping does
+//!    not change `l`; `min <= l <= max` is then a constraint. Otherwise the term
 //!    is a variable `u` in the bounds of the width, tied to `l` by `u = l - 2^bits q` for a
 //!    variable `q` between the numbers that can bring `l` into range; under `s`,
 //!    `q = (l - wrap(l)) / 2^bits` is one. (Without that constraint `u` is merely unknown: a
@@ -101,20 +102,43 @@
 //!      `0 .. 2^j`, so is the result. Equal operands of a nested `xor` cancel;
 //!    - a shift by anything else is a variable for the operation and both forms; a right
 //!      shift of `a >= 0` lies between 0 and `a`.
-//! 8. **Bounds** are tightened by propagating the constraints, each new bound being a
-//!    consequence of constraints and bounds that `s` satisfies. Translation and propagation
-//!    alternate for a few rounds, as better bounds show more terms to be in range.
-//! 9. **Elimination** (`eliminate.rs`). An equality `v + rest = 0` replaces `v`. A constraint
-//!    `sum a_i x_i + k <= 0` with the greatest common divisor `g` of the `a_i` becomes
-//!    `sum (a_i / g) x_i + ceil(k / g) <= 0`, which every integer solution satisfies; an
-//!    equality whose `k` is not a multiple of `g` has none. A combination of two constraints
-//!    with positive multipliers is a consequence (Fourier-Motzkin). Reaching `k <= 0` with
-//!    `k > 0` means that there is no solution, so no such `s`. Leaving combinations out is a
-//!    weakening.
-//! 10. **Cases.** A negated equality `d != 0` is `d <= -1` or `d >= 1`, and a division's sign
-//!     and an "or" of step 1 are disjunctions, too. `s` satisfies one alternative of each, so
-//!     refuting every combination refutes `s`. At most `MAX_SPLITS` are split one inside the
-//!     other; dropping one is a weakening.
+//! 8. **Rounds.** Bounds are tightened by propagating the constraints, each new bound being a
+//!    consequence of constraints and bounds that `s` satisfies. Better bounds show more terms
+//!    to be in range, so translation and propagation alternate for a few rounds, the first
+//!    with the plain comparisons only. What the rounds say is **collected**: a later one may
+//!    read a term in a simpler form, because an earlier constraint allows it, and then it no
+//!    longer says that constraint. `s` satisfies what each round says, so it satisfies all of
+//!    it. The same holds for what the queries of step 4 found, and for this: the variables of
+//!    two applications of one operation, whose operands are equal by the equations of a
+//!    round, are equal.
+//! 9. **Linear constraints** (`linear.rs`, `simplex.rs`). An equality `v + rest = 0` replaces
+//!    `v`. A constraint `sum a_i x_i + k <= 0` with the greatest common divisor `g` of the
+//!    `a_i` becomes `sum (a_i / g) x_i + ceil(k / g) <= 0`, which every integer solution
+//!    satisfies; an equality whose `k` is not a multiple of `g` has none. A sum of constraints
+//!    `l_i <= 0` with multipliers `m_i > 0` is a consequence of them. When it is `k <= 0` with
+//!    a number `k > 0`, they have no solution. The simplex method finds the multipliers, or a
+//!    solution over the rational numbers, which is a hint for step 10 and nothing more. How it
+//!    does so need not be trusted: `simplex::adds_up` computes the sum again from the
+//!    constraints as they were added, and only its answer counts.
+//! 10. **Cases** (`solver/search.rs`). A negated equality `d != 0` is `d <= -1` or `d >= 1`; a
+//!     division's sign, an "or" and an `if` of step 1 are disjunctions too; and `l <= n` or
+//!     `l >= n + 1` holds for every form `l` and integer `n`, as the forms are integers under
+//!     `s`. `s` satisfies one alternative of each, so refuting all of them refutes `s`. What to
+//!     split is read off the solution of step 9: a disjunction that it does not satisfy, or a
+//!     form that is not an integer in it. So facts that do not matter are not split.
+//!
+//!     Splits are made one inside the other, at most `MAX_SPLITS`; the choice of an
+//!     alternative is a **decision**, with a number. Constraints, bounds and disjunctions carry
+//!     the set of the decisions that they were derived from, and what is derived from several
+//!     carries the union. The invariant is that whatever carries the set `D` holds for `s` if
+//!     `s` satisfies the alternatives decided in `D`; so a contradiction that carries `D` says
+//!     that `s` does not satisfy all of these. Let the contradictions of the alternatives of a
+//!     split `A or B`, itself carrying `E`, have the sets `D1` and `D2`. If `D1` does not have
+//!     the decision for `A`, it is a contradiction without it, and `B` need not be looked at.
+//!     Otherwise, if `s` satisfied everything in `E`, in `D1` without `A` and in `D2` without
+//!     `B`, it would satisfy `A` or `B`, and so all of `D1` or all of `D2`: that union is
+//!     the set of the whole split. A contradiction with the empty set is one for `s`.
+//!     Bounds and constraints that were added after a decision are taken back with it.
 //!
 //! All arithmetic of the solver itself is checked `i128`, except residues, which are meant to
 //! wrap; an overflow leaves out what overflowed, and exceeding a limit on size makes the
@@ -123,10 +147,11 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-mod eliminate;
 mod explain;
 mod form;
+mod linear;
 mod num;
+mod simplex;
 mod solver;
 
 pub use explain::{explain, Explanation, Unknown};
@@ -281,8 +306,8 @@ fn unsplit(bits: u32, problem: &Problem, link: bool, budget: &mut Budget) -> Opt
 }
 
 /// Steps of work one call of [`prove`] may take, over all its attempts: a step is a term
-/// node translated, or a coefficient read while propagating bounds, tightening a
-/// constraint or combining two. Beyond it the solver gives up (answers `false`).
+/// node translated, a coefficient read while propagating bounds or adding a constraint, or
+/// a few coefficients of the simplex method. Beyond it the solver gives up (answers `false`).
 pub const MAX_STEPS: u64 = 400_000;
 
 /// Term nodes of one problem.

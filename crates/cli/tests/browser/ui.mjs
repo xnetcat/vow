@@ -182,7 +182,11 @@ await part("strangers", async () => {
   // Nodes that something else put into the page or took away do not lead an event or a change to the wrong element.
   const t = { tag: "ul", kids: [1, 2, 3].map((k) => ({ tag: "li", key: k, kids: [{ tag: "button", attrs: { id: `b${k}` }, on: [["click", "", k]], kids: [`${k}`] }] })) };
   await boot(t);
-  await page.eval("ui.root.firstChild.prepend(document.createElement('span'), 'text')");
+  // An event while they are there is not one of another button.
+  await page.eval("ui.root.firstChild.prepend(document.createElement('span'), 'text'); document.getElementById('b2').click()");
+  for (const [n] of await log()) assert.equal(n, 2);
+  // At the next frame they are gone and the buttons have moved up: the mouse has to wait for that.
+  await page.frame();
   await page.click("#b2"); assert.deepEqual(await log(), [[2, "", 0]]);
   assert.equal(await page.eval(`(ui.check(ui.root.firstChild, ${JSON.stringify(t)}), 1)`), 1);
   await page.eval("ui.root.firstChild.children[0].remove()");

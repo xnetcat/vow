@@ -122,6 +122,11 @@ impl Builder {
     }
 }
 
+/// What is known when the condition `c` is `value`, for integers of `bits` bits.
+pub(crate) fn when(bits: u32, c: &Fact, value: bool) -> Option<Form> {
+    Builder { left: MAX_FORMS, bits }.form(c, value, 0)
+}
+
 /// Whether `e` is a truth value: a literal, a flag, or a choice between such.
 fn truth(e: &Expr) -> bool {
     match e {

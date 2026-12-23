@@ -364,10 +364,12 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
 }
 
 /// Whether two terms are equal except for what the kernel recomputes: binder and arm
-/// multiplicities, the recorded scrutinee type, and `auto` elaborated to `refl` (9.9).
+/// multiplicities, the recorded scrutinee type, `auto` elaborated to `refl` (9.9), and the laws
+/// that the kernel found for an `auto` and put before it (docs/v2/surface.md).
 fn same_term(a: &TermRef, b: &TermRef) -> bool {
     match (&**a, &**b) {
         (Term::Auto { .. }, Term::Refl { .. }) => true,
+        (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same_term(a, body),
         (Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. }, Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. }) => {
             same_term(s1, s2)
                 && q1.is_some() == q2.is_some()
