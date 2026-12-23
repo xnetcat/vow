@@ -37,7 +37,7 @@ fn next(x: &mut i64) -> i64 {
     std::mem::replace(x, x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407))
 }
 fn pick(x: i64, n: i64) -> i64 {
-    ((x as u64 >> 33) * n as u64 >> 31) as i64
+    (((x as u64 >> 33) * n as u64) >> 31) as i64
 }
 fn text(x: i64, most: i64, kinds: i64) -> Vec<u8> {
     let mut x = x;
