@@ -1,6 +1,10 @@
 // A small HTTP server. Run it with a port, or without one to get any that is free:
 //
 //     vow run examples/http_server.vow -- 8080
+//     vow run examples/http_server.vow -- 8080 32
+//
+// The second number says how many clients are served at the same time, each on a thread of its
+// own: 8 without it. (A WebAssembly module has one thread, so this program cannot be built for it.)
 //
 // It listens on 127.0.0.1 only: this machine can reach it, others cannot. `/` greets,
 // `/hello?name=..` greets by name, `POST /echo` sends the body back, `/count?to=..` counts
@@ -8,11 +12,6 @@
 
 import "std/http.vow";
 import "std/env.vow";
-
-type server.Step : Own {
-  go(c: http.Conn),
-  stop(c: http.Conn),
-}
 
 proc server.is(ref s: Str, what: Str) -> Bool {
   let r = text.compare(s, what) == 0;
@@ -69,7 +68,7 @@ proc server.limit(ref target: Str) -> i64 {
   }
 }
 
-proc server.answer(w: http.Waiting, q: http.Request) -> server.Step {
+proc server.answer(w: http.Waiting, q: http.Request) -> http.Step {
   match q {
     mk(method, target, minor, headers, body) => {
       let path = http.path(target);
@@ -77,30 +76,30 @@ proc server.answer(w: http.Waiting, q: http.Request) -> server.Step {
       let post = server.is(method, "POST");
       let step = if server.is(path, "/") {
         Str.drop(body);
-        server.Step.go(if get { http.respond(w, http.text(200, "Hello from Vow.\n")) } else { server.wrong_method(w, "GET, HEAD") })
+        http.Step.go(if get { http.respond(w, http.text(200, "Hello from Vow.\n")) } else { server.wrong_method(w, "GET, HEAD") })
       } else {
       if server.is(path, "/hello") {
         Str.drop(body);
-        server.Step.go(if get { server.hello(w, target) } else { server.wrong_method(w, "GET, HEAD") })
+        http.Step.go(if get { server.hello(w, target) } else { server.wrong_method(w, "GET, HEAD") })
       } else {
       if server.is(path, "/echo") {
         if post {
           let kind = "content-type";
           let type_ = http.get(headers, kind, "application/octet-stream");
-          server.Step.go(http.respond(w, http.Response.mk(200, http.add(http.Headers.nil, kind, type_), body)))
-        } else { Str.drop(body); server.Step.go(server.wrong_method(w, "POST")) }
+          http.Step.go(http.respond(w, http.Response.mk(200, http.add(http.Headers.nil, kind, type_), body)))
+        } else { Str.drop(body); http.Step.go(server.wrong_method(w, "POST")) }
       } else {
       if server.is(path, "/count") {
         Str.drop(body);
         let to = server.limit(target);
-        server.Step.go(if to < 0 { http.respond(w, http.text(400, "Count to what? Try /count?to=3\n")) } else { server.count(w, to) })
+        http.Step.go(if to < 0 { http.respond(w, http.text(400, "Count to what? Try /count?to=3\n")) } else { server.count(w, to) })
       } else {
       if server.is(path, "/stop") {
         Str.drop(body);
-        if post { server.Step.stop(http.respond(w, http.text(200, "Good bye.\n"))) } else { server.Step.go(server.wrong_method(w, "POST")) }
+        if post { http.Step.stop(http.respond(w, http.text(200, "Good bye.\n"))) } else { http.Step.go(server.wrong_method(w, "POST")) }
       } else {
         Str.drop(body);
-        server.Step.go(server.not_found(w))
+        http.Step.go(server.not_found(w))
       }}}}};
       Str.drop(path);
       Str.drop(method);
@@ -111,41 +110,31 @@ proc server.answer(w: http.Waiting, q: http.Request) -> server.Step {
   }
 }
 
-// Answers the requests on a connection. Whether to go on afterwards.
-proc server.serve(h: io.Handle) -> Bool {
-  loop (c: http.Conn = http.open(h, http.limits())) -> Bool {
-    match http.next(c) {
-      closed(why) => break(true),
-      request(w, q) => match server.answer(w, q) {
-        go(c) => continue(c),
-        stop(c) => { http.close(c); break(false) },
-      },
-    }
-  }
-}
-
 proc server.fail(what: Str, code: i64) -> i64 {
   io.eprint_line(http.put(what, io.message(code)));
   1
 }
 
-// The port in the first argument; 0 when there is none, -1 when it is not a port.
-proc server.port() -> i64 {
+// Argument number `i`, a number from 0 to `most`; `other` when there is none, -1 when it is
+// something else.
+proc server.number(i: i64, most: i64, other: i64) -> i64 {
   match env.args() {
-    error(code) => 0,
+    error(code) => other,
     ok(args) => {
-      let s = text.nth(args, 0, "0");
+      let s = text.nth(args, i, "");
       text.drop_list(args);
-      let port = option.or(i64, text.parse_i64(s), 0 - 1);
+      let n = if Str.len(s) == 0 { other } else { option.or(i64, text.parse_i64(s), 0 - 1) };
       Str.drop(s);
-      if port < 65536 { port } else { 0 - 1 }
+      if n <= most { n } else { 0 - 1 }
     }
   }
 }
 
 proc main() -> i64 {
-  let port = server.port();
+  let port = server.number(0, 65535, 0);
+  let threads = server.number(1, 1000, 8);
   if port < 0 { server.fail("the port: ", io.invalid()) } else {
+  if threads < 1 { server.fail("the number of threads: ", io.invalid()) } else {
     match net.listen(net.local(port)) {
       error(code) => server.fail("listening: ", code),
       ok(l) => {
@@ -153,13 +142,11 @@ proc main() -> i64 {
           error(code) => { server.fail("the address: ", code); Unit.unit },
           ok(a) => std.print_line(http.put("listening on http://", net.show(a))),
         };
-        loop (l: net.Listener = l) -> i64 {
-          match net.accept(l) {
-            ok(h) => if server.serve(h) { continue(l) } else { net.close_listener(l); break(0) },
-            error(code) => { net.close_listener(l); break(server.fail("accepting: ", code)) },
-          }
+        match http.serve(l, threads, http.limits(), server.answer) {
+          ok => 0,
+          error(code) => server.fail("accepting: ", code),
         }
       }
     }
-  }
+  }}
 }

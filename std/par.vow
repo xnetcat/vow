@@ -1,0 +1,323 @@
+// Work on many values, divided among the processors. `import "std/par.vow";`
+//
+// Every function here halves a range of indexes until a piece has at most `grain` of them, and
+// works on the halves at the same time (`par let`). A piece should take a few microseconds or
+// more: with a much smaller `grain` the time goes into dividing, with a much larger one there
+// is not enough to divide. The pieces depend only on the range and on `grain`, never on the
+// number of processors or on what is faster, so a program gets the same results everywhere.
+
+import "std/vec.vow";
+import "std/sort.vow";
+
+// Whether `lo..hi` is one piece.
+fn par.whole(lo: i64, hi: i64, grain: i64) -> Bool {
+  let n = hi - lo;
+  if n <= grain { true } else { n < 2 }
+}
+
+// The index in the middle of `lo..hi`.
+fn par.middle(lo: i64, hi: i64) -> i64 { lo + i64.div(hi - lo, 2, auto) }
+
+// ----- Ranges -----
+
+// `run(c, a, b)` for the pieces `a..b` of `lo..hi`, put together with `join`, the lower piece
+// first. It runs once with an empty piece when the range is empty. `c` is what all of
+// them read: a function cannot hold a borrowed value, so it is passed on.
+//
+// The result is the same for every `grain` if `join` is associative and `run` agrees with it:
+// `join(run(c, a, m), run(c, m, b))` is `run(c, a, b)`. That is for the caller to know.
+proc par.blocks(
+  ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T,
+) -> T {
+  if par.whole(lo, hi, grain) { run(c, lo, hi) } else {
+    let mid = par.middle(lo, hi);
+    par let a = par.blocks(C, T, c, lo, mid, grain, run, join),
+      b = par.blocks(C, T, c, mid, hi, grain, run, join);
+    join(a, b)
+  }
+}
+
+// `join(.. join(join(start, at(c, lo)), at(c, lo + 1)) .., at(c, hi - 1))`, if `join` is
+// associative and `join(start, x)` is `x`. Otherwise the result depends on `grain`, because
+// each piece begins with `start`.
+proc par.fold(
+  ghost C: Own, ghost T: Type, ref c: C, lo: i64, hi: i64, grain: i64,
+  start: T, at: proc(ref c: C, i: i64) -> T, join: proc(a: T, b: T) -> T,
+) -> T {
+  par.blocks(C, T, c, lo, hi, grain,
+    proc(ref c: C, lo: i64, hi: i64) => loop (i: i64 = lo, acc: T = start) -> T {
+      if i < hi { let x = at(c, i); let acc = join(acc, x); continue(i + 1, acc) } else { break(acc) }
+    },
+    join)
+}
+
+// Calls `run(c, i)` for every `i` in `lo..hi`. The order of the effects of different pieces is
+// not specified.
+proc par.each(ghost C: Own, ref c: C, lo: i64, hi: i64, grain: i64, run: proc(ref c: C, i: i64) -> Unit) -> Unit {
+  par.blocks(C, Unit, c, lo, hi, grain,
+    proc(ref c: C, lo: i64, hi: i64) => loop (i: i64 = lo) -> Unit {
+      if i < hi { run(c, i); continue(i + 1) } else { break(Unit.unit) }
+    },
+    fn(a: Unit, b: Unit) => Unit.unit)
+}
+
+// ----- Vectors -----
+
+// `par.blocks` for a part of `0..n`, with what `run` needs to know to use an index without
+// checking it: that it gets `c`, and that `a..b` lies in `0..n`.
+proc par.pieces(
+  ghost C: Own, ghost T: Own, ghost n: i64, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref d: C, a: i64, b: i64, ghost is: Eq(C, d, c),
+    ghost l: Eq(Bool, 0 <= a, true), ghost m: Eq(Bool, a <= b, true), ghost h: Eq(Bool, b <= n, true)) -> T,
+  join: proc(a: T, b: T) -> T,
+  ghost l: Eq(Bool, 0 <= lo, true), ghost m: Eq(Bool, lo <= hi, true), ghost h: Eq(Bool, hi <= n, true),
+) -> T {
+  if par.whole(lo, hi, grain) { run(c, lo, hi, refl(C, c), l, m, h) } else {
+    let mid = lo + i64.div(hi - lo, 2, auto);
+    par let a = par.pieces(C, T, n, c, lo, mid, grain, run, join, l, auto, auto),
+      b = par.pieces(C, T, n, c, mid, hi, grain, run, join, auto, auto, h);
+    join(a, b)
+  }
+}
+
+// An index of `v` is one of the same vector by another name.
+fn par.within(
+  ghost A: Own, ghost w: vec.Vec(A), ghost v: vec.Vec(A), ghost i: i64, ghost is: Eq(vec.Vec(A), w, v),
+  ghost h: Eq(Bool, i < vec.len(A, v), true),
+) -> Eq(Bool, i < vec.len(A, w), true) {
+  ghost let same: Eq(i64, vec.len(A, w), vec.len(A, v)) =
+    eq.cong(vec.Vec(A), i64, fn(x: vec.Vec(A)) => vec.len(A, x), w, v, is);
+  auto
+}
+
+// `join(.. join(join(start, at(0, v[0])), at(1, v[1])) .., at(n - 1, v[n - 1]))` for a vector of
+// `n` elements, under the condition of `par.fold`.
+proc par.fold_vec(
+  ghost A: Own, ghost T: Type, ref v: vec.Vec(A), grain: i64,
+  start: T, at: proc(i: i64, ref x: A) -> T, join: proc(a: T, b: T) -> T,
+) -> T {
+  ghost let some = vec.len_nonneg(A, v);
+  par.pieces(vec.Vec(A), T, vec.len(A, v), v, 0, vec.len(A, v), grain,
+    proc(ref w: vec.Vec(A), a: i64, b: i64, ghost is: Eq(vec.Vec(A), w, v),
+      ghost l: Eq(Bool, 0 <= a, true), ghost m: Eq(Bool, a <= b, true), ghost h: Eq(Bool, b <= vec.len(A, v), true)) =>
+      loop (i: i64 = a, acc: T = start, ghost l: Eq(Bool, 0 <= i, true) = l) -> T {
+        if i < b with more {
+          let x = at(i, vec.at(A, w, i, l, par.within(A, w, v, i, is, auto)));
+          let acc = join(acc, x);
+          continue(i + 1, acc, auto)
+        } else { break(acc) }
+      },
+    join, auto, some, auto)
+}
+
+fn par.empty(ghost B: Own, ghost n: i64) -> Eq(i64, vec.len(B, vec.with_capacity(B, n)), 0) {
+  eq.trans(i64, vec.len(B, vec.with_capacity(B, n)), vec.len(B, vec.new(B)), 0,
+    eq.cong(vec.Vec(B), i64, fn(v: vec.Vec(B)) => vec.len(B, v), vec.with_capacity(B, n), vec.new(B),
+      vec.with_capacity_new(B, n)),
+    vec.len_new(B))
+}
+
+// `a` followed by the elements of `b`, last one first.
+proc par.pour(
+  ghost B: Own, ghost n: i64, a: vec.Vec(B), b: vec.Vec(B),
+  ghost sum: Eq(i64, vec.len(B, a) + vec.len(B, b), n), ghost fits: Eq(Bool, vec.len(B, a) <= n, true),
+) -> vec.Sized(B, n) {
+  loop (a: vec.Vec(B) = a, b: vec.Vec(B) = b, ghost sum: Eq(i64, vec.len(B, a) + vec.len(B, b), n) = sum,
+    ghost fits: Eq(Bool, vec.len(B, a) <= n, true) = fits) -> vec.Sized(B, n) {
+    ghost let nn = vec.len_nonneg(B, b);
+    ghost let mm = vec.len_nonneg(B, a);
+    if 0 < vec.len(B, b) with some {
+      match vec.take_last(B, b, some) {
+        removed(rest, x, len) => {
+          ghost let more = vec.len_push(B, a, x, auto);
+          continue(vec.push(B, a, x), rest, auto, auto)
+        }
+      }
+    } else {
+      vec.free(B, b, auto);
+      break(vec.Sized.sized(B, n, a, auto))
+    }
+  }
+}
+
+// The vector of `f(c, i)` for `i` from `lo` to `hi - 1`, or in the opposite order when `down`.
+// The second half is made the other way round, so that its elements, taken off its end, come
+// in order.
+proc par.fill(
+  ghost C: Own, ghost B: Own, ghost n: i64, ref c: C, lo: i64, hi: i64, grain: i64, down: Bool,
+  f: proc(ref d: C, i: i64, ghost is: Eq(C, d, c), ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < n, true)) -> B,
+  ghost l: Eq(Bool, 0 <= lo, true), ghost m: Eq(Bool, lo <= hi, true), ghost h: Eq(Bool, hi <= n, true),
+) -> vec.Sized(B, hi - lo) {
+  if par.whole(lo, hi, grain) {
+    let v: vec.Vec(B) = vec.with_capacity(B, hi - lo);
+    ghost let none = par.empty(B, hi - lo);
+    if down {
+      loop (i: i64 = hi, v: vec.Vec(B) = v, ghost m: Eq(Bool, lo <= i, true) = m, ghost h: Eq(Bool, i <= hi, true) = auto,
+        ghost len: Eq(i64, vec.len(B, v), hi - i) = auto) -> vec.Sized(B, hi - lo) {
+        if lo < i with more {
+          let x = f(c, i - 1, refl(C, c), auto, auto);
+          ghost let longer = vec.len_push(B, v, x, auto);
+          continue(i - 1, vec.push(B, v, x), auto, auto, auto)
+        } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
+      }
+    } else {
+      loop (i: i64 = lo, v: vec.Vec(B) = v, ghost l: Eq(Bool, lo <= i, true) = auto, ghost m: Eq(Bool, i <= hi, true) = m,
+        ghost len: Eq(i64, vec.len(B, v), i - lo) = auto) -> vec.Sized(B, hi - lo) {
+        if i < hi with more {
+          let x = f(c, i, refl(C, c), auto, auto);
+          ghost let longer = vec.len_push(B, v, x, auto);
+          continue(i + 1, vec.push(B, v, x), auto, auto, auto)
+        } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
+      }
+    }
+  } else {
+    let mid = lo + i64.div(hi - lo, 2, auto);
+    if down {
+      par let a = par.fill(C, B, n, c, mid, hi, grain, true, f, auto, auto, h),
+        b = par.fill(C, B, n, c, lo, mid, grain, false, f, l, auto, auto);
+      match a { sized(a, na) => match b { sized(b, nb) => par.pour(B, hi - lo, a, b, auto, auto) } }
+    } else {
+      par let a = par.fill(C, B, n, c, lo, mid, grain, false, f, l, auto, auto),
+        b = par.fill(C, B, n, c, mid, hi, grain, true, f, auto, auto, h);
+      match a { sized(a, na) => match b { sized(b, nb) => par.pour(B, hi - lo, a, b, auto, auto) } }
+    }
+  }
+}
+
+// The vector of `f(0), f(1), .., f(n - 1)`.
+proc par.tabulate(
+  ghost B: Own, n: i64, grain: i64,
+  f: proc(i: i64, ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < n, true)) -> B,
+  ghost some: Eq(Bool, 0 <= n, true),
+) -> vec.Sized(B, n) {
+  let c = Unit.unit;
+  match par.fill(Unit, B, n, c, 0, n, grain, false,
+    proc(ref d: Unit, i: i64, ghost is: Eq(Unit, d, c), ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < n, true)) =>
+      f(i, l, h),
+    auto, some, auto) {
+    sized(v, len) => vec.Sized.sized(B, n, v, auto),
+  }
+}
+
+// The vector of `f(i, v[i])` for every element of `v`.
+proc par.map(
+  ghost A: Own, ghost B: Own, ref v: vec.Vec(A), grain: i64, f: proc(i: i64, ref x: A) -> B,
+) -> vec.Sized(B, vec.len(A, v)) {
+  ghost let some = vec.len_nonneg(A, v);
+  match par.fill(vec.Vec(A), B, vec.len(A, v), v, 0, vec.len(A, v), grain, false,
+    proc(ref w: vec.Vec(A), i: i64, ghost is: Eq(vec.Vec(A), w, v), ghost l: Eq(Bool, 0 <= i, true),
+      ghost h: Eq(Bool, i < vec.len(A, v), true)) => f(i, vec.at(A, w, i, l, par.within(A, w, v, i, is, h))),
+    auto, some, auto) {
+    sized(w, len) => vec.Sized.sized(B, vec.len(A, v), w, auto),
+  }
+}
+
+// ----- Sorting -----
+
+// Two vectors with `n` elements together.
+type par.Halves(T: Own, n: i64) : Own {
+  halves(a: vec.Vec(T), b: vec.Vec(T), ghost sum: Eq(i64, vec.len(T, a) + vec.len(T, b), n),
+    ghost fits: Eq(Bool, vec.len(T, a) <= n, true)),
+}
+
+// Moves the last `k` elements to a new vector.
+proc par.halve(
+  ghost T: Own, v: vec.Vec(T), k: i64, ghost l: Eq(Bool, 0 <= k, true), ghost h: Eq(Bool, k <= vec.len(T, v), true),
+) -> par.Halves(T, vec.len(T, v)) {
+  ghost let n = vec.len(T, v);
+  ghost let none = par.empty(T, k);
+  let w: vec.Vec(T) = vec.with_capacity(T, k);
+  loop (i: i64 = 0, a: vec.Vec(T) = v, b: vec.Vec(T) = w, ghost l: Eq(Bool, 0 <= i, true) = auto,
+    ghost m: Eq(Bool, i <= k, true) = l,
+    ghost la: Eq(i64, vec.len(T, a), n - i) = auto, ghost lb: Eq(i64, vec.len(T, b), i) = auto) -> par.Halves(T, n) {
+    if i < k with more {
+      match vec.take_last(T, a, auto) {
+        removed(rest, x, len) => {
+          ghost let longer = vec.len_push(T, b, x, auto);
+          continue(i + 1, rest, vec.push(T, b, x), auto, auto, auto, auto)
+        }
+      }
+    } else { break(par.Halves.halves(T, n, a, b, auto, auto)) }
+  }
+}
+
+// `le`, or the opposite order when `down`.
+fn par.before(ghost T: Own, down: Bool, le: sort.Compare(T), ref x: T, ref y: T) -> Bool {
+  if down { le(y, x) } else { le(x, y) }
+}
+
+// Puts two vectors together that are in the order opposite to the one of the result, so that
+// the next element is always the last of one of them.
+proc par.merge(
+  ghost T: Own, ghost n: i64, a: vec.Vec(T), b: vec.Vec(T), down: Bool, le: sort.Compare(T),
+  ghost sum: Eq(i64, vec.len(T, a) + vec.len(T, b), n), ghost fits: Eq(Bool, vec.len(T, a) <= n, true),
+) -> vec.Sized(T, n) {
+  ghost let na = vec.len_nonneg(T, a);
+  ghost let nb = vec.len_nonneg(T, b);
+  let room = vec.len(T, a) + vec.len(T, b);
+  ghost let none = par.empty(T, room);
+  let out: vec.Vec(T) = vec.with_capacity(T, room);
+  loop (a: vec.Vec(T) = a, b: vec.Vec(T) = b, out: vec.Vec(T) = out, ghost lo: Eq(Bool, 0 <= vec.len(T, out), true) = auto,
+    ghost hi: Eq(Bool, vec.len(T, out) <= n, true) = auto, ghost rest: Eq(Bool, vec.len(T, a) <= n - vec.len(T, out), true) = auto,
+    ghost sum: Eq(i64, vec.len(T, out) + vec.len(T, a) + vec.len(T, b), n) = auto) -> vec.Sized(T, n) {
+    ghost let na = vec.len_nonneg(T, a);
+    ghost let nb = vec.len_nonneg(T, b);
+    let i = vec.len(T, a) - 1;
+    let j = vec.len(T, b) - 1;
+    if 0 <= i with ha {
+      if 0 <= j with hb {
+        if par.before(T, down, le, vec.at(T, a, i, ha, auto), vec.at(T, b, j, hb, auto)) {
+          match vec.take_last(T, a, auto) {
+            removed(rest, x, len) => {
+              ghost let longer = vec.len_push(T, out, x, auto);
+              continue(rest, b, vec.push(T, out, x), auto, auto, auto, auto)
+            }
+          }
+        } else {
+          match vec.take_last(T, b, auto) {
+            removed(rest, x, len) => {
+              ghost let longer = vec.len_push(T, out, x, auto);
+              continue(a, rest, vec.push(T, out, x), auto, auto, auto, auto)
+            }
+          }
+        }
+      } else {
+        vec.free(T, b, auto);
+        break(par.pour(T, n, out, a, auto, auto))
+      }
+    } else {
+      vec.free(T, a, auto);
+      break(par.pour(T, n, out, b, auto, auto))
+    }
+  }
+}
+
+proc par.sort_part(
+  ghost T: Own, v: vec.Vec(T), grain: i64, down: Bool, le: sort.Compare(T),
+) -> vec.Sized(T, vec.len(T, v)) {
+  ghost let some = vec.len_nonneg(T, v);
+  ghost let n = vec.len(T, v);
+  if par.whole(0, vec.len(T, v), grain) {
+    match sort.sorted(T, v, fn(ref x: T, ref y: T) => par.before(T, down, le, x, y)) {
+      sorted(w, len, swaps, same, ordered) => vec.Sized.sized(T, n, w, auto),
+    }
+  } else {
+    let up = if down { false } else { true };
+    let half = i64.div(vec.len(T, v), 2, auto);
+    match par.halve(T, v, half, auto, auto) {
+      halves(a, b, sum, fits) => {
+        par let a = par.sort_part(T, a, grain, up, le), b = par.sort_part(T, b, grain, up, le);
+        match a { sized(a, la) => match b { sized(b, lb) => par.merge(T, n, a, b, down, le, auto, auto) } }
+      }
+    }
+  }
+}
+
+// The elements of `v` in order, if `le` is a total preorder (`sort.Preorder`). Elements that may
+// stand before each other can end up in any order, but in the same one in every run.
+// Unlike `sort.sorted` this proves nothing but the length of the result, and it takes memory
+// for as many elements again. It is faster than `sort.vec` also on one processor.
+proc par.sort(ghost T: Own, v: vec.Vec(T), grain: i64, le: sort.Compare(T)) -> vec.Sized(T, vec.len(T, v)) {
+  par.sort_part(T, v, grain, false, le)
+}

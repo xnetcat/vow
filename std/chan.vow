@@ -1,0 +1,94 @@
+// Channels: values of any type, linear or not, from one thread to another.
+// `import "std/chan.vow";`
+//
+// A channel has two kinds of ends. What is sent into a `chan.Sender` comes out of a
+// `chan.Receiver`, in the order in which it was sent, each value once. The ends are linear:
+// every sender is closed once with `chan.close`, and every receiver is stopped with
+// `chan.stop`, and that is how each side learns that the other is gone.
+//
+// Any number of threads may use one end at the same time, borrowed, or have ends of their
+// own, made with `chan.clone_sender` and `chan.clone_receiver`.
+//
+// Nothing prevents a program whose threads all wait for each other: it does not go on.
+// A WebAssembly module has one thread and no channels (E3050).
+
+builtin type chan.Sender(T: Own) : Own;
+builtin type chan.Receiver(T: Own) : Own;
+
+// The ends of a new channel.
+type chan.Ends(T: Own) : Own {
+  ends(sender: chan.Sender(T), receiver: chan.Receiver(T)),
+}
+
+// A channel that holds up to `room` values that were sent and not received yet.
+builtin proc chan.new(ghost T: Own, room: i64, ghost some: Eq(Bool, 0 < room, true)) -> chan.Ends(T);
+
+// One more sender, or receiver, of the same channel.
+builtin proc chan.clone_sender(ghost T: Own, ref s: chan.Sender(T)) -> chan.Sender(T);
+builtin proc chan.clone_receiver(ghost T: Own, ref r: chan.Receiver(T)) -> chan.Receiver(T);
+
+// `refused`: every receiver was stopped, so nobody will ever get the value.
+type chan.Sent(T: Own) : Own {
+  sent,
+  refused(value: T),
+}
+
+// Sends `value`, and waits while the channel is full.
+builtin proc chan.send(ghost T: Own, ref s: chan.Sender(T), value: T) -> chan.Sent(T);
+
+// `closed`: every sender was closed, and every value that was sent has been received.
+type chan.Got(T: Own) : Own {
+  closed,
+  got(value: T),
+}
+
+// Takes the next value, and waits while there is none.
+builtin proc chan.recv(ghost T: Own, ref r: chan.Receiver(T)) -> chan.Got(T);
+
+// Gives a sender back. After the last one, `chan.recv` waits no more.
+builtin proc chan.close(ghost T: Own, s: chan.Sender(T)) -> Unit;
+
+// `left`: a value that was sent and that nobody received, and the receiver, which is still to
+// be stopped.
+type chan.Stopped(T: Own) : Own {
+  stopped,
+  left(value: T, receiver: chan.Receiver(T)),
+}
+
+// Gives a receiver back. From the first call for the only receiver that is left on, every
+// `chan.send` is refused; while there are values in the channel, the call takes one out
+// instead.
+builtin proc chan.stop(ghost T: Own, r: chan.Receiver(T)) -> chan.Stopped(T);
+
+// Stops a receiver and calls `free` with every value that nobody received.
+proc chan.finish(ghost T: Own, r: chan.Receiver(T), free: proc(value: T) -> Unit) -> Unit {
+  loop (r: chan.Receiver(T) = r) -> Unit {
+    match chan.stop(T, r) {
+      stopped => break(Unit.unit),
+      left(value, r) => {
+        free(value);
+        continue(r)
+      }
+    }
+  }
+}
+
+// ----- For values that may be dropped -----
+
+// Sends `value` and says whether somebody can still receive it.
+proc chan.put(ghost T: Type, ref s: chan.Sender(T), value: T) -> Bool {
+  match chan.send(T, s, value) {
+    sent => true,
+    refused(value) => false,
+  }
+}
+
+// Stops a receiver and drops what nobody received.
+proc chan.drop(ghost T: Type, r: chan.Receiver(T)) -> Unit {
+  loop (r: chan.Receiver(T) = r) -> Unit {
+    match chan.stop(T, r) {
+      stopped => break(Unit.unit),
+      left(value, r) => continue(r),
+    }
+  }
+}

@@ -229,6 +229,8 @@ const GROW_LOCK: i32 = STATE + 768;
 const SPINS: i64 = 200;
 /// How often for a lock.
 const LOCK_SPINS: i64 = 100;
+/// How often `Wait` looks at the word before it sleeps.
+const WAIT_SPINS: i64 = 100;
 /// The first and the longest time to sleep while waiting for a record, in nanoseconds.
 const NAP: i64 = 50_000;
 const LONGEST_NAP: i32 = 2_000_000;
@@ -566,7 +568,7 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         word_pointer(asm, x);
         asm.jmp(t.unlock);
 
-        let changed = asm.label();
+        let (changed, look) = (asm.label(), asm.label());
         asm.bind(t.label(Routine::Wait));
         word_pointer(asm, x);
         if x.uses.prints() {
@@ -576,9 +578,14 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
             x86rt::pop(asm, RSI);
             x86rt::pop(asm, RDI);
         }
-        // The kernel compares the low half only.
-        enc(asm, true, false, &[CMP], RSI, m);
+        // What is awaited is often about to happen. The kernel compares the low half only.
+        mov_r_imm(asm, RDX, WAIT_SPINS, false);
+        asm.bind(look);
+        enc(asm, false, false, &[CMP], RSI, m);
         asm.jcc(CC_NE, changed);
+        pause(asm);
+        alu_imm(asm, 5, Rm::R(RDX), 1);
+        asm.jcc(CC_NE, look);
         reg(asm, MOV, RDX, RSI);
         futex(asm, FUTEX_WAIT);
         asm.bind(changed);

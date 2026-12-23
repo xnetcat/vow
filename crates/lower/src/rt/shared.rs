@@ -713,8 +713,8 @@ impl FnTable {
         })
     }
 
-    /// `rt.leave() -> Unit`: a thread that ends gives everything back, its area to the next
-    /// thread that needs one.
+    /// `rt.leave() -> Unit`: a thread gives everything back, its area to the next thread that
+    /// needs one. It is the last thing a thread does: its word still names the area.
     pub(crate) fn leave(&mut self) -> FuncId {
         self.memo("rt.leave", |t, _| {
             let (empty, release) = (t.empty_records(), t.release());
@@ -732,9 +732,8 @@ impl FnTable {
                             call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
                             store(add(a.clone(), int(NEXT_IDLE)), load(int(IDLE_AREAS))),
                             store(int(IDLE_AREAS), a),
-                            unlock(),
                         ],
-                        prim(PrimOp::SetOwn, vec![int(0)]),
+                        unlock(),
                     )
                 });
                 ne0(own, gone, Expr::Unit, Ty::Unit)

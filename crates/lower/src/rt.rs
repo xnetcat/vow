@@ -126,6 +126,7 @@
 //! All this is for a program with one thread. In a program with `par let` or `spawn` the
 //! module [`shared`] stands between it and the program.
 
+mod chan;
 pub(crate) mod shared;
 mod vec;
 

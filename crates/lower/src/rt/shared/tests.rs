@@ -18,8 +18,11 @@ const TABLE_LOCK: i64 = 0;
 const RUNNING: i64 = 64;
 const SLOTS: i64 = 128;
 
+#[derive(Clone, Copy)]
 struct Shape {
     threads: i64,
+    /// Each thread is followed by another when it ends, until there were this many in turn.
+    turns: i64,
     /// What each thread does this many times: put a new block, or none, in a slot of the
     /// table, and free what was there.
     ops: i64,
@@ -116,14 +119,17 @@ fn program(s: &Shape) -> Program {
         let body = if_(lt(int(0), left), one, done, Ty::Unit);
         fb.finish("test.run", Ty::Unit, body)
     });
-    let thread = t.memo("test.thread", |_, _| {
-        let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
-        let (table, x) = (fb.p(0), fb.p(1));
+    let thread = t.memo("test.thread", |_, me| {
+        let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+        let (table, x, turns) = (fb.p(0), fb.p(1), fb.p(2));
+        let next = Expr::Spawn { func: me, args: vec![table.clone(), add(x.clone(), int(1)), sub(turns.clone(), int(1))] };
+        let next = if_(lt(int(1), turns), next, Expr::Unit, Ty::Unit);
         let running = add(table.clone(), int(RUNNING));
         let lock = |op| prim(op, vec![add(table.clone(), int(TABLE_LOCK))]);
         let body = fb.seqs(
             vec![
                 call(run, vec![table.clone(), x, int(s.ops), int(0)]),
+                next,
                 call(leave, vec![]),
                 lock(PrimOp::Lock),
                 store(running.clone(), sub(load(running.clone()), int(1))),
@@ -164,9 +170,9 @@ fn program(s: &Shape) -> Program {
             })
         };
         let body = fb.let_(Ty::I64, table, |fb, table| {
-            let mut steps = vec![store(add(table.clone(), int(RUNNING)), int(s.threads))];
+            let mut steps = vec![store(add(table.clone(), int(RUNNING)), int(s.threads * s.turns))];
             for k in 0..s.threads {
-                let args = vec![table.clone(), int(0x9e37_79b9_7f4a_7c15u64 as i64 ^ (k * 0x1234_5678_9abc + 1))];
+                let args = vec![table.clone(), int(0x9e37_79b9_7f4a_7c15u64 as i64 ^ (k * 0x1234_5678_9abc + 1)), int(s.turns)];
                 steps.push(Expr::Spawn { func: thread, args });
             }
             steps.push(call(join, vec![table.clone()]));
@@ -177,7 +183,7 @@ fn program(s: &Shape) -> Program {
             // each of the sizes for each thread; and the areas.
             let sizes = s.spread / 16 + 3;
             let live = (s.slots + 2 * s.threads) * (s.spread + 40) + (s.slots / 8 + 64) * (40 * s.spread + 1300);
-            let bound = 4 * live + (s.threads + 1) * (REGION + 2 * BATCH * sizes + AREA_BLOCK);
+            let bound = 4 * live + (2 * s.threads + 1) * (REGION + 2 * BATCH * sizes + AREA_BLOCK);
             let top = load(int(USED_END));
             let top = max(fb, top, load(int(HEAP_TOP)));
             steps.push(check(lt(top, int(SHARED_HEAP_START + bound)), TOO_LARGE));
@@ -219,7 +225,8 @@ fn check_heap(mem: &[u8], threads: i64) {
         assert_eq!(word(mem, a + REGION_AT), 0, "a region is left");
         a = word(mem, a + NEXT);
     }
-    assert!(!areas.is_empty() && areas.len() as i64 <= threads + 1);
+    // Each thread starts its successor before it gives its area back.
+    assert!(!areas.is_empty() && areas.len() as i64 <= 2 * threads + 1);
     a = word(mem, IDLE_AREAS);
     while a != 0 {
         idle += 1;
@@ -263,7 +270,7 @@ fn interpret(s: &Shape, seed: u64) {
 #[test]
 fn one_thread_at_a_time() {
     for spread in [16, 100, 900, 3000] {
-        interpret(&Shape { threads: 3, ops: 3000, slots: 40, fill: 9, spread }, 0);
+        interpret(&Shape { threads: 3, turns: 1, ops: 3000, slots: 40, fill: 9, spread }, 0);
     }
 }
 
@@ -272,7 +279,7 @@ fn interrupted_anywhere() {
     for seed in 1..60 {
         let spread = [16, 60, 500, 1500][seed as usize % 4];
         let (threads, fill) = (2 + seed as i64 % 3, 6 + seed as i64 % 9);
-        interpret(&Shape { threads, ops: 150, slots: 1 + seed as i64 % 20, fill, spread }, seed * 0x9e37_79b9);
+        interpret(&Shape { threads, turns: 1, ops: 150, slots: 1 + seed as i64 % 20, fill, spread }, seed * 0x9e37_79b9);
     }
 }
 
@@ -280,8 +287,17 @@ fn interrupted_anywhere() {
 #[test]
 fn batches_move_between_threads() {
     for seed in 1..12 {
-        interpret(&Shape { threads: 2, ops: 1500, slots: 400, fill: 8, spread: 1 }, seed * 77_777);
-        interpret(&Shape { threads: 3, ops: 400, slots: 30, fill: 9, spread: 900 }, seed * 77_777);
+        interpret(&Shape { threads: 2, turns: 1, ops: 1500, slots: 400, fill: 8, spread: 1 }, seed * 77_777);
+        interpret(&Shape { threads: 3, turns: 1, ops: 400, slots: 30, fill: 9, spread: 900 }, seed * 77_777);
+    }
+}
+
+/// Threads that end give what they have to the heap, where it lies between what others have.
+#[test]
+fn threads_come_and_go() {
+    for seed in 1..40 {
+        let spread = [16, 60, 500, 1500][seed as usize % 4];
+        interpret(&Shape { threads: 3, turns: 12, ops: 20, slots: 12, fill: 9, spread }, seed * 0x1234_5677);
     }
 }
 
@@ -314,6 +330,7 @@ fn native(s: &Shape, runs: usize) {
 #[test]
 fn native_threads() {
     for spread in [16, 100, 900, 3000] {
-        native(&Shape { threads: 4, ops: 100_000, slots: 300, fill: 9, spread }, 4);
+        native(&Shape { threads: 4, turns: 1, ops: 100_000, slots: 300, fill: 9, spread }, 4);
+        native(&Shape { threads: 4, turns: 60, ops: 300, slots: 100, fill: 9, spread }, 4);
     }
 }

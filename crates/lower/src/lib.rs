@@ -33,6 +33,7 @@
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
+//! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
 //! - **The outside world**: an `io.Handle` is a number, and the builtins of `std/io.vow` and
 //!   the modules on top of it are operations of the IR (see [`sys`]).
 //!
@@ -40,6 +41,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod chan;
 mod funcs;
 mod par;
 mod rt;
@@ -1116,6 +1118,10 @@ impl<'e> Lowerer<'e> {
                     self.known_type(nf, span, "the type of a vector's elements")?;
                     return Ok(Some(Ty::I64));
                 }
+                (_, 1) if self.is_chan(name) => {
+                    self.known_type(nf, span, "the type of a channel's values")?;
+                    return Ok(Some(Ty::I64));
+                }
                 _ => {}
             }
             if let Some(Decl::Data(d)) = self.env.decl(name) {
@@ -1608,6 +1614,7 @@ impl<'e> Lowerer<'e> {
                 }
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
                         None => self.lower_builtin(cx, &e, &args, span),

@@ -92,11 +92,13 @@ impl Lowerer<'_> {
         })
     }
 
-    /// Reports `what`, used at `span`, when the target has one thread.
+    /// Reports `what`, used at `span`, when the target has one thread: once, because the
+    /// other places say nothing new.
     pub(crate) fn needs_threads(&mut self, what: &str, span: Span) {
-        if self.one_thread {
+        let message = format!("{what} needs threads, and a WebAssembly module has one");
+        if self.one_thread && !self.diags.iter().any(|d| d.message == message) {
             self.push_diag(
-                err(E_NO_THREADS, span, format!("{what} needs threads, and a WebAssembly module has one"))
+                err(E_NO_THREADS, span, message)
                     .note("build for linux-x86_64, or do not reach this from `main` or an `export` function"),
             );
         }

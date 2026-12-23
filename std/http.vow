@@ -22,6 +22,7 @@
 // TLS: put a proxy in front.
 
 import "std/net.vow";
+import "std/chan.vow";
 
 // ----- Limits -----
 
@@ -1230,3 +1231,86 @@ proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l
 
 // Fetches a document.
 proc http.fetch(ref url: Str, l: http.Limits) -> http.Reply { http.request("GET", url, http.Headers.nil, "", l) }
+
+// ----- A server on several threads -----
+
+// What comes after an answer: the next request, or the end of the server.
+type http.Step : Own {
+  go(c: http.Conn),
+  stop(c: http.Conn),
+}
+
+// Answers the requests on a connection, one after the other. Whether the server goes on.
+proc http.converse(h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
+  loop (c: http.Conn = http.open(h, l)) -> Bool {
+    match http.next(c) {
+      closed(why) => break(true),
+      request(w, q) => match answer(w, q) {
+        go(c) => continue(c),
+        stop(c) => { http.close(c); break(false) },
+      },
+    }
+  }
+}
+
+// Takes connections until `answer` ends the server or accepting one fails, also on another
+// thread. Sends 0 or the code first, so that it comes before what the others then send.
+proc http.serve_on(
+  l: net.Listener, over: chan.Sender(i64), limits: http.Limits,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> Unit {
+  let code = loop () -> i64 {
+    match net.accept(l) {
+      ok(h) => if http.converse(h, limits, answer) { continue() } else { break(0) },
+      error(code) => break(code),
+    }
+  };
+  let heard = chan.put(i64, over, code);
+  chan.close(i64, over);
+  net.stop_listening(l);
+  net.close_listener(l);
+  Unit.unit
+}
+
+// Serves connections on `threads` new threads, or one, and waits until `answer` ends the
+// server. The result is an error when accepting fails.
+//
+// Each thread serves one connection at a time, so a slow client holds up no other as long as
+// there are more threads than slow clients. When all are busy, new connections wait in the
+// system. Choose `threads` for the number of clients to be served at once, not for the number of
+// processors, and `limits` so that a client that does nothing goes away soon.
+//
+// After the end no connection is accepted, and those that are open are served until their
+// client closes them or a time in `limits` is over. Requests share nothing but what `answer`
+// reaches: to keep something for all of them, give it to a thread of its own, and ask that
+// through channels.
+proc http.serve(
+  l: net.Listener, threads: i64, limits: http.Limits,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  match chan.new(i64, 1, refl(Bool, true)) {
+    ends(over, news) => {
+      let failed = loop (n: i64 = 1) -> i64 {
+        if n < threads {
+          match net.share_listener(l) {
+            ok(other) => {
+              spawn http.serve_on(other, chan.clone_sender(i64, over), limits, answer);
+              continue(n + 1)
+            },
+            error(code) => { net.stop_listening(l); break(code) },
+          }
+        } else { break(0) }
+      };
+      spawn http.serve_on(l, over, limits, answer);
+      let first = loop (first: i64 = 0 - 1) -> i64 {
+        match chan.recv(i64, news) {
+          closed => break(first),
+          got(code) => continue(if first < 0 { code } else { first }),
+        }
+      };
+      chan.drop(i64, news);
+      let code = if failed == 0 { first } else { failed };
+      if code == 0 { io.Done.ok } else { io.Done.error(code) }
+    }
+  }
+}

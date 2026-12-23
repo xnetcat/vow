@@ -144,6 +144,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
     Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
     Builtin { name: "text.cut", params: 4, runtime: 2, how: Cut },
+    op("net.share_once", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
