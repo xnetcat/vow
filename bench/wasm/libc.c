@@ -11,6 +11,25 @@ _Noreturn void exit(int code) {
   __builtin_unreachable();
 }
 
+_Noreturn void abort(void) { exit(134); }
+
+/* The operations of the system that std/sys.vow uses, by their Linux numbers; a result below 0
+   is the negative of an error number. */
+__attribute__((import_module("vow"), import_name("sys")))
+long long sys(long long op, long long a, long long b, long long c, long long d, long long e, long long f);
+
+int errno;
+
+static long long result(long long r) {
+  if (r >= 0) return r;
+  errno = (int)-r;
+  return -1;
+}
+
+int open(const char *path, int flags, ...) { return (int)result(sys(2, (long long)(uintptr_t)path, flags, 0, 0, 0, 0)); }
+ssize_t read(int fd, void *to, size_t n) { return (ssize_t)result(sys(0, fd, (long long)(uintptr_t)to, (long long)n, 0, 0, 0)); }
+int close(int fd) { return (int)result(sys(3, fd, 0, 0, 0, 0, 0)); }
+
 void *memcpy(void *restrict to, const void *restrict from, size_t n) { return __builtin_memcpy(to, from, n); }
 void *memmove(void *to, const void *from, size_t n) { return __builtin_memmove(to, from, n); }
 void *memset(void *to, int byte, size_t n) { return __builtin_memset(to, byte, n); }
@@ -25,6 +44,35 @@ size_t strlen(const char *s) {
   size_t n = 0;
   while (s[n]) n++;
   return n;
+}
+
+int strcmp(const char *a, const char *b) {
+  for (; *a && *a == *b; a++) b++;
+  return (unsigned char)*a - (unsigned char)*b;
+}
+
+/* A merge sort, as in glibc: the halves into `with`, then together again. */
+static void sort(char *base, size_t n, size_t size, int (*compare)(const void *, const void *), char *with) {
+  if (n < 2) return;
+  size_t half = n / 2;
+  char *right = base + half * size, *end = base + n * size;
+  sort(base, half, size, compare, with);
+  sort(right, n - half, size, compare, with);
+  char *a = with, *a_end = with + half * size, *to = base;
+  memcpy(with, base, half * size);
+  while (a < a_end && right < end) {
+    if (compare(a, right) <= 0) memcpy(to, a, size), a += size;
+    else memcpy(to, right, size), right += size;
+    to += size;
+  }
+  memcpy(to, a, (size_t)(a_end - a));
+}
+
+void qsort(void *base, size_t n, size_t size, int (*compare)(const void *, const void *)) {
+  char *with = malloc(n * size + 1);
+  if (!with) abort();
+  sort(base, n, size, compare, with);
+  free(with);
 }
 
 /* An allocator with one free list for each size: multiples of 16 up to 1 KiB, then powers of
@@ -87,7 +135,16 @@ void *realloc(void *p, size_t n) {
   return q;
 }
 
-/* Conversions: %s, %.*s, %d, %u, %zu and %lld. Output goes to the host line by line. */
+__attribute__((noinline)) static size_t decimal(char *to, unsigned long long value, size_t least) {
+  char digits[24];
+  size_t k = 0, n = 0;
+  do digits[k++] = (char)('0' + value % 10);
+  while ((value /= 10) || k < least);
+  while (k) to[n++] = digits[--k];
+  return n;
+}
+
+/* Conversions: %s, %.*s, %d, %u, %zu, %lld, and %.9f of small numbers. Output goes to the host line by line. */
 int printf(const char *format, ...) {
   static char line[4096];
   size_t n = 0;
@@ -104,6 +161,16 @@ int printf(const char *format, ...) {
       most = (size_t)va_arg(args, int);
       f += 2;
     }
+    if (f[0] == '.' && f[1] == '9' && f[2] == 'f') {
+      f += 2;
+      double x = va_arg(args, double);
+      if (x < 0) line[n++] = '-';
+      unsigned long long scaled = (unsigned long long)((x < 0 ? -x : x) * 1e9 + 0.5);
+      n += decimal(line + n, scaled / 1000000000, 1);
+      line[n++] = '.';
+      n += decimal(line + n, scaled % 1000000000, 9);
+      continue;
+    }
     if (*f == 's') {
       const char *s = va_arg(args, const char *);
       while (most-- && *s && n < sizeof line - 32) line[n++] = *s++;
@@ -119,13 +186,8 @@ int printf(const char *format, ...) {
     } else {
       value = *f == 'u' ? (long long)va_arg(args, unsigned) : va_arg(args, int);
     }
-    char digits[24];
-    size_t k = 0;
-    unsigned long long left = value < 0 ? 0ull - (unsigned long long)value : (unsigned long long)value;
-    do digits[k++] = (char)('0' + left % 10);
-    while (left /= 10);
     if (value < 0) line[n++] = '-';
-    while (k) line[n++] = digits[--k];
+    n += decimal(line + n, value < 0 ? 0ull - (unsigned long long)value : (unsigned long long)value, 1);
   }
   va_end(args);
   print_bytes(line, n);

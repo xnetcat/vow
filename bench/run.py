@@ -167,8 +167,9 @@ def build(app, lang, out, arguments):
         run = ["node", WASM_LOADER, binary]
     elif lang == "c-wasm":
         binary += ".wasm"
+        main = [os.path.join(WASM_LIBC, "arguments.c")] if app in INPUTS else ["-Wl,--export=main"]
         command = ["clang", "-O2", "--target=wasm32", "-mbulk-memory", "-nostdlib", "-isystem", WASM_LIBC, "-Wl,--no-entry",
-                   "-Wl,--export=main", source(app, "c"), os.path.join(WASM_LIBC, "libc.c"), "-o", binary]
+                   *main, source(app, "c"), os.path.join(WASM_LIBC, "libc.c"), "-o", binary]
         run = ["node", WASM_LOADER, binary]
     elif lang in ("c-O2", "c-O3", "gcc-O2"):
         compiler, level = ("gcc", "-O2") if lang == "gcc-O2" else ("clang", lang[1:])
