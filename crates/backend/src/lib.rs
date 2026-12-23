@@ -39,17 +39,24 @@
 //!
 //! # Optimisation
 //!
-//! With `Options { optimize: false }` both emitters translate the program as it is. With `optimize: true` the validated program first goes through the IR-to-IR
-//! passes in `opt.rs` (constant folding and propagation, copy propagation, known-branch
-//! resolution, removal of unused terminating effect-free bindings, sinking of calls out
-//! of `If`, bounded inlining, removal of unreachable functions), run to a fixed point
-//! with a round bound. The result is validated again, and a failure is an internal
-//! error in every build. Wasm then emits the
-//! optimised IR with the original module interface; x86-64 uses the register-allocating
-//! backend in `x86opt.rs`, falling back to `x86.rs` when a size limit is reached.
-//! Programs too large for the optimiser's budgets are emitted unoptimised. Semantics
-//! never change: output bytes, results, aborts, termination and effect order are the
-//! same in both modes.
+//! With `Options { optimize: false }` the plain emitters `wasm.rs` and `x86.rs` translate the
+//! program as it is. With `optimize: true` it takes these steps:
+//!
+//! 1. The IR-to-IR passes in `opt.rs`: constant folding and propagation, copy propagation,
+//!    known-branch resolution, removal of unused terminating effect-free bindings, sinking of
+//!    calls out of `If`, bounded inlining, removal of unreachable functions, run to a fixed
+//!    point with a round bound. The result is validated again, and a failure is an internal
+//!    error in every build. A program too large for the budgets of `opt.rs` skips this step.
+//! 2. The middle end (`middle.rs`), which is the same for both targets: each function becomes a
+//!    graph of blocks in SSA form (`mir.rs`), which the passes of `mopt.rs` improve. What
+//!    differs between the targets are options of the passes (`mopt::Traits`).
+//! 3. An emitter for each target: `x86opt.rs`, which allocates registers (`ra.rs`), and
+//!    `wasmopt.rs`, which makes structured control flow and uses the operand stack.
+//!
+//! Where a function is over one of the limits of steps 2 and 3, the plain emitter takes the
+//! whole program (for Wasm the one from step 1, if that fits). Semantics never change: output
+//! bytes, results, aborts, termination and effect order are the same in both modes, and so is
+//! the interface of a Wasm module.
 
 mod check;
 mod float;
@@ -178,8 +185,13 @@ pub struct Options {
     /// `vow` accepted carries a proof that no access is out of range, so the check can
     /// only fire when the producer broke its promise (for one, by relying on a false
     /// axiom). Without checks such an access is undefined: it can corrupt the program's
-    /// own memory or end it with `SIGSEGV`. Has no effect with `optimize: false`, where
-    /// x86-64 code always checks, or on Wasm, where the engine does.
+    /// own memory or end it with `SIGSEGV`.
+    ///
+    /// In Wasm the engine compares addresses with the size of the memory, but they have only
+    /// 32 bits. With checks, optimised code traps for one that does not fit; without, it is cut
+    /// to 32 bits, so such an access may reach other data of the program, but nothing else.
+    ///
+    /// Has no effect with `optimize: false`: that code always checks.
     pub bounds_checks: bool,
 }
 
@@ -233,7 +245,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     on_big_stack(|| {
         let validated = check::validate_for(program, Target::Wasm)?;
         if options.optimize {
-            match optimizing_wasm(program, &validated, wasm::emit) {
+            match optimizing_wasm(program, &validated, options, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
                 Err(e) if e.kind == ErrorKind::Limit => {}
                 other => return other,
@@ -248,15 +260,16 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
 fn optimizing_wasm(
     program: &Program,
     validated: &check::Validated,
+    options: &Options,
     instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
     let Some((optimized, mut v)) = optimized(program, validated, Target::Wasm)? else {
-        return wasmopt::emit(program, validated);
+        return wasmopt::emit(program, validated, options);
     };
     // The module keeps the interface of the program as written: the builtin imports and the
     // memory export do not depend on what the optimiser removed.
     v.uses = v.uses.union(validated.uses);
-    match wasmopt::emit(&optimized, &v) {
+    match wasmopt::emit(&optimized, &v, options) {
         Err(e) if e.kind == ErrorKind::Limit => instead(&optimized, &v).map_err(|_| e),
         other => other,
     }
@@ -265,10 +278,11 @@ fn optimizing_wasm(
 /// `emit_wasm`, but an error ([`ErrorKind::Limit`]) where it would fall back on the plain
 /// emitter. For tests: a program that is not optimised is slow, not wrong.
 #[doc(hidden)]
-pub fn optimized_wasm(program: &Program) -> Result<Vec<u8>, BackendError> {
+pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let validated = check::validate_for(program, Target::Wasm)?;
-        optimizing_wasm(program, &validated, |_, _| Err(BackendError::limit("no other emitter")))
+        let options = Options { optimize: true, bounds_checks };
+        optimizing_wasm(program, &validated, &options, |_, _| Err(BackendError::limit("no other emitter")))
     })
 }
 
@@ -303,7 +317,11 @@ fn optimized(
     validated: &check::Validated,
     target: Target,
 ) -> Result<Option<(Program, check::Validated)>, BackendError> {
-    let Some(optimized) = opt::optimize(program, &validated.layout) else { return Ok(None) };
+    let small = match target {
+        Target::Wasm => opt::INLINE_SMALL_WASM,
+        Target::X86_64Linux => opt::INLINE_SMALL,
+    };
+    let Some(optimized) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
     match check::validate_for(&optimized, target) {
         Ok(v) => Ok(Some((optimized, v))),
         Err(e) if e.kind == ErrorKind::Limit => Ok(None),
@@ -334,10 +352,10 @@ mod tests {
     fn a_function_too_large_for_the_optimising_emitters_is_made_by_the_plain_ones() {
         let options = Options::default();
         let small = sum(mir::MAX_INSTS / 2);
-        assert!(optimized_wasm(&small).unwrap() == emit_wasm(&small, &options).unwrap());
+        assert!(optimized_wasm(&small, false).unwrap() == emit_wasm(&small, &options).unwrap());
         // Over the limits of `opt.rs`, too, so the program is the one that was given.
         let large = sum(50_000);
-        let e = optimized_wasm(&large).unwrap_err();
+        let e = optimized_wasm(&large, false).unwrap_err();
         assert_eq!((e.kind, e.message.contains("function too large")), (ErrorKind::Limit, true), "{}", e.message);
         let plain = Options { optimize: false, ..options };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());

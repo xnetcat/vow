@@ -268,7 +268,7 @@ fn memory_operations_and_imports_stay_within_their_measured_bounds() {
 
 /// `p` is over a limit of the optimising Wasm emitter, which says so with `needle`.
 fn not_optimized(p: &Program, needle: &str) {
-    let e = vow_backend::optimized_wasm(p).expect_err(needle);
+    let e = vow_backend::optimized_wasm(p, true).expect_err(needle);
     assert_eq!(e.kind, ErrorKind::Limit, "{}", e.message);
     assert!(e.message.contains(needle), "expected {:?} in {:?}", needle, e.message);
 }
@@ -296,7 +296,7 @@ fn control_flow_nested_too_deep_for_the_optimising_wasm_emitter() {
         pb.finish(m)
     };
     let result = |arms: i64| 3 * ((arms - 1) / 2 + 3) * (arms - 1 + 3);
-    vow_backend::optimized_wasm(&build(900)).unwrap();
+    vow_backend::optimized_wasm(&build(900), true).unwrap();
     expect("a table of 900 arms", build(900), &[7, 8, 9], result(900));
     not_optimized(&build(1100), "nested too deep");
     expect("a table of 1100 arms", build(1100), &[7, 8, 9], result(1100));
@@ -337,7 +337,7 @@ fn more_locals_than_the_optimising_wasm_emitter_makes() {
         let m = pb.func("main", &[], Ty::I64, |fb, _| with(fb, t, make, values, vec![]));
         pb.finish(m)
     };
-    vow_backend::optimized_wasm(&build(1)).unwrap();
+    vow_backend::optimized_wasm(&build(1), true).unwrap();
     not_optimized(&build(3), "too many locals");
     check("many locals", build(3));
 }
@@ -363,7 +363,7 @@ fn the_largest_functions_are_optimised() {
             fb.seq(stores, load64(int(0)))
         })
     });
-    let optimized = vow_backend::optimized_wasm(&p).unwrap();
+    let optimized = vow_backend::optimized_wasm(&p, true).unwrap();
     assert!(4 * optimized.len() < 3 * emit_wasm_with(&p, false).unwrap().len());
     check("a very large function", p);
 }

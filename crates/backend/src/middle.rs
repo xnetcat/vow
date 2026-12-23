@@ -58,8 +58,15 @@ pub(crate) fn middle(program: &Program, validated: &Validated, traits: &Traits, 
     let mut is_root = vec![false; n];
     roots.iter().for_each(|f| is_root[*f as usize] = true);
     let mut effects = vec![mopt::ANY_EFFECT; n];
-    let mut inl =
-        Inliner { bodies: vec![None; n], sizes: vec![0; n], calls, recursive, budget: [4 * total + 4_000, total + 4_000], roots: is_root };
+    let mut inl = Inliner {
+        bodies: vec![None; n],
+        sizes: vec![0; n],
+        calls,
+        recursive,
+        budget: [4 * total + 4_000, total + 4_000],
+        in_loop: traits.inline_in_loop,
+        roots: is_root,
+    };
     let order: Vec<usize> = comps.into_iter().flatten().collect();
     for &i in &order {
         let mut f = funs[i].take().expect("each function is in one component");

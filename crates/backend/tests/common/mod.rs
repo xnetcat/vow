@@ -258,7 +258,8 @@ pub const FUEL: u64 = 10_000_000;
 /// Both settings of `Options::optimize`, the reference first.
 pub const MODES: [bool; 2] = [false, true];
 
-/// The ways to make an executable, as `(optimize, bounds_checks)`, the reference first.
+/// The ways to make an executable or a module, as `(optimize, bounds_checks)`, the reference
+/// first.
 pub const NATIVE_MODES: [(bool, bool); 3] = [(false, true), (true, true), (true, false)];
 
 thread_local! {
@@ -290,6 +291,10 @@ pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendErr
 
 pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true })
+}
+
+pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks })
 }
 
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
@@ -840,19 +845,19 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 }
 
 /// Runs every program on all three implementations and asserts that they agree: the
-/// interpreter on the original program, Wasm in both `MODES`, and native executables in
-/// all `NATIVE_MODES`. Returns the interpreter's outcomes.
+/// interpreter on the original program, Wasm modules and native executables in all
+/// `NATIVE_MODES`. Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
         let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
         Outcome { output: run.output, exit: run.exits[0] }
     });
-    // Modules in the order of `MODES`, executables in that of `NATIVE_MODES`.
+    // Modules and executables, both in the order of `NATIVE_MODES`.
     type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);
     let emitted: Vec<Emitted> = parallel(programs, |(name, p)| {
-        let wasm = |opt| {
-            let wasm = emit_wasm_with(p, opt).unwrap_or_else(|e| panic!("{} (optimize {}): emit_wasm: {}", name, opt, e));
-            assert_eq!(wasm, emit_wasm_with(p, opt).unwrap(), "{}: Wasm output is deterministic", name);
+        let wasm = |mode| {
+            let wasm = emit_wasm_in(p, mode).unwrap_or_else(|e| panic!("{} (optimize, checks {:?}): emit_wasm: {}", name, mode, e));
+            assert_eq!(wasm, emit_wasm_in(p, mode).unwrap(), "{}: Wasm output is deterministic", name);
             wasm
         };
         let native = |mode| {
@@ -860,7 +865,7 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             assert_eq!(elf, emit_native(p, mode).unwrap(), "{}: ELF output is deterministic", name);
             elf
         };
-        (MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
+        (NATIVE_MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> =
         emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
@@ -868,8 +873,8 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
     let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
     for ((name, p), want) in programs.iter().zip(&expected) {
-        for opt in MODES {
-            let name = format!("{} (optimize {})", name, opt);
+        for mode in NATIVE_MODES {
+            let name = format!("{} (optimize, checks {:?})", name, mode);
             let wasm = wasm_runs.next().expect("one Wasm run per module");
             let (interface, session) = wasm.unwrap_or_else(|e| panic!("{}: Wasm failed: {}", name, e));
             assert_eq!(interface, expected_interface(p), "{}: Wasm module interface", name);

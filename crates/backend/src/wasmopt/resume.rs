@@ -18,6 +18,7 @@
 //! In the body the loops that are in no other loop are *points*, with numbers from 1 on. A
 //! new block takes the place of the header of such a loop, and there are ways out and back:
 //! ```text
+//! front:    fuel = amount = start                     (where the loop is entered)
 //! top:      fuel -= 1; if fuel == 0 goto save
 //! header:   …                                         (its turns end with `goto top`)
 //! save:     globals = live variables; point = number; return anything
@@ -26,13 +27,14 @@
 //! The function starts with
 //! ```text
 //!           if point != 0 goto pick
-//!           fuel = amount = start; …                  (the code of the function)
+//!           …                                         (the code of the function)
 //! pick:     goto restore of `point`; point = 0; fuel = amount += amount / 4 + 1
 //! ```
 //! All of that is outside of the loop, so to the engine what the loop does not change stays
 //! such. The next call gets a quarter more `fuel` than the last one. So whatever a turn costs,
 //! the fast code is used soon after it is there, compared to the time it took to be made, and
-//! later the way out costs nothing.
+//! later the way out costs nothing. Each loop starts anew with little, as a turn of it may
+//! cost a thousand times what one of the loop before it did.
 //!
 //! A loop without others inside that has a counter pays less. Its header is entered as
 //! before, and its turns end in a test of a few bits of the counter, which are all 0 once in
@@ -87,6 +89,7 @@ pub(super) struct Plan {
 
 struct Point {
     header: B,
+    front: B,
     top: B,
     save: B,
     restore: B,
@@ -181,6 +184,7 @@ impl Plan {
             .into_iter()
             .map(|(header, counter)| Point {
                 header,
+                front: block(true),
                 top: block(true),
                 save: block(true),
                 restore: block(true),
@@ -194,7 +198,8 @@ impl Plan {
         let home = |b: B| if b == 0 { entry } else { b };
         // Where an edge leads.
         let way = |from: B, to: B| match points.get(at[to as usize] as usize) {
-            Some(p) if p.latch != NONE && cfg.dominates(to, from) => p.latch,
+            Some(p) if !cfg.dominates(to, from) => p.front,
+            Some(p) if p.latch != NONE => p.latch,
             Some(p) => p.top,
             None => home(to),
         };
@@ -215,6 +220,7 @@ impl Plan {
             all => End::Table(all.iter().map(|p| p.restore).collect()),
         };
         for p in &points {
+            new[p.front as usize] = End::Jump(p.top);
             if p.latch == NONE {
                 new[p.top as usize] = End::Branch(home(p.header), p.save);
             } else {
@@ -242,7 +248,7 @@ impl Plan {
     /// Puts the instructions of the function's blocks in their new places and adds those of
     /// the new blocks. `negate` says which conditions are needed the other way round;
     /// `results` are the types of the function's results, and `start` how often `fuel` is
-    /// decreased before it is left for the first time.
+    /// decreased before a loop is left for the first time.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fill(
         &self,
@@ -270,10 +276,6 @@ impl Plan {
         let set = |w: &mut Writer, b, global, a| w.put(b, Code::GlobalSet(global), Order::Effect, vec![a], vec![]);
         get(&mut w, 0, point, at);
         test(&mut w, 0, at);
-        let code = std::mem::take(&mut w.nodes[self.entry as usize]);
-        w.copy(self.entry, Arg::I32(start), fuel);
-        set(&mut w, self.entry, amount, Arg::I32(start));
-        w.nodes[self.entry as usize].extend(code);
         set(&mut w, self.pick, point, Arg::I32(0));
         let last = w.fresh(Vt::I32);
         get(&mut w, self.pick, amount, last);
@@ -287,6 +289,8 @@ impl Plan {
             w.put(self.pick, Code::End, Order::Pure, vec![Arg::V(index)], vec![]);
         }
         for (k, p) in self.points.iter().enumerate() {
+            w.copy(p.front, Arg::I32(start), fuel);
+            set(&mut w, p.front, amount, Arg::I32(start));
             if let Some((counter, mask)) = p.counter {
                 let bits = w.fresh(Vt::I64);
                 w.put(p.latch, Code::Num(op::I64_AND), Order::Pure, vec![Arg::V(counter), Arg::I64(mask)], vec![bits]);

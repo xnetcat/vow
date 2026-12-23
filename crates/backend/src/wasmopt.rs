@@ -15,14 +15,31 @@
 //!
 //! # Value types
 //!
-//! A value of the graph is an `i64`. Conditions, addresses and the halves of values of which
-//! no more is needed are `i32`. Each value has its type ([`Vt`]), and only values of the same
-//! type share locals.
+//! A value of the graph is an `i64` or, if its class is `Float`, an `f64`. Conditions, addresses
+//! and the halves of values of which no more is needed are `i32`. Each value has its type
+//! ([`Vt`]), and only values of the same type share locals. To add one, such as `v128`:
+//! - a member of `Vt` and of `Vt::ALL`, and `Vt::zero` with a new kind of [`Arg`] for constants;
+//! - `Vt::of` for the class that such values of the graph have;
+//! - their instructions in `Select::inst`, as [`Code::Prefixed`] (0xFD is that of vectors) or
+//!   another member of `Code`, which `stack.rs` turns into instructions, with the [`Order`]
+//!   that says what they may swap places with; those with an effect in `mopt::effects`, too.
+//!
+//! Locals, calls and results of functions, and the globals in which `resume.rs` saves values
+//! then work for it as they do for the others. The host interface takes no such values.
+//!
+//! # Floats
+//!
+//! What a program sees of a NaN is one fixed pattern of bits, while Wasm leaves the bits of a
+//! result open. So NaNs are left alone in locals and are made canonical where their bits
+//! can be seen; `mir.rs` puts the instructions for that in. A condition that a comparison does
+//! *not* hold is not the opposite comparison, as neither holds for a NaN ([`Select::cond`]).
 //!
 //! # Addresses
 //!
-//! As in `wasm.rs`, an access outside the 32-bit range traps and never touches the byte that
-//! is left when the address is cut to 32 bits. See [`Select::address`].
+//! The engine traps for an address that is not in the memory, but takes only 32 bits of it.
+//! With `Options::bounds_checks` an access outside the 32-bit range traps, too, as in
+//! `wasm.rs`, and never touches the byte that is left when the address is cut; see
+//! [`Select::address`]. Without, addresses are cut: `vow` has a proof that they are in range.
 //!
 //! # Limits
 //!
@@ -39,11 +56,11 @@ mod stack;
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::{call_sites, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
-use crate::BackendError;
+use crate::{BackendError, Options};
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
 use stack::{Ins, Uses};
@@ -144,7 +161,7 @@ struct Node {
     dsts: Vec<u32>,
 }
 
-pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
+pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let traits = Traits::wasm();
     let mut roots = vec![program.main.0];
@@ -179,13 +196,13 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
             // `main` is called once, and a turn of its loops may take long. Others are more
             // likely to be called again, and then with loops that make few turns.
             let again = Again { results: &results, start: if i == program.main.0 as usize { 2 } else { 16 } };
-            let code = function(&f, &cfg, Some(again), shared, idx)?;
+            let code = function(&f, &cfg, Some(again), options, shared, idx)?;
             total += code.len() as u64;
             let body = idx.extra + shared.extra.len() as u32;
             shared.extra.push((ty, code));
             resume::again(body, f.params.len() as u32, &results, shared)
         } else {
-            function(&f, &cfg, None, shared, idx)?
+            function(&f, &cfg, None, options, shared, idx)?
         };
         total += code.len() as u64;
         if total > MAX_PROGRAM_BYTES {
@@ -242,7 +259,7 @@ struct Again<'a> {
 /// The code of a function, with its locals and length but without the length of the whole.
 /// With `again` its loops can be left and entered again
 /// (`resume.rs`).
-fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
+fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
     let ends: Vec<End> = f
         .blocks
         .iter()
@@ -267,13 +284,13 @@ fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, shared: &mut Shared, idx: 
     let (nodes, ty, items, plan) = match plan {
         None => {
             let shape = shape::shape(cfg, &ends, long)?;
-            let (nodes, ty) = select(f, cfg, idx, |b| shape.negate[b as usize]);
+            let (nodes, ty) = select(f, cfg, options, idx, |b| shape.negate[b as usize]);
             (nodes, ty, shape.items, None)
         }
         Some(p) => {
             let again = again.expect("asked for");
             let shape = shape::shape(&p.cfg, &p.ends, |b| p.original(b).is_some_and(long))?;
-            let (nodes, mut ty) = select(f, cfg, idx, |b| shape.negate[p.home(b) as usize]);
+            let (nodes, mut ty) = select(f, cfg, options, idx, |b| shape.negate[p.home(b) as usize]);
             let nodes = p.fill(nodes, &mut ty, &f.params, again.results, again.start, &shape.negate, shared);
             (nodes, ty, shape.items, Some(p))
         }
@@ -331,12 +348,16 @@ const GUARD: i64 = (1 << 32) - MAX_WASM_MEMORY;
 struct Select<'a> {
     walk: Option<Walk<'a>>,
     addresses: Addresses<'a>,
+    /// Addresses are tested where nothing shows that they have 32 bits.
+    tests: bool,
     idx: &'a Indices,
     ty: Vec<Vt>,
     /// What a value of the graph stands for, if not for itself: a copy or a constant.
     same: Vec<Option<Op>>,
     /// An `i32` that is equal to the value, for a truth value.
     truth: Vec<Option<u32>>,
+    /// What a value is the negative of, if it is made that way.
+    negative: Map<V, Arg>,
     /// The instructions of the blocks that are done.
     nodes: Vec<Vec<Node>>,
     /// Those of the block at hand.
@@ -345,14 +366,16 @@ struct Select<'a> {
 
 /// The instructions of each block, and the type of each value. Values keep the numbers they
 /// have in `f`; new ones follow.
-fn select(f: &Fun, cfg: &Cfg, idx: &Indices, negate: impl Fn(B) -> bool) -> (Vec<Vec<Node>>, Vec<Vt>) {
+fn select(f: &Fun, cfg: &Cfg, options: &Options, idx: &Indices, negate: impl Fn(B) -> bool) -> (Vec<Vec<Node>>, Vec<Vt>) {
     let mut s = Select {
         walk: Walk::new(f, cfg, LAST),
         addresses: Addresses::new(f, cfg),
+        tests: options.bounds_checks,
         idx,
         ty: (0..f.nv).map(|v| Vt::of(f.class(v))).collect(),
         same: vec![None; f.nv as usize],
         truth: vec![None; f.nv as usize],
+        negative: Map::default(),
         nodes: vec![Vec::new(); f.blocks.len()],
         out: Vec::new(),
     };
@@ -569,6 +592,9 @@ impl Select<'_> {
         let (same, walk) = (&self.same, &self.walk);
         let at = |o: Op| walk.as_ref().map_or(ALL, |w| w.at(root(same, o)));
         let Some((front, firsts)) = self.addresses.enter(b, |o| root(same, o), at) else { return };
+        if !self.tests {
+            return;
+        }
         for a in firsts {
             let mut made: Vec<Arg> = Vec::new();
             for s in &a.steps {
@@ -588,6 +614,9 @@ impl Select<'_> {
                 let part = self.num(Vt::I32, op::I32_WRAP_I64, &[if a.part == Part::Base { base } else { index }]);
                 by = self.num(Vt::I32, op::I32_ADD, &[part, by]);
             }
+            if a.disp != 0 {
+                by = self.num(Vt::I32, op::I32_ADD, &[by, Arg::I32(a.disp as i32)]);
+            }
             self.addresses.carry(&a, by.value().expect("a result"));
         }
         // Before what ends the block.
@@ -602,15 +631,22 @@ impl Select<'_> {
         let mut sum = base;
         if index != Arg::I64(0) {
             let index = if shift == 0 { index } else { self.num(Vt::I64, op::I64_SHL, &[index, Arg::I64(i64::from(shift))]) };
-            sum = if sum == Arg::I64(0) { index } else { self.num(Vt::I64, op::I64_ADD, &[sum, index]) };
+            sum = if sum == Arg::I64(0) { index } else { self.plus(sum, index) };
         }
         if disp == 0 { sum } else { self.num(Vt::I64, op::I64_ADD, &[sum, Arg::I64(disp)]) }
+    }
+
+    fn plus(&mut self, a: Arg, b: Arg) -> Arg {
+        match b.value().and_then(|v| self.negative.get(&v)) {
+            Some(&x) => self.num(Vt::I64, op::I64_SUB, &[a, x]),
+            None => self.num(Vt::I64, op::I64_ADD, &[a, b]),
+        }
     }
 
     /// The operand and the offset for an access at `a`.
     ///
     /// The address is computed with 32-bit instructions, which gives the right one whenever it
-    /// is in range. Where the intervals of its parts, or what `address.rs` knows, do not show
+    /// is in range. With `tests`, where the intervals of its parts, or what `address.rs` knows, do not show
     /// that it is, the address is computed in 64 bits and tested. A few addresses outside the
     /// range need no test: those less than [`GUARD`] below 0 are cut to ones that are never in
     /// the memory.
@@ -630,7 +666,7 @@ impl Select<'_> {
         if let Some(k) = before {
             (lo, hi) = (lo.max(i128::from(k.lo) + disp), hi.min(i128::from(k.hi) + disp));
         }
-        let known = lo >= -i128::from(GUARD) && hi < 1 << 32;
+        let known = !self.tests || lo >= -i128::from(GUARD) && hi < 1 << 32;
         if let (Op::I(b), Op::I(i)) = (key.0, key.1) {
             let at = b.wrapping_add(i << a.shift).wrapping_add(a.disp);
             return (Arg::I32(if (0..=LAST).contains(&at) { at as i32 } else { -1 }), 0);
@@ -649,11 +685,8 @@ impl Select<'_> {
                 let index = if a.shift == 0 { index } else { self.num(Vt::I32, op::I32_SHL, &[index, Arg::I32(i32::from(a.shift))]) };
                 sum = self.num(Vt::I32, op::I32_ADD, &[sum, index]);
             }
-            if apart {
-                (sum, a.disp)
-            } else {
-                (self.num(Vt::I32, op::I32_ADD, &[sum, Arg::I32(a.disp as i32)]), 0)
-            }
+            // `by` has the displacement in it.
+            (sum, 0)
         } else {
             let (base, index) = (self.wide(key.0), self.wide(key.1));
             let apart = apart && known;
@@ -683,7 +716,7 @@ impl Select<'_> {
 
     /// `o` as an `i32` address for the host: the last one there is for one out of range.
     fn host_address(&mut self, o: Op) -> Arg {
-        if self.short(o) {
+        if !self.tests || self.short(o) {
             return self.low(o);
         }
         let x = self.wide(o);
@@ -696,8 +729,15 @@ impl Select<'_> {
     fn inst(&mut self, i: &Inst) {
         match i {
             Inst::Bin { op, dst, a, b } => {
-                let args = vec![self.wide(*a), self.wide(*b)];
-                self.put(Code::Num(opcode(*op)), Order::Pure, args, vec![*dst]);
+                let (a, b) = (self.wide(*a), self.wide(*b));
+                let (o, b) = match (op, b.value().and_then(|v| self.negative.get(&v))) {
+                    (BinOp::Add, Some(&x)) => (BinOp::Sub, x),
+                    _ => (*op, b),
+                };
+                if o == BinOp::Sub && a == Arg::I64(0) {
+                    self.negative.insert(*dst, b);
+                }
+                self.put(Code::Num(opcode(o)), Order::Pure, vec![a, b], vec![*dst]);
             }
             Inst::Div { rem, dst, a, b } => self.divide(*rem, *dst, *a, *b),
             Inst::Lea { dst, addr } => {
@@ -927,7 +967,10 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], groups: &[(u32, Vt)], names: &Nam
     let last = items.len() - 1;
     // Whether the end of the code is known not to be reached.
     let mut left = false;
-    for (k, item) in items.iter().enumerate() {
+    let mut next = 0;
+    while let Some(item) = items.get(next) {
+        let k = next;
+        next += 1;
         left = false;
         match item {
             Item::Code(b) => instructions(&code[*b as usize], names, &mut out),
@@ -937,6 +980,18 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], groups: &[(u32, Vt)], names: &Nam
                 open.push(Some(*b));
             }
             Item::If => {
+                if let [Item::Code(b), Item::Br(to), Item::End, ..] = items[next..] {
+                    // The code are the moves to the parameters of a block, which may be none.
+                    let start = out.len();
+                    instructions(&code[b as usize], names, &mut out);
+                    if out.len() == start {
+                        out.push(op::BR_IF);
+                        uleb(&mut out, depth(&open, to));
+                        next += 3;
+                        continue;
+                    }
+                    out.truncate(start);
+                }
                 out.push(op::IF);
                 shared.types.block_type(&mut out, &[]);
                 open.push(None);

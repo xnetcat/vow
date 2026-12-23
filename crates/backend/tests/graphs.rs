@@ -805,9 +805,9 @@ fn check(seeds: std::ops::Range<u64>) {
             Err(e) if e.message == "out of fuel" => None,
             other => {
                 let want = other.unwrap_or_else(|e| panic!("seed {}: interpret: {}", seed, e));
-                let module = vow_backend::optimized_wasm(&p).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
+                let optimized = |checks| vow_backend::optimized_wasm(&p, checks).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
                 let plain = emit_wasm_with(&p, false).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
-                Some((*seed, calls, want, [module, plain]))
+                Some((*seed, calls, want, [optimized(true), optimized(false), plain]))
             }
         }
     });
@@ -820,7 +820,7 @@ fn check(seeds: std::ops::Range<u64>) {
             .collect();
         let mut got = run_wasm_sessions_in(engine, &jobs).into_iter();
         for (seed, calls, want, _) in &runs {
-            for how in ["optimised", "plain"] {
+            for how in ["with tests of addresses", "without", "plain"] {
                 let r = got.next().expect("a run for each module");
                 let (_, session) = r.unwrap_or_else(|e| panic!("seed {} {} under {}: {}", seed, how, engine, e));
                 assert!(session == *want, "seed {} {} under {}: {:?}\n got {:?}\nwant {:?}", seed, how, engine, calls, show(&session), show(want));

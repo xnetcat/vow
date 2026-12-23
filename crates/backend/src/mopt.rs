@@ -71,16 +71,21 @@ pub(crate) struct Traits {
     pub(crate) frame: Option<usize>,
     /// Functions may be called with other types than the IR gives them (`thin.rs`).
     pub(crate) thin_calls: bool,
+    /// Functions of at most this many instructions are inlined at calls that are likely to run
+    /// often: inside a loop or a recursive function.
+    pub(crate) inline_in_loop: usize,
 }
 
 impl Traits {
     pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), thin_calls: false }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), thin_calls: false, inline_in_loop: 160 }
     }
 
-    /// The engine checks accesses, picks instructions and lays out frames.
+    /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
+    /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
+    /// `bench/apps` are half as large again and no faster.
     pub(crate) fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, thin_calls: true }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, thin_calls: true, inline_in_loop: 60 }
     }
 }
 
@@ -2927,8 +2932,6 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
 
 /// Functions of at most this many instructions are inlined at every call.
 pub(crate) const INLINE_SMALL: usize = 40;
-/// The limit for calls that are likely to run often: inside a loop or a recursive function.
-const INLINE_IN_LOOP: usize = 160;
 /// The limit for a function called from one place.
 const INLINE_ONCE: usize = 3_000;
 /// A caller stops growing at this size.
@@ -2944,6 +2947,8 @@ pub(crate) struct Inliner {
     /// Instructions the program may still grow by: through functions of at most
     /// `INLINE_SMALL`, and through larger ones.
     pub(crate) budget: [usize; 2],
+    /// See [`Traits`].
+    pub(crate) in_loop: usize,
     /// Functions called from outside, whose code stays even if every call is inlined.
     pub(crate) roots: Vec<bool>,
 }
@@ -2963,7 +2968,7 @@ impl Inliner {
                 let g = *func as usize;
                 let n = self.sizes[g];
                 let once = self.calls[g] == 1 && !self.roots[g];
-                let limit = if depth > 0 || self.recursive[caller] { INLINE_IN_LOOP } else { INLINE_SMALL };
+                let limit = if depth > 0 || self.recursive[caller] { self.in_loop } else { INLINE_SMALL };
                 let tier = usize::from(n > INLINE_SMALL);
                 let wanted = (once && n <= INLINE_ONCE) || (n <= limit && n <= left[tier]);
                 if self.recursive[g] || !wanted || size + n > MAX_CALLER {
