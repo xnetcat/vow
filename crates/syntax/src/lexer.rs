@@ -10,6 +10,8 @@ pub enum Tok {
     Int(Option<u64>),
     /// A string literal with its escapes decoded.
     Str(Vec<u8>),
+    /// A float literal without its sign: the bits of the nearest `f64`, never an infinity.
+    Float(u64),
     // Keywords.
     Type,
     Fn,
@@ -60,6 +62,16 @@ pub enum Tok {
     Minus,
     Star,
     Question,
+    // The operators on `f64`.
+    PlusDot,
+    MinusDot,
+    StarDot,
+    SlashDot,
+    EqEqDot,
+    LtDot,
+    LeDot,
+    GtDot,
+    GeDot,
     /// A lexing error that has already been reported.
     Error,
     Eof,
@@ -73,6 +85,7 @@ impl Tok {
             Tok::Ident(name) => format!("identifier `{name}`"),
             Tok::Int(_) => "an integer literal".to_string(),
             Tok::Str(_) => "a string literal".to_string(),
+            Tok::Float(_) => "a float literal".to_string(),
             Tok::Type => "keyword `type`".to_string(),
             Tok::Fn => "keyword `fn`".to_string(),
             Tok::Proc => "keyword `proc`".to_string(),
@@ -119,6 +132,15 @@ impl Tok {
             Tok::Minus => p("-"),
             Tok::Star => p("*"),
             Tok::Question => p("?"),
+            Tok::PlusDot => p("+."),
+            Tok::MinusDot => p("-."),
+            Tok::StarDot => p("*."),
+            Tok::SlashDot => p("/."),
+            Tok::EqEqDot => p("==."),
+            Tok::LtDot => p("<."),
+            Tok::LeDot => p("<=."),
+            Tok::GtDot => p(">."),
+            Tok::GeDot => p(">=."),
             Tok::Error => "an invalid token".to_string(),
             Tok::Eof => "end of file".to_string(),
         }
@@ -199,6 +221,15 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 i = end;
                 tok
             }
+            b'0'..=b'9' if float_end(bytes, start) > start => {
+                i = float_end(bytes, start);
+                float(file, src, start, i, diags)
+            }
+            // `.5`: a digit never follows a `.` elsewhere.
+            b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => {
+                i = float_end(bytes, start);
+                float(file, src, start, i, diags)
+            }
             b'0'..=b'9' => {
                 while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                     i += 1;
@@ -222,6 +253,14 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 }
             }
             _ => {
+                if let Some((tok, len)) = float_operator(&bytes[i..]) {
+                    out.push(Token {
+                        tok,
+                        span: Span::new(file, pos(i), pos(i + len)),
+                    });
+                    i += len;
+                    continue;
+                }
                 let two = |second: u8, yes: Tok, no: Tok, i: &mut usize| {
                     if bytes.get(*i + 1) == Some(&second) {
                         *i += 2;
@@ -315,6 +354,96 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
         span: Span::new(file, pos(bytes.len()), pos(bytes.len())),
     });
     out
+}
+
+/// The operator on `f64` that `rest` starts with, and its length. No valid program has a
+/// `.` right after an integer operator, so none changes its meaning.
+fn float_operator(rest: &[u8]) -> Option<(Tok, usize)> {
+    const OPERATORS: [(&[u8], Tok); 9] = [
+        (b"==.", Tok::EqEqDot),
+        (b"<=.", Tok::LeDot),
+        (b">=.", Tok::GeDot),
+        (b"+.", Tok::PlusDot),
+        (b"-.", Tok::MinusDot),
+        (b"*.", Tok::StarDot),
+        (b"/.", Tok::SlashDot),
+        (b"<.", Tok::LtDot),
+        (b">.", Tok::GtDot),
+    ];
+    OPERATORS
+        .into_iter()
+        .find(|(text, _)| rest.starts_with(text))
+        .map(|(text, tok)| (tok, text.len()))
+}
+
+/// The end of the float literal, or of what was meant as one, that starts at `start`: a
+/// run of digits and `_`, then a `.` and another run, then an exponent. `start` itself
+/// when there is only a run of digits: an integer literal.
+fn float_end(bytes: &[u8], start: usize) -> usize {
+    let run = |mut i: usize| {
+        while bytes.get(i).is_some_and(|b| b.is_ascii_digit() || *b == b'_') {
+            i += 1;
+        }
+        i
+    };
+    let whole = run(start);
+    let mut end = whole;
+    if bytes.get(end) == Some(&b'.') {
+        end = run(end + 1);
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let digits = end + 1 + sign;
+        // `1.0e` is a float without its exponent's digits; `1e` is not a float at all.
+        if bytes.get(digits).is_some_and(u8::is_ascii_digit) || end > whole {
+            end = run(digits);
+        }
+    }
+    if end == whole {
+        start
+    } else {
+        end
+    }
+}
+
+/// The float literal `src[start..end]`: the `f64` nearest to the decimal number written,
+/// ties to even, whatever its length.
+fn float(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<Diag>) -> Tok {
+    let text = &src[start..end];
+    let span = Span::new(file, pos(start), pos(end));
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e.strip_prefix(['+', '-']).unwrap_or(e))),
+        None => (text, None),
+    };
+    let digits = |run: &str| {
+        run.starts_with(|c: char| c.is_ascii_digit()) && !run.ends_with('_') && !run.contains("__")
+    };
+    let ok = mantissa.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b)) && exponent.is_none_or(digits);
+    if !ok {
+        diags.push(Diag::new(
+            codes::MALFORMED_FLOAT,
+            span,
+            format!(
+                "malformed float literal: expected digits on both sides of a decimal point and in the exponent, \
+                 as in `1.0` or `2.5e-3`, found `{text}`"
+            ),
+        ));
+        return Tok::Error;
+    }
+    let plain: String = text.chars().filter(|c| *c != '_').collect();
+    // The standard library's conversion is correctly rounded for every input.
+    match plain.parse::<f64>() {
+        Ok(x) if x.is_finite() => Tok::Float(x.to_bits()),
+        _ => {
+            diags.push(Diag::new(
+                codes::FLOAT_OUT_OF_RANGE,
+                span,
+                "float literal out of range: expected a number that rounds to at most \
+                 1.7976931348623157e308, found a larger literal",
+            ));
+            Tok::Error
+        }
+    }
 }
 
 /// Lexes the string literal whose opening `"` is at `start`. Returns the token and the

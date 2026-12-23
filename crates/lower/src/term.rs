@@ -51,7 +51,8 @@ pub(crate) fn free_vars(t: &Term, k: u32, f: &mut dyn FnMut(u32)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
             free_vars(dom, k, f);
             free_vars(body, k + 1, f);
@@ -134,7 +135,8 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => t.clone(),
+        | Term::Auto { .. }
+        | Term::Float { .. } => t.clone(),
         Term::Loop { vars, ret, body, span } => {
             let n = vars.len() as u32;
             let vars = vars
@@ -259,6 +261,9 @@ fn key_into(t: &Term, out: &mut String) {
         Term::Hole { .. } => out.push_str("? "),
         Term::Own { .. } => out.push_str("O "),
         Term::Auto { .. } => out.push_str("U "),
+        Term::Float { bits, .. } => {
+            let _ = write!(out, "f{:x} ", vow_core::canonical_f64(*bits));
+        }
         Term::Str { bytes, .. } => {
             out.push('s');
             for b in bytes.iter() {

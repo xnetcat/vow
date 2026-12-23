@@ -41,7 +41,11 @@
 //! are known to be apart only when they have the same base and index and their
 //! displacements do not overlap.
 
-use crate::mir::{verify, Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Lists, Map, Op, RtFn, Term, B, NONE, V};
+use crate::float;
+use crate::mir::{
+    min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
+    NONE, V,
+};
 use crate::range::{dividends, Range, ALL};
 use std::rc::Rc;
 
@@ -329,6 +333,9 @@ fn remove_params(f: &mut Fun, dropped: &[bool]) {
 /// `c` in the one form used as a key: constants on the right and `<`, `>=` against them,
 /// `<`, `<=` between vregs. `None` if the constant cannot be adjusted.
 fn canonical(mut c: Cond) -> Cond {
+    if c.cc.float() {
+        return canonical_float(c);
+    }
     if matches!(c.a, Op::I(_)) {
         std::mem::swap(&mut c.a, &mut c.b);
         c.cc = c.cc.swap();
@@ -350,6 +357,31 @@ fn canonical(mut c: Cond) -> Cond {
             _ => c,
         },
         _ => c,
+    }
+}
+
+/// The same for a comparison of floats.
+fn canonical_float(mut c: Cond) -> Cond {
+    if c.a == c.b {
+        // Only a NaN is not equal to itself.
+        c.cc = match c.cc {
+            Cc::FLe => Cc::FEq,
+            Cc::FNle => Cc::FNe,
+            cc => cc,
+        };
+    }
+    if matches!(c.cc, Cc::FEq | Cc::FNe) && swap_floats(c.a, c.b) {
+        std::mem::swap(&mut c.a, &mut c.b);
+    }
+    c
+}
+
+/// Whether the operands of a symmetric operation on floats are to be exchanged: constants go
+/// to the right, vregs are in order.
+fn swap_floats(a: Op, b: Op) -> bool {
+    match (a, b) {
+        (Op::V(x), Op::V(y)) => x > y,
+        (a, b) => matches!(a, Op::F(_)) && matches!(b, Op::V(_)),
     }
 }
 
@@ -395,6 +427,7 @@ struct Numberer<'a> {
     out: Vec<Inst>,
     /// Addresses have their final form: sums stay as they are.
     late: bool,
+    classes: Classes,
 }
 
 /// Key instructions have this as their result.
@@ -415,6 +448,11 @@ fn key(i: &Inst) -> Inst {
     if let Inst::Set { cond, .. } = &mut k {
         *cond = canonical(*cond);
     }
+    if let Inst::FBin { op, a, b, .. } = &mut k {
+        if op.commutes() && swap_floats(*a, *b) {
+            std::mem::swap(a, b);
+        }
+    }
     k
 }
 
@@ -429,7 +467,7 @@ impl Numberer<'_> {
     fn def(&self, op: Op) -> Option<&Inst> {
         match op {
             Op::V(v) => self.def.get(v),
-            Op::I(_) => None,
+            Op::I(_) | Op::F(_) => None,
         }
     }
 
@@ -450,7 +488,14 @@ impl Numberer<'_> {
         if let Some(b) = c.known() {
             return Some(b);
         }
-        if c.a == c.b && !c.test {
+        if c.cc.float() {
+            if c.a == c.b && matches!(c.cc, Cc::FLt | Cc::FNlt) {
+                return Some(c.cc == Cc::FNlt);
+            }
+            if c.a == c.b && self.number(c.a, 4) {
+                return Some(matches!(c.cc, Cc::FEq | Cc::FLe));
+            }
+        } else if c.a == c.b && !c.test {
             return Some(c.cc.eval(0, 0));
         }
         match self.find(&Inst::Set { dst: KEY, cond: canonical(c) }) {
@@ -483,12 +528,39 @@ impl Numberer<'_> {
             fact(self, Cond::cmp(cc, a, b), v);
             fact(self, Cond::cmp(cc.negate(), a, b), !v);
         }
+        // Floats that compare are not NaNs. Equal ones are not the same: 0.0 and -0.0.
+        let implied = match c.cc {
+            Cc::FLt => vec![(Cc::FLe, a, b, true), (Cc::FEq, a, b, false), (Cc::FLt, b, a, false), (Cc::FLe, b, a, false)],
+            Cc::FEq => vec![(Cc::FLe, a, b, true), (Cc::FLe, b, a, true), (Cc::FLt, a, b, false), (Cc::FLt, b, a, false)],
+            Cc::FLe => vec![(Cc::FLt, b, a, false)],
+            _ => return,
+        };
+        for (cc, a, b, v) in implied.into_iter().chain([(Cc::FEq, a, a, true), (Cc::FEq, b, b, true)]) {
+            fact(self, Cond::cmp(cc, a, b), v);
+            fact(self, Cond::cmp(cc.negate(), a, b), !v);
+        }
+    }
+
+    /// Whether the float `op` is known not to be a NaN, from how it was computed.
+    fn number(&self, op: Op, fuel: u32) -> bool {
+        match op {
+            Op::F(x) => x != float::NAN,
+            _ => match self.def(op) {
+                Some(Inst::Conv { op: ConvOp::FromInt, .. }) => true,
+                Some(Inst::FConst { bits, .. }) => *bits != float::NAN,
+                Some(Inst::FUn { op: FUnOp::Abs | FUnOp::Neg | FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc | FUnOp::Nearest, a, .. }) => {
+                    fuel > 0 && self.number(*a, fuel - 1)
+                }
+                _ => false,
+            },
+        }
     }
 
     /// An upper bound of `op` as an unsigned number.
     fn bound(&self, op: Op) -> u64 {
         match op {
             Op::I(k) => k as u64,
+            Op::F(_) => u64::MAX,
             Op::V(_) => match self.def(op) {
                 Some(Inst::Load { wide: false, .. }) => 255,
                 Some(Inst::Set { .. }) => 1,
@@ -623,6 +695,83 @@ impl Numberer<'_> {
         mk(op, a, b)
     }
 
+    /// Only what gives the same result for every operand, zeros and NaNs included: `x + 0.0`
+    /// is not `x` (for `-0.0`), and nothing is regrouped.
+    fn float_bin(&self, op: FBinOp, dst: V, mut a: Op, mut b: Op) -> Simple {
+        use FBinOp::*;
+        if let (Op::F(x), Op::F(y)) = (a, b) {
+            return Simple::Is(Op::F(op.eval(x, y)));
+        }
+        if op.commutes() && matches!(a, Op::F(_)) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let mk = |op, a, b| Simple::Inst(Inst::FBin { op, dst, a, b });
+        let neg = |a| Simple::Inst(Inst::FUn { op: FUnOp::Neg, dst, a });
+        let bits = f64::to_bits;
+        if let Op::F(k) = b {
+            let x = f64::from_bits(k);
+            match op {
+                Mul | Div if x == 1.0 => return Simple::Is(a),
+                Mul | Div if x == -1.0 => return neg(a),
+                Mul if x == 2.0 => return mk(Add, a, a),
+                Add if k == bits(-0.0) => return Simple::Is(a),
+                Sub if k == bits(0.0) => return Simple::Is(a),
+                // A power of two whose reciprocal is one, too.
+                Div if k << 12 == 0 && x.is_normal() && (1.0 / x).is_normal() => return mk(Mul, a, Op::F(bits(1.0 / x))),
+                _ => {}
+            }
+        }
+        if (op, a) == (Sub, Op::F(bits(-0.0))) {
+            return neg(b);
+        }
+        // With a constant that is neither a zero nor a NaN one comparison decides.
+        if let (Min | Max, Op::F(k)) = (op, b) {
+            if k != float::NAN && k << 1 != 0 {
+                let cond = if op == Min { Cond::cmp(Cc::FLt, b, a) } else { Cond::cmp(Cc::FLt, a, b) };
+                return Simple::Inst(Inst::Select { dst, cond, t: b, f: a });
+            }
+        }
+        let negated = |o: Op| match self.def(o) {
+            Some(Inst::FUn { op: FUnOp::Neg, a, .. }) => Some(*a),
+            _ => None,
+        };
+        match (op, negated(a), negated(b)) {
+            (Mul | Div, Some(x), Some(y)) => mk(op, x, y),
+            (Add, _, Some(y)) => mk(Sub, a, y),
+            (Sub, _, Some(y)) => mk(Add, a, y),
+            (Add, Some(x), _) if matches!(b, Op::V(_)) => mk(Sub, b, x),
+            (Min | Max, ..) if a == b => Simple::Is(a),
+            _ => mk(op, a, b),
+        }
+    }
+
+    fn float_un(&self, op: FUnOp, dst: V, a: Op) -> Simple {
+        use FUnOp::*;
+        if let Op::F(x) = a {
+            return Simple::Is(Op::F(op.eval(x)));
+        }
+        let rounds = |op: FUnOp| matches!(op, Floor | Ceil | Trunc | Nearest);
+        match (op, self.def(a)) {
+            (Neg, Some(Inst::FUn { op: Neg, a: x, .. })) => Simple::Is(*x),
+            (Abs, Some(Inst::FUn { op: Abs, .. })) => Simple::Is(a),
+            (Abs, Some(Inst::FUn { op: Neg, a: x, .. })) => Simple::Inst(Inst::FUn { op, dst, a: *x }),
+            (_, Some(Inst::FUn { op: inner, .. })) if rounds(op) && rounds(*inner) => Simple::Is(a),
+            (_, Some(Inst::Conv { op: ConvOp::FromInt, .. })) if rounds(op) => Simple::Is(a),
+            _ => Simple::Inst(Inst::FUn { op, dst, a }),
+        }
+    }
+
+    fn convert(&self, op: ConvOp, dst: V, a: Op) -> Simple {
+        if let Some(k) = op.eval(a) {
+            return Simple::Is(k);
+        }
+        match (op, self.def(a)) {
+            (ConvOp::FromBits, Some(Inst::Conv { op: ConvOp::ToBits, a: x, .. })) => Simple::Is(*x),
+            (ConvOp::ToBits, Some(Inst::Conv { op: ConvOp::FromBits, a: x, .. })) => Simple::Is(*x),
+            _ => Simple::Inst(Inst::Conv { op, dst, a }),
+        }
+    }
+
     /// The value of `a op b`, computed here if it is not known yet.
     fn value(&mut self, op: BinOp, a: Op, b: Op) -> Op {
         let dst = self.def.fresh();
@@ -682,6 +831,10 @@ impl Numberer<'_> {
                     _ if t == f => Simple::Is(t),
                     (_, Op::I(1), Op::I(0)) => Simple::Inst(Inst::Set { dst, cond: c }),
                     (_, Op::I(0), Op::I(1)) => Simple::Inst(Inst::Set { dst, cond: c.negate() }),
+                    _ if c.cc.float() && min_max(c, t, f).is_some() => match min_max(c, t, f) {
+                        Some((op, Op::F(x), Op::F(y))) => Simple::Is(Op::F(op.eval(x, y))),
+                        _ => Simple::Inst(Inst::Select { dst, cond: c, t, f }),
+                    },
                     // Only the second value may be a constant in the machine instruction.
                     (_, Op::I(_), Op::V(_)) => Simple::Inst(Inst::Select { dst, cond: c.negate(), t: f, f: t }),
                     _ => Simple::Inst(Inst::Select { dst, cond: c, t, f }),
@@ -702,6 +855,9 @@ impl Numberer<'_> {
                 };
                 Simple::Inst(Inst::Store { wide, addr: self.plain_addr(addr), val })
             }
+            Inst::FBin { op, dst, a, b } => self.float_bin(op, dst, a, b),
+            Inst::FUn { op, dst, a } => self.float_un(op, dst, a),
+            Inst::Conv { op, dst, a } => self.convert(op, dst, a),
             _ => Simple::Inst(i.clone()),
         }
     }
@@ -759,8 +915,10 @@ impl Numberer<'_> {
                 continue;
             }
             let replacement = match &inst {
-                Inst::Load { wide, addr, .. } => {
-                    self.known.iter().rev().find(|k| k.addr == *addr && k.wide == *wide).map(|k| k.val)
+                Inst::Load { wide, addr, dst } => {
+                    let class = self.classes.get(*dst);
+                    let same = |k: &&Known| k.addr == *addr && k.wide == *wide && self.classes.of(k.val) == class;
+                    self.known.iter().rev().find(same).map(|k| k.val)
                 }
                 Inst::MemSize { .. } => self.size,
                 // Divisors are never zero, so an equal division before this one is as good.
@@ -885,6 +1043,7 @@ fn number_values(f: &mut Fun, funcs: &[Effects], late: bool) -> bool {
         changed: false,
         out: Vec::new(),
         late,
+        classes: f.classes.clone(),
     };
     let mut exits: Vec<Option<Exit>> = vec![None; n];
     // (block, next child, length of `values` when the block was entered)
@@ -1095,6 +1254,8 @@ fn subst1(o: Op, params: &[V], args: &[Op]) -> Op {
 struct Repair<'a> {
     f: &'a mut Fun,
     cfg: Rc<Cfg>,
+    /// What the value being looked at is.
+    class: Class,
     at_start: Map<B, Op>,
     at_end: Map<B, Op>,
     /// Blocks with a new parameter that their predecessors do not pass yet.
@@ -1124,7 +1285,7 @@ impl Repair<'_> {
                 continue;
             }
             // Several paths meet: a parameter.
-            let p = self.f.fresh();
+            let p = self.f.fresh_of(self.class);
             self.f.blocks[at as usize].params.push(p);
             self.pending.push(at);
             break Op::V(p);
@@ -1173,8 +1334,9 @@ fn repair(f: &mut Fun, values: Vec<Redefined>) {
         f.blocks[b as usize].insts.iter().for_each(|i| i.uses(&mut note));
         f.blocks[b as usize].term.uses(&mut note);
     }
-    let mut r = Repair { f, cfg, at_start: Map::default(), at_end: Map::default(), pending: Vec::new() };
+    let mut r = Repair { f, cfg, class: Class::Int, at_start: Map::default(), at_end: Map::default(), pending: Vec::new() };
     for ((v, home, others), uses) in values.into_iter().zip(uses) {
+        r.class = r.f.class(v);
         r.at_start.clear();
         r.at_end.clear();
         r.at_end.insert(home, Op::V(v));
@@ -1303,7 +1465,7 @@ fn merge_args(f: &mut Fun) -> bool {
             for e in preds.iter().flat_map(|p| f.blocks[*p as usize].term.edges()).filter(|e| e.to == j) {
                 let i = match e.args[k] {
                     Op::V(v) => def[v as usize].map(|(b, n)| key(&f.blocks[b as usize].insts[n as usize])),
-                    Op::I(_) => None,
+                    Op::I(_) | Op::F(_) => None,
                 };
                 same &= i.is_some() && common.as_ref().is_none_or(|c| Some(c) == i.as_ref());
                 if !same {
@@ -1397,6 +1559,9 @@ fn speculation_cost(i: &Inst) -> Option<u32> {
         Inst::Div { .. } | Inst::MulHi { .. } => 6,
         Inst::Select { .. } | Inst::Set { .. } => 2,
         Inst::Const { .. } | Inst::Copy { .. } => 0,
+        Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => 12,
+        Inst::FBin { .. } | Inst::Conv { .. } => 3,
+        Inst::FUn { op, .. } if !matches!(op, FUnOp::Abs | FUnOp::Neg) => 6,
         _ => 1,
     })
 }
@@ -1491,6 +1656,11 @@ fn convert_branches(f: &mut Fun) -> bool {
             continue;
         }
         let differ = x.0.args.iter().zip(&y.0.args).filter(|(a, b)| a != b).count();
+        // Registers for floats have no conditional move.
+        let float = |a: &Op, b: &Op| a != b && f.class_of(*a) == Class::Float && min_max(cond, *a, *b).is_none();
+        if x.0.args.iter().zip(&y.0.args).any(|(a, b)| float(a, b)) {
+            continue;
+        }
         if differ > MAX_SELECTS || x.2 + y.2 > MAX_SPECULATED || (x.1.is_none() && y.1.is_none() && differ == 0) {
             continue;
         }
@@ -1505,7 +1675,7 @@ fn convert_branches(f: &mut Fun) -> bool {
                 args.push(*a);
                 continue;
             }
-            let dst = f.fresh();
+            let dst = f.fresh_of(f.class_of(*a));
             let select = match (*a, *b) {
                 (Op::I(j), Op::I(k)) if (j, k) == (1, 0) => Inst::Set { dst, cond },
                 (Op::I(j), Op::I(k)) if (j, k) == (0, 1) => Inst::Set { dst, cond: cond.negate() },
@@ -1547,15 +1717,13 @@ fn duplicate(f: &mut Fun, j: B, groups: &[Vec<(B, usize)>]) -> Vec<Redefined> {
         // Fresh names for everything the block defines.
         let mut copy = f.blocks[j as usize].clone();
         let mut names: Map<V, V> = Map::default();
-        let mut nv = f.nv;
         let mut rename = |v: &mut V| {
-            names.insert(*v, nv);
-            *v = nv;
-            nv += 1;
+            let new = f.fresh_like(*v);
+            names.insert(*v, new);
+            *v = new;
         };
         copy.params.iter_mut().for_each(&mut rename);
         copy.insts.iter_mut().for_each(|i| i.defs_mut(&mut rename));
-        f.nv = nv;
         let fix = |o: &mut Op| {
             if let Op::V(v) = o {
                 *v = names.get(v).copied().unwrap_or(*v);
@@ -1686,7 +1854,7 @@ fn preheader(f: &mut Fun, cfg: &Cfg, l: u32) -> B {
             return p;
         }
     }
-    let params: Vec<V> = (0..f.blocks[h as usize].params.len()).map(|_| f.fresh()).collect();
+    let params: Vec<V> = (0..f.blocks[h as usize].params.len()).map(|k| f.fresh_like(f.blocks[h as usize].params[k])).collect();
     let args = params.iter().map(|p| Op::V(*p)).collect();
     let pre = f.add_block(params, vec![], Term::Jmp(Edge { to: h, args }));
     for p in entries {
@@ -2015,6 +2183,7 @@ impl Lower<'_> {
                 return;
             }
             Op::V(v) => v,
+            Op::F(_) => unreachable!("a float in an address"),
         };
         if fuel > 0 && k != 0 && !self.needed[v as usize] {
             let open = !self.invariant(v);
@@ -2179,10 +2348,14 @@ fn lower(f: &mut Fun, addresses: bool) {
 }
 
 /// Puts what does not fit the form of an instruction in a register: constants wider than
-/// 32 bits, displacements out of range, and constants where only a register can go.
+/// 32 bits, displacements out of range, and constants where only a register can go. In a
+/// loop constants that are floats go in registers, too ([`hoist`] moves them in front of it).
 fn legalize(f: &mut Fun) {
     struct Fix {
         nv: V,
+        /// Those of the new vregs that are floats.
+        floats: Vec<V>,
+        in_loop: bool,
         out: Vec<Inst>,
     }
     impl Fix {
@@ -2192,8 +2365,19 @@ fn legalize(f: &mut Fun) {
             Op::V(self.nv - 1)
         }
         fn register(&mut self, o: &mut Op) {
-            if let Op::I(val) = *o {
-                *o = self.emit(|dst| Inst::Const { dst, val });
+            match *o {
+                Op::V(_) => {}
+                Op::I(val) => *o = self.emit(|dst| Inst::Const { dst, val }),
+                Op::F(bits) => {
+                    self.floats.push(self.nv);
+                    *o = self.emit(|dst| Inst::FConst { dst, bits });
+                }
+            }
+        }
+        /// An operand that may be in memory.
+        fn float(&mut self, o: &mut Op) {
+            if self.in_loop {
+                self.register(o);
             }
         }
         fn immediate(&mut self, o: &mut Op) {
@@ -2202,6 +2386,13 @@ fn legalize(f: &mut Fun) {
             }
         }
         fn cond(&mut self, c: &mut Cond) {
+            if c.cc.float() {
+                if matches!(c.cc, Cc::FEq | Cc::FNe) && matches!(c.b, Op::F(_)) {
+                    std::mem::swap(&mut c.a, &mut c.b);
+                }
+                self.register(&mut c.b);
+                return self.float(&mut c.a);
+            }
             if matches!((c.a, c.b), (Op::I(_), Op::V(_))) {
                 std::mem::swap(&mut c.a, &mut c.b);
                 c.cc = c.cc.swap();
@@ -2220,13 +2411,15 @@ fn legalize(f: &mut Fun) {
                         let a = m.base;
                         self.emit(|dst| Inst::Bin { op: BinOp::Add, dst, a, b: far })
                     }
-                    Op::I(_) => far,
+                    Op::I(_) | Op::F(_) => far,
                 };
             }
         }
     }
-    let mut x = Fix { nv: f.nv, out: Vec::new() };
-    for b in &mut f.blocks {
+    let cfg = Cfg::new(f);
+    let mut x = Fix { nv: f.nv, floats: Vec::new(), in_loop: false, out: Vec::new() };
+    for (at, b) in f.blocks.iter_mut().enumerate() {
+        x.in_loop = cfg.loop_of[at] != NONE;
         let mut insts = std::mem::take(&mut b.insts);
         x.out.reserve(insts.len());
         for mut i in insts.drain(..) {
@@ -2241,21 +2434,50 @@ fn legalize(f: &mut Fun) {
                 Inst::Div { b, .. } => x.register(b),
                 Inst::MulHi { a, .. } => x.register(a),
                 Inst::Set { cond, .. } => x.cond(cond),
-                Inst::Select { cond, t, .. } => {
-                    x.cond(cond);
-                    x.register(t);
-                }
+                Inst::Select { cond, t, f, .. } => match min_max(*cond, *t, *f) {
+                    Some((_, mut a, mut b)) => {
+                        let (x0, y0) = (a, b);
+                        x.register(&mut a);
+                        x.float(&mut b);
+                        for o in [&mut cond.a, &mut cond.b, t, f] {
+                            *o = if *o == x0 { a } else if *o == y0 { b } else { *o };
+                        }
+                    }
+                    None => {
+                        x.cond(cond);
+                        x.register(t);
+                        if matches!(cond.cc, Cc::FEq | Cc::FNe) && cond.a != cond.b {
+                            x.register(f);
+                        }
+                    }
+                },
                 Inst::Lea { addr, .. } | Inst::Load { addr, .. } => x.addr(addr),
                 Inst::Store { wide, addr, val } => {
                     x.addr(addr);
                     match (wide, &mut *val) {
                         (false, Op::I(k)) => *k = i64::from(*k as i8),
+                        (_, Op::F(k)) => {
+                            // An integer with the same bits, if an instruction can hold it.
+                            let bits = *k as i64;
+                            match i32::try_from(bits) {
+                                Ok(_) => *val = Op::I(bits),
+                                Err(_) => x.register(val),
+                            }
+                        }
                         _ => x.immediate(val),
                     }
                 }
                 Inst::Check { addr, .. } => x.register(addr),
-                Inst::BinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
-                Inst::Const { .. } | Inst::Copy { .. } | Inst::MemSize { .. } | Inst::Call { .. } | Inst::Rt { .. } => {}
+                Inst::FBin { op, a, b, .. } => {
+                    if op.commutes() && matches!(a, Op::F(_)) {
+                        std::mem::swap(a, b);
+                    }
+                    x.register(a);
+                    x.float(b);
+                }
+                Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
+                Inst::Const { .. } | Inst::FConst { .. } | Inst::Copy { .. } | Inst::MemSize { .. } | Inst::Call { .. } | Inst::Rt { .. } => {}
             }
             x.out.push(i);
         }
@@ -2265,6 +2487,7 @@ fn legalize(f: &mut Fun) {
         b.insts = std::mem::replace(&mut x.out, insts);
     }
     f.nv = x.nv;
+    x.floats.into_iter().for_each(|v| f.set_class(v, Class::Float));
 }
 
 fn count_uses(f: &Fun) -> Vec<u32> {
@@ -2425,7 +2648,7 @@ fn fold_memory(f: &mut Fun) {
         let l = cfg.loop_of[b as usize];
         let fixed = |a: &Addr| [a.base, a.index].iter().all(|o| match o {
             Op::V(v) => l == NONE || !cfg.in_loop(home[*v as usize], l),
-            Op::I(_) => true,
+            Op::I(_) | Op::F(_) => true,
         });
         let insts = &mut block.insts;
         gone.clear();
@@ -2466,6 +2689,15 @@ fn fold_memory(f: &mut Fun) {
                             gone[load as usize] = true;
                             Inst::BinMem { op, dst, a, addr }
                         }),
+                    Inst::FBin { op, dst, a, b } if !updates && !matches!(op, FBinOp::Min | FBinOp::Max) => [(b, a), (a, b)]
+                        .into_iter()
+                        .take(if op.commutes() { 2 } else { 1 })
+                        .filter(|(_, a)| matches!(a, Op::V(_)))
+                        .find_map(|(x, a)| loaded(x).map(|l| (a, l)))
+                        .map(|(a, (addr, load))| {
+                            gone[load as usize] = true;
+                            Inst::FBinMem { op, dst, a, addr }
+                        }),
                     _ => None,
                 };
                 if let Some(new) = new {
@@ -2483,13 +2715,18 @@ fn fold_memory(f: &mut Fun) {
 }
 
 /// Makes a call whose results are returned at once reuse the frame. Only when arguments
-/// and results all travel in registers.
+/// and results all travel in registers: `registers` of integers, and as many of floats.
 fn tail_calls(f: &mut Fun, registers: usize) {
+    let classes = f.classes.clone();
+    let fit = |ops: &[Op]| {
+        let floats = ops.iter().filter(|o| classes.of(**o) == Class::Float).count();
+        floats <= registers && ops.len() - floats <= registers
+    };
     for b in &mut f.blocks {
         let Term::Ret(vals) = &b.term else { continue };
         let Some(Inst::Call { func, args, rets }) = b.insts.last() else { continue };
         let same = vals.len() == rets.len() && vals.iter().zip(rets).all(|(v, r)| *v == Op::V(*r));
-        if same && args.len() <= registers && rets.len() <= registers {
+        if same && fit(args) && fit(vals) {
             b.term = Term::Tail { func: *func, args: args.clone() };
             b.insts.pop();
         }
@@ -2537,6 +2774,7 @@ fn split_frame(f: &mut Fun) -> Option<B> {
     let mut names: Map<V, V> = Map::default();
     let mut copies = Vec::new();
     let mut nv = f.nv;
+    let mut olds = Vec::new();
     for &b in cfg.rpo.iter().filter(|b| inside(**b)) {
         let mut fix = |o: &mut Op| {
             if let Op::V(v) = o {
@@ -2544,6 +2782,7 @@ fn split_frame(f: &mut Fun) -> Option<B> {
                     let old = *v;
                     *v = *names.entry(old).or_insert_with(|| {
                         copies.push(Inst::Copy { dst: nv, src: Op::V(old) });
+                        olds.push(old);
                         nv += 1;
                         nv - 1
                     });
@@ -2554,7 +2793,10 @@ fn split_frame(f: &mut Fun) -> Option<B> {
         block.insts.iter_mut().for_each(|i| i.ops_mut(&mut fix));
         block.term.ops_mut(&mut fix);
     }
-    f.nv = nv;
+    for old in olds {
+        f.fresh_like(old);
+    }
+    debug_assert_eq!(f.nv, nv);
     f.blocks[at as usize].insts.splice(0..0, copies);
     Some(at)
 }
@@ -2700,7 +2942,9 @@ fn splice(f: &mut Fun, b: B, i: usize, callee: &Fun) -> B {
     let after = first + callee.blocks.len() as B;
     let old = std::mem::replace(&mut f.blocks[b as usize].term, Term::Jmp(Edge { to: first, args: vec![] }));
     let base = f.nv;
-    f.nv += callee.nv;
+    (0..callee.nv).for_each(|v| {
+        f.fresh_of(callee.class(v));
+    });
     let param = |v: V| callee.params.iter().position(|p| *p == v);
     let mut map: Vec<Op> = (0..callee.nv).map(|v| Op::V(base + v)).collect();
     for v in &callee.params {

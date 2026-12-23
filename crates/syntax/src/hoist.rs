@@ -346,7 +346,8 @@ impl<'a> Hoister<'a> {
             | ExprKind::Hole
             | ExprKind::Str(_)
             | ExprKind::Own
-            | ExprKind::Auto => {}
+            | ExprKind::Auto
+            | ExprKind::Float(_) => {}
         }
     }
 

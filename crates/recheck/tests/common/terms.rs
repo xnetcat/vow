@@ -31,6 +31,7 @@ pub fn children(t: &Term) -> Vec<TermRef> {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
+        | Term::Float { .. }
         | Term::Auto { .. } => vec![],
         Term::Pi { dom, cod, .. } => vec![dom.clone(), cod.clone()],
         Term::Lam { dom, body, .. } => vec![dom.clone(), body.clone()],

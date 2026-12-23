@@ -22,8 +22,12 @@
 //!    the slot; for the others the operand gets a register for just that instruction
 //!    (`Alloc::brief`), which always succeeds as such ranges outrank all others.
 //!    A constant is recomputed instead of being kept in a slot.
+//!
+//! Integers and floats have registers of their own ([`Class`](crate::mir::Class)); the
+//! numbers from [`XMM0`] on are those of floats. Everything above holds for both, and spill
+//! slots are shared.
 
-use crate::mir::{Cfg, Fun, Inst, Lists, Op, Term, Until, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -42,14 +46,72 @@ pub(crate) const R12: u8 = 12;
 pub(crate) const R13: u8 = 13;
 pub(crate) const R14: u8 = 14;
 pub(crate) const R15: u8 = 15;
+/// The first of the sixteen registers for floats.
+pub(crate) const XMM0: u8 = 16;
+/// What the longer sequences of float instructions use for themselves.
+pub(crate) const FTEMP: u8 = XMM0 + 15;
+/// All registers.
+const REGS: usize = 32;
 
 /// Where the first argument slots and result slots of a call travel.
 pub(crate) const ARG_REGS: [u8; 6] = [RDI, RSI, RCX, R8, R9, R10];
+/// The same for slots that hold floats, which are counted apart.
+const FARG_REGS: [u8; 8] = [XMM0, XMM0 + 1, XMM0 + 2, XMM0 + 3, XMM0 + 4, XMM0 + 5, XMM0 + 6, XMM0 + 7];
 /// All registers but `rsp`, in the order they are tried: a call may destroy the first nine.
 const ORDER: [u8; 15] = [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11, RBX, RBP, R12, R13, R14, R15];
 pub(crate) const CALLEE_SAVED: [u8; 6] = [RBX, RBP, R12, R13, R14, R15];
-/// Every register a call may destroy, as a bit set.
-pub(crate) const CALLER_SAVED: u16 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
+/// The registers for integers a call may destroy, as a bit set.
+pub(crate) const CALLER_SAVED_INT: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
+/// Every register a call may destroy, as a bit set: all for floats are among them.
+pub(crate) const CALLER_SAVED: u32 = CALLER_SAVED_INT | 0xFFFF << XMM0;
+
+/// Where a value passed to a call, or returned by it, travels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Reg(u8),
+    /// The place on the stack, from 0.
+    Stack(u32),
+}
+
+/// The places of values of these kinds: the first ones in the registers of their kind, the
+/// others on the stack in their order.
+pub(crate) fn places(kinds: impl IntoIterator<Item = Kind>) -> Vec<Place> {
+    let (mut ints, mut floats, mut stack) = (ARG_REGS.iter(), FARG_REGS.iter(), 0);
+    let place = |k: Kind| {
+        let reg = match k {
+            Kind::Int => ints.next(),
+            Kind::Float => floats.next(),
+        };
+        reg.map_or_else(
+            || {
+                stack += 1;
+                Place::Stack(stack - 1)
+            },
+            |r| Place::Reg(*r),
+        )
+    };
+    kinds.into_iter().map(place).collect()
+}
+
+/// The registers among `places`, as a bit set.
+pub(crate) fn registers(places: &[Place]) -> u32 {
+    places.iter().fold(0, |m, p| if let Place::Reg(r) = p { m | 1 << r } else { m })
+}
+
+/// How many of `places` are on the stack.
+pub(crate) fn on_stack(places: &[Place]) -> usize {
+    places.iter().filter(|p| matches!(p, Place::Stack(_))).count()
+}
+
+/// [`places`] of the values `ops`.
+pub(crate) fn op_places(f: &Fun, ops: &[Op]) -> Vec<Place> {
+    places(ops.iter().map(|o| f.class_of(*o)))
+}
+
+/// [`places`] of the values of the vregs `vs`.
+pub(crate) fn v_places(f: &Fun, vs: &[V]) -> Vec<Place> {
+    places(vs.iter().map(|v| f.class(*v)))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Loc {
@@ -60,6 +122,8 @@ pub(crate) enum Loc {
     S(u32),
     /// A constant, recomputed at each use.
     K(i64),
+    /// The same for a float.
+    F(u64),
 }
 
 /// A spilled operand (or result) in a register for one instruction.
@@ -79,18 +143,18 @@ pub(crate) struct Alloc {
     /// The number each block starts at.
     pub(crate) start: Vec<u32>,
     /// Registers in use, as a bit set (those only destroyed by calls not counted).
-    pub(crate) used: u16,
+    pub(crate) used: u32,
     /// What occupies each register: start to (end, class).
     busy: Vec<BTreeMap<u32, (u32, u32)>>,
     fixed: Fixed,
 }
 
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
-struct Fixed(Vec<(u32, u32, u16)>);
+struct Fixed(Vec<(u32, u32, u32)>);
 
 impl Fixed {
     /// The registers destroyed at some position in `segs`.
-    fn within(&self, segs: &[(u32, u32)]) -> u16 {
+    fn within(&self, segs: &[(u32, u32)]) -> u32 {
         let mut all = 0;
         for &(s, e) in segs {
             let first = self.0.partition_point(|f| f.1 <= s);
@@ -107,10 +171,10 @@ impl Fixed {
 
 impl Alloc {
     /// Registers that hold nothing at `position`, as a bit set.
-    pub(crate) fn free_at(&self, position: u32) -> u16 {
+    pub(crate) fn free_at(&self, position: u32) -> u32 {
         let fixed = self.fixed.within(&[(position, position + 1)]);
         let mut free = 0;
-        for r in ORDER {
+        for r in ORDER.into_iter().chain(XMM0..=FTEMP) {
             let taken = self.busy[r as usize].range(..=position).next_back().is_some_and(|(_, (e, _))| *e > position);
             if !taken && fixed & (1 << r) == 0 {
                 free |= 1 << r;
@@ -160,6 +224,7 @@ struct Class {
     cost: u64,
     reg: Option<u8>,
     evicted: u8,
+    kind: Kind,
     /// For the operand of one instruction only: which.
     brief: Option<(u32, V, bool)>,
 }
@@ -182,8 +247,10 @@ struct Use {
 }
 
 /// The fixed registers instruction `i` destroys, and until when they stay reserved.
-fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u16) -> (u16, Until) {
+fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
     match i {
+        Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
+        Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
         Inst::Div { .. } | Inst::MulHi { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } => (calls(i), Until::Clobber),
@@ -193,7 +260,7 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u16) -> (u16, Until) {
 
 /// Assigns locations. `order` is the order of the code, `calls` the registers a call
 /// instruction destroys, `freq` how often each block runs relative to the entry.
-pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dyn Fn(&Inst) -> u16) -> Alloc {
+pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dyn Fn(&Inst) -> u32) -> Alloc {
     let nv = f.nv as usize;
     let mut start = vec![NONE; f.blocks.len()];
     let mut next = 0;
@@ -205,18 +272,19 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut def_pos = vec![NONE; nv];
     let mut def_block = vec![NONE; nv];
     let mut def_moved = vec![false; nv];
-    let mut constant: Vec<Option<i64>> = vec![None; nv];
+    let mut constant: Vec<Option<Loc>> = vec![None; nv];
     let mut uses: Vec<(V, (Use, B))> = Vec::with_capacity(2 * nv);
     let mut cost = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
     let mut fixed = Fixed(Vec::new());
-    for (i, p) in f.params.iter().enumerate() {
+    let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
+    for (p, at) in f.params.iter().zip(v_places(f, &f.params)) {
         def_pos[*p as usize] = 0;
         def_block[*p as usize] = 0;
         def_moved[*p as usize] = true;
         cost[*p as usize] += 1;
-        if let Some(r) = ARG_REGS.get(i) {
-            hints.push((*p, (Hint::Reg(*r), 1)));
+        if let Some(h) = args_at(at) {
+            hints.push((*p, (h, 1)));
         }
     }
     for &b in order {
@@ -244,8 +312,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 def_moved[v as usize] = moved;
                 cost[v as usize] += w;
             });
-            if let Inst::Const { dst, val } = i {
-                constant[*dst as usize] = Some(*val);
+            match i {
+                Inst::Const { dst, val } => constant[*dst as usize] = Some(Loc::K(*val)),
+                Inst::FConst { dst, bits } => constant[*dst as usize] = Some(Loc::F(*bits)),
+                _ => {}
             }
             let (mask, until) = clobbers(i, calls);
             if mask != 0 {
@@ -273,7 +343,19 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 // The other way round it would pull a value of the blocks before the frame
                 // into a register that has to be saved there.
                 Inst::Copy { dst, src: Op::V(x) } => hint(Op::V(*dst), Hint::Same(*x)),
-                Inst::BinMem { dst, a, .. } => {
+                Inst::FBin { op, dst, a, b } => {
+                    for (o, tied) in [(a, true), (b, op.commutes())] {
+                        if let (Op::V(x), true) = (o, tied) {
+                            hint(*o, Hint::Same(*dst));
+                            hint(Op::V(*dst), Hint::Same(*x));
+                        }
+                    }
+                }
+                Inst::FUn { dst, a: a @ Op::V(x), .. } => {
+                    hint(*a, Hint::Same(*dst));
+                    hint(Op::V(*dst), Hint::Same(*x));
+                }
+                Inst::BinMem { dst, a, .. } | Inst::FBinMem { dst, a, .. } => {
                     if let Op::V(x) = a {
                         hint(*a, Hint::Same(*dst));
                         hint(Op::V(*dst), Hint::Same(*x));
@@ -293,8 +375,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 }
                 Inst::MulHi { dst, .. } => hint(Op::V(*dst), Hint::Reg(RDX)),
                 Inst::Call { args, rets, .. } => {
-                    args.iter().zip(ARG_REGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
-                    rets.iter().zip(ARG_REGS).for_each(|(v, r)| hint(Op::V(*v), Hint::Reg(r)));
+                    args.iter().zip(op_places(f, args)).for_each(|(a, p)| args_at(p).into_iter().for_each(|h| hint(*a, h)));
+                    rets.iter().zip(v_places(f, rets)).for_each(|(v, p)| args_at(p).into_iter().for_each(|h| hint(Op::V(*v), h)));
                 }
                 Inst::Rt { args, ret, .. } => {
                     args.iter().zip([RDI, RSI, RDX]).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
@@ -314,9 +396,9 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         block.term.own_ops(|o, memory| note(o, memory, moved));
         block.term.edges().flat_map(|e| &e.args).for_each(|a| note(*a, true, true));
         if let Term::Ret(vals) | Term::Tail { args: vals, .. } = &block.term {
-            for (v, r) in vals.iter().zip(ARG_REGS) {
-                if let Op::V(v) = v {
-                    hints.push((*v, (Hint::Reg(r), w)));
+            for (v, p) in vals.iter().zip(op_places(f, vals)) {
+                if let (Op::V(v), Some(h)) = (v, args_at(p)) {
+                    hints.push((*v, (h, w)));
                 }
             }
         }
@@ -378,9 +460,11 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             last: v as V,
             members: 1,
             segs,
-            cost: cost[v],
+            // A float constant is as well an operand in memory.
+            cost: if matches!(constant[v], Some(Loc::F(_))) { cost[v].div_ceil(4) } else { cost[v] },
             reg: None,
             evicted: 0,
+            kind: f.class(v as V),
             brief: None,
         });
     }
@@ -423,7 +507,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         k.cost += cost;
     }
 
-    let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); 16], fixed, queue: BinaryHeap::new(), used: 0 };
+    let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0 };
     for c in 0..a.classes.len() as u32 {
         if a.classes[c as usize].members > 0 {
             a.enqueue(c);
@@ -439,6 +523,9 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             let v = member;
             member = a.next[v as usize];
             let recompute = a.classes[c as usize].members == 1 && constant[v as usize].is_some();
+            // Integer constants can take the place of a register only where they are moved,
+            // floats have a place in memory.
+            let immediate = recompute && f.class(v) == Kind::Int;
             let mut list: Vec<Use> = uses[v as usize].iter().map(|u| u.0).collect();
             list.sort_by_key(|u| u.number);
             let mut i = 0;
@@ -447,19 +534,19 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 let (mut until, mut needed) = (0, false);
                 while i < list.len() && list[i].number == number {
                     let u = list[i];
-                    if !(u.moved || u.memory && !recompute) {
+                    if !(u.moved || u.memory && !immediate) {
                         needed = true;
                     }
                     until = until.max(u.until as u32);
                     i += 1;
                 }
                 if needed {
-                    a.brief((4 * number, 4 * number + until), (number, v, false));
+                    a.brief((4 * number, 4 * number + until), (number, v, false), f.class(v));
                 }
             }
             if !def_moved[v as usize] && !recompute {
                 let number = def_pos[v as usize] / 4;
-                a.brief((4 * number + 2, 4 * number + 4), (number, v, true));
+                a.brief((4 * number + 2, 4 * number + 4), (number, v, true), f.class(v));
             }
         }
     }
@@ -476,7 +563,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         let l = match c.reg {
             Some(r) => Loc::R(r),
             None if c.members == 0 => continue,
-            None if c.members == 1 && constant[c.first as usize].is_some() => Loc::K(constant[c.first as usize].unwrap_or(0)),
+            None if c.members == 1 && constant[c.first as usize].is_some() => constant[c.first as usize].expect("just tested"),
             None => {
                 let s = slots.iter().position(|s| !overlap(s, &c.segs)).unwrap_or_else(|| {
                     slots.push(Vec::new());
@@ -507,7 +594,7 @@ struct Assigner {
     fixed: Fixed,
     /// (uses per length, cost, class)
     queue: BinaryHeap<(u64, u64, std::cmp::Reverse<u32>)>,
-    used: u16,
+    used: u32,
 }
 
 /// How often a class may lose its register to others.
@@ -562,24 +649,36 @@ impl Assigner {
     /// Finds a register for class `c`; `false` if it has to be spilled.
     fn assign(&mut self, c: u32) -> bool {
         let class = &self.classes[c as usize];
-        let mut score = [0u64; 16];
+        let kind = class.kind;
+        let mut order: Vec<u8> = match kind {
+            Kind::Int => ORDER.to_vec(),
+            Kind::Float => (XMM0..=FTEMP).collect(),
+        };
+        let mut score = [0u64; REGS];
         let mut v = class.first;
         while v != NONE {
             for &(h, w) in &self.hints[v as usize] {
-                let r = match h {
-                    Hint::Reg(r) => Some(r),
+                match h {
+                    Hint::Reg(r) => score[r as usize] += 2 * w,
                     Hint::Same(v) => match self.class_of[v as usize] {
-                        NONE => None,
-                        d => self.classes[d as usize].reg,
+                        NONE => {}
+                        d if d == c => {}
+                        d => match self.classes[d as usize].reg {
+                            Some(r) => score[r as usize] += 2 * w,
+                            // Its turn comes later: a register that will still do for it.
+                            None if kind == Kind::Float => {
+                                let segs = &self.classes[d as usize].segs;
+                                if !overlap(segs, &class.segs) {
+                                    order.iter().filter(|r| self.is_free(**r, segs)).for_each(|r| score[*r as usize] += w);
+                                }
+                            }
+                            None => {}
+                        },
                     },
-                };
-                if let Some(r) = r {
-                    score[r as usize] += w;
                 }
             }
             v = self.next[v as usize];
         }
-        let mut order = ORDER;
         order.sort_by_key(|r| std::cmp::Reverse(score[*r as usize]));
         let destroyed = self.fixed.within(&class.segs);
         let allowed = |r: &u8| destroyed & (1 << *r) == 0;
@@ -618,7 +717,7 @@ impl Assigner {
     }
 
     /// A register for the operand (or result) `what` during `seg` only.
-    fn brief(&mut self, seg: (u32, u32), what: (u32, V, bool)) {
+    fn brief(&mut self, seg: (u32, u32), what: (u32, V, bool), kind: Kind) {
         let c = self.classes.len() as u32;
         self.classes.push(Class {
             first: NONE,
@@ -628,6 +727,7 @@ impl Assigner {
             cost: u64::MAX,
             reg: None,
             evicted: 0,
+            kind,
             brief: Some(what),
         });
         let found = self.assign(c);

@@ -327,6 +327,28 @@ fn memory_primitives_are_typed() {
 }
 
 #[test]
+fn floats_and_integers_do_not_mix() {
+    let one = || float(1.0);
+    let as_unit = |e: Expr| main_with(vec![Ty::F64], let_(0, e, int(0)));
+    reject(main_with(vec![], one()), "the body has type F64, expected I64");
+    reject(main_with(vec![], add(int(1), one())), "argument 1 of Add has type F64, expected I64");
+    reject(as_unit(prim(PrimOp::FAdd, vec![one(), int(1)])), "argument 1 of FAdd has type I64, expected F64");
+    reject(as_unit(prim(PrimOp::FSqrt, vec![one(), one()])), "FSqrt takes 1 arguments, given 2");
+    reject(as_unit(prim(PrimOp::FLt, vec![one(), one()])), "the value of let 0 has type Bool, expected F64");
+    reject(as_unit(prim(PrimOp::FToBits, vec![one()])), "the value of let 0 has type I64, expected F64");
+    reject(as_unit(prim(PrimOp::FFromBits, vec![one()])), "argument 0 of FFromBits has type F64, expected I64");
+    reject(as_unit(prim(PrimOp::FLoad, vec![one()])), "argument 0 of FLoad has type F64, expected I64");
+    reject(as_unit(prim(PrimOp::FStore, vec![int(0), int(0)])), "argument 1 of FStore has type I64, expected F64");
+    reject(as_unit(prim(PrimOp::Load64, vec![int(0)])), "the value of let 0 has type I64, expected F64");
+    accept(&as_unit(prim(PrimOp::FLoad, vec![int(8)])));
+    // A constant NaN has the bits a program sees.
+    for bits in [0x7ff8_0000_0000_0001, 0xfff8_0000_0000_0000, 0x7ff0_0000_0000_0001] {
+        reject(as_unit(Expr::F64(bits)), "NaN");
+    }
+    accept(&as_unit(Expr::F64(0x7ff8_0000_0000_0000)));
+}
+
+#[test]
 fn call_import_is_checked_against_the_import() {
     let imports = vec![import(vec![Ty::I64, Ty::Bool], Ty::I64)];
     let call = |args: Vec<Expr>| Expr::CallImport { import: ImportId(0), args };
@@ -342,9 +364,9 @@ fn call_import_is_checked_against_the_import() {
 fn import_signatures_cross_the_host_interface() {
     reject(with_imports(vec![import(vec![Ty::Unit], Ty::I64)], int(0)), "import 0 (env.f): parameter 0 has type Unit");
     reject(with_imports(vec![import(vec![Ty::I64, Ty::Data(TypeId(0))], Ty::I64)], int(0)), "parameter 1 has type Data");
-    reject(with_imports(vec![import(vec![], Ty::Data(TypeId(0)))], int(0)), "import results must be I64, Bool or Unit");
-    for ret in [Ty::I64, Ty::Bool, Ty::Unit] {
-        accept(&with_imports(vec![import(vec![Ty::I64, Ty::Bool], ret)], int(0)));
+    reject(with_imports(vec![import(vec![], Ty::Data(TypeId(0)))], int(0)), "import results must be I64, F64, Bool or Unit");
+    for ret in [Ty::I64, Ty::Bool, Ty::Unit, Ty::F64] {
+        accept(&with_imports(vec![import(vec![Ty::I64, Ty::Bool, Ty::F64], ret)], int(0)));
     }
     let p = with_imports(vec![import(vec![Ty::I64; 1001], Ty::Unit)], int(0));
     assert_eq!(vow_backend::validate(&p).unwrap_err().kind, ErrorKind::Limit);
@@ -374,11 +396,11 @@ fn export_names_and_signatures() {
     reject(with_exports(vec![Ty::Unit], Ty::I64, int(0), &[("f", 1)]), "parameter 0 of f has type Unit");
     reject(
         with_exports(vec![Ty::I64, Ty::Data(TypeId(0))], Ty::I64, int(0), &[("f", 1)]),
-        "export parameters must be I64 or Bool",
+        "export parameters must be I64, F64 or Bool",
     );
     reject(
         with_exports(vec![], Ty::Data(TypeId(0)), ctor(TypeId(0), 1, vec![]), &[("f", 1)]),
-        "export results must be I64, Bool or Unit",
+        "export results must be I64, F64, Bool or Unit",
     );
     let many: Vec<(String, u32)> = (0..=vow_backend::limits::MAX_EXPORTS).map(|i| (format!("e{}", i), 1)).collect();
     let refs: Vec<(&str, u32)> = many.iter().map(|(n, f)| (n.as_str(), *f)).collect();

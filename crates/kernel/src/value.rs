@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE};
-use vow_core::{Arm, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::{canonical_f64, Arm, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Globals, Kind, Op};
 use crate::term_util::{app, global, mk, var};
@@ -49,6 +49,9 @@ pub(crate) enum Val {
     /// A head applied to arguments. Data types, constructors and stuck calls are
     /// neutrals with a `Global` head.
     Neu(Head, Vec<V>),
+    /// A float literal, by its canonical bits. No operation on `f64` reduces, not even on
+    /// literals: a stuck call is a neutral like any other.
+    Float(u64),
 }
 
 #[derive(Clone)]
@@ -307,6 +310,7 @@ impl<'g> Ev<'g> {
             Term::Own { .. } => Rc::new(Val::Own),
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
+            Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
             Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } => vbad(),
         }
     }
@@ -474,6 +478,7 @@ impl<'g> Ev<'g> {
                 }
                 t
             }
+            Val::Float(bits) => mk(Term::Float { bits: *bits, span: Span::NONE }),
         })
     }
 
@@ -569,6 +574,7 @@ impl<'g> Ev<'g> {
             (Val::Int(i), Val::Int(j)) => i == j,
             (Val::Own, Val::Own) => true,
             (Val::Str(x), Val::Str(y)) => x == y,
+            (Val::Float(x), Val::Float(y)) => x == y,
             // Only ghost-ness is compared: the multiplicity of a non-ghost binder is
             // determined by its type (`Linear` exactly when the domain is linear), and the
             // domains are compared next. `Ref` never occurs in a function type.

@@ -14,4 +14,4 @@ pub use decl::{
     AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, Param, Sort, TypeConstDecl,
 };
 pub use diag::{Diag, Span};
-pub use term::{Arm, LoopVar, Motive, Mult, Name, Term, TermRef};
+pub use term::{canonical_f64, Arm, LoopVar, Motive, Mult, Name, Term, TermRef, CANONICAL_NAN};

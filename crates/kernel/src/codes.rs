@@ -39,6 +39,7 @@ pub const E_DECREASES: &str = "E2036";
 pub const E_DECREASES_UNPROVED: &str = "E2037";
 pub const E_GAVE_UP: &str = "E2038";
 pub const E_INTERNAL: &str = "E2099";
+pub const E_FLOAT_TYPE: &str = "E2040";
 
 /// Every kernel code with a one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -81,4 +82,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_DECREASES_UNPROVED, "a recursive call whose measure the solver could not show to decrease; lists the goals and facts"),
     (E_GAVE_UP, "the kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
+    (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
 ];

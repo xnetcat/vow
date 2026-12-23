@@ -131,7 +131,7 @@ machine code:
 - Input other than through a host: a native program reads nothing; a Wasm module gets
   values only through `export` parameters and `extern` calls.
 - Polymorphism over linear types at run time, arrays of strings or other linear values,
-  closures at run time, mutual recursion, universe polymorphism, floating point.
+  closures at run time, mutual recursion, universe polymorphism.
 - In `auto`: division and remainder by anything but a non-zero literal, products of two
   unknowns and function calls are unknown values, so it cannot show, for instance, that
   `g * (a + b)` is `(g * a) + (g * b)`.

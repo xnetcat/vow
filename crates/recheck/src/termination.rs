@@ -87,7 +87,8 @@ impl Walk<'_, '_> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => Ok(true),
+            | Term::Auto { .. }
+            | Term::Float { .. } => Ok(true),
             Term::Pi { dom, cod, .. } => Ok(self.ok(dom)? && self.under(&[false], cod)?),
             Term::Lam { dom, body, .. } => Ok(self.ok(dom)? && self.under(&[false], body)?),
             Term::Let { ty, val, body, .. } => {

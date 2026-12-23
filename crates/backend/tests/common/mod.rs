@@ -206,6 +206,13 @@ pub fn call(f: FuncId, args: Vec<Expr>) -> Expr {
 pub fn ctor(ty: TypeId, c: u32, args: Vec<Expr>) -> Expr {
     Expr::Ctor { ty, ctor: c, args }
 }
+/// The constant `x`; a NaN with the bits a program sees.
+pub fn float(x: f64) -> Expr {
+    Expr::F64(if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() })
+}
+pub fn bits(x: Expr) -> Expr {
+    prim(PrimOp::FToBits, vec![x])
+}
 pub fn if_(cond: Expr, then: Expr, els: Expr, result: Ty) -> Expr {
     Expr::If { cond: Box::new(cond), then: Box::new(then), els: Box::new(els), result }
 }
@@ -381,7 +388,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     let mut used = std::collections::HashSet::new();
     fn walk(e: &Expr, used: &mut std::collections::HashSet<PrimOp>) {
         match e {
-            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
             Expr::Let { val, body, .. } => {
                 walk(val, used);
                 walk(body, used);
@@ -403,6 +410,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
     p.funcs.iter().for_each(|f| walk(&f.body, &mut used));
     let memory = [PrimOp::Load64, PrimOp::Store64, PrimOp::Load8, PrimOp::Store8, PrimOp::Fill64, PrimOp::MemSize, PrimOp::MemGrow, PrimOp::PrintBytes]
         .iter()
+        .chain(&[PrimOp::FLoad, PrimOp::FStore])
         .any(|op| used.contains(op));
     let mut imports = Vec::new();
     if used.contains(&PrimOp::PrintI64) {

@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_EQ, I64_LE, I64_LT, STR};
-use vow_core::{Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Span, Term, TermRef};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, F64, I64, I64_EQ, I64_LE, I64_LT, STR};
+use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
@@ -474,6 +474,25 @@ impl<'g> Checker<'g> {
                 Ok((Rc::new(t.clone()), vglobal(STR)))
             }
             Term::Auto { span } => self.err(E_AUTO_GOAL, *span, "`auto` must be checked against a known goal"),
+            // Sound because `f64` is an abstract type: nothing eliminates it, and the only
+            // reductions that see a literal are those that compare two of them (`conv`), by
+            // the bits that identify the value. A program can tell two values apart exactly
+            // when those bits differ, so equating equal bits equates nothing the program
+            // can distinguish. The elaborated literal has canonical bits.
+            Term::Float { bits, span } => {
+                let declared = self.ev.g.get(F64).is_some_and(|g| {
+                    g.checked
+                        && matches!(g.decl.as_deref(), Some(Decl::TypeConst(c)) if c.params.is_empty() && c.sort == Sort::Type(0))
+                });
+                if !declared {
+                    return self.err(
+                        E_FLOAT_TYPE,
+                        *span,
+                        "a float literal needs `f64` declared as a builtin type with no parameters of sort Type",
+                    );
+                }
+                Ok((mk(Term::Float { bits: canonical_f64(*bits), span: *span }), vglobal(F64)))
+            }
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
         }

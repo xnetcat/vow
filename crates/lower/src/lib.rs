@@ -6,7 +6,7 @@
 //! fields, lets and loop variables, the equation binder of `match ... with h`, all types,
 //! `auto`, the lemmas `f.unfold`, and every value whose type is an `Eq`.
 //!
-//! - **Types.** A type is put in normal form by the kernel and must then be `i64`, `Bool`,
+//! - **Types.** A type is put in normal form by the kernel and must then be `i64`, `f64`, `Bool`,
 //!   `Unit`, an `Eq` (erased), `Str` or `Array(T, n)` (pointers, as `I64`; `T` closed), or
 //!   a data type `D(args)`. A parameter of `D` whose type is a universe or a function type
 //!   is a *type parameter*: its argument must be closed and the data type is instantiated
@@ -92,7 +92,7 @@ pub mod codes {
         (E_PARTIAL_APP, "a call at run time with fewer or more arguments than parameters"),
         (E_RECURSIVE_DATA, "a value of a recursive data type that is not linear at run time"),
         (E_TYPE_VALUE, "a runtime parameter, field or value whose type is a universe"),
-        (E_NOT_RUNTIME_TYPE, "a runtime value whose type does not normalise to i64, Bool, Unit, Str, Array, an Eq or a data type"),
+        (E_NOT_RUNTIME_TYPE, "a runtime value whose type does not normalise to i64, f64, Bool, Unit, Str, Array, an Eq or a data type"),
         (E_AXIOM_AT_RUNTIME, "an axiom used at run time"),
         (E_OPEN_TYPE_ARG, "a type argument that is not closed at run time (polymorphism at run time)"),
         (E_EMPTY_TYPE, "a runtime value of a data type with no constructors"),
@@ -380,8 +380,54 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         I64_LT => (PrimOp::Lt, 2),
         I64_LE => (PrimOp::Le, 2),
         IO_PRINT_I64 => (PrimOp::PrintI64, 1),
+        F64_ADD => (PrimOp::FAdd, 2),
+        F64_SUB => (PrimOp::FSub, 2),
+        F64_MUL => (PrimOp::FMul, 2),
+        F64_DIV => (PrimOp::FDiv, 2),
+        F64_EQ => (PrimOp::FEq, 2),
+        F64_LT => (PrimOp::FLt, 2),
+        F64_LE => (PrimOp::FLe, 2),
+        F64_MIN => (PrimOp::FMin, 2),
+        F64_MAX => (PrimOp::FMax, 2),
+        F64_NEG => (PrimOp::FNeg, 1),
+        F64_ABS => (PrimOp::FAbs, 1),
+        F64_SQRT => (PrimOp::FSqrt, 1),
+        F64_FLOOR => (PrimOp::FFloor, 1),
+        F64_CEIL => (PrimOp::FCeil, 1),
+        F64_TRUNC => (PrimOp::FTrunc, 1),
+        F64_ROUND => (PrimOp::FNearest, 1),
+        F64_FROM_I64 => (PrimOp::FFromI64, 1),
+        F64_TO_I64 => (PrimOp::FToI64, 1),
+        F64_FROM_BITS => (PrimOp::FFromBits, 1),
+        F64_TO_BITS => (PrimOp::FToBits, 1),
         _ => return None,
     })
+}
+
+/// The type of the runtime arguments of a primitive that `prim` gives: each takes values of
+/// one type only.
+fn prim_param(op: PrimOp) -> Ty {
+    match op {
+        PrimOp::FAdd
+        | PrimOp::FSub
+        | PrimOp::FMul
+        | PrimOp::FDiv
+        | PrimOp::FEq
+        | PrimOp::FLt
+        | PrimOp::FLe
+        | PrimOp::FMin
+        | PrimOp::FMax
+        | PrimOp::FNeg
+        | PrimOp::FAbs
+        | PrimOp::FSqrt
+        | PrimOp::FFloor
+        | PrimOp::FCeil
+        | PrimOp::FTrunc
+        | PrimOp::FNearest
+        | PrimOp::FToI64
+        | PrimOp::FToBits => Ty::F64,
+        _ => Ty::I64,
+    }
 }
 
 /// The multiplicities of a primitive's parameters: the proof that a divisor is not zero is
@@ -518,7 +564,7 @@ impl<'e> Lowerer<'e> {
     fn extern_sig(&mut self, e: &ExternDecl) -> LResult<HostSig> {
         let bad = |span: Span, what: String| {
             err(E_EXTERN_SIG, span, format!("`extern proc {}`: {what}", e.name)).note(
-                "an extern's parameters may be `i64`, `Bool` or `ref Str`, and its result `i64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
+                "an extern's parameters may be `i64`, `f64`, `Bool` or `ref Str`, and its result `i64`, `f64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
             )
         };
         if matches!(&e.link, Link::Import { module, .. } if &**module == RUNTIME_MODULE) {
@@ -542,6 +588,7 @@ impl<'e> Lowerer<'e> {
             let kind = match (p.mult, name) {
                 (Mult::Many, Some(I64)) => HostParam::Scalar(Ty::I64),
                 (Mult::Many, Some(BOOL)) => HostParam::Scalar(Ty::Bool),
+                (Mult::Many, Some(F64)) => HostParam::Scalar(Ty::F64),
                 (Mult::Ref, Some(STR)) => HostParam::RefStr,
                 (Mult::Ghost, _) => {
                     return Err(bad(pspan, format!("parameter `{}` is ghost; a host function has no ghost parameters", p.name)))
@@ -560,6 +607,7 @@ impl<'e> Lowerer<'e> {
             Term::Global { name, .. } if &**name == I64 => Ty::I64,
             Term::Global { name, .. } if &**name == BOOL => Ty::Bool,
             Term::Global { name, .. } if &**name == UNIT => Ty::Unit,
+            Term::Global { name, .. } if &**name == F64 => Ty::F64,
             _ => return Err(bad(e.span, format!("the result has type `{}`", nf.show()))),
         };
         Ok((out, ret))
@@ -612,7 +660,7 @@ impl<'e> Lowerer<'e> {
     fn export_sig(&mut self, f: &FnDecl) -> LResult<()> {
         let bad = |span: Span, what: String| {
             err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
-                "an export's parameters may be `i64` or `Bool`, and its result `i64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
+                "an export's parameters may be `i64`, `f64` or `Bool`, and its result `i64`, `f64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
             )
         };
         if &*f.name == "memory" {
@@ -623,7 +671,7 @@ impl<'e> Lowerer<'e> {
             let pspan = if p.span == Span::NONE { f.span } else { p.span };
             let nf = self.normalize_in(&entries, &p.ty, pspan)?;
             let ok = p.mult == Mult::Many
-                && matches!(&*nf.term, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
+                && matches!(&*nf.term, Term::Global { name, .. } if [I64, BOOL, F64].contains(&&**name));
             if !ok {
                 let what = match p.mult {
                     Mult::Ghost => format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name),
@@ -635,7 +683,7 @@ impl<'e> Lowerer<'e> {
             entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
         }
         let nf = self.normalize_in(&entries, &f.ret, f.ret.span().to(f.span))?;
-        if !matches!(&*nf.term, Term::Global { name, .. } if &**name == I64 || &**name == BOOL || &**name == UNIT) {
+        if !matches!(&*nf.term, Term::Global { name, .. } if [I64, BOOL, F64, UNIT].contains(&&**name)) {
             return Err(bad(f.span, format!("the result has type `{}`", nf.show())));
         }
         Ok(())
@@ -837,6 +885,7 @@ impl<'e> Lowerer<'e> {
                 (I64, 0) => return Ok(Some(Ty::I64)),
                 (BOOL, 0) => return Ok(Some(Ty::Bool)),
                 (UNIT, 0) => return Ok(Some(Ty::Unit)),
+                (F64, 0) => return Ok(Some(Ty::F64)),
                 (STR, 0) => return Ok(Some(Ty::I64)),
                 (ARRAY, 2) => {
                     let elem = Nf { term: args[0].clone(), names: nf.names.clone() };
@@ -857,7 +906,7 @@ impl<'e> Lowerer<'e> {
         Err(err(
             E_NOT_RUNTIME_TYPE,
             span,
-            format!("{what} has a type that does not normalise to i64, Bool, Unit, Str, Array, Bytes or a closed data type"),
+            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes or a closed data type"),
         )
         .note(format!("type: {}", nf.show())))
     }
@@ -1117,6 +1166,7 @@ impl<'e> Lowerer<'e> {
             }
             Term::Int { value, .. } => Ok(Expr::Int(*value)),
             Term::Str { bytes, .. } => Ok(self.lower_str(cx, bytes)),
+            Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want),
             Term::Match { .. } => self.lower_match(cx, t, want),
             Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want),
@@ -1170,6 +1220,7 @@ impl<'e> Lowerer<'e> {
             Some(Ty::I64) => "i64 (or a pointer)".into(),
             Some(Ty::Bool) => "Bool".into(),
             Some(Ty::Unit) => "Unit".into(),
+            Some(Ty::F64) => "f64".into(),
             Some(Ty::Data(t)) => self.types.get(t.0 as usize).map_or_else(|| "?".into(), |d| d.name.clone()),
         }
     }
@@ -1285,7 +1336,7 @@ impl<'e> Lowerer<'e> {
                 return Err(partial(arity));
             }
             let mults = prim_mults(op, arity);
-            let args: Vec<_> = args.iter().zip(mults).map(|(a, m)| (*a, ArgPos::of(m, Some(Ty::I64)))).collect();
+            let args: Vec<_> = args.iter().zip(mults).map(|(a, m)| (*a, ArgPos::of(m, Some(prim_param(op))))).collect();
             return self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Prim { op, args }));
         }
         if self.env.is_derived(&name) {
@@ -1764,7 +1815,8 @@ fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
             walk_globals(dom, f);
             walk_globals(body, f);

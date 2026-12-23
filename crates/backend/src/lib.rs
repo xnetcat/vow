@@ -14,7 +14,7 @@
 //! # Value layout (both targets)
 //!
 //! Every type is flattened into a fixed number of 64-bit slots (see [`layout`]):
-//! `I64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
+//! `I64`, `F64` and `Bool` take one slot (`Bool` is 0 or 1), `Unit` takes none, and `Data(t)` takes
 //! one tag slot (the constructor number) followed by enough slots for its widest
 //! constructor. A constructor's fields are laid out in order after the tag, each flattened
 //! recursively, and unused trailing slots are zero. Types are acyclic, so this is finite.
@@ -47,6 +47,7 @@
 //! same in both modes.
 
 mod check;
+mod float;
 mod interp;
 mod layout;
 mod mir;

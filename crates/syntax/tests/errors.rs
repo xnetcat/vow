@@ -52,6 +52,24 @@ fn lexer_errors() {
 }
 
 #[test]
+fn float_literal_errors() {
+    for text in ["1.", "1e5", "1.0e", "1.0e+", "1_.0", "1._5", "1.0_", "1__0.0", "1.0e1_", "1.e5", "0.5.", "1.0f64"] {
+        let src = format!("fn t() -> i64 {{ {text} }}");
+        let diags = errs(&format!("{PRELUDE}\n{src}"));
+        let code = diags[0].code;
+        // The last two are a whole literal and something that cannot follow it.
+        assert!(if text.ends_with(['.', '4']) && text.len() > 2 { code != "E0008" } else { code == "E0007" }, "{text}: {}", render(&diags));
+    }
+    let m = only("E0007", "fn t() -> i64 { 1e5 }");
+    assert!(m.contains("found `1e5`"), "{m}");
+    only("E0008", "fn t() -> i64 { 1.0e309 }");
+    only("E0008", "fn t() -> i64 { -1.7976931348623158079372897140530341507993413271003782693617377898045e308 }");
+    only("E0008", &format!("fn t() -> i64 {{ 1{}.0 }}", "0".repeat(400)));
+    // Where a value is expected there is no literal that starts with a point.
+    only("E0007", "fn t() -> i64 { .5 }");
+}
+
+#[test]
 fn parse_errors() {
     let m = only("E0100", "fn t( -> i64 { 0 }");
     assert_eq!(m, "expected a parameter, found `->`");
@@ -519,6 +537,7 @@ fn every_code_is_documented_and_unique() {
 #[test]
 fn every_code_is_exercised() {
     lexer_errors();
+    float_literal_errors();
     parse_errors();
     operator_errors();
     depth_and_level_errors();

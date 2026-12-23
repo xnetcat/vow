@@ -6,12 +6,12 @@
 //!    `t` has `u < t` (types are acyclic and in range).
 //! 2. Every type flattens to at most `MAX_VALUE_SLOTS` slots.
 //! 3. `main` exists, takes no parameters and returns `I64`.
-//! 4. Imports: at most `MAX_IMPORTS`, parameters `I64` or `Bool` (at most
-//!    `MAX_PARAM_SLOTS`), result `I64`, `Bool` or `Unit`.
+//! 4. Imports: at most `MAX_IMPORTS`, parameters `I64`, `F64` or `Bool` (at most
+//!    `MAX_PARAM_SLOTS`), result `I64`, `F64`, `Bool` or `Unit`.
 //! 5. For every function: `params <= locals.len()`, every type it mentions is in range,
 //!    and its parameter and local slots are within the limits.
 //! 6. Exports: at most `MAX_EXPORTS`; each names an existing function whose parameters
-//!    are `I64` or `Bool` and whose result is `I64`, `Bool` or `Unit`; names are distinct
+//!    are `I64`, `F64` or `Bool` and whose result is one of these or `Unit`; names are distinct
 //!    and are neither `main` nor `memory` (the names the Wasm module uses itself).
 //! 7. Every body nests at most `MAX_NESTING` deep (a `Let` body does not count).
 //! 8. Every body has the function's return type, where each expression has the type the
@@ -19,6 +19,7 @@
 //!    binder, and a `Local` is used only inside the scope of its binder (or is a
 //!    parameter). A `Match` has one arm per constructor and one binder per field. A
 //!    `CallImport` names an existing import and passes arguments of its parameter types.
+//!    An `F64` constant that is a NaN has the canonical bits.
 //! 9. The resources each function needs (see `resources`) are within the limits: its x86
 //!    frame and its Wasm locals each take at most `MAX_FRAME_SLOTS` slots, its Wasm body at
 //!    most `MAX_WASM_FUNCTION_BYTES`, and the whole program's code on either target at
@@ -26,6 +27,7 @@
 //!
 //! `validate_for` adds the target's restrictions: Linux rejects any import.
 
+use crate::float;
 use crate::layout::Layout;
 use crate::limits::{
     MAX_EXPORTS, MAX_FRAME_SLOTS, MAX_IMPORTS, MAX_NESTING, MAX_PARAM_SLOTS, MAX_PROGRAM_BYTES,
@@ -72,9 +74,13 @@ impl Uses {
 
     fn note(&mut self, op: PrimOp) {
         match op {
-            PrimOp::Load64 | PrimOp::Store64 | PrimOp::Load8 | PrimOp::Store8 | PrimOp::MemSize => {
-                self.memory = true
-            }
+            PrimOp::Load64
+            | PrimOp::Store64
+            | PrimOp::Load8
+            | PrimOp::Store8
+            | PrimOp::MemSize
+            | PrimOp::FLoad
+            | PrimOp::FStore => self.memory = true,
             PrimOp::MemGrow => {
                 self.memory = true;
                 self.grow = true;
@@ -102,7 +108,27 @@ impl Uses {
             | PrimOp::ShrS
             | PrimOp::Eq
             | PrimOp::Lt
-            | PrimOp::Le => {}
+            | PrimOp::Le
+            | PrimOp::FAdd
+            | PrimOp::FSub
+            | PrimOp::FMul
+            | PrimOp::FDiv
+            | PrimOp::FMin
+            | PrimOp::FMax
+            | PrimOp::FSqrt
+            | PrimOp::FAbs
+            | PrimOp::FNeg
+            | PrimOp::FFloor
+            | PrimOp::FCeil
+            | PrimOp::FTrunc
+            | PrimOp::FNearest
+            | PrimOp::FEq
+            | PrimOp::FLt
+            | PrimOp::FLe
+            | PrimOp::FFromI64
+            | PrimOp::FToI64
+            | PrimOp::FFromBits
+            | PrimOp::FToBits => {}
         }
     }
 }
@@ -127,6 +153,20 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Store64 | PrimOp::Store8 | PrimOp::PrintBytes => (&[Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::Fill64 => (&[Ty::I64, Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::MemSize => (&[], Ty::I64),
+        PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv | PrimOp::FMin | PrimOp::FMax => {
+            (&[Ty::F64, Ty::F64], Ty::F64)
+        }
+        PrimOp::FSqrt
+        | PrimOp::FAbs
+        | PrimOp::FNeg
+        | PrimOp::FFloor
+        | PrimOp::FCeil
+        | PrimOp::FTrunc
+        | PrimOp::FNearest => (&[Ty::F64], Ty::F64),
+        PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => (&[Ty::F64, Ty::F64], Ty::Bool),
+        PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad => (&[Ty::I64], Ty::F64),
+        PrimOp::FToI64 | PrimOp::FToBits => (&[Ty::F64], Ty::I64),
+        PrimOp::FStore => (&[Ty::I64, Ty::F64], Ty::Unit),
     }
 }
 
@@ -208,14 +248,14 @@ pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
     Ok(Validated { layout, resources: all, uses })
 }
 
-/// `I64` or `Bool`: what crosses the host interface as a parameter.
+/// `I64`, `F64` or `Bool`: what crosses the host interface as a parameter.
 fn host_param(ty: Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::Bool)
+    matches!(ty, Ty::I64 | Ty::Bool | Ty::F64)
 }
 
-/// `I64`, `Bool` or `Unit`: what crosses the host interface as a result.
+/// `I64`, `F64`, `Bool` or `Unit`: what crosses the host interface as a result.
 fn host_result(ty: Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit)
+    matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit | Ty::F64)
 }
 
 fn check_imports(program: &Program) -> Result<(), BackendError> {
@@ -236,7 +276,7 @@ fn check_imports(program: &Program) -> Result<(), BackendError> {
         }
         if let Some(p) = import.params.iter().position(|t| !host_param(*t)) {
             return Err(BackendError::new(format!(
-                "{}: parameter {} has type {:?}; import parameters must be I64 or Bool",
+                "{}: parameter {} has type {:?}; import parameters must be I64, F64 or Bool",
                 what(),
                 p,
                 import.params[p]
@@ -244,7 +284,7 @@ fn check_imports(program: &Program) -> Result<(), BackendError> {
         }
         if !host_result(import.ret) {
             return Err(BackendError::new(format!(
-                "{}: result has type {:?}; import results must be I64, Bool or Unit",
+                "{}: result has type {:?}; import results must be I64, F64, Bool or Unit",
                 what(),
                 import.ret
             )));
@@ -280,7 +320,7 @@ fn check_exports(program: &Program) -> Result<(), BackendError> {
         let params = &func.locals[..func.params as usize];
         if let Some(p) = params.iter().position(|t| !host_param(*t)) {
             return Err(BackendError::new(format!(
-                "{}: parameter {} of {} has type {:?}; export parameters must be I64 or Bool",
+                "{}: parameter {} of {} has type {:?}; export parameters must be I64, F64 or Bool",
                 what(),
                 p,
                 func.name,
@@ -289,7 +329,7 @@ fn check_exports(program: &Program) -> Result<(), BackendError> {
         }
         if !host_result(func.ret) {
             return Err(BackendError::new(format!(
-                "{}: {} returns {:?}; export results must be I64, Bool or Unit",
+                "{}: {} returns {:?}; export results must be I64, F64, Bool or Unit",
                 what(),
                 func.name,
                 func.ret
@@ -370,7 +410,7 @@ fn scan(body: &Expr, uses: &mut Uses) -> Result<(), BackendError> {
         }
         let inner = depth + 1;
         match e {
-            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
             Expr::Let { val, body, .. } => {
                 stack.push((val, inner));
                 stack.push((body, depth));
@@ -516,6 +556,10 @@ impl<'a> Checker<'a> {
             Expr::Int(_) => Ok(Ty::I64),
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Unit => Ok(Ty::Unit),
+            Expr::F64(bits) if float::bits(f64::from_bits(*bits)) != *bits => {
+                Err(BackendError::new(format!("the F64 constant {:#x} is a NaN without the canonical bits", bits)))
+            }
+            Expr::F64(_) => Ok(Ty::F64),
             Expr::Let { .. } => self.expr(e),
             Expr::Call { func, args } => {
                 let callee = self

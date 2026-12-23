@@ -146,7 +146,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(0),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(0),
             _ => {}
         }
         let key = Rc::as_ptr(t);
@@ -256,7 +257,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(t.clone()),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(t.clone()),
             Term::Pi { mult, name, dom, cod, span } => {
                 Term::Pi { mult: *mult, name: name.clone(), dom: f(dom, 0)?, cod: f(cod, 1)?, span: *span }
             }
@@ -334,7 +336,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => false,
+            | Term::Auto { .. }
+            | Term::Float { .. } => false,
             Term::Pi { dom, cod, .. } => f(dom, 0)? || f(cod, 1)?,
             Term::Lam { dom, body, .. } => f(dom, 0)? || f(body, 1)?,
             Term::App { fun, arg, .. } => f(fun, 0)? || f(arg, 0)?,
@@ -410,6 +413,7 @@ impl<'g> Machine<'g> {
             (Term::Type { level: x, .. }, Term::Type { level: y, .. }) => x == y,
             (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Hole { .. }, Term::Hole { .. }) => false,
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
@@ -682,6 +686,7 @@ impl<'g> Machine<'g> {
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Int { value: i, .. }, Term::Int { value: j, .. }) => i == j,
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+            (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
                 (*m1 == Mult::Ghost) == (*m2 == Mult::Ghost)
                     && self.conv(ctx, d1, d2)?
@@ -773,7 +778,8 @@ impl<'g> Machine<'g> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => return Ok(t),
+            | Term::Auto { .. }
+            | Term::Float { .. } => return Ok(t),
             Term::App { fun, arg, span } => Term::App { fun: self.nf(ctx, fun)?, arg: self.nf(ctx, arg)?, span: *span },
             Term::Pi { mult, name, dom, cod, span } => Term::Pi {
                 mult: *mult,
@@ -832,4 +838,10 @@ impl<'g> Machine<'g> {
 /// Number of variables an arm's body binds.
 pub(crate) fn arm_binders(a: &Arm, has_eq: bool) -> u32 {
     u32::try_from(a.binders.len() + usize::from(has_eq)).unwrap_or(u32::MAX)
+}
+
+/// Whether two float literals are the same value: every NaN is, and otherwise the bits
+/// decide, so `0.0` and `-0.0` differ.
+fn same_float(x: u64, y: u64) -> bool {
+    x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
 }

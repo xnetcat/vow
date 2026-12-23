@@ -1,6 +1,6 @@
 # Benchmarks
 
-Ten programs, each written in Vow, C, Rust, C#, JavaScript and Python
+Twelve programs, each written in Vow, C, Rust, C#, JavaScript and Python
 (`apps/NAME/NAME.*`), and once more in C and Rust as an expert would tune them
 (`apps/NAME/NAME.tuned.*`). `run.py` builds them, checks that every language prints the same
 bytes, and measures them.
@@ -22,8 +22,8 @@ python3 bench/run.py --json new.json      # where to write the results
 The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). Programs are built under
 `target/bench` (`--out`), and the results are written there as `results.json` unless
 `--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
-compiler), `results/current.json` (every language) and `results/vow-c-rust.json` (Vow, clang
-and Rust, 15 runs); [`RESULTS.md`](RESULTS.md) explains them.
+compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
+and Rust, 15 runs) and `results/float.json` (`nbody` and `mandelbrot`, every language); [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also

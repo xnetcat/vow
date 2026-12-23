@@ -796,6 +796,15 @@ impl<'a> Parser<'a> {
             Tok::Le => BinOp::Le,
             Tok::Gt => BinOp::Gt,
             Tok::Ge => BinOp::Ge,
+            Tok::PlusDot => BinOp::AddF,
+            Tok::MinusDot => BinOp::SubF,
+            Tok::StarDot => BinOp::MulF,
+            Tok::SlashDot => BinOp::DivF,
+            Tok::EqEqDot => BinOp::EqF,
+            Tok::LtDot => BinOp::LtF,
+            Tok::LeDot => BinOp::LeF,
+            Tok::GtDot => BinOp::GtF,
+            Tok::GeDot => BinOp::GeF,
             _ => return None,
         })
     }
@@ -919,6 +928,15 @@ impl<'a> Parser<'a> {
                 });
             }
         }
+        if let Tok::Float(bits) = *self.cur() {
+            if self.peek(1) != &Tok::LParen {
+                let lit = self.bump();
+                return Ok(Expr {
+                    kind: ExprKind::Float(bits ^ 1 << 63),
+                    span: op_span.to(lit),
+                });
+            }
+        }
         self.enter()?;
         let operand = self.unary()?;
         self.leave();
@@ -992,6 +1010,13 @@ impl<'a> Parser<'a> {
                         Err(())
                     }
                 }
+            }
+            Tok::Float(bits) => {
+                let span = self.bump();
+                Ok(Expr {
+                    kind: ExprKind::Float(bits),
+                    span,
+                })
             }
             Tok::True | Tok::False => {
                 let value = self.at(&Tok::True);

@@ -2,8 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB};
-use vow_core::{Mult, Name, Term};
+use vow_core::builtins::{
+    BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
+    I64_MUL, I64_SUB,
+};
+use vow_core::{canonical_f64, Mult, Name, Term};
 
 use crate::term_util::{has_var, spine};
 
@@ -96,6 +99,13 @@ fn operator(name: &str) -> Option<&'static str> {
         I64_EQ => "==",
         I64_LT => "<",
         I64_LE => "<=",
+        F64_ADD => "+.",
+        F64_SUB => "-.",
+        F64_MUL => "*.",
+        F64_DIV => "/.",
+        F64_EQ => "==.",
+        F64_LT => "<.",
+        F64_LE => "<=.",
         _ => return None,
     })
 }
@@ -130,6 +140,22 @@ fn string_literal(bytes: &[u8], o: &mut String) {
     o.push('"');
 }
 
+/// A float literal that reads back as the same value: the shortest digits that do, always
+/// with a decimal point. An infinity or a NaN, which no literal writes, is shown as the
+/// call that makes it.
+fn float_literal(bits: u64) -> String {
+    let bits = canonical_f64(bits);
+    let x = f64::from_bits(bits);
+    if !x.is_finite() {
+        return format!("f64.from_bits({})", bits as i64);
+    }
+    let s = format!("{x:?}");
+    match s.split_once('e') {
+        Some((m, e)) if !m.contains('.') => format!("{m}.0e{e}"),
+        _ => s,
+    }
+}
+
 /// The keyword printed before a binder of multiplicity `m`.
 pub(crate) fn mult_prefix(m: Mult) -> &'static str {
     match m {
@@ -144,6 +170,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::Pi { .. } | Term::Lam { .. } => TOP,
         Term::Loop { .. } => UN,
         Term::Int { value, .. } if *value < 0 => UN,
+        Term::Float { bits, .. } if f64::from_bits(*bits).is_sign_negative() => UN,
         Term::App { .. } => {
             let (head, args) = spine(t);
             match head {
@@ -184,6 +211,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::Own { .. } => o.push_str("Own"),
         Term::Auto { .. } => o.push_str("auto"),
         Term::Str { bytes, .. } => string_literal(bytes, o),
+        Term::Float { bits, .. } => o.push_str(&float_literal(*bits)),
         Term::Continue { args, .. } => {
             o.push_str("continue");
             let items: Vec<&Term> = args.iter().map(|a| &**a).collect();

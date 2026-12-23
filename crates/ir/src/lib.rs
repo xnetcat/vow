@@ -20,6 +20,29 @@
 //!   the body of its `MatchArm`, or anywhere in the function for a parameter.
 //! - `main` takes no parameters and returns `I64`.
 //!
+//! # Floating point
+//!
+//! `F64` is IEEE 754 binary64, rounding to nearest, ties to even; subnormal numbers are
+//! kept. A constant `F64(bits)` holds the value's bits.
+//!
+//! - All NaNs are one value. A backend may keep any NaN bits in registers and memory, as
+//!   long as nothing a program computes depends on them: `FToBits` gives
+//!   `0x7ff8000000000000` for every NaN, and a NaN given to the host (an argument of an
+//!   import, the result of an export) has these bits. An `F64` constant that is a NaN has
+//!   these bits too. `FStore` of a NaN writes the bits of some NaN: `FLoad` gives a NaN
+//!   again, and which bits a `Load64` there gives is not specified, so a producer must not
+//!   let the program's result depend on them.
+//! - `FAdd` to `FDiv` and `FSqrt` are correctly rounded. `FNeg` and `FAbs` change only the
+//!   sign.
+//! - `FMin` and `FMax` give NaN when either operand is NaN, and take `-0.0` to be less than
+//!   `0.0` (as WebAssembly).
+//! - `FFloor`, `FCeil`, `FTrunc` and `FNearest` (ties to even) give an integral value with
+//!   the sign of the operand, so `FCeil(-0.5)` is `-0.0`. They keep infinities.
+//! - `FEq`, `FLt` and `FLe` compare numbers: false when either side is NaN, and `0.0`
+//!   equals `-0.0`.
+//! - `FFromI64` rounds to the nearest, ties to even. `FToI64` truncates toward zero, gives
+//!   the nearest `I64` when the value is outside its range, and 0 for NaN.
+//!
 //! # Memory
 //!
 //! A program has one linear memory of bytes, addressed by `I64` offsets from zero. It
@@ -27,7 +50,8 @@
 //! with `n > 0` extends it by exactly `n` zero bytes and yields the previous size, which
 //! is the address of the first new byte; `MemGrow(0)` yields the size and changes
 //! nothing; if `n < 0` or the memory cannot grow, the program ends as `Abort(134)` does. `Load64` and `Store64` read and write eight bytes, little endian;
-//! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits.
+//! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits. `FLoad` and
+//! `FStore` do as `Load64` and `Store64` with the bits of an `F64`.
 //! `Fill64(addr, words, value)` stores `value` in `words` consecutive words of eight bytes,
 //! the first at `addr`; with `words <= 0` it does nothing, whatever `addr` is. The source
 //! program guarantees every access lies inside the memory, so a backend need not check;
@@ -41,11 +65,12 @@
 //! # Host interface
 //!
 //! `imports` are functions provided by the host, called with `CallImport`. Their
-//! parameters are `I64` or `Bool` and their result is `I64`, `Bool` or `Unit`. In
-//! WebAssembly each becomes an import with the given module and name, every parameter a
-//! Wasm `i64` (`Bool` as 0 or 1) and the result an `i64` or nothing. A program with any
+//! parameters are `I64`, `F64` or `Bool` and their result is `I64`, `F64`, `Bool` or
+//! `Unit`. In WebAssembly each becomes an import with the given module and name, every
+//! parameter a Wasm `i64` (`Bool` as 0 or 1) or an `f64` for an `F64`, and the result an
+//! `i64`, an `f64` or nothing. A program with any
 //! import cannot be compiled for Linux. `exports` are functions the host may call, with
-//! parameters of type `I64` or `Bool` and a result of type `I64`, `Bool` or `Unit`; in
+//! parameters of type `I64`, `F64` or `Bool` and a result of type `I64`, `F64`, `Bool` or `Unit`; in
 //! WebAssembly each is exported under its name next to `main`, and on Linux they are
 //! ignored. A `Bool` from the host is normalised on entry: any non-zero value a host passes
 //! for a `Bool` parameter of an export, or returns as the `Bool` result of an import,
@@ -74,6 +99,8 @@ pub enum Ty {
     /// Carries no information.
     Unit,
     Data(TypeId),
+    /// IEEE 754 binary64.
+    F64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,9 +126,9 @@ pub struct ImportId(pub u32);
 pub struct Import {
     pub module: String,
     pub name: String,
-    /// `I64` or `Bool` only.
+    /// `I64`, `F64` or `Bool` only.
     pub params: Vec<Ty>,
-    /// `I64`, `Bool` or `Unit`.
+    /// `I64`, `F64`, `Bool` or `Unit`.
     pub ret: Ty,
 }
 
@@ -178,6 +205,38 @@ pub enum PrimOp {
     PrintBytes,
     /// `(code: I64) -> Unit`, does not return
     Abort,
+    /// `(F64, F64) -> F64`
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
+    FMin,
+    FMax,
+    /// `(F64) -> F64`
+    FSqrt,
+    FAbs,
+    FNeg,
+    FFloor,
+    FCeil,
+    FTrunc,
+    /// `(F64) -> F64`, to the nearest integral value, ties to even
+    FNearest,
+    /// `(F64, F64) -> Bool`
+    FEq,
+    FLt,
+    FLe,
+    /// `(I64) -> F64`, the nearest value
+    FFromI64,
+    /// `(F64) -> I64`, truncating and saturating; 0 for NaN
+    FToI64,
+    /// `(bits: I64) -> F64`
+    FFromBits,
+    /// `(F64) -> I64`, the bits; `0x7ff8000000000000` for every NaN
+    FToBits,
+    /// `(addr: I64) -> F64`
+    FLoad,
+    /// `(addr: I64, value: F64) -> Unit`
+    FStore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +259,8 @@ pub enum Expr {
     /// `scrut` has type `Data(ty)`. `arms[i]` handles constructor `i`; there is one arm
     /// per constructor. Every arm body has type `result`.
     Match { scrut: Box<Expr>, ty: TypeId, arms: Vec<MatchArm>, result: Ty },
+    /// An `F64` constant by its bits. A NaN has the bits `0x7ff8000000000000`.
+    F64(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

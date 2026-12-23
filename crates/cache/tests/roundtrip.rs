@@ -84,6 +84,7 @@ fn every_term_shape() -> TermRef {
         mk(Term::Str { bytes: Rc::from(&b""[..]), span: sp(161) }),
         mk(Term::Str { bytes: Rc::from(&b"a\0\xff\n\"\xc3\xa9"[..]), span: sp(162) }),
     ];
+    let floats = [0, 1 << 63, 1.5f64.to_bits(), 0x7ff8_0000_0000_0000, u64::MAX].map(|bits| mk(Term::Float { bits, span: sp(167) }));
     let auto = mk(Term::Auto { span: sp(163) });
     let brk = mk(Term::Break { value: v(1), span: sp(164) });
     let cont0 = mk(Term::Continue { args: vec![], span: sp(165) });
@@ -114,7 +115,7 @@ fn every_term_shape() -> TermRef {
         loops[0].clone(),
         loops[1].clone(),
     ];
-    let body = parts.into_iter().fold(g("f"), |f, a| mk(Term::App { fun: f, arg: a, span: Span::new(2, 99, 950) }));
+    let body = parts.into_iter().chain(floats).fold(g("f"), |f, a| mk(Term::App { fun: f, arg: a, span: Span::new(2, 99, 950) }));
     let lam = mk(Term::Lam { mult: Mult::Ghost, name: "a".into(), dom: ty.clone(), body, span: sp(150) });
     mk(Term::Pi { mult: Mult::Many, name: "b".into(), dom: ty, cod: lam, span: sp(151) })
 }
@@ -261,7 +262,7 @@ impl Rng {
         let leaf = depth == 0;
         let d = depth.saturating_sub(1);
         let span = self.span();
-        let kind = if leaf { [0, 1, 2, 3, 4, 13, 14, 15][self.below(8) as usize] } else { self.below(19) };
+        let kind = if leaf { [0, 1, 2, 3, 4, 13, 14, 15, 19][self.below(9) as usize] } else { self.below(20) };
         mk(match kind {
             0 => Term::Var { idx: self.u32(), span },
             1 => Term::Global { name: self.name(), span },
@@ -298,6 +299,7 @@ impl Rng {
                 Term::Continue { args: (0..n).map(|_| self.term(d)).collect(), span }
             }
             18 => Term::Break { value: self.term(d), span },
+            19 => Term::Float { bits: self.next(), span },
             _ => {
                 let n = self.below(4);
                 let arms = (0..n)

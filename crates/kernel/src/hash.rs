@@ -319,6 +319,10 @@ fn ser_term(t: &Term, b: &mut Vec<u8>) {
             b.push(18);
             ser_term(value, b);
         }
+        Term::Float { bits, .. } => {
+            b.push(19);
+            b.extend_from_slice(&vow_core::canonical_f64(*bits).to_le_bytes());
+        }
     }
 }
 
