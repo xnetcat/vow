@@ -26,6 +26,16 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
+| `csv.vow` | the sums and averages of a CSV text by category, with bad lines counted |
+| `matrix.vow` | the product of two matrices in flat arrays: `r * w + c < h * w` for every index |
+| `wrap.vow` | wraps text to a width |
+| `queue.vow` | a priority queue as a binary heap in a vector |
+| `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
+| `word_index.vow` | every word of a text with the lines it stands on: a map from strings to vectors |
+| `dates.vow` | days between two dates and days of the week; bounds of a `match` on numbers |
+| `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |
+| `config.vow` | reads `key = value` lines: a `match` on strings, `let .. else` for errors, everything freed on every path |
+| `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |

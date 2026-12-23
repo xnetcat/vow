@@ -1,0 +1,112 @@
+// Reads `key = value` lines; `#` starts a comment. The first bad line is the error.
+import "std/text.vow";
+import "std/map.vow";
+
+type Config : Own { config(host: Str, port: i64, verbose: Bool) }
+
+type Parsed : Own { ok(value: Config), bad(line: i64, why: Str) }
+
+fn free(c: Config) -> Unit {
+  let config(host, port, verbose) = c;
+  Str.drop(host)
+}
+
+proc setting(c: Config, ref key: Str, value: Str, line: i64) -> Parsed {
+  let config(host, port, verbose) = c;
+  match key {
+    "host" => {
+      Str.drop(host);
+      Parsed.ok(Config.config(value, port, verbose))
+    },
+    "port" => {
+      let n = text.parse_i64(value);
+      Str.drop(value);
+      match n {
+        some(p) => if 0 < p && p < 65536 {
+          Parsed.ok(Config.config(host, p, verbose))
+        } else {
+          Str.drop(host);
+          Parsed.bad(line, "the port is out of range")
+        },
+        none => {
+          Str.drop(host);
+          Parsed.bad(line, "the port is no number")
+        },
+      }
+    },
+    "verbose" => {
+      let v = Str.eq(value, "yes");
+      Str.drop(value);
+      Parsed.ok(Config.config(host, port, v))
+    },
+    _ => {
+      Str.drop(host);
+      Str.drop(value);
+      Parsed.bad(line, "unknown key")
+    },
+  }
+}
+
+proc parse(ref s: Str) -> Parsed {
+  loop (
+    lines: text.List = text.lines(s), n: i64 = 1, c: Config = Config.config("localhost", 80, false)
+  ) -> Parsed {
+    let cons(raw, rest) = lines else { nil => break(Parsed.ok(c)) };
+    let line = text.trim(raw);
+    Str.drop(raw);
+    if Str.len(line) == 0 || text.starts_with(line, "#") {
+      Str.drop(line);
+      continue(rest, n + 1, c)
+    } else {
+      let some(at) = text.find(line, "=", 0) else {
+        none => {
+          Str.drop(line);
+          text.drop_list(rest);
+          free(c);
+          break(Parsed.bad(n, "expected key = value"))
+        },
+      };
+      let left = text.slice(line, 0, at);
+      let right = text.slice(line, at + 1, Str.len(line));
+      Str.drop(line);
+      let key = text.trim(left);
+      let value = text.trim(right);
+      Str.drop(left);
+      Str.drop(right);
+      let r = setting(c, key, value, n);
+      Str.drop(key);
+      let ok(c) = r else {
+        bad(line, why) => {
+          text.drop_list(rest);
+          break(Parsed.bad(line, why))
+        },
+      };
+      continue(rest, n + 1, c)
+    }
+  }
+}
+
+proc show(ref s: Str) -> Unit {
+  match parse(s) {
+    ok(c) => {
+      io.print_str(c.host);
+      io.print_str(if c.verbose { " (verbose) " } else { " " });
+      io.print_i64(c.port);
+      free(c)
+    },
+    bad(line, why) => {
+      let m = Str.concat(std.push_i64("line ", line), ": ");
+      let m = Str.concat(m, why);
+      Str.drop(why);
+      std.print_line(m)
+    },
+  }
+}
+
+proc main() -> i64 {
+  show("# server\nhost = example.org\n\nport = 8080\nverbose = yes\n");
+  show("port = 80a\n");
+  show("host = a\nport 80\n");
+  show("host = a\n\ncolour = red\n");
+  0
+}

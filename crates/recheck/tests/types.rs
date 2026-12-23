@@ -446,7 +446,8 @@ fn a_part_is_never_a_value() {
         ("i64 { let g = vec.at(Str, v); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at(Str); 0 }".to_string(), "E2051"),
         ("i64 { let g = vec.at; 0 }".to_string(), "E2051"),
-        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2051"),
+        // With the last proof left out it is a whole call, whose result cannot be bound.
+        ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2050"),
         (format!("i64 {{ let g = fn(i: i64) => Str.len({v0}); 0 }}"), "E2509"),
         (format!("i64 {{ let g = fn(i: i64) => {P0}.age; 0 }}"), "E2509"),
         // A place needs a variable that lives long enough.

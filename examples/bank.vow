@@ -1,0 +1,55 @@
+// A bank: accounts in an array, and transfers that can neither overdraw an account nor
+// change the sum of two balances.
+import "std/option.vow";
+
+type Account {
+  account(balance: i64, ghost ok: Eq(Bool, 0 <= balance && balance <= 1000000000, true)),
+}
+
+type Moved(a : Account, b : Account) {
+  moved(
+    from: Account, to: Account,
+    ghost same: Eq(i64, from.balance + to.balance, a.balance + b.balance)
+  ),
+  refused,
+}
+
+fn move(a: Account, b: Account, amount: i64) -> Moved(a, b) {
+  if 0 < amount && amount <= a.balance && b.balance + amount <= 1000000000 {
+    Moved.moved(a, b, Account.account(a.balance - amount), Account.account(b.balance + amount))
+  } else {
+    Moved.refused(a, b)
+  }
+}
+
+type Bank(n : i64) : Own { bank(accounts: Array(Account, n), refused: i64) }
+
+fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
+  let bank(accounts, refused) = b;
+  if 0 <= from && from < n && 0 <= to && to < n && from != to {
+    let x = Array.get(Account, n, accounts, from);
+    let y = Array.get(Account, n, accounts, to);
+    match move(x, y, amount) {
+      moved(x, y, same) => Bank.bank(
+        n, Array.set(Account, n, Array.set(Account, n, accounts, from, x), to, y), refused
+      ),
+      refused => Bank.bank(n, accounts, refused + 1),
+    }
+  } else {
+    Bank.bank(n, accounts, refused + 1)
+  }
+}
+
+proc main() -> i64 {
+  let b = Bank.bank(3, Array.new(Account, 3, Account.account(100)), 0);
+  let b = transfer(3, b, 0, 1, 60);
+  let b = transfer(3, b, 1, 2, 130);
+  let b = transfer(3, b, 0, 2, 50);
+  let b = transfer(3, b, 0, 0, 5);
+  let bank(accounts, refused) = b;
+  io.print_i64(Array.get(Account, 3, accounts, 0).balance);
+  io.print_i64(Array.get(Account, 3, accounts, 1).balance);
+  io.print_i64(Array.get(Account, 3, accounts, 2).balance);
+  Array.drop(Account, 3, accounts);
+  refused
+}

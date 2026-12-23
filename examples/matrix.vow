@@ -1,0 +1,88 @@
+// The product of two matrices held in flat arrays: element (r, c) of an h by w matrix is
+// element r * w + c of the array. Every index is proved in bounds.
+fn cell(w: i64, r: i64, c: i64) -> i64 {
+  r * w + c
+}
+
+// The dot product of row `r` of `a` and column `c` of `b`.
+proc dot(
+  h: i64, k: i64, w: i64, ref a: Array(i64, h * k), ref b: Array(i64, k * w), r: i64, c: i64,
+  ghost hk: Eq(Bool, 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && 0 <= w && w <= 1000, true),
+  ghost r_in: Eq(Bool, 0 <= r && r < h, true), ghost c_in: Eq(Bool, 0 <= c && c < w, true)
+) -> i64 {
+  loop (i: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < k {
+      let x = Array.get(i64, h * k, a, r * k + i);
+      let y = Array.get(i64, k * w, b, i * w + c);
+      continue(i + 1, sum + x * y)
+    } else {
+      break(sum)
+    }
+  }
+}
+
+proc product(
+  h: i64, k: i64, w: i64, ref a: Array(i64, h * k), ref b: Array(i64, k * w),
+  ghost small: Eq(Bool, 0 <= h && h <= 1000 && 0 <= k && k <= 1000 && 0 <= w && w <= 1000, true)
+) -> Array(i64, h * w) {
+  loop (
+    r: i64 = 0, out: Array(i64, h * w) = Array.new(i64, h * w, 0), ghost lo: Eq(Bool, 0 <= r, true)
+  ) -> Array(i64, h * w) {
+    if r < h {
+      let out = loop (
+        c: i64 = 0, out: Array(i64, h * w) = out, ghost lo: Eq(Bool, 0 <= c, true)
+      ) -> Array(i64, h * w) {
+        if c < w {
+          continue(c + 1, Array.set(i64, h * w, out, r * w + c, dot(h, k, w, a, b, r, c)))
+        } else {
+          break(out)
+        }
+      };
+      continue(r + 1, out)
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc print_matrix(
+  h: i64, w: i64, ref a: Array(i64, h * w),
+  ghost small: Eq(Bool, 0 <= h && h <= 1000 && 0 <= w && w <= 1000, true)
+) -> Unit {
+  loop (r: i64 = 0, c: i64 = 0, ghost lo: Eq(Bool, 0 <= r && 0 <= c, true)) -> Unit {
+    if r < h {
+      if c < w {
+        if 0 < c {
+          io.print_str(" ");
+        }
+        let n = Str.from_i64(Array.get(i64, h * w, a, r * w + c));
+        io.print_str(n);
+        Str.drop(n);
+        continue(r, c + 1)
+      } else {
+        io.print_str("\n");
+        continue(r + 1, 0)
+      }
+    } else {
+      break({})
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = Array.new(i64, 2 * 3, 0);
+  let a = Array.set(i64, 6, a, 0, 1);
+  let a = Array.set(i64, 6, a, 1, 2);
+  let a = Array.set(i64, 6, a, 2, 3);
+  let a = Array.set(i64, 6, a, 3, 4);
+  let a = Array.set(i64, 6, a, 4, 5);
+  let a = Array.set(i64, 6, a, 5, 6);
+  let b = Array.new(i64, 3 * 2, 1);
+  let b = Array.set(i64, 6, b, 2, 7);
+  let p = product(2, 3, 2, a, b);
+  print_matrix(2, 2, p);
+  Array.drop(i64, 6, a);
+  Array.drop(i64, 6, b);
+  Array.drop(i64, 4, p);
+  0
+}

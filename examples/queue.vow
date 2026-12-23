@@ -1,0 +1,97 @@
+// A priority queue: a binary heap in a vector, smallest first.
+import "std/vec.vow";
+import "std/option.vow";
+
+type Job { job(priority: i64, id: i64) }
+
+type Queue : Own { queue(heap: vec.Vec(Job)) }
+
+fn Queue.new() -> Queue { Queue.queue(vec.new(Job)) }
+
+fn before(a: Job, b: Job) -> Bool {
+  a.priority < b.priority || (a.priority == b.priority && a.id < b.id)
+}
+
+// Moves element `i` up to where no parent comes after its child.
+proc sift_up(v: vec.Vec(Job), i: i64) -> vec.Vec(Job) {
+  loop (v: vec.Vec(Job) = v, i: i64 = i) -> vec.Vec(Job) {
+    let parent = i64.div(i - 1, 2);
+    if 0 < i && i < vec.len(Job, v) && before(vec.at(Job, v, i), vec.at(Job, v, parent)) {
+      continue(vec.exchange(Job, v, i, parent), parent)
+    } else {
+      break(v)
+    }
+  }
+}
+
+// Moves the first element down.
+proc sift_down(v: vec.Vec(Job)) -> vec.Vec(Job) {
+  loop (v: vec.Vec(Job) = v, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(Job) {
+    let n = vec.len(Job, v);
+    let left = 2 * i + 1;
+    let right = left + 1;
+    if i < i64.div(n, 2) {
+      let child = if right < n && before(vec.at(Job, v, right), vec.at(Job, v, left)) {
+        right
+      } else {
+        left
+      };
+      if before(vec.at(Job, v, child), vec.at(Job, v, i)) {
+        continue(vec.exchange(Job, v, i, child), child)
+      } else {
+        break(v)
+      }
+    } else {
+      break(v)
+    }
+  }
+}
+
+proc push(q: Queue, j: Job) -> Queue {
+  let queue(v) = q;
+  let n = vec.len(Job, v);
+  Queue.queue(sift_up(vec.push(Job, v, j), n))
+}
+
+type Popped : Own { popped(rest: Queue, first: option.Option(Job)) }
+
+proc pop(q: Queue) -> Popped {
+  let queue(v) = q;
+  let n = vec.len(Job, v);
+  if 0 < n {
+    let taken(rest, last) = vec.pop(Job, v);
+    if 0 < vec.len(Job, rest) {
+      let first = vec.at(Job, rest, 0);
+      Popped.popped(
+        Queue.queue(sift_down(vec.set(Job, rest, 0, last))), option.Option.some(Job, first)
+      )
+    } else {
+      Popped.popped(Queue.queue(rest), option.Option.some(Job, last))
+    }
+  } else {
+    Popped.popped(Queue.queue(v), option.Option.none(Job))
+  }
+}
+
+proc main() -> i64 {
+  let q = Queue.new();
+  let q = push(q, Job.job(5, 1));
+  let q = push(q, Job.job(2, 2));
+  let q = push(q, Job.job(9, 3));
+  let q = push(q, Job.job(2, 4));
+  let q = push(q, Job.job(1, 5));
+  loop (q: Queue = q) -> i64 {
+    let popped(rest, first) = pop(q);
+    match first {
+      none => {
+        let queue(v) = rest;
+        vec.drop(Job, v);
+        break(0)
+      },
+      some(j) => {
+        io.print_i64(j.id);
+        continue(rest)
+      },
+    }
+  }
+}

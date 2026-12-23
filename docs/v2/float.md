@@ -18,9 +18,7 @@ Nothing is overloaded: the operators on `f64` have a dot after them.
 | `a <. b` `a <=. b` `a ==. b` | `f64.lt` `f64.le` `f64.eq` | `Bool` |
 | `a >. b` `a >=. b` | `f64.lt(b, a)` `f64.le(b, a)` | `Bool` |
 
-They bind like `+` and `<`: one arithmetic operator in a chain, which groups to the left, and
-parentheses for the rest, so `a *. x +. b` is written `(a *. x) +. b`. A comparison takes one such
-chain on each side. There is no conversion from `1` to `1.0`; `f64.from_i64` and `f64.to_i64`
+They bind like `*`, `+` and `<` (docs/v2/surface.md): `a *. x +. b` is `(a *. x) +. b`. There is no conversion from `1` to `1.0`; `f64.from_i64` and `f64.to_i64`
 convert values.
 
 ```vow
@@ -68,7 +66,7 @@ bits.
 - **All NaNs are one value.** `f64.to_bits` gives `0x7ff8000000000000` for every one, and nothing else
   can tell two apart. `f64.from_bits` of the bits of another NaN gives this one.
 - `==.` compares numbers: NaN equals nothing, not even itself, and `0.0 ==. -0.0` is true.
-  `a >. b` and `std.not(a <=. b)` differ when one is NaN.
+  `a >. b` and `!(a <=. b)` differ when one is NaN.
 - `f64.min` and `f64.max` give NaN if either argument is one, and `-0.0` is less than `0.0`.
 - `f64.round` goes to the nearest integral value, ties to even: 2.5 gives 2.0. To round halves
   away from zero, use `f64.trunc(x +. (if x <. 0.0 { -0.5 } else { 0.5 }))` where that is exact.

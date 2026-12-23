@@ -1,0 +1,66 @@
+// An index of a text: every word with the numbers of the lines it stands on.
+import "std/text.vow";
+import "std/map.vow";
+import "std/vec.vow";
+import "std/sort.vow";
+
+proc add_word(m: map.Map(vec.Vec(i64)), ref word: Str, line: i64) -> map.Map(vec.Vec(i64)) {
+  map.change(
+    vec.Vec(i64), m, word, fn(old: option.Owned(vec.Vec(i64))) => match old {
+      none => vec.push(i64, vec.new(i64), line),
+      some(v) => {
+        let n = vec.len(i64, v);
+        if 0 < n && vec.at(i64, v, n - 1) == line { v } else { vec.push(i64, v, line) }
+      },
+    },
+  )
+}
+
+proc index(ref s: Str) -> map.Map(vec.Vec(i64)) {
+  loop (
+    lines: text.List = text.lines(s), n: i64 = 1, m: map.Map(vec.Vec(i64)) = map.new(vec.Vec(i64))
+  ) -> map.Map(vec.Vec(i64)) {
+    match lines {
+      nil => break(m),
+      cons(line, rest) => {
+        let words = text.words(line);
+        Str.drop(line);
+        let m = loop (words: text.List = words, m: map.Map(vec.Vec(i64)) = m) -> map.Map(
+          vec.Vec(i64)
+        ) {
+          match words {
+            nil => break(m),
+            cons(w, more) => {
+              let m = add_word(m, w, n);
+              Str.drop(w);
+              continue(more, m)
+            },
+          }
+        };
+        continue(rest, n + 1, m)
+      },
+    }
+  }
+}
+
+proc main() -> i64 {
+  let s = "to be or not\nto be that is\nthe question is\nnot a question to be put\n";
+  let m = index(s);
+  Str.drop(s);
+  map.each(
+    vec.Vec(i64), m, proc(ref word: Str, ref lines: vec.Vec(i64)) => {
+      io.print_str(word);
+      vec.each(
+        i64, lines, proc(i: i64, n: i64) => {
+          io.print_str(if i == 0 { ": " } else { ", " });
+          let t = Str.from_i64(n);
+          io.print_str(t);
+          Str.drop(t);
+        },
+      );
+      io.print_str("\n");
+    },
+  );
+  map.free(vec.Vec(i64), m, fn(v: vec.Vec(i64)) => vec.drop(i64, v));
+  0
+}
