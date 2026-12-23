@@ -1,4 +1,4 @@
-//! End-to-end tests of version 1 in the driver: imports (LANGUAGE.md 9.2) and their
+//! End-to-end tests of version 1 in the driver: imports (LANGUAGE.md 4.1) and their
 //! `E4xxx` errors, visibility, the standard library's `builtin` declarations, the
 //! version 1 fixtures with and without a warm cache, `--no-opt`, exit statuses, and the
 //! documentation of every diagnostic code.
@@ -416,12 +416,12 @@ fn editing_one_of_three_files_rechecks_only_what_changed_and_its_dependents() {
     assert_eq!(counts(&vow_in(&cache, &["check", s(&main), "--json"])), (total, total));
 }
 
-/// Every code in a crate's code table is listed in LANGUAGE.md section 7.
+/// Every code in a crate's code table is listed in LANGUAGE.md section 11.
 #[test]
 fn every_diagnostic_code_is_documented() {
     let doc = std::fs::read_to_string(root().join("docs/LANGUAGE.md")).expect("doc");
-    let start = doc.find("## 7. Diagnostics").expect("section 7");
-    let end = doc[start..].find("\n## 8.").map_or(doc.len(), |i| start + i);
+    let start = doc.find("## 11. Diagnostics").expect("section 11");
+    let end = doc[start..].find("\n## 12.").map_or(doc.len(), |i| start + i);
     let section = &doc[start..end];
     let tables: &[(&str, &[(&str, &str)])] = &[
         ("vow-syntax", vow_syntax::codes::ALL),
@@ -441,7 +441,7 @@ fn every_diagnostic_code_is_documented() {
             }
         }
     }
-    assert!(missing.is_empty(), "codes missing from docs/LANGUAGE.md section 7: {missing:?}");
+    assert!(missing.is_empty(), "codes missing from docs/LANGUAGE.md section 11: {missing:?}");
 }
 
 /// Regression test for a crash outside this crate: building the version 1 fixture

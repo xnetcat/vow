@@ -1,4 +1,4 @@
-//! `std/vec.vow`, places and field access (docs/v2/types.md, sections 3 to 5), run on all
+//! `std/vec.vow`, places and field access (docs/LIBRARY.md and LANGUAGE.md 6.4 and 7.3), run on all
 //! three targets with leak checks.
 
 mod common;

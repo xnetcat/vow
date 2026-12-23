@@ -1,4 +1,4 @@
-//! Functions as arguments (docs/v2/types.md, section 6).
+//! Functions as arguments (docs/LANGUAGE.md 5.5).
 //!
 //! A function value exists only while lowering. Its identity is a [`Template`]: a lambda
 //! together with the part of its context that it depends on. The values of the runtime

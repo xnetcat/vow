@@ -253,7 +253,7 @@ pub struct LoopVar {
 }
 
 /// A parameter or a field. `mult` is `Ghost`, `Many` or `Ref`; the parser accepts `Ref`
-/// only where section 9.1 allows it.
+/// only where section 3 allows it.
 #[derive(Clone, Debug)]
 pub struct Param {
     pub mult: Mult,

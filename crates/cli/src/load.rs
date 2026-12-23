@@ -1,4 +1,4 @@
-//! Loading the files of a program (LANGUAGE.md 9.2): the root file named on the command
+//! Loading the files of a program (LANGUAGE.md 4.1): the root file named on the command
 //! line and, depth first, every file it imports directly or transitively.
 //!
 //! - An import path must be relative (`E4004`) and end in `.vow` (`E4003`). It is
@@ -19,7 +19,7 @@
 //! the compiler ([`crate::STD_MODULES`]) and not read from disk; `./std/x.vow` is a file
 //! of the program. A module's own imports are all of this kind.
 //!
-//! **Packages** (docs/v2/D.md). A file belongs to the package whose directory, the
+//! **Packages** (LANGUAGE.md 4.3). A file belongs to the package whose directory, the
 //! nearest one with a `vow.pkg` above it, holds it. `pkg:NAME/file.vow` names a file of a
 //! direct dependency `NAME` of the importing file's package. A relative import from a
 //! package file must stay in that package (`E4026`). A git dependency is read from the

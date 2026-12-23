@@ -1,5 +1,5 @@
 //! The trusted kernel of Vow: a bidirectional dependent type checker for the core terms
-//! of `docs/LANGUAGE.md` sections 4, 5 and 7, with normalisation by evaluation.
+//! of `docs/LANGUAGE.md` sections 5 to 8 and 11, with normalisation by evaluation.
 //!
 //! Module map:
 //! - `value`: values, evaluation, quotation and conversion (NbE);
@@ -134,7 +134,7 @@ pub(crate) fn unfold_name(f: &str) -> Name {
 }
 
 /// `(ghost params) -> Eq(R, f(params), body)`, the unfolding lemma of a `decreases`
-/// function (LANGUAGE.md 9.9).
+/// function (LANGUAGE.md 8.1).
 pub(crate) fn unfold_lemma(f: &FnDecl) -> TermRef {
     let n = f.params.len();
     let call = (0..n).fold(global(&f.name), |t, j| app(t, var(u32::try_from(n - 1 - j).unwrap_or(u32::MAX))));
@@ -206,7 +206,7 @@ pub struct Binding {
 }
 
 impl Env {
-    /// An environment containing the builtins of LANGUAGE.md section 5.3.
+    /// An environment containing the builtins of LANGUAGE.md section 5.2.
     pub fn new() -> Env {
         let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT) };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
@@ -565,7 +565,7 @@ impl Env {
             }
         };
         let elab = FnDecl { body: body.clone(), ..sig };
-        // Ownership (LANGUAGE.md 9.5).
+        // Ownership (LANGUAGE.md 7.2).
         let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             vow_linear::check_decl(&Decl::Fn(elab.clone()), &Sigs { env: self, current: &elab })
         }));

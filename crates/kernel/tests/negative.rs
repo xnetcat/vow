@@ -309,7 +309,7 @@ fn other_errors() {
     // Universe overflow, without panicking.
     rejects(&mut env, func("u", vec![], ty(u32::MAX), hole()), "E2009");
     rejects(&mut env, data("U", vec![], u32::MAX, vec![]), "E2009");
-    // LANGUAGE.md 3.5: levels are at most `u32::MAX - 1`, so `Type(u32::MAX - 1)` has no
+    // LANGUAGE.md 3.7: levels are at most `u32::MAX - 1`, so `Type(u32::MAX - 1)` has no
     // type: neither a term nor a data type may be in it.
     rejects(&mut env, axiom("top", ty(u32::MAX - 1)), "E2009");
     rejects(&mut env, func("u2", vec![], ty(u32::MAX - 1), hole()), "E2009");

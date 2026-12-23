@@ -1,4 +1,4 @@
-//! Final arguments left out (`docs/v2/surface.md`): when the last parameters of a
+//! Final arguments left out (`docs/LANGUAGE.md` 3.6): when the last parameters of a
 //! declaration are ghost and their types are written `Eq(Bool, ..)` or `Eq(i64, ..)`, a call
 //! may leave out arguments from the end of these, and each stands for `auto`.
 //!

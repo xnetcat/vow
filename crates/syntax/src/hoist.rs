@@ -1,4 +1,4 @@
-//! Proc call and loop hoisting (`docs/LANGUAGE.md` sections 3.4, 5.7 and 9.1), done on the
+//! Proc call and loop hoisting (`docs/LANGUAGE.md` sections 3.6 and 6.5), done on the
 //! surface tree before name resolution. A `loop` is treated exactly like a proc call.
 //!
 //! A proc call nested inside an expression is moved into a fresh `let` placed just before
@@ -9,7 +9,7 @@
 //! tail position of the proc body stays where it is. A block, `match` or `if` nested
 //! inside a larger expression whose body performs a proc call is itself bound to a fresh
 //! `let` at that point, so that its calls run in left-to-right order and a proc call's
-//! arguments never contain a proc call (section 5.7); the calls inside it stay inside
+//! arguments never contain a proc call (section 6.5); the calls inside it stay inside
 //! their arm or branch.
 //!
 //! A loop's body is a sequence point of its own, like a proc body: nothing is ever hoisted

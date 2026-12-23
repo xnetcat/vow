@@ -1,4 +1,4 @@
-//! Field access `x.f` (docs/v2/types.md, section 5): when a path means a field, what may
+//! Field access `x.f` (docs/LANGUAGE.md 6.4): when a path means a field, what may
 //! follow what, and how it is printed.
 
 mod common;

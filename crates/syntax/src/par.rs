@@ -1,4 +1,4 @@
-//! The rule of `par let` that depends on names as they are written (docs/v2/threads.md,
+//! The rule of `par let` that depends on names as they are written (docs/THREADS.md,
 //! section 1): a branch does not mention the result of an earlier one. It is checked here,
 //! before proc calls in arguments are moved in front of the statement, where such a name
 //! would mean another variable. The ownership checker and the second checker check the

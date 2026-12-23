@@ -1,4 +1,4 @@
-//! `I32s(n)`, `I16s(n)` and `F32s(n)` (docs/v2/vectors.md): every program runs in the interpreter
+//! `I32s(n)`, `I16s(n)` and `F32s(n)` (docs/VECTORS.md): every program runs in the interpreter
 //! (with leak checks), under Node and natively, with identical results, which are those of the
 //! same steps in Rust; and what `auto` and the laws prove about them, and what they do not.
 

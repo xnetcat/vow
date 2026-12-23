@@ -1,4 +1,4 @@
-//! The short forms of docs/v2/surface.md in whole programs: what they mean when they run,
+//! The short forms of LANGUAGE.md 3 in whole programs: what they mean when they run,
 //! what `auto` learns from them in both checkers, and the ways to misuse them.
 
 mod common;

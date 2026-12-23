@@ -1,4 +1,4 @@
-//! The rule of `vow fmt` for what the text could leave out (docs/v2/surface.md): a final
+//! The rule of `vow fmt` for what the text could leave out (LANGUAGE.md 3.6 and 10): a final
 //! argument `auto` of a call, a final `Unit.unit` of a block and an `else {}` are dropped.
 //! Which `auto`s these are depends on the declarations the file uses, so this looks at the
 //! imports and the standard library. A file whose names do not resolve keeps all of them.

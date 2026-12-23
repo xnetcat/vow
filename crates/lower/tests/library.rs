@@ -1,5 +1,5 @@
 //! `std/map.vow`, `std/intmap.vow`, `std/list.vow`, `std/sort.vow`, `std/option.vow` and the functions of
-//! `std/vec.vow` that are written in Vow (docs/v2/types.md, sections 7 to 9), run on all
+//! `std/vec.vow` that are written in Vow (docs/LIBRARY.md and LANGUAGE.md 6.7), run on all
 //! three targets with leak checks. What the library proves is checked when it is loaded;
 //! these tests compare the rest with models written in Rust.
 

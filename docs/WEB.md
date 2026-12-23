@@ -808,7 +808,7 @@ of `web/vow-ui.js`.
 
 ## What JavaScript may pass to a program
 
-This extends LANGUAGE.md 9.11 and is what `std/ui.vow` is built on. It is of use without it, for a
+This extends the host interface of [`LANGUAGE.md`](LANGUAGE.md) 9.4 and is what `std/ui.vow` is built on. It is of use without it, for a
 program that JavaScript calls. An `export` function may take and give, besides `i64`, `Bool`, `f64` and `Unit`:
 
 - **Strings.** As a parameter `s: Str` or `ref s: Str`, and as the result. The host makes the string in the program's memory

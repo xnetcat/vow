@@ -239,7 +239,7 @@ proc main() -> i64 {
   options there are not used. It asks up to 3 servers twice, 2 seconds each. IPv4 addresses come
   first. `net.dial(name, port, wait)` connects to the first address that answers.
 
-A thread serves one connection at a time. `http.serve` uses several threads (threads.md,
+A thread serves one connection at a time. `http.serve` uses several threads ([`THREADS.md`](THREADS.md),
 section 4), and `net.share_listener` gives each its own handle of the same listener, for a server
 of your own.
 

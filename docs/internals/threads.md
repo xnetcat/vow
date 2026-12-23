@@ -1,0 +1,67 @@
+# How threads share the runtime
+
+The trusted code that the rules of [`../THREADS.md`](../THREADS.md) rely on: the runtime
+(`crates/backend/src/x86par.rs`), the allocator (`crates/lower/src/rt/shared.rs`) and channels
+(`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
+reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
+its machine code is the one it had before threads existed.
+
+**The pool.** The first `par let` that offers a call to other threads starts one thread for each processor the process may use
+(`sched_getaffinity`) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,
+and takes the others back from the end of its list, one by one; a thread that has nothing to do takes them from the
+beginning of anybody's list. When a call was taken, the owner waits for its result, and meanwhile helps the
+thread that took it: it runs a call that is part of the one it waits for, and never another one. So a stack is
+no deeper than it would be without threads, and `par let`s inside each other cannot deadlock.
+
+**What a program may rely on.** One rule connects it with the machine: *what a thread did before it
+handed something over is visible to whoever gets it.* Things are handed over by a call that is taken and its result
+that comes back, by `spawn`, by a lock (channels, the shared part of the allocator, the
+output), and by nothing else.
+
+**Atomic operations.** On x86-64 loads are not reordered with loads, stores not with stores, and a load not with a store that
+follows it in the program; an instruction with the `lock` prefix, and `xchg` with memory, is
+atomic and a full barrier; all processors see stores in one order. (Intel SDM volume 3, section 9.2; AMD's manual, volume 2, section
+7.2.) From that:
+
+| What | Written with | Read with | Why it suffices |
+|---|---|---|---|
+| a call that is offered | plain stores, then `lock add` on the list's word | `lock cmpxchg` on that word, then plain loads | the stores come before the `lock add`, and who takes the call has read the word after it |
+| a call taken back or taken away | `lock xadd`, `lock cmpxchg` on the same word | | all changes of one word have one order, so exactly one of the two gets it |
+| a result | plain stores, then `xchg` of the state | a plain load of the state, then plain loads | stores keep their order, and so do loads |
+| what a lock protects | plain stores, then `xchg` of the lock | `lock cmpxchg` or `xchg` of the lock, then plain loads | as above |
+| a thread falls asleep while another offers something | `lock add` on both sides, each followed by a look at what the other wrote | | store then load is the one order that x86-64 does not keep by itself, and the barrier between them does: one of the two sees the other |
+| an event of a channel | the number changes under the lock, then `futex` wakes | `futex` compares the number with the one seen under the lock, and sleeps, in one step for the kernel | whoever saw the old state saw the old number, so it either does not fall asleep or is woken |
+
+The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
+write all memory: no load or store moves across it, and nothing that was read before is
+assumed to hold after it. Between two of them a thread's loads and stores are
+optimised as if it were alone, which is right because no other thread may touch what it
+touches.
+
+**Memory.** Each thread takes blocks from and gives them back to lists of its own, without atomic
+instructions. A block may be freed by another thread than the one that allocated it: it goes into the lists of the one
+that frees it. Full lists go to a store that all threads share, under a lock, about once in 32 KiB of
+blocks. A thread first gets back from it what it put there itself, and what others put there when the
+store holds more than half of the memory in use; so what one thread only allocates and
+another only frees goes round, and the memory of such a pair does not grow. The price of lists that are not shared:
+a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
+and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
+the size is stored before an address behind the old end is given out.
+
+**Output.** What a program prints is held back in one buffer, under a lock that a print takes once. So a line that
+is printed by one call stays whole, and one that is put together from several prints may not: make the text first,
+then print it. The buffer is written before anything that may wait, as without threads.
+
+**The end.** `main` returning, memory running out, a stack that overflows and an abort end the process with all its threads
+(`exit_group`), from whichever thread. The one that does it takes the lock of the output, writes what is held back,
+and never gives the lock back, so that it is written once and nothing comes after it. Every stack has
+the size of the first one, a page below it that cannot be touched, and a second stack for the
+handler that reports the overflow.
+
+**What was tested.** `crates/backend/tests/par.rs` compares random programs with nested `Par`s with the interpreter, natively and
+in WebAssembly, and runs locks, events and growing memory from many threads.
+`crates/lower/src/rt/shared/tests.rs` and `crates/lower/tests/chan.rs` run the allocator and channels in the interpreter,
+which interrupts threads at any memory access in an order given by a seed. `crates/cli/tests/parallel.rs` has whole programs: 15 million
+forks, more branches than processors, random pauses, faults, signals, the end of the program while threads
+work, on one processor and on several. Mutations of the runtime (a lock left out, a wake-up left out, an instruction
+without its `lock` prefix, a result announced too early) were planted to see that these tests fail.

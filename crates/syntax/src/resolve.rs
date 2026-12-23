@@ -1,5 +1,5 @@
-//! Name resolution and desugaring into core terms (`docs/LANGUAGE.md` sections 3.2 to 4
-//! and 9.1 to 9.3).
+//! Name resolution and desugaring into core terms (`docs/LANGUAGE.md` sections 3, 4
+//! and 6).
 //!
 //! Errors inside an expression are reported and replaced by a `Hole`, so one declaration
 //! can report several independent errors. A declaration with any error is not returned,

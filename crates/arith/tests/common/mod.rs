@@ -118,7 +118,7 @@ fn bit(x: i64, i: u32) -> bool {
 }
 
 /// The number of places a shift by `k` moves at width `w`: `k` modulo `w`, in `0..w`. At
-/// 64 bits that is the low six bits of `k` (LANGUAGE.md 5.3).
+/// 64 bits that is the low six bits of `k` (LANGUAGE.md 5.2).
 fn places(k: i64, w: u32) -> u32 {
     k.rem_euclid(i64::from(w)) as u32
 }
@@ -131,7 +131,7 @@ pub fn eval(e: &Expr, w: u32, env: &[i64]) -> i64 {
         Expr::Add(x, y) => wrap(eval(x, w, env).wrapping_add(eval(y, w, env)), w),
         Expr::Sub(x, y) => wrap(eval(x, w, env).wrapping_sub(eval(y, w, env)), w),
         Expr::Mul(x, y) => wrap(eval(x, w, env).wrapping_mul(eval(y, w, env)), w),
-        // LANGUAGE.md 5.3: truncating toward zero, `MIN / -1 = MIN` and `MIN % -1 = 0` at
+        // LANGUAGE.md 5.2: truncating toward zero, `MIN / -1 = MIN` and `MIN % -1 = 0` at
         // every width (the exact quotient `2^(w-1)` wraps to `MIN`). Division by zero is
         // never computed by the language; here it is an arbitrary function of the
         // dividend, which the solver must not assume anything about.

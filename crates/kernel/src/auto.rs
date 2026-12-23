@@ -1,5 +1,5 @@
 //! Translating terms in normal form into the arithmetic facts of `vow-arith`
-//! (LANGUAGE.md 9.9), for `auto` and `decreases`.
+//! (LANGUAGE.md 8.1), for `auto` and `decreases`.
 //!
 //! A **fact** is `Eq(i64, a, b)` or `Eq(Bool, a, b)`. When one side of the latter is `true`
 //! or `false` and the other is `i64.eq`, `i64.lt` or `i64.le` applied to exactly two terms,

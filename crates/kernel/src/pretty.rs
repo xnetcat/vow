@@ -169,7 +169,7 @@ fn list(items: &[&Term], s: &mut Vec<String>, o: &mut String) {
     o.push(')');
 }
 
-/// A string literal in the syntax of LANGUAGE.md 9.1: printable ASCII as itself, the named
+/// A string literal in the syntax of LANGUAGE.md 2: printable ASCII as itself, the named
 /// escapes, and `\xHH` for every other byte.
 fn string_literal(bytes: &[u8], o: &mut String) {
     o.push('"');

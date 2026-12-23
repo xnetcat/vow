@@ -3,7 +3,7 @@
 //! [`Rechecker::add`] takes declarations *as the kernel returns them* (fully elaborated:
 //! every `Let.ty`, `Match.scrut_ty`, `Match.motive` and `Arm.mults` filled in, every
 //! binder multiplicity final) and re-verifies them, in dependency order, against
-//! `docs/LANGUAGE.md` sections 4, 5 and 9.3-9.9. It was written from the specification,
+//! `docs/LANGUAGE.md` sections 5 to 8. It was written from the specification,
 //! not from the kernel's algorithms, and deliberately differs in design:
 //!
 //! - terms stay de Bruijn trees ([`vow_core::Term`]); reduction is weak-head reduction by
@@ -29,43 +29,43 @@
 //!   ghost let value, ghost loop variable and the special forms' type/proof parts in
 //!   ghost mode; no proc in ghost mode or in a `fn` body; proc calls saturated and only
 //!   in the statement positions of 5.7; loops only there in a proc body; `continue` and
-//!   `break` only in loop tail positions with every loop tail one of them (9.8).
+//!   `break` only in loop tail positions with every loop tail one of them (6.6).
 //! - Termination: structural recursion on a parameter (first parameter that works);
 //!   `decreases` measures (type `i64`, every recursive occurrence a full call whose two
 //!   obligations `m' < m` and `0 <= m'` the solver proves from the facts in scope); such
 //!   functions never unfold, and `f.unfold : (ghost params) -> Eq(R, f(params), body)` is
 //!   declared beside them after checking that it is a type.
 //! - `auto`: the goal and hypotheses are translated by this crate's own code into solver
-//!   facts (LANGUAGE.md 9.9), and `vow_arith::prove` decides: first in shorter forms that are
+//!   facts (LANGUAGE.md 8.1), and `vow_arith::prove` decides: first in shorter forms that are
 //!   equal to the normal forms by definition, then in normal form (`facts.rs`).
-//! - Multiplicities (9.4): every non-ghost binder (parameter, Pi, lambda, let, field,
+//! - Multiplicities (7.1): every non-ghost binder (parameter, Pi, lambda, let, field,
 //!   loop variable, arm binder) is `linear` when its type has sort `Own`, and only then or
 //!   when that sort is `Type(0)`; `ref` only on parameters of functions, function types and
 //!   lambdas, of linear type; arm binders take the field's multiplicity (`ref` for a linear
 //!   field when the match borrows, `many` for a field whose type may be copied in this
 //!   instance).
-//! - `Type(0)` stands for `Own` where a term is checked against `Own` (docs/v2/types.md).
-//! - Places (docs/v2/types.md, section 4): a projection gives a linear value only as a `ref`
+//! - `Type(0)` stands for `Own` where a term is checked against `Own` (LANGUAGE.md 7.1).
+//! - Places (docs/LANGUAGE.md 7.3): a projection gives a linear value only as a `ref`
 //!   argument or as what is matched on, and a match is marked as borrowing when that is a
 //!   place (`E2650`, `E2651`).
-//! - The marks of `par let` and `spawn` (docs/v2/threads.md): complete calls, no branch that
+//! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, no branch that
 //!   uses the result of an earlier one, a spawned proc that owns its arguments (`E2538`).
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
 //! # What is not re-checked
 //!
-//! - Linear ownership (9.5): consumption, borrowing and the other ownership rules have
+//! - Linear ownership (7.2): consumption, borrowing and the other ownership rules have
 //!   their own reference implementation (`vow-linear`). So is that no branch of a `par let`
 //!   consumes what another one borrows (`E2532`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
-//!   them), `export` signatures (9.11), and every lowering/runtime rule (E3xxx).
+//!   them), `export` signatures (9.4), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
 //!   reported as `E2691`/`E2690`, which means *not verified*, never accepted.
 //!
 //! A failed declaration is not added. Primitive builtins (`i64`, `Bool`, `Unit`, the
 //! `i64.*` operations and `io.print_i64`) are part of [`Rechecker::new`] and are not
-//! listed as assumptions; they are fixed by section 5.3. [`Rechecker::assume`] registers
+//! listed as assumptions; they are fixed by section 5.2. [`Rechecker::assume`] registers
 //! a declaration accepted earlier (by a proof cache entry both checkers verified) without
 //! checking it, leaving the state `add` would.
 
@@ -230,7 +230,7 @@ fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
 }
 
 impl Rechecker {
-    /// The builtins of LANGUAGE.md 5.3.
+    /// The builtins of LANGUAGE.md 5.2.
     pub fn new() -> Self {
         Rechecker { core: Core::new() }
     }
@@ -641,7 +641,7 @@ impl Core {
 }
 
 /// The type of the lemma `f.unfold` of a `decreases` function:
-/// `(ghost params) -> Eq(R, f(params), body)` (9.9).
+/// `(ghost params) -> Eq(R, f(params), body)` (8.1).
 fn unfold_lemma(f: &FnDecl) -> TermRef {
     let arity = f.params.len();
     let call = (0..arity).fold(global(&f.name), |t, j| app(t, var(u32::try_from(arity - 1 - j).unwrap_or(u32::MAX))));

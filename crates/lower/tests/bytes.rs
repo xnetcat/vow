@@ -1,4 +1,4 @@
-//! Bit operations (LANGUAGE.md 5.3), byte buffers and packed `Bool` arrays (9.10) at run
+//! Bit operations (LANGUAGE.md 5.2), byte buffers and packed `Bool` arrays (9.3) at run
 //! time: every program runs in the interpreter (with leak checks), under Node and natively,
 //! with identical results, which are those of the same steps in Rust.
 

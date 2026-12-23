@@ -1,4 +1,4 @@
-//! Translation of normal forms into the facts of the arithmetic solver (LANGUAGE.md 9.9),
+//! Translation of normal forms into the facts of the arithmetic solver (LANGUAGE.md 8.1),
 //! written independently of the kernel's: a soundness bug would live here.
 //!
 //! A fact is `Eq(i64, a, b)`, or `Eq(Bool, c, true|false)` / `Eq(Bool, true|false, c)`

@@ -1,5 +1,5 @@
 //! Arrays of narrow numbers, `I32s(n)`, `I16s(n)` and `F32s(n)` of `std/builtins.vow`
-//! (docs/v2/vectors.md): a pointer to a block `[n][elements...]`, like an `Array`, with elements of
+//! (docs/VECTORS.md): a pointer to a block `[n][elements...]`, like an `Array`, with elements of
 //! 4 or 2 bytes.
 
 use vow_core::builtins::*;

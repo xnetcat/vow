@@ -1,6 +1,6 @@
 //! Helpers for building core terms by hand. Terms are written with names and converted
 //! to de Bruijn indices: `x("n")` is the innermost local binder named `n`, or the global
-//! `n` when no local has that name (LANGUAGE.md section 3.2). `idx(i)` is a raw index.
+//! `n` when no local has that name (LANGUAGE.md section 3.5). `idx(i)` is a raw index.
 #![allow(dead_code)]
 
 use std::rc::Rc;

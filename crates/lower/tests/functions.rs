@@ -1,4 +1,4 @@
-//! Functions as arguments (docs/v2/types.md, section 6), run on all three targets with leak
+//! Functions as arguments (docs/LANGUAGE.md 5.5), run on all three targets with leak
 //! checks.
 
 mod common;

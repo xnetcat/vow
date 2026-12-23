@@ -1,4 +1,4 @@
-// The complete application in docs/v2/web.md: its server, its page without scripts, and its page with them.
+// The complete application in docs/WEB.md: its server, its page without scripts, and its page with them.
 //   node guide.mjs SERVER SITE DIR
 import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";

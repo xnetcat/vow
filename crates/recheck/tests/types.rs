@@ -1,4 +1,4 @@
-//! Part C of version 2 (docs/v2/types.md): each rule is accepted by both checkers where it
+//! The type system for containers (docs/LANGUAGE.md 5 to 7): each rule is accepted by both checkers where it
 //! should be, the kernel (with the ownership checker) rejects programs that break it, and
 //! the second checker rejects elaborated declarations in which it was broken.
 

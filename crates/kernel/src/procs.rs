@@ -1,4 +1,4 @@
-//! Functions as arguments (docs/v2/types.md, section 6): proc types, `(x: A) -> proc(B)`,
+//! Functions as arguments (docs/LANGUAGE.md 5.5): proc types, `(x: A) -> proc(B)`,
 //! where `proc` is an opaque constant.
 //!
 //! A variable of a proc type and a lambda checked against one exist only at run time, in the

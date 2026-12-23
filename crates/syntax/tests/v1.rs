@@ -1,4 +1,4 @@
-//! Version 1 of the front end (LANGUAGE.md 9.1 to 9.3): every new production, loop
+//! Version 1 of the front end (LANGUAGE.md 3 to 6.1): every new production, loop
 //! scoping and hoisting, imports and visibility across files, and `builtin`
 //! declarations. The new error codes are covered in `errors.rs`.
 

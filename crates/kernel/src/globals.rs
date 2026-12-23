@@ -7,7 +7,7 @@ use vow_core::{DataDecl, Decl, Name, TermRef};
 
 use crate::value::V;
 
-/// A builtin `i64` operation (LANGUAGE.md section 5.3).
+/// A builtin `i64` operation (LANGUAGE.md section 5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     Add,

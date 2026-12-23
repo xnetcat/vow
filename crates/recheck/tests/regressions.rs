@@ -23,7 +23,7 @@ fn empty_match_with_variable_motive() {
     }
 }
 
-/// LANGUAGE.md 3.5: universe levels are at most `u32::MAX - 1`, so `Type(u32::MAX - 1)`
+/// LANGUAGE.md 3.7: universe levels are at most `u32::MAX - 1`, so `Type(u32::MAX - 1)`
 /// has no type and both checkers refuse it (it was a spec/kernel mismatch: the kernel
 /// accepted it, giving it the type `Type(u32::MAX)`).
 #[test]
@@ -37,7 +37,7 @@ fn universe_at_the_maximum_level() {
     assert_eq!(e[0].code, "E2009");
 }
 
-/// Division by a literal in `auto` (LANGUAGE.md 9.9): the rechecker's own translation
+/// Division by a literal in `auto` (LANGUAGE.md 8.1): the rechecker's own translation
 /// of `i64.div` and `i64.rem` re-proves what the kernel proves, and refuses on its own
 /// the false facts the kernel refuses (truncation is not floor; `MIN / -1` is `MIN`).
 #[test]
@@ -82,7 +82,7 @@ fn division_in_auto() {
     });
 }
 
-/// The bit operations (LANGUAGE.md 5.3): both checkers compute the same value of each on
+/// The bit operations (LANGUAGE.md 5.2): both checkers compute the same value of each on
 /// literals, the one a bit by bit reference gives, and refuse any other; and each
 /// translates them for `auto` on its own.
 #[test]

@@ -1,4 +1,4 @@
-//! Every grammar production, the desugarings of section 3.4 other than hoisting, name
+//! Every grammar production, the desugarings of section 3.6 other than hoisting, name
 //! resolution and de Bruijn indices.
 
 mod common;

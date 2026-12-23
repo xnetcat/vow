@@ -1,6 +1,6 @@
 //! The Vow front end: lexer, parser, desugaring and name resolution. It turns source text
 //! into the core declarations of `vow-core`, with names resolved to de Bruijn indices.
-//! `docs/LANGUAGE.md` sections 2 to 4 and 9.1 to 9.3 are the specification.
+//! `docs/LANGUAGE.md` sections 2 to 4 and 6 are the specification.
 //!
 //! Pipeline for one file: [`lexer`] produces tokens, [`parser`] the imports and a surface
 //! tree per declaration with error recovery, then each declaration in source order has the

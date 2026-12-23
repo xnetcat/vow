@@ -1,6 +1,6 @@
 //! The builtin globals, shared by the parser (for name resolution and arity checks) and
 //! the kernel (which gives them types and reduction rules). Types are in
-//! `docs/LANGUAGE.md` section 5.3.
+//! `docs/LANGUAGE.md` section 5.2.
 
 /// What a global name refers to. The parser keeps one of these per known global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub const ARRAY: &str = "Array";
 pub const BYTES: &str = "Bytes";
 
 /// The functions that `std/builtins.vow` declares with `builtin` and that lowering
-/// implements (LANGUAGE.md 9.10).
+/// implements (LANGUAGE.md 9.3).
 pub const ARRAY_NEW: &str = "Array.new";
 pub const ARRAY_GET: &str = "Array.get";
 pub const ARRAY_SET: &str = "Array.set";
@@ -136,7 +136,7 @@ pub const F32S: &str = "F32s";
 pub const F32S_ROUND: &str = "F32s.round";
 
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
-/// this suffix (LANGUAGE.md 9.9).
+/// this suffix (LANGUAGE.md 8.1).
 pub const UNFOLD_SUFFIX: &str = ".unfold";
 
 /// Names that the parser turns into dedicated term nodes, never into `Global`.

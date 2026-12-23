@@ -1,4 +1,4 @@
-//! Patterns (`docs/v2/surface.md`): `match` with nested patterns, numbers, strings and `_`,
+//! Patterns (`docs/LANGUAGE.md` 3.4): `match` with nested patterns, numbers, strings and `_`,
 //! and `let` with a constructor. The core language has none of this, only a `match` with one
 //! arm per constructor whose fields are variables, so the parser rewrites these forms here
 //! into such matches and into `if`s, before anything else looks at them.

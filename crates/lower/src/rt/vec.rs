@@ -1,4 +1,4 @@
-//! `vec.Vec(T)` (docs/v2/types.md, section 3): a pointer to a block
+//! `vec.Vec(T)` (docs/LIBRARY.md, section 1): a pointer to a block
 //! `[len][cap][element 0]..[element cap-1]`, where `cap >= len` is the number of elements
 //! the block can hold. The elements start at offset 16; each takes its flattened value, and
 //! at least 8 bytes even when it has none, so that the memory bounds the length. The words

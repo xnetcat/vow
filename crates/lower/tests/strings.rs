@@ -1,4 +1,4 @@
-//! Strings (LANGUAGE.md 9.7, 9.10) on all three targets, with leak checks.
+//! Strings (LANGUAGE.md 5.6, 9.3) on all three targets, with leak checks.
 
 mod common;
 

@@ -14,7 +14,7 @@
 //!   +--> counters + done * step, reductions --> the scalar loop
 //! ```
 //!
-//! `docs/v2/vectors.md` has the argument why the results are the same. In short: the vector loop
+//! `docs/internals/vectors.md` has the argument why the results are the same. In short: the vector loop
 //! does the first `done` turns, all of which the scalar loop would do, with the same operations
 //! on the same operands; and an access of a later turn comes before one of an earlier turn only
 //! where the tests in front show that they do not touch the same byte.

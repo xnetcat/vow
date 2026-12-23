@@ -1,4 +1,4 @@
-//! Type arguments that depend on values of the caller (docs/v2/types.md, section 2), run on
+//! Type arguments that depend on values of the caller (docs/LANGUAGE.md 9.2), run on
 //! all three targets with leak checks.
 
 mod common;

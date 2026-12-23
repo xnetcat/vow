@@ -1,4 +1,4 @@
-//! Version 1 of the kernel (LANGUAGE.md 9.3 to 9.9) where the outcome does not depend on
+//! Version 1 of the kernel (LANGUAGE.md 6.1 to 8.1) where the outcome does not depend on
 //! the arithmetic solver or the ownership checker: sorts and linear types, multiplicity
 //! elaboration, builtin and extern declarations, strings, loops, the translation of facts
 //! for `auto`, and the rejections of `auto` and `decreases` that hold whatever the solver
@@ -43,7 +43,7 @@ fn pair() -> Decl {
 }
 
 // ---------------------------------------------------------------------------------------
-// Sorts and linear types (9.4)
+// Sorts and linear types (7.1)
 
 #[test]
 fn own_lives_in_type1_only() {
@@ -140,7 +140,7 @@ fn attack_linear_type_as_type_argument() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Multiplicity elaboration (9.3, 9.4)
+// Multiplicity elaboration (6.1, 7.1)
 
 #[test]
 fn binders_of_linear_type_become_linear() {
@@ -246,7 +246,7 @@ fn function_types_agree_on_linear_binders() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Builtin and extern declarations (9.6)
+// Builtin and extern declarations (5.6)
 
 #[test]
 fn builtins_are_opaque_checked_and_not_axioms() {
@@ -304,7 +304,7 @@ fn assume_builtins_and_externs() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Strings (9.7)
+// Strings (5.6)
 
 #[test]
 fn string_literals() {
@@ -350,7 +350,7 @@ fn printing_new_terms() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Loops (9.8)
+// Loops (6.6)
 
 /// `loop (i: i64 = 0, acc: i64 = 0) -> i64 { if i < n { continue(i + 1, acc + i) } else { break(acc) } }`.
 fn sum_loop() -> N {
@@ -489,7 +489,7 @@ impl Body for Decl {
 }
 
 // ---------------------------------------------------------------------------------------
-// `auto` (9.9): translation and the rejections that do not depend on the solver
+// `auto` (8.1): translation and the rejections that do not depend on the solver
 
 fn closed(n: N, scope: &[&str]) -> TermRef {
     n.core(&mut scope.iter().map(|s| s.to_string()).collect())
@@ -660,7 +660,7 @@ fn auto_unproved_lists_goal_and_facts() {
 }
 
 // ---------------------------------------------------------------------------------------
-// `decreases` (9.9): the rejections that do not depend on the solver, and the lemma
+// `decreases` (8.1): the rejections that do not depend on the solver, and the lemma
 
 #[test]
 fn decreases_misuse() {

@@ -1,4 +1,4 @@
-//! The host interface (LANGUAGE.md 9.11): externs receiving integers, booleans and
+//! The host interface (LANGUAGE.md 9.4): externs receiving integers, booleans and
 //! strings, exports called repeatedly, under the interpreter with host callbacks and
 //! under Node, which must agree.
 

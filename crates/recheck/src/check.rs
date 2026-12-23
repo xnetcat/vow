@@ -1,4 +1,4 @@
-//! The bidirectional typing judgement of LANGUAGE.md 5 and 9.3-9.9 on elaborated terms.
+//! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
 use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
@@ -14,7 +14,7 @@ pub(crate) enum Mode {
     Ghost,
 }
 
-/// Where a term sits, for the placement rules of proc calls (5.7) and loops (9.8).
+/// Where a term sits, for the placement rules of proc calls (6.5) and loops (6.6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Pos {
     /// A proc body, a non-ghost let value from a statement position, or (from there) a
@@ -85,7 +85,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// The rule of 9.4: a non-ghost binder of linear type is `linear` (or `ref`, only on
+    /// The rule of 7.1: a non-ghost binder of linear type is `linear` (or `ref`, only on
     /// a function parameter), every other non-ghost binder is `many`. A `linear` binder may
     /// also have a type of sort `Type(0)`: the binder `x: T` of a declaration over `T: Own`
     /// becomes one in a normal form where `T` is replaced by such a type. Using a value
@@ -163,7 +163,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// Rules on where `continue`, `break` and loop tails may be (9.8).
+    /// Rules on where `continue`, `break` and loop tails may be (6.6).
     fn tail_ok(&self, t: &Term, pos: Pos) -> R<()> {
         let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
         if jump && pos != Pos::LoopTail {
@@ -281,7 +281,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// `pty` must be `(y: A) -> Eq(A, a, y) -> s` with `s` a sort (5.6; `Own` per 9.5).
+    /// `pty` must be `(y: A) -> Eq(A, a, y) -> s` with `s` a sort (5.4; `Own` per 7.2).
     fn elim_motive(&mut self, ctx: &mut Ctx, pty: &TermRef, a_ty: &TermRef, a: &TermRef, span: Span) -> R<()> {
         let bad = || err(E_ELIM_MOTIVE, span, "Eq.elim motive must have type (y: A) -> Eq(A, a, y) -> Type(k)");
         let p = self.m.whnf(ctx, pty)?;
@@ -356,7 +356,7 @@ impl<'g> Checker<'g> {
     }
 
     /// Whether a term of type `ty` may stand where `goal` is expected although the two
-    /// differ: `ty` is `Type(0)` and `goal` is `Own` (docs/v2/types.md, section 1). The
+    /// differ: `ty` is `Type(0)` and `goal` is `Own` (docs/LANGUAGE.md 7.1). The
     /// kernel accepts this only for an argument. Here it is accepted wherever a term is
     /// checked, because elaborated declarations contain normal forms, in which such an
     /// argument may have been substituted for a type parameter in any position. `Own` and
@@ -368,7 +368,7 @@ impl<'g> Checker<'g> {
     }
 
     /// A global or an application, with the proc rules of 5.1 and 5.7 and the
-    /// `decreases` obligations of 9.9.
+    /// `decreases` obligations of 8.1.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode, pos: Pos) -> R<TermRef> {
         let (head, args) = spine(t);
         let mut rec_call = false;
@@ -670,7 +670,7 @@ impl<'g> Checker<'g> {
         Ok(ret.clone())
     }
 
-    /// `continue(args)` or `break(v)` in a loop tail position (9.8).
+    /// `continue(args)` or `break(v)` in a loop tail position (6.6).
     fn jump(&mut self, ctx: &mut Ctx, t: &TermRef, mode: Mode) -> R<()> {
         let Some(f) = self.loops.last() else {
             return err(E_LOOP_TAIL, t.span(), "`continue` or `break` outside a loop");
@@ -713,7 +713,7 @@ impl<'g> Checker<'g> {
     }
 
     /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
-    /// sides are equal by definition (9.9; the kernel elaborates such an `auto` to `refl`).
+    /// sides are equal by definition (8.1; the kernel elaborates such an `auto` to `refl`).
     /// `None` when it is not a fact.
     fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
         for form in [Written::Light, Written::Short] {
@@ -739,7 +739,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (9.9), each a goal
+    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (8.1), each a goal
     /// like those of `auto`.
     fn obligations(&mut self, ctx: &mut Ctx, args: &[TermRef], span: Span) -> R<()> {
         let Some(rec) = &self.rec else { return Ok(()) };

@@ -1,4 +1,4 @@
-//! Recursive-descent parser for the grammar of `docs/LANGUAGE.md` sections 3 and 9.1.
+//! Recursive-descent parser for the grammar of `docs/LANGUAGE.md` section 3.
 //!
 //! The imports at the top of a file are parsed first. Each declaration is parsed on its
 //! own. On the first error the declaration is abandoned and parsing resumes at the next
@@ -841,7 +841,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The operators of LANGUAGE.md 3.1 and docs/v2/surface.md 1, from the loosest: `||`,
+    /// The operators of LANGUAGE.md 3.3, from the loosest: `||`,
     /// `&&`, one comparison, `+` and `-`, `*`. Sums and products associate to the left, `&&` and
     /// `||` to the right.
     fn binary(&mut self) -> P<Expr> {

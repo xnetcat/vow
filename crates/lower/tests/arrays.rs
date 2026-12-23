@@ -1,4 +1,4 @@
-//! Arrays (LANGUAGE.md 9.10): every program runs in the interpreter (with leak checks),
+//! Arrays (LANGUAGE.md 9.3): every program runs in the interpreter (with leak checks),
 //! under Node and natively, with identical results.
 
 mod common;

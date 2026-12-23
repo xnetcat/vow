@@ -226,7 +226,7 @@ among them. Three are not caught:
 ## WebAssembly, 23 December 2026
 
 `--target wasm` now has an optimiser of its own on top of the one for x86-64
-([`docs/v2/wasm.md`](../docs/v2/wasm.md)). The minimum of 7 runs (`results/wasm.json`) at a load of
+([`docs/internals/wasm.md`](../docs/internals/wasm.md)). The minimum of 7 runs (`results/wasm.json`) at a load of
 30 to 45. The first column is what the Vow module needs under Node, in millions of cycles; the
 others are that of clang's module under Node, and of the JavaScript ports, as multiples of it, so
 **above 1 Vow is faster**. "Own" is without what the same engine needs for an empty program, which
@@ -262,7 +262,7 @@ third smaller than what the compiler made before it had this optimiser.
 
 ## The library and scalar code, 23 December 2026
 
-What faster library code and work on scalar code in the optimiser changed ([`docs/v2/speed.md`](../docs/v2/speed.md)).
+What faster library code and work on scalar code in the optimiser changed ([`docs/internals/speed.md`](../docs/internals/speed.md)).
 Two runs, one after the other, with the compiler before and after (`results/speed.json`, the minimum of 9 runs, at a
 load of 13 to 34). Millions of cycles, and ratios of them; clang and Rust are those of the second run, and clang's Wasm runs under
 Node like Vow's. Start-up of Node is included.
@@ -300,7 +300,7 @@ Node like Vow's. Start-up of Node is included.
 ## Vector instructions, 23 December 2026
 
 The compiler now turns loops into vector loops on its own, on x86-64 and in Wasm
-([`docs/v2/vectors.md`](../docs/v2/vectors.md)). The minimum of 7 runs of all 17 programs
+([`docs/VECTORS.md`](../docs/VECTORS.md)). The minimum of 7 runs of all 17 programs
 (`results/vectors.json`) at a load of 11 to 13, relative to clang -O2 with the plain C port. "Tuned" is
 `NAME.tuned.vow`, `NAME.tuned.c` with clang -O3, and `NAME.tuned.rs`; "native" is
 `-march=native`, which Vow does not need, because its programs look for AVX2 when they start. Where

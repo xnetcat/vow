@@ -1,4 +1,4 @@
-//! The loops that `docs/v2/vectors.md` promises vector instructions for, each on its own: that
+//! The loops that `docs/VECTORS.md` promises vector instructions for, each on its own: that
 //! there are any, and that every number of turns from 0 to 70 gives what the interpreter does,
 //! wherever the arrays start. And the loops that must stay as they are, and the places where a
 //! vector loop could go wrong: arrays that overlap by any number of bytes, elements that end

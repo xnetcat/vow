@@ -17,7 +17,7 @@ use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// The standard library's builtin declarations (LANGUAGE.md 9.10), file 0.
+/// The standard library's builtin declarations (LANGUAGE.md 5.6), file 0.
 pub const STD_BUILTINS_SOURCE: &str = include_str!("../../../std/builtins.vow");
 pub const STD_BUILTINS_PATH: &str = "<std>/builtins.vow";
 /// The rest of the standard library, file 1.
@@ -301,7 +301,7 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             }
         }
     }
-    // Host interface rules (LANGUAGE.md 9.11) hold for every `extern` and `export`,
+    // Host interface rules (LANGUAGE.md 9.4) hold for every `extern` and `export`,
     // reachable or not, so that a program that checks is not refused for them by `build`.
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));

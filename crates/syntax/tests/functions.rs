@@ -1,4 +1,4 @@
-//! Function types and functions as arguments (docs/v2/types.md, section 6): how they are
+//! Function types and functions as arguments (docs/LANGUAGE.md 5.5): how they are
 //! written, and where the calls of procs go.
 
 mod common;

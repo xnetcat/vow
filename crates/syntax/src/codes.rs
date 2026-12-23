@@ -12,7 +12,7 @@ pub const MALFORMED_INT: &str = "E0003";
 pub const UNTERMINATED_STRING: &str = "E0004";
 /// A line break inside a string literal.
 pub const NEWLINE_IN_STRING: &str = "E0005";
-/// A backslash in a string literal not followed by one of the escapes of section 9.1.
+/// A backslash in a string literal not followed by one of the escapes of section 2.
 pub const BAD_ESCAPE: &str = "E0006";
 /// A float literal without a digit on both sides of its decimal point, without a decimal
 /// point, without a digit in its exponent, or with a misplaced `_`.
@@ -22,7 +22,7 @@ pub const FLOAT_OUT_OF_RANGE: &str = "E0008";
 /// A token that the grammar does not allow at this point, including end of file.
 pub const UNEXPECTED_TOKEN: &str = "E0100";
 /// Two different arithmetic operators in one chain, or two different comparisons,
-/// without parentheses (LANGUAGE.md 3.1).
+/// without parentheses (LANGUAGE.md 3.3).
 pub const MIXED_OPERATORS: &str = "E0101";
 /// A comparison used as an operand of the same comparison, such as `a < b < c`.
 pub const CHAINED_COMPARISON: &str = "E0102";

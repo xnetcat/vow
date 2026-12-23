@@ -1,4 +1,4 @@
-//! The ownership checker (LANGUAGE.md 9.5). It is part of the trusted base: a program it
+//! The ownership checker (LANGUAGE.md 7.2). It is part of the trusted base: a program it
 //! accepts never uses a linear value twice, never uses one after it was consumed and
 //! never leaves one unconsumed, so that updating in place and freeing are unobservable.
 //!
@@ -16,7 +16,7 @@
 //! values. `continue` and `break` end a path.
 //!
 //! A `ref` argument and the scrutinee of a borrowing match are places: a variable, a
-//! projection of a place, or a field of a place (docs/v2/types.md, section 4). A use of a
+//! projection of a place, or a field of a place (docs/LANGUAGE.md 7.3). A use of a
 //! place is a use of the variable at its root. A `ref` argument may also be a string literal,
 //! or a `match` that ends in literals only: static data, which nobody owns. A binder of a borrowing match that refers to
 //! a part of an owned variable remembers that variable, its owner: once the owner is
@@ -55,7 +55,7 @@ pub trait Signatures {
         false
     }
 
-    /// Whether `global` can run on its own (docs/v2/threads.md): the kind of a `fn` or
+    /// Whether `global` can run on its own (docs/THREADS.md): the kind of a `fn` or
     /// `proc` that is declared with a body, and `None` for anything else.
     fn runs(&self, _global: &str) -> Option<FnKind> {
         None
@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
             Some((name, ps)) => {
                 // More arguments than parameters is an ordinary call whose result is a function
                 // applied to the rest: the extra arguments are evaluated (and so consumed if
-                // linear), which is what a binder of a function type means (9.5 rule 9).
+                // linear), which is what a binder of a function type means (7.2 rule 9).
                 if args.len() < ps.len() {
                     for (a, m) in args.iter().zip(&ps) {
                         if matches!(m, Mult::Linear | Mult::Ref) {

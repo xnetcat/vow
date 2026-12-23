@@ -62,7 +62,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PROC_PLACEMENT, "a proc call that is unsaturated or not a let value or tail position of a proc body"),
     (E_NOT_DATA, "a match scrutinee whose type is not a fully applied data type"),
     (E_COVERAGE, "a match whose arms are not exactly one per constructor binding every field"),
-    (E_MULT_SORT, "a binder multiplicity that disagrees with the sort of its type (LANGUAGE.md 9.4)"),
+    (E_MULT_SORT, "a binder multiplicity that disagrees with the sort of its type (LANGUAGE.md 7.1)"),
     (E_LAM_MULT, "a lambda whose ghost-ness differs from the expected function type"),
     (E_ELIM_MOTIVE, "an Eq.elim motive without type (y: A) -> Eq(A, a, y) -> Type(k) or Own"),
     (E_NOT_ELABORATED, "a missing annotation the kernel fills in (let type, match type or motive, arm multiplicities)"),

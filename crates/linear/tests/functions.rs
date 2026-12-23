@@ -1,4 +1,4 @@
-//! Functions as arguments (docs/v2/types.md, section 6): what a call of a function variable
+//! Functions as arguments (docs/LANGUAGE.md 5.5): what a call of a function variable
 //! does with its arguments, and what a lambda may hold.
 
 mod common;

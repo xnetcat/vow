@@ -143,7 +143,7 @@ fn must_prove(big: i64) -> Vec<Case> {
             vec![],
             eq(add(i(), c(1)), add(c(1), i())),
         ),
-        // Division by a literal (binary search's midpoint, LANGUAGE.md 9.9).
+        // Division by a literal (binary search's midpoint, LANGUAGE.md 8.1).
         (
             "0 <= lo, lo < hi => lo <= lo + (hi - lo) / 2",
             vec![le(c(0), lo()), lt(lo(), hi())],
@@ -479,7 +479,7 @@ fn constants_wrap_at_the_width() {
     assert!(!prove(&[], &lt(a(0), c(i64::MAX))));
 }
 
-/// The rules of LANGUAGE.md 5.3 for 64 bits, on literals and at the edges.
+/// The rules of LANGUAGE.md 5.2 for 64 bits, on literals and at the edges.
 #[test]
 fn bit_operations_at_width_64() {
     let x = || a(X);

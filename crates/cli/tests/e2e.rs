@@ -161,7 +161,7 @@ fn every_lowering_code_has_a_rejected_program() {
         let text = std::fs::read_to_string(p).expect("read");
         let code = expected_code(&text);
         // Checking succeeds: these are lowering errors, except the host interface rules
-        // (9.11), which `check` applies too.
+        // (9.4), which `check` applies too.
         let c = vow(&["check", s(p)]);
         if ["E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
             assert_eq!(c.status, Some(1), "{}", p.display());
@@ -551,7 +551,7 @@ fn the_summary_and_json_count_re_checked_declarations() {
     assert_eq!(node_json(&both.stdout, "[j.reused, j.rechecked].join(';')"), format!("{total};0"));
 }
 
-/// `vow check` and `vow build` agree on the host interface rules (LANGUAGE.md 9.11): an
+/// `vow check` and `vow build` agree on the host interface rules (LANGUAGE.md 9.4): an
 /// `extern` that would claim a proof of `true = false` does not check, reached or not.
 #[test]
 fn check_applies_the_host_interface_rules() {
