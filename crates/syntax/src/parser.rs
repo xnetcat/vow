@@ -73,6 +73,8 @@ struct Parser<'a> {
     toks: &'a [Token],
     pos: usize,
     prev_end: u32,
+    /// Where the last `if`, `match`, `loop` or block that was read starts and ends.
+    closed: (usize, usize),
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
@@ -82,6 +84,12 @@ struct Parser<'a> {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The value of a block without a final expression and of an `else` that is left out:
+/// `Unit.unit`, at the empty place where the `}` at `end` starts.
+fn nothing(end: Span) -> Expr {
+    Expr { kind: ExprKind::Name(UNIT_UNIT.to_string()), span: Span::new(end.file, end.start, end.start) }
 }
 
 fn is_decl_start(t: &Tok) -> bool {
@@ -155,6 +163,7 @@ impl<'a> Parser<'a> {
             toks,
             pos: 0,
             prev_end: 0,
+            closed: (0, 0),
             diags,
             nesting: 0,
             header: None,
@@ -1078,7 +1087,6 @@ impl<'a> Parser<'a> {
                 let span = self.bump();
                 Ok(Expr { kind, span })
             }
-            Tok::Loop => self.loop_expr(),
             Tok::Continue => {
                 self.bump();
                 self.expect(Tok::LParen, "`(` after `continue`")?;
@@ -1119,9 +1127,17 @@ impl<'a> Parser<'a> {
                     span: self.since(start),
                 })
             }
-            Tok::LBrace => self.block(),
-            Tok::Match => self.match_expr(),
-            Tok::If => self.if_expr(),
+            Tok::LBrace | Tok::Match | Tok::If | Tok::Loop => {
+                let from = self.pos;
+                let e = match *self.cur() {
+                    Tok::LBrace => self.block(),
+                    Tok::Match => self.match_expr(),
+                    Tok::If => self.if_expr(),
+                    _ => self.loop_expr(),
+                }?;
+                self.closed = (from, self.pos);
+                Ok(e)
+            }
             Tok::Fn => self.lambda(),
             Tok::Proc => self.proc_expr(),
             _ => self.fail("an expression"),
@@ -1142,13 +1158,13 @@ impl<'a> Parser<'a> {
             } else if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
                 stmts.push(self.let_stmt()?);
             } else if self.at(&Tok::RBrace) {
-                // No final expression: the value is `Unit.unit`, at an empty place.
-                let end = self.bump();
-                break Expr { kind: ExprKind::Name(UNIT_UNIT.to_string()), span: Span::new(end.file, end.start, end.start) };
+                break nothing(self.bump());
             } else {
+                let from = self.pos;
                 let e = self.expr()?;
-                if self.at(&Tok::Semi) {
-                    self.bump();
+                // A statement that is an `if`, `match`, `loop` or block needs no `;`.
+                let whole = self.closed == (from, self.pos) && !matches!(self.cur(), Tok::RBrace | Tok::Eof);
+                if self.eat(Tok::Semi) || whole {
                     let span = self.since(e.span);
                     stmts.push(Stmt::Expr { expr: e, span });
                 } else {
@@ -1265,9 +1281,11 @@ impl<'a> Parser<'a> {
             let pattern = self.pattern(true)?;
             let bare = matches!(&pattern, Pattern::Ctor { args, .. } if args.is_empty());
             self.expect(Tok::FatArrow, if bare { "`(` or `=>`" } else { "`=>`" })?;
+            let from = self.pos;
             let body = self.expr()?;
             cases.push(Case { pattern, body, span: self.since(start) });
-            if !self.eat(Tok::Comma) {
+            // An arm that is an `if`, `match`, `loop` or block needs no `,`.
+            if !self.eat(Tok::Comma) && self.closed != (from, self.pos) {
                 break;
             }
         }
@@ -1362,16 +1380,22 @@ impl<'a> Parser<'a> {
             });
         }
         let then_ = self.block()?;
-        self.expect(Tok::Else, "`else`")?;
-        let else_ = if self.at(&Tok::If) {
-            self.enter()?;
-            let e = self.if_expr()?;
-            self.leave();
-            e
-        } else if self.at(&Tok::LBrace) {
-            self.block()?
+        let else_ = if self.eat(Tok::Else) {
+            if self.at(&Tok::If) {
+                self.enter()?;
+                let e = self.if_expr()?;
+                self.leave();
+                e
+            } else if self.at(&Tok::LBrace) {
+                self.block()?
+            } else {
+                return self.fail("`{` or `if` after `else`");
+            }
+        } else if matches!(self.cur(), Tok::Ident(n) if matches!(n.as_str(), "elif" | "elseif" | "elsif")) {
+            return self.fail("`else`");
         } else {
-            return self.fail("`{` or `if` after `else`");
+            // One that does nothing may be left out.
+            nothing(Span::new(start.file, self.prev_end, self.prev_end))
         };
         Ok(Expr {
             kind: ExprKind::If {
@@ -1415,7 +1439,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `"ghost"? IDENT ":" expr "=" expr`.
+    /// `IDENT ":" expr "=" expr` or `"ghost" IDENT ":" expr ("=" expr)?`: a fact that `auto`
+    /// proves when the loop starts needs no initial value.
     fn loop_var(&mut self) -> P<LoopVar> {
         let start = self.span();
         if self.at(&Tok::Ref) {
@@ -1429,8 +1454,12 @@ impl<'a> Parser<'a> {
         })?;
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.expr()?;
-        self.expect(Tok::Assign, "`=` and the initial value")?;
-        let init = self.expr()?;
+        let init = if ghost && matches!(self.cur(), Tok::Comma | Tok::RParen) {
+            Expr { kind: ExprKind::Auto, span: Span::new(start.file, self.prev_end, self.prev_end) }
+        } else {
+            self.expect(Tok::Assign, "`=` and the initial value")?;
+            self.expr()?
+        };
         Ok(LoopVar {
             ghost,
             name,

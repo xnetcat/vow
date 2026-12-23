@@ -17,6 +17,7 @@ fn runs(src: &str) -> (i32, String) {
     let out = vow(&["run", &file, "--no-cache"]);
     let plain = vow(&["run", &file, "--no-cache", "--no-opt"]);
     assert_eq!((out.status, &out.stdout), (plain.status, &plain.stdout), "{}", out.stderr);
+    assert_ne!(out.status, Some(125), "{src}\n{}", out.stderr);
     (out.status.unwrap_or(-1), out.stdout)
 }
 
@@ -571,24 +572,127 @@ fn a_literal_may_be_lent() {
     }
 }
 
-/// A block that ends with `;`, or is empty, has the value `Unit.unit`.
+/// A block that ends with `;`, or is empty, has the value `Unit.unit`, and so has an `if`
+/// without `else` whose condition is false. An `if`, `match`, `loop` or block that is a
+/// statement needs no `;`, and as the value of an arm no `,`.
 #[test]
 fn a_block_without_a_final_expression() {
     let (status, out) = runs(
         "fn nothing() -> Unit {}\n\
          proc say(n: i64) -> Unit { io.print_i64(n); }\n\
-         proc some(n: i64) -> Unit { if 3 < n { say(n); } else {}; match n { 1 => { say(-1); }, _ => {} } }\n\
-         proc main() -> i64 { some(1); some(2); some(4); nothing(); let u: Unit = { let x = 3; }; ghost let _: Eq(Unit, u, Unit.unit) = refl(Unit, {}); 0 }\n",
+         proc some(n: i64) -> Unit { if 3 < n { say(n); } match n { 1 => { say(-1); } 7 => if n == 7 { say(8); } _ => {} } }\n\
+         proc more(n: i64) -> i64 { if n == 0 { say(5); } else if n == 1 { say(6); } loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } } { say(7); } \
+         if n == 0 { 1 } else { 2 } - 1 }\n\
+         proc main() -> i64 { some(1); some(2); some(4); nothing(); io.print_i64(more(0) + more(1) + more(2)); let u: Unit = { let x = 3; }; ghost let _: Eq(Unit, u, Unit.unit) = refl(Unit, {}); 0 }\n",
     );
-    assert_eq!((status, out.as_str()), (0, "-1\n4\n"));
+    assert_eq!((status, out.as_str()), (0, "-1\n4\n5\n7\n6\n7\n7\n2\n"));
     // It is a value like any other: the type it does not fit is an error that says what to change.
     let e = rejected("fn f(n: i64) -> i64 { let m = n + 1; }", "E2002");
-    assert!(e.contains("a block that ends with `;` has the value `Unit.unit`"), "{e}");
-    let e = rejected("fn f(n: i64) -> i64 { if n < 0 { 1 } else {} }", "E2002");
-    assert!(e.contains("a block that ends with `;` has the value `Unit.unit`"), "{e}");
+    assert!(e.contains("a block that ends with `;`, and an `else` that is left out, have the value `Unit.unit`"), "{e}");
+    let e = rejected("fn f(n: i64) -> i64 { if n < 0 { 1 } }", "E2002");
+    assert!(e.contains("a block that ends with `;`, and an `else` that is left out, have the value `Unit.unit`"), "{e}");
     assert!(!rejected("fn f(n: i64) -> i64 { Unit.unit }", "E2002").contains("ends with `;`"));
     // An owner that a statement throws away is still one.
     rejected("proc f() -> Unit { Str.concat(\"a\", \"b\"); }", "E2503");
     let e = rejected("proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1); } else { break(i) } } }", "E2032");
     assert!(e.contains("without `;` after it"), "{e}");
+}
+
+/// A field that is a fact is one wherever a field of the same value is read.
+#[test]
+fn the_facts_that_a_value_holds() {
+    let (status, _) = runs(
+        "type Account { account(balance: i64, ghost ok: Eq(Bool, 0 <= balance && balance <= 1000000, true)) }\n\
+         type Pair { pair(a: Account, b: Account, ghost order: Eq(Bool, a.balance <= b.balance, true)) }\n\
+         type Named(n: i64) : Own { named(name: Str, x: i64, ghost short: Eq(Bool, Str.len(name) < 100, true), ghost up: Eq(Bool, n < x, true)) }\n\
+         fn give(a: Account, n: i64) -> Account { if 0 < n && n <= a.balance { Account.account(a.balance - n) } else { a } }\n\
+         fn both(p: Pair) -> Eq(Bool, 0 <= p.b.balance - p.a.balance && p.a.balance + p.b.balance <= 2000000, true) { auto }\n\
+         fn sum(a: Account, b: Account) -> i64 { let s = a.balance + b.balance; ghost let _: Eq(Bool, 0 <= s && s <= 2000000, true) = auto; s }\n\
+         fn last(ref p: Named(5)) -> i64 { if 0 < Str.len(p.name) { Str.byte(p.name, Str.len(p.name) - 1) + i64.rem(100, p.x) } else { 0 } }\n\
+         proc main() -> i64 { let s = \"ab\"; if Str.len(s) < 100 { let p = Named.named(5, s, 7); let n = last(p); let named(s, _) = p; Str.drop(s); n + give(Account.account(4), 3).balance } else { Str.drop(s); 0 } }\n",
+    );
+    assert_eq!(status, 98 + 2 + 1);
+    let types = "type Odd { odd(v: i64, ghost ok: Eq(i64, i64.rem(v, 2), 1)) }\n\
+         type Two { small(v: i64, ghost ok: Eq(Bool, v < 10, true)), large(v: i64) }\n\
+         type Some { some(v: i64, w: i64, ghost ok: Eq(Bool, v < w, true)) }\n";
+    for src in [
+        // The fact is about this value, not another one.
+        "fn f(a: Odd, b: Odd) -> Eq(i64, i64.rem(a.v + b.v, 2), 1) { auto }",
+        "fn f(a: Some, b: Some) -> Eq(Bool, a.v < b.w, true) { auto }",
+        // One of two constructors holds no fact about the type.
+        "fn f(a: Two) -> Eq(Bool, match a { small(v, _) => v, large(v) => v } < 10, true) { auto }",
+        "fn f(a: i64) -> Eq(Bool, 0 <= a, true) { auto }",
+    ] {
+        rejected(&format!("{types}{src}"), "E2035");
+    }
+    let e = rejected(&format!("{types}fn f(a: Some) -> Eq(Bool, a.v < 0, true) {{ auto }}"), "E2035");
+    assert!(e.contains("= fact: a.ok: Eq(Bool, a.v < a.w, true)"), "{e}");
+}
+
+/// A fact that a loop carries needs no initial value when `auto` proves it, and one that does
+/// not hold is named.
+#[test]
+fn the_facts_of_a_loop() {
+    let (status, _) = runs(
+        "proc main() -> i64 { loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true), n: i64 = i64.div(20, 2), ghost hi: Eq(Bool, i <= n && n <= 10, true)) -> i64 {\n\
+         if i < n { continue(i + 1, auto, n) } else { ghost let _: Eq(i64, i, n) = auto; break(i) } } }\n",
+    );
+    assert_eq!(status, 10);
+    let of = |init: &str, next: &str| {
+        format!("proc main() -> i64 {{ loop (i: i64 = {init}, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {{ if i < 5 {{ continue({next}) }} else {{ break(i) }} }} }}")
+    };
+    let e = rejected(&of("-1", "i + 1"), "E2035");
+    assert!(e.contains("could not prove `lo`, which has to hold when the loop starts"), "{e}");
+    let e = rejected(&of("0", "i - 1"), "E2035");
+    assert!(e.contains("could not prove `lo`, argument 2 of `continue`, which was left out"), "{e}");
+    let e = rejected("proc main() -> i64 { loop (i: i64) -> i64 { break(i) } }", "E0100");
+    assert!(e.contains("expected `=` and the initial value"), "{e}");
+    // Nothing is known of the result of a loop but its type.
+    let e = rejected("proc main() -> i64 { let n = loop (i: i64 = 0) -> i64 { if i < 5 { continue(i + 1) } else { break(i) } }; i64.div(1, n) }", "E2035");
+    assert!(e.contains("`n` is the result of a loop or a proc, of which only its type is known"), "{e}");
+}
+
+/// `Str.byte_lo` is a law about an index that has to be in bounds, which needs a law itself.
+#[test]
+fn laws_that_need_laws() {
+    accepted("fn f(s: Str, i: i64) -> Str { if 0 <= i && i < Str.len(s) - 1 { let b = Str.byte(s, i + 1); Str.push(s, b) } else { s } }");
+}
+
+/// `'a'` is the number of the byte.
+#[test]
+fn numbers_of_bytes() {
+    let (status, out) = runs(
+        "fn digit(b: i64) -> i64 { match b { '0' => 100, '\\n' => 1, '\\'' => 2, '\\\\' => 3, '\\xfF' => 4, '\"' => 5, _ => if 'a' <= b && b <= 'z' { b - 'a' } else { -1 } } }\n\
+         proc main() -> i64 { io.print_i64(digit('0') + digit(39)); io.print_i64(digit(10) + digit(92)); io.print_i64(digit(255) + digit(34)); digit('c') }\n",
+    );
+    assert_eq!((status, out.as_str()), (2, "102\n4\n9\n"));
+    for (literal, code) in [("'ab'", "E0116"), ("''", "E0116"), ("'\u{e9}'", "E0116"), ("'\\q'", "E0006"), ("'a", "E0004")] {
+        rejected(&format!("fn f() -> i64 {{ {literal} }}"), code);
+    }
+}
+
+/// A pattern may leave out the last fields when they are facts, and `auto` knows them.
+#[test]
+fn facts_left_out_of_patterns() {
+    let types = "type Part(n: i64) { part(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) }\n\
+         type Two { same(ghost lo: Eq(Bool, 1 <= 2, true)), other(a: i64, b: i64) }\n\
+         type Marked { marked(ghost p: Eq(Bool, 0 <= 1, true), v: i64) }\n\
+         type Tagged { tagged(v: i64, ghost of: i64, ghost ok: Eq(Bool, v < of, true)) }\n";
+    let (status, _) = runs(&format!(
+        "{types}fn at(n: i64, ref a: Array(i64, n), p: Part(n)) -> i64 {{ let part(i) = p; Array.get(i64, n, a, i) }}\n\
+         fn pick(n: i64, p: Part(n), t: Two) -> i64 {{ match p {{ part(0) => 7, part(i) => match t {{ same => i, other(a) => a, }}, }} }}\n\
+         proc main() -> i64 {{ let a = Array.new(i64, 3, 5); let x = at(3, a, Part.part(3, 2)); Array.drop(i64, 3, a); x + pick(3, Part.part(3, 0), Two.same()) }}\n"
+    )
+    .replace("other(a) => a,", "other(a, b) => a + b,"));
+    assert_eq!(status, 12);
+    for (body, says) in [
+        // Only facts, only at the end, and all or none of the others.
+        ("fn f(t: Two) -> i64 { match t { same => 0, other(a) => a } }", "constructor `other` has 2 fields but the arm binds 1"),
+        ("fn f(m: Marked) -> i64 { let marked(v) = m; v }", "constructor `marked` has 2 fields but the arm binds 1"),
+        ("fn f(t: Tagged) -> i64 { let tagged(v) = t; v }", "constructor `tagged` has 3 fields but the arm binds 1"),
+        ("fn f(p: Part(4)) -> i64 { let part() = p; 0 }", ""),
+    ] {
+        let e = rejected(&format!("{types}{body}"), if says.is_empty() { "E0100" } else { "E2019" });
+        assert!(e.contains(says), "{body}\n{e}");
+    }
 }

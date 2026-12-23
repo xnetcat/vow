@@ -41,10 +41,7 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         _ => {}
     }
     if expected == "`else`" {
-        return Some(match word(at) {
-            "elif" | "elseif" | "elsif" => "hint: `else if`",
-            _ => "hint: an `if` has a value, so it has both branches; one that does nothing is `else {}`",
-        });
+        return Some("hint: `else if`");
     }
     match here {
         Tok::Lt if expected == "`(`" => return Some("hint: a type is a parameter like any other: `fn f(ghost T: Type, x: T) -> T`"),
@@ -89,7 +86,6 @@ pub(crate) fn instead_of_char(c: char) -> &'static str {
         '%' => "; `i64.rem(a, b)` is the remainder",
         '^' => "; `i64.xor(a, b)` is the exclusive or",
         '~' => "; `i64.xor(a, -1)` flips the bits of a number",
-        '\'' => "; a byte is a number, such as 97 for the letter a, and a string stands in double quotes",
         '[' | ']' => "; an element is `Array.get(T, n, a, i)`, or `vec.at(T, v, i)` of std/vec.vow",
         '#' => "; `//` starts a comment",
         _ => "",

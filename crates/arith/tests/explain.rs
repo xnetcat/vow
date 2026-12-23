@@ -36,7 +36,35 @@ fn a_sum_that_may_wrap() {
     let goal = lt(i.clone(), add(i.clone(), c(1)));
     let (values, missing) = of(&[le(c(0), i.clone())], &goal);
     assert_eq!(values, [i64::MAX]);
-    assert_eq!(missing, [lt(i, c(i64::MAX))]);
+    assert_eq!(missing, [le(i.clone(), c(1_000_000_000))]);
+    let sum = |x: &Expr, y: &Expr| add(x.clone(), y.clone());
+    let wraps = |hyps: &[Fact], goal: &Fact| explain(hyps, goal).wraps;
+    assert_eq!(wraps(&[le(c(0), i.clone())], &goal), Some((sum(&i, &c(1)), i64::MIN)));
+    // Tests of a sum say less than they seem to: the values are at the edge, and the test of
+    // a difference is what helps.
+    let (k, n) = (a(1), a(2));
+    let hyps = [le(c(0), i.clone()), lt(i.clone(), n.clone()), lt(c(0), k.clone()), lt(k.clone(), c(9)), lt(sum(&i, &k), n.clone())];
+    let goal = le(c(0), sum(&i, &k));
+    let (values, missing) = of(&hyps, &goal);
+    assert!(values[0].checked_add(values[1]).is_none(), "{values:?}");
+    assert_eq!(missing, [lt(i.clone(), sub(n.clone(), k.clone()))]);
+    let hyps = [le(c(0), i.clone()), le(c(0), n.clone()), lt(sum(&i, &c(1)), n.clone())];
+    let (values, missing) = of(&hyps, &lt(i.clone(), n.clone()));
+    assert_eq!((values, missing), (vec![i64::MAX, 0], vec![lt(i.clone(), sub(n.clone(), c(1)))]));
+    assert_eq!(wraps(&hyps, &lt(i.clone(), n)), Some((sum(&i, &c(1)), i64::MIN)));
+}
+
+/// What is said to be missing is no way to say that two values are equal, and no literal
+/// that is only a factor.
+#[test]
+fn what_is_missing_is_likely() {
+    let (balance, amount, i, n) = (a(0), a(1), a(0), a(1));
+    let hyps = [lt(c(0), amount.clone()), le(amount.clone(), balance.clone())];
+    let goal = le(sub(balance.clone(), amount), c(1000));
+    assert_eq!(of(&hyps, &goal).1, [le(balance, c(1000))]);
+    let right = add(mul(c(2), i.clone()), c(1));
+    let hyps = [le(c(0), i.clone()), lt(i.clone(), n.clone()), lt(right.clone(), n)];
+    assert_eq!(of(&hyps, &le(c(0), right)).1, [le(i, c(1_000_000_000))]);
 }
 
 /// The place of a cell of a table: the product may wrap, and is small when both sizes are.

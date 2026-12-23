@@ -9,6 +9,10 @@
 //! be declared before the goal, in the file of the goal or in the file of the function or type
 //! it is about: so what is proved in a file does not depend on what else a program contains.
 //!
+//! **Fields.** When an unknown is a field of `x`, or contains one, the fields of `x` that are
+//! facts are known: with `type Pos { pos(v: i64, ghost ok: Eq(Bool, 0 < v, true)) }`, a goal
+//! about `x.v` is proved with `x.ok`. They are used like laws.
+//!
 //! The kernel checks each such proof like one that the program contains, and puts it into
 //! the elaborated term: `auto` becomes `{ ghost let _ = Str.len_nonneg(s); auto }`. So this is
 //! nothing that has to be trusted, and the second checker sees an ordinary term.
@@ -17,14 +21,15 @@ use std::collections::HashSet;
 
 use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE};
-use vow_core::{Diag, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
-use crate::term_util::{app, global, mk, shift, spine};
+use crate::rest::is_fact;
+use crate::term_util::{app, global, mk, shift, spine, walk};
 use crate::value::{Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
@@ -48,9 +53,18 @@ pub(crate) struct Law {
     fact: V,
 }
 
-/// The parameter that an argument is for, for diagnostics.
+/// What a proof is given to.
+pub(crate) enum Of {
+    Call(TermRef),
+    /// A loop, as the initial value of a variable.
+    Start,
+    /// `continue`.
+    Next,
+}
+
+/// The parameter or loop variable that a proof is for, for diagnostics.
 pub(crate) struct Param {
-    pub function: TermRef,
+    pub of: Of,
     pub name: Name,
     /// Counted from 1.
     pub position: usize,
@@ -82,12 +96,14 @@ pub(crate) fn extended(ctx: &Ctx, laws: &[Law]) -> Ctx {
 
 impl Checker<'_> {
     /// The laws about the unknowns of `goals`, facts or numbers, and of the facts in scope.
-    /// None while a law is itself being checked.
+    /// None while a law of a law is being checked.
     pub(crate) fn laws(&mut self, ctx: &Ctx, goals: &[V], span: Span) -> Vec<Law> {
         let mut laws: Vec<Law> = Vec::new();
-        if std::mem::replace(&mut self.in_laws, true) {
+        // A law about `Str.byte(s, i)` needs that `i` is in bounds, which may need a law itself.
+        if self.in_laws > 1 {
             return laws;
         }
+        self.in_laws += 1;
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         // The second round finds what the first says something about.
         for _ in 0..2 {
@@ -105,7 +121,7 @@ impl Checker<'_> {
                 break;
             }
         }
-        self.in_laws = false;
+        self.in_laws -= 1;
         laws
     }
 
@@ -122,8 +138,12 @@ impl Checker<'_> {
         let r = self.infer(&mut ctx.clone(), call, Mode::Ghost, Pos::Other);
         let r = r.and_then(|(proof, fact)| {
             let ty = self.quote(ctx, &fact, span)?;
-            let (Term::Global { name, .. }, _) = spine(call) else { return Err(()) };
-            Ok(Law { name: name.clone(), proof, ty, fact })
+            let name = match (spine(call), &**call) {
+                ((Term::Global { name, .. }, _), _) => name.clone(),
+                (_, Term::Field { .. }) => pretty(call, &ctx.names).into(),
+                _ => return Err(()),
+            };
+            Ok(Law { name, proof, ty, fact })
         });
         self.diags.truncate(reported);
         r.ok().filter(|l| matches!(&*l.fact, Val::Eq(..)))
@@ -146,6 +166,7 @@ impl Checker<'_> {
             let known = |law: &str, about: &str| self.is_law(law, about, span);
             let mut out = Vec::new();
             for t in atoms.terms() {
+                self.facts_of_fields(t, span, &mut out);
                 let (Term::Global { name, .. }, args) = spine(t) else { continue };
                 for law in LAWS {
                     let law = format!("{name}_{law}");
@@ -171,6 +192,25 @@ impl Checker<'_> {
         })
     }
 
+    /// `x.f` for every value `x` of which a field stands in `t`, and every field `f` of `x`
+    /// that is a fact.
+    fn facts_of_fields(&self, t: &TermRef, span: Span, out: &mut Vec<TermRef>) {
+        walk(t, 0, &mut |n, under| {
+            let Term::Match { scrut, scrut_ty: Some(ty), arms, .. } = n else { return };
+            let ([arm], (Term::Global { name, .. }, _)) = (arms.as_slice(), spine(ty)) else { return };
+            // Not where it depends on variables that are bound in `t`.
+            if under > 0 || !matches!(&*arm.body, Term::Var { idx, .. } if (*idx as usize) < arm.binders.len()) {
+                return;
+            }
+            let Some(Decl::Data(d)) = self.ev.g.get(name).and_then(|g| g.decl.as_deref()) else { return };
+            for f in d.ctors.iter().filter(|c| c.name == arm.ctor).flat_map(|c| &c.fields) {
+                if is_fact(f) {
+                    out.push(mk(Term::Field { scrut: scrut.clone(), field: f.name.clone(), span }));
+                }
+            }
+        });
+    }
+
     /// The laws among `laws` that a proof of `goal` needs, when they prove it.
     pub(crate) fn proved_with(&self, ctx: &Ctx, goal: &V, mut laws: Vec<Law>) -> Option<Vec<Law>> {
         if laws.is_empty() || !self.proved_shortly(&extended(ctx, &laws), goal) {
@@ -188,8 +228,8 @@ impl Checker<'_> {
     }
 
     /// Reports `d`, which says that `failed` does not follow from the facts in scope, with these
-    /// facts and what would help. A proof can be given as the `argument` with this position.
-    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, argument: Option<usize>) -> R<T> {
+    /// facts and what would help. It is to be proved for `argument`.
+    pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, argument: &Option<Param>) -> R<T> {
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
@@ -247,6 +287,9 @@ impl Checker<'_> {
                 d = d.note(GOAL_FALSE.to_string());
             } else {
                 d = d.note(format!("the goal is false{holding} when {}{more}", shown.join(", ")));
+                if let Some((t, x)) = found.wraps.and_then(|(e, x)| Some((term(&e, &atoms)?, x))) {
+                    d = d.note(format!("`{}` does not fit into an `i64` then: it wraps around to {x}", pretty(&t, &ctx.names)));
+                }
             }
         } else {
             let (_, steps) = vow_arith::prove_within(&facts, &goal, MAX_STEPS);
@@ -262,8 +305,24 @@ impl Checker<'_> {
         if let Some(fs) = missing.filter(|fs| !fs.is_empty()) {
             d = d.note(format!("it would follow from `{}`", fs.join(" && ")));
         }
-        if !d.notes.iter().any(|n| n == GOAL_FALSE) {
-            let by_hand = argument.map_or(String::new(), |n| format!("; or write a proof as argument {n}"));
+        // A variable for the result of a loop or a proc.
+        let result = own.iter().filter_map(|u| atoms.term(*u)).find_map(|t| {
+            let Term::Var { idx, .. } = &**t else { return None };
+            let l = ctx.depth().checked_sub(*idx as usize + 1)?;
+            let opaque = ctx.lets[l] && matches!(&*ctx.env[l], Val::Neu(Head::Var(v), args) if *v == l && args.is_empty());
+            opaque.then(|| names[l].clone())
+        });
+        if let Some(x) = &result {
+            d = d.note(format!(
+                "`{x}` is the result of a loop or a proc, of which only its type is known: test it with `if`, or let its type have a `ghost` field that says it"
+            ));
+        }
+        if !d.notes.iter().any(|n| n == GOAL_FALSE) && (result.is_none() || argument.is_some()) {
+            let by_hand = match argument {
+                Some(Param { of: Of::Start, .. }) => "; or write a proof after `=`".to_string(),
+                Some(p) => format!("; or write a proof as argument {}", p.position),
+                None => String::new(),
+            };
             d = d.note(match called(&goal, &atoms) {
                 Some(f) => format!(
                     "hint: `auto` knows no more about `{f}` than what it computes to; a lemma with its parameters, declared \
@@ -277,7 +336,7 @@ impl Checker<'_> {
     }
 
     fn has_body(&self, name: &str) -> bool {
-        matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(vow_core::Decl::Fn(_)))
+        matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Fn(_)))
     }
 
     /// A fact as it is written, short where a value has a name.
@@ -288,14 +347,19 @@ impl Checker<'_> {
         }
     }
 
-    /// The first line of the diagnostic for an `auto` at `span` that is the `argument` of a call.
+    /// The first line of the diagnostic for an `auto` at `span` that is for `argument`.
     pub(crate) fn auto_failed(&self, ctx: &Ctx, argument: &Option<Param>, goal: &V, span: Span) -> Diag {
         // An `auto` that the program does not write has no text.
         let left_out = span.start == span.end && span != Span::NONE;
         let text = match argument {
             Some(p) => {
-                let (f, end) = (pretty(&p.function, &ctx.names), if left_out { ", which was left out" } else { "" });
-                format!("the arithmetic solver could not prove `{}`, argument {} of `{f}`{end}", p.name, p.position)
+                let end = if left_out { ", which was left out" } else { "" };
+                let place = match &p.of {
+                    Of::Call(f) => format!("argument {} of `{}`{end}", p.position, pretty(f, &ctx.names)),
+                    Of::Next => format!("argument {} of `continue`{end}", p.position),
+                    Of::Start => "which has to hold when the loop starts".to_string(),
+                };
+                format!("the arithmetic solver could not prove `{}`, {place}", p.name)
             }
             None => "the arithmetic solver could not prove the goal of `auto`".to_string(),
         };
@@ -303,17 +367,21 @@ impl Checker<'_> {
     }
 }
 
-/// The condition that states `f`, when its terms are unknowns and literals.
-fn written(f: &Fact, atoms: &Atoms) -> Option<TermRef> {
-    let bool_flag = matches!(f.lhs, Expr::Flag(_));
-    let term = |e: &Expr| match e {
-        Expr::Const(c) if bool_flag => Some(global(if *c == 1 { BOOL_TRUE } else { BOOL_FALSE })),
+/// The number `e` as a term, when it is made of unknowns, literals, sums and products.
+fn term(e: &Expr, atoms: &Atoms) -> Option<TermRef> {
+    let op = |name: &str, a: &Expr, b: &Expr| Some(app(app(global(name), term(a, atoms)?), term(b, atoms)?));
+    match e {
         Expr::Const(c) => Some(mk(Term::Int { value: *c, span: Span::NONE })),
         Expr::Atom(a) => atoms.term(Unknown::Atom(*a)).cloned(),
-        Expr::Flag(a) => atoms.term(Unknown::Flag(*a)).cloned(),
+        Expr::Add(a, b) => op(vow_core::builtins::I64_ADD, a, b),
+        Expr::Sub(a, b) => op(vow_core::builtins::I64_SUB, a, b),
+        Expr::Mul(a, b) => op(vow_core::builtins::I64_MUL, a, b),
         _ => None,
-    };
-    let (lhs, rhs) = (term(&f.lhs)?, term(&f.rhs)?);
+    }
+}
+
+/// The condition that states `f`, when its terms are those of [`term`].
+fn written(f: &Fact, atoms: &Atoms) -> Option<TermRef> {
     let test = |holds: bool, c: TermRef| {
         if holds {
             return c;
@@ -329,9 +397,10 @@ fn written(f: &Fact, atoms: &Atoms) -> Option<TermRef> {
             span: Span::NONE,
         })
     };
-    if bool_flag {
-        return Some(test(f.rhs == Expr::Const(1), lhs));
+    if let Expr::Flag(a) = f.lhs {
+        return Some(test(f.rhs == Expr::Const(1), atoms.term(Unknown::Flag(a))?.clone()));
     }
+    let (lhs, rhs) = (term(&f.lhs, atoms)?, term(&f.rhs, atoms)?);
     let op = match f.rel {
         Rel::Eq => vow_core::builtins::I64_EQ,
         Rel::Lt => vow_core::builtins::I64_LT,

@@ -210,8 +210,8 @@ pub fn parse_file(
 }
 
 /// [`parse_file`], adding to `implied` where the text writes what it could leave out, final
-/// arguments `auto` and a final `Unit.unit`: the spans whose removal does not change the
-/// program.
+/// arguments `auto`, a final `Unit.unit`, an `else` that does nothing and the start of a ghost
+/// variable of a loop as `auto`: the spans whose removal does not change the program.
 pub fn parse_file_noting(
     globals: &mut Globals,
     file: u32,
@@ -222,6 +222,7 @@ pub fn parse_file_noting(
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
     implied.extend(final_units(&tokens));
+    implied.extend(initial_autos(&tokens));
     let items = parser::parse(&tokens, &mut diags);
     let vis = Vis {
         file,
@@ -236,18 +237,52 @@ pub fn parse_file_noting(
     }
 }
 
-/// Where a block that has statements, or is empty, ends with `Unit.unit`.
+/// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for
+/// that: the text means the same without it.
 fn final_units(tokens: &[Token]) -> Vec<Span> {
     use lexer::Tok;
-    let word = |t: &Token, w: &str| matches!(&t.tok, Tok::Ident(n) if n == w);
-    let unit = |w: &&[Token]| {
-        matches!(w[0].tok, Tok::Semi | Tok::LBrace)
-            && word(&w[1], "Unit")
-            && w[2].tok == Tok::Dot
-            && word(&w[3], "unit")
-            && w[4].tok == Tok::RBrace
+    let word = |i: usize, w: &str| matches!(tokens.get(i), Some(Token { tok: Tok::Ident(n), .. }) if n == w);
+    let at = |i: usize, t: Tok| tokens.get(i).is_some_and(|x| x.tok == t);
+    let mut out = Vec::new();
+    for i in 0..tokens.len() {
+        // The token after the `Unit.unit` that starts at `i + 1`, if one does.
+        let unit = word(i + 1, "Unit") && at(i + 2, Tok::Dot) && word(i + 3, "unit");
+        let end = if unit { i + 4 } else { i + 1 };
+        if !at(end, Tok::RBrace) || !(at(i, Tok::Semi) || at(i, Tok::LBrace)) {
+            continue;
+        }
+        if at(i, Tok::LBrace) && i > 0 && at(i - 1, Tok::Else) {
+            out.push(tokens[i - 1].span.to(tokens[end].span));
+        }
+        if unit {
+            out.push(tokens[i + 1].span.to(tokens[i + 3].span));
+        }
+    }
+    out
+}
+
+/// Where a ghost variable of a loop starts as `auto`: `= auto`.
+fn initial_autos(tokens: &[Token]) -> Vec<Span> {
+    use lexer::Tok;
+    let ghost = |assign: usize| {
+        // The start of the variable, on the way out of the brackets in its type.
+        let mut depth = 0usize;
+        for i in (0..assign).rev() {
+            match tokens[i].tok {
+                Tok::RParen | Tok::RBrace => depth += 1,
+                Tok::LParen | Tok::LBrace if depth > 0 => depth -= 1,
+                Tok::LParen | Tok::Comma if depth == 0 => return tokens[i + 1].tok == Tok::Ghost,
+                Tok::LBrace | Tok::Semi => return false,
+                _ => {}
+            }
+        }
+        false
     };
-    tokens.windows(5).filter(unit).map(|w| w[1].span.to(w[3].span)).collect()
+    let written = |i: &usize| {
+        let at = |n: usize| tokens.get(i + n).map(|t| &t.tok);
+        at(0) == Some(&Tok::Assign) && at(1) == Some(&Tok::Auto) && matches!(at(2), Some(Tok::Comma | Tok::RParen)) && ghost(*i)
+    };
+    (0..tokens.len()).filter(written).map(|i| tokens[i].span.to(tokens[i + 1].span)).collect()
 }
 
 /// Whether `src` declares something called `test.*`, from its tokens alone: which files

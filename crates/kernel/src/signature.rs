@@ -29,8 +29,8 @@ impl Signature {
     }
 }
 
-/// Whether `t` is the value of a block without a final expression: the parser puts it at an
-/// empty place.
+/// Whether `t` is the value of a block without a final expression or of an `else` that is left
+/// out: the parser puts it at an empty place.
 pub(crate) fn is_no_value(t: &Term) -> bool {
     matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
 }

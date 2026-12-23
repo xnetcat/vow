@@ -16,6 +16,9 @@ pub enum Unknown {
 pub struct Explanation {
     /// Values of all unknowns, for which every hypothesis holds and the goal does not.
     pub counterexample: Option<Vec<(Unknown, i64)>>,
+    /// A sum, difference or product in the goal or a hypothesis whose value is not the one of the same
+    /// operation on the integers, for these values: it wraps around to the number given.
+    pub wraps: Option<(Expr, i64)>,
     /// Facts, one or two, that the hypotheses do not contradict and with which they prove the
     /// goal; empty when none were found.
     pub missing: Vec<Fact>,
@@ -23,6 +26,8 @@ pub struct Explanation {
 
 /// Expression nodes that the search for values may evaluate.
 const MAX_EVALUATED: usize = 3_000_000;
+/// Starting points of the search.
+const MAX_TRIES: usize = 200;
 /// Values that falsify the goal, used to rule out facts that would not help.
 const SAMPLES: usize = 4;
 /// Steps of the solver per fact that is tried, and for all of them.
@@ -43,8 +48,9 @@ pub fn explain(hyps: &[Fact], goal: &Fact) -> Explanation {
         }
     }
     let missing = missing(hyps, goal, &samples);
+    let wraps = samples.first().and_then(|v| std::iter::once(goal).chain(hyps).find_map(|f| v.wraps(f)));
     let counterexample = samples.into_iter().next().map(|v| search.unknowns.iter().map(|u| (*u, v.get(*u))).collect());
-    Explanation { counterexample, missing }
+    Explanation { counterexample, wraps, missing }
 }
 
 /// The value of every unknown, by number.
@@ -92,6 +98,42 @@ impl Values {
             Expr::ShrS(a, b) => two(a, b).map(|(a, b)| a.wrapping_shr(b as u32))?,
             Expr::If(c, a, b) => self.eval(if self.holds(c)? { a } else { b })?,
         })
+    }
+
+    /// The first operation in `f` that wraps around, and to what: one whose operands do not.
+    fn wraps(&self, f: &Fact) -> Option<(Expr, i64)> {
+        let mut todo = vec![&f.lhs, &f.rhs];
+        let mut found = None;
+        while let Some(e) = todo.pop() {
+            let exact = match e {
+                Expr::Add(a, b) => i128::from(self.eval(a)?).checked_add(i128::from(self.eval(b)?)),
+                Expr::Sub(a, b) => i128::from(self.eval(a)?).checked_sub(i128::from(self.eval(b)?)),
+                Expr::Mul(a, b) => i128::from(self.eval(a)?).checked_mul(i128::from(self.eval(b)?)),
+                _ => None,
+            };
+            let value = self.eval(e)?;
+            if exact.is_some_and(|x| x != i128::from(value)) {
+                found = Some((e.clone(), value));
+                todo.clear();
+            }
+            match e {
+                Expr::Const(_) | Expr::Atom(_) | Expr::Flag(_) => {}
+                // Only the branch that is taken.
+                Expr::If(c, a, b) => todo.extend([if self.holds(c)? { &**a } else { &**b }, &c.lhs, &c.rhs]),
+                Expr::Add(a, b)
+                | Expr::Sub(a, b)
+                | Expr::Mul(a, b)
+                | Expr::Div(a, b)
+                | Expr::Rem(a, b)
+                | Expr::And(a, b)
+                | Expr::Or(a, b)
+                | Expr::Xor(a, b)
+                | Expr::Shl(a, b)
+                | Expr::ShrU(a, b)
+                | Expr::ShrS(a, b) => todo.extend([&**b, &**a]),
+            }
+        }
+        found
     }
 
     fn holds(&self, f: &Fact) -> Option<bool> {
@@ -251,7 +293,7 @@ impl Search {
 
     /// Other values than those found before, mostly.
     fn next(&mut self) -> Option<Values> {
-        while self.left > 0 && self.tries < 40 {
+        while self.left > 0 && self.tries < MAX_TRIES {
             let mut v = self.start();
             self.tries = self.tries.saturating_add(1);
             if self.repair(&mut v) {
@@ -273,9 +315,13 @@ impl Search {
             0 => {}
             1 => v.atoms.iter_mut().for_each(|x| *x = 1),
             _ => {
+                // Every other time the values are at the edges, where sums wrap around.
+                let edges = [2, 8, 1000, i64::MAX, i64::MAX, -1];
+                let edge = self.tries & 1 == 0;
                 for u in self.unknowns.clone() {
                     let value = match u {
                         Unknown::Flag(_) => i64::from(self.random(2) == 0),
+                        Unknown::Atom(_) if edge => edges.get(self.random(edges.len())).copied().unwrap_or(0),
                         Unknown::Atom(_) => {
                             let k = self.random(self.literals.len());
                             self.literals.get(k).copied().unwrap_or(0)
@@ -303,6 +349,8 @@ impl Search {
             let k = self.random(broken.len());
             let Some(&i) = broken.get(k) else { return false };
             let mut best: Option<(usize, u64, Unknown, i64)> = None;
+            // Sometimes any step, to leave a corner.
+            let any = self.random(8) == 0;
             for u in self.constraints.get(i).map(|c| c.unknowns.clone()).unwrap_or_default() {
                 let old = v.get(u);
                 for x in self.values(i, u, v) {
@@ -315,9 +363,7 @@ impl Search {
                     let broken = (0..self.constraints.len())
                         .filter(|&j| self.constraints.get(j).is_some_and(|c| c.unknowns.contains(&u)) && !self.satisfied(j, v))
                         .count();
-                    // Sometimes a worse step, to leave a corner.
-                    let noise = if self.random(8) == 0 { 0 } else { broken.saturating_mul(2) };
-                    let score = (noise, x.unsigned_abs(), u, x);
+                    let score = (if any { self.random(64) } else { broken }, x.unsigned_abs(), u, x);
                     if best.is_none_or(|b| score < b) {
                         best = Some(score);
                     }
@@ -351,19 +397,20 @@ impl Search {
         let Some(c) = self.constraints.get(i) else { return out };
         self.left = self.left.saturating_sub(c.nodes.saturating_mul(2));
         let old = v.get(u);
-        let gap = |v: &Values| Some(v.eval(&c.fact.lhs)?.wrapping_sub(v.eval(&c.fact.rhs)?));
-        let here = gap(v);
+        let sides = |v: &Values| (v.eval(&c.fact.lhs), v.eval(&c.fact.rhs));
+        let here = sides(v);
         if let Some(slot) = v.slot(u) {
             *slot = old.wrapping_add(1);
         }
-        let there = gap(v);
+        let there = sides(v);
         if let Some(slot) = v.slot(u) {
             *slot = old;
         }
-        if let (Some(a), Some(b)) = (here, there) {
-            let slope = b.wrapping_sub(a);
-            for want in [0i64, 1, -1] {
-                if let Some(q) = want.wrapping_sub(a).checked_div(slope) {
+        if let ((Some(a), Some(b)), (Some(c), Some(d))) = (here, there) {
+            // The difference of the sides, and where one of them is about to wrap around.
+            let gap = (a.wrapping_sub(b), c.wrapping_sub(d));
+            for ((from, to), want) in [(gap, 0i64), (gap, 1), (gap, -1), ((a, c), i64::MIN), ((b, d), i64::MIN)] {
+                if let Some(q) = want.wrapping_sub(from).checked_div(to.wrapping_sub(from)) {
                     let x = old.wrapping_add(q);
                     out.extend([x, x.wrapping_add(1), x.wrapping_sub(1)]);
                 }
@@ -394,19 +441,30 @@ impl Search {
     }
 }
 
+/// The literals of `e` that are not factors: bounds, and what is added to them.
+fn bounds(e: &Expr, literals: &mut Vec<i64>) {
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        match e {
+            Expr::Const(c) => literals.push(*c),
+            Expr::Add(a, b) | Expr::Sub(a, b) => todo.extend([&**b, &**a]),
+            Expr::If(c, a, b) => todo.extend([&**b, &**a, &c.rhs, &c.lhs]),
+            _ => {}
+        }
+    }
+}
+
 /// Bounds small enough that a product of two numbers within them does not wrap.
 const SMALL: i64 = 1_000_000_000;
 
 /// The first of some simple facts about the unknowns near `goal` with which `hyps` prove it.
-/// None when `goal` is as simple: then it is what is missing.
+/// Not those that are as simple as `goal`, when that is simple itself.
 fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     let simple = |e: &Expr| matches!(e, Expr::Const(_) | Expr::Atom(_) | Expr::Flag(_));
-    if simple(&goal.lhs) && simple(&goal.rhs) {
-        return Vec::new();
-    }
     let (mut unknowns, mut literals) = (Vec::new(), Vec::new());
     for e in [&goal.lhs, &goal.rhs] {
-        read(e, &mut unknowns, &mut literals);
+        read(e, &mut unknowns, &mut Vec::new());
+        bounds(e, &mut literals);
     }
     let goals = unknowns.clone();
     for f in hyps {
@@ -432,9 +490,29 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     let atoms: Vec<Expr> = seen.iter().filter_map(|u| if let Unknown::Atom(a) = u { Some(Expr::Atom(*a)) } else { None }).collect();
     let fact = |rel: Rel, lhs: &Expr, rhs: &Expr, holds: bool| Fact { rel, lhs: lhs.clone(), rhs: rhs.clone(), holds };
     let zero = Expr::Const(0);
-    let mut facts = Vec::new();
+    let small = |x: &Expr| fact(Rel::Le, x, &Expr::Const(SMALL), true);
+    let mut sums = Vec::new();
+    // A test of a sum that may wrap says less than one of a difference that does not.
+    for f in hyps.iter().filter(|f| f.rel != Rel::Eq) {
+        let less = |a: &Expr, b: &Expr| Expr::Sub(Box::new(a.clone()), Box::new(b.clone()));
+        let (sum, other, left) = match (&f.lhs, &f.rhs) {
+            (Expr::Add(a, b), c) => ((a, b), c, true),
+            (c, Expr::Add(a, b)) => ((a, b), c, false),
+            _ => continue,
+        };
+        if samples.iter().any(|v| v.wraps(f).is_some()) && simple(other) && simple(sum.0) && simple(sum.1) {
+            for (x, y) in [sum, (sum.1, sum.0)].into_iter().filter(|(x, _)| matches!(***x, Expr::Atom(_))) {
+                let d = less(other, y);
+                sums.push(if left { fact(f.rel, x, &d, f.holds) } else { fact(f.rel, &d, x, f.holds) });
+            }
+        }
+    }
+    let mut facts: Vec<Fact> = Vec::new();
     facts.extend(atoms.iter().map(|x| fact(Rel::Le, &zero, x, true)));
     let signs = facts.len();
+    if samples.iter().any(|v| v.wraps(goal).is_some()) {
+        facts.extend(atoms.iter().map(small));
+    }
     for rel in [Rel::Lt, Rel::Le] {
         for x in &atoms {
             facts.extend(atoms.iter().filter(|y| *y != x).map(|y| fact(rel, x, y, true)));
@@ -445,6 +523,7 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     facts.extend(atoms.iter().map(|x| fact(Rel::Lt, x, &Expr::Const(i64::MAX), true)));
     for x in &atoms {
         for c in &literals {
+            facts.push(fact(Rel::Le, x, &Expr::Const(*c), true));
             facts.push(fact(Rel::Lt, x, &Expr::Const(*c), true));
             facts.push(fact(Rel::Le, &Expr::Const(*c), x, true));
         }
@@ -454,10 +533,12 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
         Unknown::Atom(_) => None,
     }).flatten());
     let mut facts: Vec<Vec<Fact>> = facts.into_iter().map(|f| vec![f]).collect();
-    let small = |x: &Expr| fact(Rel::Le, x, &Expr::Const(SMALL), true);
     let factors = [&goal.lhs, &goal.rhs].into_iter().flat_map(products).filter(|(x, y)| simple(x) && simple(y));
     let pairs: Vec<Vec<Fact>> = factors.map(|(x, y)| vec![small(x), small(y)]).collect();
-    facts.splice(signs..signs, pairs);
+    facts.splice(signs..signs, sums.into_iter().map(|f| vec![f]).chain(pairs));
+    if simple(&goal.lhs) && simple(&goal.rhs) {
+        facts.retain(|f| f.iter().any(|f| !simple(&f.lhs) || !simple(&f.rhs)));
+    }
     let mut left = STEPS_FOR_FACTS;
     for new in facts {
         // Where the goal is false and the hypotheses hold, facts that help are false.
@@ -471,11 +552,17 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
         let (proved, steps) = prove_within(&with, goal, left.min(STEPS_PER_FACT));
         left = left.saturating_sub(steps);
         if proved {
-            // Not a contradiction, from which everything follows.
+            // Not a contradiction, from which everything follows, and not one that leaves only
+            // the case that two values are equal.
             let absurd = Fact { rel: Rel::Eq, lhs: Expr::Const(0), rhs: Expr::Const(1), holds: true };
-            let (contradicted, steps) = prove_within(&with, &absurd, left.min(STEPS_PER_FACT));
-            left = left.saturating_sub(steps);
-            if !contradicted {
+            let equal = |f: &Fact| Fact { rel: Rel::Eq, holds: true, ..f.clone() };
+            let narrow = std::iter::once(absurd).chain(new.iter().filter(|f| f.rel == Rel::Le).map(equal));
+            let mut proves = |f: Fact| {
+                let (proved, steps) = prove_within(&with, &f, left.min(STEPS_PER_FACT));
+                left = left.saturating_sub(steps);
+                proved
+            };
+            if !narrow.into_iter().any(&mut proves) {
                 return new;
             }
         }

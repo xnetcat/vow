@@ -57,6 +57,8 @@ pub const NO_DEFAULT: &str = "E0113";
 pub const PATTERN_ANNOTATION: &str = "E0114";
 /// Patterns whose translation would be too large.
 pub const TOO_MANY_CASES: &str = "E0115";
+/// A byte literal `'..'` that is not one byte.
+pub const NOT_ONE_BYTE: &str = "E0116";
 
 /// A name that is neither a local binder nor a global declared earlier.
 pub const UNKNOWN_NAME: &str = "E1001";

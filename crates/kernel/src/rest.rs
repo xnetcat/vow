@@ -5,11 +5,15 @@
 //!
 //! A field that such an arm would lose must not be linear. (When the match only borrows its
 //! value, nothing is lost.)
+//!
+//! In the same way an arm gets the fields that it leaves out at the end, which must be facts.
 
 use std::borrow::Cow;
 
-use vow_core::{Arm, DataDecl, Diag, Mult, Name};
+use vow_core::builtins::{BOOL, I64};
+use vow_core::{Arm, DataDecl, Diag, Mult, Name, Param, Term};
 
+use crate::auto::is_global;
 use crate::check::{Checker, Ctx, R};
 use crate::codes::*;
 use crate::term_util::{map_free, tree_size};
@@ -23,9 +27,16 @@ const REST_IF_ANY: &str = "%_";
 /// Nodes that the arms `_` of one declaration may add to it.
 const MAX_COPIED: u64 = 200_000;
 
+/// Whether a field is an equation of numbers or truth values, of which a value has no more
+/// to say than that it holds: `auto` knows it without a name.
+pub(crate) fn is_fact(f: &Param) -> bool {
+    f.mult == Mult::Ghost && matches!(&*f.ty, Term::Eq { ty, .. } if is_global(ty, BOOL) || is_global(ty, I64))
+}
+
 impl Checker<'_> {
-    /// `arms` of a match on a `data` applied to `args`, with the arms `_` replaced. `proof` is
-    /// whether an arm also binds the equation of the match.
+    /// `arms` of a match on a `data` applied to `args`, with the arms `_` replaced, and with
+    /// all fields where an arm leaves out the last ones, which are facts. `proof` is whether
+    /// an arm also binds the equation of the match.
     pub(crate) fn all_arms<'a>(
         &mut self,
         ctx: &mut Ctx,
@@ -35,7 +46,19 @@ impl Checker<'_> {
         borrowed: bool,
     ) -> R<Cow<'a, [Arm]>> {
         let is_rest = |a: &Arm| matches!(&*a.ctor, REST | REST_IF_ANY);
-        let Some(rest) = arms.iter().find(|a| is_rest(a)) else { return Ok(Cow::Borrowed(arms)) };
+        let mut arms = Cow::Borrowed(arms);
+        for i in 0..arms.len() {
+            let a = &arms[i];
+            let left_out = data.ctors.iter().find(|c| c.name == a.ctor).and_then(|c| c.fields.get(a.binders.len()..)).unwrap_or(&[]);
+            if !left_out.is_empty() && left_out.iter().all(is_fact) {
+                let n = u32::try_from(left_out.len()).unwrap_or(u32::MAX);
+                let mut a = a.clone();
+                a.binders.extend(left_out.iter().map(|_| Name::from("_")));
+                a.body = map_free(&a.body, u32::from(proof), &|v| v.saturating_add(n));
+                arms.to_mut()[i] = a;
+            }
+        }
+        let Some(rest) = arms.iter().find(|a| is_rest(a)) else { return Ok(arms) };
         let missing: Vec<usize> =
             (0..data.ctors.len()).filter(|&i| !arms.iter().any(|a| a.ctor == data.ctors[i].name)).collect();
         if missing.is_empty() && &*rest.ctor == REST {

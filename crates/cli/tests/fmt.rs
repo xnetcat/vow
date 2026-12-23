@@ -207,10 +207,43 @@ fn blocks_without_a_final_expression() {
     let out = vow(&["fmt", s(&main)]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     let text = "fn a() -> Unit {}\nfn b(n: i64) -> Unit {\n  if n < 0 {\n    a();\n  } else { // kept\n  }\n}\nproc main() -> i64 {\n  \
-        match 1 {\n    1 => {\n      b(2);\n    },\n    _ => {},\n  };\n  {\n    let u = Unit.unit;\n  };\n  let v = {};\n  a();\n  0\n}\n";
+        match 1 {\n    1 => {\n      b(2);\n    },\n    _ => {},\n  }\n  {\n    let u = Unit.unit;\n  }\n  let v = {};\n  a();\n  0\n}\n";
     assert_eq!(read(&main), text);
     assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
     assert_eq!(vow(&["run", s(&main)]).status, Some(0));
+}
+
+/// A statement that is an `if`, `match`, `loop` or block has no `;` unless what follows
+/// would be read as a part of it, and an `else` that does nothing is dropped.
+#[test]
+fn statements_that_are_blocks() {
+    let dir = TempDir::new("fmt-block");
+    let main = dir.path("main.vow");
+    let head = "fn f(n: i64) -> Unit {}\nproc main() -> i64 {\n  let n = 3;\n";
+    for (from, to) in [
+        ("if n < 1 { f(n); } else { Unit.unit }; f(n);", "if n < 1 {\n    f(n);\n  }\n  f(n);"),
+        ("if n < 1 { f(1) } else if n < 2 { f(2) } else {} f(n);", "if n < 1 { f(1) } else if n < 2 { f(2) }\n  f(n);"),
+        ("if n < 1 { 1 } else { 2 }; -n;", "if n < 1 { 1 } else { 2 };\n  -n;"),
+        ("if n < 1 { 1 } else { 2 }; (n);", "if n < 1 { 1 } else { 2 };\n  (n);"),
+        ("if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 }; f(n);", "if n < 1 { 1 } else { 2 } + if n < 1 { 1 } else { 2 };\n  f(n);"),
+        ("{ f(n) }; { f(n) } { f(n) }", "{ f(n) }\n  { f(n) }\n  { f(n) }"),
+        ("match n { 1 => f(1), _ => {} }; if match n < 1 { true => false, false => true } { f(n) } if { n < 1 } && { true } { f(n) }; let x = { n };",
+         "match n {\n    1 => f(1),\n    _ => {},\n  }\n  if match n < 1 {\n    true => false,\n    false => true,\n  } { f(n) }\n  if { n < 1 } && { true } { f(n) }\n  let x = { n };"),
+        ("match n { 1 => { f(1); } 2 => match n { _ => {} } _ => { n } + n };",
+         "match n {\n    1 => {\n      f(1);\n    },\n    2 => match n { _ => {} },\n    _ => { n } + n,\n  }"),
+        ("loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } }; // why\n f(n);",
+         "loop (i: i64 = 0) -> Unit { if i < n { continue(i + 1) } else { break({}) } } // why\n  f(n);"),
+        ("loop (i: i64 = 0, ghost a: Eq(Bool, i < (i + 1), true) = auto, ghost b: Eq(i64, n, n) = auto) -> Unit { break({}) } let p: Eq(i64, n, n) = auto;",
+         "loop (i: i64 = 0, ghost a: Eq(Bool, i < (i + 1), true), ghost b: Eq(i64, n, n)) -> Unit {\n    break({})\n  }\n  let p: Eq(i64, n, n) = auto;"),
+        ("f('a' - '\\n');", "f('a' - '\\n');"),
+        ("match n { _ => f } (1);", "match n { _ => f } (1);"),
+    ] {
+        std::fs::write(&main, format!("{head}  {from} 0\n}}\n")).expect("write");
+        let out = vow(&["fmt", s(&main)]);
+        assert_eq!(out.status, Some(0), "{from}\n{}", out.stderr);
+        assert_eq!(read(&main), format!("{head}  {to}\n  0\n}}\n"), "{from}");
+        assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    }
 }
 
 #[test]

@@ -10,7 +10,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::laws::{extended, under_laws, Law, Param, GOAL_FALSE};
+use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
@@ -81,6 +81,7 @@ pub(crate) struct LoopFrame {
     /// variables before it.
     tys: Vec<TermRef>,
     mults: Vec<Mult>,
+    names: Vec<Name>,
     /// The type of the loop.
     ret: V,
 }
@@ -150,8 +151,8 @@ pub(crate) struct Checker<'g> {
     pub rec: Option<Rc<RecInfo>>,
     /// The parameter whose argument is being checked, when that is an `auto`.
     pub(crate) argument: Option<Param>,
-    /// Checking a law for an `auto`, which uses no laws itself (laws.rs).
-    pub(crate) in_laws: bool,
+    /// How many laws are being checked, one in the other.
+    pub(crate) in_laws: u8,
     /// Nodes that arms `_` have added to the declaration.
     pub(crate) copied: u64,
 }
@@ -190,7 +191,7 @@ impl<'g> Checker<'g> {
             proc_uses: 0,
             rec: None,
             argument: None,
-            in_laws: false,
+            in_laws: 0,
             copied: 0,
         }
     }
@@ -638,7 +639,7 @@ impl<'g> Checker<'g> {
                         self.note_missing(t);
                     }
                     if is_no_value(t) {
-                        self.note_last("a block that ends with `;` has the value `Unit.unit`; its last expression is its value when no `;` follows it".into());
+                        self.note_last("a block that ends with `;`, and an `else` that is left out, have the value `Unit.unit`; the last expression of a block is its value when no `;` follows it".into());
                     }
                     r
                 }
@@ -752,7 +753,7 @@ impl<'g> Checker<'g> {
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
                     if let Term::Auto { .. } = &**arg {
-                        self.argument = Some(Param { function: mk(head.clone()), name: pname.clone(), position: i + 1 });
+                        self.argument = Some(Param { of: Of::Call(mk(head.clone())), name: pname.clone(), position: i + 1 });
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
@@ -1199,6 +1200,9 @@ impl<'g> Checker<'g> {
             let m = self.binder_mult(v.mult, sort, false, v.span)?;
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
+            if let Term::Auto { .. } = &*v.init {
+                self.argument = Some(Param { of: Of::Start, name: v.name.clone(), position: out.len() + 1 });
+            }
             let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
@@ -1211,7 +1215,7 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
-        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, ret: rv.clone() };
+        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names: vars.iter().map(|v| v.name.clone()).collect(), ret: rv.clone() };
         self.loops.push(Rc::new(frame));
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();
@@ -1240,6 +1244,9 @@ impl<'g> Checker<'g> {
                 for ((a, te), m) in args.iter().zip(&frame.tys).zip(&frame.mults) {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
+                    if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
+                        self.argument = Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1 });
+                    }
                     let ae = self.check(ctx, a, &g, amode, Pos::Other);
                     if ae.is_err() {
                         self.show_false_fact(ctx, a, &g, &env, te);
@@ -1327,7 +1334,7 @@ impl<'g> Checker<'g> {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
-            return self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, argument.map(|a| a.position));
+            return self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument);
         };
         let mut atoms = Atoms::default();
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
@@ -1343,7 +1350,7 @@ impl<'g> Checker<'g> {
         // Two sides that are equal by definition can have different normal forms.
         match self.by_refl(ctx, goal, span) {
             Some(e) => e,
-            None => self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, argument.map(|a| a.position)),
+            None => self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument),
         }
     }
 
@@ -1409,6 +1416,6 @@ impl<'g> Checker<'g> {
         let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)].into_iter().fold(d, |d, (a, op, b)| {
             d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b)))
         });
-        self.unproved(&known, d, failed, None)
+        self.unproved(&known, d, failed, &None)
     }
 }

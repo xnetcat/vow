@@ -38,7 +38,6 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { for i in a { 1 } a }", "the only loop is `loop"),
         ("fn f(a: i64) -> i64 { return a; }", "there is no `return`"),
         ("fn f(a: i64) -> i64 { if a < 0 { return 0; } a }", "there is no `return`"),
-        ("proc f(a: i64) -> i64 { if a < 0 { io.print_i64(1) } 0 }", "`else {}`"),
         ("fn f(a: i64) -> i64 { if a < 0 { 1 } elif a < 3 { 2 } else { 3 } }", "`else if`"),
         ("fn f(a: Bool) -> i64 { match a { true -> 1, false -> 2 } }", "`pattern => value`"),
         ("fn f(a: i64) -> i64 { match a { x if x < 3 => 1, _ => 2 } }", "a pattern has no condition"),
@@ -52,7 +51,7 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { a >> 2 }", "`i64.shr_s(a, n)`"),
         ("fn f(a: i64) -> i64 { a / 2 }", "`i64.div(a, b)`"),
         ("fn f(a: i64) -> i64 { a % 2 }", "`i64.rem(a, b)`"),
-        ("fn f(a: i64) -> Bool { a == 'a' }", "a byte is a number"),
+        ("fn f() -> Str { 'abc' }", "a string stands in double quotes"),
         ("fn f(ref a: Array(i64, 3)) -> i64 { a[0] }", "`Array.get(T, n, a, i)`"),
         ("fn f(ref a: Str) -> Bool { a == \"x\" }", "`Str.eq(a, b)`"),
         ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
@@ -71,7 +70,7 @@ fn constructs_of_other_languages() {
         fn bits(a: i64, n: i64) -> i64 { i64.shl(a, n) + i64.shr_s(a, n) + i64.shr_u(a, n) + i64.xor(a, -1) }\n\
         fn some(x: i64) -> option.Option(i64) { if x < 0 { option.Option.none(i64) } else { option.Option.some(i64, x) } }\n\
         proc count(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } } }\n\
-        proc main() -> i64 { let f = fn(x: i64) => x + 1; if f(1) == 2 { io.print_str(\"two\\n\") } else {}; count(first(i64, 5)) }\n";
+        proc main() -> i64 { let f = fn(x: i64) => x + 1; if f(1) == 2 { io.print_str(\"two\\n\"); } count(first(i64, 5)) }\n";
     std::fs::write(&file, src).expect("write");
     let out = vow(&["run", s(&file)]);
     assert_eq!((out.status, out.stdout.ends_with("two\n")), (Some(5), true), "{}{}", out.stdout, out.stderr);
@@ -117,4 +116,14 @@ fn arguments_of_a_call() {
         let e = refused(&format!("{HALF}{src}"));
         assert!(e.contains(says), "{src}\nexpected {says}, got\n{e}");
     }
+}
+
+#[test]
+fn the_way_in() {
+    for arg in ["--help", "-h", "help"] {
+        let out = vow(&[arg]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stdout.starts_with("usage:\n  vow check FILE"), "{}", out.stdout);
+    }
+    assert_eq!(vow(&["halp"]).status, Some(2));
 }

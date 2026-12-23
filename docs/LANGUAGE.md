@@ -369,6 +369,7 @@ code is missing here):
 | `E0113` | A match on numbers or strings without a last arm `_` |
 | `E0114` | `as`, `with` or `returns` on a match with nested patterns, numbers or strings |
 | `E0115` | Patterns whose translation would be too large |
+| `E0116` | A byte literal `'..'` that is not one byte |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
 | `E1003` | A declaration name that is already declared |

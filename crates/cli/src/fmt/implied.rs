@@ -1,8 +1,7 @@
 //! The rule of `vow fmt` for what the text could leave out (docs/v2/surface.md): a final
-//! argument `auto` of a call and a final `Unit.unit` of a block are dropped. Which `auto`s
-//! these are depends on the declarations the file uses, so
-//! this looks at the imports and the standard library. A file whose names do not resolve
-//! keeps all of them.
+//! argument `auto` of a call, a final `Unit.unit` of a block and an `else {}` are dropped.
+//! Which `auto`s these are depends on the declarations the file uses, so this looks at the
+//! imports and the standard library. A file whose names do not resolve keeps all of them.
 
 use std::collections::HashSet;
 
@@ -12,8 +11,7 @@ use vow_syntax::{parse_file, parse_file_noting, Globals, ParseOptions};
 use super::FormatError;
 use crate::{load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
-/// `src`, the text of the file `path`, without the final `auto`s and `Unit.unit`s that it could
-/// leave out. One with a comment inside stays.
+/// `src`, the text of the file `path`, without what it could leave out. One with a comment inside stays.
 pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
     let Some((before, mut written)) = resolve(path, src) else { return Ok(src.to_string()) };
     written.sort_by_key(|s| s.start);
@@ -21,14 +19,15 @@ pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
     let mut from = 0;
     for s in written {
         let (start, end) = (s.start as usize, s.end as usize);
-        if !src[start..end].contains("//") {
+        // One inside the last one that was dropped has gone with it.
+        if start >= from && !src[start..end].contains("//") {
             out.push_str(&src[from..start]);
             from = end;
         }
     }
     out.push_str(&src[from..]);
     if out != src && resolve(path, &out).map(|(after, _)| after) != Some(before) {
-        return Err(FormatError::Unfaithful("leaving out `auto` or `Unit.unit` changes the program".into()));
+        return Err(FormatError::Unfaithful("leaving out `auto`, `Unit.unit` or `else {}` changes the program".into()));
     }
     Ok(out)
 }
