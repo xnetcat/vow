@@ -129,8 +129,9 @@ slowest was 80% above its fastest, against 5 to 36% in the other programs); Vow 
 both about 1.2 there. Rust is ahead in `path` (0.89 against 1.04). In `queens` Bun
 (0.88) and Deno (0.97) are ahead of Vow, C and Rust.
 
-**Wasm.** The Wasm backend does not use the new optimiser, and runs under Node including
-Node's start. It is slower than the JavaScript port under Node in seven of the ten programs.
+**Wasm.** In this run the Wasm backend did not use the new optimiser yet (see "WebAssembly"
+below). It ran under Node, including Node's start, and was slower than the JavaScript port under
+Node in seven of the ten programs.
 
 **What is not equal.**
 
@@ -187,6 +188,42 @@ data race) cannot be written, since there are no threads. Three are not caught:
 - endless recursion that the optimiser turns into a loop (recursion that is only too deep
   stops with `stack overflow`);
 - an endless loop in a `proc`. A `fn` must be total, so there it is an error.
+
+## WebAssembly, 23 December 2026
+
+`--target wasm` now has an optimiser of its own on top of the one for x86-64
+([`docs/v2/wasm.md`](../docs/v2/wasm.md)). The minimum of 7 runs (`results/wasm.json`) at a load of
+30 to 45. The first column is what the Vow module needs under Node, in millions of cycles; the
+others are that of clang's module under Node, and of the JavaScript ports, as multiples of it, so
+**above 1 Vow is faster**. "Own" is without what the same engine needs for an empty program, which
+is 107 million cycles for a module and 69 for a script under Node.
+
+| App | Vow | clang | clang, own | Node | Node, own | Bun | Deno | Vow, KB | clang, KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 598 | 1.68 | 1.83 | 1.14 | 1.25 | 0.98 | 1.01 | 3.3 | 2.3 |
+| matmul | 2443 | 1.09 | 1.09 | 1.39 | 1.43 | 1.02 | 0.93 | 4.0 | 3.1 |
+| json | 1109 | 1.02 | 1.02 | 2.10 | 2.26 | 2.01 | 1.96 | 15.7 | 10.5 |
+| wordcount | 608 | 1.21 | 1.26 | 1.77 | 2.01 | 1.57 | 1.50 | 6.4 | 4.3 |
+| vm | 1076 | 1.55 | 1.61 | 2.05 | 2.21 | 1.06 | 1.40 | 4.6 | 2.1 |
+| trees | 987 | 1.29 | 1.33 | 1.31 | 1.39 | 1.29 | 1.16 | 6.1 | 3.5 |
+| queens | 1248 | 0.95 | 0.95 | 1.19 | 1.24 | 0.73 | 0.77 | 3.9 | 2.1 |
+| life | 753 | 2.09 | 2.27 | 2.16 | 2.41 | 1.61 | 1.93 | 3.9 | 3.2 |
+| editdist | 890 | 1.67 | 1.76 | 2.60 | 2.87 | 0.97 | 1.43 | 5.7 | 3.1 |
+| path | 1035 | 1.07 | 1.08 | 1.05 | 1.10 | 1.06 | 1.00 | 5.6 | 3.5 |
+| nbody | 1544 | 2.19 | 2.28 | 1.24 | 1.29 | 1.56 | 1.23 | 10.7 | 3.7 |
+| mandelbrot | 820 | 1.40 | 1.46 | 1.01 | 1.07 | 0.91 | 0.99 | 0.5 | 2.0 |
+| wc | 1180 | 1.80 | 1.87 | 1.08 | 1.12 | 0.89 | 1.31 | 9.9 | 2.3 |
+| maps | 3036 | 0.76 | 0.76 | 2.35 | 2.41 | 1.22 | 2.17 | 8.2 | 4.1 |
+| sorting | 1109 | 0.92 | 0.91 | 2.48 | 2.68 | 3.23 | 2.19 | 6.7 | 3.4 |
+
+Vow's modules are ahead of the JavaScript ports under Node in all 15 programs, and of clang's in 12.
+`maps` and `sorting` measure the library, whose algorithms do more than the C ones here, as they do on
+x86-64. Bun and Deno run the script of `queens` faster than Node does any of the modules, Deno is
+ahead in `matmul`, and Bun, which starts in 8 million cycles, is slightly ahead in `sieve`, `editdist`,
+`mandelbrot` and `wc` with the start included. `mandelbrot` and `path` are level with Node.
+
+The modules are 1.2 to 4.3 times the size of clang's, except for `mandelbrot`. Together they are a
+third smaller than what the compiler made before it had this optimiser.
 
 ## Machine
 
