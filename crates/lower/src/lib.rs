@@ -133,14 +133,29 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
 /// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, target == Target::Wasm, None))
+    on_big_stack(|| lower_here(env, target == Target::Wasm, Start::Main))
+}
+
+/// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
+/// `export`. The program's own `main`, if it has one, is not part of it: nothing would call
+/// it, and in a program for both sides it is the server.
+pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, true, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
 /// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
 /// program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, false, Some(TestEntry { name, pass, fail })))
+    on_big_stack(|| lower_here(env, false, Start::Test(TestEntry { name, pass, fail })))
+}
+
+/// Where a program starts.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    Main,
+    Test(TestEntry<'a>),
+    Page,
 }
 
 #[derive(Clone, Copy)]
@@ -166,11 +181,12 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(env: &Env, with_exports: bool, test: Option<TestEntry>) -> Result<Program, Vec<Diag>> {
+fn lower_here(env: &Env, with_exports: bool, start: Start) -> Result<Program, Vec<Diag>> {
     let mut l = Lowerer::new(env);
-    let entry = match test {
-        Some(t) => l.test_main(t),
-        None => l.main(),
+    let entry = match start {
+        Start::Main => l.main(),
+        Start::Test(t) => l.test_main(t),
+        Start::Page => Ok(l.define_main(Expr::Int(0))),
     };
     let main = match entry {
         Ok(m) => m,
@@ -721,15 +737,18 @@ impl<'e> Lowerer<'e> {
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
         let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
-        let id = self.fns.reserve();
-        let body = Expr::If {
+        Ok(self.define_main(Expr::If {
             cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
             then: Box::new(Expr::Int(t.pass)),
             els: Box::new(Expr::Int(t.fail)),
             result: Ty::I64,
-        };
+        }))
+    }
+
+    fn define_main(&mut self, body: Expr) -> FuncId {
+        let id = self.fns.reserve();
         self.fns.define(id, Func { name: "main".into(), params: 0, locals: Vec::new(), ret: Ty::I64, body });
-        Ok(id)
+        id
     }
 
     // ----- Host interface (9.11) -----

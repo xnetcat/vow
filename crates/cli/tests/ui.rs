@@ -158,6 +158,17 @@ fn a_page_needs_its_three_exports() {
     check(format!("{head}{start}{}{stop}", step.replace("p: S", "ref p: S").replace("Str.drop(event); p", "Str.drop(event); S.s(p.n)")), unfit);
     check(format!("{head}{}{step}{stop}", start.replace("url: Str", "url: i64").replace("Str.drop(url); ", "")), unfit);
     check(format!("{head}{}{step}{stop}", start.replace("-> S", "-> i64").replace("S.s(0)", "0")), unfit);
+    // `main` is for elsewhere, such as the server in the same file: a page needs none, and has nothing of it.
+    let head = head.replace("proc main() -> i64 { 0 }\n", "");
+    check(format!("{head}{start}{step}{stop}"), None);
+    let size = |dir: &Path| {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+        files.filter(|f| f.path().extension().is_some_and(|e| e == "wasm")).map(|f| f.metadata().unwrap().len()).sum::<u64>()
+    };
+    let alone = size(&dir.join("out"));
+    let main = "extern proc only(n: i64) -> Unit = \"server\" \"only\";\nproc main() -> i64 { only(1); io.print_i64(2); 0 }\n";
+    check(format!("import \"std/io.vow\";\n{head}{start}{step}{stop}{main}"), None);
+    assert_eq!(size(&dir.join("out")), alone);
     let res = vow(&["build", file.to_str().unwrap(), "--target", "wasm", "--title", "x"]);
     assert!(res.status == Some(2) && res.stderr.contains("--title is an option of --target web"), "{}", res.stderr);
     let _ = std::fs::remove_dir_all(&dir);
@@ -174,5 +185,22 @@ fn the_example_application_works_on_both_sides() {
     let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("webapp", &[&server, &site], 600);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The complete application in docs/v2/web.md: one file, built for the server and as a page.
+#[test]
+fn the_application_in_the_guide_works() {
+    let text = std::fs::read_to_string(root().join("docs/v2/web.md")).unwrap();
+    let mut samples = text.split("```vow\n").skip(1).map(|b| b.split("```").next().unwrap());
+    let source = samples.find(|s| s.contains("page.start") && s.contains("net.listen(")).expect("the complete application");
+    let dir = work_dir("guide-build");
+    let (file, site, server) = (dir.join("book.vow"), dir.join("site"), dir.join("server"));
+    std::fs::write(&file, source).unwrap();
+    let res = build_site(&file, &site, &["--base", "/", "--title", "Guest book"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let res = vow(&["build", file.to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script("guide", &[&server, &site], 200);
     let _ = std::fs::remove_dir_all(&dir);
 }

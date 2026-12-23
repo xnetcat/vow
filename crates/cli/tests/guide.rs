@@ -275,3 +275,56 @@ fn the_samples_of_the_package_and_tool_text_pass() {
         assert_eq!(out.status, Some(0), "sample at line {line} is not formatted:\n{body}");
     }
 }
+
+fn web_text() -> String {
+    std::fs::read_to_string(root().join("docs/v2/web.md")).expect("web.md")
+}
+
+/// The samples of docs/v2/web.md. Each one that is a page is also built as `vow build --target web` does it.
+#[test]
+fn every_sample_on_the_web_checks() {
+    let text = web_text();
+    let (good, bad) = check_samples("guide-web", &text);
+    assert!(good >= 8 && bad >= 1, "{good} samples, {bad} failing samples");
+    let dir = TempDir::new("guide-web-pages");
+    let pages: Vec<_> = blocks(&text).into_iter().filter(|(info, body, _)| info == "vow" && body.contains("page.start")).collect();
+    assert!(pages.len() >= 2);
+    for (n, (_, body, line)) in pages.into_iter().enumerate() {
+        let file = dir.path(&format!("page{n}.vow"));
+        std::fs::write(&file, &body).expect("write");
+        let out = vow(&["build", s(&file), "--target", "web", "-o", s(&dir.path(&format!("page{n}")))]);
+        assert_eq!(out.status, Some(0), "sample at line {line} is no page:\n{}", out.stderr);
+    }
+}
+
+/// Every `html.name`, `ui.name`, `json.name` and `site.name` that docs/v2/web.md gives in code font is declared, and
+/// every effect and every function that makes an element or adds to it is in it.
+#[test]
+fn the_text_on_the_web_names_what_is_there() {
+    let modules = ["html", "ui", "json", "site"];
+    // The header of each declaration, from its keyword to its body. (`declarations` does not know about braces in strings.)
+    let heads = |m: &str| -> Vec<String> {
+        let source = std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+        let starts = source.match_indices('\n').map(|(i, _)| &source[i + 1..]);
+        let starts = starts.filter(|s| ["fn ", "proc ", "type "].iter().any(|k| s.starts_with(k)));
+        starts.map(|s| s[..s.find('{').unwrap_or(s.len())].split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(")).collect()
+    };
+    let name = |head: &String| head.split(' ').nth(1).unwrap_or("").split('(').next().unwrap_or("").to_string();
+    let names: std::collections::BTreeSet<String> = modules.iter().flat_map(|m| heads(m)).map(|h| name(&h)).collect();
+    let text = web_text();
+    let prose: String = text.split("```").step_by(2).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        if modules.iter().any(|m| name.strip_prefix(m).is_some_and(|n| n.starts_with('.') && n != ".vow")) {
+            assert!(names.contains(name), "docs/v2/web.md names `{name}`, which is not declared");
+            seen.insert(name.to_string());
+        }
+    }
+    let effects = heads("ui").into_iter().filter(|h| h.contains("s: ui.Step(S, M), ") && !h.contains("kind: i64"));
+    let elements = heads("html").into_iter().filter(|h| h.ends_with("-> html.Node(M)") && h.contains("(ghost M: Type, e: html.Node(M), "));
+    let inner = ["html.cut_attr", "html.put_attr", "html.set_attr", "html.refuse", "html.set_flag", "html.first_class", "html.more_class", "html.handler", "html.add_text"];
+    let missing: Vec<String> = effects.chain(elements).map(|h| name(&h)).filter(|n| !seen.contains(n) && !inner.contains(&n.as_str())).collect();
+    assert!(missing.is_empty(), "docs/v2/web.md does not name {missing:?}");
+    assert!(seen.len() >= 50, "{seen:?}");
+}

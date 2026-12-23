@@ -104,7 +104,7 @@ pub fn bundle(checked: &Checked, options: &vow_backend::Options, site: &Site) ->
         return Err(checked.diags.clone());
     }
     let interface = vow_lower::interface(checked.checker.env());
-    let program = vow_lower::lower_for(checked.checker.env(), vow_backend::Target::Wasm)?;
+    let program = vow_lower::lower_page(checked.checker.env())?;
     let mut problems: Vec<Diag> = page_problem(&interface).into_iter().collect();
     if site.script.is_none() {
         problems.extend(program.imports.iter().filter(|i| i.module != UI).map(|i| no_script(checked, &i.module, &i.name)));

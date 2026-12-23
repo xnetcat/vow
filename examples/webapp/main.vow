@@ -231,20 +231,11 @@ proc is_ours(ref q: http.Request, port: i64) -> Bool {
   let name = "host";
   let to = http.get(q.headers, name, "");
   Str.drop(name);
-  let name = "origin";
-  let none = "none";
-  let from = http.get(q.headers, name, Str.clone(none));
-  Str.drop(name);
-  let origin = html.push_all("http://", Str.clone(to));
   let known = if Str.eq(to, host) { true } else { Str.eq(to, local) };
-  let same = if Str.eq(from, none) { true } else { Str.eq(from, origin) };
   Str.drop(host);
   Str.drop(local);
   Str.drop(to);
-  Str.drop(from);
-  Str.drop(origin);
-  Str.drop(none);
-  if known { same } else { false }
+  if known { site.is_own(q) } else { false }
 }
 
 proc answer(s: Server, ref q: http.Request) -> Answer {
