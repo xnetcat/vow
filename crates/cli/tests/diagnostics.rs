@@ -133,7 +133,8 @@ fn refl_for_an_unknown_comparison_says_what_to_use_instead() {
         d[3],
         "hint: `refl` proves only what computes, and `i < n` depends on a value not known here; use a hypothesis from `if i < n with h { .. } else { .. }` (`h` in the first branch), a ghost parameter or a loop invariant, or write `auto` to prove it from the facts in scope"
     );
-    assert!(d[7].contains("`b == 0`") && d[7].contains("(`h` in the `else` branch)"), "{d:#?}");
+    assert!(d[4].starts_with("argument 6 is for the parameter `ghost hi: Eq(Bool, i < n, true)` of `Array.get("), "{d:#?}");
+    assert!(d[8].contains("`b == 0`") && d[8].contains("(`h` in the `else` branch)"), "{d:#?}");
 }
 
 #[test]

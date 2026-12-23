@@ -279,7 +279,7 @@ impl Formatter<'_> {
                     let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::Loop | Tok::Continue));
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
-                    out.push(self.bracket(node, call && !binders && !lambda, header));
+                    out.push(self.bracket(node, call && !binders && !lambda));
                 }
             }
             i += 1;
@@ -337,7 +337,7 @@ impl Formatter<'_> {
         let mut out = Vec::new();
         self.token(nodes[start].first(), &mut out);
         out.push(text(" "));
-        out.push(self.bracket(vars, true, header));
+        out.push(self.bracket(vars, true));
         out.push(text(" "));
         out.push(self.line(&nodes[start + 2..body], header));
         out.push(text(" "));
@@ -345,7 +345,7 @@ impl Formatter<'_> {
         Some((group(Doc::Concat(out)), body + 1))
     }
 
-    fn bracket(&self, node: &Node, list: bool, header: bool) -> Doc {
+    fn bracket(&self, node: &Node, list: bool) -> Doc {
         let Node::Group { open, close, inside } = node else { return Doc::Concat(Vec::new()) };
         if *self.s.tok(*open) == Tok::LBrace {
             return group(self.braces(node));
@@ -362,7 +362,8 @@ impl Formatter<'_> {
             } else {
                 list.then_some(Doc::IfBroken(","))
             };
-            self.item(part, *comma, comma_doc, false, header, &mut item);
+            // Also in the head of a `type`, the `:` of a parameter has no space before it.
+            self.item(part, *comma, comma_doc, false, false, &mut item);
             items.push(Doc::Concat(item));
         }
         let mut body = vec![Doc::Soft, Doc::Fill { items, indent: false }];

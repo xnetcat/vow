@@ -12,7 +12,9 @@
 //! proof that the divisor is non-zero, which is not part of the term: the operation's
 //! value is determined by the two numbers), and a `match` on a `Bool`, which has the value
 //! of the arm for what the scrutinee is; every other term is an atom, and two atoms are one
-//! when their normal forms are syntactically identical (up to binder names).
+//! when their normal forms are syntactically identical (up to binder names), except for the
+//! arguments for parameters of type `Eq(Bool, a, b)`. Such a type has at most one value, so
+//! what a function gives does not depend on which proof it is given.
 //!
 //! The arms of a `match .. with h` are read as terms outside of the match, which they are
 //! when `h` occurs in none of their atoms. When it does, the match itself is the atom.
@@ -124,7 +126,7 @@ impl Atoms {
             Sort::Truth => (&mut self.truths, Expr::Flag),
         };
         for (i, s) in seen.iter().enumerate() {
-            if m.syn_eq(s, &t)? {
+            if m.equal_but_proofs(s, &t)? {
                 return Ok(Some(unknown(u32::try_from(i).unwrap_or(u32::MAX))));
             }
         }

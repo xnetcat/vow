@@ -842,7 +842,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The operators of LANGUAGE.md 3.1 and docs/v2/surface.md 1, from the loosest: `||`,
-    /// `&&`, one comparison, `+` and `-`, `*`. All but the comparisons associate to the left.
+    /// `&&`, one comparison, `+` and `-`, `*`. Sums and products associate to the left, `&&` and
+    /// `||` to the right.
     fn binary(&mut self) -> P<Expr> {
         self.logic(false)
     }
@@ -1193,7 +1194,17 @@ impl<'a> Parser<'a> {
     /// `let C(..) = value;` or `let C(..) = value else { .. };`.
     fn let_pattern(&mut self) -> P<LetPattern> {
         let start = self.expect(Tok::Let, "`let`")?;
-        let pattern = self.pattern(true)?;
+        // `let none() = ..`: without the parentheses it would name a variable.
+        let pattern = match self.cur() {
+            Tok::Ident(n) if matches!((self.peek(1), self.peek(2)), (Tok::LParen, Tok::RParen)) => {
+                let name = Ident { name: n.clone(), span: self.span() };
+                for _ in 0..3 {
+                    self.bump();
+                }
+                Pattern::Ctor { name, args: Vec::new() }
+            }
+            _ => self.pattern(true)?,
+        };
         self.expect(Tok::Assign, "`=`")?;
         let value = self.expr()?;
         let others = if self.eat(Tok::Else) { self.arms("`{` after `else`")? } else { Vec::new() };
@@ -1326,7 +1337,7 @@ impl<'a> Parser<'a> {
                     if outer || !self.at(&Tok::RParen) {
                         loop {
                             args.push(self.pattern(false)?);
-                            if !self.eat(Tok::Comma) {
+                            if !self.eat(Tok::Comma) || self.at(&Tok::RParen) {
                                 break;
                             }
                         }

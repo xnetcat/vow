@@ -126,6 +126,7 @@ fn the_layout() {
         ("fn f(a:i64)->i64{ - a}", "fn f(a: i64) -> i64 { -a }\n"),
         ("fn f(a:i64)->i64{-(a+a)-(- 5)}", "fn f(a: i64) -> i64 { -(a + a) - (-5) }\n"),
         ("type L:Own{nil,cons(head:i64,tail:L),}", "type L : Own { nil, cons(head: i64, tail: L) }\n"),
+        ("type R(n:i64,T:Type):Own{mk(x:T)}", "type R(n: i64, T: Type) : Own { mk(x: T) }\n"),
         ("fn f(b:Bool)->i64{match b{true=>1,false=>0}}", "fn f(b: Bool) -> i64 {\n  match b {\n    true => 1,\n    false => 0,\n  }\n}\n"),
         ("proc f()->i64{let x=1;x}", "proc f() -> i64 {\n  let x = 1;\n  x\n}\n"),
         ("axiom a:(ghost n:i64)->Eq(i64,n,n);", "axiom a: (ghost n: i64) -> Eq(i64, n, n);\n"),
@@ -137,6 +138,8 @@ fn the_layout() {
         ("fn f(n:i64)->i64{match n{- 1=>1,0=>2,_=>3}}", "fn f(n: i64) -> i64 {\n  match n {\n    -1 => 1,\n    0 => 2,\n    _ => 3,\n  }\n}\n"),
         ("fn f(ref s:Str)->i64{match s{\"a\"=>1,_=>3}}", "fn f(ref s: Str) -> i64 {\n  match s {\n    \"a\" => 1,\n    _ => 3,\n  }\n}\n"),
         ("fn f(p:P)->i64{let mk(x,_)=p;x}", "fn f(p: P) -> i64 {\n  let mk(x, _) = p;\n  x\n}\n"),
+        ("fn f(p:P)->i64{let mk(x,y,)=p;match p{mk(x,)=>x}}", "fn f(p: P) -> i64 {\n  let mk(x, y) = p;\n  match p { mk(x) => x }\n}\n"),
+        ("fn f(p:P)->i64{let some(mk(x // c\n))=p;x}", "fn f(p: P) -> i64 {\n  let some(\n    mk(\n      x, // c\n    ),\n  ) = p;\n  x\n}\n"),
         ("fn f(o:O)->i64{let some(mk(x))=o else{none=>0};x}", "fn f(o: O) -> i64 {\n  let some(mk(x)) = o else { none => 0 };\n  x\n}\n"),
         (
             "fn f(o:O)->i64{let a(x)=o else{b=>0,c(nil())=>1};x}",

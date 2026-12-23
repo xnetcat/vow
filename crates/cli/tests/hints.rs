@@ -41,6 +41,8 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { if a < 0 { 1 } elif a < 3 { 2 } else { 3 } }", "`else if`"),
         ("fn f(a: Bool) -> i64 { match a { true -> 1, false -> 2 } }", "`pattern => value`"),
         ("fn f(a: i64) -> i64 { match a { x if x < 3 => 1, _ => 2 } }", "a pattern has no condition"),
+        ("type R { ok, bad(c: i64) } fn f(r: R) -> i64 { let ok = r else { bad(c) => c }; 0 }", "`let ok() = e else { .. };`"),
+        ("type R { ok, bad(c: i64) } fn f(r: R) -> i64 { match r { ok() => 0, bad(c) => c } }", "`nil => ..`"),
         ("fn f(a: i64) -> i64 { let g = (x: i64) => x + 1; g(a) }", "`fn(x: A) => e`"),
         ("fn f(a: Bool) -> Bool { a and a }", "`&&` is \"and\""),
         ("fn f(a: Bool) -> Bool { not a }", "`!a` is \"not\""),

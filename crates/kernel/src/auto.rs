@@ -14,8 +14,10 @@
 //! and the like for the comparisons, and a `match` on a `Bool` too: `&&`, `||` and `!` are
 //! that. Every other term is an atom, and every other truth value a flag, an atom known to
 //! be 0 or 1. Two atoms are the same exactly when their normal forms are identical (the
-//! same canonical serialisation, which ignores spans and binder names), and so for flags.
-//! A term that contains a hole is never translated.
+//! same canonical serialisation, which ignores spans and binder names), but for the
+//! arguments for parameters whose type is `Eq(Bool, a, b)`: `Array.get(T, n, a, i, p, q)` is
+//! one atom whichever proofs `p` and `q` are given. So for flags. A term that contains a hole
+//! is never translated.
 //!
 //! An arm of a `match` with an equation (`if c with h`) has the proof in scope. Its value
 //! can depend on it only through an atom that mentions it; then the whole `match` is one
@@ -31,27 +33,38 @@
 //! irrelevant: the kernel computes it from the two literals), so dropping `p` is sound;
 //! with `b = 0` no `p` exists, so whatever the solver's `Div(a, 0)` denotes is moot. Atoms are unconstrained
 //! values, and identical normal forms in one context denote the same value, so every
-//! actual valuation of the context is among the assignments the solver considers. `Bool`
+//! actual valuation of the context is among the assignments the solver considers. Two proofs
+//! of `Eq(Bool, a, b)` are the same value (it is a theorem of the language, because equality
+//! of truth values is decidable: `sort.same_proof` in std/sort.vow proves it for `b = true`),
+//! so a function has the same value for both. `Bool`
 //! has the two values `true` and `false`, so equality of truth values is equality of their
 //! numbers, a flag is 0 or 1, and a `match` on a `Bool` is one of its two arms, chosen by
 //! whether the number of the scrutinee is 1.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel, Unknown};
 use vow_core::builtins::{
     BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_OR, I64_REM,
     I64_SHL, I64_SHR_S, I64_SHR_U, I64_SUB, I64_XOR,
 };
-use vow_core::{Term, TermRef};
+use vow_core::{Name, Term, TermRef};
 
-use crate::hash::term_bytes;
+use crate::globals::Globals;
+use crate::hash::term_bytes_without;
 use crate::term_util::{has_hole, map_free, spine, walk};
+use crate::value::{vvar, Ev, Head, Val, V};
 
 /// Numbers atoms, and flags apart from them, by the structural identity of their normal
-/// forms.
+/// forms without the proofs in them.
 #[derive(Default)]
-pub struct Atoms {
+pub struct Atoms<'g> {
+    /// The globals that the terms mention.
+    globals: Option<&'g Globals>,
+    /// Which parameters of a global are proofs (`proof_params`).
+    proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
     ids: HashMap<Vec<u8>, u32>,
     flags: HashMap<Vec<u8>, u32>,
     /// What each stands for, by number, for diagnostics and laws.
@@ -66,7 +79,32 @@ enum Kind {
     Bool,
 }
 
-impl Atoms {
+/// Which parameters of a function of type `ty` are proofs that two truth values are equal.
+fn proof_params(ev: &Ev, ty: &V) -> Rc<[bool]> {
+    let mut out = Vec::new();
+    let mut t = ty.clone();
+    while let Val::Pi(_, _, dom, c) = &*t {
+        out.push(matches!(&**dom, Val::Eq(a, _, _) if matches!(&**a, Val::Neu(Head::Global(n), args) if &**n == BOOL && args.is_empty())));
+        let next = ev.inst(c, vvar(out.len()));
+        t = next;
+    }
+    out.into()
+}
+
+impl<'g> Atoms<'g> {
+    pub(crate) fn new(globals: &'g Globals) -> Self {
+        Atoms { globals: Some(globals), ..Atoms::default() }
+    }
+
+    fn proofs(&self, name: &str) -> Rc<[bool]> {
+        if let Some(known) = self.proofs.borrow().get(name) {
+            return known.clone();
+        }
+        let found = self.globals.and_then(|g| Some(proof_params(&Ev::new(g), &g.get(name)?.ty))).unwrap_or_else(|| Rc::from([]));
+        self.proofs.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
     /// The unknown for `t`, a term in scope of `under` more variables than the fact, all of
     /// them proofs. `None` when it mentions one of those.
     fn atom(&mut self, t: &TermRef, kind: Kind, under: u32) -> Option<Expr> {
@@ -84,12 +122,13 @@ impl Atoms {
             }
             map_free(t, 0, &|j| j.saturating_sub(under))
         };
+        let bytes = term_bytes_without(&outside, &|name| self.proofs(name));
         let (ids, terms, unknown): (_, _, fn(u32) -> Expr) = match kind {
             Kind::Int => (&mut self.ids, &mut self.atom_terms, Expr::Atom),
             Kind::Bool => (&mut self.flags, &mut self.flag_terms, Expr::Flag),
         };
         let next = u32::try_from(ids.len()).ok()?;
-        let id = *ids.entry(term_bytes(&outside)).or_insert(next);
+        let id = *ids.entry(bytes).or_insert(next);
         if id == next {
             terms.push(outside);
         }
@@ -145,7 +184,7 @@ fn on_bool(t: &Term) -> Option<(&TermRef, bool, &TermRef, &TermRef)> {
 }
 
 /// The arithmetic term for `t`, a term of type `i64` in normal form.
-pub(crate) fn expr(t: &TermRef, atoms: &mut Atoms) -> Option<Expr> {
+pub(crate) fn expr(t: &TermRef, atoms: &mut Atoms<'_>) -> Option<Expr> {
     if has_hole(t) {
         return None;
     }
@@ -157,7 +196,7 @@ type BinCtor = fn(Box<Expr>, Box<Expr>) -> Expr;
 
 /// The number for `t`, a term of the type `kind` in scope of `under` more variables than
 /// the fact, all of them proofs. `None` when it depends on one of those.
-fn expr_here(t: &TermRef, kind: Kind, under: u32, atoms: &mut Atoms) -> Option<Expr> {
+fn expr_here(t: &TermRef, kind: Kind, under: u32, atoms: &mut Atoms<'_>) -> Option<Expr> {
     if let Some((scrut, has_eq, yes, no)) = on_bool(t) {
         let inner = under + u32::from(has_eq);
         let arms = (expr_here(yes, kind, inner, atoms), expr_here(no, kind, inner, atoms));
@@ -227,7 +266,7 @@ fn comparison(t: &Term) -> Option<(Rel, &TermRef, &TermRef)> {
 }
 
 /// The fact that the truth value `t` is `holds`; `under` as for `expr_here`.
-fn condition(t: &TermRef, holds: bool, under: u32, atoms: &mut Atoms) -> Option<Fact> {
+fn condition(t: &TermRef, holds: bool, under: u32, atoms: &mut Atoms<'_>) -> Option<Fact> {
     if let Some((rel, a, b)) = comparison(t) {
         let lhs = expr_here(a, Kind::Int, under, atoms)?;
         let rhs = expr_here(b, Kind::Int, under, atoms)?;
@@ -238,7 +277,7 @@ fn condition(t: &TermRef, holds: bool, under: u32, atoms: &mut Atoms) -> Option<
 }
 
 /// The fact that `t`, a type in normal form, states, if it is one.
-pub(crate) fn fact(t: &Term, atoms: &mut Atoms) -> Option<Fact> {
+pub(crate) fn fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
     let Term::Eq { ty, lhs, rhs, .. } = t else { return None };
     if has_hole(t) {
         return None;

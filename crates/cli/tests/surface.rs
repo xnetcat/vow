@@ -437,7 +437,9 @@ fn let_with_a_constructor() {
            drop(rest);\n\
            b\n\
          }}\n\
+         proc empty(xs: List) -> Bool {{ let nil() = xs else {{ cons(_, rest) => {{ drop(rest); false }} }}; true }}\n\
          proc main() -> i64 {{\n\
+           io.print_i64(if empty(List.nil) && !empty(List.cons(5, List.nil)) {{ 1 }} else {{ 0 }});\n\
            io.print_i64(second(List.nil));\n\
            io.print_i64(second(List.cons(5, List.nil)));\n\
            io.print_i64(second(List.cons(6, List.cons(7, List.cons(8, List.nil)))));\n\
@@ -446,7 +448,7 @@ fn let_with_a_constructor() {
          }}\n"
     ));
     assert_eq!(status, 27);
-    assert_eq!(out.split_whitespace().collect::<Vec<_>>().join(" "), "-1 5 0 -2 6 7");
+    assert_eq!(out.split_whitespace().collect::<Vec<_>>().join(" "), "1 -1 5 0 -2 6 7");
 }
 
 /// What patterns do not let through.
@@ -690,9 +692,53 @@ fn facts_left_out_of_patterns() {
         ("fn f(t: Two) -> i64 { match t { same => 0, other(a) => a } }", "constructor `other` has 2 fields but the arm binds 1"),
         ("fn f(m: Marked) -> i64 { let marked(v) = m; v }", "constructor `marked` has 2 fields but the arm binds 1"),
         ("fn f(t: Tagged) -> i64 { let tagged(v) = t; v }", "constructor `tagged` has 3 fields but the arm binds 1"),
-        ("fn f(p: Part(4)) -> i64 { let part() = p; 0 }", ""),
+        ("fn f(p: Part(4)) -> i64 { let part() = p; 0 }", "constructor `part` has 3 fields but the arm binds 0"),
     ] {
-        let e = rejected(&format!("{types}{body}"), if says.is_empty() { "E0100" } else { "E2019" });
+        let e = rejected(&format!("{types}{body}"), "E2019");
         assert!(e.contains(says), "{body}\n{e}");
     }
+}
+
+/// Which proof a function is given does not matter for its value, so facts about a call with
+/// one hold for the call with another; everything else that differs does matter.
+#[test]
+fn a_value_does_not_depend_on_the_proofs_given() {
+    let elements = "import \"std/vec.vow\";
+type P { p(x: i64, y: i64) }
+fn Pos(n: i64) -> Type { Eq(Bool, 0 < n, true) }
+fn half(n: i64, ghost h: Pos(n)) -> i64 { n }
+fn down(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if n == 0 { 0 } else { down(n - 1) } }
+fn small(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { if n < 9 with k { half(n + 1, auto) } else { n } }
+";
+    let read = |test: &str, use_: &str| {
+        format!(
+            "{elements}fn f(n: i64, ref a: Array(i64, n), ref v: vec.Vec(P), i: i64, j: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),\n\
+             ghost jl: Eq(Bool, 0 <= j, true), ghost jh: Eq(Bool, j < n, true), ghost vh: Eq(Bool, i < vec.len(P, v), true)) -> i64 {{\n\
+             if {test} {{ ghost let p: Eq(Bool, {use_}, true) = auto; 1 }} else {{ 0 }}\n}}\n"
+        )
+    };
+    for (test, use_) in [
+        ("Array.get(i64, n, a, i, lo, hi) < 7", "Array.get(i64, n, a, i) < 7"),
+        ("Array.get(i64, n, a, i) < 7", "Array.get(i64, n, a, i, auto, hi) < 7"),
+        ("vec.at(P, v, i, lo, vh).x < 7", "vec.at(P, v, i).x < 7"),
+        ("Array.get(i64, n, a, i, lo, hi) < 0 - 9", "small(1, auto) < 7"),
+    ] {
+        accepted(&read(test, use_));
+    }
+    for (test, use_) in [
+        ("Array.get(i64, n, a, i, lo, hi) < 7", "Array.get(i64, n, a, j) < 7"),
+        ("vec.at(P, v, i, lo, vh).x < 7", "vec.at(P, v, i).y < 7"),
+    ] {
+        rejected(&read(test, use_), "E2035");
+    }
+    // Through a name for the fact, and of a recursive function. What is not a proof counts,
+    // before the proof and after it.
+    accepted(&format!("{elements}fn f(n: i64, ghost p: Eq(Bool, 0 < n, true), ghost q: Pos(n), ghost k: Eq(Bool, half(n, p) < 7, true)) -> Eq(Bool, half(n, q) < 7, true) {{ auto }}\n"));
+    let below = |more: &str, m: &str| format!("{elements}fn f(n: i64, m: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= {m}, true){more}, ghost k: Eq(Bool, down(n, p) < 7, true)) -> Eq(Bool, down({m}, q) < 7, true) {{ auto }}\n");
+    accepted(&below("", "n"));
+    accepted(&below(", ghost e: Eq(i64, n, m)", "n"));
+    rejected(&below("", "m"), "E2035");
+    let last = |y: &str| format!("{elements}fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true), x: i64) -> i64 decreases n {{ if n == 0 {{ x }} else {{ g(n - 1, auto, x) }} }}\nfn f(n: i64, ghost p: Eq(Bool, 0 <= n, true), ghost q: Eq(Bool, 0 <= n, true), ghost k: Eq(Bool, g(n, p, 1) < 7, true)) -> Eq(Bool, g(n, q, {y}) < 7, true) {{ auto }}\n");
+    accepted(&last("1"));
+    rejected(&last("2"), "E2035");
 }

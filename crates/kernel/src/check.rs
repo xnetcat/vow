@@ -1294,7 +1294,7 @@ impl<'g> Checker<'g> {
     /// need the normal forms.
     pub(crate) fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
         self.folding(ctx, || {
-            let mut atoms = Atoms::default();
+            let mut atoms = Atoms::new(self.ev.g);
             let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
                 return false;
             };
@@ -1336,7 +1336,7 @@ impl<'g> Checker<'g> {
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
             return self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument);
         };
-        let mut atoms = Atoms::default();
+        let mut atoms = Atoms::new(self.ev.g);
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
             let d = Diag::new(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact")
                 .note(format!("goal: {}", self.show(ctx, goal)));
@@ -1391,7 +1391,7 @@ impl<'g> Checker<'g> {
         if !laws.is_empty() && proved(self, &known).is_none() {
             return Ok(laws);
         }
-        let mut atoms = Atoms::default();
+        let mut atoms = Atoms::new(self.ev.g);
         let d = ctx.depth();
         let (Some(nt), Some(mt)) = (self.ev.quote(d, &next), self.ev.quote(d, &now)) else {
             return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");

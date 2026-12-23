@@ -10,7 +10,8 @@ error `E2083`, below).
 
 ### Operators
 
-From the loosest to the tightest; `&&`, `||`, sums and products group to the left.
+From the loosest to the tightest. Sums and products group to the left; `a && b && c` is
+`a && (b && c)`, and `||` is the same.
 
 | Operators | |
 |---|---|
@@ -146,7 +147,7 @@ proc main() -> i64 {
 ```
 
 - `let C(x, y) = e;` is for a type with one constructor. With more, `let C(x, y) = e else { .. };`
-  has an arm for each other constructor. Such an arm is the value of the whole block, like a
+  has an arm for each other constructor; one without fields is written `let ok() = e else ..`. Such an arm is the value of the whole block, like a
   `return` out of it: it consumes what the rest of the block would have consumed.
 - `_` as the last arm stands for all constructors without an arm. It is an error when it would
   lose a field that must be used (`E2081`).
@@ -258,6 +259,7 @@ of `Bool`s. Over these it decides:
 | `if` between numbers | `min`, `max`, `abs`, saturation: both cases |
 | `and`, `or`, `xor` | masks, bounds, and `or` of numbers without common bits as a sum |
 | Shifts by a literal | as multiplication and division by a power of two |
+| Anything else | is an unknown, the same one where the same is written after computing. Which proof a call is given does not matter: `Array.get(i64, n, a, i)` and `Array.get(i64, n, a, i, lo, hi)` are one unknown |
 
 ```vow
 // A cell of a table is in the table. The bound on the size excludes that `h * w` wraps.
@@ -275,13 +277,17 @@ number that may be negative, or find a case split for products of three unknowns
 steps, so it always ends, within a fraction of a second. When it stops for that reason
 the diagnostic says so; a `ghost let` with a step in between helps.
 
+That the proof does not matter is sound because `Eq(Bool, a, b)` has at most one value: the
+language proves it (`sort.same_proof` in `std/sort.vow` for `b = true`), as it does for every type
+whose equality can be decided.
+
 The rules and their arguments are at the top of `crates/arith/src/lib.rs`. The tests compare it
 with an exhaustive check on narrow widths and with random values on 64 bits.
 
 ### Patterns
 
 ```text
-pattern  := "_" | NAME | CTOR "(" (pattern ("," pattern)*)? ")" | "true" | "false" | "-"? INT | BYTE | STRING
+pattern  := "_" | NAME | CTOR "(" (pattern ("," pattern)* ","?)? ")" | "true" | "false" | "-"? INT | BYTE | STRING
 arm      := pattern "=>" expr            // a name alone is a constructor here
 let      := "let" CTOR "(" .. ")" "=" expr ("else" "{" arm,* "}")? ";"
 ```

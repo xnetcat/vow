@@ -37,6 +37,9 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         (Tok::Colon, _) if tok(at + 1) == Some(&Tok::Colon) => return Some("hint: a dot joins the parts of a name: `i64.div`, `Point.at`"),
         (Tok::Lt, Some(Tok::Lt)) => return Some("hint: `i64.shl(a, n)` shifts to the left"),
         (Tok::Gt, Some(Tok::Gt)) => return Some("hint: `i64.shr_s(a, n)` shifts to the right and keeps the sign, `i64.shr_u(a, n)` does not"),
+        (Tok::RParen, Some(Tok::LParen)) if expected.ends_with("a pattern") => {
+            return Some("hint: the arm of a constructor without fields is its name alone: `nil => ..`")
+        }
         (Tok::RParen, Some(Tok::LParen)) => return Some("hint: the type of nothing is `Unit`, its value `Unit.unit`"),
         _ => {}
     }
@@ -59,6 +62,9 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     // Inside a statement: its first word tells what it was meant to be.
     let from = (at.saturating_sub(BACK)..at).rev().find(|&i| matches!(tok(i), Some(Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::FatArrow)));
     let first = from.map_or(0, |i| i + 1);
+    if (tok(first), here, expected) == (Some(&Tok::Let), &Tok::Else, "`;`") {
+        return Some("hint: before `else` stands a constructor, not a variable: `let ok(x) = e else { .. };`, and `let ok() = e else { .. };` when it has no fields");
+    }
     match (word(first), here) {
         ("while" | "for", _) => return Some(LOOP),
         ("return", _) => return Some(BLOCK_VALUE),

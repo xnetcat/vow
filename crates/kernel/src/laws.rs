@@ -154,7 +154,7 @@ impl Checker<'_> {
     fn law_calls(&self, ctx: &Ctx, goals: &[V], span: Span) -> Vec<TermRef> {
         self.folding(ctx, || {
             let d = ctx.depth();
-            let mut atoms = Atoms::default();
+            let mut atoms = Atoms::new(self.ev.g);
             for v in goals.iter().chain(ctx.tys.iter().rev().filter(|ty| matches!(***ty, Val::Eq(..)))) {
                 let Some(t) = self.ev.quote(d, v) else { continue };
                 if matches!(&**v, Val::Eq(..)) {
@@ -233,7 +233,7 @@ impl Checker<'_> {
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
-            let mut atoms = Atoms::default();
+            let mut atoms = Atoms::new(self.ev.g);
             let goal = self.ev.quote(ctx.depth(), failed).and_then(|t| auto::fact(&t, &mut atoms));
             (self.hypotheses(ctx, &mut atoms), goal, atoms)
         };
