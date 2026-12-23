@@ -54,7 +54,7 @@ fn errors() {
     assert_eq!(codes("fn f() -> i64 { a.x }"), [codes::UNKNOWN_NAME]);
     assert_eq!(codes("fn f(a: i64) -> i64 { a. }"), [codes::UNEXPECTED_TOKEN]);
     assert_eq!(codes("fn g(n: i64) -> i64 { n }\nfn f() -> i64 { g(1). }"), [codes::UNEXPECTED_TOKEN]);
-    assert_eq!(codes("fn g(n: i64) -> i64 { n }\nfn f() -> i64 { g(1).2 }"), [codes::UNEXPECTED_TOKEN]);
+    assert_eq!(codes("fn g(n: i64) -> i64 { n }\nfn f() -> i64 { g(1).2 }"), [codes::MALFORMED_FLOAT]);
     // A proc call where it may not stand is found under a field too.
     let src = "type P { p(x: i64) }\nproc q() -> P { P.p(1) }\nfn f() -> i64 { q().x }";
     assert_eq!(codes(src), ["E1010"]);

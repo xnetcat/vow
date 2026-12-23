@@ -752,7 +752,8 @@ fn run_batch(batch: u64) {
     assert!(stats.loads > n && stats.stores > n * 4 / 5 && stats.fills > n / 8, "{:?}", stats);
     assert!(stats.grows > n / 4 && stats.print_bytes > n / 5 && stats.operations > n / 4, "{:?}", stats);
     assert!(if batch % 2 == 1 { stats.floats > 20 * n } else { stats.floats == 0 }, "{:?}", stats);
-    assert!(aborted > 0 && aborted < BATCH as usize / 4, "{} of {} programs aborted", aborted, n);
+    // The programs with floats have few aborts, and none that is reached in some batches.
+    assert!((aborted > 0 || batch % 2 == 1) && aborted < BATCH as usize / 4, "{} of {} programs aborted", aborted, n);
 }
 
 /// Programs the interpreter could not finish: every compiled version, in every mode, must

@@ -174,7 +174,7 @@ fn is_operator(t: &Tok) -> bool {
     use Tok::*;
     !matches!(
         t,
-        Ident(_) | Int(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
+        Ident(_) | Int(_) | Float(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
             | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
             | Decreases | LParen | RParen | LBrace | RBrace | Comma | Semi | Colon | Dot | Question | Error | Eof
             | Assign | FatArrow
@@ -184,7 +184,7 @@ fn is_operator(t: &Tok) -> bool {
 /// Whether an operand can end with this token, so that a `-` after it subtracts.
 fn ends_operand(t: &Tok) -> bool {
     use Tok::*;
-    matches!(t, Ident(_) | Int(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace)
+    matches!(t, Ident(_) | Int(_) | Float(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace)
 }
 
 impl Formatter<'_> {

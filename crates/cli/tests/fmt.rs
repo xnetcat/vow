@@ -132,6 +132,7 @@ fn the_layout() {
         ("import \"a.vow\" ;\n\n\n\nimport \"b.vow\";", "import \"a.vow\";\n\nimport \"b.vow\";\n"),
         ("fn f()->i64->i64{fn(x:i64)=>x}", "fn f() -> i64 -> i64 { fn(x: i64) => x }\n"),
         ("fn f(x:i64)->i64{ if x<0 {0} else if x<1 {1} else {2} }", "fn f(x: i64) -> i64 { if x < 0 { 0 } else if x < 1 { 1 } else { 2 } }\n"),
+        ("fn f(x:f64)->f64{g(- 1.5,x +. - 2.0e-3)-. 1.0}", "fn f(x: f64) -> f64 { g(-1.5, x +. -2.0e-3) -. 1.0 }\n"),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),

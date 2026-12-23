@@ -25,6 +25,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `inventory.vow` | hash maps from strings to records (`std/map.vow`): counts proved not to be negative, a map whose values own strings changed and read in place, removal |
 | `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
+| `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
