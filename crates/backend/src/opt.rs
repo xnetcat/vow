@@ -5,7 +5,9 @@
 //!
 //! - [`fold_constants`]: arithmetic and comparisons on constants (wrapping, with the IR's
 //!   `Div`/`Rem` rules for `MIN / -1`; a zero divisor is never folded), and identities
-//!   such as `x + 0`, `x * 1`, `x / -1 = 0 - x`, `x - x` for a local `x`.
+//!   such as `x + 0`, `x * 1`, `x / -1 = 0 - x`, `x - x` for a local `x`. Floats are folded
+//!   as `float.rs` computes them, which is what every target gives, and only the identities
+//!   that hold for every value are used ([`fold_float`]): nothing is reassociated.
 //! - [`propagate`]: a `let` whose value is a constant or a local is substituted into its
 //!   body (constant and copy propagation). The binding itself is left for `remove_dead`.
 //! - [`resolve_branches`]: `If` on a constant, and `Match` on a constructor expression or on
@@ -40,6 +42,7 @@
 //! function or `MAX_TOTAL_NODES` in all are left unoptimised, which bounds both the
 //! recursion depth and the compile time.
 
+use crate::float;
 use crate::layout::Layout;
 use crate::limits::MAX_NESTING;
 use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Program, Ty};
@@ -133,7 +136,7 @@ pub(crate) fn simplify(func: &mut Func, pure: &[bool], params: &[Vec<Ty>]) -> bo
 
 fn for_each_child<'e>(e: &'e Expr, mut f: impl FnMut(&'e Expr)) {
     match e {
-        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
         Expr::Let { val, body, .. } => {
             f(val);
             f(body);
@@ -155,7 +158,7 @@ fn for_each_child<'e>(e: &'e Expr, mut f: impl FnMut(&'e Expr)) {
 
 fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
     match e {
-        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {}
+        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
         Expr::Let { val, body, .. } => {
             f(val);
             f(body);
@@ -191,7 +194,7 @@ fn take(e: &mut Expr) -> Expr {
 }
 
 fn is_atom(e: &Expr) -> bool {
-    matches!(e, Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit)
+    matches!(e, Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_))
 }
 
 /// `let b0 = v0; ...; body`
@@ -220,6 +223,7 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::Fill64
             | PrimOp::MemGrow
             | PrimOp::Abort
+            | PrimOp::FStore
     )
 }
 
@@ -359,7 +363,7 @@ pub(crate) fn fold_constants(e: &mut Expr) -> bool {
     let mut changed = false;
     for_each_child_mut(e, |c| changed |= fold_constants(c));
     if let Expr::Prim { op, args } = e {
-        if let Some(r) = fold_prim(*op, args) {
+        if let Some(r) = fold_prim(*op, args).or_else(|| fold_float(*op, args)) {
             *e = r;
             changed = true;
         }
@@ -415,6 +419,51 @@ fn fold_prim(op: PrimOp, args: &mut [Expr]) -> Option<Expr> {
         (PrimOp::Lt, ..) if same_local => Bool(false),
         _ => return None,
     })
+}
+
+/// Folding of the primitives on floats. The identities hold bit for bit for every number,
+/// and give a NaN for a NaN: `x * 1`, `x / 1`, `x - 0.0` and `x + -0.0` are `x` (`x + 0.0`
+/// is not: it turns `-0.0` into `0.0`).
+fn fold_float(op: PrimOp, args: &mut [Expr]) -> Option<Expr> {
+    use Expr::{Bool, Int, F64};
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const MINUS_ONE: u64 = 0xbff0_0000_0000_0000;
+    const MINUS_ZERO: u64 = 1 << 63;
+    let bits = |e: &Expr| if let F64(b) = e { Some(*b) } else { None };
+    match args {
+        [a] => Some(match (op, bits(a), &*a) {
+            (PrimOp::FFromI64, _, Int(n)) => F64(float::from_i64(*n)),
+            (PrimOp::FFromBits, _, Int(n)) => F64(float::bits(f64::from_bits(*n as u64))),
+            (PrimOp::FToI64, Some(x), _) => Int(float::to_i64(x)),
+            // The bits of a constant are canonical.
+            (PrimOp::FToBits, Some(x), _) => Int(x as i64),
+            (_, Some(x), _) => F64(float::unary(op, x)?),
+            // The bits a program sees of the float with bits `n` are `n`, unless that is a
+            // NaN, so `to_bits(from_bits(n))` stays; the other way round is the identity.
+            (PrimOp::FFromBits, None, Expr::Prim { op: PrimOp::FToBits, .. }) => {
+                let Expr::Prim { args, .. } = a else { return None };
+                take(&mut args[0])
+            }
+            _ => return None,
+        }),
+        [a, b] => {
+            if let (Some(x), Some(y)) = (bits(a), bits(b)) {
+                return float::binary(op, x, y).map(F64).or_else(|| float::compare(op, x, y).map(Bool));
+            }
+            Some(match (op, bits(a), bits(b)) {
+                (PrimOp::FMul | PrimOp::FDiv, _, Some(ONE))
+                | (PrimOp::FSub, _, Some(0))
+                | (PrimOp::FAdd, _, Some(MINUS_ZERO)) => take(a),
+                (PrimOp::FMul, Some(ONE), _) | (PrimOp::FAdd, Some(MINUS_ZERO), _) => take(b),
+                (PrimOp::FMul | PrimOp::FDiv, _, Some(MINUS_ONE)) => Expr::Prim { op: PrimOp::FNeg, args: vec![take(a)] },
+                (PrimOp::FMul, Some(MINUS_ONE), _) | (PrimOp::FSub, Some(MINUS_ZERO), _) => {
+                    Expr::Prim { op: PrimOp::FNeg, args: vec![take(b)] }
+                }
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -525,7 +574,7 @@ pub(crate) fn speculable(e: &Expr) -> bool {
         }
         *budget -= 1;
         match e {
-            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit => true,
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => true,
             Expr::Prim {
                 op:
                     PrimOp::Add
@@ -539,7 +588,20 @@ pub(crate) fn speculable(e: &Expr) -> bool {
                     | PrimOp::ShrS
                     | PrimOp::Eq
                     | PrimOp::Lt
-                    | PrimOp::Le,
+                    | PrimOp::Le
+                    | PrimOp::FAdd
+                    | PrimOp::FSub
+                    | PrimOp::FMul
+                    | PrimOp::FEq
+                    | PrimOp::FLt
+                    | PrimOp::FLe
+                    | PrimOp::FMin
+                    | PrimOp::FMax
+                    | PrimOp::FAbs
+                    | PrimOp::FNeg
+                    | PrimOp::FFromI64
+                    | PrimOp::FFromBits
+                    | PrimOp::FToBits,
                 args,
             } => args.iter().all(|a| go(a, budget)),
             Expr::Prim { op: PrimOp::Div | PrimOp::Rem, args } => {
@@ -571,6 +633,11 @@ fn sink(e: &mut Expr, locals: &mut Vec<Ty>, params: &[Vec<Ty>]) -> bool {
         return changed;
     }
     let f = *f;
+    // There is no conditional move between float registers, so each float that differs would
+    // cost a branch of its own.
+    if differ.iter().filter(|&&i| params[f.0 as usize][i] == Ty::F64).count() > 1 {
+        return changed;
+    }
     // One differing argument after speculable ones: the condition can stay in place.
     let direct = is_atom(cond) || (differ.len() == 1 && a[..differ[0]].iter().all(speculable));
     let (Expr::Call { args: a, .. }, Expr::Call { args: b, .. }) = (take(then), take(els)) else { unreachable!("matched above") };
@@ -748,7 +815,7 @@ fn rename(e: &Expr, map: &[LocalId]) -> Expr {
     let rs = |args: &[Expr]| args.iter().map(|a| rename(a, map)).collect::<Vec<_>>();
     match e {
         Expr::Local(l) => Expr::Local(map[l.0 as usize]),
-        Expr::Int(_) | Expr::Bool(_) | Expr::Unit => e.clone(),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => e.clone(),
         Expr::Let { local, val, body } => Expr::Let { local: map[local.0 as usize], val: r(val), body: r(body) },
         Expr::Call { func, args } => Expr::Call { func: *func, args: rs(args) },
         Expr::CallImport { import, args } => Expr::CallImport { import: *import, args: rs(args) },

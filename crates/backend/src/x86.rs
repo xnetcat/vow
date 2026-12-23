@@ -69,8 +69,14 @@
 //! error, or a write of 0 bytes (no progress), it exits with status 1. Output is not
 //! buffered, so output from both interleaves in program order. `Fill64` calls `fill`, which
 //! checks the range once and fails with `ud2`, too.
+//!
+//! # Floats
+//!
+//! An `F64` is a slot holding its bits. Operations load their operands into `xmm0` and
+//! `xmm1` (and use `xmm2`), with the instructions every x86-64 processor has (SSE2).
 
 use crate::check::Validated;
+use crate::float;
 use crate::layout::Layout;
 use crate::resources::Resources;
 use crate::BackendError;
@@ -110,6 +116,9 @@ const CC_NE: u8 = 0x5;
 const CC_NS: u8 = 0x9;
 const CC_L: u8 = 0xC;
 const CC_LE: u8 = 0xE;
+const CC_O: u8 = 0x0;
+const CC_NO: u8 = 0x1;
+const CC_NP: u8 = 0xB;
 
 /// A memory operand: a base register and a 32-bit displacement.
 #[derive(Clone, Copy)]
@@ -678,6 +687,7 @@ impl<'a> FuncGen<'a> {
             Expr::Int(n) => self.constant(*n, d)?,
             Expr::Bool(b) => self.constant(i64::from(*b), d)?,
             Expr::Unit => {}
+            Expr::F64(bits) => self.constant(*bits as i64, d)?,
             Expr::Call { func, args } => self.call(*func, args, d, tail)?,
             Expr::CallImport { .. } => {
                 return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
@@ -813,9 +823,9 @@ impl<'a> FuncGen<'a> {
                 self.asm.modrm_mem(6, a);
                 return Ok(());
             }
-            PrimOp::Load64 | PrimOp::Load8 => {
+            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 self.asm.load(RAX, a);
-                if op == PrimOp::Load64 {
+                if op != PrimOp::Load8 {
                     self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
                     self.asm.jcc(CC_AE, self.rt.fault);
                     self.asm.bytes(&[0x49, 0x8B, 0x04, 0x07]); // mov rax, [r15 + rax]
@@ -825,6 +835,20 @@ impl<'a> FuncGen<'a> {
                     self.asm.bytes(&[0x41, 0x0F, 0xB6, 0x04, 0x07]); // movzx eax, byte [r15 + rax]
                 }
                 self.asm.store(a, RAX);
+                return Ok(());
+            }
+            PrimOp::FSqrt
+            | PrimOp::FAbs
+            | PrimOp::FNeg
+            | PrimOp::FFloor
+            | PrimOp::FCeil
+            | PrimOp::FTrunc
+            | PrimOp::FNearest
+            | PrimOp::FFromI64
+            | PrimOp::FToI64
+            | PrimOp::FFromBits
+            | PrimOp::FToBits => {
+                self.float_unary(op, a);
                 return Ok(());
             }
             _ => {}
@@ -844,10 +868,23 @@ impl<'a> FuncGen<'a> {
             self.asm.call(self.rt.fill);
             return Ok(());
         }
+        if let PrimOp::FAdd
+        | PrimOp::FSub
+        | PrimOp::FMul
+        | PrimOp::FDiv
+        | PrimOp::FMin
+        | PrimOp::FMax
+        | PrimOp::FEq
+        | PrimOp::FLt
+        | PrimOp::FLe = op
+        {
+            self.float_binary(op, a, b);
+            return Ok(());
+        }
         self.asm.load(RAX, a);
         self.asm.load(RCX, b);
         match op {
-            PrimOp::Store64 => {
+            PrimOp::Store64 | PrimOp::FStore => {
                 self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
                 self.asm.jcc(CC_AE, self.rt.fault);
                 self.asm.bytes(&[0x49, 0x89, 0x0C, 0x07]); // mov [r15 + rax], rcx
@@ -906,10 +943,201 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Load64
             | PrimOp::Load8
             | PrimOp::Fill64
-            | PrimOp::PrintBytes => unreachable!("handled above"),
+            | PrimOp::PrintBytes
+            | PrimOp::FAdd
+            | PrimOp::FSub
+            | PrimOp::FMul
+            | PrimOp::FDiv
+            | PrimOp::FMin
+            | PrimOp::FMax
+            | PrimOp::FSqrt
+            | PrimOp::FAbs
+            | PrimOp::FNeg
+            | PrimOp::FFloor
+            | PrimOp::FCeil
+            | PrimOp::FTrunc
+            | PrimOp::FNearest
+            | PrimOp::FEq
+            | PrimOp::FLt
+            | PrimOp::FLe
+            | PrimOp::FFromI64
+            | PrimOp::FToI64
+            | PrimOp::FFromBits
+            | PrimOp::FToBits
+            | PrimOp::FLoad => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
         Ok(())
+    }
+
+    /// `op xmm<reg>, qword [m]` for the scalar double instruction `F2 0F op`.
+    fn sd_mem(&mut self, op: u8, reg: u8, m: Mem) {
+        self.asm.bytes(&[0xF2, 0x0F, op]);
+        self.asm.modrm_mem(reg, m);
+    }
+
+    /// `[a] = [a] op [b]` for a float operation or comparison.
+    fn float_binary(&mut self, op: PrimOp, a: Mem, b: Mem) {
+        match op {
+            PrimOp::FEq | PrimOp::FLt | PrimOp::FLe => {
+                // `ucomisd` sets ZF, PF and CF when a side is NaN, so "above" conditions are
+                // false for NaN: `a < b` is `b` above `a`.
+                self.sd_mem(0x10, 0, b); // movsd xmm0, [b]
+                self.asm.bytes(&[0x66, 0x0F, 0x2E]); // ucomisd xmm0, [a]
+                self.asm.modrm_mem(0, a);
+                match op {
+                    PrimOp::FLt => self.asm.bytes(&[0x0F, 0x90 | CC_A, 0xC0]), // seta al
+                    PrimOp::FLe => self.asm.bytes(&[0x0F, 0x90 | CC_AE, 0xC0]), // setae al
+                    _ => {
+                        self.asm.bytes(&[0x0F, 0x90 | CC_E, 0xC0]); // sete al
+                        self.asm.bytes(&[0x0F, 0x90 | CC_NP, 0xC1]); // setnp cl
+                        self.asm.bytes(&[0x20, 0xC8]); // and al, cl
+                    }
+                }
+                self.asm.bytes(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+                self.asm.store(a, RAX);
+                return;
+            }
+            PrimOp::FMin => {
+                self.sd_mem(0x10, 0, a); // movsd xmm0, [a]
+                self.sd_mem(0x10, 1, b); // movsd xmm1, [b]
+                self.asm.bytes(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
+                // `minsd x, y` is `x < y ? x : y`: the second operand for a NaN or two zeros.
+                // Both orders together hold any NaN and any -0.0.
+                self.asm.bytes(&[0xF2, 0x0F, 0x5D, 0xC1]); // minsd xmm0, xmm1
+                self.asm.bytes(&[0xF2, 0x0F, 0x5D, 0xCA]); // minsd xmm1, xmm2
+                self.asm.bytes(&[0x0F, 0x56, 0xC1]); // orps xmm0, xmm1
+            }
+            PrimOp::FMax => {
+                self.sd_mem(0x10, 0, a); // movsd xmm0, [a]
+                self.sd_mem(0x10, 1, b); // movsd xmm1, [b]
+                self.asm.bytes(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
+                // With t and u the two orders: they are equal bits, or zeros of different
+                // signs, or one is NaN. `d = u ^ t`; `(t | d) - d` is t; -0.0 - -0.0, which
+                // is 0.0; or NaN.
+                self.asm.bytes(&[0xF2, 0x0F, 0x5F, 0xC1]); // maxsd xmm0, xmm1
+                self.asm.bytes(&[0xF2, 0x0F, 0x5F, 0xCA]); // maxsd xmm1, xmm2
+                self.asm.bytes(&[0x0F, 0x57, 0xC8]); // xorps xmm1, xmm0
+                self.asm.bytes(&[0x0F, 0x56, 0xC1]); // orps xmm0, xmm1
+                self.asm.bytes(&[0xF2, 0x0F, 0x5C, 0xC1]); // subsd xmm0, xmm1
+            }
+            _ => {
+                self.sd_mem(0x10, 0, a); // movsd xmm0, [a]
+                let opcode = match op {
+                    PrimOp::FAdd => 0x58,
+                    PrimOp::FMul => 0x59,
+                    PrimOp::FSub => 0x5C,
+                    _ => 0x5E,
+                };
+                self.sd_mem(opcode, 0, b);
+            }
+        }
+        self.sd_mem(0x11, 0, a); // movsd [a], xmm0
+    }
+
+    /// `[a] = op [a]` for an operation of one operand to or from a float.
+    fn float_unary(&mut self, op: PrimOp, a: Mem) {
+        // 1.0 and 2^52.
+        const ONE: i64 = 0x3FF0_0000_0000_0000;
+        const TWO_52: i64 = 0x4330_0000_0000_0000;
+        let done = self.asm.label();
+        match op {
+            // The bits are the value.
+            PrimOp::FFromBits => {}
+            PrimOp::FAbs | PrimOp::FNeg => {
+                self.asm.load(RAX, a);
+                let digit = if op == PrimOp::FAbs { 0xF0 } else { 0xF8 };
+                self.asm.bytes(&[0x48, 0x0F, 0xBA, digit, 63]); // btr or btc rax, 63
+                self.asm.store(a, RAX);
+            }
+            PrimOp::FSqrt => {
+                self.sd_mem(0x51, 0, a); // sqrtsd xmm0, [a]
+                self.sd_mem(0x11, 0, a);
+            }
+            PrimOp::FFromI64 => {
+                self.asm.bytes(&[0xF2, 0x48, 0x0F, 0x2A]); // cvtsi2sd xmm0, qword [a]
+                self.asm.modrm_mem(0, a);
+                self.sd_mem(0x11, 0, a);
+            }
+            PrimOp::FToBits => {
+                self.sd_mem(0x10, 0, a);
+                self.asm.bytes(&[0x66, 0x0F, 0x2E, 0xC0]); // ucomisd xmm0, xmm0
+                self.asm.jcc(CC_NP, done);
+                self.asm.mov_rax_imm(float::NAN as i64);
+                self.asm.store(a, RAX);
+            }
+            PrimOp::FToI64 => {
+                self.sd_mem(0x10, 0, a);
+                // MIN also stands for "out of range or NaN"; only it overflows when 1 is
+                // subtracted.
+                self.asm.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                self.asm.bytes(&[0x48, 0x83, 0xF8, 0x01]); // cmp rax, 1
+                self.asm.jcc(CC_NO, done);
+                let not_nan = self.asm.label();
+                self.asm.bytes(&[0x0F, 0x57, 0xC9]); // xorps xmm1, xmm1
+                self.asm.bytes(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                self.asm.jcc(CC_NP, not_nan);
+                self.asm.bytes(&[0x31, 0xC0]); // xor eax, eax
+                self.asm.jmp(done);
+                self.asm.bind(not_nan);
+                self.asm.jcc(CC_BE, done);
+                self.asm.mov_rax_imm(i64::MAX);
+                self.asm.bind(done);
+                self.asm.store(a, RAX);
+                return;
+            }
+            PrimOp::FNearest => {
+                // For |x| < 2^52, adding and subtracting 2^52 rounds |x| to an integer, ties
+                // to even; every other x is integral, infinite or NaN and stays.
+                self.asm.load(RAX, a);
+                self.asm.bytes(&[0x48, 0x89, 0xC1]); // mov rcx, rax
+                self.asm.bytes(&[0x48, 0x0F, 0xBA, 0xF0, 63]); // btr rax, 63 (|x|)
+                self.asm.bytes(&[0x48, 0x31, 0xC1]); // xor rcx, rax (the sign)
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                self.asm.mov_rax_imm(TWO_52);
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC8]); // movq xmm1, rax
+                self.asm.bytes(&[0x66, 0x0F, 0x2E, 0xC8]); // ucomisd xmm1, xmm0
+                self.asm.jcc(CC_BE, done);
+                self.asm.bytes(&[0xF2, 0x0F, 0x58, 0xC1]); // addsd xmm0, xmm1
+                self.asm.bytes(&[0xF2, 0x0F, 0x5C, 0xC1]); // subsd xmm0, xmm1
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                self.asm.bytes(&[0x48, 0x09, 0xC8]); // or rax, rcx
+                self.asm.store(a, RAX);
+            }
+            _ => {
+                // Floor, ceil and trunc, through i64: a value it does not hold is integral,
+                // infinite or NaN and stays. The sign is put back for a result of zero.
+                self.sd_mem(0x10, 0, a);
+                self.asm.bytes(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                self.asm.bytes(&[0x48, 0x83, 0xF8, 0x01]); // cmp rax, 1
+                self.asm.jcc(CC_O, done);
+                self.asm.bytes(&[0xF2, 0x48, 0x0F, 0x2A, 0xC8]); // cvtsi2sd xmm1, rax
+                if op != PrimOp::FTrunc {
+                    // The truncated value is off by one exactly when it is above x (floor) or
+                    // below it (ceil).
+                    let up = op == PrimOp::FCeil;
+                    self.asm.mov_rax_imm(ONE);
+                    self.asm.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xD8]); // movq xmm3, rax
+                    if up {
+                        self.asm.bytes(&[0x0F, 0x28, 0xD1]); // movaps xmm2, xmm1
+                        self.asm.bytes(&[0xF2, 0x0F, 0xC2, 0xD0, 1]); // cmpltsd xmm2, xmm0
+                    } else {
+                        self.asm.bytes(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
+                        self.asm.bytes(&[0xF2, 0x0F, 0xC2, 0xD1, 1]); // cmpltsd xmm2, xmm1
+                    }
+                    self.asm.bytes(&[0x0F, 0x54, 0xD3]); // andps xmm2, xmm3
+                    let opcode = if up { 0x58 } else { 0x5C };
+                    self.asm.bytes(&[0xF2, 0x0F, opcode, 0xCA]); // addsd or subsd xmm1, xmm2
+                }
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                self.asm.bytes(&[0x48, 0xC1, 0xE8, 63]); // shr rax, 63
+                self.asm.bytes(&[0x48, 0xC1, 0xE0, 63]); // shl rax, 63
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC9]); // movq rcx, xmm1
+                self.asm.bytes(&[0x48, 0x09, 0xC8]); // or rax, rcx
+                self.asm.store(a, RAX);
+            }
+        }
+        self.asm.bind(done);
     }
 }
 

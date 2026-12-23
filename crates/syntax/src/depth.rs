@@ -26,7 +26,8 @@ pub fn bound(e: &Expr) -> u64 {
         | ExprKind::Hole
         | ExprKind::Str(_)
         | ExprKind::Own
-        | ExprKind::Auto => 1,
+        | ExprKind::Auto
+        | ExprKind::Float(_) => 1,
         ExprKind::Continue { args } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
         ExprKind::Break { value } => bound(value).saturating_add(1),
         ExprKind::Loop { vars, ret, body } => {

@@ -200,6 +200,7 @@ impl Walk<'_> {
         match op {
             Op::I(k) => Range::of(k),
             Op::V(v) => self.now[v as usize],
+            Op::F(_) => ALL,
         }
     }
 
@@ -219,7 +220,7 @@ impl Walk<'_> {
     /// Takes in that `c` holds, or does not.
     fn assume(&mut self, c: Cond, holds: bool) {
         let mut c = if holds { c } else { c.negate() };
-        if c.test {
+        if c.test || c.cc.float() {
             return;
         }
         if matches!(c.cc, Cc::G | Cc::Ge) {

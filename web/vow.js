@@ -28,11 +28,14 @@
  *   "i64"  a JS number. A value outside +-(2**53 - 1) throws RangeError instead of rounding. Numbers
  *          and BigInts are both accepted as arguments you pass in; you always get a number back.
  *   "big"  an i64 as a BigInt, always, with no range limit.
+ *   "f64"  an f64: a JS number, every one of them. A BigInt is refused.
  *   "bool" true or false. Wasm sees 1 or 0; any non-zero value from the program counts as true.
  *   "str"  imports only, as a parameter: a `ref Str`, which the program passes as an address and a
  *          byte count, arrives as one JS string (UTF-8 decoded, copied, so it is yours to keep).
  *   "unit" result only: nothing.
- * An import's `fn` must be a function. Exports take only "i64", "big" and "bool" parameters.
+ * An import's `fn` must be a function. Exports take only "i64", "big", "f64" and "bool" parameters.
+ * An f64 of the program must be declared "f64" and nothing else may be: a value of the wrong kind
+ * throws a TypeError.
  *
  * Loading fails with a LinkError-style Error, before the program runs, when: the module imports
  * something you did not declare; you declare an import it does not have, or one twice; a dotted key
@@ -44,7 +47,7 @@
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const BUILTIN = new Set(["print_i64", "print_bytes", "abort"]);
-const TYPES = new Set(["i64", "big", "bool", "str", "unit"]);
+const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64"]);
 
 export class VowAbort extends Error {
   constructor(code) {
@@ -56,15 +59,24 @@ export class VowAbort extends Error {
 
 const fail = (msg) => { throw new Error(`vow.js: ${msg}`); };
 
-// Wasm value (BigInt) -> JS value, and back.
+// Wasm value (a BigInt for an i64, a number for an f64) -> JS value, and back.
+function isI64(v) {
+  if (typeof v !== "bigint") throw new TypeError(`the program passed the f64 ${v}; declare it "f64"`);
+  return v;
+}
 const fromWasm = {
   i64(v) {
+    isI64(v);
     if (v > MAX || v < -MAX) throw new RangeError(`i64 ${v} does not fit a JS number exactly; declare it "big"`);
     return Number(v);
   },
-  big: (v) => v,
-  bool: (v) => v !== 0n,
+  big: isI64,
+  bool: (v) => isI64(v) !== 0n,
   unit: () => undefined,
+  f64(v) {
+    if (typeof v !== "number") throw new TypeError(`the program passed the i64 ${v}; it is not an "f64"`);
+    return v;
+  },
 };
 function toI64(v) {
   if (typeof v === "number" && Number.isSafeInteger(v)) return BigInt(v);
@@ -76,6 +88,10 @@ const toWasm = {
   big: toI64,
   bool: (v) => (v ? 1n : 0n),
   unit: () => undefined,
+  f64(v) {
+    if (typeof v === "number") return v;
+    throw new TypeError(`expected a number, got ${typeof v} ${String(v)}`);
+  },
 };
 
 function checkSig(where, sig, isExport) {

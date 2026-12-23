@@ -35,7 +35,7 @@ impl Rng {
 
 const GLOBALS: &[&str] = &[
     "Nat", "Nat.zero", "Nat.succ", "add", "Empty", "cong", "Bool", "Bool.true", "Bool.false", "Unit",
-    "Unit.unit", "i64", "i64.add", "i64.div", "i64.rem", "i64.eq", "i64.lt", "io.print_i64", "nope",
+    "Unit.unit", "i64", "i64.add", "i64.div", "i64.rem", "i64.eq", "i64.lt", "io.print_i64", "nope", "f64", "f64.add", "f64.eq", "f64.to_bits",
     "Pair", "Pair.mk", "fst", "List", "List.nil", "List.cons", "len", "P", "pp",
 ];
 const CTORS: &[&str] = &["zero", "succ", "true", "false", "unit", "mk", "nil", "cons", "bogus"];
@@ -56,7 +56,8 @@ fn rand_mult(r: &mut Rng) -> Mult {
 fn rand_term(r: &mut Rng, depth: u32) -> TermRef {
     let leaf = depth == 0 || r.chance(3);
     let t = if leaf {
-        match r.below(9) {
+        match r.below(10) {
+            9 => Term::Float { bits: [0, 1 << 63, 1.0f64.to_bits(), f64::NAN.to_bits(), u64::MAX][r.below(5) as usize], span: sp() },
             6 => Term::Own { span: sp() },
             7 => Term::Str { bytes: b"a\"\x00"[..r.below(4) as usize].into(), span: sp() },
             8 => Term::Auto { span: sp() },

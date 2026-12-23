@@ -495,7 +495,8 @@ impl<'a> Checker<'a> {
             | Term::Hole { .. }
             | Term::Own { .. }
             | Term::Str { .. }
-            | Term::Auto { .. } => {}
+            | Term::Auto { .. }
+            | Term::Float { .. } => {}
             Term::Lam { mult, name, body, span, .. } => {
                 if *mult == Mult::Ref {
                     // Applying it would move an owned value into a borrow that nothing frees.

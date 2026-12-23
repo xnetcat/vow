@@ -29,7 +29,7 @@ axiom Array.len_is:
 // Every array has a length of at least 0. The only way to make an `Array(T, n)` is
 // `Array.new`, which demands a proof of `0 <= n`; `Array.set` keeps the length; nothing
 // else makes an array (a program with an `extern proc` that returns one is not compiled,
-// E3014, and an `export` takes only `i64` and `Bool`). So `Array(T, n)` is empty when `n < 0`.
+// E3014, and an `export` takes only `i64`, `f64` and `Bool`). So `Array(T, n)` is empty when `n < 0`.
 axiom Array.len_nonneg:
   (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true);
 
@@ -198,3 +198,49 @@ axiom Str.to_bytes_get:
   -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true))
   -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true))
   -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi));
+
+// Floating point: IEEE 754 binary64, rounding to nearest, ties to even. A literal has a
+// decimal point (`1.0`, `2.5e-3`) and is the nearest `f64`. The operators `+.` `-.` `*.`
+// `/.` `==.` `<.` `<=.` `>.` `>=.` are the functions below.
+//
+// All NaNs are one value: `f64.to_bits` gives 0x7ff8000000000000 for every one of them and
+// nothing else can tell two apart. So each function below is a function of its arguments'
+// values, which is all the kernel assumes about it: they never compute at check time, not
+// even on literals, `auto` knows nothing about them, and there are no axioms.
+builtin type f64 : Type;
+
+builtin fn f64.add(a: f64, b: f64) -> f64;
+builtin fn f64.sub(a: f64, b: f64) -> f64;
+builtin fn f64.mul(a: f64, b: f64) -> f64;
+// `1.0 /. 0.0` is infinity and `0.0 /. 0.0` is NaN; no proof is needed.
+builtin fn f64.div(a: f64, b: f64) -> f64;
+
+// Comparison of numbers: false when either side is NaN, and `0.0 ==. -0.0` is true. So
+// `f64.eq(a, b) = true` says nothing about `Eq(f64, a, b)`.
+builtin fn f64.eq(a: f64, b: f64) -> Bool;
+builtin fn f64.lt(a: f64, b: f64) -> Bool;
+builtin fn f64.le(a: f64, b: f64) -> Bool;
+
+// NaN when either argument is NaN; `-0.0` is less than `0.0`.
+builtin fn f64.min(a: f64, b: f64) -> f64;
+builtin fn f64.max(a: f64, b: f64) -> f64;
+
+builtin fn f64.neg(x: f64) -> f64;
+builtin fn f64.abs(x: f64) -> f64;
+builtin fn f64.sqrt(x: f64) -> f64;
+
+// To an integral value: down, up, towards zero, and to the nearest with ties to even. The
+// sign is kept: `f64.ceil(-0.5)` is `-0.0`.
+builtin fn f64.floor(x: f64) -> f64;
+builtin fn f64.ceil(x: f64) -> f64;
+builtin fn f64.trunc(x: f64) -> f64;
+builtin fn f64.round(x: f64) -> f64;
+
+// The nearest `f64`, ties to even (exact up to 2^53).
+builtin fn f64.from_i64(n: i64) -> f64;
+// Towards zero. A value outside `i64` gives the nearest `i64`, and NaN gives 0.
+builtin fn f64.to_i64(x: f64) -> i64;
+
+// The value with these bits, and the bits of a value.
+builtin fn f64.from_bits(bits: i64) -> f64;
+builtin fn f64.to_bits(x: f64) -> i64;

@@ -352,6 +352,8 @@ code is missing here):
 | `E0004` | A string literal without a closing quote |
 | `E0005` | A line break inside a string literal |
 | `E0006` | An invalid escape in a string literal |
+| `E0007` | A float literal not of the form `1.0` or `2.5e-3` |
+| `E0008` | A float literal too large for an f64 |
 | `E0100` | A token the grammar does not allow here |
 | `E0101` | Two different arithmetic operators in one chain, or two different comparisons, without parentheses |
 | `E0102` | A comparison used as an operand of the same comparison, such as `a < b < c` |
@@ -414,6 +416,7 @@ code is missing here):
 | `E2036` | A decreases clause on a proc, or a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
 | `E2038` | The kernel gave up after its step budget for evaluation and conversion (or their depth limit): the declaration is not verified |
+| `E2040` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2099` | The kernel failed without a more specific diagnostic (a kernel bug) |
 | `E2501` | A linear variable is borrowed after it was consumed |
 | `E2502` | A linear variable is consumed a second time |
@@ -460,6 +463,7 @@ code is missing here):
 | `E2632` | A decreases measure on a proc, or a recursive occurrence that is not a full call |
 | `E2633` | A recursive call whose measure the solver did not show to decrease and stay non-negative |
 | `E2634` | A match's recorded scrutinee type that is not the scrutinee's type |
+| `E2640` | A float literal while `f64` is not a declared builtin type with no parameters of sort Type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main` |

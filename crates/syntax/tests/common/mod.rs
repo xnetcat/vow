@@ -171,6 +171,7 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
         Term::Own { .. } => "Own".to_string(),
         Term::Auto { .. } => "auto".to_string(),
         Term::Str { bytes, .. } => format!("{:?}", String::from_utf8_lossy(bytes)),
+        Term::Float { bits, .. } => format!("{:?}", f64::from_bits(*bits)),
         Term::Loop {
             vars, ret, body, ..
         } => {

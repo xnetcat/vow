@@ -77,7 +77,8 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Loop { vars, ret, body, .. } => {
             for (i, v) in vars.iter().enumerate() {
                 walk(&v.ty, bump(k, i), f);
@@ -200,7 +201,8 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &dyn Fn(u32) -> u32) -> TermRef {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => t.clone(),
+        | Term::Auto { .. }
+        | Term::Float { .. } => t.clone(),
         Term::Loop { vars, ret, body, span } => mk(Term::Loop {
             vars: vars
                 .iter()

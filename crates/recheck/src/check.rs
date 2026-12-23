@@ -1,6 +1,6 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 and 9.3-9.9 on elaborated terms.
 
-use vow_core::builtins::{BOOL, I64, STR};
+use vow_core::builtins::{BOOL, F64, I64, STR};
 use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -169,6 +169,21 @@ impl<'g> Checker<'g> {
                     return err(E_STR_TYPE, *span, "a string literal needs `Str` declared as a builtin type without parameters");
                 }
                 Ok(global(STR))
+            }
+            // The type is abstract and its operations never compute, so a literal is a
+            // constant that conversion compares with other literals only.
+            Term::Float { span, .. } => {
+                let ok = self.m.g.get(F64).is_some_and(|g| {
+                    matches!(g.kind, Kind::BuiltinType) && matches!(&*g.ty, Term::Type { level: 0, .. })
+                });
+                if !ok {
+                    return err(
+                        E_FLOAT_TYPE,
+                        *span,
+                        "a float literal needs `f64` declared as a builtin type with no parameters of sort Type",
+                    );
+                }
+                Ok(global(F64))
             }
             Term::Eq { ty, lhs, rhs, .. } => {
                 let s = self.check_type(ctx, ty)?;

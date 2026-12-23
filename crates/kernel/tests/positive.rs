@@ -471,6 +471,7 @@ fn scramble(t: &TermRef) -> TermRef {
         Term::Own { .. } => Term::Own { span: sp },
         Term::Auto { .. } => Term::Auto { span: sp },
         Term::Str { bytes, .. } => Term::Str { bytes: bytes.clone(), span: sp },
+        Term::Float { bits, .. } => Term::Float { bits: *bits, span: sp },
         Term::Loop { vars, ret, body, .. } => Term::Loop {
             vars: vars
                 .iter()

@@ -44,8 +44,11 @@ pub(crate) fn measure(program: &Program, layout: &Layout, fid: FuncId, func: &Fu
     let mut m = Measure { program, layout, fid, func, r: Resources::default() };
     let ret = u64::from(layout.slots(func.ret));
     m.expr(&func.body, 0, 0, true);
-    // Wasm: locals declaration (<= 8), loop + block type (<= 6), two `end`s.
+    // Wasm: locals declaration (<= 8, and 6 for each run of locals of one type when some are
+    // floats), loop + block type (<= 6), two `end`s.
     m.r.wasm_bytes = m.r.wasm_bytes.saturating_add(16);
+    let floats = func.locals[func.params as usize..].iter().filter(|t| **t == Ty::F64).count() as u64;
+    m.r.wasm_bytes = m.r.wasm_bytes.saturating_add(floats.saturating_mul(12));
     // x86: prologue (11), copying the result out, epilogue (5).
     m.r.x86_bytes = m.r.x86_bytes.saturating_add(16).saturating_add(ret.saturating_mul(X86_COPY));
     m.r.temps = m.r.temps.max(ret);
@@ -95,7 +98,7 @@ impl<'a> Measure<'a> {
                 self.bytes(n.saturating_mul(WASM_LOCAL_OP), n.saturating_mul(X86_COPY));
             }
             // Wasm: i64.const with up to 10 LEB bytes. x86: mov rax, imm64; store.
-            Expr::Int(_) | Expr::Bool(_) | Expr::Unit => {
+            Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {
                 self.temps(d.saturating_add(1));
                 self.bytes(11, 20);
             }
@@ -136,6 +139,12 @@ impl<'a> Measure<'a> {
                 let copies = params.saturating_add(results);
                 self.r.out = self.r.out.max(copies);
                 self.bytes(12, copies.saturating_mul(X86_COPY).saturating_add(5));
+                // Wasm: a float is made canonical, in a scratch local.
+                let floats = self.program.imports[import.0 as usize].params.iter().filter(|t| **t == Ty::F64).count();
+                if floats > 0 {
+                    self.scratch(sd.saturating_add(1));
+                    self.bytes((floats as u64).saturating_mul(crate::wasm::CANONICAL_BYTES), 0);
+                }
             }
             Expr::Prim { op, args } => {
                 for (i, arg) in args.iter().enumerate() {
@@ -148,9 +157,10 @@ impl<'a> Measure<'a> {
                     PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8 | PrimOp::PrintBytes => {
                         self.scratch(sd.saturating_add(2))
                     }
+                    PrimOp::FLoad | PrimOp::FStore | PrimOp::FToBits => self.scratch(sd.saturating_add(2)),
                     _ => {}
                 }
-                self.bytes(96, 64);
+                self.bytes(96, if is_float(*op) { 128 } else { 64 });
             }
             Expr::Ctor { ty, ctor, args } => {
                 let size = self.slots(Ty::Data(*ty));
@@ -183,10 +193,10 @@ impl<'a> Measure<'a> {
                     let fields = &self.program.types[ty.0 as usize].ctors[c].fields;
                     let bound: u64 = fields.iter().map(|f| self.slots(*f)).sum();
                     // Wasm: tag test (get, const, eq, extend, wrap, if + block type), else, end,
-                    // and a get/set pair per binder slot. x86: load, cmp, jcc, jmp, and a copy
+                    // and a get/set pair and a conversion per binder slot. x86: load, cmp, jcc, jmp, and a copy
                     // per binder slot.
                     self.bytes(
-                        bound.saturating_mul(2 * WASM_LOCAL_OP).saturating_add(24),
+                        bound.saturating_mul(2 * WASM_LOCAL_OP + 1).saturating_add(24),
                         bound.saturating_mul(X86_COPY).saturating_add(24),
                     );
                     self.expr(&arm.body, d, sd.saturating_add(k), tail);
@@ -194,4 +204,10 @@ impl<'a> Measure<'a> {
             }
         }
     }
+}
+
+/// Whether `op` is one of the primitives on floats, some of which take longer code.
+fn is_float(op: PrimOp) -> bool {
+    let (params, ret) = crate::check::prim_signature(op);
+    ret == Ty::F64 || params.contains(&Ty::F64)
 }

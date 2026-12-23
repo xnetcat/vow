@@ -21,11 +21,22 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    // On `f64`.
+    AddF,
+    SubF,
+    MulF,
+    DivF,
+    EqF,
+    LtF,
+    LeF,
+    GtF,
+    GeF,
 }
 
 impl BinOp {
     pub fn is_comparison(self) -> bool {
-        !matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul)
+        use BinOp::*;
+        !matches!(self, Add | Sub | Mul | AddF | SubF | MulF | DivF)
     }
 
     pub fn text(self) -> &'static str {
@@ -38,6 +49,15 @@ impl BinOp {
             BinOp::Le => "<=",
             BinOp::Gt => ">",
             BinOp::Ge => ">=",
+            BinOp::AddF => "+.",
+            BinOp::SubF => "-.",
+            BinOp::MulF => "*.",
+            BinOp::DivF => "/.",
+            BinOp::EqF => "==.",
+            BinOp::LtF => "<.",
+            BinOp::LeF => "<=.",
+            BinOp::GtF => ">.",
+            BinOp::GeF => ">=.",
         }
     }
 }
@@ -114,6 +134,8 @@ pub enum ExprKind {
         then_: Box<Expr>,
         else_: Box<Expr>,
     },
+    /// A float literal by its bits, already negated when written `-5.0`.
+    Float(u64),
 }
 
 #[derive(Clone, Debug)]

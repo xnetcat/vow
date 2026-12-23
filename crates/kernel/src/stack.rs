@@ -37,7 +37,8 @@ pub(crate) fn nesting(t: &Term) -> usize {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => 0,
+        | Term::Auto { .. }
+        | Term::Float { .. } => 0,
         Term::Loop { vars, ret, body, .. } => vars
             .iter()
             .map(|v| n(&v.ty).max(n(&v.init)))

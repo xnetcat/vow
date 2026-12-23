@@ -787,6 +787,7 @@ impl<'a> Resolver<'a> {
                 span,
             }),
             ExprKind::Own => Rc::new(Term::Own { span }),
+            ExprKind::Float(bits) => Rc::new(Term::Float { bits: *bits, span }),
             ExprKind::Auto => Rc::new(Term::Auto { span }),
             ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
             ExprKind::Continue { args } => {
@@ -836,6 +837,15 @@ impl<'a> Resolver<'a> {
                         BinOp::Le => (I64_LE, acc, rhs),
                         BinOp::Gt => (I64_LT, rhs, acc),
                         BinOp::Ge => (I64_LE, rhs, acc),
+                        BinOp::AddF => (F64_ADD, acc, rhs),
+                        BinOp::SubF => (F64_SUB, acc, rhs),
+                        BinOp::MulF => (F64_MUL, acc, rhs),
+                        BinOp::DivF => (F64_DIV, acc, rhs),
+                        BinOp::EqF => (F64_EQ, acc, rhs),
+                        BinOp::LtF => (F64_LT, acc, rhs),
+                        BinOp::LeF => (F64_LE, acc, rhs),
+                        BinOp::GtF => (F64_LT, rhs, acc),
+                        BinOp::GeF => (F64_LE, rhs, acc),
                     };
                     acc = app(app(global(f, *op_span), a, s), b, s);
                 }

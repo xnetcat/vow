@@ -37,6 +37,7 @@ pub const E_DECREASES_UNPROVED: &str = "E2633";
 pub const E_SCRUT_TY: &str = "E2634";
 pub const E_TOO_DEEP: &str = "E2690";
 pub const E_GAVE_UP: &str = "E2691";
+pub const E_FLOAT_TYPE: &str = "E2640";
 
 /// Every code with a one-line meaning.
 pub const ALL: &[(&str, &str)] = &[
@@ -77,4 +78,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_SCRUT_TY, "a match's recorded scrutinee type that is not the scrutinee's type"),
     (E_TOO_DEEP, "terms nested beyond the rechecker's limit; not verified"),
     (E_GAVE_UP, "the reduction budget ran out; not verified"),
+    (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
 ];

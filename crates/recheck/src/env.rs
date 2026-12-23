@@ -186,7 +186,8 @@ pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => {}
+        | Term::Auto { .. }
+        | Term::Float { .. } => {}
         Term::Pi { dom, cod, .. } => {
             f(dom);
             f(cod);

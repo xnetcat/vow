@@ -52,14 +52,14 @@ fn a_file_with_thousands_of_declarations_builds_quickly() {
     let mut src = String::new();
     for i in 0..n {
         let _ = writeln!(src, "type T{i} {{ a, b(x: i64) }}");
-        let _ = writeln!(src, "fn f{i}(t: T{i}) -> i64 {{ match t {{ a => {i}, b(x) => x }} }}");
-        let _ = writeln!(src, "fn g{i}(y: i64) -> i64 {{ f{i}(T{i}.b(y + 1)) }}");
+        let _ = writeln!(src, "fn fun{i}(t: T{i}) -> i64 {{ match t {{ a => {i}, b(x) => x }} }}");
+        let _ = writeln!(src, "fn g{i}(y: i64) -> i64 {{ fun{i}(T{i}.b(y + 1)) }}");
     }
     src.push_str("proc main() -> i64 {\n  let x0 = 0;\n");
     for i in 0..n {
         let _ = writeln!(src, "  let x{} = g{i}(x{i});", i + 1);
     }
-    let _ = writeln!(src, "  io.print_i64(x{n});\n  x{n} - f0(T0.a)\n}}");
+    let _ = writeln!(src, "  io.print_i64(x{n});\n  x{n} - fun0(T0.a)\n}}");
     let (took, out, status) = build_and_run("many", &src);
     eprintln!("{} declarations: {took:?}", 3 * n + 1);
     assert!(took < LIMIT, "building {} declarations took {took:?}", 3 * n + 1);

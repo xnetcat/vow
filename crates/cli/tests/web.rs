@@ -197,6 +197,69 @@ assert.throws(() => app.exports.boom(2 ** 40), (e) => e instanceof VowAbort && e
 }
 
 #[test]
+fn floats_are_numbers() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("floats");
+    let src = dir.join("floats.vow");
+    std::fs::write(
+        &src,
+        r#"
+extern proc host.scale(x: f64, n: i64) -> f64 = "host" "scale";
+export fn half(x: f64) -> f64 { x /. 2.0 }
+export proc scaled(x: f64, n: i64) -> f64 { host.scale(x, n) +. 0.5 }
+export fn above(x: f64, y: f64) -> Bool { x >. y }
+export fn whole(x: f64) -> i64 { f64.to_i64(x) }
+export fn nan() -> f64 { f64.from_bits(-1) }
+proc main() -> i64 { 0 }
+"#,
+    )
+    .unwrap();
+    let wasm = build_wasm(&src, &dir, "floats");
+    node(
+        &dir,
+        "floats",
+        &format!(
+            r##"
+const seen = [];
+const load = (scale, sigs) => loadVow(readFileSync({wasm:?}), {{ imports: {{ "host.scale": scale }}, exports: sigs }});
+const scale = {{ params: ["f64", "i64"], result: "f64", fn: (x, n) => {{ seen.push([x, n]); return x * n; }} }};
+const app = await load(scale, {{
+  half: {{ params: ["f64"], result: "f64" }},
+  scaled: {{ params: ["f64", "i64"], result: "f64" }},
+  above: {{ params: ["f64", "f64"], result: "bool" }},
+  whole: {{ params: ["f64"], result: "i64" }},
+  nan: {{ params: [], result: "f64" }},
+}});
+assert.equal(app.exports.half(5), 2.5);
+assert.ok(Object.is(app.exports.half(-0), -0));
+assert.equal(app.exports.half(Infinity), Infinity);
+assert.ok(Number.isNaN(app.exports.half(NaN)) && Number.isNaN(app.exports.nan()));
+assert.equal(app.exports.scaled(0.25, 6), 2);
+assert.deepEqual(seen, [[0.25, 6]]);
+assert.equal(app.exports.above(1.5, 1), true);
+assert.equal(app.exports.above(NaN, 1), false);
+assert.equal(app.exports.whole(-7.9), -7);
+assert.equal(app.exports.whole(NaN), 0);
+// Only numbers are floats.
+for (const bad of [1n, "1", undefined, null, {{}}]) assert.throws(() => app.exports.half(bad), TypeError);
+// The wrong kind in a declaration is an error, never a rounded value.
+const wrong = await load(scale, {{ half: {{ params: ["i64"], result: "f64" }}, whole: {{ params: ["f64"], result: "f64" }}, nan: {{ params: [], result: "i64" }} }});
+assert.throws(() => wrong.exports.half(4), TypeError);
+assert.throws(() => wrong.exports.whole(4), TypeError);
+assert.throws(() => wrong.exports.nan(), TypeError);
+for (const params of [["i64", "i64"], ["big", "i64"], ["bool", "i64"], ["f64", "f64"]]) {{
+  const app = await load({{ ...scale, params }}, {{ scaled: {{ params: ["f64", "i64"], result: "f64" }} }});
+  assert.throws(() => app.exports.scaled(1, 1), TypeError);
+}}
+"##
+        ),
+    );
+}
+
+#[test]
 fn load_time_failures() {
     if !node_available() {
         eprintln!("skipping: node is not installed");

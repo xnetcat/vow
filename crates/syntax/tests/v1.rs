@@ -239,10 +239,10 @@ fn std_builtins_parse_in_full() {
     };
     let decls = parse_file(&mut g, 0, STD, &lib).unwrap_or_else(|d| panic!("{}", render(&d)));
     let count = |kind: fn(&Decl) -> bool| decls.iter().filter(|d| kind(d)).count();
-    assert_eq!(count(|d| matches!(d, Decl::TypeConst(_))), 3);
-    assert_eq!(count(|d| matches!(d, Decl::Extern(_))), 21);
+    assert_eq!(count(|d| matches!(d, Decl::TypeConst(_))), 4);
+    assert_eq!(count(|d| matches!(d, Decl::Extern(_))), 41);
     assert_eq!(count(|d| matches!(d, Decl::Axiom(_))), 20);
-    assert_eq!(decls.len(), 44);
+    assert_eq!(decls.len(), 65);
     for name in vow_core::builtins::BUILTINS.iter().map(|(n, _)| *n) {
         assert_eq!(g.file_of(name), None, "{name} stays a builtin");
     }

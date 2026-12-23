@@ -404,6 +404,7 @@ fn leaf_eq(a: &Term, b: &Term) -> bool {
         (Term::Type { level: x, .. }, Term::Type { level: y, .. }) => x == y,
         (Term::Int { value: x, .. }, Term::Int { value: y, .. }) => x == y,
         (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
+        (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => x == y,
         _ => true,
     }
 }

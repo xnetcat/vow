@@ -75,6 +75,30 @@ pub const STR_FROM_I64: &str = "Str.from_i64";
 pub const STR_DROP: &str = "Str.drop";
 pub const IO_PRINT_STR: &str = "io.print_str";
 
+/// The builtin type of floating point numbers (IEEE 754 binary64), declared by the
+/// standard library, and its operations. The kernel never computes them.
+pub const F64: &str = "f64";
+pub const F64_ADD: &str = "f64.add";
+pub const F64_SUB: &str = "f64.sub";
+pub const F64_MUL: &str = "f64.mul";
+pub const F64_DIV: &str = "f64.div";
+pub const F64_EQ: &str = "f64.eq";
+pub const F64_LT: &str = "f64.lt";
+pub const F64_LE: &str = "f64.le";
+pub const F64_MIN: &str = "f64.min";
+pub const F64_MAX: &str = "f64.max";
+pub const F64_NEG: &str = "f64.neg";
+pub const F64_ABS: &str = "f64.abs";
+pub const F64_SQRT: &str = "f64.sqrt";
+pub const F64_FLOOR: &str = "f64.floor";
+pub const F64_CEIL: &str = "f64.ceil";
+pub const F64_TRUNC: &str = "f64.trunc";
+pub const F64_ROUND: &str = "f64.round";
+pub const F64_FROM_I64: &str = "f64.from_i64";
+pub const F64_TO_I64: &str = "f64.to_i64";
+pub const F64_FROM_BITS: &str = "f64.from_bits";
+pub const F64_TO_BITS: &str = "f64.to_bits";
+
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 9.9).
 pub const UNFOLD_SUFFIX: &str = ".unfold";

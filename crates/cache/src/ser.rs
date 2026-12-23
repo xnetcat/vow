@@ -349,6 +349,11 @@ impl<'b> W<'b> {
                 self.term(value);
                 self.span(*span);
             }
+            Term::Float { bits, span } => {
+                self.u8(19);
+                self.out.extend_from_slice(&bits.to_le_bytes());
+                self.span(*span);
+            }
         }
     }
 }
@@ -720,6 +725,10 @@ impl<'a> Reader<'a> {
                 let value = self.term()?;
                 Term::Break { value, span: self.span()? }
             }
+            19 => {
+                let bits = self.i64()? as u64;
+                Term::Float { bits, span: self.span()? }
+            }
             _ => return Err(Bad::Malformed),
         })
     }
@@ -741,7 +750,8 @@ fn children(t: &Term) -> Vec<&Term> {
         | Term::Hole { .. }
         | Term::Own { .. }
         | Term::Str { .. }
-        | Term::Auto { .. } => vec![],
+        | Term::Auto { .. }
+        | Term::Float { .. } => vec![],
         Term::Loop { vars, ret, body, .. } => {
             let mut v: Vec<&Term> = Vec::new();
             for x in vars {
@@ -825,16 +835,24 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
 }
 
 /// Globals whose meaning checking `d` depends on although `d` does not name them: `Str`,
-/// the type the kernel gives every string literal. Sorted.
+/// the type the kernel gives every string literal, and `f64`, that of a float literal.
+/// Sorted.
 pub(crate) fn implicit_deps(d: &Decl) -> Vec<Name> {
+    let (mut string, mut float) = (false, false);
     let mut todo = decl_terms(d);
     while let Some(t) = todo.pop() {
-        if let Term::Str { .. } = t {
-            return vec![Name::from(vow_core::builtins::STR)];
-        }
+        string |= matches!(t, Term::Str { .. });
+        float |= matches!(t, Term::Float { .. });
         todo.extend(children(t));
     }
-    Vec::new()
+    let mut out = Vec::new();
+    if string {
+        out.push(Name::from(vow_core::builtins::STR));
+    }
+    if float {
+        out.push(Name::from(vow_core::builtins::F64));
+    }
+    out
 }
 
 /// The deepest nesting of any term in `d`, computed without recursion.
