@@ -280,7 +280,8 @@ impl<'b> Solver<'b> {
     pub fn refute(&mut self, facts: &[Form]) -> Option<bool> {
         let mut all = System::default();
         let mut seen: Set<(bool, Lin)> = Set::default();
-        // Whether bounds were found since the last translation.
+        // Whether the last round found bounds that it did not have yet when it multiplied
+        // constraints and asked for their products.
         let mut better = false;
         // Whether `self.prev` has every constraint of `all`.
         let mut current = false;
@@ -298,8 +299,6 @@ impl<'b> Solver<'b> {
             }
             sys.absorb(std::mem::take(&mut self.defs), &mut Set::default());
             let new = all.absorb(sys, &mut seen);
-            // Those that the terms were written down with.
-            let before = self.bounds();
             current &= !new;
             if self.contradictory(&all)? {
                 return Some(true);
@@ -319,6 +318,7 @@ impl<'b> Solver<'b> {
                 self.relate_products(&les)?;
                 self.multiply(&mut eqs, &mut les)?;
             }
+            let before = self.bounds();
             let products = self.propagate(eqs.get(known.0..)?, les.get(known.1..)?)?;
             self.add_bounds(&mut eqs, &mut les);
             let prev = Linear::new(eqs, les, self.budget)?;
