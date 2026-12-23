@@ -27,7 +27,9 @@ pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
     let builtins = std::fs::read_to_string(repo().join("std/builtins.vow")).expect("std/builtins.vow");
     let std = std::fs::read_to_string(repo().join("std/std.vow")).expect("std/std.vow");
     let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, false)];
-    all.extend(files.iter().map(|f| match f.strip_prefix("std/") {
+    // The modules use the lemmas of this one.
+    let eq = files.iter().any(|f| f.starts_with("std/")).then_some("std/eq.vow");
+    all.extend(eq.iter().chain(files).map(|f| match f.strip_prefix("std/") {
         Some(_) => (std::fs::read_to_string(repo().join(f)).expect("a module of the library"), true),
         None => (f.to_string(), false),
     }));
@@ -122,7 +124,17 @@ pub fn native_with(p: &Program, opts: &Options) -> Outcome {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let out = Command::new(&path).output().expect("run native executable");
+    // Another test's thread that starts a process at this moment holds the file open for
+    // writing until that process begins its program; the file cannot be run before that.
+    let mut out = Command::new(&path).output();
+    for _ in 0..1000 {
+        if !matches!(&out, Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        out = Command::new(&path).output();
+    }
+    let out = out.expect("run native executable");
     let _ = std::fs::remove_file(&path);
     let code = out.status.code().unwrap_or_else(|| panic!("killed by a signal: {:?}", out.status));
     Outcome { output: out.stdout, exit: Exit::Return(i64::from(code)) }

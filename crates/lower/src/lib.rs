@@ -474,7 +474,7 @@ fn prim_mults(op: PrimOp, arity: usize) -> Vec<Mult> {
 }
 
 /// A normal form in scope of the entries `scope`, none of which exists at run time. One
-/// with a definition does not occur in the term.
+/// that stands for a type or a function and has a definition does not occur in the term.
 #[derive(Clone)]
 struct Nf {
     term: TermRef,

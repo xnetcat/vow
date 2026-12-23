@@ -27,10 +27,13 @@ pub const STD_FILES: &[(&str, &str)] = &[(STD_BUILTINS_PATH, STD_BUILTINS_SOURCE
 /// imports other modules the same way.
 pub const STD_MODULES: &[(&str, &str)] = &[
     ("option.vow", include_str!("../../../std/option.vow")),
+    ("eq.vow", include_str!("../../../std/eq.vow")),
     ("vec.vow", include_str!("../../../std/vec.vow")),
     ("sort.vow", include_str!("../../../std/sort.vow")),
     ("list.vow", include_str!("../../../std/list.vow")),
+    ("table.vow", include_str!("../../../std/table.vow")),
     ("map.vow", include_str!("../../../std/map.vow")),
+    ("intmap.vow", include_str!("../../../std/intmap.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";

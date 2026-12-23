@@ -5,6 +5,8 @@
 // length gives the same sequence back; a program runs out of memory long before, because an
 // element takes at least 8 bytes.
 
+import "std/eq.vow";
+
 builtin type vec.Vec(T: Own) : Own;
 
 // The empty vector. It allocates nothing until something is pushed.
@@ -201,12 +203,12 @@ fn vec.len_pop(
   ghost let lo: Eq(Bool, 0 <= n, true) = auto;
   ghost let le: Eq(Bool, n <= vec.len(T, v), true) = auto;
   ghost let lt: Eq(Bool, n < vec.len(T, v), true) = auto;
-  std.trans(i64, vec.len(T, rest), vec.len(T, vec.prefix(T, v, n, lo, le)), n,
-    std.cong(vec.Taken(T), i64, fn(t: vec.Taken(T)) => vec.len(T, t.rest),
+  eq.trans(i64, vec.len(T, rest), vec.len(T, vec.prefix(T, v, n, lo, le)), n,
+    eq.cong(vec.Taken(T), i64, fn(t: vec.Taken(T)) => vec.len(T, t.rest),
       vec.Taken.taken(T, rest, x), vec.Taken.taken(T, vec.prefix(T, v, n, lo, le), vec.at(T, v, n, lo, lt)),
-      std.trans(vec.Taken(T), vec.Taken.taken(T, rest, x), vec.pop(T, v, some),
+      eq.trans(vec.Taken(T), vec.Taken.taken(T, rest, x), vec.pop(T, v, some),
         vec.Taken.taken(T, vec.prefix(T, v, n, lo, le), vec.at(T, v, n, lo, lt)),
-        std.sym(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(T, rest, x), is), vec.pop_is(T, v, some, lo, le, lt))),
+        eq.sym(vec.Taken(T), vec.pop(T, v, some), vec.Taken.taken(T, rest, x), is), vec.pop_is(T, v, some, lo, le, lt))),
     vec.len_prefix(T, v, n, lo, le))
 }
 
@@ -215,12 +217,12 @@ fn vec.len_swap(
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(T, v), true),
   ghost rest: vec.Vec(T), ghost x: T, ghost is: Eq(vec.Taken(T), vec.swap(T, v, i, y, lo, hi), vec.Taken.taken(T, rest, x)),
 ) -> Eq(i64, vec.len(T, rest), vec.len(T, v)) {
-  std.trans(i64, vec.len(T, rest), vec.len(T, vec.put(T, v, i, y, lo, hi)), vec.len(T, v),
-    std.cong(vec.Taken(T), i64, fn(t: vec.Taken(T)) => vec.len(T, t.rest),
+  eq.trans(i64, vec.len(T, rest), vec.len(T, vec.put(T, v, i, y, lo, hi)), vec.len(T, v),
+    eq.cong(vec.Taken(T), i64, fn(t: vec.Taken(T)) => vec.len(T, t.rest),
       vec.Taken.taken(T, rest, x), vec.Taken.taken(T, vec.put(T, v, i, y, lo, hi), vec.at(T, v, i, lo, hi)),
-      std.trans(vec.Taken(T), vec.Taken.taken(T, rest, x), vec.swap(T, v, i, y, lo, hi),
+      eq.trans(vec.Taken(T), vec.Taken.taken(T, rest, x), vec.swap(T, v, i, y, lo, hi),
         vec.Taken.taken(T, vec.put(T, v, i, y, lo, hi), vec.at(T, v, i, lo, hi)),
-        std.sym(vec.Taken(T), vec.swap(T, v, i, y, lo, hi), vec.Taken.taken(T, rest, x), is), vec.swap_is(T, v, i, y, lo, hi))),
+        eq.sym(vec.Taken(T), vec.swap(T, v, i, y, lo, hi), vec.Taken.taken(T, rest, x), is), vec.swap_is(T, v, i, y, lo, hi))),
     vec.len_put(T, v, i, y, lo, hi))
 }
 
@@ -228,8 +230,8 @@ fn vec.len_set(
   ghost T: Type, ghost v: vec.Vec(T), ghost i: i64, ghost x: T,
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(T, v), true),
 ) -> Eq(i64, vec.len(T, vec.set(T, v, i, x, lo, hi)), vec.len(T, v)) {
-  std.trans(i64, vec.len(T, vec.set(T, v, i, x, lo, hi)), vec.len(T, vec.put(T, v, i, x, lo, hi)), vec.len(T, v),
-    std.cong(vec.Vec(T), i64, fn(w: vec.Vec(T)) => vec.len(T, w), vec.set(T, v, i, x, lo, hi), vec.put(T, v, i, x, lo, hi),
+  eq.trans(i64, vec.len(T, vec.set(T, v, i, x, lo, hi)), vec.len(T, vec.put(T, v, i, x, lo, hi)), vec.len(T, v),
+    eq.cong(vec.Vec(T), i64, fn(w: vec.Vec(T)) => vec.len(T, w), vec.set(T, v, i, x, lo, hi), vec.put(T, v, i, x, lo, hi),
       vec.set_is(T, v, i, x, lo, hi)),
     vec.len_put(T, v, i, x, lo, hi))
 }
@@ -244,10 +246,10 @@ fn vec.len_exchange(
   ghost let w: vec.Vec(T) = vec.put(T, v, i, y, ilo, ihi);
   ghost let same: Eq(i64, vec.len(T, w), vec.len(T, v)) = vec.len_put(T, v, i, y, ilo, ihi);
   ghost let jw: Eq(Bool, j < vec.len(T, w), true) = auto;
-  std.trans(i64, vec.len(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)), vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, v),
-    std.cong(vec.Vec(T), i64, fn(u: vec.Vec(T)) => vec.len(T, u),
+  eq.trans(i64, vec.len(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi)), vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, v),
+    eq.cong(vec.Vec(T), i64, fn(u: vec.Vec(T)) => vec.len(T, u),
       vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), vec.put(T, w, j, x, jlo, jw), vec.exchange_is(T, v, i, j, ilo, ihi, jlo, jhi, jw)),
-    std.trans(i64, vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, w), vec.len(T, v), vec.len_put(T, w, j, x, jlo, jw), same))
+    eq.trans(i64, vec.len(T, vec.put(T, w, j, x, jlo, jw)), vec.len(T, w), vec.len(T, v), vec.len_put(T, w, j, x, jlo, jw), same))
 }
 
 // `vec.pop` with what is known about the length.
@@ -269,7 +271,7 @@ fn vec.remove(
       if i < last with before {
         match vec.swap(T, rest, i, x, lo, auto) with is {
           taken(all, y) => vec.Removed.removed(T, vec.len(T, v) - 1, all, y,
-            std.trans(i64, vec.len(T, all), vec.len(T, rest), vec.len(T, v) - 1, vec.len_swap(T, rest, i, x, lo, auto, all, y, is), len)),
+            eq.trans(i64, vec.len(T, all), vec.len(T, rest), vec.len(T, v) - 1, vec.len_swap(T, rest, i, x, lo, auto, all, y, is), len)),
         }
       } else { vec.Removed.removed(T, vec.len(T, v) - 1, rest, x, len) },
   }

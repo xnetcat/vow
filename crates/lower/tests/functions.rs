@@ -321,7 +321,7 @@ fn what_a_function_cannot_do() {
         ("proc main() -> i64 { call(add3(1, 2)) }", "E3004"),
         ("fn two(f: (x: i64, y: i64) -> i64) -> i64 { call(f(1)) }\nproc main() -> i64 { two(i64.add) }", "E3003"),
         // Types that only the caller knows.
-        ("fn poly(f: (ghost T: Type, x: T) -> T) -> i64 { f(i64, 1) }\nfn same(ghost T: Type, x: T) -> T { x }\nproc main() -> i64 { poly(same) }", "E3007"),
+        ("fn poly(f: (ghost T: Type, x: T) -> T) -> i64 { f(i64, 1) }\nfn same(ghost T: Type, x: T) -> T { x }\nproc main() -> i64 { poly(same) }", "E3009"),
         // The host cannot pass one.
         ("export fn hook(f: (x: i64) -> i64) -> i64 { f(1) }\nproc main() -> i64 { 0 }", "E3015"),
     ];

@@ -60,7 +60,7 @@ What asks whether a type is linear, and what it does now:
 | Place | Kernel | Second checker |
 |---|---|---|
 | Binder with a written type | the sort of the type; `Own` gives linear | the sort; many on a type of sort `Own` is E2618, linear on `Type(0)` is accepted (point 2) |
-| `let` without a type | the normal form of the inferred type | the recorded type, as above |
+| `let` without a type | the inferred type | the recorded type, as above (or section 7) |
 | `match` arm binder | the normal form of the field's type in this instance | the same, computed on its own; any other multiplicity is E2618 |
 | Constructor field, data type sort | the declaration only (E2028) | the declaration only (E2624) |
 | `Eq(A, a, b)`, universe levels | `Own` counts as level 0, unchanged | the same |
@@ -143,8 +143,8 @@ proc main() -> i64 {
 ```
 
 A vector of linear values can only be freed when it is empty, so no element is ever lost: the
-loop above is the way to free one, and `list.free_all` and `map.free` in the library take a
-function that frees one element. There is no `truncate`: it would drop elements.
+loop above is one way to free one. The functions of section 8 that shorten or free a vector
+take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
 9223372036854775807. A push onto a sequence of the greatest length gives the same sequence
@@ -392,3 +392,212 @@ lambda (`E2011`, `E2037`). Ownership: the types say for each call what is consum
 borrowed, and a function value holds nothing that is linear, so calling it twice, or never, is
 fine. Erased results: a call of a function variable may have effects, so it is made even when
 its result is a proof.
+
+## 7. Types that mention computed values
+
+A type may mention values: after `let m2 = map.set(i64, m, k, 1);` the type of
+`map.find(i64, m2, k)` is `table.Place(Str, i64, Str.eq, m2, k)`. A `let` is transparent, so this
+is equal to the type in which `m2` is replaced by what the update computes to. Written out in
+full, the type of the tenth version of a map contains ten bodies of `map.set`, one in the other.
+
+**What the kernel records.** Where the elaborator writes down a type it computed (a `let` without
+a type, the scrutinee of a `match`, a motive), it writes a short form of the normal form: a value
+that a variable in scope was defined as is written as that variable, and a `match` that is the
+stuck body of a `fn` as the call. Types and functions are always written out.
+
+*Why it is right.* The variable and the call evaluate to the very same value, so the short form
+is equal to the normal form by definition. Nothing is decided by looking at it as text: it is
+evaluated again wherever it is used.
+
+**The solver.** `auto` first reads its goal and the facts in scope in a short form, in which sums and
+comparisons are in the open and everything else may be named. When that does not prove the goal,
+the normal forms decide, as in version 1.
+
+*Why it is right.* The two forms of a fact are equal by definition, and the solver treats what it
+cannot read as an unknown. The same text is the same value, so one unknown never stands for two
+values. Two unknowns may be equal without the solver knowing; that can only make a proof fail, and
+then the normal forms are tried. The second checker has its own short form: it replaces the
+variables that `let` defined where they are operands, and unfolds nothing.
+
+**Types that are not proved again.** A type can contain a proof that was found by `auto` in another
+place. With
+
+```vow
+type Nat { nat(v: i64, ghost lo: Eq(Bool, 0 <= v, true)) }
+type P(n: Nat) { p(x: i64) }
+fn next(a: i64, ghost h: Eq(Bool, 0 <= a, true), ghost k: Eq(Bool, a < 100, true)) -> Nat {
+  Nat.nat(a + 1, auto)
+}
+fn wrap(n: Nat) -> P(n) { P.p(n, n.v) }
+```
+
+`P(next(a, h, k))` computes to `P(Nat.nat(a + 1, auto))`, where the facts `h` and `k` that this
+`auto` used are arguments of the call and need not be facts in scope. So a type that is equal to
+one that is known to be a type is not checked again:
+
+- The second checker compares the recorded type of a scrutinee with the one it finds itself, and
+  uses its own from there on.
+- When the recorded type of a `let` or a constant motive is not accepted as written, it compares it
+  with the type it finds for the value, or with the type that is expected, and uses that. If they
+  differ, the declaration is rejected.
+- Lowering computes the types it reads from accepted declarations and does not check them again.
+
+*Why it is right.* A type found by the rules, or expected by them, is well formed already. The
+recorded one is used only to compare it, and two types that are equal by definition have the
+same values.
+
+## 8. The library
+
+`vow check` proves everything in these modules except the laws of section 3; none of them adds an
+`axiom`.
+
+### `std/vec.vow`, the part written in Vow
+
+| Function | What it does |
+|---|---|
+| `vec.take_last(T, v, some)`, `vec.remove(T, v, i, lo, hi)` | The vector without an element, and that element, with the new length proved (`vec.Removed`). `remove` puts the last element in the gap, so it takes constant time. |
+| `vec.update(T, v, i, f, lo, hi)` | Replaces element `i` by what `f` makes of it. The length is proved to stay (`vec.Sized`). |
+| `vec.truncate(T, v, n, drop)`, `vec.free_all(T, v, drop)` | Give elements to `drop`, from the end: those from `n` on, or all of them; `free_all` also frees the vector. |
+| `vec.each(T, v, run)` | A proc that calls `run(i, x)` for every element, in order. |
+| `vec.fold(T, A, v, start, f)` | `f(.. f(f(start, x0), x1) .., xn)`. |
+
+`std/eq.vow` has the lemmas `eq.sym`, `eq.trans`, `eq.cong` and `eq.subst` for equations between values of
+any type; those of `std.*` ask for a type whose values may be copied.
+
+`std/option.vow` has `option.Owned(T: Own) : Own`, with `none` and `some(value)`, for values that
+may be linear; `option.has` looks at one and `option.free` frees one.
+
+### `std/list.vow`
+
+`list.List(T: Own) : Own` is a linked list, `nil` or `cons(head, tail)`, with every cell in its own
+block: `push`, `pop`, `is_empty`, `len`, `reverse`, `append`, `map`, `fold`, `each`, `free_all`,
+`to_vec` and `of_vec`. All of them use constant stack space. A vector is smaller and faster for nearly every use; a list can be taken apart by
+`match`, so a `fn` over it ends without a measure, and lemmas about it are proved by induction.
+
+### `std/map.vow` and `std/intmap.vow`
+
+`map.Map(V: Own) : Own` is a hash map with keys of type `Str`, which it owns; `intmap.Map(V: Own) : Own`,
+in a module of its own, is one with keys of type `i64`. They have the same functions, and share the
+table in `std/table.vow`:
+
+| Function | What it does |
+|---|---|
+| `map.new(V)`, `map.len(V, m)` | An empty map, which has no memory yet; the number of keys. |
+| `map.has(V, m, k)`, `map.get(V, m, k, other)` | Whether `k` is there; its value, for a `V` that may be copied. |
+| `map.look(V, A, m, k, other, f)` | `f` of the value, which is lent to it, or `other`. |
+| `map.find(V, m, k)` | `absent`, or `at(i, lo, khi, vhi, same)`: the position of the key. `vec.at(V, m.values, i, lo, vhi)` is then the value, as a place (section 4), and `same` proves that key number `i` equals `k`. |
+| `map.set(V, m, k, v)`, `map.update(V, m, k, start, f)` | For a `V` that may be copied: sets the value; replaces it by `f` of it, or by `f(start)`. The key is copied when it is new. |
+| `map.change(V, m, k, f)` | For any `V`: `f` gets the old value, if there is one, and gives the new one. |
+| `map.insert(V, m, k, v)` | Takes the key and the value: `fresh(m)`, or `replaced(m, old)`. |
+| `map.remove(V, m, k)` | `missing(m)`, or `removed(m, key, value)`. |
+| `map.fold(V, A, m, start, f)`, `map.each(V, m, run)` | Goes through keys and values, in the order in which they came until a key is removed; then the last one takes its place. |
+| `map.free(V, m, drop)` | Frees the map and gives every value to `drop`. |
+
+```vow
+import "std/map.vow";
+
+// prints: be 2
+// prints: to 2
+// prints: or 1
+proc main() -> i64 {
+  let to = "to";
+  let be = "be";
+  let or = "or";
+  let m = map.new(i64);
+  let m = map.update(i64, m, be, 0, fn(n: i64) => n + 1);
+  let m = map.update(i64, m, to, 0, fn(n: i64) => n + 1);
+  let m = map.update(i64, m, or, 0, fn(n: i64) => n + 1);
+  let m = map.update(i64, m, to, 0, fn(n: i64) => n + 1);
+  let m = map.update(i64, m, be, 0, fn(n: i64) => n + 1);
+  map.each(i64, m, proc(ref word: Str, n: i64) => {
+    let s = std.push_newline(std.push_i64(Str.push(Str.clone(word), 32, auto, auto), n));
+    io.print_str(s);
+    Str.drop(s)
+  });
+  let r = match map.find(i64, m, or) {
+    absent => 0,
+    at(i, lo, khi, vhi, same) => vec.at(i64, m.values, i, lo, vhi),
+  };
+  map.free(i64, m, fn(n: i64) => Unit.unit);
+  Str.drop(to);
+  Str.drop(be);
+  Str.drop(or);
+  r - 1
+}
+```
+
+*How it is made.* Keys and values stand in two vectors in the order in which they came. An index with
+open addressing and linear probing holds, for each key, its number and the upper half of its hash
+in one word, at most three quarters full; removing a key moves later entries of the index back, so
+there are no marks for removed keys.
+
+*The hash* is fixed: FNV-1a for strings, then a bijective mix, which is also the hash of an `i64`.
+Different numbers have different hashes, but they can be chosen to start at the same slot, and
+strings can be chosen to have the same hash. Then every operation takes time proportional to
+the number of keys. There is no random seed, because a program has the same meaning in
+every run. Where an attacker chooses the keys and time matters, sort instead.
+
+*What is proved* is that no access is out of bounds, that everything is freed exactly once, that every
+function ends, and that a key that is found is the one that was looked for. That a key
+that is in the map is found is tested (against a model, with keys that collide and that wrap
+around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
+program like running out of memory.
+
+### `std/sort.vow`
+
+`sort.vec(T, v, le)` sorts a vector and `sort.array(T, n, a, le)` an `Array(T, n)`, in place, with a
+heapsort: at most about `2 n log2 n` comparisons whatever the input is, constant extra space. `le(x, y)`
+says whether `x` may stand before `y`, and borrows both. The order of elements that may stand
+before each other is not specified (the sort is not *stable*).
+
+`sort.sorted(T, v, le)` does the same and also gives the proofs, as ghost fields of
+`sort.Sorted(T, le, v)`: `value` is the result; `len`, its length is that of `v`; `swaps` and `same`, it
+is `v` after a list of exchanges of two elements, so it holds the same elements; `ordered`, for a
+total preorder `le` and positions `i <= j`, `le(value[i], value[j])` is `true`. `sort.sorted_array` is
+the one for arrays.
+
+```vow
+import "std/sort.vow";
+
+type Player : Own { player(name: Str, score: i64) }
+
+// Higher scores first, and by name where the scores are the same.
+fn score_order(ref a: Player, ref b: Player) -> Bool { b.score <= a.score }
+fn name_order(ref a: Player, ref b: Player) -> Bool { sort.str_le(a.name, b.name) }
+fn ranking(ref a: Player, ref b: Player) -> Bool { sort.both(Player, score_order, name_order, a, b) }
+
+// prints: Cy 9
+// prints: Al 7
+// prints: Bo 7
+proc main() -> i64 {
+  let v = vec.push(Player, vec.new(Player), Player.player("Bo", 7));
+  let v = vec.push(Player, v, Player.player("Cy", 9));
+  let v = sort.vec(Player, vec.push(Player, v, Player.player("Al", 7)), ranking);
+  vec.each(Player, v, proc(i: i64, ref p: Player) => {
+    let s = std.push_newline(std.push_i64(Str.push(Str.clone(p.name), 32, auto, auto), p.score));
+    io.print_str(s);
+    Str.drop(s)
+  });
+  vec.free_all(Player, v, fn(p: Player) => match p { player(name, score) => Str.drop(name) });
+  0
+}
+```
+
+A comparison that is no total preorder is no danger: the result still holds the same elements, but in
+no particular order. That `le` is one is a value of type `sort.Preorder(T, le)`, which only `ordered`
+asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for the order of a number
+that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
+uses one.
+
+## 9. Limits
+
+- A key in a map, and an element that `sort` compares, is compared by the function that is
+  given; there is no equality or order for every type.
+- A lambda cannot hold a borrowed variable (E2509), so a function passed to `map.fold` cannot
+  look into another container. A loop over the positions can.
+- `match` on a variable does not rewrite the facts already in scope about it: use
+  `match x as y with h` and a lemma such as `eq.cong`.
+- A `ref` argument is a variable or a part of one. A literal or the result of a call is bound by
+  a `let` first, so that somebody frees it.
+- An `auto` whose goal is false or cannot be shown is tried with the normal forms before it fails,
+  which can take seconds next to very large values.

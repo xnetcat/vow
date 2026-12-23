@@ -15,6 +15,11 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 /// Imports a module of the library; the harness takes it off the front of a source.
 const IMPORT_VEC: &str = "import \"std/vec.vow\";\n";
 
+/// That module and the one it imports.
+fn vec_sources() -> [(String, bool); 2] {
+    ["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true))
+}
+
 /// Std and `src`: the elaborated declarations of `src`, both checkers loaded with
 /// everything before them, or the first diagnostic of the kernel.
 fn elaborate(src: &str) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, String)> {
@@ -24,7 +29,7 @@ fn elaborate(src: &str) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, St
     let mut files = std_sources();
     let src = match src.strip_prefix(IMPORT_VEC) {
         Some(rest) => {
-            files.push((std::fs::read_to_string(common::repo().join("std/vec.vow")).expect("std/vec.vow"), true));
+            files.extend(vec_sources());
             rest
         }
         None => src,
@@ -347,7 +352,7 @@ fn the_second_checker_rejects_negative_occurrences_itself() {
         let mut g = Globals::with_builtins();
         let mut sources = std_sources();
         if vec == IMPORT_VEC {
-            sources.push((std::fs::read_to_string(common::repo().join("std/vec.vow")).unwrap(), true));
+            sources.extend(vec_sources());
         } else {
             sources.push((vec.to_string(), false));
         }
@@ -880,4 +885,90 @@ fn the_second_checker_checks_effects_itself() {
     }
     change(Rc::make_mut(&mut f.body));
     assert_eq!(code(&mut rc, f), "E2615");
+}
+
+/// `x` clipped at zero is an index of `P` that only the lemma `clip_ok` shows to be a `Nat`.
+const COMPUTED: &str = "
+type Nat { nat(v: i64, ghost lo: Eq(Bool, 0 <= v, true)) }
+type P(n: Nat) { p(x: i64) }
+fn raise(a: i64, b: i64, ghost h: Eq(Bool, a <= b, true), ghost g: Eq(Bool, 0 <= a, true)) -> Nat { Nat.nat(b, auto) }
+fn wrap(n: Nat) -> P(n) { P.p(n, match n { nat(v, lo) => v }) }
+fn clip(x: i64) -> i64 { if x < 0 { 0 } else { x } }
+fn clip_ok(x: i64) -> Eq(Bool, 0 <= clip(x), true) {
+  match x < 0 as b with h returns Eq(Bool, 0 <= (if b { 0 } else { x }), true) { true => auto, false => auto }
+}
+";
+
+/// The type `P(raise(..))` computes to `P(Nat.nat(clip(x), auto))`, where the `auto` stands
+/// outside `raise`, the only place where it was proved.
+#[test]
+fn a_type_that_was_computed_is_not_proved_again() {
+    let clipped = "wrap(raise(clip(x), clip(x), auto, clip_ok(x)))";
+    let in_match = format!("{COMPUTED}fn f(x: i64) -> i64 {{ match {clipped} {{ p(y) => y }} }}");
+    let in_let = format!("{COMPUTED}fn f(x: i64) -> i64 {{ let q = {clipped}; match q {{ p(y) => y }} }}");
+    let in_motive = format!(
+        "{COMPUTED}fn f(b: Bool, x: i64) -> i64 {{
+           let q: P(raise(clip(x), clip(x), auto, clip_ok(x))) = match b {{ true => {clipped}, false => {clipped} }};
+           match q {{ p(y) => y }} }}"
+    );
+    both(&in_match);
+    both(&in_let);
+    both(&in_motive);
+
+    // The recorded type is still compared with the one the second checker finds: here it
+    // says that the index is `x` itself.
+    fn index_is(t: &mut TermRef, v: u32) {
+        let Term::App { arg, .. } = Rc::make_mut(t) else { panic!("not applied") };
+        let Term::App { fun, .. } = Rc::make_mut(arg) else { panic!("not applied") };
+        let Term::App { arg, .. } = Rc::make_mut(fun) else { panic!("not applied") };
+        *arg = Rc::new(Term::Var { idx: v, span: Span::NONE });
+    }
+    recheck_rejects(&in_match, "E2634", |b| {
+        let Term::Match { scrut_ty: Some(t), .. } = b else { panic!() };
+        index_is(t, 0);
+    });
+    recheck_rejects(&in_let, "E2631", |b| {
+        let Term::Let { ty: Some(t), .. } = b else { panic!() };
+        index_is(t, 0);
+    });
+    recheck_rejects(&in_motive, "E2631", |b| {
+        let Term::Let { val, .. } = b else { panic!() };
+        let Term::Match { motive: Some(m), .. } = Rc::make_mut(val) else { panic!() };
+        index_is(&mut m.body, 1);
+    });
+    // Nor may the let say that a value whose type is linear can be copied.
+    let owned = "type Q(n: Nat) : Own { q(s: Str) } fn mk(n: Nat) -> Q(n) { Q.q(n, \"a\") } fn end(ghost n: Nat, x: Q(n)) -> Unit { match x { q(s) => Str.drop(s) } }";
+    let linear = format!(
+        "{COMPUTED}{owned} fn f(x: i64) -> Unit {{ let q = mk(raise(clip(x), clip(x), auto, clip_ok(x))); end(raise(clip(x), clip(x), auto, clip_ok(x)), q) }}"
+    );
+    recheck_rejects(&linear, "E2618", |b| {
+        let Term::Let { mult, .. } = b else { panic!() };
+        *mult = Mult::Many;
+    });
+}
+
+/// The type of each version of a value mentions the version before it. Written out in full
+/// it would double with every step; the kernel names the versions instead.
+#[test]
+fn the_type_of_the_last_of_many_versions_is_small() {
+    let steps: String = (0..40).map(|_| "let q = step(if b { false } else { true }, q); ").collect();
+    let source = |end: &str| {
+        format!(
+            "type T {{ t(a: i64, b: i64) }}
+             fn step(b: Bool, x: T) -> T {{ if b {{ T.t(x.b, x.a + x.b) }} else {{ x }} }}
+             type Of(x: T) {{ of(n: i64) }}
+             fn see(x: T) -> Of(x) {{ Of.of(x, x.a) }}
+             fn less(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> i64 {{ 1 }}
+             fn f(b: Bool, q: T) -> i64 {{ {steps} {end} }}"
+        )
+    };
+    let decls = both(&source("match see(q) { of(n) => n }"));
+    let size = format!("{:?}", decls.last()).len();
+    assert!(size < 200_000, "{size}");
+    // The solver takes the versions as unknowns with a name too.
+    both(&source("let n = q.a; if 0 < n with some { less(n - 1, q.a, auto) } else { 0 }"));
+    let end = "let n = q.a; if 0 < n with some { less(1, q.a, auto) } else { 0 }";
+    let (code, text) = elaborate(&source(end)).err().expect("it is not true");
+    assert_eq!(code, "E2035", "{text}");
+    assert!(text.contains("fact: some:") && text.len() < 2_000, "{text}");
 }

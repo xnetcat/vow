@@ -121,8 +121,38 @@ impl<'g> Checker<'g> {
     /// although it computes to such a type, as `F(i64)` does with `fn F(ghost T: Own) ->
     /// Own = T`.)
     pub fn copyable(&mut self, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
+        Ok(self.sort_of(ctx, ty)? != Sort::Own)
+    }
+
+    /// The sort of the weak-head normal form of `ty`, which is known to be a type. Only
+    /// the head decides it, so the arguments are not checked again: `ty` may have been
+    /// computed, and then an `auto` in it can stand outside the place where it was proved.
+    fn sort_of(&mut self, ctx: &mut Ctx, ty: &TermRef) -> R<Sort> {
         let w = self.m.whnf(ctx, ty)?;
-        Ok(self.check_type(ctx, &w)? != Sort::Own)
+        let (head, args) = spine(&w);
+        let mut sort = match &*head {
+            Term::Global { name, .. } => self.m.g.get(&**name).map(|g| g.ty.clone()),
+            Term::Var { idx, .. } => match ctx.get(*idx).map(|e| e.ty.clone()) {
+                Some(t) => Some(self.m.shift(&t, idx.saturating_add(1))?),
+                None => None,
+            },
+            _ => None,
+        };
+        for a in &args {
+            let Some(t) = sort else { break };
+            sort = match &*self.m.whnf(ctx, &t)? {
+                Term::Pi { cod, .. } => Some(self.m.subst1(cod, a)?),
+                _ => None,
+            };
+        }
+        match sort {
+            Some(t) => match &*self.m.whnf(ctx, &t)? {
+                Term::Type { level, .. } => Ok(Sort::Type(*level)),
+                Term::Own { .. } => Ok(Sort::Own),
+                _ => err(E_NOT_TYPE, ty.span(), "expected a type"),
+            },
+            None => self.check_type(ctx, &w),
+        }
     }
 
     fn eq_ty(&self, ctx: &mut Ctx, actual: &TermRef, expected: &TermRef, span: Span) -> R<()> {
@@ -388,12 +418,36 @@ impl<'g> Checker<'g> {
         if *mult == Mult::Ref {
             return err(E_REF, *span, "`ref` on a let");
         }
-        let s = self.check_type(ctx, ty)?;
-        self.binder_ok(*mult, s, false, *span)?;
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
         let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
         let effects = self.effects;
-        self.check(ctx, val, ty, ghost_if(*mult, mode), vpos)?;
+        let depth = ctx.len();
+        let ty = match self.check_type(ctx, ty) {
+            Ok(s) => {
+                self.binder_ok(*mult, s, false, *span)?;
+                self.check(ctx, val, ty, ghost_if(*mult, mode), vpos)?;
+                ty.clone()
+            }
+            // The kernel records the type of a let that the source gives none, after
+            // computing it. An `auto` from the body of a function that was unfolded then
+            // stands where the parameters' facts are not in scope, and is not proved again.
+            // Such a type is accepted when it is equal to the one found for the value here,
+            // which is a type because it was found by these rules, and which is used from
+            // here on.
+            Err(e) => {
+                ctx.pop(ctx.len() - depth);
+                if !finds_type(val) {
+                    return Err(e);
+                }
+                let found = self.infer(ctx, val, ghost_if(*mult, mode), vpos)?;
+                if !self.m.conv(ctx, &found, ty)? {
+                    return Err(e);
+                }
+                let s = self.sort_of(ctx, &found)?;
+                self.binder_ok(*mult, s, false, *span)?;
+                found
+            }
+        };
         let opaque = self.m.opaque_value(val) || self.effects != effects;
         ctx.e.push(Entry {
             name: name.clone(),
@@ -425,7 +479,8 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.borrow_mark(ctx, scrut, *borrow, *span)?;
         }
-        self.check_type(ctx, scrut_ty)?;
+        // Only compared, not checked: what the recorded type is equal to is a type, and the
+        // rest of this rule uses the type found here (see `let_`).
         if !self.m.conv(ctx, &sty, scrut_ty)? {
             return err(E_SCRUT_TY, *span, "the recorded scrutinee type is not the scrutinee's type");
         }
@@ -439,10 +494,26 @@ impl<'g> Checker<'g> {
             _ => return err(E_NOT_DATA, scrut.span(), "the scrutinee's type is not a data type"),
         };
         // The motive, over the scrutinee (always ghost).
+        let depth = ctx.len();
         ctx.push(motive.name.clone(), w.clone(), Mult::Ghost);
         let ms = self.check_type(ctx, &motive.body);
-        ctx.pop(1);
-        ms?;
+        ctx.pop(ctx.len() - depth);
+        let motive = match ms {
+            Ok(_) => motive.body.clone(),
+            // A constant motive that is the expected type written out by the kernel (see
+            // `let_`). The expected type is known to be one, so it is used from here on.
+            Err(e) => {
+                let Some(g) = goal else { return Err(e) };
+                if self.m.has_free(&motive.body, 0)? {
+                    return Err(e);
+                }
+                let constant = self.m.subst1(&motive.body, scrut)?;
+                if !self.m.conv(ctx, &constant, g)? {
+                    return Err(e);
+                }
+                self.m.shift(g, 1)?
+            }
+        };
         // Coverage: exactly one arm per constructor, binding every field.
         let mut seen = vec![false; decl.ctors.len()];
         let mut which = Vec::with_capacity(arms.len());
@@ -520,13 +591,13 @@ impl<'g> Checker<'g> {
                     extra = 1;
                 }
                 debug_assert_eq!(arm_binders(a, eq_name.is_some()), k32 + extra);
-                let agoal = self.m.rebind(&motive.body, &[ctor], k32 + extra)?;
+                let agoal = self.m.rebind(&motive, &[ctor], k32 + extra)?;
                 self.check(ctx, &a.body, &agoal, mode, apos)
             })();
             ctx.pop(ctx.len() - base);
             r?;
         }
-        let rty = self.m.subst1(&motive.body, scrut)?;
+        let rty = self.m.subst1(&motive, scrut)?;
         if let Some(g) = goal {
             if !self.m.conv(ctx, &rty, g)? {
                 return err(E_MISMATCH, *span, "the type of the match is not the expected type");
@@ -626,7 +697,23 @@ impl<'g> Checker<'g> {
         Ok(out)
     }
 
+    /// The first attempt at an `auto`, with facts that are not in normal form (`facts.rs`).
+    fn proved_lightly(&self, ctx: &Ctx, goal: &TermRef) -> R<bool> {
+        let mut atoms = Atoms::default();
+        let Some(goal) = atoms.light_fact(&self.m, ctx, goal)? else { return Ok(false) };
+        let d = ctx.len();
+        let mut hyps = Vec::new();
+        for (l, e) in ctx.e.iter().enumerate() {
+            let ty = self.m.shift(&e.ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
+            hyps.extend(atoms.light_fact(&self.m, ctx, &ty)?);
+        }
+        Ok(prove(&hyps, &goal))
+    }
+
     fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
+        if self.proved_lightly(ctx, goal)? {
+            return Ok(());
+        }
         // A goal `Eq(Bool, x, y)` or `Eq(i64, x, y)` with `x` and `y` definitionally equal
         // is accepted without the solver (9.9; the kernel elaborates it to `refl`).
         if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
@@ -772,6 +859,16 @@ pub(crate) fn has_hole(d: &Decl) -> bool {
         Decl::Axiom(a) => any_node(&a.ty, is_hole),
         Decl::Extern(e) => params(&e.params, is_hole) || any_node(&e.ret, is_hole),
         Decl::TypeConst(c) => params(&c.params, is_hole),
+    }
+}
+
+/// Whether `infer` finds the type of `t` without being told what is expected: everywhere
+/// but where the value is an `auto`.
+fn finds_type(t: &Term) -> bool {
+    match t {
+        Term::Auto { .. } | Term::Hole { .. } | Term::Continue { .. } | Term::Break { .. } => false,
+        Term::Let { body, .. } | Term::Lam { body, .. } => finds_type(body),
+        _ => true,
     }
 }
 

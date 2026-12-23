@@ -412,34 +412,29 @@ impl Env {
         }
     }
 
-    /// Normal form of `term` in the context `context`, outermost first, under which it is
-    /// well typed. A variable with a definition is replaced by it. `None` when something
-    /// does not type-check or the normal form is too large to write out.
+    /// Normal form of `term` in the context `context`, outermost first. Both must come from
+    /// declarations this environment accepted: they are computed, not checked again (a type
+    /// recorded in one can hold an `auto` that stands outside the place where it was
+    /// proved). A variable with a definition is replaced by it when it stands for a type or
+    /// a function; another one, and a call that computes to a stuck match, may stay as it
+    /// is, so that a type that mentions a large value is not large itself. `None` when a
+    /// term makes no sense, or the work or the result is too large.
     pub fn normalize_in(&self, context: &[Binding], term: &TermRef) -> Option<TermRef> {
         stack::on_big_stack(|| {
             let parts = context.iter().flat_map(|b| std::iter::once(&b.ty).chain(&b.def)).chain([term]);
             if parts.map(|t| stack::nesting(t)).any(|n| n > stack::MAX_NESTING) {
                 return None;
             }
-            let mut ck = Checker::new(&self.globals, false);
-            let mut ctx = Ctx::default();
+            let ev = Ev::new(&self.globals);
+            let (mut env, mut tys) = (Vec::new(), Vec::new());
             for b in context {
-                let (te, _) = ck.check_type(&mut ctx, &b.ty).ok()?;
-                let ty = ck.ev.eval(&ctx.env, &te);
-                let val = match &b.def {
-                    // Checked like an argument: a type parameter `T: Own` may stand for a type
-                    // of sort `Type(0)`.
-                    Some(d) => {
-                        let de = ck.check_arg(&mut ctx, d, &ty, Mode::Ghost, Pos::Other).ok()?;
-                        ck.ev.eval(&ctx.env, &de)
-                    }
-                    None => value::vvar(ctx.depth()),
-                };
-                ctx.push(b.name.clone(), Mult::Ghost, ty, val, true);
+                let ty = ev.eval(&env, &b.ty);
+                let val = b.def.as_ref().map_or_else(|| value::vvar(env.len()), |d| ev.eval(&env, d));
+                tys.push(ty);
+                env.push(val);
             }
-            let (e, _) = ck.infer(&mut ctx, term, Mode::Ghost, Pos::Other).ok()?;
-            let nf = ck.ev.quote(ctx.depth(), &ck.ev.eval(&ctx.env, &e))?;
-            (ck.diags.is_empty() && !ck.ev.budget.spent()).then_some(nf)
+            let nf = ev.quote_folded(env.len(), &env, &tys, &ev.eval(&env, term))?;
+            (!ev.budget.spent() && !term_util::has_hole(&nf)).then_some(nf)
         })
     }
 

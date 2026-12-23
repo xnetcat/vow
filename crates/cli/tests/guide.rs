@@ -38,7 +38,7 @@ fn every_sample_in_the_agent_guide_checks() {
 fn every_sample_in_the_types_document_checks() {
     let doc = std::fs::read_to_string(root().join("docs/v2/types.md")).expect("doc");
     let (good, bad) = check_samples(&doc, "types-doc");
-    assert!(good >= 4 && bad >= 1, "{good} samples, {bad} failing samples");
+    assert!(good >= 8 && bad >= 1, "{good} samples, {bad} failing samples");
 }
 
 /// Checks the samples of a document; how many `vow` and `vow-error` blocks it has.

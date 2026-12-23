@@ -1,0 +1,82 @@
+// Hash maps with keys of type `i64` and values of any type. `import "std/intmap.vow";`.
+// The same functions as in `std/map.vow`, for keys of type `Str`.
+//
+// `intmap.each` and `intmap.fold` go through the keys in the order in which they were added,
+// until a key is removed: then the last key takes its place. A map that is empty since
+// `intmap.new` has no memory. A new key makes the index twice as large when more than three of
+// four of its slots would be in use. A map holds at most 3221225472 keys: one more ends the
+// program, as when there is no memory left.
+//
+// The hash function is fixed: it is the same in every program and every run. Different keys
+// have different hashes, but keys that are chosen to start their search at the same slot make
+// an operation take a time proportional to the number of keys. Do not use a map for keys that
+// an attacker chooses when time matters: sort instead.
+//
+// What is proved: no access is out of bounds, everything is freed once, every function ends,
+// and a key that is found is the one that was looked for (`same` in `table.Place`). What is
+// tested only: that a key that is in the map is found.
+
+import "std/option.vow";
+import "std/vec.vow";
+import "std/table.vow";
+
+fn intmap.Map(V: Own) -> Own { table.Table(i64, V) }
+
+fn intmap.new(ghost V: Own) -> intmap.Map(V) { table.new(i64, V) }
+
+fn intmap.len(ghost V: Own, ref m: intmap.Map(V)) -> i64 { table.len(i64, V, m) }
+
+// Where `key` is: `absent`, or `at(i, lo, khi, vhi, same)`, and then the value is the place
+// `vec.at(V, m.values, i, lo, vhi)`.
+fn intmap.find(ghost V: Own, ref m: intmap.Map(V), key: i64) -> table.Place(i64, V, table.same, m, key) {
+  table.find(i64, V, table.same, m, key, table.mix(key))
+}
+
+fn intmap.has(ghost V: Own, ref m: intmap.Map(V), key: i64) -> Bool {
+  match intmap.find(V, m, key) { absent => false, at(i, lo, khi, vhi, same) => true }
+}
+
+// The value at `key`, or `other` when there is none.
+fn intmap.get(ghost V: Type, ref m: intmap.Map(V), key: i64, other: V) -> V {
+  match intmap.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) =>
+    vec.at(V, m.values, i, lo, vhi) }
+}
+
+// What `f` makes of the value at `key`, or `other` when there is none.
+fn intmap.look(ghost V: Own, ghost A: Type, ref m: intmap.Map(V), key: i64, other: A, f: (ref value: V) -> A)
+    -> A {
+  match intmap.find(V, m, key) { absent => other, at(i, lo, khi, vhi, same) =>
+    f(vec.at(V, m.values, i, lo, vhi)) }
+}
+
+fn intmap.set(ghost V: Type, m: intmap.Map(V), key: i64, value: V) -> intmap.Map(V) {
+  table.set(i64, V, table.mix, table.same, table.id, m, key, value)
+}
+
+fn intmap.update(ghost V: Type, m: intmap.Map(V), key: i64, start: V, f: (value: V) -> V) -> intmap.Map(V) {
+  table.update(i64, V, table.mix, table.same, table.id, m, key, start, f)
+}
+
+fn intmap.change(ghost V: Own, m: intmap.Map(V), key: i64, f: (old: option.Owned(V)) -> V) -> intmap.Map(V) {
+  table.change(i64, V, table.mix, table.same, table.id, m, key, f)
+}
+
+fn intmap.insert(ghost V: Own, m: intmap.Map(V), key: i64, value: V) -> table.Inserted(i64, V) {
+  table.insert(i64, V, table.mix, table.same, table.done, m, key, value)
+}
+
+fn intmap.remove(ghost V: Own, m: intmap.Map(V), key: i64) -> table.Removed(i64, V) {
+  table.remove(i64, V, table.mix, table.same, m, key)
+}
+
+fn intmap.fold(ghost V: Own, ghost A: Own, ref m: intmap.Map(V), start: A, f: (acc: A, key: i64, ref value: V)
+    -> A) -> A {
+  table.fold(i64, V, A, m, start, f)
+}
+
+proc intmap.each(ghost V: Own, ref m: intmap.Map(V), run: proc(key: i64, ref value: V) -> Unit) -> Unit {
+  table.each(i64, V, m, run) }
+
+// Frees the map and its keys, and gives every value to `drop`.
+fn intmap.free(ghost V: Own, m: intmap.Map(V), drop: (value: V) -> Unit) -> Unit {
+    table.free(i64, V, m, table.done, drop) }

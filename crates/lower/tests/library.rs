@@ -1,4 +1,4 @@
-//! `std/map.vow`, `std/list.vow`, `std/sort.vow`, `std/option.vow` and the functions of
+//! `std/map.vow`, `std/intmap.vow`, `std/list.vow`, `std/sort.vow`, `std/option.vow` and the functions of
 //! `std/vec.vow` that are written in Vow (docs/v2/types.md, sections 7 to 9), run on all
 //! three targets with leak checks. What the library proves is checked when it is loaded;
 //! these tests compare the rest with models written in Rust.
@@ -9,7 +9,9 @@ use common::*;
 
 const VEC: &str = "std/vec.vow";
 const OPTION: &str = "std/option.vow";
+const TABLE: &str = "std/table.vow";
 const MAP: &str = "std/map.vow";
+const INTMAP: &str = "std/intmap.vow";
 const LIST: &str = "std/list.vow";
 const SORT: &str = "std/sort.vow";
 
@@ -195,7 +197,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
         let all = (0..64).fold(0i64, |s, j| s.wrapping_mul(31).wrapping_add(m.at(key(mode, j)).map_or(-9, |v| *v)));
         want.push_str(&format!("{all}\n"));
     }
-    assert_eq!(run_all_files(&[VEC, OPTION, MAP, &src]), (want, 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, &src]), (want, 0));
 }
 
 /// Keys and values that own memory: each is freed once, whatever happens to it.
@@ -272,7 +274,7 @@ proc main() -> i64 {{
         want.push_str(&format!("{}: {}\n", name(*j), v.len() + name(*j).len()));
     }
     want.push_str(&format!("{}\n", m.at(4).map_or(-1, |v| v.len() as i64)));
-    assert_eq!(run_all_files(&[VEC, OPTION, MAP, &src]), (want, 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, &src]), (want, 0));
 }
 
 /// A map of maps, and one of vectors: values of any type.
@@ -306,7 +308,7 @@ proc main() -> i64 {
   0
 }
 "#;
-    assert_eq!(run_all_files(&[VEC, OPTION, MAP, src]), ("301\n20\n50\n2\n".into(), 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, src]), ("301\n20\n50\n2\n".into(), 0));
 }
 
 #[test]
@@ -537,4 +539,88 @@ proc main() -> i64 {
 }
 "#;
     assert_eq!(run_all_files(&[VEC, SORT, src]), ("2\n".into(), 0));
+}
+
+/// Each version of a map is a `let` whose type and value mention the one before it, and the
+/// types of what is found mention the map. Neither the time to check nor the size of the
+/// types may grow with what the versions compute to.
+#[test]
+fn many_versions_of_a_map() {
+    let steps: String = (0..60).map(|i| format!("let m = map.set(i64, m, {}, {i});\n", if i % 3 == 0 { "a" } else { "b" })).collect();
+    let src = format!(
+        r#"
+fn paired_too(ghost V: Own, ref m: map.Map(V), i: i64, ghost h: Eq(Bool, i < vec.len(Str, m.keys), true)) -> Eq(Bool, i < vec.len(V, m.values), true) {{
+  ghost let same = m.paired;
+  auto
+}}
+proc main() -> i64 {{
+  let a = "a";
+  let b = "b";
+  let m = map.new(i64);
+  {steps}
+  let n = map.len(i64, m);
+  let first = if 0 < n with some {{ vec.at(i64, m.values, n - 1, auto, paired_too(i64, m, n - 1, auto)) }} else {{ 0 }};
+  let r = match map.find(i64, m, a) {{ absent => 0, at(i, lo, khi, vhi, same) => vec.at(i64, m.values, i, lo, vhi) }};
+  Str.drop(a);
+  Str.drop(b);
+  map.free(i64, m, fn(x: i64) => Unit.unit);
+  (first * 1000) + r
+}}
+"#
+    );
+    assert_eq!(run_all_files(&[OPTION, VEC, TABLE, MAP, INTMAP, &src]), (String::new(), 59057));
+}
+
+/// Ways to use the library that would touch memory that is gone, or lose some.
+#[test]
+fn misuse_of_the_library_is_rejected() {
+    const TOOLS: &str = "
+fn no(x: i64) -> Unit { Unit.unit }
+fn show(ref s: Str) -> i64 { Str.len(s) }
+";
+    let cases: &[(&str, &str)] = &[
+        // The place found in a map that is freed, or changed, before it is used.
+        ("fn f(m: map.Map(Str), ref k: Str) -> i64 {
+            match map.find(Str, m, k) {
+              absent => match map.free(Str, m, Str.drop) { unit => 0 },
+              at(i, lo, khi, vhi, same) => match map.free(Str, m, Str.drop) { unit => show(vec.at(Str, m.values, i, lo, vhi)) },
+            } }", "E2501"),
+        // A position in one map used in another one.
+        ("fn f(ref m: map.Map(i64), ref n: map.Map(i64), ref k: Str) -> i64 {
+            match map.find(i64, m, k) { absent => 0, at(i, lo, khi, vhi, same) => vec.at(i64, n.values, i, lo, vhi) } }", "E2002"),
+        // A value taken out of a map that keeps it.
+        ("fn f(ref m: map.Map(Str), ref k: Str) -> Str {
+            match map.find(Str, m, k) { absent => \"\", at(i, lo, khi, vhi, same) => vec.at(Str, m.values, i, lo, vhi) } }", "E2050"),
+        // A map given to a function that already borrows it.
+        ("fn f(m: map.Map(Str)) -> i64 {
+            map.fold(Str, i64, m, 0, fn(a: i64, ref k: Str, ref v: Str) => match map.free(Str, m, Str.drop) { unit => a }) }", "E2509"),
+        // Values that own memory: not set and forgotten, not read as a copy, not dropped.
+        ("fn f(m: map.Map(Str), ref k: Str, v: Str) -> map.Map(Str) { map.set(Str, m, k, v) }", "E2002"),
+        ("fn f(ref m: map.Map(Str), ref k: Str) -> Str { map.get(Str, m, k, \"\") }", "E2002"),
+        ("fn f(m: map.Map(Str)) -> Unit { map.free(Str, m, fn(s: Str) => Unit.unit) }", "E2503"),
+        ("fn f(m: map.Map(i64)) -> i64 { map.len(i64, m) }", "E2503"),
+        // Fields that are there to be read only.
+        ("fn f(m: map.Map(i64)) -> i64 { vec.len(i64, vec.push(i64, m.values, 1)) }", "E2050"),
+        // An order that is none has no proof, and the one of other values does not fit.
+        ("fn bad() -> sort.Preorder(i64, fn(x: i64, y: i64) => x < y) {
+            sort.Preorder.preorder(i64, fn(x: i64, y: i64) => x < y, fn(x: i64, y: i64, ghost no: Eq(Bool, x < y, false)) => auto,
+              fn(x: i64, y: i64, z: i64, ghost xy: Eq(Bool, x < y, true), ghost yz: Eq(Bool, y < z, true)) => auto) }", "E2035"),
+        ("fn f(v: vec.Vec(i64), ghost some: Eq(Bool, 1 < vec.len(i64, v), true)) -> Unit {
+            match sort.sorted(i64, v, fn(x: i64, y: i64) => y <= x) {
+              sorted(w, len, swaps, same, ordered) => {
+                ghost let h = ordered(sort.i64_order(), 0, 1, auto, auto, auto, auto, auto);
+                vec.drop(i64, w)
+              } } }", "E2002"),
+        // A comparison that keeps what it is lent.
+        ("fn f(v: vec.Vec(Str)) -> vec.Vec(Str) { sort.vec(Str, v, fn(ref a: Str, ref b: Str) => match Str.drop(a) { unit => true }) }", "E2505"),
+    ];
+    let mut wrong = Vec::new();
+    for (src, code) in cases {
+        let r = check_files(&[OPTION, VEC, TABLE, MAP, INTMAP, LIST, SORT, &format!("{TOOLS}{src}")]);
+        match r.map(|_| ()) {
+            Err(d) if d[0].code == *code => {}
+            r => wrong.push(format!("expected {code}: {r:?}\n{src}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }

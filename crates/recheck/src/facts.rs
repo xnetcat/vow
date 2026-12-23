@@ -9,13 +9,18 @@
 //! proof that the divisor is non-zero, which is not part of the term: the operation's
 //! value is determined by the two numbers); every other term is an atom, and two atoms are one when their normal forms are
 //! syntactically identical (up to binder names).
+//!
+//! Normal forms can be large, so a first attempt is made with facts in which only the
+//! arithmetic is in the open (`light`). They are equal to the normal forms by definition,
+//! so a proof from them is a proof; but two atoms that are equal may be written differently
+//! there, so when it fails the normal forms decide.
 
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::*;
 use vow_core::{Term, TermRef};
 
-use crate::env::spine;
-use crate::machine::{Machine, R};
+use crate::env::{apps, mk, spine};
+use crate::machine::{Ctx, Machine, R};
 
 type BinOp = fn(Box<Expr>, Box<Expr>) -> Expr;
 
@@ -133,5 +138,46 @@ impl Atoms {
             }
             _ => Ok(None),
         }
+    }
+}
+
+/// Whether `t` is one of the operations and comparisons above, with its arguments.
+fn is_arithmetic(t: &TermRef) -> bool {
+    const BINARY: [&str; 12] =
+        [I64_ADD, I64_SUB, I64_MUL, I64_AND, I64_OR, I64_XOR, I64_SHL, I64_SHR_U, I64_SHR_S, I64_EQ, I64_LT, I64_LE];
+    binary(t).is_some_and(|(op, _, _)| BINARY.contains(&op.as_str())) || division(t).is_some()
+}
+
+/// `t`, a number or a truth value, with a variable that a `let` defined replaced by its
+/// definition where it is an operand, and every other part left as it is.
+fn light(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+    let _g = m.enter()?;
+    m.tick(1)?;
+    if let Term::Var { idx, .. } = &**t {
+        return match ctx.get(*idx).and_then(|e| e.def.clone()) {
+            Some(def) => light(m, ctx, &m.shift(&def, idx.saturating_add(1))?),
+            None => Ok(t.clone()),
+        };
+    }
+    if !is_arithmetic(t) {
+        return Ok(t.clone());
+    }
+    let (h, mut args) = spine(t);
+    for a in args.iter_mut().take(2) {
+        *a = light(m, ctx, a)?;
+    }
+    Ok(apps(h, &args))
+}
+
+impl Atoms {
+    /// The fact that the type `t` states, if it is one, with only the arithmetic in the open.
+    pub fn light_fact(&mut self, m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<Fact>> {
+        let w = if matches!(&**t, Term::Eq { .. }) { t.clone() } else { m.whnf(ctx, t)? };
+        let Term::Eq { ty, lhs, rhs, span } = &*w else { return Ok(None) };
+        let ty = m.whnf(ctx, ty)?;
+        if !matches!(global_name(&ty), Some(I64 | BOOL)) {
+            return Ok(None);
+        }
+        self.fact(m, &mk(Term::Eq { ty, lhs: light(m, ctx, lhs)?, rhs: light(m, ctx, rhs)?, span: *span }))
     }
 }

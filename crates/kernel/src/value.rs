@@ -17,10 +17,10 @@
 //!   never needs their value.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{Arm, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Globals, Kind, Op};
@@ -72,6 +72,10 @@ pub(crate) enum Head {
 
 /// A match whose scrutinee is not a constructor.
 pub(crate) struct Stuck {
+    /// The call this match is the value of, when it came from unfolding a `fn`: the
+    /// function and its arguments. It says nothing new, only how to write the same value
+    /// down shortly (`quote_folded`).
+    pub call: Option<(Name, Vec<V>)>,
     pub scrut: V,
     pub scrut_ty: V,
     pub eq_name: Option<Name>,
@@ -199,6 +203,9 @@ pub(crate) struct Ev<'g> {
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
     fuel: Cell<usize>,
+    /// Set during `folding`: the values that have a name, by address, with the level
+    /// of the variable. Its caller keeps those values alive.
+    named: RefCell<Option<HashMap<usize, usize>>>,
     pub budget: Rc<Budget>,
 }
 
@@ -210,7 +217,7 @@ impl<'g> Ev<'g> {
 
     /// An evaluator drawing on `budget`, shared with others working on one declaration.
     pub fn with_budget(g: &'g Globals, budget: Rc<Budget>) -> Self {
-        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), budget }
+        Ev { g, memo: RefCell::new((HashSet::new(), Vec::new())), fuel: Cell::new(0), named: RefCell::new(None), budget }
     }
 
     /// The value of `t`; an ill-formed value once the budget is spent.
@@ -286,6 +293,7 @@ impl<'g> Ev<'g> {
                     return vbad();
                 };
                 let stuck = Stuck {
+                    call: None,
                     borrow: *borrow,
                     scrut: s,
                     scrut_ty: self.eval(env, st),
@@ -385,7 +393,16 @@ impl<'g> Ev<'g> {
                     Some(i) => sp.get(*i).is_some_and(|a| self.is_ctor_app(a)),
                 };
                 if go {
-                    return self.eval(&sp, body);
+                    let mut v = self.eval(&sp, body);
+                    // Only a match made by this very evaluation is marked: a value that is
+                    // also reachable from elsewhere (an argument the function returned)
+                    // could otherwise be made to contain itself.
+                    if let Some(Val::Neu(Head::Match(m), rest)) = Rc::get_mut(&mut v) {
+                        if let (Some(m), true) = (Rc::get_mut(m), rest.is_empty()) {
+                            m.call = Some((name, sp));
+                        }
+                    }
+                    return v;
                 }
             }
             Some(Kind::Builtin(op)) if sp.len() == op.arity() => {
@@ -425,6 +442,64 @@ impl<'g> Ev<'g> {
         r
     }
 
+    /// A term with the value `v` in a context of `d` variables: not in normal form but short.
+    /// A value that a variable of `env` was defined as is written as that variable, and a
+    /// match that is the stuck body of a `fn` as the call. Both are equal to the normal form
+    /// by definition, since evaluating the variable or the call gives the very same value.
+    /// Without this the type of the tenth version of a map, `m9` updated, would contain the
+    /// bodies of ten updates, one inside the other.
+    ///
+    /// Two equal values can be written differently, so this is only for terms that are
+    /// evaluated again, or where it is no harm that two equal ones are taken for different.
+    /// `env` and `tys` are the values and the types of the variables, or of the outermost
+    /// ones: then only those are used as names.
+    pub fn quote_folded(&self, d: usize, env: &[V], tys: &[V], v: &V) -> Option<TermRef> {
+        self.folding(env, tys, false, || self.quote(d, v))
+    }
+
+    /// Runs `f`, in which `quote` writes what `quote_folded` describes. With `numbers`, a
+    /// variable of type `i64` is not used as a name, so that sums stay visible.
+    pub fn folding<T>(&self, env: &[V], tys: &[V], numbers: bool, f: impl FnOnce() -> T) -> T {
+        let mut named = HashMap::new();
+        for (level, (x, ty)) in env.iter().zip(tys).enumerate() {
+            // Types and functions stay written out: what comes after the kernel reads them.
+            let short = !matches!(**ty, Val::Type(_) | Val::Own | Val::Pi(..))
+                && !(numbers && matches!(&**ty, Val::Neu(Head::Global(n), _) if **n == *I64))
+                && match &**x {
+                    Val::Neu(Head::Match(_) | Head::Elim(_), _) => true,
+                    Val::Neu(Head::Global(_), args) => !args.is_empty(),
+                    _ => false,
+                };
+            if short {
+                named.entry(Rc::as_ptr(x) as usize).or_insert(level);
+            }
+        }
+        let saved = self.named.replace(Some(named));
+        let r = f();
+        self.named.replace(saved);
+        r
+    }
+
+    /// The variable or the call that `v` is written as during `folding`.
+    fn folded(&self, d: usize, v: &V) -> Option<Option<TermRef>> {
+        let named = self.named.borrow();
+        let level = named.as_ref()?.get(&(Rc::as_ptr(v) as usize)).copied();
+        drop(named);
+        if let Some(l) = level {
+            return Some(Some(var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
+        }
+        let Val::Neu(Head::Match(m), sp) = &**v else { return None };
+        let (name, args) = m.call.as_ref()?;
+        let mut t = global(name);
+        for a in args.iter().chain(sp) {
+            match self.q(d, a) {
+                Some(a) => t = app(t, a),
+                None => return Some(None),
+            }
+        }
+        Some(Some(t))
+    }
+
     fn q(&self, d: usize, v: &V) -> Option<TermRef> {
         if !self.budget.enter() {
             return None;
@@ -437,6 +512,9 @@ impl<'g> Ev<'g> {
     fn q_here(&self, d: usize, v: &V) -> Option<TermRef> {
         let fuel = self.fuel.get().checked_sub(1)?;
         self.fuel.set(fuel);
+        if let Some(t) = self.folded(d, v) {
+            return t;
+        }
         Some(match &**v {
             Val::Type(level) => mk(Term::Type { level: *level, span: Span::NONE }),
             Val::Own => mk(Term::Own { span: Span::NONE }),

@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 use vow_core::{Decl, Term, TermRef};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
+/// What the proofs in `std/vec.vow` use.
+const LEMMAS: &str = include_str!("../../../std/eq.vow");
+
 const MAX: i64 = i64::MAX;
 const INTS: [i64; 9] = [i64::MIN, -1, 0, 1, 2, 255, 256, MAX - 1, MAX];
 
@@ -318,7 +321,7 @@ fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
 
 #[test]
 fn every_law_of_the_standard_library_holds_in_the_model() {
-    let (all, vec) = (laws(&[STD]), laws(&[STD, VEC]));
+    let (all, vec) = (laws(&[STD]), laws(&[STD, LEMMAS, VEC]));
     // Two of the axioms of vectors are functions: for them this is that a result exists.
     assert_eq!((all.len(), vec.len()), (20, 21));
     for (name, r) in all.into_iter().chain(vec) {
@@ -386,7 +389,7 @@ fn wrong_laws_of_vectors_are_caught() {
         let end = rest.find(";").expect("a `;`");
         assert_eq!(rest[..end].matches(right).count(), 1, "`{right}` is not in `{name}` once");
         let changed = format!("{}{}{}", &VEC[..at], rest[..end].replace(right, bad), &rest[end..]);
-        let failed: Vec<String> = laws(&[STD, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
+        let failed: Vec<String> = laws(&[STD, LEMMAS, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
         assert_eq!(failed, [name], "{bad}");
     }
 }

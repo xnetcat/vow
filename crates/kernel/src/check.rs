@@ -179,8 +179,33 @@ impl<'g> Checker<'g> {
         self.ev.eval(&ctx.env, t)
     }
 
-    /// The normal form of `v`, for elaboration. Fails with `E2025` when it is too large.
+    /// A term with the value `v`, for elaboration: its normal form with named values and
+    /// stuck calls left folded (`Ev::quote_folded`). Fails with `E2025` when it is too large.
     pub(crate) fn quote(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
+        self.quote_named(ctx, ctx.depth(), v, span)
+    }
+
+    /// `quote` that uses only the names of the outermost `outer` variables.
+    fn quote_named(&mut self, ctx: &Ctx, outer: usize, v: &V, span: Span) -> R<TermRef> {
+        match self.ev.quote_folded(ctx.depth(), &ctx.env[..outer], &ctx.tys, v) {
+            Some(t) => Ok(t),
+            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+        }
+    }
+
+    /// `quote` for a type that must not mention the innermost `k` variables. A folded call
+    /// can mention one that its normal form does not, so then the normal form is returned,
+    /// and whether that mentions them is for the caller to find out.
+    fn quote_outside(&mut self, ctx: &Ctx, v: &V, k: usize, span: Span) -> R<TermRef> {
+        let t = self.quote(ctx, v, span)?;
+        if !(0..k).any(|i| has_var(&t, u32::try_from(i).unwrap_or(u32::MAX))) {
+            return Ok(t);
+        }
+        self.normal_form(ctx, v, span)
+    }
+
+    /// The normal form of `v`, for comparing as text.
+    fn normal_form(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
         match self.ev.quote(ctx.depth(), v) {
             Some(t) => Ok(t),
             None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
@@ -191,14 +216,12 @@ impl<'g> Checker<'g> {
         self.ev.conv(ctx.depth(), a, b)
     }
 
+    /// Prints a value for a diagnostic, giving up on very large ones.
     pub(crate) fn show(&self, ctx: &Ctx, v: &V) -> String {
-        self.show_at(ctx.depth(), &ctx.names, v)
-    }
-
-    /// Prints a value for a diagnostic, giving up on very large normal forms.
-    fn show_at(&self, d: usize, names: &[Name], v: &V) -> String {
-        match self.ev.quote_max(d, v, SHOW_LIMIT) {
-            Some(t) => pretty(&t, &names[..d.min(names.len())]),
+        let full = self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT);
+        // A normal form that is too large to read may be short with its parts named.
+        match full.or_else(|| self.folding(ctx, || self.ev.quote_max(ctx.depth(), v, SHOW_LIMIT))) {
+            Some(t) => pretty(&t, &ctx.names),
             None => TOO_LARGE.to_string(),
         }
     }
@@ -758,7 +781,7 @@ impl<'g> Checker<'g> {
             None => self.infer(ctx, body, mode, pos),
         };
         let r = r.and_then(|(be, bt)| {
-            if goal.is_none() && opaque && has_var(&*self.quote(ctx, &bt, *span)?, 0) {
+            if goal.is_none() && opaque && has_var(&*self.quote_outside(ctx, &bt, 1, *span)?, 0) {
                 return self.err(
                     E_CANNOT_INFER,
                     body.span(),
@@ -902,23 +925,31 @@ impl<'g> Checker<'g> {
             ctx.pop(1);
             (m.name.clone(), r?.0)
         } else if let Some(g) = goal {
-            let gt = self.quote(ctx, g, span)?;
             let var_lvl = match scrut {
                 Term::Var { idx, .. } if (*idx as usize) < d && !ctx.lets[d - 1 - *idx as usize] => {
                     Some(d - 1 - *idx as usize)
                 }
                 _ => None,
             };
+            // Generalising over the scrutinee replaces every occurrence of it, so no
+            // variable bound after it, whose value may mention it, stands for its value.
+            let gt = self.quote_named(ctx, var_lvl.unwrap_or(d), g, span)?;
             match var_lvl {
                 Some(lvl) if !has_hole(&gt) => {
                     let body = abstract_level(&gt, d, lvl);
                     let before = self.diags.len();
                     let zname = ctx.names[lvl].clone();
-                    ctx.push_var(zname.clone(), Mult::Ghost, sty.clone());
-                    let r = self.check_type(ctx, &body);
-                    ctx.pop(1);
+                    // A goal that does not mention the scrutinee is a type already.
+                    let r = if has_var(&body, 0) {
+                        ctx.push_var(zname.clone(), Mult::Ghost, sty.clone());
+                        let r = self.check_type(ctx, &body);
+                        ctx.pop(1);
+                        r.map(|(e, _)| e)
+                    } else {
+                        Ok(body)
+                    };
                     match r {
-                        Ok((e, _)) => (zname, e),
+                        Ok(e) => (zname, e),
                         Err(()) => {
                             self.diags.truncate(before);
                             let n = unique_names(&ctx.names)[lvl].clone();
@@ -1045,7 +1076,7 @@ impl<'g> Checker<'g> {
         let (_, mults) = self.open_arm(ctx, m, ci, arm);
         let k = ctx.depth() - base;
         let r = self.infer(ctx, &arm.body, mode, pos);
-        let r = r.and_then(|(e, ty)| Ok((e, self.quote(ctx, &ty, arm.body.span())?)));
+        let r = r.and_then(|(e, ty)| Ok((e, self.quote_outside(ctx, &ty, k, arm.body.span())?)));
         ctx.pop(k);
         let (e, ty) = r?;
         if (0..k).any(|i| has_var(&ty, u32::try_from(i).unwrap_or(u32::MAX))) {
@@ -1146,7 +1177,7 @@ impl<'g> Checker<'g> {
     }
 
     /// The facts among the types of the variables in scope, each with the level of its
-    /// variable, all in normal form in the full context.
+    /// variable, all in normal form in the full context (or in the short form of `folding`).
     fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<(Fact, usize)> {
         let d = ctx.depth();
         let mut out = Vec::new();
@@ -1163,6 +1194,26 @@ impl<'g> Checker<'g> {
         out
     }
 
+    /// Runs `f` with everything but numbers written shortly (`Ev::folding`).
+    fn folding<T>(&self, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
+        self.ev.folding(&ctx.env, &ctx.tys, true, f)
+    }
+
+    /// Whether the facts in scope prove `goal` when both are written in the short form. That
+    /// form is equal to the normal form by definition, so what this proves is true. The
+    /// short form of a value is not unique, so two unknowns may be one; then the proof may
+    /// need the normal forms.
+    fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
+        self.folding(ctx, || {
+            let mut atoms = Atoms::default();
+            let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
+                return false;
+            };
+            let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
+            auto::prove(&facts, &goal)
+        })
+    }
+
     fn fact_notes(&self, ctx: &Ctx, mut d: Diag, hyps: &[(Fact, usize)]) -> Diag {
         let names = unique_names(&ctx.names);
         for (_, l) in hyps {
@@ -1174,10 +1225,13 @@ impl<'g> Checker<'g> {
     /// `auto` against `goal` (section 9.9).
     fn auto(&mut self, ctx: &Ctx, goal: &V, span: Span) -> R<TermRef> {
         let e = mk(Term::Auto { span });
-        if is_hole(goal) {
+        if is_hole(goal) || self.proved_shortly(ctx, goal) {
             return Ok(e);
         }
-        let gt = self.quote(ctx, goal, span)?;
+        let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
+            let hyps = self.folding(ctx, || self.hypotheses(ctx, &mut Atoms::default()));
+            return self.unproved(ctx, goal, &hyps, span);
+        };
         let mut atoms = Atoms::default();
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
             // A goal of type `Eq(Bool, ..)` or `Eq(i64, ..)` whose two sides are already
@@ -1203,9 +1257,13 @@ impl<'g> Checker<'g> {
         if auto::prove(&facts, &gf) {
             return Ok(e);
         }
+        self.unproved(ctx, goal, &hyps, span)
+    }
+
+    fn unproved<T>(&mut self, ctx: &Ctx, goal: &V, hyps: &[(Fact, usize)], span: Span) -> R<T> {
         let d = Diag::new(E_AUTO_UNPROVED, span, "the arithmetic solver could not prove the goal of `auto`")
             .note(format!("goal: {}", self.show(ctx, goal)));
-        let d = self.fact_notes(ctx, d, &hyps);
+        let d = self.fact_notes(ctx, d, hyps);
         self.diags.push(d);
         Err(())
     }

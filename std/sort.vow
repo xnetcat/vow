@@ -15,13 +15,14 @@
 // compares two positions and one that exchanges them, and exists only while a program is
 // checked. No axiom is added: it rests on those of `vec.Vec` and `Array`.
 
+import "std/eq.vow";
 import "std/vec.vow";
 
 // ----- Proof tools -----
 
 // A proof found in ghost code, as the result of a function.
 fn sort.by(ghost b: Bool, ghost h: Eq(Bool, b, true)) -> Eq(Bool, b, true) {
-  Eq.elim(Bool, true, b, fn(y: Bool, e: Eq(Bool, true, y)) => Eq(Bool, y, true), std.sym(Bool, b, true, h),
+  Eq.elim(Bool, true, b, fn(y: Bool, e: Eq(Bool, true, y)) => Eq(Bool, y, true), eq.sym(Bool, b, true, h),
     refl(Bool, true))
 }
 
@@ -30,7 +31,7 @@ fn sort.If(b: Bool, P: Type, Q: Type) -> Type { if b { P } else { Q } }
 // From two opposite facts anything follows.
 fn sort.clash(ghost P: Type, ghost b: Bool, ghost yes: Eq(Bool, b, true), ghost no: Eq(Bool, b, false)) -> P {
   std.absurd(P, Eq.elim(Bool, true, false, fn(y: Bool, e: Eq(Bool, true, y)) => sort.If(y, Unit, std.Empty),
-    std.trans(Bool, true, b, false, std.sym(Bool, b, true, yes), no), Unit.unit))
+    eq.trans(Bool, true, b, false, eq.sym(Bool, b, true, yes), no), Unit.unit))
 }
 
 // ----- The container that is sorted -----
@@ -60,7 +61,7 @@ fn sort.other_first(ghost i: i64, ghost j: i64, ghost k: i64, ghost h: Eq(Bool, 
     -> Eq(i64, sort.other(i, j, k), j) {
   Eq.elim(Bool, true, k == i, fn(y: Bool, e: Eq(Bool, true, y)) =>
     Eq(i64, (if y { j } else { if k == j { i } else { k } }), j),
-    std.sym(Bool, k == i, true, h), refl(i64, j))
+    eq.sym(Bool, k == i, true, h), refl(i64, j))
 }
 
 fn sort.other_second(i: i64, j: i64, k: i64, ghost h: Eq(Bool, k == j, true))
@@ -69,7 +70,7 @@ fn sort.other_second(i: i64, j: i64, k: i64, ghost h: Eq(Bool, k == j, true))
     true => auto,
     false => Eq.elim(Bool, true, k == j, fn(y: Bool, e: Eq(Bool, true, y)) =>
       Eq(i64, (if y { i } else { k }), i),
-      std.sym(Bool, k == j, true, h), refl(i64, i)),
+      eq.sym(Bool, k == j, true, h), refl(i64, i)),
   }
 }
 
@@ -77,9 +78,9 @@ fn sort.other_none(ghost i: i64, ghost j: i64, ghost k: i64, ghost hi: Eq(Bool, 
     ghost hj: Eq(Bool, k == j, false)) -> Eq(i64, sort.other(i, j, k), k) {
   Eq.elim(Bool, false, k == i, fn(y: Bool, e: Eq(Bool, false, y)) =>
     Eq(i64, (if y { j } else { if k == j { i } else { k } }), k),
-    std.sym(Bool, k == i, false, hi),
+    eq.sym(Bool, k == i, false, hi),
     Eq.elim(Bool, false, k == j, fn(y: Bool, e: Eq(Bool, false, y)) => Eq(i64, (if y { i } else { k }), k),
-      std.sym(Bool, k == j, false, hj), refl(i64, k)))
+      eq.sym(Bool, k == j, false, hj), refl(i64, k)))
 }
 
 // What is known about `test` and `swap`: they are about `rel` and `after`, which are total
@@ -142,9 +143,9 @@ fn sort.at(ghost C: Own, ghost rel: sort.Rel(C), ghost c: C, ghost a: i64, ghost
     ghost b1: i64,
            ghost ha: Eq(i64, a, a1), ghost hb: Eq(i64, b, b1), ghost h: Eq(Bool, rel(c, a1, b1), true))
              -> Eq(Bool, rel(c, a, b), true) {
-  Eq.elim(i64, a1, a, fn(y: i64, e: Eq(i64, a1, y)) => Eq(Bool, rel(c, y, b), true), std.sym(i64, a, a1, ha),
+  Eq.elim(i64, a1, a, fn(y: i64, e: Eq(i64, a1, y)) => Eq(Bool, rel(c, y, b), true), eq.sym(i64, a, a1, ha),
     Eq.elim(i64, b1, b, fn(y: i64, e: Eq(i64, b1, y)) => Eq(Bool, rel(c, a1, y), true),
-      std.sym(i64, b, b1, hb),
+      eq.sym(i64, b, b1, hb),
       sort.by(rel(c, a1, b1), h)))
 }
 
@@ -160,7 +161,7 @@ fn sort.moved(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(C, 
               ghost a1: i64, ghost b1: i64,
               ghost ha: Eq(i64, sort.other(i, j, a), a1), ghost hb: Eq(i64, sort.other(i, j, b), b1),
               ghost h: Eq(Bool, th.rel(c, a1, b1), true)) -> Eq(Bool, th.rel(th.after(c, i, j), a, b), true) {
-  std.trans(Bool, th.rel(th.after(c, i, j), a, b), th.rel(c, sort.other(i, j, a), sort.other(i, j, b)), true,
+  eq.trans(Bool, th.rel(th.after(c, i, j), a, b), th.rel(c, sort.other(i, j, a), sort.other(i, j, b)), true,
     th.rel_after(c, i, j, ilo, ihi, jlo, jhi, a, b, alo, ahi, blo, bhi),
     sort.at(C, th.rel, c, sort.other(i, j, a), sort.other(i, j, b), a1, b1, ha, hb, h))
 }
@@ -266,7 +267,7 @@ fn sort.sunk_heap(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test
   } else { if q == h with qh {
     sort.moved(C, size, test, swap, th, c, h, k, h0, hs, k0, ks, q, sort.up(q), auto, auto, auto, auto, k,
       sort.up(h),
-      sort.other_first(h, k, q, qh), std.trans(i64, sort.other(h, k, sort.up(q)), sort.up(q), sort.up(h),
+      sort.other_first(h, k, q, qh), eq.trans(i64, sort.other(h, k, sort.up(q)), sort.up(q), sort.up(h),
         sort.other_none(h, k, sort.up(q), auto, ph), auto),
       near.above(k, auto, khi, kh, auto, auto))
   } else { if sort.up(q) == h with at {
@@ -410,8 +411,8 @@ fn sort.larger(ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(C, size)
         fn(ghost laws: sort.Laws(C, size, th.rel), q: i64, ghost qlo: Eq(Bool, 0 < q, true),
           ghost qhi: Eq(Bool, q < m, true), ghost ph: Eq(Bool, sort.up(q) == h, true)) =>
           sort.pick_right(C, size, test, swap, th, laws, c, l, r, auto, auto, auto, auto,
-            std.trans(Bool, th.rel(c, l, r), test(c, l, r, auto, auto, auto, auto), true,
-              std.sym(Bool, test(c, l, r, auto, auto, auto, auto), th.rel(c, l, r),
+            eq.trans(Bool, th.rel(c, l, r), test(c, l, r, auto, auto, auto, auto), true,
+              eq.sym(Bool, test(c, l, r, auto, auto, auto, auto), th.rel(c, l, r),
               th.test_is(c, l, r, auto, auto, auto, auto)), lr),
             q, fn(ql: Eq(Bool, q == l, false)) => auto))
     } else {
@@ -419,8 +420,8 @@ fn sort.larger(ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(C, size)
         fn(ghost laws: sort.Laws(C, size, th.rel), q: i64, ghost qlo: Eq(Bool, 0 < q, true),
           ghost qhi: Eq(Bool, q < m, true), ghost ph: Eq(Bool, sort.up(q) == h, true)) =>
           sort.pick_left(C, size, test, swap, th, laws, c, l, r, auto, auto, auto, auto,
-            std.trans(Bool, th.rel(c, l, r), test(c, l, r, auto, auto, auto, auto), false,
-              std.sym(Bool, test(c, l, r, auto, auto, auto, auto), th.rel(c, l, r),
+            eq.trans(Bool, th.rel(c, l, r), test(c, l, r, auto, auto, auto, auto), false,
+              eq.sym(Bool, test(c, l, r, auto, auto, auto, auto), th.rel(c, l, r),
               th.test_is(c, l, r, auto, auto, auto, auto)), lr),
             q, fn(ql: Eq(Bool, q == l, false)) => auto))
     }
@@ -440,10 +441,10 @@ fn sort.swap_sized(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Tes
   ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
   ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
   ghost n: i64, ghost sized: Eq(i64, size(c), n)) -> Eq(i64, size(swap(c, i, j, ilo, ihi, jlo, jhi)), n) {
-  std.trans(i64, size(swap(c, i, j, ilo, ihi, jlo, jhi)), size(th.after(c, i, j)), n,
-    std.cong(C, i64, size, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j),
+  eq.trans(i64, size(swap(c, i, j, ilo, ihi, jlo, jhi)), size(th.after(c, i, j)), n,
+    eq.cong(C, i64, size, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j),
       th.swap_is(c, i, j, ilo, ihi, jlo, jhi)),
-    std.trans(i64, size(th.after(c, i, j)), size(c), n, th.size_after(c, i, j), sized))
+    eq.trans(i64, size(th.after(c, i, j)), size(c), n, th.size_after(c, i, j), sized))
 }
 
 fn sort.swap_from(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(C, size),
@@ -454,10 +455,10 @@ fn sort.swap_from(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test
   ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
   ghost c0: C, ghost swaps: sort.Swaps, ghost from: Eq(C, sort.apply(C, th.after, c0, swaps), c))
   -> Eq(C, sort.apply(C, th.after, c0, sort.Swaps.then(swaps, i, j)), swap(c, i, j, ilo, ihi, jlo, jhi)) {
-  std.trans(C, sort.apply(C, th.after, c0, sort.Swaps.then(swaps, i, j)), th.after(c, i, j),
+  eq.trans(C, sort.apply(C, th.after, c0, sort.Swaps.then(swaps, i, j)), th.after(c, i, j),
     swap(c, i, j, ilo, ihi, jlo, jhi),
-    std.cong(C, C, fn(x: C) => th.after(x, i, j), sort.apply(C, th.after, c0, swaps), c, from),
-    std.sym(C, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j), th.swap_is(c, i, j, ilo, ihi, jlo, jhi)))
+    eq.cong(C, C, fn(x: C) => th.after(x, i, j), sort.apply(C, th.after, c0, swaps), c, from),
+    eq.sym(C, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j), th.swap_is(c, i, j, ilo, ihi, jlo, jhi)))
 }
 
 // What is known about the container after an exchange holds of what `swap` returns.
@@ -471,7 +472,7 @@ fn sort.near_swap(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test
   -> sort.Near(C, size, th.rel, swap(c, i, j, ilo, ihi, jlo, jhi), lo, m, h) {
   Eq.elim(C, th.after(c, i, j), swap(c, i, j, ilo, ihi, jlo, jhi), fn(y: C, e: Eq(C, th.after(c, i, j), y)) =>
     sort.Near(C, size, th.rel, y, lo, m, h),
-    std.sym(C, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j), th.swap_is(c, i, j, ilo, ihi, jlo, jhi)),
+    eq.sym(C, swap(c, i, j, ilo, ihi, jlo, jhi), th.after(c, i, j), th.swap_is(c, i, j, ilo, ihi, jlo, jhi)),
       near)
 }
 
@@ -483,8 +484,8 @@ fn sort.told(ghost C: Own, ghost size: (c: C) -> i64, ghost test: sort.Test(C, s
   ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
   ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
   ghost b: Bool, ghost h: Eq(Bool, test(c, i, j, ilo, ihi, jlo, jhi), b)) -> Eq(Bool, th.rel(c, i, j), b) {
-  std.trans(Bool, th.rel(c, i, j), test(c, i, j, ilo, ihi, jlo, jhi), b,
-    std.sym(Bool, test(c, i, j, ilo, ihi, jlo, jhi), th.rel(c, i, j),
+  eq.trans(Bool, th.rel(c, i, j), test(c, i, j, ilo, ihi, jlo, jhi), b,
+    eq.sym(Bool, test(c, i, j, ilo, ihi, jlo, jhi), th.rel(c, i, j),
       th.test_is(c, i, j, ilo, ihi, jlo, jhi)), h)
 }
 
@@ -745,7 +746,7 @@ fn sort.drain(ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(C, size),
             auto, auto, auto, auto),
           n0, auto)
       } else {
-        sort.Done.done(C, size, th.rel, th.after, c0, c, std.trans(i64, size(c), n, size(c0), sized, n0),
+        sort.Done.done(C, size, th.rel, th.after, c0, c, eq.trans(i64, size(c), n, size(c0), sized, n0),
           swaps, from,
           fn(ghost laws: sort.Laws(C, size, th.rel), i: i64, j: i64,
              ghost ilo: Eq(Bool, 0 <= i, true), ghost ij: Eq(Bool, i <= j, true),
@@ -766,7 +767,7 @@ fn sort.heapsort(ghost C: Own, ghost size: (c: C) -> i64, test: sort.Test(C, siz
       sort.State.state(C, size, th.rel, th.after, c, n, half, n, c, sized, sort.Swaps.start, refl(C, c),
         fn(ghost laws: sort.Laws(C, size, th.rel)) => sort.unsorted(C, size, test, swap, th, c, n, sized)),
       auto, auto),
-    std.sym(i64, size(c), n, sized), auto)
+    eq.sym(i64, size(c), n, sized), auto)
 }
 // ----- Conditions on positions -----
 
@@ -790,10 +791,10 @@ fn sort.same_proof(ghost b: Bool, ghost p: Eq(Bool, b, true), ghost q: Eq(Bool, 
   Eq.elim(Bool, true, b,
     fn(y: Bool, e: Eq(Bool, true, y)) => (ghost p: Eq(Bool, y, true)) -> (ghost q: Eq(Bool, y, true))
       -> Eq(Eq(Bool, y, true), p, q),
-    std.sym(Bool, b, true, p),
+    eq.sym(Bool, b, true, p),
     fn(ghost p: Eq(Bool, true, true), ghost q: Eq(Bool, true, true)) =>
-      std.trans(Eq(Bool, true, true), p, refl(Bool, true), q, sort.is_refl(p),
-        std.sym(Eq(Bool, true, true), q, refl(Bool, true), sort.is_refl(q))))(p, q)
+      eq.trans(Eq(Bool, true, true), p, refl(Bool, true), q, sort.is_refl(p),
+        eq.sym(Eq(Bool, true, true), q, refl(Bool, true), sort.is_refl(q))))(p, q)
 }
 
 // `f` where `b` holds, `d` elsewhere.
@@ -809,10 +810,10 @@ fn sort.when_true(ghost R: Own, ghost b: Bool, ghost f: (ghost h: Eq(Bool, b, tr
     fn(y: Bool, e: Eq(Bool, true, y)) => (ghost f: (ghost h: Eq(Bool, y, true)) -> R)
       -> (ghost d: (ghost h: Eq(Bool, y, false)) -> R) -> (ghost h: Eq(Bool, y, true))
       -> Eq(R, sort.when(R, y, f, d), f(h)),
-    std.sym(Bool, b, true, h),
+    eq.sym(Bool, b, true, h),
     fn(ghost f: (ghost h: Eq(Bool, true, true)) -> R, ghost d: (ghost h: Eq(Bool, true, false)) -> R,
       ghost h: Eq(Bool, true, true)) =>
-      std.cong(Eq(Bool, true, true), R, fn(p: Eq(Bool, true, true)) => f(p), refl(Bool, true), h,
+      eq.cong(Eq(Bool, true, true), R, fn(p: Eq(Bool, true, true)) => f(p), refl(Bool, true), h,
         sort.same_proof(true, refl(Bool, true), h)))(f, d, h)
 }
 
@@ -822,7 +823,7 @@ fn sort.when_false(ghost R: Own, ghost b: Bool, ghost f: (ghost h: Eq(Bool, b, t
   Eq.elim(Bool, false, b,
     fn(y: Bool, e: Eq(Bool, false, y)) => (ghost f: (ghost h: Eq(Bool, y, true)) -> R)
       -> Eq(R, sort.when(R, y, f, fn(ghost no: Eq(Bool, y, false)) => d), d),
-    std.sym(Bool, b, false, h), fn(ghost f: (ghost h: Eq(Bool, false, true)) -> R) => refl(R, d))(f)
+    eq.sym(Bool, b, false, h), fn(ghost f: (ghost h: Eq(Bool, false, true)) -> R) => refl(R, d))(f)
 }
 
 // What holds of both holds of `sort.when`.
@@ -857,7 +858,7 @@ fn sort.within_true(ghost R: Own, ghost n: i64, ghost i: i64,
     ghost f: (ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> R, ghost d: Unit -> R,
                     ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true))
                       -> Eq(R, sort.within_do(R, n, i, f, d), f(lo, hi)) {
-  std.trans(R, sort.within_do(R, n, i, f, d),
+  eq.trans(R, sort.within_do(R, n, i, f, d),
     sort.when(R, i < n, fn(ghost hi: Eq(Bool, i < n, true)) => f(lo, hi),
       fn(ghost no: Eq(Bool, i < n, false)) => d(Unit.unit)), f(lo, hi),
     sort.when_true(R, 0 <= i, fn(ghost lo: Eq(Bool, 0 <= i, true)) =>
@@ -955,7 +956,7 @@ fn sort.rel_is(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: 
     ghost jhi: Eq(Bool, j < size(c), true))
   -> Eq(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
       le(get(c, i, ilo, ihi), get(c, j, jlo, jhi))) {
-  std.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
+  eq.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
     sort.within_do(Bool, size(c), j, fn(ghost jlo: Eq(Bool, 0 <= j, true),
       ghost jhi: Eq(Bool, j < size(c), true)) => le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)), fn(u: Unit) =>
       false),
@@ -977,7 +978,7 @@ fn sort.after_is(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le
     ghost ihi: Eq(Bool, i < size(c), true), ghost jlo: Eq(Bool, 0 <= j, true),
     ghost jhi: Eq(Bool, j < size(c), true))
   -> Eq(C, sort.defs(C, T, size, le, get, swap).after(c, i, j), swap(c, i, j, ilo, ihi, jlo, jhi)) {
-  std.trans(C, sort.defs(C, T, size, le, get, swap).after(c, i, j),
+  eq.trans(C, sort.defs(C, T, size, le, get, swap).after(c, i, j),
     sort.within_do(C, size(c), j, fn(ghost jlo: Eq(Bool, 0 <= j, true),
       ghost jhi: Eq(Bool, j < size(c), true)) => swap(c, i, j, ilo, ihi, jlo, jhi), fn(u: Unit) => c),
     swap(c, i, j, ilo, ihi, jlo, jhi),
@@ -1042,26 +1043,26 @@ fn sort.rel_after(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost l
     j, b, ihi, jhi, bhi);
   ghost let aw: Eq(Bool, a < size(w), true) = auto;
   ghost let bw: Eq(Bool, b < size(w), true) = auto;
-  std.trans(Bool, sort.defs(C, T, size, le, get,
+  eq.trans(Bool, sort.defs(C, T, size, le, get,
     swap).rel(sort.defs(C, T, size, le, get, swap).after(c, i, j), a, b),
     sort.defs(C, T, size, le, get, swap).rel(w, a, b), sort.defs(C, T, size, le, get, swap).rel(c, a2, b2),
-    std.cong(C, Bool, fn(x: C) => sort.defs(C, T, size, le, get, swap).rel(x, a, b),
+    eq.cong(C, Bool, fn(x: C) => sort.defs(C, T, size, le, get, swap).rel(x, a, b),
       sort.defs(C, T, size, le, get, swap).after(c, i, j), w,
       sort.after_is(C, T, size, le, get, swap, c, i, j, ilo, ihi, jlo, jhi)),
-    std.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(w, a, b),
+    eq.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(w, a, b),
       le(get(w, a, alo, aw), get(w, b, blo, bw)), sort.defs(C, T, size, le, get, swap).rel(c, a2, b2),
       sort.rel_is(C, T, size, le, get, swap, w, a, b, alo, aw, blo, bw),
-      std.trans(Bool, le(get(w, a, alo, aw), get(w, b, blo, bw)),
+      eq.trans(Bool, le(get(w, a, alo, aw), get(w, b, blo, bw)),
         le(get(c, a2, a2lo, a2hi), get(c, b2, b2lo, b2hi)),
         sort.defs(C, T, size, le, get, swap).rel(c, a2, b2),
-        std.trans(Bool, le(get(w, a, alo, aw), get(w, b, blo, bw)),
+        eq.trans(Bool, le(get(w, a, alo, aw), get(w, b, blo, bw)),
           le(get(c, a2, a2lo, a2hi), get(w, b, blo, bw)), le(get(c, a2, a2lo, a2hi), get(c, b2, b2lo, b2hi)),
-          std.cong(T, Bool, fn(x: T) => le(x, get(w, b, blo, bw)), get(w, a, alo, aw), get(c, a2, a2lo, a2hi),
+          eq.cong(T, Bool, fn(x: T) => le(x, get(w, b, blo, bw)), get(w, a, alo, aw), get(c, a2, a2lo, a2hi),
             cells.get_swap(c, i, j, ilo, ihi, jlo, jhi, a, alo, ahi, aw, a2, a2lo, a2hi, refl(i64, a2))),
-          std.cong(T, Bool, fn(x: T) => le(get(c, a2, a2lo, a2hi), x), get(w, b, blo, bw),
+          eq.cong(T, Bool, fn(x: T) => le(get(c, a2, a2lo, a2hi), x), get(w, b, blo, bw),
             get(c, b2, b2lo, b2hi),
             cells.get_swap(c, i, j, ilo, ihi, jlo, jhi, b, blo, bhi, bw, b2, b2lo, b2hi, refl(i64, b2)))),
-        std.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, a2, b2),
+        eq.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, a2, b2),
           le(get(c, a2, a2lo, a2hi), get(c, b2, b2lo, b2hi)),
           sort.rel_is(C, T, size, le, get, swap, c, a2, b2, a2lo, a2hi, b2lo, b2hi)))))
 }
@@ -1075,15 +1076,15 @@ fn sort.theory(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: 
     fn(c: C, i: i64, j: i64) => sort.size_after(C, T, size, le, get, swap, test, cells, c, i, j),
     fn(c: C, i: i64, j: i64, ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
       ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true)) =>
-      std.trans(Bool, test(c, i, j, ilo, ihi, jlo, jhi), le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
+      eq.trans(Bool, test(c, i, j, ilo, ihi, jlo, jhi), le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
         sort.defs(C, T, size, le, get, swap).rel(c, i, j),
         cells.test_get(c, i, j, ilo, ihi, jlo, jhi),
-        std.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
+        eq.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
           le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
           sort.rel_is(C, T, size, le, get, swap, c, i, j, ilo, ihi, jlo, jhi))),
     fn(c: C, i: i64, j: i64, ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
       ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true)) =>
-      std.sym(C, sort.defs(C, T, size, le, get, swap).after(c, i, j), swap(c, i, j, ilo, ihi, jlo, jhi),
+      eq.sym(C, sort.defs(C, T, size, le, get, swap).after(c, i, j), swap(c, i, j, ilo, ihi, jlo, jhi),
         sort.after_is(C, T, size, le, get, swap, c, i, j, ilo, ihi, jlo, jhi)),
     fn(c: C, i: i64, j: i64, ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
       ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
@@ -1101,9 +1102,9 @@ fn sort.rel_le(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: 
     ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
   ghost b: Bool, ghost h: Eq(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j), b))
     -> Eq(Bool, le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)), b) {
-  std.trans(Bool, le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
+  eq.trans(Bool, le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
     sort.defs(C, T, size, le, get, swap).rel(c, i, j), b,
-    std.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
+    eq.sym(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j),
       le(get(c, i, ilo, ihi), get(c, j, jlo, jhi)),
       sort.rel_is(C, T, size, le, get, swap, c, i, j, ilo, ihi, jlo, jhi)), h)
 }
@@ -1117,7 +1118,7 @@ fn sort.laws(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: so
       ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i < size(c), true),
         ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < size(c), true),
       ghost no: Eq(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j), false)) =>
-      std.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, j, i),
+      eq.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, j, i),
         le(get(c, j, jlo, jhi), get(c, i, ilo, ihi)), true,
         sort.rel_is(C, T, size, le, get, swap, c, j, i, jlo, jhi, ilo, ihi),
         order.total(get(c, i, ilo, ihi), get(c, j, jlo, jhi),
@@ -1128,7 +1129,7 @@ fn sort.laws(ghost C: Own, ghost T: Own, ghost size: (c: C) -> i64, ghost le: so
       ghost klo: Eq(Bool, 0 <= k, true), ghost khi: Eq(Bool, k < size(c), true),
       ghost ij: Eq(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, j), true),
         ghost jk: Eq(Bool, sort.defs(C, T, size, le, get, swap).rel(c, j, k), true)) =>
-      std.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, k),
+      eq.trans(Bool, sort.defs(C, T, size, le, get, swap).rel(c, i, k),
         le(get(c, i, ilo, ihi), get(c, k, klo, khi)), true,
         sort.rel_is(C, T, size, le, get, swap, c, i, k, ilo, ihi, klo, khi),
         order.trans(get(c, i, ilo, ihi), get(c, j, jlo, jhi), get(c, k, klo, khi),
@@ -1187,33 +1188,33 @@ fn sort.vec_moved(ghost T: Own, ghost v: vec.Vec(T), i: i64, j: i64, ghost ilo: 
         vec.at_irrel(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2, alo, h))(au);
   if a == j with aj {
     ghost let o: Eq(i64, sort.other(i, j, a), i) = sort.other_second(i, j, a, aj);
-    std.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
+    eq.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
       vec.at(T, u, a, alo, au), vec.at(T, v, b, blo, bhi), is,
-      std.trans(T, vec.at(T, u, a, alo, au), vec.at(T, u, j, jlo, ju), vec.at(T, v, b, blo, bhi),
+      eq.trans(T, vec.at(T, u, a, alo, au), vec.at(T, u, j, jlo, ju), vec.at(T, v, b, blo, bhi),
         sort.vec_at(T, u, a, j, auto, alo, au, jlo, ju),
-        std.trans(T, vec.at(T, u, j, jlo, ju), x, vec.at(T, v, b, blo, bhi),
+        eq.trans(T, vec.at(T, u, j, jlo, ju), x, vec.at(T, v, b, blo, bhi),
           vec.at_put_same(T, w, j, x, jlo, jw, jlo, ju),
           sort.vec_at(T, v, i, b, auto, ilo, ihi, blo, bhi))))
   } else {
     ghost let in_w: Eq(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
       vec.at(T, w, a, alo, aw)) =
-      std.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
+      eq.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
         vec.at(T, u, a, alo, au), vec.at(T, w, a, alo, aw), is,
         vec.at_put_other(T, w, j, x, jlo, jw, a, alo, aw, au, auto));
     if a == i with ai {
       ghost let o: Eq(i64, sort.other(i, j, a), j) = sort.other_first(i, j, a, ai);
-      std.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
+      eq.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
         vec.at(T, w, a, alo, aw), vec.at(T, v, b, blo, bhi), in_w,
-        std.trans(T, vec.at(T, w, a, alo, aw), vec.at(T, w, i, ilo, iw), vec.at(T, v, b, blo, bhi),
+        eq.trans(T, vec.at(T, w, a, alo, aw), vec.at(T, w, i, ilo, iw), vec.at(T, v, b, blo, bhi),
           sort.vec_at(T, w, a, i, auto, alo, aw, ilo, iw),
-          std.trans(T, vec.at(T, w, i, ilo, iw), y, vec.at(T, v, b, blo, bhi),
+          eq.trans(T, vec.at(T, w, i, ilo, iw), y, vec.at(T, v, b, blo, bhi),
             vec.at_put_same(T, v, i, y, ilo, ihi, ilo, iw),
             sort.vec_at(T, v, j, b, auto, jlo, jhi, blo, bhi))))
     } else {
       ghost let o: Eq(i64, sort.other(i, j, a), a) = sort.other_none(i, j, a, ai, aj);
-      std.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
+      eq.trans(T, vec.at(T, vec.exchange(T, v, i, j, ilo, ihi, jlo, jhi), a, alo, ahi2),
         vec.at(T, w, a, alo, aw), vec.at(T, v, b, blo, bhi), in_w,
-        std.trans(T, vec.at(T, w, a, alo, aw), vec.at(T, v, a, alo, ahi), vec.at(T, v, b, blo, bhi),
+        eq.trans(T, vec.at(T, w, a, alo, aw), vec.at(T, v, a, alo, ahi), vec.at(T, v, b, blo, bhi),
           vec.at_put_other(T, v, i, y, ilo, ihi, a, alo, ahi, aw, auto),
           sort.vec_at(T, v, a, b, auto, alo, ahi, blo, bhi)))
     }
@@ -1366,9 +1367,9 @@ fn sort.array_moved(ghost T: Type, ghost n: i64, ghost a: Array(T, n), i: i64, j
   ghost let u: Array(T, n) = Array.set(T, n, w, j, x, jlo, jhi);
   if k == j with kj {
     ghost let o: Eq(i64, sort.other(i, j, k), i) = sort.other_second(i, j, k, kj);
-    std.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, u, j, jlo, jhi),
+    eq.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, u, j, jlo, jhi),
       Array.get(T, n, a, b, blo, bhi), sort.array_at(T, n, u, k, j, auto, klo, khi, jlo, jhi),
-      std.trans(T, Array.get(T, n, u, j, jlo, jhi), x, Array.get(T, n, a, b, blo, bhi),
+      eq.trans(T, Array.get(T, n, u, j, jlo, jhi), x, Array.get(T, n, a, b, blo, bhi),
         Array.get_set_same(T, n, w, j, x, jlo, jhi, jlo, jhi),
         sort.array_at(T, n, a, i, b, auto, ilo, ihi, blo, bhi)))
   } else {
@@ -1376,18 +1377,18 @@ fn sort.array_moved(ghost T: Type, ghost n: i64, ghost a: Array(T, n), i: i64, j
       Array.get(T, n, w, k, klo, khi)) = Array.get_set_other(T, n, w, j, x, jlo, jhi, k, klo, khi, auto);
     if k == i with ki {
       ghost let o: Eq(i64, sort.other(i, j, k), j) = sort.other_first(i, j, k, ki);
-      std.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, w, k, klo, khi),
+      eq.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, w, k, klo, khi),
         Array.get(T, n, a, b, blo, bhi), in_w,
-        std.trans(T, Array.get(T, n, w, k, klo, khi), Array.get(T, n, w, i, ilo, ihi),
+        eq.trans(T, Array.get(T, n, w, k, klo, khi), Array.get(T, n, w, i, ilo, ihi),
           Array.get(T, n, a, b, blo, bhi), sort.array_at(T, n, w, k, i, auto, klo, khi, ilo, ihi),
-          std.trans(T, Array.get(T, n, w, i, ilo, ihi), y, Array.get(T, n, a, b, blo, bhi),
+          eq.trans(T, Array.get(T, n, w, i, ilo, ihi), y, Array.get(T, n, a, b, blo, bhi),
             Array.get_set_same(T, n, a, i, y, ilo, ihi, ilo, ihi),
             sort.array_at(T, n, a, j, b, auto, jlo, jhi, blo, bhi))))
     } else {
       ghost let o: Eq(i64, sort.other(i, j, k), k) = sort.other_none(i, j, k, ki, kj);
-      std.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, w, k, klo, khi),
+      eq.trans(T, Array.get(T, n, u, k, klo, khi), Array.get(T, n, w, k, klo, khi),
         Array.get(T, n, a, b, blo, bhi), in_w,
-        std.trans(T, Array.get(T, n, w, k, klo, khi), Array.get(T, n, a, k, klo, khi),
+        eq.trans(T, Array.get(T, n, w, k, klo, khi), Array.get(T, n, a, k, klo, khi),
           Array.get(T, n, a, b, blo, bhi), Array.get_set_other(T, n, a, i, y, ilo, ihi, k, klo, khi, auto),
           sort.array_at(T, n, a, k, b, auto, klo, khi, blo, bhi)))
     }
@@ -1419,7 +1420,7 @@ fn sort.array_cells(ghost T: Type, ghost n: i64, ghost le: sort.Compare(T))
          ghost khi2: Eq(Bool, k < n, true),
        b: i64, ghost blo: Eq(Bool, 0 <= b, true), ghost bhi: Eq(Bool, b < n, true),
          ghost from: Eq(i64, sort.other(i, j, k), b)) =>
-      std.trans(T, Array.get(T, n, sort.array_swap(T, n, a, i, j, ilo, ihi, jlo, jhi), k, klo, khi2),
+      eq.trans(T, Array.get(T, n, sort.array_swap(T, n, a, i, j, ilo, ihi, jlo, jhi), k, klo, khi2),
         Array.get(T, n, sort.array_swap(T, n, a, i, j, ilo, ihi, jlo, jhi), k, klo, khi),
         Array.get(T, n, a, b, blo, bhi), Array.get_irrel(T, n,
         sort.array_swap(T, n, a, i, j, ilo, ihi, jlo, jhi), k, klo, khi2, klo, khi),
@@ -1591,7 +1592,7 @@ fn sort.str_le(ref a: Str, ref b: Str) -> Bool { sort.str_from(a, b, 0, auto) }
 
 fn sort.str_end(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 <= i, true),
     ghost no: Eq(Bool, i < Str.len(a), false)) -> Eq(Bool, sort.str_from(a, b, i, lo), true) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(a),
+  eq.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(a),
     fn(ghost ha: Eq(Bool, i < Str.len(a), true)) => if i < Str.len(b) with hb {
       let x = Str.byte(a, i, lo, ha);
       let y = Str.byte(b, i, lo, hb);
@@ -1613,7 +1614,7 @@ fn sort.str_in(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 <=
       let y = Str.byte(b, i, lo, hb);
       if x == y { sort.str_from(a, b, i + 1, auto) } else { x < y }
     }, fn(ghost no: Eq(Bool, i < Str.len(b), false)) => false)) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(a),
+  eq.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(a),
     fn(ghost ha: Eq(Bool, i < Str.len(a), true)) => if i < Str.len(b) with hb {
       let x = Str.byte(a, i, lo, ha);
       let y = Str.byte(b, i, lo, hb);
@@ -1635,7 +1636,7 @@ fn sort.str_in(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 <=
 fn sort.str_short(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 <= i, true),
     ghost ha: Eq(Bool, i < Str.len(a), true), ghost no: Eq(Bool, i < Str.len(b), false))
     -> Eq(Bool, sort.str_from(a, b, i, lo), false) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(b),
+  eq.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(b),
     fn(ghost hb: Eq(Bool, i < Str.len(b), true)) => {
       let x = Str.byte(a, i, lo, ha);
       let y = Str.byte(b, i, lo, hb);
@@ -1652,7 +1653,7 @@ fn sort.str_both(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 
     ghost ha: Eq(Bool, i < Str.len(a), true), ghost hb: Eq(Bool, i < Str.len(b), true))
   -> Eq(Bool, sort.str_from(a, b, i, lo), (if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
       sort.str_from(a, b, i + 1, auto) } else { Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb) })) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(b),
+  eq.trans(Bool, sort.str_from(a, b, i, lo), sort.when(Bool, i < Str.len(b),
     fn(ghost hb: Eq(Bool, i < Str.len(b), true)) => {
       let x = Str.byte(a, i, lo, ha);
       let y = Str.byte(b, i, lo, hb);
@@ -1671,10 +1672,10 @@ fn sort.str_same(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 
     ghost ha: Eq(Bool, i < Str.len(a), true), ghost hb: Eq(Bool, i < Str.len(b), true),
     ghost same: Eq(Bool, Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb), true))
   -> Eq(Bool, sort.str_from(a, b, i, lo), sort.str_from(a, b, i + 1, auto)) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), (if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
+  eq.trans(Bool, sort.str_from(a, b, i, lo), (if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
     sort.str_from(a, b, i + 1, auto) } else { Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb) }),
     sort.str_from(a, b, i + 1, auto), sort.str_both(a, b, i, lo, ha, hb),
-    std.cong(Bool, Bool, fn(z: Bool) => if z { sort.str_from(a, b, i + 1, auto) } else {
+    eq.cong(Bool, Bool, fn(z: Bool) => if z { sort.str_from(a, b, i + 1, auto) } else {
       Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb) }, Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb),
       true, same))
 }
@@ -1683,10 +1684,10 @@ fn sort.str_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 
     ghost ha: Eq(Bool, i < Str.len(a), true), ghost hb: Eq(Bool, i < Str.len(b), true),
     ghost differ: Eq(Bool, Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb), false))
   -> Eq(Bool, sort.str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb)) {
-  std.trans(Bool, sort.str_from(a, b, i, lo), (if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
+  eq.trans(Bool, sort.str_from(a, b, i, lo), (if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
     sort.str_from(a, b, i + 1, auto) } else { Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb) }),
     Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), sort.str_both(a, b, i, lo, ha, hb),
-    std.cong(Bool, Bool, fn(z: Bool) => if z { sort.str_from(a, b, i + 1, auto) } else {
+    eq.cong(Bool, Bool, fn(z: Bool) => if z { sort.str_from(a, b, i + 1, auto) } else {
       Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb) }, Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb),
       false, differ))
 }
@@ -1696,8 +1697,8 @@ fn sort.str_less(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: Eq(Bool, 0 
     ghost differ: Eq(Bool, Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb), false),
     ghost h: Eq(Bool, sort.str_from(a, b, i, lo), true))
   -> Eq(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), true) {
-  std.trans(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), sort.str_from(a, b, i, lo), true,
-    std.sym(Bool, sort.str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb),
+  eq.trans(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), sort.str_from(a, b, i, lo), true,
+    eq.sym(Bool, sort.str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb),
     sort.str_differ(a, b, i, lo, ha, hb, differ)), h)
 }
 
@@ -1707,17 +1708,17 @@ fn sort.str_total(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, tru
   if i < Str.len(b) with hb { if i < Str.len(a) with ha {
     if Str.byte(b, i, lo, hb) == Str.byte(a, i, lo, ha) with same {
       ghost let less: Eq(Bool, sort.str_from(a, b, i + 1, auto), false) =
-        std.trans(Bool, sort.str_from(a, b, i + 1, auto), sort.str_from(a, b, i, lo), false,
-          std.sym(Bool, sort.str_from(a, b, i, lo), sort.str_from(a, b, i + 1, auto),
+        eq.trans(Bool, sort.str_from(a, b, i + 1, auto), sort.str_from(a, b, i, lo), false,
+          eq.sym(Bool, sort.str_from(a, b, i, lo), sort.str_from(a, b, i + 1, auto),
           sort.str_same(a, b, i, lo, ha, hb, auto)), no);
-      std.trans(Bool, sort.str_from(b, a, i, lo), sort.str_from(b, a, i + 1, auto), true,
+      eq.trans(Bool, sort.str_from(b, a, i, lo), sort.str_from(b, a, i + 1, auto), true,
         sort.str_same(b, a, i, lo, hb, ha, same), sort.str_total(a, b, i + 1, auto, less))
     } else {
       ghost let less: Eq(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), false) =
-        std.trans(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), sort.str_from(a, b, i, lo), false,
-          std.sym(Bool, sort.str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb),
+        eq.trans(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), sort.str_from(a, b, i, lo), false,
+          eq.sym(Bool, sort.str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb),
           sort.str_differ(a, b, i, lo, ha, hb, auto)), no);
-      std.trans(Bool, sort.str_from(b, a, i, lo), Str.byte(b, i, lo, hb) < Str.byte(a, i, lo, ha), true,
+      eq.trans(Bool, sort.str_from(b, a, i, lo), Str.byte(b, i, lo, hb) < Str.byte(a, i, lo, ha), true,
         sort.str_differ(b, a, i, lo, hb, ha, same), auto)
     }
   } else { sort.clash(Eq(Bool, sort.str_from(b, a, i, lo), true), sort.str_from(a, b, i, lo),
@@ -1732,32 +1733,32 @@ fn sort.str_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: Eq(Bool,
   if i < Str.len(a) with ha { if i < Str.len(b) with hb { if i < Str.len(c) with hc {
     if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) with xy {
       ghost let ab2: Eq(Bool, sort.str_from(a, b, i + 1, auto), true) =
-        std.trans(Bool, sort.str_from(a, b, i + 1, auto), sort.str_from(a, b, i, lo), true,
-          std.sym(Bool, sort.str_from(a, b, i, lo), sort.str_from(a, b, i + 1, auto),
+        eq.trans(Bool, sort.str_from(a, b, i + 1, auto), sort.str_from(a, b, i, lo), true,
+          eq.sym(Bool, sort.str_from(a, b, i, lo), sort.str_from(a, b, i + 1, auto),
           sort.str_same(a, b, i, lo, ha, hb, xy)), ab);
       if Str.byte(b, i, lo, hb) == Str.byte(c, i, lo, hc) with yz {
         ghost let bc2: Eq(Bool, sort.str_from(b, c, i + 1, auto), true) =
-          std.trans(Bool, sort.str_from(b, c, i + 1, auto), sort.str_from(b, c, i, lo), true,
-            std.sym(Bool, sort.str_from(b, c, i, lo), sort.str_from(b, c, i + 1, auto),
+          eq.trans(Bool, sort.str_from(b, c, i + 1, auto), sort.str_from(b, c, i, lo), true,
+            eq.sym(Bool, sort.str_from(b, c, i, lo), sort.str_from(b, c, i + 1, auto),
             sort.str_same(b, c, i, lo, hb, hc, yz)), bc);
-        std.trans(Bool, sort.str_from(a, c, i, lo), sort.str_from(a, c, i + 1, auto), true,
+        eq.trans(Bool, sort.str_from(a, c, i, lo), sort.str_from(a, c, i + 1, auto), true,
           sort.str_same(a, c, i, lo, ha, hc, auto), sort.str_trans(a, b, c, i + 1, auto, ab2, bc2))
       } else {
         ghost let less: Eq(Bool, Str.byte(b, i, lo, hb) < Str.byte(c, i, lo, hc), true) = sort.str_less(b, c,
           i, lo, hb, hc, yz, bc);
-        std.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
+        eq.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
           sort.str_differ(a, c, i, lo, ha, hc, auto), auto)
       }
     } else {
       ghost let less: Eq(Bool, Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb), true) = sort.str_less(a, b, i,
         lo, ha, hb, xy, ab);
       if Str.byte(b, i, lo, hb) == Str.byte(c, i, lo, hc) with yz {
-        std.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
+        eq.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
           sort.str_differ(a, c, i, lo, ha, hc, auto), auto)
       } else {
         ghost let less2: Eq(Bool, Str.byte(b, i, lo, hb) < Str.byte(c, i, lo, hc), true) = sort.str_less(b, c,
           i, lo, hb, hc, yz, bc);
-        std.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
+        eq.trans(Bool, sort.str_from(a, c, i, lo), Str.byte(a, i, lo, ha) < Str.byte(c, i, lo, hc), true,
           sort.str_differ(a, c, i, lo, ha, hc, auto), auto)
       }
     }
