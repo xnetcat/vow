@@ -487,8 +487,6 @@ struct Made {
     /// they are the parameters of the first block.
     single: bool,
     entry: Vec<Op>,
-    /// Whether the kernel may do no turn at all.
-    maybe_none: bool,
     /// The turns that come before it, if the loop has a second exit.
     first: Option<First>,
     /// The first blocks of `front`, which are there for every number of turns; 0 if it is known to
@@ -783,7 +781,6 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
             reductions.push(r.op);
         }
     }
-    let maybe_none = search || versions.iter().all(|v| v.isa == Isa::Avx2);
     let kernel = Kernel {
         versions,
         ptrs: groups.iter().map(|g| g.stride).collect(),
@@ -794,7 +791,7 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     if kernel.args() > MAX_ARGS {
         return None;
     }
-    Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, maybe_none, first, often })
+    Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, first, often })
 }
 
 /// Leaves out the values that no version puts into a register.
@@ -975,7 +972,7 @@ fn apart(
 impl Made {
     /// Returns the headers of the copies of the loop that do the first turns, if there are any.
     fn apply(self, f: &mut Fun, cfg: &Cfg, l: u32) -> Option<[B; 2]> {
-        let Made { mut front, kernel, args, updates, single, entry, maybe_none, first, often } = self;
+        let Made { mut front, kernel, args, updates, single, entry, first, often } = self;
         let h = cfg.loops[l as usize].header;
         // The new values of the header's parameters.
         let done = front.fresh();
@@ -1008,12 +1005,9 @@ impl Made {
                                 f.bin(BinOp::And, x, Op::I((1 << w.bits) - 1))
                             }
                         });
-                        if maybe_none {
-                            // The number before the first turn need not be one that fits.
-                            let dst = front.fresh();
-                            insts.push(Inst::Select { dst, cond: Cond::cmp(Cc::E, Op::V(done), Op::I(0)), t: *o, f: x });
-                            x = Op::V(dst);
-                        }
+                        // The number before the first turn need not be one that fits. If the kernel
+                        // does no turn, this cuts it off all the same, which does no harm: a search
+                        // has done a scalar turn before, any other loop does one now.
                     }
                     x
                 }

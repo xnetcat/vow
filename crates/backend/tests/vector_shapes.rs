@@ -225,6 +225,10 @@ fn shapes() -> Vec<(String, Program)> {
             leave: Some(eq(load(e, &p[2], p[0].clone()), int(100))),
             ..turn(vec![], vec![])
         }));
+        all.push(shape(&format!("search and a sum of 32 bits {e:?}"), z, (A, B), &[i64s((1 << 40) + 7)], |_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            Turn { leave: Some(eq(x.clone(), int(100))), ..turn(vec![], vec![wrapped(Elem::I32, add(p[4].clone(), x))]) }
+        }));
         all.push(shape(&format!("comparison {e:?}"), z, (A, C), &[], |_, p| Turn {
             leave: Some(if_(eq(load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone())), boolean(false), boolean(true), Ty::Bool)),
             ..turn(vec![], vec![])
@@ -283,6 +287,11 @@ fn shapes() -> Vec<(String, Program)> {
         all.push(shape(&format!("roots, rounded {e:?}"), z, from, &[], |_, p| {
             let x = prim(PrimOp::FSqrt, vec![prim(PrimOp::FAbs, vec![load(e, &p[2], p[0].clone())])]);
             turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FFloor, vec![x]))], vec![])
+        }));
+        // Where there is no AVX2 the kernel does no turn, and gives back a start that does not fit.
+        all.push(shape(&format!("roots, rounded, and a sum of 32 bits {e:?}"), z, from, &[i64s((1 << 40) + 7)], |_, p| {
+            let x = prim(PrimOp::FSqrt, vec![prim(PrimOp::FAbs, vec![load(e, &p[2], p[0].clone())])]);
+            turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FFloor, vec![x]))], vec![wrapped(Elem::I32, add(p[4].clone(), p[0].clone()))])
         }));
         all.push(shape(&format!("how many are negative {e:?}"), z, from, &[i64s(0)], |_, p| {
             let c = prim(PrimOp::FLt, vec![load(e, &p[2], p[0].clone()), float(0.0)]);
@@ -401,6 +410,16 @@ fn the_loops_that_stay_as_they_are() {
         shape("a table that is written", 8, (A, C), &[], |_, p| {
             let k = prim(PrimOp::And, vec![load(w, &p[2], p[0].clone()), int(255)]);
             turn(vec![store(w, &int(B), k.clone(), add(load(w, &int(B), k), int(1)))], vec![])
+        }),
+        // Another thread may have the places that are not written, or there is no memory there.
+        shape("a write under a condition", 8, (A, C), &[], |_, p| {
+            let c = lt(load(w, &p[2], p[0].clone()), int(0));
+            turn(vec![if_(c, store(w, &p[3], p[0].clone(), int(1)), Expr::Unit, Ty::Unit)], vec![])
+        }),
+        shape("two writes under conditions that leave something out", 8, (A, C), &[], |_, p| {
+            let x = load(w, &p[2], p[0].clone());
+            let write = |c: Expr, v: i64| if_(c, store(w, &p[3], p[0].clone(), int(v)), Expr::Unit, Ty::Unit);
+            turn(vec![write(lt(x.clone(), int(0)), 1), write(lt(int(0), x), 2)], vec![])
         }),
         // What the scalar loop reads only sometimes and nothing says is there.
         shape("a read under a condition", 8, (A, B), &[i64s(0)], |_, p| {
@@ -533,6 +552,20 @@ fn searches_that_stop_before_the_end_of_the_memory() {
         let data = vec![(A, vec![0; 4096]), (INITIAL_MEMORY - z, vec![1; z as usize])];
         all.push((format!("{e:?}"), runs_with(pb, f, &calls, data)));
     }
+    // Reads under a condition that never holds where the memory has ended.
+    for e in [Elem::U8, Elem::I16, Elem::I32, Elem::I64] {
+        let z = e.bytes();
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, 1, &[Ty::I64], |_, p| {
+            let c = eq(load(e, &p[2], p[0].clone()), int(1));
+            turn(vec![], vec![if_(c, add(p[4].clone(), load(e, &p[3], p[0].clone())), p[4].clone(), Ty::I64)])
+        });
+        let calls: Vec<Vec<Expr>> =
+            (0..=70).map(|k| vec![int(0), int(70), int(A + (70 - k) * z), int(INITIAL_MEMORY - k * z), int(0)]).collect();
+        let ones = (0..140 * z).map(|b| u8::from(b < 70 * z && b % z == 0)).collect();
+        let data = vec![(A, ones), (INITIAL_MEMORY - 70 * z, (0..70 * z).map(|b| (b * 37 % 251) as u8).collect())];
+        all.push((format!("under a condition {e:?}"), runs_with(pb, f, &calls, data)));
+    }
     // Backwards to the start of the memory, with a limit below it.
     let mut pb = ProgramBuilder::new();
     let f = counted(&mut pb, -1, &[], |_, p| Turn { leave: Some(eq(load8(add(p[2].clone(), p[0].clone())), int(9))), ..turn(vec![], vec![]) });
@@ -608,6 +641,32 @@ fn a_counter_is_one_more_behind_its_loop() {
     });
     let calls: Vec<Vec<Expr>> = [0, 1, 100, 255, 256, 257, 1000].iter().map(|n| vec![int(*n)]).collect();
     let all = [("counter".to_string(), runs(pb, start, &calls))];
+    assert_eq!(vectors(&all[0].1), [true; 3]);
+    compare(&all);
+}
+
+/// A copy up to a zero or up to a length that is read again in every turn, where one of the
+/// first turns, or one of the later ones, writes over the length.
+#[test]
+fn a_length_that_the_loop_writes_over() {
+    let mut pb = ProgramBuilder::new();
+    let start = pb.declare("start", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    let copy = pb.declare("copy", &[Ty::I64; 4], Ty::I64);
+    pb.define(start, |fb, p| {
+        let at = add(int(C), p[0].clone());
+        let set = prim(PrimOp::Store64, vec![at.clone(), p[1].clone()]);
+        fb.seq(set, call(copy, vec![int(0), at, p[2].clone(), int(C)]))
+    });
+    pb.define(copy, |fb, p| {
+        let x = load8(add(p[2].clone(), p[0].clone()));
+        let write = store8(add(p[3].clone(), p[0].clone()), x.clone());
+        let go = fb.seq(write, call(copy, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()]));
+        let one = if_(eq(x, int(0)), p[0].clone(), go, Ty::I64);
+        if_(lt(p[0].clone(), prim(PrimOp::Load64, vec![p[1].clone()])), one, p[0].clone(), Ty::I64)
+    });
+    let calls: Vec<Vec<Expr>> =
+        (-9..=110).flat_map(|k| [70, 100].map(|n| vec![int(k), int(n), int(A + (k + 9) * 17 % 1000)])).collect();
+    let all = [("length".to_string(), runs(pb, start, &calls))];
     assert_eq!(vectors(&all[0].1), [true; 3]);
     compare(&all);
 }
