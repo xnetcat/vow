@@ -52,7 +52,7 @@ fn published_vectors() {
 /// How many random questions of each kind; the wide test asks 25 times as many.
 const GROUPS: &[(&str, usize)] = &[
     ("sha", 420), ("hmac", 150), ("chacha", 360), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24),
-    ("rsa", 10), ("base64", 400), ("signature", 200), ("time", 300),
+    ("rsa", 10), ("base64", 400), ("signature", 200), ("time", 300), ("ecdh", 20), ("keys", 8),
 ];
 
 #[test]

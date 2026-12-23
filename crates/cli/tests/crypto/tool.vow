@@ -12,6 +12,8 @@ import "std/crypto/mont.vow";
 import "std/crypto/ecdsa.vow";
 import "std/crypto/rsa.vow";
 import "std/crypto/x509.vow";
+import "std/crypto/ecdh.vow";
+import "std/crypto/keys.vow";
 
 type Args : Own { mk(l: text.List) }
 
@@ -350,6 +352,44 @@ proc ecdsa_public(ref a: text.List) -> Str {
   r
 }
 
+// `ecdh BITS KEY POINT`
+proc ecdh_shared(ref a: text.List) -> Str {
+  let key = data(a, 2);
+  let point = data(a, 3);
+  let r = match ecdh.shared(number(a, 1), key, point) {
+    ok(s) => hex(s),
+    refused => "refused",
+  };
+  Str.drop(key);
+  Str.drop(point);
+  r
+}
+
+proc public_of(ref k: keys.Key) -> Str {
+  match k {
+    ec(bits, d) => match ecdsa.public(bits, d) {
+      ok(s) => hex(s),
+      bad_key => "bad key",
+    },
+    rsa(k) => hex(Str.clone(k.n)),
+  }
+}
+
+// `key FILE`: what kind of secret key is in the content of a file, and the public one of it.
+proc key_of(ref a: text.List) -> Str {
+  let s = data(a, 1);
+  let r = match keys.read(s) {
+    bad => "bad",
+    ok(k) => {
+      let r = public_of(k);
+      keys.drop(k);
+      r
+    },
+  };
+  Str.drop(s);
+  r
+}
+
 // `rsa-verify KIND N E HASH SIGNATURE` and `pss-verify ..`
 proc rsa_verify(ref a: text.List, pss: Bool) -> Str {
   let n = data(a, 2);
@@ -545,6 +585,8 @@ proc answer(ref a: text.List) -> Str {
     "ecdsa-sign" => ecdsa_sign(a),
     "ecdsa-sign-with" => ecdsa_sign_with(a),
     "ecdsa-public" => ecdsa_public(a),
+    "ecdh" => ecdh_shared(a),
+    "key" => key_of(a),
     "rsa-verify" => rsa_verify(a, false),
     "pss-verify" => rsa_verify(a, true),
     "pss-sign" => pss_sign(a),

@@ -1,0 +1,2589 @@
+// TLS 1.3 (RFC 8446) over a connection. `import "std/tls.vow";`
+//
+//     let roots = tls.system_roots();
+//     match tls.connect(h, "example.com", "", roots, wait) { ok(c) => .., error(code) => .. }
+//     match tls.accept(h, identity, "", wait) { ok(c) => .., error(code) => .. }
+//
+// then `tls.read`, `tls.write` and `tls.close`. The server's certificate is always checked: there is no
+// way to leave that out. There is no older version, no resumption and no data before the handshake is over.
+//
+// The errors are numbers, those of `std/io.vow` and others from 2000 on; `tls.message` gives the text
+// of all. docs/TLS.md says what is proved, what is tested, and that nobody from outside has looked at it.
+
+import "std/crypto/aead.vow";
+import "std/crypto/ecdh.vow";
+import "std/crypto/hkdf.vow";
+import "std/crypto/keys.vow";
+import "std/crypto/x25519.vow";
+import "std/crypto/x509.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/random.vow";
+import "std/time.vow";
+
+// ----- Errors -----
+//
+// An alert is a number below 256 by which one side tells the other what is wrong before it ends the
+// connection. 2000 and an alert: we sent it. 3000 and an alert: we got it.
+
+fn tls.unexpected() -> i64 {
+  2010
+}
+fn tls.bad_record() -> i64 { 2020 }
+fn tls.too_long() -> i64 { 2022 }
+fn tls.no_match() -> i64 { 2040 }
+fn tls.illegal() -> i64 { 2047 }
+fn tls.malformed() -> i64 { 2050 }
+fn tls.bad_proof() -> i64 { 2051 }
+fn tls.old_version() -> i64 { 2070 }
+fn tls.internal() -> i64 { 2080 }
+fn tls.missing() -> i64 { 2109 }
+fn tls.unasked() -> i64 { 2110 }
+fn tls.no_protocol() -> i64 { 2120 }
+
+// The connection ended although the other side had not said that it would: something may be missing.
+fn tls.cut_off() -> i64 {
+  5000
+}
+// The files given for a server do not hold a certificate and its key.
+fn tls.bad_identity() -> i64 {
+  5001
+}
+// No certificates that are trusted were found.
+fn tls.no_roots() -> i64 { 5002 }
+
+// 4000 and more: why the server's certificate was refused.
+fn tls.of_why(w: x509.Why) -> i64 {
+  match w {
+    unreadable => 4000,
+    unknown_issuer => 4001,
+    bad_signature => 4002,
+    expired => 4003,
+    not_yet => 4004,
+    wrong_name => 4005,
+    wrong_use => 4006,
+    strange => 4007,
+    forbidden_name => 4008,
+  }
+}
+
+// The alert that tells the other side about an error, or -1 if it cannot or need not hear of it.
+fn tls.alert_of(code: i64) -> i64 {
+  if 2000 <= code && code < 2256 {
+    code - 2000
+  } else if code == 4001 {
+    48
+  } else if code == 4002 {
+    51
+  } else if code == 4003 || code == 4004 {
+    45
+  } else if 4000 <= code && code < 5000 {
+    42
+  } else {
+    -1
+  }
+}
+
+fn tls.alert_text(a: i64) -> Str {
+  if a == 0 {
+    "the connection was ended"
+  } else if a == 10 {
+    "a message came at the wrong time"
+  } else if a == 20 {
+    "a record was changed on the way"
+  } else if a == 22 {
+    "a record is too long"
+  } else if a == 40 {
+    "no cipher or key exchange that both sides know"
+  } else if a == 42 {
+    "bad certificate"
+  } else if a == 43 {
+    "certificate of a kind that is not known"
+  } else if a == 44 {
+    "certificate revoked"
+  } else if a == 45 {
+    "certificate expired"
+  } else if a == 46 {
+    "certificate unknown"
+  } else if a == 47 {
+    "a value is not allowed"
+  } else if a == 48 {
+    "certificate from an unknown authority"
+  } else if a == 49 {
+    "access denied"
+  } else if a == 50 {
+    "a message cannot be read"
+  } else if a == 51 {
+    "a signature or proof is wrong"
+  } else if a == 70 {
+    "no version that both sides know"
+  } else if a == 71 {
+    "not secure enough"
+  } else if a == 80 {
+    "internal error"
+  } else if a == 90 {
+    "canceled"
+  } else if a == 109 {
+    "an extension is missing"
+  } else if a == 110 {
+    "an extension that nobody asked for"
+  } else if a == 112 {
+    "the server does not know this name"
+  } else if a == 116 {
+    "a certificate is required"
+  } else if a == 120 {
+    "no protocol that both sides know"
+  } else {
+    "alert"
+  }
+}
+
+fn tls.joined(a: Str, b: Str) -> Str {
+  let r = Str.concat(a, b);
+  Str.drop(b);
+  r
+}
+
+// The text of an error, those of `std/io.vow` included.
+fn tls.message(code: i64) -> Str {
+  if 2000 <= code && code < 2256 {
+    tls.joined("TLS: ", tls.alert_text(code - 2000))
+  } else if 3000 <= code && code < 3256 {
+    tls.joined("TLS, says the other side: ", tls.alert_text(code - 3000))
+  } else if code == 4000 {
+    x509.say(x509.Why.unreadable)
+  } else if code == 4001 {
+    x509.say(x509.Why.unknown_issuer)
+  } else if code == 4002 {
+    x509.say(x509.Why.bad_signature)
+  } else if code == 4003 {
+    x509.say(x509.Why.expired)
+  } else if code == 4004 {
+    x509.say(x509.Why.not_yet)
+  } else if code == 4005 {
+    x509.say(x509.Why.wrong_name)
+  } else if code == 4006 {
+    x509.say(x509.Why.wrong_use)
+  } else if code == 4007 {
+    x509.say(x509.Why.strange)
+  } else if code == 4008 {
+    x509.say(x509.Why.forbidden_name)
+  } else if code == 5000 {
+    "the connection was cut off"
+  } else if code == 5001 {
+    "no certificate with its key in the files"
+  } else if code == 5002 {
+    "no trusted certificates were found"
+  } else {
+    io.message(code)
+  }
+}
+
+// ----- Writing messages -----
+
+fn tls.push16(s: Str, x: i64) -> Str {
+  text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x)
+}
+fn tls.push24(s: Str, x: i64) -> Str { tls.push16(text.push_byte(s, i64.shr_u(x, 16)), x) }
+
+// `body`, which is freed, with its length before it in 1, 2 or 3 bytes.
+fn tls.put(s: Str, width: i64, body: Str) -> Str {
+  let n = Str.len(body);
+  tls.joined(
+    if width == 1 {
+      text.push_byte(s, n)
+    } else if width == 2 {
+      tls.push16(s, n)
+    } else {
+      tls.push24(s, n)
+    },
+    body
+  )
+}
+
+fn tls.extension(s: Str, kind: i64, body: Str) -> Str { tls.put(tls.push16(s, kind), 2, body) }
+
+// A handshake message.
+fn tls.framed(kind: i64, body: Str) -> Str {
+  tls.put(text.push_byte("", kind), 3, body)
+}
+
+// ----- Reading messages -----
+
+fn tls.get16(ref s: Str, at: i64) -> i64 {
+  256 * text.byte_at(s, at) + text.byte_at(s, at + 1)
+}
+
+type tls.Span { ok(from: i64, to: i64), bad }
+
+// What stands at `at` with its length before it in `width` bytes, if it ends at `end` or before.
+fn tls.span(ref s: Str, at: i64, end: i64, width: i64) -> tls.Span {
+  let from = at + width;
+  if at < 0 || end < from || Str.len(s) < end {
+    tls.Span.bad
+  } else {
+    let len = if width == 1 {
+      text.byte_at(s, at)
+    } else if width == 2 {
+      tls.get16(s, at)
+    } else {
+      65536 * text.byte_at(s, at) + tls.get16(s, at + 1)
+    };
+    if end - from < len { tls.Span.bad } else { tls.Span.ok(from, from + len) }
+  }
+}
+
+// The same, and it ends exactly at `end`.
+fn tls.all(ref s: Str, at: i64, end: i64, width: i64) -> tls.Span {
+  match tls.span(s, at, end, width) {
+    ok(from, to) => if to == end { tls.Span.ok(from, to) } else { tls.Span.bad },
+    bad => tls.Span.bad,
+  }
+}
+
+// Whether a list of numbers of two bytes has `x`.
+proc tls.lists(ref s: Str, from: i64, to: i64, x: i64) -> Bool {
+  loop (at: i64 = from) -> Bool {
+    if to <= at {
+      break(false)
+    } else if tls.get16(s, at) == x {
+      break(true)
+    } else {
+      continue(at + 2)
+    }
+  }
+}
+
+// The extensions of a message that matter here: where the content of each stands, or `bad` when it is
+// not there. `other`: there was one that is none of these. `twice`: one came more than once.
+type tls.Extensions {
+  mk(
+    name: tls.Span, groups: tls.Span, schemes: tls.Span, protocols: tls.Span, versions: tls.Span,
+    cookie: tls.Span, shares: tls.Span, other: Bool, twice: Bool
+  ),
+}
+
+type tls.Extended { ok(e: tls.Extensions), bad }
+
+fn tls.is_there(x: tls.Span) -> Bool {
+  match x {
+    ok(from, to) => true,
+    bad => false,
+  }
+}
+
+// The extensions in `s` from `from` to `to`, which they must fill.
+proc tls.extensions(ref s: Str, from: i64, to: i64) -> tls.Extended {
+  let none = tls.Span.bad;
+  loop (
+    at: i64 = from,
+    e: tls.Extensions = tls.Extensions.mk(none, none, none, none, none, none, none, false, false)
+  ) -> tls.Extended {
+    if at == to {
+      break(tls.Extended.ok(e))
+    } else {
+      let kind = tls.get16(s, at);
+      let ok(a, b) = tls.span(s, at + 2, to, 2) else { bad => break(tls.Extended.bad) };
+      let here = tls.Span.ok(a, b);
+      let mk(name, groups, schemes, protocols, versions, cookie, shares, other, twice) = e;
+      let again = if kind == 0 {
+        tls.is_there(name)
+      } else if kind == 10 {
+        tls.is_there(groups)
+      } else if kind == 13 {
+        tls.is_there(schemes)
+      } else if kind == 16 {
+        tls.is_there(protocols)
+      } else if kind == 43 {
+        tls.is_there(versions)
+      } else if kind == 44 {
+        tls.is_there(cookie)
+      } else if kind == 51 {
+        tls.is_there(shares)
+      } else {
+        false
+      };
+      let known = kind == 0 || kind == 10 || kind == 13 || kind == 16 || kind == 43 || kind == 44
+        || kind == 51;
+      continue(
+        b,
+        tls.Extensions.mk(
+          if kind == 0 { here } else { name }, if kind == 10 { here } else { groups },
+          if kind == 13 { here } else { schemes }, if kind == 16 { here } else { protocols },
+          if kind == 43 { here } else { versions }, if kind == 44 { here } else { cookie },
+          if kind == 51 { here } else { shares }, other || !known, twice || again
+        ),
+      )
+    }
+  }
+}
+
+// ----- Keys -----
+
+// The keys of one direction.
+type tls.Keys : Own {
+  // Records are not encrypted yet.
+  open,
+  // `seq` is the number of the next record: together with `iv` it is the nonce, so that no nonce
+  // comes twice. `secret` is what the key was made of, for the next key.
+  shut(suite: i64, key: aead.Key, iv: chacha.Nonce, seq: i64, secret: Str),
+  // Nothing more comes or may be sent.
+  over,
+}
+
+proc tls.drop_keys(k: tls.Keys) -> Unit {
+  match k {
+    open => Unit.unit,
+    shut(suite, key, iv, seq, secret) => {
+      aead.drop(key);
+      ct.wipe_text(secret)
+    },
+    over => Unit.unit,
+  }
+}
+
+proc tls.keys(suite: i64, secret: Str) -> tls.Keys {
+  let kind = aead.hash(suite);
+  let key = aead.key(suite, hkdf.label(kind, secret, "key", "", aead.size(suite)));
+  let s = hkdf.label(kind, secret, "iv", "", 12);
+  let n = Str.len(s);
+  let b = Bytes.new(12, 0);
+  let b = if n == 12 { word.put_text(12, b, 0, s, 0, n) } else { b };
+  let iv = chacha.Nonce.mk(word.low32(word.load(12, b, 0)), word.load(12, b, 4));
+  ct.wipe(12, b);
+  ct.wipe_text(s);
+  tls.Keys.shut(suite, key, iv, 0, secret)
+}
+
+// The keys after these.
+proc tls.next_keys(k: tls.Keys) -> tls.Keys {
+  match k {
+    open => tls.Keys.open,
+    over => tls.Keys.over,
+    shut(suite, key, iv, seq, secret) => {
+      let kind = aead.hash(suite);
+      let next = hkdf.label(kind, secret, "traffic upd", "", sha2.size(kind));
+      aead.drop(key);
+      ct.wipe_text(secret);
+      tls.keys(suite, next)
+    },
+  }
+}
+
+fn tls.nonce(iv: chacha.Nonce, seq: i64) -> chacha.Nonce {
+  chacha.Nonce.mk(iv.first, i64.xor(iv.rest, word.swap(seq)))
+}
+
+// ----- The state of a connection -----
+
+type tls.State : Own {
+  mk(
+    // For what comes and for what is sent.
+    in: tls.Keys,
+    out: tls.Keys,
+    // The bytes from `from` to `to` of the reader's buffer were read, but are not decrypted yet. What
+    // the reader itself says can be taken is content that is.
+    from: i64,
+    to: i64,
+    // The beginning of a handshake message whose end has not come yet.
+    part: Str,
+    // Records that have to be sent before anything else is.
+    owed: Str,
+    // Whether the handshake is over, and whether we are the server.
+    done: Bool,
+    server: Bool, ghost lo: Eq(Bool, 0 <= from, true), ghost mid: Eq(Bool, from <= to, true),
+    ghost hi: Eq(Bool, to <= 65536, true)
+  ),
+}
+
+fn tls.start(server: Bool) -> tls.State {
+  tls.State.mk(tls.Keys.open, tls.Keys.open, 0, 0, "", "", false, server)
+}
+
+proc tls.drop_state(t: tls.State) -> Unit {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.drop_keys(in);
+  tls.drop_keys(out);
+  Str.drop(part);
+  Str.drop(owed)
+}
+
+// ----- Sending -----
+
+// The five bytes before a record: its kind, a version that never changes, and how long it is.
+fn tls.record_head(
+  ghost n: i64, b: Bytes(n), at: i64, kind: i64, len: i64, ghost alo: Eq(Bool, 0 <= at, true),
+  ghost fits: Eq(Bool, 0 <= n && at <= n - 5, true)
+) -> Bytes(n) {
+  let b = Bytes.set(n, Bytes.set(n, b, at, i64.and(kind, 255)), at + 1, 3);
+  let b = Bytes.set(n, Bytes.set(n, b, at + 2, 3), at + 3, i64.and(i64.shr_u(len, 8), 255));
+  Bytes.set(n, b, at + 4, i64.and(len, 255))
+}
+
+// The same for an encrypted record as a string: the tag covers it.
+fn tls.record_ad(len: i64) -> Str {
+  tls.push16("\x17\x03\x03", len)
+}
+
+type tls.Packed(n: i64) : Own { mk(b: Bytes(n), out: tls.Keys) }
+
+// Puts one record of the kind `kind` (20 to 23) with the `len` bytes of `s` from `from` on into `b` at `at`.
+// Encrypted it takes 22 bytes more than its content, else 5.
+proc tls.pack(
+  ghost n: i64, b: Bytes(n), at: i64, out: tls.Keys, kind: i64, ref s: Str, from: i64, len: i64,
+  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len && len <= 16384, true),
+  ghost fits: Eq(Bool, at <= n && len <= n - at - 22, true),
+  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
+) -> tls.Packed(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  let b = word.put_text(n, b, at + 5, s, from, len);
+  match out {
+    open => tls.Packed.mk(n, tls.record_head(n, b, at, kind, len), tls.Keys.open),
+    over => tls.Packed.mk(n, b, tls.Keys.over),
+    shut(suite, key, iv, seq, secret) => {
+      let b = Bytes.set(n, b, at + 5 + len, i64.and(kind, 255));
+      let b = tls.record_head(n, b, at, 23, len + 17);
+      let ad = tls.record_ad(len + 17);
+      let b = aead.seal(n, b, at + 5, len + 1, ad, key, tls.nonce(iv, seq));
+      Str.drop(ad);
+      tls.Packed.mk(n, b, tls.Keys.shut(suite, key, iv, seq + 1, secret))
+    },
+  }
+}
+
+type tls.Sealed : Own { mk(s: Str, out: tls.Keys) }
+
+fn tls.is_open(ref k: tls.Keys) -> Bool {
+  match k {
+    open => true,
+    shut(suite, key, iv, seq, secret) => false,
+    over => false,
+  }
+}
+fn tls.is_over(ref k: tls.Keys) -> Bool {
+  match k {
+    open => false,
+    shut(suite, key, iv, seq, secret) => false,
+    over => true,
+  }
+}
+
+// `before` and then the `len` bytes of `s` from `from` on, as records of the kind `kind`. Nothing is added
+// when nothing may be sent any more.
+proc tls.seal(
+  out: tls.Keys, before: Str, kind: i64, ref s: Str, from: i64, len: i64,
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len && len <= 65536, true),
+  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
+) -> tls.Sealed {
+  let count = if len == 0 {
+    0
+  } else if len <= 16384 {
+    1
+  } else if len <= 32768 {
+    2
+  } else if len <= 49152 {
+    3
+  } else {
+    4
+  };
+  let n = len + 22 * count;
+  let over = if tls.is_open(out) { 5 } else { 22 };
+  if len == 0 || tls.is_over(out) {
+    tls.Sealed.mk(before, out)
+  } else {
+    loop (
+      b: Bytes(n) = Bytes.new(n, 0), at: i64 = 0, out: tls.Keys = out, before: Str = before,
+      i: i64 = from, left: i64 = len, more: i64 = count, ghost alo: Eq(Bool, 0 <= at, true),
+      ghost ilo: Eq(Bool, from <= i && left == from + len - i, true),
+      ghost llo: Eq(Bool, 0 <= left, true), ghost mlo: Eq(Bool, 0 <= more && more <= 4, true),
+      ghost lhi: Eq(Bool, left <= 16384 * more, true),
+      ghost room: Eq(Bool, at <= n - left - 22 * more, true)
+    ) -> tls.Sealed {
+      if left == 0 {
+        let all = text.truncate(Bytes.to_str(n, b), at);
+        break(
+          tls.Sealed.mk(
+            if Str.len(before) == 0 {
+              Str.drop(before);
+              all
+            } else {
+              tls.joined(before, all)
+            },
+            out
+          )
+        )
+      } else {
+        let k = if left < 16384 { left } else { 16384 };
+        let mk(b, out) = tls.pack(n, b, at, out, kind, s, i, k);
+        continue(b, at + k + over, out, before, i + k, left - k, more - 1)
+      }
+    }
+  }
+}
+
+// One alert as a record.
+proc tls.seal_alert(out: tls.Keys, alert: i64) -> tls.Sealed {
+  // Level 1 is for the end of the connection, 2 for all errors.
+  let s = text.push_byte(text.push_byte("", if alert == 0 { 1 } else { 2 }), alert);
+  let r = tls.seal(out, "", 21, s, 0, if 2 <= Str.len(s) { 2 } else { 0 });
+  Str.drop(s);
+  r
+}
+
+// ----- Receiving -----
+
+type tls.Inner : Own {
+  // The content stands from `from + 5` up to and without `end`.
+  ok(
+    b: Bytes(65536), in: tls.Keys, kind: i64, end: i64,
+    ghost hi: Eq(Bool, 0 <= end && end <= 65536, true)
+  ),
+  error(b: Bytes(65536), in: tls.Keys, code: i64),
+}
+
+// The last byte that is not 0 of `b` between `from` and `end`, or -1: zeros may stand behind the content.
+proc tls.last(
+  ref b: Bytes(65536), from: i64, end: i64, ghost lo: Eq(Bool, 0 <= from && 0 <= end, true),
+  ghost hi: Eq(Bool, end <= 65536, true)
+) -> i64 {
+  loop (i: i64 = end - 1, ghost ihi: Eq(Bool, i < 65536, true)) -> i64 {
+    if from <= i {
+      if Bytes.get(65536, b, i) == 0 { continue(i - 1) } else { break(i) }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// Opens the record whose head stands at `from` and that has `len` bytes behind it.
+proc tls.open_record(
+  b: Bytes(65536), in: tls.Keys, from: i64, len: i64, done: Bool,
+  ghost flo: Eq(Bool, 0 <= from, true), ghost llo: Eq(Bool, 0 <= len, true),
+  ghost hi: Eq(Bool, from <= 65531 && len <= 65531 - from, true)
+) -> tls.Inner {
+  let kind = Bytes.get(65536, b, from);
+  // One byte 1 of the kind 20 means nothing and comes for the sake of old machines on the way.
+  let empty = if len == 1 {
+    kind == 20 && !done && Bytes.get(65536, b, from + 5) == 1
+  } else {
+    false
+  };
+  if empty {
+    tls.Inner.ok(b, in, 20, from + 6)
+  } else {
+    match in {
+      open => if kind == 21 || kind == 22 {
+        if len <= 16384 {
+          tls.Inner.ok(b, tls.Keys.open, kind, from + 5 + len)
+        } else {
+          tls.Inner.error(b, tls.Keys.open, tls.too_long())
+        }
+      } else {
+        tls.Inner.error(b, tls.Keys.open, tls.unexpected())
+      },
+      over => tls.Inner.error(b, tls.Keys.over, tls.unexpected()),
+      shut(suite, key, iv, seq, secret) => if kind == 21 && !done {
+        // The other side found an error before it had keys. That this can be forged gives nobody more
+        // than cutting the connection does.
+        tls.Inner.ok(b, tls.Keys.shut(suite, key, iv, seq, secret), 21, from + 5 + len)
+      } else if kind != 23 {
+        tls.Inner.error(b, tls.Keys.shut(suite, key, iv, seq, secret), tls.unexpected())
+      }
+      // The tag covers the head, too, which has to say what a sender writes there.
+      else if len < 17 || Bytes.get(65536, b, from + 1) != 3 || Bytes.get(65536, b, from + 2) != 3 {
+        tls.Inner.error(b, tls.Keys.shut(suite, key, iv, seq, secret), tls.bad_record())
+      } else {
+        let ad = tls.record_ad(len);
+        let r = aead.open(65536, b, from + 5, len - 16, ad, key, tls.nonce(iv, seq));
+        Str.drop(ad);
+        let in = tls.Keys.shut(suite, key, iv, seq + 1, secret);
+        match r {
+          forged(b) => tls.Inner.error(b, in, tls.bad_record()),
+          ok(b) => {
+            let last = tls.last(b, from + 5, from + 5 + len - 16);
+            if last < 0 || 65536 <= last {
+              tls.Inner.error(b, in, tls.unexpected())
+            } else {
+              let kind = Bytes.get(65536, b, last);
+              if 16401 < len {
+                tls.Inner.error(b, in, tls.too_long())
+              } else if kind == 20 {
+                tls.Inner.error(b, in, tls.unexpected())
+              } else {
+                tls.Inner.ok(b, in, kind, last)
+              }
+            }
+          },
+        }
+      },
+    }
+  }
+}
+
+type tls.Record : Own {
+  // The content of a record stands in the reader's buffer from `at` up to and without `end`.
+  some(
+    r: io.Reader, t: tls.State, kind: i64, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
+    ghost hi: Eq(Bool, end <= 65536, true)
+  ),
+  // More was read, and it is still less than a record.
+  none(r: io.Reader, t: tls.State),
+  // The connection has ended, and not in the middle of a record.
+  end(r: io.Reader, t: tls.State),
+  error(r: io.Reader, t: tls.State, code: i64),
+}
+
+// Moves the bytes from `from` to `to` to the beginning.
+proc tls.to_front(
+  b: Bytes(65536), from: i64, to: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, to <= 65536, true)
+) -> Bytes(65536) {
+  loop (i: i64 = from, b: Bytes(65536) = b, ghost ilo: Eq(Bool, from <= i, true)) -> Bytes(65536) {
+    if i < to {
+      let x = Bytes.get(65536, b, i);
+      continue(i + 1, Bytes.set(65536, b, i - from, x))
+    } else {
+      break(b)
+    }
+  }
+}
+
+// The next record, from what was read already or by reading once. What the reader has to take must have
+// been taken before.
+proc tls.record(r: io.Reader, t: tls.State) -> tls.Record {
+  let mk(h, b, at, end, ended) = r;
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  let len = if 5 <= to - from {
+    256 * Bytes.get(65536, b, from + 3) + Bytes.get(65536, b, from + 4)
+  } else {
+    0
+  };
+  let kind = if from < to { Bytes.get(65536, b, from) } else { 20 };
+  if kind < 20 || 23 < kind || 16640 < len {
+    // This is not the beginning of a record, or of one that is too long: more of it helps nothing.
+    tls.Record.error(
+      io.Reader.mk(h, b, 0, 0, ended), tls.State.mk(in, out, from, to, part, owed, done, server),
+      if 16640 < len && 20 <= kind && kind <= 23 { tls.too_long() } else { tls.unexpected() }
+    )
+  } else if 5 <= to - from && 0 <= len && len <= to - from - 5 {
+    let start = from + 5;
+    let next = start + len;
+    match tls.open_record(b, in, from, len, done) {
+      ok(b, in, kind, stop) => tls.Record.some(
+        io.Reader.mk(h, b, 0, 0, ended), tls.State.mk(in, out, next, to, part, owed, done, server),
+        kind, start, stop
+      ),
+      error(b, in, alert) => tls.Record.error(
+        io.Reader.mk(h, b, 0, 0, ended), tls.State.mk(in, out, next, to, part, owed, done, server),
+        alert
+      ),
+    }
+  } else if ended {
+    let whole = from == to;
+    let r = io.Reader.mk(h, b, 0, 0, ended);
+    let t = tls.State.mk(in, out, from, to, part, owed, done, server);
+    if whole { tls.Record.end(r, t) } else { tls.Record.error(r, t, tls.cut_off()) }
+  } else {
+    // A record needs at most 16645 bytes.
+    let far = 48000 < from || from == to;
+    let b = if far { tls.to_front(b, from, to) } else { b };
+    let to = if far { to - from } else { to };
+    let from = if far { 0 } else { from };
+    match io.read(65536, h, b, to, 65536 - to) {
+      ok(b, count) => tls.Record.none(
+        io.Reader.mk(h, b, 0, 0, count == 0),
+        tls.State.mk(in, out, from, to + count, part, owed, done, server)
+      ),
+      error(b, code) => tls.Record.error(
+        io.Reader.mk(h, b, 0, 0, ended), tls.State.mk(in, out, from, to, part, owed, done, server),
+        code
+      ),
+    }
+  }
+}
+
+// `s` with the content of a record appended.
+proc tls.with_content(
+  s: Str, ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, end <= 65536, true)
+) -> Str {
+  let mk(h, b, a, e, ended) = r;
+  if at <= end { text.append_bytes(s, 65536, b, at, end - at) } else { s }
+}
+
+// The alert in the content of a record: which one it is, or -1.
+proc tls.alert_in(
+  ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, end <= 65536, true)
+) -> i64 {
+  let mk(h, b, a, e, ended) = r;
+  if at <= end && end - at == 2 { Bytes.get(65536, b, at + 1) } else { -1 }
+}
+
+// ----- Secrets of a handshake -----
+
+type tls.Random : Own { ok(s: Str), error(code: i64) }
+
+// `n` random bytes from the system.
+proc tls.random(n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> tls.Random {
+  match random.fill(n, Bytes.new(n, 0)) {
+    ok(b) => {
+      let s = text.append_bytes("", n, b, 0, n);
+      ct.wipe(n, b);
+      tls.Random.ok(s)
+    },
+    error(b, code) => {
+      Bytes.drop(n, b);
+      tls.Random.error(code)
+    },
+  }
+}
+
+// Our half of a key exchange.
+type tls.Secret : Own { x25519(k: Bytes(32)), p256(d: Str) }
+
+type tls.Drawn : Own { ok(k: tls.Secret, public: Str), error(code: i64) }
+
+fn tls.x25519() -> i64 { 29 }
+fn tls.p256() -> i64 { 23 }
+
+proc tls.drop_secret(k: tls.Secret) -> Unit {
+  match k {
+    x25519(k) => ct.wipe(32, k),
+    p256(d) => ct.wipe_text(d),
+  }
+}
+
+// The number of the group a secret is for.
+fn tls.group_of(ref k: tls.Secret) -> i64 {
+  match k {
+    x25519(k) => 29,
+    p256(d) => 23,
+  }
+}
+
+// A new secret of the group 29 or 23, and what the other side is sent.
+proc tls.new_secret(group: i64) -> tls.Drawn {
+  if group == 29 {
+    match random.fill(32, Bytes.new(32, 0)) {
+      ok(k) => {
+        let public = x25519.public(k);
+        tls.Drawn.ok(tls.Secret.x25519(k), public)
+      },
+      error(b, code) => {
+        Bytes.drop(32, b);
+        tls.Drawn.error(code)
+      },
+    }
+  } else {
+    // One in 2^32 numbers is out of range; ten in a row mean that the source is broken.
+    loop (left: i64 = 10) -> tls.Drawn {
+      if left == 0 {
+        break(tls.Drawn.error(io.failed()))
+      } else {
+        let ok(d) = tls.random(32) else { error(code) => break(tls.Drawn.error(code)) };
+        match ecdsa.public(256, d) {
+          ok(public) => break(tls.Drawn.ok(tls.Secret.p256(d), public)),
+          bad_key => {
+            ct.wipe_text(d);
+            continue(left - 1)
+          },
+        }
+      }
+    }
+  }
+}
+
+type tls.Common : Own { ok(s: Str), refused }
+
+// What both sides know then and nobody else.
+proc tls.common(ref k: tls.Secret, ref theirs: Str) -> tls.Common {
+  match k {
+    x25519(k) => match x25519.shared(k, theirs) {
+      ok(s) => tls.Common.ok(s),
+      refused => tls.Common.refused,
+    },
+    p256(d) => match ecdh.shared(256, d, theirs) {
+      ok(s) => tls.Common.ok(s),
+      refused => tls.Common.refused,
+    },
+  }
+}
+
+// What a handshake holds from the moment on at which both sides have the common secret.
+type tls.Middle : Own {
+  mk(
+    suite: i64,
+    // The hash of all messages so far.
+    log: sha2.Hasher,
+    // The secret that all later ones are made of.
+    master: Str,
+    // What the two `Finished` messages are made with.
+    client: Str,
+    server: Str
+  ),
+}
+
+proc tls.drop_middle(m: tls.Middle) -> Unit {
+  let mk(suite, log, master, client, server) = m;
+  sha2.drop(log);
+  ct.wipe_text(master);
+  ct.wipe_text(client);
+  ct.wipe_text(server)
+}
+
+proc tls.wiped(r: Str, old: Str) -> Str {
+  ct.wipe_text(old);
+  r
+}
+
+// The next secret of the chain: `secret` mixed with `new`.
+proc tls.mixed(kind: i64, secret: Str, ref new: Str) -> Str {
+  let none = sha2.of(kind, "");
+  let salt = hkdf.label(kind, secret, "derived", none, sha2.size(kind));
+  Str.drop(none);
+  ct.wipe_text(secret);
+  tls.wiped(hkdf.extract(kind, salt, new), salt)
+}
+
+// `common`, which is wiped, is the secret from the key exchange, and `log` has the messages up to and with
+// the server's hello.
+proc tls.middle(suite: i64, log: sha2.Hasher, common: Str) -> tls.Middle {
+  let kind = aead.hash(suite);
+  let zeros = ecdsa.repeated(sha2.size(kind), 0);
+  let secret = tls.wiped(tls.mixed(kind, hkdf.extract(kind, "", zeros), common), common);
+  let hash = sha2.so_far(log);
+  let client = hkdf.label(kind, secret, "c hs traffic", hash, sha2.size(kind));
+  let server = hkdf.label(kind, secret, "s hs traffic", hash, sha2.size(kind));
+  Str.drop(hash);
+  let master = tls.mixed(kind, secret, zeros);
+  Str.drop(zeros);
+  tls.Middle.mk(suite, log, master, client, server)
+}
+
+// With another message.
+proc tls.heard(m: tls.Middle, ref message: Str) -> tls.Middle {
+  let mk(suite, log, master, client, server) = m;
+  tls.Middle.mk(suite, sha2.add(log, message), master, client, server)
+}
+
+// The content of the `Finished` message of the server or the client for the messages so far.
+proc tls.proof(ref m: tls.Middle, of_server: Bool) -> Str {
+  let mk(suite, log, master, client, server) = m;
+  let kind = aead.hash(suite);
+  let key = if of_server {
+    hkdf.label(kind, server, "finished", "", sha2.size(kind))
+  } else {
+    hkdf.label(kind, client, "finished", "", sha2.size(kind))
+  };
+  let hash = sha2.so_far(log);
+  let r = tls.wiped(hmac.of(kind, key, hash), key);
+  Str.drop(hash);
+  r
+}
+
+// The keys of the handshake of one side.
+proc tls.middle_keys(ref m: tls.Middle, of_server: Bool) -> tls.Keys {
+  let mk(suite, log, master, client, server) = m;
+  tls.keys(suite, if of_server { Str.clone(server) } else { Str.clone(client) })
+}
+
+// The keys for what the programs say to each other. The messages so far must end with the server's
+// `Finished`.
+proc tls.final_keys(ref m: tls.Middle, of_server: Bool) -> tls.Keys {
+  let mk(suite, log, master, client, server) = m;
+  let kind = aead.hash(suite);
+  let hash = sha2.so_far(log);
+  let secret = if of_server {
+    hkdf.label(kind, master, "s ap traffic", hash, sha2.size(kind))
+  } else {
+    hkdf.label(kind, master, "c ap traffic", hash, sha2.size(kind))
+  };
+  Str.drop(hash);
+  tls.keys(suite, secret)
+}
+
+// What a certificate's key signs: that it was here in this handshake.
+proc tls.signed_text(ref m: tls.Middle) -> Str {
+  let mk(suite, log, master, client, server) = m;
+  let hash = sha2.so_far(log);
+  let s = Str.concat(ecdsa.repeated(64, 32), "TLS 1.3, server CertificateVerify\x00");
+  tls.joined(s, hash)
+}
+
+// When the server asks for a second hello, this stands in place of the first in the log.
+proc tls.short_hello(suite: i64, first: Str) -> Str {
+  let hash = sha2.of(aead.hash(suite), first);
+  Str.drop(first);
+  tls.framed(254, hash)
+}
+
+fn tls.known_suite(suite: i64) -> Bool { suite == 4867 }
+
+// ----- The client -----
+
+// What a client's handshake waits for. A message that does not belong there finds no arm that takes it.
+type tls.Client : Own {
+  // The server's hello, or its request for another one from us (`again`: that came already). `suite`: the
+  // one it chose with that, else 0. `log`: the messages so far, `session` the number we gave.
+  hello(k: tls.Secret, session: Str, log: Str, suite: i64, again: Bool),
+  // What the server says about its answers to our extensions.
+  extensions(m: tls.Middle),
+  // Its certificate, or first that it wants one of ours (`asked`: it said so).
+  certificate(m: tls.Middle, asked: Bool),
+  // The signature that shows that it has the key of the certificate, which was checked.
+  proof(m: tls.Middle, asked: Bool, chain: x509.Pool),
+  finished(m: tls.Middle, asked: Bool),
+}
+
+proc tls.drop_client(c: tls.Client) -> Unit {
+  match c {
+    hello(k, session, log, suite, again) => {
+      tls.drop_secret(k);
+      Str.drop(session);
+      Str.drop(log)
+    },
+    extensions(m) => tls.drop_middle(m),
+    certificate(m, asked) => tls.drop_middle(m),
+    proof(m, asked, chain) => {
+      tls.drop_middle(m);
+      x509.drop(chain)
+    },
+    finished(m, asked) => tls.drop_middle(m),
+  }
+}
+
+type tls.ClientStep : Own {
+  next(c: tls.Client),
+  // Send this message, and wait for the next.
+  again(c: tls.Client, reply: Str),
+  // From now on these keys.
+  keys(c: tls.Client, in: tls.Keys, out: tls.Keys),
+  // The server is who it says. Send `reply` with the old keys, and then these are for the rest.
+  done(reply: Str, in: tls.Keys, out: tls.Keys),
+  fail(code: i64),
+}
+
+// The extension with which we send one public key.
+fn tls.share(group: i64, ref public: Str) -> Str {
+  tls.put(tls.push16("", group), 2, Str.clone(public))
+}
+
+// Our hello. `cookie`: what the server wants to have back, with its length, or empty.
+proc tls.client_hello(
+  ref host: Str, ref protocol: Str, ref random: Str, ref session: Str, group: i64, ref public: Str,
+  ref cookie: Str
+) -> Str {
+  let s = Str.concat("\x03\x03", random);
+  let s = tls.put(s, 1, Str.clone(session));
+  let s = tls.put(s, 2, "\x13\x03");
+  // No compression.
+  let s = tls.put(s, 1, "\x00");
+  let e = "";
+  // The name, when it is one: addresses are not sent.
+  let e = match x509.host(host) {
+    name(s) => tls.extension(e, 0, tls.put("", 2, tls.put("\x00", 2, s))),
+    address(s) => {
+      Str.drop(s);
+      e
+    },
+    bad => e,
+  };
+  let e = tls.extension(e, 10, tls.put("", 2, "\x00\x1d\x00\x17"));
+  let e = tls.extension(
+    e, 13, tls.put("", 2, "\x04\x03\x08\x04\x04\x01\x05\x03\x08\x05\x05\x01\x08\x06\x06\x01")
+  );
+  let e = tls.extension(e, 43, "\x02\x03\x04");
+  let e = tls.extension(e, 51, tls.put("", 2, tls.share(group, public)));
+  let e = if Str.len(protocol) == 0 {
+    e
+  } else {
+    tls.extension(e, 16, tls.put("", 2, tls.put("", 1, Str.clone(protocol))))
+  };
+  let e = if Str.len(cookie) == 0 { e } else { tls.extension(e, 44, Str.clone(cookie)) };
+  tls.framed(1, tls.put(s, 2, e))
+}
+
+type tls.Begun : Own { ok(c: tls.Client, hello: Str), error(code: i64) }
+
+// The state of a client at the beginning, and its first message.
+proc tls.begin(ref host: Str, ref protocol: Str) -> tls.Begun {
+  let ok(random) = tls.random(32) else { error(code) => tls.Begun.error(code) };
+  let ok(session) = tls.random(32) else {
+    error(code) => {
+      Str.drop(random);
+      tls.Begun.error(code)
+    },
+  };
+  let ok(k, public) = tls.new_secret(29) else {
+    error(code) => {
+      Str.drop(random);
+      Str.drop(session);
+      tls.Begun.error(code)
+    },
+  };
+  let hello = tls.client_hello(host, protocol, random, session, 29, public, "");
+  Str.drop(random);
+  Str.drop(public);
+  let log = Str.clone(hello);
+  tls.Begun.ok(tls.Client.hello(k, session, log, 0, false), hello)
+}
+
+// What is in a server's hello.
+type tls.Answered {
+  // Its key stands in the message from `from` to `to`.
+  ok(suite: i64, from: i64, to: i64),
+  // It wants another hello with a key of this group, and with this cookie, if there is one.
+  again(suite: i64, group: i64, cookie: tls.Span),
+  fail(code: i64),
+}
+
+// Reads a server's hello. `group` is that of our key, `chosen` the suite that the server chose when it
+// asked for our second hello, or 0.
+proc tls.read_answer(
+  ref m: Str, ref session: Str, group: i64, chosen: i64, second: Bool
+) -> tls.Answered {
+  let bad = tls.Answered.fail(tls.malformed());
+  let wrong = tls.Answered.fail(tls.illegal());
+  let old = tls.Answered.fail(tls.old_version());
+  let n = Str.len(m);
+  let ok(a, b) = tls.span(m, 38, n, 1) else { bad => bad };
+  if tls.get16(m, 4) != 771 || n == b + 3 {
+    old
+  } else {
+    let ok(x, y) = tls.all(m, b + 3, n, 2) else { bad => bad };
+    let ok(e) = tls.extensions(m, x, y) else { bad => bad };
+    let suite = tls.get16(m, b);
+    let version = match e.versions {
+      bad => 0,
+      ok(v, w) => if w == v + 2 { tls.get16(m, v) } else { -1 },
+    };
+    // SHA-256 of "HelloRetryRequest" where the random bytes are.
+    let asks = text.matches_at(
+      m,
+      "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+      6
+    );
+    let same = if b - a == Str.len(session) { text.matches_at(m, session, a) } else { false };
+    let strange = tls.is_there(e.name) || tls.is_there(e.groups) || tls.is_there(e.schemes)
+      || tls.is_there(e.protocols);
+    if version == 0 {
+      old
+    } else if version != 772 || !same || text.byte_at(m, b + 2) != 0 || !tls.known_suite(suite)
+      || (chosen != 0 && suite != chosen) {
+      wrong
+    } else if e.other {
+      tls.Answered.fail(tls.unasked())
+    } else if e.twice || strange {
+      wrong
+    } else if asks {
+      if second {
+        tls.Answered.fail(tls.unexpected())
+      } else {
+        match e.shares {
+          ok(v, w) => {
+            let other = tls.get16(m, v);
+            // It must be a group that we said we know, and not the one we sent a key for.
+            if w != v + 2 || other == group || (other != 29 && other != 23) {
+              wrong
+            } else {
+              tls.Answered.again(suite, other, e.cookie)
+            }
+          },
+          // Then only the cookie is new, and there has to be one.
+          bad => if tls.is_there(e.cookie) {
+            tls.Answered.again(suite, group, e.cookie)
+          } else {
+            wrong
+          },
+        }
+      }
+    } else if tls.is_there(e.cookie) {
+      wrong
+    } else {
+      match e.shares {
+        bad => tls.Answered.fail(tls.missing()),
+        ok(v, w) => match tls.all(m, v + 2, w, 2) {
+          bad => bad,
+          ok(f, t) => if tls.get16(m, v) == group { tls.Answered.ok(suite, f, t) } else { wrong },
+        },
+      }
+    }
+  }
+}
+
+// The public key for a secret that was made before.
+proc tls.public_of(ref k: tls.Secret) -> Str {
+  match k {
+    x25519(k) => x25519.public(k),
+    p256(d) => match ecdsa.public(256, d) {
+      ok(s) => s,
+      bad_key => "",
+    },
+  }
+}
+
+proc tls.hear_hello(
+  k: tls.Secret, session: Str, log: Str, chosen: i64, second: Bool, ref m: Str, ref host: Str,
+  ref protocol: Str
+) -> tls.ClientStep {
+  let r = if text.byte_at(m, 0) == 2 {
+    tls.read_answer(m, session, tls.group_of(k), chosen, second)
+  } else {
+    tls.Answered.fail(tls.unexpected())
+  };
+  match r {
+    fail(code) => {
+      tls.drop_secret(k);
+      Str.drop(session);
+      Str.drop(log);
+      tls.ClientStep.fail(code)
+    },
+    ok(suite, from, to) => {
+      Str.drop(session);
+      let theirs = text.slice(m, from, to);
+      let common = tls.common(k, theirs);
+      tls.drop_secret(k);
+      Str.drop(theirs);
+      match common {
+        refused => {
+          Str.drop(log);
+          tls.ClientStep.fail(tls.illegal())
+        },
+        ok(common) => {
+          let h = sha2.add(sha2.add(sha2.new(aead.hash(suite)), log), m);
+          Str.drop(log);
+          let next = tls.middle(suite, h, common);
+          let in = tls.middle_keys(next, true);
+          let out = tls.middle_keys(next, false);
+          tls.ClientStep.keys(tls.Client.extensions(next), in, out)
+        },
+      }
+    },
+    again(suite, group, at) => {
+      let drawn = if group == tls.group_of(k) {
+        let public = tls.public_of(k);
+        tls.Drawn.ok(k, public)
+      } else {
+        tls.drop_secret(k);
+        tls.new_secret(group)
+      };
+      match drawn {
+        error(code) => {
+          Str.drop(session);
+          Str.drop(log);
+          tls.ClientStep.fail(code)
+        },
+        ok(k, public) => {
+          let random = text.slice(log, 6, 38);
+          let cookie = match at {
+            ok(from, to) => text.slice(m, from, to),
+            bad => "",
+          };
+          let reply = tls.client_hello(host, protocol, random, session, group, public, cookie);
+          Str.drop(random);
+          Str.drop(cookie);
+          Str.drop(public);
+          let log = Str.concat(Str.concat(tls.short_hello(suite, log), m), reply);
+          tls.ClientStep.again(tls.Client.hello(k, session, log, suite, true), reply)
+        },
+      }
+    },
+  }
+}
+
+// What is wrong with the server's answers to our extensions, or 0.
+proc tls.bad_answers(ref m: Str, ref protocol: Str) -> i64 {
+  let n = Str.len(m);
+  if text.byte_at(m, 0) != 8 {
+    tls.unexpected()
+  } else {
+    let ok(x, y) = tls.all(m, 4, n, 2) else { bad => tls.malformed() };
+    let ok(e) = tls.extensions(m, x, y) else { bad => tls.malformed() };
+    let strange = tls.is_there(e.schemes) || tls.is_there(e.versions) || tls.is_there(e.cookie)
+      || tls.is_there(e.shares);
+    let named = match e.name {
+      ok(v, w) => v == w,
+      bad => true,
+    };
+    if e.other {
+      tls.unasked()
+    } else if e.twice || strange || !named {
+      tls.illegal()
+    } else {
+      match e.protocols {
+        bad => 0,
+        ok(v, w) => if Str.len(protocol) == 0 {
+          tls.unasked()
+        } else {
+          let ok(v, w) = tls.all(m, v, w, 2) else { bad => tls.malformed() };
+          let ok(v, w) = tls.all(m, v, w, 1) else { bad => tls.malformed() };
+          if w - v == Str.len(protocol) && text.matches_at(m, protocol, v) {
+            0
+          } else {
+            tls.illegal()
+          }
+        },
+      }
+    }
+  }
+}
+
+type tls.Chain : Own { ok(p: x509.Pool), fail(code: i64) }
+
+// The certificates in a message.
+proc tls.read_chain(ref m: Str) -> tls.Chain {
+  let n = Str.len(m);
+  // No context: nobody asked for one.
+  if text.byte_at(m, 4) != 0 {
+    tls.Chain.fail(tls.illegal())
+  } else {
+    let ok(x, y) = tls.all(m, 5, n, 3) else { bad => tls.Chain.fail(tls.malformed()) };
+    if x == y {
+      tls.Chain.fail(tls.malformed())
+    } else {
+      loop (at: i64 = x, i: i64 = 0, p: x509.Pool = x509.empty()) -> tls.Chain {
+        if at == y {
+          break(tls.Chain.ok(p))
+        } else {
+          let ok(a, b) = tls.span(m, at, y, 3) else {
+            bad => {
+              x509.drop(p);
+              break(tls.Chain.fail(tls.malformed()))
+            },
+          };
+          let ok(c, d) = tls.span(m, b, y, 2) else {
+            bad => {
+              x509.drop(p);
+              break(tls.Chain.fail(tls.malformed()))
+            },
+          };
+          if c != d {
+            x509.drop(p);
+            break(tls.Chain.fail(tls.unasked()))
+          } else if 32 <= i {
+            x509.drop(p);
+            break(tls.Chain.fail(4000))
+          } else {
+            let der = text.slice(m, a, b);
+            let r = x509.add(p, der);
+            Str.drop(der);
+            match r {
+              ok(p) => continue(d, i + 1, p),
+              // One that cannot be read helps nobody, but only the first has to be of use.
+              bad(p) => if i == 0 {
+                x509.drop(p);
+                break(tls.Chain.fail(4000))
+              } else {
+                continue(d, i + 1, p)
+              },
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Whether a message that asks for a certificate of ours is well formed: no context, and it says which
+// signatures the server knows.
+proc tls.asks_well(ref m: Str) -> Bool {
+  if text.byte_at(m, 4) != 0 {
+    false
+  } else {
+    let ok(x, y) = tls.all(m, 5, Str.len(m), 2) else { bad => false };
+    let ok(e) = tls.extensions(m, x, y) else { bad => false };
+    tls.is_there(e.schemes) && !e.twice
+  }
+}
+
+proc tls.hear_certificate(
+  m0: tls.Middle, asked: Bool, ref m: Str, ref host: Str, ref roots: x509.Pool, now: i64
+) -> tls.ClientStep {
+  let kind = text.byte_at(m, 0);
+  if kind == 13 && !asked {
+    if tls.asks_well(m) {
+      tls.ClientStep.next(tls.Client.certificate(tls.heard(m0, m), true))
+    } else {
+      tls.drop_middle(m0);
+      tls.ClientStep.fail(tls.malformed())
+    }
+  } else if kind != 11 {
+    tls.drop_middle(m0);
+    tls.ClientStep.fail(tls.unexpected())
+  } else {
+    match tls.read_chain(m) {
+      fail(code) => {
+        tls.drop_middle(m0);
+        tls.ClientStep.fail(code)
+      },
+      ok(p) => match x509.verify(p, roots, host, now) {
+        fine => tls.ClientStep.next(tls.Client.proof(tls.heard(m0, m), asked, p)),
+        wrong(why) => {
+          x509.drop(p);
+          tls.drop_middle(m0);
+          tls.ClientStep.fail(tls.of_why(why))
+        },
+      },
+    }
+  }
+}
+
+// Whether the message `m` is a good signature of the text so far with the key of the first certificate, or
+// the error.
+proc tls.bad_signature(ref m0: tls.Middle, ref chain: x509.Pool, ref m: Str) -> i64 {
+  if text.byte_at(m, 0) != 15 {
+    tls.unexpected()
+  } else {
+    let ok(x, y) = tls.all(m, 6, Str.len(m), 2) else { bad => tls.malformed() };
+    let some(c) = x509.cert(chain, 0) else { none => tls.internal() };
+    let scheme = tls.get16(m, 4);
+    let kind = c.kind;
+    // Only what we said we know, and for each curve the one hash that belongs to it.
+    let fits = if kind == 256 {
+      scheme == 1027
+    } else if kind == 384 {
+      scheme == 1283
+    } else if kind == 1 {
+      scheme == 2052 || scheme == 2053 || scheme == 2054
+    } else {
+      false
+    };
+    if !fits {
+      tls.illegal()
+    } else {
+      let signed = tls.signed_text(m0);
+      let sig = text.slice(m, x, y);
+      let good = x509.signed_by(scheme, chain.s, c, signed, sig);
+      Str.drop(signed);
+      Str.drop(sig);
+      if good { 0 } else { tls.bad_proof() }
+    }
+  }
+}
+
+proc tls.hear_finished(m0: tls.Middle, asked: Bool, ref m: Str) -> tls.ClientStep {
+  let proof = tls.proof(m0, true);
+  let theirs = text.slice(m, 4, Str.len(m));
+  let good = ct.same_text(proof, theirs);
+  Str.drop(proof);
+  Str.drop(theirs);
+  if text.byte_at(m, 0) != 20 {
+    tls.drop_middle(m0);
+    tls.ClientStep.fail(tls.unexpected())
+  } else if !good {
+    tls.drop_middle(m0);
+    tls.ClientStep.fail(tls.bad_proof())
+  } else {
+    let m0 = tls.heard(m0, m);
+    let in = tls.final_keys(m0, true);
+    let out = tls.final_keys(m0, false);
+    // We have no certificate to show, and say so if we were asked.
+    let mine = if asked { tls.framed(11, "\x00\x00\x00\x00") } else { "" };
+    let m0 = tls.heard(m0, mine);
+    let proof = tls.proof(m0, false);
+    tls.drop_middle(m0);
+    tls.ClientStep.done(tls.joined(mine, tls.framed(20, proof)), in, out)
+  }
+}
+
+// What a client does with the handshake message `m`. `now`: the time in seconds since 1970 began.
+proc tls.client_step(
+  c: tls.Client, ref m: Str, ref host: Str, ref protocol: Str, ref roots: x509.Pool, now: i64
+) -> tls.ClientStep {
+  match c {
+    hello(k, session, log, suite, again) => tls.hear_hello(
+      k, session, log, suite, again, m, host, protocol
+    ),
+    extensions(m0) => {
+      let code = tls.bad_answers(m, protocol);
+      if code == 0 {
+        tls.ClientStep.next(tls.Client.certificate(tls.heard(m0, m), false))
+      } else {
+        tls.drop_middle(m0);
+        tls.ClientStep.fail(code)
+      }
+    },
+    certificate(m0, asked) => tls.hear_certificate(m0, asked, m, host, roots, now),
+    proof(m0, asked, chain) => {
+      let code = tls.bad_signature(m0, chain, m);
+      x509.drop(chain);
+      if code == 0 {
+        tls.ClientStep.next(tls.Client.finished(tls.heard(m0, m), asked))
+      } else {
+        tls.drop_middle(m0);
+        tls.ClientStep.fail(code)
+      }
+    },
+    finished(m0, asked) => tls.hear_finished(m0, asked, m),
+  }
+}
+
+// ----- Messages from a connection -----
+
+// The moment `wait` nanoseconds from now, or 0 for never when `wait` is 0.
+proc tls.until(wait: i64) -> i64 {
+  if wait <= 0 {
+    0
+  } else {
+    let now = time.monotonic();
+    if 9223372036854775807 - wait < now { 9223372036854775807 } else { now + wait }
+  }
+}
+
+// Lets the next read (20) or write (21) of `h` wait until then. False when that is over.
+proc tls.set_limit(
+  ref h: io.Handle, name: i64, until: i64, ghost known: Eq(Bool, net.known_option(1, name), true)
+) -> Bool {
+  if until == 0 {
+    net.set_timeout(h, name, 0);
+    true
+  } else {
+    let left = until - time.monotonic();
+    if 0 < left {
+      net.set_timeout(h, name, left);
+      true
+    } else {
+      false
+    }
+  }
+}
+
+// Writes all of `s` until then at the latest.
+proc tls.send(ref h: io.Handle, ref s: Str, until: i64) -> io.Done {
+  let n = Str.len(s);
+  loop (
+    at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)
+  ) -> io.Done {
+    if at == n {
+      break(io.Done.ok)
+    } else if !tls.set_limit(h, 21, until) {
+      break(io.Done.error(io.timed_out()))
+    } else {
+      match io.write_text_once(h, s, at, n - at) {
+        ok(count) => if count == 0 {
+          break(io.Done.error(io.failed()))
+        } else {
+          continue(at + count)
+        },
+        error(code) => if code == io.interrupted() {
+          continue(at)
+        } else {
+          break(io.Done.error(code))
+        },
+      }
+    }
+  }
+}
+
+proc tls.send_to(ref r: io.Reader, ref s: Str, until: i64) -> io.Done {
+  let mk(h, b, at, end, ended) = r;
+  tls.send(h, s, until)
+}
+
+proc tls.set_read_limit(ref r: io.Reader, until: i64) -> Bool {
+  let mk(h, b, at, end, ended) = r;
+  tls.set_limit(h, 20, until)
+}
+
+// How long the message at the beginning of `part` is with its head, as far as that can be said, or -1 when
+// it is longer than any that makes sense.
+fn tls.message_length(ref part: Str) -> i64 {
+  if Str.len(part) < 4 {
+    4
+  } else {
+    let n = 65536 * text.byte_at(part, 1) + tls.get16(part, 2);
+    if 131072 < n { -1 } else { n + 4 }
+  }
+}
+
+type tls.Taken : Own { some(t: tls.State, m: Str), none(t: tls.State), bad(t: tls.State) }
+
+// The next handshake message, if all of it is there.
+proc tls.take_message(t: tls.State) -> tls.Taken {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  let n = tls.message_length(part);
+  if n < 0 {
+    tls.Taken.bad(tls.State.mk(in, out, from, to, part, owed, done, server))
+  } else if Str.len(part) < n {
+    tls.Taken.none(tls.State.mk(in, out, from, to, part, owed, done, server))
+  } else {
+    let m = text.slice(part, 0, n);
+    let rest = text.slice(part, n, Str.len(part));
+    Str.drop(part);
+    tls.Taken.some(tls.State.mk(in, out, from, to, rest, owed, done, server), m)
+  }
+}
+
+// With the content of a record at the end of what is there of a message.
+proc tls.more_part(
+  t: tls.State, ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, end <= 65536, true)
+) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.State.mk(in, out, from, to, tls.with_content(part, r, at, end), owed, done, server)
+}
+
+// Whether a message has begun and not ended.
+fn tls.in_part(ref t: tls.State) -> Bool {
+  0 < Str.len(t.part)
+}
+
+type tls.Got : Own {
+  some(r: io.Reader, t: tls.State, m: Str),
+  error(r: io.Reader, t: tls.State, code: i64),
+}
+
+// Waits for the next message of the handshake. `first`: it is the first of all.
+proc tls.next_message(r: io.Reader, t: tls.State, until: i64, first: Bool) -> tls.Got {
+  loop (r: io.Reader = r, t: tls.State = t) -> tls.Got {
+    match tls.take_message(t) {
+      some(t, m) => break(tls.Got.some(r, t, m)),
+      bad(t) => break(tls.Got.error(r, t, tls.malformed())),
+      none(t) => if !tls.set_read_limit(r, until) {
+        break(tls.Got.error(r, t, io.timed_out()))
+      } else {
+        match tls.record(r, t) {
+          none(r, t) => continue(r, t),
+          end(r, t) => break(tls.Got.error(r, t, tls.cut_off())),
+          error(r, t, code) => break(tls.Got.error(r, t, code)),
+          some(r, t, kind, at, end) => if kind == 22 && at < end {
+            let t = tls.more_part(t, r, at, end);
+            continue(r, t)
+          } else if kind == 21 && 0 <= tls.alert_in(r, at, end) {
+            let a = tls.alert_in(r, at, end);
+            break(tls.Got.error(r, t, 3000 + a))
+          }
+          // Nothing may stand between the parts of a message.
+          else if kind == 20 && !first && !tls.in_part(t) {
+            continue(r, t)
+          } else {
+            break(tls.Got.error(r, t, tls.unexpected()))
+          },
+        }
+      },
+    }
+  }
+}
+
+// ----- A connection -----
+
+type tls.Conn : Own { mk(r: io.Reader, t: tls.State) }
+
+type tls.Opened : Own { ok(c: tls.Conn), error(code: i64) }
+
+// Ends the connection after our last words. What the other side still sends is read until it ends, or for
+// a fifth of a second without anything, or for a second: closing with something unread would make the
+// system throw away what we sent.
+proc tls.linger(r: io.Reader) -> io.Done {
+  let mk(h, b, at, end, ended) = r;
+  net.finish_writing(h);
+  net.set_timeouts(h, 200000000, 0);
+  let until = time.monotonic() + 1000000000;
+  loop (h: io.Handle = h, b: Bytes(65536) = b) -> io.Done {
+    match io.read(65536, h, b, 0, 65536) {
+      error(b, code) => {
+        Bytes.drop(65536, b);
+        break(io.close(h))
+      },
+      ok(b, count) => if (if count == 0 { true } else { until < time.monotonic() }) {
+        Bytes.drop(65536, b);
+        break(io.close(h))
+      } else {
+        continue(h, b)
+      },
+    }
+  }
+}
+
+// What is still to be sent at the end: with a goodbye, unless an error was sent before.
+proc tls.last_words(t: tls.State) -> Str {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.drop_keys(in);
+  Str.drop(part);
+  let mk(s, out) = tls.seal_alert(out, 0);
+  tls.drop_keys(out);
+  tls.joined(owed, s)
+}
+
+// Tells the other side what is wrong, as far as it may know. Nothing comes or is sent after that.
+proc tls.broken(t: tls.State, code: i64) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.drop_keys(in);
+  let alert = tls.alert_of(code);
+  if alert < 0 {
+    tls.drop_keys(out);
+    tls.State.mk(tls.Keys.over, tls.Keys.over, from, to, part, owed, done, server)
+  } else {
+    let mk(s, out) = tls.seal_alert(out, alert);
+    tls.drop_keys(out);
+    tls.State.mk(tls.Keys.over, tls.Keys.over, from, to, part, tls.joined(owed, s), done, server)
+  }
+}
+
+// Ends a handshake that failed.
+proc tls.give_up(r: io.Reader, t: tls.State, code: i64) -> tls.Opened {
+  let s = tls.last_words(tls.broken(t, code));
+  if Str.len(s) == 0 {
+    io.close_reader(r);
+  } else {
+    tls.send_to(r, s, tls.until(1000000000));
+    tls.linger(r);
+  }
+  Str.drop(s);
+  tls.Opened.error(code)
+}
+
+type tls.Sent : Own { ok(t: tls.State), error(t: tls.State, code: i64) }
+
+// Puts a handshake message to what has to be sent, and before it the record that old machines on the way
+// want to see, if `bare`.
+proc tls.add_message(t: tls.State, ref m: Str, bare: Bool) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  let owed = if bare { Str.concat(owed, "\x14\x03\x03\x00\x01\x01") } else { owed };
+  let n = Str.len(m);
+  let mk(owed, out) = loop (
+    owed: Str = owed, out: tls.Keys = out, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true),
+    ghost hi: Eq(Bool, at <= n, true)
+  ) -> tls.Sealed {
+    if at == n {
+      break(tls.Sealed.mk(owed, out))
+    } else {
+      let len = if n - at < 65536 { n - at } else { 65536 };
+      let mk(owed, out) = tls.seal(out, owed, 22, m, at, len);
+      continue(owed, out, at + len)
+    }
+  };
+  tls.State.mk(in, out, from, to, part, owed, done, server)
+}
+
+// Sends what has to be sent.
+proc tls.flush(ref r: io.Reader, t: tls.State, until: i64) -> tls.Sent {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  let sent = tls.send_to(r, owed, until);
+  Str.drop(owed);
+  let t = tls.State.mk(in, out, from, to, part, "", done, server);
+  match sent {
+    ok => tls.Sent.ok(t),
+    error(code) => tls.Sent.error(t, code),
+  }
+}
+
+proc tls.send_message(
+  ref r: io.Reader, t: tls.State, ref m: Str, bare: Bool, until: i64
+) -> tls.Sent {
+  tls.flush(r, tls.add_message(t, m, bare), until)
+}
+
+// The same record after a message.
+proc tls.bare(t: tls.State) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.State.mk(in, out, from, to, part, Str.concat(owed, "\x14\x03\x03\x00\x01\x01"), done, server)
+}
+
+// With these keys from now on, which is only right between two messages.
+proc tls.with_keys(t: tls.State, in: tls.Keys, out: tls.Keys, done: Bool) -> tls.State {
+  let mk(old_in, old_out, from, to, part, owed, was, server) = t;
+  tls.drop_keys(old_in);
+  tls.drop_keys(old_out);
+  tls.State.mk(in, out, from, to, part, owed, done, server)
+}
+
+// With other keys for what is sent only.
+proc tls.with_out(t: tls.State, out: tls.Keys) -> tls.State {
+  let mk(in, old, from, to, part, owed, done, server) = t;
+  tls.drop_keys(old);
+  tls.State.mk(in, out, from, to, part, owed, done, server)
+}
+
+// With other keys for what comes only, after the last message of the handshake.
+proc tls.finished(t: tls.State, in: tls.Keys) -> tls.State {
+  let mk(old, out, from, to, part, owed, done, server) = t;
+  tls.drop_keys(old);
+  tls.State.mk(in, out, from, to, part, owed, true, server)
+}
+
+// The handshake is over, and with it its time limit.
+proc tls.opened(r: io.Reader, t: tls.State) -> tls.Opened {
+  let mk(h, b, at, end, ended) = r;
+  net.set_timeouts(h, 0, 0);
+  tls.Opened.ok(tls.Conn.mk(io.Reader.mk(h, b, at, end, ended), t))
+}
+
+// Opens a connection to the server `host` over `h`, as `net.dial` gives it. It is an error unless the server
+// shows a certificate for this name or address that one of `roots` has signed, directly or through others.
+// `protocol`: what is to be spoken, such as "http/1.1", or empty to say nothing about it. All that may
+// take `wait` nanoseconds (0: any time); after it reads and writes wait for ever, until `net.set_timeouts`
+// says otherwise. After an error the connection is closed.
+proc tls.connect(
+  h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64
+) -> tls.Opened {
+  let until = tls.until(wait);
+  net.set_no_delay(h);
+  let r = io.reader(h);
+  let t = tls.start(false);
+  let ok(c, hello) = tls.begin(host, protocol) else { error(code) => tls.give_up(r, t, code) };
+  let sent = tls.send_message(r, t, hello, false, until);
+  Str.drop(hello);
+  let ok(t) = sent else {
+    error(t, code) => {
+      tls.drop_client(c);
+      tls.give_up(r, t, code)
+    },
+  };
+  let now = i64.div(time.now(), 1000000000);
+  loop (r: io.Reader = r, t: tls.State = t, c: tls.Client = c, bare: Bool = true) -> tls.Opened {
+    let some(r, t, m) = tls.next_message(r, t, until, false) else {
+      error(r, t, code) => {
+        tls.drop_client(c);
+        break(tls.give_up(r, t, code))
+      },
+    };
+    let step = tls.client_step(c, m, host, protocol, roots, now);
+    Str.drop(m);
+    match step {
+      fail(code) => break(tls.give_up(r, t, code)),
+      next(c) => continue(r, t, c, bare),
+      again(c, reply) => {
+        let sent = if tls.in_part(t) {
+          tls.Sent.error(t, tls.unexpected())
+        } else {
+          tls.send_message(r, t, reply, bare, until)
+        };
+        Str.drop(reply);
+        match sent {
+          ok(t) => continue(r, t, c, false),
+          error(t, code) => {
+            tls.drop_client(c);
+            break(tls.give_up(r, t, code))
+          },
+        }
+      },
+      keys(c, in, out) => if tls.in_part(t) {
+        tls.drop_keys(in);
+        tls.drop_keys(out);
+        tls.drop_client(c);
+        break(tls.give_up(r, t, tls.unexpected()))
+      } else {
+        continue(r, tls.with_keys(t, in, out, false), c, bare)
+      },
+      done(reply, in, out) => {
+        let sent = if tls.in_part(t) {
+          tls.Sent.error(t, tls.unexpected())
+        } else {
+          tls.send_message(r, t, reply, bare, until)
+        };
+        Str.drop(reply);
+        match sent {
+          ok(t) => break(tls.opened(r, tls.with_keys(t, in, out, true))),
+          error(t, code) => {
+            tls.drop_keys(in);
+            tls.drop_keys(out);
+            break(tls.give_up(r, t, code))
+          },
+        }
+      },
+    }
+  }
+}
+
+// ----- Data -----
+
+type tls.Coded : Own { mk(t: tls.State, s: Str) }
+
+// A message that says that our next records have the next key.
+fn tls.update(asks: Bool) -> Str {
+  tls.framed(24, if asks { "\x01" } else { "\x00" })
+}
+
+// After so many records with one key the next is used: AES in this mode must not go on for ever (RFC
+// 8446, 5.5).
+fn tls.many(ref k: tls.Keys) -> Bool {
+  match k {
+    open => false,
+    shut(suite, key, iv, seq, secret) => 8388608 <= seq,
+    over => false,
+  }
+}
+
+// The `len` bytes of `s` from `from` on as records, after what else had to be sent. The caller writes them.
+proc tls.encode(
+  t: tls.State, ref s: Str, from: i64, len: i64, ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len && len <= 65536, true),
+  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
+) -> tls.Coded {
+  let mk(in, out, start, stop, part, owed, done, server) = t;
+  let mk(r, out) = tls.seal(out, owed, 23, s, from, len);
+  if tls.many(out) {
+    let m = tls.update(false);
+    let mk(r, out) = tls.seal(out, r, 22, m, 0, if Str.len(m) <= 65536 { Str.len(m) } else { 0 });
+    Str.drop(m);
+    tls.Coded.mk(tls.State.mk(in, tls.next_keys(out), start, stop, part, "", done, server), r)
+  } else {
+    tls.Coded.mk(tls.State.mk(in, out, start, stop, part, "", done, server), r)
+  }
+}
+
+// Messages that come after the handshake.
+proc tls.late(t: tls.State) -> tls.Sent {
+  loop (t: tls.State = t) -> tls.Sent {
+    match tls.take_message(t) {
+      none(t) => break(tls.Sent.ok(t)),
+      bad(t) => break(tls.Sent.error(t, tls.malformed())),
+      some(t, m) => {
+        let kind = text.byte_at(m, 0);
+        let len = Str.len(m) - 4;
+        let what = text.byte_at(m, 4);
+        Str.drop(m);
+        let mk(in, out, from, to, part, owed, done, server) = t;
+        // With a ticket one could go on another time, which is not done here.
+        if kind == 4 && !server {
+          continue(tls.State.mk(in, out, from, to, part, owed, done, server))
+        } else if kind == 24 && len == 1 && (what == 0 || what == 1) && Str.len(part) == 0 {
+          let in = tls.next_keys(in);
+          // The other side wants a new key of ours, too. One answer is enough for many questions.
+          if what == 1 && Str.len(owed) == 0 {
+            let m = tls.update(false);
+            let mk(owed, out) = tls.seal(
+              out, owed, 22, m, 0, if Str.len(m) <= 65536 { Str.len(m) } else { 0 }
+            );
+            Str.drop(m);
+            continue(tls.State.mk(in, tls.next_keys(out), from, to, part, owed, done, server))
+          } else {
+            continue(tls.State.mk(in, out, from, to, part, owed, done, server))
+          }
+        } else {
+          let code = if kind == 24 && Str.len(part) == 0 {
+            if len == 1 { tls.illegal() } else { tls.malformed() }
+          } else {
+            tls.unexpected()
+          };
+          break(tls.Sent.error(tls.State.mk(in, out, from, to, part, owed, done, server), code))
+        }
+      },
+    }
+  }
+}
+
+type tls.Pulled : Own {
+  // Perhaps the reader has bytes to take now, and perhaps it needs another call.
+  some(r: io.Reader, t: tls.State),
+  // The other side said that this was all.
+  end(r: io.Reader, t: tls.State),
+  error(r: io.Reader, t: tls.State, code: i64),
+}
+
+proc tls.pull_error(r: io.Reader, t: tls.State, code: i64) -> tls.Pulled {
+  let t = if code == io.timed_out() { t } else { tls.broken(t, code) };
+  tls.Pulled.error(r, t, code)
+}
+
+// What `io.fill` is for a plain connection: reads at most once, and what can be taken from the reader then
+// is what the other side has encrypted. After a time limit one can go on.
+proc tls.pull(r: io.Reader, t: tls.State) -> tls.Pulled {
+  if 0 < io.buffered(r) {
+    tls.Pulled.some(r, t)
+  } else if tls.is_over(t.in) {
+    tls.Pulled.end(r, t)
+  } else {
+    match tls.record(r, t) {
+      none(r, t) => tls.Pulled.some(r, t),
+      end(r, t) => tls.pull_error(r, t, tls.cut_off()),
+      error(r, t, code) => tls.pull_error(r, t, code),
+      some(r, t, kind, at, end) => if kind == 23 && !tls.in_part(t) {
+        let mk(h, b, x, y, ended) = r;
+        tls.Pulled.some(
+          if at <= end {
+            io.Reader.mk(h, b, at, end, ended)
+          } else {
+            io.Reader.mk(h, b, 0, 0, ended)
+          },
+          t
+        )
+      } else if kind == 22 && at < end {
+        match tls.late(tls.more_part(t, r, at, end)) {
+          ok(t) => tls.Pulled.some(r, t),
+          error(t, code) => tls.pull_error(r, t, code),
+        }
+      } else if kind == 21 {
+        let alert = tls.alert_in(r, at, end);
+        if alert == 0 {
+          let mk(in, out, from, to, part, owed, done, server) = t;
+          tls.drop_keys(in);
+          tls.Pulled.end(r, tls.State.mk(tls.Keys.over, out, from, to, part, owed, done, server))
+          // This only says why the end comes.
+        } else if alert == 90 {
+          tls.Pulled.some(r, t)
+        } else {
+          tls.pull_error(r, t, if alert < 0 { tls.malformed() } else { 3000 + alert })
+        }
+      } else {
+        tls.pull_error(r, t, tls.unexpected())
+      },
+    }
+  }
+}
+
+type tls.Read : Own {
+  // At least one byte.
+  some(c: tls.Conn, s: Str),
+  // The other side said that this was all. One can still write.
+  end(c: tls.Conn),
+  error(c: tls.Conn, code: i64),
+}
+
+// The next bytes from the other side, at most 16384.
+proc tls.read(c: tls.Conn) -> tls.Read {
+  let mk(r, t) = c;
+  loop (r: io.Reader = r, t: tls.State = t) -> tls.Read {
+    match tls.pull(r, t) {
+      end(r, t) => break(tls.Read.end(tls.Conn.mk(r, t))),
+      error(r, t, code) => break(tls.Read.error(tls.Conn.mk(r, t), code)),
+      some(r, t) => if io.buffered(r) == 0 {
+        continue(r, t)
+      } else {
+        let mk(r, s) = io.take(r, "", 16384);
+        break(tls.Read.some(tls.Conn.mk(r, t), s))
+      },
+    }
+  }
+}
+
+// Nothing can be sent any more: a record was written in part, perhaps.
+proc tls.no_more(t: tls.State) -> tls.State {
+  let mk(in, out, from, to, part, owed, done, server) = t;
+  tls.drop_keys(out);
+  tls.State.mk(in, tls.Keys.over, from, to, part, owed, done, server)
+}
+
+type tls.Written : Own { ok(c: tls.Conn), error(c: tls.Conn, code: i64) }
+
+// Sends all of `s`. After an error some of it may have been sent, and nothing more can be.
+proc tls.write(c: tls.Conn, ref s: Str) -> tls.Written {
+  let mk(r, t) = c;
+  let n = Str.len(s);
+  if tls.is_over(t.out) {
+    tls.Written.error(tls.Conn.mk(r, t), io.broken_pipe())
+  } else {
+    loop (
+      r: io.Reader = r, t: tls.State = t, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true),
+      ghost hi: Eq(Bool, at <= n, true)
+    ) -> tls.Written {
+      if at == n {
+        break(tls.Written.ok(tls.Conn.mk(r, t)))
+      } else {
+        let len = if n - at < 65536 { n - at } else { 65536 };
+        let mk(t, x) = tls.encode(t, s, at, len);
+        let sent = io.write_back(r, x);
+        Str.drop(x);
+        match sent {
+          ok => continue(r, t, at + len),
+          error(code) => break(tls.Written.error(tls.Conn.mk(r, tls.no_more(t)), code)),
+        }
+      }
+    }
+  }
+}
+
+// Says that this was all, and closes the connection.
+proc tls.close(c: tls.Conn) -> io.Done {
+  let mk(r, t) = c;
+  let s = tls.last_words(t);
+  let sent = tls.send_to(r, s, tls.until(1000000000));
+  Str.drop(s);
+  match sent {
+    ok => tls.linger(r),
+    error(code) => {
+      io.close_reader(r);
+      io.Done.error(code)
+    },
+  }
+}
+
+// ----- Whom to trust -----
+
+type tls.Roots : Own { ok(p: x509.Pool), error(code: i64) }
+
+// The certificates in a file in PEM form, as those to trust. For a server of one's own this may be the
+// certificate of the server itself.
+proc tls.roots(ref path: Str) -> tls.Roots {
+  match fs.read(path) {
+    error(code) => tls.Roots.error(code),
+    ok(s) => {
+      let p = x509.roots(s);
+      Str.drop(s);
+      if x509.count(p) == 0 {
+        x509.drop(p);
+        tls.Roots.error(tls.no_roots())
+      } else {
+        tls.Roots.ok(p)
+      }
+    },
+  }
+}
+
+// Those that this machine trusts, from the first of the usual places that has them.
+proc tls.system_roots() -> tls.Roots {
+  loop (i: i64 = 0) -> tls.Roots {
+    if i == 5 {
+      break(tls.Roots.error(tls.no_roots()))
+    } else {
+      let path = if i == 0 {
+        "/etc/ssl/certs/ca-certificates.crt"
+      } else if i == 1 {
+        "/etc/pki/tls/certs/ca-bundle.crt"
+      } else if i == 2 {
+        "/etc/ssl/ca-bundle.pem"
+      } else if i == 3 {
+        "/etc/ssl/cert.pem"
+      } else {
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
+      };
+      let r = tls.roots(path);
+      Str.drop(path);
+      match r {
+        ok(p) => break(tls.Roots.ok(p)),
+        error(code) => continue(i + 1),
+      }
+    }
+  }
+}
+
+// ----- The server -----
+
+// Who a server is: its certificates as they are sent, and the key of the first.
+type tls.Identity : Own {
+  mk(list: Str, key: keys.Key),
+}
+
+type tls.Identified : Own { ok(i: tls.Identity), error(code: i64) }
+
+proc tls.drop_identity(i: tls.Identity) -> Unit {
+  let mk(list, key) = i;
+  Str.drop(list);
+  keys.drop(key)
+}
+
+type tls.Listed : Own { ok(list: Str, fits: Bool), bad }
+
+// The certificates of a file, the server's own first. `fits`: it belongs to the key.
+proc tls.list(ref chain: Str, ref key: keys.Key) -> tls.Listed {
+  loop (at: i64 = 0, list: Str = "", fits: Bool = false) -> tls.Listed {
+    match pem.find(chain, "CERTIFICATE", at) {
+      none => break(tls.Listed.ok(list, fits)),
+      bad => {
+        Str.drop(list);
+        break(tls.Listed.bad)
+      },
+      ok(der, next) => {
+        let good = match x509.read(der, 0, Str.len(der)) {
+          ok(c) => if Str.len(list) == 0 { keys.belongs(key, der, c) } else { fits },
+          bad => false,
+        };
+        let known = match x509.read(der, 0, Str.len(der)) {
+          ok(c) => true,
+          bad => false,
+        };
+        // No extensions.
+        let list = tls.push16(tls.put(list, 3, der), 0);
+        if known && Str.len(list) < 65536 {
+          continue(next, list, good)
+        } else {
+          Str.drop(list);
+          break(tls.Listed.bad)
+        }
+      },
+    }
+  }
+}
+
+// The same as `tls.identity` with the content of the files.
+proc tls.identity_of(ref chain: Str, ref key: Str) -> tls.Identified {
+  let ok(k) = keys.read(key) else { bad => tls.Identified.error(tls.bad_identity()) };
+  match tls.list(chain, k) {
+    bad => {
+      keys.drop(k);
+      tls.Identified.error(tls.bad_identity())
+    },
+    ok(list, fits) => if fits {
+      tls.Identified.ok(tls.Identity.mk(list, k))
+    } else {
+      Str.drop(list);
+      keys.drop(k);
+      tls.Identified.error(tls.bad_identity())
+    },
+  }
+}
+
+// Reads the certificate of a server, followed by those that lead to one that clients trust, and its key.
+// Both files are in PEM form, as authorities and `openssl` give them.
+proc tls.identity(ref chain: Str, ref key: Str) -> tls.Identified {
+  let ok(c) = fs.read(chain) else { error(code) => tls.Identified.error(code) };
+  let ok(k) = fs.read(key) else {
+    error(code) => {
+      Str.drop(c);
+      tls.Identified.error(code)
+    },
+  };
+  let r = tls.identity_of(c, k);
+  Str.drop(c);
+  ct.wipe_text(k);
+  r
+}
+
+// How the server signs: the first of what its key can do that the client knows, or 0. `s` from `from` to
+// `to` is the client's list.
+proc tls.scheme(ref i: tls.Identity, ref s: Str, from: i64, to: i64) -> i64 {
+  match i.key {
+    ec(bits, d) => {
+      let x = if bits == 256 { 1027 } else { 1283 };
+      if tls.lists(s, from, to, x) { x } else { 0 }
+    },
+    rsa(k) => if tls.lists(s, from, to, 2052) {
+      2052
+    } else if tls.lists(s, from, to, 2053) {
+      2053
+    } else if tls.lists(s, from, to, 2054) {
+      2054
+    } else {
+      0
+    },
+  }
+}
+
+// The signature of `s`, or the empty string when that failed.
+proc tls.sign(ref i: tls.Identity, scheme: i64, ref s: Str) -> Str {
+  match i.key {
+    ec(bits, d) => {
+      let hash = sha2.of(bits, s);
+      let r = match ecdsa.sign(bits, bits, d, hash) {
+        ok(raw) => {
+          let r = der.of_signature(raw);
+          Str.drop(raw);
+          r
+        },
+        bad_key => "",
+      };
+      Str.drop(hash);
+      r
+    },
+    rsa(k) => {
+      let kind = if scheme == 2052 { 256 } else if scheme == 2053 { 384 } else { 512 };
+      let ok(salt) = tls.random(if kind == 256 { 32 } else if kind == 384 { 48 } else { 64 }) else {
+        error(code) => "",
+      };
+      let hash = sha2.of(kind, s);
+      let r = match rsa.sign_pss(kind, k, hash, salt) {
+        ok(s) => s,
+        bad_key => "",
+      };
+      Str.drop(hash);
+      Str.drop(salt);
+      r
+    },
+  }
+}
+
+// What a server's handshake waits for.
+type tls.Server : Own {
+  // The client's hello. If we have asked for another one, `log` has what was said, and `suite` and `group`
+  // are what we chose; else they are 0.
+  hello(log: Str, suite: i64, group: i64),
+  // The client's last message. `in`: the keys for what comes after it.
+  finished(m: tls.Middle, in: tls.Keys),
+}
+
+proc tls.drop_server(s: tls.Server) -> Unit {
+  match s {
+    hello(log, suite, group) => Str.drop(log),
+    finished(m, in) => {
+      tls.drop_middle(m);
+      tls.drop_keys(in)
+    },
+  }
+}
+
+type tls.ServerStep : Own {
+  // Send this message, and wait for the next.
+  again(s: tls.Server, reply: Str),
+  // Send `hello`, then with the keys `first` the messages `rest`, and then the keys `out` are for all we
+  // send, and `in` for what comes.
+  flight(s: tls.Server, hello: Str, first: tls.Keys, rest: Str, in: tls.Keys, out: tls.Keys),
+  // The client has seen all of it unchanged.
+  done(in: tls.Keys),
+  fail(code: i64),
+}
+
+// What is chosen of what a client offers. `share`: where its key for the group is, if it sent one.
+type tls.Offer {
+  ok(suite: i64, group: i64, scheme: i64, protocol: Bool, session: tls.Span, share: tls.Span),
+  fail(code: i64),
+}
+
+// Where the key for a group is in a client's list, which must be well formed.
+type tls.Shares {
+  ok(x25519: tls.Span, p256: tls.Span),
+  bad,
+}
+
+proc tls.shares(ref m: Str, from: i64, to: i64) -> tls.Shares {
+  loop (at: i64 = from, x: tls.Span = tls.Span.bad, p: tls.Span = tls.Span.bad) -> tls.Shares {
+    if at == to {
+      break(tls.Shares.ok(x, p))
+    } else {
+      let ok(a, b) = tls.span(m, at + 2, to, 2) else { bad => break(tls.Shares.bad) };
+      let group = tls.get16(m, at);
+      if a == b {
+        break(tls.Shares.bad)
+      } else {
+        continue(
+          b, if group == 29 { tls.Span.ok(a, b) } else { x },
+          if group == 23 { tls.Span.ok(a, b) } else { p }
+        )
+      }
+    }
+  }
+}
+
+// Whether the list of names in `m` has `protocol`: 1, or 0, or -1 if it is malformed.
+proc tls.offers(ref m: Str, from: i64, to: i64, ref protocol: Str) -> i64 {
+  let ok(x, y) = tls.all(m, from, to, 2) else { bad => -1 };
+  if x == y {
+    -1
+  } else {
+    loop (at: i64 = x, found: i64 = 0) -> i64 {
+      if at == y {
+        break(found)
+      } else {
+        let ok(a, b) = tls.span(m, at, y, 1) else { bad => break(-1) };
+        if a == b {
+          break(-1)
+        } else {
+          continue(
+            b, if b - a == Str.len(protocol) && text.matches_at(m, protocol, a) { 1 } else { found }
+          )
+        }
+      }
+    }
+  }
+}
+
+// The suite to use of the client's list, or 0.
+proc tls.choose(ref m: Str, from: i64, to: i64) -> i64 {
+  if tls.lists(m, from, to, 4867) { 4867 } else { 0 }
+}
+
+// Reads a client's hello. `suite` and `group` are those chosen before, or 0.
+proc tls.read_offer(
+  ref m: Str, ref id: tls.Identity, ref protocol: Str, suite0: i64, group0: i64
+) -> tls.Offer {
+  let bad = tls.Offer.fail(tls.malformed());
+  let wrong = tls.Offer.fail(tls.illegal());
+  let missing = tls.Offer.fail(tls.missing());
+  let none = tls.Offer.fail(tls.no_match());
+  let old = tls.Offer.fail(tls.old_version());
+  let n = Str.len(m);
+  if text.byte_at(m, 0) != 1 {
+    tls.Offer.fail(tls.unexpected())
+  } else {
+    let ok(a, b) = tls.span(m, 38, n, 1) else { bad => bad };
+    let ok(c, d) = tls.span(m, b, n, 2) else { bad => bad };
+    let ok(i, f) = tls.span(m, d, n, 1) else { bad => bad };
+    if 32 < b - a || c == d || i64.and(d - c, 1) == 1 || i == f {
+      bad
+    } else if f == n {
+      old
+    } else {
+      let ok(x, y) = tls.all(m, f, n, 2) else { bad => bad };
+      let ok(e) = tls.extensions(m, x, y) else { bad => bad };
+      let ok(v0, w0) = e.versions else { bad => old };
+      let ok(v, w) = tls.all(m, v0, w0, 1) else { bad => bad };
+      if i64.and(w - v, 1) == 1 {
+        bad
+      } else if !tls.lists(m, v, w, 772) {
+        old
+      } else if tls.get16(m, 4) != 771 || f != i + 1 || text.byte_at(m, i) != 0 || e.twice
+        || tls.is_there(e.cookie) {
+        wrong
+      } else {
+        let ok(v1, w1) = e.schemes else { bad => missing };
+        let ok(v2, w2) = e.groups else { bad => missing };
+        let ok(v3, w3) = e.shares else { bad => missing };
+        let ok(s1, s2) = tls.all(m, v1, w1, 2) else { bad => bad };
+        let ok(g1, g2) = tls.all(m, v2, w2, 2) else { bad => bad };
+        let ok(k1, k2) = tls.all(m, v3, w3, 2) else { bad => bad };
+        let ok(x25519, p256) = tls.shares(m, k1, k2) else { bad => bad };
+        if i64.and(s2 - s1, 1) == 1 || i64.and(g2 - g1, 1) == 1 {
+          bad
+        } else {
+          let suite = tls.choose(m, c, d);
+          let group = if group0 != 0 {
+            group0
+          } else if tls.is_there(x25519) {
+            29
+          } else if tls.is_there(p256) {
+            23
+          } else if tls.lists(m, g1, g2, 29) {
+            29
+          } else if tls.lists(m, g1, g2, 23) {
+            23
+          } else {
+            0
+          };
+          let share = if group == 29 { x25519 } else { p256 };
+          let scheme = tls.scheme(id, m, s1, s2);
+          let speaks = if Str.len(protocol) == 0 {
+            0
+          } else {
+            match e.protocols {
+              bad => 0,
+              ok(v, w) => {
+                let r = tls.offers(m, v, w, protocol);
+                if r == 0 { -2 } else { r }
+              },
+            }
+          };
+          if speaks == -1 {
+            bad
+          } else if suite == 0 || group == 0 || scheme == 0 {
+            none
+          } else if speaks == -2 {
+            tls.Offer.fail(tls.no_protocol())
+          }
+          // What was asked for has to be there now, and nothing else may have changed.
+          else if group0 != 0 && (suite != suite0 || !tls.is_there(share)) {
+            wrong
+          } else {
+            tls.Offer.ok(suite, group, scheme, speaks == 1, tls.Span.ok(a, b), share)
+          }
+        }
+      }
+    }
+  }
+}
+
+// Our hello, or with other bytes in place of `random` the wish for another of the client's. `share`: the
+// content of the extension with our key.
+fn tls.server_hello(ref random: Str, ref session: Str, suite: i64, share: Str) -> Str {
+  let s = tls.put(Str.concat("\x03\x03", random), 1, Str.clone(session));
+  let s = text.push_byte(tls.push16(s, suite), 0);
+  tls.framed(2, tls.put(s, 2, tls.extension(tls.extension("", 43, "\x03\x04"), 51, share)))
+}
+
+// The messages after our hello, and what they lead to.
+proc tls.flight(
+  m: tls.Middle, hello: Str, scheme: i64, ref id: tls.Identity, ref protocol: Str
+) -> tls.ServerStep {
+  let first = tls.middle_keys(m, true);
+  let in = tls.middle_keys(m, false);
+  let e = if Str.len(protocol) == 0 {
+    ""
+  } else {
+    tls.extension("", 16, tls.put("", 2, tls.put("", 1, Str.clone(protocol))))
+  };
+  let rest = tls.framed(8, tls.put("", 2, e));
+  // No context: this answers no question.
+  let rest = tls.joined(rest, tls.framed(11, tls.put("\x00", 3, Str.clone(id.list))));
+  let m = tls.heard(m, rest);
+  let signed = tls.signed_text(m);
+  let sig = tls.sign(id, scheme, signed);
+  Str.drop(signed);
+  if Str.len(sig) == 0 {
+    Str.drop(sig);
+    Str.drop(rest);
+    Str.drop(hello);
+    tls.drop_keys(first);
+    tls.drop_keys(in);
+    tls.drop_middle(m);
+    tls.ServerStep.fail(tls.internal())
+  } else {
+    let proof = tls.framed(15, tls.put(tls.push16("", scheme), 2, sig));
+    let m = tls.heard(m, proof);
+    let last = tls.framed(20, tls.proof(m, true));
+    let m = tls.heard(m, last);
+    let out = tls.final_keys(m, true);
+    let later = tls.final_keys(m, false);
+    tls.ServerStep.flight(
+      tls.Server.finished(m, later), hello, first, tls.joined(tls.joined(rest, proof), last), in,
+      out
+    )
+  }
+}
+
+proc tls.hear_offer(
+  log: Str, suite0: i64, group0: i64, ref m: Str, ref id: tls.Identity, ref protocol: Str
+) -> tls.ServerStep {
+  match tls.read_offer(m, id, protocol, suite0, group0) {
+    fail(code) => {
+      Str.drop(log);
+      tls.ServerStep.fail(code)
+    },
+    ok(suite, group, scheme, speaks, at, share) => {
+      let session = match at {
+        ok(a, b) => text.slice(m, a, b),
+        bad => "",
+      };
+      match share {
+        bad => {
+          let reply = tls.server_hello(
+            "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c",
+            session, suite, tls.push16("", group)
+          );
+          Str.drop(session);
+          Str.drop(log);
+          let log = Str.concat(tls.short_hello(suite, Str.clone(m)), reply);
+          tls.ServerStep.again(tls.Server.hello(log, suite, group), reply)
+        },
+        ok(a, b) => match tls.new_secret(group) {
+          error(code) => {
+            Str.drop(session);
+            Str.drop(log);
+            tls.ServerStep.fail(code)
+          },
+          ok(k, public) => {
+            let theirs = text.slice(m, a, b);
+            let common = tls.common(k, theirs);
+            tls.drop_secret(k);
+            Str.drop(theirs);
+            match common {
+              refused => {
+                Str.drop(session);
+                Str.drop(log);
+                Str.drop(public);
+                tls.ServerStep.fail(tls.illegal())
+              },
+              ok(common) => match tls.random(32) {
+                error(code) => {
+                  ct.wipe_text(common);
+                  Str.drop(session);
+                  Str.drop(log);
+                  Str.drop(public);
+                  tls.ServerStep.fail(code)
+                },
+                ok(random) => {
+                  let hello = tls.server_hello(random, session, suite, tls.share(group, public));
+                  Str.drop(random);
+                  Str.drop(session);
+                  Str.drop(public);
+                  let h = sha2.add(sha2.add(sha2.add(sha2.new(aead.hash(suite)), log), m), hello);
+                  Str.drop(log);
+                  let next = tls.middle(suite, h, common);
+                  if speaks {
+                    tls.flight(next, hello, scheme, id, protocol)
+                  } else {
+                    tls.flight(next, hello, scheme, id, "")
+                  }
+                },
+              },
+            }
+          },
+        },
+      }
+    },
+  }
+}
+
+// What a server does with the handshake message `m`.
+proc tls.server_step(
+  s: tls.Server, ref m: Str, ref id: tls.Identity, ref protocol: Str
+) -> tls.ServerStep {
+  match s {
+    hello(log, suite, group) => tls.hear_offer(log, suite, group, m, id, protocol),
+    finished(m0, in) => {
+      let proof = tls.proof(m0, false);
+      tls.drop_middle(m0);
+      let theirs = text.slice(m, 4, Str.len(m));
+      let good = ct.same_text(proof, theirs);
+      Str.drop(proof);
+      Str.drop(theirs);
+      if text.byte_at(m, 0) == 20 && good {
+        tls.ServerStep.done(in)
+      } else {
+        tls.drop_keys(in);
+        tls.ServerStep.fail(
+          if text.byte_at(m, 0) == 20 { tls.bad_proof() } else { tls.unexpected() }
+        )
+      }
+    },
+  }
+}
+
+// What is wrong when something came after a message that has to be the last before an answer.
+proc tls.too_early(s: tls.ServerStep) -> i64 {
+  match s {
+    again(s, reply) => {
+      tls.drop_server(s);
+      Str.drop(reply);
+      tls.unexpected()
+    },
+    flight(s, hello, first, rest, in, out) => {
+      tls.drop_server(s);
+      Str.drop(hello);
+      tls.drop_keys(first);
+      Str.drop(rest);
+      tls.drop_keys(in);
+      tls.drop_keys(out);
+      tls.unexpected()
+    },
+    done(in) => {
+      tls.drop_keys(in);
+      tls.unexpected()
+    },
+    fail(code) => code,
+  }
+}
+
+// Answers a client that has connected to `h`, as `net.accept` gives it, and shows `id`. `protocol`: what is
+// spoken here, such as "http/1.1"; a client that names others only is refused. Empty: whatever the client
+// wants. For `wait` see `tls.connect`.
+proc tls.accept(h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64) -> tls.Opened {
+  let until = tls.until(wait);
+  net.set_no_delay(h);
+  loop (
+    r: io.Reader = io.reader(h), t: tls.State = tls.start(true),
+    s: tls.Server = tls.Server.hello("", 0, 0), first: Bool = true
+  ) -> tls.Opened {
+    let some(r, t, m) = tls.next_message(r, t, until, first) else {
+      error(r, t, code) => {
+        tls.drop_server(s);
+        break(tls.give_up(r, t, code))
+      },
+    };
+    let step = tls.server_step(s, m, id, protocol);
+    Str.drop(m);
+    if tls.in_part(t) {
+      break(tls.give_up(r, t, tls.too_early(step)))
+    } else {
+      match step {
+        fail(code) => break(tls.give_up(r, t, code)),
+        again(s, reply) => {
+          let sent = tls.flush(r, tls.bare(tls.add_message(t, reply, false)), until);
+          Str.drop(reply);
+          match sent {
+            ok(t) => continue(r, t, s, false),
+            error(t, code) => {
+              tls.drop_server(s);
+              break(tls.give_up(r, t, code))
+            },
+          }
+        },
+        flight(s, hello, keys, rest, in, out) => {
+          let t = tls.with_keys(tls.add_message(t, hello, false), in, keys, false);
+          let sent = tls.flush(r, tls.add_message(t, rest, first), until);
+          Str.drop(hello);
+          Str.drop(rest);
+          match sent {
+            ok(t) => continue(r, tls.with_out(t, out), s, false),
+            error(t, code) => {
+              tls.drop_keys(out);
+              tls.drop_server(s);
+              break(tls.give_up(r, t, code))
+            },
+          }
+        },
+        done(in) => break(tls.opened(r, tls.finished(t, in))),
+      }
+    }
+  }
+}

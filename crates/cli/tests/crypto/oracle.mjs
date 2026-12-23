@@ -209,6 +209,51 @@ const groups = {
     ask("bad key", "pss-sign", kind, n, e, p, q, flip(dp), dq, qi, hash, Buffer.alloc(kind / 8));
     ask("bad key", "pss-sign", kind, n, e, q, p, dp, dq, qi, hash, Buffer.alloc(kind / 8));
   },
+  ecdh() {
+    const bits = pick([256, 384]), size = bits / 8;
+    const curve = { 256: "prime256v1", 384: "secp384r1" }[bits];
+    const [a, b] = [crypto.createECDH(curve), crypto.createECDH(curve)];
+    a.generateKeys();
+    b.generateKeys();
+    const key = big(num(a.getPrivateKey()), size), point = b.getPublicKey();
+    ask(a.computeSecret(point), "ecdh", bits, key, point);
+    // With the smallest keys: the point itself, and the product of the two keys.
+    const one = big(1n, size);
+    ask(point.subarray(1, 1 + size), "ecdh", bits, one, point);
+    a.setPrivateKey(one);
+    ask(b.getPublicKey().subarray(1, 1 + size), "ecdh", bits, big(num(b.getPrivateKey()), size), a.getPublicKey());
+    const n = { 256: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n, 384: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n }[bits];
+    ask(point.subarray(1, 1 + size), "ecdh", bits, big(n - 1n, size), point);
+    for (const bad of [0n, n, n + 1n]) ask("refused", "ecdh", bits, big(bad, size), point);
+    for (const bad of [flip(point), point.subarray(1), Buffer.concat([point, Buffer.alloc(1)]), Buffer.alloc(1), Buffer.alloc(2 * size + 1), Buffer.concat([Buffer.from([4]), Buffer.alloc(2 * size)]), b.getPublicKey(null, "compressed")])
+      ask("refused", "ecdh", bits, key, bad);
+    ask("refused", "ecdh", bits, key.subarray(1), point);
+  },
+  keys(i) {
+    const wrap = (label, der) => `-----BEGIN ${label}-----\n${der.toString("base64").replace(/.{1,64}/g, "$&\n")}-----END ${label}-----\n`;
+    const kind = ["P-256", "P-384", "2048", "3072"][i % 4], rsa = i % 4 > 1;
+    const pair = rsa ? crypto.generateKeyPairSync("rsa", { modulusLength: Number(kind) }) : crypto.generateKeyPairSync("ec", { namedCurve: kind });
+    const jwk = pair.publicKey.export({ format: "jwk" });
+    const public_ = rsa ? Buffer.from(jwk.n, "base64url") : Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
+    const der = (type) => pair.privateKey.export({ format: "der", type });
+    const old = rsa ? ["pkcs1", "RSA PRIVATE KEY"] : ["sec1", "EC PRIVATE KEY"];
+    ask(public_, "key", Buffer.from(wrap("PRIVATE KEY", der("pkcs8"))));
+    ask(public_, "key", Buffer.from("some words\n" + wrap(old[1], der(old[0])) + "and more\n"));
+    const certain = pair.publicKey.export({ format: "pem", type: "spki" });
+    ask(public_, "key", Buffer.from(certain + wrap("PRIVATE KEY", der("pkcs8"))));
+    for (const bad of ["", "-----BEGIN PRIVATE KEY-----\n", certain, wrap("PRIVATE KEY", Buffer.alloc(0)), pair.privateKey.export({ format: "pem", type: "pkcs8", cipher: "aes-128-cbc", passphrase: "x" }), wrap(old[1], der("pkcs8")), wrap("PRIVATE KEY", der(old[0]))])
+      ask("bad", "key", Buffer.from(bad));
+    for (const [label, type] of [["PRIVATE KEY", "pkcs8"], [old[1], old[0]]]) for (let j = 0; j < 12; j++) {
+      const d = der(type), at = below(d.length);
+      ask("bad", "key", Buffer.from(wrap(label, d.subarray(0, at))));
+      // A number may still be one, but never of another length than its place has.
+      const x = Buffer.from(d);
+      x[below(40)] ^= 1 << below(8);
+      ask("!what?", "key", Buffer.from(wrap(label, x)));
+    }
+    for (const other of [["ec", { namedCurve: "P-521" }], ["ec", { namedCurve: "secp256k1" }], ["rsa", { modulusLength: 1024 }], ["ed25519", {}], ["x25519", {}]])
+      ask("bad", "key", Buffer.from(crypto.generateKeyPairSync(...other).privateKey.export({ format: "pem", type: "pkcs8" })));
+  },
 };
 const keys = [];
 const saltOf = (block, kind, bits) => {

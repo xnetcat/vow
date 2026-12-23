@@ -1,0 +1,71 @@
+//! `std/tls.vow`: the secrets of RFC 8448, what comes after a handshake, attacks on every message
+//! and on the bytes of connections, and talks with OpenSSL and Node in both directions.
+
+mod outside;
+
+use outside::*;
+use std::process::Command;
+
+fn peer(mode: &str) -> String {
+    let dir = Dir::new("tls");
+    let ran = program("crates/cli/tests/tls/peer.vow").run(Target::Native, &[mode], b"", &dir.0);
+    assert_eq!(ran.status, Some(0), "{mode}: {}", ran.text());
+    ran.text().to_string()
+}
+
+/// All lines begin with `ok`, and there are as many as there should be.
+fn all_well(text: &str, count: usize) {
+    let wrong: Vec<&str> = text.lines().filter(|l| !l.starts_with("ok ")).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(text.lines().count(), count);
+}
+
+#[test]
+fn secrets_of_rfc_8448() {
+    all_well(&peer("known"), 11);
+}
+
+#[test]
+fn after_the_handshake() {
+    all_well(&peer("late"), 1057);
+}
+
+/// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
+fn talk(parts: &str, seed: u64, step: usize, size: usize) {
+    let dir = Dir::new("talk");
+    let exe = program("crates/cli/tests/tls/peer.vow").build(Target::Native);
+    let mut cmd = Command::new("node");
+    cmd.arg(root().join("crates/cli/tests/tls/talk.mjs")).arg(exe).arg(&dir.0).args([seed.to_string(), step.to_string()]);
+    cmd.env("PARTS", parts).env("SIZE", size.to_string());
+    // The script has a time limit for all that it starts.
+    let ran = cmd.output().expect("node");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    assert!(ran.status.success(), "{parts}: {}{}", text(&ran.stdout), text(&ran.stderr));
+}
+
+#[test]
+fn servers_and_clients_of_others() {
+    talk("withServers,withClients,big", 1, 1, 8);
+}
+
+#[test]
+fn certificates_that_are_wrong() {
+    talk("refusals", 1, 1, 1);
+}
+
+#[test]
+fn changed_messages_and_bytes() {
+    talk("memory,attacks", 1, 29, 1);
+}
+
+#[test]
+fn time_limits_and_noise() {
+    talk("waits", 1, 1, 1);
+}
+
+#[test]
+#[ignore = "takes minutes"]
+fn every_byte_changed_and_much_data() {
+    talk("memory,attacks", 5, 1, 1);
+    talk("big", 5, 1, 100);
+}
