@@ -1724,13 +1724,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
+    // Those that ask the system for memory (`freq::asks`).
+    let mut asks = vec![false; func_labels.len()];
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         let frame = mopt::finish(&mut f, &module.effects, &traits);
         let here = origin + asm.code.len() as u64;
         pad(&mut asm, padding(here, 0) as usize);
         asm.bind(func_labels[i]);
-        function(&f, frame, &mut destroys, i, &func_labels, rt, &mut asm, origin).map_err(|e| in_func(program, i, e))?;
+        function(&f, frame, &mut asks, &mut destroys, i, &func_labels, rt, &mut asm, origin).map_err(|e| in_func(program, i, e))?;
         if asm.code.len() as u64 > MAX_PROGRAM_BYTES {
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
         }
@@ -1744,42 +1746,14 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
 /// The edge (0 or 1) that `t` rarely takes: where two values are equal, as in the tests for
 /// one character after another, or a number is negative. Equality with 0 or 1 says nothing,
 /// that is how flags and variants are tested.
-fn unlikely(t: &Term) -> Option<usize> {
+pub(crate) fn unlikely(t: &Term) -> Option<usize> {
     let Term::Br { cond: Cond { test: false, cc, b, .. }, .. } = t else { return None };
     match (cc, b) {
         (Cc::E | Cc::Ne, Op::I(0 | 1)) => None,
-        (Cc::E, _) | (Cc::L, Op::I(0)) => Some(0),
-        (Cc::Ne, _) | (Cc::Ge, Op::I(0)) => Some(1),
+        (Cc::E, _) | (Cc::L | Cc::Le, Op::I(0)) => Some(0),
+        (Cc::Ne, _) | (Cc::Ge | Cc::G, Op::I(0)) => Some(1),
         _ => None,
     }
-}
-
-/// How often a block runs relative to its function's entry, as far as loops and
-/// [`unlikely`] tell.
-fn frequencies(f: &Fun, cfg: &Cfg) -> Vec<u64> {
-    // How many unlikely branches lead to a block, at least.
-    let mut rare = vec![0u32; f.blocks.len()];
-    for &b in &cfg.rpo[1..] {
-        rare[b as usize] = match cfg.preds[b as usize] {
-            [p] => {
-                let t = &f.blocks[p as usize].term;
-                rare[p as usize] + u32::from(unlikely(t).is_some_and(|i| t.edges().nth(i).is_some_and(|e| e.to == b)))
-            }
-            ref preds => preds.iter().filter(|p| cfg.index[**p as usize] < cfg.index[b as usize]).map(|p| rare[*p as usize]).min().unwrap_or(0),
-        };
-    }
-    f.blocks
-        .iter()
-        .enumerate()
-        .map(|(b, block)| {
-            // Blocks that end the program run at most once.
-            if matches!(block.term, Term::Exit(_)) {
-                1
-            } else {
-                8u64.pow(cfg.depth[b].min(7) + 1) >> (2 * rare[b]).min(3)
-            }
-        })
-        .collect()
 }
 
 /// The order of the code: reverse postorder where, of two successors, the one that leaves
@@ -1820,6 +1794,7 @@ fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
 fn function(
     f: &Fun,
     frame: Option<B>,
+    asks: &mut [bool],
     destroys: &mut [u32],
     index: usize,
     func_labels: &[Label],
@@ -1829,7 +1804,8 @@ fn function(
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(f);
     let order = layout(f, &cfg);
-    let freq = frequencies(f, &cfg);
+    asks[index] = f.blocks.iter().any(|b| crate::freq::asks(b, asks));
+    let freq = crate::freq::frequencies(f, &cfg, asks);
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
