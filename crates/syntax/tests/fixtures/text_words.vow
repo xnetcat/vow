@@ -92,5 +92,14 @@ proc main() -> i64 {
   let good = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
   io.print_i64(text.utf8_end(good));
   Str.drop(good);
+  // Room asked for is room only: the string is empty, for every number.
+  let some = text.push_word(text.with_capacity(100), 25185);
+  io.print_i64(Str.len(some));
+  io.print_i64(text.utf8_at(some, 0));
+  Str.drop(some);
+  let least = text.push_byte(text.with_capacity(0 - 5), 110);
+  io.print_i64(Str.len(least));
+  io.print_i64(text.utf8_at(least, 0));
+  Str.drop(least);
   0
 }

@@ -67,6 +67,8 @@ enum How {
     Append,
     /// The string with only its first bytes, as many as the second argument says.
     Cut,
+    /// The empty string with room for as many bytes as the argument says.
+    WithCapacity,
     /// Appends the eight bytes of the number `args[1]` to the string `args[0]`, lowest first.
     PushWord,
     /// The number whose eight bytes, lowest first, are in the string `args[0]` from `args[1]` on.
@@ -151,6 +153,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
     Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
     Builtin { name: "text.cut", params: 4, runtime: 2, how: Cut },
+    Builtin { name: "text.with_capacity", params: 1, runtime: 1, how: WithCapacity },
     Builtin { name: "text.push_word", params: 2, runtime: 2, how: PushWord },
     Builtin { name: "text.word", params: 4, runtime: 2, how: Word },
     Builtin { name: "text.common", params: 10, runtime: 5, how: Common },
@@ -227,6 +230,10 @@ impl Lowerer<'_> {
                     return Ok(call(f, vec![v[0].clone(), data(&v[1], v[2].clone()), v[3].clone()]));
                 }
                 Cut => return Ok(cx.seq(store(v[0].clone(), v[1].clone()), v[0].clone())),
+                WithCapacity => {
+                    let some = if_(lt(v[0].clone(), int(0)), int(0), v[0].clone(), Ty::I64);
+                    return Ok(call(l.fns.str_with_cap(), vec![some]));
+                }
                 PushWord => {
                     return Ok(cx.bind(load(v[0].clone()), |cx, len| {
                         let need = add(len.clone(), int(8));
@@ -274,7 +281,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | PushWord | Word | Common => return Err(internal(span, b.name, "has no result type")),
+                Append | Cut | WithCapacity | PushWord | Word | Common => return Err(internal(span, b.name, "has no result type")),
             })
         })
     }

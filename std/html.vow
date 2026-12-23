@@ -166,11 +166,16 @@ fn html.is_live(w: i64) -> Bool {
 }
 
 fn html.tag_flags(w: i64, dash: Bool) -> i64 {
+  // `div`, `span`, `td`, `tr`, `a`, `p`, `li`: nothing special, and most of a page.
+  let usual = if w == 7760228 { true } else { if w == 1851879539 { true } else { if w == 25716 { true } else { if w == 29300 { true } else {
+    if w == 97 { true } else { if w == 112 { true } else { w == 26988 } } } } } };
+  if usual { 1 } else {
   let live = if html.is_live(w) { 4 } else { if dash { 4 } else { 0 } };
   let void = if html.is_void(w) { 24 } else { 0 };
   let line = if w == 7018141357218227572 { 32 } else { if w == 6648432 { 32 } else { if w == 29113321805539692 { 32 } else { 0 } } };
   let raw = if w == 435611595891 { 64 } else { 0 };
   1 + live + void + line + raw
+  }
 }
 
 // `script` and `plaintext`, which cannot be ended.
@@ -414,7 +419,9 @@ fn html.is_refused(ref name: Str, w: i64, ref value: Str) -> Bool {
 
 fn html.start(ghost M: Type, tag: Str, flags: i64) -> html.Node(M) {
   let n = Str.len(tag);
-  html.Node.unchecked(M, tag, vec.new(M), n, n, 0, 0 - 1, flags, 0)
+  let body = Str.concat(text.with_capacity(104), tag);
+  Str.drop(tag);
+  html.Node.unchecked(M, body, vec.new(M), n, n, 0, 0 - 1, flags, 0)
 }
 
 fn html.no_tag(ghost M: Type, tag: Str) -> html.Node(M) { html.refuse(M, html.start(M, "refused-tag", 1), tag) }
@@ -463,19 +470,39 @@ fn html.flag(ghost M: Type, e: html.Node(M), name: Str, on: Bool) -> html.Node(M
   }
 }
 
-// Adds the classes in `names`, which are separated by spaces, to those that `e` has.
-fn html.class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
+// The first attribute of an element without children, `class`, which most elements have: its name is written as one word.
+fn html.first_class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
+  match e {
+    unchecked(body, msgs, tag, head, own, last, flags, key) => {
+      let body = text.push_word(body, html.attr_word(1, 0, 5, Str.len(names)));
+      let end = Str.len(body) + 5;
+      let body = Str.concat(text.truncate(text.push_word(body, 495857003619), end), names);
+      Str.drop(names);
+      let head = Str.len(body);
+      html.Node.unchecked(M, body, msgs, tag, head, own, last, flags, key)
+    }
+  }
+}
+
+fn html.more_class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
   let class = "class";
   let old = html.find_attr(e.body, e.tag, e.head, class);
   match old {
     attr(at, w) =>
-      if w == 0 { html.set_attr(M, e, 1, 0, class, html.clean(names)) } else {
+      if w == 0 { html.set_attr(M, e, 1, 0, class, names) } else {
         let all = text.slice(e.body, at + 13, at + 13 + html.low(w));
         let all = Str.concat(text.push_byte(all, 32), names);
         Str.drop(names);
-        html.set_attr(M, e, 1, 0, class, html.clean(all))
+        html.set_attr(M, e, 1, 0, class, all)
       },
   }
+}
+
+// Adds the classes in `names`, which are separated by spaces, to those that `e` has.
+fn html.class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
+  let names = html.clean(names);
+  if e.head == e.tag { if e.head == Str.len(e.body) { html.first_class(M, e, names) } else { html.more_class(M, e, names) } }
+  else { html.more_class(M, e, names) }
 }
 
 // What tells `e` from the other children of its parent when they are put in another order, taken away

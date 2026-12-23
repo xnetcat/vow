@@ -28,6 +28,10 @@ builtin fn text.cut(
   s: Str, n: i64, ghost lo: Eq(Bool, 0 <= n, true), ghost hi: Eq(Bool, n <= Str.len(s), true),
 ) -> Str;
 
+// The empty string, in a block of its own with memory for `n` bytes (as little as there is when `n <= 0`). Safe: it is a
+// string like any other. No law says that it is `""`, since none is needed.
+builtin fn text.with_capacity(n: i64) -> Str;
+
 // ----- Trusted words -----
 //
 // For binary formats and for looking at eight bytes at once. No law says what they give, so no proof

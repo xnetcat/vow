@@ -921,7 +921,7 @@ impl FnTable {
 
     /// `rt.str_with_cap(cap) -> Str`: an empty string that can hold at least `cap` bytes,
     /// in a block of its own even when `cap` is 0.
-    fn str_with_cap(&mut self) -> FuncId {
+    pub(crate) fn str_with_cap(&mut self) -> FuncId {
         self.memo("rt.str_with_cap", |t, _| {
             let alloc = t.alloc();
             let mut fb = Fb::new(&[Ty::I64]);
