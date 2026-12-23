@@ -21,6 +21,9 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
+| `inventory.vow` | hash maps from strings to records (`std/map.vow`): counts proved not to be negative, a map whose values own strings changed and read in place, removal |
+| `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
+| `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |

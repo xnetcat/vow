@@ -1,0 +1,102 @@
+// An inventory: a hash map from names to records.
+//
+// - `Item` has a field `ghost some: ..` that proves that the count is never negative. A sale
+//   has to show that there is enough, and `if` gives it the proof.
+// - A record is an ordinary value here (numbers and a proof), so it may be copied: `map.get`
+//   returns one and `map.set` replaces one. `Shelf` owns a `Str`, so it may not: `map.change`
+//   passes the old one to a function that gives back the new one, and `map.look` lends it.
+// - `x.count` reads a field by its name; `item.some` is a fact that `auto` can use.
+// - A `ref` argument is a variable or a part of one, so the names are bound by `let`.
+
+import "std/map.vow";
+
+type Item { item(price: i64, count: i64, ghost some: Eq(Bool, 0 <= count, true)) }
+
+type Shelf : Own { shelf(labels: Str, items: i64) }
+
+proc line(ref what: Str, n: i64) -> Unit {
+  let s = std.push_i64(Str.push(Str.clone(what), 32, auto, auto), n);
+  let s = std.push_newline(s);
+  io.print_str(s);
+  Str.drop(s)
+}
+
+// Adds `n` pieces. A sum that is too large for an `i64` would be negative: then nothing is added.
+fn delivered(old: Item, n: i64) -> Item {
+  let count = old.count + n;
+  if 0 <= count with some { Item.item(old.price, count, some) } else { old }
+}
+
+// Takes `n` pieces out, if there are that many.
+proc sell(stock: map.Map(Item), ref name: Str, n: i64) -> map.Map(Item) {
+  let old = map.get(Item, stock, name, Item.item(0, 0, auto));
+  if 0 < n with positive {
+    if n <= old.count with enough {
+      line(name, n * old.price);
+      map.set(Item, stock, name, Item.item(old.price, old.count - n, auto))
+    } else {
+      line(name, -1);
+      stock
+    }
+  } else { stock }
+}
+
+fn put_on(old: option.Owned(Shelf), ref label: Str) -> Shelf {
+  match old {
+    none => Shelf.shelf(Str.clone(label), 1),
+    some(s) => match s {
+      shelf(labels, items) => Shelf.shelf(Str.concat(Str.push(labels, 43, auto, auto), label), items + 1),
+    },
+  }
+}
+
+fn free_shelf(s: Shelf) -> Unit { match s { shelf(labels, items) => Str.drop(labels) } }
+
+proc main() -> i64 {
+  let bolt = "bolt";
+  let nut = "nut";
+  let gear = "gear";
+  let stock = map.set(Item, map.new(Item), bolt, Item.item(5, 100, auto));
+  let stock = map.set(Item, stock, gear, Item.item(1200, 3, auto));
+  let stock = map.update(Item, stock, nut, Item.item(2, 0, auto), fn(i: Item) => delivered(i, 250));
+  let stock = map.update(Item, stock, bolt, Item.item(5, 0, auto), fn(i: Item) => delivered(i, 20));
+  let stock = sell(stock, bolt, 110);
+  let stock = sell(stock, gear, 4);
+  let stock = sell(stock, gear, 3);
+  map.each(Item, stock, proc(ref name: Str, item: Item) => line(name, item.count));
+  let worth = "worth";
+  line(worth, map.fold(Item, i64, stock, 0, fn(sum: i64, ref name: Str, i: Item) => sum + (i.price * i.count)));
+
+  // Which names are on which shelf.
+  let shelves = map.new(Shelf);
+  let small = "small";
+  let large = "large";
+  let shelves = map.change(Shelf, shelves, small, fn(s: option.Owned(Shelf)) => { let label = "bolt"; let r = put_on(s, label); let u = Str.drop(label); r });
+  let shelves = map.change(Shelf, shelves, large, fn(s: option.Owned(Shelf)) => { let label = "gear"; let r = put_on(s, label); let u = Str.drop(label); r });
+  let shelves = map.change(Shelf, shelves, small, fn(s: option.Owned(Shelf)) => { let label = "nut"; let r = put_on(s, label); let u = Str.drop(label); r });
+  line(small, map.look(Shelf, i64, shelves, small, 0, fn(ref s: Shelf) => s.items));
+  match map.find(Shelf, shelves, small) {
+    absent => Unit.unit,
+    // The labels where they are, in the map: nothing is copied.
+    at(i, lo, khi, vhi, same) => line(vec.at(Shelf, shelves.values, i, lo, vhi).labels, 0),
+  };
+
+  // Gears are sold out.
+  let left = match map.remove(Item, stock, gear) {
+    missing(m) => { let u = map.free(Item, m, fn(i: Item) => Unit.unit); -1 },
+    removed(m, name, item) => {
+      let n = map.len(Item, m);
+      let u = Str.drop(name);
+      let v = map.free(Item, m, fn(i: Item) => Unit.unit);
+      n
+    },
+  };
+  map.free(Shelf, shelves, free_shelf);
+  Str.drop(bolt);
+  Str.drop(nut);
+  Str.drop(gear);
+  Str.drop(worth);
+  Str.drop(small);
+  Str.drop(large);
+  left
+}
