@@ -241,6 +241,8 @@ const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;
 const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
+const CC_GE: u8 = 0xD;
+const CC_LE: u8 = 0xE;
 
 /// One searches, one less sleeps; and the other way round.
 const TO_SEARCH: i64 = (1 << 32) - 1;
@@ -594,8 +596,17 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
 
         asm.bind(t.label(Routine::Wake));
         word_pointer(asm, x);
+        // The kernel takes 32 bits with a sign, and wakes one thread for a negative number.
+        let (few, none) = (asm.label(), asm.label());
+        mov_r_imm(asm, RDX, i64::from(i32::MAX), false);
+        reg(asm, CMP, RSI, RDX);
+        asm.jcc(CC_GE, few);
         reg(asm, MOV, RDX, RSI);
+        asm.bind(few);
+        alu_imm(asm, 7, Rm::R(RSI), 0);
+        asm.jcc(CC_LE, none);
         futex(asm, FUTEX_WAKE);
+        asm.bind(none);
         ret(asm);
     }
     asm.bind(t.label(Routine::SetOwn));

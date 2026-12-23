@@ -31,7 +31,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
-| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1 |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time |
 | `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |

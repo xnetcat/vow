@@ -787,7 +787,8 @@ impl FnTable {
     }
 
     /// `rt.settle() -> Unit`: takes the blocks in the records of all threads off the counters
-    /// of live blocks. `main` calls it last.
+    /// of live blocks. `main` calls it last. It keeps the lock: a thread that ends later would
+    /// take its blocks off again.
     pub(crate) fn settle(&mut self) -> FuncId {
         self.memo("rt.settle", |t, _| {
             let uncount = t.uncount_record();
@@ -812,7 +813,7 @@ impl FnTable {
                 fb.finish("rt.settle_areas", Ty::Unit, body)
             });
             let mut fb = Fb::new(&[]);
-            let body = fb.seqs(vec![lock(), call(areas, vec![load(int(AREAS))])], unlock());
+            let body = fb.seq(lock(), call(areas, vec![load(int(AREAS))]));
             fb.finish("rt.settle", Ty::Unit, body)
         })
     }

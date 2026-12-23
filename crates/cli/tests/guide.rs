@@ -97,7 +97,7 @@ fn every_sample_in_the_types_document_checks() {
 fn every_sample_on_threads_checks() {
     let doc = std::fs::read_to_string(root().join("docs/v2/threads.md")).expect("doc");
     let (good, bad) = check_samples("threads-doc", &doc);
-    assert!(good >= 1 && bad >= 3, "{good} samples, {bad} failing samples");
+    assert!(good >= 4 && bad >= 3, "{good} samples, {bad} failing samples");
 }
 
 #[test]

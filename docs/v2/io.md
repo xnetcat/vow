@@ -239,7 +239,9 @@ proc main() -> i64 {
   options there are not used. It asks up to 3 servers twice, 2 seconds each. IPv4 addresses come
   first. `net.dial(name, port, wait)` connects to the first address that answers.
 
-A program serves one connection at a time until there are threads.
+A thread serves one connection at a time. `http.serve` uses several threads (threads.md,
+section 4), and `net.share_listener` gives each its own handle of the same listener, for a server
+of your own.
 
 ## HTTP
 
@@ -348,7 +350,7 @@ A program that does not use an operation has none of this in it.
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 35 and the type
+The declarations with `builtin` in the modules are believed, not proved. There are 36 and the type
 `io.Handle`. Each does one operation of the system, or one step on a string, and the comment on each says why it is safe. In general:
 
 - An address given to the system is the start of a `Bytes` or `Str` the program owns or borrows,

@@ -1,0 +1,664 @@
+//! Programs that run on threads: `par let`, `spawn`, `std/chan.vow` and `std/par.vow` as
+//! native executables, many times, on one processor and on several, with pauses of random
+//! length, more branches than processors, faults and signals. The rules are in `threads.rs`,
+//! the order in which threads meet is explored in `crates/lower/tests/chan.rs`.
+
+mod common;
+use common::*;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// A program built by both emitters.
+struct Built {
+    name: String,
+    dir: TempDir,
+}
+
+const MODES: [&str; 2] = ["fast", "plain"];
+
+fn built(name: &str, src: &str) -> Built {
+    let dir = TempDir::new(name);
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    for (mode, flag) in MODES.iter().zip([&[][..], &["--no-opt"]]) {
+        let exe = dir.path(mode);
+        let out = vow(&[&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)], flag].concat());
+        assert_eq!(out.status, Some(0), "{name}: {}{}", out.stdout, out.stderr);
+    }
+    Built { name: name.into(), dir }
+}
+
+impl Built {
+    /// The command that runs the program on the processors `cpus`.
+    fn on(&self, mode: &str, cpus: &str) -> Command {
+        let mut c = Command::new("taskset");
+        c.args(["-c", cpus, s(&self.dir.path(mode))]);
+        c
+    }
+
+    /// Runs both executables `times` times on one processor and on four, and compares.
+    fn prints(&self, times: usize, status: i32, stdout: &str) {
+        for mode in MODES {
+            for cpus in ["0", "0-3"] {
+                for i in 0..times {
+                    let out = run_cmd(&mut self.on(mode, cpus), LIMIT);
+                    let what = format!("{} ({mode}, processors {cpus}, run {i})", self.name);
+                    assert!(!out.timed_out, "{what} hangs");
+                    assert_eq!((out.status, &*out.stdout), (Some(status), stdout), "{what}: {}", out.stderr);
+                }
+            }
+        }
+    }
+}
+
+/// `pause(seed)` takes a time between nothing and some tens of microseconds, or now and then
+/// gives the processor away. `mix` makes the next seed.
+const PAUSE: &str = "
+import \"std/time.vow\";
+import \"std/text.vow\";
+fn mix(x: i64) -> i64 {
+  let x = i64.xor(x, i64.shl(x, 13));
+  let x = i64.xor(x, i64.shr_u(x, 7));
+  i64.xor(x, i64.shl(x, 17))
+}
+proc pause(seed: i64) -> i64 {
+  let r = i64.and(mix((seed * 7919) + 12345), 65535);
+  if r < 200 {
+    match time.sleep(r * 100) { ok => 0, error(code) => 0 }
+  } else {
+    loop (i: i64 = i64.and(r, 4095), x: i64 = seed) -> i64 {
+      if 0 < i { continue(i - 1, mix(x)) } else { break(if x == 0 { 1 } else { 0 }) }
+    }
+  }
+}
+";
+
+// ----- par let -----
+
+/// About 15 million forks, each with nothing to do.
+#[test]
+fn ten_million_forks() {
+    let src = "
+proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } }
+proc main() -> i64 { io.print_i64(fib(35)); 0 }";
+    built("forks", src).prints(3, 0, "9227465\n");
+}
+
+/// Branches that take random times and allocate, in a tree of random shape. Every node checks
+/// what its branches gave it.
+#[test]
+fn a_tree_with_random_pauses() {
+    let src = format!(
+        "{PAUSE}
+proc grow(depth: i64, seed: i64) -> Str {{
+  let slow = pause(seed);
+  if depth < 1 {{ Str.from_i64(i64.and(seed, 1023) + slow) }} else {{
+    let a = mix(seed);
+    let b = mix(a);
+    let c = mix(b);
+    par let x = grow(depth - 1 - i64.and(a, 1), a), y = grow(depth - 1, b), z = grow(depth - 2, c);
+    let s = Str.concat(Str.concat(x, y), z);
+    Str.drop(y);
+    Str.drop(z);
+    s
+  }}
+}}
+proc sum(ref s: Str) -> i64 {{
+  loop (i: i64 = 0, h: i64 = 7) -> i64 {{
+    if i < Str.len(s) with more {{ continue(i + 1, (h * 31) + text.byte_at(s, i)) }} else {{ break(h) }}
+  }}
+}}
+proc rounds(n: i64, h: i64) -> i64 {{
+  if n < 1 {{ h }} else {{
+    let s = grow(8, n);
+    let k = sum(s);
+    Str.drop(s);
+    rounds(n - 1, i64.xor(h, k + n))
+  }}
+}}
+proc main() -> i64 {{ io.print_i64(rounds(5, 0)); 0 }}"
+    );
+    let b = built("random-tree", &src);
+    let alone = run_cmd(&mut b.on("plain", "0"), LIMIT);
+    assert_eq!(alone.status, Some(0), "{}", alone.stderr);
+    b.prints(8, 0, &alone.stdout);
+}
+
+/// One statement with 200 branches, each of which has one with 5.
+#[test]
+fn more_branches_than_processors() {
+    let list = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>();
+    let src = format!(
+        "
+proc spin(n: i64) -> i64 {{ loop (i: i64 = 0, h: i64 = n) -> i64 {{ if i < 200 {{ continue(i + 1, i64.and((h * 31) + i, 65535)) }} else {{ break(h) }} }} }}
+proc five(n: i64) -> i64 {{ par let {}; {} }}
+proc all(n: i64) -> i64 {{ par let {}; {} }}
+proc main() -> i64 {{
+  io.print_i64(loop (i: i64 = 0, h: i64 = 0) -> i64 {{ if i < 100 {{ continue(i + 1, h + all(i)) }} else {{ break(h) }} }});
+  0
+}}",
+        list(5, &|i| format!("a{i} = spin(n + {i})")).join(", "),
+        list(5, &|i| format!("(a{i} * {})", i + 1)).join(" + "),
+        list(200, &|i| format!("a{i} = five(n + {i})")).join(", "),
+        list(200, &|i| format!("(a{i} * {})", i + 1)).join(" + "),
+    );
+    let spin = |n: i64| (0..200).fold(n, |h, i| (h * 31 + i) & 65535);
+    let five = |n: i64| (0..5).map(|i| spin(n + i) * (i + 1)).sum::<i64>();
+    let all = |n: i64| (0..200).map(|i| five(n + i) * (i + 1)).sum::<i64>();
+    built("branches", &src).prints(5, 0, &format!("{}\n", (0..100).map(all).sum::<i64>()));
+}
+
+/// More than 1024 branches wait at once: a statement that finds no room makes its calls in order.
+#[test]
+fn more_waiting_branches_than_there_is_room_for() {
+    let src = "
+proc leaf(n: i64) -> i64 { if n < 0 { leaf(n + 1) } else { 1 } }
+proc chain(n: i64) -> i64 { if n < 1 { 0 } else { par let a = chain(n - 1), b = leaf(n); a + b } }
+proc main() -> i64 { io.print_i64(chain(20000)); io.print_i64(chain(20000)); 0 }";
+    built("chain", src).prints(5, 0, "20000\n20000\n");
+}
+
+/// `par` in a function that `par` calls, which was given as an argument.
+#[test]
+fn par_in_par_in_a_callback() {
+    let src = "
+import \"std/par.vow\";
+fn plus(a: i64, b: i64) -> i64 { a + b }
+fn square(n: i64) -> i64 { n * n }
+proc inner(ref v: vec.Vec(i64), i: i64) -> i64 {
+  par let a = par.fold_vec(i64, i64, v, 3, 0, fn(j: i64, ref x: i64) => x * i, fn(a: i64, b: i64) => a + b),
+    b = par.fold(vec.Vec(i64), i64, v, 0, i, 2, 0, fn(ref v: vec.Vec(i64), j: i64) => j, fn(a: i64, b: i64) => a + b);
+  a + b
+}
+proc twice(ref v: vec.Vec(i64), f: proc(ref v: vec.Vec(i64), i: i64) -> i64) -> i64 {
+  par let a = par.fold(vec.Vec(i64), i64, v, 0, 50, 4, 0, f, plus), b = par.fold(vec.Vec(i64), i64, v, 50, 100, 7, 0, f, plus);
+  a + b
+}
+proc main() -> i64 {
+  let v = loop (i: i64 = 0, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if i < 30 { continue(i + 1, vec.push(i64, v, square(i))) } else { break(v) }
+  };
+  let n = loop (k: i64 = 0, n: i64 = 0) -> i64 { if k < 200 { let m = twice(v, inner); continue(k + 1, n + m) } else { break(n) } };
+  io.print_i64(n);
+  vec.drop(i64, v);
+  0
+}";
+    let squares: i64 = (0..30).map(|i| i * i).sum();
+    let want: i64 = (0..100).map(|i| squares * i + (0..i).sum::<i64>()).sum();
+    built("callback", src).prints(5, 0, &format!("{}\n", want * 200));
+}
+
+// ----- Output -----
+
+/// What one print writes stays in one piece, whether it is short, fills what is held back, or
+/// is longer than that. Each branch's prints keep their order.
+#[test]
+fn prints_stay_whole() {
+    let src = "
+import \"std/text.vow\";
+proc line(n: i64, k: i64) -> Str {
+  let s = std.push_i64(\"\", n);
+  let s = loop (i: i64 = 0, s: Str = s) -> Str { if i < k { continue(i + 1, text.push_byte(s, 65 + n)) } else { break(s) } };
+  std.push_newline(s)
+}
+proc lines(n: i64, i: i64) -> Unit {
+  if i < 400 {
+    let s = line(n, i64.rem(i * 37, 150, auto));
+    io.print_str(s);
+    Str.drop(s);
+    lines(n, i + 1)
+  } else { Unit.unit }
+}
+proc long(n: i64, i: i64) -> Unit {
+  if i < 6 { let s = line(n, 90000 + i); io.print_str(s); Str.drop(s); long(n, i + 1) } else { Unit.unit }
+}
+proc main() -> i64 {
+  par let a = lines(1, 0), b = lines(2, 0), c = long(3, 0), d = lines(4, 0), e = long(5, 0);
+  7
+}";
+    let mut want: Vec<Vec<String>> = vec![vec![]; 6];
+    for n in 1..6usize {
+        let ks: Vec<usize> = if n == 3 || n == 5 { (0..6).map(|i| 90000 + i).collect() } else { (0..400).map(|i| i * 37 % 150).collect() };
+        want[n] = ks.iter().map(|k| format!("{n}{}", ((b'A' + n as u8) as char).to_string().repeat(*k))).collect();
+    }
+    let b = built("whole-prints", src);
+    let mut mixed = 0;
+    for mode in MODES {
+        for i in 0..10 {
+            let out = run_cmd(&mut b.on(mode, "0-3"), LIMIT);
+            assert_eq!(out.status, Some(7), "{mode} run {i}: {}", out.stderr);
+            let mut got: Vec<Vec<String>> = vec![vec![]; 6];
+            let lines: Vec<&str> = out.stdout.split_terminator('\n').collect();
+            for l in &lines {
+                got[(l.as_bytes()[0] - b'0') as usize].push(l.to_string());
+            }
+            assert!(got == want, "{mode} run {i}: a print was torn, lost or out of order");
+            mixed += lines.windows(2).any(|w| w[0].as_bytes()[0] > w[1].as_bytes()[0]) as usize;
+        }
+    }
+    assert!(mixed > 0, "the branches never ran at the same time, so this shows nothing");
+}
+
+// ----- The end of a program -----
+
+/// A stack overflow in a branch, wherever it runs, ends the program as anywhere else: what
+/// was printed comes out once, then the message and the status.
+#[test]
+fn a_stack_overflow_in_a_branch() {
+    let src = "
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let r = deep(n + 1); if n < r { r + 1 } else { r * 2 } } }
+proc busy(n: i64, acc: i64) -> i64 { if n < 1 { acc } else { busy(n - 1, i64.and((acc * 3) + n, 65535)) } }
+proc main() -> i64 {
+  io.print_i64(7);
+  par let a = busy(30000000, 0), b = deep(1), c = busy(30000000, 1);
+  io.print_i64(a + b + c);
+  0
+}";
+    ends("par-deep", src, 139, "stack overflow: ");
+    // In a thread of its own, while `main` waits for it.
+    let src = "
+import \"std/chan.vow\";
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let r = deep(n + 1); if n < r { r + 1 } else { r * 2 } } }
+proc run(s: chan.Sender(i64)) -> Unit { let sent = chan.put(i64, s, deep(1)); chan.close(i64, s) }
+proc main() -> i64 {
+  io.print_i64(7);
+  match chan.new(i64, 1, auto) { ends(s, r) => {
+    spawn run(s);
+    match chan.recv(i64, r) { closed => io.print_i64(1), got(x) => io.print_i64(x) };
+    chan.drop(i64, r);
+    0
+  } }
+}";
+    ends("spawn-deep", src, 139, "stack overflow: ");
+}
+
+/// Runs both executables until they end with `status`, as a shell gives it, after printing 7 and
+/// saying `message` once. (Executables of the plain emitter end without one when memory runs out,
+/// with or without threads.)
+fn ends(name: &str, src: &str, status: i32, message: &str) {
+    let b = built(name, src);
+    for mode in MODES {
+        for cpus in ["0", "0-3"] {
+            for i in 0..4 {
+                let out = run_cmd(Command::new("sh").arg("-c").arg(format!(
+                    "ulimit -v 2000000; taskset -c {cpus} '{}'; exit $?",
+                    b.dir.path(mode).display()
+                )), LIMIT);
+                let what = format!("{name} ({mode}, processors {cpus}, run {i})");
+                assert!(!out.timed_out, "{what} hangs");
+                assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
+                let said = (mode == "fast" || status == 139) as usize;
+                assert_eq!(out.stderr.matches(message).count(), said, "{what}: {}", out.stderr);
+            }
+        }
+    }
+}
+
+/// Memory runs out in several branches at once.
+#[test]
+fn out_of_memory_in_a_branch() {
+    let src = "
+proc twice(ref s: Str) -> Str { Str.concat(Str.concat(\"\", s), s) }
+proc eat(s: Str, n: i64) -> Str { if n < 1 { s } else { let t = twice(s); Str.drop(s); eat(t, n - 1) } }
+proc main() -> i64 {
+  io.print_i64(7);
+  par let a = eat(\"0123456789\", 40), b = eat(\"0123456789\", 40), c = eat(\"0123456789\", 40);
+  io.print_i64(Str.len(a) + Str.len(b) + Str.len(c));
+  Str.drop(a); Str.drop(b); Str.drop(c);
+  0
+}";
+    ends("par-memory", src, 134, "out of memory");
+}
+
+/// The program ends when `main` returns, whatever its threads do: compute, print, wait or allocate.
+#[test]
+fn the_end_of_main_ends_the_program() {
+    let src = "
+import \"std/chan.vow\";
+import \"std/time.vow\";
+proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i * 3, 1)) } } }
+proc talk(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { std.print_line(\"abcdefghijklmnopqrstuvwxyz\"); continue(i) } } }
+proc churn(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { let s = Str.from_i64(i); Str.drop(s); continue(i64.or(i * 3, 1)) } } }
+proc wait(r: chan.Receiver(i64)) -> Unit { match chan.recv(i64, r) { closed => Unit.unit, got(x) => io.print_i64(x) }; chan.drop(i64, r) }
+proc main() -> i64 {
+  match chan.new(i64, 1, auto) { ends(s, r) => {
+    spawn spin(1); spawn talk(1); spawn churn(1); spawn wait(r); spawn talk(2);
+    match time.sleep(3000000) { ok => Unit.unit, error(code) => io.print_i64(code) };
+    chan.close(i64, s);
+    std.print_line(\"last\");
+    5
+  } }
+}";
+    let b = built("end", src);
+    for mode in MODES {
+        for cpus in ["0", "0-3"] {
+            for i in 0..8 {
+                let out = run_cmd(&mut b.on(mode, cpus), LIMIT);
+                let what = format!("{mode}, processors {cpus}, run {i}");
+                assert!(!out.timed_out, "{what} hangs");
+                assert_eq!(out.status, Some(5), "{what}: {}", out.stderr);
+                assert_eq!(out.stderr, "", "{what}");
+                assert!(out.stdout.ends_with('\n'), "{what}: the output is cut");
+                let last = out.stdout.lines().filter(|l| *l == "last").count();
+                assert_eq!(last, 1, "{what}");
+                assert!(out.stdout.lines().all(|l| l == "last" || l == "abcdefghijklmnopqrstuvwxyz"), "{what}: a torn line");
+            }
+        }
+    }
+}
+
+/// Threads that wait are stopped, continued and interrupted, and wait on.
+#[test]
+fn signals_do_not_disturb() {
+    let src = "
+import \"std/chan.vow\";
+proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } }
+proc give(s: chan.Sender(i64), n: i64) -> Unit {
+  loop (i: i64 = 0) -> Unit { if i < n { let sent = chan.put(i64, s, fib(8)); continue(i + 1) } else { break(Unit.unit) } };
+  chan.close(i64, s)
+}
+proc main() -> i64 {
+  match chan.new(i64, 2, auto) { ends(s, r) => {
+    let t = chan.clone_sender(i64, s);
+    spawn give(s, 100000);
+    spawn give(t, 100000);
+    let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, r) { closed => break(n), got(x) => continue(n + x) } };
+    chan.drop(i64, r);
+    io.print_i64(n + fib(30));
+    0
+  } }
+}";
+    let b = built("signals", src);
+    let signal = |pid: u32, name: &str| {
+        let _ = Command::new("kill").args([&format!("-{name}"), &pid.to_string()]).stderr(Stdio::null()).status();
+    };
+    for mode in MODES {
+        let mut child = b.on(mode, "0-3").stdout(Stdio::piped()).spawn().expect("spawn");
+        let start = Instant::now();
+        // `STOP` interrupts every system call that waits; `CONT` lets it go on.
+        while child.try_wait().expect("wait").is_none() {
+            assert!(start.elapsed() < LIMIT, "{mode} hangs");
+            signal(child.id(), "STOP");
+            signal(child.id(), "CONT");
+            signal(child.id(), "WINCH");
+        }
+        let out = child.wait_with_output().expect("output");
+        assert_eq!((out.status.code(), &*String::from_utf8_lossy(&out.stdout)), (Some(0), "5032040\n"), "{mode}");
+        // One that ends a program ends all of its threads.
+        let mut child = b.on(mode, "0-3").stdout(Stdio::piped()).spawn().expect("spawn");
+        std::thread::sleep(Duration::from_millis(20));
+        signal(child.id(), "TERM");
+        let start = Instant::now();
+        while child.try_wait().expect("wait").is_none() {
+            assert!(start.elapsed() < LIMIT, "{mode} does not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+// ----- Channels -----
+
+/// Several senders and receivers with random pauses, room from 1 to 64. Every value arrives
+/// once: the sums of what was sent and received are equal.
+#[test]
+fn every_value_arrives_once() {
+    let src = format!(
+        "import \"std/chan.vow\";{PAUSE}
+proc give(s: chan.Sender(Str), n: i64, seed: i64) -> Unit {{
+  loop (i: i64 = 0) -> Unit {{
+    if i < n {{
+      let slow = pause(seed + i);
+      match chan.send(Str, s, Str.from_i64(1000 + i)) {{ sent => Unit.unit, refused(v) => {{ std.print_line(\"refused\"); Str.drop(v) }} }};
+      continue(i + 1)
+    }} else {{ break(Unit.unit) }}
+  }};
+  chan.close(Str, s)
+}}
+proc value(ref s: Str) -> i64 {{
+  loop (i: i64 = 0, n: i64 = 0) -> i64 {{
+    if i < Str.len(s) with more {{ continue(i + 1, (n * 10) + (text.byte_at(s, i) - 48)) }} else {{ break(n) }}
+  }}
+}}
+proc free(s: Str) -> Unit {{ Str.drop(s) }}
+proc take(r: chan.Receiver(Str), out: chan.Sender(i64), seed: i64) -> Unit {{
+  let n = loop (n: i64 = 0) -> i64 {{
+    match chan.recv(Str, r) {{
+      closed => break(n),
+      got(s) => {{ let slow = pause(seed + n); let k = value(s); Str.drop(s); continue(n + k) }},
+    }}
+  }};
+  chan.finish(Str, r, free);
+  let sent = chan.put(i64, out, n);
+  chan.close(i64, out)
+}}
+proc round(room: i64, ghost some: Eq(Bool, 0 < room, true), seed: i64) -> i64 {{
+  match chan.new(Str, room, auto) {{ ends(s, r) => match chan.new(i64, 1, auto) {{ ends(out, sums) => {{
+    spawn give(chan.clone_sender(Str, s), 300, seed);
+    spawn give(chan.clone_sender(Str, s), 300, seed * 3);
+    spawn give(s, 300, seed * 5);
+    spawn take(chan.clone_receiver(Str, r), chan.clone_sender(i64, out), seed * 7);
+    spawn take(r, out, seed * 11);
+    let n = loop (n: i64 = 0) -> i64 {{ match chan.recv(i64, sums) {{ closed => break(n), got(x) => continue(n + x) }} }};
+    chan.drop(i64, sums);
+    n
+  }} }} }}
+}}
+proc main() -> i64 {{
+  io.print_i64(round(1, auto, 1));
+  io.print_i64(round(2, auto, 2));
+  io.print_i64(round(7, auto, 3));
+  io.print_i64(round(64, auto, 4));
+  0
+}}"
+    );
+    let one = 3 * (0..300).map(|i| 1000 + i).sum::<i64>();
+    built("channels", &src).prints(5, 0, &format!("{one}\n").repeat(4));
+}
+
+/// When the receivers are gone, `send` gives the value back, also to senders that wait; what
+/// was not received can be freed.
+#[test]
+fn senders_learn_that_nobody_is_left() {
+    let src = "
+import \"std/chan.vow\";
+proc give(s: chan.Sender(Str), told: chan.Sender(i64)) -> Unit {
+  let n = loop (n: i64 = 0) -> i64 {
+    match chan.send(Str, s, Str.from_i64(n)) { sent => continue(n + 1), refused(v) => { Str.drop(v); break(n) } }
+  };
+  chan.close(Str, s);
+  let sent = chan.put(i64, told, n);
+  chan.close(i64, told)
+}
+proc take(ref r: chan.Receiver(Str), n: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    if i < n { match chan.recv(Str, r) { closed => break(0 - 1), got(s) => { Str.drop(s); continue(i + 1) } } } else { break(i) }
+  }
+}
+proc rest(r: chan.Receiver(Str), n: i64) -> i64 {
+  match chan.stop(Str, r) { stopped => n, left(s, r) => { Str.drop(s); rest(r, n + 1) } }
+}
+proc main() -> i64 {
+  match chan.new(Str, 3, auto) { ends(s, r) => match chan.new(i64, 4, auto) { ends(told, sums) => {
+    let also = chan.clone_receiver(Str, r);
+    spawn give(chan.clone_sender(Str, s), chan.clone_sender(i64, told));
+    spawn give(s, told);
+    let a = take(r, 1000);
+    // The other receiver is still there, so nothing is refused.
+    let none = rest(r, 0);
+    let b = take(also, 1000);
+    let left = rest(also, 0);
+    let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, sums) { closed => break(n), got(x) => continue(n + x) } };
+    chan.drop(i64, sums);
+    io.print_i64(n - left - none);
+    0
+  } } }
+}";
+    built("refused", src).prints(15, 0, "2000\n");
+}
+
+/// A program that uses a channel and starts no thread.
+#[test]
+fn a_channel_on_one_thread() {
+    let src = "
+import \"std/chan.vow\";
+proc main() -> i64 {
+  match chan.new(i64, 2, auto) { ends(s, r) => {
+    io.print_i64(if chan.put(i64, s, 5) { 1 } else { 0 });
+    io.print_i64(if chan.put(i64, s, 6) { 1 } else { 0 });
+    match chan.recv(i64, r) { closed => io.print_i64(0), got(x) => io.print_i64(x) };
+    let t = chan.clone_sender(i64, s);
+    chan.close(i64, s);
+    io.print_i64(if chan.put(i64, t, 7) { 1 } else { 0 });
+    chan.close(i64, t);
+    match chan.recv(i64, r) { closed => io.print_i64(0), got(x) => io.print_i64(x) };
+    match chan.recv(i64, r) { closed => io.print_i64(0), got(x) => io.print_i64(x) };
+    match chan.recv(i64, r) { closed => io.print_i64(0), got(x) => io.print_i64(x) };
+    chan.drop(i64, r);
+    0
+  } }
+}";
+    built("one-thread", src).prints(1, 0, "1\n1\n5\n1\n6\n7\n0\n");
+}
+
+/// Threads that end, one after the other and many at a time: their stacks and free lists are used again.
+#[test]
+fn many_short_threads() {
+    let src = "
+import \"std/chan.vow\";
+proc one(s: chan.Sender(Str), n: i64) -> Unit {
+  match chan.send(Str, s, Str.from_i64(n)) { sent => Unit.unit, refused(v) => Str.drop(v) };
+  chan.close(Str, s)
+}
+proc start(ref s: chan.Sender(Str), n: i64) -> Unit { if n < 1 { Unit.unit } else { spawn one(chan.clone_sender(Str, s), n); start(s, n - 1) } }
+proc round(k: i64, total: i64) -> i64 {
+  if k < 1 { total } else {
+    match chan.new(Str, 4, auto) { ends(s, r) => {
+      start(s, 20);
+      chan.close(Str, s);
+      let n = loop (n: i64 = 0) -> i64 { match chan.recv(Str, r) { closed => break(n), got(x) => { let l = Str.len(x); Str.drop(x); continue(n + l) } } };
+      match chan.stop(Str, r) { stopped => Unit.unit, left(x, r) => { Str.drop(x); chan.finish(Str, r, proc(x: Str) => Str.drop(x)) } };
+      round(k - 1, total + n)
+    } }
+  }
+}
+proc main() -> i64 { io.print_i64(round(300, 0)); 0 }";
+    let b = built("short-threads", src);
+    b.prints(3, 0, &format!("{}\n", 300 * (9 + 22)));
+}
+
+// ----- std/par.vow -----
+
+/// Every function of the module against what it says, for empty, short and long ranges and all
+/// kinds of grain sizes, with elements that must be freed.
+#[test]
+fn the_functions_of_par() {
+    let src = "
+import \"std/par.vow\";
+import \"std/text.vow\";
+fn plus(a: i64, b: i64) -> i64 { a + b }
+fn text(i: i64, x: i64) -> Str { Str.from_i64(x + i) }
+proc make(n: i64, seed: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, x: i64 = seed, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, i64.and((x * 1103515245) + 12345, 1023), vec.push(i64, v, x)) } else { break(v) }
+  }
+}
+proc show(ref v: vec.Vec(i64)) -> i64 { par.fold_vec(i64, i64, v, 10, 0, fn(i: i64, ref x: i64) => x * (i + 1), plus) }
+proc join(a: Str, b: Str) -> Str { let s = Str.concat(a, b); Str.drop(b); s }
+proc digits(u: i64, lo: i64, hi: i64) -> Str {
+  loop (i: i64 = lo, s: Str = \"\") -> Str { if i < hi { continue(i + 1, std.push_i64(s, i)) } else { break(s) } }
+}
+proc case(n: i64, grain: i64) -> Unit {
+  let u = 3;
+  io.print_i64(par.fold(i64, i64, u, 0 - n, n, grain, 0, fn(ref u: i64, i: i64) => (i * i) + u, plus));
+  // Not commutative: the pieces are put together in order.
+  let s = par.blocks(i64, Str, u, 0, n, grain, digits, join);
+  let h = loop (i: i64 = 0, h: i64 = 0) -> i64 {
+    if i < Str.len(s) { continue(i + 1, i64.and((h * 31) + text.byte_at(s, i), 16777215)) } else { break(h) }
+  };
+  io.print_i64(h);
+  Str.drop(s);
+  let v = make(n, 77);
+  match par.map(i64, Str, v, grain, text) { sized(w, len) => {
+    io.print_i64(vec.len(Str, w));
+    io.print_i64(par.fold_vec(Str, i64, w, grain, 0, fn(i: i64, ref s: Str) => Str.len(s) * i, plus));
+    vec.free_all(Str, w, fn(s: Str) => Str.drop(s))
+  } };
+  match par.sort(i64, v, grain, fn(x: i64, y: i64) => x <= y) { sized(w, len) => { io.print_i64(show(w)); vec.drop(i64, w) } }
+}
+proc table(n: i64, grain: i64) -> Unit {
+  if 0 <= n with some {
+    match par.tabulate(i64, n, grain, fn(i: i64, ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < n, true)) => (i * 3) + 1, some) {
+      sized(w, len) => { io.print_i64(vec.len(i64, w)); io.print_i64(show(w)); vec.drop(i64, w) }
+    }
+  } else { Unit.unit }
+}
+proc main() -> i64 {
+  SIZES
+  let u = 5;
+  par.each(i64, u, 0, 1, 10, proc(ref u: i64, i: i64) => io.print_i64(u + i));
+  // An empty range that is written the wrong way round.
+  io.print_i64(par.fold(i64, i64, u, 10, 0 - 10, 1, 0, fn(ref u: i64, i: i64) => 1, plus));
+  0
+}";
+    let mut calls = String::new();
+    let mut want = String::new();
+    for n in [0i64, 1, 2, 3, 7, 64, 1000, 5000] {
+        for grain in [-4i64, 0, 1, 2, 3, 63, 64, 1_000_000] {
+            calls += &format!("case({n}, {}); table({n}, {});\n", if grain < 0 { "0 - 4".into() } else { grain.to_string() }, grain.max(0));
+            let mut line = |x: i64| want += &format!("{x}\n");
+            line((-n..n).map(|i| i * i + 3).sum());
+            let s: String = (0..n).map(|i| i.to_string()).collect();
+            line(s.bytes().fold(0i64, |h, b| (h * 31 + b as i64) & 16_777_215));
+            let mut x = 77i64;
+            let mut v = vec![];
+            for _ in 0..n {
+                v.push(x);
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345) & 1023;
+            }
+            line(n);
+            line(v.iter().zip(0..).map(|(x, i)| (x + i).to_string().len() as i64 * i).sum());
+            v.sort_unstable();
+            line(v.iter().zip(1..).map(|(x, i)| x * i).sum());
+            line(n);
+            line((0..n).map(|i| (i * 3 + 1) * (i + 1)).sum());
+        }
+    }
+    want += "5\n0\n";
+    built("par-module", &src.replace("SIZES", &calls)).prints(3, 0, &want);
+}
+
+/// Sorting values that own memory, with many that are equal.
+#[test]
+fn sorting_strings() {
+    let src = "
+import \"std/par.vow\";
+import \"std/text.vow\";
+fn less(ref a: Str, ref b: Str) -> Bool { text.compare(a, b) <= 0 }
+proc make(n: i64) -> vec.Vec(Str) {
+  loop (i: i64 = 0, x: i64 = 1, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+    if i < n { continue(i + 1, i64.and((x * 1103515245) + 12345, 65535), vec.push(Str, v, Str.from_i64(x))) } else { break(v) }
+  }
+}
+proc print(v: vec.Vec(Str)) -> i64 {
+  loop (v: vec.Vec(Str) = v) -> i64 {
+    ghost let some = vec.len_nonneg(Str, v);
+    if 0 < vec.len(Str, v) with more {
+      match vec.take_last(Str, v, auto) { removed(rest, s, len) => { std.print_line(s); continue(rest) } }
+    } else { vec.free(Str, v, auto); break(0) }
+  }
+}
+proc main() -> i64 {
+  match par.sort(Str, make(3000), 16, less) { sized(w, len) => print(w) }
+}";
+    let mut x = 1i64;
+    let mut v = vec![];
+    for _ in 0..3000 {
+        v.push(x.to_string());
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345) & 65535;
+    }
+    v.sort();
+    v.reverse();
+    built("sort-strings", src).prints(3, 0, &(v.join("\n") + "\n"));
+}
