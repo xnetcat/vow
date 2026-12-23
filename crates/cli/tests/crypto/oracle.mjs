@@ -126,6 +126,48 @@ const groups = {
     ask("bad", "ecdsa-verify", bits, point.subarray(0, below(2 * size + 1)), hash, sig);
     if (i % 20 === 0) for (const x of [0n, order, (1n << BigInt(bits)) - 1n]) ask("bad key", "ecdsa-public", bits, big(x, size));
   },
+  base64() {
+    const s = bytes(below(100));
+    let t = s.toString("base64");
+    ask(s, "base64", Buffer.from(t));
+    ask(s, "base64", Buffer.from(t.replace(/.{1,7}/g, (l) => l + pick(["\n", "\r\n", " ", ""]))));
+    // Without the filling, with one character of another kind, with more behind the end.
+    if (t.endsWith("=")) ask("bad", "base64", Buffer.from(t.slice(0, -1)));
+    if (t.endsWith("=")) ask("bad", "base64", Buffer.from(t + "AAAA"));
+    if (t.length) {
+      const at = below(t.length);
+      ask("bad", "base64", Buffer.from(t.slice(0, at) + pick(["-", "_", "\x00", "\xff", "@", "[", "`", "{", ":", ",", "."]) + t.slice(at + 1), "latin1"));
+    }
+    // Bits that nothing is made of have to be 0.
+    if (t.endsWith("==")) ask("bad", "base64", Buffer.from(t.slice(0, -3) + "B=="));
+    else if (t.endsWith("=")) ask("bad", "base64", Buffer.from(t.slice(0, -2) + "B="));
+  },
+  signature() {
+    const size = pick([32, 48]);
+    const short = () => { const b = bytes(size); b.fill(0, 0, pick([0, 0, 1, 2, size - 1])); return b; };
+    const [r, s] = [short(), short()];
+    const integer = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; b = b.subarray(i); if (b[0] > 127) b = Buffer.concat([Buffer.alloc(1), b]); return Buffer.concat([Buffer.from([2, b.length]), b]); };
+    const seq = (...l) => { const b = Buffer.concat(l); return Buffer.concat([Buffer.from([48, b.length]), b]); };
+    const good = seq(integer(r), integer(s));
+    ask(hex(Buffer.concat([r, s])) + " " + hex(good), "signature", size, good);
+    // Cut off, with more behind it, with needless zeros, a long form of a short length, negative.
+    const wrong = [good.subarray(0, below(good.length)), Buffer.concat([good, Buffer.alloc(1)]), seq(integer(r), integer(s), Buffer.alloc(2)),
+      seq(Buffer.concat([Buffer.from([2, size + 2, 0, 0]), r]), integer(s)), Buffer.concat([Buffer.from([48, 129, good.length - 2]), good.subarray(2)]),
+      seq(integer(r), Buffer.from([2, 1, 255])), seq(integer(r), Buffer.from([2, 0])), seq(integer(r)), seq(integer(Buffer.concat([Buffer.from([1]), r])), integer(s))];
+    // (The answer is of an empty signature.)
+    ask("- 300402000200", "signature", size, pick(wrong));
+  },
+  time() {
+    const t = below(2 ** 31) * 2 - 2 ** 31 + below(2) + (below(3) === 0 ? 2 ** 32 : 0);
+    const iso = new Date(t * 1000).toISOString().replace(/[-:T]|\.000/g, "");
+    ask(String(t), "time", 24, Buffer.from(iso));
+    const year = Number(iso.slice(0, 4));
+    if (year >= 1950 && year < 2050) ask(String(t), "time", 23, Buffer.from(iso.slice(2)));
+    const bad = pick([iso.slice(0, -1), iso + "Z", iso.slice(0, 4) + "13" + iso.slice(6), iso.slice(0, 6) + "00" + iso.slice(8), iso.slice(0, 6) + "32" + iso.slice(8), iso.slice(0, 8) + "24" + iso.slice(10),
+      iso.slice(0, 12) + "60Z", iso.replace("Z", "+"), iso.replace("Z", "z"), iso.replace("Z", ".5Z"), "20230229120000Z", "20240431120000Z", "21000229000000Z", " " + iso.slice(1), "-" + iso.slice(1)]);
+    ask("bad", "time", 24, Buffer.from(bad));
+    ask("bad", "time", pick([22, 25]), Buffer.from(iso));
+  },
   rsa(i) {
     // Keys are slow to make: a few, of sizes that are and are not multiples of 8.
     const sizes = [2048, 2049, 2055, 3072, 4096];

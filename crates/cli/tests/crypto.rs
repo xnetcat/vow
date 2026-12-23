@@ -10,14 +10,15 @@ use std::process::Command;
 
 const TOOL: &str = "crates/cli/tests/crypto/tool.vow";
 
-/// Asks `tool.vow` all questions in one run and compares the answers.
+/// Asks `tool.vow` all questions in one run and compares the answers. `!x` means anything but `x`.
 fn compare(target: Target, what: &str, asked: &[(String, String)]) {
     let questions: String = asked.iter().map(|(q, _)| format!("{q}\n")).collect();
     let ran = program(TOOL).run::<&str>(target, &[], questions.as_bytes(), Path::new("."));
     assert_eq!(ran.status, Some(0), "{what} on {target:?}: {}", ran.text());
     let answers: Vec<&str> = ran.text().lines().collect();
     for ((question, want), answer) in asked.iter().zip(&answers) {
-        assert!(want == answer, "{what} on {target:?}: {question}\n  gives {answer}\n  not   {want}");
+        let right = want.strip_prefix('!').map_or(want == answer, |not| not != *answer);
+        assert!(right, "{what} on {target:?}: {question}\n  gives {answer}\n  not   {want}");
     }
     assert_eq!(answers.len(), asked.len(), "{what} on {target:?}");
 }
@@ -29,10 +30,15 @@ fn vectors() -> Vec<(String, String)> {
 }
 
 fn asked_of_node(group: &str, count: usize, seed: u64) -> Vec<(String, String)> {
+    asked_of("oracle.mjs", &[group, &count.to_string(), &seed.to_string()])
+}
+
+/// The questions and answers that a script prints.
+fn asked_of(script: &str, args: &[&str]) -> Vec<(String, String)> {
     let mut cmd = Command::new("node");
-    cmd.arg(root().join("crates/cli/tests/crypto/oracle.mjs")).args([group, &count.to_string(), &seed.to_string()]);
+    cmd.arg(root().join("crates/cli/tests/crypto").join(script)).args(args);
     let ran = run(&mut cmd, b"");
-    assert_eq!(ran.status, Some(0), "node: {group}");
+    assert_eq!(ran.status, Some(0), "{script} {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
     ran.text().lines().map(|l| l.split_once('\t').map(|(q, a)| (q.to_string(), a.to_string())).unwrap()).collect()
 }
 
@@ -44,8 +50,10 @@ fn published_vectors() {
 }
 
 /// How many random questions of each kind; the wide test asks 25 times as many.
-const GROUPS: &[(&str, usize)] =
-    &[("sha", 420), ("hmac", 150), ("chacha", 360), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24), ("rsa", 10)];
+const GROUPS: &[(&str, usize)] = &[
+    ("sha", 420), ("hmac", 150), ("chacha", 360), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24),
+    ("rsa", 10), ("base64", 400), ("signature", 200), ("time", 300),
+];
 
 #[test]
 fn random_inputs_give_what_openssl_gives() {
@@ -53,6 +61,14 @@ fn random_inputs_give_what_openssl_gives() {
         for target in TARGETS {
             compare(target, group, &asked_of_node(group, *count, 7));
         }
+    }
+}
+
+/// Certificates that are good or wrong in one way each, and one with every third byte changed or missing.
+#[test]
+fn certificates() {
+    for target in TARGETS {
+        compare(target, "certificates", &asked_of("certs.mjs", &[]));
     }
 }
 

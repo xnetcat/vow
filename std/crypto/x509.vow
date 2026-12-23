@@ -1,0 +1,953 @@
+// Certificates (RFC 5280): reading them, and finding out whether one is good for a server or a client.
+// `import "std/crypto/x509.vow";`
+//
+//     let roots = x509.roots(file);                     // the certificates that are trusted
+//     match x509.verify(sent, roots, "example.com", now) { good(c) => .., bad(why) => .. }
+//
+// A certificate that says something critical that is not understood here is refused, and so is every
+// signature with SHA-1 or MD5 and every RSA key below 2048 bits. Whether a certificate was revoked is
+// not asked.
+
+import "std/crypto/der.vow";
+import "std/crypto/ecdsa.vow";
+import "std/crypto/pem.vow";
+import "std/crypto/rsa.vow";
+import "std/net.vow";
+import "std/vec.vow";
+
+// The bytes from `from` up to and without `to`; from 0 to 0 when something is not there.
+type x509.Range {
+  mk(from: i64, to: i64),
+}
+
+// What the extensions say.
+type x509.Extensions {
+  mk(
+    // The version, 1 to 3.
+    version: i64,
+    // Whether it may sign others, and how many of them may stand between it and the last one, or -1.
+    ca: Bool,
+    depth: i64,
+    // The bits of what the key may be used for, the first as 128, or -1 when nothing is said.
+    usage: i64,
+    // 1 for servers, 2 for clients, 4 for anything, together; or -1 when nothing is said.
+    purpose: i64,
+    // The names, and the limits on the names in certificates below.
+    names: x509.Range,
+    limits: x509.Range,
+    // Something critical was not understood.
+    strange: Bool,
+    // Which ones were there already, a bit for each.
+    seen: i64,
+  ),
+}
+
+// What a certificate says. The ranges are places in the string that it was read from.
+type x509.Cert {
+  mk(
+    // All of it, and the part that is signed.
+    all: x509.Range,
+    signed: x509.Range,
+    // How it is signed (as in TLS: 1025, 1281, 1537 for RSA with SHA-256, SHA-384 and SHA-512, 1027, 1283
+    // and 1539 for ECDSA with them, 0 for something else), and the signature.
+    scheme: i64,
+    signature: x509.Range, issuer: x509.Range, subject: x509.Range,
+    // Seconds since 1970 began.
+    from: i64,
+    to: i64,
+    // 1 for RSA, 256 and 384 for the curves, 0 for something else; and the key itself.
+    kind: i64,
+    key: x509.Range, more: x509.Extensions
+  ),
+}
+
+type x509.Read { ok(c: x509.Cert), bad }
+
+fn x509.nothing() -> x509.Range { x509.Range.mk(0, 0) }
+
+// ----- Reading -----
+
+// How something is signed, from the content of an AlgorithmIdentifier.
+fn x509.scheme(ref s: Str, from: i64, to: i64) -> i64 {
+  if der.is(s, from, to, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00") {
+    1025
+  } else if der.is(s, from, to, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c\x05\x00") {
+    1281
+  } else if der.is(s, from, to, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d\x05\x00") {
+    1537
+  } else if der.is(s, from, to, "\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02") {
+    1027
+  } else if der.is(s, from, to, "\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03") {
+    1283
+  } else if der.is(s, from, to, "\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x04") {
+    1539
+  } else {
+    0
+  }
+}
+
+// What kind of key it is, from the content of an AlgorithmIdentifier.
+fn x509.kind(ref s: Str, from: i64, to: i64) -> i64 {
+  if der.is(s, from, to, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00") {
+    1
+  } else if der.is(
+    s, from, to, "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07"
+  ) {
+    256
+  } else if der.is(
+    s, from, to, "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x05\x2b\x81\x04\x00\x22"
+  ) {
+    384
+  } else {
+    0
+  }
+}
+
+// The content of a BIT STRING that is made of whole bytes.
+fn x509.bits(ref s: Str, i: der.Item) -> x509.Range {
+  match i {
+    ok(t, from, to) => if text.byte_at(s, from) == 0 && from < to {
+      x509.Range.mk(from + 1, to)
+    } else {
+      x509.nothing()
+    },
+    bad => x509.nothing(),
+  }
+}
+
+type x509.Extended { ok(e: x509.Extensions), bad }
+
+fn x509.with_ca(e: x509.Extensions, ca: Bool, depth: i64) -> x509.Extensions {
+  let mk(version, a, b, usage, purpose, names, limits, strange, seen) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+fn x509.with_usage(e: x509.Extensions, usage: i64) -> x509.Extensions {
+  let mk(version, ca, depth, u, purpose, names, limits, strange, seen) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+fn x509.with_purpose(e: x509.Extensions, purpose: i64) -> x509.Extensions {
+  let mk(version, ca, depth, usage, p, names, limits, strange, seen) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+fn x509.with_names(e: x509.Extensions, names: x509.Range) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, n, limits, strange, seen) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+fn x509.with_limits(e: x509.Extensions, limits: x509.Range) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, names, l, strange, seen) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+fn x509.with_seen(e: x509.Extensions, seen: i64, strange: Bool) -> x509.Extensions {
+  let mk(version, ca, depth, usage, purpose, names, limits, st, se) = e;
+  x509.Extensions.mk(version, ca, depth, usage, purpose, names, limits, strange, seen)
+}
+
+// BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }
+fn x509.read_ca(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  if a == b {
+    x509.Extended.ok(x509.with_ca(e, false, -1))
+  } else {
+    // A value that is the default must be left out: only TRUE can stand here.
+    let ok(t1, a1, b1) = der.expect(s, 1, a, b) else { bad => x509.Extended.bad };
+    if b1 - a1 != 1 || text.byte_at(s, a1) != 255 {
+      x509.Extended.bad
+    } else if b1 == b {
+      x509.Extended.ok(x509.with_ca(e, true, -1))
+    } else {
+      let ok(t2, a2, b2) = der.only(s, 2, b1, b) else { bad => x509.Extended.bad };
+      // More than 127 certificates are never between two.
+      if b2 - a2 == 1 && text.byte_at(s, a2) < 128 {
+        x509.Extended.ok(x509.with_ca(e, true, text.byte_at(s, a2)))
+      } else {
+        x509.Extended.bad
+      }
+    }
+  }
+}
+
+// KeyUsage ::= BIT STRING
+fn x509.read_usage(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 3, from, to) else { bad => x509.Extended.bad };
+  let spare = text.byte_at(s, a);
+  let bits = text.byte_at(s, a + 1);
+  if b - a < 2 || 3 < b - a || 7 < spare || spare < 0 {
+    x509.Extended.bad
+  } else {
+    x509.Extended.ok(x509.with_usage(e, bits))
+  }
+}
+
+// ExtKeyUsageSyntax ::= SEQUENCE SIZE (1..MAX) OF OBJECT IDENTIFIER
+proc x509.read_purpose(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  loop (at: i64 = a, all: i64 = 0) -> x509.Extended {
+    if at == b {
+      break(if a == b { x509.Extended.bad } else { x509.Extended.ok(x509.with_purpose(e, all)) })
+    } else {
+      let ok(t1, a1, b1) = der.expect(s, 6, at, b) else { bad => break(x509.Extended.bad) };
+      let one = if der.is(s, a1, b1, "\x2b\x06\x01\x05\x05\x07\x03\x01") {
+        1
+      } else if der.is(s, a1, b1, "\x2b\x06\x01\x05\x05\x07\x03\x02") {
+        2
+      } else if der.is(s, a1, b1, "\x55\x1d\x25\x00") {
+        4
+      } else {
+        0
+      };
+      continue(b1, i64.or(all, one))
+    }
+  }
+}
+
+// Whether what stands from `from` on is a row of values that fills the range, and is not empty.
+proc x509.is_row(ref s: Str, from: i64, to: i64) -> Bool {
+  loop (at: i64 = from) -> Bool {
+    if at == to {
+      break(from < to)
+    } else {
+      let ok(t, a, b) = der.item(s, at, to) else { bad => break(false) };
+      continue(b)
+    }
+  }
+}
+
+proc x509.read_names(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  if x509.is_row(s, a, b) {
+    x509.Extended.ok(x509.with_names(e, x509.Range.mk(a, b)))
+  } else {
+    x509.Extended.bad
+  }
+}
+
+proc x509.read_limits(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  if x509.is_row(s, a, b) {
+    x509.Extended.ok(x509.with_limits(e, x509.Range.mk(a, b)))
+  } else {
+    x509.Extended.bad
+  }
+}
+
+// One extension: its name in `s` from `a` to `b`, its content from `from` to `to`.
+proc x509.extension(
+  ref s: Str, a: i64, b: i64, from: i64, to: i64, critical: Bool, e: x509.Extensions
+) -> x509.Extended {
+  let which = if b - a == 3 && text.byte_at(s, a) == 85 && text.byte_at(s, a + 1) == 29 {
+    text.byte_at(s, a + 2)
+  } else {
+    -1
+  };
+  let bit = if 0 <= which && which < 60 { i64.shl(1, which) } else { 0 };
+  if i64.and(e.seen, bit) != 0 {
+    x509.Extended.bad
+  } else {
+    // Policies may be critical: none is asked for, so every one will do.
+    let known = which == 15 || which == 17 || which == 19 || which == 30 || which == 32 || which
+      == 37;
+    let e = x509.with_seen(e, i64.or(e.seen, bit), e.strange || (critical && !known));
+    if which == 15 {
+      x509.read_usage(s, from, to, e)
+    } else if which == 17 {
+      x509.read_names(s, from, to, e)
+    } else if which == 19 {
+      x509.read_ca(s, from, to, e)
+    } else if which == 30 {
+      x509.read_limits(s, from, to, e)
+    } else if which == 37 {
+      x509.read_purpose(s, from, to, e)
+    } else {
+      x509.Extended.ok(e)
+    }
+  }
+}
+
+// Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { OBJECT IDENTIFIER, BOOLEAN DEFAULT FALSE, OCTET STRING }
+proc x509.read_extensions(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
+  if a == b {
+    x509.Extended.bad
+  } else {
+    loop (at: i64 = a, e: x509.Extensions = e) -> x509.Extended {
+      if at == b {
+        break(x509.Extended.ok(e))
+      } else {
+        let ok(t1, a1, b1) = der.expect(s, 48, at, b) else { bad => break(x509.Extended.bad) };
+        let ok(t2, a2, b2) = der.expect(s, 6, a1, b1) else { bad => break(x509.Extended.bad) };
+        let critical = text.byte_at(s, b2) == 1;
+        let after = if critical { b2 + 3 } else { b2 };
+        if critical && (text.byte_at(s, b2 + 1) != 1 || text.byte_at(s, b2 + 2) != 255) {
+          break(x509.Extended.bad)
+        } else {
+          let ok(t3, a3, b3) = der.only(s, 4, after, b1) else { bad => break(x509.Extended.bad) };
+          let ok(e) = x509.extension(s, a2, b2, a3, b3, critical, e) else {
+            bad => break(x509.Extended.bad),
+          };
+          continue(b1, e)
+        }
+      }
+    }
+  }
+}
+
+// Skips an optional value with this tag.
+fn x509.past(ref s: Str, tag: i64, at: i64, end: i64) -> i64 {
+  if at < end && text.byte_at(s, at) == tag {
+    match der.expect(s, tag, at, end) {
+      ok(t, a, b) => b,
+      bad => -1,
+    }
+  } else {
+    at
+  }
+}
+
+// The certificate that `s` holds from `from` up to and without `to`.
+proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Read.bad };
+  let ok(t1, a1, b1) = der.expect(s, 48, a, b) else { bad => x509.Read.bad };
+  let ok(t2, a2, b2) = der.expect(s, 48, b1, b) else { bad => x509.Read.bad };
+  let signature = x509.bits(s, der.only(s, 3, b2, b));
+  // The version stands there if it is not 1: [0] { INTEGER }.
+  let version = if text.byte_at(s, a1) == 160 {
+    if der.is(s, a1, a1 + 5, "\xa0\x03\x02\x01\x02") {
+      3
+    } else if der.is(s, a1, a1 + 5, "\xa0\x03\x02\x01\x01") {
+      2
+    } else {
+      0
+    }
+  } else {
+    1
+  };
+  let at = if version == 1 { a1 } else { a1 + 5 };
+  let ok(t3, a3, b3) = der.expect(s, 2, at, b1) else { bad => x509.Read.bad };
+  let ok(t4, a4, b4) = der.expect(s, 48, b3, b1) else { bad => x509.Read.bad };
+  let ok(t5, a5, b5) = der.expect(s, 48, b4, b1) else { bad => x509.Read.bad };
+  let ok(t6, a6, b6) = der.expect(s, 48, b5, b1) else { bad => x509.Read.bad };
+  let ok(t7, a7, b7) = der.item(s, a6, b6) else { bad => x509.Read.bad };
+  let ok(t8, a8, b8) = der.item(s, b7, b6) else { bad => x509.Read.bad };
+  let ok(since) = der.time(s, t7, a7, b7) else { bad => x509.Read.bad };
+  let ok(until) = der.time(s, t8, a8, b8) else { bad => x509.Read.bad };
+  let ok(t9, a9, b9) = der.expect(s, 48, b6, b1) else { bad => x509.Read.bad };
+  // The key: what kind it is, and its bytes.
+  let ok(t10, a10, b10) = der.expect(s, 48, b9, b1) else { bad => x509.Read.bad };
+  let ok(t11, a11, b11) = der.expect(s, 48, a10, b10) else { bad => x509.Read.bad };
+  let key = x509.bits(s, der.only(s, 3, b11, b10));
+  // Two numbers that nobody uses, [1] and [2], then the extensions, [3].
+  let next = if 1 < version { x509.past(s, 130, x509.past(s, 129, b10, b1), b1) } else { b10 };
+  let e = x509.Extensions.mk(version, false, -1, -1, -1, x509.nothing(), x509.nothing(), false, 0);
+  let read = if next == b1 {
+    x509.Extended.ok(e)
+  } else if version == 3 {
+    match der.only(s, 163, next, b1) {
+      ok(t12, a12, b12) => x509.read_extensions(s, a12, b12, e),
+      bad => x509.Extended.bad,
+    }
+  } else {
+    x509.Extended.bad
+  };
+  let ok(e) = read else { bad => x509.Read.bad };
+  // The signed part must name the same way to sign as stands before the signature.
+  if version == 0 || b8 != b6 || signature.to == 0 || key.to == 0 || !der.same(
+    s, a4, b4, s, a2, b2
+  ) || a5 == b5 {
+    x509.Read.bad
+  } else {
+    x509.Read.ok(
+      x509.Cert.mk(
+        x509.Range.mk(from, to), x509.Range.mk(a, b1), x509.scheme(s, a2, b2), signature,
+        x509.Range.mk(a5, b5), x509.Range.mk(a9, b9), since, until, x509.kind(s, a11, b11), key, e
+      ),
+    )
+  }
+}
+
+// ----- Many -----
+
+// Certificates, and the string that their ranges are in.
+type x509.Pool : Own {
+  mk(s: Str, certs: vec.Vec(x509.Cert)),
+}
+
+fn x509.empty() -> x509.Pool { x509.Pool.mk("", vec.new(x509.Cert)) }
+
+fn x509.count(ref p: x509.Pool) -> i64 { vec.len(x509.Cert, p.certs) }
+
+fn x509.drop(p: x509.Pool) -> Unit {
+  let mk(s, certs) = p;
+  Str.drop(s);
+  vec.drop(x509.Cert, certs)
+}
+
+type x509.Added : Own { ok(p: x509.Pool), bad(p: x509.Pool) }
+
+// Adds a certificate in DER.
+proc x509.add(p: x509.Pool, ref der: Str) -> x509.Added {
+  let mk(s, certs) = p;
+  let from = Str.len(s);
+  let s = Str.concat(s, der);
+  match x509.read(s, from, Str.len(s)) {
+    ok(c) => x509.Added.ok(x509.Pool.mk(s, vec.push(x509.Cert, certs, c))),
+    bad => x509.Added.bad(x509.Pool.mk(text.truncate(s, from), certs)),
+  }
+}
+
+// The certificates in a file like `ca-certificates.crt`. Those that cannot be read are left out: they
+// are trusted by nobody then.
+proc x509.roots(ref file: Str) -> x509.Pool {
+  loop (at: i64 = 0, p: x509.Pool = x509.empty()) -> x509.Pool {
+    match pem.find(file, "CERTIFICATE", at) {
+      none => break(p),
+      bad => break(p),
+      ok(der, next) => {
+        let r = x509.add(p, der);
+        Str.drop(der);
+        continue(
+          next, match r {
+            ok(p) => p,
+            bad(p) => p,
+          },
+        )
+      },
+    }
+  }
+}
+
+// ----- Names -----
+
+// Whom one wants to talk to.
+type x509.Host : Own {
+  // An address: 4 or 16 bytes.
+  address(bytes: Str),
+  // A name in small letters without a dot at its end.
+  name(s: Str),
+  bad,
+}
+
+fn x509.drop_host(h: x509.Host) -> Unit {
+  match h {
+    address(s) => Str.drop(s),
+    name(s) => Str.drop(s),
+    bad => Unit.unit,
+  }
+}
+
+fn x509.push_big(s: Str, x: i64, bytes: i64) -> Str decreases bytes {
+  if bytes <= 0 {
+    s
+  } else {
+    x509.push_big(text.push_byte(s, i64.shr_u(x, 8 * (bytes - 1))), x, bytes - 1)
+  }
+}
+
+proc x509.host(ref s: Str) -> x509.Host {
+  match net.parse_v4(s) {
+    some(ip) => x509.Host.address(x509.push_big("", ip, 4)),
+    none => match net.parse_v6(s) {
+      some(high, low) => x509.Host.address(x509.push_big(x509.push_big("", high, 8), low, 8)),
+      none => if net.good_name(s) {
+        let n = if text.byte_at(s, Str.len(s) - 1) == '.' { Str.len(s) - 1 } else { Str.len(s) };
+        x509.Host.name(
+          loop (i: i64 = 0, r: Str = "") -> Str {
+            if i < n {
+              continue(i + 1, text.push_byte(r, text.lower_byte(text.byte_at(s, i))))
+            } else {
+              break(r)
+            }
+          },
+        )
+      } else {
+        x509.Host.bad
+      },
+    },
+  }
+}
+
+// Whether the bytes of `s` from `from` on are those of `t` from `at` up to the end `end`, not
+// looking at capitals.
+proc x509.same_name(ref s: Str, from: i64, ref t: Str, at: i64, end: i64) -> Bool {
+  loop (i: i64 = at) -> Bool {
+    if i < end {
+      if text.lower_byte(text.byte_at(s, from + i - at)) == text.lower_byte(text.byte_at(t, i)) {
+        continue(i + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// Whether the name in `s` from `from` to `to` is `host`, or begins with `*.` and stands for it: the star is
+// all of the first part, stands for exactly one part, and at least two are behind it.
+proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str) -> Bool {
+  let n = Str.len(host);
+  if to - from < 1 {
+    false
+  } else if text.byte_at(s, from) == '*' && text.byte_at(s, from + 1) == '.' {
+    let dot = option.or(i64, text.find_byte(host, '.', 0), -1);
+    let second = option.or(i64, text.find_byte(s, '.', from + 2), to);
+    0 < dot && second < to - 1 && n - dot == to - (from + 1)
+      && x509.same_name(s, from + 1, host, dot, n)
+  } else {
+    n == to - from && x509.same_name(s, from, host, 0, n)
+  }
+}
+
+// Whether a certificate is for `host`: only what stands in its list of names counts, never the common name.
+proc x509.is_for(ref s: Str, c: x509.Cert, ref host: x509.Host) -> Bool {
+  let names = c.more.names;
+  loop (at: i64 = names.from) -> Bool {
+    if at < names.to {
+      let ok(tag, a, b) = der.item(s, at, names.to) else { bad => break(false) };
+      let here = match host {
+        address(bytes) => tag == 135 && der.is(s, a, b, bytes),
+        name(n) => tag == 130 && x509.is_name(s, a, b, n),
+        bad => false,
+      };
+      if here { break(true) } else { continue(b) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+// ----- Limits on names -----
+
+// Whether the name in `t` from `a` to `b` is `limit` (in `s` from `from` to `to`) or below it. A limit
+// that begins with a dot stands only for what is below. A name with a star stands for many: with
+// `any` it is enough that one of them could be meant.
+proc x509.name_below(
+  ref s: Str, from: i64, to: i64, ref t: Str, a: i64, b: i64, any: Bool
+) -> Bool {
+  let star = text.byte_at(t, a) == '*' && text.byte_at(t, a + 1) == '.' && a + 1 < b;
+  let a = if star { a + 2 } else { a };
+  let dotted = text.byte_at(s, from) == '.' && from < to;
+  let from = if dotted { from + 1 } else { from };
+  let n = to - from;
+  let m = b - a;
+  if n == 0 {
+    true
+  } else if n == m {
+    (star || !dotted) && x509.same_name(t, a, s, from, to)
+  } else if n < m {
+    text.byte_at(t, b - n - 1) == '.' && x509.same_name(t, b - n, s, from, to)
+  } else {
+    any && star && text.byte_at(s, to - m - 1) == '.' && x509.same_name(s, to - m, t, a, b)
+  }
+}
+
+// Whether an address is in a network: `limit` has the address and then the mask.
+proc x509.address_in(ref s: Str, from: i64, to: i64, ref t: Str, a: i64, b: i64) -> Bool {
+  let n = b - a;
+  if to - from != 2 * n {
+    false
+  } else {
+    loop (i: i64 = 0) -> Bool {
+      if i < n {
+        let differ = i64.xor(text.byte_at(s, from + i), text.byte_at(t, a + i));
+        if i64.and(differ, text.byte_at(s, from + n + i)) == 0 {
+          continue(i + 1)
+        } else {
+          break(false)
+        }
+      } else {
+        break(true)
+      }
+    }
+  }
+}
+
+type x509.Limited {
+  // No limit is on names of this sort; there are some, and the name is in none, or in one; and
+  // something that is not understood.
+  free,
+  outside,
+  inside,
+  strange,
+}
+
+// What the subtrees in `s` from `from` to `to` say about a name with this tag.
+proc x509.limited(
+  ref s: Str, from: i64, to: i64, tag: i64, ref t: Str, a: i64, b: i64, any: Bool
+) -> x509.Limited {
+  loop (at: i64 = from, r: x509.Limited = x509.Limited.free) -> x509.Limited {
+    if at == to {
+      break(r)
+    } else {
+      let ok(t1, a1, b1) = der.expect(s, 48, at, to) else { bad => break(x509.Limited.strange) };
+      let ok(t2, a2, b2) = der.item(s, a1, b1) else { bad => break(x509.Limited.strange) };
+      // Limits on how deep a name is do not exist in practice, and limits on the subject are not
+      // understood here.
+      if b2 != b1 || t2 == 164 {
+        break(x509.Limited.strange)
+      } else if t2 != tag {
+        continue(b1, r)
+      } else if tag == 130 {
+        if x509.name_below(s, a2, b2, t, a, b, any) {
+          break(x509.Limited.inside)
+        } else {
+          continue(b1, x509.Limited.outside)
+        }
+      } else if tag == 135 && (b2 - a2 == 8 || b2 - a2 == 32) {
+        if x509.address_in(s, a2, b2, t, a, b) {
+          break(x509.Limited.inside)
+        } else {
+          continue(b1, x509.Limited.outside)
+        }
+      } else {
+        break(x509.Limited.strange)
+      }
+    }
+  }
+}
+
+// Whether a name is within the limits: [0] the permitted ones, [1] the excluded ones.
+proc x509.name_allowed(
+  ref s: Str, limits: x509.Range, tag: i64, ref t: Str, a: i64, b: i64
+) -> Bool {
+  loop (at: i64 = limits.from) -> Bool {
+    if at == limits.to {
+      break(true)
+    } else {
+      let ok(which, from, to) = der.item(s, at, limits.to) else { bad => break(false) };
+      let good = if which == 160 {
+        match x509.limited(s, from, to, tag, t, a, b, false) {
+          free => true,
+          outside => false,
+          inside => true,
+          strange => false,
+        }
+      } else if which == 161 {
+        match x509.limited(s, from, to, tag, t, a, b, true) {
+          free => true,
+          outside => true,
+          inside => false,
+          strange => false,
+        }
+      } else {
+        false
+      };
+      if good { continue(to) } else { break(false) }
+    }
+  }
+}
+
+// Whether all names of the certificate `c` in `t` are within the limits that one above it, in `s`, sets.
+proc x509.within_limits(ref s: Str, limits: x509.Range, ref t: Str, c: x509.Cert) -> Bool {
+  let names = c.more.names;
+  // The tag 0 is of no name: this finds limits that are not understood when there are no names.
+  if limits.to == 0 {
+    true
+  } else if !x509.name_allowed(s, limits, 0, t, 0, 0) {
+    false
+  } else {
+    loop (at: i64 = names.from) -> Bool {
+      if at < names.to {
+        let ok(tag, a, b) = der.item(t, at, names.to) else { bad => break(false) };
+        if x509.name_allowed(s, limits, tag, t, a, b) { continue(b) } else { break(false) }
+      } else {
+        break(true)
+      }
+    }
+  }
+}
+
+// ----- Signatures -----
+
+// Whether `sig` is a signature of `message` with the key of the certificate `c`, made as `scheme` says
+// (see `x509.Cert`; 2052, 2053 and 2054 are RSA with PSS and SHA-256, SHA-384 and SHA-512).
+proc x509.signed_by(scheme: i64, ref s: Str, c: x509.Cert, ref message: Str, ref sig: Str) -> Bool {
+  let pss = i64.shr_u(scheme, 8) == 8;
+  let which = if pss { i64.and(scheme, 255) } else { i64.shr_u(scheme, 8) };
+  let how = if pss { 1 } else { i64.and(scheme, 255) };
+  if which < 4 || 6 < which || (how != 1 && how != 3) {
+    false
+  } else {
+    let hash = if which == 4 { 256 } else if which == 5 { 384 } else { 512 };
+    let digest = sha2.of(hash, message);
+    let ok = if how == 1 && c.kind == 1 {
+      match der.only(s, 48, c.key.from, c.key.to) {
+        bad => false,
+        ok(t, a, b) => match der.expect(s, 2, a, b) {
+          bad => false,
+          ok(t1, a1, b1) => match der.number(s, a1, b1) {
+            bad => false,
+            ok(n) => {
+              let ok = match der.only(s, 2, b1, b) {
+                bad => false,
+                ok(t2, a2, b2) => match der.number(s, a2, b2) {
+                  bad => false,
+                  ok(e) => {
+                    let ok = if pss {
+                      rsa.verify_pss(hash, n, e, digest, sig)
+                    } else {
+                      rsa.verify(hash, n, e, digest, sig)
+                    };
+                    Str.drop(e);
+                    ok
+                  },
+                },
+              };
+              Str.drop(n);
+              ok
+            },
+          },
+        },
+      }
+    } else if how == 3 && 1 < c.kind {
+      let point = text.slice(s, c.key.from, c.key.to);
+      let raw = der.signature(sig, 0, Str.len(sig), ec.size(c.kind));
+      let ok = ecdsa.verify(c.kind, point, digest, raw);
+      Str.drop(raw);
+      Str.drop(point);
+      ok
+    } else {
+      false
+    };
+    Str.drop(digest);
+    ok
+  }
+}
+
+// Whether the certificate `c` in `s` is signed by the one `by` in `t`.
+proc x509.issued(ref s: Str, c: x509.Cert, ref t: Str, by: x509.Cert) -> Bool {
+  if c.scheme == 0 {
+    false
+  } else {
+    let message = text.slice(s, c.signed.from, c.signed.to);
+    let sig = text.slice(s, c.signature.from, c.signature.to);
+    let ok = x509.signed_by(c.scheme, t, by, message, sig);
+    Str.drop(sig);
+    Str.drop(message);
+    ok
+  }
+}
+
+// ----- Chains -----
+
+type x509.Why {
+  // Nothing was sent, or something that is no certificate.
+  unreadable,
+  // No certificate that is trusted, or that leads to one, signed it.
+  unknown_issuer,
+  bad_signature,
+  expired,
+  not_yet,
+  wrong_name,
+  // It, or one above it, may not be used like this.
+  wrong_use,
+  // Something critical that is not understood.
+  strange,
+  // Its name is one that a certificate above it may not give.
+  forbidden_name,
+}
+
+fn x509.say(w: x509.Why) -> Str {
+  match w {
+    unreadable => "the certificate cannot be read",
+    unknown_issuer => "the certificate comes from nobody who is trusted",
+    bad_signature => "the signature of a certificate is wrong",
+    expired => "a certificate has expired",
+    not_yet => "a certificate is not valid yet",
+    wrong_name => "the certificate is for another name",
+    wrong_use => "a certificate may not be used for this",
+    strange => "a certificate has a critical part that is not understood",
+    forbidden_name => "a certificate has a name that its issuer may not give",
+  }
+}
+
+type x509.Checked { fine, wrong(why: x509.Why) }
+
+fn x509.in_time(c: x509.Cert, now: i64) -> x509.Checked {
+  if now < c.from {
+    x509.Checked.wrong(x509.Why.not_yet)
+  } else if c.to < now {
+    x509.Checked.wrong(x509.Why.expired)
+  } else {
+    x509.Checked.fine
+  }
+}
+
+// Whether a certificate may be used at all, for the purpose 1 (servers) or 2 (clients), with the bit `use`
+// of the usage: 128 to sign what is said in a connection, 4 to sign certificates.
+fn x509.usable(c: x509.Cert, now: i64, purpose: i64, use: i64) -> x509.Checked {
+  let e = c.more;
+  match x509.in_time(c, now) {
+    wrong(why) => x509.Checked.wrong(why),
+    fine => if e.strange {
+      x509.Checked.wrong(x509.Why.strange)
+    } else if 0 <= e.usage && i64.and(e.usage, use) == 0 {
+      x509.Checked.wrong(x509.Why.wrong_use)
+    } else if 0 <= e.purpose && i64.and(e.purpose, i64.or(purpose, 4)) == 0 {
+      x509.Checked.wrong(x509.Why.wrong_use)
+    } else {
+      x509.Checked.fine
+    },
+  }
+}
+
+proc x509.same_range(ref s: Str, a: x509.Range, ref t: Str, b: x509.Range) -> Bool {
+  der.same(s, a.from, a.to, t, b.from, b.to)
+}
+
+fn x509.cert(ref p: x509.Pool, i: i64) -> option.Option(x509.Cert) {
+  if 0 <= i {
+    if i < vec.len(x509.Cert, p.certs) {
+      option.Option.some(x509.Cert, vec.at(x509.Cert, p.certs, i))
+    } else {
+      option.Option.none(x509.Cert)
+    }
+  } else {
+    option.Option.none(x509.Cert)
+  }
+}
+
+// The way up from the certificate of the other side: the numbers of `count` certificates in the pool, 6
+// bits each, the first the lowest.
+type x509.Path { mk(bits: i64, count: i64) }
+
+fn x509.step(p: x509.Path, i: i64) -> i64 { i64.and(i64.shr_u(p.bits, 6 * i), 63) }
+
+proc x509.is_on(p: x509.Path, i: i64) -> Bool {
+  loop (j: i64 = 0) -> Bool {
+    if j < p.count {
+      if x509.step(p, j) == i { break(true) } else { continue(j + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+// Whether the certificate `by` in `t` may stand above the ones of the path.
+proc x509.may_issue(
+  ref p: x509.Pool, path: x509.Path, ref t: Str, by: x509.Cert, root: Bool, now: i64, purpose: i64
+) -> x509.Checked {
+  match x509.usable(by, now, purpose, 4) {
+    wrong(why) => x509.Checked.wrong(why),
+    fine => if !by.more.ca && !(root && by.more.version < 3) {
+      x509.Checked.wrong(x509.Why.wrong_use)
+    } else {
+      // Those between it and the first, of which the ones that sign themselves do not count.
+      loop (i: i64 = 0, between: i64 = 0) -> x509.Checked {
+        if i < path.count {
+          let some(c) = x509.cert(p, x509.step(path, i)) else {
+            none => break(x509.Checked.wrong(x509.Why.unreadable)),
+          };
+          let own = 0 < i && x509.same_range(p.s, c.issuer, p.s, c.subject);
+          if !own && !x509.within_limits(t, by.more.limits, p.s, c) {
+            break(x509.Checked.wrong(x509.Why.forbidden_name))
+          } else {
+            continue(i + 1, if i == 0 || own { between } else { between + 1 })
+          }
+        } else if 0 <= by.more.depth && by.more.depth < between {
+          break(x509.Checked.wrong(x509.Why.wrong_use))
+        } else {
+          break(x509.Checked.fine)
+        }
+      }
+    },
+  }
+}
+
+type x509.Climbed {
+  found,
+  // Why not, and how many signatures may still be checked.
+  lost(why: x509.Why, left: i64),
+}
+
+// Of two reasons the one that says more.
+fn x509.worse(a: x509.Why, b: x509.Why) -> x509.Why {
+  match b {
+    unknown_issuer => a,
+    _ => b,
+  }
+}
+
+// Looks for a way from the last certificate of the path to one that is trusted. Certificates may
+// come in any order, and may lead round in circles; at most `left` signatures are checked.
+proc x509.climb(
+  ref p: x509.Pool, ref roots: x509.Pool, path: x509.Path, now: i64, purpose: i64, left: i64
+) -> x509.Climbed {
+  let some(c) = x509.cert(p, x509.step(path, path.count - 1)) else {
+    none => x509.Climbed.lost(x509.Why.unreadable, left),
+  };
+  // First the ones that are trusted.
+  let up = loop (
+    i: i64 = 0, why: x509.Why = x509.Why.unknown_issuer, left: i64 = left
+  ) -> x509.Climbed {
+    let some(r) = x509.cert(roots, i) else { none => break(x509.Climbed.lost(why, left)) };
+    if x509.same_range(p.s, c.all, roots.s, r.all) {
+      break(x509.Climbed.found)
+    } else if left <= 0 || !x509.same_range(p.s, c.issuer, roots.s, r.subject) {
+      continue(i + 1, why, left)
+    } else {
+      match x509.may_issue(p, path, roots.s, r, true, now, purpose) {
+        wrong(w) => continue(i + 1, x509.worse(why, w), left),
+        fine => if x509.issued(p.s, c, roots.s, r) {
+          break(x509.Climbed.found)
+        } else {
+          continue(i + 1, x509.Why.bad_signature, left - 1)
+        },
+      }
+    }
+  };
+  let lost(why, left) = up else { found => x509.Climbed.found };
+  if 7 < path.count {
+    x509.Climbed.lost(why, left)
+  } else {
+    loop (i: i64 = 1, why: x509.Why = why, left: i64 = left) -> x509.Climbed {
+      let some(r) = x509.cert(p, i) else { none => break(x509.Climbed.lost(why, left)) };
+      if left <= 0 || 63 < i || x509.is_on(path, i)
+        || !x509.same_range(p.s, c.issuer, p.s, r.subject) {
+        continue(i + 1, why, left)
+      } else {
+        match x509.may_issue(p, path, p.s, r, false, now, purpose) {
+          wrong(w) => continue(i + 1, x509.worse(why, w), left),
+          fine => if x509.issued(p.s, c, p.s, r) {
+            let next = x509.Path.mk(i64.or(path.bits, i64.shl(i, 6 * path.count)), path.count + 1);
+            match x509.climb(p, roots, next, now, purpose, left - 1) {
+              found => break(x509.Climbed.found),
+              lost(w, left) => continue(i + 1, x509.worse(why, w), left),
+            }
+          } else {
+            continue(i + 1, x509.Why.bad_signature, left - 1)
+          },
+        }
+      }
+    }
+  }
+}
+
+// Whether the first certificate of `sent` is one for `host` that leads, by others of `sent`, to one of
+// `roots`, and may be used for the purpose 1 (by a server) or 2 (by a client) at the time `now`,
+// in seconds since 1970 began.
+proc x509.check(
+  ref sent: x509.Pool, ref roots: x509.Pool, ref host: x509.Host, purpose: i64, now: i64
+) -> x509.Checked {
+  let some(c) = x509.cert(sent, 0) else { none => x509.Checked.wrong(x509.Why.unreadable) };
+  match x509.usable(c, now, purpose, 128) {
+    wrong(why) => x509.Checked.wrong(why),
+    fine => if x509.is_for(sent.s, c, host) {
+      match x509.climb(sent, roots, x509.Path.mk(0, 1), now, purpose, 50) {
+        found => x509.Checked.fine,
+        lost(why, left) => x509.Checked.wrong(why),
+      }
+    } else {
+      x509.Checked.wrong(x509.Why.wrong_name)
+    },
+  }
+}
+
+// The same for a server with this name or address in text.
+proc x509.verify(
+  ref sent: x509.Pool, ref roots: x509.Pool, ref host: Str, now: i64
+) -> x509.Checked {
+  let h = x509.host(host);
+  let r = x509.check(sent, roots, h, 1, now);
+  x509.drop_host(h);
+  r
+}
