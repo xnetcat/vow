@@ -38,6 +38,8 @@ pub(crate) struct Resources {
     pub(crate) wasm_bytes: u64,
     /// Bytes of x86 machine code for the function.
     pub(crate) x86_bytes: u64,
+    /// Slots of the arguments of all `Par`s: locals when the calls are made in order.
+    par_args: u64,
 }
 
 pub(crate) fn measure(program: &Program, layout: &Layout, fid: FuncId, func: &Func) -> Resources {
@@ -52,6 +54,7 @@ pub(crate) fn measure(program: &Program, layout: &Layout, fid: FuncId, func: &Fu
     // x86: prologue (11), copying the result out, epilogue (5).
     m.r.x86_bytes = m.r.x86_bytes.saturating_add(16).saturating_add(ret.saturating_mul(X86_COPY));
     m.r.temps = m.r.temps.max(ret);
+    m.r.scratch = m.r.scratch.saturating_add(m.r.par_args);
     m.r
 }
 
@@ -83,15 +86,29 @@ impl<'a> Measure<'a> {
 
     /// `e` computed into x86 temporaries `d..` with Wasm scratch depth `sd`.
     fn expr(&mut self, mut e: &'a Expr, d: u64, sd: u64, tail: bool) {
-        while let Expr::Let { local, val, body } = e {
-            let n = self.slots(self.func.locals[local.0 as usize]);
-            self.expr(val, d, sd, false);
-            self.temps(d.saturating_add(n));
-            self.bytes(n.saturating_mul(WASM_LOCAL_OP), n.saturating_mul(X86_COPY));
-            e = body;
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    let n = self.slots(self.func.locals[local.0 as usize]);
+                    self.expr(val, d, sd, false);
+                    self.temps(d.saturating_add(n));
+                    self.bytes(n.saturating_mul(WASM_LOCAL_OP), n.saturating_mul(X86_COPY));
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    self.par(calls, d, sd);
+                    e = body;
+                }
+                _ => break,
+            }
         }
         match e {
-            Expr::Let { .. } => {}
+            Expr::Let { .. } | Expr::Par { .. } => {}
+            Expr::Spawn { func, args } => {
+                let (_, size) = self.record(*func, args, d, sd);
+                self.temps(d.saturating_add(size).max(d.saturating_add(1)));
+                self.bytes(0, 64);
+            }
             Expr::Local(l) => {
                 let n = self.slots(self.func.locals[l.0 as usize]);
                 self.temps(d.saturating_add(n.max(1)));
@@ -205,6 +222,45 @@ impl<'a> Measure<'a> {
         }
     }
 }
+
+impl<'a> Measure<'a> {
+    /// The arguments of a call that another thread may make, computed into a record at `d`:
+    /// the first temporary after its three words, and its size.
+    fn record(&mut self, func: FuncId, args: &'a [Expr], d: u64, sd: u64) -> (u64, u64) {
+        let callee = &self.program.funcs[func.0 as usize];
+        let mut next = d;
+        for (arg, ty) in args.iter().zip(&callee.locals) {
+            self.expr(arg, next, sd, false);
+            next = next.saturating_add(self.slots(*ty));
+        }
+        let (params, results) = (next - d, self.slots(callee.ret));
+        // x86: the arguments are moved into the record, and in the function that a thread
+        // calls for it from there to the outgoing area, and the results back.
+        self.bytes(0, params.saturating_add(results).saturating_mul(3 * X86_COPY).saturating_add(256));
+        (d, RECORD_WORDS.saturating_add(params.max(results)).saturating_add(params))
+    }
+
+    /// Calls that may run at the same time: a record for each, all in place while they run.
+    fn par(&mut self, calls: &'a [vow_ir::ParCall], d: u64, sd: u64) {
+        let mut next = d;
+        for c in calls {
+            let (_, size) = self.record(c.func, &c.args, next, sd);
+            next = next.saturating_add(size);
+            self.temps(next);
+            let callee = &self.program.funcs[c.func.0 as usize];
+            let params: u64 = callee.locals[..callee.params as usize].iter().map(|t| self.slots(*t)).sum();
+            let results = self.slots(callee.ret);
+            self.r.par_args = self.r.par_args.saturating_add(params);
+            self.r.out = self.r.out.max(params.saturating_add(results));
+            // Wasm makes the calls in order (`par.rs`): the arguments and the result go
+            // through locals.
+            self.bytes(params.saturating_add(results).saturating_mul(2 * WASM_LOCAL_OP).saturating_add(6), 0);
+        }
+    }
+}
+
+/// The words of a record before its arguments (`x86par.rs`).
+pub(crate) const RECORD_WORDS: u64 = 3;
 
 /// Whether `op` is one of the primitives on floats, some of which take longer code.
 fn is_float(op: PrimOp) -> bool {

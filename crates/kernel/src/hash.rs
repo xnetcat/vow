@@ -169,7 +169,7 @@ impl Out {
 }
 
 /// The canonical serialisation of a term, without spans, binder names, the multiplicities
-/// of the binders of an arm and whether a match borrows. Two terms have the same
+/// of the binders of an arm, whether a match borrows and how a `let` runs. Two terms have the same
 /// serialisation exactly when they are the same term up to those, none of which changes
 /// what a term means: the same field access is a borrowing match on a borrowed variable
 /// and an ordinary one on a variable that may be copied.
@@ -270,9 +270,12 @@ fn ser_term(t: &Term, b: &mut Out) {
             ser_term(fun, b);
             ser_term(arg, b);
         }
-        Term::Let { mult, ty, val, body, .. } => {
+        Term::Let { mult, ty, val, body, run, .. } => {
             b.push(6);
             b.mult(*mult);
+            if !b.canonical {
+                b.push(*run as u8);
+            }
             put_opt(b, ty.as_deref());
             ser_term(val, b);
             ser_term(body, b);

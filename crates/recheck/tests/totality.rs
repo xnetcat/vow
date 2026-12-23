@@ -74,9 +74,9 @@ fn deep_allowed() {
     timed(&mut rc, &d, Duration::from_secs(60)).expect("accepted");
     let mut l = var(0);
     for _ in 0..15_000 {
-        l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE });
+        l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE, run: Default::default() });
     }
-    let l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE });
+    let l = mk(Term::Let { mult: Mult::Many, name: "a".into(), ty: Some(gl("i64")), val: int(2), body: l, span: Span::NONE, run: Default::default() });
     let goal = mk(Term::Eq { ty: gl("i64"), lhs: l, rhs: int(2), span: Span::NONE });
     let proof = mk(Term::Refl { ty: gl("i64"), val: int(2), span: Span::NONE });
     let d2 = fn_decl("lets", vec![], goal, proof);
@@ -208,6 +208,7 @@ fn random_term(r: &mut Rng, depth: u32) -> TermRef {
             val: random_term(r, d),
             body: random_term(r, d),
             span: s,
+            run: Default::default(),
         },
         11 => Term::Eq { ty: random_term(r, d), lhs: random_term(r, d), rhs: random_term(r, d), span: s },
         12 => Term::Refl { ty: random_term(r, d), val: random_term(r, d), span: s },

@@ -166,6 +166,25 @@ pub enum Stmt {
         expr: Expr,
         span: Span,
     },
+    /// `par let x = f(..), y = g(..);`, at least two branches.
+    Par {
+        branches: Vec<Branch>,
+        span: Span,
+    },
+    /// `spawn f(..);`
+    Spawn {
+        call: Expr,
+        span: Span,
+    },
+}
+
+/// One branch of a `par let`: `name: ty = val`.
+#[derive(Clone, Debug)]
+pub struct Branch {
+    pub name: Ident,
+    pub ty: Option<Expr>,
+    pub val: Expr,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

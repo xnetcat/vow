@@ -85,6 +85,7 @@ fn arms_of_different_types_point_at_the_second_arm() {
         val: Rc::new(m),
         body: Rc::new(Term::Var { idx: 0, span: sp(30) }),
         span: sp(31),
+        run: Default::default(),
     });
     let d = Decl::Fn(vow_core::FnDecl {
         kind: vow_core::FnKind::Total,

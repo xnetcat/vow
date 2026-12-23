@@ -79,6 +79,8 @@ pub const CONTINUE_ARITY: &str = "E1014";
 pub const NOT_VISIBLE: &str = "E1015";
 /// A `proc(..) => ..` as the value of a `let` without a type.
 pub const PROC_WITHOUT_TYPE: &str = "E1016";
+/// In the range of ownership codes: a rule of `par let`, which only the source can show.
+pub const PAR_EARLIER_RESULT: &str = "E2531";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -184,4 +186,5 @@ pub const ALL: &[(&str, &str)] = &[
     ),
     (FLOAT_OUT_OF_RANGE, "a float literal too large for an f64"),
     (PROC_WITHOUT_TYPE, "a `proc(..) => ..` as the value of a `let` without a type"),
+    (PAR_EARLIER_RESULT, "a branch of a `par let` mentions the result of an earlier branch"),
 ];

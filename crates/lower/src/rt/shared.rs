@@ -1,0 +1,823 @@
+//! The allocator of a program with threads. A program without `par let` and `spawn` gets
+//! the one that the module `rt` describes, unchanged; this one is that allocator under a
+//! lock, with stores of small blocks in front of it that each belong to one thread, so that
+//! nearly all operations touch no memory another thread uses.
+//!
+//! # Levels
+//!
+//! 1. **Records.** Every thread that allocated something has an *area*, and in it, for each
+//!    size below [`SMALL_LIMIT`], a list of blocks of exactly that size and how many more it
+//!    takes. A list that is full, a *batch* of `4096 / size` blocks, is put aside as the
+//!    *spare* of its size, and a new one is started; when the current list is empty, the
+//!    spare becomes the current one. So at least a batch of operations lies between two that
+//!    need the next level, whatever their order.
+//! 2. **The store** has, for each size and area, a list of full batches. A thread puts the
+//!    spare that a new one displaces in the list of its own area. When it has neither list
+//!    nor spare, it takes the last batch from there. When that list is empty, it first moves
+//!    half of another area's list to it, or [`MOVED`] batches. (One list for all would do,
+//!    but it mixes the memory of all threads. This way a thread that frees a structure and
+//!    builds another gets most blocks back in the same order.)
+//! 3. **The region** of a thread: a block of [`REGION`] bytes from which it cuts small
+//!    blocks of any size when the store has none. Only the thread writes to it.
+//! 4. **The heap**, as described in `rt`: free blocks that merge with their neighbours.
+//!
+//! Levels 2 and 4 are used only with the lock at [`HEAP_LOCK`] held. All blocks of the first
+//! three levels are marked in use, as those of the quick lists are.
+//!
+//! A block may be freed by another thread than the one that allocated it: it goes to the
+//! records of the thread that frees it. When one thread allocates and another frees for
+//! ever, the second hands full batches to the store and the first takes them from there, so
+//! the memory they need stays within two batches per size and thread, one region per
+//! thread, and what the store may hold: `rt.more` gives the store back to the heap when the
+//! heap top would rise although the store holds more than an eighth of the heap (or
+//! anything, for a request above [`REGION`] bytes).
+//!
+//! Cutting from fresh memory when many small free blocks lie about would let the heap grow
+//! without need. A new region is therefore only taken when some free block has room for it,
+//! or when less than a quarter of the heap is free; otherwise the blocks of a batch are
+//! taken one by one, each where it fits.
+//!
+//! # What is shared
+//!
+//! - The header of a block in use belongs to its owner except for the flag [`PREV_FREE`],
+//!   which the heap sets and clears, with the lock held, when the block before it becomes
+//!   free or is taken. The owner reads the size from the header without the lock. Both are
+//!   aligned accesses of one word, and every value the word has while the block is in use
+//!   has the same size in it.
+//! - The first header of a region is the only one whose owner changes the size: with the lock
+//!   held.
+//! - [`EMPTY_STR`] and [`NOWHERE`] are never written.
+//! - Everything else is written by one thread, or with the lock held.
+//!
+//! That a block passes from one thread to another in the program is no race either: every
+//! way to pass one (a branch and its results, the arguments of `spawn`, a channel, the
+//! store) orders what the first thread did before what the second does.
+//!
+//! # Memory map
+//!
+//! | Address | Content |
+//! |---|---|
+//! | [`NOWHERE`] (3456) .. | 1024 bytes that are always 0: the records of a thread without an area. No list has a block, and none takes one, so the first operation of a thread finds its way to `rt.area` without a test for it |
+//! | [`HEAP_LOCK`] (4480) | the lock |
+//! | [`STORE_BYTES`] (4544) | the bytes of the batches in the store |
+//! | [`AREAS`] (4552) | the first area, or 0 |
+//! | [`IDLE_AREAS`] (4560) | the first area that no thread has, or 0 |
+//! | [`STORE_BASE`] (4608) + s / 2 | the number of batches of blocks of `s` bytes in the store |
+//! | [`SHARED_HEAP_START`] (5120) .. | blocks |
+//!
+//! The addresses below [`QUICK_BASE`] are used as `rt` says, with the lock held.
+//! [`LIVE_BLOCKS`] and [`LIVE_BYTES`] count the blocks that the threads hold, those in their
+//! records included; `rt.settle`, which runs when `main` is done, takes the latter off, so
+//! that the counters are exact at the end.
+//!
+//! The thread's word (`PrimOp::Own`) is the address of its area less [`NOWHERE`], so that it
+//! is 0 at first. An area `a`, on a cache line boundary, has:
+//!
+//! | Address | Content |
+//! |---|---|
+//! | `a` | the next area |
+//! | `a + 8` | the next idle area |
+//! | `a + 16` | where untouched memory began when the last large block was allocated |
+//! | `a + 24` | the start of the region, or 0 |
+//! | `a + s`, `a + s + 8` | the first block of the list for `s` bytes, or 0; how many it takes |
+//! | `a + 1024 + s` | the spare for `s` bytes, or 0 |
+//! | `a + 2048 + s` | the first batch of the area's list in the store for `s` bytes, or 0 (used with the lock held) |
+//!
+//! The first word of a block in a list is the next one, or 0; the second word of the first
+//! block of a batch in the store is the first block of the next batch.
+
+use super::*;
+
+pub const NOWHERE: i64 = HEAP_START;
+pub const HEAP_LOCK: i64 = NOWHERE + SMALL_LIMIT;
+pub const STORE_BYTES: i64 = HEAP_LOCK + 64;
+pub const AREAS: i64 = STORE_BYTES + 8;
+pub const IDLE_AREAS: i64 = STORE_BYTES + 16;
+pub const STORE_BASE: i64 = STORE_BYTES + 64;
+pub const SHARED_HEAP_START: i64 = STORE_BASE + SMALL_LIMIT / 2;
+/// The bytes from which a thread cuts small blocks: 2^16, where a size class begins that is
+/// the first of a group.
+pub const REGION: i64 = 1 << 16;
+/// A batch is this many bytes, or a little less.
+pub const BATCH: i64 = 4096;
+/// The most batches that a thread takes from another's list at once.
+pub const MOVED: i64 = 64;
+/// The offset of the spares in an area.
+pub const SPARES: i64 = SMALL_LIMIT;
+/// The offset of the area's lists in the store.
+pub const STORED: i64 = 2 * SMALL_LIMIT;
+const AREA_BYTES: i64 = 3 * SMALL_LIMIT;
+/// The block of an area, with what it takes to place it on a cache line.
+const AREA_BLOCK: i64 = AREA_BYTES + 80;
+
+/// Offsets in an area.
+const NEXT: i64 = 0;
+const NEXT_IDLE: i64 = 8;
+const UNTOUCHED: i64 = 16;
+pub const REGION_AT: i64 = 24;
+
+const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && SHARED_HEAP_START % 16 == 0);
+
+fn own() -> Expr {
+    prim(PrimOp::Own, vec![])
+}
+
+fn lock() -> Expr {
+    prim(PrimOp::Lock, vec![int(HEAP_LOCK)])
+}
+
+fn unlock() -> Expr {
+    prim(PrimOp::Unlock, vec![int(HEAP_LOCK)])
+}
+
+/// The record for `size` bytes in the area that the thread's word `own` stands for.
+fn record(own: Expr, size: Expr) -> Expr {
+    add(own, add(size, int(NOWHERE)))
+}
+
+/// The number of blocks in a batch.
+fn batch(size: Expr) -> Expr {
+    prim(PrimOp::Div, vec![int(BATCH), size])
+}
+
+/// The number of batches for `size` bytes in the store.
+fn stored(size: Expr) -> Expr {
+    add(int(STORE_BASE), prim(PrimOp::ShrU, vec![size, int(1)]))
+}
+
+/// Adds the expression `n`, without effects, to the word at `at`.
+fn bump_word(at: Expr, n: Expr) -> Expr {
+    store(at.clone(), add(load(at), n))
+}
+
+/// `then` with the lock held; it is of type `I64`.
+fn locked(fb: &mut Fb, then: Expr) -> Expr {
+    let result = fb.let_(Ty::I64, then, |fb, r| fb.seq(unlock(), r));
+    fb.seq(lock(), result)
+}
+
+/// Takes the first block of the current list for `total < SMALL_LIMIT`, else `rt.refill`.
+pub(super) fn pop(fb: &mut Fb, refill: FuncId, total: Expr) -> Expr {
+    fb.let_(Ty::I64, record(own(), total.clone()), |fb, r| {
+        fb.let_(Ty::I64, load(r.clone()), |fb, p| {
+            let taken = vec![store(r.clone(), load(p.clone())), bump_word(add(r, int(8)), int(1))];
+            let hit = fb.seqs(taken, p.clone());
+            ne0(p, hit, call(refill, vec![total]), Ty::I64)
+        })
+    })
+}
+
+/// Puts the block with the contents at `p` in the current list for `size < SMALL_LIMIT`, or
+/// calls `rt.spill` when it takes only one more.
+pub(super) fn push(fb: &mut Fb, spill: FuncId, p: Expr, size: Expr) -> Expr {
+    fb.let_(Ty::I64, record(own(), size.clone()), |fb, r| {
+        fb.let_(Ty::I64, load(add(r.clone(), int(8))), |fb, room| {
+            let put = fb.seqs(
+                vec![
+                    store(p.clone(), load(r.clone())),
+                    store(r.clone(), p.clone()),
+                    store(add(r, int(8)), sub(room.clone(), int(1))),
+                ],
+                Expr::Unit,
+            );
+            if_(le(room, int(1)), call(spill, vec![p, size]), put, Ty::Unit)
+        })
+    })
+}
+
+/// After an allocation: from which address on the new block `p` is untouched. A small block
+/// is taken to have been used.
+pub(super) fn untouched_after(fb: &mut Fb, p: Expr) -> Expr {
+    fb.let_(Ty::I64, size_of(load(sub(p, int(8)))), |_, size| {
+        if_(lt(size, int(SMALL_LIMIT)), int(i64::MAX), load(add(own(), int(NOWHERE + UNTOUCHED))), Ty::I64)
+    })
+}
+
+impl FnTable {
+    /// `rt.area() -> own`: the thread's word, after giving it an area if it has none.
+    fn area(&mut self) -> FuncId {
+        self.memo("rt.area", |t, _| {
+            let new = t.new_area();
+            let mut fb = Fb::new(&[]);
+            let body = fb.let_(Ty::I64, own(), |_, own| ne0(own.clone(), own, call(new, vec![]), Ty::I64));
+            fb.finish("rt.area", Ty::I64, body)
+        })
+    }
+
+    fn new_area(&mut self) -> FuncId {
+        self.memo("rt.new_area", |t, _| {
+            let (take, reset) = (t.take(), t.reset_records());
+            let mut fb = Fb::new(&[]);
+            let again = |a: Expr| store(int(IDLE_AREAS), load(add(a, int(NEXT_IDLE))));
+            let fresh = fb.let_(Ty::I64, call(take, vec![int(AREA_BLOCK)]), |fb, b| {
+                fb.let_(Ty::I64, and(add(b, int(8 + 63)), -64), |fb, a| {
+                    let clear = prim(PrimOp::Fill64, vec![a.clone(), int(AREA_BYTES / 8), int(0)]);
+                    let link = vec![
+                        clear,
+                        call(reset, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                        store(a.clone(), load(int(AREAS))),
+                        store(int(AREAS), a.clone()),
+                    ];
+                    fb.seqs(link, a)
+                })
+            });
+            let found = fb.let_(Ty::I64, load(int(IDLE_AREAS)), |fb, a| {
+                let old = fb.seq(again(a.clone()), a.clone());
+                ne0(a, old, fresh, Ty::I64)
+            });
+            let area = locked(&mut fb, found);
+            let body = fb.let_(Ty::I64, area, |fb, a| {
+                fb.let_(Ty::I64, sub(a, int(NOWHERE)), |fb, own| {
+                    fb.seq(prim(PrimOp::SetOwn, vec![own.clone()]), own)
+                })
+            });
+            fb.finish("rt.new_area", Ty::I64, body)
+        })
+    }
+
+    /// `rt.reset_records(r, size) -> Unit`: the lists from the one at `r`, for blocks of
+    /// `size` bytes, take a batch each.
+    fn reset_records(&mut self) -> FuncId {
+        self.memo("rt.reset_records", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (r, size) = (fb.p(0), fb.p(1));
+            let one = store(add(r.clone(), int(8)), batch(size.clone()));
+            let next = call(me, vec![add(r, int(16)), add(size.clone(), int(16))]);
+            let step = fb.seq(one, next);
+            let body = if_(lt(size, int(SMALL_LIMIT)), step, Expr::Unit, Ty::Unit);
+            fb.finish("rt.reset_records", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.refill(total) -> p`: an allocation of `total < SMALL_LIMIT` bytes when the current
+    /// list is empty. A block at `p`, and what comes with it becomes the current list.
+    pub(super) fn refill(&mut self) -> FuncId {
+        self.memo("rt.refill", |t, _| {
+            let (area, take, cut) = (t.area(), t.take_batch(), t.cut());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let body = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
+                fb.let_(Ty::I64, record(own.clone(), total.clone()), |fb, r| {
+                    // The rest of the batch `b` is the current list, and `b` is taken.
+                    let first = |fb: &mut Fb, b: Expr| {
+                        let rest = vec![store(r.clone(), load(b.clone())), store(add(r.clone(), int(8)), int(1))];
+                        fb.seqs(rest, b)
+                    };
+                    let spare = add(r.clone(), int(SPARES));
+                    fb.let_(Ty::I64, load(spare.clone()), |fb, b| {
+                        let used = first(fb, b.clone());
+                        let mine = fb.seq(store(spare, int(0)), used);
+                        let other = fb.let_(Ty::I64, call(take, vec![r.clone(), total.clone()]), |fb, b| {
+                            let used = first(fb, b.clone());
+                            ne0(b, used, call(cut, vec![own, total.clone(), r.clone()]), Ty::I64)
+                        });
+                        ne0(b, mine, other, Ty::I64)
+                    })
+                })
+            });
+            fb.finish("rt.refill", Ty::I64, body)
+        })
+    }
+
+    /// `rt.take_batch(r, size) -> p`: the first block of a full batch from the store, or 0,
+    /// for the thread with the record `r` for `size` bytes.
+    fn take_batch(&mut self) -> FuncId {
+        self.memo("rt.take_batch", |t, _| {
+            let share = t.share_batches();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (r, size) = (fb.p(0), fb.p(1));
+            let slot = add(r, int(STORED));
+            let have = ne0(load(slot.clone()), Expr::Unit, call(share, vec![slot.clone(), size.clone()]), Ty::Unit);
+            let found = fb.let_(Ty::I64, load(slot.clone()), |fb, b| {
+                let taken = fb.let_(Ty::I64, batch(size.clone()), |fb, n| {
+                    fb.let_(Ty::I64, mul(n.clone(), size.clone()), |fb, bytes| {
+                        let gone = vec![
+                            store(slot, load(add(b.clone(), int(8)))),
+                            bump_word(stored(size), int(-1)),
+                            count(STORE_BYTES, sub(int(0), bytes.clone())),
+                            count(LIVE_BLOCKS, n),
+                            count(LIVE_BYTES, bytes),
+                        ];
+                        fb.seqs(gone, b.clone())
+                    })
+                });
+                ne0(b, taken, int(0), Ty::I64)
+            });
+            let found = fb.seq(have, found);
+            // Most often there is none, and one word read without the lock says so. A batch
+            // that another thread is just about to give is missed, as if it came later.
+            let body = locked(&mut fb, found);
+            let body = ne0(load(stored(fb.p(1))), body, int(0), Ty::I64);
+            fb.finish("rt.take_batch", Ty::I64, body)
+        })
+    }
+
+    /// `rt.share_batches(slot, size) -> Unit`: moves batches to the empty list at `slot` from
+    /// that of another area, if one has any: the first half of its list, or [`MOVED`].
+    fn share_batches(&mut self) -> FuncId {
+        self.memo("rt.share_batches", |t, _| {
+            let (find, middle) = (t.find_batch(), t.middle());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (slot, size) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, call(find, vec![load(int(AREAS)), size]), |fb, from| {
+                let half = fb.let_(Ty::I64, load(from.clone()), |fb, b| {
+                    fb.let_(Ty::I64, call(middle, vec![b.clone(), b.clone(), int(MOVED)]), |fb, last| {
+                        let link = add(last, int(8));
+                        fb.seqs(vec![store(from.clone(), load(link.clone())), store(link, int(0))], store(slot, b))
+                    })
+                });
+                ne0(from, half, Expr::Unit, Ty::Unit)
+            });
+            fb.finish("rt.share_batches", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.middle(slow, fast, steps) -> batch`: the batch in the middle of a list, or the one
+    /// after `steps - 1` steps; `fast` is as far from `slow` as that is from the start.
+    fn middle(&mut self) -> FuncId {
+        self.memo("rt.middle", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (slow, fast, steps) = (fb.p(0), fb.p(1), fb.p(2));
+            let next = |b: Expr| load(add(b, int(8)));
+            let body = fb.let_(Ty::I64, next(fast), |fb, one| {
+                let two = fb.let_(Ty::I64, next(one.clone()), |_, two| {
+                    let further = call(me, vec![next(slow.clone()), two.clone(), sub(steps.clone(), int(1))]);
+                    ne0(two, further, slow.clone(), Ty::I64)
+                });
+                if_(lt(int(1), steps.clone()), ne0(one, two, slow.clone(), Ty::I64), slow.clone(), Ty::I64)
+            });
+            fb.finish("rt.middle", Ty::I64, body)
+        })
+    }
+
+    /// `rt.find_batch(a, size) -> slot`: the first list for `size` bytes that is not empty in
+    /// the areas from `a` on, or 0.
+    fn find_batch(&mut self) -> FuncId {
+        self.memo("rt.find_batch", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, size) = (fb.p(0), fb.p(1));
+            let slot = add(a.clone(), add(size.clone(), int(STORED)));
+            let here = fb.let_(Ty::I64, slot, |_, slot| {
+                let next = call(me, vec![load(add(a.clone(), int(NEXT))), size]);
+                ne0(load(slot.clone()), slot, next, Ty::I64)
+            });
+            let body = ne0(a, here, int(0), Ty::I64);
+            fb.finish("rt.find_batch", Ty::I64, body)
+        })
+    }
+
+    /// `rt.cut(own, total, r) -> p`: a block for `total` bytes from the region or the heap.
+    /// Those that are cut with it become the current list of the record `r`, which is empty.
+    fn cut(&mut self) -> FuncId {
+        self.memo("rt.cut", |t, me| {
+            let (slice, single, new) = (t.slice(), t.single(), t.new_region());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (own, total, r) = (fb.p(0), fb.p(1), fb.p(2));
+            let at = add(own.clone(), int(NOWHERE + REGION_AT));
+            let body = fb.let_(Ty::I64, load(at.clone()), |fb, region| {
+                let again = call(me, vec![own.clone(), total.clone(), r.clone()]);
+                let renewed = fb.let_(Ty::I64, call(new, vec![]), |fb, b| {
+                    let there = fb.seq(store(at.clone(), b.clone()), again);
+                    ne0(b, there, call(single, vec![total.clone(), r.clone()]), Ty::I64)
+                });
+                let from = call(slice, vec![region.clone(), total.clone(), r.clone(), at.clone()]);
+                ne0(region, from, renewed, Ty::I64)
+            });
+            fb.finish("rt.cut", Ty::I64, body)
+        })
+    }
+
+    /// `rt.new_region() -> block`: [`REGION`] bytes of the heap (or 16 more), or 0 when the
+    /// heap should be filled up first.
+    fn new_region(&mut self) -> FuncId {
+        self.memo("rt.new_region", |t, _| {
+            let (take, scan) = (t.take(), t.scan());
+            let mut fb = Fb::new(&[]);
+            // The classes of `REGION` bytes and more are those of a group and the ones after.
+            let class = 64 + 8 * i64::from((REGION / SMALL_LIMIT).ilog2());
+            let fits = call(scan, vec![int(GROUP_BASE + class), add(load(int(HIGH_GROUP)), int(8))]);
+            let heap = sub(load(int(HEAP_TOP)), int(SHARED_HEAP_START));
+            let full = le(mul(load(int(FREE_BYTES)), int(4)), max(&mut fb, heap, int(0)));
+            let got = call(take, vec![int(REGION)]);
+            let new = if_(full, got.clone(), ne0(fits, got, int(0), Ty::I64), Ty::I64);
+            let body = locked(&mut fb, new);
+            fb.finish("rt.new_region", Ty::I64, body)
+        })
+    }
+
+    /// `rt.slice(region, total, r, at) -> p`: cuts up to a batch of blocks of `total` bytes
+    /// from the front of the region. The last is the result, with what is left of the region
+    /// when that is too small to be a block; the others become the list of `r`. The word at
+    /// `at` gets the new start of the region, or 0.
+    fn slice(&mut self) -> FuncId {
+        self.memo("rt.slice", |t, _| {
+            let chain = t.chain();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
+            let (b, total, r, at) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
+            // The size in the header of the region is this thread's alone.
+            let body = fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
+                let fit = prim(PrimOp::Div, vec![size.clone(), total.clone()]);
+                fb.let_(Ty::I64, fit, |fb, fit| {
+                    let most = batch(total.clone());
+                    let n = fb.let_(Ty::I64, most, |_, most| if_(lt(fit.clone(), most.clone()), fit, most, Ty::I64));
+                    fb.let_(Ty::I64, n, |fb, n| {
+                        // `total` is below 1024, and `REGION` a multiple of 16, so a region
+                        // that is too small for one block is one that has less than that.
+                        let end = add(b.clone(), mul(n.clone(), total.clone()));
+                        let cut = fb.let_(Ty::I64, end, |fb, end| {
+                            fb.let_(Ty::I64, sub(add(b.clone(), size.clone()), end.clone()), |fb, rest| {
+                                fb.let_(Ty::Bool, lt(rest.clone(), int(MIN_BLOCK)), |fb, all| {
+                                    let last = sub(end.clone(), total.clone());
+                                    fb.let_(Ty::I64, last, |fb, last| {
+                                        let extra = if_(all.clone(), rest.clone(), int(0), Ty::I64);
+                                        let left = if_(all.clone(), Expr::Unit, store(end.clone(), rest), Ty::Unit);
+                                        let next = if_(all, int(0), end, Ty::I64);
+                                        fb.let_(Ty::I64, add(total.clone(), extra), |fb, given| {
+                                            // Every header but the first, before the lock is
+                                            // taken: a new page is not awaited with it held.
+                                            let others = lt(b.clone(), last.clone());
+                                            let set_last = store(last.clone(), given.clone());
+                                            let list = call(chain, vec![b.clone(), total.clone(), last.clone()]);
+                                            let many = fb.seqs(
+                                                vec![set_last, list, store(r.clone(), add(b.clone(), int(8)))],
+                                                Expr::Unit,
+                                            );
+                                            let room = add(sub(batch(total.clone()), n.clone()), int(1));
+                                            let first = if_(others.clone(), total.clone(), given.clone(), Ty::I64);
+                                            // The size changes, the flag stays.
+                                            let shrink = store(b.clone(), add(sub(load(b.clone()), size), first));
+                                            let bytes = add(mul(sub(n.clone(), int(1)), total.clone()), given);
+                                            fb.seqs(
+                                                vec![
+                                                    left,
+                                                    if_(others, many, Expr::Unit, Ty::Unit),
+                                                    store(add(r, int(8)), room),
+                                                    store(at.clone(), next),
+                                                    lock(),
+                                                    shrink,
+                                                    count(LIVE_BLOCKS, n.clone()),
+                                                    count(LIVE_BYTES, bytes),
+                                                    unlock(),
+                                                ],
+                                                add(last, int(8)),
+                                            )
+                                        })
+                                    })
+                                })
+                            })
+                        });
+                        // Too small for a block of this size: back to the heap.
+                        let give = t.give_block();
+                        let refill = t.refill();
+                        let small = fb.seqs(
+                            vec![store(at.clone(), int(0)), call(give, vec![b.clone()])],
+                            call(refill, vec![total.clone()]),
+                        );
+                        ne0(n, cut, small, Ty::I64)
+                    })
+                })
+            });
+            fb.finish("rt.slice", Ty::I64, body)
+        })
+    }
+
+    /// `rt.chain(b, total, last) -> Unit`: links the contents of the blocks of `total` bytes
+    /// from `b` below `last` to a list, and writes the headers of all but the first.
+    fn chain(&mut self) -> FuncId {
+        self.memo("rt.chain", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (b, total, last) = (fb.p(0), fb.p(1), fb.p(2));
+            let body = fb.let_(Ty::I64, add(b.clone(), total.clone()), |fb, next| {
+                let link = add(b, int(8));
+                let step = fb.seqs(
+                    vec![store(link.clone(), add(next.clone(), int(8))), store(next.clone(), total.clone())],
+                    call(me, vec![next.clone(), total, last.clone()]),
+                );
+                if_(lt(next, last), step, store(link, int(0)), Ty::Unit)
+            });
+            fb.finish("rt.chain", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.give_block(block) -> Unit`: `rt.release` with the lock.
+    fn give_block(&mut self) -> FuncId {
+        self.memo("rt.give_block", |t, _| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let b = fb.p(0);
+            let body = fb.seqs(vec![lock(), call(release, vec![b])], unlock());
+            fb.finish("rt.give_block", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.single(total, r) -> p`: blocks for `total` bytes, each from where it fits best in
+    /// the heap: a full batch, unless one turns out larger, which is then the result.
+    fn single(&mut self) -> FuncId {
+        self.memo("rt.single", |t, _| {
+            let gather = t.gather();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (total, r) = (fb.p(0), fb.p(1));
+            let all = call(gather, vec![total.clone(), r, batch(total)]);
+            let body = locked(&mut fb, all);
+            fb.finish("rt.single", Ty::I64, body)
+        })
+    }
+
+    /// `rt.gather(total, r, n) -> p`: `rt.single` for the `n` blocks that are left.
+    fn gather(&mut self) -> FuncId {
+        self.memo("rt.gather", |t, me| {
+            let take = t.take();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (total, r, n) = (fb.p(0), fb.p(1), fb.p(2));
+            let body = fb.let_(Ty::I64, call(take, vec![total.clone()]), |fb, b| {
+                fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
+                    let p = add(b.clone(), int(8));
+                    let more = fb.seqs(
+                        vec![
+                            store(p.clone(), load(r.clone())),
+                            store(r.clone(), p.clone()),
+                            bump_word(add(r.clone(), int(8)), int(-1)),
+                        ],
+                        call(me, vec![total.clone(), r, sub(n.clone(), int(1))]),
+                    );
+                    let more = if_(eq(n, int(1)), p.clone(), more, Ty::I64);
+                    let counts = vec![count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size.clone())];
+                    fb.seqs(counts, if_(eq(size, total), more, p, Ty::I64))
+                })
+            });
+            fb.finish("rt.gather", Ty::I64, body)
+        })
+    }
+
+    /// `rt.spill(p, size) -> Unit`: frees `p` when the thread has no area yet or the current
+    /// list takes only one more: with it, the list is the new spare.
+    pub(super) fn spill(&mut self) -> FuncId {
+        self.memo("rt.spill", |t, _| {
+            let (area, give) = (t.area(), t.give_batch());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (p, size) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, record(call(area, vec![]), size.clone()), |fb, r| {
+                fb.let_(Ty::I64, load(add(r.clone(), int(8))), |fb, room| {
+                    let link = store(p.clone(), load(r.clone()));
+                    let put = fb.seq(store(r.clone(), p.clone()), store(add(r.clone(), int(8)), sub(room.clone(), int(1))));
+                    let spare = add(r.clone(), int(SPARES));
+                    let full = fb.let_(Ty::I64, load(spare.clone()), |fb, old| {
+                        let start = vec![
+                            store(spare, p),
+                            store(r.clone(), int(0)),
+                            store(add(r.clone(), int(8)), batch(size.clone())),
+                        ];
+                        fb.seqs(start, ne0(old.clone(), call(give, vec![old, r, size]), Expr::Unit, Ty::Unit))
+                    });
+                    fb.seq(link, if_(eq(room, int(1)), full, put, Ty::Unit))
+                })
+            });
+            fb.finish("rt.spill", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.give_batch(p, r, size) -> Unit`: puts a full batch in the store, in the list that
+    /// belongs to the record `r`.
+    fn give_batch(&mut self) -> FuncId {
+        self.memo("rt.give_batch", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (p, r, size) = (fb.p(0), fb.p(1), fb.p(2));
+            let slot = add(r, int(STORED));
+            let body = fb.let_(Ty::I64, batch(size.clone()), |fb, n| {
+                fb.let_(Ty::I64, mul(n.clone(), size.clone()), |fb, bytes| {
+                    fb.seqs(
+                        vec![
+                            lock(),
+                            store(add(p.clone(), int(8)), load(slot.clone())),
+                            store(slot, p),
+                            bump_word(stored(size), int(1)),
+                            count(STORE_BYTES, bytes.clone()),
+                            count(LIVE_BLOCKS, sub(int(0), n)),
+                            count(LIVE_BYTES, sub(int(0), bytes)),
+                        ],
+                        unlock(),
+                    )
+                })
+            });
+            fb.finish("rt.give_batch", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.large(total) -> p`: an allocation of `SMALL_LIMIT <= total <= MAX_REQUEST` bytes.
+    pub(super) fn large(&mut self) -> FuncId {
+        self.memo("rt.large", |t, _| {
+            let (area, take) = (t.area(), t.take());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let body = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
+                let from = untouched(fb);
+                let taken = fb.let_(Ty::I64, from, |fb, from| {
+                    fb.let_(Ty::I64, call(take, vec![total]), |fb, b| {
+                        let size = size_of(load(b.clone()));
+                        let done = vec![
+                            store(add(own, int(NOWHERE + UNTOUCHED)), from),
+                            count(LIVE_BLOCKS, int(1)),
+                            count(LIVE_BYTES, size),
+                        ];
+                        fb.seqs(done, add(b, int(8)))
+                    })
+                });
+                locked(fb, taken)
+            });
+            fb.finish("rt.large", Ty::I64, body)
+        })
+    }
+
+    /// `rt.free_large(p, size) -> Unit`: frees a block of `size >= SMALL_LIMIT` bytes.
+    pub(super) fn free_large(&mut self) -> FuncId {
+        self.memo("rt.free_large", |t, _| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (p, size) = (fb.p(0), fb.p(1));
+            let mut steps = vec![lock()];
+            steps.extend(uncount(size));
+            steps.push(call(release, vec![sub(p, int(8))]));
+            let body = fb.seqs(steps, unlock());
+            fb.finish("rt.free_large", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.more(total) -> block` with a store: it is given back first when it holds more than
+    /// it may while the heap top rises.
+    pub(super) fn more_shared(&mut self) -> FuncId {
+        self.memo("rt.more", |t, _| {
+            let (bump, empty, take) = (t.bump(), t.empty_store(), t.take());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let total = fb.p(0);
+            let share = prim(PrimOp::ShrU, vec![load(int(HEAP_TOP)), int(3)]);
+            let share = max(&mut fb, share, int(QUICK_LIMIT));
+            let limit = if_(le(total.clone(), int(REGION)), share, int(0), Ty::I64);
+            let first = call(empty, vec![load(int(AREAS))]);
+            let again = fb.seqs(vec![first, store(int(STORE_BYTES), int(0))], call(take, vec![total.clone()]));
+            let body = if_(lt(limit, load(int(STORE_BYTES))), again, call(bump, vec![total]), Ty::I64);
+            fb.finish("rt.more", Ty::I64, body)
+        })
+    }
+
+    /// `rt.empty_store(a) -> Unit`: gives the batches of the areas from `a` on to the heap.
+    fn empty_store(&mut self) -> FuncId {
+        self.memo("rt.empty_store", |t, me| {
+            let lists = t.empty_stored();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let a = fb.p(0);
+            let first = add(a.clone(), int(STORED + MIN_BLOCK));
+            let one = fb.seq(
+                call(lists, vec![first, int(MIN_BLOCK)]),
+                call(me, vec![load(add(a.clone(), int(NEXT)))]),
+            );
+            let body = ne0(a, one, Expr::Unit, Ty::Unit);
+            fb.finish("rt.empty_store", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.empty_stored(slot, size) -> Unit`: gives the batches in the lists of an area from
+    /// the one at `slot` on, for blocks of `size` bytes, to the heap.
+    fn empty_stored(&mut self) -> FuncId {
+        self.memo("rt.empty_stored", |t, me| {
+            let list = t.release_list();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (slot, size) = (fb.p(0), fb.p(1));
+            let batches = fb.let_(Ty::I64, load(slot.clone()), |fb, b| {
+                // The link to the next batch, before the block that holds it is gone.
+                let first = fb.seqs(
+                    vec![
+                        store(slot.clone(), load(add(b.clone(), int(8)))),
+                        bump_word(stored(size.clone()), int(-1)),
+                        call(list, vec![b.clone()]),
+                    ],
+                    call(me, vec![slot.clone(), size.clone()]),
+                );
+                ne0(b, first, call(me, vec![add(slot, int(16)), add(size.clone(), int(16))]), Ty::Unit)
+            });
+            let body = if_(lt(size, int(SMALL_LIMIT)), batches, Expr::Unit, Ty::Unit);
+            fb.finish("rt.empty_stored", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.release_list(p) -> Unit`: gives the blocks of a list to the heap.
+    fn release_list(&mut self) -> FuncId {
+        self.memo("rt.release_list", |t, me| {
+            let release = t.release();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let p = fb.p(0);
+            let one = fb.let_(Ty::I64, load(p.clone()), |fb, next| {
+                fb.seq(call(release, vec![sub(p.clone(), int(8))]), call(me, vec![next]))
+            });
+            let body = ne0(p, one, Expr::Unit, Ty::Unit);
+            fb.finish("rt.release_list", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.leave() -> Unit`: a thread that ends gives everything back, its area to the next
+    /// thread that needs one.
+    pub(crate) fn leave(&mut self) -> FuncId {
+        self.memo("rt.leave", |t, _| {
+            let (empty, release) = (t.empty_records(), t.release());
+            let mut fb = Fb::new(&[]);
+            let body = fb.let_(Ty::I64, own(), |fb, own| {
+                let gone = fb.let_(Ty::I64, add(own.clone(), int(NOWHERE)), |fb, a| {
+                    let region = fb.let_(Ty::I64, load(add(a.clone(), int(REGION_AT))), |_, b| {
+                        ne0(b.clone(), call(release, vec![b]), Expr::Unit, Ty::Unit)
+                    });
+                    fb.seqs(
+                        vec![
+                            lock(),
+                            region,
+                            store(add(a.clone(), int(REGION_AT)), int(0)),
+                            call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                            store(add(a.clone(), int(NEXT_IDLE)), load(int(IDLE_AREAS))),
+                            store(int(IDLE_AREAS), a),
+                            unlock(),
+                        ],
+                        prim(PrimOp::SetOwn, vec![int(0)]),
+                    )
+                });
+                ne0(own, gone, Expr::Unit, Ty::Unit)
+            });
+            fb.finish("rt.leave", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.empty_records(r, size) -> Unit`: gives the lists and spares from the record at `r`
+    /// on, for blocks of `size` bytes, to the heap.
+    fn empty_records(&mut self) -> FuncId {
+        self.memo("rt.empty_records", |t, me| {
+            let (list, uncount) = (t.release_list(), t.uncount_record());
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (r, size) = (fb.p(0), fb.p(1));
+            let spare = add(r.clone(), int(SPARES));
+            let step = fb.seqs(
+                vec![
+                    call(uncount, vec![r.clone(), size.clone()]),
+                    call(list, vec![load(r.clone())]),
+                    call(list, vec![load(spare.clone())]),
+                    store(r.clone(), int(0)),
+                    store(spare, int(0)),
+                    store(add(r.clone(), int(8)), batch(size.clone())),
+                ],
+                call(me, vec![add(r, int(16)), add(size.clone(), int(16))]),
+            );
+            let body = if_(lt(size, int(SMALL_LIMIT)), step, Expr::Unit, Ty::Unit);
+            fb.finish("rt.empty_records", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.uncount_record(r, size) -> Unit`: the blocks in the list and the spare of a record
+    /// are not live.
+    fn uncount_record(&mut self) -> FuncId {
+        self.memo("rt.uncount_record", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (r, size) = (fb.p(0), fb.p(1));
+            let body = fb.let_(Ty::I64, batch(size.clone()), |fb, n| {
+                let listed = sub(n.clone(), load(add(r.clone(), int(8))));
+                let spare = ne0(load(add(r, int(SPARES))), n, int(0), Ty::I64);
+                fb.let_(Ty::I64, add(listed, spare), |fb, held| {
+                    fb.seq(
+                        count(LIVE_BLOCKS, sub(int(0), held.clone())),
+                        count(LIVE_BYTES, sub(int(0), mul(held, size))),
+                    )
+                })
+            });
+            fb.finish("rt.uncount_record", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.settle() -> Unit`: takes the blocks in the records of all threads off the counters
+    /// of live blocks. `main` calls it last.
+    pub(crate) fn settle(&mut self) -> FuncId {
+        self.memo("rt.settle", |t, _| {
+            let uncount = t.uncount_record();
+            let records = t.memo("rt.settle_records", |_, me| {
+                let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+                let (r, size) = (fb.p(0), fb.p(1));
+                let step = fb.seq(
+                    call(uncount, vec![r.clone(), size.clone()]),
+                    call(me, vec![add(r, int(16)), add(size.clone(), int(16))]),
+                );
+                let body = if_(lt(size, int(SMALL_LIMIT)), step, Expr::Unit, Ty::Unit);
+                fb.finish("rt.settle_records", Ty::Unit, body)
+            });
+            let areas = t.memo("rt.settle_areas", |_, me| {
+                let mut fb = Fb::new(&[Ty::I64]);
+                let a = fb.p(0);
+                let one = fb.seq(
+                    call(records, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+                    call(me, vec![load(add(a.clone(), int(NEXT)))]),
+                );
+                let body = ne0(a, one, Expr::Unit, Ty::Unit);
+                fb.finish("rt.settle_areas", Ty::Unit, body)
+            });
+            let mut fb = Fb::new(&[]);
+            let body = fb.seqs(vec![lock(), call(areas, vec![load(int(AREAS))])], unlock());
+            fb.finish("rt.settle", Ty::Unit, body)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -380,13 +380,41 @@ impl Formatter<'_> {
         // The comments at both ends are placed here, not by the item's own layout.
         self.placed.borrow_mut()[first.first()].0 = true;
         self.placed.borrow_mut()[last.last()].1 = true;
-        out.push(self.line(part, header));
+        out.push(self.par_let(part).unwrap_or_else(|| self.line(part, header)));
         out.extend(doc);
         self.s.after(last.last(), out);
         if let Some(sep) = separator {
             self.s.before(sep, false, out);
             self.s.after(sep, out);
         }
+    }
+
+    /// The layout of `par let a = .., b = ..`: on one line, or each branch on its own.
+    fn par_let(&self, nodes: &[Node]) -> Option<Doc> {
+        let [Node::Tok(par), Node::Tok(let_), ..] = nodes else { return None };
+        if !matches!(self.s.tok(*par), Tok::Ident(w) if &**w == "par") || *self.s.tok(*let_) != Tok::Let {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (n, (branch, comma)) in split(&self.s, nodes, &Tok::Comma).into_iter().enumerate() {
+            let (Some(first), Some(last)) = (branch.first(), branch.last()) else { return None };
+            if n > 0 {
+                out.push(Doc::Line);
+                self.s.before(first.first(), false, &mut out);
+                self.placed.borrow_mut()[first.first()].0 = true;
+            }
+            if let Some(comma) = comma {
+                self.placed.borrow_mut()[last.last()].1 = true;
+                out.push(self.line(branch, false));
+                out.push(text(","));
+                self.s.after(last.last(), &mut out);
+                self.s.before(comma, false, &mut out);
+                self.s.after(comma, &mut out);
+            } else {
+                out.push(self.line(branch, false));
+            }
+        }
+        Some(group(nest(Doc::Concat(out))))
     }
 
     /// The layout of a `{ .. }`, without the group around it.

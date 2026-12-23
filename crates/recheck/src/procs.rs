@@ -14,7 +14,7 @@ fn err<T>(code: &'static str, span: Span, msg: &str) -> R<T> {
 }
 
 /// `B` when `t`, in weak-head normal form, is `proc(B)`.
-fn effect_of(t: &Term) -> Option<&TermRef> {
+pub(crate) fn effect_of(t: &Term) -> Option<&TermRef> {
     let Term::App { fun, arg, .. } = t else { return None };
     matches!(&**fun, Term::Global { name, .. } if &**name == PROC).then_some(arg)
 }

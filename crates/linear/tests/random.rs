@@ -31,7 +31,7 @@ mod common;
 use common::{Sigs, G, L, M, R};
 use std::collections::HashMap;
 use std::rc::Rc;
-use vow_core::{Arm, LoopVar, Mult, Span, Term, TermRef};
+use vow_core::{Arm, FnKind, LoopVar, Mult, Run, Span, Term, TermRef};
 
 // ------------------------------------------------------------------------ generator
 
@@ -235,6 +235,7 @@ impl Gen {
                 let args = (0..n).map(|_| self.value()).collect();
                 apps(global("sink"), args)
             }
+            5 if self.r.pct(30) => self.run(false),
             5 => self.let_(false),
             6 | 7 => self.match_(false),
             8 => self.loop_(),
@@ -326,7 +327,41 @@ impl Gen {
         self.ctx.last_mut().expect("just pushed").fun = fun;
         let body = self.body(tail);
         self.ctx.pop();
-        rc(Term::Let { mult: m, name: Rc::from("x"), ty, val, body, span: sp() })
+        rc(Term::Let { mult: m, name: Rc::from("x"), ty, val, body, span: sp(), run: Default::default() })
+    }
+
+    /// A `par let` of two or three calls, or a `spawn`; sometimes with marks that say nothing
+    /// sensible, or with a branch that uses the result of another.
+    fn run(&mut self, tail: bool) -> TermRef {
+        let n = if self.r.pct(20) { 1 } else { 2 + self.r.below(2) };
+        let base = self.ctx.len();
+        let mut lets = Vec::new();
+        for i in 0..n {
+            let m = if n == 1 { M } else { self.mult(&[M, L]) };
+            // Usually the results so far are out of reach.
+            let hidden = !self.noisy();
+            let marks: Vec<Mult> = self.ctx[base..].iter().map(|g| g.mult).collect();
+            if hidden {
+                self.ctx[base..].iter_mut().for_each(|g| g.mult = G);
+            }
+            let val = if self.noisy() { self.value() } else { self.known_call() };
+            for (g, m) in self.ctx[base..].iter_mut().zip(marks) {
+                g.mult = m;
+            }
+            let run = match n {
+                _ if self.noisy() => self.r.pick(&[Run::Here, Run::WithNext, Run::Spawn]),
+                1 => Run::Spawn,
+                _ if i + 1 < n => Run::WithNext,
+                _ => Run::Here,
+            };
+            lets.push((m, val, run));
+            self.push(m);
+        }
+        let body = self.body(tail);
+        self.ctx.truncate(base);
+        lets.into_iter().rev().fold(body, |body, (mult, val, run)| {
+            rc(Term::Let { mult, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp(), run })
+        })
     }
 
     fn match_(&mut self, tail: bool) -> TermRef {
@@ -528,7 +563,7 @@ impl Gen {
         let jump = rc(Term::Continue { args, span: sp() });
         if let Some(val) = sink {
             self.ctx.pop();
-            rc(Term::Let { mult: M, name: Rc::from("_"), ty: Some(hole()), val, body: jump, span: sp() })
+            rc(Term::Let { mult: M, name: Rc::from("_"), ty: Some(hole()), val, body: jump, span: sp(), run: Default::default() })
         } else {
             jump
         }
@@ -583,6 +618,8 @@ struct Reference<'s> {
 }
 
 const PATH_CAP: usize = 4000;
+/// Stands for a variable in a list of owners.
+const NO_ONE: usize = usize::MAX;
 
 fn one(evs: Vec<Ev>) -> Vec<Path> {
     vec![Path { evs, ended: false }]
@@ -686,6 +723,32 @@ impl Reference<'_> {
         }
     }
 
+    /// What a call that can run on its own is of, and the owned variables it borrows. For a
+    /// `ref` argument that has no owner the list has the number of no variable.
+    fn call(&mut self, t: &Term, cx: &Cx) -> Option<(FnKind, Vec<usize>)> {
+        let mut args = Vec::new();
+        let mut head = t;
+        while let Term::App { fun, arg, .. } = head {
+            args.push(&**arg);
+            head = fun;
+        }
+        args.reverse();
+        let (kind, ps) = match head {
+            Term::Global { name, .. } => {
+                (vow_linear::Signatures::runs(self.sigs, name)?, vow_linear::Signatures::params(self.sigs, name)?)
+            }
+            // The types the generator gives to variables have no effects.
+            Term::Var { idx, .. } => (FnKind::Total, self.resolve(*idx, cx).and_then(|id| self.funs[id].clone())?),
+            _ => return None,
+        };
+        if ps.len() != args.len() {
+            return None;
+        }
+        let refs: Vec<&Term> = args.into_iter().zip(ps).filter(|(_, m)| *m == R).map(|(a, _)| a).collect();
+        let owners = refs.into_iter().map(|a| self.place(a, cx).and_then(|(_, root)| self.owner(root)).unwrap_or(NO_ONE));
+        Some((kind, owners.collect()))
+    }
+
     fn walk(&mut self, t: &Term, cx: &Cx) -> Vec<Path> {
         let plain = Cx { tail: false, ..cx.clone() };
         match t {
@@ -775,7 +838,43 @@ impl Reference<'_> {
                 }
                 acc
             }
-            Term::Let { mult, ty, val, body, .. } => {
+            Term::Let { run: Run::WithNext, .. } => {
+                let mut inner = plain.clone();
+                let mut ids = Vec::new();
+                let mut borrowed = Vec::new();
+                let mut acc = one(vec![]);
+                let mut cur = t;
+                loop {
+                    let Term::Let { mult, val, body, run, .. } = cur else {
+                        self.bad = true;
+                        break;
+                    };
+                    self.bad |= matches!(mult, G | R) || *run == Run::Spawn;
+                    let a = self.walk(val, &inner);
+                    self.bad |= a.iter().any(|p| uses(&p.evs, &ids));
+                    match self.call(val, &inner) {
+                        Some((_, refs)) => borrowed.extend(refs),
+                        None => self.bad = true,
+                    }
+                    acc = self.then(acc, a);
+                    let id = self.bind(&mut inner, if *mult == R { G } else { *mult });
+                    ids.push(id);
+                    cur = body;
+                    if *run != Run::WithNext {
+                        break;
+                    }
+                }
+                // What a branch borrows is there until the last one is done.
+                acc = self.then(acc, one(vec![Ev::CallEnd(borrowed)]));
+                let b = self.walk(cur, &Cx { tail: cx.tail, ..inner });
+                let b = self.close(b, &ids);
+                self.then(acc, b)
+            }
+            Term::Let { mult, ty, val, body, run, .. } => {
+                if *run == Run::Spawn {
+                    let call = self.call(val, &plain);
+                    self.bad |= *mult == G || call.is_none_or(|(kind, refs)| kind != FnKind::Proc || !refs.is_empty());
+                }
                 let a = if *mult == G { one(vec![]) } else { self.walk(val, &plain) };
                 let m = if *mult == R {
                     self.bad = true;
@@ -953,7 +1052,7 @@ impl Reference<'_> {
                     }
                 }
                 Ev::CallEnd(ids) => {
-                    if ids.iter().any(|id| self.info[*id].mult == L && counts[*id] > 0) {
+                    if ids.iter().any(|id| *id != NO_ONE && self.info[*id].mult == L && counts[*id] > 0) {
                         return false;
                     }
                 }
@@ -974,6 +1073,15 @@ impl Reference<'_> {
         }
         true
     }
+}
+
+/// Whether one of the variables `ids` is used on the way, also inside a function.
+fn uses(evs: &[Ev], ids: &[usize]) -> bool {
+    evs.iter().any(|e| match e {
+        Ev::Use { id, .. } => ids.contains(id),
+        Ev::Sub(paths) => paths.iter().any(|p| uses(&p.evs, ids)),
+        _ => false,
+    })
 }
 
 /// The parameters of a function type; `None` for another type.
@@ -1084,7 +1192,7 @@ fn checker_agrees_with_path_enumerating_reference() {
     assert!(compared >= 30_000, "too few cases compared: {compared}");
     assert!(accepted * 5 >= compared, "too few accepted: {accepted} of {compared}");
     assert!((compared - accepted) * 5 >= compared, "too few rejected");
-    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2549"] {
+    for code in ["E2501", "E2502", "E2503", "E2504", "E2505", "E2506", "E2507", "E2508", "E2509", "E2510", "E2530", "E2532", "E2533", "E2549"] {
         assert!(codes.iter().any(|(c, _)| *c == code), "the generator never produced {code}");
     }
 }

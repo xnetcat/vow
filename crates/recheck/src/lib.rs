@@ -47,13 +47,16 @@
 //! - Places (docs/v2/types.md, section 4): a projection gives a linear value only as a `ref`
 //!   argument or as what is matched on, and a match is marked as borrowing when that is a
 //!   place (`E2650`, `E2651`).
+//! - The marks of `par let` and `spawn` (docs/v2/threads.md): complete calls, no branch that
+//!   uses the result of an earlier one, a spawned proc that owns its arguments (`E2538`).
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!
 //! # What is not re-checked
 //!
 //! - Linear ownership (9.5): consumption, borrowing and the other ownership rules have
-//!   their own reference implementation (`vow-linear`).
+//!   their own reference implementation (`vow-linear`). So is that no branch of a `par let`
+//!   consumes what another one borrows (`E2532`).
 //! - Which file a `builtin` declaration comes from (only the standard library may write
 //!   them), `export` signatures (9.11), and every lowering/runtime rule (E3xxx).
 //! - Anything that runs out of the reduction budget or the nesting limit: that is
@@ -70,6 +73,7 @@ pub mod codes;
 mod env;
 mod facts;
 mod machine;
+mod par;
 mod place;
 mod procs;
 mod termination;

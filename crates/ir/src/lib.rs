@@ -72,6 +72,33 @@
 //! When standard output cannot be written, a Linux program ends with status 1, whatever
 //! `main` returns.
 //!
+//! # Threads
+//!
+//! `Par` and `Spawn` make calls that run at the same time as others, on one memory. The
+//! producer guarantees that no two threads access the same byte at the same time unless both
+//! only read it. What orders two accesses is: the start of a `Par` before its calls, and its
+//! calls before what follows it; a `Spawn` before the thread it starts; and an `Unlock`
+//! before the next `Lock` at that address that returns. So a backend may treat loads and
+//! stores between these as those of a single thread, and the memory after a `Par` is that of
+//! making its calls one after the other. A backend may do just that.
+//!
+//! - `Lock(addr)` takes the word at `addr`, which is 0 when the lock is free and in use
+//!   by the backend otherwise. The thread that took it gives it back.
+//! - `Wait(addr, seen)` returns when it finds that the word at `addr` is not `seen`, and when
+//!   a `Wake` at `addr` chose it, and it may return at any other time. No `Wake` is lost: when a thread changes
+//!   the word and then calls `Wake`, every thread that saw the old value is in one of the
+//!   first two cases. `seen` is compared in its low 32 bits, and the word may be changed under a
+//!   lock while others wait on it.
+//! - Each thread has one word of its own, `Own`, which is 0 when it starts. The calls of a
+//!   `Par` run on threads that ran other calls before, so the word is what those left.
+//! - Growing the memory is safe from any thread. What one `PrintI64` or `PrintBytes` writes
+//!   stays in one piece.
+//! - The program ends when `main` returns or any thread executes `Abort`, whatever the others
+//!   do. When all wait for each other it does not end.
+//!
+//! WebAssembly has no threads here: `Par` makes its calls in order, and a program with `Spawn`
+//! or one of the six operations above is [unsupported](Expr::Spawn).
+//!
 //! # Host interface
 //!
 //! `imports` are functions provided by the host, called with `CallImport`. Their
@@ -255,6 +282,18 @@ pub enum PrimOp {
     /// `(I64, ..) -> I64`: one operation of the outside world, with an operand for each entry
     /// of its row in [`SYS_TABLE`]. See the documentation of `sys.rs`.
     Sys(SysOp),
+    /// `(addr: I64) -> Unit`: waits until the lock at `addr` is free, and takes it
+    Lock,
+    /// `(addr: I64) -> Unit`: gives the lock at `addr` back
+    Unlock,
+    /// `(addr: I64, seen: I64) -> Unit`: sleeps while the word at `addr` is `seen`
+    Wait,
+    /// `(addr: I64, count: I64) -> Unit`: wakes at most `count` threads that sleep at `addr`
+    Wake,
+    /// `() -> I64`, the word that belongs to this thread; 0 at its start
+    Own,
+    /// `(value: I64) -> Unit`, sets that word
+    SetOwn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +318,22 @@ pub enum Expr {
     Match { scrut: Box<Expr>, ty: TypeId, arms: Vec<MatchArm>, result: Ty },
     /// An `F64` constant by its bits. A NaN has the bits `0x7ff8000000000000`.
     F64(u64),
+    /// Evaluates the arguments of all `calls`, in order, then makes the calls, at the same
+    /// time or in any order, waits for all of them, stores their results, and evaluates
+    /// `body`. A result is in scope only in `body`.
+    Par { calls: Vec<ParCall>, body: Box<Expr> },
+    /// Evaluates the arguments, starts a thread that calls `func`, which returns `Unit`, and
+    /// goes on: `Unit`.
+    Spawn { func: FuncId, args: Vec<Expr> },
+}
+
+/// One call of a [`Expr::Par`] and the local that gets its result, assigned like that of a
+/// `Let`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParCall {
+    pub local: LocalId,
+    pub func: FuncId,
+    pub args: Vec<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

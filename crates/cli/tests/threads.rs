@@ -1,0 +1,177 @@
+//! `par let` and `spawn` (docs/v2/threads.md): the rules, each attacked, and programs that
+//! run on threads.
+
+mod common;
+use common::*;
+use std::time::Duration;
+
+/// Declarations the programs below share.
+const PRELUDE: &str = "
+type Two : Own { two(a: Str, b: Str) }
+proc one() -> i64 { 1 }
+proc add(a: i64, b: i64) -> i64 { a + b }
+fn twice(n: i64) -> i64 { n + n }
+proc len(ref s: Str) -> i64 { Str.len(s) }
+proc len2(ref s: Str, ref t: Str) -> i64 { Str.len(s) + Str.len(t) }
+proc done(s: Str) -> Unit { io.print_str(s); Str.drop(s) }
+proc make(n: i64) -> Str { Str.from_i64(n) }
+proc nothing() -> Unit { Unit.unit }
+proc say(n: i64) -> Unit { io.print_i64(n) }
+";
+
+/// Checks `PRELUDE` followed by `src`, with both checkers.
+fn check(src: &str) -> vow_cli::Checked {
+    vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &format!("{PRELUDE}{src}"))
+}
+
+/// The codes of the diagnostics of `PRELUDE` followed by `src`.
+fn codes(src: &str) -> Vec<String> {
+    check(src).diags.iter().map(|d| d.code.to_string()).collect()
+}
+
+/// `body` as the body of a `proc` that returns an `i64`.
+fn body(body: &str) -> Vec<String> {
+    codes(&format!("proc t() -> i64 {{ {body} }}"))
+}
+
+const OK: &[&str] = &[];
+
+#[test]
+fn what_a_branch_may_be() {
+    assert_eq!(body("par let a = one(), b = add(1, 2); a + b"), OK);
+    assert_eq!(body("par let a = one(), b = twice(2), c: i64 = one(); a + b + c"), OK);
+    assert_eq!(codes("fn t(n: i64) -> i64 { par let a = twice(n), b = twice(n + 1); a + b }"), OK);
+    // A function that is an argument.
+    assert_eq!(codes("proc t(f: proc(n: i64) -> i64) -> i64 { par let a = f(1), b = f(2); a + b }"), OK);
+    // Results of any type, erased ones and none at all.
+    assert_eq!(body("par let s = make(1), u = nothing(); Str.drop(s); 0"), OK);
+    for call in ["1", "1 + 2", "Two.two(\"a\", \"b\")", "Str.from_i64(1)", "if true { one() } else { one() }", "{ one() }"] {
+        assert_eq!(body(&format!("par let a = one(), b = {call}; 0")).first().map(String::as_str), Some("E2530"), "{call}");
+        assert_eq!(body(&format!("par let b = {call}, a = one(); 0")).first().map(String::as_str), Some("E2530"), "{call}");
+    }
+    // Not a call with all arguments.
+    assert!(!body("par let a = one(), b = add(1); 0").is_empty());
+    // A `fn` that is no `proc` cannot call one in a branch either.
+    assert_eq!(codes("fn t() -> i64 { par let a = one(), b = twice(1); a + b }"), ["E1010"]);
+    // One branch is not a `par let`.
+    assert!(!body("par let a = one(); a").is_empty());
+}
+
+#[test]
+fn a_branch_does_not_mention_an_earlier_result() {
+    assert_eq!(body("par let a = one(), b = twice(a); b"), ["E2531"]);
+    assert_eq!(body("par let a = one(), b = one(), c = add(b, 1); c"), ["E2531"]);
+    // Not in an argument that is hoisted in front of the statement, nor below a binder.
+    assert_eq!(body("par let a = one(), b = twice(add(a, 1)); b"), ["E2531"]);
+    assert_eq!(body("par let a = one(), b = twice({ let c = a; c }); b"), ["E2531"]);
+    // A variable outside of the same name does not make it right.
+    assert_eq!(body("let a = 5; par let a = one(), b = twice(a); b"), ["E2531"]);
+    // Nor in a type, or in a ghost argument.
+    let refl = "proc r(n: i64, ghost m: i64) -> i64 { n }";
+    assert_eq!(codes(&format!("{refl} proc t() -> i64 {{ par let a = one(), b = r(1, a); b }}")), ["E2531"]);
+    // Another variable with that name is not the result.
+    assert_eq!(body("par let a = one(), b = twice({ let a = 2; a }); a + b"), OK);
+    // The first branch may use what it hides.
+    assert_eq!(body("let a = 5; par let a = twice(a), b = one(); a + b"), OK);
+}
+
+#[test]
+fn what_one_branch_borrows_no_other_consumes() {
+    let with = |s: &str| body(&format!("let s = make(1); let t = make(2); {s}"));
+    let drop = "Str.drop(s); Str.drop(t); n + m";
+    assert_eq!(with(&format!("par let n = len(s), m = len(t); {drop}")), OK);
+    // The same one, borrowed twice.
+    assert_eq!(with(&format!("par let n = len(s), m = len2(s, s); {drop}")), OK);
+    assert_eq!(with("par let n = len(s), u = done(s); Str.drop(t); n"), ["E2532"]);
+    // In either order: the one that frees may be first.
+    assert_eq!(with("par let u = done(s), n = len(s); Str.drop(t); n").len(), 1);
+    // Three branches, and two that consume.
+    assert_eq!(with("par let n = len(t), m = len(s), u = done(s); Str.drop(t); n"), ["E2532"]);
+    assert_eq!(with("par let u = done(s), v = done(s); Str.drop(t); 0"), ["E2502"]);
+    // One branch does both.
+    let both = "proc both(ref a: Str, b: Str) -> i64 { let n = Str.len(a); Str.drop(b); n }";
+    assert!(!codes(&format!("{both} proc t() -> i64 {{ let s = make(1); par let n = both(s, s), m = one(); n }}")).is_empty());
+    assert_eq!(codes(&format!("{both} proc t() -> i64 {{ let s = make(1); let t = make(2); par let n = both(s, t), m = len(s); Str.drop(s); n + m }}")), OK);
+    // A place is a borrow of its root.
+    let two = "proc free(p: Two) -> Unit { match p { two(a, b) => { Str.drop(a); Str.drop(b) } } }";
+    let t = |s: &str| codes(&format!("{two} proc t() -> i64 {{ let p = Two.two(make(1), make(2)); {s} }}"));
+    assert_eq!(t("par let n = len(p.a), m = len(p.b); free(p); n + m"), OK);
+    assert_eq!(t("par let n = len(p.a), u = free(p); n"), ["E2532"]);
+    // A place in an argument that is copied is read before the branches start.
+    let v = "par let n = twice(Str.len(s)), u = done(s); Str.drop(t); n";
+    assert_eq!(with(v), OK);
+}
+
+#[test]
+fn what_may_be_spawned() {
+    let t = |s: &str| body(&format!("let s = make(1); {s}"));
+    assert_eq!(t("spawn done(s); 0"), OK);
+    assert_eq!(t("spawn say(3); Str.drop(s); 0"), OK);
+    // Consumed: it cannot be used again, and it need not be freed.
+    assert_eq!(t("spawn done(s); Str.drop(s); 0"), ["E2502"]);
+    // No borrows.
+    assert_eq!(codes("proc show(ref s: Str) -> Unit { io.print_str(s) } proc t() -> i64 { let s = make(1); spawn show(s); Str.drop(s); 0 }"), ["E2533"]);
+    // The result must be nothing.
+    assert!(!t("spawn one(); Str.drop(s); 0").is_empty());
+    // A call, of a proc with a body.
+    for call in ["Str.drop(s)", "io.print_i64(1)"] {
+        assert_eq!(t(&format!("spawn {call}; 0")).first().map(String::as_str), Some("E2530"), "{call}");
+    }
+    // Not in a `fn`.
+    assert!(!codes("fn t() -> i64 { spawn say(1); 0 }").is_empty());
+}
+
+/// The words are names everywhere else.
+#[test]
+fn the_new_words_are_not_reserved() {
+    assert_eq!(body("let par = 1; let spawn = 2; par + spawn"), OK);
+    assert_eq!(codes("proc par(n: i64) -> i64 { n } proc spawn() -> i64 { par(1) } proc t() -> i64 { spawn() }"), OK);
+}
+
+/// `spawn` has no meaning in a WebAssembly module, unless nothing reaches it.
+#[test]
+fn a_target_without_threads() {
+    let build = |src: &str| {
+        let c = check(src);
+        assert!(c.ok(), "{:?}", c.diags);
+        vow_cli::build(&c, vow_cli::Target::Wasm, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
+    };
+    assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()));
+    assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()));
+    assert_eq!(build("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }"), Err("E3050".into()));
+    assert_eq!(build("proc main() -> i64 { par let a = one(), b = one(); a - b }"), Ok(()));
+}
+
+/// Builds and runs `src` in both modes, and compares with what is expected.
+fn runs(name: &str, src: &str, status: i32, stdout: &str) {
+    let dir = TempDir::new(name);
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    for mode in [&[][..], &["--no-opt"]] {
+        let exe = dir.path("p");
+        let out = vow(&[&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)], mode].concat());
+        assert_eq!(out.status, Some(0), "{name}: {}", out.stderr);
+        let out = run_cmd(&mut std::process::Command::new(&exe), Duration::from_secs(60));
+        assert!(!out.timed_out, "{name} {mode:?} hangs");
+        assert_eq!((out.status, &*out.stdout), (Some(status), stdout), "{name} {mode:?}: {}", out.stderr);
+    }
+}
+
+#[test]
+fn results_of_every_kind() {
+    let src = format!(
+        "{PRELUDE}
+type P {{ p(a: i64, b: f64, c: Bool) }}
+fn mk(n: i64) -> P {{ P.p(n, 1.5, n < 3) }}
+proc f(p: P, x: f64, b: Bool) -> f64 {{ match p {{ p(a, y, c) => if b {{ x +. y }} else {{ 0.0 }} }} }}
+proc main() -> i64 {{
+  par let p = mk(2), u = nothing(), s = make(42), x = f(mk(1), 2.25, true);
+  io.print_str(s);
+  Str.drop(s);
+  match p {{ p(a, y, c) => if c {{ io.print_i64(a) }} else {{ Unit.unit }} }};
+  io.print_i64(f64.to_i64(x *. 100.0));
+  0
+}}"
+    );
+    runs("par-results", &src, 0, "422\n375\n");
+}

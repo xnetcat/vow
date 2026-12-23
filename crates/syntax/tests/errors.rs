@@ -526,8 +526,21 @@ fn every_code_is_documented_and_unique() {
     for (code, desc) in codes::ALL {
         assert!(seen.insert(*code), "duplicate code {code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
-        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1")));
+        assert!(code.len() == 5 && (code.starts_with("E0") || code.starts_with("E1") || *code == codes::PAR_EARLIER_RESULT));
     }
+}
+
+#[test]
+fn par_let_errors() {
+    let m = only("E2531", "proc t() -> i64 { par let a = q(), b = p(a); b }");
+    assert!(m.contains("`b`") && m.contains("`a`"), "{m}");
+    // One error, also where the name is moved in front of the statement.
+    only("E2531", "proc t() -> i64 { par let a = q(), b = p(p(a)); b }");
+    only("E2531", "proc t() -> i64 { par let a = q(), b: Eq(i64, a, a) = p(1); 1 }");
+    only("E0100", "proc t() -> i64 { par let a = q(); a }");
+    only("E0100", "proc t() -> i64 { par let a = q(), ; a }");
+    only("E0100", "proc t() -> i64 { par a = q(), b = q(); a }");
+    only("E0100", "proc t() -> i64 { par let = q(), b = q(); a }");
 }
 
 /// Test order is not guaranteed, so this test reruns every error test itself and then
@@ -547,6 +560,7 @@ fn every_code_is_exercised() {
     version_1_syntax_errors();
     version_1_resolution_errors();
     not_visible_error();
+    par_let_errors();
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

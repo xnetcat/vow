@@ -1,6 +1,7 @@
 //! Every code sample in docs/AGENT_GUIDE.md and docs/v2 is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
-//! `// prints: LINE` comments, in order, are exactly what it prints. A `vow-error` block
+//! `// prints: LINE` comments, in order, are exactly what it prints. One with the comment
+//! `// native only` uses threads: building it for WebAssembly is `E3050`. A `vow-error` block
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
 //! cannot rot.
 
@@ -43,7 +44,11 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
-                    assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
+                    if body.contains("// native only") {
+                        assert!(w.status == Some(1) && w.stderr.contains("E3050"), "sample at line {line}:\n{}", w.stderr);
+                    } else {
+                        assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
+                    }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
                     assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
                     let prints: String =
@@ -86,6 +91,13 @@ fn every_sample_in_the_types_document_checks() {
     let doc = std::fs::read_to_string(root().join("docs/v2/types.md")).expect("doc");
     let (good, bad) = check_samples("types-doc", &doc);
     assert!(good >= 8 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+#[test]
+fn every_sample_on_threads_checks() {
+    let doc = std::fs::read_to_string(root().join("docs/v2/threads.md")).expect("doc");
+    let (good, bad) = check_samples("threads-doc", &doc);
+    assert!(good >= 1 && bad >= 3, "{good} samples, {bad} failing samples");
 }
 
 #[test]

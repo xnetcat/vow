@@ -26,7 +26,12 @@
 //!    most `MAX_WASM_FUNCTION_BYTES`, and the whole program's code on either target at
 //!    most `MAX_PROGRAM_BYTES`.
 //!
-//! `validate_for` adds the target's restrictions: Linux rejects any import.
+//! In 8, a `Par` has at least two calls. The arguments of all of them are outside the scope of
+//! every result, and the results are assigned like that of a `Let`. A `Spawn` calls a function
+//! that returns `Unit`.
+//!
+//! `validate_for` adds the target's restrictions: Linux rejects any import, and Wasm whatever
+//! needs a second thread.
 
 use crate::float;
 use crate::layout::Layout;
@@ -61,6 +66,10 @@ pub(crate) struct Uses {
     pub(crate) abort: bool,
     /// The operations of the outside world, one bit each: bit `op as u8`.
     pub(crate) sys: u64,
+    pub(crate) par: bool,
+    pub(crate) spawn: bool,
+    /// Locks, sleeping and the word of a thread.
+    pub(crate) sync: bool,
 }
 
 impl Uses {
@@ -73,12 +82,20 @@ impl Uses {
             print_bytes: self.print_bytes || other.print_bytes,
             abort: self.abort || other.abort,
             sys: self.sys | other.sys,
+            par: self.par || other.par,
+            spawn: self.spawn || other.spawn,
+            sync: self.sync || other.sync,
         }
     }
 
     /// Whether the program writes to standard output through `PrintI64` or `PrintBytes`.
     pub(crate) fn prints(&self) -> bool {
         self.print_i64 || self.print_bytes
+    }
+
+    /// Whether more than one thread may run.
+    pub(crate) fn threads(&self) -> bool {
+        self.par || self.spawn
     }
 
     pub(crate) fn has_sys(&self, op: SysOp) -> bool {
@@ -112,6 +129,11 @@ impl Uses {
                 self.memory = true;
                 self.sys |= 1 << op as u8;
             }
+            PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake => {
+                self.memory = true;
+                self.sync = true;
+            }
+            PrimOp::Own | PrimOp::SetOwn => self.sync = true,
             PrimOp::Add
             | PrimOp::Sub
             | PrimOp::Mul
@@ -185,6 +207,9 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::FToI64 | PrimOp::FToBits => (&[Ty::F64], Ty::I64),
         PrimOp::FStore => (&[Ty::I64, Ty::F64], Ty::Unit),
         PrimOp::Sys(op) => (&[Ty::I64; vow_ir::MAX_SYS_ARGS][..op.row().args.len()], Ty::I64),
+        PrimOp::Lock | PrimOp::Unlock | PrimOp::SetOwn => (&[Ty::I64], Ty::Unit),
+        PrimOp::Wait | PrimOp::Wake => (&[Ty::I64, Ty::I64], Ty::Unit),
+        PrimOp::Own => (&[], Ty::I64),
     }
 }
 
@@ -200,6 +225,11 @@ pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validate
                 program.imports.len() - 1
             )));
         }
+    }
+    if target == Target::Wasm && (validated.uses.spawn || validated.uses.sync) {
+        return Err(BackendError::unsupported(
+            "the program starts a thread or shares memory between threads, which WebAssembly does not provide here",
+        ));
     }
     Ok(validated)
 }
@@ -447,6 +477,15 @@ fn scan(body: &Expr, uses: &mut Uses) -> Result<(), BackendError> {
                 stack.push((scrut, inner));
                 stack.extend(arms.iter().map(|a| (&a.body, inner)));
             }
+            Expr::Par { calls, body } => {
+                uses.par = true;
+                stack.push((body, depth));
+                stack.extend(calls.iter().flat_map(|c| &c.args).map(|a| (a, inner)));
+            }
+            Expr::Spawn { args, .. } => {
+                uses.spawn = true;
+                stack.extend(args.iter().map(|a| (a, inner)));
+            }
         }
     }
     Ok(())
@@ -504,6 +543,31 @@ impl<'a> Checker<'a> {
         Ok(self.func.locals[i])
     }
 
+    /// Binds `local` to a value of type `ty`.
+    fn result(&mut self, local: LocalId, ty: Ty) -> Result<(), BackendError> {
+        let local_ty = self.bind(local)?;
+        if local_ty != ty {
+            expect(&format!("the value of let {}", local.0), local_ty, ty)?;
+        }
+        Ok(())
+    }
+
+    /// The type of a call.
+    fn call(&mut self, func: FuncId, args: &[Expr]) -> Result<Ty, BackendError> {
+        let callee = self
+            .program
+            .funcs
+            .get(func.0 as usize)
+            .ok_or_else(|| BackendError::new(format!("call to function {}, which does not exist", func.0)))?;
+        // Signatures are checked separately; guard the slice anyway.
+        let params = callee
+            .locals
+            .get(..callee.params as usize)
+            .ok_or_else(|| BackendError::new(format!("callee {} has more parameters than locals", callee.name)))?;
+        self.args(|| format!("call to {}", callee.name), args, params)?;
+        Ok(callee.ret)
+    }
+
     fn unbind(&mut self, local: LocalId) {
         self.in_scope[local.0 as usize] = false;
     }
@@ -543,14 +607,30 @@ impl<'a> Checker<'a> {
     /// consume stack.
     fn expr(&mut self, mut e: &Expr) -> Result<Ty, BackendError> {
         let mut bound = Vec::new();
-        while let Expr::Let { local, val, body } = e {
-            let val_ty = self.expr(val)?;
-            let local_ty = self.bind(*local)?;
-            if local_ty != val_ty {
-                expect(&format!("the value of let {}", local.0), local_ty, val_ty)?;
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    let val_ty = self.expr(val)?;
+                    self.result(*local, val_ty)?;
+                    bound.push(*local);
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    if calls.len() < 2 {
+                        return Err(BackendError::new("a Par with fewer than two calls"));
+                    }
+                    let mut rets = Vec::with_capacity(calls.len());
+                    for c in calls {
+                        rets.push(self.call(c.func, &c.args)?);
+                    }
+                    for (c, ret) in calls.iter().zip(rets) {
+                        self.result(c.local, ret)?;
+                        bound.push(c.local);
+                    }
+                    e = body;
+                }
+                _ => break,
             }
-            bound.push(*local);
-            e = body;
         }
         let ty = self.non_let(e)?;
         for local in bound {
@@ -578,19 +658,12 @@ impl<'a> Checker<'a> {
                 Err(BackendError::new(format!("the F64 constant {:#x} is a NaN without the canonical bits", bits)))
             }
             Expr::F64(_) => Ok(Ty::F64),
-            Expr::Let { .. } => self.expr(e),
-            Expr::Call { func, args } => {
-                let callee = self
-                    .program
-                    .funcs
-                    .get(func.0 as usize)
-                    .ok_or_else(|| BackendError::new(format!("call to function {}, which does not exist", func.0)))?;
-                // Signatures are checked separately; guard the slice anyway.
-                let params = callee.locals.get(..callee.params as usize).ok_or_else(|| {
-                    BackendError::new(format!("callee {} has more parameters than locals", callee.name))
-                })?;
-                self.args(|| format!("call to {}", callee.name), args, params)?;
-                Ok(callee.ret)
+            Expr::Let { .. } | Expr::Par { .. } => self.expr(e),
+            Expr::Call { func, args } => self.call(*func, args),
+            Expr::Spawn { func, args } => {
+                let ret = self.call(*func, args)?;
+                expect("the result of a spawned call", Ty::Unit, ret)?;
+                Ok(Ty::Unit)
             }
             Expr::CallImport { import, args } => {
                 let def = self.program.imports.get(import.0 as usize).ok_or_else(|| {

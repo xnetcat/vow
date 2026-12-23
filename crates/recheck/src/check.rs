@@ -426,12 +426,15 @@ impl<'g> Checker<'g> {
     }
 
     fn let_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
-        let Term::Let { mult, name, ty, val, body, span } = &**t else {
+        let Term::Let { mult, name, ty, val, body, span, .. } = &**t else {
             return err(E_INTERNAL, t.span(), "not a let");
         };
         let Some(ty) = ty else { return err(E_NOT_ELABORATED, *span, "a let without its type") };
         if *mult == Mult::Ref {
             return err(E_REF, *span, "`ref` on a let");
+        }
+        if mode == Mode::Runtime {
+            self.run_mark(ctx, t)?;
         }
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
         let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };

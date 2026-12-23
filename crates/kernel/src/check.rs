@@ -759,7 +759,7 @@ impl<'g> Checker<'g> {
     }
 
     fn let_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let Term::Let { mult, name, ty, val, body, span } = t else { return Err(()) };
+        let Term::Let { mult, name, ty, val, body, span, run } = t else { return Err(()) };
         if *mult == Mult::Ref {
             return self.err(E_REF, *span, "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration");
         }
@@ -811,7 +811,7 @@ impl<'g> Checker<'g> {
         });
         ctx.pop(1);
         let (be, bt) = r?;
-        let e = mk(Term::Let { mult: m, name: name.clone(), ty: Some(te), val: ve, body: be, span: *span });
+        let e = mk(Term::Let { mult: m, name: name.clone(), ty: Some(te), val: ve, body: be, span: *span, run: *run });
         Ok((e, bt))
     }
 

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use vow_core::{Arm, AxiomDecl, CtorDecl, Decl, FnKind, Motive, Mult, Param, Span, Term, TermRef};
+use vow_core::{Arm, AxiomDecl, CtorDecl, Decl, FnKind, Motive, Mult, Param, Run, Span, Term, TermRef};
 use vow_kernel::Env;
 
 // ---------------------------------------------------------------------------------
@@ -42,6 +42,10 @@ const CTORS: &[&str] = &["zero", "succ", "true", "false", "unit", "mk", "nil", "
 
 fn sp() -> Span {
     Span::NONE
+}
+
+fn rand_run(r: &mut Rng) -> Run {
+    [Run::Here, Run::WithNext, Run::Spawn][r.below(3) as usize]
 }
 
 fn rand_mult(r: &mut Rng) -> Mult {
@@ -90,6 +94,7 @@ fn rand_term(r: &mut Rng, depth: u32) -> TermRef {
                 val: rand_term(r, d),
                 body: rand_term(r, d),
                 span: sp(),
+                run: rand_run(r),
             },
             5 => Term::Eq { ty: rand_term(r, d), lhs: rand_term(r, d), rhs: rand_term(r, d), span: sp() },
             6 => Term::Refl { ty: rand_term(r, d), val: rand_term(r, d), span: sp() },
@@ -175,9 +180,9 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
         Term::Pi { mult, name, dom, cod, span } => { let dom = go(dom); let cod = go(cod); Term::Pi { mult: *mult, name: name.clone(), dom, cod, span: *span } }
         Term::Lam { mult, name, dom, body, span } => { let dom = go(dom); let body = go(body); Term::Lam { mult: *mult, name: name.clone(), dom, body, span: *span } }
         Term::App { fun, arg, span } => { let fun = go(fun); let arg = go(arg); Term::App { fun, arg, span: *span } }
-        Term::Let { mult, name, ty, val, body, span } => {
+        Term::Let { mult, name, ty, val, body, span, run } => {
             let ty = ty.as_ref().map(&mut go); let val = go(val); let body = go(body);
-            Term::Let { mult: *mult, name: name.clone(), ty, val, body, span: *span }
+            Term::Let { mult: *mult, name: name.clone(), ty, val, body, span: *span, run: *run }
         }
         Term::Eq { ty, lhs, rhs, span } => { let a = go(ty); let b = go(lhs); let c = go(rhs); Term::Eq { ty: a, lhs: b, rhs: c, span: *span } }
         Term::Refl { ty, val, span } => { let a = go(ty); let b = go(val); Term::Refl { ty: a, val: b, span: *span } }
@@ -285,7 +290,7 @@ fn rename(t: &TermRef, from: &str, to: &str) -> TermRef {
             Term::Pi { mult, name, dom, cod, span } => Term::Pi { mult: *mult, name: name.clone(), dom: g(dom), cod: g(cod), span: *span },
             Term::Lam { mult, name, dom, body, span } => Term::Lam { mult: *mult, name: name.clone(), dom: g(dom), body: g(body), span: *span },
             Term::App { fun, arg, span } => Term::App { fun: g(fun), arg: g(arg), span: *span },
-            Term::Let { mult, name, ty, val, body, span } => Term::Let { mult: *mult, name: name.clone(), ty: ty.as_ref().map(g), val: g(val), body: g(body), span: *span },
+            Term::Let { mult, name, ty, val, body, span, run } => Term::Let { mult: *mult, name: name.clone(), ty: ty.as_ref().map(g), val: g(val), body: g(body), span: *span, run: *run },
             Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: g(ty), lhs: g(lhs), rhs: g(rhs), span: *span },
             Term::Refl { ty, val, span } => Term::Refl { ty: g(ty), val: g(val), span: *span },
             Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim { ty: g(ty), lhs: g(lhs), rhs: g(rhs), motive: g(motive), proof: g(proof), base: g(base), span: *span },

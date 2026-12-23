@@ -101,13 +101,22 @@ pub fn bound(e: &Expr) -> u64 {
 fn block(b: &Block) -> u64 {
     // One `Let` per statement; the i-th statement's value and type are children of the
     // i-th `Let`, and the tail is under all of them.
-    let mut depth = bound(&b.tail).saturating_add(b.stmts.len() as u64);
-    for (i, s) in b.stmts.iter().enumerate() {
-        let inner = match s {
-            Stmt::Let { ty, val, .. } => bound(val).max(ty.as_ref().map_or(0, bound)),
-            Stmt::Expr { expr, .. } => bound(expr),
+    let mut depth = 0u64;
+    let mut lets = 0u64;
+    for s in &b.stmts {
+        let mut one = |inner: u64| {
+            lets += 1;
+            depth = depth.max(inner.saturating_add(lets));
         };
-        depth = depth.max(inner.saturating_add(i as u64 + 1));
+        match s {
+            Stmt::Let { ty, val, .. } => one(bound(val).max(ty.as_ref().map_or(0, bound))),
+            Stmt::Expr { expr, .. } | Stmt::Spawn { call: expr, .. } => one(bound(expr)),
+            Stmt::Par { branches, .. } => {
+                for b in branches {
+                    one(bound(&b.val).max(b.ty.as_ref().map_or(0, bound)));
+                }
+            }
+        }
     }
-    depth
+    depth.max(bound(&b.tail).saturating_add(lets))
 }

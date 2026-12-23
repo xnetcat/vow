@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Param, Span, Term, TermRef};
+use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Param, Run, Span, Term, TermRef};
 use vow_linear::Signatures;
 
 pub use Mult::{Ghost as G, Linear as L, Many as M, Ref as R};
@@ -14,6 +14,14 @@ pub struct Sigs(pub HashMap<String, Vec<Mult>>);
 impl Signatures for Sigs {
     fn params(&self, global: &str) -> Option<Vec<Mult>> {
         self.0.get(global).cloned()
+    }
+    /// Constructors, builtins and projections cannot run on their own; `sum` and `f3` are
+    /// functions without effects.
+    fn runs(&self, global: &str) -> Option<FnKind> {
+        if !self.0.contains_key(global) || global.contains('.') || ["at", "add", "lt"].contains(&global) {
+            return None;
+        }
+        Some(if ["sum", "f3"].contains(&global) { FnKind::Total } else { FnKind::Proc })
     }
     /// `at(ghost, ref whole, index)` is a projection.
     fn projection(&self, global: &str) -> bool {
@@ -46,6 +54,7 @@ pub fn std_sigs() -> Sigs {
         ("free", &[L]),
         ("hof", &[M, L]),
         ("at", &[G, R, M]),
+        ("twice", &[M]),
     ];
     Sigs(t.iter().map(|(n, m)| (n.to_string(), m.to_vec())).collect())
 }
@@ -63,6 +72,8 @@ pub enum N {
     Call(&'static str, Vec<N>),
     Ap(Box<N>, Vec<N>),
     Let(Mult, &'static str, Box<N>, Box<N>),
+    /// A `let` with a mark.
+    Run(Run, Mult, &'static str, Box<N>, Box<N>),
     Lam(Mult, &'static str, Box<N>),
     /// `let f: (each of these) -> _ = val; body`
     LetFn(Vec<Mult>, &'static str, Box<N>, Box<N>),
@@ -95,6 +106,16 @@ pub fn call(f: &'static str, args: Vec<N>) -> N {
 }
 pub fn let_(m: Mult, x: &'static str, val: N, body: N) -> N {
     N::Let(m, x, Box::new(val), Box::new(body))
+}
+/// `par let x = .., y = ..; body`
+pub fn par(branches: Vec<(Mult, &'static str, N)>, body: N) -> N {
+    let last = branches.len() - 1;
+    branches.into_iter().enumerate().rev().fold(body, |body, (i, (m, x, val))| {
+        N::Run(if i == last { Run::Here } else { Run::WithNext }, m, x, Box::new(val), Box::new(body))
+    })
+}
+pub fn spawn(call: N, body: N) -> N {
+    N::Run(Run::Spawn, M, "_", Box::new(call), Box::new(body))
 }
 pub fn lam(m: Mult, x: &'static str, body: N) -> N {
     N::Lam(m, x, Box::new(body))
@@ -189,7 +210,14 @@ impl Builder {
                 self.scope.push((x, *m));
                 let body = self.term(body);
                 self.scope.pop();
-                Term::Let { mult: *m, name: Rc::from(*x), ty: Some(hole()), val, body, span }
+                Term::Let { mult: *m, name: Rc::from(*x), ty: Some(hole()), val, body, span, run: Default::default() }
+            }
+            N::Run(run, m, x, val, body) => {
+                let val = self.term(val);
+                self.scope.push((x, *m));
+                let body = self.term(body);
+                self.scope.pop();
+                Term::Let { mult: *m, name: Rc::from(*x), ty: Some(hole()), val, body, span, run: *run }
             }
             N::LetFn(ms, x, val, body) => {
                 let val = self.term(val);
@@ -199,7 +227,7 @@ impl Builder {
                 let ty = ms.iter().rev().fold(hole(), |cod, m| {
                     Rc::new(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span })
                 });
-                Term::Let { mult: M, name: Rc::from(*x), ty: Some(ty), val, body, span }
+                Term::Let { mult: M, name: Rc::from(*x), ty: Some(ty), val, body, span, run: Default::default() }
             }
             N::Lam(m, x, body) => {
                 self.scope.push((x, *m));

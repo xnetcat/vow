@@ -16,7 +16,7 @@ use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar,
-    Motive, Mult, Name, Param, Span, Term, TermRef, TypeConstDecl,
+    Motive, Mult, Name, Param, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -373,6 +373,7 @@ impl<'a> Resolver<'a> {
                     globals: self.globals,
                     vis: self.vis,
                 };
+                let reported = self.diags.len();
                 let body = hoist::hoist_fn(
                     env,
                     kind,
@@ -398,6 +399,10 @@ impl<'a> Resolver<'a> {
                 let ret = self.expr(&ret);
                 let decreases = decreases.as_ref().map(|m| self.expr(m));
                 let body = self.expr(&body);
+                // A name reported there may have been moved to where it is unknown.
+                let par: Vec<Span> =
+                    self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
+                self.diags.retain(|d| d.code != codes::UNKNOWN_NAME || !par.contains(&d.span));
                 self.locals.clear();
                 if let Some(at) = unfold {
                     self.declare_unfold(&id.name, count(n), at);
@@ -957,19 +962,33 @@ impl<'a> Resolver<'a> {
                         } => {
                             let ty = ty.as_ref().map(|t| self.expr(t));
                             let val = self.expr(val);
-                            parts.push((mult(*ghost), id.name.as_str(), ty, val, *s));
+                            parts.push((mult(*ghost), id.name.as_str(), ty, val, *s, Run::Here));
                             self.locals.push(id.name.clone());
                         }
                         Stmt::Expr { expr, span: s } => {
                             let val = self.expr(expr);
-                            parts.push((Mult::Many, "_", None, val, *s));
+                            parts.push((Mult::Many, "_", None, val, *s, Run::Here));
+                            self.locals.push("_".to_string());
+                        }
+                        Stmt::Par { branches, .. } => {
+                            for (i, b) in branches.iter().enumerate() {
+                                let ty = b.ty.as_ref().map(|t| self.expr(t));
+                                let val = self.expr(&b.val);
+                                let run = if i + 1 < branches.len() { Run::WithNext } else { Run::Here };
+                                parts.push((Mult::Many, b.name.name.as_str(), ty, val, b.span, run));
+                                self.locals.push(b.name.name.clone());
+                            }
+                        }
+                        Stmt::Spawn { call, span: s } => {
+                            let val = self.expr(call);
+                            parts.push((Mult::Many, "_", Some(global(UNIT, call.span)), val, *s, Run::Spawn));
                             self.locals.push("_".to_string());
                         }
                     }
                 }
                 let mut body = self.expr(&b.tail);
                 self.locals.truncate(mark);
-                for (m, n, ty, val, s) in parts.into_iter().rev() {
+                for (m, n, ty, val, s, run) in parts.into_iter().rev() {
                     let s = Span::new(span.file, s.start, span.end);
                     body = Rc::new(Term::Let {
                         mult: m,
@@ -978,6 +997,7 @@ impl<'a> Resolver<'a> {
                         val,
                         body,
                         span: s,
+                        run,
                     });
                 }
                 body

@@ -276,13 +276,14 @@ pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRe
             span: *span,
         }),
         Term::App { fun, arg, span } => mk(Term::App { fun: go(fun), arg: go(arg), span: *span }),
-        Term::Let { mult, name, ty, val, body, span } => mk(Term::Let {
+        Term::Let { mult, name, ty, val, body, span, run } => mk(Term::Let {
             mult: *mult,
             name: name.clone(),
             ty: ty.as_ref().map(go),
             val: go(val),
             body: under(body, 1),
             span: *span,
+            run: *run,
         }),
         Term::Eq { ty, lhs, rhs, span } => {
             mk(Term::Eq { ty: go(ty), lhs: go(lhs), rhs: go(rhs), span: *span })

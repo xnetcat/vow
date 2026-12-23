@@ -1126,6 +1126,13 @@ impl<'a> Parser<'a> {
         let tail = loop {
             if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
                 stmts.push(self.let_stmt()?);
+            } else if self.at_word("par") && self.peek(1) == &Tok::Let {
+                stmts.push(self.par_stmt()?);
+            } else if self.at_word("spawn") && matches!(self.peek(1), Tok::Ident(_)) {
+                let start = self.bump();
+                let call = self.expr()?;
+                self.expect(Tok::Semi, "`;`")?;
+                stmts.push(Stmt::Spawn { call, span: self.since(start) });
             } else {
                 let e = self.expr()?;
                 if self.at(&Tok::Semi) {
@@ -1167,6 +1174,33 @@ impl<'a> Parser<'a> {
             val,
             span: self.since(start),
         })
+    }
+
+    /// Whether the current token is the word `word`, which is not a keyword.
+    fn at_word(&self, word: &str) -> bool {
+        matches!(self.cur(), Tok::Ident(name) if name == word)
+    }
+
+    /// `"par" "let" branch ("," branch)+ ";"`, `branch ::= IDENT (":" expr)? "=" expr`.
+    fn par_stmt(&mut self) -> P<Stmt> {
+        let start = self.bump();
+        self.bump();
+        let mut branches = Vec::new();
+        loop {
+            let first = self.span();
+            let name = self.ident("a variable name")?;
+            let ty = if self.eat(Tok::Colon) { Some(self.expr()?) } else { None };
+            self.expect(Tok::Assign, if ty.is_none() { "`:` or `=`" } else { "`=`" })?;
+            let val = self.expr()?;
+            branches.push(Branch { name, ty, val, span: self.since(first) });
+            if branches.len() < 2 {
+                self.expect(Tok::Comma, "`,` and another branch (`par let` runs at least two calls)")?;
+            } else if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::Semi, "`,` or `;`")?;
+        Ok(Stmt::Par { branches, span: self.since(start) })
     }
 
     fn match_expr(&mut self) -> P<Expr> {

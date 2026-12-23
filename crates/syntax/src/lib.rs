@@ -12,6 +12,7 @@ pub mod codes;
 mod depth;
 mod hoist;
 mod lexer;
+mod par;
 mod parser;
 mod resolve;
 

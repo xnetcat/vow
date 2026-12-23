@@ -12,7 +12,7 @@ mod kc;
 use common::terms::*;
 use common::*;
 use kc::{arr, ap, data, eq, func, func_dec, gp, int as nint, lam, p, typ, x, N};
-use vow_core::{Decl, ExternDecl, FnDecl, FnKind, Link, Mult, Param, Sort, Span, Term, TermRef};
+use vow_core::{Decl, ExternDecl, FnDecl, FnKind, Link, Mult, Param, Run, Sort, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -438,13 +438,14 @@ fn match_equation_wrong_use() {
 fn let_without_type() {
     let tgt = "fn l() -> i64 { let a: i64 = 1; a }";
     let f = body_edit(|t| match &**t {
-        Term::Let { mult, name, val, body, span, .. } => Some(mk(Term::Let {
+        Term::Let { mult, name, val, body, span, run, .. } => Some(mk(Term::Let {
             mult: *mult,
             name: name.clone(),
             ty: None,
             val: val.clone(),
             body: body.clone(),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -455,13 +456,14 @@ fn let_without_type() {
 fn let_value_of_wrong_type() {
     let tgt = "fn l() -> i64 { let a: i64 = 1; a }";
     let f = body_edit(|t| match &**t {
-        Term::Let { mult, name, ty, body, span, .. } => Some(mk(Term::Let {
+        Term::Let { mult, name, ty, body, span, run, .. } => Some(mk(Term::Let {
             mult: *mult,
             name: name.clone(),
             ty: ty.clone(),
             val: gl("Bool.true"),
             body: body.clone(),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -472,13 +474,14 @@ fn let_value_of_wrong_type() {
 fn let_ref() {
     let tgt = "fn l() -> i64 { let a: i64 = 1; a }";
     let f = body_edit(|t| match &**t {
-        Term::Let { name, ty, val, body, span, .. } => Some(mk(Term::Let {
+        Term::Let { name, ty, val, body, span, run, .. } => Some(mk(Term::Let {
             mult: Mult::Ref,
             name: name.clone(),
             ty: ty.clone(),
             val: val.clone(),
             body: body.clone(),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -489,13 +492,14 @@ fn let_ref() {
 fn ghost_let_used_at_run_time() {
     let tgt = "fn l() -> i64 { let a: i64 = 1; a }";
     let f = body_edit(|t| match &**t {
-        Term::Let { name, ty, val, body, span, .. } => Some(mk(Term::Let {
+        Term::Let { name, ty, val, body, span, run, .. } => Some(mk(Term::Let {
             mult: Mult::Ghost,
             name: name.clone(),
             ty: ty.clone(),
             val: val.clone(),
             body: body.clone(),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -508,13 +512,14 @@ fn opaque_let_does_not_unfold() {
     let tgt = "proc p() -> i64 { let a: i64 = q(); let h: Eq(i64, 1, 1) = refl(i64, 1); a }";
     // Make h claim Eq(i64, a, 1): true only if the proc call's result unfolded.
     let f = body_edit(|t| match &**t {
-        Term::Let { mult, name, val, body, span, .. } if matches!(&**val, Term::Refl { .. }) => Some(mk(Term::Let {
+        Term::Let { mult, name, val, body, span, run, .. } if matches!(&**val, Term::Refl { .. }) => Some(mk(Term::Let {
             mult: *mult,
             name: name.clone(),
             ty: Some(mk(Term::Eq { ty: gl("i64"), lhs: var(0), rhs: int(1), span: Span::NONE })),
             val: val.clone(),
             body: body.clone(),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -615,13 +620,14 @@ fn proc_in_ghost_let() {
     let pre = "";
     let tgt = "proc p() -> Unit { let u: Unit = io.print_i64(1); u }";
     let f = body_edit(|t| match &**t {
-        Term::Let { name, ty, val, span, .. } => Some(mk(Term::Let {
+        Term::Let { name, ty, val, span, run, .. } => Some(mk(Term::Let {
             mult: Mult::Ghost,
             name: name.clone(),
             ty: ty.clone(),
             val: val.clone(),
             body: mk(Term::Global { name: "Unit.unit".into(), span: Span::NONE }),
             span: *span,
+            run: *run,
         })),
         _ => None,
     });
@@ -957,4 +963,78 @@ fn unused_params_helpers_compile() {
     // Keeps helper imports used in every configuration.
     let _ = (Sort::Own, Param { mult: Mult::Many, name: "x".into(), ty: gl("i64"), span: Span::NONE });
     let _: Option<N> = None;
+}
+
+// ----- marks of `par let` and `spawn` (docs/v2/threads.md) -----
+
+const RUNS: &str = "proc one() -> i64 { 1 } proc nop() -> Unit { Unit.unit } fn two(n: i64) -> i64 { n + n }
+proc eat(s: Str) -> Unit { Str.drop(s) } proc see(ref s: Str) -> Unit { io.print_str(s) }";
+
+/// Marks the first `let` whose value has the head `head` with `run`.
+fn mark(head: &'static str, run: Run) -> impl Fn(&Decl) -> Decl {
+    body_edit(move |t| match &**t {
+        Term::Let { mult, name, ty, val, body, span, .. } if is_global(head_of(val), head) => Some(mk(Term::Let {
+            mult: *mult,
+            name: name.clone(),
+            ty: ty.clone(),
+            val: val.clone(),
+            body: body.clone(),
+            span: *span,
+            run,
+        })),
+        _ => None,
+    })
+}
+
+fn head_of(t: &Term) -> &Term {
+    let mut t = t;
+    while let Term::App { fun, .. } = t {
+        t = fun;
+    }
+    t
+}
+
+/// The kernel itself gives marks no meaning. Its ownership checker, which these tests do not
+/// run, rejects each of these too (`crates/linear/tests/rules.rs`).
+#[test]
+fn marks_on_lets_that_are_no_branches() {
+    let bad = |target: &str, head, run| {
+        let mut s = setup(RUNS, target);
+        let orig = s.target[0].clone();
+        let e = s.rc.add(&mark(head, run)(&orig)).expect_err(target);
+        assert!(e.iter().any(|d| d.code == "E2538"), "{target}: {e:?}");
+        s.rc.add(&orig).unwrap_or_else(|e| panic!("unmutated declaration rejected: {e:?}"));
+    };
+    // The next one is missing, is no `let`, or runs elsewhere.
+    bad("proc t() -> i64 { let a = one(); 0 }", "one", Run::WithNext);
+    bad("proc t() -> i64 { let a = one(); let b = 1; 0 }", "one", Run::WithNext);
+    bad("proc t() -> i64 { let a = one(); spawn nop(); 0 }", "one", Run::WithNext);
+    bad("proc t() -> i64 { let a = one(); ghost let b = two(1); 0 }", "one", Run::WithNext);
+    bad("proc t() -> i64 { ghost let b = two(1); let a = one(); 0 }", "two", Run::WithNext);
+    // Not a call of a function.
+    bad("proc t() -> i64 { let a = i64.add(1, 2); let b = one(); 0 }", "i64.add", Run::WithNext);
+    bad("proc t() -> i64 { let a = one(); let b = i64.add(1, 2); 0 }", "one", Run::WithNext);
+    // The result of the first.
+    bad("proc t() -> i64 { let a = one(); let b = two(a); 0 }", "one", Run::WithNext);
+    bad("proc t() -> i64 { let a = one(); par let b = one(), c = two({ let d = 1; a + d }); 0 }", "one", Run::WithNext);
+    // What cannot be spawned: a value, a pure function, a borrow.
+    bad("proc t() -> i64 { let a = one(); 0 }", "one", Run::Spawn);
+    bad("proc t() -> i64 { let a = two(1); 0 }", "two", Run::Spawn);
+    bad("proc t(s: Str) -> i64 { let a = see(s); eat(s); 0 }", "see", Run::Spawn);
+}
+
+/// The same marks where they belong.
+#[test]
+fn marks_that_are_right() {
+    for (target, head, run) in [
+        ("proc t() -> i64 { let a = one(); let b = two(1); a + b }", "one", Run::WithNext),
+        ("proc t(a: i64) -> i64 { let b = one(); let c = two(a); b + c }", "one", Run::WithNext),
+        ("proc t(s: Str) -> i64 { let a = eat(s); 0 }", "eat", Run::Spawn),
+        ("proc t() -> i64 { let a = nop(); 0 }", "nop", Run::Spawn),
+    ] {
+        let mut s = setup(RUNS, target);
+        let d = mark(head, run)(&s.target[0].clone());
+        s.rc.add(&d).unwrap_or_else(|e| panic!("{target}: {e:?}"));
+        assert!(s.env.check_decl(&d).is_ok(), "{target}");
+    }
 }

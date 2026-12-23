@@ -29,10 +29,11 @@
 //! counts, misplaced `continue`) produces [`codes::E_INTERNAL`], never a panic.
 
 pub mod codes;
+mod par;
 
 use codes::*;
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
-use vow_core::{Arm, Decl, Diag, LoopVar, Mult, Name, Param, Span, Term};
+use vow_core::{Arm, Decl, Diag, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
 
 /// The parameter multiplicities of the globals a declaration calls.
 pub trait Signatures {
@@ -51,6 +52,12 @@ pub trait Signatures {
     /// the builtin functions named in `vow_core::builtins::PROJECTIONS`.
     fn projection(&self, _global: &str) -> bool {
         false
+    }
+
+    /// Whether `global` can run on its own (docs/v2/threads.md): the kind of a `fn` or
+    /// `proc` that is declared with a body, and `None` for anything else.
+    fn runs(&self, _global: &str) -> Option<FnKind> {
+        None
     }
 }
 
@@ -205,6 +212,12 @@ enum Task<'a> {
         span: Span,
         what: &'static str,
     },
+    /// Around and after the branches of a `par let`; the terms are the calls.
+    ParStart,
+    ParBranch(&'a Term),
+    ParEnd(&'a Term),
+    /// After the arguments of what `spawn` starts.
+    Spawned(&'a Term),
 }
 
 struct Checker<'a> {
@@ -222,6 +235,8 @@ struct Checker<'a> {
     loops: Vec<LoopCtx>,
     matches: Vec<MatchRec<'a>>,
     tasks: Vec<Task<'a>>,
+    /// The `par let`s whose branches are being walked, innermost last.
+    pars: Vec<par::Group>,
     diags: Vec<Diag>,
 }
 
@@ -291,6 +306,7 @@ impl<'a> Checker<'a> {
             loops: Vec::new(),
             matches: Vec::new(),
             tasks: Vec::new(),
+            pars: Vec::new(),
             diags: Vec::new(),
         }
     }
@@ -518,6 +534,10 @@ impl<'a> Checker<'a> {
                 }
                 self.reachable = false;
             }
+            Task::ParStart => self.par_start(),
+            Task::ParBranch(val) => self.par_branch(val),
+            Task::ParEnd(val) => self.par_end(val),
+            Task::Spawned(val) => self.spawned(val),
         }
     }
 
@@ -551,7 +571,8 @@ impl<'a> Checker<'a> {
                 self.tasks.push(Task::Eval(body, false));
             }
             Term::App { .. } => self.app(t),
-            Term::Let { mult, name, ty, val, body, span } => {
+            Term::Let { run: Run::WithNext, .. } => self.par(t, tail),
+            Term::Let { mult, name, ty, val, body, span, run } => {
                 self.tasks.push(Task::LetEnd { span: *span });
                 self.tasks.push(Task::Eval(body, tail));
                 self.tasks.push(Task::LetBind {
@@ -561,6 +582,12 @@ impl<'a> Checker<'a> {
                     ty: ty.as_deref(),
                     val: val.span(),
                 });
+                if *run == Run::Spawn {
+                    if *mult == Mult::Ghost {
+                        self.internal(*span, "`spawn` on a ghost `let`");
+                    }
+                    self.tasks.push(Task::Spawned(val));
+                }
                 if *mult != Mult::Ghost {
                     self.tasks.push(Task::Eval(val, false));
                 }
@@ -819,6 +846,10 @@ impl<'a> Checker<'a> {
             self.internal(span, format!("variable index {idx} is out of scope"));
             return;
         };
+        if self.par_result(level) {
+            self.internal(span, "a branch of a `par let` uses the result of an earlier one");
+            return;
+        }
         if !self.reachable || self.binders[level].quiet {
             return;
         }

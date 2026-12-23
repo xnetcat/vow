@@ -133,6 +133,8 @@ fn the_layout() {
         ("fn f()->i64->i64{fn(x:i64)=>x}", "fn f() -> i64 -> i64 { fn(x: i64) => x }\n"),
         ("fn f(x:i64)->i64{ if x<0 {0} else if x<1 {1} else {2} }", "fn f(x: i64) -> i64 { if x < 0 { 0 } else if x < 1 { 1 } else { 2 } }\n"),
         ("fn f(x:f64)->f64{g(- 1.5,x +. - 2.0e-3)-. 1.0}", "fn f(x: f64) -> f64 { g(-1.5, x +. -2.0e-3) -. 1.0 }\n"),
+        ("proc f()->i64{par  let a=f(),b:i64=f();a+b}", "proc f() -> i64 {\n  par let a = f(), b: i64 = f();\n  a + b\n}\n"),
+        ("proc f()->i64{spawn   g(1 , 2);0}", "proc f() -> i64 {\n  spawn g(1, 2);\n  0\n}\n"),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),
@@ -144,6 +146,11 @@ fn the_layout() {
     let long = format!("proc f() -> i64 {{ g({}) }}", ["argument_number"; 12].join(", "));
     let got = stable("long", &long).expect("parses");
     assert!(got.lines().all(|l| l.len() <= 100) && got.contains("argument_number\n  )\n}"), "{got}");
+    // A `par let` that does not fit has each branch on a line of its own.
+    let branch = format!("a = g({}) // c\n", ["argument"; 7].join(","));
+    let got = stable("par", &format!("proc f() -> i64 {{ par let {branch}, {branch}; a }}")).expect("parses");
+    let line = format!("a = g({})", ["argument"; 7].join(", "));
+    assert_eq!(got, format!("proc f() -> i64 {{\n  par let {line}, // c\n    {line}; // c\n  a\n}}\n"));
 }
 
 #[test]

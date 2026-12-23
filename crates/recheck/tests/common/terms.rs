@@ -69,9 +69,9 @@ pub fn with_children(t: &Term, c: Vec<TermRef>) -> TermRef {
         Term::Pi { mult, name, span, .. } => Term::Pi { mult: *mult, name: name.clone(), dom: n(), cod: n(), span: *span },
         Term::Lam { mult, name, span, .. } => Term::Lam { mult: *mult, name: name.clone(), dom: n(), body: n(), span: *span },
         Term::App { span, .. } => Term::App { fun: n(), arg: n(), span: *span },
-        Term::Let { mult, name, ty, span, .. } => {
+        Term::Let { mult, name, ty, span, run, .. } => {
             let ty = ty.as_ref().map(|_| n());
-            Term::Let { mult: *mult, name: name.clone(), ty, val: n(), body: n(), span: *span }
+            Term::Let { mult: *mult, name: name.clone(), ty, val: n(), body: n(), span: *span, run: *run }
         }
         Term::Eq { span, .. } => Term::Eq { ty: n(), lhs: n(), rhs: n(), span: *span },
         Term::Refl { span, .. } => Term::Refl { ty: n(), val: n(), span: *span },

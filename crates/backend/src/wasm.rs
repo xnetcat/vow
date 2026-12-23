@@ -762,6 +762,9 @@ impl<'a> FuncGen<'a> {
                     self.call(self.idx.funcs + func.0);
                 }
             }
+            Expr::Par { .. } | Expr::Spawn { .. } => {
+                unreachable!("`emit_wasm` rewrites the first, `validate_for` rejects the second")
+            }
             Expr::CallImport { import, args } => {
                 for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {
                     self.expr(arg, false, sd)?;
@@ -930,6 +933,9 @@ impl<'a> FuncGen<'a> {
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
+            PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake | PrimOp::Own | PrimOp::SetOwn => {
+                unreachable!("`validate_for` rejects them for this target")
+            }
             PrimOp::Abort => {
                 self.call(self.idx.abort);
                 self.code.push(op::UNREACHABLE);

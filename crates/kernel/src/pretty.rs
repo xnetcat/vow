@@ -6,7 +6,7 @@ use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
     I64_MUL, I64_SUB, PROC,
 };
-use vow_core::{canonical_f64, Mult, Name, Term};
+use vow_core::{canonical_f64, Mult, Name, Run, Term};
 
 use crate::term_util::{has_var, spine};
 
@@ -362,18 +362,26 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str("{ ");
             let mut cur = t;
             let mut pushed = 0;
-            while let Term::Let { mult, name, ty, val, body, .. } = cur {
-                o.push_str(mult_prefix(*mult));
+            let mut joined = false;
+            while let Term::Let { mult, name, ty, val, body, run, .. } = cur {
                 let x = binder(name, body, 0, s);
-                o.push_str("let ");
-                o.push_str(&x);
-                if let Some(ty) = ty {
-                    o.push_str(": ");
-                    pp(ty, s, TOP, o);
+                if *run == Run::Spawn {
+                    o.push_str("spawn ");
+                } else {
+                    if !joined {
+                        o.push_str(if *run == Run::WithNext { "par " } else { mult_prefix(*mult) });
+                        o.push_str("let ");
+                    }
+                    o.push_str(&x);
+                    if let Some(ty) = ty {
+                        o.push_str(": ");
+                        pp(ty, s, TOP, o);
+                    }
+                    o.push_str(" = ");
                 }
-                o.push_str(" = ");
                 pp(val, s, TOP, o);
-                o.push_str("; ");
+                joined = *run == Run::WithNext;
+                o.push_str(if joined { ", " } else { "; " });
                 s.push(x);
                 pushed += 1;
                 cur = body;

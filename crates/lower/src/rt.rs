@@ -120,7 +120,13 @@
 //! them), so filling packed bytes a word at a time stays inside the block ([`round_up8`]).
 //! Strings are copied and compared by words, too. What lies after the last byte is
 //! unspecified: it may be copied, but no result depends on it.
+//!
+//! # Threads
+//!
+//! All this is for a program with one thread. In a program with `par let` or `spawn` the
+//! module [`shared`] stands between it and the program.
 
+pub(crate) mod shared;
 mod vec;
 
 use std::collections::HashMap;
@@ -421,6 +427,8 @@ pub(crate) fn stride(types: &[TypeDef], ty: Ty) -> i64 {
 pub(crate) struct FnTable {
     pub funcs: Vec<Option<Func>>,
     memo: HashMap<String, FuncId>,
+    /// The program has threads: allocate as [`shared`] says.
+    pub threaded: bool,
 }
 
 impl FnTable {
@@ -456,7 +464,7 @@ impl FnTable {
             let slow = t.alloc_slow();
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
-            let quick = pop_quick(&mut fb, slow, total.clone());
+            let quick = t.pop_small(&mut fb, slow, total.clone());
             let small = if_(lt(total.clone(), int(SMALL_LIMIT)), quick, call(slow, vec![total.clone()]), Ty::I64);
             // A size that wrapped round is negative.
             let body = if_(lt(total.clone(), int(MIN_BLOCK)), call(slow, vec![total]), small, Ty::I64);
@@ -475,10 +483,52 @@ impl FnTable {
         let f = self.memo(&name.clone(), |t, _| {
             let slow = t.alloc_slow();
             let mut fb = Fb::new(&[]);
-            let body = pop_quick(&mut fb, slow, int(total));
+            let body = t.pop_small(&mut fb, slow, int(total));
             fb.finish(&name, Ty::I64, body)
         });
         call(f, vec![])
+    }
+
+    /// The first block of the list for `total < SMALL_LIMIT`, if it has one.
+    fn pop_small(&mut self, fb: &mut Fb, slow: FuncId, total: Expr) -> Expr {
+        if self.threaded {
+            let refill = self.refill();
+            return shared::pop(fb, refill, total);
+        }
+        pop_quick(fb, slow, total)
+    }
+
+    /// Puts the block of `size < SMALL_LIMIT` bytes with the contents at `p`, which was live,
+    /// in the list for its size.
+    fn push_small(&mut self, fb: &mut Fb, p: Expr, size: Expr) -> Expr {
+        if self.threaded {
+            let spill = self.spill();
+            return shared::push(fb, spill, p, size);
+        }
+        let quick = push_quick(fb, p, size.clone());
+        fb.seqs(uncount(size), quick)
+    }
+
+    /// `body(p, from)` for the new block `p` that `alloc` gives, which is untouched from the
+    /// address `from` on.
+    fn new_block(&mut self, fb: &mut Fb, alloc: Expr, body: impl FnOnce(&mut FnTable, &mut Fb, Expr, Expr) -> Expr) -> Expr {
+        if self.threaded {
+            return fb.let_(Ty::I64, alloc, |fb, p| {
+                let from = shared::untouched_after(fb, p.clone());
+                fb.let_(Ty::I64, from, |fb, from| body(self, fb, p, from))
+            });
+        }
+        let from = untouched(fb);
+        fb.let_(Ty::I64, from, |fb, from| fb.let_(Ty::I64, alloc, |fb, p| body(self, fb, p, from)))
+    }
+
+    /// Where the first block of the heap lies.
+    fn heap_start(&self) -> i64 {
+        if self.threaded {
+            shared::SHARED_HEAP_START
+        } else {
+            HEAP_START
+        }
     }
 
     /// `rt.alloc_slow(total) -> I64`: `rt.alloc` when no quick list can serve it.
@@ -488,10 +538,15 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let ok = if_(le(int(MIN_BLOCK), total.clone()), le(total.clone(), int(MAX_REQUEST)), Expr::Bool(false), Ty::Bool);
-            let main = fb.let_(Ty::I64, call(take, vec![total]), |fb, block| {
-                let size = size_of(load(block.clone()));
-                fb.seqs(vec![count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)], add(block, int(8)))
-            });
+            let main = if t.threaded {
+                let small = call(t.refill(), vec![total.clone()]);
+                if_(lt(total.clone(), int(SMALL_LIMIT)), small, call(t.large(), vec![total]), Ty::I64)
+            } else {
+                fb.let_(Ty::I64, call(take, vec![total]), |fb, block| {
+                    let size = size_of(load(block.clone()));
+                    fb.seqs(vec![count(LIVE_BLOCKS, int(1)), count(LIVE_BYTES, size)], add(block, int(8)))
+                })
+            };
             let fail = oom(&mut fb, Ty::I64);
             let body = if_(ok, main, fail, Ty::I64);
             fb.finish("rt.alloc_slow", Ty::I64, body)
@@ -530,6 +585,9 @@ impl FnTable {
     /// `rt.more(total) -> block`: `rt.take` when no free list has a block that fits. The
     /// quick lists are given back first if they hold more than may be left unmerged.
     fn more(&mut self) -> FuncId {
+        if self.threaded {
+            return self.more_shared();
+        }
         self.memo("rt.more", |t, _| {
             let (bump, flush, take) = (t.bump(), t.flush(), t.take());
             let mut fb = Fb::new(&[Ty::I64]);
@@ -710,7 +768,7 @@ impl FnTable {
     /// `rt.unlink(b) -> Unit`: takes the free block `b` out of its list. Its header still
     /// has its size.
     fn unlink(&mut self) -> FuncId {
-        self.memo("rt.unlink", |_, _| {
+        self.memo("rt.unlink", |t, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let b = fb.p(0);
             let less = count(FREE_BYTES, sub(int(0), size_of(load(b.clone()))));
@@ -719,7 +777,7 @@ impl FnTable {
                     let back = store(add(next.clone(), int(16)), link.clone());
                     // The last block of a class: the group has one class less.
                     let fewer = fb.let_(Ty::I64, group_of(link.clone()), |_, g| store(g.clone(), sub(load(g), int(1))));
-                    let emptied = if_(lt(link.clone(), int(HEAP_START)), fewer, Expr::Unit, Ty::Unit);
+                    let emptied = if_(lt(link.clone(), int(t.heap_start())), fewer, Expr::Unit, Ty::Unit);
                     fb.seq(store(link, next.clone()), ne0(next, back, emptied, Ty::Unit))
                 })
             });
@@ -761,12 +819,12 @@ impl FnTable {
     /// `rt.bump(total) -> block`: a new block of `total` bytes at the heap top, with its
     /// header written, growing the memory when needed. The block before it is in use.
     fn bump(&mut self) -> FuncId {
-        self.memo("rt.bump", |_, _| {
+        self.memo("rt.bump", |t, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let top0 = load(int(HEAP_TOP));
             let body = fb.let_(Ty::I64, top0, |fb, top0| {
-                let top = if_(eq(top0.clone(), int(0)), int(HEAP_START), top0, Ty::I64);
+                let top = if_(eq(top0.clone(), int(0)), int(t.heap_start()), top0, Ty::I64);
                 fb.let_(Ty::I64, top, |fb, top| {
                     fb.let_(Ty::I64, add(top.clone(), total.clone()), |fb, end| {
                         fb.let_(Ty::I64, prim(PrimOp::MemSize, vec![]), |fb, size| {
@@ -794,6 +852,11 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
             let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
+                if t.threaded {
+                    let small = t.push_small(fb, p.clone(), size.clone());
+                    let large = call(t.free_large(), vec![p, size.clone()]);
+                    return if_(lt(size, int(SMALL_LIMIT)), small, large, Ty::Unit);
+                }
                 let quick = push_quick(fb, p.clone(), size.clone());
                 let large = call(release, vec![sub(p, int(8))]);
                 let give = if_(lt(size.clone(), int(SMALL_LIMIT)), quick, large, Ty::Unit);
@@ -809,12 +872,11 @@ impl FnTable {
         if total + 16 >= SMALL_LIMIT {
             return self.free();
         }
-        self.memo("rt.free_small", |_, _| {
+        self.memo("rt.free_small", |t, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
             let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
-                let quick = push_quick(fb, p, size.clone());
-                fb.seqs(uncount(size), quick)
+                t.push_small(fb, p, size)
             });
             fb.finish("rt.free_small", Ty::Unit, body)
         })
@@ -998,14 +1060,11 @@ impl FnTable {
             let (with_cap, fill) = (t.str_with_cap(), t.fill());
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (n, v) = (fb.p(0), fb.p(1));
-            let untouched = untouched(&mut fb);
-            let body = fb.let_(Ty::I64, untouched, |fb, untouched| {
-                fb.let_(Ty::I64, call(with_cap, vec![n.clone()]), |fb, b| {
-                    let len = store(b.clone(), n.clone());
-                    let start = add(b.clone(), int(STR_BYTES));
-                    let fill = call(fill, vec![start, words(n), mul(v, int(EVERY_BYTE)), untouched]);
-                    fb.seqs(vec![len, fill], b)
-                })
+            let body = t.new_block(&mut fb, call(with_cap, vec![n.clone()]), |_, fb, b, untouched| {
+                let len = store(b.clone(), n.clone());
+                let start = add(b.clone(), int(STR_BYTES));
+                let fill = call(fill, vec![start, words(n), mul(v, int(EVERY_BYTE)), untouched]);
+                fb.seqs(vec![len, fill], b)
             });
             fb.finish("Bytes.new", Ty::I64, body)
         })
@@ -1278,25 +1337,22 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64, elem]);
             let (n, v) = (fb.p(0), fb.p(1));
             let size = block_size(&mut fb, add(int(8), mul(n.clone(), int(stride))));
-            let untouched = untouched(&mut fb);
-            let make = fb.let_(Ty::I64, untouched, |fb, untouched| {
-                fb.let_(Ty::I64, call(alloc, vec![size]), |fb, p| {
-                    let len = store(p.clone(), n.clone());
-                    let start = add(p.clone(), int(8));
-                    let fill = match elem {
-                        Ty::I64 => call(t.fill(), vec![start, n.clone(), v, untouched]),
-                        Ty::F64 => {
-                            let bits = prim(PrimOp::FToBits, vec![v]);
-                            call(t.fill(), vec![start, n.clone(), bits, untouched])
-                        }
-                        Ty::Bool => {
-                            let word = if_(v, int(EVERY_BYTE), int(0), Ty::I64);
-                            call(t.fill(), vec![start, words(n.clone()), word, untouched])
-                        }
-                        _ => t.fill_values(fb, types, elem, elem_name, start, n.clone(), v, untouched),
-                    };
-                    fb.seqs(vec![len, fill], p)
-                })
+            let make = t.new_block(&mut fb, call(alloc, vec![size]), |t, fb, p, untouched| {
+                let len = store(p.clone(), n.clone());
+                let start = add(p.clone(), int(8));
+                let fill = match elem {
+                    Ty::I64 => call(t.fill(), vec![start, n.clone(), v, untouched]),
+                    Ty::F64 => {
+                        let bits = prim(PrimOp::FToBits, vec![v]);
+                        call(t.fill(), vec![start, n.clone(), bits, untouched])
+                    }
+                    Ty::Bool => {
+                        let word = if_(v, int(EVERY_BYTE), int(0), Ty::I64);
+                        call(t.fill(), vec![start, words(n.clone()), word, untouched])
+                    }
+                    _ => t.fill_values(fb, types, elem, elem_name, start, n.clone(), v, untouched),
+                };
+                fb.seqs(vec![len, fill], p)
             });
             let body = if stride == 0 {
                 make

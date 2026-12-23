@@ -45,7 +45,7 @@
 use crate::float;
 use crate::layout::Layout;
 use crate::limits::MAX_NESTING;
-use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Program, Ty};
+use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty};
 
 const MAX_FUNC_NODES: usize = 50_000;
 const MAX_TOTAL_NODES: usize = 2_000_000;
@@ -141,8 +141,14 @@ fn for_each_child<'e>(e: &'e Expr, mut f: impl FnMut(&'e Expr)) {
             f(val);
             f(body);
         }
-        Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Prim { args, .. } | Expr::Ctor { args, .. } => {
-            args.iter().for_each(f)
+        Expr::Call { args, .. }
+        | Expr::CallImport { args, .. }
+        | Expr::Prim { args, .. }
+        | Expr::Ctor { args, .. }
+        | Expr::Spawn { args, .. } => args.iter().for_each(f),
+        Expr::Par { calls, body } => {
+            calls.iter().flat_map(|c| &c.args).for_each(&mut f);
+            f(body);
         }
         Expr::If { cond, then, els, .. } => {
             f(cond);
@@ -163,8 +169,14 @@ fn for_each_child_mut(e: &mut Expr, mut f: impl FnMut(&mut Expr)) {
             f(val);
             f(body);
         }
-        Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Prim { args, .. } | Expr::Ctor { args, .. } => {
-            args.iter_mut().for_each(f)
+        Expr::Call { args, .. }
+        | Expr::CallImport { args, .. }
+        | Expr::Prim { args, .. }
+        | Expr::Ctor { args, .. }
+        | Expr::Spawn { args, .. } => args.iter_mut().for_each(f),
+        Expr::Par { calls, body } => {
+            calls.iter_mut().flat_map(|c| &mut c.args).for_each(&mut f);
+            f(body);
         }
         Expr::If { cond, then, els, .. } => {
             f(cond);
@@ -206,8 +218,10 @@ fn lets(bindings: Vec<(LocalId, Expr)>, body: Expr) -> Expr {
 }
 
 fn callees(e: &Expr, out: &mut Vec<u32>) {
-    if let Expr::Call { func, .. } = e {
-        out.push(func.0);
+    match e {
+        Expr::Call { func, .. } | Expr::Spawn { func, .. } => out.push(func.0),
+        Expr::Par { calls, .. } => out.extend(calls.iter().map(|c| c.func.0)),
+        _ => {}
     }
     for_each_child(e, |c| callees(c, out));
 }
@@ -225,6 +239,11 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::Abort
             | PrimOp::FStore
             | PrimOp::Sys(_)
+            | PrimOp::Lock
+            | PrimOp::Unlock
+            | PrimOp::Wait
+            | PrimOp::Wake
+            | PrimOp::SetOwn
     )
 }
 
@@ -258,10 +277,23 @@ fn summarize(e: &Expr, s: &mut Summary) -> usize {
         Expr::Call { func, .. } => s.callees.push(func.0),
         Expr::Prim { op, .. } if effectful(*op) => s.effect = true,
         Expr::CallImport { .. } => s.effect = true,
+        // These calls are made where they stand: they are never inlined, nor left out.
+        Expr::Par { .. } | Expr::Spawn { .. } => {
+            match e {
+                Expr::Par { calls, .. } => s.callees.extend(calls.iter().map(|c| c.func.0)),
+                Expr::Spawn { func, .. } => s.callees.push(func.0),
+                _ => {}
+            }
+            s.effect = true;
+        }
         _ => {}
     }
     match e {
         Expr::Let { val, body, .. } => (summarize(val, s) + 1).max(summarize(body, s)),
+        Expr::Par { calls, body } => {
+            let args = calls.iter().flat_map(|c| &c.args).map(|a| summarize(a, s) + 1).max();
+            args.unwrap_or(0).max(summarize(body, s))
+        }
         _ => {
             let mut m = None;
             for_each_child(e, |c| m = Some(m.unwrap_or(0).max(summarize(c, s))));
@@ -713,7 +745,7 @@ fn dead(e: &mut Expr, uses: &mut [u32], pure: &[bool], changed: &mut bool) -> bo
             for_each_child_mut(e, |c| all &= dead(c, uses, pure, changed));
             all && match e {
                 Expr::Prim { op, .. } => !effectful(*op),
-                Expr::CallImport { .. } => false,
+                Expr::CallImport { .. } | Expr::Par { .. } | Expr::Spawn { .. } => false,
                 Expr::Call { func, .. } => pure[func.0 as usize],
                 _ => true,
             }
@@ -776,6 +808,10 @@ impl Inliner<'_> {
                 self.walk(val, depth + 1);
                 self.walk(body, depth);
             }
+            Expr::Par { calls, body } => {
+                calls.iter_mut().flat_map(|c| &mut c.args).for_each(|a| self.walk(a, depth + 1));
+                self.walk(body, depth);
+            }
             _ => for_each_child_mut(e, |c| self.walk(c, depth + 1)),
         }
         let Expr::Call { func, args } = e else { return };
@@ -820,6 +856,11 @@ fn rename(e: &Expr, map: &[LocalId]) -> Expr {
         Expr::Let { local, val, body } => Expr::Let { local: map[local.0 as usize], val: r(val), body: r(body) },
         Expr::Call { func, args } => Expr::Call { func: *func, args: rs(args) },
         Expr::CallImport { import, args } => Expr::CallImport { import: *import, args: rs(args) },
+        Expr::Spawn { func, args } => Expr::Spawn { func: *func, args: rs(args) },
+        Expr::Par { calls, body } => Expr::Par {
+            calls: calls.iter().map(|c| ParCall { local: map[c.local.0 as usize], func: c.func, args: rs(&c.args) }).collect(),
+            body: r(body),
+        },
         Expr::Prim { op, args } => Expr::Prim { op: *op, args: rs(args) },
         Expr::Ctor { ty, ctor, args } => Expr::Ctor { ty: *ty, ctor: *ctor, args: rs(args) },
         Expr::If { cond, then, els, result } => Expr::If { cond: r(cond), then: r(then), els: r(els), result: *result },
@@ -865,8 +906,10 @@ pub(crate) fn remove_unreachable(p: &mut Program) -> Option<Vec<bool>> {
     let funcs = std::mem::take(&mut p.funcs);
     p.funcs = funcs.into_iter().zip(&reached).filter(|(_, r)| **r).map(|(f, _)| f).collect();
     fn remap(e: &mut Expr, map: &[u32]) {
-        if let Expr::Call { func, .. } = e {
-            *func = FuncId(map[func.0 as usize]);
+        match e {
+            Expr::Call { func, .. } | Expr::Spawn { func, .. } => *func = FuncId(map[func.0 as usize]),
+            Expr::Par { calls, .. } => calls.iter_mut().for_each(|c| c.func = FuncId(map[c.func.0 as usize])),
+            _ => {}
         }
         for_each_child_mut(e, |c| remap(c, map));
     }
@@ -885,6 +928,7 @@ pub(crate) fn compact_locals(func: &mut Func) {
         match e {
             Expr::Let { local, .. } => bound[local.0 as usize] = true,
             Expr::Match { arms, .. } => arms.iter().flat_map(|a| &a.binders).for_each(|b| bound[b.0 as usize] = true),
+            Expr::Par { calls, .. } => calls.iter().for_each(|c| bound[c.local.0 as usize] = true),
             _ => {}
         }
         for_each_child(e, |c| binders(c, bound));
@@ -896,6 +940,7 @@ pub(crate) fn compact_locals(func: &mut Func) {
             Expr::Match { arms, .. } => {
                 arms.iter_mut().flat_map(|a| &mut a.binders).for_each(|b| *b = LocalId(map[b.0 as usize]))
             }
+            Expr::Par { calls, .. } => calls.iter_mut().for_each(|c| c.local = LocalId(map[c.local.0 as usize])),
             _ => {}
         }
         for_each_child_mut(e, |c| renumber(c, map));

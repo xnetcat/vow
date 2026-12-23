@@ -167,13 +167,14 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
             span: *span,
         }),
         Term::App { fun, arg, span } => mk(Term::App { fun: go(fun, k, f), arg: go(arg, k, f), span: *span }),
-        Term::Let { mult, name, ty, val, body, span } => mk(Term::Let {
+        Term::Let { mult, name, ty, val, body, span, run } => mk(Term::Let {
             mult: *mult,
             name: name.clone(),
             ty: ty.as_ref().map(|ty| go(ty, k, f)),
             val: go(val, k, f),
             body: go(body, k + 1, f),
             span: *span,
+            run: *run,
         }),
         Term::Eq { ty, lhs, rhs, span } => {
             mk(Term::Eq { ty: go(ty, k, f), lhs: go(lhs, k, f), rhs: go(rhs, k, f), span: *span })

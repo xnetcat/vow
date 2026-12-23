@@ -23,6 +23,8 @@
 //! unless the reader has gone away (`EPIPE`). A standard output in non-blocking mode is
 //! waited for.
 //!
+//! In a program with threads, one lock protects all of this (`x86par.rs`).
+//!
 //! # Operations
 //!
 //! Each operation the program uses has a stub, which a program calls with the operands in
@@ -36,6 +38,7 @@ use crate::check::Uses;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE, STATE};
+use crate::x86par::{self, Threads};
 use vow_ir::{Extent, Row, SysArg, SysOp, SYS_TABLE};
 
 /// Bytes of output held back at most.
@@ -84,18 +87,23 @@ pub(crate) struct Labels {
     pub(crate) print_bytes: Label,
     /// Ends the program with the status in `rdi`; only in a program that prints.
     pub(crate) quit: Label,
-    flush: Label,
+    pub(crate) flush: Label,
     /// Appends `rdx > 0` bytes at `rsi` to the output.
-    out: Label,
+    pub(crate) out: Label,
+    /// The same two without a lock around them; in a program without threads, these are the
+    /// others.
+    pub(crate) raw_flush: Label,
+    pub(crate) raw_out: Label,
     /// The first of the stubs, one label per row of the table.
     sys: Label,
 }
 
 impl Labels {
-    pub(crate) fn new(asm: &mut Asm) -> Labels {
+    pub(crate) fn new(asm: &mut Asm, threads: bool) -> Labels {
         let [print_i64, print_bytes, quit, flush, out] = std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
-        Labels { print_i64, print_bytes, quit, flush, out, sys }
+        let (raw_flush, raw_out) = if threads { (asm.label(), asm.label()) } else { (flush, out) };
+        Labels { print_i64, print_bytes, quit, flush, out, raw_flush, raw_out, sys }
     }
 
     pub(crate) fn sys(&self, op: SysOp) -> Label {
@@ -119,7 +127,7 @@ impl Place {
     }
 
     /// Turns the address in `reg` into a pointer.
-    fn pointer(self, asm: &mut Asm, reg: u8) {
+    pub(crate) fn pointer(self, asm: &mut Asm, reg: u8) {
         match self {
             Place::Fixed => alu_imm(asm, 0, Rm::R(reg), HEAP),
             Place::Registers => enc(asm, true, false, &[0x03], reg, Rm::R(R15)),
@@ -154,9 +162,12 @@ pub(crate) fn emit_quit(asm: &mut Asm, uses: &Uses, rt: &Labels) {
 }
 
 /// Writes out what is held back, in a program that prints: for places that end it.
-pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels) {
+pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: Option<&Threads>) {
     if uses.prints() {
-        asm.call(rt.flush);
+        if let Some(t) = threads {
+            x86par::emit_last_output(asm, t);
+        }
+        asm.call(rt.raw_flush);
     }
 }
 
@@ -178,13 +189,16 @@ pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
 }
 
 /// The routines the program uses.
-pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label) {
+pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: Option<&Threads>) {
     if uses.prints() {
         asm.bind(rt.quit);
         mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this
-        asm.call(rt.flush);
+        emit_call_flush(asm, uses, rt, threads);
         mov_r_rm(asm, RDI, Rm::R(RBX));
         emit_exit(asm);
+        if let Some(t) = threads {
+            x86par::emit_output(asm, t, rt);
+        }
         emit_output(asm, rt);
     }
     if uses.print_i64 {
@@ -197,7 +211,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
     }
     for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
         asm.bind(rt.sys(row.op));
-        emit_stub(asm, row, uses, rt, place, fault);
+        emit_stub(asm, row, uses, rt, place, fault, threads.is_some());
     }
 }
 
@@ -208,7 +222,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     let write_all = asm.label();
     let (error, wait, gone) = (asm.label(), asm.label(), asm.label());
 
-    asm.bind(rt.flush);
+    asm.bind(rt.raw_flush);
     let nothing = asm.label();
     mov_r_rm(asm, RDX, HELD);
     mov_r_imm(asm, RSI, i64::from(BYTES), false);
@@ -268,7 +282,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
         asm.label(),
         asm.label(),
     );
-    asm.bind(rt.out);
+    asm.bind(rt.raw_out);
     alu_imm(asm, 7, MODE, HOLD);
     asm.jcc(CC_NE, ask);
     asm.bind(copy);
@@ -311,7 +325,7 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
 
     asm.bind(full);
     asm.bytes(&[0x56, 0x52]); // push rsi; push rdx
-    asm.call(rt.flush);
+    asm.call(rt.raw_flush);
     asm.bytes(&[0x5A, 0x5E]); // pop rdx; pop rsi
     alu_imm(asm, 7, Rm::R(RDX), BUFFER);
     asm.jcc(CC_AE, write_all);
@@ -334,11 +348,11 @@ fn emit_output(asm: &mut Asm, rt: &Labels) {
     mov_r_imm(asm, RCX, i64::from(HOLD), false);
     asm.bind(set);
     mov_rm_r(asm, MODE, RCX);
-    asm.jmp(rt.out);
+    asm.jmp(rt.raw_out);
 }
 
 /// Checks that the `rax` bytes at the address in `reg` lie inside the memory. Destroys `rcx`.
-fn emit_check(asm: &mut Asm, reg: u8, place: Place, fault: Label) {
+pub(crate) fn emit_check(asm: &mut Asm, reg: u8, place: Place, fault: Label) {
     place.size(asm, RCX);
     enc(asm, true, false, &[0x2B], RCX, Rm::R(RAX)); // sub rcx, rax
     asm.jcc(CC_B, fault); // more than there is (unsigned: a negative count, too)
@@ -363,12 +377,15 @@ fn emit_print_bytes(asm: &mut Asm, rt: &Labels, place: Place, fault: Label) {
 
 /// One operation: operands in [`SYS_REGS`], result in `rax`. Destroys only caller-saved
 /// registers.
-fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, fault: Label) {
+fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, fault: Label, threads: bool) {
     let n = row.args.len();
     if !row.quiet && uses.prints() {
         let nothing = asm.label();
-        alu_imm(asm, 7, HELD, 0);
-        asm.jcc(CC_E, nothing);
+        // What this thread printed may be on its way out in another one: then `flush` waits.
+        if !threads {
+            alu_imm(asm, 7, HELD, 0);
+            asm.jcc(CC_E, nothing);
+        }
         for r in &SYS_REGS[..n] {
             push(asm, *r);
         }
@@ -416,14 +433,14 @@ fn emit_stub(asm: &mut Asm, row: &Row, uses: &Uses, rt: &Labels, place: Place, f
     asm.bytes(&[0xC3]);
 }
 
-fn push(asm: &mut Asm, r: u8) {
+pub(crate) fn push(asm: &mut Asm, r: u8) {
     if r >= 8 {
         asm.bytes(&[0x41]);
     }
     asm.bytes(&[0x50 | (r & 7)]);
 }
 
-fn pop(asm: &mut Asm, r: u8) {
+pub(crate) fn pop(asm: &mut Asm, r: u8) {
     if r >= 8 {
         asm.bytes(&[0x41]);
     }

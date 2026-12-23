@@ -25,11 +25,12 @@ use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 
 pub(crate) type V = u32;
 pub(crate) type B = u32;
@@ -358,6 +359,8 @@ pub(crate) enum RtFn {
     /// offset into the memory, which the emitter turns into what its target needs. What it
     /// may do to the memory is in its row ([`SysOp::row`]).
     Sys(SysOp),
+    /// Threads (`x86par.rs`).
+    Thread(Routine),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -394,6 +397,8 @@ pub(crate) enum Inst {
     FConst { dst: V, bits: u64 },
     /// `dst = a op fload(addr)`.
     FBinMem { op: FBinOp, dst: V, a: Op, addr: Addr },
+    /// The word of the thread. Not pure: `Routine::SetOwn` changes it.
+    Own { dst: V },
 }
 
 /// How long an operand must keep its register within its instruction.
@@ -453,7 +458,7 @@ impl Inst {
                 f(*t, if matches!(e, Op::I(_)) { Until::End } else { Until::Start }, true);
                 f(*e, Until::Start, true);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } => {}
             Inst::Copy { src, .. } => f(*src, Until::Start, true),
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, a, b, .. } => {
                 f(*a, Until::End, true);
@@ -518,7 +523,7 @@ impl Inst {
                 f(t);
                 f(e);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } => {}
             Inst::Copy { src, .. } => f(src),
             Inst::FBin { a, b, .. } => {
                 f(a);
@@ -569,6 +574,7 @@ impl Inst {
             | Inst::Conv { dst, .. }
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
+            | Inst::Own { dst }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. } => None,
         }
@@ -591,6 +597,7 @@ impl Inst {
             | Inst::Conv { dst, .. }
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
+            | Inst::Own { dst }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             Inst::Call { rets, .. } => rets.iter_mut().for_each(f),
@@ -803,6 +810,8 @@ impl Fun {
 struct Builder<'a> {
     program: &'a Program,
     layout: &'a Layout,
+    /// How calls are handed to other threads.
+    records: &'a Records,
     fid: FuncId,
     f: Fun,
     cur: B,
@@ -867,6 +876,7 @@ fn bin_of(op: PrimOp) -> Option<BinOp> {
 pub(crate) fn build(
     program: &Program,
     layout: &Layout,
+    records: &Records,
     fid: FuncId,
     func: &Func,
     bounds_checks: bool,
@@ -874,6 +884,7 @@ pub(crate) fn build(
     let mut b = Builder {
         program,
         layout,
+        records,
         fid,
         f: Fun::default(),
         cur: 0,
@@ -898,6 +909,41 @@ pub(crate) fn build(
     b.eval(&func.body, true)?;
     if layout.slots(func.ret) == 1 {
         accumulate(&mut b.f, fid.0, b.header);
+    }
+    Ok(b.f)
+}
+
+/// `run(which, record)`: makes the call in a record and writes its results there.
+pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records) -> Result<Fun, BackendError> {
+    let fid = FuncId(program.funcs.len() as u32);
+    let mut b = Builder {
+        program,
+        layout,
+        records,
+        fid,
+        f: Fun::default(),
+        cur: 0,
+        env: vec![],
+        header: NONE,
+        bounds_checks: false,
+        insts: 0,
+    };
+    let (which, record) = (b.f.fresh(), b.f.fresh());
+    b.f.params = vec![which, record];
+    b.cur = b.block(vec![]);
+    let blocks: Vec<B> = records.targets.iter().map(|_| b.block(vec![])).collect();
+    let edges = blocks.iter().map(|to| Edge { to: *to, args: vec![] }).collect();
+    b.finish(Term::Switch { v: Op::V(which), edges, exact: true }, 0);
+    for (func, block) in records.targets.iter().zip(blocks) {
+        b.cur = block;
+        let f = &program.funcs[func.0 as usize];
+        let args = b.read_record(Op::V(record), 0, &f.locals[..f.params as usize])?;
+        let results = b.call(*func, args)?;
+        for (i, val) in (0..).zip(results) {
+            let addr = Addr { disp: i64::from(x86par::VALUES + 8 * i), ..Addr::of(Op::V(record)) };
+            b.push(Inst::Store { wide: true, addr, val })?;
+        }
+        b.finish(Term::Ret(vec![]), block);
     }
     Ok(b.f)
 }
@@ -1062,15 +1108,123 @@ impl Builder<'_> {
         self.layout.slots(ty)
     }
 
-    /// Builds `e`. In tail position its value is returned and the current block is dead.
-    fn eval(&mut self, mut e: &Expr, tail: bool) -> Result<Vec<Op>, BackendError> {
-        while let Expr::Let { local, val, body } = e {
-            let v = self.eval(val, false)?;
-            self.env[local.0 as usize] = v;
-            e = body;
+    /// Builds the `Let`s and `Par`s that `e` starts with; returns what comes after them.
+    fn bindings<'e>(&mut self, mut e: &'e Expr) -> Result<&'e Expr, BackendError> {
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    let v = self.eval(val, false)?;
+                    self.env[local.0 as usize] = v;
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    self.par(calls)?;
+                    e = body;
+                }
+                e => return Ok(e),
+            }
         }
+    }
+
+    fn routine(&mut self, r: Routine, args: Vec<Op>, result: bool) -> Result<Op, BackendError> {
+        let ret = result.then(|| self.f.fresh());
+        self.push(Inst::Rt { f: RtFn::Thread(r), args, ret })?;
+        Ok(ret.map_or(Op::I(0), Op::V))
+    }
+
+    /// Calls `func` with `args`; its results are new vregs.
+    fn call(&mut self, func: FuncId, args: Vec<Op>) -> Result<Vec<Op>, BackendError> {
+        let rets = self.fresh(self.program.funcs[func.0 as usize].ret);
+        self.push(Inst::Call { func: func.0, args, rets: rets.clone() })?;
+        Ok(rets.into_iter().map(Op::V).collect())
+    }
+
+    /// Writes the call to the record at `record + at`.
+    fn fill_record(&mut self, record: Op, at: i32, func: FuncId, args: Vec<Op>) -> Result<(), BackendError> {
+        let word = |disp: i32| Addr { disp: i64::from(at + disp), ..Addr::of(record) };
+        self.push(Inst::Store { wide: true, addr: word(x86par::CODE), val: Op::I(self.records.code(func)) })?;
+        self.push(Inst::Store { wide: true, addr: word(x86par::THIEF), val: Op::I(0) })?;
+        for (addr, val) in (0..).map(|i| word(x86par::VALUES + 8 * i)).zip(args) {
+            self.push(Inst::Store { wide: true, addr, val })?;
+        }
+        Ok(())
+    }
+
+    /// The values of `ty` in the record at `record + at`.
+    fn read_record(&mut self, record: Op, at: i32, types: &[Ty]) -> Result<Vec<Op>, BackendError> {
+        let mut out = Vec::new();
+        for ty in types {
+            for dst in self.fresh(*ty) {
+                let disp = i64::from(at + x86par::VALUES + 8 * out.len() as i32);
+                self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } })?;
+                out.push(Op::V(dst));
+            }
+        }
+        Ok(out)
+    }
+
+    /// A `Par` whose last call gets the first record (`x86par.rs`):
+    ///
+    /// ```text
+    ///   r = open(n - 1);  if r == 0 { all calls in order }
+    ///   else { fill the records; push(n - 1); call 0; for each other one:
+    ///          if pop() { the call, with what is in the record } else { await; the results } }
+    /// ```
+    fn par(&mut self, calls: &[ParCall]) -> Result<(), BackendError> {
+        let mut args = Vec::new();
+        for c in calls {
+            let mut a = Vec::new();
+            for arg in &c.args {
+                a.extend(self.eval(arg, false)?);
+            }
+            args.push(a);
+        }
+        let others = calls.len() as i64 - 1;
+        let at = |i: usize| (calls.len() - 1 - i) as i32 * self.records.size;
+        let record = self.routine(Routine::Open, vec![Op::I(others)], true)?;
+        let params: Vec<Vec<V>> = calls.iter().map(|c| self.fresh(self.program.funcs[c.func.0 as usize].ret)).collect();
+        let (full, offer, done) = (self.block(vec![]), self.block(vec![]), self.block(params.concat()));
+        let edge = |to| Edge { to, args: vec![] };
+        self.finish(Term::Br { cond: Cond::cmp(Cc::E, record, Op::I(0)), t: edge(full), f: edge(offer) }, full);
+        let mut results = Vec::new();
+        for (c, a) in calls.iter().zip(&args) {
+            results.extend(self.call(c.func, a.clone())?);
+        }
+        self.jump(done, results, offer);
+        for (i, a) in args.iter_mut().enumerate().skip(1) {
+            self.fill_record(record, at(i), calls[i].func, std::mem::take(a))?;
+        }
+        self.routine(Routine::Push, vec![Op::I(others)], false)?;
+        let mut results = self.call(calls[0].func, args.swap_remove(0))?;
+        for (i, c) in calls.iter().enumerate().skip(1) {
+            let callee = &self.program.funcs[c.func.0 as usize];
+            let values = self.fresh(callee.ret);
+            let (here, there, next) = (self.block(vec![]), self.block(vec![]), self.block(values.clone()));
+            let popped = self.routine(Routine::Pop, vec![], true)?;
+            self.finish(Term::Br { cond: Cond::cmp(Cc::Ne, popped, Op::I(0)), t: edge(here), f: edge(there) }, here);
+            let a = self.read_record(record, at(i), &callee.locals[..callee.params as usize])?;
+            let r = self.call(c.func, a)?;
+            self.jump(next, r, there);
+            let that = Op::V(self.f.fresh());
+            let Op::V(dst) = that else { unreachable!("made here") };
+            self.push(Inst::Bin { op: BinOp::Add, dst, a: record, b: Op::I(i64::from(at(i))) })?;
+            self.routine(Routine::Await, vec![that], false)?;
+            let r = self.read_record(record, at(i), &[callee.ret])?;
+            self.jump(next, r, next);
+            results.extend(values.into_iter().map(Op::V));
+        }
+        self.jump(done, results, done);
+        for (c, p) in calls.iter().zip(params) {
+            self.env[c.local.0 as usize] = p.into_iter().map(Op::V).collect();
+        }
+        Ok(())
+    }
+
+    /// Builds `e`. In tail position its value is returned and the current block is dead.
+    fn eval(&mut self, e: &Expr, tail: bool) -> Result<Vec<Op>, BackendError> {
+        let e = self.bindings(e)?;
         let ops = match e {
-            Expr::Let { .. } => unreachable!("let chains are consumed above"),
+            Expr::Let { .. } | Expr::Par { .. } => unreachable!("consumed above"),
             Expr::Local(l) => self.env[l.0 as usize].clone(),
             Expr::Int(n) => vec![Op::I(*n)],
             Expr::Bool(b) => vec![Op::I(i64::from(*b))],
@@ -1078,6 +1232,16 @@ impl Builder<'_> {
             Expr::F64(bits) => vec![Op::F(*bits)],
             Expr::CallImport { .. } => {
                 return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
+            }
+            Expr::Spawn { func, args } => {
+                let mut a = Vec::new();
+                for arg in args {
+                    a.extend(self.eval(arg, false)?);
+                }
+                let record = self.routine(Routine::Fresh, vec![], true)?;
+                self.fill_record(record, 0, *func, a)?;
+                self.routine(Routine::Start, vec![record], false)?;
+                vec![]
             }
             Expr::Call { func, args } => {
                 let mut a = Vec::new();
@@ -1168,12 +1332,8 @@ impl Builder<'_> {
     }
 
     /// Jumps to `t` if the `Bool` expression `e` is true, else to `f`.
-    fn cond(&mut self, mut e: &Expr, t: B, f: B) -> Result<(), BackendError> {
-        while let Expr::Let { local, val, body } = e {
-            let v = self.eval(val, false)?;
-            self.env[local.0 as usize] = v;
-            e = body;
-        }
+    fn cond(&mut self, e: &Expr, t: B, f: B) -> Result<(), BackendError> {
+        let e = self.bindings(e)?;
         let cond = match e {
             Expr::If { cond, then, els, .. } => {
                 let (x, y) = (self.block(vec![]), self.block(vec![]));
@@ -1215,8 +1375,21 @@ impl Builder<'_> {
             return Ok(vec![self.canonical_bits(a[0])?]);
         }
         let float = prim_signature(op).1 == Ty::F64;
+        let routine = match op {
+            PrimOp::Lock => Some(Routine::Lock),
+            PrimOp::Unlock => Some(Routine::Unlock),
+            PrimOp::Wait => Some(Routine::Wait),
+            PrimOp::Wake => Some(Routine::Wake),
+            PrimOp::SetOwn => Some(Routine::SetOwn),
+            _ => None,
+        };
+        if let Some(r) = routine {
+            self.routine(r, a, false)?;
+            return Ok(vec![]);
+        }
         let dst = self.f.fresh_of(if float { Class::Float } else { Class::Int });
         let inst = match op {
+            PrimOp::Own => Inst::Own { dst },
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
@@ -1632,7 +1805,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
             let float = f.class(*dst) == Float;
             cond_classed(f, cond) && is(t, f.class(*dst)) && is(e, f.class(*dst)) && (!float || min_max(*cond, *t, *e).is_some())
         }
-        Inst::Const { .. } | Inst::MemSize { .. } => dst(Int),
+        Inst::Const { .. } | Inst::MemSize { .. } | Inst::Own { .. } => dst(Int),
         Inst::Copy { dst, src } => is(src, f.class(*dst)),
         Inst::Load { wide, addr: a, .. } => addr(a) && (*wide || dst(Int)),
         Inst::Store { wide, addr: a, val } => addr(a) && (*wide || is(val, Int)),
