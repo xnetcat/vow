@@ -364,3 +364,27 @@ fn every_sample_on_vectors_and_narrow_arrays_checks() {
     let (good, bad) = check_samples("guide-vectors", &vectors_text());
     assert!(good >= 3 && bad >= 1, "{good} samples, {bad} failing samples");
 }
+
+/// The example of README.md is refused with the message shown under it, and with the check
+/// written as the text says, it runs.
+#[test]
+fn the_example_of_the_readme_is_what_it_says() {
+    let readme = std::fs::read_to_string(root().join("README.md")).expect("readme");
+    let all = blocks(&readme);
+    let at = all.iter().position(|(i, _, _)| i == "vow").expect("sample");
+    let (wrong, shown) = (&all[at].1, &all[at + 1].1);
+    let dir = TempDir::new("readme");
+    let file = dir.path("window.vow");
+    std::fs::write(&file, wrong).expect("write");
+    let out = vow(&["check", s(&file)]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    let first = shown.lines().next().expect("first line").replacen("window.vow", s(&file), 1);
+    assert!(out.stderr.starts_with(&first), "{}\nvs\n{first}", out.stderr);
+    for note in shown.lines().filter(|l| l.starts_with("  = ")) {
+        assert!(out.stderr.contains(note), "missing `{note}` in\n{}", out.stderr);
+    }
+    assert!(readme.contains("`len <= n - from`"));
+    std::fs::write(&file, wrong.replace("from + len <= n", "len <= n - from")).expect("write");
+    let out = vow(&["run", s(&file)]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "30\n-1\n"), "{}", out.stderr);
+}
