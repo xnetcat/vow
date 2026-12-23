@@ -652,7 +652,25 @@ impl<'a> Resolver<'a> {
     }
 
     fn args(&mut self, args: &[Expr]) -> Vec<TermRef> {
-        args.iter().map(|a| self.expr(a)).collect()
+        args.iter().map(|a| self.passed_proc(a).unwrap_or_else(|| self.expr(a))).collect()
+    }
+
+    /// The argument `e` when it is a proc that is passed on without being called: its name,
+    /// or its name with only the first arguments, which the kernel requires to be ghost.
+    fn passed_proc(&mut self, e: &Expr) -> Option<TermRef> {
+        let (callee, given) = match &e.kind {
+            ExprKind::Name(_) => (e, None),
+            ExprKind::Call { callee, groups } if groups.len() == 1 => (&**callee, groups.first()),
+            _ => return None,
+        };
+        let ExprKind::Name(path) = &callee.kind else { return None };
+        let Head::Global(GlobalKind::Proc { params }) = self.classify(path) else { return None };
+        if given.map_or(0, |g| g.args.len()) >= params as usize {
+            return None;
+        }
+        let f = global(path, callee.span);
+        let Some(g) = given else { return Some(f) };
+        Some(self.args(&g.args).into_iter().fold(f, |f, x| app(f, x, g.span)))
     }
 
     fn apply(
@@ -674,8 +692,7 @@ impl<'a> Resolver<'a> {
                 self.error(codes::EMPTY_ARGS, g.span, message);
                 head = hole(g.span);
             }
-            for a in &g.args {
-                let arg = self.expr(a);
+            for arg in self.args(&g.args) {
                 head = app(head, arg, g.span);
             }
         }
@@ -872,7 +889,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Pi { binder, dom, cod } => {
                 let dom = self.expr(dom);
                 let (m, n) = match binder {
-                    Some((ghost, id)) => (mult(*ghost), id.name.as_str()),
+                    Some((m, id)) => (*m, id.name.as_str()),
                     None => (Mult::Many, "_"),
                 };
                 self.locals.push(n.to_string());
@@ -886,7 +903,7 @@ impl<'a> Resolver<'a> {
                     span,
                 })
             }
-            ExprKind::Lam { params, body } => {
+            ExprKind::Lam { params, body, .. } => {
                 self.loops.push(None);
                 let mark = self.locals.len();
                 let doms: Vec<TermRef> = params

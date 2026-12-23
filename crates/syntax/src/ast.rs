@@ -96,15 +96,18 @@ pub enum ExprKind {
         op_span: Span,
         operand: Box<Expr>,
     },
-    /// `(ghost x: A) -> B` when `binder` is set, otherwise `A -> B`.
+    /// `(ghost x: A) -> B` when `binder` is set, otherwise `A -> B`. A type `proc(x: A) -> B`
+    /// is `(x: A) -> proc(B)`, a call of the name `proc`, which is not an identifier.
     Pi {
-        binder: Option<(bool, Ident)>,
+        binder: Option<(Mult, Ident)>,
         dom: Box<Expr>,
         cod: Box<Expr>,
     },
+    /// `fn(x: A) => body`, or `proc(x: A) => body` when `is_proc`: its body may call procs.
     Lam {
         params: Vec<Param>,
         body: Box<Expr>,
+        is_proc: bool,
     },
     Block(Block),
     Match(Box<Match>),

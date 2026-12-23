@@ -35,7 +35,7 @@ pub(crate) struct Rec {
     pub measure: TermRef,
 }
 
-struct Frame {
+pub(crate) struct Frame {
     /// Context length outside the loop.
     outer: usize,
     /// Type of each variable, in scope of the outer context and the variables before it.
@@ -49,7 +49,9 @@ pub(crate) struct Checker<'g> {
     pub m: Machine<'g>,
     pub in_proc: bool,
     pub rec: Option<Rec>,
-    loops: Vec<Frame>,
+    pub loops: Vec<Frame>,
+    /// The uses of values of proc types seen so far (procs.rs).
+    pub effects: u64,
 }
 
 fn err<T>(code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
@@ -66,7 +68,7 @@ fn ghost_if(m: Mult, mode: Mode) -> Mode {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new() }
+        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0 }
     }
 
     fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -150,6 +152,7 @@ impl<'g> Checker<'g> {
                     return err(E_GHOST_AT_RUNTIME, *span, format!("ghost variable `{}` used at run time", e.name));
                 }
                 let ty = e.ty.clone();
+                self.effect_variable(&ty, mode, *span)?;
                 self.m.shift(&ty, idx.saturating_add(1))
             }
             Term::Global { .. } | Term::App { .. } => self.infer_spine(ctx, t, mode, pos),
@@ -275,7 +278,11 @@ impl<'g> Checker<'g> {
                         return err(E_LAM_MULT, *span, "only one of a lambda and its expected type borrows a linear parameter");
                     }
                     ctx.push(name.clone(), dom.clone(), *mult);
-                    let r = self.check(ctx, body, cod, mode, Pos::Other);
+                    let r = match self.effect_body(ctx, body, cod, mode, *span) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => self.check(ctx, body, cod, mode, Pos::Other),
+                        Err(e) => Err(e),
+                    };
                     ctx.pop(1);
                     return r;
                 }
@@ -357,6 +364,9 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_use(ctx, &head, args.len(), &fty, t.span(), pos)?;
         }
+        if !args.is_empty() && matches!(&*head, Term::Var { .. }) {
+            return self.effect_call(ctx, t, fty, mode, pos);
+        }
         Ok(fty)
     }
 
@@ -372,8 +382,9 @@ impl<'g> Checker<'g> {
         self.binder_ok(*mult, s, false, *span)?;
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
         let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        let effects = self.effects;
         self.check(ctx, val, ty, ghost_if(*mult, mode), vpos)?;
-        let opaque = self.m.opaque_value(val);
+        let opaque = self.m.opaque_value(val) || self.effects != effects;
         ctx.e.push(Entry {
             name: name.clone(),
             ty: ty.clone(),

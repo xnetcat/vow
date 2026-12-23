@@ -10,6 +10,7 @@ use vow_core::{Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Spa
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
+use crate::procs::proc_result;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
@@ -71,7 +72,7 @@ pub(crate) fn level(s: Sort) -> u32 {
 }
 
 /// The innermost enclosing loop, for checking `continue` and `break`.
-struct LoopFrame {
+pub(crate) struct LoopFrame {
     /// The environment outside the loop.
     outer_env: Vec<V>,
     /// The elaborated type of each variable, in scope of the outer context and the
@@ -107,7 +108,7 @@ impl Ctx {
         self.env.len()
     }
 
-    fn push(&mut self, name: Name, mult: Mult, ty: V, val: V, is_let: bool) {
+    pub fn push(&mut self, name: Name, mult: Mult, ty: V, val: V, is_let: bool) {
         self.env.push(val);
         self.tys.push(ty);
         self.names.push(name);
@@ -135,11 +136,13 @@ pub(crate) struct Checker<'g> {
     pub ev: Ev<'g>,
     pub diags: Vec<Diag>,
     /// Checking the body of a proc.
-    in_proc: bool,
+    pub(crate) in_proc: bool,
     /// Number of lambdas around the current term.
-    lam_depth: u32,
+    pub(crate) lam_depth: u32,
     /// The loops around the current term, innermost last.
-    loops: Vec<Rc<LoopFrame>>,
+    pub(crate) loops: Vec<Rc<LoopFrame>>,
+    /// How often a value of a proc type was mentioned so far (procs.rs).
+    pub(crate) proc_uses: u64,
     /// Set while checking the body of a function with a `decreases` measure: every
     /// occurrence of the function must be a call whose measure provably decreases.
     pub rec: Option<Rc<RecInfo>>,
@@ -164,7 +167,7 @@ impl<'g> Checker<'g> {
 
     /// A checker drawing on `budget`, shared by everything checking one declaration.
     pub fn with_budget(g: &'g Globals, in_proc: bool, budget: Rc<Budget>) -> Self {
-        Checker { ev: Ev::with_budget(g, budget), diags: Vec::new(), in_proc, lam_depth: 0, loops: Vec::new(), rec: None }
+        Checker { ev: Ev::with_budget(g, budget), diags: Vec::new(), in_proc, lam_depth: 0, loops: Vec::new(), proc_uses: 0, rec: None }
     }
 
     pub(crate) fn err<T>(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
@@ -403,7 +406,9 @@ impl<'g> Checker<'g> {
                     let n = unique_names(&ctx.names)[l].clone();
                     return self.err(E_GHOST_AT_RUNTIME, *span, format!("ghost variable `{n}` used at run time"));
                 }
-                Ok((Rc::new(t.clone()), ctx.tys[l].clone()))
+                let ty = ctx.tys[l].clone();
+                self.proc_variable(ctx, &ty, mode, *span)?;
+                Ok((Rc::new(t.clone()), ty))
             }
             Term::Global { .. } | Term::App { .. } => self.infer_spine(ctx, t, mode, pos),
             Term::Type { level, span } => match level_succ(*level) {
@@ -425,6 +430,7 @@ impl<'g> Checker<'g> {
                 let (de, sort) = self.check_type(ctx, dom)?;
                 let mult = &self.binder_mult(*mult, sort, true, *span)?;
                 let dv = self.eval(ctx, &de);
+                let de = self.written_out(ctx, de, &dv, *mult, *span)?;
                 ctx.push_var(name.clone(), *mult, dv.clone());
                 self.lam_depth += 1;
                 let r = self.infer(ctx, body, mode, Pos::Other);
@@ -507,10 +513,16 @@ impl<'g> Checker<'g> {
                     return self.mismatch(ctx, dom.span(), pdom, &dv);
                 }
                 let bgoal = self.ev.inst(pclo, vvar(ctx.depth()));
+                let de = self.written_out(ctx, de, &dv, *mult, *span)?;
                 ctx.push_var(name.clone(), *mult, dv);
-                self.lam_depth += 1;
-                let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
-                self.lam_depth -= 1;
+                let r = if let Some(b) = proc_result(&bgoal) {
+                    self.proc_body(ctx, body, b, mode, *span)
+                } else {
+                    self.lam_depth += 1;
+                    let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
+                    self.lam_depth -= 1;
+                    r
+                };
                 ctx.pop(1);
                 Ok(mk(Term::Lam { mult: *mult, name: name.clone(), dom: de, body: r?, span: *span }))
             }
@@ -548,10 +560,13 @@ impl<'g> Checker<'g> {
     /// A function type gets a similar reading: where a parameter's type may be copied,
     /// `ref` says nothing, so `(a: i64) -> R` is accepted for `(ref a: T) -> R` when `T` is
     /// `i64` (section 6).
-    fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+    pub(crate) fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
         let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. } | Term::Lam { .. });
         if whole || !matches!(**dom, Val::Own | Val::Pi(..)) {
             return self.check(ctx, arg, dom, mode, pos);
+        }
+        if let Some(lambda) = self.proc_eta(ctx, arg, dom, mode)? {
+            return self.check(ctx, &lambda, dom, mode, pos);
         }
         let (e, ty) = self.infer(ctx, arg, mode, pos)?;
         match (&**dom, &*ty) {
@@ -689,6 +704,7 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
         }
+        let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
         Ok((fe, fty))
     }
 
@@ -700,11 +716,13 @@ impl<'g> Checker<'g> {
         let vmode = if *mult == Mult::Ghost { Mode::Ghost } else { mode };
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
         let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        let proc_uses = self.proc_uses;
         let (te, tv, ve, m) = match ty {
             Some(ty) => {
                 let (te, sort) = self.check_type(ctx, ty)?;
                 let m = self.binder_mult(*mult, sort, false, *span)?;
                 let tv = self.eval(ctx, &te);
+                let te = self.written_out(ctx, te, &tv, m, *span)?;
                 let ve = self.check(ctx, val, &tv, vmode, vpos);
                 if ve.is_err() {
                     self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
@@ -724,7 +742,7 @@ impl<'g> Checker<'g> {
         };
         // A let whose value calls a proc or runs a loop is opaque: its variable never
         // unfolds, so two calls are never definitionally equal.
-        let opaque = self.mentions_proc(val) || has_loop(val);
+        let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
         ctx.push(name.clone(), m, tv, vv, true);
         let r = match goal {

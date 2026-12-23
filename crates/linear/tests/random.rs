@@ -16,6 +16,8 @@
 //!   instead of "binders at the current loop depth".
 //! - A place is walked by a function that returns its root, instead of being taken apart on
 //!   the stack; a binder that is a part of an owned variable has the id of that variable.
+//! - How a function variable takes its arguments is noted when the variable is bound, and
+//!   not read off its type at the call.
 //! - Shape errors (wrong argument counts, `ref` argument that is not a place, arm
 //!   multiplicities, misplaced `continue`, `ref` let) are found statically, anywhere
 //!   outside ghost positions.
@@ -61,6 +63,8 @@ struct GV {
     frame: u32,
     /// The level of the owned variable that this `ref` variable is a part of.
     owner: Option<usize>,
+    /// The parameters of a variable of function type.
+    fun: Option<Vec<Mult>>,
 }
 
 struct Gen {
@@ -91,6 +95,10 @@ fn hole() -> TermRef {
 fn global(n: &str) -> TermRef {
     rc(Term::Global { name: Rc::from(n), span: sp() })
 }
+/// A function type with these parameters.
+fn fun_ty(ms: &[Mult]) -> TermRef {
+    ms.iter().rev().fold(hole(), |cod, m| rc(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span: sp() }))
+}
 fn apps(f: TermRef, args: Vec<TermRef>) -> TermRef {
     args.into_iter().fold(f, |fun, arg| rc(Term::App { fun, arg, span: sp() }))
 }
@@ -110,7 +118,12 @@ impl Gen {
         self.levels(|g| g.mult == L && g.avail && g.depth == d && g.frame == fr)
     }
     fn push(&mut self, mult: Mult) {
-        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame, owner: None });
+        self.ctx.push(GV { mult, avail: true, depth: self.depth, frame: self.frame, owner: None, fun: None });
+    }
+    /// The parameters of a random function type.
+    fn fun(&mut self) -> Vec<Mult> {
+        let n = 1 + self.r.below(3);
+        (0..n).map(|_| self.r.pick(&[G, M, L, R, R])).collect()
     }
     /// The variables that may be lent now.
     fn lendable(&mut self) -> Vec<usize> {
@@ -226,11 +239,16 @@ impl Gen {
             6 | 7 => self.match_(false),
             8 => self.loop_(),
             9 => {
-                let l = self.lambda();
                 if self.r.pct(50) {
-                    let a = self.value();
-                    apps(l, vec![a])
+                    let n = 1 + self.r.below(2);
+                    let ms: Vec<Mult> = (0..n).map(|_| self.mult(&[M, L])).collect();
+                    let l = self.lambda(&ms);
+                    let given = if self.r.pct(20) { 1 } else { n };
+                    let args = (0..given).map(|_| self.value()).collect();
+                    apps(l, args)
                 } else {
+                    let ms = self.fun();
+                    let l = self.lambda(&ms);
                     apps(global("sink"), vec![l])
                 }
             }
@@ -251,8 +269,14 @@ impl Gen {
     }
 
     fn known_call(&mut self) -> TermRef {
-        let i = self.r.below(self.sigs.len());
-        let (name, ps) = self.sigs[i].clone();
+        let funs = self.levels(|g| g.fun.is_some());
+        let (head, ps) = if !funs.is_empty() && self.r.pct(50) {
+            let l = self.r.pick(&funs);
+            (self.var(l), self.ctx[l].fun.clone().expect("a function"))
+        } else {
+            let i = self.r.below(self.sigs.len());
+            (global(&self.sigs[i].0), self.sigs[i].1.clone())
+        };
         let mut n = ps.len();
         if self.noisy() {
             n = self.r.below(ps.len() + 2);
@@ -286,16 +310,23 @@ impl Gen {
         for l in lent {
             self.ctx[l].avail = true;
         }
-        apps(global(&name), args)
+        apps(head, args)
     }
 
     fn let_(&mut self, tail: bool) -> TermRef {
         let m = self.mult(&[M, L, L, G]);
-        let val = if m == G { self.ghost() } else { self.value() };
+        let fun = (m == M && self.r.pct(40)).then(|| self.fun());
+        let val = match &fun {
+            _ if m == G => self.ghost(),
+            Some(ms) => self.lambda(ms),
+            None => self.value(),
+        };
+        let ty = Some(fun.as_deref().map_or_else(hole, fun_ty));
         self.push(m);
+        self.ctx.last_mut().expect("just pushed").fun = fun;
         let body = self.body(tail);
         self.ctx.pop();
-        rc(Term::Let { mult: m, name: Rc::from("x"), ty: Some(hole()), val, body, span: sp() })
+        rc(Term::Let { mult: m, name: Rc::from("x"), ty, val, body, span: sp() })
     }
 
     fn match_(&mut self, tail: bool) -> TermRef {
@@ -393,18 +424,24 @@ impl Gen {
         rc(Term::Loop { vars, ret: hole(), body, span: sp() })
     }
 
-    fn lambda(&mut self) -> TermRef {
-        let m = self.mult(&[M, L]);
+    /// A lambda with these parameters. One that is copied may be a function itself.
+    fn lambda(&mut self, ms: &[Mult]) -> TermRef {
         let saved_lp = self.lp.take();
         let saved_frame = self.frame;
+        let mut doms = Vec::new();
         self.frames += 1;
         self.frame = self.frames;
-        self.push(m);
+        for m in ms {
+            let fun = (*m == M && self.r.pct(20)).then(|| self.fun());
+            doms.push(fun.as_deref().map_or_else(hole, fun_ty));
+            self.push(*m);
+            self.ctx.last_mut().expect("just pushed").fun = fun;
+        }
         let body = self.body(false);
-        self.ctx.pop();
+        self.ctx.truncate(self.ctx.len() - ms.len());
         self.frame = saved_frame;
         self.lp = saved_lp;
-        rc(Term::Lam { mult: m, name: Rc::from("z"), dom: hole(), body, span: sp() })
+        ms.iter().zip(doms).rev().fold(body, |body, (m, dom)| rc(Term::Lam { mult: *m, name: Rc::from("z"), dom, body, span: sp() }))
     }
 
     /// A term that ends a scope: everything it owns is consumed at its end.
@@ -538,6 +575,8 @@ struct Cx {
 struct Reference<'s> {
     sigs: &'s Sigs,
     info: Vec<VI>,
+    /// Per variable, the parameters of its type.
+    funs: Vec<Option<Vec<Mult>>>,
     bad: bool,
     frames: u32,
     overflow: bool,
@@ -574,6 +613,7 @@ impl Reference<'_> {
     fn bind(&mut self, cx: &mut Cx, mult: Mult) -> usize {
         let id = self.info.len();
         self.info.push(VI { mult, depth: cx.depth, frame: cx.frame, owner: None });
+        self.funs.push(None);
         cx.env.push(id);
         if cx.lp.is_some() {
             cx.owned.push(id);
@@ -653,10 +693,7 @@ impl Reference<'_> {
                 Some(id) => one(vec![Ev::Use { id, borrow: false, depth: cx.depth, frame: cx.frame }]),
                 None => one(vec![]),
             },
-            Term::Lam { mult, body, .. } => {
-                if *mult == R {
-                    self.bad = true;
-                }
+            Term::Lam { .. } => {
                 self.frames += 1;
                 let mut inner = Cx {
                     env: cx.env.clone(),
@@ -666,9 +703,17 @@ impl Reference<'_> {
                     lp: None,
                     owned: vec![],
                 };
-                let id = self.bind(&mut inner, *mult);
+                // `fn(a, b) => ..` is one function of two parameters.
+                let mut ids = Vec::new();
+                let mut body = t;
+                while let Term::Lam { mult, dom, body: next, .. } = body {
+                    let id = self.bind(&mut inner, *mult);
+                    self.funs[id] = parameters(dom);
+                    ids.push(id);
+                    body = next;
+                }
                 let paths = self.walk(body, &inner);
-                one(vec![Ev::Sub(self.close(paths, &[id]))])
+                one(vec![Ev::Sub(self.close(paths, &ids))])
             }
             Term::App { .. } => {
                 let mut args = Vec::new();
@@ -680,8 +725,18 @@ impl Reference<'_> {
                 args.reverse();
                 let sig = match head {
                     Term::Global { name, .. } => vow_linear::Signatures::params(self.sigs, name),
+                    Term::Var { idx, .. } => {
+                        let ps = self.resolve(*idx, cx).and_then(|id| self.funs[id].clone());
+                        self.bad |= ps.as_ref().is_none_or(|ps| ps.len() < args.len());
+                        ps
+                    }
                     _ => None,
                 };
+                // A lambda that is applied where it stands must not borrow an argument, nor
+                // hold a linear one until it gets the rest.
+                let lams = lambda_params(head);
+                let held = &lams[..lams.len().min(args.len())];
+                self.bad |= held.contains(&R) || (lams.len() > args.len() && held.contains(&L));
                 let Some(ps) = sig else {
                     let mut all = vec![];
                     if !matches!(head, Term::Global { .. }) {
@@ -720,7 +775,7 @@ impl Reference<'_> {
                 }
                 acc
             }
-            Term::Let { mult, val, body, .. } => {
+            Term::Let { mult, ty, val, body, .. } => {
                 let a = if *mult == G { one(vec![]) } else { self.walk(val, &plain) };
                 let m = if *mult == R {
                     self.bad = true;
@@ -730,6 +785,7 @@ impl Reference<'_> {
                 };
                 let mut inner = cx.clone();
                 let id = self.bind(&mut inner, m);
+                self.funs[id] = ty.as_ref().and_then(|t| parameters(t));
                 let b = self.walk(body, &inner);
                 let b = self.close(b, &[id]);
                 self.then(a, b)
@@ -920,11 +976,27 @@ impl Reference<'_> {
     }
 }
 
+/// The parameters of a function type; `None` for another type.
+fn parameters(t: &Term) -> Option<Vec<Mult>> {
+    let Term::Pi { mult, cod, .. } = t else { return None };
+    let mut out = vec![*mult];
+    out.extend(parameters(cod).into_iter().flatten());
+    Some(out)
+}
+
+fn lambda_params(t: &Term) -> Vec<Mult> {
+    let Term::Lam { mult, body, .. } = t else { return vec![] };
+    let mut out = vec![*mult];
+    out.extend(lambda_params(body));
+    out
+}
+
 /// `Some(accepted)`, or `None` when the term has too many paths to enumerate.
-fn reference(params: &[Mult], body: &Term, sigs: &Sigs) -> Option<bool> {
-    let mut r = Reference { sigs, info: vec![], bad: false, frames: 0, overflow: false };
+fn reference(params: &[(Mult, Option<Vec<Mult>>)], body: &Term, sigs: &Sigs) -> Option<bool> {
+    let mut r = Reference { sigs, info: vec![], funs: vec![], bad: false, frames: 0, overflow: false };
     let mut cx = Cx { env: vec![], depth: 0, frame: 0, tail: false, lp: None, owned: vec![] };
-    let ids: Vec<usize> = params.iter().map(|m| r.bind(&mut cx, *m)).collect();
+    let ids: Vec<usize> = params.iter().map(|(m, _)| r.bind(&mut cx, *m)).collect();
+    r.funs = params.iter().map(|(_, f)| f.clone()).collect();
     let paths = r.walk(body, &cx);
     let paths = r.close(paths, &ids);
     if r.overflow {
@@ -966,20 +1038,28 @@ fn checker_agrees_with_path_enumerating_reference() {
             sigs.0.iter().filter(|(k, _)| *k != "at").map(|(k, v)| (Rc::from(k.as_str()), v.clone())).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         let n_params = 1 + r.below(4);
-        let params: Vec<Mult> = (0..n_params).map(|_| r.pick(&[M, L, L, R, G])).collect();
+        let mut params: Vec<(Mult, Option<Vec<Mult>>)> =
+            (0..n_params).map(|_| (r.pick(&[M, L, L, R, G]), None)).collect();
         let noise = r.pick(&[0, 15, 50, 120]);
         let budget = 6 + r.below(22) as i32;
         let mut g = Gen { r, ctx: vec![], depth: 0, frame: 0, frames: 0, lp: None, budget, noise, sigs: names };
-        for m in &params {
+        for (m, fun) in &mut params {
+            *fun = (*m == M && g.r.pct(50)).then(|| g.fun());
             g.push(*m);
+            g.ctx.last_mut().expect("just pushed").fun = fun.clone();
         }
         let body = g.body(false);
         let Some(expect) = reference(&params, &body, &sigs) else {
             skipped += 1;
             continue;
         };
-        let names: Vec<(&'static str, Mult)> = params.iter().map(|m| ("p", *m)).collect();
-        let decl = common::fn_decl(&names, body.clone());
+        let names: Vec<(&'static str, Mult)> = params.iter().map(|(m, _)| ("p", *m)).collect();
+        let mut decl = common::fn_decl(&names, body.clone());
+        if let vow_core::Decl::Fn(f) = &mut decl {
+            for (p, (_, fun)) in f.params.iter_mut().zip(&params) {
+                p.ty = fun.as_deref().map_or_else(hole, fun_ty);
+            }
+        }
         let diags = vow_linear::check_decl(&decl, &sigs);
         let got = diags.is_empty();
         assert_eq!(

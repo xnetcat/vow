@@ -376,6 +376,7 @@ code is missing here):
 | `E1013` | Continue or break outside a loop |
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
+| `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -471,7 +472,7 @@ code is missing here):
 | `E2691` | The reduction budget ran out; not verified |
 | `E3001` | The program has no `main` |
 | `E3002` | `main` is not `proc main() -> i64` |
-| `E3003` | A lambda or a value of function type at run time |
+| `E3003` | A function used at run time other than by passing it as an argument and calling it |
 | `E3004` | A call at run time with fewer or more arguments than parameters |
 | `E3005` | A value of a recursive data type that is not linear at run time |
 | `E3006` | A runtime parameter, field or value whose type is a universe |
@@ -481,7 +482,7 @@ code is missing here):
 | `E3010` | A runtime value of a data type with no constructors |
 | `E3011` | An Eq.elim at run time whose result has a different representation than its base |
 | `E3012` | The lowered program exceeds a backend implementation limit |
-| `E3013` | A function or data type needs too many instances (polymorphic recursion at run time) |
+| `E3013` | A function or data type needs too many instances: it calls itself with ever new type or function arguments |
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.11) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.11) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |

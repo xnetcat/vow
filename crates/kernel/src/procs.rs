@@ -1,0 +1,175 @@
+//! Functions as arguments (docs/v2/types.md, section 6): proc types, `(x: A) -> proc(B)`,
+//! where `proc` is an opaque constant.
+//!
+//! A variable of a proc type and a lambda checked against one exist only at run time, in the
+//! body of a proc. There, and nowhere else, a lambda for `(x: A) -> proc(B)` has a body of
+//! type `B` that may have effects, and a call of a variable whose type is `proc(B)` has the
+//! type `B`.
+
+use vow_core::builtins::PROC;
+use vow_core::{Mult, Span, Term, TermRef};
+
+use crate::check::{Checker, Ctx, Mode, Pos, R};
+use crate::codes::*;
+use crate::globals::Kind;
+use crate::term_util::{app, mk, shift, spine, var};
+use crate::value::{vvar, Head, Val, V};
+
+/// `B` when `ty` is `proc(B)`.
+pub(crate) fn proc_result(ty: &V) -> Option<&V> {
+    match &**ty {
+        Val::Neu(Head::Global(n), sp) if &**n == PROC && sp.len() == 1 => sp.first(),
+        _ => None,
+    }
+}
+
+impl Checker<'_> {
+    /// Whether `ty`, a type in a context of `depth` variables, is `proc(B)` or a function
+    /// type that ends in it.
+    pub(crate) fn is_proc_type(&self, depth: usize, ty: &V) -> bool {
+        let mut t = ty.clone();
+        let mut d = depth;
+        while let Val::Pi(_, _, _, c) = &*t {
+            let next = self.ev.inst(c, vvar(d));
+            d += 1;
+            t = next;
+        }
+        proc_result(&t).is_some()
+    }
+
+    /// Checks that a value of a proc type may be mentioned here, and counts it: a `let`
+    /// whose value mentions one is opaque.
+    fn proc_value(&mut self, mode: Mode, span: Span, what: &str) -> R<()> {
+        if mode == Mode::Ghost {
+            return self.err(E_PROC_IN_GHOST, span, format!("{what} used in ghost code"));
+        }
+        if !self.in_proc {
+            return self.err(E_PROC_IN_FN, span, format!("{what} used in the body of a fn"));
+        }
+        self.proc_uses += 1;
+        Ok(())
+    }
+
+    /// The rule for a variable of type `ty`.
+    pub(crate) fn proc_variable(&mut self, ctx: &Ctx, ty: &V, mode: Mode, span: Span) -> R<()> {
+        if matches!(&**ty, Val::Pi(..) | Val::Neu(..)) && self.is_proc_type(ctx.depth(), ty) {
+            return self.proc_value(mode, span, "a variable of a `proc` type");
+        }
+        Ok(())
+    }
+
+    /// The type of the application `t` of `head` to `nargs` arguments, which computes to
+    /// `ty`: a call of a variable of a proc type gives the result of the proc, where a proc
+    /// may be called.
+    pub(crate) fn proc_call(&mut self, ctx: &Ctx, t: &Term, head: &Term, nargs: usize, ty: V, at: (Mode, Pos)) -> R<V> {
+        let done = proc_result(&ty).cloned();
+        let partial = done.is_none() && nargs > 0 && matches!(head, Term::Var { .. }) && self.is_proc_type(ctx.depth(), &ty);
+        if done.is_none() && !partial {
+            return Ok(ty);
+        }
+        match done {
+            Some(b)
+                if matches!(head, Term::Var { .. })
+                    && nargs > 0
+                    && self.in_proc
+                    && self.lam_depth == 0
+                    && matches!(at, (Mode::Runtime, Pos::Stmt)) =>
+            {
+                Ok(b)
+            }
+            _ => self.err(
+                E_PROC_PLACEMENT,
+                t.span(),
+                "a call of a variable of a `proc` type must give all arguments and be the value of a let or the tail of a proc body",
+            ),
+        }
+    }
+
+    /// Checks the body of a lambda whose expected type ends here, in `proc(b)`, as the body
+    /// of a proc.
+    pub(crate) fn proc_body(&mut self, ctx: &mut Ctx, body: &Term, b: &V, mode: Mode, span: Span) -> R<TermRef> {
+        self.proc_value(mode, span, "a function for a `proc` parameter")?;
+        let depth = std::mem::take(&mut self.lam_depth);
+        let loops = std::mem::take(&mut self.loops);
+        let r = self.check(ctx, body, b, Mode::Runtime, Pos::Stmt);
+        self.lam_depth = depth;
+        self.loops = loops;
+        r
+    }
+
+    /// The lambda that calls `arg`, when `dom` is a proc type and `arg` a function that is
+    /// not of a proc type itself: a proc or fn, possibly applied to its ghost arguments, or
+    /// a variable.
+    pub(crate) fn proc_eta(&mut self, ctx: &Ctx, arg: &Term, dom: &V, mode: Mode) -> R<Option<TermRef>> {
+        if mode == Mode::Ghost || !matches!(**dom, Val::Pi(..)) || !self.is_proc_type(ctx.depth(), dom) {
+            return Ok(None);
+        }
+        let (head, args) = spine(arg);
+        let ty = match head {
+            Term::Global { name, .. } => match self.ev.g.get(name) {
+                Some(g) if matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. }) => g.ty.clone(),
+                _ => return Ok(None),
+            },
+            Term::Var { idx, .. } if args.is_empty() => {
+                match ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)) {
+                    Some(t) => t.clone(),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        // Only ghost arguments may be given already: a value would be computed at each call.
+        let mut t = ty.clone();
+        for _ in &args {
+            let next = match &*t {
+                Val::Pi(Mult::Ghost, _, _, c) => self.ev.inst(c, vvar(ctx.depth())),
+                _ => return Ok(None),
+            };
+            t = next;
+        }
+        if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
+            return Ok(None);
+        }
+        let span = arg.span();
+        let mut binders = Vec::new();
+        let mut inner = ctx.clone();
+        let mut cur = dom.clone();
+        while let Val::Pi(m, name, d, c) = &*cur {
+            let m = if *m == Mult::Ref && !self.is_linear(&inner, d) { Mult::Many } else { *m };
+            let name = if &**name == "_" { "x".into() } else { name.clone() };
+            binders.push((m, name.clone(), self.quote(&inner, d, span)?));
+            let next = self.ev.inst(c, vvar(inner.depth()));
+            inner.push_var(name, m, d.clone());
+            cur = next;
+        }
+        let n = u32::try_from(binders.len()).unwrap_or(u32::MAX);
+        let arg: TermRef = mk(arg.clone());
+        let mut body = (0..n).rev().fold(shift(&arg, n), |f, i| app(f, var(i)));
+        for (mult, name, dom) in binders.into_iter().rev() {
+            body = mk(Term::Lam { mult, name, dom, body, span });
+        }
+        Ok(Some(body))
+    }
+
+    /// The elaborated type `te` of a binder that exists at run time, whose value is `tv`:
+    /// a function type is written out down to its result, so that the ownership checker and
+    /// lowering see how each argument is passed.
+    pub(crate) fn written_out(&mut self, ctx: &Ctx, te: TermRef, tv: &V, mult: Mult, span: Span) -> R<TermRef> {
+        if mult == Mult::Ghost || !matches!(**tv, Val::Pi(..)) {
+            return Ok(te);
+        }
+        let (mut t, mut v, mut d) = (&*te, tv.clone(), ctx.depth());
+        loop {
+            match (t, &*v) {
+                (Term::Pi { cod, .. }, Val::Pi(_, _, _, c)) => {
+                    let next = self.ev.inst(c, vvar(d));
+                    t = cod;
+                    v = next;
+                    d += 1;
+                }
+                (_, Val::Pi(..)) => return self.quote(ctx, tv, span),
+                _ => return Ok(te),
+            }
+        }
+    }
+}

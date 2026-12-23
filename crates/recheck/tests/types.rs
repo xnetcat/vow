@@ -652,3 +652,224 @@ fn the_error_for_an_unknown_field_lists_the_fields() {
     let (_, d) = elaborate(&format!("{RECORDS}fn f(p: Shape) -> i64 {{ p.len }}")).err().expect("an error");
     assert!(d.contains("dot, line") && d.contains("match"), "{d}");
 }
+
+// ----- 6. Functions as arguments -----
+
+const HOFS: &str = "
+fn apply(f: (x: i64) -> i64, x: i64) -> i64 { f(x) }
+fn look(ghost T: Own, f: (ref x: T) -> i64, ref x: T) -> i64 { f(x) }
+fn give(ghost T: Own, ghost U: Own, f: (x: T) -> U, x: T) -> U { f(x) }
+proc run(f: proc(x: i64) -> i64, x: i64) -> i64 { f(x) }
+proc visit(ghost T: Own, ref x: T, f: proc(i: i64, ref x: T) -> Unit) -> Unit { f(0, x) }
+proc shout(x: i64) -> i64 { io.print_i64(x); x + 1 }
+fn double(x: i64) -> i64 { x + x }
+type Even { even(n: i64, ghost ok: Eq(i64, n, n)) }
+";
+
+/// Checks every source and reports all that are judged wrongly.
+fn all_rejected(cases: &[(&str, &str)]) {
+    let mut wrong = Vec::new();
+    for (src, code) in cases {
+        match elaborate(&format!("{HOFS}{src}")) {
+            Ok(_) => wrong.push(format!("accepted, expected {code}: {src}")),
+            Err((c, d)) if c != *code => wrong.push(format!("expected {code}: {src}\n  {d}")),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn all_accepted(cases: &[&str]) {
+    let mut wrong = Vec::new();
+    for src in cases {
+        match elaborate(&format!("{HOFS}{src}")) {
+            Ok((decls, _, mut rc)) => {
+                wrong.extend(decls.iter().filter_map(|d| rc.add(d).err().map(|e| format!("second checker: {src}\n  {e:?}"))));
+            }
+            Err((_, d)) => wrong.push(format!("{src}\n  {d}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn functions_as_arguments() {
+    all_accepted(&[
+        "fn f(k: i64) -> i64 { apply(fn(x: i64) => x + k, 1) + apply(double, k) }",
+        "fn f(ref s: Str) -> i64 { look(Str, Str.len, s) + look(Str, fn(ref x: Str) => Str.len(x) + 1, s) }",
+        // At a type that may be copied `ref` says nothing.
+        "fn f(n: i64) -> i64 { look(i64, double, n) + look(i64, fn(x: i64) => x, n) }",
+        "fn f(s: Str) -> Unit { give(Str, Unit, Str.drop, s) }",
+        "fn f(s: Str) -> Str { give(Str, Str, fn(x: Str) => x, s) }",
+        "fn f(h: (x: i64) -> i64, g: (x: i64) -> i64) -> i64 { let c = fn(x: i64) => h(g(x)); apply(c, 1) }",
+        // They compute in proofs.
+        "fn f(x: i64) -> Eq(i64, apply(double, x), x + x) { refl(i64, x + x) }",
+        "fn f(g: (x: i64) -> i64, ghost law: (x: i64) -> Eq(i64, g(x), x)) -> i64 { ghost let h: Eq(i64, apply(g, 3), 3) = law(3); 1 }",
+        // Procs, for each kind of argument.
+        "proc f(k: i64) -> i64 { let a = run(shout, k); run(double, a) + run(proc(x: i64) => shout(shout(x) + k), 2) }",
+        "proc f(k: i64) -> i64 { run(fn(x: i64) => x + k, 2) }",
+        "proc f(g: proc(x: i64) -> i64) -> i64 { run(g, 1) + run(proc(x: i64) => { let y = g(x); g(y) }, 2) }",
+        "proc f(ref s: Str) -> Unit { visit(Str, s, proc(i: i64, ref x: Str) => { io.print_i64(i); io.print_str(x) }) }",
+        "proc f(n: i64) -> Unit { visit(i64, n, proc(i: i64, x: i64) => io.print_i64(i + x)) }",
+        "proc f(k: proc(g: proc(x: i64) -> i64) -> i64) -> i64 { k(shout) + k(proc(x: i64) => run(shout, x)) }",
+        "proc f(n: i64) -> i64 { let g: proc(x: i64) -> i64 = proc(x: i64) => shout(x + n); let h = g; h(1) + g(2) }",
+        // A callback inside a loop, and a loop inside a callback.
+        "proc f(g: proc(x: i64) -> Unit) -> i64 {
+           loop (i: i64 = 0) -> i64 { if i < 3 { g(i); continue(i + 1) } else { break(i) } } }",
+        "proc f() -> i64 { run(proc(x: i64) => loop (i: i64 = 0) -> i64 { if i < x { continue(i + 1) } else { break(i) } }, 4) }",
+        // The result may depend on the argument, and may be a proof or a function again.
+        "proc f(g: proc(x: i64) -> proc(y: i64) -> i64) -> i64 { let h = g(1); h(2) }",
+        "proc f(g: proc(x: i64) -> Eq(i64, x, x)) -> i64 { let h = g(3); 1 }",
+        "proc f(g: proc(n: i64) -> Even) -> i64 { match g(1) { even(n, ok) => n } }",
+        // A type that computes to a proc type is one.
+        "fn Handler(T: Own) -> Type { proc(x: T) -> Unit }
+         proc f(ghost T: Own, h: Handler(T), x: T) -> Unit { let g: proc(x: T) -> Unit = h; g(x) }",
+    ]);
+}
+
+/// A function with effects does not get into types, proofs, ghost code or a `fn`, and a call
+/// of one stands where a proc call may stand.
+#[test]
+fn effects_stay_in_procs() {
+    all_rejected(&[
+        // The words for it, seen by the parser.
+        ("fn f(g: proc(x: i64) -> i64) -> i64 { g(1) }", "E1010"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { ghost let y = g(1); 0 }", "E1010"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { apply(fn(x: i64) => g(x), 1) }", "E1010"),
+        ("proc f() -> i64 { apply(fn(x: i64) => shout(x), 1) }", "E1010"),
+        // Under another name.
+        ("fn f(g: proc(x: i64) -> i64) -> i64 { let h = g; h(1) }", "E1010"),
+        ("fn f(g: proc(x: i64) -> i64) -> i64 { let h = g; 0 }", "E2014"),
+        ("fn f() -> i64 { let g: proc(x: i64) -> i64 = fn(x: i64) => x; 0 }", "E2014"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { let h = { let k = g; k }; ghost let y = h(1); 0 }", "E2013"),
+        ("fn f(g: proc(x: i64) -> i64) -> i64 { let h = { let k = g; k }; h(1) }", "E2014"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { ghost let h = g; 0 }", "E2013"),
+        ("proc f(ghost g: proc(x: i64) -> i64) -> i64 { let h = g; 0 }", "E2012"),
+        ("proc f(ghost g: proc(x: i64) -> i64) -> i64 { ghost let h = g; 0 }", "E2013"),
+        // A proof that a callback promises is not one in ghost code.
+        ("proc f(g: proc(x: i64) -> Eq(Bool, true, false)) -> i64 { let h = { let k = g; k }; ghost let no: Eq(Bool, true, false) = h(1); 0 }", "E2013"),
+        ("proc f(g: proc(x: i64) -> i64, ghost h: Eq(i64, 1, 1)) -> Eq(proc(x: i64) -> i64, g, g) { refl(proc(x: i64) -> i64, g) }", "E2013"),
+        // A proc for a pure parameter: neither by name nor in a lambda.
+        ("proc f() -> i64 { apply(shout, 1) }", "E2015"),
+        ("proc f() -> i64 { apply(proc(x: i64) => shout(x), 1) }", "E2015"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { apply(g, 1) }", "E2002"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { apply(proc(x: i64) => g(x), 1) }", "E2015"),
+        ("fn f() -> i64 { let g = shout; 0 }", "E1008"),
+        ("fn f() -> i64 { apply(shout, 1) }", "E2014"),
+        // Two calls are two results.
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { let a = g(1); let b = g(1); ghost let h: Eq(i64, a, b) = refl(i64, a); 0 }", "E2002"),
+        ("proc f(g: proc(x: i64) -> i64) -> i64 { let h: proc(x: i64) -> i64 = proc(x: i64) => 3; let a = h(1); ghost let e: Eq(i64, a, 3) = refl(i64, 3); 0 }", "E2002"),
+        // Some of the arguments.
+        ("proc f(g: proc(x: i64, y: i64) -> i64) -> i64 { let h = g(1); 0 }", "E2015"),
+        // A jump out of a callback.
+        ("proc f() -> i64 { loop (i: i64 = 0) -> i64 { let a = run(proc(x: i64) => break(1), 1); continue(i) } }", "E1013"),
+        // A proc lambda whose type nobody says.
+        ("proc f() -> i64 { let g = proc(x: i64) => shout(x); g(1) }", "E1016"),
+        // The name `proc` is not one.
+        ("fn f(x: proc) -> i64 { 0 }", "E0100"),
+        ("fn f(x: proc(i64)) -> i64 { 0 }", "E0100"),
+        ("proc f(g: proc() -> i64) -> i64 { 0 }", "E0100"),
+    ]);
+}
+
+/// A `fn` ends, whatever it is given.
+#[test]
+fn no_endless_fn_through_a_function() {
+    all_rejected(&[
+        // Itself, as a value: no argument is shown to get smaller.
+        ("fn bad(x: i64) -> i64 { apply(bad, x) }", "E2011"),
+        ("fn bad(x: i64) -> i64 decreases x { apply(bad, x) }", "E2036"),
+        ("fn bad(x: i64) -> i64 { apply(fn(y: i64) => bad(y), x) }", "E2011"),
+        ("fn bad(x: i64) -> i64 decreases x { apply(fn(y: i64) => bad(y), x) }", "E2037"),
+        ("fn bad(x: i64) -> Eq(Bool, true, false) decreases x { give(i64, Eq(Bool, true, false), fn(y: i64) => bad(y), x) }", "E2037"),
+        // Self application needs a type that contains its own functions.
+        ("type D { d(f: (x: D) -> i64) }", "E2010"),
+        ("type D : Own { d(f: (ref x: D) -> i64) }", "E2010"),
+        ("type D : Own { d(ghost f: (x: D) -> proc(y: i64) -> Unit) }", "E2010"),
+        ("proc run2(ghost T: Own, f: proc(x: T) -> i64, x: T) -> i64 { f(x) } type D { d(f: proc(x: D) -> i64) }", "E2010"),
+    ]);
+}
+
+#[test]
+fn ownership_through_functions() {
+    all_rejected(&[
+        // Captures: the function may be called twice, or never.
+        ("fn f(s: Str) -> Unit { give(i64, Unit, fn(x: i64) => Str.drop(s), 1) }", "E2509"),
+        ("fn f(ref s: Str) -> i64 { apply(fn(x: i64) => Str.len(s), 1) }", "E2509"),
+        ("proc f(s: Str) -> i64 { let a = run(proc(x: i64) => { Str.drop(s); x }, 1); a }", "E2509"),
+        ("proc f(ref s: Str) -> i64 { run(proc(x: i64) => Str.len(s), 1) }", "E2509"),
+        // A parameter that is borrowed given a function that takes, and the other way round.
+        ("fn f(ref s: Str) -> i64 { look(Str, fn(x: Str) => match Str.drop(x) { unit => 1 }, s) }", "E2023"),
+        ("fn f(ref s: Str) -> i64 { look(Str, fn(x: i64) => 1, s) }", "E2002"),
+        ("fn f(s: Str) -> i64 { give(Str, i64, Str.len, s) }", "E2002"),
+        ("fn f(s: Str) -> i64 { give(Str, i64, fn(ref x: Str) => 1, s) }", "E2023"),
+        ("proc f(s: Str) -> Unit { give(Str, Unit, io.print_str, s) }", "E2015"),
+        // The body of a lambda owns what it is given.
+        ("fn f(s: Str) -> i64 { give(Str, i64, fn(x: Str) => 1, s) }", "E2503"),
+        ("fn f(ref s: Str) -> i64 { look(Str, fn(ref x: Str) => match Str.drop(x) { unit => 1 }, s) }", "E2505"),
+        // A call of a parameter takes or borrows what its type says.
+        ("fn f(g: (x: Str) -> i64, s: Str) -> i64 { g(s) + g(s) }", "E2502"),
+        ("fn f(g: (ref x: Str) -> i64, s: Str) -> i64 { g(s) }", "E2503"),
+        ("fn f(g: (x: Str) -> i64, ref s: Str) -> i64 { g(s) }", "E2505"),
+        ("fn f(g: (ref x: Str, y: Str) -> i64, s: Str) -> i64 { g(s, s) }", "E2507"),
+        ("fn f(g: (x: Str, y: i64) -> i64, s: Str) -> i64 { let h = g(s); 1 }", "E2509"),
+        ("fn f(g: (ref x: Str) -> i64) -> i64 { g(\"abc\") }", "E2506"),
+    ]);
+}
+
+/// Changes to elaborated declarations that would let an effect or a lie in.
+#[test]
+fn the_second_checker_checks_effects_itself() {
+    let last = |src: &str| {
+        let (mut decls, _, mut rc) = elaborate(&format!("{HOFS}{src}")).unwrap_or_else(|(_, d)| panic!("{src}\n{d}"));
+        let last = decls.pop().expect("a declaration");
+        decls.iter().for_each(|d| rc.add(d).unwrap());
+        rc.clone().add(&last).unwrap_or_else(|e| panic!("before the change: {e:?}"));
+        let Decl::Fn(f) = last else { panic!("not a function") };
+        (f, rc)
+    };
+    let code = |rc: &mut Rechecker, f: vow_core::FnDecl| rc.add(&Decl::Fn(f)).expect_err("accepted")[0].code;
+
+    // The proc says it is a fn.
+    for body in ["g(1)", "run(g, 1)", "{ let h = g; 0 }", "run(proc(x: i64) => x, 1)"] {
+        let (mut f, mut rc) = last(&format!("proc f(g: proc(x: i64) -> i64) -> i64 {{ {body} }}"));
+        f.kind = vow_core::FnKind::Total;
+        assert_eq!(code(&mut rc, f), "E2614", "{body}");
+    }
+    // The let of a call says it is ghost.
+    let (mut f, mut rc) = last("proc f(g: proc(x: i64) -> i64) -> i64 { let a = g(1); 0 }");
+    let Term::Let { mult, .. } = Rc::make_mut(&mut f.body) else { panic!() };
+    *mult = Mult::Ghost;
+    assert_eq!(code(&mut rc, f), "E2613");
+    // A call inside a larger term.
+    let (mut f, mut rc) = last("proc f(g: proc(x: i64) -> i64) -> i64 { let a = g(1); double(a) }");
+    let Term::Let { val, body, .. } = Rc::make_mut(&mut f.body) else { panic!() };
+    let call = parse_shifted(val);
+    let Term::App { arg, .. } = Rc::make_mut(body) else { panic!() };
+    *arg = call;
+    assert_eq!(code(&mut rc, f), "E2615");
+    // Two calls said to be equal.
+    let (mut f, mut rc) =
+        last("proc f(g: proc(x: i64) -> i64) -> i64 { let a = g(1); let b = g(1); ghost let h: Eq(i64, b, b) = refl(i64, b); 0 }");
+    let Term::Let { body, .. } = Rc::make_mut(&mut f.body) else { panic!() };
+    let Term::Let { body, .. } = Rc::make_mut(body) else { panic!() };
+    let Term::Let { ty: Some(ty), .. } = Rc::make_mut(body) else { panic!() };
+    let Term::Eq { lhs, .. } = Rc::make_mut(ty) else { panic!() };
+    *lhs = Rc::new(Term::Var { idx: 1, span: Span::NONE });
+    assert_eq!(code(&mut rc, f), "E2602");
+    // The body of a pure lambda calls a proc.
+    let (mut f, mut rc) = last("proc f() -> i64 { let a = shout(1); apply(fn(x: i64) => double(x), 1) }");
+    fn change(t: &mut Term) {
+        match t {
+            Term::Global { name, .. } if &**name == "double" => *name = "shout".into(),
+            Term::App { fun, arg, .. } => {
+                change(Rc::make_mut(fun));
+                change(Rc::make_mut(arg));
+            }
+            Term::Let { body, .. } | Term::Lam { body, .. } => change(Rc::make_mut(body)),
+            _ => {}
+        }
+    }
+    change(Rc::make_mut(&mut f.body));
+    assert_eq!(code(&mut rc, f), "E2615");
+}

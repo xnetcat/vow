@@ -71,6 +71,7 @@ mod env;
 mod facts;
 mod machine;
 mod place;
+mod procs;
 mod termination;
 
 use std::rc::Rc;
@@ -295,6 +296,8 @@ impl Core {
     fn new() -> Self {
         let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
         rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque });
+        let effect = Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
+        rc.globals.insert(PROC.into(), Global { ty: mk(effect), kind: Kind::Opaque });
         for (name, ctors) in [(BOOL, &["true", "false"][..]), (UNIT, &["unit"][..])] {
             let ctors = ctors.iter().map(|c| CtorDecl { name: (*c).into(), fields: Vec::new(), span: Span::NONE });
             let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors: ctors.collect(), span: Span::NONE };

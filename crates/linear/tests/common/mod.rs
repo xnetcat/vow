@@ -64,6 +64,8 @@ pub enum N {
     Ap(Box<N>, Vec<N>),
     Let(Mult, &'static str, Box<N>, Box<N>),
     Lam(Mult, &'static str, Box<N>),
+    /// `let f: (each of these) -> _ = val; body`
+    LetFn(Vec<Mult>, &'static str, Box<N>, Box<N>),
     Match(Box<N>, Option<&'static str>, Vec<ArmN>),
     /// A match marked as borrowing, whatever it looks at. (A `Match` on a `ref` variable is
     /// marked too.)
@@ -111,6 +113,14 @@ pub fn cont(args: Vec<N>) -> N {
 }
 pub fn brk(x: N) -> N {
     N::Brk(Box::new(x))
+}
+/// `let f: (these parameters) -> _ = val; body`
+pub fn let_fn(ms: &[Mult], f: &'static str, val: N, body: N) -> N {
+    N::LetFn(ms.to_vec(), f, Box::new(val), Box::new(body))
+}
+/// A call of a variable.
+pub fn ap(f: &'static str, args: Vec<N>) -> N {
+    N::Ap(Box::new(v(f)), args)
 }
 /// `if c { t } else { e }` as a match on a `Bool`.
 pub fn ite(c: N, t: N, e: N) -> N {
@@ -180,6 +190,16 @@ impl Builder {
                 let body = self.term(body);
                 self.scope.pop();
                 Term::Let { mult: *m, name: Rc::from(*x), ty: Some(hole()), val, body, span }
+            }
+            N::LetFn(ms, x, val, body) => {
+                let val = self.term(val);
+                self.scope.push((x, M));
+                let body = self.term(body);
+                self.scope.pop();
+                let ty = ms.iter().rev().fold(hole(), |cod, m| {
+                    Rc::new(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span })
+                });
+                Term::Let { mult: M, name: Rc::from(*x), ty: Some(ty), val, body, span }
             }
             N::Lam(m, x, body) => {
                 self.scope.push((x, *m));

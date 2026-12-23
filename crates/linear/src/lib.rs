@@ -81,7 +81,8 @@ enum Status {
     },
 }
 
-/// What bound a variable: only for the text of diagnostics, never for a verdict.
+/// What bound a variable: for the text of diagnostics, and for how a call of a function
+/// variable passes its arguments ([`Checker::called`]).
 #[derive(Clone, Copy)]
 enum Origin<'a> {
     /// A parameter or a loop variable, with its type.
@@ -173,6 +174,7 @@ enum Task<'a> {
         span: Span,
     },
     LamEnd {
+        n: usize,
         frame: usize,
         reachable: bool,
         span: Span,
@@ -431,8 +433,8 @@ impl<'a> Checker<'a> {
                 self.push_binder(mult, name.clone(), span, Origin::Let(ty, val));
             }
             Task::LetEnd { span } => self.close_scope(1, span, "the rest of the block"),
-            Task::LamEnd { frame, reachable, span } => {
-                self.close_scope(1, span, "the function body");
+            Task::LamEnd { n, frame, reachable, span } => {
+                self.close_scope(n, span, "the function body");
                 self.frame = frame;
                 self.reachable = reachable;
             }
@@ -531,18 +533,19 @@ impl<'a> Checker<'a> {
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. } => {}
-            Term::Lam { mult, name, body, span, .. } => {
-                if *mult == Mult::Ref {
-                    // Applying it would move an owned value into a borrow that nothing frees.
-                    self.diags.push(
-                        Diag::new(E_CAPTURED, *span, format!("function value takes `ref` parameter `{name}`")).note(
-                            "hint: functions do not exist at run time; write a `fn` or `proc` with a `ref` parameter",
-                        ),
-                    );
+            Term::Lam { span, .. } => {
+                // A lambda with several parameters is one function: whatever holds a value
+                // for the first of them is a partial application, and that is an error
+                // where it is made.
+                let (frame, base) = (self.frame, self.binders.len());
+                self.frame = base;
+                let mut body = t;
+                while let Term::Lam { mult, name, dom, body: inner, span } = body {
+                    self.push_binder(*mult, name.clone(), *span, Origin::Named(Some(dom)));
+                    body = inner;
                 }
-                self.tasks.push(Task::LamEnd { frame: self.frame, reachable: self.reachable, span: *span });
-                self.frame = self.binders.len();
-                self.push_binder(*mult, name.clone(), *span, Origin::Named(None));
+                let n = self.binders.len() - base;
+                self.tasks.push(Task::LamEnd { n, frame, reachable: self.reachable, span: *span });
                 self.tasks.push(Task::Eval(body, false));
             }
             Term::App { .. } => self.app(t),
@@ -646,8 +649,12 @@ impl<'a> Checker<'a> {
         let seq0 = self.seq;
         let sig = match head {
             Term::Global { name, .. } => self.sigs.params(name).map(|ps| (name.clone(), ps)),
+            Term::Var { idx, span } => self.called(*idx, *span, args.len()),
             _ => None,
         };
+        if let Term::Lam { .. } = head {
+            self.applied_lambda(head, args.len());
+        }
         let mut plan: Vec<Task<'a>> = Vec::new();
         let mut refs = Vec::new();
         match sig {
@@ -665,7 +672,7 @@ impl<'a> Checker<'a> {
                                     a.span(),
                                     format!("partial application of `{name}` holds {what} argument"),
                                 )
-                                .note("hint: functions do not exist at run time; apply it to all its arguments"),
+                                .note("hint: a function value can be called any number of times; give it all its arguments"),
                             );
                         }
                     }
@@ -692,6 +699,49 @@ impl<'a> Checker<'a> {
             self.tasks.push(Task::CallEnd { refs, seq0 });
         }
         self.tasks.extend(plan.into_iter().rev());
+    }
+
+    /// The name of the function variable `idx`, called with `n` arguments, and the
+    /// multiplicities of its parameters, from its type. `None` for a function that cannot
+    /// exist at run time, such as a field: its arguments are taken for consumed.
+    fn called(&mut self, idx: u32, span: Span, n: usize) -> Option<(Name, Vec<Mult>)> {
+        let b = &self.binders[self.level(idx)?];
+        let mut t = match b.origin {
+            Origin::Named(t) | Origin::Let(t, _) => t?,
+            Origin::Field(..) => return None,
+        };
+        let name = b.name.clone();
+        let mut mults = Vec::new();
+        while let Term::Pi { mult, cod, .. } = t {
+            mults.push(*mult);
+            t = cod;
+        }
+        if mults.len() < n {
+            self.internal(span, format!("the type of `{name}` does not show how its arguments are passed"));
+        }
+        Some((name, mults))
+    }
+
+    /// Checks a lambda that is applied to `n` arguments where it stands. It consumes them, so
+    /// it must not borrow one: nothing would free it. And when it has more parameters, the
+    /// result is a function value that holds them.
+    fn applied_lambda(&mut self, mut t: &Term, n: usize) {
+        let mut params = Vec::new();
+        while let Term::Lam { mult, name, body, span, .. } = t {
+            params.push((*mult, name, *span));
+            t = body;
+        }
+        let partial = params.len() > n;
+        for (mult, name, span) in params.into_iter().take(n) {
+            let msg = match mult {
+                Mult::Ref => format!("function value takes `ref` parameter `{name}`"),
+                Mult::Linear if partial => format!("function value holds the linear argument `{name}`"),
+                _ => continue,
+            };
+            self.diags.push(
+                Diag::new(E_CAPTURED, span, msg).note("hint: bind the function with `let` first and call the variable"),
+            );
+        }
     }
 
     /// One step from a place towards its root; `None` for a variable and for a term that is
@@ -791,7 +841,7 @@ impl<'a> Checker<'a> {
             let notes = vec![
                 format!("variable: {name}"),
                 format!("declared here: {}", show(b.span)),
-                "hint: functions do not exist at run time; pass the value as an argument instead".into(),
+                "hint: a function value can be called any number of times; pass the value as an argument of the call instead".into(),
             ];
             self.report(level, E_CAPTURED, span, msg, notes);
             return;

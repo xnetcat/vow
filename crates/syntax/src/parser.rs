@@ -12,6 +12,7 @@ use crate::codes;
 use crate::lexer::{Tok, Token};
 use crate::Import;
 use std::rc::Rc;
+use vow_core::builtins::PROC;
 use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
@@ -294,10 +295,8 @@ impl<'a> Parser<'a> {
     fn recover(&mut self) {
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => {
-                    return
-                }
-                Tok::Fn if matches!(self.peek(1), Tok::Ident(_)) => return,
+                Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
+                Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
                 _ => self.pos += 1,
             }
@@ -751,25 +750,10 @@ impl<'a> Parser<'a> {
     fn expr_inner(&mut self) -> P<Expr> {
         let start = self.span();
         if self.at(&Tok::LParen) && self.dependent_ahead() {
-            self.bump();
-            let ghost = self.eat(Tok::Ghost);
-            if self.at(&Tok::Ref) {
-                self.ref_not_allowed("a function type binder");
-            }
-            let name = self.ident("a binder name")?;
-            self.expect(Tok::Colon, "`:`")?;
-            let dom = self.expr()?;
-            self.expect(Tok::RParen, "`)`")?;
-            self.expect(Tok::Arrow, "`->` after a dependent binder `(x: A)`")?;
+            let params = self.param_list(false, true, None)?;
+            self.expect(Tok::Arrow, "`->` after the parameters of a function type `(x: A)`")?;
             let cod = self.expr()?;
-            return Ok(Expr {
-                kind: ExprKind::Pi {
-                    binder: Some((ghost, name)),
-                    dom: Box::new(dom),
-                    cod: Box::new(cod),
-                },
-                span: self.since(start),
-            });
+            return Ok(self.function_type(params, cod, start));
         }
         let lhs = self.binary()?;
         if self.eat(Tok::Arrow) {
@@ -784,6 +768,31 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(lhs)
+    }
+
+    /// `(params) -> cod`: one function type per parameter.
+    fn function_type(&self, params: Vec<Param>, cod: Expr, start: Span) -> Expr {
+        let span = self.since(start);
+        params.into_iter().rev().fold(cod, |cod, p| Expr {
+            kind: ExprKind::Pi { binder: Some((p.mult, p.name)), dom: Box::new(p.ty), cod: Box::new(cod) },
+            span,
+        })
+    }
+
+    /// `proc(params) -> R`, a type, or `proc(params) => body`.
+    fn proc_expr(&mut self) -> P<Expr> {
+        let start = self.bump();
+        let params = self.param_list(false, true, None)?;
+        if self.eat(Tok::FatArrow) {
+            let body = Box::new(self.expr()?);
+            return Ok(Expr { kind: ExprKind::Lam { params, body, is_proc: true }, span: self.since(start) });
+        }
+        self.expect(Tok::Arrow, "`->` and a result type, or `=>` and a body")?;
+        let ret = self.expr()?;
+        let span = ret.span;
+        let callee = Box::new(Expr { kind: ExprKind::Name(PROC.into()), span });
+        let kind = ExprKind::Call { callee, groups: vec![ArgGroup { args: vec![ret], span }] };
+        Ok(self.function_type(params, Expr { kind, span }, start))
     }
 
     fn bin_op(&self) -> Option<BinOp> {
@@ -1081,6 +1090,7 @@ impl<'a> Parser<'a> {
             Tok::Match => self.match_expr(),
             Tok::If => self.if_expr(),
             Tok::Fn => self.lambda(),
+            Tok::Proc => self.proc_expr(),
             _ => self.fail("an expression"),
         }
     }
@@ -1324,13 +1334,14 @@ impl<'a> Parser<'a> {
 
     fn lambda(&mut self) -> P<Expr> {
         let start = self.bump();
-        let params = self.param_list(false, false, Some("a lambda parameter"))?;
+        let params = self.param_list(false, false, None)?;
         self.expect(Tok::FatArrow, "`=>`")?;
         let body = self.expr()?;
         Ok(Expr {
             kind: ExprKind::Lam {
                 params,
                 body: Box::new(body),
+                is_proc: false,
             },
             span: self.since(start),
         })

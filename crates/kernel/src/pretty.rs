@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB, PROC};
 use vow_core::{Mult, Name, Term};
 
 use crate::term_util::{has_var, spine};
@@ -143,6 +143,18 @@ fn field_access(t: &Term) -> Option<(&Term, &Name)> {
     Some((scrut, &arm.binders[i]))
 }
 
+/// The result `B` of `t`, when `t` is `proc(B)` or a function type that ends in it.
+fn proc_type(t: &Term) -> Option<&Term> {
+    let mut t = t;
+    while let Term::Pi { cod, .. } = t {
+        t = cod;
+    }
+    match t {
+        Term::App { fun, arg, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == PROC) => Some(arg),
+        _ => None,
+    }
+}
+
 /// The keyword printed before a binder of multiplicity `m`.
 pub(crate) fn mult_prefix(m: Mult) -> &'static str {
     match m {
@@ -247,6 +259,28 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str(" { ");
             pp(body, s, TOP, o);
             o.push_str(" }");
+            s.truncate(base);
+        }
+        Term::Pi { .. } if proc_type(t).is_some() => {
+            let base = s.len();
+            o.push_str("proc(");
+            let mut cur = t;
+            while let Term::Pi { mult, name, dom, cod, .. } = cur {
+                if s.len() > base {
+                    o.push_str(", ");
+                }
+                let x = fresh(if &**name == "_" { "x" } else { name }, s);
+                o.push_str(mult_prefix(*mult));
+                o.push_str(&x);
+                o.push_str(": ");
+                pp(dom, s, TOP, o);
+                s.push(x);
+                cur = cod;
+            }
+            o.push_str(") -> ");
+            if let Some(ret) = proc_type(cur) {
+                pp(ret, s, TOP, o);
+            }
             s.truncate(base);
         }
         Term::Pi { mult, name, dom, cod, .. } => {

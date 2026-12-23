@@ -44,6 +44,10 @@ pub const I64_LE: &str = "i64.le";
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
 
+/// The constant of proc types: `proc(x: A) -> B` is `(x: A) -> proc(B)`. A keyword, so no
+/// program can declare it or write it by itself.
+pub const PROC: &str = "proc";
+
 /// The builtin type of string literals, declared by the standard library.
 pub const STR: &str = "Str";
 /// The builtin array type, declared by the standard library.
@@ -127,4 +131,5 @@ pub const BUILTINS: &[(&str, GlobalKind)] = &[
     (I64_LT, GlobalKind::Fn { params: 2 }),
     (I64_LE, GlobalKind::Fn { params: 2 }),
     (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
+    (PROC, GlobalKind::TypeConst { params: 1 }),
 ];

@@ -280,3 +280,106 @@ proc main() -> i64 {
   stays where it is.
 - `auto` uses the facts in scope, that is the variables whose type is an arithmetic fact. To use
   a field that is a fact, bind it first, as `next` does.
+
+## 6. Functions as arguments
+
+A parameter that is not `ghost` may have a function type. What is passed may be a `fn`, a `proc`
+or a lambda; there are no function pointers and no closures in memory.
+
+```vow
+import "std/vec.vow";
+
+// A function type may name several parameters at once, and mark them.
+fn count_if(ghost T: Own, ref v: vec.Vec(T), keep: (ref x: T) -> Bool, i: i64, n: i64,
+            ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases vec.len(T, v) - i {
+  if i < vec.len(T, v) with h {
+    let more = if keep(vec.at(T, v, i, lo, h)) { n + 1 } else { n };
+    count_if(T, v, keep, i + 1, more, auto)
+  } else { n }
+}
+
+proc each(ghost T: Own, ref v: vec.Vec(T), run: proc(i: i64, ref x: T) -> Unit) -> Unit {
+  let n = vec.len(T, v);
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Unit {
+    if i < n with h {
+      run(i, vec.at(T, v, i, lo, h));
+      continue(i + 1, auto)
+    } else { break(Unit.unit) }
+  }
+}
+
+// prints: 0
+// prints: one
+// prints: 1
+// prints: three
+proc main() -> i64 {
+  let v = vec.push(Str, vec.push(Str, vec.new(Str), "one\n"), "three\n");
+  let limit = 4;
+  let long = count_if(Str, v, fn(ref s: Str) => limit < Str.len(s), 0, 0, auto);
+  each(Str, v, proc(i: i64, ref s: Str) => { io.print_i64(i); io.print_str(s) });
+  loop (v: vec.Vec(Str) = v) -> Unit {
+    if 0 < vec.len(Str, v) with h {
+      match vec.pop(Str, v, h) { taken(rest, s) => { Str.drop(s); continue(rest) } }
+    } else {
+      ghost let nonneg = vec.len_nonneg(Str, v);
+      break(vec.free(Str, v, auto))
+    }
+  };
+  long - 1
+}
+```
+
+**Function types.** `(x: A, ghost h: P, ref y: B) -> C` is short for one arrow after the other.
+`ref` is allowed on a parameter of linear type, there and on the parameter of a lambda, and says
+that a call borrows it. Two function types have to agree on `ghost` and on `ref`. The one
+exception: where the type of the parameter may be copied, as after `T` became `i64`, `ref` says
+nothing, and a function without it may be passed where one with it is expected, and the other way
+round. In ghost code `ref` never matters.
+
+**Procs as arguments.** `proc(x: A) -> B` is the type of a function that has effects when it is
+called: a *proc type*. It has at least one parameter. What may be passed for it: a `proc`, a
+`fn`, a parameter of the same type, or `proc(x: A) => e` (or `fn(x: A) => e`), whose body is
+checked like the body of a proc.
+
+1. A variable of a proc type may be called only where a proc may be called (5.7), with all its
+   arguments, and may be mentioned only in the body of a proc. In ghost code and in the body of a
+   `fn` it is an error to mention it (`E2013`, `E2014`), as for the name of a proc.
+2. A `let` whose value uses one is opaque, as with every other proc call.
+
+**What a lambda may hold.** It may use the variables around it that may be copied, function
+parameters among them, and ghost ones in its ghost parts. A linear or borrowed one is `E2509`:
+the function can be called any number of times.
+
+**At run time.** A function is only ever passed on and called. `let f = fn(..) => ..;` is allowed.
+Returning one, storing it in a constructor, an array or a vector, changing one from round to
+round of a loop, choosing one with `match` or `if`, and giving only some of the arguments of a
+call are `E3003` or `E3004`: write a lambda that does the choosing or gives the rest. A
+function argument is compiled away: lowering makes one instance of the called function for each
+function passed, in which its calls go straight to it. What the lambda holds is passed along in
+extra parameters. Two lambdas that are the same up to the values they hold share an instance, so
+a recursive function that passes its function argument on compiles to one loop; one that passes
+an ever larger function on needs endless instances (`E3013`).
+
+**In core terms** `proc(x: A) -> B` is the function type `(x: A) -> proc(B)`, where `proc` is a
+constant, a type with one parameter and nothing else: no constructor, no function and no law
+takes it apart. The checkers know two rules about it, each in the body of a proc and at run
+time only:
+
+- a lambda is checked against `(x: A) -> proc(B)` by checking its body, as the body of a proc,
+  against `B`;
+- a call of a variable with all arguments, whose type is then `proc(B)`, has the type `B` where a
+  proc may be called, and is an error anywhere else.
+
+A `fn` or `proc` that is passed is elaborated to the lambda that calls it.
+
+**Why it is sound.** Read `proc(B)` as a type with one element that says nothing about `B`.
+Then no function of a proc type can prove anything, whatever its body does, and none of the two
+rules is used in a term that the logic looks at: not in types, proofs and ghost arguments, where
+such a variable cannot be mentioned, and not through a `let`, which is opaque. The body of a
+`fn` cannot contain an effect either, neither directly nor through a parameter, so a `fn` still
+always ends; a `fn` passed as an argument is a total function like any other, and a recursive
+`fn` that passes itself on must give all arguments and show that they get smaller, also in a
+lambda (`E2011`, `E2037`). Ownership: the types say for each call what is consumed and what is
+borrowed, and a function value holds nothing that is linear, so calling it twice, or never, is
+fine. Erased results: a call of a function variable may have effects, so it is made even when
+its result is a proof.
