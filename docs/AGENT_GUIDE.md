@@ -596,7 +596,8 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 ## Threads
 
 `par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means exactly the two
-`let`s in order. A branch may not use an earlier result, and what one borrows no other consumes.
+`let`s in order. A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
+other consumes.
 `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait; threads talk over
 channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly `par let`
 runs in order; `spawn` and channels do not build (E3050). Deadlock with channels is possible.

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, F64, I64, I64_EQ, I64_LE, I64_LT, STR};
-use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Sort, Span, Term, TermRef};
+use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
@@ -14,7 +14,7 @@ use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
-use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
+use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
 
 pub(crate) type R<T> = Result<T, ()>;
@@ -133,6 +133,35 @@ impl Ctx {
             self.lets.pop();
         }
     }
+
+    /// Takes the innermost `n` variables out.
+    fn split_off(&mut self, n: usize) -> Ctx {
+        let at = self.depth() - n;
+        Ctx {
+            env: self.env.split_off(at),
+            tys: self.tys.split_off(at),
+            names: self.names.split_off(at),
+            mults: self.mults.split_off(at),
+            lets: self.lets.split_off(at),
+        }
+    }
+
+    /// Puts back what `split_off` took.
+    fn append(&mut self, mut other: Ctx) {
+        self.env.append(&mut other.env);
+        self.tys.append(&mut other.tys);
+        self.names.append(&mut other.names);
+        self.mults.append(&mut other.mults);
+        self.lets.append(&mut other.lets);
+    }
+}
+
+/// What `let_value` finds.
+struct Bound {
+    ty: TermRef,
+    tyv: V,
+    val: TermRef,
+    mult: Mult,
 }
 
 pub(crate) struct Checker<'g> {
@@ -815,45 +844,87 @@ impl<'g> Checker<'g> {
     }
 
     fn let_(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
-        let Term::Let { mult, name, ty, val, body, span, run } = t else { return Err(()) };
-        if *mult == Mult::Ref {
-            return self.err(E_REF, *span, "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration");
-        }
-        let vmode = if *mult == Mult::Ghost { Mode::Ghost } else { mode };
+        self.let_beside(ctx, t, 0, goal, mode, pos)
+    }
+
+    /// The type and the value of a `let`, elaborated, the value of the type, and how the
+    /// variable is bound.
+    fn let_value(&mut self, ctx: &mut Ctx, parts: (Mult, Option<&TermRef>, &TermRef, Span), mode: Mode, pos: Pos) -> R<Bound> {
+        let (mult, ty, val, span) = parts;
+        let vmode = if mult == Mult::Ghost { Mode::Ghost } else { mode };
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
-        let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
-        let proc_uses = self.proc_uses;
-        let (te, tv, ve, m) = match ty {
+        let vpos = if mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        match ty {
             Some(ty) => {
                 let (te, sort) = self.check_type(ctx, ty)?;
-                let m = self.binder_mult(*mult, sort, false, *span)?;
+                let m = self.binder_mult(mult, sort, false, span)?;
                 let tv = self.eval(ctx, &te);
-                let te = self.written_out(ctx, te, &tv, m, *span)?;
+                let te = self.written_out(ctx, te, &tv, m, span)?;
                 let ve = self.check(ctx, val, &tv, vmode, vpos);
                 if ve.is_err() {
                     self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
                 }
-                let ve = ve?;
-                (te, tv, ve, m)
+                Ok(Bound { ty: te, tyv: tv, val: ve?, mult: m })
             }
             None => {
                 let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
-                let m = match *mult {
+                let m = match mult {
                     Mult::Ghost => Mult::Ghost,
                     _ if self.is_linear(ctx, &tv) => Mult::Linear,
                     _ => Mult::Many,
                 };
-                (self.quote(ctx, &tv, *span)?, tv, ve, m)
+                Ok(Bound { ty: self.quote(ctx, &tv, span)?, tyv: tv, val: ve, mult: m })
             }
+        }
+    }
+
+    /// `let_value` for a branch of a `par let` that comes after `beside` others, whose
+    /// results are the innermost variables of `ctx`. The branches run at the same time: a
+    /// proof that another branch returns may never exist, so what this one relies on has to
+    /// hold without it. That is why its type and value are checked in the context before
+    /// the statement, where no result of the statement is known to anything, by name or as
+    /// a fact for `auto`.
+    fn branch_value(&mut self, ctx: &mut Ctx, beside: u32, parts: (Mult, Option<&TermRef>, &TermRef, Span), mode: Mode, pos: Pos) -> R<Bound> {
+        let (mult, ty, val, span) = parts;
+        let own = (ty.map(|t| unshift(t, beside)).transpose(), unshift(val, beside));
+        let (Ok(ty), Ok(val)) = own else {
+            return self.err(E_PAR_RESULT, span, "a branch of a `par let` mentions the result of an earlier branch");
         };
+        let results = ctx.split_off(beside as usize);
+        let before = self.diags.len();
+        let r = self.let_value(ctx, (mult, ty.as_ref(), &val, span), mode, pos);
+        ctx.append(results);
+        if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == E_AUTO_UNPROVED) {
+            d.notes.push("what the other branches of this `par let` return is not known here: they run at the same time".into());
+        }
+        let b = r?;
+        Ok(Bound { ty: shift(&b.ty, beside), val: shift(&b.val, beside), ..b })
+    }
+
+    /// `let_` for a `let` that is a branch of a `par let` after `beside` others (0 for any
+    /// other `let`).
+    fn let_beside(&mut self, ctx: &mut Ctx, t: &Term, beside: u32, goal: Option<&V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let Term::Let { mult, name, ty, val, body, span, run } = t else { return Err(()) };
+        if *mult == Mult::Ref {
+            return self.err(E_REF, *span, "`ref` is allowed only on a parameter of a fn, proc, extern or builtin declaration");
+        }
+        let proc_uses = self.proc_uses;
+        let parts = (*mult, ty.as_ref(), val, *span);
+        let bound = match beside {
+            0 => self.let_value(ctx, parts, mode, pos)?,
+            n => self.branch_value(ctx, n, parts, mode, pos)?,
+        };
+        let Bound { ty: te, tyv: tv, val: ve, mult: m } = bound;
         // A let whose value calls a proc or runs a loop is opaque: its variable never
         // unfolds, so two calls are never definitionally equal.
         let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
         ctx.push(name.clone(), m, tv, vv, true);
-        let r = match goal {
-            Some(g) => self.check(ctx, body, g, mode, pos).map(|e| (e, g.clone())),
-            None => self.infer(ctx, body, mode, pos),
+        let r = match (run, goal) {
+            (Run::WithNext, _) if matches!(**body, Term::Let { .. }) => self.let_beside(ctx, body, beside + 1, goal, mode, pos),
+            (Run::WithNext, _) => self.err(E_PAR_RESULT, *span, "the last branch of a `par let` is missing"),
+            (_, Some(g)) => self.check(ctx, body, g, mode, pos).map(|e| (e, g.clone())),
+            (_, None) => self.infer(ctx, body, mode, pos),
         };
         let r = r.and_then(|(be, bt)| {
             if goal.is_none() && opaque && has_var(&*self.quote_outside(ctx, &bt, 1, *span)?, 0) {

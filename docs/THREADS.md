@@ -47,8 +47,10 @@ proc main() -> i64 {
    `extern proc`: write a `fn` that calls it.
 3. **All arguments of all branches are evaluated first**, from left to right, before any
    branch starts. A proc call in an argument is hoisted to before the whole statement (LANGUAGE.md 6.5).
-4. **A branch does not mention the result of an earlier branch**, neither in its call nor in its
-   type (`E2531`).
+4. **A branch knows nothing of the results of earlier branches.** It does not mention one, neither in
+   its call nor in its type (`E2531`), and `auto` does not see them either: a branch is checked with what
+   was known before the statement. A proc need not return, so a proof that another branch returns may
+   never exist. After the statement every result is there.
 5. **What one branch borrows no other branch consumes** (`E2532`). A branch borrows the roots
    (LANGUAGE.md 7.3) of what is passed for the `ref` parameters of its call, from the start
    of the statement to its end. A place inside another argument is only read while the arguments
@@ -65,6 +67,17 @@ proc twice(n: i64) -> i64 { n + n }
 proc main() -> i64 {
   par let a = one(), b = twice(a);
   b - 2
+}
+```
+
+```vow-error
+// expect: E2035
+proc below_ten(n: i64) -> Eq(Bool, n < 10, true) { if n < 10 with h { h } else { below_ten(n) } }
+proc digit(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }
+proc main() -> i64 {
+  let n = 40;
+  par let h = below_ten(n), d = digit(n);
+  d
 }
 ```
 
@@ -92,19 +105,26 @@ whose branches have no effect prints the same in every run, with any number of p
 the same as when its branches run one after the other.
 
 **In core terms** the statement is the nested `let`s, each but the last marked `with next`. The
-mark has no meaning for typing, reduction or equality: two terms that differ in marks are
-equal, and nothing the kernel or the second checker knows about a term depends on one. No axiom and no
-rule about parallel evaluation is added to the logic.
+mark has no meaning for reduction or equality: two terms that differ in marks are equal. For typing
+it takes something away and adds nothing: the type and the value of a branch are checked in the
+context before the statement, without the variables of the branches before it (rule 4). So whatever is
+accepted with marks is accepted without them, and no axiom and no rule about parallel evaluation is
+added to the logic.
 
 **Why it is sound.** That the meaning is the same has to be shown for the compiled program. Take two
 branches `f(a)` and `g(b)` whose arguments are values.
+
+- *What `g(b)` relies on* is true when it starts. One after the other, `g(b)` runs only if `f(a)` returned,
+  and could rely on what that says. At the same time it may be running although `f(a)` never returns, so by
+  rule 4 it is a well-typed call in the context before the statement, all of whose variables have
+  values.
 
 - *Memory a branch can change or free* is reached from a linear value it owns: every block has one
   owner, and in place updates and `free` consume it (LANGUAGE.md 7). The linear values that `f(a)` owns are
   those among `a`, what it makes, and what those contain. Each was consumed when the arguments were
   evaluated, so by the rules of LANGUAGE.md 7.2 the same value is not an argument of `g(b)`, and rule 5 says
   that `g(b)` does not borrow it or a part of it. Results of earlier branches could only be reached through
-  their names, and rule 4 excludes that.
+  their variables, and by rule 4 there are none.
 - *Memory both can reach* is reached through borrowed values. A borrowed value is only read:
   no builtin changes a value it borrows, except the counters inside a channel, which are read and
   written under a lock (section 3). The variable that owns it lives in the frame of the caller, or
@@ -117,9 +137,10 @@ So no memory is written by one branch and read or written by the other, their st
 the effect on memory of any interleaving is that of one after the other. The waiting at the end
 makes everything a branch wrote visible to the caller.
 
-**What checks it.** Rules 2, 4 and 5 are checked by the ownership checker (`crates/linear`), which sees
-the elaborated term. The second checker (`crates/recheck`) checks rules 2 and 4 again, on its own
-(`E2538`). It does not check rule 5, as it does not check the other rules of ownership (LANGUAGE.md 7.2): that `E2532` is
+**What checks it.** Rule 4 is part of the rule for `let` in the kernel (`let_beside` in
+`crates/kernel/src/check.rs`) and in the second checker (`let_after` in `crates/recheck/src/check.rs`); each
+takes the variables out of its context. Rules 2 and 5 are checked by the ownership checker (`crates/linear`),
+which sees the elaborated term. The second checker checks rule 2 again, on its own (`E2538`). It does not check rule 5, as it does not check the other rules of ownership (LANGUAGE.md 7.2): that `E2532` is
 right rests on the ownership checker alone, and `crates/linear/tests/random.rs` compares it with a
 reference that enumerates paths. The parser gives `par let` its meaning, so rule 3 is a
 matter of lowering: it binds every argument to a variable before the branches.

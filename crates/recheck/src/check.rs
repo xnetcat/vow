@@ -1,7 +1,7 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
-use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
@@ -426,7 +426,17 @@ impl<'g> Checker<'g> {
     }
 
     fn let_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
-        let Term::Let { mult, name, ty, val, body, span, .. } = &**t else {
+        self.let_after(ctx, t, 0, goal, mode, pos)
+    }
+
+    /// `let_` for a `let` that is a branch of a `par let`, where the innermost `earlier`
+    /// entries of `ctx` are the results of the branches before it; 0 for any other `let`.
+    ///
+    /// Branches run at the same time, and a proc need not return. So the result of an earlier
+    /// branch, a proof above all, may not exist while this one runs, and nothing in this one
+    /// may rest on it. Those entries are taken away while its type and value are checked.
+    fn let_after(&mut self, ctx: &mut Ctx, t: &TermRef, earlier: u32, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
+        let Term::Let { mult, name, ty, val, body, span, run } = &**t else {
             return err(E_INTERNAL, t.span(), "not a let");
         };
         let Some(ty) = ty else { return err(E_NOT_ELABORATED, *span, "a let without its type") };
@@ -436,15 +446,65 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.run_mark(ctx, t)?;
         }
-        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
-        let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
+        let next = match (run, &**body) {
+            (Run::WithNext, Term::Let { .. }) => Some(earlier + 1),
+            (Run::WithNext, _) => return err(E_RUN_MARK, *span, "the last branch of a `par let` is missing"),
+            _ => None,
+        };
         let effects = self.effects;
+        let ty = if earlier == 0 {
+            self.let_type(ctx, *mult, ty, val, *span, mode, pos)?
+        } else {
+            let (Some(ty), Some(val)) = (self.m.outside(ty, earlier)?, self.m.outside(val, earlier)?) else {
+                return err(E_RUN_MARK, *span, "a branch of a `par let` uses the result of an earlier one");
+            };
+            let before = ctx.len().saturating_sub(earlier as usize);
+            let results = ctx.e.split_off(before);
+            let ty = self.let_type(ctx, *mult, &ty, &val, *span, mode, pos);
+            ctx.e.truncate(before);
+            ctx.e.extend(results);
+            self.m.shift(&ty?, earlier)?
+        };
+        let opaque = self.m.opaque_value(val) || self.effects != effects;
+        ctx.e.push(Entry {
+            name: name.clone(),
+            ty,
+            mult: *mult,
+            def: if opaque { None } else { Some(val.clone()) },
+        });
+        let r = match goal {
+            Some(g) => self.m.shift(g, 1).and_then(|g1| match next {
+                Some(n) => self.let_after(ctx, body, n, Some(&g1), mode, pos).map(|_| g.clone()),
+                None => self.check(ctx, body, &g1, mode, pos).map(|_| g.clone()),
+            }),
+            None => {
+                let found = match next {
+                    Some(n) => self.let_after(ctx, body, n, None, mode, pos),
+                    None => self.infer(ctx, body, mode, pos),
+                };
+                found.and_then(|bt| {
+                    if opaque && self.m.has_free(&bt, 0)? {
+                        return err(E_CANNOT_INFER, body.span(), "the type of this block depends on an opaque let");
+                    }
+                    self.m.subst1(&bt, val)
+                })
+            }
+        };
+        ctx.pop(1);
+        r
+    }
+
+    /// Checks the type `ty` and the value `val` of a `let`; returns the type to go on with.
+    #[allow(clippy::too_many_arguments)]
+    fn let_type(&mut self, ctx: &mut Ctx, mult: Mult, ty: &TermRef, val: &TermRef, span: Span, mode: Mode, pos: Pos) -> R<TermRef> {
+        let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
+        let vpos = if mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
         let depth = ctx.len();
-        let ty = match self.check_type(ctx, ty) {
+        match self.check_type(ctx, ty) {
             Ok(s) => {
-                self.binder_ok(*mult, s, false, *span)?;
-                self.check(ctx, val, ty, ghost_if(*mult, mode), vpos)?;
-                ty.clone()
+                self.binder_ok(mult, s, false, span)?;
+                self.check(ctx, val, ty, ghost_if(mult, mode), vpos)?;
+                Ok(ty.clone())
             }
             // The kernel records the type of a let that the source gives none, after
             // computing it. An `auto` from the body of a function that was unfolded then
@@ -457,33 +517,15 @@ impl<'g> Checker<'g> {
                 if !finds_type(val) {
                     return Err(e);
                 }
-                let found = self.infer(ctx, val, ghost_if(*mult, mode), vpos)?;
+                let found = self.infer(ctx, val, ghost_if(mult, mode), vpos)?;
                 if !self.m.conv(ctx, &found, ty)? {
                     return Err(e);
                 }
                 let s = self.sort_of(ctx, &found)?;
-                self.binder_ok(*mult, s, false, *span)?;
-                found
+                self.binder_ok(mult, s, false, span)?;
+                Ok(found)
             }
-        };
-        let opaque = self.m.opaque_value(val) || self.effects != effects;
-        ctx.e.push(Entry {
-            name: name.clone(),
-            ty: ty.clone(),
-            mult: *mult,
-            def: if opaque { None } else { Some(val.clone()) },
-        });
-        let r = match goal {
-            Some(g) => self.m.shift(g, 1).and_then(|g1| self.check(ctx, body, &g1, mode, pos).map(|_| g.clone())),
-            None => self.infer(ctx, body, mode, pos).and_then(|bt| {
-                if opaque && self.m.has_free(&bt, 0)? {
-                    return err(E_CANNOT_INFER, body.span(), "the type of this block depends on an opaque let");
-                }
-                self.m.subst1(&bt, val)
-            }),
-        };
-        ctx.pop(1);
-        r
+        }
     }
 
     fn match_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {

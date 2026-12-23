@@ -48,8 +48,9 @@
 //! - Places (docs/LANGUAGE.md 7.3): a projection gives a linear value only as a `ref`
 //!   argument or as what is matched on, and a match is marked as borrowing when that is a
 //!   place (`E2650`, `E2651`).
-//! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, no branch that
-//!   uses the result of an earlier one, a spawned proc that owns its arguments (`E2538`).
+//! - The marks of `par let` and `spawn` (docs/THREADS.md): complete calls, a spawned proc
+//!   that owns its arguments (`E2538`). A branch is checked in the context without the
+//!   results of the branches before it.
 //! - Holes are rejected; `builtin`/`extern` declarations and axioms are accepted as
 //!   assumptions and listed by [`Rechecker::assumptions`]; `extern fn` is rejected.
 //!

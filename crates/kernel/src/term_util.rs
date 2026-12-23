@@ -335,6 +335,14 @@ pub(crate) fn shift(t: &TermRef, n: u32) -> TermRef {
     map_free(t, 0, &|j| j.saturating_add(n))
 }
 
+/// Moves `t` out of its `n` innermost binders. An error if it mentions one of them.
+pub(crate) fn unshift(t: &TermRef, n: u32) -> Result<TermRef, ()> {
+    if (0..n).any(|i| has_var(t, i)) {
+        return Err(());
+    }
+    Ok(map_free(t, 0, &|j| j - n))
+}
+
 /// `t` lives in a context of `depth` variables. Returns `t` moved under one new innermost
 /// binder that replaces the variable at de Bruijn level `lvl`.
 pub(crate) fn abstract_level(t: &TermRef, depth: usize, lvl: usize) -> TermRef {

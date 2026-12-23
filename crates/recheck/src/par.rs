@@ -1,9 +1,10 @@
-//! The marks on a `let` that say when it runs (docs/THREADS.md), from that text. They are
-//! looked at in runtime mode only: in ghost code a mark says nothing.
+//! The marks on a `let` that say when it runs (docs/THREADS.md), from that text. What is here
+//! is looked at in runtime mode only.
 //!
-//! Checked: that a branch and what `spawn` starts are complete calls of a function, that no
-//! branch uses the result of an earlier one, and that a spawned call is one of a proc that
-//! returns `Unit` and borrows nothing. Not checked: that no branch consumes what another
+//! Checked: that a branch and what `spawn` starts are complete calls of a function, and that
+//! a spawned call is one of a proc that returns `Unit` and borrows nothing. That a branch
+//! does not depend on the result of an earlier one is part of the rule for `let`
+//! (`let_after` in check.rs), in every mode. Not checked: that no branch consumes what another
 //! borrows, which is a rule of ownership, and that the function is declared with a body,
 //! which lowering asks for.
 
@@ -44,9 +45,6 @@ impl Checker<'_> {
             let Term::Let { mult, val, body, run, .. } = &**t else { return bad("the last branch of a `par let` is missing") };
             if *mult == Mult::Ghost || *run == Run::Spawn {
                 return bad("a branch of a `par let` that does not run in it");
-            }
-            if self.uses(val, result) {
-                return bad("a branch of a `par let` uses the result of an earlier one");
             }
             if *run == Run::Here {
                 return match self.complete_call(ctx, val, result + 1)? {
@@ -89,50 +87,6 @@ impl Checker<'_> {
         effect |= effect_of(&ty).is_some();
         let full = params.len() == args.len() && (!params.is_empty() || matches!(head, Term::Global { .. }));
         Ok(full.then_some((effect, params)))
-    }
-
-    /// Whether the variable `k` occurs in `t` where it is needed at run time. An argument of
-    /// a function that is a variable counts, whatever it is for.
-    fn uses(&self, t: &Term, k: u32) -> bool {
-        match t {
-            Term::Var { idx, .. } => *idx == k,
-            Term::App { .. } => {
-                let (head, args) = head_and_args(t);
-                let mut mults = Vec::new();
-                if let Term::Global { name, .. } = head {
-                    let mut ty = self.m.g.get(&**name).map(|g| g.ty.clone());
-                    while let Some(Term::Pi { mult, cod, .. }) = ty.as_deref() {
-                        mults.push(*mult);
-                        ty = Some(cod.clone());
-                    }
-                }
-                self.uses(head, k) || args.iter().enumerate().any(|(i, a)| mults.get(i) != Some(&Mult::Ghost) && self.uses(a, k))
-            }
-            Term::Lam { body, .. } => self.uses(body, k + 1),
-            Term::Let { mult, val, body, .. } => (*mult != Mult::Ghost && self.uses(val, k)) || self.uses(body, k + 1),
-            Term::Match { scrut, eq_name, arms, .. } => {
-                self.uses(scrut, k)
-                    || arms.iter().any(|a| self.uses(&a.body, k + a.binders.len() as u32 + u32::from(eq_name.is_some())))
-            }
-            Term::EqElim { base, .. } => self.uses(base, k),
-            Term::Loop { vars, body, .. } => {
-                vars.iter().any(|v| v.mult != Mult::Ghost && self.uses(&v.init, k)) || self.uses(body, k + vars.len() as u32)
-            }
-            Term::Continue { args, .. } => args.iter().any(|a| self.uses(a, k)),
-            Term::Break { value, .. } => self.uses(value, k),
-            Term::Field { scrut, .. } => self.uses(scrut, k),
-            Term::Global { .. }
-            | Term::Type { .. }
-            | Term::Pi { .. }
-            | Term::Int { .. }
-            | Term::Eq { .. }
-            | Term::Refl { .. }
-            | Term::Hole { .. }
-            | Term::Own { .. }
-            | Term::Str { .. }
-            | Term::Auto { .. }
-            | Term::Float { .. } => false,
-        }
     }
 }
 

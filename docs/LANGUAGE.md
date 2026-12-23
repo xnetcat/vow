@@ -896,10 +896,11 @@ The mark has no meaning for reduction.
 
 `par let x = f(a), y = g(b);` means what `let x = f(a); let y = g(b);` means, and may run the calls
 at the same time. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
-rules (a branch does not mention an earlier result, what one borrows no other consumes, what is
+rules (a branch does not use an earlier result, what one borrows no other consumes, what is
 spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.md) states them and
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
-`let` with a mark; the marks mean nothing to typing, reduction or equality.
+`let` with a mark. The marks mean nothing to reduction or equality; a branch of a `par let` is checked
+without the results of the branches before it.
 
 ## 8. Proofs
 

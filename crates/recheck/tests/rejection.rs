@@ -999,8 +999,9 @@ fn head_of(t: &Term) -> &Term {
     t
 }
 
-/// The kernel itself gives marks no meaning. Its ownership checker, which these tests do not
-/// run, rejects each of these too (`crates/linear/tests/rules.rs`).
+/// The kernel only asks that no branch rests on an earlier one (the next test). Its ownership
+/// checker, which these tests do not run, rejects each of these too
+/// (`crates/linear/tests/rules.rs`).
 #[test]
 fn marks_on_lets_that_are_no_branches() {
     let bad = |target: &str, head, run| {
@@ -1026,6 +1027,83 @@ fn marks_on_lets_that_are_no_branches() {
     bad("proc t() -> i64 { let a = one(); 0 }", "one", Run::Spawn);
     bad("proc t() -> i64 { let a = two(1); 0 }", "two", Run::Spawn);
     bad("proc t(s: Str) -> i64 { let a = see(s); eat(s); 0 }", "see", Run::Spawn);
+}
+
+/// A proc need not return, so a proof that one returns may never exist. One after the other,
+/// each second call below is fine: the first has returned. At the same time, both checkers
+/// have to say no to it, each on its own.
+#[test]
+fn no_branch_rests_on_the_result_of_an_earlier_one() {
+    const PRE: &str = "proc one() -> i64 { 1 }
+proc lie(n: i64) -> Eq(Bool, true, false) { lie(n + 1) }
+proc less(a: i64, b: i64) -> Eq(Bool, a < b, true) { less(a, b) }
+type Small { small(v: i64, ghost h: Eq(Bool, v < 10, true)) }
+proc get(n: i64) -> Small { get(n) }
+proc mk(n: i64) -> Array(i64, n) { mk(n) }
+proc need(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }
+proc size(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { n }
+proc same(n: i64, ghost h: Eq(Bool, n < 10, true), ghost k: Eq(Eq(Bool, n < 10, true), h, h)) -> i64 { n }
+proc run(f: proc(x: i64) -> i64) -> i64 { f(1) }
+fn down(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if n == 0 { 0 } else { down(n - 1, auto) } }";
+    for (target, head) in [
+        // A fact that `auto` finds, about nothing, about a number, from a law, from a field.
+        ("proc t() -> i64 { let h = lie(0); let y = need(50, auto); y }", "lie"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let y = need(n, auto); y }", "less"),
+        ("proc t(n: i64) -> i64 { let a = mk(n); let y = size(n, auto); Array.drop(i64, n, a); y }", "mk"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 5); let y = need(n + 1, auto); y }", "less"),
+        // In a function that the second branch gets, in a block, and in what a `ghost let` says.
+        ("proc t() -> i64 { let h = lie(0); let y = run(proc(x: i64) => i64.div(x, 0, auto)); y }", "lie"),
+        ("proc t() -> i64 { let h = lie(0); let y = need({ ghost let g: Eq(Bool, 50 < 10, true) = auto; 50 }, auto); y }", "lie"),
+        // By name: as a proof, in a type, and where only the type of a proof says it.
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let y = need(n, h); y }", "less"),
+        ("proc t(n: i64) -> i64 { let a = one(); let y: i64 = need({ ghost let b: Eq(i64, a, a) = refl(i64, a); 1 }, auto); y }", "one"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let y = same(n, h, refl(Eq(Bool, n < 10, true), h)); y }", "less"),
+        // With another branch in between, and from outside of a `par let` in a branch.
+        ("proc t() -> i64 { let h = lie(0); par let x = one(), y = need(50, auto); y }", "lie"),
+        // That recursion ends.
+        ("proc t(n: i64) -> i64 { let h = less(0 - 1, n); let y = down(n, auto); y }", "less"),
+        // Where nothing runs, the mark means the same.
+        ("fn low(n: i64) -> i64 { n } fn t(n: i64) -> i64 { ghost let u: i64 = { let a = low(n); let b: Eq(i64, a, a) = refl(i64, a); 1 }; 0 }", "low"),
+    ] {
+        let mut s = setup(PRE, target);
+        let n = s.target.len() - 1;
+        for d in &s.target[..n] {
+            s.env.check_decl(d).unwrap_or_else(|e| panic!("{target}: {e:?}"));
+            s.rc.add(d).unwrap_or_else(|e| panic!("{target}: {e:?}"));
+        }
+        let orig = s.target[n].clone();
+        let d = mark(head, Run::WithNext)(&orig);
+        let codes = |e: Vec<vow_core::Diag>| e.iter().map(|d| d.code.to_string()).collect::<Vec<_>>();
+        let k = codes(s.env.check_decl(&d).expect_err(target));
+        assert!(k.iter().all(|c| ["E2531", "E2035", "E2037"].contains(&c.as_str())), "kernel: {target}: {k:?}");
+        let r = codes(s.rc.add(&d).expect_err(target));
+        assert!(r.iter().all(|c| ["E2538", "E2631", "E2633"].contains(&c.as_str())), "second checker: {target}: {r:?}");
+        // One after the other: `setup` gave that to the kernel.
+        s.rc.add(&orig).unwrap_or_else(|e| panic!("{target}: one after the other: {e:?}"));
+    }
+}
+
+/// What a branch may rest on: what was known before the statement, whatever the branches
+/// around it return. And after the statement every result is there.
+#[test]
+fn what_a_branch_may_rest_on() {
+    const PRE: &str = "proc less(a: i64, b: i64) -> Eq(Bool, a < b, true) { less(a, b) }
+proc need(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }
+proc id(A: Type, x: A) -> A { x }
+proc one() -> i64 { 1 }";
+    for (target, head) in [
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); let y = need(n, auto); a + y }", "one"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); let y = need(n, h); a + y }", "one"),
+        ("proc t(n: i64) -> i64 { let k = 4; let a = one(); par let y = need(k, auto), z = id(Eq(i64, k, 4), refl(i64, 4)); a + y }", "one"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 10); let a = one(); need(n, auto) }", "less"),
+        ("proc t(n: i64) -> i64 { let h = less(n, 9); let k = less(n, 8); let g = less(n, 10); need(n, g) }", "less"),
+        ("proc t(n: i64) -> i64 { let a = one(); par let h = less(a, 10), b = one(); need(a, h) }", "less"),
+    ] {
+        let mut s = setup(PRE, target);
+        let d = mark(head, Run::WithNext)(&s.target[0].clone());
+        let e = s.env.check_decl(&d).unwrap_or_else(|e| panic!("kernel: {target}: {e:?}"));
+        s.rc.add(&e).unwrap_or_else(|e| panic!("second checker: {target}: {e:?}"));
+    }
 }
 
 /// The same marks where they belong.

@@ -75,6 +75,41 @@ fn a_branch_does_not_mention_an_earlier_result() {
     assert_eq!(body("let a = 5; par let a = twice(a), b = one(); a + b"), OK);
 }
 
+/// Nor by a proof that nobody wrote: a proc that never returns can have any result type, and
+/// the other branch is running already.
+#[test]
+fn a_branch_that_needs_a_proof_from_another() {
+    for src in [
+        "proc lie(n: i64) -> Eq(Bool, true, false) { lie(n + 1) }
+         proc run(f: proc(x: i64) -> i64) -> i64 { f(1) }
+         proc t() -> i64 { par let h = lie(0), y = run(proc(x: i64) => i64.div(x, 0)); y }",
+        "proc spin(n: i64) -> Eq(Bool, 100000000000 < 4, true) { spin(n + 1) }
+         proc get(ref a: Array(i64, 4), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < 4, true)) -> i64 { Array.get(i64, 4, a, i) }
+         proc t() -> i64 {
+           let a = Array.new(i64, 4, 1);
+           par let h = spin(0), y = get(a, 100000000000);
+           Array.drop(i64, 4, a);
+           y
+         }",
+        "proc lie(n: i64) -> Eq(Bool, true, false) { lie(n + 1) }
+         proc unreachable(ghost h: Eq(Bool, true, false)) -> i64 { 1 }
+         proc t() -> i64 { par let h = lie(0), a = one(), u = unreachable(); a + u }",
+        "proc mk(n: i64) -> Array(i64, n) { mk(n) }
+         proc size(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { n }
+         proc t(n: i64) -> i64 { par let a = mk(n), y = size(n); Array.drop(i64, n, a); y }",
+    ] {
+        let out = check(src);
+        let found = &out.diags;
+        assert_eq!(found.iter().map(|d| d.code).collect::<Vec<_>>(), ["E2035"], "{src}");
+        assert!(found[0].notes.iter().any(|n| n.contains("run at the same time")), "{src}: {:?}", found[0].notes);
+        // One after the other, the same program is right.
+        let (before, after) = src.split_once("par let ").expect("a par let");
+        let (branches, rest) = after.split_once("; ").or_else(|| after.split_once(";\n")).expect("its end");
+        let one_by_one = format!("{before}let {}; {rest}", branches.replace("), ", "); let "));
+        assert_eq!(codes(&one_by_one), [""; 0], "{one_by_one}");
+    }
+}
+
 #[test]
 fn what_one_branch_borrows_no_other_consumes() {
     let with = |s: &str| body(&format!("let s = make(1); let t = make(2); {s}"));

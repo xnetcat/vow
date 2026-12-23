@@ -130,6 +130,17 @@ impl<'g> Machine<'g> {
         self.rebind(t, &[], by)
     }
 
+    /// `t` outside the innermost `n` binders of its scope; none if it mentions one of them.
+    pub fn outside(&self, t: &TermRef, n: u32) -> R<Option<TermRef>> {
+        for k in 0..n {
+            if self.has_free(t, k)? {
+                return Ok(None);
+            }
+        }
+        // None of the values is used; a hole is not accepted anywhere.
+        self.rebind(t, &vec![hole(); n as usize], 0).map(Some)
+    }
+
     /// `body` binds one variable; replace it by `v`.
     pub fn subst1(&self, body: &TermRef, v: &TermRef) -> R<TermRef> {
         self.rebind(body, std::slice::from_ref(v), 0)

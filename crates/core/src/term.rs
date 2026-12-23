@@ -112,8 +112,9 @@ pub fn canonical_f64(bits: u64) -> u64 {
     }
 }
 
-/// When the call that is the value of a `let` runs (docs/THREADS.md). Typing, reduction
-/// and equality ignore it: a term means the same whatever its marks are.
+/// When the call that is the value of a `let` runs (docs/THREADS.md). Reduction
+/// and equality ignore it: a term means the same whatever its marks are. Typing hides the
+/// results of the branches of a `par let` from the branches after them, and that is all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Run {
     /// Where the `let` stands: it ends before what follows starts.
