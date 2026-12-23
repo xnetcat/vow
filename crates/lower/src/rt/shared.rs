@@ -7,16 +7,19 @@
 //!
 //! 1. **Records.** Every thread that allocated something has an *area*, and in it, for each
 //!    size below [`SMALL_LIMIT`], a list of blocks of exactly that size and how many more it
-//!    takes. A list that is full, a *batch* of `4096 / size` blocks, is put aside as the
+//!    takes. A list that is full, a *batch* of `BATCH / size` blocks, is put aside as the
 //!    *spare* of its size, and a new one is started; when the current list is empty, the
 //!    spare becomes the current one. So at least a batch of operations lies between two that
 //!    need the next level, whatever their order.
 //! 2. **The store** has, for each size and area, a list of full batches. A thread puts the
 //!    spare that a new one displaces in the list of its own area. When it has neither list
-//!    nor spare, it takes the last batch from there. When that list is empty, it first moves
-//!    half of another area's list to it, or [`MOVED`] batches. (One list for all would do,
-//!    but it mixes the memory of all threads. This way a thread that frees a structure and
-//!    builds another gets most blocks back in the same order.)
+//!    nor spare, it takes the last batch from there. When that list is empty and the store
+//!    holds more than half of the heap, it first moves half of another area's list to it, or
+//!    [`MOVED`] batches. (One list for all would do, but it mixes the memory of all threads.
+//!    This way a thread that frees a structure and builds another gets its own blocks back,
+//!    in the same order and still in the caches of its processor. If it took what another
+//!    thread has just freed whenever there is something, threads that build and free large
+//!    structures by turns would pass the same few blocks around for ever.)
 //! 3. **The region** of a thread: a block of [`REGION`] bytes from which it cuts small
 //!    blocks of any size when the store has none. Only the thread writes to it.
 //! 4. **The heap**, as described in `rt`: free blocks that merge with their neighbours.
@@ -29,13 +32,14 @@
 //! ever, the second hands full batches to the store and the first takes them from there, so
 //! the memory they need stays within two batches per size and thread, one region per
 //! thread, and what the store may hold: `rt.more` gives the store back to the heap when the
-//! heap top would rise although the store holds more than an eighth of the heap (or
-//! anything, for a request above [`REGION`] bytes).
+//! heap top would rise although the store holds more than half of the heap (or anything, for
+//! a request above [`REGION`] bytes). So while the heap grows, the store holds at most as
+//! much as everything else: threads that keep what they free cost at most twice the memory.
 //!
 //! Cutting from fresh memory when many small free blocks lie about would let the heap grow
 //! without need. A new region is therefore only taken when some free block has room for it,
-//! or when less than a quarter of the heap is free; otherwise the blocks of a batch are
-//! taken one by one, each where it fits.
+//! or when less than a quarter of the heap is free; otherwise the blocks are taken
+//! one by one, each where it fits.
 //!
 //! # What is shared
 //!
@@ -98,17 +102,23 @@ pub const SHARED_HEAP_START: i64 = STORE_BASE + SMALL_LIMIT / 2;
 /// The bytes from which a thread cuts small blocks: 2^16, where a size class begins that is
 /// the first of a group.
 pub const REGION: i64 = 1 << 16;
-/// A batch is this many bytes, or a little less.
-pub const BATCH: i64 = 4096;
-/// The most batches that a thread takes from another's list at once.
-pub const MOVED: i64 = 64;
+/// A batch is this many bytes, or a little less. The larger it is, the less often a thread
+/// needs the lock. (The tests of this module have small ones, to use the store often.)
+pub const BATCH: i64 = if cfg!(test) { 4096 } else { 1 << 15 };
+/// The most batches that a thread takes from another's list at once: 256 KiB.
+pub const MOVED: i64 = (1 << 18) / BATCH;
+/// New blocks are cut this many bytes at a time, or a little less, so that a thread that
+/// needs a few blocks of a size does not write to the memory of a whole batch.
+const CUT: i64 = 4096;
 /// The offset of the spares in an area.
 pub const SPARES: i64 = SMALL_LIMIT;
 /// The offset of the area's lists in the store.
 pub const STORED: i64 = 2 * SMALL_LIMIT;
 const AREA_BYTES: i64 = 3 * SMALL_LIMIT;
-/// The block of an area, with what it takes to place it on a cache line.
-const AREA_BLOCK: i64 = AREA_BYTES + 80;
+/// The block of an area, with what it takes to place it on a cache line. It is a multiple of
+/// 32 bytes, as [`SHARED_HEAP_START`] and [`REGION`] are, so that blocks of 32 bytes, the
+/// most frequent size, lie in one cache line each, as in a program without threads.
+const AREA_BLOCK: i64 = AREA_BYTES + 96;
 
 /// Offsets in an area.
 const NEXT: i64 = 0;
@@ -116,7 +126,7 @@ const NEXT_IDLE: i64 = 8;
 const UNTOUCHED: i64 = 16;
 pub const REGION_AT: i64 = 24;
 
-const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && SHARED_HEAP_START % 16 == 0);
+const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && SHARED_HEAP_START % 32 == 0 && AREA_BLOCK % 32 == 0);
 
 fn own() -> Expr {
     prim(PrimOp::Own, vec![])
@@ -138,6 +148,17 @@ fn record(own: Expr, size: Expr) -> Expr {
 /// The number of blocks in a batch.
 fn batch(size: Expr) -> Expr {
     prim(PrimOp::Div, vec![int(BATCH), size])
+}
+
+/// The number of blocks to cut at once.
+fn cut_count(size: Expr) -> Expr {
+    prim(PrimOp::Div, vec![int(CUT), size])
+}
+
+/// The most bytes that the store may keep while the heap grows, and that it holds before a
+/// thread takes the batches of another: half of the heap.
+fn store_limit() -> Expr {
+    prim(PrimOp::ShrU, vec![load(int(HEAP_TOP)), int(1)])
 }
 
 /// The number of batches for `size` bytes in the store.
@@ -280,14 +301,17 @@ impl FnTable {
     }
 
     /// `rt.take_batch(r, size) -> p`: the first block of a full batch from the store, or 0,
-    /// for the thread with the record `r` for `size` bytes.
+    /// for the thread with the record `r` for `size` bytes. It is one that this thread put
+    /// there, unless the store is so full that it must take from the others.
     fn take_batch(&mut self) -> FuncId {
         self.memo("rt.take_batch", |t, _| {
             let share = t.share_batches();
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (r, size) = (fb.p(0), fb.p(1));
             let slot = add(r, int(STORED));
-            let have = ne0(load(slot.clone()), Expr::Unit, call(share, vec![slot.clone(), size.clone()]), Ty::Unit);
+            let others = call(share, vec![slot.clone(), size.clone()]);
+            let others = if_(lt(store_limit(), load(int(STORE_BYTES))), others, Expr::Unit, Ty::Unit);
+            let have = ne0(load(slot.clone()), Expr::Unit, others, Ty::Unit);
             let found = fb.let_(Ty::I64, load(slot.clone()), |fb, b| {
                 let taken = fb.let_(Ty::I64, batch(size.clone()), |fb, n| {
                     fb.let_(Ty::I64, mul(n.clone(), size.clone()), |fb, bytes| {
@@ -405,7 +429,7 @@ impl FnTable {
         })
     }
 
-    /// `rt.slice(region, total, r, at) -> p`: cuts up to a batch of blocks of `total` bytes
+    /// `rt.slice(region, total, r, at) -> p`: cuts up to [`CUT`] bytes of blocks of `total` bytes
     /// from the front of the region. The last is the result, with what is left of the region
     /// when that is too small to be a block; the others become the list of `r`. The word at
     /// `at` gets the new start of the region, or 0.
@@ -418,7 +442,7 @@ impl FnTable {
             let body = fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
                 let fit = prim(PrimOp::Div, vec![size.clone(), total.clone()]);
                 fb.let_(Ty::I64, fit, |fb, fit| {
-                    let most = batch(total.clone());
+                    let most = cut_count(total.clone());
                     let n = fb.let_(Ty::I64, most, |_, most| if_(lt(fit.clone(), most.clone()), fit, most, Ty::I64));
                     fb.let_(Ty::I64, n, |fb, n| {
                         // `total` is below 1024, and `REGION` a multiple of 16, so a region
@@ -511,13 +535,14 @@ impl FnTable {
     }
 
     /// `rt.single(total, r) -> p`: blocks for `total` bytes, each from where it fits best in
-    /// the heap: a full batch, unless one turns out larger, which is then the result.
+    /// the heap: as many as are cut at once, unless one turns out larger, which is then the
+    /// result.
     fn single(&mut self) -> FuncId {
         self.memo("rt.single", |t, _| {
             let gather = t.gather();
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (total, r) = (fb.p(0), fb.p(1));
-            let all = call(gather, vec![total.clone(), r, batch(total)]);
+            let all = call(gather, vec![total.clone(), r, cut_count(total)]);
             let body = locked(&mut fb, all);
             fb.finish("rt.single", Ty::I64, body)
         })
@@ -649,9 +674,8 @@ impl FnTable {
             let (bump, empty, take) = (t.bump(), t.empty_store(), t.take());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
-            let share = prim(PrimOp::ShrU, vec![load(int(HEAP_TOP)), int(3)]);
-            let share = max(&mut fb, share, int(QUICK_LIMIT));
-            let limit = if_(le(total.clone(), int(REGION)), share, int(0), Ty::I64);
+            let limit = max(&mut fb, store_limit(), int(QUICK_LIMIT));
+            let limit = if_(le(total.clone(), int(REGION)), limit, int(0), Ty::I64);
             let first = call(empty, vec![load(int(AREAS))]);
             let again = fb.seqs(vec![first, store(int(STORE_BYTES), int(0))], call(take, vec![total.clone()]));
             let body = if_(lt(limit, load(int(STORE_BYTES))), again, call(bump, vec![total]), Ty::I64);

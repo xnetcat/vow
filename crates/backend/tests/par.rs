@@ -733,6 +733,68 @@ fn growing_from_every_thread() {
     everywhere("grow", (3, 2_000), 10, make, |n| vec![INITIAL_MEMORY + 6 * n * 4096]);
 }
 
+/// Memory that one thread asked for is there for a thread that is told its address, under a lock
+/// or as the result of a call. (An executable may keep the size it checks against in a register.)
+#[test]
+fn memory_from_another_thread() {
+    const BOX: i64 = 1280;
+    let make = |n: i64| {
+        let mut pb = ProgramBuilder::new();
+        let c = common(&mut pb);
+        // Puts new memory in the box when that is empty, `n` times.
+        let give = pb.declare("give", &[Ty::I64], Ty::Unit);
+        pb.define(give, |fb, p| {
+            let n = p[0].clone();
+            let full = fb.seq(unlock(), call(give, vec![n.clone()]));
+            let fill = fb.let_(Ty::I64, mem_grow(int(8192)), |fb, at| {
+                let steps = vec![store64(add(at.clone(), int(8184)), n.clone()), store64(int(BOX), at), unlock()];
+                seqs(fb, steps, call(give, vec![sub(n.clone(), int(1))]))
+            });
+            let look = fb.seq(lock(), if_(eq(load64(int(BOX)), int(0)), fill, full, Ty::Unit));
+            if_(eq(n, int(0)), call(c.finish, vec![]), look, Ty::Unit)
+        });
+        // Takes it out, `n` times: the sum of what was in it.
+        let take = pb.declare("take", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(take, |fb, p| {
+            let (n, sum) = (p[0].clone(), p[1].clone());
+            let look = fb.let_(Ty::I64, load64(int(BOX)), |fb, at| {
+                let none = fb.seq(unlock(), call(take, vec![n.clone(), sum.clone()]));
+                let sum = add(sum.clone(), load64(add(at.clone(), int(8184))));
+                let some = seqs(fb, vec![store64(int(BOX), int(0)), unlock()], call(take, vec![sub(n.clone(), int(1)), sum]));
+                if_(eq(at, int(0)), none, some, Ty::I64)
+            });
+            let look = fb.seq(lock(), look);
+            if_(eq(n, int(0)), p[1].clone(), look, Ty::I64)
+        });
+        // New memory with `n` at its end, after a while.
+        let make = pb.func("make", &[Ty::I64], Ty::I64, |fb, p| {
+            let grown = fb.let_(Ty::I64, mem_grow(int(8192)), |fb, at| fb.seq(store64(add(at.clone(), int(8184)), p[0].clone()), at));
+            fb.seq(call(c.spin, vec![int(500)]), grown)
+        });
+        let rounds = pb.declare("rounds", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(rounds, |fb, p| {
+            let n = p[0].clone();
+            let calls = (0..3).map(|i| (Ty::I64, make, vec![add(n.clone(), int(i))])).collect();
+            let more = par(fb, calls, |_, r| {
+                let last = |i: usize| load64(add(r[i].clone(), int(8184)));
+                call(rounds, vec![sub(n.clone(), int(1)), add(p[1].clone(), add(last(0), add(last(1), last(2))))])
+            });
+            if_(eq(n, int(0)), p[1].clone(), more, Ty::I64)
+        });
+        main_of(pb, |_| {
+            vec![
+                Expr::Spawn { func: give, args: vec![int(n)] },
+                print(call(take, vec![int(n), int(0)])),
+                call(c.join, vec![int(1)]),
+                print(call(rounds, vec![int(n), int(0)])),
+            ]
+        })
+    };
+    let sum = |n: i64| n * (n + 1) / 2;
+    // (Nothing for the interpreter to do: without a seed it never leaves a thread that asks in a loop.)
+    everywhere("passed on", (0, 500), 5, make, |n| vec![sum(n), 3 * sum(n) + 3 * n]);
+}
+
 /// Numbers and bytes that several threads print come out whole, all of them, once.
 #[test]
 fn every_print_is_whole() {
@@ -815,6 +877,39 @@ fn any_thread_ends_the_program() {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
             assert_eq!(status, 41, "{mode:?} run {i}");
             assert!([&b"5\n"[..], b"5\n5\n", b"5\n5\n5\n"].contains(&&output[..]), "{mode:?} run {i}: {:?}", String::from_utf8_lossy(&output));
+        }
+    }
+}
+
+/// The program ends while other threads print: what is held back then is written once, and
+/// whole, and nothing comes after it.
+#[test]
+fn the_last_output_is_written_once() {
+    let mut pb = ProgramBuilder::new();
+    let forever = pb.declare("forever", &[], Ty::Unit);
+    pb.define(forever, |fb, _| seqs(fb, vec![print_bytes(int(2048), int(16))], call(forever, vec![])));
+    let count = pb.declare("count", &[Ty::I64], Ty::Unit);
+    pb.define(count, |fb, p| {
+        let more = seqs(fb, vec![print(p[0].clone())], call(count, vec![sub(p[0].clone(), int(1))]));
+        if_(eq(p[0].clone(), int(0)), Expr::Unit, more, Ty::Unit)
+    });
+    let p = main_of(pb, |fb| {
+        vec![
+            store64(int(2048), int(i64::from_le_bytes(*b"abcdefgh"))),
+            store64(int(2056), int(i64::from_le_bytes(*b"ijklmno\n"))),
+            spawns(fb, forever, 3, |_| vec![]),
+            call(count, vec![int(3000)]),
+        ]
+    });
+    let want: Vec<String> = (1..=3000).rev().map(|n: i64| n.to_string()).collect();
+    for mode in NATIVE_MODES {
+        let elf = emit_native(&p, mode).expect("emit");
+        for i in 0..40 {
+            let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
+            let text = String::from_utf8(output).expect("text");
+            assert_eq!((status, text.ends_with('\n')), (0, true), "{mode:?} run {i}");
+            let got: Vec<&str> = text.lines().filter(|l| *l != "abcdefghijklmno").collect();
+            assert!(got == want, "{mode:?} run {i}: {} lines of the first thread, or one that is torn", got.len());
         }
     }
 }

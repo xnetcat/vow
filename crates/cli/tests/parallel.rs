@@ -502,6 +502,69 @@ proc main() -> i64 {
     built("refused", src).prints(15, 0, "2000\n");
 }
 
+/// Blocks that one thread allocates and another frees come back to the first: 450 MB go through
+/// a channel in a process that may not have 300.
+#[test]
+fn a_producer_and_a_consumer_stay_small() {
+    let src = "
+import \"std/chan.vow\";
+proc copy(ref s: Str) -> Str { Str.concat(\"\", s) }
+proc give(s: chan.Sender(Str), n: i64) -> Unit {
+  let text = loop (i: i64 = 0, t: Str = \"0123456789\") -> Str { if i < 890 { continue(i + 1, Str.push(t, 65, auto, auto)) } else { break(t) } };
+  loop (i: i64 = 0) -> Unit {
+    if i < n {
+      match chan.send(Str, s, copy(text)) { sent => continue(i + 1), refused(v) => { Str.drop(v); break(Unit.unit) } }
+    } else { break(Unit.unit) }
+  };
+  Str.drop(text);
+  chan.close(Str, s)
+}
+proc main() -> i64 {
+  match chan.new(Str, 100, auto) { ends(s, r) => {
+    spawn give(s, 500000);
+    let n = loop (n: i64 = 0) -> i64 { match chan.recv(Str, r) { closed => break(n), got(x) => { let k = Str.len(x); Str.drop(x); continue(n + k) } } };
+    chan.finish(Str, r, proc(s: Str) => Str.drop(s));
+    io.print_i64(n);
+    0
+  } }
+}";
+    let b = built("small", src);
+    for mode in MODES {
+        for cpus in ["0", "0-3"] {
+            let program = b.dir.path(mode);
+            let out = run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v 300000; exec taskset -c {cpus} '{}'", program.display())), LIMIT);
+            assert_eq!((out.status, &*out.stdout), (Some(0), "450000000\n"), "{mode}, processors {cpus}: {}", out.stderr);
+        }
+    }
+}
+
+/// What a thread freed as blocks of one size is there again for blocks of another: each of
+/// five trees needs more than 64 MB, and all of them together would not fit.
+#[test]
+fn freed_memory_serves_other_sizes() {
+    let sizes = [2, 4, 6, 8, 10];
+    let mut src = String::from("proc none() -> i64 { loop (i: i64 = 0) -> i64 { if i < 1000 { continue(i + 1) } else { break(0) } } }\n");
+    let mut main = String::from("proc main() -> i64 {\n  par let a = none(), b = none();\n  io.print_i64(a + b");
+    for n in sizes {
+        // `n` words and a header; so many nodes that every tree has about the same size.
+        let depth = if n == 2 { 20 } else { 19 };
+        let extra: String = (2..n).map(|k| format!(", x{k}: i64")).collect();
+        let (values, names): (String, String) = ((2..n).map(|_| ", d").collect(), (2..n).map(|k| format!(", x{k}")).collect());
+        src += &format!("type T{n} : Own {{ leaf{n}, node{n}(l: T{n}, r: T{n}{extra}) }}\n");
+        src += &format!("proc make{n}(d: i64) -> T{n} {{ if d == 0 {{ T{n}.leaf{n} }} else {{ T{n}.node{n}(make{n}(d - 1), make{n}(d - 1){values}) }} }}\n");
+        src += &format!("proc free{n}(t: T{n}) -> i64 {{ match t {{ leaf{n} => 1, node{n}(l, r{names}) => {{ let a = free{n}(l); a + free{n}(r) }} }} }}\n");
+        main += &format!(" + free{n}(make{n}({depth}))");
+    }
+    main += ");\n  0\n}\n";
+    src += &main;
+    let b = built("sizes", &src);
+    for mode in MODES {
+        let program = b.dir.path(mode);
+        let out = run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v 300000; exec taskset -c 0 '{}'", program.display())), LIMIT);
+        assert_eq!((out.status, &*out.stdout), (Some(0), "3145728\n"), "{mode}: {}", out.stderr);
+    }
+}
+
 /// The example with a thread that owns what others share.
 #[test]
 fn the_example_with_workers() {

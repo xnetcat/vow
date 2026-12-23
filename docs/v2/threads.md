@@ -290,7 +290,8 @@ proc main() -> i64 {
 - **What the pieces share** is `c`, or the vector, borrowed. A function that is passed as an argument cannot
   hold a borrowed or linear value, so what it needs comes in as this argument.
 - **The grain.** A piece should take some microseconds. A `par let` whose second branch nobody took costs
-  about 10 ns more than the two calls, and handing it to another thread about a microsecond. `grain` below 1
+  about 10 ns more than the two calls; handing it to another thread costs several cache misses on both sides, and
+  a system call when that thread was asleep. `grain` below 1
   is treated as 1.
 - **`par.sort`** sorts pieces with the heap sort of `std/sort.vow` and merges them, with memory for as many
   elements again. It proves the length of the result and nothing more: use `sort.sorted` when the
@@ -368,9 +369,12 @@ touches.
 
 **Memory.** Each thread takes blocks from and gives them back to lists of its own, without atomic
 instructions. A block may be freed by another thread than the one that allocated it: it goes into the lists of the one
-that frees it. Full lists go to a store that all threads share, under a lock, about once in 4 KiB of
-blocks, so a thread that only allocates gets back what another only frees, and the memory of
-such a pair does not grow. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
+that frees it. Full lists go to a store that all threads share, under a lock, about once in 32 KiB of
+blocks. A thread first gets back from it what it put there itself, and what others put there when the
+store holds more than half of the memory in use; so what one thread only allocates and
+another only frees goes round, and the memory of such a pair does not grow. The price of lists that are not shared:
+a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
+and size of block. Requests above 1008 bytes go to the shared heap under the lock. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
 **Output.** What a program prints is held back in one buffer, under a lock that a print takes once. So a line that
@@ -396,11 +400,13 @@ without its `lock` prefix, a result announced too early) were planted to see tha
 - Deadlock is possible with channels (section 3). It is not with `par let` alone.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
-- Memory is the limit of what more threads can do for a program that allocates much. Trees that several
-  threads build and free come to lie scattered, which makes reading them slower than when one thread made them,
-  and the machine's bandwidth is shared. Measure with 1, 2 and 4 processors (`taskset -c 0-3`).
+- Blocks above 1008 bytes (large arrays, long strings) are allocated and freed under one lock. A program whose
+  threads do little else does not get faster with more of them.
+- Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3`); `bench/RESULTS.md` has two programs.
 - Up to 1024 calls can be on offer in one thread; a `par let` that finds no room makes its calls in order.
 - The number of threads of the pool is that of the processors at the first `par let`. A process that
   is limited to a share of the time of the processors (a container with a quota) still gets one for each it may run on.
 - Threads that were spawned have no priority over the pool, nor the reverse; the system shares the processors.
 - Nothing is freed for a thread that still runs when `main` returns.
+- A message type cannot contain an end of a channel for messages of its own type: a data type may occur in
+  its own fields only directly and as the element of a vector (`E2010`).

@@ -115,7 +115,7 @@ proc rest(r: chan.Receiver(Str), n: i64) -> i64 {
   match chan.stop(Str, r) { stopped => n, left(s, r) => { Str.drop(s); rest(r, n + 1) } }
 }
 proc main() -> i64 {
-  match chan.new(Str, 2, auto) { ends(s, r) => match chan.new(i64, 3, auto) { ends(told, sums) => {
+  match chan.new(Str, ROOM, auto) { ends(s, r) => match chan.new(i64, 3, auto) { ends(told, sums) => {
     spawn give2(chan.clone_sender(Str, s), chan.clone_sender(i64, told), 3);
     spawn give2(chan.clone_sender(Str, s), chan.clone_sender(i64, told), 3);
     spawn give2(s, told, 3);
@@ -129,7 +129,10 @@ proc main() -> i64 {
     0
   } } }
 }";
-    in_all_orders("the receiver goes first", 200, src, "0\n");
+    // With room for one, more senders wait than there are calls of `chan.stop`.
+    for room in ["1", "2"] {
+        in_all_orders(&format!("the receiver goes first, room {room}"), 100, &src.replace("ROOM", room), "0\n");
+    }
 }
 
 /// Ends that go one after the other, on different threads, in every order: the block is freed once.
