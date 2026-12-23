@@ -14,7 +14,7 @@ use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
-use vow_core::builtins::PROC;
+use vow_core::builtins::{PROC, UNIT_UNIT};
 use vow_core::{Diag, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
@@ -1141,6 +1141,10 @@ impl<'a> Parser<'a> {
                 outer.push((std::mem::take(&mut stmts), l));
             } else if self.at(&Tok::Let) || self.at(&Tok::Ghost) {
                 stmts.push(self.let_stmt()?);
+            } else if self.at(&Tok::RBrace) {
+                // No final expression: the value is `Unit.unit`, at an empty place.
+                let end = self.bump();
+                break Expr { kind: ExprKind::Name(UNIT_UNIT.to_string()), span: Span::new(end.file, end.start, end.start) };
             } else {
                 let e = self.expr()?;
                 if self.at(&Tok::Semi) {

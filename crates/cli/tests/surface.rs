@@ -570,3 +570,25 @@ fn a_literal_may_be_lent() {
         rejected(src, code);
     }
 }
+
+/// A block that ends with `;`, or is empty, has the value `Unit.unit`.
+#[test]
+fn a_block_without_a_final_expression() {
+    let (status, out) = runs(
+        "fn nothing() -> Unit {}\n\
+         proc say(n: i64) -> Unit { io.print_i64(n); }\n\
+         proc some(n: i64) -> Unit { if 3 < n { say(n); } else {}; match n { 1 => { say(-1); }, _ => {} } }\n\
+         proc main() -> i64 { some(1); some(2); some(4); nothing(); let u: Unit = { let x = 3; }; ghost let _: Eq(Unit, u, Unit.unit) = refl(Unit, {}); 0 }\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "-1\n4\n"));
+    // It is a value like any other: the type it does not fit is an error that says what to change.
+    let e = rejected("fn f(n: i64) -> i64 { let m = n + 1; }", "E2002");
+    assert!(e.contains("a block that ends with `;` has the value `Unit.unit`"), "{e}");
+    let e = rejected("fn f(n: i64) -> i64 { if n < 0 { 1 } else {} }", "E2002");
+    assert!(e.contains("a block that ends with `;` has the value `Unit.unit`"), "{e}");
+    assert!(!rejected("fn f(n: i64) -> i64 { Unit.unit }", "E2002").contains("ends with `;`"));
+    // An owner that a statement throws away is still one.
+    rejected("proc f() -> Unit { Str.concat(\"a\", \"b\"); }", "E2503");
+    let e = rejected("proc f(n: i64) -> i64 { loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1); } else { break(i) } } }", "E2032");
+    assert!(e.contains("without `;` after it"), "{e}");
+}

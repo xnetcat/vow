@@ -2,6 +2,7 @@
 //! with an argument too few or too many otherwise shows as a type that does not fit, far from
 //! what has to change.
 
+use vow_core::builtins::UNIT_UNIT;
 use vow_core::{Decl, Diag, Param, Span, Term};
 
 use crate::check::Checker;
@@ -26,6 +27,12 @@ impl Signature {
         let all = format!("{}({params}){ret}", self.name);
         if all.len() <= SHOWN { all } else { self.name.clone() }
     }
+}
+
+/// Whether `t` is the value of a block without a final expression: the parser puts it at an
+/// empty place.
+pub(crate) fn is_no_value(t: &Term) -> bool {
+    matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
 }
 
 /// What to write instead of an operator on `i64` when an operand has the type `actual`.
@@ -132,7 +139,7 @@ impl Checker<'_> {
         Some(Diag::new(E_NOT_FUNCTION, at, message).note(format!("hint: a constructor makes a value of it: {}", ctors.join(", "))))
     }
 
-    fn note_last(&mut self, note: String) {
+    pub(crate) fn note_last(&mut self, note: String) {
         if let Some(d) = self.diags.last_mut() {
             d.notes.push(note);
         }

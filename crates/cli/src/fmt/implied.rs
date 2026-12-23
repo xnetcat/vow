@@ -1,5 +1,6 @@
-//! The rule of `vow fmt` for final arguments (docs/v2/surface.md): an `auto` that a call
-//! could leave out is dropped. Which these are depends on the declarations the file uses, so
+//! The rule of `vow fmt` for what the text could leave out (docs/v2/surface.md): a final
+//! argument `auto` of a call and a final `Unit.unit` of a block are dropped. Which `auto`s
+//! these are depends on the declarations the file uses, so
 //! this looks at the imports and the standard library. A file whose names do not resolve
 //! keeps all of them.
 
@@ -11,8 +12,8 @@ use vow_syntax::{parse_file, parse_file_noting, Globals, ParseOptions};
 use super::FormatError;
 use crate::{load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
-/// `src`, the text of the file `path`, without the final `auto`s that it could leave out.
-/// One with a comment before it stays.
+/// `src`, the text of the file `path`, without the final `auto`s and `Unit.unit`s that it could
+/// leave out. One with a comment inside stays.
 pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
     let Some((before, mut written)) = resolve(path, src) else { return Ok(src.to_string()) };
     written.sort_by_key(|s| s.start);
@@ -27,13 +28,13 @@ pub fn shorten(path: &str, src: &str) -> Result<String, FormatError> {
     }
     out.push_str(&src[from..]);
     if out != src && resolve(path, &out).map(|(after, _)| after) != Some(before) {
-        return Err(FormatError::Unfaithful("leaving out `auto` changes the program".into()));
+        return Err(FormatError::Unfaithful("leaving out `auto` or `Unit.unit` changes the program".into()));
     }
     Ok(out)
 }
 
 /// The hashes of the declarations of `src`, which do not depend on positions, and where it
-/// writes final `auto`s that it could leave out. `None` when it, or a file it imports, has
+/// writes what it could leave out. `None` when it, or a file it imports, has
 /// errors.
 fn resolve(path: &str, src: &str) -> Option<(Vec<[u8; 32]>, Vec<Span>)> {
     let loaded = load::load(path, Some(src.to_string()), FIRST_USER_FILE).ok().filter(|l| l.diags.is_empty())?;

@@ -193,6 +193,26 @@ fn final_autos_are_dropped() {
     assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
 }
 
+/// A block that ends with `;` keeps it, and a final `Unit.unit` of a block is dropped.
+#[test]
+fn blocks_without_a_final_expression() {
+    let dir = TempDir::new("fmt-unit");
+    let main = dir.path("main.vow");
+    std::fs::write(
+        &main,
+        "fn a() -> Unit { Unit.unit }\nfn b(n: i64) -> Unit { if n < 0 { a(); Unit.unit } else { Unit.unit // kept\n } }\n\
+         proc main() -> i64 { match 1 { 1 => { b(2); }, _ => {} }; { let u = Unit.unit; }; let v = {Unit.unit}; a(); 0 }\n",
+    )
+    .expect("write");
+    let out = vow(&["fmt", s(&main)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let text = "fn a() -> Unit {}\nfn b(n: i64) -> Unit {\n  if n < 0 {\n    a();\n  } else { // kept\n  }\n}\nproc main() -> i64 {\n  \
+        match 1 {\n    1 => {\n      b(2);\n    },\n    _ => {},\n  };\n  {\n    let u = Unit.unit;\n  };\n  let v = {};\n  a();\n  0\n}\n";
+    assert_eq!(read(&main), text);
+    assert_eq!(vow(&["fmt", "--check", s(&main)]).status, Some(0));
+    assert_eq!(vow(&["run", s(&main)]).status, Some(0));
+}
+
 #[test]
 fn the_command() {
     let dir = TempDir::new("fmt");

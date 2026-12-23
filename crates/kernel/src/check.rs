@@ -12,6 +12,7 @@ use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, under_laws, Law, Param, GOAL_FALSE};
 use crate::procs::proc_result;
+use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, V, STEP_LIMIT};
@@ -441,11 +442,13 @@ impl<'g> Checker<'g> {
     fn tail_ok(&mut self, t: &Term, pos: Pos) -> R<()> {
         let jump = matches!(t, Term::Continue { .. } | Term::Break { .. });
         if jump && pos != Pos::LoopTail {
-            return self.err(
+            let _: R<()> = self.err(
                 E_LOOP_TAIL,
                 t.span(),
                 "`continue` and `break` may appear only in tail position of a loop body",
             );
+            self.note_last("hint: a branch of a loop body ends with one of them, without `;` after it".into());
+            return Err(());
         }
         if pos == Pos::LoopTail && !jump && !matches!(t, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. }) {
             return self.err(E_LOOP_TAIL, t.span(), "every tail position of a loop body must be `continue(..)` or `break(..)`");
@@ -633,6 +636,9 @@ impl<'g> Checker<'g> {
                     }
                     if matches!((&*ty, &**goal), (Val::Pi(..), g) if !matches!(g, Val::Pi(..))) {
                         self.note_missing(t);
+                    }
+                    if is_no_value(t) {
+                        self.note_last("a block that ends with `;` has the value `Unit.unit`; its last expression is its value when no `;` follows it".into());
                     }
                     r
                 }

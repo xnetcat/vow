@@ -5,8 +5,8 @@
 //! result is checked against the input: the same parse trees and the same comments, or
 //! nothing is written.
 //!
-//! Before that, final arguments `auto` that a call could leave out are dropped
-//! ([`implied`]): the one thing that is not written as it was.
+//! Before that, final arguments `auto` that a call could leave out are dropped, and a final
+//! `Unit.unit` of a block ([`implied`]): the only things that are not written as they were.
 //!
 //! The layout (docs/v2/D.md): two spaces of indentation; a construct is on one line
 //! when it fits in 100 columns, except that a block with statements and a `match` with
@@ -410,7 +410,8 @@ impl Formatter<'_> {
         let commas = arm(inside) || ctors;
         let parts = split(&self.s, inside, if commas { &Tok::Comma } else { &Tok::Semi });
         let mut body = Vec::new();
-        let many = parts.len() > 1;
+        // A block whose last statement ends with `;` has no final expression.
+        let many = parts.len() > 1 || (!commas && parts.iter().any(|(_, sep)| sep.is_some()));
         for (n, (part, sep)) in parts.iter().enumerate() {
             let last = n + 1 == parts.len();
             // Several arms or statements are never on one line.
@@ -418,8 +419,7 @@ impl Formatter<'_> {
             let doc = match (commas, last) {
                 (true, true) => Some(Doc::IfBroken(",")),
                 (true, false) => Some(text(",")),
-                (false, true) => None,
-                (false, false) => Some(text(";")),
+                (false, _) => sep.is_some().then(|| text(";")),
             };
             self.item(part, *sep, doc, n > 0, false, &mut body);
         }

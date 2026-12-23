@@ -88,6 +88,8 @@ fn literals_and_atoms() {
     assert_eq!(body(p, "Bool", "true"), "Bool.true");
     assert_eq!(body(p, "Bool", "false"), "Bool.false");
     assert_eq!(body(p, "Unit", "Unit.unit"), "Unit.unit");
+    assert_eq!(body(p, "Unit", ""), "Unit.unit");
+    assert_eq!(body(p, "Unit", "let y = a;"), body(p, "Unit", "let y = a; Unit.unit"));
     assert_eq!(body(p, "Type(1)", "Type"), "Type(0)");
     assert_eq!(body(p, "Type(8)", "Type(7)"), "Type(7)");
     assert_eq!(body(p, "i64", "?"), "?");

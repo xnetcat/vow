@@ -38,15 +38,12 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
         (Tok::Lt, Some(Tok::Lt)) => return Some("hint: `i64.shl(a, n)` shifts to the left"),
         (Tok::Gt, Some(Tok::Gt)) => return Some("hint: `i64.shr_s(a, n)` shifts to the right and keeps the sign, `i64.shr_u(a, n)` does not"),
         (Tok::RParen, Some(Tok::LParen)) => return Some("hint: the type of nothing is `Unit`, its value `Unit.unit`"),
-        (Tok::RBrace, Some(Tok::Semi)) => {
-            return Some("hint: a block ends with its value, without `;` after it; one that gives nothing ends with a call that returns `Unit`, or with `Unit.unit`")
-        }
         _ => {}
     }
     if expected == "`else`" {
         return Some(match word(at) {
             "elif" | "elseif" | "elsif" => "hint: `else if`",
-            _ => "hint: an `if` has a value, so it has both branches; one that does nothing is `else { Unit.unit }`",
+            _ => "hint: an `if` has a value, so it has both branches; one that does nothing is `else {}`",
         });
     }
     match here {

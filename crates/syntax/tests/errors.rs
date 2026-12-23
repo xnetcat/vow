@@ -73,8 +73,6 @@ fn float_literal_errors() {
 fn parse_errors() {
     let m = only("E0100", "fn t( -> i64 { 0 }");
     assert_eq!(m, "expected a parameter, found `->`");
-    only("E0100", "fn t() -> i64 { }");
-    only("E0100", "fn t() -> i64 { let x = 1; }");
     only("E0100", "fn t() -> i64 { 1 ");
     only("E0100", "fn t() -> i64 1");
     only("E0100", "type T() { a }");

@@ -209,8 +209,9 @@ pub fn parse_file(
     parse_file_noting(globals, file, src, options, &mut Vec::new())
 }
 
-/// [`parse_file`], adding to `implied` where the text writes final arguments `auto` that it
-/// could leave out: the spans whose removal does not change the program.
+/// [`parse_file`], adding to `implied` where the text writes what it could leave out, final
+/// arguments `auto` and a final `Unit.unit`: the spans whose removal does not change the
+/// program.
 pub fn parse_file_noting(
     globals: &mut Globals,
     file: u32,
@@ -220,6 +221,7 @@ pub fn parse_file_noting(
 ) -> Result<Vec<Decl>, Vec<Diag>> {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
+    implied.extend(final_units(&tokens));
     let items = parser::parse(&tokens, &mut diags);
     let vis = Vis {
         file,
@@ -232,6 +234,20 @@ pub fn parse_file_noting(
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
+}
+
+/// Where a block that has statements, or is empty, ends with `Unit.unit`.
+fn final_units(tokens: &[Token]) -> Vec<Span> {
+    use lexer::Tok;
+    let word = |t: &Token, w: &str| matches!(&t.tok, Tok::Ident(n) if n == w);
+    let unit = |w: &&[Token]| {
+        matches!(w[0].tok, Tok::Semi | Tok::LBrace)
+            && word(&w[1], "Unit")
+            && w[2].tok == Tok::Dot
+            && word(&w[3], "unit")
+            && w[4].tok == Tok::RBrace
+    };
+    tokens.windows(5).filter(unit).map(|w| w[1].span.to(w[3].span)).collect()
 }
 
 /// Whether `src` declares something called `test.*`, from its tokens alone: which files
