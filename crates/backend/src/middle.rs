@@ -92,6 +92,7 @@ pub(crate) fn middle(
             inl.inline(&mut f, i);
         }
         mopt::simplify(&mut f, &effects);
+        mopt::renumber(&mut f);
         effects[i] = mopt::summarize(&f, &effects);
         inl.sizes[i] = f.size();
         inl.bodies[i] = Some(f);
@@ -224,6 +225,32 @@ mod tests {
                 call_sites(f, |g| assert_eq!(g as usize, i, "a second call for a step down with {traits:?}"));
             }
             assert_eq!(recursive, 1, "{traits:?}");
+        }
+    }
+
+    /// `f0(x) = x * 3 + 1` and `f(x) = g(x) + g(x + i)` for each further `f` and the one `g` before
+    /// it. Splicing takes over the numbers of all values of the callee, so without
+    /// `renumber` they would double with each level, and with them the time and memory of
+    /// everything after it.
+    #[test]
+    fn the_numbers_of_values_do_not_double_with_each_level_of_calls() {
+        const LEVELS: u32 = 18;
+        let mut funcs = vec![func("f0", 1, prim(PrimOp::Add, prim(PrimOp::Mul, local(0), Expr::Int(3)), Expr::Int(1)))];
+        for i in 1..=LEVELS {
+            let second = call(i - 1, vec![prim(PrimOp::Add, local(0), Expr::Int(i64::from(i)))]);
+            funcs.push(func("f", 1, prim(PrimOp::Add, call(i - 1, vec![local(0)]), second)));
+        }
+        let start = Expr::Prim { op: PrimOp::MemSize, args: vec![] };
+        funcs.push(func("main", 0, call(LEVELS, vec![start])));
+        let main = LEVELS + 1;
+        let program = Program { types: vec![], funcs, main: FuncId(main), imports: vec![], exports: vec![], data: vec![] };
+        let validated = crate::check::validate(&program).unwrap();
+        for traits in [Traits::x86(false, 6), Traits::x86(true, 6), Traits::wasm()] {
+            let records = Records::new(&program, &validated.layout);
+            let module = middle(&program, &validated, &records, &traits, &[main]).unwrap();
+            for (i, f) in module.funs.iter().enumerate().filter_map(|(i, f)| Some((i, f.as_ref()?))) {
+                assert!((f.nv as usize) < 8 * f.size() + 100, "{i}: {} values for {} instructions", f.nv, f.size());
+            }
         }
     }
 }
