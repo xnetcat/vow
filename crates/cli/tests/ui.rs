@@ -52,3 +52,10 @@ fn pages_change_as_told() {
     script("ui", &[&wasm], 300);
     let _ = std::fs::remove_file(wasm);
 }
+
+#[test]
+fn json_agrees_with_node() {
+    let wasm = build("json");
+    script("json", &[&wasm], 300);
+    let _ = std::fs::remove_file(wasm);
+}

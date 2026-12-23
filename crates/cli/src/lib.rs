@@ -51,6 +51,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("intmap.vow", include_str!("../../../std/intmap.vow")),
     ("html.vow", include_str!("../../../std/html.vow")),
     ("ui.vow", include_str!("../../../std/ui.vow")),
+    ("json.vow", include_str!("../../../std/json.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";

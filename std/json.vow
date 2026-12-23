@@ -1,0 +1,542 @@
+// JSON (RFC 8259): reading, looking into, building and writing. `import "std/json.vow";`
+//
+//   match json.parse(body) {
+//     ok(v) => {
+//       let id = json.int(v, "id", 0);                       // 0 when it is missing or no whole number
+//       let title = json.str(v, "title", "");
+//       let tags = json.items(Str, v, "tags", fn(ref x: json.Value) => json.as_str(x, ""));
+//       json.free(v);
+//       ..
+//     },
+//     error(e) => std.print_line(json.message(body, e)),     // "line 2, column 7: a `,` or `}` is expected here"
+//   }
+//
+//   let v = json.put_str(json.put_int(json.object(), "id", 7), "title", "tea");
+//   let text = json.to_str(v);                               // {"id":7,"title":"tea"}
+//
+// Reading is strict: nothing but white space around the one value, no comments, no comma before a `]` or `}`, no
+// leading zeros, no control characters in strings, no byte order mark. Also refused, though the grammar has
+// them: half of a surrogate pair (`"\ud800"`), numbers beyond every `f64` (`1e999`), and more levels of lists
+// and objects than the limit. A number written without point and exponent that fits an `i64` is exact; every
+// other one is the nearest `f64`, and so is `-0`.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/float.vow";
+
+// A JSON value. The members of an object are in the order in which they were written: `names[i]` belongs to
+// `values[i]`. A name that comes twice is there twice, and looking for it finds the last one.
+type json.Value : Own {
+  null,
+  bool(value: Bool),
+  int(value: i64),
+  num(value: f64),
+  text(value: Str),
+  list(items: vec.Vec(json.Value)),
+  object(names: vec.Vec(Str), values: vec.Vec(json.Value)),
+}
+
+// What is wrong at the byte `at`; `json.message` puts it in words.
+type json.Error { error(what: i64, at: i64) }
+
+type json.Parsed : Own { ok(value: json.Value), error(error: json.Error) }
+
+fn json.free_names(v: vec.Vec(Str)) -> Unit { vec.free_all(Str, v, fn(s: Str) => Str.drop(s)) }
+
+proc json.free(v: json.Value) -> Unit {
+  let rest: vec.Vec(json.Value) = match v {
+    null => vec.new(json.Value),
+    bool(b) => vec.new(json.Value),
+    int(n) => vec.new(json.Value),
+    num(x) => vec.new(json.Value),
+    text(s) => { Str.drop(s); vec.new(json.Value) },
+    list(items) => items,
+    object(names, values) => { json.free_names(names); values },
+  };
+  loop (rest: vec.Vec(json.Value) = rest) -> Unit {
+    ghost let nonneg = vec.len_nonneg(json.Value, rest);
+    if 0 < vec.len(json.Value, rest) with some {
+      match vec.pop(json.Value, rest, some) { taken(rest, x) => { json.free(x); continue(rest) } }
+    } else { vec.free(json.Value, rest, auto); break(Unit.unit) }
+  }
+}
+
+// ----- Reading -----
+
+type json.Read : Own { read(value: json.Value, next: i64), failed(what: i64, at: i64) }
+
+type json.String : Own { string(s: Str, next: i64), failed(what: i64, at: i64) }
+
+// What is expected or wrong, by number.
+fn json.reason(what: i64) -> Str {
+  if what == 1 { "a value is expected here" } else {
+  if what == 2 { "the text ends too early" } else {
+  if what == 3 { "nothing but white space may follow the value" } else {
+  if what == 4 { "a `,` or `]` is expected here" } else {
+  if what == 5 { "a `,` or `}` is expected here" } else {
+  if what == 6 { "a name in quotes is expected here" } else {
+  if what == 7 { "a `:` is expected here" } else {
+  if what == 8 { "a control character in a string has to be written as an escape" } else {
+  if what == 9 { "there is no such escape" } else {
+  if what == 10 { "half of a surrogate pair" } else {
+  if what == 11 { "this is not UTF-8" } else {
+  if what == 12 { "a digit is expected here" } else {
+  if what == 13 { "a number cannot begin with 0 and another digit" } else {
+  if what == 14 { "this number is too large" } else { "too many lists and objects inside each other" }}}}}}}}}}}}}}
+}
+
+proc json.skip(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    let space = if 32 < b { false } else { if b == 32 { true } else { if b == 10 { true } else { if b == 13 { true } else { b == 9 } } } };
+    if space { continue(i + 1) } else { break(i) }
+  }
+}
+
+// The four hexadecimal digits at `i`, or -1.
+fn json.four(ref s: Str, i: i64) -> i64 {
+  let a = text.hex_value(text.byte_at(s, i));
+  let b = text.hex_value(text.byte_at(s, i + 1));
+  let c = text.hex_value(text.byte_at(s, i + 2));
+  let d = text.hex_value(text.byte_at(s, i + 3));
+  if if a < 0 { true } else { if b < 0 { true } else { if c < 0 { true } else { d < 0 } } } { 0 - 1 } else {
+    i64.shl(a, 12) + i64.shl(b, 8) + i64.shl(c, 4) + d
+  }
+}
+
+// The character that the letter after a backslash stands for, or -1.
+fn json.escape(b: i64) -> i64 {
+  if b == 110 { 10 } else { if b == 34 { 34 } else { if b == 92 { 92 } else { if b == 47 { 47 } else {
+  if b == 116 { 9 } else { if b == 114 { 13 } else { if b == 98 { 8 } else { if b == 102 { 12 } else { 0 - 1 }}}}}}}}
+}
+
+fn json.no_string(out: Str, what: i64, at: i64) -> json.String { Str.drop(out); json.String.failed(what, at) }
+
+// The string whose first byte after the quote is at `i`.
+proc json.string(ref s: Str, i: i64) -> json.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i) -> json.String {
+    let b = text.byte_at(s, i);
+    if b == 34 { break(json.String.string(text.append_range(out, s, from, i), i + 1)) } else {
+    if b == 92 {
+      let out = text.append_range(out, s, from, i);
+      let e = text.byte_at(s, i + 1);
+      if e == 117 {
+        let c = json.four(s, i + 2);
+        if c < 0 { break(json.no_string(out, 9, i)) } else {
+          if i64.and(c, 63488) == 55296 {
+            let low = if text.byte_at(s, i + 6) == 92 { if text.byte_at(s, i + 7) == 117 { json.four(s, i + 8) } else { 0 - 1 } } else { 0 - 1 };
+            let pair = if c < 56320 { if low < 56320 { false } else { low < 57344 } } else { false };
+            if pair {
+              continue(text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320)), i + 12, i + 12)
+            } else { break(json.no_string(out, 10, i)) }
+          } else { continue(text.push_char(out, c), i + 6, i + 6) }
+        }
+      } else {
+        let c = json.escape(e);
+        if c < 0 { break(json.no_string(out, if e < 0 { 2 } else { 9 }, i)) } else { continue(text.push_byte(out, c), i + 2, i + 2) }
+      }
+    } else {
+    if b < 32 { break(json.no_string(out, if b < 0 { 2 } else { 8 }, i)) } else {
+    if b < 128 { continue(out, from, i + 1) } else {
+      let n = text.utf8_at(s, i);
+      if n < 0 { break(json.no_string(out, 11, i)) } else { continue(out, from, i + n) }
+    }}}}
+  }
+}
+
+fn json.fail(what: i64, at: i64) -> json.Read { json.Read.failed(what, at) }
+
+proc json.digits(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 { if text.is_digit(text.byte_at(s, i)) { continue(i + 1) } else { break(i) } }
+}
+
+proc json.number(ref s: Str, i: i64) -> json.Read {
+  let negative = text.byte_at(s, i) == 45;
+  let first = if negative { i + 1 } else { i };
+  let whole = json.digits(s, first);
+  if whole == first { json.fail(if text.byte_at(s, first) < 0 { 2 } else { if negative { 12 } else { 1 } }, first) } else {
+  if if text.byte_at(s, first) == 48 { first + 1 < whole } else { false } { json.fail(13, first) } else {
+    let point = text.byte_at(s, whole) == 46;
+    let part = if point { json.digits(s, whole + 1) } else { whole };
+    if if point { part == whole + 1 } else { false } { json.fail(if text.byte_at(s, part) < 0 { 2 } else { 12 }, part) } else {
+      let raised = i64.or(text.byte_at(s, part), 32) == 101;
+      let sign = text.byte_at(s, part + 1);
+      let power = if raised { if if sign == 43 { true } else { sign == 45 } { part + 2 } else { part + 1 } } else { part };
+      let end = if raised { json.digits(s, power) } else { part };
+      if if raised { end == power } else { false } { json.fail(if text.byte_at(s, end) < 0 { 2 } else { 12 }, end) } else {
+        let word = text.slice(s, i, end);
+        let exact = if end == whole { if if negative { whole == first + 1 } else { false } { text.byte_at(s, first) == 48 } else { false } } else { true };
+        let n = if exact { option.Option.none(i64) } else { text.parse_i64(word) };
+        let r = match n {
+          some(n) => json.Read.read(json.Value.int(n), end),
+          none => match float.parse(word) {
+            none => json.fail(1, i),
+            some(x) => if f64.abs(x) <=. 1.7976931348623157e308 { json.Read.read(json.Value.num(x), end) } else { json.fail(14, i) },
+          },
+        };
+        Str.drop(word);
+        r
+      }
+    }
+  }}
+}
+
+// The rest of `true`, `false` or `null`.
+proc json.word(ref s: Str, i: i64, word: Str, value: json.Value) -> json.Read {
+  let ok = text.matches_at(s, word, i);
+  let n = Str.len(word);
+  Str.drop(word);
+  if ok { json.Read.read(value, i + n) } else { json.free(value); json.fail(1, i) }
+}
+
+// The value that begins at `i`, with at most `depth` levels of lists and objects.
+proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read {
+  let b = text.byte_at(s, i);
+  if b == 34 {
+    match json.string(s, i + 1) { string(t, next) => json.Read.read(json.Value.text(t), next), failed(what, at) => json.fail(what, at) }
+  } else {
+  if b == 123 {
+    if depth < 1 { json.fail(15, i) } else {
+      let start = json.skip(s, i + 1);
+      if text.byte_at(s, start) == 125 { json.Read.read(json.Value.object(vec.new(Str), vec.new(json.Value)), start + 1) } else {
+        loop (at: i64 = start, names: vec.Vec(Str) = vec.new(Str), values: vec.Vec(json.Value) = vec.new(json.Value)) -> json.Read {
+          let q = text.byte_at(s, at);
+          let name = if q == 34 { json.string(s, at + 1) } else { json.String.failed(if q < 0 { 2 } else { 6 }, at) };
+          match name {
+            failed(what, at) => { json.free(json.Value.object(names, values)); break(json.fail(what, at)) },
+            string(name, next) => {
+              let names = vec.push(Str, names, name);
+              let colon = json.skip(s, next);
+              if text.byte_at(s, colon) == 58 {
+                match json.value(s, json.skip(s, colon + 1), depth - 1) {
+                  failed(what, at) => { json.free(json.Value.object(names, values)); break(json.fail(what, at)) },
+                  read(v, next) => {
+                    let values = vec.push(json.Value, values, v);
+                    let next = json.skip(s, next);
+                    let c = text.byte_at(s, next);
+                    if c == 44 { continue(json.skip(s, next + 1), names, values) } else {
+                    if c == 125 { break(json.Read.read(json.Value.object(names, values), next + 1)) } else {
+                      json.free(json.Value.object(names, values));
+                      break(json.fail(if c < 0 { 2 } else { 5 }, next))
+                    }}
+                  }
+                }
+              } else {
+                json.free(json.Value.object(names, values));
+                break(json.fail(if text.byte_at(s, colon) < 0 { 2 } else { 7 }, colon))
+              }
+            }
+          }
+        }
+      }
+    }
+  } else {
+  if b == 91 {
+    if depth < 1 { json.fail(15, i) } else {
+      let start = json.skip(s, i + 1);
+      if text.byte_at(s, start) == 93 { json.Read.read(json.Value.list(vec.new(json.Value)), start + 1) } else {
+        loop (at: i64 = start, items: vec.Vec(json.Value) = vec.new(json.Value)) -> json.Read {
+          match json.value(s, at, depth - 1) {
+            failed(what, at) => { json.free(json.Value.list(items)); break(json.fail(what, at)) },
+            read(v, next) => {
+              let items = vec.push(json.Value, items, v);
+              let next = json.skip(s, next);
+              let c = text.byte_at(s, next);
+              if c == 44 { continue(json.skip(s, next + 1), items) } else {
+              if c == 93 { break(json.Read.read(json.Value.list(items), next + 1)) } else {
+                json.free(json.Value.list(items));
+                break(json.fail(if c < 0 { 2 } else { 4 }, next))
+              }}
+            }
+          }
+        }
+      }
+    }
+  } else {
+  if b == 116 { json.word(s, i, "true", json.Value.bool(true)) } else {
+  if b == 102 { json.word(s, i, "false", json.Value.bool(false)) } else {
+  if b == 110 { json.word(s, i, "null", json.Value.null) } else {
+  if b < 0 { json.fail(2, i) } else { json.number(s, i) }
+  }}}}}}
+}
+
+// The one value in `s`, with at most `depth` levels of lists and objects. Each level takes a part of the stack: a browser
+// has room for about a thousand.
+proc json.parse_deep(ref s: Str, depth: i64) -> json.Parsed {
+  match json.value(s, json.skip(s, 0), depth) {
+    failed(what, at) => json.Parsed.error(json.Error.error(what, at)),
+    read(v, next) => {
+      let end = json.skip(s, next);
+      if end == Str.len(s) { json.Parsed.ok(v) } else {
+        json.free(v);
+        json.Parsed.error(json.Error.error(3, end))
+      }
+    }
+  }
+}
+
+// The same with at most 256 levels.
+proc json.parse(ref s: Str) -> json.Parsed { json.parse_deep(s, 256) }
+
+// Where the error is in the text `s` that was read, and what it is: "line 2, column 7: ..". The column counts bytes.
+proc json.message(ref s: Str, e: json.Error) -> Str {
+  match e {
+    error(what, at) => {
+      let r = loop (i: i64 = 0, line: i64 = 1, start: i64 = 0) -> json.Error {
+        if i < at { if text.byte_at(s, i) == 10 { continue(i + 1, line + 1, i + 1) } else { continue(i + 1, line, start) } }
+        else { break(json.Error.error(line, start)) }
+      };
+      let out = std.push_i64("line ", r.what);
+      let comma = ", column ";
+      let out = std.push_i64(Str.concat(out, comma), (at - r.at) + 1);
+      Str.drop(comma);
+      let colon = ": ";
+      let out = Str.concat(out, colon);
+      Str.drop(colon);
+      let reason = json.reason(what);
+      let out = Str.concat(out, reason);
+      Str.drop(reason);
+      out
+    }
+  }
+}
+
+// ----- Looking -----
+//
+// Nothing here fails: a value of another kind is like one that is missing, and gives what the caller says. Where the
+// difference matters, the functions `json.maybe_..` give an option.
+
+// The position of the last one of the first `i` names that is `name`, or -1.
+fn json.find_from(ref names: vec.Vec(Str), ref name: Str, i: i64, ghost hi: Eq(Bool, i <= vec.len(Str, names), true)) -> i64 decreases i {
+  if 0 < i with some {
+    if Str.eq(vec.at(Str, names, i - 1, auto, auto), name) { i - 1 } else { json.find_from(names, name, i - 1, auto) }
+  } else { 0 - 1 }
+}
+
+// What `read` makes of the member `name` of `v`; `none` when `v` is no object or has no such member.
+fn json.member(ghost R: Own, ref v: json.Value, name: Str, read: (ref x: json.Value) -> R) -> option.Owned(R) {
+  let r: option.Owned(R) = match v {
+    null => option.Owned.none(R),
+    bool(b) => option.Owned.none(R),
+    int(n) => option.Owned.none(R),
+    num(x) => option.Owned.none(R),
+    text(s) => option.Owned.none(R),
+    list(items) => option.Owned.none(R),
+    object(names, values) => {
+      let i = json.find_from(names, name, vec.len(Str, names), auto);
+      if 0 <= i with lo {
+        if i < vec.len(json.Value, values) with hi { option.Owned.some(R, read(vec.at(json.Value, values, i, lo, hi))) } else { option.Owned.none(R) }
+      } else { option.Owned.none(R) }
+    },
+  };
+  Str.drop(name);
+  r
+}
+
+fn json.has(ref v: json.Value, name: Str) -> Bool {
+  match json.member(Bool, v, name, fn(ref x: json.Value) => true) { none => false, some(b) => b }
+}
+
+fn json.is_null(ref v: json.Value) -> Bool {
+  match v { null => true, bool(b) => false, int(n) => false, num(x) => false, text(s) => false, list(items) => false, object(names, values) => false }
+}
+
+// The whole number that `v` is. `1.0` and `1e3` are none: they were not written as whole numbers.
+fn json.maybe_int(ref v: json.Value) -> option.Option(i64) {
+  match v {
+    null => option.Option.none(i64), bool(b) => option.Option.none(i64), int(n) => option.Option.some(i64, n), num(x) => option.Option.none(i64),
+    text(s) => option.Option.none(i64), list(items) => option.Option.none(i64), object(names, values) => option.Option.none(i64),
+  }
+}
+
+// The number that `v` is, whole or not.
+fn json.maybe_num(ref v: json.Value) -> option.Option(f64) {
+  match v {
+    null => option.Option.none(f64), bool(b) => option.Option.none(f64), int(n) => option.Option.some(f64, f64.from_i64(n)), num(x) => option.Option.some(f64, x),
+    text(s) => option.Option.none(f64), list(items) => option.Option.none(f64), object(names, values) => option.Option.none(f64),
+  }
+}
+
+fn json.maybe_bool(ref v: json.Value) -> option.Option(Bool) {
+  match v {
+    null => option.Option.none(Bool), bool(b) => option.Option.some(Bool, b), int(n) => option.Option.none(Bool), num(x) => option.Option.none(Bool),
+    text(s) => option.Option.none(Bool), list(items) => option.Option.none(Bool), object(names, values) => option.Option.none(Bool),
+  }
+}
+
+// A copy of the string that `v` is.
+fn json.maybe_str(ref v: json.Value) -> option.Owned(Str) {
+  match v {
+    null => option.Owned.none(Str), bool(b) => option.Owned.none(Str), int(n) => option.Owned.none(Str), num(x) => option.Owned.none(Str),
+    text(s) => option.Owned.some(Str, Str.clone(s)), list(items) => option.Owned.none(Str), object(names, values) => option.Owned.none(Str),
+  }
+}
+
+fn json.as_int(ref v: json.Value, other: i64) -> i64 { option.or(i64, json.maybe_int(v), other) }
+
+fn json.as_num(ref v: json.Value, other: f64) -> f64 { option.or(f64, json.maybe_num(v), other) }
+
+fn json.as_bool(ref v: json.Value, other: Bool) -> Bool { option.or(Bool, json.maybe_bool(v), other) }
+
+fn json.as_str(ref v: json.Value, other: Str) -> Str {
+  match json.maybe_str(v) { none => other, some(s) => { Str.drop(other); s } }
+}
+
+fn json.items_from(
+  ghost T: Own, ref v: vec.Vec(json.Value), i: i64, out: vec.Vec(T), read: (ref x: json.Value) -> T, ghost lo: Eq(Bool, 0 <= i, true),
+) -> vec.Vec(T) decreases vec.len(json.Value, v) - i {
+  if i < vec.len(json.Value, v) with hi {
+    json.items_from(T, v, i + 1, vec.push(T, out, read(vec.at(json.Value, v, i, lo, hi))), read, auto)
+  } else { out }
+}
+
+// What `read` makes of each element of the list `v`; nothing when `v` is no list.
+fn json.as_items(ghost T: Own, ref v: json.Value, read: (ref x: json.Value) -> T) -> vec.Vec(T) {
+  match v {
+    null => vec.new(T), bool(b) => vec.new(T), int(n) => vec.new(T), num(x) => vec.new(T), text(s) => vec.new(T),
+    list(items) => json.items_from(T, items, 0, vec.new(T), read, refl(Bool, true)),
+    object(names, values) => vec.new(T),
+  }
+}
+
+// The same for the member `name` of the object `v`, with `other` for one that is missing or of another kind.
+
+fn json.int(ref v: json.Value, name: Str, other: i64) -> i64 {
+  match json.member(i64, v, name, fn(ref x: json.Value) => json.as_int(x, other)) { none => other, some(n) => n }
+}
+
+fn json.num(ref v: json.Value, name: Str, other: f64) -> f64 {
+  match json.member(f64, v, name, fn(ref x: json.Value) => json.as_num(x, other)) { none => other, some(n) => n }
+}
+
+fn json.bool(ref v: json.Value, name: Str, other: Bool) -> Bool {
+  match json.member(Bool, v, name, fn(ref x: json.Value) => json.as_bool(x, other)) { none => other, some(b) => b }
+}
+
+fn json.str(ref v: json.Value, name: Str, other: Str) -> Str {
+  match json.member(option.Owned(Str), v, name, fn(ref x: json.Value) => json.maybe_str(x)) {
+    none => other,
+    some(s) => match s { none => other, some(s) => { Str.drop(other); s } },
+  }
+}
+
+fn json.items(ghost T: Own, ref v: json.Value, name: Str, read: (ref x: json.Value) -> T) -> vec.Vec(T) {
+  match json.member(vec.Vec(T), v, name, fn(ref x: json.Value) => json.as_items(T, x, read)) { none => vec.new(T), some(items) => items }
+}
+
+// ----- Building -----
+
+fn json.object() -> json.Value { json.Value.object(vec.new(Str), vec.new(json.Value)) }
+
+fn json.array() -> json.Value { json.Value.list(vec.new(json.Value)) }
+
+// The object `v` with one more member after the others. Nothing looks whether there is one with this name. A `v` that is no
+// object becomes one with this member alone.
+proc json.put(v: json.Value, name: Str, value: json.Value) -> json.Value {
+  match v {
+    object(names, values) => json.Value.object(vec.push(Str, names, name), vec.push(json.Value, values, value)),
+    null => json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)),
+    bool(b) => json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)),
+    int(n) => json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)),
+    num(x) => json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)),
+    text(s) => { Str.drop(s); json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)) },
+    list(items) => { json.free(json.Value.list(items)); json.Value.object(vec.push(Str, vec.new(Str), name), vec.push(json.Value, vec.new(json.Value), value)) },
+  }
+}
+
+proc json.put_int(v: json.Value, name: Str, n: i64) -> json.Value { json.put(v, name, json.Value.int(n)) }
+
+proc json.put_num(v: json.Value, name: Str, x: f64) -> json.Value { json.put(v, name, json.Value.num(x)) }
+
+proc json.put_bool(v: json.Value, name: Str, b: Bool) -> json.Value { json.put(v, name, json.Value.bool(b)) }
+
+proc json.put_str(v: json.Value, name: Str, s: Str) -> json.Value { json.put(v, name, json.Value.text(s)) }
+
+// The list of what `write` makes of each element of `v`.
+proc json.list_of(ghost T: Own, ref v: vec.Vec(T), write: proc(ref x: T) -> json.Value) -> json.Value {
+  loop (i: i64 = 0, items: vec.Vec(json.Value) = vec.new(json.Value), ghost lo: Eq(Bool, 0 <= i, true) = auto) -> json.Value {
+    if i < vec.len(T, v) with hi { continue(i + 1, vec.push(json.Value, items, write(vec.at(T, v, i, lo, hi))), auto) }
+    else { break(json.Value.list(items)) }
+  }
+}
+
+// ----- Writing -----
+
+fn json.push_all(out: Str, s: Str) -> Str {
+  let out = Str.concat(out, s);
+  Str.drop(s);
+  out
+}
+
+fn json.push_control(out: Str, b: i64) -> Str {
+  if b == 10 { json.push_all(out, "\\n") } else {
+  if b == 13 { json.push_all(out, "\\r") } else {
+  if b == 9 { json.push_all(out, "\\t") } else {
+    let out = json.push_all(out, "\\u00");
+    text.push_byte(text.push_byte(out, text.hex_byte(i64.shr_u(b, 4))), text.hex_byte(i64.and(b, 15)))
+  }}}
+}
+
+// Appends the string `s` in quotes. Bytes that are not UTF-8 become U+FFFD.
+proc json.push_str(out: Str, ref s: Str) -> Str {
+  let end = Str.len(s);
+  loop (out: Str = text.push_byte(out, 34), from: i64 = 0, i: i64 = 0) -> Str {
+    if i < end {
+      let b = text.byte_at(s, i);
+      if 127 < b {
+        let n = text.utf8_at(s, i);
+        if 0 < n { continue(out, from, i + n) } else {
+          continue(text.push_char(text.append_range(out, s, from, i), 65533), i - n, i - n)
+        }
+      } else {
+        let quote = if b == 34 { true } else { b == 92 };
+        if quote { continue(text.push_byte(text.push_byte(text.append_range(out, s, from, i), 92), b), i + 1, i + 1) } else {
+          if b < 32 { continue(json.push_control(text.append_range(out, s, from, i), b), i + 1, i + 1) } else { continue(out, from, i + 1) }
+        }
+      }
+    } else { break(text.push_byte(text.append_range(out, s, from, end), 34)) }
+  }
+}
+
+// Appends the shortest number that reads back as `x`; `null` for a `NaN` or an infinity, which JSON does not have.
+fn json.push_num(out: Str, x: f64) -> Str {
+  if f64.abs(x) <=. 1.7976931348623157e308 { float.push(out, x) } else { json.push_all(out, "null") }
+}
+
+// Appends `v` as JSON without white space.
+proc json.push(out: Str, ref v: json.Value) -> Str {
+  match v {
+    null => json.push_all(out, "null"),
+    bool(b) => json.push_all(out, if b { "true" } else { "false" }),
+    int(n) => std.push_i64(out, n),
+    num(x) => json.push_num(out, x),
+    text(s) => json.push_str(out, s),
+    list(items) => {
+      let out = loop (i: i64 = 0, out: Str = text.push_byte(out, 91), ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Str {
+        if i < vec.len(json.Value, items) with hi {
+          let out = if i == 0 { out } else { text.push_byte(out, 44) };
+          continue(i + 1, json.push(out, vec.at(json.Value, items, i, lo, hi)), auto)
+        } else { break(out) }
+      };
+      text.push_byte(out, 93)
+    },
+    object(names, values) => {
+      let out = loop (i: i64 = 0, out: Str = text.push_byte(out, 123), ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Str {
+        if i < vec.len(json.Value, values) with hi { if i < vec.len(Str, names) with named {
+          let out = if i == 0 { out } else { text.push_byte(out, 44) };
+          let out = text.push_byte(json.push_str(out, vec.at(Str, names, i, lo, named)), 58);
+          continue(i + 1, json.push(out, vec.at(json.Value, values, i, lo, hi)), auto)
+        } else { break(out) } } else { break(out) }
+      };
+      text.push_byte(out, 125)
+    },
+  }
+}
+
+// `v` as JSON. Frees `v`.
+proc json.to_str(v: json.Value) -> Str {
+  let out = json.push("", v);
+  json.free(v);
+  out
+}
