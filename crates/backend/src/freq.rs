@@ -44,11 +44,17 @@ fn ends(t: &Term) -> bool {
     matches!(t, Term::Exit(_))
 }
 
+/// Whether a loop starts at `b`.
+fn is_header(cfg: &Cfg, b: B) -> bool {
+    let l = cfg.loop_of[b as usize];
+    l != NONE && cfg.loops[l as usize].header == b
+}
+
 struct Flow<'a> {
     f: &'a Fun,
     cfg: &'a Cfg,
-    /// See [`below`].
-    below: Vec<(u32, u32)>,
+    /// What comes after each block.
+    below: Vec<Below>,
     freq: Vec<f64>,
     /// For each loop, what has to be multiplied to the flow over the edges that leave it, so
     /// that it leaves as often as it is entered.
@@ -64,7 +70,7 @@ impl Flow<'_> {
         let mut left = 0.0;
         for &b in blocks {
             let inner = self.cfg.loop_of[b as usize];
-            if inner != NONE && self.cfg.loops[inner as usize].header == b && self.cfg.depth[b as usize] <= MAX_DEPTH {
+            if is_header(self.cfg, b) && self.cfg.depth[b as usize] <= MAX_DEPTH {
                 self.freq[b as usize] *= TURNS;
             }
             let weights = self.weights(b);
@@ -99,19 +105,18 @@ impl Flow<'_> {
         // full, and it happens less often than the container is used. Not what comes after
         // both ways.
         let copies = |to: B| {
-            let (loops, grows) = self.below[to as usize];
+            let d = self.below[to as usize];
             let after = |p: B| self.cfg.dominates(to, p) || next.iter().any(|n| *n != to && self.cfg.dominates(*n, p));
-            loops > depth && grows <= depth && !self.cfg.preds[to as usize].iter().any(|p| *p != b && after(*p))
+            d.loops > depth && d.grows <= depth && d.first < d.last && !self.cfg.preds[to as usize].iter().any(|p| *p != b && after(*p))
         };
         let (stay, plain) = (next.iter().any(|t| !leaves(*t)), next.iter().any(|t| !copies(*t)));
         // A test in front of a loop asks whether there is anything to do.
-        let header = |b: B| self.cfg.loop_of[b as usize] != NONE && self.cfg.loops[self.cfg.loop_of[b as usize] as usize].header == b;
         let enters = |to: B| {
             let first = match &self.f.blocks[to as usize].term {
-                Term::Jmp(e) if !header(to) => e.to,
+                Term::Jmp(e) if !is_header(self.cfg, to) => e.to,
                 _ => to,
             };
-            self.cfg.depth[first as usize] > depth && header(first)
+            self.cfg.depth[first as usize] > depth && is_header(self.cfg, first)
         };
         let work = next.iter().any(|t| enters(*t) && !(plain && copies(*t)));
         let weight = |(i, &to): (usize, &B)| {
@@ -126,15 +131,36 @@ impl Flow<'_> {
     }
 }
 
-/// For each block, how deep the loops are that run only after it, and how deep in loops
-/// memory is asked for there, `NONE` if nowhere.
-fn below(f: &Fun, cfg: &Cfg, asks: &[bool]) -> Vec<(u32, u32)> {
-    let grows = |b: usize| self::asks(&f.blocks[b], asks);
-    let mut below: Vec<(u32, u32)> = cfg.depth.iter().enumerate().map(|(b, d)| (*d, if grows(b) { *d } else { NONE })).collect();
-    for &b in cfg.rpo[1..].iter().rev() {
-        let (loops, grows) = below[b as usize];
-        let d = &mut below[cfg.idom[b as usize] as usize];
-        *d = (d.0.max(loops), d.1.min(grows));
+/// What runs only after a block, as far as [`Flow::weights`] asks. Depths are those of loops,
+/// places those in reverse postorder.
+#[derive(Clone, Copy)]
+struct Below {
+    /// The depth of the deepest block.
+    loops: u32,
+    /// The place of the last block that starts a loop, 0 if there is none.
+    last: u32,
+    /// The least depth of a block that asks for memory, and the place of the first such
+    /// block; `NONE` if there is none. Those that a loop comes before in any case do not
+    /// count, as where the result of a search is copied.
+    grows: u32,
+    first: u32,
+}
+
+/// [`Below`] for each block.
+fn below(f: &Fun, cfg: &Cfg, asks: &[bool]) -> Vec<Below> {
+    let mut below: Vec<Below> = cfg.depth.iter().map(|d| Below { loops: *d, last: 0, grows: NONE, first: NONE }).collect();
+    // Each block comes after those that it dominates.
+    for (at, &b) in cfg.rpo.iter().enumerate().skip(1).rev() {
+        let d = &mut below[b as usize];
+        if self::asks(&f.blocks[b as usize], asks) {
+            *d = Below { grows: d.grows.min(cfg.depth[b as usize]), first: at as u32, ..*d };
+        }
+        if is_header(cfg, b) {
+            *d = Below { last: d.last.max(at as u32), grows: NONE, first: NONE, ..*d };
+        }
+        let d = *d;
+        let up = &mut below[cfg.idom[b as usize] as usize];
+        *up = Below { loops: up.loops.max(d.loops), last: up.last.max(d.last), grows: up.grows.min(d.grows), first: up.first.min(d.first) };
     }
     below
 }
@@ -211,6 +237,17 @@ mod tests {
         let push = || vec![branch(Cc::L, 7, 4, 1), jump(2), branch(Cc::L, 7, 3, 4), jump(2), ret()];
         let freq = of(push(), Some(1));
         assert!(freq[1] * 32 < freq[0] && freq[4].abs_diff(4096) <= 1, "{freq:?}");
+        // So it is when a loop looks for memory first, on one of two ways to get it.
+        let two_ways = vec![branch(Cc::L, 7, 7, 1), branch(Cc::L, 7, 2, 4), branch(Cc::L, 7, 3, 7), jump(2), jump(5), branch(Cc::L, 7, 6, 7), jump(5), ret()];
+        let freq = of(two_ways, Some(4));
+        assert!(freq[1] * 32 < freq[0], "{freq:?}");
+        // Or when only one of two ways to get it asks the system.
+        let asks_once = vec![branch(Cc::L, 7, 6, 1), branch(Cc::L, 7, 2, 3), jump(4), jump(4), branch(Cc::L, 7, 5, 6), jump(4), ret()];
+        let freq = of(asks_once, Some(2));
+        assert!(freq[1] * 32 < freq[0], "{freq:?}");
+        // It is not when the loop comes first, as in a search whose result is copied.
+        let freq = of(vec![branch(Cc::L, 7, 5, 1), jump(2), branch(Cc::L, 7, 3, 4), jump(2), jump(5), ret()], Some(4));
+        assert!(freq[1] * 4 > freq[0], "{freq:?}");
         // The same without asking for memory is any loop behind a test.
         let freq = of(push(), None);
         assert!(freq[1] * 4 > freq[0], "{freq:?}");
