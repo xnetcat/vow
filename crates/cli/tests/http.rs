@@ -488,6 +488,8 @@ fn table() -> Vec<(Vec<u8>, Vec<i64>)> {
         ("GET / HTTP/1.1\r\nHost: [h]\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost: []\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost: a#b\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: a%40b\r\n\r\n".into(), &[400]),
+        ("GET http://a%40b/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost:\r\n\r\n".into(), &[200]),
         // Lengths.
         (post("Content-Length: 3\r\n", "abc") + ok, &[200, 200]),

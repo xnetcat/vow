@@ -355,7 +355,8 @@ proc http.digits(ref s: Str) -> i64 {
   if 18 < Str.len(s) { 0 - 2 } else if text.is_digit(text.byte_at(s, 0)) { option.or(i64, text.parse_i64(s), 0 - 2) } else { 0 - 2 }
 }
 
-// Whether `b` may be in the name of a host: letters, digits and !$&'*+-._~
+// Whether `b` may be in the name of a host: letters, digits and !$&'*+-._~ and not `%`, which RFC 3986
+// would allow: decoded, `%40` is the `@` that ends the name for some readers.
 fn http.host_byte(b: i64) -> Bool {
   let l = text.lower_byte(b);
   if 96 < l { l < 123 || b == '~' } else
