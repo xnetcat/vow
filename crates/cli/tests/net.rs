@@ -7,6 +7,7 @@ use outside::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vow_backend::{Event, World};
 
@@ -30,12 +31,33 @@ fn a_program_talks_to_itself() {
     for target in NATIVE {
         for version in versions() {
             let ran = net().run(target, &["talk", version], b"", &dir.0);
-            let want = "nobody: timed out\nagain: address in use\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
+            let want = "nobody: timed out\nagain: address in use\ntoo late: timed out\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
                         client read: good bye\nthen the pipe is broken\n";
             assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}, IPv{version}");
             let ran = net().run(target, &["datagrams", version], b"", &dir.0);
             let want = "received one datagram\nreceived \nreceived one datagram\nsilence: timed out\nlong: too long\n";
             assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}, IPv{version}");
+        }
+    }
+}
+
+/// A number that is no port is an error of every operation that takes one, and not another port
+/// with the same low bits.
+#[test]
+fn numbers_that_are_no_ports() {
+    let dir = Dir::new("ports");
+    // A port that is free, and one more than the last: its low bits are those of the free one.
+    let port = i64::from(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("address").port());
+    for target in NATIVE {
+        for port in [-1, 65536, 65536 + port, port - 65536, i64::MIN, i64::MAX] {
+            let ran = net().run(target, &["port", &port.to_string()], b"", &dir.0);
+            let error = |what: &str| format!("{what}: invalid argument\n");
+            let want = ["listen", "udp", "connect", "send", "lookup", "dial"].map(error).concat() + "parse: none\n";
+            assert_eq!(ran.text(), want, "{target:?}, {port}");
+        }
+        for text in ["65536", "-1", "x", "80x", "", "9223372036854775808"] {
+            let ran = program("examples/echo_server.vow").run(target, &[text], b"", &dir.0);
+            assert_eq!((ran.status, ran.text(), &ran.stderr[..]), (Some(1), "", &b"invalid argument\n"[..]), "{target:?}, {text:?}");
         }
     }
 }
@@ -197,6 +219,10 @@ fn names_in_the_hosts_file() {
         assert_eq!(run(&["lookup", name], hosts), want, "{name:?}");
     }
     assert_eq!(run(&["lookup", "localhost"], |_| {}), "127.0.0.1:80\n");
+    // Without the files there are no entries; but what cannot be read may have one.
+    for path in ["/etc/hosts", "/etc/resolv.conf"] {
+        assert_eq!(run(&["lookup", "server"], |w| w.add_dir(path)), "error: is a directory\n", "{path}");
+    }
 }
 
 #[test]
@@ -228,6 +254,15 @@ fn names_from_name_servers() {
     assert_eq!(ask("host.example", |i, q| vec![(Some(i), reply(q, OK | 5, &[]))]), "error: input or output error\n");
     // The name is there but has no address.
     assert_eq!(ask("host.example", |i, q| vec![(Some(i), reply(q, OK, &[]))]), "error: no such file or directory\n");
+    // It has no IPv4 address, and about the others there is no answer: nobody said that there are none.
+    fn four(q: &[u8]) -> bool {
+        q[q.len() - 3] == 1
+    }
+    assert_eq!(ask("host.example", |i, q| if four(q) { vec![(Some(i), reply(q, OK, &[]))] } else { vec![] }), "error: timed out\n");
+    let refused: Serve = |i, q| vec![(Some(i), if four(q) { reply(q, OK, &[]) } else { reply(q, OK | 5, &[]) })];
+    assert_eq!(ask("host.example", refused), "error: input or output error\n");
+    // With one it is no matter.
+    assert_eq!(ask("host.example", |i, q| if four(q) { vec![(Some(i), answer(q))] } else { vec![] }), "192.0.2.1:80\n192.0.2.2:80\n");
 
     // Lies come before the truth: from another address, with another number, about another
     // name or kind, questions, and bytes without sense. They are passed over.
@@ -332,18 +367,87 @@ fn every_operation_of_a_lookup_can_fail() {
     assert_eq!(run(&["lookup", "host.example"], setup), "error: connection refused\n");
 }
 
+/// Asking has one time limit from the question to the last byte of the answer, however that is
+/// cut: a server cannot hold a program with a byte now and then.
+#[test]
+fn a_name_server_that_answers_slowly() {
+    let cut = |to: SocketAddr, q: &[u8]| vec![(to, reply(q, OK | 0x200, &[]))];
+    // The number in the question is random, and the same each time in the interpreter's world.
+    let question = Arc::new(Mutex::new(Vec::new()));
+    let seen = question.clone();
+    let ask = ["ask", "53", "host.example", "1"];
+    let nobody = run(&ask, |w| {
+        let seen = seen.clone();
+        w.set_datagrams(move |to, q| {
+            *seen.lock().unwrap() = q.to_vec();
+            cut(to, q)
+        });
+    });
+    assert_eq!(nobody, "error: connection refused\n");
+    let answer = answer(&question.lock().unwrap());
+    let bytes = [&(answer.len() as u16).to_be_bytes()[..], &answer].concat();
+    let slowly = |every: i64| {
+        run(&ask, |w| {
+            w.set_datagrams(cut);
+            let events = bytes.iter().flat_map(|b| [Event::Pause(every), Event::Data(vec![*b])]).collect();
+            w.add_server("127.0.0.1:53".parse().expect("address"), events);
+        })
+    };
+    // The program waits half a second.
+    assert_eq!(slowly(400_000_000 / bytes.len() as i64), "192.0.2.1:80\n192.0.2.2:80\n");
+    assert_eq!(slowly(600_000_000 / bytes.len() as i64), "error: timed out\n");
+    assert_eq!(slowly(400_000_000), "error: timed out\n");
+}
+
+/// The time over UDP and the time over TCP count together.
+#[test]
+fn a_real_name_server_that_answers_slowly() {
+    let dir = Dir::new("slow-dns");
+    let pause = || std::thread::sleep(Duration::from_millis(350));
+    for target in NATIVE {
+        let (udp, tcp) = both();
+        let port = udp.local_addr().expect("address").port().to_string();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut b = [0; 600];
+                let (n, from) = udp.recv_from(&mut b).expect("question");
+                pause();
+                udp.send_to(&reply(&b[..n], OK | 0x200, &[]), from).expect("send");
+                // On a busy machine the time may be over before the program comes here.
+                tcp.set_nonblocking(true).expect("nonblocking");
+                for _ in 0..200 {
+                    if let Ok((mut c, _)) = tcp.accept() {
+                        pause();
+                        let v = answer(&b[..n]);
+                        let _ = c.write_all(&[&(v.len() as u16).to_be_bytes()[..], &v].concat());
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let ran = net().run(target, &["ask", &port, "host.example", "1"], b"", &dir.0);
+            assert_eq!(ran.text(), "error: timed out\n");
+        });
+    }
+}
+
+/// Sockets for UDP and TCP with the same port.
+fn both() -> (UdpSocket, TcpListener) {
+    loop {
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        udp.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        if let Ok(tcp) = TcpListener::bind(udp.local_addr().expect("address")) {
+            return (udp, tcp);
+        }
+    }
+}
+
 /// A name server over real sockets, with an answer that needs TCP.
 #[test]
 fn a_real_name_server() {
     let dir = Dir::new("dns");
     for target in NATIVE {
-        let (udp, tcp) = loop {
-            let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
-            if let Ok(tcp) = TcpListener::bind(udp.local_addr().expect("address")) {
-                break (udp, tcp);
-            }
-        };
-        udp.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
             scope.spawn(|| {
