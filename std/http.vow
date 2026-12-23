@@ -718,6 +718,9 @@ proc http.head(status: i64, ref hs: http.Headers, length: i64, closes: Bool, min
   http.put(s, "\r\n")
 }
 
+// Closes after the last answer. What the client still sends is read until it ends, or for a fifth
+// of a second without anything, or for a second: closing with something unread would make the
+// system throw away the answer.
 proc http.linger(i: http.In) -> Unit {
   let mk(r, until, total) = i;
   let mk(h, b, at, end, ended) = r;
@@ -732,8 +735,7 @@ proc http.linger(i: http.In) -> Unit {
   }
 }
 
-// Answers a wrong request and closes. The rest of what the client sends is read for up to a
-// second: closing before would make the system throw away the answer.
+// Answers a wrong request and closes.
 proc http.refuse(i: http.In, status: i64) -> Unit {
   let body = Str.push(http.put(Str.push(Str.from_i64(status), ' '), http.reason(status)), '\n');
   let hs = http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8");
@@ -747,7 +749,7 @@ proc http.refuse(i: http.In, status: i64) -> Unit {
 // Waits for the next request. A wrong one is answered here, and ends the connection.
 proc http.next(c: http.Conn) -> http.Next {
   let mk(i, l, closes) = c;
-  if closes { http.close_in(i); http.Next.closed(0) } else {
+  if closes { http.linger(i); http.Next.closed(0) } else {
     let mk(r, until, total) = i;
     match io.fill(r) {
       end(r) => { io.close_reader(r); http.Next.closed(0) },
