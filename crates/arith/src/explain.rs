@@ -209,22 +209,21 @@ fn products(e: &Expr) -> Vec<(&Expr, &Expr)> {
 /// known to be true, or false, as far as every one of them is needed.
 fn parts(fact: &Fact) -> Vec<Fact> {
     let mut out = Vec::new();
-    let mut todo = vec![fact.clone()];
-    while let Some(f) = todo.pop() {
-        if let (Rel::Eq, Expr::If(c, a, b), Expr::Const(k)) = (f.rel, &f.lhs, &f.rhs) {
+    let mut todo = vec![(fact.rel, &fact.lhs, &fact.rhs, fact.holds)];
+    while let Some((rel, lhs, rhs, holds)) = todo.pop() {
+        if let (Rel::Eq, Expr::If(c, a, b), Expr::Const(k)) = (rel, lhs, rhs) {
             // Whether a branch has the value `k`, where that can be read off.
-            let is = |e: &Expr| if let Expr::Const(x) = e { Some(x == k) } else { None };
-            let same = |e: &Expr| Fact { rel: Rel::Eq, lhs: e.clone(), rhs: f.rhs.clone(), holds: f.holds };
-            let when = |holds: bool| Fact { holds: c.holds == holds, ..(**c).clone() };
-            match (is(a).map(|x| x == f.holds), is(b).map(|x| x == f.holds)) {
+            let is = |e: &Expr| if let Expr::Const(x) = e { Some((x == k) == holds) } else { None };
+            let when = |value: bool| (c.rel, &c.lhs, &c.rhs, c.holds == value);
+            match (is(a), is(b)) {
                 (Some(true), Some(false)) => todo.push(when(true)),
                 (Some(false), Some(true)) => todo.push(when(false)),
-                (None, Some(false)) => todo.extend([same(a), when(true)]),
-                (Some(false), None) => todo.extend([same(b), when(false)]),
-                _ => out.push(f),
+                (None, Some(false)) => todo.extend([(rel, &**a, rhs, holds), when(true)]),
+                (Some(false), None) => todo.extend([(rel, &**b, rhs, holds), when(false)]),
+                _ => out.push(Fact { rel, lhs: lhs.clone(), rhs: rhs.clone(), holds }),
             }
         } else {
-            out.push(f);
+            out.push(Fact { rel, lhs: lhs.clone(), rhs: rhs.clone(), holds });
         }
     }
     out
@@ -540,6 +539,7 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
         facts.retain(|f| f.iter().any(|f| !simple(&f.lhs) || !simple(&f.rhs)));
     }
     let mut left = STEPS_FOR_FACTS;
+    let mut with = hyps.to_vec();
     for new in facts {
         // Where the goal is false and the hypotheses hold, facts that help are false.
         if new.contains(goal) || samples.iter().any(|v| new.iter().all(|f| v.holds(f) == Some(true))) {
@@ -548,7 +548,8 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
         if left == 0 {
             break;
         }
-        let with = [hyps, &new].concat();
+        with.truncate(hyps.len());
+        with.extend(new.iter().cloned());
         let (proved, steps) = prove_within(&with, goal, left.min(STEPS_PER_FACT));
         left = left.saturating_sub(steps);
         if proved {
