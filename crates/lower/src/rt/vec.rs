@@ -58,7 +58,8 @@ impl FnTable {
         })
     }
 
-    /// `Vec.grow.S(v) -> Vec`: `v` moved to a block with room for twice as many elements.
+    /// `Vec.grow.S(v) -> Vec`: `v` with room for twice as many elements, in its block if that
+    /// can be made longer, or in a new one.
     fn vec_grow(&mut self, stride: i64) -> FuncId {
         let name = format!("Vec.grow.{stride}");
         self.memo(&name.clone(), |t, _| {
@@ -66,12 +67,18 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64]);
             let v = fb.p(0);
             let cap = max(&mut fb, int(FIRST_CAP), mul(load(add(v.clone(), int(8))), int(2)));
-            let body = fb.let_(Ty::I64, call(alloc, vec![cap]), |fb, new| {
-                fb.let_(Ty::I64, load(v.clone()), |fb, len| {
-                    let from = add(v.clone(), int(ELEMS));
-                    let to = add(new.clone(), int(ELEMS));
-                    let copied = call(copy, vec![to, from, at(v.clone(), len.clone(), stride)]);
-                    fb.seqs(vec![store(new.clone(), len), copied, call(drop, vec![v])], new)
+            let body = fb.let_(Ty::I64, cap, |fb, cap| {
+                let size = block_size(fb, add(int(ELEMS), mul(cap.clone(), int(stride))));
+                fb.let_(Ty::I64, size, |fb, size| {
+                    let moved = fb.let_(Ty::I64, call(alloc, vec![cap.clone()]), |fb, new| {
+                        fb.let_(Ty::I64, load(v.clone()), |fb, len| {
+                            let from = add(v.clone(), int(ELEMS));
+                            let to = add(new.clone(), int(ELEMS));
+                            let copied = call(copy, vec![to, from, at(v.clone(), len.clone(), stride)]);
+                            fb.seqs(vec![store(new.clone(), len), copied, call(drop, vec![v.clone()])], new)
+                        })
+                    });
+                    t.extended(fb, v, size, cap, moved)
                 })
             });
             fb.finish(&name, Ty::I64, body)
