@@ -111,9 +111,25 @@ extern proc good(ref s: Str) -> Bool = "m" "good";
     assert_eq!(format!("{checked:?}"), format!("{lowered:?}"));
 
     // Nothing else is checked: these are errors of lowering, not of the interface.
-    let other = "type Nat { z, s(n: Nat) }\nexport fn f(x: i64) -> i64 { match Nat.z { z => 0, s(n) => 1 } }\nfn main() -> i64 { 0 }";
+    let other = "type Nat { z, s(n: Nat) }\nexport fn f(x: i64) -> i64 { match Nat.z { z => 0, s(n) => 1 } }\nproc main() -> i64 { 0 }";
     assert!(vow_lower::check_interface(&check(other)).is_empty());
     assert!(vow_lower::lower(&check(other)).is_err());
+    // A `main` that cannot start a program is wrong for whoever only checks it, too.
+    for (main, actual) in [
+        ("fn main() -> i64 { 0 }", "fn main with 0 parameter(s) returning i64"),
+        ("proc main() -> Bool { true }", "proc main with 0 parameter(s) returning Bool"),
+        ("proc main(ghost h: Eq(Bool, true, false)) -> i64 { 1 }", "proc main with 1 parameter(s) returning i64"),
+        ("proc main(n: i64) -> Eq(i64, n, n) { refl(i64, n) }", "proc main with 1 parameter(s) returning Eq(i64, n, n)"),
+    ] {
+        let env = check(main);
+        let checked = vow_lower::check_interface(&env);
+        assert_eq!(codes(&checked), [E_MAIN_TYPE], "{main}");
+        assert_eq!(checked[0].notes, [format!("actual: {actual}")], "{main}");
+        let Err(lowered) = vow_lower::lower(&env) else { panic!("lowered") };
+        assert_eq!(format!("{checked:?}"), format!("{lowered:?}"));
+    }
+    let alias = "fn Int() -> Type { i64 }\nproc main() -> Int() { 0 }";
+    assert!(vow_lower::check_interface(&check(alias)).is_empty());
     // A type that is only definitionally `i64` is allowed.
     let alias = "fn Int() -> Type { i64 }\nexport fn f(x: Int()) -> Int() { x }\nextern proc e(x: Int()) -> Int() = \"m\" \"e\";";
     assert!(vow_lower::check_interface(&check(alias)).is_empty());

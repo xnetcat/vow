@@ -189,12 +189,18 @@ struct TestEntry<'a> {
     fail: i64,
 }
 
-/// Checks every `extern proc` and every `export` in `env` against the rules of the host
-/// interface (9.4), whether or not `main` reaches it (or exists), without lowering
+/// Checks what a program shows to the outside: the type of `main` (9.1), if there is one,
+/// and every `extern proc` and every `export` in `env` against the rules of the host
+/// interface (9.4), whether or not `main` reaches it, without lowering
 /// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
 pub fn check_interface(env: &Env) -> Vec<Diag> {
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
+        if let Some(Decl::Fn(f)) = env.decl("main") {
+            if let Err(d) = l.main_type(f) {
+                l.push_diag(d);
+            }
+        }
         l.check_externs();
         for f in l.export_decls() {
             if let Err(d) = l.export_sig(&f) {
@@ -766,16 +772,23 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_NO_MAIN, Span::NONE, "the program has no `proc main() -> i64`"));
         };
         self.main_span = f.span;
-        let ret = self.env.normalize(&f.ret);
-        let ret_ok = matches!(&*ret, Term::Global { name, .. } if &**name == I64);
-        if f.kind != FnKind::Proc || !f.params.is_empty() || !ret_ok {
-            let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
-            return Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
-                .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &[]))));
-        }
+        self.main_type(f)?;
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
         self.func_instance(&f, &cx, &[], f.span).map(|(id, _)| id)
+    }
+
+    /// Whether `f`, the declaration of `main`, is `proc main() -> i64`.
+    fn main_type(&self, f: &FnDecl) -> LResult<()> {
+        let ret = self.env.normalize(&f.ret);
+        let ret_ok = matches!(&*ret, Term::Global { name, .. } if &**name == I64);
+        if f.kind == FnKind::Proc && f.params.is_empty() && ret_ok {
+            return Ok(());
+        }
+        let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
+        let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
+        Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
+            .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &names))))
     }
 
     /// The `main` of a test program: `if name() { pass } else { fail }`.

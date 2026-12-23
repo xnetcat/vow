@@ -994,7 +994,8 @@ Only code reachable from `proc main() -> i64` and from the exports is compiled. 
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5).
 `main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
-exported `main` in WebAssembly. Evaluation is strict and left to right.
+exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
+an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
 Only a call in tail position to the enclosing function itself is guaranteed not to grow the
 stack, so such loops may run for any number of iterations. Any other recursion uses stack space

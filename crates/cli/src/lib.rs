@@ -242,8 +242,8 @@ pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> C
 
 /// Parses the standard library and the loaded files, then checks every declaration in
 /// order. Nothing is checked when loading or parsing reported an error. When every
-/// declaration checks, the signatures of `extern`s and `export`s are checked too
-/// (`E3014`, `E3015`).
+/// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
+/// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
 pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
     let mut sources: Vec<Source> =
         STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
@@ -301,8 +301,9 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             }
         }
     }
-    // Host interface rules (LANGUAGE.md 9.4) hold for every `extern` and `export`,
-    // reachable or not, so that a program that checks is not refused for them by `build`.
+    // The rules for `main` (LANGUAGE.md 9.1), if the file has one, and those of the host
+    // interface (9.4) for every `extern` and `export`, reachable or not, so that a program
+    // that checks is not refused for them by `build`.
     if diags.is_empty() {
         diags.extend(vow_lower::check_interface(checker.env()));
     }
