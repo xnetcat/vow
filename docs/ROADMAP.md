@@ -20,9 +20,6 @@ links. The order within a part is not a schedule.
 
 - **`auto` does no induction and does not look into recursive functions.** Such facts need a lemma
   written by hand, which is where an agent loses the most turns.
-- **`auto` is incomplete in places it need not be.** `0 < n` proved after a test `n == 0` failed can be
-  missing inside a call (`clamp(x, n)` with `if x < 0 || n <= 0` in its body is refused after
-  `if n == 0 {..} else {..}` and accepted after `if n <= 0`), which surprises the writer.
 - **A `match` does not rewrite facts already in scope.** It takes `match .. with h` and a lemma,
   which is more text than the fact is worth.
 - **No equality or order for every type.** Containers and sorting take comparison functions.
