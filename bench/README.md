@@ -26,8 +26,8 @@ The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). P
 `--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
-`results/wc.json` (the program that reads a file) and `results/library.json` (`maps` and
-`sorting`); [`RESULTS.md`](RESULTS.md) explains them.
+`results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
+`sorting`) and `results/wasm.json` (Wasm and JavaScript); [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
@@ -35,14 +35,16 @@ fails a program that leaves a heap block live), `c-O2`, `c-O3` (clang), `gcc-O2`
 `cs` (.NET, JIT), `node`, `bun`, `deno`, `python`; and the tuned ports, which are not in the
 quick mode: `c-tuned` (clang -O3), `c-native` (the same file with `-march=native`) and
 `rust-tuned`. Where there is no tuned port, because no change helped or because the program
-measures a library, it is the plain port, and the output says so.
+measures a library, it is the plain port, and the output says so. `c-wasm` is the C port
+compiled by clang for Wasm with the small C library in `wasm/`, under Node like `vow-wasm`.
 
 ## What is measured
 
 - `cycles:u`, `instructions:u` and user CPU seconds of the whole process (`perf stat`),
   including the start of a runtime, its JIT compiler and its garbage collector on all
   threads. The minimum over the runs is reported, with the spread. Wall time is not
-  measured. Kernel time (page faults) is not counted.
+  measured. Kernel time (page faults) is not counted. For what runs in a JavaScript engine
+  also the cycles without those of an empty program there.
 - Peak resident memory (GNU time).
 - The size of the built file, without symbols. A C# assembly and a Wasm module need a
   runtime that is not counted.

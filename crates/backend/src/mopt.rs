@@ -1,6 +1,9 @@
-//! Optimisation of the control-flow graphs in `mir.rs`, before register allocation.
+//! Optimisation of the control-flow graphs in `mir.rs`, before code generation.
 //!
-//! Order of work for a program (see [`crate::x86opt`]): each function is built and
+//! Both targets run the same passes; what depends on the instructions a target has is an
+//! option ([`Traits`]).
+//!
+//! Order of work for a program (see [`crate::middle`]): each function is built and
 //! simplified, callees first, and calls are inlined into it ([`Inliner`]); then the
 //! functions still reachable go through [`finish`], which moves code out of loops and
 //! picks machine-level forms.
@@ -49,6 +52,43 @@ use crate::mir::{
 use crate::range::{dividends, Range, ALL};
 use std::rc::Rc;
 
+/// What the passes have to know about the target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Traits {
+    /// Each access has a check of its own in front of it, and stays behind it.
+    pub(crate) bounds_checks: bool,
+    /// There is an instruction for the high half of a product. Without it, a division by a
+    /// constant that needs one stays a division.
+    pub(crate) mul_high: bool,
+    /// Instructions have the operand forms of x86: 32-bit immediates, sums with a scaled
+    /// term, operands in memory.
+    pub(crate) x86_forms: bool,
+    /// A jump may lead anywhere. Without it the graph has to stay reducible (every loop is
+    /// entered at one block), which copies of a dispatch would break.
+    pub(crate) free_jumps: bool,
+    /// The function has a frame to set up, and a call in tail position reuses it if its
+    /// arguments and results fit this many registers.
+    pub(crate) frame: Option<usize>,
+    /// Functions may be called with other types than the IR gives them (`thin.rs`).
+    pub(crate) thin_calls: bool,
+    /// Functions of at most this many instructions are inlined at calls that are likely to run
+    /// often: inside a loop or a recursive function.
+    pub(crate) inline_in_loop: usize,
+}
+
+impl Traits {
+    pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
+        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), thin_calls: false, inline_in_loop: 160 }
+    }
+
+    /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
+    /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
+    /// `bench/apps` are half as large again and no faster.
+    pub(crate) fn wasm() -> Traits {
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, thin_calls: true, inline_in_loop: 60 }
+    }
+}
+
 /// What a call to a function may do.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Effects {
@@ -67,6 +107,8 @@ fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
         Inst::Call { func, .. } => funcs[*func as usize],
         Inst::Rt { f: RtFn::Grow, .. } => Effects { writes: false, grows: true },
         Inst::Rt { f: RtFn::Fill, .. } => Effects { writes: true, grows: false },
+        // The host has the memory too, and may call the program's exports.
+        Inst::Rt { f: RtFn::Host(_), .. } => ANY_EFFECT,
         Inst::Rt { f: RtFn::Sys(op), .. } => Effects { writes: op.row().writes(), grows: false },
         _ => Effects { writes: false, grows: false },
     }
@@ -1964,12 +2006,14 @@ fn magic(d: i64) -> (i64, u8) {
 }
 
 /// `(m, s)` such that `n / d` is `n * m / 2^s`, rounded down, for `0 <= n <= most`; `d` is at
-/// least 3 and no power of two. Either `s` is less than 64, `m` fits an instruction and the
-/// product fits 64 bits, or `s` is 64.
+/// least 3 and no power of two. Either `s` is less than 64 and the product fits 64 bits, or
+/// `s` is 64.
 ///
 /// With `m = (2^s + e) / d`, `n * m / 2^s` is `n / d + n e / (d 2^s)`. As `n / d` is at least
 /// `1 / d` below the next whole number, that has the same whole part if `n e < 2^s`.
-fn unsigned_magic(d: u64, most: u64) -> Option<(i64, u8)> {
+///
+/// With `narrow` the multiplier of the short form fits an instruction of x86.
+fn unsigned_magic(d: u64, most: u64, narrow: bool) -> Option<(i64, u8)> {
     let (d, most) = (u128::from(d), u128::from(most));
     let multiplier = |s: u8| {
         let m = (1u128 << s).div_ceil(d);
@@ -1977,7 +2021,7 @@ fn unsigned_magic(d: u64, most: u64) -> Option<(i64, u8)> {
     };
     let short = (2..64).find_map(|s| {
         let m = multiplier(s)?;
-        (m <= i32::MAX as u128 && most * m <= u128::from(u64::MAX)).then_some((m as i64, s))
+        ((!narrow || m <= i32::MAX as u128) && most * m <= u128::from(u64::MAX)).then_some((m as i64, s))
     });
     short.or_else(|| Some((i64::try_from(multiplier(64)?).ok()?, 64)))
 }
@@ -1994,6 +2038,7 @@ struct Lower<'a> {
     /// The innermost loop of the current block.
     here: u32,
     out: Vec<Inst>,
+    mul_high: bool,
 }
 
 /// The values used by more than addresses and the sums and products that make them up.
@@ -2104,7 +2149,8 @@ impl Lower<'_> {
             me.out.push(i);
         };
         if nonneg && d > 0 {
-            match unsigned_magic(d as u64, range.hi as u64) {
+            match unsigned_magic(d as u64, range.hi as u64, self.mul_high) {
+                Some((_, 64)) if !self.mul_high => {}
                 Some((m, 64)) => {
                     let q = self.emit(|dst| Inst::MulHi { dst, a: n, k: m });
                     return quotient(self, q);
@@ -2116,6 +2162,9 @@ impl Lower<'_> {
                 }
                 None => {}
             }
+        }
+        if !self.mul_high {
+            return self.out.push(Inst::Div { rem, dst, a: n, b: Op::I(d) });
         }
         let (m, s) = magic(d);
         let mut q = self.emit(|dst| Inst::MulHi { dst, a: n, k: m });
@@ -2310,7 +2359,8 @@ pub(crate) fn disp_ok(d: i64) -> bool {
 }
 
 /// Rewrites divisions by constants, addresses, and constants no instruction can hold.
-fn lower(f: &mut Fun, addresses: bool) {
+fn lower(f: &mut Fun, traits: &Traits) {
+    let addresses = !traits.bounds_checks;
     let cfg = Cfg::new(f);
     let mut def = Defs::new(f.nv);
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -2318,7 +2368,7 @@ fn lower(f: &mut Fun, addresses: bool) {
             def.set(d, i);
         }
     }
-    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new() };
+    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high };
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
         let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
@@ -2821,25 +2871,28 @@ fn split_edges(f: &mut Fun) {
     }
 }
 
-/// Everything after inlining: loops, machine-level forms, and the shape register
-/// allocation expects. Returns the block that may hold the prologue (see [`split_frame`]).
-pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], bounds_checks: bool, registers: usize) -> Option<B> {
+/// Everything after inlining: loops, machine-level forms, and the shape code generation
+/// expects. Returns the block that may hold the prologue (see [`split_frame`]).
+pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
+    let bounds_checks = traits.bounds_checks;
     if rotate(f) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
-    if spread_dispatch(f) {
+    if traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
     }
     hoist(f, funcs, !bounds_checks);
     check(f, "hoist");
-    lower(f, !bounds_checks);
+    lower(f, traits);
     check(f, "lower");
     drop_params(f);
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
-    legalize(f);
+    if traits.x86_forms {
+        legalize(f);
+    }
     if !Cfg::new(f).loops.is_empty() {
         hoist(f, funcs, !bounds_checks);
         check(f, "second hoist");
@@ -2847,21 +2900,29 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], bounds_checks: bool, regist
         // Equal constants from several blocks have met in front of the loop.
         number_values(f, funcs, true);
     }
-    combine(f);
+    if traits.x86_forms {
+        combine(f);
+    }
     remove_dead(f);
     check(f, "combine");
-    // Merging blocks may have put constants where they do not fit.
-    legalize(f);
+    if traits.x86_forms {
+        // Merging blocks may have put constants where they do not fit.
+        legalize(f);
+    }
     sink(f);
     check(f, "sink");
     sink_updates(f);
     check(f, "sink_updates");
-    fold_memory(f);
-    check(f, "fold_memory");
-    tail_calls(f, registers);
+    if traits.x86_forms {
+        fold_memory(f);
+        check(f, "fold_memory");
+    }
+    if let Some(registers) = traits.frame {
+        tail_calls(f, registers);
+    }
     split_edges(f);
     compact(f);
-    let frame = split_frame(f);
+    let frame = traits.frame.and_then(|_| split_frame(f));
     check(f, "finish");
     frame
 }
@@ -2870,9 +2931,7 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], bounds_checks: bool, regist
 // Inlining
 
 /// Functions of at most this many instructions are inlined at every call.
-const INLINE_SMALL: usize = 40;
-/// The limit for calls that are likely to run often: inside a loop or a recursive function.
-const INLINE_IN_LOOP: usize = 160;
+pub(crate) const INLINE_SMALL: usize = 40;
 /// The limit for a function called from one place.
 const INLINE_ONCE: usize = 3_000;
 /// A caller stops growing at this size.
@@ -2888,7 +2947,10 @@ pub(crate) struct Inliner {
     /// Instructions the program may still grow by: through functions of at most
     /// `INLINE_SMALL`, and through larger ones.
     pub(crate) budget: [usize; 2],
-    pub(crate) main: u32,
+    /// See [`Traits`].
+    pub(crate) in_loop: usize,
+    /// Functions called from outside, whose code stays even if every call is inlined.
+    pub(crate) roots: Vec<bool>,
 }
 
 impl Inliner {
@@ -2905,8 +2967,8 @@ impl Inliner {
                 let Inst::Call { func, .. } = &f.blocks[b as usize].insts[i] else { continue };
                 let g = *func as usize;
                 let n = self.sizes[g];
-                let once = self.calls[g] == 1 && *func != self.main;
-                let limit = if depth > 0 || self.recursive[caller] { INLINE_IN_LOOP } else { INLINE_SMALL };
+                let once = self.calls[g] == 1 && !self.roots[g];
+                let limit = if depth > 0 || self.recursive[caller] { self.in_loop } else { INLINE_SMALL };
                 let tier = usize::from(n > INLINE_SMALL);
                 let wanted = (once && n <= INLINE_ONCE) || (n <= limit && n <= left[tier]);
                 if self.recursive[g] || !wanted || size + n > MAX_CALLER {
@@ -2936,7 +2998,7 @@ impl Inliner {
 
 /// Replaces the call at instruction `i` of block `b` by the body of `callee`; returns the
 /// block that continues after it.
-fn splice(f: &mut Fun, b: B, i: usize, callee: &Fun) -> B {
+pub(crate) fn splice(f: &mut Fun, b: B, i: usize, callee: &Fun) -> B {
     let mut tail = f.blocks[b as usize].insts.split_off(i);
     let Inst::Call { args, rets, .. } = tail.remove(0) else { unreachable!("the caller found a call here") };
     let first = f.blocks.len() as B;
@@ -2988,7 +3050,7 @@ mod tests {
         for d in divisors.filter(|d| !d.is_power_of_two()) {
             for k in 1..64 {
                 for most in [(1u64 << k) - 1, 1 << (k - 1), (1 << (k - 1)) + d.min(1 << 40)].map(|m| m.min(i64::MAX as u64)) {
-                    let Some((m, s)) = unsigned_magic(d, most) else {
+                    let Some((m, s)) = unsigned_magic(d, most, true) else {
                         none += 1;
                         continue;
                     };

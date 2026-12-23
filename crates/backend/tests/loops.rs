@@ -428,6 +428,105 @@ fn batch(n: u64) {
     assert!(printed > 2 * BATCH as usize);
 }
 
+/// A turn computes the next counter first, for its test, and then the other variables with
+/// values that are used twice and need a place of their own: not that of the counter, which
+/// waits for the next turn. The counter is each of the variables in turn.
+#[test]
+fn what_the_next_turn_needs_is_kept_while_the_rest_is_computed() {
+    let mut programs = Vec::new();
+    for count in 2..=6usize {
+        for counter in 0..count {
+            let mut pb = ProgramBuilder::new();
+            let f = pb.declare("turn", &vec![Ty::I64; count], Ty::I64);
+            pb.define(f, |fb, p| {
+                // Nothing else needs the counter, so the next one can take its place at once.
+                let others: Vec<Expr> = p.iter().enumerate().filter(|(i, _)| *i != counter).map(|(_, v)| v.clone()).collect();
+                let sum = others.iter().cloned().reduce(add).expect("a variable");
+                // Two ways into the next turn that have nothing in common, so that the test of
+                // the counter stays in front of what the next turn needs.
+                let mut turn = |by: i64| {
+                    let next = sub(p[counter].clone(), int(by));
+                    fb.let_(Ty::I64, next, |fb, next| {
+                        let args = (0..count).map(|i| {
+                            let (a, b) = (others[i % others.len()].clone(), others[(i + 1) % others.len()].clone());
+                            match i {
+                                _ if i == counter => next.clone(),
+                                // The divisor is compared with -1, and divides.
+                                _ if i as i64 % 2 == by - 1 => div(a, prim(PrimOp::Or, vec![b, int(1)])),
+                                _ => fb.let_(Ty::I64, add(a, b), |_, x| mul(x.clone(), x)),
+                            }
+                        });
+                        let again = call(f, args.collect());
+                        if_(le(next, int(0)), mul(sum.clone(), int(by)), again, Ty::I64)
+                    })
+                };
+                let (one, two) = (turn(1), turn(2));
+                if_(eq(prim(PrimOp::And, vec![others[0].clone(), int(1)]), int(1)), one, two, Ty::I64)
+            });
+            // Twice, so that it stays a function.
+            let main = pb.func("main", &[], Ty::I64, |fb, _| {
+                let start = |k: i64| call(f, (0..count).map(|i| if i == counter { int(4 + k) } else { load64(int(8 * i as i64)) }).collect());
+                let (one, two) = (start(1), start(5));
+                let fill = fill64(int(0), int(8), int(1_000_003));
+                fb.seq(fill, add(mul(one, int(3)), two))
+            });
+            programs.push((format!("{count} variables, the counter is number {counter}"), print_result(pb.finish(main))));
+        }
+    }
+    check_all(&programs);
+}
+
+/// An export whose loops need different parameters and variables. A Wasm engine calls it anew
+/// each time a loop is left, with the parameters as they were, so none of them may give its
+/// place to a variable of the loop behind the one that needs it.
+#[test]
+fn parameters_are_there_again_when_a_loop_goes_on() {
+    let mut pb = ProgramBuilder::new();
+    // The first `needs` of the others are added in each turn, and the rest are not used.
+    let loops = [1usize, 2, 5].map(|needs| {
+        let f = pb.declare("turn", &vec![Ty::I64; needs + 2], Ty::I64);
+        pb.define(f, |_, p| {
+            let (n, sum) = (p[0].clone(), p[1].clone());
+            let mut args = vec![sub(n.clone(), int(1))];
+            args.push(p[2..].iter().fold(mul(sum.clone(), int(3)), |s, x| add(prim(PrimOp::Xor, vec![s, n.clone()]), x.clone())));
+            args.extend(p[2..].iter().cloned());
+            if_(lt(int(0), n), call(f, args), sum, Ty::I64)
+        });
+        f
+    });
+    let more = pb.declare("more", &[Ty::I64; 6], Ty::I64);
+    pb.define(more, |_, p| {
+        let p: Vec<Expr> = p.to_vec();
+        let next = vec![sub(p[0].clone(), int(1)), add(p[2].clone(), p[0].clone()), mul(p[3].clone(), int(5)), add(p[4].clone(), p[5].clone()), p[1].clone(), sub(p[2].clone(), p[4].clone())];
+        let sum = p[1..].iter().cloned().reduce(add).expect("a variable");
+        if_(lt(int(0), p[0].clone()), call(more, next), sum, Ty::I64)
+    });
+    let e = pb.func("e", &[Ty::I64; 9], Ty::I64, |fb, p| {
+        let n = p[0].clone();
+        let first = call(loops[2], [&[n.clone(), int(1)], &p[1..6]].concat());
+        fb.let_(Ty::I64, first, |fb, a| {
+            let second = call(more, vec![n.clone(), a.clone(), int(2), int(3), int(4), int(5)]);
+            fb.let_(Ty::I64, second, |fb, b| {
+                let third = call(loops[1], vec![n.clone(), b, p[6].clone(), p[7].clone()]);
+                fb.let_(Ty::I64, third, |_, c| add(a, call(loops[0], vec![n, c, p[8].clone()])))
+            })
+        })
+    });
+    pb.export("e", e);
+    let main = pb.func("main", &[], Ty::I64, |_, _| int(0));
+    let p = pb.finish(main);
+    let args = |n: i64| std::iter::once(n).chain((1..9).map(|k| k * 1_000_003 - 9)).collect::<Vec<i64>>();
+    let calls: Vec<Call> = [0, 3, 40, 60_000].map(|n| ("e", args(n))).to_vec();
+    let want = interp_session(&p, &calls, None).expect("runs");
+    for mode in NATIVE_MODES {
+        let wasm = emit_wasm_in(&p, mode).expect("emit");
+        for engine in engines() {
+            let run = run_wasm_sessions_in(engine, &[(wasm.clone(), calls.clone())]).remove(0);
+            assert!(run.expect("runs").1 == want, "(optimize, checks) {mode:?} under {engine}");
+        }
+    }
+}
+
 #[test]
 fn random_loops_0() {
     batch(0);

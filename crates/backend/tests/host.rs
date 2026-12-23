@@ -185,6 +185,30 @@ fn bool_arguments_of_exports_are_normalised() {
     agree("bool exports", &p, &calls, &Session { output, exits });
 }
 
+/// What all calls in the program have in common, a constant argument here and that nothing
+/// uses the result, does not hold for the host's.
+#[test]
+fn exports_serve_the_host_whatever_the_program_passes() {
+    let mut pb = ProgramBuilder::new();
+    let f = pb.declare("sum", &[Ty::I64, Ty::I64], Ty::I64);
+    pb.define(f, |fb, p| {
+        let (n, k) = (p[0].clone(), p[1].clone());
+        let rest = call(f, vec![sub(n.clone(), int(1)), k.clone()]);
+        let step = fb.let_(Ty::I64, rest, |fb, r| fb.seq(print(n.clone()), add(mul(r, int(3)), k.clone())));
+        if_(lt(n, int(1)), k, step, Ty::I64)
+    });
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let unused: Vec<Expr> = (0..3).map(|n| fb.let_(Ty::I64, call(f, vec![int(n), int(10)]), |_, _| Expr::Unit)).collect();
+        block(fb, unused, int(0))
+    });
+    pb.export("sum", f);
+    let p = pb.finish(main);
+    let calls = [("sum", vec![2, 11]), ("main", vec![]), ("sum", vec![1, -5]), ("sum", vec![0, 10])];
+    let output = lines(&[1, 2, 1, 1, 2, 1]);
+    let exits = [11 * 13, 0, -20, 10].map(Exit::Return).to_vec();
+    agree("an export the program calls", &p, &calls, &Session { output, exits });
+}
+
 #[test]
 fn a_host_function_reads_bytes_from_the_exported_memory() {
     let mut pb = ProgramBuilder::new();

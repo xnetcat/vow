@@ -21,11 +21,18 @@ APPS_DIR = os.path.join(BENCH, "apps")
 APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path",
         "nbody", "mandelbrot", "wc", "maps", "sorting"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
-         "python"]
+         "python", "c-wasm"]
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
 REFERENCE = "c-O2"
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 WASM_LOADER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
+
+# C for Wasm: the few functions of the C library that the apps use, as there is none for it.
+WASM_LIBC = os.path.join(BENCH, "wasm")
+# What runs in an engine that has to start first, and a program that does nothing.
+ENGINES = {"vow-wasm": "wasm", "c-wasm": "wasm", "node": "js", "bun": "js", "deno": "js"}
+# (module (func (export "main") (result i64) i64.const 0))
+EMPTY = {"js": b"", "wasm": bytes.fromhex("0061736d01000000 0105016000017e 03020100 070801046d61696e0000 0a0601040042000b")}
 
 # Python apps that run at a reduced size: the argument, and what it means. The same
 # argument is given to the JavaScript port to make the output to compare with.
@@ -73,6 +80,7 @@ FLAGS = {
     "bun": "bun",
     "deno": "deno run",
     "python": "python3 -I",
+    "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
 }
 
 VERSION_COMMANDS = {
@@ -89,7 +97,7 @@ VERSION_COMMANDS = {
 NEEDS = {
     "c-O2": "clang", "c-O3": "clang", "c-tuned": "clang", "c-native": "clang", "gcc-O2": "gcc",
     "rust": "rustc", "rust-tuned": "rustc", "cs": "dotnet",
-    "node": "node", "bun": "bun", "deno": "deno", "python": "python3", "vow-wasm": "node",
+    "node": "node", "bun": "bun", "deno": "deno", "python": "python3", "vow-wasm": "node", "c-wasm": "clang",
 }
 
 RUN_TIMEOUT = 900
@@ -157,6 +165,12 @@ def build(app, lang, out, arguments):
         binary += ".wasm"
         command = [VOW, "build", source(app, "vow"), "--target", "wasm", "--no-cache", "-o", binary]
         run = ["node", WASM_LOADER, binary]
+    elif lang == "c-wasm":
+        binary += ".wasm"
+        main = [os.path.join(WASM_LIBC, "arguments.c")] if app in INPUTS else ["-Wl,--export=main"]
+        command = ["clang", "-O2", "--target=wasm32", "-mbulk-memory", "-nostdlib", "-isystem", WASM_LIBC, "-Wl,--no-entry",
+                   *main, source(app, "c"), os.path.join(WASM_LIBC, "libc.c"), "-o", binary]
+        run = ["node", WASM_LOADER, binary]
     elif lang in ("c-O2", "c-O3", "gcc-O2"):
         compiler, level = ("gcc", "-O2") if lang == "gcc-O2" else ("clang", lang[1:])
         command = [compiler, level, source(app, "c"), "-o", binary]
@@ -203,14 +217,15 @@ def build(app, lang, out, arguments):
         compile_seconds, _ = timed(command, directory)
         size = os.path.getsize(binary)
     result = {"run": run + arguments, "compile_cpu_s": compile_seconds, "binary_bytes": size}
-    if size is not None and lang.startswith(("c-", "gcc-", "rust")):  # Vow's has no symbols
+    native = lang.startswith(("c-", "gcc-", "rust")) and lang not in ENGINES
+    if size is not None and native:  # Vow's has no symbols
         result["stripped_bytes"] = stripped_size(binary, directory)
     return result
 
 
 def program_output(lang, stdout):
     """The program's own output: the Wasm loader also reports main's result."""
-    if lang == "vow-wasm":
+    if ENGINES.get(lang) == "wasm":
         if not stdout.endswith(b"main: 0\n"):
             raise RuntimeError("the Wasm loader did not report `main: 0`")
         return stdout[: -len(b"main: 0\n")]
@@ -242,6 +257,17 @@ def measure(lang, command, scratch):
     with open(memory) as f:
         sample["rss_kb"] = int(f.read().split()[-1])
     return sample, program_output(lang, done.stdout)
+
+
+def empty_program(lang, out):
+    """The command that runs a program that does nothing in the engine of `lang`."""
+    kind = ENGINES[lang]
+    path = os.path.join(out, f"empty.{kind}")
+    with open(path, "wb") as f:
+        f.write(EMPTY[kind])
+    if kind == "wasm":
+        return ["node", WASM_LOADER, path]
+    return ["deno", "run", path] if lang == "deno" else [lang, path]
 
 
 def summarise(samples):
@@ -309,6 +335,10 @@ def report(results, apps, langs):
     table("cycles:u, millions", apps, langs, plain("cycles", lambda v: f"{v / 1e6:.0f}"))
     table("instructions:u, millions", apps, langs, plain("instructions", lambda v: f"{v / 1e6:.0f}"))
     table("user CPU seconds", apps, langs, plain("user_s", lambda v: f"{v:.3f}"))
+    engines = [l for l in langs if l in ENGINES]
+    if engines:
+        table("cycles:u without those of an empty program in the same engine, millions", apps, engines,
+              plain("own_cycles", lambda v: f"{v / 1e6:.0f}"))
     table("spread of cycles:u, (max - min) / min", apps, langs, plain("cycles_spread", lambda v: f"{v:.0%}"))
     table("peak resident memory, MiB", apps, langs, plain("rss_kb", lambda v: f"{v / 1024:.1f}"))
     table("size of the built file, KiB (stripped where it is native code)", apps, langs,
@@ -458,9 +488,20 @@ def main():
                 fail(app, lang, "verify", f"output differs from {against}:\n{output[:500]!r}\nexpected\n{expected[:500]!r}")
         checked[app] = reference.decode(errors="replace")
 
+    # What an engine needs to start, with nothing to do.
+    starts = {}
+    for lang in [l for l in langs if l in ENGINES]:
+        try:
+            values = [measure(lang, empty_program(lang, out), os.path.join(out, "run", "empty"))[0]["cycles"] for _ in range(max(runs, 5))]
+            starts[lang] = min(values)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            fail("empty", lang, "run", error)
+
     results = {}
     for (app, lang), values in samples.items():
         entry = summarise(values)
+        if lang in starts:
+            entry["own_cycles"] = entry["cycles"] - starts[lang]
         entry.update({k: v for k, v in builds[(app, lang)].items() if k != "run"})
         if lang == "python" and app in PYTHON_REDUCED:
             entry["reduced_size"] = PYTHON_REDUCED[app][1]
@@ -479,6 +520,7 @@ def main():
         "runs": runs,
         "jobs": args.jobs,
         "apps": apps,
+        "empty_program_cycles": starts,
         "failures": failures,
         "output": checked,
         "results": results,

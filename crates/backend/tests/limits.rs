@@ -104,7 +104,7 @@ fn wasm_function_size_is_bounded() {
         };
         rejects(&build(3000), "code may exceed 7000000 bytes");
         let p = build(1500);
-        let wasm = emit_wasm(&p).unwrap();
+        let wasm = emit_wasm_with(&p, false).unwrap();
         assert!(wasm.len() > 4_000_000, "the accepted case is large: {} bytes", wasm.len());
         expect("big body", p, &[], 1500 * 997);
     });
@@ -264,4 +264,106 @@ fn memory_operations_and_imports_stay_within_their_measured_bounds() {
         vow_backend::validate(&p).unwrap();
         emit_wasm(&p).unwrap();
     });
+}
+
+/// `p` is over a limit of the optimising Wasm emitter, which says so with `needle`.
+fn not_optimized(p: &Program, needle: &str) {
+    let e = vow_backend::optimized_wasm(p, true).expect_err(needle);
+    assert_eq!(e.kind, ErrorKind::Limit, "{}", e.message);
+    assert!(e.message.contains(needle), "expected {:?} in {:?}", needle, e.message);
+}
+
+#[test]
+fn control_flow_nested_too_deep_for_the_optimising_wasm_emitter() {
+    // A jump table with an arm for each constructor, each arm in a `block` of its own.
+    let build = |arms: usize| {
+        let names: Vec<String> = (0..arms).map(|c| format!("C{}", c)).collect();
+        let ctors: Vec<(&str, &[Ty])> = names.iter().map(|n| (n.as_str(), &[Ty::I64][..])).collect();
+        let mut pb = ProgramBuilder::new();
+        let t = pb.data("T", &ctors);
+        let f = pb.func("f", &[Ty::Data(t), Ty::I64], Ty::I64, |fb, p| {
+            fb.match_(p[0].clone(), t, Ty::I64, |fb, c, x| {
+                let seen = print(x[0].clone());
+                fb.seq(seen, mul(p[1].clone(), int(i64::from(c) + 3)))
+            })
+        });
+        let last = arms as u32 - 1;
+        let m = pb.func("main", &[], Ty::I64, |_, _| {
+            let first = call(f, vec![ctor(t, 0, vec![int(7)]), int(1)]);
+            let second = call(f, vec![ctor(t, last / 2, vec![int(8)]), first]);
+            call(f, vec![ctor(t, last, vec![int(9)]), second])
+        });
+        pb.finish(m)
+    };
+    let result = |arms: i64| 3 * ((arms - 1) / 2 + 3) * (arms - 1 + 3);
+    vow_backend::optimized_wasm(&build(900), true).unwrap();
+    expect("a table of 900 arms", build(900), &[7, 8, 9], result(900));
+    not_optimized(&build(1100), "nested too deep");
+    expect("a table of 1100 arms", build(1100), &[7, 8, 9], result(1100));
+}
+
+/// The sum of all, in a tree of little depth.
+fn sum(all: &[Expr]) -> Expr {
+    match all {
+        [one] => one.clone(),
+        _ => add(sum(&all[..all.len() / 2]), sum(&all[all.len() / 2..])),
+    }
+}
+
+#[test]
+fn more_locals_than_the_optimising_wasm_emitter_makes() {
+    // For each of these numbers it keeps an address of 32 bits and a product, too, from one
+    // sum to the next.
+    let build = |values: usize| {
+        let mut pb = ProgramBuilder::new();
+        let t = big(&mut pb, 998);
+        let make = pb.func("make", &[Ty::I64], Ty::Data(t), |_, p| {
+            ctor(t, 0, (0..998).map(|i| add(p[0].clone(), int(8 * i))).collect())
+        });
+        fn with(fb: &mut Fb, t: TypeId, make: FuncId, left: usize, had: Vec<Expr>) -> Expr {
+            if left > 0 {
+                return fb.match_(call(make, vec![int(8 * left as i64)]), t, Ty::I64, |fb, _, more| {
+                    with(fb, t, make, left - 1, had.iter().cloned().chain(more).collect())
+                });
+            }
+            let line = |offset: i64| {
+                let part = |x: &Expr| prim(PrimOp::Xor, vec![load64(add(x.clone(), int(offset))), mul(x.clone(), int(7))]);
+                print(sum(&had.iter().map(part).collect::<Vec<_>>()))
+            };
+            let rest = fb.seq(line(8), sum(&had));
+            let rest = fb.seq(store64(int(800), int(1)), rest);
+            fb.seq(line(0), rest)
+        }
+        let m = pb.func("main", &[], Ty::I64, |fb, _| with(fb, t, make, values, vec![]));
+        pb.finish(m)
+    };
+    vow_backend::optimized_wasm(&build(1), true).unwrap();
+    not_optimized(&build(3), "too many locals");
+    check("many locals", build(3));
+}
+
+#[test]
+fn the_largest_functions_are_optimised() {
+    // About as many operations as `validate` accepts in one function (`lib.rs` has a test of
+    // what happens above the limit of the optimising emitters, which is far from this).
+    let p = main_only(|fb| {
+        fb.let_(Ty::I64, mem_size(), |fb, x| {
+            let stores: Vec<Expr> = (0..14_000).map(|k| store64(prim(PrimOp::And, vec![mul(x.clone(), int(k)), int(0x7ff8)]), add(x.clone(), int(k)))).collect();
+            fn all(fb: &mut Fb, stores: &[Expr]) -> Expr {
+                match stores {
+                    [one] => one.clone(),
+                    _ => {
+                        let (a, b) = stores.split_at(stores.len() / 2);
+                        let (a, b) = (all(fb, a), all(fb, b));
+                        fb.seq(a, b)
+                    }
+                }
+            }
+            let stores = all(fb, &stores);
+            fb.seq(stores, load64(int(0)))
+        })
+    });
+    let optimized = vow_backend::optimized_wasm(&p, true).unwrap();
+    assert!(4 * optimized.len() < 3 * emit_wasm_with(&p, false).unwrap().len());
+    check("a very large function", p);
 }

@@ -258,7 +258,8 @@ pub const FUEL: u64 = 10_000_000;
 /// Both settings of `Options::optimize`, the reference first.
 pub const MODES: [bool; 2] = [false, true];
 
-/// The ways to make an executable, as `(optimize, bounds_checks)`, the reference first.
+/// The ways to make an executable or a module, as `(optimize, bounds_checks)`, the reference
+/// first.
 pub const NATIVE_MODES: [(bool, bool); 3] = [(false, true), (true, true), (true, false)];
 
 thread_local! {
@@ -290,6 +291,10 @@ pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendErr
 
 pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true })
+}
+
+pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks })
 }
 
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
@@ -471,9 +476,10 @@ pub fn scratch_path(stem: &str, ext: &str) -> PathBuf {
 /// instantiates the module with the builtin `vow` functions and the test `env` functions
 /// (mirroring `test_host`), makes the calls (BigInt arguments), stops at an abort, and
 /// prints one line: `OK <imports> <exports> <output as hex or -> <R:value | A:code>...`,
-/// or `ERR <message>`.
+/// or `ERR <message> after <output as hex or ->`.
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
+const { Buffer } = require('buffer');
 class VowAbort { constructor(code) { this.code = code; } }
 const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
@@ -551,7 +557,7 @@ for (const job of jobs) {
     }
     lines.push(['OK', imports, exports, Buffer.concat(out).toString('hex') || '-', ...events].join(' '));
   } catch (e) {
-    lines.push('ERR ' + String(e).replace(/\n/g, ' '));
+    lines.push('ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + (Buffer.concat(out).toString('hex') || '-'));
   }
 }
 process.stdout.write(lines.join('\n') + '\n');
@@ -567,7 +573,7 @@ pub fn unhex(s: &str) -> Vec<u8> {
 /// Writes the Node runner and a job running `module`'s `main`; returns their paths, the
 /// arguments to give `node`.
 pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
-    let runner = scratch_path("runner", "js");
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
@@ -579,10 +585,38 @@ pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
 /// A Wasm run: the module's interface (imports, exports) and the session.
 pub type WasmRun = Result<((String, String), Session), String>;
 
-/// Runs each Wasm module under Node (one process for all of them), making `calls` on
-/// each. Panics if Node is missing: the Wasm tests must not silently skip.
+/// The JavaScript engine that runs the Wasm modules of the tests: Node (V8), or what the
+/// environment variable `VOW_ENGINE` says, `bun` (JavaScriptCore) or `deno`.
+fn default_engine() -> &'static str {
+    static ENGINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| std::env::var("VOW_ENGINE").unwrap_or_else(|_| "node".to_string()))
+}
+
+/// The engines on this machine, for tests that use all of them; the default one always.
+pub fn engines() -> Vec<&'static str> {
+    let there = |e: &str| Command::new(e).arg("--version").output().is_ok_and(|o| o.status.success());
+    let others = ["node", "bun", "deno"].into_iter().filter(|e| *e != default_engine() && there(e));
+    std::iter::once(default_engine()).chain(others).collect()
+}
+
+/// The command that runs a script.
+fn script(engine: &str) -> Command {
+    let mut c = Command::new(engine);
+    if engine == "deno" {
+        c.args(["run", "--allow-read", "--allow-env"]);
+    }
+    c
+}
+
+/// Runs each Wasm module under the default engine (one process for all of them), making
+/// `calls` on each. Panics if it is missing: the Wasm tests must not silently skip.
 pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
-    let runner = scratch_path("runner", "js");
+    run_wasm_sessions_in(default_engine(), jobs)
+}
+
+/// `run_wasm_sessions` under another engine.
+pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let mut spec = String::from("[");
     let mut paths = Vec::new();
@@ -603,16 +637,16 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
     spec.push(']');
     let spec_path = scratch_path("jobs", "json");
     std::fs::write(&spec_path, spec).expect("write jobs");
-    let child = Command::new("node")
+    let child = script(engine)
         .arg(&runner)
         .arg(&spec_path)
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .expect("`node` must be installed to run the WebAssembly tests (it was not found)");
+        .unwrap_or_else(|e| panic!("`{}` must be installed to run the WebAssembly tests: {}", engine, e));
     // Generous: a module that never ends is a miscompilation and must fail the test.
-    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).expect("node did not finish: a module does not terminate");
-    assert!(status.success(), "node failed: {:?}", status);
-    let stdout = String::from_utf8(stdout).expect("node output is UTF-8");
+    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
+    assert!(status.success(), "{} failed: {:?}", engine, status);
+    let stdout = String::from_utf8(stdout).expect("the runner's output is UTF-8");
     let results: Vec<WasmRun> = stdout
         .lines()
         .map(|line| {
@@ -634,13 +668,20 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
             Ok(((words[1].to_string(), words[2].to_string()), Session { output: unhex(words[3]), exits }))
         })
         .collect();
-    assert_eq!(results.len(), jobs.len(), "node printed one line per module");
+    assert_eq!(results.len(), jobs.len(), "{} printed one line per module", engine);
     let _ = std::fs::remove_file(&runner);
     let _ = std::fs::remove_file(&spec_path);
     for p in paths {
         let _ = std::fs::remove_file(p);
     }
     results
+}
+
+/// Whether this is what an engine says of an access outside the memory, or of the
+/// `unreachable` behind a test that found one; engines differ in how they put it.
+pub fn outside_the_memory(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.contains("out of bounds") || e.contains("unreachable")
 }
 
 /// Runs each module's `main` under Node.
@@ -770,13 +811,13 @@ fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, 
 /// Runs a module's `main` under Node for at most `timeout`: its output, or `None` if it
 /// was still running.
 pub fn run_wasm_timeout(module: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
-    let runner = scratch_path("runner", "js");
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
     let spec = scratch_path("jobs", "json");
     std::fs::write(&spec, format!("[{{\"path\":{:?},\"calls\":[[\"main\"]]}}]", wasm.display().to_string())).expect("write jobs");
-    let child = Command::new("node").arg(&runner).arg(&spec).stdout(std::process::Stdio::piped()).spawn().expect("node");
+    let child = script(default_engine()).arg(&runner).arg(&spec).stdout(std::process::Stdio::piped()).spawn().expect("the engine");
     let result = wait_with_timeout(child, timeout);
     for p in [runner, wasm, spec] {
         let _ = std::fs::remove_file(p);
@@ -811,19 +852,19 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 }
 
 /// Runs every program on all three implementations and asserts that they agree: the
-/// interpreter on the original program, Wasm in both `MODES`, and native executables in
-/// all `NATIVE_MODES`. Returns the interpreter's outcomes.
+/// interpreter on the original program, Wasm modules and native executables in all
+/// `NATIVE_MODES`. Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
         let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
         Outcome { output: run.output, exit: run.exits[0] }
     });
-    // Modules in the order of `MODES`, executables in that of `NATIVE_MODES`.
+    // Modules and executables, both in the order of `NATIVE_MODES`.
     type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);
     let emitted: Vec<Emitted> = parallel(programs, |(name, p)| {
-        let wasm = |opt| {
-            let wasm = emit_wasm_with(p, opt).unwrap_or_else(|e| panic!("{} (optimize {}): emit_wasm: {}", name, opt, e));
-            assert_eq!(wasm, emit_wasm_with(p, opt).unwrap(), "{}: Wasm output is deterministic", name);
+        let wasm = |mode| {
+            let wasm = emit_wasm_in(p, mode).unwrap_or_else(|e| panic!("{} (optimize, checks {:?}): emit_wasm: {}", name, mode, e));
+            assert_eq!(wasm, emit_wasm_in(p, mode).unwrap(), "{}: Wasm output is deterministic", name);
             wasm
         };
         let native = |mode| {
@@ -831,7 +872,7 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             assert_eq!(elf, emit_native(p, mode).unwrap(), "{}: ELF output is deterministic", name);
             elf
         };
-        (MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
+        (NATIVE_MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> =
         emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
@@ -839,8 +880,8 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
     let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
     for ((name, p), want) in programs.iter().zip(&expected) {
-        for opt in MODES {
-            let name = format!("{} (optimize {})", name, opt);
+        for mode in NATIVE_MODES {
+            let name = format!("{} (optimize, checks {:?})", name, mode);
             let wasm = wasm_runs.next().expect("one Wasm run per module");
             let (interface, session) = wasm.unwrap_or_else(|e| panic!("{}: Wasm failed: {}", name, e));
             assert_eq!(interface, expected_interface(p), "{}: Wasm module interface", name);

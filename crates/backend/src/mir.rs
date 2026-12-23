@@ -1,4 +1,5 @@
-//! The optimising x86-64 backend's middle representation: a control-flow graph in SSA form.
+//! The middle representation of the optimising backends, x86-64 (`x86opt.rs`) and Wasm
+//! (`wasmopt.rs`): a control-flow graph in SSA form.
 //!
 //! A function is a list of basic blocks over virtual registers (`V`), one 64-bit vreg per
 //! slot of a value (see `layout`). Every vreg has one definition: a function parameter, a
@@ -34,8 +35,9 @@ use vow_ir::{Expr, Func, FuncId, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 pub(crate) type V = u32;
 pub(crate) type B = u32;
 
-/// The most instructions a function may have here; larger ones go to the plain backend.
-pub(crate) const MAX_INSTS: usize = 1_000_000;
+/// The most instructions a function may have here; larger ones go to the plain backend. No
+/// program that `validate` accepts has one today, so the tests of this crate use less.
+pub(crate) const MAX_INSTS: usize = if cfg!(test) { 20_000 } else { 1_000_000 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Op {
@@ -354,6 +356,8 @@ pub(crate) enum RtFn {
     Grow,
     PrintBytes,
     Fill,
+    /// An import of the program, by `ImportId` (Wasm only).
+    Host(u32),
     /// One operation of the outside world. The operands are as in the IR: an address is an
     /// offset into the memory, which the emitter turns into what its target needs. What it
     /// may do to the memory is in its row ([`SysOp::row`]).
@@ -1038,7 +1042,7 @@ impl Builder<'_> {
     fn push(&mut self, i: Inst) -> Result<(), BackendError> {
         self.insts += 1;
         if self.insts > MAX_INSTS {
-            return Err(BackendError::limit("function too large for the optimising x86 backend"));
+            return Err(BackendError::limit("function too large for the optimising backend"));
         }
         self.f.blocks[self.cur as usize].insts.push(i);
         Ok(())
@@ -1076,8 +1080,32 @@ impl Builder<'_> {
             Expr::Bool(b) => vec![Op::I(i64::from(*b))],
             Expr::Unit => vec![],
             Expr::F64(bits) => vec![Op::F(*bits)],
-            Expr::CallImport { .. } => {
-                return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
+            Expr::CallImport { import, args } => {
+                let mut a = Vec::with_capacity(args.len());
+                for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {
+                    let mut o = self.one(arg)?;
+                    if *ty == Ty::F64 {
+                        // The host sees one NaN.
+                        let bits = self.canonical_bits(o)?;
+                        let dst = self.f.fresh_of(Class::Float);
+                        self.push(Inst::Conv { op: ConvOp::FromBits, dst, a: bits })?;
+                        o = Op::V(dst);
+                    }
+                    a.push(o);
+                }
+                let ty = self.program.imports[import.0 as usize].ret;
+                let ret = self.fresh(ty).first().copied();
+                self.push(Inst::Rt { f: RtFn::Host(import.0), args: a, ret })?;
+                match ret {
+                    None => vec![],
+                    // The host may answer with any number for true.
+                    Some(v) if ty == Ty::Bool => {
+                        let dst = self.f.fresh();
+                        self.push(Inst::Set { dst, cond: Cond::cmp(Cc::Ne, Op::V(v), Op::I(0)) })?;
+                        vec![Op::V(dst)]
+                    }
+                    Some(v) => vec![Op::V(v)],
+                }
             }
             Expr::Call { func, args } => {
                 let mut a = Vec::new();
@@ -1302,6 +1330,12 @@ impl<T: Copy> Lists<T> {
         self.ends.push(self.items.len() as u32);
     }
 
+    pub(crate) fn of<I: Iterator<Item = T>>(lists: impl Iterator<Item = I>) -> Lists<T> {
+        let mut all = Lists::with_capacity(0, 0);
+        lists.for_each(|l| all.push(l));
+        all
+    }
+
     /// `n` lists: each item goes to the end of the list named with it.
     pub(crate) fn group<I: Iterator<Item = (B, T)>>(n: usize, items: impl Fn() -> I) -> Lists<T> {
         let mut ends = vec![0u32; n + 2];
@@ -1394,7 +1428,7 @@ impl Cfg {
         cfg
     }
 
-    fn of(n: usize, succ: Lists<B>) -> Cfg {
+    pub(crate) fn of(n: usize, succ: Lists<B>) -> Cfg {
         let mut state = vec![0u8; n];
         let mut post = Vec::with_capacity(n);
         let mut stack: Vec<(B, usize)> = vec![(0, 0)];
@@ -1639,7 +1673,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::BinMem { a, addr: m, .. } => is(a, Int) && addr(m) && dst(Int),
         Inst::Update { addr: a, val, .. } => addr(a) && is(val, Int),
         Inst::Check { addr: a, .. } => is(a, Int),
-        Inst::Call { .. } => true,
+        Inst::Call { .. } | Inst::Rt { f: RtFn::Host(_), .. } => true,
         Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),
         Inst::FBin { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
         Inst::FUn { a, .. } => is(a, Float) && dst(Float),

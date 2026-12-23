@@ -51,7 +51,10 @@ const MAX_FUNC_NODES: usize = 50_000;
 const MAX_TOTAL_NODES: usize = 2_000_000;
 const MAX_ROUNDS: usize = 6;
 /// Functions of at most this many nodes are inlined at every call site.
-const INLINE_SMALL: usize = 40;
+pub(crate) const INLINE_SMALL: usize = 40;
+/// The same for Wasm, where the size of the code counts: `mopt.rs` inlines, too, and looks at
+/// what is left of a function once it is optimised, and at where it is called.
+pub(crate) const INLINE_SMALL_WASM: usize = 10;
 /// A function called from one place is inlined if it has at most this many nodes.
 const INLINE_ONCE: usize = 5_000;
 /// Inlining stops growing a caller past these.
@@ -64,7 +67,7 @@ const GROWTH_SLACK: usize = 2_000;
 
 /// The optimised program, or `None` if it is too large to optimise. The result still has
 /// to be validated by the caller.
-pub(crate) fn optimize(program: &Program, layout: &Layout) -> Option<Program> {
+pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Option<Program> {
     let mut total = 0usize;
     for f in &program.funcs {
         let n = size(&f.body);
@@ -93,7 +96,7 @@ pub(crate) fn optimize(program: &Program, layout: &Layout) -> Option<Program> {
         }
         // Simplifying only removes code: the facts stay true (and conservative) for
         // inlining.
-        dirty = inline(&mut p, &info, layout, &mut budget);
+        dirty = inline(&mut p, &info, layout, small, &mut budget);
         changed |= dirty.contains(&true);
         if let Some(kept) = remove_unreachable(&mut p) {
             dirty = dirty.into_iter().zip(kept).filter(|(_, k)| *k).map(|(d, _)| d).collect();
@@ -724,9 +727,10 @@ fn dead(e: &mut Expr, uses: &mut [u32], pure: &[bool], changed: &mut bool) -> bo
 // ---------------------------------------------------------------------------------------
 // Inlining
 
-/// Inlines calls (see the module documentation); `budget` is the growth in nodes still
+/// Inlines calls (see the module documentation), those of functions of at most `small` nodes
+/// wherever they are; `budget` is the growth in nodes still
 /// allowed for the whole program, and is reduced by what this round adds.
-pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, budget: &mut usize) -> Vec<bool> {
+pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, small: usize, budget: &mut usize) -> Vec<bool> {
     let mut root = vec![false; p.funcs.len()];
     root[p.main.0 as usize] = true;
     for e in &p.exports {
@@ -738,7 +742,7 @@ pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, budget: &mut
         .iter()
         .enumerate()
         .map(|(f, func)| {
-            let candidate = !info.recursive[f] && (info.size[f] <= INLINE_SMALL || (info.calls[f] == 1 && !root[f]));
+            let candidate = !info.recursive[f] && (info.size[f] <= small || (info.calls[f] == 1 && !root[f]));
             candidate.then(|| func.clone())
         })
         .collect();
@@ -747,7 +751,7 @@ pub(crate) fn inline(p: &mut Program, info: &Info, layout: &Layout, budget: &mut
         let Func { locals, body, .. } = &mut p.funcs[g];
         let slots = locals.iter().map(|t| u64::from(layout.slots(*t))).sum();
         let mut cx =
-            Inliner { g, snapshot: &snapshot, info, root: &root, layout, locals, nodes: info.size[g], slots, budget: *budget, changed: false };
+            Inliner { g, snapshot: &snapshot, info, root: &root, layout, locals, nodes: info.size[g], slots, small, budget: *budget, changed: false };
         cx.walk(body, 0);
         *budget = cx.budget;
         changed[g] = cx.changed;
@@ -764,6 +768,7 @@ struct Inliner<'a> {
     locals: &'a mut Vec<vow_ir::Ty>,
     nodes: usize,
     slots: u64,
+    small: usize,
     budget: usize,
     changed: bool,
 }
@@ -784,7 +789,7 @@ impl Inliner<'_> {
         let Some(callee) = &self.snapshot[f] else { return };
         let callee_slots: u64 = callee.locals.iter().map(|t| u64::from(self.layout.slots(*t))).sum();
         let once = info.calls[f] == 1 && !self.root[f];
-        let wanted = (once && info.size[f] <= INLINE_ONCE) || (info.size[f] <= INLINE_SMALL && info.size[f] <= self.budget);
+        let wanted = (once && info.size[f] <= INLINE_ONCE) || (info.size[f] <= self.small && info.size[f] <= self.budget);
         if f == self.g
             || info.recursive[f]
             || !wanted
@@ -958,7 +963,7 @@ mod tests {
     /// Optimises `p`, checks the result is valid, and returns it.
     fn optimized(p: &Program) -> Program {
         crate::check::validate(p).expect("the test program is valid");
-        let out = optimize(p, &layout(p)).expect("optimised");
+        let out = optimize(p, &layout(p), INLINE_SMALL).expect("optimised");
         if let Err(e) = crate::check::validate(&out) {
             panic!("optimised program is invalid: {}\n{:#?}", e, out);
         }
