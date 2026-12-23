@@ -256,7 +256,7 @@ of `Bool`s. Over these it decides:
 | Sums and products | every rearrangement, modulo 2^64: `g * (a + b) == g * a + g * b` |
 | Bounds of a product | from proved bounds of its factors. It never assumes that a product does not wrap |
 | `i64.div`, `i64.rem` | by a literal, and by a divisor that is shown to be positive |
-| `if` between numbers | `min`, `max`, `abs`, saturation: both cases |
+| `if` between numbers | `min`, `max`, `abs`, saturation, tables of values: the cases that matter, also of several `if`s at once |
 | `and`, `or`, `xor` | masks, bounds, and `or` of numbers without common bits as a sum |
 | Shifts by a literal | as multiplication and division by a power of two |
 | Anything else | is an unknown, the same one where the same is written after computing. Which proof a call is given does not matter: `Array.get(i64, n, a, i)` and `Array.get(i64, n, a, i, lo, hi)` are one unknown |
@@ -271,6 +271,9 @@ fn slot(hash: i64, size: i64, ghost some: Eq(Bool, 0 < size, true)) -> Eq(Bool, 
 
 fn nibbles(b: i64, ghost byte: Eq(Bool, 0 <= b && b < 256, true)) -> Eq(i64, i64.or(i64.shl(i64.shr_u(b, 4), 4), i64.and(b, 15)), b) { auto }
 ```
+
+Facts that do not matter may be in scope, in any order: what is split into cases is what the
+search for a counterexample asks for, not what is there. They only cost steps.
 
 It does not: use induction, open a recursive function, know anything about division by a
 number that may be negative, or find a case split for products of three unknowns. Its work is counted in

@@ -416,8 +416,15 @@ the normal forms decide, as in version 1.
 *Why it is right.* The two forms of a fact are equal by definition, and the solver treats what it
 cannot read as an unknown. The same text is the same value, so one unknown never stands for two
 values. Two unknowns may be equal without the solver knowing; that can only make a proof fail, and
-then the normal forms are tried. The second checker has its own short form: it replaces the
-variables that `let` defined where they are operands, and unfolds nothing.
+then the normal forms are tried.
+
+The second checker tries three forms, one after the other: the terms as they stand, where only the
+variables that `let` defined are replaced, and only where they are operands; the computed form,
+in which a call that stops at a `match` stays a call; and the normal form. The middle one is what
+the kernel reads first, and it is needed: written out, one call that nothing decides becomes a
+tree of `if`s, and a goal that is a comparison of two unknowns in the kernel would be one with
+thousands of cases here. The obligations of `decreases` are proved in the same way. The forms are
+never mixed in one attempt.
 
 **Types that are not proved again.** A type can contain a proof that was found by `auto` in another
 place. With

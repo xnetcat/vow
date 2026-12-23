@@ -5,7 +5,7 @@ use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
-use crate::facts::Atoms;
+use crate::facts::{Atoms, Written};
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -698,63 +698,49 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// The facts among the types of every variable in scope, in normal form.
-    fn hypotheses(&self, ctx: &mut Ctx, atoms: &mut Atoms) -> R<Vec<vow_arith::Fact>> {
-        let d = ctx.len();
-        let mut out = Vec::new();
-        for l in 0..d {
-            let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
-            if !matches!(&*self.m.whnf(ctx, &ty)?, Term::Eq { .. }) {
-                continue;
-            }
-            let n = self.m.nf(ctx, &ty)?;
-            if let Some(f) = atoms.fact(&self.m, &n)? {
-                out.push(f);
-            }
-        }
-        Ok(out)
-    }
-
-    /// The first attempt at an `auto`, with facts that are not in normal form (`facts.rs`).
-    fn proved_lightly(&self, ctx: &Ctx, goal: &TermRef) -> R<bool> {
+    /// Whether the facts among the types of the variables in scope prove `goal`, all written in
+    /// this form. `None` when the goal is not a fact.
+    fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written) -> R<Option<bool>> {
         let mut atoms = Atoms::default();
-        let Some(goal) = atoms.light_fact(&self.m, ctx, goal)? else { return Ok(false) };
+        let Some(goal) = atoms.fact_in(&self.m, ctx, goal, form)? else { return Ok(None) };
         let d = ctx.len();
         let mut hyps = Vec::new();
-        for (l, e) in ctx.e.iter().enumerate() {
-            let ty = self.m.shift(&e.ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
-            hyps.extend(atoms.light_fact(&self.m, ctx, &ty)?);
+        for l in 0..d {
+            let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
+            hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
         }
-        Ok(prove(&hyps, &goal))
+        Ok(Some(prove(&hyps, &goal)))
     }
 
-    fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
-        if self.proved_lightly(ctx, goal)? {
-            return Ok(());
+    /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
+    /// sides are equal by definition (9.9; the kernel elaborates such an `auto` to `refl`).
+    /// `None` when it is not a fact.
+    fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
+        for form in [Written::Light, Written::Short] {
+            if self.proved_in(ctx, goal, form)? == Some(true) {
+                return Ok(Some(true));
+            }
         }
-        // A goal `Eq(Bool, x, y)` or `Eq(i64, x, y)` with `x` and `y` definitionally equal
-        // is accepted without the solver (9.9; the kernel elaborates it to `refl`).
         if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
             let t = self.m.whnf(ctx, ty)?;
             let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
             if arith && self.m.conv(ctx, lhs, rhs)? {
-                return Ok(());
+                return Ok(Some(true));
             }
         }
-        let mut atoms = Atoms::default();
-        let g = self.m.nf(ctx, goal)?;
-        let Some(gf) = atoms.fact(&self.m, &g)? else {
-            return err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact");
-        };
-        let hyps = self.hypotheses(ctx, &mut atoms)?;
-        if prove(&hyps, &gf) {
-            Ok(())
-        } else {
-            err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`")
+        self.proved_in(ctx, goal, Written::Normal)
+    }
+
+    fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
+        match self.proved(ctx, goal)? {
+            Some(true) => Ok(()),
+            Some(false) => err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
+            None => err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact"),
         }
     }
 
-    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (9.9).
+    /// At a recursive call of a `decreases` function: `m' < m` and `0 <= m'` (9.9), each a goal
+    /// like those of `auto`.
     fn obligations(&mut self, ctx: &mut Ctx, args: &[TermRef], span: Span) -> R<()> {
         let Some(rec) = &self.rec else { return Ok(()) };
         let (arity, measure) = (rec.arity, rec.measure.clone());
@@ -763,30 +749,18 @@ impl<'g> Checker<'g> {
         };
         let now = self.m.shift(&measure, lift)?;
         let next = self.m.rebind(&measure, &args[..arity], 0)?;
-        // First as `auto` does: with calls and names of computed values left as they are.
-        let less = |op: &str, a: &TermRef, b: &TermRef| {
+        let is = |op: &str, a: &TermRef, b: &TermRef| {
             let lhs = apps(global(op), &[a.clone(), b.clone()]);
             mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
         };
         let zero = mk(Term::Int { value: 0, span: Span::NONE });
-        if self.proved_lightly(ctx, &less(I64_LT, &next, &now))? && self.proved_lightly(ctx, &less(I64_LE, &zero, &next))? {
-            return Ok(());
+        for goal in [is(I64_LT, &next, &now), is(I64_LE, &zero, &next)] {
+            if self.proved(ctx, &goal)? != Some(true) {
+                let name = &rec.name;
+                return err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
+            }
         }
-        let now = self.m.nf(ctx, &now)?;
-        let next = self.m.nf(ctx, &next)?;
-        let mut atoms = Atoms::default();
-        let (Some(a), Some(b)) = (atoms.expr(&self.m, &next)?, atoms.expr(&self.m, &now)?) else {
-            return err(E_INTERNAL, span, "a measure that depends on a proof out of scope");
-        };
-        let hyps = self.hypotheses(ctx, &mut atoms)?;
-        use vow_arith::{Expr, Fact, Rel};
-        let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
-        let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
-        if prove(&hyps, &lt) && prove(&hyps, &nonneg) {
-            Ok(())
-        } else {
-            err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{}` decreases here", rec.name))
-        }
+        Ok(())
     }
 }
 

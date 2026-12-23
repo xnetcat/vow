@@ -35,8 +35,9 @@
 //!   obligations `m' < m` and `0 <= m'` the solver proves from the facts in scope); such
 //!   functions never unfold, and `f.unfold : (ghost params) -> Eq(R, f(params), body)` is
 //!   declared beside them after checking that it is a type.
-//! - `auto`: the goal and hypotheses are fully normalised and translated by this crate's
-//!   own code into solver facts (LANGUAGE.md 9.9), then `vow_arith::prove` decides.
+//! - `auto`: the goal and hypotheses are translated by this crate's own code into solver
+//!   facts (LANGUAGE.md 9.9), and `vow_arith::prove` decides: first in shorter forms that are
+//!   equal to the normal forms by definition, then in normal form (`facts.rs`).
 //! - Multiplicities (9.4): every non-ghost binder (parameter, Pi, lambda, let, field,
 //!   loop variable, arm binder) is `linear` when its type has sort `Own`, and only then or
 //!   when that sort is `Type(0)`; `ref` only on parameters of functions, function types and
