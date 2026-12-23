@@ -119,6 +119,7 @@ fn rand_term(r: &mut Rng, depth: u32) -> TermRef {
                     eq_name: if r.chance(2) { Some("h".into()) } else { None },
                     motive: if r.chance(2) { Some(Motive { name: "z".into(), body: rand_term(r, d) }) } else { None },
                     arms,
+                    borrow: false,
                     span: sp(),
                 }
             }
@@ -151,7 +152,7 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
             (Term::Var { idx, .. }, 1) => Rc::new(Term::Var { idx: idx.saturating_sub(1), span: sp() }),
             (Term::Pi { mult, name, dom, cod, span }, _) => Rc::new(Term::Pi { mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost }, name: name.clone(), dom: dom.clone(), cod: cod.clone(), span: *span }),
             (Term::Lam { mult, name, dom, body, span }, _) => Rc::new(Term::Lam { mult: if *mult == Mult::Ghost { Mult::Many } else { Mult::Ghost }, name: name.clone(), dom: dom.clone(), body: body.clone(), span: *span }),
-            (Term::Match { scrut, scrut_ty, eq_name, motive, arms, span }, k) => {
+            (Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span }, k) => {
                 let mut arms = arms.clone();
                 if k == 0 && arms.len() > 1 { arms.swap(0, 1); }
                 if k == 1 { arms.pop(); }
@@ -161,6 +162,7 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
                     eq_name: if k == 3 { if eq_name.is_some() { None } else { Some("h".into()) } } else { eq_name.clone() },
                     motive: if k == 4 { None } else if k == 5 { Some(Motive { name: "z".into(), body: rand_term(r, 1) }) } else { motive.clone() },
                     arms,
+                    borrow: *borrow,
                     span: *span,
                 })
             }
@@ -183,12 +185,12 @@ fn mutate(r: &mut Rng, t: &TermRef, target: &mut isize) -> TermRef {
             let a = go(ty); let b = go(lhs); let c = go(rhs); let d = go(motive); let e = go(proof); let f = go(base);
             Term::EqElim { ty: a, lhs: b, rhs: c, motive: d, proof: e, base: f, span: *span }
         }
-        Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
             let scrut = go(scrut);
             let scrut_ty = scrut_ty.as_ref().map(&mut go);
             let motive = motive.as_ref().map(|m| Motive { name: m.name.clone(), body: go(&m.body) });
             let arms = arms.iter().map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: go(&a.body), span: a.span }).collect();
-            Term::Match { scrut, scrut_ty, eq_name: eq_name.clone(), motive, arms, span: *span }
+            Term::Match { scrut, scrut_ty, eq_name: eq_name.clone(), motive, arms, borrow: *borrow, span: *span }
         }
         other => other.clone(),
     })
@@ -287,12 +289,13 @@ fn rename(t: &TermRef, from: &str, to: &str) -> TermRef {
             Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: g(ty), lhs: g(lhs), rhs: g(rhs), span: *span },
             Term::Refl { ty, val, span } => Term::Refl { ty: g(ty), val: g(val), span: *span },
             Term::EqElim { ty, lhs, rhs, motive, proof, base, span } => Term::EqElim { ty: g(ty), lhs: g(lhs), rhs: g(rhs), motive: g(motive), proof: g(proof), base: g(base), span: *span },
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => Term::Match {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => Term::Match {
                 scrut: g(scrut),
                 scrut_ty: scrut_ty.as_ref().map(g),
                 eq_name: eq_name.clone(),
                 motive: motive.as_ref().map(|m| Motive { name: m.name.clone(), body: g(&m.body) }),
                 arms: arms.iter().map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.clone(), mults: a.mults.clone(), body: g(&a.body), span: a.span }).collect(),
+                borrow: *borrow,
                 span: *span,
             },
             other => other.clone(),

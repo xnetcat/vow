@@ -353,6 +353,7 @@ fn never_panics_on_garbage() {
             eq_name: Some("h".into()),
             motive: None,
             arms: vec![],
+            borrow: false,
             span: sp,
         },
     ];

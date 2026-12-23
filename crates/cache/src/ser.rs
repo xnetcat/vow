@@ -275,7 +275,7 @@ impl<'b> W<'b> {
                 }
                 self.span(*span);
             }
-            Term::Match { scrut, scrut_ty, eq_name, motive, arms, span } => {
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
                 self.u8(11);
                 self.term(scrut);
                 self.opt_term(scrut_ty);
@@ -302,6 +302,7 @@ impl<'b> W<'b> {
                     self.term(&a.body);
                     self.span(a.span);
                 }
+                self.u8(u8::from(*borrow));
                 self.span(*span);
             }
             Term::Hole { span } => {
@@ -352,6 +353,12 @@ impl<'b> W<'b> {
             Term::Float { bits, span } => {
                 self.u8(19);
                 self.out.extend_from_slice(&bits.to_le_bytes());
+                self.span(*span);
+            }
+            Term::Field { scrut, field, span } => {
+                self.u8(20);
+                self.term(scrut);
+                self.str(field);
                 self.span(*span);
             }
         }
@@ -689,7 +696,8 @@ impl<'a> Reader<'a> {
                     let span = self.span()?;
                     arms.push(Arm { ctor, binders, mults, body, span });
                 }
-                Term::Match { scrut, scrut_ty, eq_name, motive, arms, span: self.span()? }
+                let borrow = self.flag()?;
+                Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span: self.span()? }
             }
             12 => Term::Hole { span: self.span()? },
             13 => Term::Own { span: self.span()? },
@@ -729,6 +737,11 @@ impl<'a> Reader<'a> {
                 let bits = self.i64()? as u64;
                 Term::Float { bits, span: self.span()? }
             }
+            20 => {
+                let scrut = self.term()?;
+                let field = self.name()?;
+                Term::Field { scrut, field, span: self.span()? }
+            }
             _ => return Err(Bad::Malformed),
         })
     }
@@ -764,6 +777,7 @@ fn children(t: &Term) -> Vec<&Term> {
         }
         Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
         Term::Break { value, .. } => vec![&**value],
+        Term::Field { scrut, .. } => vec![&**scrut],
         Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![&**dom, &**b],
         Term::App { fun, arg, .. } => vec![&**fun, &**arg],
         Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).map(|x| &**x).collect(),

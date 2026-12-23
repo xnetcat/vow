@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
-    I64_MUL, I64_SUB,
+    I64_MUL, I64_SUB, PROC,
 };
 use vow_core::{canonical_f64, Mult, Name, Term};
 
@@ -156,6 +156,31 @@ fn float_literal(bits: u64) -> String {
     }
 }
 
+/// The name of the motive of a match the kernel builds for a field access. No source name
+/// is a dot.
+pub(crate) const FIELD_MOTIVE: &str = ".";
+
+/// For a match the kernel built for the field access `x.f`: `x` and `f`.
+fn field_access(t: &Term) -> Option<(&Term, &Name)> {
+    let Term::Match { scrut, eq_name: None, motive: Some(m), arms, .. } = t else { return None };
+    let (true, [arm]) = (&*m.name == FIELD_MOTIVE, arms.as_slice()) else { return None };
+    let Term::Var { idx, .. } = &*arm.body else { return None };
+    let i = arm.binders.len().checked_sub(*idx as usize + 1)?;
+    Some((scrut, &arm.binders[i]))
+}
+
+/// The result `B` of `t`, when `t` is `proc(B)` or a function type that ends in it.
+fn proc_type(t: &Term) -> Option<&Term> {
+    let mut t = t;
+    while let Term::Pi { cod, .. } = t {
+        t = cod;
+    }
+    match t {
+        Term::App { fun, arg, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == PROC) => Some(arg),
+        _ => None,
+    }
+}
+
 /// The keyword printed before a binder of multiplicity `m`.
 pub(crate) fn mult_prefix(m: Mult) -> &'static str {
     match m {
@@ -178,6 +203,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
                 _ => POST,
             }
         }
+        Term::Match { .. } if field_access(t).is_some() => POST,
         Term::Match { .. } => UN,
         _ => POST,
     };
@@ -221,6 +247,18 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str("break");
             list(&[value], s, o);
         }
+        Term::Field { scrut, field, .. } => {
+            pp(scrut, s, POST, o);
+            o.push('.');
+            o.push_str(field);
+        }
+        Term::Match { .. } if field_access(t).is_some() => {
+            if let Some((scrut, field)) = field_access(t) {
+                pp(scrut, s, POST, o);
+                o.push('.');
+                o.push_str(field);
+            }
+        }
         Term::Loop { vars, ret, body, .. } => {
             o.push_str("loop (");
             let base = s.len();
@@ -249,6 +287,28 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             o.push_str(" { ");
             pp(body, s, TOP, o);
             o.push_str(" }");
+            s.truncate(base);
+        }
+        Term::Pi { .. } if proc_type(t).is_some() => {
+            let base = s.len();
+            o.push_str("proc(");
+            let mut cur = t;
+            while let Term::Pi { mult, name, dom, cod, .. } = cur {
+                if s.len() > base {
+                    o.push_str(", ");
+                }
+                let x = fresh(if &**name == "_" { "x" } else { name }, s);
+                o.push_str(mult_prefix(*mult));
+                o.push_str(&x);
+                o.push_str(": ");
+                pp(dom, s, TOP, o);
+                s.push(x);
+                cur = cod;
+            }
+            o.push_str(") -> ");
+            if let Some(ret) = proc_type(cur) {
+                pp(ret, s, TOP, o);
+            }
             s.truncate(base);
         }
         Term::Pi { mult, name, dom, cod, .. } => {

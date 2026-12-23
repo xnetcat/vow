@@ -1,0 +1,5 @@
+// expect: E3003
+// A function is not a value that a function can give back.
+fn get(x: i64) -> (y: i64) -> i64 { fn(y: i64) => x + y }
+proc apply(f: (y: i64) -> i64, x: i64) -> i64 { f(x) }
+proc main() -> i64 { apply(get(1), 1) }

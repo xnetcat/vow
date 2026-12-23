@@ -1,0 +1,6 @@
+// expect: E3003
+// A lambda cannot be stored.
+type Hook { hook(run: (x: i64) -> i64) }
+proc main() -> i64 {
+  match Hook.hook(fn(x: i64) => x + 1) { hook(run) => run(1) }
+}

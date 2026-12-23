@@ -1,0 +1,81 @@
+// Sorts records by two keys, and uses a proof that the result is in order.
+//
+// - `sort.both(T, first, second, a, b)` compares by `first`, and by `second` where `first`
+//   does not decide. Here: by age, the oldest first, and then by name.
+// - `order` proves that this is a total preorder. With it, what `sort.sorted` returns says
+//   that no element stands before one that it may not stand before. The proof is ghost: the
+//   program that runs only sorts.
+// - `oldest` returns the first person with a proof that nobody in the vector is older.
+// - The sort exchanges elements in the vector. A `Person` owns a `Str`; none is copied.
+
+import "std/sort.vow";
+
+type Person : Own { person(name: Str, age: i64) }
+
+fn older(ref a: Person, ref b: Person) -> Bool { b.age <= a.age }
+
+fn named(ref a: Person, ref b: Person) -> Bool { sort.str_le(a.name, b.name) }
+
+fn older_order() -> sort.Preorder(Person, older) {
+  sort.Preorder.preorder(Person, older,
+    fn(a: Person, b: Person, ghost no: Eq(Bool, older(a, b), false)) => auto,
+    fn(a: Person, b: Person, c: Person, ghost ab: Eq(Bool, older(a, b), true), ghost bc: Eq(Bool, older(b, c), true)) => auto)
+}
+
+fn named_order() -> sort.Preorder(Person, named) {
+  sort.Preorder.preorder(Person, named,
+    fn(a: Person, b: Person, ghost no: Eq(Bool, named(a, b), false)) => sort.str_order().total(a.name, b.name, no),
+    fn(a: Person, b: Person, c: Person, ghost ab: Eq(Bool, named(a, b), true), ghost bc: Eq(Bool, named(b, c), true)) =>
+      sort.str_order().trans(a.name, b.name, c.name, ab, bc))
+}
+
+fn by_age_and_name(ref a: Person, ref b: Person) -> Bool { sort.both(Person, older, named, a, b) }
+
+fn order() -> sort.Preorder(Person, by_age_and_name) { sort.both_order(Person, older, named, older_order(), named_order()) }
+
+// Sorted people, and the proof that everyone is at most as old as the first.
+type People : Own {
+  people(
+    all: vec.Vec(Person),
+    ghost first: (i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(Person, all), true)) ->
+      Eq(Bool, vec.at(Person, all, i, lo, hi).age <= vec.at(Person, all, 0, auto, auto).age, true),
+  )
+}
+
+fn sorted(v: vec.Vec(Person)) -> People {
+  match sort.sorted(Person, v, by_age_and_name) {
+    sorted(all, len, swaps, same, ordered) => People.people(all,
+      fn(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(Person, all), true)) => {
+        ghost let a: Person = vec.at(Person, all, 0, auto, auto);
+        ghost let b: Person = vec.at(Person, all, i, lo, hi);
+        ghost let h: Eq(Bool, by_age_and_name(a, b), true) = ordered(order(), 0, i, auto, auto, lo, hi, lo);
+        sort.by(b.age <= a.age, sort.lex_first(older(a, b), older(b, a), named(a, b), h))
+      }),
+  }
+}
+
+fn add(v: vec.Vec(Person), name: Str, age: i64) -> vec.Vec(Person) { vec.push(Person, v, Person.person(name, age)) }
+
+proc main() -> i64 {
+  let v = add(add(add(vec.new(Person), "Grace", 37), "Ada", 36), "Edsger", 72);
+  let v = add(add(add(v, "Barbara", 36), "Alan", 41), "Ada", 72);
+  let p = sorted(v);
+  match p {
+    people(all, first) => {
+      vec.each(Person, all, proc(i: i64, ref p: Person) => {
+        let s = std.push_newline(std.push_i64(Str.push(Str.clone(p.name), 32, auto, auto), p.age));
+        io.print_str(s);
+        Str.drop(s)
+      });
+      // How much younger the last one is than the first. It is not negative, by `first`.
+      let n = vec.len(Person, all);
+      let gap = if 0 < n with some {
+        ghost let h = first(n - 1, auto, auto);
+        let d = vec.at(Person, all, 0, auto, some).age - vec.at(Person, all, n - 1, auto, auto).age;
+        d
+      } else { 0 };
+      vec.free_all(Person, all, fn(p: Person) => match p { person(name, age) => Str.drop(name) });
+      gap
+    },
+  }
+}

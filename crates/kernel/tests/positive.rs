@@ -456,7 +456,7 @@ fn scramble(t: &TermRef) -> TermRef {
             base: s(base),
             span: sp,
         },
-        Term::Match { scrut, scrut_ty, eq_name, motive, arms, .. } => Term::Match {
+        Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, .. } => Term::Match {
             scrut: s(scrut),
             scrut_ty: scrut_ty.as_ref().map(s),
             eq_name: eq_name.as_ref().map(|_| nm()),
@@ -465,8 +465,10 @@ fn scramble(t: &TermRef) -> TermRef {
                 .iter()
                 .map(|a| Arm { ctor: a.ctor.clone(), binders: a.binders.iter().map(|_| nm()).collect(), mults: a.mults.clone(), body: s(&a.body), span: sp })
                 .collect(),
+            borrow: *borrow,
             span: sp,
         },
+        Term::Field { scrut, field, .. } => Term::Field { scrut: s(scrut), field: field.clone(), span: sp },
         Term::Hole { .. } => Term::Hole { span: sp },
         Term::Own { .. } => Term::Own { span: sp },
         Term::Auto { .. } => Term::Auto { span: sp },

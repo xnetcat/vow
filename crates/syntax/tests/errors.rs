@@ -178,7 +178,7 @@ fn depth_and_level_errors() {
 #[test]
 fn resolution_errors() {
     only("E1001", "fn t() -> i64 { nope }");
-    only("E1001", "fn t(x: i64) -> i64 { x.y }");
+    only("E1001", "fn t(x: i64) -> i64 { y.x }");
     only("E1001", "fn t() -> i64 { later() } fn later() -> i64 { 1 }");
     only("E1001", "type T { mk(x: T.mk) }");
     only("E1001", "axiom a: a;");
@@ -420,11 +420,9 @@ fn string_errors() {
 
 #[test]
 fn version_1_syntax_errors() {
-    let m = only("E0105", "fn t() -> i64 { let f = fn(ref x: i64) => x; 0 }");
-    assert!(m.contains("a lambda parameter"), "{m}");
-    only("E0105", "type T { mk(ref x: i64) }");
+    let m = only("E0105", "type T { mk(ref x: i64) }");
+    assert!(m.contains("a constructor field"), "{m}");
     only("E0105", "type T(ref A: Type) { mk }");
-    only("E0105", "fn t(f: (ref x: i64) -> i64) -> i64 { 0 }");
     only(
         "E0105",
         "proc t() -> i64 { loop (ref i: i64 = 0) -> i64 { break(i) } }",
@@ -549,6 +547,7 @@ fn every_code_is_exercised() {
     version_1_syntax_errors();
     version_1_resolution_errors();
     not_visible_error();
+    only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();
     assert_eq!(seen, all);

@@ -39,9 +39,11 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod funcs;
 mod rt;
 mod sys;
 mod term;
+mod vec;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
 pub mod runtime {
@@ -62,8 +64,9 @@ use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Nam
 use vow_ir::{
     CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, Program, Ty, TypeDef, TypeId,
 };
-use vow_kernel::{pretty, Env};
+use vow_kernel::{pretty, Binding, Env};
 
+use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
 
@@ -84,27 +87,26 @@ pub mod codes {
     pub const E_TOO_MANY_INSTANCES: &str = "E3013";
     pub const E_EXTERN_SIG: &str = "E3014";
     pub const E_EXPORT_SIG: &str = "E3015";
-    pub const E_LINEAR_POLY: &str = "E3016";
+    // E3016 was a parameter `T: Own` at run time, which version 2 allows. Not to be reused.
     pub const E_INTERNAL: &str = "E3999";
 
     /// Every lowering code with a one-line description.
     pub const ALL: &[(&str, &str)] = &[
         (E_NO_MAIN, "the program has no `main`"),
         (E_MAIN_TYPE, "`main` is not `proc main() -> i64`"),
-        (E_FUNCTION_VALUE, "a lambda or a value of function type at run time"),
+        (E_FUNCTION_VALUE, "a function used at run time other than by passing it as an argument and calling it"),
         (E_PARTIAL_APP, "a call at run time with fewer or more arguments than parameters"),
         (E_RECURSIVE_DATA, "a value of a recursive data type that is not linear at run time"),
         (E_TYPE_VALUE, "a runtime parameter, field or value whose type is a universe"),
         (E_NOT_RUNTIME_TYPE, "a runtime value whose type does not normalise to i64, f64, Bool, Unit, Str, Array, an Eq or a data type"),
         (E_AXIOM_AT_RUNTIME, "an axiom used at run time"),
-        (E_OPEN_TYPE_ARG, "a type argument that is not closed at run time (polymorphism at run time)"),
+        (E_OPEN_TYPE_ARG, "a type that is not known at run time (polymorphism at run time)"),
         (E_EMPTY_TYPE, "a runtime value of a data type with no constructors"),
         (E_ELIM_REPR, "an Eq.elim at run time whose result has a different representation than its base"),
         (E_LIMIT, "the lowered program exceeds a backend implementation limit"),
-        (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (polymorphic recursion at run time)"),
+        (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (it calls itself with ever new type or function arguments)"),
         (E_EXTERN_SIG, "an `extern proc` whose signature the host interface does not allow (9.11)"),
         (E_EXPORT_SIG, "an `export` function whose signature or name the host interface does not allow (9.11)"),
-        (E_LINEAR_POLY, "a parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
     ];
 }
@@ -195,14 +197,37 @@ fn ir(rt: Rt) -> Ty {
 enum Def {
     /// A parameter, a field, an opaque let or an equation binder.
     Abstract,
-    /// A transparent let or a substituted type argument.
+    /// A transparent let.
     Defined(TermRef),
+    /// A type parameter and the argument that it stands for, a term in normal form. The
+    /// entries that it mentions come before the parameters (see `Lowerer::func_instance`).
+    Argument(TermRef),
 }
 
-#[derive(Clone, Copy)]
+impl Def {
+    fn term(&self) -> Option<&TermRef> {
+        match self {
+            Def::Abstract => None,
+            Def::Defined(t) | Def::Argument(t) => Some(t),
+        }
+    }
+
+    /// The same definition of the entry `level` in `context`.
+    fn renamed(&self, context: &Context, level: usize) -> Def {
+        match self {
+            Def::Abstract => Def::Abstract,
+            Def::Defined(t) => Def::Defined(context.rename(t, level)),
+            Def::Argument(t) => Def::Argument(context.rename(t, level)),
+        }
+    }
+}
+
+#[derive(Clone)]
 enum Slot {
     Erased,
     Local(LocalId),
+    /// A function, known here.
+    Func(Rc<FuncVal>),
 }
 
 #[derive(Clone)]
@@ -221,12 +246,37 @@ impl Entry {
     }
 }
 
+/// The parameters of a function for one call of it.
+struct Params {
+    /// What the type arguments depend on, then the parameters. None has a slot yet.
+    entries: Vec<Entry>,
+    /// Identifies the instance.
+    key: String,
+    /// The type arguments, for the name of the instance.
+    shown: Vec<String>,
+    /// Per parameter, the function passed for it when it is of function type.
+    funcs: Vec<Option<Rc<FuncVal>>>,
+    /// How many entries come before the parameters.
+    before: usize,
+}
+
+fn param_span(f: &FnDecl, p: &vow_core::Param) -> Span {
+    if p.span == Span::NONE {
+        f.span
+    } else {
+        p.span
+    }
+}
+
 /// One instantiated function: its context of parameters and its IR signature.
 struct Sig {
-    decl: FnDecl,
+    body: TermRef,
+    span: Span,
     entries: Vec<Entry>,
-    /// The IR type of each parameter, `None` when erased.
+    /// The IR type of each parameter of a declared function, `None` when it is erased or a
+    /// function.
     params: Vec<Rt>,
+    /// The IR parameters.
     locals: Vec<Ty>,
     ret: Rt,
     name: String,
@@ -254,7 +304,7 @@ struct LoopCx {
 
 /// What lowering does with the subterm in one argument position. See the rule on effects
 /// in the module comment.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ArgPos {
     /// A ghost position: dropped.
     Ghost,
@@ -265,6 +315,8 @@ enum ArgPos {
     Passed(Rt),
     /// A value of this type, passed on as a pointer to a new block holding it.
     Boxed(TypeId),
+    /// This function, of which only the captures are passed on.
+    Func(Rc<FuncVal>),
 }
 
 impl ArgPos {
@@ -301,21 +353,48 @@ struct Lowerer<'e> {
     /// Instances by data type and per-field representation (kept with its type, or
     /// erased), so two instances share an IR type only when they agree on every field.
     type_by_layout: HashMap<(String, Vec<Vec<Rt>>), TypeId>,
-    /// Normal forms of closed terms, by structural key.
-    nf_memo: HashMap<String, Nf>,
+    /// Normal forms, by the structural key of the term and what its context says.
+    nf_memo: HashMap<String, TermRef>,
     type_by_args: HashMap<String, TypeId>,
-    layout_params: HashMap<Name, Vec<bool>>,
+    layout_params: HashMap<Name, Vec<LayoutParam>>,
     fns: FnTable,
     sigs: HashMap<FuncId, Rc<Sig>>,
     func_by_key: HashMap<String, FuncId>,
     instances_of: HashMap<Name, usize>,
     queue: VecDeque<FuncId>,
+    templates: Vec<Rc<Template>>,
+    template_by_key: HashMap<String, usize>,
     imports: Vec<Import>,
     import_by_name: HashMap<Name, (ImportId, Vec<HostParam>)>,
     exports: Vec<Export>,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
     main_span: Span,
+}
+
+/// What a parameter of a data type means for the layout.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutParam {
+    /// Nothing: a value or a proof.
+    Value,
+    /// A function on values. The type is instantiated for its argument when that is
+    /// closed; otherwise it is treated like a value.
+    Function,
+    /// A type or a function on types, whose argument must be closed.
+    Type,
+}
+
+impl LayoutParam {
+    /// From the normal form of the parameter's type.
+    fn of(ty: &Term) -> LayoutParam {
+        if ends_in_universe(ty) {
+            LayoutParam::Type
+        } else if matches!(ty, Term::Pi { .. }) && !ends_in_eq(ty) {
+            LayoutParam::Function
+        } else {
+            LayoutParam::Value
+        }
+    }
 }
 
 /// The function being lowered: its context and its locals.
@@ -346,7 +425,7 @@ impl Cx {
     }
 
     fn names(&self) -> Vec<Name> {
-        self.entries.iter().map(|e| e.name.clone()).collect()
+        names(&self.entries)
     }
 
     fn span_or(&self, s: Span) -> Span {
@@ -443,32 +522,112 @@ fn prim_mults(op: PrimOp, arity: usize) -> Vec<Mult> {
     out
 }
 
-/// A normal form under `names.len()` abstract variables.
+/// A normal form in scope of the entries `scope`, none of which exists at run time. One
+/// that stands for a type or a function and has a definition does not occur in the term.
 #[derive(Clone)]
 struct Nf {
     term: TermRef,
-    names: Vec<Name>,
+    scope: Vec<Entry>,
 }
 
 impl Nf {
     fn show(&self) -> String {
-        pretty(&self.term, &self.names)
+        pretty(&self.term, &names(&self.scope))
+    }
+
+    /// The type of the first variable in the term that stands for a type, if there is one.
+    /// Nothing is known about how its values look.
+    fn unknown_type(&self) -> Option<Name> {
+        let mut out = None;
+        free_vars(&self.term, 0, &mut |i| {
+            if let Some(e) = self.scope.len().checked_sub(1 + i as usize).and_then(|l| self.scope.get(l)) {
+                if out.is_none() && ends_in_universe(&e.ty) {
+                    out = Some(e.name.clone());
+                }
+            }
+        });
+        out
+    }
+}
+
+fn names(entries: &[Entry]) -> Vec<Name> {
+    entries.iter().map(|e| e.name.clone()).collect()
+}
+
+/// The entries of a context that a term depends on, through its free variables and the
+/// types and definitions of those.
+struct Context {
+    /// Outermost first.
+    levels: Vec<usize>,
+    /// The position of each of them in `levels`.
+    rank: HashMap<usize, u32>,
+}
+
+impl Context {
+    fn of(entries: &[Entry], t: &TermRef) -> Context {
+        Context::of_all(entries, std::slice::from_ref(t))
+    }
+
+    fn of_all(entries: &[Entry], terms: &[TermRef]) -> Context {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut levels: Vec<usize> = Vec::new();
+        let mut work = Vec::new();
+        let mark = |base: usize, seen: &mut HashSet<usize>, work: &mut Vec<usize>, i: u32| {
+            if let Some(l) = base.checked_sub(1 + i as usize) {
+                if seen.insert(l) {
+                    work.push(l);
+                }
+            }
+        };
+        for t in terms {
+            free_vars(t, 0, &mut |i| mark(entries.len(), &mut seen, &mut work, i));
+        }
+        while let Some(l) = work.pop() {
+            levels.push(l);
+            let e = &entries[l];
+            free_vars(&e.ty, 0, &mut |i| mark(l, &mut seen, &mut work, i));
+            if let Some(v) = e.def.term() {
+                free_vars(v, 0, &mut |i| mark(l, &mut seen, &mut work, i));
+            }
+        }
+        levels.sort_unstable();
+        let rank = levels.iter().enumerate().map(|(i, l)| (*l, i as u32)).collect();
+        Context { levels, rank }
+    }
+
+    /// Rewrites a term in scope of the entries below `base` into scope of the entries of
+    /// this context below `base`. Every free variable of such a term is one of them, by
+    /// construction.
+    fn rename(&self, t: &TermRef, base: usize) -> TermRef {
+        let below = self.levels.partition_point(|l| *l < base) as u32;
+        map_free(t, 0, &mut |r, k| {
+            let pos = base.checked_sub(1 + r as usize).and_then(|l| self.rank.get(&l)).copied().unwrap_or(0);
+            var(below.saturating_sub(1 + pos) + k)
+        })
+    }
+
+    /// The entries of this context, for use in types only, and what identifies them.
+    fn scope(&self, entries: &[Entry]) -> (Vec<Entry>, String) {
+        let mut id = String::new();
+        let scope = self.levels.iter().map(|&l| {
+            let e = &entries[l];
+            let ty = self.rename(&e.ty, l);
+            let def = e.def.renamed(self, l);
+            id.push(';');
+            id.push_str(&key(&ty));
+            if let Some(d) = def.term() {
+                id.push('=');
+                id.push_str(&key(d));
+            }
+            Entry::new(&e.name, &ty, def, Slot::Erased)
+        });
+        (scope.collect(), id)
     }
 }
 
 /// A pseudo-global that `walk_globals` reports for `loop`, `continue` and `break`: they
 /// are effects, like a proc call. Not a valid identifier, so no declaration has it.
 const LOOP_MARK: &str = "<loop>";
-
-/// Whether a normal-form type is `Own` or a function type ending in `Own`: a parameter
-/// of this type ranges over linear types.
-fn is_own_kind(t: &Term) -> bool {
-    match t {
-        Term::Own { .. } => true,
-        Term::Pi { cod, .. } => is_own_kind(cod),
-        _ => false,
-    }
-}
 
 impl<'e> Lowerer<'e> {
     fn new(env: &'e Env) -> Self {
@@ -485,6 +644,8 @@ impl<'e> Lowerer<'e> {
             func_by_key: HashMap::new(),
             instances_of: HashMap::new(),
             queue: VecDeque::new(),
+            templates: Vec::new(),
+            template_by_key: HashMap::new(),
             imports: Vec::new(),
             import_by_name: HashMap::new(),
             exports: Vec::new(),
@@ -514,7 +675,7 @@ impl<'e> Lowerer<'e> {
         }
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
-        self.func_instance(&f, &cx, &[], f.span)
+        self.func_instance(&f, &cx, &[], f.span).map(|(id, _)| id)
     }
 
     // ----- Host interface (9.11) -----
@@ -653,7 +814,7 @@ impl<'e> Lowerer<'e> {
         for f in self.export_decls() {
             let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
             match self.export_sig(&f).and_then(|()| self.func_instance(&f, &cx, &[], f.span)) {
-                Ok(id) => self.exports.push(Export { name: f.name.to_string(), func: id }),
+                Ok((id, _)) => self.exports.push(Export { name: f.name.to_string(), func: id }),
                 Err(d) => self.push_diag(d),
             }
         }
@@ -747,18 +908,28 @@ impl<'e> Lowerer<'e> {
     fn consumes_linear(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
         match &**t {
             Term::Var { idx, .. } => {
-                *idx >= k
-                    && cx.entries.len().checked_sub(1 + (idx - k) as usize).is_some_and(|l| cx.entries[l].lin)
+                // In an instance of a generic function, a linear binder may have a type that
+                // does not exist at run time, such as a proof.
+                let real = |e: &Entry| e.lin && !matches!(e.slot, Slot::Erased);
+                *idx >= k && cx.entries.len().checked_sub(1 + (idx - k) as usize).is_some_and(|l| real(&cx.entries[l]))
             }
             Term::App { .. } => {
                 let (head, args) = spine(t);
                 let mults = match &**head {
                     Term::Global { name, .. } => self.param_mults(name),
+                    Term::Var { idx, .. } if *idx >= k => {
+                        match cx.entries.len().checked_sub(1 + (idx - k) as usize).map(|l| &cx.entries[l].slot) {
+                            Some(Slot::Func(f)) => Some(f.ty.params.iter().map(|(m, _)| *m).collect()),
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
                 match mults {
-                    Some(m) => args.iter().enumerate().any(|(i, a)| {
-                        !matches!(m.get(i), Some(Mult::Ghost) | Some(Mult::Ref)) && self.consumes_linear(cx, a, k)
+                    Some(m) => args.iter().enumerate().any(|(i, a)| match m.get(i) {
+                        Some(Mult::Ghost) => false,
+                        Some(Mult::Ref) => self.place_consumes(cx, a, k),
+                        _ => self.consumes_linear(cx, a, k),
                     }),
                     None => self.consumes_linear(cx, head, k) || args.iter().any(|a| self.consumes_linear(cx, a, k)),
                 }
@@ -766,8 +937,8 @@ impl<'e> Lowerer<'e> {
             Term::Let { mult, val, body, .. } => {
                 (*mult != Mult::Ghost && self.consumes_linear(cx, val, k)) || self.consumes_linear(cx, body, k + 1)
             }
-            Term::Match { scrut, eq_name, arms, .. } => {
-                self.consumes_linear(cx, scrut, k)
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                (if *borrow { self.place_consumes(cx, scrut, k) } else { self.consumes_linear(cx, scrut, k) })
                     || arms.iter().any(|a| {
                         let n = a.binders.len() as u32 + u32::from(eq_name.is_some());
                         self.consumes_linear(cx, &a.body, k + n)
@@ -778,93 +949,55 @@ impl<'e> Lowerer<'e> {
         }
     }
 
+    /// The same for a borrowed term: the place itself is not consumed, but evaluating an
+    /// index in it may consume something.
+    fn place_consumes(&self, cx: &Cx, t: &TermRef, k: u32) -> bool {
+        match &**t {
+            Term::Var { .. } => false,
+            Term::Match { scrut, borrow: true, .. } => self.place_consumes(cx, scrut, k),
+            _ => self.consumes_linear(cx, t, k),
+        }
+    }
+
     /// Whether `t` must be evaluated even when its value is not needed.
     fn has_effect(&self, cx: &Cx, t: &TermRef) -> bool {
-        self.mentions_proc(t) || self.consumes_linear(cx, t, 0)
+        self.mentions_proc(t) || self.mentions_proc_value(cx, t) || self.consumes_linear(cx, t, 0)
     }
 
     // ----- Normalisation in a context -----
 
     /// The normal form of `t`, a term in scope of `entries`. Only the entries `t`
     /// depends on (transitively, through their types and definitions) are given to the
-    /// kernel, renumbered: defined entries become `let`s (so they unfold) and abstract
-    /// ones become lambda binders, which are stripped from the result. The work is
-    /// proportional to what `t` depends on, not to the length of the context, and the
-    /// normal forms of identical closed terms are computed once.
+    /// kernel, renumbered. The work is proportional to what `t` depends on, not to the
+    /// length of the context, and the normal form of the same term in the same context is
+    /// computed once.
     fn normalize_in(&mut self, entries: &[Entry], t: &TermRef, span: Span) -> LResult<Nf> {
-        let n = entries.len();
-        let mut needed: Vec<usize> = Vec::new();
-        let mut is_needed: HashSet<usize> = HashSet::new();
-        let mut work = Vec::new();
-        let mark = |base: usize, is_needed: &mut HashSet<usize>, work: &mut Vec<usize>, i: u32| {
-            if let Some(l) = base.checked_sub(1 + i as usize) {
-                if is_needed.insert(l) {
-                    work.push(l);
-                }
-            }
-        };
-        free_vars(t, 0, &mut |i| mark(n, &mut is_needed, &mut work, i));
-        while let Some(l) = work.pop() {
-            needed.push(l);
-            let e = &entries[l];
-            free_vars(&e.ty, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
-            if let Def::Defined(v) = &e.def {
-                free_vars(v, 0, &mut |i| mark(l, &mut is_needed, &mut work, i));
-            }
-        }
-        needed.sort_unstable();
-        // `rank[l]`: the position of level `l` among the needed levels.
-        let rank: HashMap<usize, u32> = needed.iter().enumerate().map(|(i, l)| (*l, i as u32)).collect();
-        // Rewrites a term in scope of `entries[..base]` into scope of the needed entries
-        // below `base`. Every free variable of such a term is needed by construction.
-        let remap = |term: &TermRef, base: usize| -> TermRef {
-            let below = needed.partition_point(|l| *l < base) as u32;
-            map_free(term, 0, &mut |r, k| {
-                let pos = base.checked_sub(1 + r as usize).and_then(|l| rank.get(&l)).copied().unwrap_or(0);
-                var(below.saturating_sub(1 + pos) + k)
-            })
-        };
-        let mut closure = remap(t, n);
-        let mut names = Vec::new();
-        for &l in needed.iter().rev() {
-            let e = &entries[l];
-            let ty = remap(&e.ty, l);
-            closure = match &e.def {
-                Def::Defined(v) => mk(Term::Let {
-                    mult: Mult::Ghost,
-                    name: e.name.clone(),
-                    ty: Some(ty),
-                    val: remap(v, l),
-                    body: closure,
-                    span: Span::NONE,
-                }),
-                Def::Abstract => {
-                    names.push(e.name.clone());
-                    mk(Term::Lam { mult: Mult::Ghost, name: e.name.clone(), dom: ty, body: closure, span: Span::NONE })
-                }
-            };
-        }
-        names.reverse();
-        let memo_key = key(&closure);
+        let context = Context::of(entries, t);
+        let term = context.rename(t, entries.len());
+        let (scope, id) = context.scope(entries);
+        let memo_key = key(&term) + &id;
         if let Some(nf) = self.nf_memo.get(&memo_key) {
-            return Ok(Nf { term: nf.term.clone(), names });
+            return Ok(Nf { term: nf.clone(), scope });
         }
-        let nf = self.env.normalize(&closure);
-        if Rc::ptr_eq(&nf, &closure) {
+        let bindings: Vec<Binding> =
+            scope.iter().map(|e| Binding { name: e.name.clone(), ty: e.ty.clone(), def: e.def.term().cloned() }).collect();
+        let Some(nf) = self.env.normalize_in(&bindings, &term) else {
             return Err(err(E_NOT_RUNTIME_TYPE, span, "cannot normalise this type for code generation")
-                .note(format!("type: {}", pretty(t, &entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()))));
-        }
-        let mut body = nf;
-        for _ in 0..names.len() {
-            let inner = match &*body {
-                Term::Lam { body, .. } => body.clone(),
-                _ => return Err(internal(span, "normal form lost a binder")),
-            };
-            body = inner;
-        }
-        let out = Nf { term: body, names };
-        self.nf_memo.insert(memo_key, out.clone());
-        Ok(out)
+                .note(format!("type: {}", pretty(t, &names(entries)))));
+        };
+        self.nf_memo.insert(memo_key, nf.clone());
+        Ok(Nf { term: nf, scope })
+    }
+
+    /// Rejects a type argument that depends on a type nothing is known about.
+    fn known_type(&self, nf: &Nf, span: Span, what: &str) -> LResult<()> {
+        let Some(name) = nf.unknown_type() else { return Ok(()) };
+        Err(err(
+            E_OPEN_TYPE_ARG,
+            span,
+            format!("{what} depends on the type `{name}`, which is not known at run time (no polymorphism at run time)"),
+        )
+        .note(format!("type: {}", nf.show())))
     }
 
     /// The runtime type of a normal-form type. `what` describes the value for messages.
@@ -877,7 +1010,7 @@ impl<'e> Lowerer<'e> {
                     .note(format!("type: {}", nf.show())))
             }
             Term::Pi { .. } => {
-                return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; functions are not values at run time"))
+                return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; at run time a function can only be passed as an argument and called"))
                     .note(format!("type: {}", nf.show())))
             }
             _ => {}
@@ -891,11 +1024,17 @@ impl<'e> Lowerer<'e> {
                 (F64, 0) => return Ok(Some(Ty::F64)),
                 (STR | IO_HANDLE, 0) => return Ok(Some(Ty::I64)),
                 (ARRAY, 2) => {
-                    let elem = Nf { term: args[0].clone(), names: nf.names.clone() };
+                    let elem = Nf { term: args[0].clone(), scope: nf.scope.clone() };
                     self.elem_rt(&elem, span)?;
                     return Ok(Some(Ty::I64));
                 }
                 (BYTES, 1) => return Ok(Some(Ty::I64)),
+                // The elements are looked at by the operations that touch one: the type of
+                // the elements may be a data type whose fields are being laid out now.
+                (VEC, 1) if self.is_vec(name) => {
+                    self.known_type(nf, span, "the type of a vector's elements")?;
+                    return Ok(Some(Ty::I64));
+                }
                 _ => {}
             }
             if let Some(Decl::Data(d)) = self.env.decl(name) {
@@ -906,24 +1045,18 @@ impl<'e> Lowerer<'e> {
                 }
             }
         }
+        self.known_type(nf, span, &format!("the type of {what}"))?;
         Err(err(
             E_NOT_RUNTIME_TYPE,
             span,
-            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes or a closed data type"),
+            format!("{what} has a type that does not normalise to i64, f64, Bool, Unit, Str, Array, Bytes or a data type"),
         )
         .note(format!("type: {}", nf.show())))
     }
 
     /// The representation of an array's elements, from the normal form of `T`.
     fn elem_rt(&mut self, elem: &Nf, span: Span) -> LResult<Rt> {
-        if !is_closed(&elem.term) {
-            return Err(err(
-                E_OPEN_TYPE_ARG,
-                span,
-                "the element type of an array must be closed at run time (no polymorphism at run time)",
-            )
-            .note(format!("element type: {}", elem.show())));
-        }
+        self.known_type(elem, span, "the type of the elements")?;
         self.classify(elem, span, "an array element")
     }
 
@@ -934,8 +1067,8 @@ impl<'e> Lowerer<'e> {
 
     // ----- Data types -----
 
-    /// Which parameters of `d` are type parameters (universe or function typed).
-    fn layout_params(&mut self, d: &DataDecl) -> LResult<Vec<bool>> {
+    /// What each parameter of `d` means for its layout.
+    fn layout_params(&mut self, d: &DataDecl) -> LResult<Vec<LayoutParam>> {
         if let Some(v) = self.layout_params.get(&d.name) {
             return Ok(v.clone());
         }
@@ -943,10 +1076,7 @@ impl<'e> Lowerer<'e> {
         let mut out = Vec::new();
         for p in &d.params {
             let nf = self.normalize_in(&entries, &p.ty, p.span)?;
-            if is_own_kind(&nf.term) {
-                return Err(linear_poly(&d.name, &p.name, if p.span == Span::NONE { d.span } else { p.span }));
-            }
-            out.push(is_layout_type(&nf.term));
+            out.push(LayoutParam::of(&nf.term));
             entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
         }
         self.layout_params.insert(d.name.clone(), out.clone());
@@ -960,7 +1090,8 @@ impl<'e> Lowerer<'e> {
                 .note(shown()));
         }
         // In a linear type, a field whose type is the type itself (applied to its own
-        // parameters, as positivity requires) is boxed.
+        // parameters, as positivity requires) is boxed. A field that is a vector of such
+        // values is a pointer already.
         let is_boxed = |f: &vow_core::Param| {
             d.sort == Sort::Own
                 && f.mult != Mult::Ghost
@@ -968,7 +1099,7 @@ impl<'e> Lowerer<'e> {
         };
         for c in &d.ctors {
             for f in &c.fields {
-                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) {
+                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
@@ -979,23 +1110,35 @@ impl<'e> Lowerer<'e> {
             }
         }
         let layout = self.layout_params(d)?;
+        // What the type arguments depend on comes before the parameters.
+        let types: Vec<TermRef> = args.iter().zip(&layout).filter(|(_, k)| **k == LayoutParam::Type).map(|(a, _)| a.clone()).collect();
+        let context = Context::of_all(&at.scope, &types);
+        let (mut base, id) = context.scope(&at.scope);
+        let scope_names = names(&base);
         let mut key = d.name.to_string();
         let mut shown_args = Vec::new();
-        for (a, is_type) in args.iter().zip(&layout) {
-            if *is_type {
-                if !is_closed(a) {
-                    return Err(err(
-                        E_OPEN_TYPE_ARG,
-                        span,
-                        format!("the type arguments of `{}` must be closed at run time (no polymorphism at run time)", d.name),
-                    )
-                    .note(shown()));
+        let mut defs = Vec::new();
+        for (a, kind) in args.iter().zip(&layout) {
+            key.push('|');
+            let known = match kind {
+                LayoutParam::Type => {
+                    let nf = Nf { term: a.clone(), scope: at.scope.clone() };
+                    self.known_type(&nf, span, &format!("a type argument of `{}`", d.name))?;
+                    true
                 }
-                key.push('|');
-                key.push_str(&self::term::key(a));
-                shown_args.push(pretty(a, &[]));
-            }
+                LayoutParam::Function => is_closed(a),
+                LayoutParam::Value => false,
+            };
+            defs.push(if known {
+                let a = context.rename(a, at.scope.len());
+                key.push_str(&self::term::key(&a));
+                shown_args.push(pretty(&a, &scope_names));
+                Def::Argument(shift(&a, defs.len() as u32))
+            } else {
+                Def::Abstract
+            });
         }
+        key.push_str(&id);
         if let Some(t) = self.type_by_args.get(&key) {
             return Ok(*t);
         }
@@ -1003,11 +1146,7 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_TOO_MANY_INSTANCES, span, format!("too many or too large instances of `{}`", d.name))
                 .note(format!("limit: type arguments of at most {MAX_KEY_LEN} characters")));
         }
-        let mut base = Vec::new();
-        for ((p, a), is_type) in d.params.iter().zip(args).zip(&layout) {
-            let def = if *is_type { Def::Defined(a.clone()) } else { Def::Abstract };
-            base.push(Entry::new(&p.name, &p.ty, def, Slot::Erased));
-        }
+        base.extend(d.params.iter().zip(defs).map(|(p, def)| Entry::new(&p.name, &p.ty, def, Slot::Erased)));
         let mut fields = Vec::new();
         let mut boxed = Vec::new();
         let mut ctor_defs = Vec::new();
@@ -1063,45 +1202,23 @@ impl<'e> Lowerer<'e> {
     // ----- Functions -----
 
     /// The instance of `f` called with `args` (terms in `caller`'s context).
-    fn func_instance(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], span: Span) -> LResult<FuncId> {
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut key = f.name.to_string();
-        let mut shown = Vec::new();
-        let mut kinds = Vec::new();
-        for (i, p) in f.params.iter().enumerate() {
-            let pspan = if p.span == Span::NONE { f.span } else { p.span };
-            let nf = self.normalize_in(&entries, &p.ty, pspan)?;
-            if is_own_kind(&nf.term) {
-                return Err(linear_poly(&f.name, &p.name, pspan));
+    /// Also returns how each argument is passed to it.
+    fn func_instance(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], span: Span) -> LResult<(FuncId, Vec<ArgPos>)> {
+        // The type arguments that depend on variables of the caller, in its scope. What they
+        // depend on comes before the parameters: the instance is for all values of it.
+        let mut open: Vec<TermRef> = Vec::new();
+        let Params { mut entries, key, shown, funcs, before } = loop {
+            if let Some(p) = self.func_params(f, caller, args, &mut open, span)? {
+                break p;
             }
-            let layout = is_layout_type(&nf.term);
-            if p.mult == Mult::Ghost && layout {
-                let Some(arg) = args.get(i) else {
-                    return Err(internal(span, "missing type argument"));
-                };
-                let a = self.normalize_in(&caller.entries, arg, span)?;
-                if !is_closed(&a.term) {
-                    return Err(err(
-                        E_OPEN_TYPE_ARG,
-                        caller.span_or(arg.span()),
-                        format!("the type argument `{}` of `{}` must be closed at run time (no polymorphism at run time)", p.name, f.name),
-                    )
-                    .note(format!("argument: {}", a.show())));
-                }
-                key.push('|');
-                key.push_str(&self::term::key(&a.term));
-                shown.push(pretty(&a.term, &[]));
-                entries.push(Entry::new(&p.name, &p.ty, Def::Defined(a.term), Slot::Erased));
-                kinds.push(None);
-            } else {
-                let mut e = Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased);
-                e.lin = p.mult == Mult::Linear;
-                entries.push(e);
-                kinds.push(Some((p.mult, pspan)));
-            }
-        }
+        };
+        let passed = |params: &[Rt]| -> Vec<ArgPos> {
+            let pos = f.params.iter().zip(params).zip(&funcs);
+            pos.map(|((p, rt), v)| v.as_ref().map_or_else(|| ArgPos::of(p.mult, *rt), |v| ArgPos::Func(v.clone()))).collect()
+        };
         if let Some(id) = self.func_by_key.get(&key) {
-            return Ok(*id);
+            let sig = self.sigs.get(id).ok_or_else(|| internal(span, "function without a signature"))?;
+            return Ok((*id, passed(&sig.params)));
         }
         let count = self.instances_of.entry(f.name.clone()).or_insert(0);
         *count += 1;
@@ -1109,24 +1226,24 @@ impl<'e> Lowerer<'e> {
             return Err(err(
                 E_TOO_MANY_INSTANCES,
                 span,
-                format!("`{}` needs too many instances or too large type arguments; polymorphic recursion is not supported at run time", f.name),
+                format!("`{}` needs too many instances or too large type arguments; it must not call itself with ever new type or function arguments", f.name),
             )
             .note(format!("limit: {MAX_INSTANCES} instances per function, type arguments of at most {MAX_KEY_LEN} characters")));
         }
         // Parameter types, in the instantiated context.
         let mut params = Vec::new();
         let mut locals = Vec::new();
-        for (i, k) in kinds.into_iter().enumerate() {
-            let rt = match k {
-                None | Some((Mult::Ghost, _)) => None,
-                Some((Mult::Many | Mult::Linear | Mult::Ref, pspan)) => {
-                    let p = &f.params[i];
-                    let what = format!("parameter `{}` of `{}`", p.name, f.name);
-                    self.rt_of(&entries[..i], &p.ty, pspan, &what)?
-                }
-            };
+        for (i, p) in f.params.iter().enumerate() {
+            let mut rt = None;
+            let l = before + i;
+            if let Some(v) = &funcs[i] {
+                entries[l].slot = self.func_param(v, &mut locals);
+            } else if p.mult != Mult::Ghost {
+                let what = format!("parameter `{}` of `{}`", p.name, f.name);
+                rt = self.rt_of(&entries[..l], &p.ty, param_span(f, p), &what)?;
+            }
             if let Some(ty) = rt {
-                entries[i].slot = Slot::Local(LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX)));
+                entries[l].slot = Slot::Local(LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX)));
                 locals.push(ty);
             }
             params.push(rt);
@@ -1134,17 +1251,76 @@ impl<'e> Lowerer<'e> {
         let ret = self.rt_of(&entries, &f.ret, f.ret.span().to(f.span), &format!("the result of `{}`", f.name))?;
         let name = if shown.is_empty() { f.name.to_string() } else { format!("{}({})", f.name, shown.join(", ")) };
         let id = self.fns.reserve();
-        self.sigs.insert(id, Rc::new(Sig { decl: f.clone(), entries, params, locals, ret, name }));
+        let pos = passed(&params);
+        self.sigs.insert(id, Rc::new(Sig { body: f.body.clone(), span: f.span, entries, params, locals, ret, name }));
         self.func_by_key.insert(key, id);
         self.queue.push_back(id);
-        Ok(id)
+        Ok((id, pos))
+    }
+
+    /// The parameters of the instance of `f` called with `args`, or `None` when one more
+    /// argument was added to `open`.
+    fn func_params(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], open: &mut Vec<TermRef>, span: Span) -> LResult<Option<Params>> {
+        let context = Context::of_all(&caller.entries, open);
+        let (mut entries, id) = context.scope(&caller.entries);
+        let scope_names = names(&entries);
+        let before = entries.len();
+        let mut key = f.name.to_string();
+        key.push_str(&id);
+        let mut shown = Vec::new();
+        // The functions passed for parameters of function type.
+        let mut funcs: Vec<Option<Rc<FuncVal>>> = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let nf = self.normalize_in(&entries, &p.ty, param_span(f, p))?;
+            let layout = LayoutParam::of(&nf.term);
+            let mut entry = Entry { lin: p.mult == Mult::Linear, ..Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased) };
+            let mut func = None;
+            let arg = || args.get(i).copied().ok_or_else(|| internal(span, "missing argument"));
+            if p.mult == Mult::Ghost && layout != LayoutParam::Value {
+                let needs = Context::of(&caller.entries, arg()?);
+                let known = needs.levels.iter().all(|l| caller.entries[*l].def.term().is_some());
+                if known || layout == LayoutParam::Type {
+                    let a = self.normalize_in(&caller.entries, arg()?, span)?;
+                    let what = format!("the type argument `{}` of `{}`", p.name, f.name);
+                    self.known_type(&a, caller.span_or(arg()?.span()), &what)?;
+                    // In the caller's scope, then in that of the instance.
+                    let n = caller.entries.len() as u32;
+                    let len = a.scope.len();
+                    let whole = map_free(&a.term, 0, &mut |r, k| {
+                        let l = len.checked_sub(1 + r as usize).and_then(|x| needs.levels.get(x)).copied().unwrap_or(0) as u32;
+                        var(n.saturating_sub(1 + l) + k)
+                    });
+                    let mut covered = true;
+                    free_vars(&whole, 0, &mut |r| covered &= context.rank.contains_key(&((n - 1 - r) as usize)));
+                    if !covered {
+                        open.push(whole);
+                        return Ok(None);
+                    }
+                    let a = context.rename(&whole, caller.entries.len());
+                    key.push('|');
+                    key.push_str(&self::term::key(&a));
+                    shown.push(pretty(&a, &scope_names));
+                    entry.def = Def::Argument(shift(&a, i as u32));
+                }
+            } else if p.mult != Mult::Ghost && matches!(&*nf.term, Term::Pi { .. }) {
+                let what = format!("parameter `{}` of `{}`", p.name, f.name);
+                if let Some(ty) = self.func_ty(&nf, param_span(f, p), &what)? {
+                    let v = self.func_value(caller, arg()?, &ty)?;
+                    key.push_str(&Self::func_key(&v));
+                    func = Some(v);
+                }
+            }
+            entries.push(entry);
+            funcs.push(func);
+        }
+        Ok(Some(Params { entries, key, shown, funcs, before }))
     }
 
     fn lower_func(&mut self, id: FuncId) -> LResult<()> {
         let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
-        let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.decl.span, sig.name.clone());
-        let body = self.lower(&mut cx, &sig.decl.body, sig.ret)?;
-        let nparams = u32::try_from(sig.params.iter().flatten().count()).unwrap_or(u32::MAX);
+        let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.span, sig.name.clone());
+        let body = self.lower(&mut cx, &sig.body, sig.ret)?;
+        let nparams = u32::try_from(sig.locals.len()).unwrap_or(u32::MAX);
         self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });
         Ok(())
     }
@@ -1162,8 +1338,10 @@ impl<'e> Lowerer<'e> {
         match &**t {
             Term::Var { idx, .. } => {
                 let l = cx.entries.len().checked_sub(1 + *idx as usize).ok_or_else(|| internal(span, "unbound variable"))?;
-                match cx.entries[l].slot {
-                    Slot::Local(id) => Ok(Expr::Local(id)),
+                match &cx.entries[l].slot {
+                    Slot::Local(id) => Ok(Expr::Local(*id)),
+                    Slot::Func(_) => Err(err(E_FUNCTION_VALUE, span, "at run time a function can only be passed as an argument and called")
+                        .note(format!("term: {}", pretty(t, &cx.names())))),
                     Slot::Erased => Err(internal(span, format!("erased variable `{}` used at run time", cx.entries[l].name))),
                 }
             }
@@ -1209,6 +1387,7 @@ impl<'e> Lowerer<'e> {
             Term::Lam { .. } => Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
                 .note(format!("term: {}", pretty(t, &cx.names())))),
             Term::Hole { .. } => Err(internal(span, "a hole reached lowering")),
+            Term::Field { .. } => Err(internal(span, "a field access reached lowering")),
             Term::Auto { .. } => Err(internal(span, "`auto` (a proof) used as a runtime value")),
             Term::Type { .. } | Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } | Term::Own { .. } => {
                 Err(err(E_TYPE_VALUE, span, "a type or proof cannot be a runtime value here")
@@ -1241,7 +1420,7 @@ impl<'e> Lowerer<'e> {
         let Term::Let { mult, name, ty, val, body, span } = &**t else { return Err(internal(t.span(), "not a let")) };
         let span = cx.span_or(*span);
         let ty = ty.clone().ok_or_else(|| internal(span, "let without an elaborated type"))?;
-        let opaque = self.mentions_proc(val);
+        let opaque = self.mentions_proc(val) || self.mentions_proc_value(cx, val);
         let def = if opaque { Def::Abstract } else { Def::Defined(val.clone()) };
         if *mult == Mult::Ghost {
             cx.entries.push(Entry::new(name, &ty, def, Slot::Erased));
@@ -1250,11 +1429,17 @@ impl<'e> Lowerer<'e> {
             return r;
         }
         let vspan = cx.span_or(val.span());
-        let rt = match self.rt_of(&cx.entries, &ty, vspan, &format!("`{name}`")) {
-            Ok(rt) => rt,
-            Err(e) if e.code == E_FUNCTION_VALUE => return Err(self.function_value_error(cx, val, e)),
-            Err(e) => return Err(e),
-        };
+        let nf = self.normalize_in(&cx.entries, &ty, vspan)?;
+        if let Some(fty) = self.func_ty(&nf, vspan, &format!("`{name}`"))? {
+            // A name for a function: no code.
+            let v = self.func_value(cx, val, &fty)?;
+            let def = if fty.effects { Def::Abstract } else { def };
+            cx.entries.push(Entry::new(name, &ty, def, Slot::Func(v)));
+            let r = self.lower(cx, body, want);
+            cx.entries.pop();
+            return r;
+        }
+        let rt = self.classify(&nf, vspan, &format!("`{name}`"))?;
         let lin = *mult == Mult::Linear;
         if rt.is_none() && !self.has_effect(cx, val) {
             cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
@@ -1271,51 +1456,20 @@ impl<'e> Lowerer<'e> {
         Ok(Expr::Let { local, val: Box::new(v), body: Box::new(r?) })
     }
 
-    /// A better diagnostic for a function-typed let value: a partial application or a
-    /// lambda.
-    fn function_value_error(&self, cx: &Cx, val: &TermRef, e: Diag) -> Diag {
-        let (head, args) = spine(val);
-        if let Term::Global { name, .. } = &**head {
-            if let Some(arity) = self.arity(name) {
-                if args.len() < arity {
-                    return err(
-                        E_PARTIAL_APP,
-                        cx.span_or(val.span()),
-                        format!("`{name}` takes {arity} arguments but is given {} here; partial application is not allowed at run time", args.len()),
-                    )
-                    .note(format!("term: {}", pretty(val, &cx.names())));
-                }
-            }
-        }
-        e
-    }
-
-    fn arity(&self, name: &str) -> Option<usize> {
-        if let Some((_, n)) = prim(name) {
-            return Some(n);
-        }
-        match self.env.decl(name)? {
-            Decl::Fn(f) => Some(f.params.len()),
-            Decl::Extern(e) => Some(e.params.len()),
-            Decl::Data(d) if *d.name != *name => {
-                let bare = name.rsplit('.').next().unwrap_or(name);
-                d.ctors.iter().find(|c| &*c.name == bare).map(|c| d.params.len() + c.fields.len())
-            }
-            _ => None,
-        }
-    }
-
     fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
         let span = cx.span_or(t.span());
         let (head, args) = spine(t);
         let name = match &**head {
             Term::Global { name, .. } => name.clone(),
-            Term::Lam { .. } => {
-                return Err(err(E_FUNCTION_VALUE, span, "a lambda cannot be used at run time")
-                    .note(format!("term: {}", pretty(t, &cx.names()))))
+            Term::Var { idx, .. } => {
+                let l = cx.entries.len().checked_sub(1 + *idx as usize).ok_or_else(|| internal(span, "unbound variable"))?;
+                let Slot::Func(f) = cx.entries[l].slot.clone() else {
+                    return Err(internal(span, format!("the function `{}` is not known", cx.entries[l].name)));
+                };
+                return self.call_value(cx, &f, t, &args, want, span);
             }
             _ => {
-                return Err(err(E_FUNCTION_VALUE, span, "only global functions can be called at run time")
+                return Err(err(E_FUNCTION_VALUE, span, "only a function with a name can be called at run time")
                     .note(format!("term: {}", pretty(t, &cx.names()))))
             }
         };
@@ -1352,10 +1506,8 @@ impl<'e> Lowerer<'e> {
                 if args.len() != f.params.len() {
                     return Err(partial(f.params.len()));
                 }
-                let id = self.func_instance(&f, cx, &args, span)?;
-                let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(span, "function without a signature"))?;
-                let args: Vec<_> =
-                    args.iter().zip(&f.params).zip(&sig.params).map(|((a, p), rt)| (*a, ArgPos::of(p.mult, *rt))).collect();
+                let (id, pos) = self.func_instance(&f, cx, &args, span)?;
+                let args: Vec<_> = args.iter().copied().zip(pos).collect();
                 self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))
             }
             Some(Decl::Extern(e)) => {
@@ -1364,6 +1516,7 @@ impl<'e> Lowerer<'e> {
                     return Err(partial(e.params.len()));
                 }
                 match &e.link {
+                    Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
                         None => self.lower_builtin(cx, &e, &args, span),
@@ -1443,6 +1596,9 @@ impl<'e> Lowerer<'e> {
                     let v = self.lower(cx, a, Some(Ty::Data(*tid)))?;
                     let b = self.fns.box_fn(&self.types, *tid);
                     vals.push((rt::call(b, vec![v]), Ty::I64, true));
+                }
+                ArgPos::Func(f) => {
+                    vals.extend(f.captured.iter().map(|l| (Expr::Local(*l), cx.locals[l.0 as usize], true)));
                 }
             }
         }
@@ -1629,7 +1785,7 @@ impl<'e> Lowerer<'e> {
         let mut levels = BTreeSet::new();
         free_vars(body, n, &mut |i| {
             if let Some(l) = cx.entries.len().checked_sub(1 + i as usize) {
-                if matches!(cx.entries[l].slot, Slot::Local(_)) {
+                if !matches!(cx.entries[l].slot, Slot::Erased) {
                     levels.insert(l);
                 }
             }
@@ -1643,13 +1799,14 @@ impl<'e> Lowerer<'e> {
         let mut captured_outer = Vec::new();
         let mut captured_inner = Vec::new();
         for l in &levels {
-            if let Slot::Local(outer) = cx.entries[*l].slot {
-                let inner = LocalId(u32::try_from(locals.len()).unwrap_or(u32::MAX));
+            let first = locals.len();
+            for outer in cx.entries[*l].slot.locals() {
                 locals.push(cx.locals[outer.0 as usize]);
-                inner_entries[*l].slot = Slot::Local(inner);
                 captured_outer.push(outer);
-                captured_inner.push(inner);
             }
+            let inner: Vec<LocalId> = (first..locals.len()).map(|i| LocalId(u32::try_from(i).unwrap_or(u32::MAX))).collect();
+            inner_entries[*l].slot = cx.entries[*l].slot.at(inner.clone());
+            captured_inner.extend(inner);
         }
         let mut next = 0u32;
         for (v, (runtime, rt)) in vars.iter().zip(&var_info) {
@@ -1792,20 +1949,6 @@ fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
     }
 }
 
-fn linear_poly(owner: &str, param: &str, span: Span) -> Diag {
-    err(
-        E_LINEAR_POLY,
-        span,
-        format!("`{owner}` has a parameter `{param}` that ranges over linear types; there is no polymorphism over linear types at run time"),
-    )
-    .note("declare a version for each linear type instead (LANGUAGE.md 9.4)")
-}
-
-/// Whether a normal-form parameter type makes the parameter a type parameter.
-fn is_layout_type(t: &Term) -> bool {
-    matches!(t, Term::Type { .. } | Term::Pi { .. })
-}
-
 fn mentions_global(t: &Term, name: &str) -> bool {
     let mut found = false;
     walk_globals(t, &mut |n| found |= n == name);
@@ -1846,6 +1989,7 @@ fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
             f(LOOP_MARK);
             walk_globals(value, f)
         }
+        Term::Field { scrut, .. } => walk_globals(scrut, f),
         Term::App { fun, arg, .. } => {
             walk_globals(fun, f);
             walk_globals(arg, f);

@@ -26,7 +26,7 @@
 use crate::ast::*;
 use crate::codes;
 use crate::{Globals, Vis};
-use vow_core::builtins::{GlobalKind, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use vow_core::builtins::{GlobalKind, PROC, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::{Diag, FnKind, Span};
 
 #[derive(Clone, Copy)]
@@ -45,7 +45,7 @@ impl Ctx {
         match self {
             Ctx::Type => "a type",
             Ctx::GhostLet => "the value of a `ghost let`",
-            Ctx::Lambda => "a lambda",
+            Ctx::Lambda => "a lambda `fn(..) => ..` (write `proc(..) => ..`)",
             Ctx::FnBody => "the body of a `fn`",
             Ctx::GhostArg => "a ghost argument",
             Ctx::Measure => "a `decreases` measure",
@@ -87,8 +87,9 @@ struct Hoister<'a> {
     /// For each enclosing loop whose body is being hoisted, innermost last, whether each
     /// of its variables is ghost: the matching `continue` argument is then ghost too.
     loops: Vec<Vec<bool>>,
-    /// Local binder names in scope, to tell a local from a global of the same name.
-    scope: Vec<String>,
+    /// Local binder names in scope, to tell a local from a global of the same name, each
+    /// with whether it was declared with a `proc` type: calling it is then a proc call.
+    scope: Vec<(String, bool)>,
     next: u32,
     /// The number of proc calls seen so far, to tell whether a block, `match` or `if`
     /// performs one.
@@ -115,6 +116,15 @@ impl<'a> Hoister<'a> {
             diags,
         }
     }
+}
+
+/// Whether a type is written as `proc(..) -> ..`.
+fn is_proc_type(ty: &Expr) -> bool {
+    let mut ty = ty;
+    while let ExprKind::Pi { cod, .. } = &ty.kind {
+        ty = cod;
+    }
+    matches!(&ty.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n) if n == PROC))
 }
 
 /// Checks a data declaration: parameter and field types must not call a proc.
@@ -172,12 +182,24 @@ impl<'a> Hoister<'a> {
     fn params(&mut self, params: &[Param]) {
         for p in params {
             self.forbid(&p.ty, Ctx::Type);
-            self.scope.push(p.name.name.clone());
+            self.bind(&p.name, Some(&p.ty));
         }
     }
 
+    fn bind(&mut self, name: &Ident, ty: Option<&Expr>) {
+        self.scope.push((name.name.clone(), ty.is_some_and(is_proc_type)));
+    }
+
+    /// Binds the name of a `let`. Without a type it has a proc type when it is another name
+    /// for a variable that does.
+    fn bind_let(&mut self, name: &Ident, ty: Option<&Expr>, val: &Expr) {
+        let known = |n: &str| self.scope.iter().rev().find(|(m, _)| m == n).is_some_and(|(_, p)| *p);
+        let alias = matches!((ty, &val.kind), (None, ExprKind::Name(n)) if known(n));
+        self.scope.push((name.name.clone(), alias || ty.is_some_and(is_proc_type)));
+    }
+
     fn is_local(&self, name: &str) -> bool {
-        self.scope.iter().any(|n| n == name)
+        self.scope.iter().any(|(n, _)| n == name)
     }
 
     /// The name of the proc that `callee` refers to, if it is one.
@@ -185,8 +207,8 @@ impl<'a> Hoister<'a> {
         let ExprKind::Name(path) = &callee.kind else {
             return None;
         };
-        if !path.contains('.') && self.is_local(path) {
-            return None;
+        if let Some((_, proc_type)) = self.scope.iter().rev().find(|(n, _)| n == path) {
+            return proc_type.then_some(path);
         }
         match self.globals.visible_kind(path, self.vis) {
             Some(GlobalKind::Proc { .. }) => Some(path),
@@ -236,20 +258,16 @@ impl<'a> Hoister<'a> {
             ExprKind::Neg { operand, .. } => self.forbid(operand, ctx),
             ExprKind::Pi { binder, dom, cod } => {
                 self.forbid(dom, ctx);
-                self.scope.push(
-                    binder
-                        .as_ref()
-                        .map_or("_", |(_, id)| id.name.as_str())
-                        .to_string(),
-                );
+                let name = binder.as_ref().map_or("_", |(_, id)| id.name.as_str());
+                self.scope.push((name.to_string(), is_proc_type(dom)));
                 self.forbid(cod, ctx);
                 self.scope.pop();
             }
-            ExprKind::Lam { params, body } => {
+            ExprKind::Lam { params, body, .. } => {
                 let mark = self.scope.len();
                 for p in params {
                     self.forbid(&p.ty, ctx);
-                    self.scope.push(p.name.name.clone());
+                    self.bind(&p.name, Some(&p.ty));
                 }
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
@@ -263,7 +281,7 @@ impl<'a> Hoister<'a> {
                                 self.forbid(ty, ctx);
                             }
                             self.forbid(val, ctx);
-                            self.scope.push(name.name.clone());
+                            self.bind_let(name, ty.as_ref(), val);
                         }
                         Stmt::Expr { expr, .. } => self.forbid(expr, ctx),
                     }
@@ -274,21 +292,17 @@ impl<'a> Hoister<'a> {
             ExprKind::Match(m) => {
                 self.forbid(&m.scrut, ctx);
                 if let Some(r) = &m.returns {
-                    self.scope.push(
-                        m.as_name
-                            .as_ref()
-                            .map_or("_", |id| id.name.as_str())
-                            .to_string(),
-                    );
+                    let name = m.as_name.as_ref().map_or("_", |id| id.name.as_str());
+                    self.scope.push((name.to_string(), false));
                     self.forbid(r, ctx);
                     self.scope.pop();
                 }
                 for arm in &m.arms {
                     let mark = self.scope.len();
                     self.scope
-                        .extend(arm.binders.iter().map(|b| b.name.clone()));
+                        .extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
                     self.scope
-                        .extend(m.with_name.iter().map(|h| h.name.clone()));
+                        .extend(m.with_name.iter().map(|h| (h.name.clone(), false)));
                     self.forbid(&arm.body, ctx);
                     self.scope.truncate(mark);
                 }
@@ -301,7 +315,7 @@ impl<'a> Hoister<'a> {
             } => {
                 self.forbid(cond, ctx);
                 let mark = self.scope.len();
-                self.scope.extend(with_name.iter().map(|h| h.name.clone()));
+                self.scope.extend(with_name.iter().map(|h| (h.name.clone(), false)));
                 self.forbid(then_, ctx);
                 self.forbid(else_, ctx);
                 self.scope.truncate(mark);
@@ -328,7 +342,7 @@ impl<'a> Hoister<'a> {
                 let mark = self.scope.len();
                 for v in vars {
                     self.forbid(&v.ty, ctx);
-                    self.scope.push(v.name.name.clone());
+                    self.bind(&v.name, Some(&v.ty));
                 }
                 self.forbid(body, ctx);
                 self.scope.truncate(mark);
@@ -339,6 +353,7 @@ impl<'a> Hoister<'a> {
                 }
             }
             ExprKind::Break { value } => self.forbid(value, ctx),
+            ExprKind::Field { scrut, .. } => self.forbid(scrut, ctx),
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Name(_)
@@ -384,13 +399,24 @@ impl<'a> Hoister<'a> {
                     if let Some(ty) = &ty {
                         self.forbid(ty, Ctx::Type);
                     }
+                    if let (None, ExprKind::Lam { is_proc: true, .. }) = (&ty, &val.kind) {
+                        self.diags.push(Diag::new(
+                            codes::PROC_WITHOUT_TYPE,
+                            val.span,
+                            format!(
+                                "the result type of this `proc(..) => ..` is not known: expected `let {}: proc(..) -> R = ..`, \
+                                 found a `let` without a type",
+                                name.name
+                            ),
+                        ));
+                    }
                     let val = if ghost {
                         self.forbid(&val, Ctx::GhostLet);
                         val
                     } else {
                         self.expr(val, &mut out, Pos::LetValue)
                     };
-                    self.scope.push(name.name.clone());
+                    self.bind_let(&name, ty.as_ref(), &val);
                     out.push(Stmt::Let {
                         ghost,
                         name,
@@ -433,6 +459,21 @@ impl<'a> Hoister<'a> {
                 self.forbid(&e, Ctx::Type);
                 return e;
             }
+            ExprKind::Lam { params, body, is_proc: true } => {
+                // The body is one of a proc. It does not run here.
+                let mark = self.scope.len();
+                for p in &params {
+                    self.forbid(&p.ty, Ctx::Type);
+                    self.bind(&p.name, Some(&p.ty));
+                }
+                let loops = std::mem::take(&mut self.loops);
+                let effects = self.effects;
+                let body = Box::new(self.seq_point(*body, true));
+                self.effects = effects;
+                self.loops = loops;
+                self.scope.truncate(mark);
+                ExprKind::Lam { params, body, is_proc: true }
+            }
             kind @ ExprKind::Lam { .. } => {
                 let e = Expr { kind, span };
                 self.forbid(&e, Ctx::Lambda);
@@ -453,12 +494,8 @@ impl<'a> Hoister<'a> {
                 } = *m;
                 let scrut = self.expr(scrut, out, Pos::Inner);
                 if let Some(r) = &returns {
-                    self.scope.push(
-                        as_name
-                            .as_ref()
-                            .map_or("_", |id| id.name.as_str())
-                            .to_string(),
-                    );
+                    let name = as_name.as_ref().map_or("_", |id| id.name.as_str());
+                    self.scope.push((name.to_string(), false));
                     self.forbid(r, Ctx::Type);
                     self.scope.pop();
                 }
@@ -468,8 +505,8 @@ impl<'a> Hoister<'a> {
                     .map(|arm| {
                         let mark = self.scope.len();
                         self.scope
-                            .extend(arm.binders.iter().map(|b| b.name.clone()));
-                        self.scope.extend(with_name.iter().map(|h| h.name.clone()));
+                            .extend(arm.binders.iter().map(|b| (b.name.clone(), false)));
+                        self.scope.extend(with_name.iter().map(|h| (h.name.clone(), false)));
                         let body = self.seq_point(arm.body, pos == Pos::Tail);
                         self.scope.truncate(mark);
                         Arm { body, ..arm }
@@ -493,7 +530,7 @@ impl<'a> Hoister<'a> {
                 let cond = self.expr(*cond, out, Pos::Inner);
                 let before = self.effects;
                 let mark = self.scope.len();
-                self.scope.extend(with_name.iter().map(|h| h.name.clone()));
+                self.scope.extend(with_name.iter().map(|h| (h.name.clone(), false)));
                 let then_ = self.seq_point(*then_, pos == Pos::Tail);
                 let else_ = self.seq_point(*else_, pos == Pos::Tail);
                 self.scope.truncate(mark);
@@ -526,6 +563,10 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Break { value } => ExprKind::Break {
                 value: Box::new(self.expr(*value, out, Pos::Inner)),
+            },
+            ExprKind::Field { scrut, field } => ExprKind::Field {
+                scrut: Box::new(self.expr(*scrut, out, Pos::Inner)),
+                field,
             },
             kind => kind,
         };
@@ -561,7 +602,7 @@ impl<'a> Hoister<'a> {
         let mark = self.scope.len();
         for v in &vars {
             self.forbid(&v.ty, Ctx::Type);
-            self.scope.push(v.name.name.clone());
+            self.bind(&v.name, Some(&v.ty));
         }
         self.loops.push(vars.iter().map(|v| v.ghost).collect());
         let body = self.seq_point(body, true);
@@ -681,7 +722,10 @@ impl<'a> Hoister<'a> {
             };
         }
 
-        let is_proc = self.proc_name(&callee).is_some();
+        // A proc with some of its arguments is not called: it is a function to be passed on.
+        let given = groups.first().map_or(0, |g| g.args.len());
+        let passed_on = matches!(self.global_kind(&callee), Some(GlobalKind::Proc { params }) if given < params as usize);
+        let is_proc = self.proc_name(&callee).is_some() && !passed_on;
         // Arguments known to be ghost: every argument of a data type (it is a type) and
         // the type parameters of a constructor. A fn's or proc's ghost parameters are not
         // known here; the kernel checks those.

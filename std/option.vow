@@ -20,3 +20,24 @@ fn option.is_some(ghost T: Type, o: option.Option(T)) -> Bool {
     some(value) => true,
   }
 }
+
+// The same for values of any type, linear or not. An `option.Owned(T)` is linear itself.
+type option.Owned(T: Own) : Own {
+  none,
+  some(value: T),
+}
+
+fn option.has(ghost T: Own, ref o: option.Owned(T)) -> Bool {
+  match o {
+    none => false,
+    some(value) => true,
+  }
+}
+
+// Gives the value to `drop`, if there is one.
+fn option.free(ghost T: Own, o: option.Owned(T), drop: (x: T) -> Unit) -> Unit {
+  match o {
+    none => Unit.unit,
+    some(value) => drop(value),
+  }
+}

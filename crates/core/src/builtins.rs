@@ -44,6 +44,10 @@ pub const I64_LE: &str = "i64.le";
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
 
+/// The constant of proc types: `proc(x: A) -> B` is `(x: A) -> proc(B)`. A keyword, so no
+/// program can declare it or write it by itself.
+pub const PROC: &str = "proc";
+
 /// The builtin type of string literals, declared by the standard library.
 pub const STR: &str = "Str";
 /// The builtin array type, declared by the standard library.
@@ -103,6 +107,26 @@ pub const F64_TO_I64: &str = "f64.to_i64";
 pub const F64_FROM_BITS: &str = "f64.from_bits";
 pub const F64_TO_BITS: &str = "f64.to_bits";
 
+/// The builtin type of growable arrays, and the functions that `std/vec.vow` declares with
+/// `builtin` and that lowering implements. A program that does not import that file may
+/// declare these names itself, so a name alone never says that it is the builtin.
+pub const VEC: &str = "vec.Vec";
+pub const VEC_NEW: &str = "vec.new";
+pub const VEC_WITH_CAPACITY: &str = "vec.with_capacity";
+pub const VEC_LEN: &str = "vec.len";
+pub const VEC_AT: &str = "vec.at";
+pub const VEC_PUSH: &str = "vec.push";
+pub const VEC_POP: &str = "vec.pop";
+pub const VEC_SWAP: &str = "vec.swap";
+pub const VEC_EXCHANGE: &str = "vec.exchange";
+pub const VEC_SET: &str = "vec.set";
+pub const VEC_FREE: &str = "vec.free";
+pub const VEC_DROP: &str = "vec.drop";
+
+/// The builtin functions that are projections: applied to a place, such a call is itself a
+/// place, a part of the value that its one `ref` parameter borrows.
+pub const PROJECTIONS: &[&str] = &[VEC_AT];
+
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 9.9).
 pub const UNFOLD_SUFFIX: &str = ".unfold";
@@ -135,4 +159,5 @@ pub const BUILTINS: &[(&str, GlobalKind)] = &[
     (I64_LT, GlobalKind::Fn { params: 2 }),
     (I64_LE, GlobalKind::Fn { params: 2 }),
     (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
+    (PROC, GlobalKind::TypeConst { params: 1 }),
 ];

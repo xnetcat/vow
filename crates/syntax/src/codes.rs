@@ -77,6 +77,8 @@ pub const OUTSIDE_LOOP: &str = "E1013";
 pub const CONTINUE_ARITY: &str = "E1014";
 /// A global declared in a file that is neither this file nor visible to it.
 pub const NOT_VISIBLE: &str = "E1015";
+/// A `proc(..) => ..` as the value of a `let` without a type.
+pub const PROC_WITHOUT_TYPE: &str = "E1016";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -181,4 +183,5 @@ pub const ALL: &[(&str, &str)] = &[
         "a float literal not of the form `1.0` or `2.5e-3`",
     ),
     (FLOAT_OUT_OF_RANGE, "a float literal too large for an f64"),
+    (PROC_WITHOUT_TYPE, "a `proc(..) => ..` as the value of a `let` without a type"),
 ];

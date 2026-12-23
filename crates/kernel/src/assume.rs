@@ -74,6 +74,7 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
             Term::Match { arms, .. } if arms.iter().any(|a| a.mults.len() != a.binders.len()) => {
                 Some("a `match` arm without its multiplicities")
             }
+            Term::Field { .. } => Some("a field access"),
             _ => None,
         };
     });

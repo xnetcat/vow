@@ -15,6 +15,12 @@
 //! the outer variables frozen and resumes after the loop from the state after the initial
 //! values. `continue` and `break` end a path.
 //!
+//! A `ref` argument and the scrutinee of a borrowing match are places: a variable, a
+//! projection of a place, or a field of a place (docs/v2/types.md, section 4). A use of a
+//! place is a use of the variable at its root. A binder of a borrowing match that refers to
+//! a part of an owned variable remembers that variable, its owner: once the owner is
+//! consumed on a path, the binder cannot be used on it any more.
+//!
 //! The walk uses an explicit work stack instead of recursion, so a term of any nesting
 //! depth is checked in constant native stack space.
 //!
@@ -39,6 +45,12 @@ pub trait Signatures {
     /// diagnostics.
     fn field(&self, _ctor: &str, _index: usize) -> Option<Param> {
         None
+    }
+
+    /// Whether the result of `global` is a part of its `ref` argument: whether it is one of
+    /// the builtin functions named in `vow_core::builtins::PROJECTIONS`.
+    fn projection(&self, _global: &str) -> bool {
+        false
     }
 }
 
@@ -69,7 +81,8 @@ enum Status {
     },
 }
 
-/// What bound a variable: only for the text of diagnostics, never for a verdict.
+/// What bound a variable: for the text of diagnostics, and for how a call of a function
+/// variable passes its arguments ([`Checker::called`]).
 #[derive(Clone, Copy)]
 enum Origin<'a> {
     /// A parameter or a loop variable, with its type.
@@ -90,16 +103,16 @@ struct Binder<'a> {
     depth: u32,
     /// Set after its first diagnostic; a quiet binder produces no more.
     quiet: bool,
+    /// For a `ref` binder that is a part of an owned variable: the level of that variable.
+    owner: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     /// A consuming position.
     Consume,
-    /// An argument for a `ref` parameter of a call whose arguments started at `seq`.
+    /// The root of a place in a call or a borrowing match that started at `seq`.
     Borrow(u64),
-    /// The scrutinee of a borrowing match.
-    Scrut,
 }
 
 struct LoopCtx {
@@ -117,6 +130,8 @@ struct MatchRec<'a> {
     arms: &'a [Arm],
     scrut_ty: Option<&'a Term>,
     borrowed: bool,
+    /// The owned variable that a borrowed scrutinee is a part of.
+    owner: Option<usize>,
     eq_name: Option<&'a Name>,
     tail: bool,
     /// The number of binders in scope outside the match.
@@ -128,13 +143,22 @@ struct MatchRec<'a> {
     results: Vec<(usize, Vec<Status>)>,
 }
 
+/// What a place that is not a variable is a part of.
+enum Step<'a> {
+    /// A field of this place.
+    Field(&'a Term),
+    /// A projection: its arguments, of which the `ref` one is a place.
+    Projection(Vec<(&'a Term, Mult)>),
+}
+
 enum Task<'a> {
     /// Evaluate a term in a consuming runtime position. The flag says whether it is in
     /// tail position of the innermost loop body of the current frame.
     Eval(&'a Term, bool),
-    /// Evaluate an argument for a `ref` parameter of a call started at `seq`.
+    /// Evaluate a place that is borrowed: an argument for a `ref` parameter of a call, or
+    /// the scrutinee of a borrowing match, started at `seq`.
     RefArg(&'a Term, u64),
-    /// Rule 4: the levels passed directly as `ref` arguments must be unconsumed now.
+    /// Rule 4: the levels at the root of the places borrowed must be unconsumed now.
     CallEnd {
         refs: Vec<(usize, Span)>,
         seq0: u64,
@@ -150,6 +174,7 @@ enum Task<'a> {
         span: Span,
     },
     LamEnd {
+        n: usize,
         frame: usize,
         reachable: bool,
         span: Span,
@@ -159,6 +184,7 @@ enum Task<'a> {
         scrut_ty: Option<&'a Term>,
         eq_name: Option<&'a Name>,
         borrowed: bool,
+        owner: Option<usize>,
         tail: bool,
     },
     NextArm,
@@ -270,7 +296,7 @@ impl<'a> Checker<'a> {
     }
 
     fn push_binder(&mut self, mult: Mult, name: Name, span: Span, origin: Origin<'a>) {
-        self.binders.push(Binder { mult, name, span, origin, depth: self.depth, quiet: false });
+        self.binders.push(Binder { mult, name, span, origin, depth: self.depth, quiet: false, owner: None });
         self.status.push(Status::Unconsumed);
     }
 
@@ -377,11 +403,21 @@ impl<'a> Checker<'a> {
     fn step(&mut self, task: Task<'a>) {
         match task {
             Task::Eval(t, tail) => self.eval(t, tail),
-            Task::RefArg(t, seq0) => match t {
-                Term::Var { idx, span } => self.use_var(*idx, *span, Use::Borrow(seq0)),
-                _ => {
+            Task::RefArg(t, seq0) => match (t, self.place_step(t)) {
+                (Term::Var { idx, span }, _) => self.use_var(*idx, *span, Use::Borrow(seq0)),
+                (_, Some(Step::Field(inner))) => self.tasks.push(Task::RefArg(inner, seq0)),
+                (_, Some(Step::Projection(args))) => {
+                    for (a, m) in args.into_iter().rev() {
+                        match m {
+                            Mult::Ghost => {}
+                            Mult::Ref => self.tasks.push(Task::RefArg(a, seq0)),
+                            Mult::Many | Mult::Linear => self.tasks.push(Task::Eval(a, false)),
+                        }
+                    }
+                }
+                (_, None) => {
                     self.diags.push(
-                        Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable")
+                        Diag::new(E_REF_NOT_VAR, t.span(), "a `ref` argument must be a variable, a field or an element")
                             .note("hint: bind the value with `let` first and pass the variable as `ref`"),
                     );
                     self.tasks.push(Task::Eval(t, false));
@@ -398,16 +434,17 @@ impl<'a> Checker<'a> {
                 self.push_binder(mult, name.clone(), span, Origin::Let(ty, val));
             }
             Task::LetEnd { span } => self.close_scope(1, span, "the rest of the block"),
-            Task::LamEnd { frame, reachable, span } => {
-                self.close_scope(1, span, "the function body");
+            Task::LamEnd { n, frame, reachable, span } => {
+                self.close_scope(n, span, "the function body");
                 self.frame = frame;
                 self.reachable = reachable;
             }
-            Task::MatchStart { arms, scrut_ty, eq_name, borrowed, tail } => {
+            Task::MatchStart { arms, scrut_ty, eq_name, borrowed, owner, tail } => {
                 self.matches.push(MatchRec {
                     arms,
                     scrut_ty,
                     borrowed,
+                    owner,
                     eq_name,
                     tail,
                     base: self.binders.len(),
@@ -498,18 +535,19 @@ impl<'a> Checker<'a> {
             | Term::Str { .. }
             | Term::Auto { .. }
             | Term::Float { .. } => {}
-            Term::Lam { mult, name, body, span, .. } => {
-                if *mult == Mult::Ref {
-                    // Applying it would move an owned value into a borrow that nothing frees.
-                    self.diags.push(
-                        Diag::new(E_CAPTURED, *span, format!("function value takes `ref` parameter `{name}`")).note(
-                            "hint: functions do not exist at run time; write a `fn` or `proc` with a `ref` parameter",
-                        ),
-                    );
+            Term::Lam { span, .. } => {
+                // A lambda with several parameters is one function: whatever holds a value
+                // for the first of them is a partial application, and that is an error
+                // where it is made.
+                let (frame, base) = (self.frame, self.binders.len());
+                self.frame = base;
+                let mut body = t;
+                while let Term::Lam { mult, name, dom, body: inner, span } = body {
+                    self.push_binder(*mult, name.clone(), *span, Origin::Named(Some(dom)));
+                    body = inner;
                 }
-                self.tasks.push(Task::LamEnd { frame: self.frame, reachable: self.reachable, span: *span });
-                self.frame = self.binders.len();
-                self.push_binder(*mult, name.clone(), *span, Origin::Named(None));
+                let n = self.binders.len() - base;
+                self.tasks.push(Task::LamEnd { n, frame, reachable: self.reachable, span: *span });
                 self.tasks.push(Task::Eval(body, false));
             }
             Term::App { .. } => self.app(t),
@@ -528,27 +566,34 @@ impl<'a> Checker<'a> {
                 }
             }
             Term::EqElim { base, .. } => self.tasks.push(Task::Eval(base, false)),
-            Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
-                let mut borrowed = false;
-                if let Term::Var { idx, span } = &**scrut {
-                    if let Some(level) = self.level(*idx) {
-                        if self.binders[level].mult == Mult::Ref {
-                            borrowed = true;
-                            self.use_var(*idx, *span, Use::Scrut);
-                        }
-                    }
+            Term::Match { scrut, scrut_ty, eq_name, arms, borrow, span, .. } => {
+                let borrowed_var = match &**scrut {
+                    Term::Var { idx, .. } => self.level(*idx).is_some_and(|l| self.binders[l].mult == Mult::Ref),
+                    _ => false,
+                };
+                if borrowed_var && !*borrow {
+                    self.internal(*span, "a match on a borrowed variable that is not marked as borrowing");
                 }
+                let borrowed = *borrow || borrowed_var;
+                let root = if borrowed { self.root(scrut).and_then(|(l, s)| Some((self.owner(l)?, s))) } else { None };
                 self.tasks.push(Task::MatchStart {
                     arms,
                     scrut_ty: scrut_ty.as_deref(),
                     eq_name: eq_name.as_ref(),
                     borrowed,
+                    owner: root.map(|(l, _)| l),
                     tail,
                 });
-                if !borrowed {
+                if borrowed {
+                    // The parts stay in use after the scrutinee was evaluated, so an index
+                    // of the place must not consume the root.
+                    self.tasks.push(Task::CallEnd { refs: root.into_iter().collect(), seq0: self.seq });
+                    self.tasks.push(Task::RefArg(scrut, self.seq));
+                } else {
                     self.tasks.push(Task::Eval(scrut, false));
                 }
             }
+            Term::Field { span, .. } => self.internal(*span, "a field access that was not elaborated"),
             Term::Loop { vars, body, span, .. } => {
                 self.tasks.push(Task::LoopEnter { vars, body, span: *span });
                 for v in vars.iter().rev() {
@@ -606,8 +651,12 @@ impl<'a> Checker<'a> {
         let seq0 = self.seq;
         let sig = match head {
             Term::Global { name, .. } => self.sigs.params(name).map(|ps| (name.clone(), ps)),
+            Term::Var { idx, span } => self.called(*idx, *span, args.len()),
             _ => None,
         };
+        if let Term::Lam { .. } = head {
+            self.applied_lambda(head, args.len());
+        }
         let mut plan: Vec<Task<'a>> = Vec::new();
         let mut refs = Vec::new();
         match sig {
@@ -625,7 +674,7 @@ impl<'a> Checker<'a> {
                                     a.span(),
                                     format!("partial application of `{name}` holds {what} argument"),
                                 )
-                                .note("hint: functions do not exist at run time; apply it to all its arguments"),
+                                .note("hint: a function value can be called any number of times; give it all its arguments"),
                             );
                         }
                     }
@@ -634,11 +683,7 @@ impl<'a> Checker<'a> {
                     match ps.get(i).copied().unwrap_or(Mult::Linear) {
                         Mult::Ghost => {}
                         Mult::Ref => {
-                            if let Term::Var { idx, span } = a {
-                                if let Some(level) = self.level(*idx) {
-                                    refs.push((level, *span));
-                                }
-                            }
+                            refs.extend(self.root(a).and_then(|(l, s)| Some((self.owner(l)?, s))));
                             plan.push(Task::RefArg(a, seq0));
                         }
                         Mult::Many | Mult::Linear => plan.push(Task::Eval(a, false)),
@@ -656,6 +701,94 @@ impl<'a> Checker<'a> {
             self.tasks.push(Task::CallEnd { refs, seq0 });
         }
         self.tasks.extend(plan.into_iter().rev());
+    }
+
+    /// The name of the function variable `idx`, called with `n` arguments, and the
+    /// multiplicities of its parameters, from its type. `None` for a function that cannot
+    /// exist at run time, such as a field: its arguments are taken for consumed.
+    fn called(&mut self, idx: u32, span: Span, n: usize) -> Option<(Name, Vec<Mult>)> {
+        let b = &self.binders[self.level(idx)?];
+        let mut t = match b.origin {
+            Origin::Named(t) | Origin::Let(t, _) => t?,
+            Origin::Field(..) => return None,
+        };
+        let name = b.name.clone();
+        let mut mults = Vec::new();
+        while let Term::Pi { mult, cod, .. } = t {
+            mults.push(*mult);
+            t = cod;
+        }
+        if mults.len() < n {
+            self.internal(span, format!("the type of `{name}` does not show how its arguments are passed"));
+        }
+        Some((name, mults))
+    }
+
+    /// Checks a lambda that is applied to `n` arguments where it stands. It consumes them, so
+    /// it must not borrow one: nothing would free it. And when it has more parameters, the
+    /// result is a function value that holds them.
+    fn applied_lambda(&mut self, mut t: &Term, n: usize) {
+        let mut params = Vec::new();
+        while let Term::Lam { mult, name, body, span, .. } = t {
+            params.push((*mult, name, *span));
+            t = body;
+        }
+        let partial = params.len() > n;
+        for (mult, name, span) in params.into_iter().take(n) {
+            let msg = match mult {
+                Mult::Ref => format!("function value takes `ref` parameter `{name}`"),
+                Mult::Linear if partial => format!("function value holds the linear argument `{name}`"),
+                _ => continue,
+            };
+            self.diags.push(
+                Diag::new(E_CAPTURED, span, msg).note("hint: bind the function with `let` first and call the variable"),
+            );
+        }
+    }
+
+    /// One step from a place towards its root; `None` for a variable and for a term that is
+    /// not a place.
+    fn place_step(&self, t: &'a Term) -> Option<Step<'a>> {
+        match t {
+            Term::Match { scrut, eq_name: None, arms, borrow: true, .. } => match arms.as_slice() {
+                [a] => {
+                    let field = matches!(&*a.body, Term::Var { idx, .. } if (*idx as usize) < a.binders.len());
+                    field.then_some(Step::Field(scrut))
+                }
+                _ => None,
+            },
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                let Term::Global { name, .. } = head else { return None };
+                let ps = self.sigs.params(name).filter(|ps| self.sigs.projection(name) && ps.len() == args.len())?;
+                Some(Step::Projection(args.into_iter().zip(ps).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The variable at the root of the place `t` and the span of the place.
+    fn root(&self, t: &'a Term) -> Option<(usize, Span)> {
+        let mut cur = t;
+        loop {
+            cur = match (cur, self.place_step(cur)) {
+                (Term::Var { idx, .. }, _) => return self.level(*idx).map(|l| (l, t.span())),
+                (_, Some(Step::Field(inner))) => inner,
+                (_, Some(Step::Projection(args))) => args.into_iter().find(|(_, m)| *m == Mult::Ref)?.0,
+                (_, None) => return None,
+            };
+        }
+    }
+
+    /// The owned variable that the variable at `level` is, or is a part of; `None` when it is
+    /// borrowed from the caller or may be copied.
+    fn owner(&self, level: usize) -> Option<usize> {
+        let b = &self.binders[level];
+        match b.mult {
+            Mult::Linear => Some(level),
+            Mult::Ref => b.owner,
+            Mult::Ghost | Mult::Many => None,
+        }
     }
 
     fn call_end(&mut self, refs: &[(usize, Span)], seq0: u64) {
@@ -694,10 +827,11 @@ impl<'a> Checker<'a> {
         match b.mult {
             Mult::Ghost | Mult::Many => {
                 // A ghost variable in a runtime position is the kernel's business (E2012);
-                // it carries no ownership. But a `ref` argument must be linear or borrowed.
-                if let Use::Borrow(_) = u {
-                    let m = if b.mult == Mult::Ghost { "ghost" } else { "not linear" };
-                    self.internal(span, format!("`ref` argument `{name}` is {m}"));
+                // it carries no ownership. A variable that may be copied is a `ref` argument
+                // of a function over `T: Own` called at a type of sort `Type(0)`: reading
+                // it is always allowed.
+                if matches!(u, Use::Borrow(_)) && b.mult == Mult::Ghost {
+                    self.internal(span, format!("`ref` argument `{name}` is ghost"));
                 }
                 return;
             }
@@ -709,7 +843,7 @@ impl<'a> Checker<'a> {
             let notes = vec![
                 format!("variable: {name}"),
                 format!("declared here: {}", show(b.span)),
-                "hint: functions do not exist at run time; pass the value as an argument instead".into(),
+                "hint: a function value can be called any number of times; pass the value as an argument of the call instead".into(),
             ];
             self.report(level, E_CAPTURED, span, msg, notes);
             return;
@@ -723,6 +857,19 @@ impl<'a> Checker<'a> {
                     "hint: a borrowed value can only be passed as a `ref` argument or matched on; it cannot be returned, stored in a constructor or bound by `let`".into(),
                 ];
                 self.report(level, E_BORROW_CONSUMED, span, msg, notes);
+                return;
+            }
+            // A part of a variable of this function is gone with it.
+            let Some(owner) = b.owner else { return };
+            if let Status::Consumed { span: first, .. } = self.status[owner] {
+                let whole = self.binders[owner].name.clone();
+                let msg = format!("`{name}` is used after `{whole}`, which it is a part of, was consumed");
+                let notes = vec![
+                    format!("variable: {name}"),
+                    format!("`{whole}` was consumed here: {}", show(first)),
+                    format!("hint: use `{name}` before `{whole}` is consumed, or match on `{whole}` itself to own its parts"),
+                ];
+                self.report(level, E_PART_OF_CONSUMED, span, msg, notes);
             }
             return;
         }
@@ -800,6 +947,7 @@ impl<'a> Checker<'a> {
         m.next += 1;
         let arm: &'a Arm = &m.arms[i];
         let borrowed = m.borrowed;
+        let owner = m.owner;
         let tail = m.tail;
         let eq_name = m.eq_name;
         let scrut_ty = m.scrut_ty;
@@ -823,7 +971,7 @@ impl<'a> Checker<'a> {
                 } else if !borrowed && *m == Mult::Ref {
                     self.internal(
                         arm.span,
-                        format!("binder `{}` is `ref` but the scrutinee is not a borrowed variable", arm.binders[k]),
+                        format!("binder `{}` is `ref` but the match does not borrow", arm.binders[k]),
                     );
                     *m = Mult::Ghost;
                 }
@@ -832,6 +980,9 @@ impl<'a> Checker<'a> {
         };
         for (k, (name, m)) in arm.binders.iter().zip(mults).enumerate() {
             self.push_binder(m, name.clone(), arm.span, Origin::Field(scrut_ty, &arm.ctor, k));
+            if let Some(b) = self.binders.last_mut().filter(|_| m == Mult::Ref) {
+                b.owner = owner;
+            }
         }
         let mut n = arm.binders.len();
         if let Some(h) = eq_name {

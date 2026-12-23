@@ -475,7 +475,7 @@ fn codes_are_unique_and_in_range() {
         assert!((2501..=2549).contains(&n), "{code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
     }
-    assert_eq!(ALL.len(), 10);
+    assert_eq!(ALL.len(), 11);
 }
 
 // ---------------------------------------------------------------- malformed input
@@ -509,9 +509,15 @@ fn ref_let_and_ref_loop_variable_are_rejected() {
     errs(&[("a", L)], lp(vec![(R, "x", v("a"))], brk(N::Int)), &[(E_INTERNAL, "")]);
 }
 
+/// `peek(ghost T: Own, ref x: T)` called at a type whose values may be copied: any number
+/// of borrows, with other uses in the same call, also inside a function value.
 #[test]
-fn ref_argument_that_is_not_linear() {
-    errs(&[("n", M)], call("peek", vec![v("n")]), &[(E_INTERNAL, "")]);
+fn ref_argument_that_may_be_copied() {
+    ok(&[("n", M)], call("peek", vec![v("n")]));
+    ok(&[("n", M)], call("two_refs", vec![v("n"), v("n")]));
+    ok(&[("n", M), ("a", L)], call("f", vec![v("n"), call("g", vec![v("n"), v("a")])]));
+    ok(&[("n", M)], call("hof", vec![N::Lam(M, "x", Box::new(call("two_refs", vec![v("x"), v("n")]))), N::Int]));
+    errs(&[("n", G)], call("peek", vec![v("n")]), &[(E_INTERNAL, "")]);
 }
 
 #[test]
@@ -612,7 +618,7 @@ fn deep_nested_matches() {
                 Arm { ctor: Rc::from("true"), binders: vec![], mults: vec![], body: t, span: sp() },
                 Arm { ctor: Rc::from("false"), binders: vec![], mults: vec![], body: drop0(1), span: sp() },
             ];
-            t = Rc::new(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms, span: sp() });
+            t = Rc::new(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms, borrow: false, span: sp() });
         }
         let d = vow_linear::check_decl(&fn_decl(&[("a", L), ("c", M)], t.clone()), &std_sigs());
         assert!(d.is_empty(), "{d:?}");

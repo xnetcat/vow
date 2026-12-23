@@ -45,10 +45,12 @@ pub(crate) enum Kind {
     DataPending,
     /// Constructor number `index` of the data type `data`.
     Ctor { data: Rc<DataDecl>, index: usize },
-    /// A total function. `body` is `None` when it never unfolds (`decreases`, `builtin`,
+    /// A total function. `body` is `None` when it never unfolds (`decreases`,
     /// or while its own body is being checked). `rec_arg` is the structurally decreasing
     /// parameter of a recursive one.
     Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
+    /// A `builtin fn` with this many parameters: total, and never unfolds.
+    BuiltinFn { arity: usize },
     /// A procedure (declared, builtin or extern): never unfolds, runtime only.
     Proc { arity: usize },
     Prim(Prim),
@@ -247,6 +249,7 @@ pub(crate) fn for_children<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term)) {
             }
         }
         Term::Break { value, .. } => f(value),
+        Term::Field { scrut, .. } => f(scrut),
     }
 }
 

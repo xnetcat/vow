@@ -137,7 +137,7 @@ fn extreme_values_are_handled() {
         fn_decl("d", vec![], gl("i64"), app(gl("i64.div"), &[int(i64::MIN), int(-1), gl("nope")])),
         fn_decl("e", vec![], gl("missing"), gl("missing")),
         fn_decl("f", vec![], gl("i64"), mk(Term::Continue { args: vec![], span: Span::NONE })),
-        fn_decl("g", vec![], gl("i64"), mk(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms: vec![], span: Span::NONE })),
+        fn_decl("g", vec![], gl("i64"), mk(Term::Match { scrut: var(0), scrut_ty: None, eq_name: None, motive: None, arms: vec![], borrow: false, span: Span::NONE })),
         fn_decl(
             "h",
             vec![],
@@ -148,6 +148,7 @@ fn extreme_values_are_handled() {
                 eq_name: Some("h".into()),
                 motive: Some(Motive { name: "z".into(), body: var(7) }),
                 arms: vec![Arm { ctor: "true".into(), binders: vec!["q".into(); 3], mults: vec![], body: var(9), span: Span::NONE }],
+                borrow: false,
                 span: Span::NONE,
             }),
         ),
@@ -228,6 +229,7 @@ fn random_term(r: &mut Rng, depth: u32) -> TermRef {
                 .iter()
                 .map(|c| Arm { ctor: (*c).into(), binders: vec![], mults: vec![], body: random_term(r, d), span: s })
                 .collect(),
+            borrow: false,
             span: s,
         },
         15 => Term::Loop {

@@ -54,6 +54,7 @@ fn match_chain(n: usize) -> TermRef {
             eq_name: None,
             motive: None,
             arms: vec![arm("true", inner), arm("false", lit(0))],
+            borrow: false,
             span: Span::NONE,
         })
     })

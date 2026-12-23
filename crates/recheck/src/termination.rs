@@ -1,19 +1,28 @@
 //! Strict positivity (LANGUAGE.md 5.4) and structural recursion (5.7), from the spec text.
 
+use vow_core::builtins::VEC;
 use vow_core::{Term, TermRef};
 
-use crate::env::{any_node, spine};
+use crate::env::{any_node, spine, Globals, Kind};
 use crate::machine::{arm_binders, Machine, R};
 
 /// Whether `field_ty`, the type of field number `field` (0-based) of a constructor of
 /// `data` with `np` parameters, mentions `data` only as the whole type
-/// `data(p1, .., pn)` on its own parameters in order.
-pub(crate) fn positive(field_ty: &TermRef, data: &str, np: usize, field: usize) -> bool {
+/// `data(p1, .., pn)` on its own parameters in order, or as the type of the elements of a
+/// field that is a builtin vector (of vectors ..) of them: a vector is a finite sequence, so
+/// it is strictly positive in the type of its elements.
+pub(crate) fn positive(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usize) -> bool {
     let mentions = |t: &Term| any_node(t, &mut |n| matches!(n, Term::Global { name, .. } if &**name == data));
     if !mentions(field_ty) {
         return true;
     }
-    let (h, args) = spine(field_ty);
+    let (mut h, mut args) = spine(field_ty);
+    while args.len() == 1
+        && matches!(&*h, Term::Global { name, .. }
+            if &**name == VEC && matches!(g.get(&**name).map(|g| &g.kind), Some(Kind::BuiltinType)))
+    {
+        (h, args) = spine(&args[0]);
+    }
     if !matches!(&*h, Term::Global { name, .. } if &**name == data) || args.len() != np {
         return false;
     }
@@ -154,6 +163,7 @@ impl Walk<'_, '_> {
                 Ok(true)
             }
             Term::Break { value, .. } => self.ok(value),
+            Term::Field { scrut, .. } => self.ok(scrut),
         }
     }
 }

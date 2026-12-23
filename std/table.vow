@@ -1,0 +1,470 @@
+// The hash table behind `std/map.vow` and `std/intmap.vow`, over any type of keys. A program
+// imports one of those; what it sees of this module are the names in the type of a map.
+//
+// A key is given together with its hash, and a comparison `eq` that says whether two keys are
+// the same. The hash functions are fixed: they are the same in every program and every run.
+//
+// What is proved: no access is out of bounds, everything is freed once, every function ends,
+// and a key that is found is the one that was looked for (`same` in `table.Place`). What is
+// tested only: that a key that is in the table is found.
+
+import "std/eq.vow";
+import "std/vec.vow";
+import "std/option.vow";
+
+// ----- The table -----
+
+// The keys and their values, in the order in which they came until one is removed, and an
+// index: a hash table of numbers of keys.
+type table.Table(K: Own, V: Own) : Own {
+  table(
+    keys: vec.Vec(K),
+    values: vec.Vec(V),
+    // Empty slots hold -1. Any other one holds the number of a key in its low 32 bits and the
+    // high 32 bits of the hash of the key, its tag, in the others.
+    index: vec.Vec(i64),
+    ghost paired: Eq(i64, vec.len(K, keys), vec.len(V, values)),
+  )
+}
+
+// Where a key is: at `i`, or nowhere.
+type table.Place(K: Own, V: Own, eq: (ref a: K, ref b: K) -> Bool, t: table.Table(K, V), key: K) {
+  absent,
+  at(
+    i: i64,
+    ghost lo: Eq(Bool, 0 <= i, true),
+    ghost khi: Eq(Bool, i < vec.len(K, t.keys), true),
+    ghost vhi: Eq(Bool, i < vec.len(V, t.values), true),
+    ghost same: Eq(Bool, eq(vec.at(K, t.keys, i, lo, khi), key), true),
+  )
+}
+
+fn table.new(ghost K: Own, ghost V: Own) -> table.Table(K, V) {
+  table.Table.table(K, V, vec.new(K), vec.new(V), vec.new(i64),
+    eq.trans(i64, vec.len(K, vec.new(K)), 0, vec.len(V, vec.new(V)), vec.len_new(K),
+      eq.sym(i64, vec.len(V, vec.new(V)), 0, vec.len_new(V))))
+}
+
+fn table.len(ghost K: Own, ghost V: Own, ref t: table.Table(K, V)) -> i64 { vec.len(K, t.keys) }
+
+// ----- The index -----
+
+// Where the search for a slot with the value `s` starts.
+fn table.home(s: i64, cap: i64) -> i64 { i64.and(i64.shr_u(s, 32), cap - 1) }
+
+// `v` and `n` empty slots.
+fn table.blank(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n {
+  if 0 < n with more { table.blank(vec.push(i64, v, -1), n - 1) } else { v }
+}
+
+// Puts `s` into the first empty slot from `pos` on.
+fn table.put_from(
+  index: vec.Vec(i64), s: i64, pos: i64, left: i64,
+  ghost lo: Eq(Bool, 0 <= pos, true), ghost hi: Eq(Bool, pos < vec.len(i64, index), true),
+) -> vec.Vec(i64) decreases left {
+  if vec.at(i64, index, pos, lo, hi) == -1 { vec.set(i64, index, pos, s, lo, hi) }
+  else {
+    let next = i64.and(pos + 1, vec.len(i64, index) - 1);
+    if 0 < left with more { table.put_from(index, s, next, left - 1, auto, auto) } else { index }
+  }
+}
+
+fn table.put(index: vec.Vec(i64), s: i64) -> vec.Vec(i64) {
+  let cap = vec.len(i64, index);
+  if 0 < cap with some { table.put_from(index, s, table.home(s, cap), cap, auto, auto) } else { index }
+}
+
+fn table.put_all(index: vec.Vec(i64), ref old: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true))
+    -> vec.Vec(i64)
+    decreases vec.len(i64, old) - i {
+  if i < vec.len(i64, old) with h {
+    let s = vec.at(i64, old, i, lo, h);
+    table.put_all(if s == -1 { index } else { table.put(index, s) }, old, i + 1, auto)
+  } else { index }
+}
+
+// An index with room for one more than `n` keys: at most three of four slots are in use.
+fn table.grown(index: vec.Vec(i64), n: i64) -> vec.Vec(i64) {
+  let cap = vec.len(i64, index);
+  if ((n + 1) * 4) <= (cap * 3) { index }
+  else {
+    // The number of a key has 32 bits, so a larger index is refused: no block has this size.
+    let size = if cap == 0 { 8 } else { if cap < 4294967296 { cap * 2 } else { 9223372036854775807 } };
+    let new = table.put_all(table.blank(vec.with_capacity(i64, size), size), index, 0, auto);
+    let u = vec.drop(i64, index);
+    new
+  }
+}
+
+// The slot of a key and the number of the key.
+type table.Slot(K: Own, eq: (ref a: K, ref b: K) -> Bool, keys: vec.Vec(K), index: vec.Vec(i64), key: K) {
+  empty,
+  used(
+    pos: i64, ghost plo: Eq(Bool, 0 <= pos, true), ghost phi: Eq(Bool, pos < vec.len(i64, index), true),
+    i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(K, keys), true),
+    ghost same: Eq(Bool, eq(vec.at(K, keys, i, lo, hi), key), true),
+  )
+}
+
+// The slot at `pos` if key `i` is `key`.
+fn table.slot(
+  ghost K: Own, eq: (ref a: K, ref b: K) -> Bool, ref keys: vec.Vec(K), ghost index: vec.Vec(i64), ref key: K,
+    i: i64, pos: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost plo: Eq(Bool, 0 <= pos, true),
+    ghost phi: Eq(Bool, pos < vec.len(i64, index), true),
+) -> table.Slot(K, eq, keys, index, key) {
+  if i < vec.len(K, keys) with hi {
+    if eq(vec.at(K, keys, i, lo, hi), key) with same {
+      table.Slot.used(K, eq, keys, index, key, pos, plo, phi, i, lo, hi, same) }
+    else { table.Slot.empty(K, eq, keys, index, key) }
+  } else { table.Slot.empty(K, eq, keys, index, key) }
+}
+
+// Looks at the slots from `pos` on for one with the tag of `h` whose key is `key`.
+fn table.probe(
+  ghost K: Own, eq: (ref a: K, ref b: K) -> Bool, ref keys: vec.Vec(K), ref index: vec.Vec(i64), ref key: K,
+  h: i64, pos: i64, left: i64, ghost lo: Eq(Bool, 0 <= pos, true),
+    ghost hi: Eq(Bool, pos < vec.len(i64, index), true),
+) -> table.Slot(K, eq, keys, index, key) decreases left {
+  let s = vec.at(i64, index, pos, lo, hi);
+  if s == -1 { table.Slot.empty(K, eq, keys, index, key) }
+  else {
+    // The tags are the same when the high halves are.
+    match if i64.shr_u(i64.xor(s, h), 32) == 0 { table.slot(K, eq, keys, index, key, i64.and(s, 4294967295),
+      pos, auto, lo, hi) }
+          else { table.Slot.empty(K, eq, keys, index, key) } {
+      used(pos, plo, phi, i, ilo, ihi, same) => table.Slot.used(K, eq, keys, index, key, pos, plo, phi, i,
+        ilo, ihi, same),
+      empty =>
+        if 0 < left with more {
+          table.probe(K, eq, keys, index, key, h, i64.and(pos + 1, vec.len(i64, index) - 1), left - 1, auto,
+            auto)
+        } else { table.Slot.empty(K, eq, keys, index, key) },
+    }
+  }
+}
+
+// The slot of `key`, whose hash is `h`.
+fn table.slot_of(
+  ghost K: Own, eq: (ref a: K, ref b: K) -> Bool, ref keys: vec.Vec(K), ref index: vec.Vec(i64), ref key: K,
+    h: i64,
+) -> table.Slot(K, eq, keys, index, key) {
+  let cap = vec.len(i64, index);
+  if 0 < cap with some {
+    table.probe(K, eq, keys, index, key, h, table.home(h, cap), cap, auto, auto)
+  } else { table.Slot.empty(K, eq, keys, index, key) }
+}
+
+// Where `key` is, whose hash is `h`.
+fn table.find(
+  ghost K: Own, ghost V: Own, eq: (ref a: K, ref b: K) -> Bool, ref t: table.Table(K, V), ref key: K, h: i64,
+) -> table.Place(K, V, eq, t, key) {
+  match table.slot_of(K, eq, t.keys, t.index, key, h) {
+    empty => table.Place.absent(K, V, eq, t, key),
+    used(pos, plo, phi, i, lo, hi, same) => {
+      ghost let paired = t.paired;
+      table.Place.at(K, V, eq, t, key, i, lo, hi, auto, same)
+    },
+  }
+}
+
+// ----- Changes -----
+
+fn table.push_paired(
+  ghost K: Own, ghost V: Own, ref keys: vec.Vec(K), ghost values: vec.Vec(V), ghost key: K, ghost value: V,
+  ghost paired: Eq(i64, vec.len(K, keys), vec.len(V, values)),
+) -> Eq(i64, vec.len(K, vec.push(K, keys, key)), vec.len(V, vec.push(V, values, value))) {
+  if vec.len(K, keys) < 9223372036854775807 with room {
+    ghost let k = vec.len_push(K, keys, key, room);
+    ghost let v = vec.len_push(V, values, value, auto);
+    auto
+  } else {
+    ghost let k = vec.len_push_le(K, keys, key);
+    ghost let v = vec.len_push_le(V, values, value);
+    auto
+  }
+}
+
+// Adds a key that is not there, whose hash is `h`.
+fn table.add(ghost K: Own, ghost V: Own, t: table.Table(K, V), key: K, h: i64, value: V)
+    -> table.Table(K, V) {
+  match t {
+    table(keys, values, index, paired) => {
+      let n = vec.len(K, keys);
+      let s = i64.or(i64.and(h, -4294967296), n);
+      let index = table.put(table.grown(index, n), s);
+      ghost let same = table.push_paired(K, V, keys, values, key, value, paired);
+      table.Table.table(K, V, vec.push(K, keys, key), vec.push(V, values, value), index, same)
+    },
+  }
+}
+
+// The table after a change of the value at `i`, and the value that was there.
+type table.Replaced(K: Own, V: Own) : Own { replaced(t: table.Table(K, V), value: V) }
+
+fn table.replace_at(
+  ghost K: Own, ghost V: Own, t: table.Table(K, V), i: i64, value: V,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
+) -> table.Replaced(K, V) {
+  match t with is {
+    table(keys, values, index, paired) => {
+      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
+        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
+          table.Table.table(K, V, keys, values, index, paired), is);
+      match vec.swap(V, values, i, value, lo, auto) with taken {
+        taken(all, old) => {
+          ghost let len = vec.len_swap(V, values, i, value, lo, auto, all, old, taken);
+          table.Replaced.replaced(K, V, table.Table.table(K, V, keys, all, index, auto), old)
+        },
+      }
+    },
+  }
+}
+
+// Replaces the value at `i` by what `f` makes of it.
+fn table.update_at(
+  ghost K: Own, ghost V: Own, t: table.Table(K, V), i: i64, f: (value: V) -> V,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
+) -> table.Table(K, V) {
+  match t with is {
+    table(keys, values, index, paired) => {
+      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
+        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
+          table.Table.table(K, V, keys, values, index, paired), is);
+      match vec.update(V, values, i, f, lo, auto) {
+        sized(all, len) => table.Table.table(K, V, keys, all, index, auto),
+      }
+    },
+  }
+}
+
+// `table.replace_at` for values that may be copied: nothing comes back.
+fn table.set_at(
+  ghost K: Own, ghost V: Type, t: table.Table(K, V), i: i64, value: V,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
+) -> table.Table(K, V) {
+  match t with is {
+    table(keys, values, index, paired) => {
+      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
+        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
+          table.Table.table(K, V, keys, values, index, paired), is);
+      ghost let len = vec.len_set(V, values, i, value, lo, auto);
+      table.Table.table(K, V, keys, vec.set(V, values, i, value, lo, auto), index, auto)
+    },
+  }
+}
+
+// Empties the slot `hole` and moves the slots behind it up to the next empty one closer to
+// where their search starts, so that no search ends too early.
+fn table.close(
+  index: vec.Vec(i64), hole: i64, pos: i64, left: i64,
+  ghost hlo: Eq(Bool, 0 <= hole, true), ghost hhi: Eq(Bool, hole < vec.len(i64, index), true),
+  ghost lo: Eq(Bool, 0 <= pos, true), ghost hi: Eq(Bool, pos < vec.len(i64, index), true),
+) -> vec.Vec(i64) decreases left {
+  let s = vec.at(i64, index, pos, lo, hi);
+  if s == -1 { vec.set(i64, index, hole, -1, hlo, hhi) }
+  else {
+    if 0 < left with more {
+      let cap = vec.len(i64, index);
+      let next = i64.and(pos + 1, cap - 1);
+      if i64.and(pos - hole, cap - 1) <= i64.and(pos - table.home(s, cap), cap - 1) {
+        ghost let len = vec.len_set(i64, index, hole, s, hlo, hhi);
+        table.close(vec.set(i64, index, hole, s, hlo, hhi), pos, next, left - 1, lo, auto, auto, auto)
+      } else { table.close(index, hole, next, left - 1, hlo, hhi, auto, auto) }
+    } else { vec.set(i64, index, hole, -1, hlo, hhi) }
+  }
+}
+
+// Changes the slot `from` to `to`.
+fn table.renumber(
+  index: vec.Vec(i64), from: i64, to: i64, pos: i64, left: i64,
+  ghost lo: Eq(Bool, 0 <= pos, true), ghost hi: Eq(Bool, pos < vec.len(i64, index), true),
+) -> vec.Vec(i64) decreases left {
+  if vec.at(i64, index, pos, lo, hi) == from { vec.set(i64, index, pos, to, lo, hi) }
+  else {
+    let next = i64.and(pos + 1, vec.len(i64, index) - 1);
+    if 0 < left with more { table.renumber(index, from, to, next, left - 1, auto, auto) } else { index }
+  }
+}
+
+// Puts `value` at `key`, for values that may be copied. `copy` makes the key to keep when it
+// is a new one.
+fn table.set(
+  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, copy: (ref key: K)
+    -> K,
+  t: table.Table(K, V), ref key: K, value: V,
+) -> table.Table(K, V) {
+  let h = hash(key);
+  match table.find(K, V, eq, t, key, h) {
+    absent => table.add(K, V, t, copy(key), h, value),
+    at(i, lo, khi, vhi, same) => table.set_at(K, V, t, i, value, lo, vhi),
+  }
+}
+
+// Puts what `f` makes of the value at `key`, or of `start` when there is none, at `key`.
+fn table.update(
+  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, copy: (ref key: K)
+    -> K,
+  t: table.Table(K, V), ref key: K, start: V, f: (value: V) -> V,
+) -> table.Table(K, V) {
+  let h = hash(key);
+  match table.find(K, V, eq, t, key, h) {
+    absent => table.add(K, V, t, copy(key), h, f(start)),
+    at(i, lo, khi, vhi, same) => {
+      let value = f(vec.at(V, t.values, i, lo, vhi));
+      table.set_at(K, V, t, i, value, lo, vhi)
+    },
+  }
+}
+
+// The same for values of any type: `f` gets the old value, if there is one.
+fn table.change(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, copy: (ref key: K)
+    -> K,
+  t: table.Table(K, V), ref key: K, f: (old: option.Owned(V)) -> V,
+) -> table.Table(K, V) {
+  let h = hash(key);
+  match table.find(K, V, eq, t, key, h) {
+    absent => table.add(K, V, t, copy(key), h, f(option.Owned.none(V))),
+    at(i, lo, khi, vhi, same) => table.update_at(K, V, t, i, fn(value: V) => f(option.Owned.some(V, value)),
+      lo, vhi),
+  }
+}
+
+// The table after `table.insert`, and the value that was at the key before.
+type table.Inserted(K: Own, V: Own) : Own {
+  fresh(t: table.Table(K, V)),
+  replaced(t: table.Table(K, V), old: V),
+}
+
+// Puts `value` at `key`. When the key is there already, the one given goes to `drop`.
+fn table.insert(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, drop: (key: K)
+    -> Unit,
+  t: table.Table(K, V), key: K, value: V,
+) -> table.Inserted(K, V) {
+  let h = hash(key);
+  match table.find(K, V, eq, t, key, h) {
+    absent => table.Inserted.fresh(K, V, table.add(K, V, t, key, h, value)),
+    at(i, lo, khi, vhi, same) => {
+      let u = drop(key);
+      match table.replace_at(K, V, t, i, value, lo, vhi) {
+        replaced(t, old) => table.Inserted.replaced(K, V, t, old) }
+    },
+  }
+}
+
+// A key and its value that were taken out.
+type table.Removed(K: Own, V: Own) : Own {
+  missing(t: table.Table(K, V)),
+  removed(t: table.Table(K, V), key: K, value: V),
+}
+
+// Takes out key `i`, which the slot at `pos` is for. The last key gets the number `i`.
+fn table.take(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, t: table.Table(K, V), pos: i64, i: i64,
+  ghost plo: Eq(Bool, 0 <= pos, true), ghost phi: Eq(Bool, pos < vec.len(i64, t.index), true),
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(K, t.keys), true),
+) -> table.Removed(K, V) {
+  match t with is {
+    table(keys, values, index, paired) => {
+      ghost let slots: Eq(i64, vec.len(i64, t.index), vec.len(i64, index)) =
+        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(i64, x.index), t,
+          table.Table.table(K, V, keys, values, index, paired), is);
+      ghost let same: Eq(i64, vec.len(K, t.keys), vec.len(K, keys)) =
+        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(K, x.keys), t,
+          table.Table.table(K, V, keys, values, index, paired), is);
+      let cap = vec.len(i64, index);
+      let last = vec.len(K, keys) - 1;
+      let index = table.close(index, pos, i64.and(pos + 1, cap - 1), cap, plo, auto, auto, auto);
+      let index = if i < last {
+        let tag = i64.and(hash(vec.at(K, keys, last, auto, auto)), -4294967296);
+        let cap = vec.len(i64, index);
+        if 0 < cap with some { table.renumber(index, i64.or(tag, last), i64.or(tag, i), table.home(tag, cap),
+          cap, auto, auto) } else { index }
+      } else { index };
+      match vec.remove(K, keys, i, lo, auto) {
+        removed(keys, key, k) => match vec.remove(V, values, i, lo, auto) {
+          removed(values, value, v) => table.Removed.removed(K, V,
+            table.Table.table(K, V, keys, values, index, auto), key, value),
+        },
+      }
+    },
+  }
+}
+
+fn table.remove(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
+    t: table.Table(K, V), ref key: K,
+) -> table.Removed(K, V) {
+  match table.slot_of(K, eq, t.keys, t.index, key, hash(key)) {
+    empty => table.Removed.missing(K, V, t),
+    used(pos, plo, phi, i, lo, hi, same) => table.take(K, V, hash, t, pos, i, plo, phi, lo, hi),
+  }
+}
+
+// Gives every key and every value to its function and frees the memory.
+fn table.free(ghost K: Own, ghost V: Own, t: table.Table(K, V), key: (key: K) -> Unit, value: (value: V)
+    -> Unit) -> Unit {
+  match t {
+    table(keys, values, index, paired) => {
+      let k = vec.free_all(K, keys, key);
+      let v = vec.free_all(V, values, value);
+      vec.drop(i64, index)
+    },
+  }
+}
+
+// Calls `run` for each key and its value.
+proc table.each(ghost K: Own, ghost V: Own, ref t: table.Table(K, V), run: proc(ref key: K, ref value: V)
+  -> Unit) -> Unit {
+  let n = vec.len(K, t.keys);
+  ghost let paired = t.paired;
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Unit {
+    if i < n with h { run(vec.at(K, t.keys, i, lo, h), vec.at(V, t.values, i, lo, auto)); continue(i + 1,
+      auto) } else { break(Unit.unit) }
+  }
+}
+
+fn table.fold_from(
+  ghost K: Own, ghost V: Own, ghost A: Own, ref keys: vec.Vec(K), ref values: vec.Vec(V), acc: A,
+  f: (acc: A, ref key: K, ref value: V) -> A, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost paired: Eq(i64, vec.len(K, keys), vec.len(V, values)),
+) -> A decreases vec.len(K, keys) - i {
+  if i < vec.len(K, keys) with h {
+    table.fold_from(K, V, A, keys, values, f(acc, vec.at(K, keys, i, lo, h), vec.at(V, values, i, lo, auto)),
+      f, i + 1, auto, paired)
+  } else { acc }
+}
+
+// `f(.. f(start, k0, v0) .., kn, vn)` for the keys and their values.
+fn table.fold(
+  ghost K: Own, ghost V: Own, ghost A: Own, ref t: table.Table(K, V), start: A,
+    f: (acc: A, ref key: K, ref value: V) -> A,
+) -> A {
+  table.fold_from(K, V, A, t.keys, t.values, start, f, 0, auto, t.paired)
+}
+
+// ----- Keys -----
+
+// Spreads the bits of `x` over the high half, which is what the index uses. No two numbers
+// have the same result.
+fn table.mix(x: i64) -> i64 {
+  let a = i64.xor(x, i64.shr_u(x, 32)) * -7046029254386353131;
+  i64.xor(a, i64.shr_u(a, 29)) * -4658895280553007687
+}
+
+// FNV-1a over the bytes of `s` from `i` on.
+fn table.hash_from(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true))
+    -> i64 decreases Str.len(s) - i {
+  if i < Str.len(s) with more { table.hash_from(s, i + 1,
+    i64.xor(h, Str.byte(s, i, lo, more)) * 1099511628211, auto) } else { h }
+}
+
+fn table.hash_str(ref s: Str) -> i64 { table.mix(table.hash_from(s, 0, -3750763034362895579, auto)) }
+
+fn table.same(a: i64, b: i64) -> Bool { a == b }
+
+fn table.id(x: i64) -> i64 { x }
+
+fn table.done(x: i64) -> Unit { Unit.unit }

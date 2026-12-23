@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use vow_kernel::sha256;
 
 /// Subdirectory for this entry format. Bump together with `FORMAT_VERSION`.
-pub(crate) const FORMAT_DIR: &str = "v4";
+pub(crate) const FORMAT_DIR: &str = "v5";
 pub(crate) const MAGIC: &[u8; 8] = b"VOWCACH2";
 /// Larger files are not read (and are a miss).
 const MAX_FILE: u64 = 256 << 20;

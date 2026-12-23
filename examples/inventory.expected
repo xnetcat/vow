@@ -1,0 +1,10 @@
+bolt 550
+gear -1
+gear 3600
+bolt 10
+gear 0
+nut 250
+worth 550
+small 2
+bolt+nut 0
+main: 2

@@ -67,6 +67,9 @@ pub enum Term {
         /// `returns T`. The kernel fills this in when the source omits it.
         motive: Option<Motive>,
         arms: Vec<Arm>,
+        /// Whether the match borrows its scrutinee, which is then a place (docs/v2/types.md,
+        /// section 4). The kernel fills this in; the parser writes `false`.
+        borrow: bool,
         span: Span,
     },
     /// `?`.
@@ -89,6 +92,9 @@ pub enum Term {
     /// the bits has a meaning: all NaNs are one value. The parser never makes a NaN or an
     /// infinity.
     Float { bits: u64, span: Span },
+    /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
+    /// a `Match` that has one arm (docs/v2/types.md, section 5).
+    Field { scrut: TermRef, field: Name, span: Span },
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and VERSION2.md A).
@@ -162,6 +168,7 @@ impl Term {
             | Term::Break { span, .. }
             | Term::Str { span, .. }
             | Term::Float { span, .. }
+            | Term::Field { span, .. }
             | Term::Hole { span }
             | Term::Own { span }
             | Term::Auto { span } => *span,

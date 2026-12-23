@@ -21,13 +21,15 @@ pub fn bound(e: &Expr) -> u64 {
     match &e.kind {
         ExprKind::Int(_)
         | ExprKind::Bool(_)
-        | ExprKind::Name(_)
         | ExprKind::Type(_)
         | ExprKind::Hole
         | ExprKind::Str(_)
         | ExprKind::Own
         | ExprKind::Auto
         | ExprKind::Float(_) => 1,
+        // Each field access of `x.f.g` is one more level.
+        ExprKind::Name(path) => 1 + path.bytes().filter(|b| *b == b'.').count() as u64,
+        ExprKind::Field { scrut, .. } => bound(scrut).saturating_add(1),
         ExprKind::Continue { args } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
         ExprKind::Break { value } => bound(value).saturating_add(1),
         ExprKind::Loop { vars, ret, body } => {
@@ -65,7 +67,7 @@ pub fn bound(e: &Expr) -> u64 {
         // `-a` is `App(App(i64.sub, 0), a)`.
         ExprKind::Neg { operand, .. } => bound(operand).saturating_add(2),
         ExprKind::Pi { dom, cod, .. } => bound(dom).max(bound(cod)).saturating_add(1),
-        ExprKind::Lam { params, body } => {
+        ExprKind::Lam { params, body, .. } => {
             // One `Lam` per parameter; the i-th parameter's type is a child of the i-th.
             let mut depth = bound(body).saturating_add(params.len() as u64);
             for (i, p) in params.iter().enumerate() {

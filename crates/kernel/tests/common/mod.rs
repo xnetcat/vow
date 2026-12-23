@@ -241,6 +241,7 @@ impl N {
                     eq_name: with.as_ref().map(|h| h.as_str().into()),
                     motive,
                     arms,
+                    borrow: false,
                     span: sp,
                 }
             }

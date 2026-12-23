@@ -15,6 +15,10 @@ impl Signatures for Sigs {
     fn params(&self, global: &str) -> Option<Vec<Mult>> {
         self.0.get(global).cloned()
     }
+    /// `at(ghost, ref whole, index)` is a projection.
+    fn projection(&self, global: &str) -> bool {
+        global == "at"
+    }
 }
 
 /// The table the hand-written tests use.
@@ -41,6 +45,7 @@ pub fn std_sigs() -> Sigs {
         ("sum", &[R]),
         ("free", &[L]),
         ("hof", &[M, L]),
+        ("at", &[G, R, M]),
     ];
     Sigs(t.iter().map(|(n, m)| (n.to_string(), m.to_vec())).collect())
 }
@@ -59,7 +64,12 @@ pub enum N {
     Ap(Box<N>, Vec<N>),
     Let(Mult, &'static str, Box<N>, Box<N>),
     Lam(Mult, &'static str, Box<N>),
+    /// `let f: (each of these) -> _ = val; body`
+    LetFn(Vec<Mult>, &'static str, Box<N>, Box<N>),
     Match(Box<N>, Option<&'static str>, Vec<ArmN>),
+    /// A match marked as borrowing, whatever it looks at. (A `Match` on a `ref` variable is
+    /// marked too.)
+    Borrow(Box<N>, Vec<ArmN>),
     Loop(Vec<(Mult, &'static str, N)>, Box<N>),
     Cont(Vec<N>),
     Brk(Box<N>),
@@ -104,6 +114,14 @@ pub fn cont(args: Vec<N>) -> N {
 pub fn brk(x: N) -> N {
     N::Brk(Box::new(x))
 }
+/// `let f: (these parameters) -> _ = val; body`
+pub fn let_fn(ms: &[Mult], f: &'static str, val: N, body: N) -> N {
+    N::LetFn(ms.to_vec(), f, Box::new(val), Box::new(body))
+}
+/// A call of a variable.
+pub fn ap(f: &'static str, args: Vec<N>) -> N {
+    N::Ap(Box::new(v(f)), args)
+}
 /// `if c { t } else { e }` as a match on a `Bool`.
 pub fn ite(c: N, t: N, e: N) -> N {
     mat(c, vec![arm("true", &[], t), arm("false", &[], e)])
@@ -121,9 +139,21 @@ pub fn drop_(a: N) -> N {
     call("Array.drop", vec![N::Hole, N::Hole, a])
 }
 
+/// The element of `whole` at the index `i`.
+pub fn at(whole: N, i: N) -> N {
+    call("at", vec![N::Hole, whole, i])
+}
+/// The field `x` of `whole`, which has the fields `fields`.
+pub fn field(whole: N, fields: &[(&'static str, Mult)], x: &'static str) -> N {
+    N::Borrow(Box::new(whole), vec![arm("mk", fields, v(x))])
+}
+pub fn borrow(s: N, arms: Vec<ArmN>) -> N {
+    N::Borrow(Box::new(s), arms)
+}
+
 pub struct Builder {
     next: u32,
-    scope: Vec<&'static str>,
+    scope: Vec<(&'static str, Mult)>,
 }
 
 impl Builder {
@@ -133,7 +163,7 @@ impl Builder {
     }
 
     fn var(&self, x: &str) -> u32 {
-        let pos = self.scope.iter().rposition(|y| *y == x).unwrap_or_else(|| panic!("unbound test name {x}"));
+        let pos = self.scope.iter().rposition(|(y, _)| *y == x).unwrap_or_else(|| panic!("unbound test name {x}"));
         (self.scope.len() - 1 - pos) as u32
     }
 
@@ -156,28 +186,44 @@ impl Builder {
             }
             N::Let(m, x, val, body) => {
                 let val = self.term(val);
-                self.scope.push(x);
+                self.scope.push((x, *m));
                 let body = self.term(body);
                 self.scope.pop();
                 Term::Let { mult: *m, name: Rc::from(*x), ty: Some(hole()), val, body, span }
             }
+            N::LetFn(ms, x, val, body) => {
+                let val = self.term(val);
+                self.scope.push((x, M));
+                let body = self.term(body);
+                self.scope.pop();
+                let ty = ms.iter().rev().fold(hole(), |cod, m| {
+                    Rc::new(Term::Pi { mult: *m, name: Rc::from("_"), dom: hole(), cod, span })
+                });
+                Term::Let { mult: M, name: Rc::from(*x), ty: Some(ty), val, body, span }
+            }
             N::Lam(m, x, body) => {
-                self.scope.push(x);
+                self.scope.push((x, *m));
                 let body = self.term(body);
                 self.scope.pop();
                 Term::Lam { mult: *m, name: Rc::from(*x), dom: hole(), body, span }
             }
-            N::Match(s, eq, arms) => {
+            N::Match(s, _, arms) | N::Borrow(s, arms) => {
+                let eq = if let N::Match(_, eq, _) = n { *eq } else { None };
+                let borrow = match (n, &**s) {
+                    (N::Borrow(..), _) => true,
+                    (_, N::V(x)) => self.scope.iter().rev().find(|(y, _)| y == x).is_some_and(|(_, m)| *m == R),
+                    _ => false,
+                };
                 let scrut = self.term(s);
                 let arms = arms
                     .iter()
                     .map(|a| {
                         let aspan = self.span();
-                        for (b, _) in &a.binders {
-                            self.scope.push(b);
+                        for b in &a.binders {
+                            self.scope.push(*b);
                         }
                         if let Some(h) = eq {
-                            self.scope.push(h);
+                            self.scope.push((h, G));
                         }
                         let body = self.term(&a.body);
                         self.scope.truncate(self.scope.len() - a.binders.len() - eq.is_some() as usize);
@@ -190,7 +236,7 @@ impl Builder {
                         }
                     })
                     .collect();
-                Term::Match { scrut, scrut_ty: None, eq_name: eq.map(Rc::from), motive: None, arms, span }
+                Term::Match { scrut, scrut_ty: None, eq_name: eq.map(Rc::from), motive: None, arms, borrow, span }
             }
             N::Loop(vars, body) => {
                 let vs: Vec<LoopVar> = vars
@@ -200,8 +246,8 @@ impl Builder {
                         LoopVar { mult: *m, name: Rc::from(*x), ty: hole(), init: self.term(init), span: vspan }
                     })
                     .collect();
-                for (_, x, _) in vars {
-                    self.scope.push(x);
+                for (m, x, _) in vars {
+                    self.scope.push((x, *m));
                 }
                 let body = self.term(body);
                 self.scope.truncate(self.scope.len() - vars.len());
@@ -261,7 +307,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
 }
 
 pub fn proc_(params: &[(&'static str, Mult)], body: N) -> Decl {
-    let mut b = Builder { next: 100, scope: params.iter().map(|(x, _)| *x).collect() };
+    let mut b = Builder { next: 100, scope: params.to_vec() };
     let body = b.term(&body);
     fn_decl(params, body)
 }
