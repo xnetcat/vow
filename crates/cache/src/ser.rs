@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Sort,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Run, Sort,
     Span, Term, TermRef, TypeConstDecl,
 };
 
@@ -81,6 +81,14 @@ impl<'b> W<'b> {
             Mult::Many => 1,
             Mult::Linear => 2,
             Mult::Ref => 3,
+        });
+    }
+
+    fn run(&mut self, r: Run) {
+        self.u8(match r {
+            Run::Here => 0,
+            Run::WithNext => 1,
+            Run::Spawn => 2,
         });
     }
 
@@ -241,9 +249,10 @@ impl<'b> W<'b> {
                 self.term(arg);
                 self.span(*span);
             }
-            Term::Let { mult, name, ty, val, body, span } => {
+            Term::Let { mult, name, ty, val, body, span, run } => {
                 self.u8(6);
                 self.mult(*mult);
+                self.run(*run);
                 self.str(name);
                 self.opt_term(ty);
                 self.term(val);
@@ -458,6 +467,15 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn run(&mut self) -> R<Run> {
+        match self.u8()? {
+            0 => Ok(Run::Here),
+            1 => Ok(Run::WithNext),
+            2 => Ok(Run::Spawn),
+            _ => Err(Bad::Malformed),
+        }
+    }
+
     fn sort(&mut self) -> R<Sort> {
         match self.u8()? {
             0 => Ok(Sort::Type(self.u32()?)),
@@ -638,11 +656,12 @@ impl<'a> Reader<'a> {
             }
             6 => {
                 let mult = self.mult()?;
+                let run = self.run()?;
                 let name = self.name()?;
                 let ty = self.opt_term()?;
                 let val = self.term()?;
                 let body = self.term()?;
-                Term::Let { mult, name, ty, val, body, span: self.span()? }
+                Term::Let { mult, name, ty, val, body, span: self.span()?, run }
             }
             7 => {
                 let value = self.i64()?;

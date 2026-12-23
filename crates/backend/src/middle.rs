@@ -5,6 +5,7 @@
 use crate::check::Validated;
 use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
+use crate::x86par::Records;
 use crate::{opt, thin, BackendError};
 use vow_ir::{FuncId, Program};
 
@@ -30,13 +31,27 @@ pub(crate) fn call_sites(f: &Fun, mut g: impl FnMut(u32)) {
 }
 
 /// `roots` are the functions called from outside the program: `main`, and the exports where
-/// the target has them.
-pub(crate) fn middle(program: &Program, validated: &Validated, traits: &Traits, roots: &[u32]) -> Result<Module, BackendError> {
-    let n = program.funcs.len();
-    let mut funs = Vec::with_capacity(n);
+/// the target has them. With records, the function after those of the program is `run`, which
+/// threads call.
+pub(crate) fn middle(
+    program: &Program,
+    validated: &Validated,
+    records: &Records,
+    traits: &Traits,
+    roots: &[u32],
+) -> Result<Module, BackendError> {
+    let mut n = program.funcs.len();
+    let mut roots = roots.to_vec();
+    let mut funs = Vec::with_capacity(n + 1);
     for (i, func) in program.funcs.iter().enumerate() {
-        let f = mir::build(program, &validated.layout, FuncId(i as u32), func, traits.bounds_checks).map_err(|e| in_func(program, i, e))?;
+        let f = mir::build(program, &validated.layout, records, FuncId(i as u32), func, traits.bounds_checks)
+            .map_err(|e| in_func(program, i, e))?;
         funs.push(Some(f));
+    }
+    if !records.targets.is_empty() {
+        funs.push(Some(mir::build_run(program, &validated.layout, records)?));
+        roots.push(n as u32);
+        n += 1;
     }
     let mut calls = vec![0; n];
     let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -85,14 +100,14 @@ pub(crate) fn middle(program: &Program, validated: &Validated, traits: &Traits, 
     if traits.thin_calls {
         inline_in_cycles(&mut funs, &effects, total);
     }
-    let reached = reached(&funs, roots);
+    let reached = reached(&funs, &roots);
     for (f, r) in funs.iter_mut().zip(&reached) {
         if !r {
             *f = None;
         }
     }
     if traits.thin_calls {
-        thin::thin(&mut funs, roots, &effects);
+        thin::thin(&mut funs, &roots, &effects);
     }
     Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
 }
@@ -150,5 +165,6 @@ fn inline_in_cycles(funs: &mut [Option<Fun>], effects: &[Effects], mut room: usi
 }
 
 pub(crate) fn in_func(program: &Program, i: usize, e: BackendError) -> BackendError {
-    BackendError { kind: e.kind, message: format!("function {} ({}): {}", i, program.funcs[i].name, e.message) }
+    let name = program.funcs.get(i).map_or("run", |f| &f.name);
+    BackendError { kind: e.kind, message: format!("function {} ({}): {}", i, name, e.message) }
 }

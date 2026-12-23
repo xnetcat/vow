@@ -440,7 +440,8 @@ pub fn size(e: &Expr) -> (usize, usize) {
                 for s in &b.stmts {
                     match s {
                         Stmt::Let { ty, val, .. } => todo.extend(ty.iter().chain([val])),
-                        Stmt::Expr { expr, .. } => todo.push(expr),
+                        Stmt::Expr { expr, .. } | Stmt::Spawn { call: expr, .. } => todo.push(expr),
+                        Stmt::Par { branches, .. } => todo.extend(branches.iter().flat_map(|b| b.ty.iter().chain([&b.val]))),
                     }
                 }
                 todo.push(&b.tail);

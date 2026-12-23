@@ -442,7 +442,7 @@ fn scramble(t: &TermRef) -> TermRef {
         Term::Lam { mult, dom, body, .. } => Term::Lam { mult: *mult, name: nm(), dom: s(dom), body: s(body), span: sp },
         Term::App { fun, arg, .. } => Term::App { fun: s(fun), arg: s(arg), span: sp },
         Term::Let { mult, ty, val, body, .. } => {
-            Term::Let { mult: *mult, name: nm(), ty: ty.as_ref().map(s), val: s(val), body: s(body), span: sp }
+            Term::Let { mult: *mult, name: nm(), ty: ty.as_ref().map(s), val: s(val), body: s(body), span: sp, run: Default::default() }
         }
         Term::Int { value, .. } => Term::Int { value: *value, span: sp },
         Term::Eq { ty, lhs, rhs, .. } => Term::Eq { ty: s(ty), lhs: s(lhs), rhs: s(rhs), span: sp },

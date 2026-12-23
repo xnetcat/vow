@@ -145,6 +145,8 @@ fn the_layout() {
             "fn f(o:O)->i64{let a(x)=o else{b=>0,c(nil())=>1};x}",
             "fn f(o: O) -> i64 {\n  let a(x) = o else {\n    b => 0,\n    c(nil()) => 1,\n  };\n  x\n}\n",
         ),
+        ("proc f()->i64{par  let a=f(),b:i64=f();a+b}", "proc f() -> i64 {\n  par let a = f(), b: i64 = f();\n  a + b\n}\n"),
+        ("proc f()->i64{spawn   g(1 , 2);0}", "proc f() -> i64 {\n  spawn g(1, 2);\n  0\n}\n"),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),
@@ -156,6 +158,14 @@ fn the_layout() {
     let long = format!("proc f() -> i64 {{ g({}) }}", ["argument_number"; 12].join(", "));
     let got = stable("long", &long).expect("parses");
     assert!(got.lines().all(|l| l.len() <= 100) && got.contains("argument_number\n  )\n}"), "{got}");
+    // A `par let` that does not fit has each branch on a line of its own.
+    let branch = format!("a = g({}) // c\n", ["argument"; 7].join(","));
+    let got = stable("par", &format!("proc f() -> i64 {{ par let {branch}, {branch}; a }}")).expect("parses");
+    let line = format!("a = g({})", ["argument"; 7].join(", "));
+    assert_eq!(got, format!("proc f() -> i64 {{\n  par let {line}, // c\n    {line}; // c\n  a\n}}\n"));
+    // A comment before it does not change where it begins.
+    let commented = "proc f() -> i64 {\n  // c\n  par let a = f(), // d\n    // e\n    b = f();\n  a\n}\n";
+    assert_eq!(stable("par after a comment", commented).expect("parses"), commented);
 }
 
 /// An `auto` that a call can leave out is dropped, one that it cannot stays; the names decide,

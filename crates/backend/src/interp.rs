@@ -14,9 +14,12 @@
 //! calls too deep for the interpreter, dividing by zero and accessing memory out of
 //! bounds (which the IR contract rules out) are reported as errors.
 
-use crate::{check, float, on_big_stack, BackendError, World};
+use crate::threads::{Shared, Stop, Threads, Turn};
+use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
-use vow_ir::{Expr, Extent, Func, FuncId, ImportId, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread::Scope;
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -91,14 +94,19 @@ pub fn interpret(program: &Program, fuel: u64) -> Result<Run, BackendError> {
 /// calls, as a WebAssembly instance does.
 pub struct Interpreter<'p, 'h> {
     program: &'p Program,
+    /// Whether the program can start a thread.
+    spawns: bool,
     state: State<'h>,
 }
 
-struct State<'h> {
+pub(crate) struct State<'h> {
     fuel: u64,
     max_memory: i64,
-    memory: Vec<u8>,
+    pub(crate) memory: Vec<u8>,
     output: Vec<u8>,
+    pub(crate) threads: Threads,
+    /// How the program ended, when a thread other than `main` ended it.
+    ended: Option<Result<i64, BackendError>>,
     host: Option<HostFn<'h>>,
     world: World,
     /// Set once the program aborted; it then accepts no more calls.
@@ -118,14 +126,17 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// Validates `program` (target independently) and creates an instance with fresh
     /// memory, unlimited fuel and the default maximum memory.
     pub fn new(program: &'p Program) -> Result<Self, BackendError> {
-        on_big_stack(|| check::validate(program).map(|_| ()))?;
+        let uses = on_big_stack(|| check::validate(program).map(|v| v.uses))?;
         Ok(Interpreter {
             program,
+            spawns: uses.spawn,
             state: State {
                 fuel: u64::MAX,
                 max_memory: DEFAULT_MAX_MEMORY,
                 memory: initial_memory(program),
                 output: Vec::new(),
+                threads: Threads::default(),
+                ended: None,
                 host: None,
                 world: World::new(),
                 aborted: None,
@@ -136,6 +147,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// Bounds the number of calls (tail calls included) from now on.
     pub fn set_fuel(&mut self, fuel: u64) {
         self.state.fuel = fuel;
+    }
+
+    /// Lets threads that `Spawn` started run in an order that `seed` decides, interrupting
+    /// one another at any memory access. With 0, the default, a thread runs until it waits.
+    pub fn set_schedule(&mut self, seed: u64) {
+        self.state.threads.seed = seed;
     }
 
     /// The size in bytes beyond which `MemGrow` fails (and the program ends as
@@ -215,6 +232,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             return Err(BackendError::runtime(format!("the program has ended (Abort({}))", code)));
         }
         let program = self.program;
+        let spawns = self.spawns;
         let state = &mut self.state;
         let exit = on_big_stack(move || {
             let func = &program.funcs[fid.0 as usize];
@@ -227,17 +245,114 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                     _ => Value::Int(a),
                 })
                 .collect();
-            let mut interp = Interp { program, state, depth: 0 };
-            match interp.call(fid, args) {
-                Ok(v) => Ok(Exit::Return(host_value(&v)?)),
-                Err(Halt::Abort(code)) => Ok(Exit::Abort(code)),
-                Err(Halt::Error(e)) => Err(e),
+            if spawns {
+                return run_with_threads(program, state, fid, args);
             }
+            let mut interp = Interp { program, state: Turn::Alone(state), scope: None, depth: 0, own: 0 };
+            outcome(interp.call(fid, args)).unwrap_or_else(|| Err(bug("a thread that ended")))
         })?;
         if let Exit::Abort(code) = exit {
             self.state.aborted = Some(code);
         }
         Ok(exit)
+    }
+}
+
+/// How the program ended, when what a thread ran decides that.
+fn outcome(r: R<Value>) -> Option<Result<Exit, BackendError>> {
+    match r {
+        Ok(v) => Some(host_value(&v).map(Exit::Return)),
+        Err(Halt::Abort(code)) => Some(Ok(Exit::Abort(code))),
+        Err(Halt::Error(e)) => Some(Err(e)),
+        Err(Halt::Over) => None,
+    }
+}
+
+/// Calls `fid` as `main` of a program that may start threads.
+fn run_with_threads(program: &Program, state: &mut State, fid: FuncId, args: Vec<Value>) -> Result<Exit, BackendError> {
+    let seed = state.threads.seed;
+    let empty = State {
+        fuel: 0,
+        max_memory: 0,
+        memory: Vec::new(),
+        output: Vec::new(),
+        threads: Threads::default(),
+        ended: None,
+        host: None,
+        world: World::new(),
+        aborted: None,
+    };
+    let mutex = Mutex::new(std::mem::replace(state, empty));
+    let turn = Condvar::new();
+    let shared = Shared { state: &mutex, turn: &turn };
+    let main = std::thread::scope(|scope| {
+        let mut interp = Interp { program, state: Turn::main(shared), scope: Some(scope), depth: 0, own: 0 };
+        let r = outcome(interp.call(fid, args));
+        interp.state.finish();
+        r
+    });
+    *state = mutex.into_inner().unwrap_or_else(PoisonError::into_inner);
+    state.threads = Threads::new(seed);
+    match (main, state.ended.take()) {
+        (Some(r), _) => r,
+        (None, Some(r)) => r.map(Exit::Abort),
+        (None, None) => Err(bug("a program that ended without a result")),
+    }
+}
+
+/// Runs `func` as the thread `me`.
+fn run_thread<'s, 'p: 's, 'h>(program: &'p Program, scope: &'s Scope<'s, 'p>, shared: Shared<'s, 'h>, me: usize, func: FuncId, args: Vec<Sent>)
+where
+    'h: 'p,
+{
+    let Some(state) = Turn::thread(shared, me) else { return };
+    let args = args.into_iter().map(Sent::value).collect();
+    let mut interp = Interp { program, state, scope: Some(scope), depth: 0, own: 0 };
+    let end = match interp.call(func, args) {
+        Ok(_) => match interp.state.end() {
+            Ok(()) | Err(Stop::Over) => return,
+            Err(Stop::Error(e)) => {
+                let mut s = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+                s.ended.get_or_insert(Err(e));
+                return shared.over(s);
+            }
+        },
+        Err(Halt::Over) => return,
+        Err(Halt::Abort(code)) => Ok(code),
+        Err(Halt::Error(e)) => Err(e),
+    };
+    interp.state.ended.get_or_insert(end);
+    interp.state.finish();
+}
+
+/// A value on its way to another thread.
+enum Sent {
+    Int(i64),
+    Bool(bool),
+    Unit,
+    Float(u64),
+    Data(u32, Vec<Sent>),
+}
+
+impl Sent {
+    fn new(v: &Value) -> Sent {
+        match v {
+            Value::Int(n) => Sent::Int(*n),
+            Value::Bool(b) => Sent::Bool(*b),
+            Value::Unit => Sent::Unit,
+            Value::Float(b) => Sent::Float(*b),
+            Value::Data(c, fields) => Sent::Data(*c, fields.iter().map(Sent::new).collect()),
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Sent::Int(n) => Value::Int(n),
+            Sent::Bool(b) => Value::Bool(b),
+            Sent::Unit => Value::Unit,
+            Sent::Float(b) => Value::Float(b),
+            Sent::Data(c, fields) => Value::Data(c, fields.into_iter().map(Sent::value).collect()),
+        }
     }
 }
 
@@ -281,6 +396,17 @@ enum Halt {
     Error(BackendError),
     /// `Abort(code)` (or a failed `MemGrow`): the program ends with this result.
     Abort(i64),
+    /// Another thread ended the program.
+    Over,
+}
+
+impl From<Stop> for Halt {
+    fn from(s: Stop) -> Halt {
+        match s {
+            Stop::Over => Halt::Over,
+            Stop::Error(e) => Halt::Error(e),
+        }
+    }
 }
 
 impl From<BackendError> for Halt {
@@ -289,10 +415,15 @@ impl From<BackendError> for Halt {
     }
 }
 
+/// One thread of the program.
 struct Interp<'p, 's, 'h> {
     program: &'p Program,
-    state: &'s mut State<'h>,
+    state: Turn<'s, 'h>,
+    /// Where new threads go, in a program that starts some.
+    scope: Option<&'s Scope<'s, 'p>>,
     depth: u32,
+    /// The word that belongs to this thread.
+    own: i64,
 }
 
 type Env = [Option<Value>];
@@ -303,7 +434,10 @@ fn bug(what: &str) -> BackendError {
 
 type R<T> = Result<T, Halt>;
 
-impl<'p, 's, 'h> Interp<'p, 's, 'h> {
+impl<'p, 's, 'h> Interp<'p, 's, 'h>
+where
+    'h: 'p,
+{
     fn burn_fuel(&mut self) -> Result<(), BackendError> {
         if self.state.fuel == 0 {
             return Err(BackendError::runtime("out of fuel"));
@@ -358,13 +492,27 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
 
     fn eval_inner(&mut self, fid: FuncId, mut e: &Expr, env: &mut Env, tail: bool) -> R<Flow> {
         // A `Let` chain is walked in a loop, so its length does not consume stack.
-        while let Expr::Let { local, val, body } = e {
-            let v = self.value(fid, val, env)?;
-            env[local.0 as usize] = Some(v);
-            e = body;
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    let v = self.value(fid, val, env)?;
+                    env[local.0 as usize] = Some(v);
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    self.par(fid, calls, env)?;
+                    e = body;
+                }
+                _ => break,
+            }
         }
         let v = match e {
-            Expr::Let { .. } => return Err(bug("let after let chain").into()),
+            Expr::Let { .. } | Expr::Par { .. } => return Err(bug("let after let chain").into()),
+            Expr::Spawn { func, args } => {
+                let args = args.iter().map(|a| self.value(fid, a, env).map(|v| Sent::new(&v))).collect::<R<Vec<_>>>()?;
+                self.spawn(*func, args)?;
+                Value::Unit
+            }
             Expr::Local(l) => env[l.0 as usize].clone().ok_or_else(|| bug("unassigned local"))?,
             Expr::Int(n) => Value::Int(*n),
             Expr::Bool(b) => Value::Bool(*b),
@@ -417,6 +565,31 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
         Ok(Flow::Value(v))
     }
 
+    /// The arguments of all calls, then the calls, in order.
+    fn par(&mut self, fid: FuncId, calls: &[ParCall], env: &mut Env) -> R<()> {
+        let mut args = Vec::with_capacity(calls.len());
+        for c in calls {
+            args.push(c.args.iter().map(|a| self.value(fid, a, env)).collect::<R<Vec<_>>>()?);
+        }
+        for (c, args) in calls.iter().zip(args) {
+            env[c.local.0 as usize] = Some(self.call(c.func, args)?);
+        }
+        Ok(())
+    }
+
+    fn spawn(&mut self, func: FuncId, args: Vec<Sent>) -> R<()> {
+        let (Some(scope), Some(shared)) = (self.scope, self.state.others()) else {
+            return Err(bug("a program that starts a thread unexpectedly").into());
+        };
+        let program = self.program;
+        let me = self.state.start();
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, move || run_thread(program, scope, shared, me, func, args))
+            .map_err(|e| BackendError::runtime(format!("cannot start a thread: {e}")))?;
+        Ok(self.state.preempt()?)
+    }
+
     fn call_import(&mut self, id: ImportId, args: &[i64]) -> R<Value> {
         let import = &self.program.imports[id.0 as usize];
         let state = &mut *self.state;
@@ -462,13 +635,14 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
     }
 
     fn grow(&mut self, n: i64) -> R<Value> {
-        let memory = &mut self.state.memory;
+        let state = &mut *self.state;
+        let memory = &mut state.memory;
         let size = memory.len() as i64;
         if n == 0 {
             return Ok(Value::Int(size));
         }
         let new = match size.checked_add(n) {
-            Some(new) if n > 0 && new <= self.state.max_memory => new,
+            Some(new) if n > 0 && new <= state.max_memory => new,
             _ => return Err(Halt::Abort(134)),
         };
         if memory.try_reserve_exact(n as usize).is_err() {
@@ -590,7 +764,25 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
             *slot = self.int(fid, arg, env)?;
         }
         let [a, b, c, ..] = ints;
+        if matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Store64 | PrimOp::Store8) {
+            self.state.preempt()?;
+        }
         Ok(match op {
+            PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake => {
+                self.range(op, a, 8)?;
+                match op {
+                    PrimOp::Lock => self.state.lock(a)?,
+                    PrimOp::Unlock => self.state.unlock(a)?,
+                    PrimOp::Wait => self.state.sleep(a, b)?,
+                    _ => self.state.wake(a, b)?,
+                }
+                Value::Unit
+            }
+            PrimOp::Own => Value::Int(self.own),
+            PrimOp::SetOwn => {
+                self.own = a;
+                Value::Unit
+            }
             PrimOp::Add => Value::Int(a.wrapping_add(b)),
             PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
             PrimOp::Mul => Value::Int(a.wrapping_mul(b)),

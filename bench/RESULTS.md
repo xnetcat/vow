@@ -141,7 +141,7 @@ Node in seven of the ten programs.
   language gained byte arrays and records in arrays. Their improvement is partly the
   source, not only the compiler.
 - The Vow sources are plain, like the C and Rust ones; there is no expert-tuned Vow.
-- These are small programs without threads.
+- These are small programs without threads; [below](#several-processors-23-december-2026) are two with them.
 - The proofs in these programs are about memory: every access is in bounds, everything is
   freed exactly once. That the answers are right is checked by comparing the outputs.
 
@@ -178,11 +178,45 @@ calls, except that Vow asks for the time of the `date` field with one more, whic
 the kernel shares. Nearly all the time is the kernel's, and the two are equal within the noise,
 except that Vow needs about 1.3 times the user time when requests come one at a time.
 
+## Several processors, 23 December 2026
+
+`threads/run.py --runs 20 --cycles` (`results/threads.json`) at a load of 11 to 26 on 12 processors. The time is the best of 20
+runs, in milliseconds; the cycles are those of all threads in user mode, in 10^9, the fewest of
+20 other runs.
+
+| | | 1 processor | 2 | 4 | speed-up with 2 | with 4 | cycles with 1 | 2 | 4 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `trees` | Vow | 653 | 362 | 328 | 1.8 | 2.0 | 2.0 | 2.2 | 2.3 |
+|  | C | 2,029 | 1,273 | 749 | 1.6 | 2.7 | 6.4 | 7.4 | 7.3 |
+|  | Rust | 1,770 | 1,239 | 726 | 1.4 | 2.4 | 5.3 | 6.5 | 6.6 |
+|  | C# | 2,653 | 2,335 | 2,634 | 1.1 | 1.0 | 6.8 | 5.3 | 6.5 |
+| `mandelbrot` | Vow | 857 | 427 | 272 | 2.0 | 3.1 | 2.8 | 2.8 | 2.8 |
+|  | C | 826 | 454 | 241 | 1.8 | 3.4 | 2.7 | 2.7 | 2.7 |
+|  | Rust | 868 | 462 | 228 | 1.9 | 3.8 | 2.7 | 2.8 | 2.8 |
+|  | C# | 2,055 | 652 | 438 | 3.2 | 4.7 | 6.3 | 3.5 | 3.3 |
+
+- **`trees`**: Vow is the fastest with any number of processors, and **gains less from four than C
+  and Rust do**: 2.0 times against 2.7 and 2.4. Four threads need 1.17 times the cycles of one,
+  so at most 3.4 would be possible. In separate runs the four threads had equal shares of the work, and
+  each was busy for 73 to 89% of the time; the rest it waited at the ends of the program's parallel
+  steps, of which there are 13 in a third of a second. The machine adds to that: it is virtual, and
+  the same work took a thread 230 to 820 ms from run to run.
+- With one processor Vow needs a third of the time of C here, because its allocator is that much
+  faster than `malloc`.
+- C# does not gain at all in `trees`, with .NET's garbage collector for servers either. Why was not examined.
+- **`mandelbrot`** allocates nothing. The cycles stay the same in Vow, C and Rust, so dividing the work costs
+  nothing that can be measured. Vow gets 3.1 times as fast with four processors, C 3.4 and Rust 3.8. The
+  speed-ups of C# are too good: with one processor its optimising compiler must wait for the program,
+  which runs in a slower version meanwhile. With that turned off (`DOTNET_TieredCompilation=0`) one processor
+  takes 1.1 s and 3.0 x 10^9 cycles, and four are 2.6 times as fast.
+- Before the last change to the allocator, four threads needed a third more cycles than one in `trees`.
+  The reason was not the lock but blocks that went from one thread to another and back.
+
 ## Safety
 
 [`safety/`](safety/README.md) builds one small program for each of 14 common mistakes in
-Vow, C, C with sanitizers, Rust, C# and JavaScript. In Vow, 10 do not compile and one (the
-data race) cannot be written, since there are no threads. Three are not caught:
+Vow, C, C with sanitizers, Rust, C# and JavaScript. In Vow, 11 do not compile, the data race
+among them. Three are not caught:
 
 - an overflow that only makes a number wrong, unless the program states a bound for it;
 - endless recursion that the optimiser turns into a loop (recursion that is only too deep

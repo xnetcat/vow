@@ -228,6 +228,28 @@ impl<'a> Hoister<'a> {
         }
     }
 
+    /// Reports a branch of a `par let` that mentions the result of an earlier one.
+    fn par_names(&mut self, branches: &[Branch]) {
+        let global = |path: &str| self.globals.visible_kind(path, self.vis).is_some();
+        for (i, b) in branches.iter().enumerate() {
+            let earlier: Vec<&str> = branches[..i].iter().map(|b| b.name.name.as_str()).filter(|n| *n != "_").collect();
+            if let Some((name, span)) = b.ty.iter().chain([&b.val]).find_map(|e| crate::par::mention(e, &earlier, &global)) {
+                let shown = &b.name.name;
+                self.diags.push(
+                    Diag::new(
+                        codes::PAR_EARLIER_RESULT,
+                        span,
+                        format!(
+                            "a branch of a `par let` uses an earlier result: expected `{shown}` not to depend on \
+                             the branches before it, found `{name}`"
+                        ),
+                    )
+                    .note("hint: the branches run at the same time; compute it with a `let` before or after the `par let`"),
+                );
+            }
+        }
+    }
+
     /// Reports every proc call in `e`, which must be pure because of `ctx`.
     fn forbid(&mut self, e: &Expr, ctx: Ctx) {
         match &e.kind {
@@ -294,7 +316,16 @@ impl<'a> Hoister<'a> {
                             self.forbid(val, ctx);
                             self.bind_let(name, ty.as_ref(), val);
                         }
-                        Stmt::Expr { expr, .. } => self.forbid(expr, ctx),
+                        Stmt::Expr { expr, .. } | Stmt::Spawn { call: expr, .. } => self.forbid(expr, ctx),
+                        Stmt::Par { branches, .. } => {
+                            self.par_names(branches);
+                            for b in branches {
+                                b.ty.iter().chain([&b.val]).for_each(|e| self.forbid(e, ctx));
+                            }
+                            for b in branches {
+                                self.bind_let(&b.name, b.ty.as_ref(), &b.val);
+                            }
+                        }
                     }
                 }
                 self.forbid(&b.tail, ctx);
@@ -439,6 +470,25 @@ impl<'a> Hoister<'a> {
                 Stmt::Expr { expr, span } => {
                     let expr = self.expr(expr, &mut out, Pos::LetValue);
                     out.push(Stmt::Expr { expr, span });
+                }
+                // What is hoisted out of the arguments of any branch runs before all of them.
+                Stmt::Par { mut branches, span } => {
+                    self.par_names(&branches);
+                    for b in &mut branches {
+                        if let Some(ty) = &b.ty {
+                            self.forbid(ty, Ctx::Type);
+                        }
+                        let hole = Expr { kind: ExprKind::Hole, span: b.val.span };
+                        b.val = self.expr(std::mem::replace(&mut b.val, hole), &mut out, Pos::LetValue);
+                    }
+                    for b in &branches {
+                        self.bind_let(&b.name, b.ty.as_ref(), &b.val);
+                    }
+                    out.push(Stmt::Par { branches, span });
+                }
+                Stmt::Spawn { call, span } => {
+                    let call = self.expr(call, &mut out, Pos::LetValue);
+                    out.push(Stmt::Spawn { call, span });
                 }
             }
         }

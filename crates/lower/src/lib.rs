@@ -32,6 +32,8 @@
 //!   loop and `continue`), each argument with its [`ArgPos`]. `let` keeps a value of an
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
+//! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
+//! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
 //! - **The outside world**: an `io.Handle` is a number, and the builtins of `std/io.vow` and
 //!   the modules on top of it are operations of the IR (see [`sys`]).
 //!
@@ -39,8 +41,10 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod chan;
 mod funcs;
 mod host;
+mod par;
 mod rt;
 mod sys;
 mod term;
@@ -53,6 +57,7 @@ pub mod runtime {
         HIGH_GROUP, LIVE_BLOCKS, LIVE_BYTES, MAX_REQUEST, MIN_BLOCK, OOM_STATUS, PREV_FREE, QUICK_BASE, QUICK_LIMIT,
         SMALL_LIMIT, STR_BYTES, USED_END,
     };
+    pub use crate::rt::shared::SHARED_HEAP_START;
 }
 
 use std::cell::RefCell;
@@ -61,9 +66,9 @@ use std::rc::Rc;
 
 use vow_backend::Target;
 use vow_core::builtins::*;
-use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Sort, Span, Term, TermRef};
+use vow_core::{DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Run, Sort, Span, Term, TermRef};
 use vow_ir::{
-    CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, Program, Ty, TypeDef, TypeId,
+    CtorDef, Export, Expr, Func, FuncId, Import, ImportId, LocalId, MatchArm, ParCall, PrimOp, Program, Ty, TypeDef, TypeId,
 };
 use vow_kernel::{pretty, Binding, Env};
 
@@ -95,6 +100,7 @@ pub mod codes {
     pub const E_EXPORT_HANDLES: &str = "E3056";
     pub const E_EXPORT_NAME: &str = "E3057";
     pub const E_INTERNAL: &str = "E3999";
+    pub const E_NO_THREADS: &str = "E3050";
 
     /// Every lowering code with a one-line description.
     pub const ALL: &[(&str, &str)] = &[
@@ -117,6 +123,7 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
+        (E_NO_THREADS, "`spawn` or a channel in a program built for WebAssembly, which has one thread"),
     ];
 }
 
@@ -125,29 +132,34 @@ use codes::*;
 /// Lowers the program rooted at `main` and at every `export` function in `env` (the
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
+/// The program may use `spawn` and channels, which that target does not have ([`lower_for`]):
+/// the interpreter runs them.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    lower_for(env, Target::Wasm)
+    on_big_stack(|| lower_here(env, View { exports: true, one_thread: false }, Start::Main))
 }
 
 /// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.11), so
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
-/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
+/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux. On
+/// [`Target::Wasm`] a `spawn` and the operations of channels are errors where they stand.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, target == Target::Wasm, Start::Main))
+    let wasm = target == Target::Wasm;
+    on_big_stack(|| lower_here(env, View { exports: wasm, one_thread: wasm }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
 /// `export`. The program's own `main`, if it has one, is not part of it: nothing would call
 /// it, and in a program for both sides it is the server.
 pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, true, Start::Page))
+    on_big_stack(|| lower_here(env, View { exports: true, one_thread: true }, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
 /// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
 /// program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, false, Start::Test(TestEntry { name, pass, fail })))
+    let start = Start::Test(TestEntry { name, pass, fail });
+    on_big_stack(|| lower_here(env, View { exports: false, one_thread: false }, start))
 }
 
 /// Where a program starts.
@@ -156,6 +168,15 @@ enum Start<'a> {
     Main,
     Test(TestEntry<'a>),
     Page,
+}
+
+/// What of a target matters here.
+#[derive(Clone, Copy)]
+struct View {
+    /// `export` functions are compiled.
+    exports: bool,
+    /// There are no threads: what cannot do without is an error ([`E_NO_THREADS`]).
+    one_thread: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -181,19 +202,33 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(env: &Env, with_exports: bool, start: Start) -> Result<Program, Vec<Diag>> {
+fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
+    let (program, threads) = lower_with(env, view, start, false)?;
+    if threads && !view.one_thread {
+        // Only now is it known that the program needs the allocator for threads.
+        return lower_with(env, view, start, true).map(|(program, _)| program);
+    }
+    Ok(program)
+}
+
+/// The program, and whether it has a `par let` or a `spawn`. `threaded`: it allocates as
+/// such a program must.
+fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Program, bool), Vec<Diag>> {
     let mut l = Lowerer::new(env);
+    l.one_thread = view.one_thread;
+    l.fns.threaded = threaded;
     let entry = match start {
         Start::Main => l.main(),
         Start::Test(t) => l.test_main(t),
         Start::Page => Ok(l.define_main(Expr::Int(0))),
     };
     let main = match entry {
+        Ok(m) if threaded => l.settled(m),
         Ok(m) => m,
         Err(e) => return Err(vec![e]),
     };
     l.check_externs();
-    if with_exports {
+    if view.exports {
         l.exports();
     }
     while let Some(id) = l.queue.pop_front() {
@@ -207,9 +242,9 @@ fn lower_here(env: &Env, with_exports: bool, start: Start) -> Result<Program, Ve
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
     let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports, data };
-    let main_span = l.main_span;
+    let (main_span, has_threads) = (l.main_span, l.has_threads);
     match vow_backend::validate(&program) {
-        Ok(()) => Ok(program),
+        Ok(()) => Ok((program, has_threads)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
             E_LIMIT,
             main_span,
@@ -418,6 +453,10 @@ struct Lowerer<'e> {
     handle_types: host::HandleTypes,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
+    /// See [`View`].
+    one_thread: bool,
+    /// A `par let` with at least two calls or a `spawn` was lowered.
+    has_threads: bool,
     main_span: Span,
 }
 
@@ -455,11 +494,14 @@ struct Cx {
     name: String,
     loops: usize,
     cur_loop: Option<Rc<LoopCx>>,
+    /// The next argument list is bound to locals: it is that of a branch of `par let` or of
+    /// `spawn`.
+    bind_args: bool,
 }
 
 impl Cx {
     fn new(entries: Vec<Entry>, locals: Vec<Ty>, span: Span, name: String) -> Cx {
-        Cx { entries, locals, span, name, loops: 0, cur_loop: None }
+        Cx { entries, locals, span, name, loops: 0, cur_loop: None, bind_args: false }
     }
 
     fn fresh(&mut self, ty: Ty) -> LocalId {
@@ -702,6 +744,8 @@ impl<'e> Lowerer<'e> {
             handle_types: HashMap::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
+            one_thread: false,
+            has_threads: false,
             main_span: Span::NONE,
         }
     }
@@ -1066,6 +1110,10 @@ impl<'e> Lowerer<'e> {
                 // the elements may be a data type whose fields are being laid out now.
                 (VEC, 1) if self.is_vec(name) => {
                     self.known_type(nf, span, "the type of a vector's elements")?;
+                    return Ok(Some(Ty::I64));
+                }
+                (_, 1) if self.is_chan(name) => {
+                    self.known_type(nf, span, "the type of a channel's values")?;
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
@@ -1457,16 +1505,32 @@ impl<'e> Lowerer<'e> {
     }
 
     fn lower_let(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, lent: bool) -> LResult<Expr> {
-        let Term::Let { mult, name, ty, val, body, span } = &**t else { return Err(internal(t.span(), "not a let")) };
+        let Term::Let { body, run, .. } = &**t else { return Err(internal(t.span(), "not a let")) };
+        if *run != Run::Here {
+            return self.lower_run(cx, t, want, lent);
+        }
+        let bound = self.lower_binding(cx, t)?;
+        let r = self.lower_as(cx, body, want, lent);
+        cx.entries.pop();
+        let r = r?;
+        Ok(match bound {
+            Some((local, v)) => Expr::Let { local, val: Box::new(v), body: Box::new(r) },
+            None => r,
+        })
+    }
+
+    /// Lowers the value of the `let` `t` and adds its variable to the context. The result is
+    /// the local that holds the value, if the variable exists at run time or the value has an
+    /// effect.
+    fn lower_binding(&mut self, cx: &mut Cx, t: &TermRef) -> LResult<Option<(LocalId, Expr)>> {
+        let Term::Let { mult, name, ty, val, span, .. } = &**t else { return Err(internal(t.span(), "not a let")) };
         let span = cx.span_or(*span);
         let ty = ty.clone().ok_or_else(|| internal(span, "let without an elaborated type"))?;
         let opaque = self.mentions_proc(val) || self.mentions_proc_value(cx, val);
         let def = if opaque { Def::Abstract } else { Def::Defined(val.clone()) };
         if *mult == Mult::Ghost {
             cx.entries.push(Entry::new(name, &ty, def, Slot::Erased));
-            let r = self.lower_as(cx, body, want, lent);
-            cx.entries.pop();
-            return r;
+            return Ok(None);
         }
         let vspan = cx.span_or(val.span());
         let nf = self.normalize_in(&cx.entries, &ty, vspan)?;
@@ -1475,25 +1539,19 @@ impl<'e> Lowerer<'e> {
             let v = self.func_value(cx, val, &fty)?;
             let def = if fty.effects { Def::Abstract } else { def };
             cx.entries.push(Entry::new(name, &ty, def, Slot::Func(v)));
-            let r = self.lower_as(cx, body, want, lent);
-            cx.entries.pop();
-            return r;
+            return Ok(None);
         }
         let rt = self.classify(&nf, vspan, &format!("`{name}`"))?;
         let lin = *mult == Mult::Linear;
         if rt.is_none() && !self.has_effect(cx, val) {
             cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, Slot::Erased) });
-            let r = self.lower_as(cx, body, want, lent);
-            cx.entries.pop();
-            return r;
+            return Ok(None);
         }
         let v = self.lower(cx, val, rt)?;
         let local = cx.fresh(ir(rt));
         let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
         cx.entries.push(Entry { lin, ..Entry::new(name, &ty, def, slot) });
-        let r = self.lower_as(cx, body, want, lent);
-        cx.entries.pop();
-        Ok(Expr::Let { local, val: Box::new(v), body: Box::new(r?) })
+        Ok(Some((local, v)))
     }
 
     fn lower_spine(&mut self, cx: &mut Cx, t: &TermRef, want: Rt) -> LResult<Expr> {
@@ -1557,6 +1615,7 @@ impl<'e> Lowerer<'e> {
                 }
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
                         None => self.lower_builtin(cx, &e, &args, span),
@@ -1618,7 +1677,7 @@ impl<'e> Lowerer<'e> {
         reuse: bool,
         build: impl FnOnce(&mut Lowerer, &mut Cx, Vec<Expr>) -> LResult<Expr>,
     ) -> LResult<Expr> {
-        let mut bind = reuse;
+        let mut bind = std::mem::take(&mut cx.bind_args) || reuse;
         // Each value with its type and whether it is passed on.
         let mut vals = Vec::new();
         for (a, pos) in args {

@@ -14,6 +14,7 @@ mod habits;
 mod hoist;
 mod implied;
 mod lexer;
+mod par;
 mod parser;
 mod patterns;
 mod resolve;

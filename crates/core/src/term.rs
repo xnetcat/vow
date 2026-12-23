@@ -39,8 +39,9 @@ pub enum Term {
     Lam { mult: Mult, name: Name, dom: TermRef, body: TermRef, span: Span },
     /// Application to one argument. `f(a, b)` is `App(App(f, a), b)`.
     App { fun: TermRef, arg: TermRef, span: Span },
-    /// `let x: ty = val; body`. `body` binds one variable. The kernel fills in `ty`.
-    Let { mult: Mult, name: Name, ty: Option<TermRef>, val: TermRef, body: TermRef, span: Span },
+    /// `let x: ty = val; body`. `body` binds one variable. The kernel fills in `ty`. `run` is
+    /// a mark for lowering without a meaning in the logic.
+    Let { mult: Mult, name: Name, ty: Option<TermRef>, val: TermRef, body: TermRef, span: Span, run: Run },
     /// An `i64` literal.
     Int { value: i64, span: Span },
     /// `Eq(ty, lhs, rhs)`.
@@ -110,6 +111,20 @@ pub fn canonical_f64(bits: u64) -> u64 {
     } else {
         bits
     }
+}
+
+/// When the call that is the value of a `let` runs (docs/v2/threads.md). Typing, reduction
+/// and equality ignore it: a term means the same whatever its marks are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Run {
+    /// Where the `let` stands: it ends before what follows starts.
+    #[default]
+    Here,
+    /// At the same time as the value of the next `let`, which is the body of this one. A
+    /// `par let` with n branches is n nested lets, of which all but the last have this mark.
+    WithNext,
+    /// On a thread of its own, without waiting for it: `spawn f(..);`.
+    Spawn,
 }
 
 /// One variable of a loop.

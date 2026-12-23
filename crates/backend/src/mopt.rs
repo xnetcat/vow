@@ -110,6 +110,8 @@ fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
         // The host has the memory too, and may call the program's exports.
         Inst::Rt { f: RtFn::Host(_), .. } => ANY_EFFECT,
         Inst::Rt { f: RtFn::Sys(op), .. } => Effects { writes: op.row().writes(), grows: false },
+        // Another thread may have written what this one reads next, or waits for what this one wrote.
+        Inst::Rt { f: RtFn::Thread(r), .. } => Effects { writes: r.synchronises(), grows: r.synchronises() },
         _ => Effects { writes: false, grows: false },
     }
 }
@@ -987,6 +989,8 @@ impl Numberer<'_> {
                     self.remember(Known { addr: *addr, wide: *wide, val: Op::V(*dst) });
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
+                // Read again each time.
+                Inst::Own { .. } => {}
                 Inst::Store { wide, addr, val } => {
                     Rc::make_mut(&mut self.known).retain(|k| apart(&k.addr, k.wide, addr, *wide));
                     self.writes = self.new_state();
@@ -2528,7 +2532,13 @@ fn legalize(f: &mut Fun) {
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
-                Inst::Const { .. } | Inst::FConst { .. } | Inst::Copy { .. } | Inst::MemSize { .. } | Inst::Call { .. } | Inst::Rt { .. } => {}
+                Inst::Const { .. }
+                | Inst::FConst { .. }
+                | Inst::Copy { .. }
+                | Inst::MemSize { .. }
+                | Inst::Own { .. }
+                | Inst::Call { .. }
+                | Inst::Rt { .. } => {}
             }
             x.out.push(i);
         }

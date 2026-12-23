@@ -60,6 +60,7 @@ use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinO
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
+use crate::x86par::Records;
 use crate::{BackendError, Options};
 use address::{Addresses, Known, Part, Step, NOWHERE};
 use shape::{End, Item};
@@ -166,7 +167,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let traits = Traits::wasm();
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
-    let mut module = middle(program, validated, &traits, &roots)?;
+    let mut module = middle(program, validated, &Records::new(program, &validated.layout), &traits, &roots)?;
     let order = std::mem::take(&mut module.order);
     let rare = rare(&module.funs, &order, &roots);
     let layout = &validated.layout;
@@ -804,6 +805,7 @@ impl Select<'_> {
                 self.put(Code::Mem { op, offset }, Order::Effect, vec![at, val], vec![]);
             }
             Inst::MemSize { dst } => self.put(Code::GlobalGet(0), Order::Read, vec![], vec![*dst]),
+            Inst::Own { .. } => unreachable!("`validate_for` rejects threads for this target"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
                 self.put(Code::Call(self.idx.funcs[*func as usize]), Order::Effect, args, rets.clone());
@@ -827,6 +829,7 @@ impl Select<'_> {
                     RtFn::Fill => self.idx.fill,
                     RtFn::Host(i) => self.idx.user_imports + i,
                     RtFn::Sys(_) => self.idx.sys,
+                    RtFn::Thread(_) => unreachable!("`validate_for` rejects threads for this target"),
                 };
                 self.put(Code::Call(f), Order::Effect, args, ret.iter().copied().collect());
                 self.addresses.call();

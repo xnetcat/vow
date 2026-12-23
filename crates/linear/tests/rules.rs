@@ -488,7 +488,7 @@ fn codes_are_unique_and_in_range() {
         assert!((2501..=2549).contains(&n), "{code}");
         assert!(!desc.is_empty() && !desc.contains('\n'));
     }
-    assert_eq!(ALL.len(), 11);
+    assert_eq!(ALL.len(), 14);
 }
 
 // ---------------------------------------------------------------- malformed input
@@ -588,7 +588,7 @@ fn deep_nested_lets() {
         // let x1 = set(a); let x2 = set(x1); ... drop(x_DEEP)
         let mut t = app(global("Array.drop"), vec![hole(), hole(), var(0)]);
         for _ in 0..DEEP {
-            t = Rc::new(Term::Let { mult: L, name: Rc::from("x"), ty: None, val: set_t(var(0)), body: t, span: sp() });
+            t = Rc::new(Term::Let { mult: L, name: Rc::from("x"), ty: None, val: set_t(var(0)), body: t, span: sp(), run: Default::default() });
         }
         let d = vow_linear::check_decl(&fn_decl(&[("a", L)], t.clone()), &std_sigs());
         assert!(d.is_empty(), "{d:?}");
@@ -637,4 +637,77 @@ fn deep_nested_matches() {
         assert!(d.is_empty(), "{d:?}");
         std::mem::forget(t);
     });
+}
+
+/// `par let`: what is a branch, and what two branches may do with one variable.
+#[test]
+fn par_let() {
+    let peek = |x| call("peek", vec![v(x)]);
+    let eat = |x| call("consume", vec![v(x)]);
+    let a = &[("a", L)];
+    let ab = &[("a", L), ("b", L)];
+    // Two borrows, and one freed after both.
+    ok(a, par(vec![(M, "x", peek("a")), (M, "y", call("two_refs", vec![v("a"), v("a")]))], eat("a")));
+    // Each has its own.
+    ok(ab, par(vec![(M, "x", eat("a")), (M, "y", eat("b"))], N::Int));
+    // Results that are linear are owned by what follows.
+    ok(ab, par(vec![(L, "x", eat("a")), (L, "y", eat("b"))], call("Pair.mk", vec![v("x"), v("y")])));
+    errs(ab, par(vec![(L, "x", eat("a")), (M, "y", eat("b"))], N::Int), &[("E2503", "x")]);
+    // Borrowed by one and consumed by the other, in both orders.
+    errs(a, par(vec![(M, "x", peek("a")), (M, "y", eat("a"))], N::Int), &[("E2532", "a")]);
+    errs(a, par(vec![(M, "x", eat("a")), (M, "y", peek("a"))], N::Int), &[("E2501", "a")]);
+    errs(a, par(vec![(M, "x", eat("a")), (M, "y", eat("a"))], N::Int), &[("E2502", "a")]);
+    // With one between them.
+    errs(ab, par(vec![(M, "x", peek("a")), (M, "y", eat("b")), (M, "z", eat("a"))], N::Int), &[("E2532", "a")]);
+    // A part of it.
+    let part = |x| call("peek", vec![at(field(v(x), &[("f", R), ("g", R)], "g"), N::Int)]);
+    errs(a, par(vec![(M, "x", part("a")), (M, "y", eat("a"))], N::Int), &[("E2532", "a")]);
+    ok(a, par(vec![(M, "x", part("a")), (M, "y", part("a"))], eat("a")));
+    // A part in an argument that is copied has been read before any branch starts.
+    ok(a, par(vec![(M, "x", call("twice", vec![get(v("a"))])), (M, "y", eat("a"))], N::Int));
+    // But not after it is gone.
+    errs(a, par(vec![(M, "x", eat("a")), (M, "y", call("twice", vec![get(v("a"))]))], N::Int), &[("E2501", "a")]);
+    // Only a call can be a branch, and not of a constructor or a builtin.
+    let one = || call("twice", vec![N::Int]);
+    for bad in [N::Int, v("m"), call("Pair.mk", vec![N::Str, N::Str]), new_arr(), call("unknown", vec![]), call("twice", vec![])] {
+        errs(&[("m", M)], par(vec![(M, "x", bad.clone()), (M, "y", one())], N::Int), &[("E2530", "par let")]);
+        errs(&[("m", M)], par(vec![(M, "x", one()), (M, "y", bad)], N::Int), &[("E2530", "par let")]);
+    }
+    // A function that is a variable; what it borrows is known from its type.
+    ok(a, let_fn(&[R], "h", lam(R, "z", N::Int), par(vec![(M, "x", ap("h", vec![v("a")])), (M, "y", peek("a"))], eat("a"))));
+    let h = par(vec![(M, "x", ap("h", vec![v("a")])), (M, "y", eat("a"))], N::Int);
+    errs(a, let_fn(&[R], "h", lam(R, "z", N::Int), h), &[("E2532", "a")]);
+    // An earlier result, which the parser reports first.
+    errs(&[], par(vec![(M, "x", one()), (M, "y", call("twice", vec![v("x")]))], N::Int), &[("E2549", "")]);
+    let owned = check(&[], par(vec![(L, "x", one()), (M, "y", call("consume", vec![v("x")]))], N::Int));
+    assert!(owned.iter().any(|d| d.code == "E2549"), "{owned:?}");
+    // One inside another, and in a branch of an `if`.
+    let inner = par(vec![(M, "p", peek("a")), (M, "q", peek("b"))], call("two_refs", vec![v("a"), v("b")]));
+    ok(ab, let_(M, "r", inner, par(vec![(M, "x", eat("a")), (M, "y", eat("b"))], N::Int)));
+}
+
+/// Marks that no source program gives.
+#[test]
+fn marks_that_make_no_group() {
+    let one = || Box::new(call("twice", vec![N::Int]));
+    let next = |m, body| N::Run(vow_core::Run::WithNext, m, "x", one(), Box::new(body));
+    errs(&[], next(M, N::Int), &[("E2549", "")]);
+    errs(&[], next(M, spawn(*one(), N::Int)), &[("E2549", "")]);
+    errs(&[], next(G, let_(M, "y", *one(), N::Int)), &[("E2549", "")]);
+    ok(&[], next(M, let_(M, "y", *one(), N::Int)));
+}
+
+#[test]
+fn spawn_owns_what_it_gets() {
+    let a = &[("a", L)];
+    ok(a, spawn(call("consume", vec![v("a")]), N::Int));
+    ok(a, spawn(call("twice", vec![get(v("a"))]), call("consume", vec![v("a")])));
+    errs(a, spawn(call("consume", vec![v("a")]), call("peek", vec![v("a")])), &[("E2501", "a")]);
+    errs(a, spawn(call("peek", vec![v("a")]), call("consume", vec![v("a")])), &[("E2533", "")]);
+    errs(a, spawn(call("f", vec![v("a"), N::Str]), call("consume", vec![v("a")])), &[("E2533", "")]);
+    // A constructor, a builtin, something that is no call, and a function without effects.
+    for bad in [call("Box.mk", vec![v("a")]), drop_(v("a")), v("a"), call("sum", vec![v("a")])] {
+        let d = check(a, spawn(bad, N::Int));
+        assert!(d.iter().any(|d| d.code == "E2530"), "{d:?}");
+    }
 }

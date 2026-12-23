@@ -444,6 +444,11 @@ code is missing here):
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
 | `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
+| `E2530` | A branch of a `par let`, or what `spawn` starts, is not a call that can run on its own |
+| `E2531` | A branch of a `par let` mentions the result of an earlier branch |
+| `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |
+| `E2533` | A `ref` parameter of what `spawn` starts |
+| `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |
@@ -501,6 +506,7 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.11) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.11) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
+| `E3050` | `spawn` or a channel in a program built for WebAssembly, which has one thread |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |

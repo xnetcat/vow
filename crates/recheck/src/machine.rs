@@ -270,13 +270,14 @@ impl<'g> Machine<'g> {
                 Term::Lam { mult: *mult, name: name.clone(), dom: f(dom, 0)?, body: f(body, 1)?, span: *span }
             }
             Term::App { fun, arg, span } => Term::App { fun: f(fun, 0)?, arg: f(arg, 0)?, span: *span },
-            Term::Let { mult, name, ty, val, body, span } => Term::Let {
+            Term::Let { mult, name, ty, val, body, span, run } => Term::Let {
                 mult: *mult,
                 name: name.clone(),
                 ty: ty.as_ref().map(|t| f(t, 0)).transpose()?,
                 val: f(val, 0)?,
                 body: f(body, 1)?,
                 span: *span,
+                run: *run,
             },
             Term::Eq { ty, lhs, rhs, span } => Term::Eq { ty: f(ty, 0)?, lhs: f(lhs, 0)?, rhs: f(rhs, 0)?, span: *span },
             Term::Refl { ty, val, span } => Term::Refl { ty: f(ty, 0)?, val: f(val, 0)?, span: *span },

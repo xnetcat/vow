@@ -289,7 +289,8 @@ pub fn run_all_files(files: &[&str]) -> (String, i64) {
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     let linux = vow_lower::lower_for(&env, Target::X86_64Linux).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     let i = interp(&p);
-    let w = wasm(&p);
+    // Not `p`, which has the allocator for threads when the program has a `par let`.
+    let w = wasm(&vow_lower::lower_for(&env, Target::Wasm).unwrap_or_else(|d| panic!("lower failed: {d:#?}")));
     assert_eq!(i, w, "interpreter and WebAssembly differ");
     if vow_backend::validate_for(&linux, Target::X86_64Linux).is_ok() {
         let li = interp(&linux);

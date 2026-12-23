@@ -976,3 +976,19 @@ fn the_type_of_the_last_of_many_versions_is_small() {
     assert_eq!(code, "E2035", "{text}");
     assert!(text.contains("fact: some:") && text.len() < 2_000, "{text}");
 }
+
+/// A measure with a value of many cases in it: computing the value in full gives the solver more
+/// conditions than it takes, so both checkers first ask it with the call left as it is.
+#[test]
+fn a_measure_that_mentions_a_computed_value() {
+    let cases = "if i < 1 { -1 } else { if i < 2 { 1 } else { if i < 3 { 2 } else { if i < 4 { 3 } else { if i < 5 { 4 } else { -2 } } } } }";
+    both(&format!(
+        "fn step(i: i64) -> i64 {{ {cases} }}
+fn walk(n: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases n - i {{
+  if i < n {{
+    let k = step(i);
+    if 0 < k && k <= n - i {{ walk(n, i + k, auto) }} else {{ i }}
+  }} else {{ n }}
+}}"
+    ));
+}

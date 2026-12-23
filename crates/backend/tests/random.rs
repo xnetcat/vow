@@ -667,7 +667,11 @@ fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
             count(stats, f, val);
             count(stats, f, body);
         }
-        Expr::CallImport { args, .. } => args.iter().for_each(|a| count(stats, f, a)),
+        Expr::CallImport { args, .. } | Expr::Spawn { args, .. } => args.iter().for_each(|a| count(stats, f, a)),
+        Expr::Par { calls, body } => {
+            calls.iter().flat_map(|c| &c.args).for_each(|a| count(stats, f, a));
+            count(stats, f, body);
+        }
         Expr::Call { func, args } => {
             stats.calls += 1;
             stats.self_calls += usize::from(*func == f);

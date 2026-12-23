@@ -40,7 +40,7 @@ fn let_chain(n: usize) -> TermRef {
     let var0 = || t(Term::Var { idx: 0, span: Span::NONE });
     (0..n).rev().fold(var0(), |body, i| {
         let val = if i == 0 { lit(0) } else { add(var0(), lit(1)) };
-        t(Term::Let { mult: Mult::Many, name: "x".into(), ty: None, val, body, span: Span::NONE })
+        t(Term::Let { mult: Mult::Many, name: "x".into(), ty: None, val, body, span: Span::NONE, run: Default::default() })
     })
 }
 

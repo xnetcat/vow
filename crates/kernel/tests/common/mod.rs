@@ -196,7 +196,7 @@ impl N {
                 scope.push(n.clone());
                 let body = body.core(scope);
                 scope.pop();
-                Term::Let { mult: *m, name: n.as_str().into(), ty, val, body, span: sp }
+                Term::Let { mult: *m, name: n.as_str().into(), ty, val, body, span: sp, run: Default::default() }
             }
             N::Int(i) => Term::Int { value: *i, span: sp },
             N::Eq(a, l, r) => Term::Eq { ty: a.core(scope), lhs: l.core(scope), rhs: r.core(scope), span: sp },

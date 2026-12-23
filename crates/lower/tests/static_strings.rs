@@ -48,9 +48,11 @@ fn what_the_memory_starts_with() {
     let p = lower(r#"proc main() -> i64 { io.print_str("one"); io.print_str("one"); io.print_str(""); io.print_str("0123456789abcdef"); 0 }"#);
     let [(at, top), (first, blocks)] = &p.data[..] else { panic!("{:?}", p.data) };
     assert_eq!((*at, *first), (HEAP_TOP, HEAP_START));
-    assert_eq!(top[..], (HEAP_START + 80).to_le_bytes());
+    assert_eq!(top[..], (HEAP_START + 96).to_le_bytes());
     assert_eq!((word(blocks, 0), word(blocks, 8), word(blocks, 16), &blocks[24..32]), (32, 3, 8, &b"one\0\0\0\0\0"[..]));
-    assert_eq!((word(blocks, 32), word(blocks, 40), &blocks[56..80]), (48, 16, &b"0123456789abcdef\0\0\0\0\0\0\0\0"[..]));
+    // Their sizes are multiples of 32 bytes, so the heap starts at one, as without them.
+    assert_eq!((word(blocks, 32), word(blocks, 40), &blocks[56..72]), (64, 16, &b"0123456789abcdef"[..]));
+    assert_eq!(blocks[72..], [0; 24]);
     // Nothing is allocated: the top stays, and the counters, which do not count these, are 0.
     let mut it = Interpreter::new(&p).unwrap();
     assert_eq!(it.run_main().unwrap(), Exit::Return(0));
@@ -127,4 +129,44 @@ fn many_and_long_literals() {
     let p = lower(&src);
     assert!(p.initial_memory() > vow_ir::INITIAL_MEMORY);
     assert_eq!(run_all(&src), (format!("0-{want}\n"), 0));
+}
+
+/// A program with threads has another allocator, whose heap starts elsewhere: the static
+/// strings are before its first block, and branches that borrow the same ones, allocate and
+/// free leave them alone.
+#[test]
+fn in_a_program_with_threads() {
+    let src = r#"
+proc work(ref tag: Str, n: i64) -> i64 {
+  loop (i: i64 = 0, s: Str = "", total: i64 = 0) -> i64 {
+    if i < n {
+      let s = Str.concat(s, "shared by all");
+      let s = Str.concat(s, tag);
+      let same = Str.eq(tag, "left") || Str.eq(tag, "right");
+      let more = total + Str.len(s) + (if same { 1 } else { 1000000 });
+      if Str.len(s) > 3000 { Str.drop(s); continue(i + 1, Str.clone("shared by all"), more) } else { continue(i + 1, s, more) }
+    } else { Str.drop(s); break(total) }
+  }
+}
+proc tree(depth: i64) -> i64 {
+  if depth <= 0 { work("left", 40) } else {
+    par let a = tree(depth - 1), b = work("right", 200), c = tree(depth - 1);
+    a + b + c
+  }
+}
+proc main() -> i64 {
+  io.print_i64(tree(6));
+  io.print_str("shared by all");
+  0
+}
+"#;
+    let p = lower(src);
+    let (start, blocks) = p.data.last().expect("static strings");
+    assert_eq!(*start, vow_lower::runtime::SHARED_HEAP_START);
+    let mut it = Interpreter::new(&p).unwrap();
+    assert_eq!(it.run_main().unwrap(), Exit::Return(0));
+    assert_eq!(&it.memory()[*start as usize..][..blocks.len()], &blocks[..]);
+    let (output, code) = run_all(src);
+    assert!(output.ends_with("\nshared by all"), "{output}");
+    assert_eq!(code, 0);
 }

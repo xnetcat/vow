@@ -185,6 +185,16 @@ impl vow_linear::Signatures for Sigs<'_> {
         let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
         ck.projection(global).is_some()
     }
+
+    fn runs(&self, global: &str) -> Option<FnKind> {
+        if *self.current.name == *global {
+            return Some(self.current.kind);
+        }
+        match self.env.globals.get(global)?.decl.as_deref() {
+            Some(Decl::Fn(f)) if *f.name == *global => Some(f.kind),
+            _ => None,
+        }
+    }
 }
 
 /// A variable of the context given to [`Env::normalize_in`], its type and definition in

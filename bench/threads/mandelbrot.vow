@@ -1,0 +1,51 @@
+// The Mandelbrot set on 1600x4000 points, with at most 200 iterations, on all processors.
+// Rows in the middle take many times as long as those at the edge.
+// Prints how many points are in the set, the sum of all iteration counts, and the sum of a
+// checksum of each row.
+
+import "std/par.vow";
+
+// How many steps of z = z^2 + c stay within a distance of 2, at most 200.
+proc iterations(cx: f64, cy: f64) -> i64 {
+  loop (n: i64 = 0, x: f64 = 0.0, y: f64 = 0.0, xx: f64 = 0.0, yy: f64 = 0.0) -> i64 {
+    if n < 200 {
+      let y = ((2.0 *. x) *. y) +. cy;
+      let x = (xx -. yy) +. cx;
+      let xx = x *. x;
+      let yy = y *. y;
+      if xx +. yy <=. 4.0 { continue(n + 1, x, y, xx, yy) } else { break(n) }
+    } else {
+      break(n)
+    }
+  }
+}
+
+type Totals { mk(inside: i64, sum: i64, hash: i64) }
+
+fn plus(a: Totals, b: Totals) -> Totals {
+  match a { mk(i, s, h) => match b { mk(j, t, k) => Totals.mk(i + j, s + t, h + k) } }
+}
+
+proc line(row: i64) -> Totals {
+  let cy = (f64.from_i64(row) /. 1600.0) -. 1.25;
+  loop (col: i64 = 0, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7) -> Totals {
+    if col < 1600 {
+      let n = iterations((f64.from_i64(col) /. 500.0) -. 2.2, cy);
+      continue(col + 1, if n == 200 { inside + 1 } else { inside }, sum + n, i64.rem((hash * 31) + n, 1000003, refl(Bool, false)))
+    } else {
+      break(Totals.mk(inside, sum, hash))
+    }
+  }
+}
+
+proc main() -> i64 {
+  let all = Unit.unit;
+  match par.fold(Unit, Totals, all, 0, 4000, 16, Totals.mk(0, 0, 0), proc(ref all: Unit, row: i64) => line(row), plus) {
+    mk(inside, sum, hash) => {
+      io.print_i64(inside);
+      io.print_i64(sum);
+      io.print_i64(hash);
+      0
+    }
+  }
+}

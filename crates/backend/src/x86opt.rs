@@ -49,6 +49,15 @@
 //! dominates it (the memory never shrinks); a failed check executes `ud2`, as in
 //! `x86.rs`. Without, loads and stores are plain.
 //!
+//! # Threads
+//!
+//! `Par`, `Spawn` and the operations that synchronise are calls of the routines in
+//! `x86par.rs` ([`RtFn::Thread`]). Those that may let another thread run first
+//! ([`Routine::synchronises`](crate::x86par::Routine::synchronises)) count as writing all memory and growing it, so no load is
+//! moved across them or replaced by what was read before. A call that another thread may make
+//! has no arguments in registers: they are stored in a record, and a stub for the function
+//! loads them. A program without any of these has the same code as before there were threads.
+//!
 //! # Floating point
 //!
 //! Floats are in the `xmm` registers, one in the low half of each, and all of these a call may
@@ -77,6 +86,7 @@ use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Cond, ConvOp, FBinOp, FUnOp, Fun
 use crate::mopt::{self, Traits};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
+use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
 use crate::{BackendError, Options};
 use vow_ir::Program;
@@ -101,7 +111,7 @@ pub(crate) const HEAP: i32 = 0x2000_0000;
 pub(crate) const STATE: i32 = HEAP - 0x1000;
 /// Bytes of address space reserved, bytes committed, the size, and the size minus 7.
 const RESERVED: Rm = Rm::Abs(STATE);
-const COMMITTED: Rm = Rm::Abs(STATE + 8);
+pub(crate) const COMMITTED: Rm = Rm::Abs(STATE + 8);
 pub(crate) const SIZE: Rm = Rm::Abs(STATE + 16);
 const SIZE_7: Rm = Rm::Abs(STATE + 24);
 
@@ -620,6 +630,8 @@ struct Runtime {
     fault: Label,
     /// Ends the program for lack of memory; only where memory is used.
     no_memory: Option<Label>,
+    /// Only in a program with threads.
+    threads: Option<Threads>,
 }
 
 struct Gen<'a> {
@@ -1261,6 +1273,11 @@ impl Gen<'_> {
                     mov_r_rm(&mut self.a, d, SIZE);
                 }
             }
+            Inst::Own { dst } => {
+                if let Some(d) = self.dst(*dst) {
+                    x86par::load_block(&mut self.a, d, x86par::OWN);
+                }
+            }
             Inst::Call { func, args, rets } => {
                 let to = |p: Place, skip: usize| match p {
                     Place::Reg(r) => Src::R(r),
@@ -1289,6 +1306,7 @@ impl Gen<'_> {
                     RtFn::Fill => self.rt.fill,
                     RtFn::Host(_) => unreachable!("validate_for rejects imports"),
                     RtFn::Sys(op) => self.rt.io.sys(*op),
+                    RtFn::Thread(r) => self.rt.threads.expect("a program with threads").label(*r),
                 };
                 self.a.mark(Mark::Call { to, tail: false });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
@@ -1634,47 +1652,62 @@ fn exit(a: &mut impl Code) {
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let uses = validated.uses;
+    let records = Records::new(program, &validated.layout);
     let traits = Traits::x86(options.bounds_checks, ARG_REGS.len());
-    let mut module = middle(program, validated, &traits, &[program.main.0])?;
+    let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let mut asm = Asm::default();
-    let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
+    let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
+    if let (Some(t), false) = (&threads, records.targets.is_empty()) {
+        func_labels.push(t.run);
+    }
     let rt = Runtime {
-        io: Labels::new(&mut asm),
+        io: Labels::new(&mut asm, threads.is_some()),
         prints: uses.prints(),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
         no_memory: uses.memory.then_some(abort_134),
+        threads,
     };
+    let threads = threads.as_ref();
+    let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
-    let segment = x86rt::segment(&uses, uses.memory);
+    let segment = x86rt::segment(&uses, uses.memory || threads.is_some());
     let origin = x86::code_address(segment.is_some());
 
-    emit_handle_faults(&mut asm, on_fault, end_of_handler);
+    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
+    if let Some(t) = threads {
+        x86par::emit_start(&mut asm, t, &around);
+    }
     // _start: main's result comes back in rdi, the exit status argument.
     asm.call(func_labels[program.main.0 as usize]);
     x86rt::emit_quit(&mut asm, &uses, &rt.io);
 
-    x86rt::emit_runtime(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, rt.fault);
-    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io);
+    x86rt::emit_runtime(&mut asm, &uses, &rt.io, x86rt::Place::Fixed, rt.fault, threads);
+    if let Some(t) = threads {
+        x86par::emit_runtime(&mut asm, t, &around);
+    }
+    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         exit(&mut asm);
         asm.bind(rt.fault);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
     }
     if uses.grow {
-        asm.bind(rt.grow);
+        let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
+        asm.bind(grow);
         emit_grow(&mut asm, abort_134);
     }
     if uses.fill {
@@ -1686,7 +1719,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
 
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
-    let mut destroys = vec![CALLER_SAVED; program.funcs.len()];
+    let mut destroys = vec![CALLER_SAVED; func_labels.len()];
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         let frame = mopt::finish(&mut f, &module.effects, &traits);
@@ -1950,14 +1983,17 @@ fn function(
 
 /// The bytes at the top of the stack that the signal handler runs on. What the kernel saves
 /// there takes up to 11 KiB on processors with the largest registers.
-const HANDLER_STACK: i32 = 16 << 10;
+pub(crate) const HANDLER_STACK: i32 = 16 << 10;
 
 /// How far from the stack pointer an access is taken to be one to the stack.
 const NEAR_STACK: i32 = 64 << 10;
 
 /// Has the kernel call `handler` on the first `SIGSEGV`, and `end` when that returns. The
 /// handler needs a stack of its own, as the usual reason is that the stack is full.
-pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
+///
+/// With `threads`, `SIGSEGV` stays handled until the handler ends: a second thread may be about to
+/// have the same fault, and must not end the program before the first has said why.
+pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, threads: bool) {
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -1974,7 +2010,7 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
     asm.address(RAX, end);
     asm.bytes(&[0x50]); // push rax
     // SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_RESETHAND
-    mov_r_imm(asm, RAX, 0x8C00_0004, false);
+    mov_r_imm(asm, RAX, if threads { 0x0C00_0004 } else { 0x8C00_0004 }, false);
     asm.bytes(&[0x50]); // push rax
     asm.address(RAX, handler);
     asm.bytes(&[0x50]); // push rax
@@ -1990,12 +2026,23 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label) {
 /// `handler(rdi = signal, rsi = siginfo_t *, rdx = ucontext_t *)`: writes out what is held
 /// back, and says so if the stack is full. Either way the access is then tried again, and the signal, no longer handled, ends
 /// the program as it would have at first.
-pub(crate) fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label, uses: &crate::check::Uses, io: &Labels) {
+pub(crate) fn emit_fault_handler(
+    asm: &mut Asm,
+    handler: Label,
+    end: Label,
+    uses: &crate::check::Uses,
+    io: &Labels,
+    threads: Option<&Threads>,
+) {
     asm.bind(handler);
     // The interrupted registers come back from the ucontext_t, so any may be used here.
     mov_r_rm(asm, RBX, Rm::R(RSI));
     mov_r_rm(asm, RBP, Rm::R(RDX));
-    x86rt::emit_call_flush(asm, uses, io);
+    match threads {
+        // Also when there is nothing to write: a second thread waits here.
+        Some(t) if !uses.prints() => x86par::emit_last_output(asm, t),
+        _ => x86rt::emit_call_flush(asm, uses, io, threads),
+    }
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
@@ -2004,6 +2051,17 @@ pub(crate) fn emit_fault_handler(asm: &mut Asm, handler: Label, end: Label, uses
     emit_complain(asm, b"stack overflow: the recursion is too deep\n");
     asm.bytes(&[0xC3]); // ret, to `end`
     asm.bind(end);
+    if threads.is_some() {
+        // rt_sigaction(SIGSEGV, &{ SIG_DFL, 0, 0, no signals }, NULL, 8)
+        asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00]); // push 0, four times
+        mov_r_imm(asm, RDI, 11, false);
+        mov_r_rm(asm, RSI, Rm::R(RSP));
+        mov_r_imm(asm, RDX, 0, false);
+        mov_r_imm(asm, R10, 8, false);
+        mov_r_imm(asm, RAX, 13, false);
+        asm.bytes(&[0x0F, 0x05]); // syscall
+        alu_imm(asm, 0, Rm::R(RSP), 32);
+    }
     mov_r_imm(asm, RAX, 15, false); // rt_sigreturn
     asm.bytes(&[0x0F, 0x05]); // syscall
 }

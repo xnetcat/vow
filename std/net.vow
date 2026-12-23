@@ -888,3 +888,23 @@ proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open {
     },
   }
 }
+
+// ----- Listening on several threads -----
+
+// A second handle for the same socket: a new number, for the caller to close.
+builtin proc net.share_once(ref h: io.Handle) -> io.Open;
+
+// Another listener for the same address, for another thread. A connection comes out of one of
+// them.
+proc net.share_listener(ref l: net.Listener) -> net.Listening {
+  match l {
+    mk(h) => match net.share_once(h) {
+      ok(h) => net.Listening.ok(net.Listener.mk(h)),
+      error(code) => net.Listening.error(code),
+    }
+  }
+}
+
+// Ends listening on `l` and on all that share it: `net.accept` waits no more and is the error
+// `io.invalid()` from now on.
+proc net.stop_listening(ref l: net.Listener) -> io.Done { match l { mk(h) => net.shutdown_once(h, 0) } }

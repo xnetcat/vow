@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE};
-use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
@@ -80,6 +80,7 @@ pub(crate) fn under_laws(laws: &[Law], body: TermRef, span: Span) -> TermRef {
             ty: Some(up(&l.ty, i)),
             val: up(&l.proof, i),
             body,
+            run: Run::Here,
             span,
         })
     })

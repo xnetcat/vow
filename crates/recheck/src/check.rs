@@ -1,6 +1,6 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 and 9.3-9.9 on elaborated terms.
 
-use vow_core::builtins::{BOOL, F64, I64, STR};
+use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
 use vow_core::{Decl, Diag, Mult, Name, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -426,12 +426,15 @@ impl<'g> Checker<'g> {
     }
 
     fn let_(&mut self, ctx: &mut Ctx, t: &TermRef, goal: Option<&TermRef>, mode: Mode, pos: Pos) -> R<TermRef> {
-        let Term::Let { mult, name, ty, val, body, span } = &**t else {
+        let Term::Let { mult, name, ty, val, body, span, .. } = &**t else {
             return err(E_INTERNAL, t.span(), "not a let");
         };
         let Some(ty) = ty else { return err(E_NOT_ELABORATED, *span, "a let without its type") };
         if *mult == Mult::Ref {
             return err(E_REF, *span, "`ref` on a let");
+        }
+        if mode == Mode::Runtime {
+            self.run_mark(ctx, t)?;
         }
         let stmt = matches!(pos, Pos::Stmt | Pos::LoopTail);
         let vpos = if *mult != Mult::Ghost && stmt { Pos::Stmt } else { Pos::Other };
@@ -760,6 +763,15 @@ impl<'g> Checker<'g> {
         };
         let now = self.m.shift(&measure, lift)?;
         let next = self.m.rebind(&measure, &args[..arity], 0)?;
+        // First as `auto` does: with calls and names of computed values left as they are.
+        let less = |op: &str, a: &TermRef, b: &TermRef| {
+            let lhs = apps(global(op), &[a.clone(), b.clone()]);
+            mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
+        };
+        let zero = mk(Term::Int { value: 0, span: Span::NONE });
+        if self.proved_lightly(ctx, &less(I64_LT, &next, &now))? && self.proved_lightly(ctx, &less(I64_LE, &zero, &next))? {
+            return Ok(());
+        }
         let now = self.m.nf(ctx, &now)?;
         let next = self.m.nf(ctx, &next)?;
         let mut atoms = Atoms::default();

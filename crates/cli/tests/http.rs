@@ -1046,6 +1046,82 @@ fn the_example_server_works() {
     }
 }
 
+/// Sends one request on `c` and reads its answer.
+fn echo(c: &TcpStream, from: &mut impl BufRead, body: &str) {
+    let text = format!("POST /echo HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let mut to = c;
+    to.write_all(text.as_bytes()).expect("write");
+    let a = read_answer(from, false).expect("answer");
+    assert_eq!((a.status, String::from_utf8_lossy(&a.body)), (200, body.into()));
+}
+
+/// A server on several threads: all but one of them wait for clients that do not go on, and
+/// the others are served; many clients at the same time get their own answers; and the end.
+#[test]
+fn a_server_on_several_threads() {
+    for (target, cpus) in [(Target::Native, 4), (Target::Plain, 4), (Target::Native, 1)] {
+        let mut s = Running::start(program("examples/http_server.vow"), target, &["0", "6"]);
+        if cpus == 1 {
+            let done = std::process::Command::new("taskset").args(["-a", "-c", "-p", "0", &s.child.id().to_string()]).output();
+            assert!(done.expect("taskset").status.success());
+        }
+        // Half a request on five of the six threads.
+        let slow: Vec<TcpStream> = (0..5)
+            .map(|_| {
+                let mut c = s.connect();
+                c.write_all(b"GET / HTTP/1.1\r\nHo").expect("write");
+                c
+            })
+            .collect();
+        for i in 0..20 {
+            let c = s.connect();
+            echo(&c, &mut BufReader::new(&c), &format!("while others wait {i}"));
+        }
+        // They go on, and are answered.
+        for mut c in slow {
+            c.write_all(b"st: h\r\nConnection: close\r\n\r\n").expect("write");
+            let a = read_answer(&mut BufReader::new(&c), false).expect("answer");
+            assert_eq!(a.status, 200);
+        }
+        // More clients than threads, each with many requests of different lengths.
+        std::thread::scope(|scope| {
+            for k in 0..16 {
+                let s = &s;
+                scope.spawn(move || {
+                    for part in 0..3 {
+                        let c = s.connect();
+                        let mut from = BufReader::new(&c);
+                        for i in 0..25 {
+                            echo(&c, &mut from, &format!("{k}-{part}-{i}-").repeat(1 + (i * 37 + k) % 90));
+                        }
+                    }
+                });
+            }
+        });
+        // Every connection was closed: what is open is as much as at the start, the standard
+        // streams and one listener for each thread.
+        let fds = format!("/proc/{}/fd", s.child.id());
+        let open = || std::fs::read_dir(&fds).expect("fds").count();
+        let start = Instant::now();
+        while open() > 3 + 6 {
+            assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A client that is there when the server is told to stop is served to its end.
+        let c = s.connect();
+        let mut from = BufReader::new(&c);
+        echo(&c, &mut from, "before");
+        let mut stop = s.connect();
+        stop.write_all(b"POST /stop HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n").expect("write");
+        assert_eq!(read_answer(&mut BufReader::new(&stop), false).expect("answer").status, 200);
+        echo(&c, &mut from, "after");
+        drop((from, stop));
+        drop(c);
+        assert!(s.lines.next().is_none(), "{target:?}: it prints nothing else");
+        assert_eq!(s.end(), Some(0), "{target:?}");
+    }
+}
+
 // ----- The client -----
 
 /// The client in the interpreter: what it prints, what it sent, against a server that sends

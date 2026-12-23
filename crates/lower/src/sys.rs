@@ -157,6 +157,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "text.push_word", params: 2, runtime: 2, how: PushWord },
     Builtin { name: "text.word", params: 4, runtime: 2, how: Word },
     Builtin { name: "text.common", params: 10, runtime: 5, how: Common },
+    op("net.share_once", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {

@@ -252,7 +252,16 @@ impl Completer<'_> {
                             self.expr(val);
                             self.locals.push(name.name.clone());
                         }
-                        Stmt::Expr { expr, .. } => self.expr(expr),
+                        Stmt::Expr { expr, .. } | Stmt::Spawn { call: expr, .. } => self.expr(expr),
+                        Stmt::Par { branches, .. } => {
+                            for b in branches.iter_mut() {
+                                if let Some(ty) = &mut b.ty {
+                                    self.expr(ty);
+                                }
+                                self.expr(&mut b.val);
+                            }
+                            self.locals.extend(branches.iter().map(|b| b.name.name.clone()));
+                        }
                     }
                 }
                 self.expr(&mut b.tail);

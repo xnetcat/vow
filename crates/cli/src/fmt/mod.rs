@@ -388,13 +388,45 @@ impl Formatter<'_> {
         // The comments at both ends are placed here, not by the item's own layout.
         self.placed.borrow_mut()[first.first()].0 = true;
         self.placed.borrow_mut()[last.last()].1 = true;
-        out.push(self.line(part, header));
+        out.push(self.par_let(part).unwrap_or_else(|| self.line(part, header)));
         out.extend(doc);
         self.s.after(last.last(), out);
         if let Some(sep) = separator {
             self.s.before(sep, false, out);
             self.s.after(sep, out);
         }
+    }
+
+    /// The layout of `par let a = .., b = ..`: on one line, or each branch on its own.
+    fn par_let(&self, nodes: &[Node]) -> Option<Doc> {
+        let [Node::Tok(par), Node::Tok(let_), ..] = nodes else { return None };
+        if !matches!(self.s.tok(*par), Tok::Ident(w) if &**w == "par") || *self.s.tok(*let_) != Tok::Let {
+            return None;
+        }
+        // A comment before `par` ends its line, so what follows it must not be nested yet; one
+        // after the first branch stands above the second, so it must.
+        let (mut first_line, mut rest) = (Vec::new(), Vec::new());
+        for (n, (branch, comma)) in split(&self.s, nodes, &Tok::Comma).into_iter().enumerate() {
+            let (Some(first), Some(last)) = (branch.first(), branch.last()) else { return None };
+            if n > 0 {
+                rest.push(Doc::Line);
+                self.s.before(first.first(), false, &mut rest);
+                self.placed.borrow_mut()[first.first()].0 = true;
+            }
+            if comma.is_some() {
+                self.placed.borrow_mut()[last.last()].1 = true;
+            }
+            let out = if n == 0 { &mut first_line } else { &mut rest };
+            out.push(self.line(branch, false));
+            if let Some(comma) = comma {
+                out.push(text(","));
+                self.s.after(last.last(), &mut rest);
+                self.s.before(comma, false, &mut rest);
+                self.s.after(comma, &mut rest);
+            }
+        }
+        first_line.push(nest(Doc::Concat(rest)));
+        Some(group(Doc::Concat(first_line)))
     }
 
     /// The layout of a `{ .. }`, without the group around it.

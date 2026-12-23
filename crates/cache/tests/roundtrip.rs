@@ -9,7 +9,7 @@ use std::rc::Rc;
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Sort,
-    Span, Term, TermRef, TypeConstDecl,
+    Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn mk(t: Term) -> TermRef {
@@ -66,8 +66,8 @@ fn every_term_shape() -> TermRef {
         }),
     ];
     let lets = [
-        mk(Term::Let { mult: Mult::Ghost, name: "x".into(), ty: None, val: int.clone(), body: v(0), span: sp(130) }),
-        mk(Term::Let { mult: Mult::Many, name: "".into(), ty: Some(ty.clone()), val: int.clone(), body: v(0), span: sp(131) }),
+        mk(Term::Let { mult: Mult::Ghost, name: "x".into(), ty: None, val: int.clone(), body: v(0), span: sp(130), run: Default::default() }),
+        mk(Term::Let { mult: Mult::Many, name: "".into(), ty: Some(ty.clone()), val: int.clone(), body: v(0), span: sp(131), run: Default::default() }),
     ];
     let eq = mk(Term::Eq { ty: ty.clone(), lhs: v(2), rhs: v(3), span: sp(140) });
     let refl = mk(Term::Refl { ty: ty.clone(), val: v(2), span: sp(141) });
@@ -235,6 +235,9 @@ impl Rng {
     fn mult(&mut self) -> Mult {
         [Mult::Ghost, Mult::Many, Mult::Linear, Mult::Ref][self.below(4) as usize]
     }
+    fn run(&mut self) -> Run {
+        [Run::Here, Run::WithNext, Run::Spawn][self.below(3) as usize]
+    }
     fn sort(&mut self) -> Sort {
         if self.below(3) == 0 { Sort::Own } else { Sort::Type(self.u32()) }
     }
@@ -273,7 +276,7 @@ impl Rng {
             5 => Term::Pi { mult: self.mult(), name: self.name(), dom: self.term(d), cod: self.term(d), span },
             6 => Term::Lam { mult: self.mult(), name: self.name(), dom: self.term(d), body: self.term(d), span },
             7 => Term::App { fun: self.term(d), arg: self.term(d), span },
-            8 => Term::Let { mult: self.mult(), name: self.name(), ty: self.opt_term(d), val: self.term(d), body: self.term(d), span },
+            8 => Term::Let { mult: self.mult(), name: self.name(), ty: self.opt_term(d), val: self.term(d), body: self.term(d), span, run: self.run() },
             9 => Term::Eq { ty: self.term(d), lhs: self.term(d), rhs: self.term(d), span },
             10 => Term::Refl { ty: self.term(d), val: self.term(d), span },
             11 => Term::EqElim {

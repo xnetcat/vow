@@ -422,8 +422,12 @@ pub fn expected_interface(p: &Program) -> (String, String) {
                 used.insert(*op);
                 args.iter().for_each(|a| walk(a, used));
             }
-            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } => {
+            Expr::Call { args, .. } | Expr::CallImport { args, .. } | Expr::Ctor { args, .. } | Expr::Spawn { args, .. } => {
                 args.iter().for_each(|a| walk(a, used))
+            }
+            Expr::Par { calls, body } => {
+                calls.iter().flat_map(|c| &c.args).for_each(|a| walk(a, used));
+                walk(body, used);
             }
             Expr::If { cond, then, els, .. } => [cond, then, els].iter().for_each(|x| walk(x, used)),
             Expr::Match { scrut, arms, .. } => {

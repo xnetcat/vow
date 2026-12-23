@@ -37,19 +37,22 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |
 | `config.vow` | reads `key = value` lines: a `match` on strings, `let .. else` for errors, everything freed on every path |
 | `bank.vow` | accounts in an array whose balances stay in range, and transfers that keep the sum of two balances |
+| `parallel.vow` | primes counted with `par let`; a vector made, folded and sorted by several threads (`std/par.vow`) |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
+| `workers.vow` | threads and channels (`spawn`, `std/chan.vow`): workers that take jobs, and a thread that keeps what they share and answers questions about it; Linux only |
 | `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
-| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1 |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
 | `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
 The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
-`net.rs`, `http.rs` and `ui.rs` compare them with the tools of the system and talk to them.
+`net.rs`, `http.rs` and `ui.rs` compare them with the tools of the system and talk to them. Nor has
+`workers.vow`, which cannot be built for WebAssembly: `crates/cli/tests/parallel.rs` runs it.
 
 ```sh
 vow check examples/bounded.vow          # prints the axioms the program uses (none)

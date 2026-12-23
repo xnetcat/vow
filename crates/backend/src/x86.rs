@@ -59,6 +59,10 @@
 //! size are never written, so new bytes are zero. Limits: at most 1 TiB, and under
 //! overcommit a growth the kernel grants may still meet the OOM killer when touched.
 //!
+//! In a program with threads (`x86par.rs`) every thread has these registers. The two sizes
+//! are in memory, too, and are read again from there after everything that may have waited
+//! for another thread; `grow` changes them with a lock held.
+//!
 //! # Runtime
 //!
 //! `_start` sets up the memory (if any), calls `main` and passes its result to
@@ -77,10 +81,12 @@ use crate::check::{Uses, Validated};
 use crate::float;
 use crate::layout::Layout;
 use crate::resources::Resources;
-use crate::x86opt::{based, emit_fault_handler, emit_handle_faults, mov_r_rm};
+use crate::ra::RSP;
+use crate::x86opt::{alu_imm, based, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty};
+use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
 pub(crate) const RESERVE: u64 = 1 << 40;
@@ -257,6 +263,8 @@ struct Runtime {
     fill: Label,
     /// `ud2`: a memory access out of bounds.
     fault: Label,
+    /// Only in a program with threads.
+    threads: Option<Threads>,
 }
 
 pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
@@ -264,17 +272,22 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let uses = validated.uses;
     let mut asm = Asm::default();
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    let records = Records::new(program, layout);
+    let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
     let rt = Runtime {
-        io: Labels::new(&mut asm),
+        io: Labels::new(&mut asm, threads.is_some()),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
+        threads,
     };
+    let threads = threads.as_ref();
+    let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: uses.prints(), records: &records };
     let abort_134 = asm.label();
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
 
     if uses.prints() {
-        emit_handle_faults(&mut asm, on_fault, end_of_handler);
+        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     }
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
@@ -285,6 +298,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
             asm.bytes(&(at as i32).to_le_bytes());
         });
     }
+    if let Some(t) = threads {
+        x86par::emit_start(&mut asm, t, &around);
+    }
     // _start: the stack is 16-byte aligned on entry. Reserve main's result slot plus 8
     // bytes of padding, call main (P = 0, R = 1), and exit with its result.
     asm.bytes(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
@@ -292,22 +308,26 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     asm.bytes(&[0x48, 0x8B, 0x3C, 0x24]); // mov rdi, [rsp]
     x86rt::emit_quit(&mut asm, &uses, &rt.io);
 
-    x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Registers, rt.fault);
+    x86rt::emit_runtime(&mut asm, &uses, &rt.io, Place::Registers, rt.fault, threads);
+    if let Some(t) = threads {
+        x86par::emit_runtime(&mut asm, t, &around);
+    }
     if uses.prints() {
-        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io);
+        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
     }
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
         asm.bytes(&[0x0F, 0x05]); // syscall
         asm.bind(rt.fault);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io);
+        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
         asm.bytes(&[0x0F, 0x0B]); // ud2
     }
     if uses.grow {
-        asm.bind(rt.grow);
+        let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
+        asm.bind(grow);
         emit_grow(&mut asm, abort_134);
     }
     if uses.fill {
@@ -319,15 +339,19 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
 
     for (index, func) in program.funcs.iter().enumerate() {
         asm.bind(func_labels[index]);
-        let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, FuncId(index as u32), func);
+        let mut gen = FuncGen::new(program, layout, &mut asm, &func_labels, rt, uses, &records, FuncId(index as u32), func);
         gen.generate(&validated.resources[index])
             .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
+    }
+
+    if let (Some(t), false) = (threads, records.targets.is_empty()) {
+        emit_run(&mut asm, t.run, program, layout, &records, &func_labels)?;
     }
 
     emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok(elf_with_bss(&code, x86rt::segment(&uses, false)))
+    Ok(elf_with_bss(&code, x86rt::segment(&uses, threads.is_some())))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -538,6 +562,49 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0xC3]); // ret
 }
 
+/// `run(edi = which, rsi = record)`: makes the call in a record and writes its results there.
+fn emit_run(
+    asm: &mut Asm,
+    run: Label,
+    program: &Program,
+    layout: &Layout,
+    records: &Records,
+    func_labels: &[Label],
+) -> Result<(), BackendError> {
+    asm.bind(run);
+    let labels: Vec<Label> = records.targets.iter().map(|_| asm.label()).collect();
+    for (i, l) in labels.iter().enumerate() {
+        alu_imm(asm, 7, Rm::R(RDI), i as i32);
+        asm.jcc(CC_E, *l);
+    }
+    asm.bytes(&[0x0F, 0x0B]);
+    for (func, l) in records.targets.iter().zip(labels) {
+        let f = &program.funcs[func.0 as usize];
+        let params: u32 = f.locals[..f.params as usize].iter().map(|t| layout.slots(*t)).sum();
+        let results = layout.slots(f.ret);
+        let value = |i: u32| based(RSI, x86par::VALUES + 8 * i as i32);
+        // The record, above the arguments and the results.
+        let slots = i64::from(params) + i64::from(results);
+        let frame = disp(slots + 1 + (slots & 1), 8)?;
+        asm.bind(l);
+        alu_imm(asm, 5, Rm::R(RSP), frame);
+        asm.store(Mem::Rsp(disp(slots, 0)?), RSI);
+        for i in 0..params {
+            mov_r_rm(asm, RAX, value(i));
+            asm.store(Mem::Rsp(disp(i64::from(i), 0)?), RAX);
+        }
+        asm.call(func_labels[func.0 as usize]);
+        asm.load(RSI, Mem::Rsp(disp(slots, 0)?));
+        for j in 0..results {
+            asm.load(RAX, Mem::Rsp(disp(i64::from(params + j), 0)?));
+            mov_rm_r(asm, value(j), RAX);
+        }
+        alu_imm(asm, 0, Rm::R(RSP), frame);
+        asm.bytes(&[0xC3]); // ret
+    }
+    Ok(())
+}
+
 /// Where an IR local's slots live.
 #[derive(Clone, Copy)]
 enum Home {
@@ -554,6 +621,7 @@ struct FuncGen<'a> {
     func_labels: &'a [Label],
     rt: Runtime,
     uses: Uses,
+    records: &'a Records,
     fid: FuncId,
     func: &'a Func,
     homes: Vec<Home>,
@@ -576,6 +644,7 @@ impl<'a> FuncGen<'a> {
         func_labels: &'a [Label],
         rt: Runtime,
         uses: Uses,
+        records: &'a Records,
         fid: FuncId,
         func: &'a Func,
     ) -> Self {
@@ -599,6 +668,7 @@ impl<'a> FuncGen<'a> {
             func_labels,
             rt,
             uses,
+            records,
             fid,
             func,
             homes,
@@ -673,17 +743,26 @@ impl<'a> FuncGen<'a> {
 
     /// Computes `e` into temporaries `d..`. `tail`: `e` is in tail position.
     fn expr(&mut self, mut e: &'a Expr, d: u32, tail: bool) -> Result<(), BackendError> {
-        while let Expr::Let { local, val, body } = e {
-            self.expr(val, d, false)?;
-            let l = local.0 as usize;
-            for s in 0..self.slots_of_local(l) {
-                let (to, from) = (self.local(l, s)?, self.temp(d + s)?);
-                self.asm.copy(to, from);
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    self.expr(val, d, false)?;
+                    let l = local.0 as usize;
+                    for s in 0..self.slots_of_local(l) {
+                        let (to, from) = (self.local(l, s)?, self.temp(d + s)?);
+                        self.asm.copy(to, from);
+                    }
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    self.par(calls, d)?;
+                    e = body;
+                }
+                _ => break,
             }
-            e = body;
         }
         match e {
-            Expr::Let { .. } => unreachable!("let chains are consumed above"),
+            Expr::Let { .. } | Expr::Par { .. } => unreachable!("consumed above"),
             Expr::Local(l) => {
                 let l = l.0 as usize;
                 for s in 0..self.slots_of_local(l) {
@@ -698,6 +777,19 @@ impl<'a> FuncGen<'a> {
             Expr::Call { func, args } => self.call(*func, args, d, tail)?,
             Expr::CallImport { .. } => {
                 return Err(BackendError::new("internal error: a host import reached the x86 emitter"))
+            }
+            Expr::Spawn { func, args } => {
+                let callee = &self.program.funcs[func.0 as usize];
+                let mut next = d;
+                for (arg, ty) in args.iter().zip(&callee.locals) {
+                    self.expr(arg, next, false)?;
+                    next += self.layout.slots(*ty);
+                }
+                self.routine(Routine::Fresh);
+                self.asm.bytes(&[0x48, 0x89, 0xC1]); // mov rcx, rax
+                self.fill_record(0, *func, d, next - d)?;
+                self.asm.bytes(&[0x48, 0x89, 0xCF]); // mov rdi, rcx
+                self.routine(Routine::Start);
             }
             Expr::Prim { op, args } => self.prim(*op, args, d)?,
             Expr::Ctor { ty, ctor, args } => {
@@ -765,6 +857,102 @@ impl<'a> FuncGen<'a> {
         Ok(())
     }
 
+    fn routine(&mut self, r: Routine) {
+        self.asm.call(self.rt.threads.expect("a program with threads").label(r));
+    }
+
+    /// Writes the call of `func` with the `params` slots from temporary `d` on to the record at
+    /// `rcx + at`.
+    fn fill_record(&mut self, at: i32, func: FuncId, d: u32, params: u32) -> Result<(), BackendError> {
+        self.asm.mov_rax_imm(self.records.code(func));
+        mov_rm_r(self.asm, based(RCX, at + x86par::CODE), RAX);
+        self.asm.mov_rax_imm(0);
+        mov_rm_r(self.asm, based(RCX, at + x86par::THIEF), RAX);
+        for i in 0..params {
+            let from = self.temp(d + i)?;
+            self.asm.load(RAX, from);
+            mov_rm_r(self.asm, based(RCX, at + x86par::VALUES + 8 * i as i32), RAX);
+        }
+        Ok(())
+    }
+
+    /// Calls `func` with the `params` slots from temporary `d` on; the result goes to local `to`.
+    fn call_into(&mut self, func: FuncId, d: u32, params: u32, to: usize) -> Result<(), BackendError> {
+        for i in 0..params {
+            let (to, from) = (self.out(i)?, self.temp(d + i)?);
+            self.asm.copy(to, from);
+        }
+        let results = self.slots_of_local(to);
+        if results > 0 {
+            self.out(params + results - 1)?;
+        }
+        self.asm.call(self.func_labels[func.0 as usize]);
+        for j in 0..results {
+            let (to, from) = (self.local(to, j)?, self.out(params + j)?);
+            self.asm.copy(to, from);
+        }
+        Ok(())
+    }
+
+    /// A `Par`; see `mir.rs`, which makes the same steps.
+    fn par(&mut self, calls: &'a [ParCall], d: u32) -> Result<(), BackendError> {
+        let mut next = d;
+        let mut args = Vec::new();
+        for c in calls {
+            let start = next;
+            for (arg, ty) in c.args.iter().zip(&self.program.funcs[c.func.0 as usize].locals) {
+                self.expr(arg, next, false)?;
+                next += self.layout.slots(*ty);
+            }
+            args.push((start, next - start));
+        }
+        let record = self.temp(next)?;
+        let others = calls.len() as i64 - 1;
+        let at = |i: usize| (calls.len() - 1 - i) as i32 * self.records.size;
+        let at: Vec<i32> = (0..calls.len()).map(at).collect();
+        let (full, done) = (self.asm.label(), self.asm.label());
+        let count = |asm: &mut Asm| mov_r_imm(asm, RDI, others, false);
+        count(self.asm);
+        self.routine(Routine::Open);
+        self.asm.store(record, RAX);
+        self.asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
+        self.asm.jcc(CC_E, full);
+        self.asm.bytes(&[0x48, 0x89, 0xC1]); // mov rcx, rax
+        for (i, c) in calls.iter().enumerate().skip(1) {
+            self.fill_record(at[i], c.func, args[i].0, args[i].1)?;
+        }
+        count(self.asm);
+        self.routine(Routine::Push);
+        self.call_into(calls[0].func, args[0].0, args[0].1, calls[0].local.0 as usize)?;
+        for (i, c) in calls.iter().enumerate().skip(1) {
+            let to = c.local.0 as usize;
+            let (there, next) = (self.asm.label(), self.asm.label());
+            self.routine(Routine::Pop);
+            self.asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
+            self.asm.jcc(CC_E, there);
+            self.call_into(c.func, args[i].0, args[i].1, to)?;
+            self.asm.jmp(next);
+            self.asm.bind(there);
+            self.asm.load(RDI, record);
+            alu_imm(self.asm, 0, Rm::R(RDI), at[i]);
+            self.routine(Routine::Await);
+            self.asm.load(RCX, record);
+            for j in 0..self.slots_of_local(to) {
+                mov_r_rm(self.asm, RAX, based(RCX, at[i] + x86par::VALUES + 8 * j as i32));
+                let to = self.local(to, j)?;
+                self.asm.store(to, RAX);
+            }
+            self.asm.bind(next);
+        }
+        self.asm.jmp(done);
+        self.asm.bind(full);
+        for (i, c) in calls.iter().enumerate() {
+            self.call_into(c.func, args[i].0, args[i].1, c.local.0 as usize)?;
+        }
+        self.asm.bind(done);
+        Ok(())
+    }
+
     fn constant(&mut self, v: i64, d: u32) -> Result<(), BackendError> {
         self.asm.mov_rax_imm(v);
         let m = self.temp(d)?;
@@ -810,6 +998,26 @@ impl<'a> FuncGen<'a> {
         }
         let a = self.temp(d)?;
         match op {
+            PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake | PrimOp::SetOwn => {
+                self.asm.load(RDI, a);
+                if args.len() > 1 {
+                    let b = self.temp(d + 1)?;
+                    self.asm.load(RSI, b);
+                }
+                self.routine(match op {
+                    PrimOp::Lock => Routine::Lock,
+                    PrimOp::Unlock => Routine::Unlock,
+                    PrimOp::Wait => Routine::Wait,
+                    PrimOp::Wake => Routine::Wake,
+                    _ => Routine::SetOwn,
+                });
+                return Ok(());
+            }
+            PrimOp::Own => {
+                x86par::load_block(self.asm, RAX, x86par::OWN);
+                self.asm.store(a, RAX);
+                return Ok(());
+            }
             PrimOp::Sys(op) => {
                 for (i, r) in x86rt::SYS_REGS.iter().enumerate().take(args.len()) {
                     let Mem::Rbp(disp) = self.temp(d + i as u32)? else { unreachable!("temporaries are below rbp") };
@@ -979,7 +1187,13 @@ impl<'a> FuncGen<'a> {
             | PrimOp::FToI64
             | PrimOp::FFromBits
             | PrimOp::FToBits
-            | PrimOp::FLoad => unreachable!("handled above"),
+            | PrimOp::FLoad
+            | PrimOp::Lock
+            | PrimOp::Unlock
+            | PrimOp::Wait
+            | PrimOp::Wake
+            | PrimOp::Own
+            | PrimOp::SetOwn => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
         Ok(())

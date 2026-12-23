@@ -27,7 +27,8 @@ The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). P
 compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
 and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every language),
 `results/wc.json` (the program that reads a file), `results/library.json` (`maps` and
-`sorting`) and `results/wasm.json` (Wasm and JavaScript); [`RESULTS.md`](RESULTS.md) explains them.
+`sorting`), `results/wasm.json` (Wasm and JavaScript) and `results/threads.json` (several processors);
+[`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
@@ -70,6 +71,34 @@ wall time, which include the client, and the CPU time of the server alone.
 `web/run.mjs` measures the table of js-framework-benchmark in a headless Chromium: Vow with `std/ui.vow`, the same
 page by hand in JavaScript, and React and Preact where a copy is at hand. [`WEB.md`](WEB.md) has the numbers and how to
 run it.
+
+## Several processors
+
+```sh
+python3 bench/threads/run.py                          # 1, 2 and 4 processors, 15 runs of each
+python3 bench/threads/run.py --cycles                 # also the cycles of all threads; needs perf
+python3 bench/threads/run.py --threads 1,2,4,8 --runs 40 --langs vow,c
+```
+
+Two programs in Vow, C (pthreads), Rust (`std::thread::scope`) and C# (`Parallel`), which use
+as many threads as there are processors for the process; `run.py` allows each run 1, 2 or 4,
+those that did least in the moment before.
+
+- `threads/trees` is `apps/trees`, with four times as many trees: one large tree is made, walked
+  and freed by several threads (a fork at each of its first levels), and then many small ones
+  are, each by one.
+- `threads/mandelbrot` is a loop over rows that take very different times.
+
+Every port divides the work as is usual in its language. C and Rust start a thread for each
+fork and each loop, as many as there are processors, and take the next piece of a loop from an atomic
+counter; Vow and C# have a pool. What is measured is wall time, the minimum over the runs, because
+that is what threads are for, and the CPU time of all threads. Wall time suffers from
+everything else the machine does, and more so with more threads: a program that waits for its
+slowest thread waits for the busiest processor. So read a speed-up as a lower bound, and the
+growth of the CPU time as what the threads cost. With `--cycles` each case also runs under
+`perf stat`, which counts the cycles of all threads in user mode, whatever else ran in between.
+When they stay the same, the threads do not disturb each other; that they wait for each other
+is not in them.
 
 ## Rules of fairness
 

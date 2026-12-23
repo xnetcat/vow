@@ -66,15 +66,18 @@ mod middle;
 mod mir;
 mod mopt;
 mod opt;
+mod par;
 mod ra;
 mod range;
 mod resources;
 mod thin;
+mod threads;
 mod wasm;
 mod wasmopt;
 mod world;
 mod x86;
 mod x86opt;
+mod x86par;
 mod x86rt;
 
 use std::fmt;
@@ -244,7 +247,12 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 /// exports, and `memory` when the program uses memory. See `wasm.rs`.
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
-        let validated = check::validate_for(program, Target::Wasm)?;
+        let mut validated = check::validate_for(program, Target::Wasm)?;
+        let in_order = par::in_order(program);
+        let program = in_order.as_ref().unwrap_or(program);
+        if in_order.is_some() {
+            validated = check::validate_for(program, Target::Wasm)?;
+        }
         if options.optimize {
             match optimizing_wasm(program, &validated, options, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
@@ -291,7 +299,12 @@ pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>,
 /// code given to `Abort`). Rejects programs with imports ([`ErrorKind::Unsupported`]).
 pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
-        let validated = check::validate_for(program, Target::X86_64Linux)?;
+        let mut validated = check::validate_for(program, Target::X86_64Linux)?;
+        let worth_it = par::worth_it(program);
+        let program = worth_it.as_ref().unwrap_or(program);
+        if worth_it.is_some() {
+            validated = check::validate_for(program, Target::X86_64Linux)?;
+        }
         if options.optimize {
             let result = match optimized(program, &validated, Target::X86_64Linux)? {
                 Some((optimized, v)) => x86opt::emit(&optimized, &v, options),
