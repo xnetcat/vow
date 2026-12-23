@@ -63,6 +63,12 @@ connection at a time, and give the same answer of 13 bytes. `http/load.c` is the
 127.0.0.1: it checks the status, length and body of every answer. The table shows requests per second of
 wall time, which include the client, and the CPU time of the server alone.
 
+## The page in a browser
+
+`web/run.mjs` measures the table of js-framework-benchmark in a headless Chromium: Vow with `std/ui.vow`, the same
+page by hand in JavaScript, and React and Preact where a copy is at hand. [`WEB.md`](WEB.md) has the numbers and how to
+run it.
+
 ## Rules of fairness
 
 - The same algorithm, the same data structure shapes, the same input generator and the
