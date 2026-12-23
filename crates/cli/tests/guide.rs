@@ -257,3 +257,21 @@ fn the_reference_names_every_kernel_builtin() {
         assert!(whole, "the reference does not mention the builtin `{name}`");
     }
 }
+
+/// The samples of part D's text (docs/v2/D.md) check, and their tests pass and are in the
+/// canonical layout.
+#[test]
+fn the_samples_of_the_package_and_tool_text_pass() {
+    let text = std::fs::read_to_string(root().join("docs/v2/D.md")).expect("doc");
+    let dir = TempDir::new("guide-d");
+    let samples: Vec<_> = blocks(&text).into_iter().filter(|(info, _, _)| info == "vow").collect();
+    assert!(!samples.is_empty());
+    for (n, (_, body, line)) in samples.into_iter().enumerate() {
+        let file = dir.path(&format!("sample{n}.vow"));
+        std::fs::write(&file, &body).expect("write");
+        let out = vow(&["test", s(&file)]);
+        assert_eq!(out.status, Some(0), "sample at line {line}:\n{}{}", out.stdout, out.stderr);
+        let out = vow(&["fmt", "--check", s(&file)]);
+        assert_eq!(out.status, Some(0), "sample at line {line} is not formatted:\n{body}");
+    }
+}

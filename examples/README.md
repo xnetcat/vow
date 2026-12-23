@@ -31,6 +31,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
 | `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1 |
+| `workspace/` | an application and two packages (`vow.pkg`, `vow.lock`, `pkg:` imports), with tests for `vow test` |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
 
@@ -43,6 +44,7 @@ vow run examples/loop.vow; echo $?      # 118, the low 8 bits of main's result
 vow check examples/rejected/hole.vow    # exit status 1, with the hole's goal
 vow run examples/wc.vow -- std/*.vow    # arguments for the program come after `--`
 vow run examples/http_server.vow -- 8080 # then open http://127.0.0.1:8080/
+(cd examples/workspace && vow test)     # the tests of the application's package
 ```
 
 `web/index.html` runs a WebAssembly build in a browser:

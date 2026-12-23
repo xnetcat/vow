@@ -19,18 +19,39 @@
 //! the compiler ([`crate::STD_MODULES`]) and not read from disk; `./std/x.vow` is a file
 //! of the program. A module's own imports are all of this kind.
 //!
+//! **Packages** (docs/v2/D.md). A file belongs to the package whose directory, the
+//! nearest one with a `vow.pkg` above it, holds it. `pkg:NAME/file.vow` names a file of a
+//! direct dependency `NAME` of the importing file's package. A relative import from a
+//! package file must stay in that package (`E4026`). A git dependency is read from the
+//! verified contents of the cache, never from the network.
+//!
 //! The loader never recurses (an explicit stack holds the files being loaded) and never
 //! reads a file twice.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use vow_core::Diag;
+use vow_core::{Diag, Span};
 
 use crate::codes;
+use crate::pkg::graph::{self, Graph, Sources};
+use crate::pkg::manifest::{self, LOCK, MANIFEST};
 
 /// The most files one program may have, the root included.
 pub const MAX_FILES: usize = 10_000;
+
+/// The import of a dependency's file starts with this.
+pub const PACKAGE: &str = "pkg:";
+
+/// The package a file belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePackage {
+    pub name: String,
+    /// The package's canonical directory.
+    pub dir: PathBuf,
+    /// Whether it is a dependency, not the package of the root file.
+    pub dependency: bool,
+}
 
 /// One user file of a program.
 #[derive(Clone, Debug)]
@@ -42,6 +63,8 @@ pub struct LoadedFile {
     pub canon: PathBuf,
     /// Whether this is a module of the standard library, not a file of the user's.
     pub library: bool,
+    /// The package the file belongs to, when it belongs to one.
+    pub package: Option<FilePackage>,
     /// The file numbers of the files it imports, in source order, without repeats.
     pub imports: Vec<u32>,
 }
@@ -157,10 +180,51 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
         stack: Vec::new(),
         on_stack: Vec::new(),
         full: false,
+        graph: None,
     };
-    l.enter(root.to_string(), text, canon, false);
+    let package = package_dir(&canon);
+    let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
+    l.enter(root.to_string(), text, canon, false, own.clone());
+    if let Some(own) = own {
+        l.load_packages(&own.dir);
+    }
     l.run();
     Ok(l.loaded)
+}
+
+/// Where the text of an imported file comes from.
+enum From<'a> {
+    /// A module of the standard library.
+    Library(&'a str),
+    /// A file of a git package, from its verified contents.
+    Verified(&'a str, FilePackage),
+    Disk(Option<FilePackage>),
+}
+
+/// The name of the package at `dir` and, when it has dependencies, its packages,
+/// resolved offline and matching `vow.lock`.
+fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<Graph>), Vec<Diag>> {
+    let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
+    let path = dir.join(MANIFEST);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
+    let file = sources.add(&path, text.clone());
+    let root = manifest::parse_manifest(file, &text)?;
+    if root.deps.is_empty() {
+        return Ok((root.name, None));
+    }
+    let lock_path = dir.join(LOCK);
+    let text = std::fs::read_to_string(&lock_path).map_err(|e| {
+        fail(codes::E_LOCK_STALE, format!("cannot read {}: {e}; run `vow fetch`", lock_path.display()))
+    })?;
+    let file = sources.add(&lock_path, text.clone());
+    let lock = manifest::parse_lock(file, &text)?;
+    let graph = graph::resolve(dir, &root, Some(&lock), graph::Mode::Offline, sources)?;
+    if graph.lock() != lock {
+        let msg = format!("{} does not match the manifests: run `vow fetch`", lock_path.display());
+        return Err(vec![Diag::new(codes::E_LOCK_STALE, Span::new(file, 0, 0), msg)]);
+    }
+    Ok((root.name, Some(graph)))
 }
 
 /// A file being loaded: its number, its imports, and how many have been handled.
@@ -178,6 +242,14 @@ struct Loader {
     on_stack: Vec<bool>,
     /// Whether `E4006` was reported.
     full: bool,
+    /// The packages of the program, when the root package has dependencies.
+    graph: Option<Graph>,
+}
+
+/// The directory of the package `file` belongs to: the nearest one above it that has a
+/// `vow.pkg`.
+pub fn package_dir(file: &Path) -> Option<PathBuf> {
+    file.ancestors().skip(1).find(|d| d.join(MANIFEST).is_file()).map(Path::to_path_buf)
 }
 
 impl Loader {
@@ -185,8 +257,36 @@ impl Loader {
         self.loaded.first_file + index as u32
     }
 
+    /// Reads the root package's manifest and lock, resolves its dependencies offline and
+    /// checks that the lock records exactly what was found. The files read become sources
+    /// of diagnostics, outside the import order.
+    fn load_packages(&mut self, dir: &Path) {
+        let mut sources = Sources::new(self.number(self.loaded.files.len()));
+        let found = resolve_offline(dir, &mut sources);
+        for (path, text) in sources.files {
+            let canon = PathBuf::from(&path);
+            self.loaded.files.push(LoadedFile { path, text, canon, library: false, package: None, imports: Vec::new() });
+            self.on_stack.push(false);
+        }
+        match found {
+            Ok((name, graph)) => {
+                if let Some(own) = self.loaded.files[0].package.as_mut() {
+                    own.name = name;
+                }
+                self.graph = graph;
+            }
+            Err(ds) => {
+                self.loaded.diags.extend(ds);
+                // Without the packages, only what the root file imports is unknown.
+                self.stack.clear();
+                self.on_stack[0] = false;
+                self.loaded.order.push(self.number(0));
+            }
+        }
+    }
+
     /// Registers a new file and pushes it on the stack.
-    fn enter(&mut self, path: String, text: String, canon: PathBuf, library: bool) -> u32 {
+    fn enter(&mut self, path: String, text: String, canon: PathBuf, library: bool, package: Option<FilePackage>) -> u32 {
         let file = self.number(self.loaded.files.len());
         let imports = match vow_syntax::imports(file, &text) {
             Ok(is) => is,
@@ -196,7 +296,7 @@ impl Loader {
             }
         };
         self.by_canon.insert(canon.clone(), file);
-        self.loaded.files.push(LoadedFile { path, text, canon, library, imports: Vec::new() });
+        self.loaded.files.push(LoadedFile { path, text, canon, library, package, imports: Vec::new() });
         self.on_stack.push(true);
         self.stack.push(Frame { file, imports, next: 0 });
         file
@@ -242,7 +342,10 @@ impl Loader {
                 return None;
             };
             let canon = Path::new(LIBRARY_DIR).join(name);
-            return self.target(import, canon.to_string_lossy().into_owned(), canon, Some(text));
+            return self.target(import, canon.to_string_lossy().into_owned(), canon, From::Library(text));
+        }
+        if let Some(rest) = import.path.strip_prefix(PACKAGE) {
+            return self.resolve_package(from, import, rest);
         }
         let rel = Path::new(&import.path);
         if rel.is_absolute() || import.path.starts_with('/') {
@@ -259,6 +362,10 @@ impl Loader {
             return None;
         }
         let importer = &self.loaded.files[self.index(from)];
+        let package = importer.package.clone();
+        if let Some(p) = package.clone().filter(|p| self.files_of(&p.name).is_some()) {
+            return self.resolve_in_git(from, import, &p);
+        }
         let dir = Path::new(&importer.path).parent().unwrap_or(Path::new(""));
         let display = join_display(dir, &import.path);
         let read_path = dir.join(&import.path);
@@ -270,12 +377,133 @@ impl Loader {
                 return None;
             }
         };
-        self.target(import, display, canon, None)
+        if let Some(p) = &package {
+            let owner = package_dir(&canon);
+            if owner.as_deref() != Some(p.dir.as_path()) {
+                let msg = format!(
+                    "`{}` leads outside the directory of package `{}`: a package's files import only its own files \
+                     and, as `{PACKAGE}NAME/file.vow`, those of its dependencies",
+                    import.path, p.name
+                );
+                let mut d = err(codes::E_LEAVES_PACKAGE, msg);
+                let other = self.graph.iter().flat_map(|g| g.packages.values()).find(|x| Some(x.dir.as_path()) == owner.as_deref());
+                if let Some(other) = other {
+                    let rel = canon.strip_prefix(&other.dir).unwrap_or(&canon).display().to_string();
+                    d = d.note(format!("that file is in package `{}`: write `import \"{PACKAGE}{}/{rel}\";`", other.name, other.name));
+                }
+                self.loaded.diags.push(d);
+                return None;
+            }
+        }
+        self.target(import, display, canon, From::Disk(package))
     }
 
-    /// The file number of the file `canon`, loading it if it is new: from `library`, the
-    /// text of a standard library module, or else from disk.
-    fn target(&mut self, import: &vow_syntax::Import, display: String, canon: PathBuf, library: Option<&str>) -> Option<u32> {
+    /// The verified contents of the git package `name`.
+    fn files_of(&self, name: &str) -> Option<std::rc::Rc<crate::pkg::tree::Tree>> {
+        self.graph.as_ref()?.get(name)?.files.clone()
+    }
+
+    /// `pkg:NAME/path` in file `from`; `rest` is what follows `pkg:`.
+    fn resolve_package(&mut self, from: u32, import: &vow_syntax::Import, rest: &str) -> Option<u32> {
+        let fail = |l: &mut Loader, code, msg: String| {
+            l.loaded.diags.push(Diag::new(code, import.span, msg));
+            None
+        };
+        let Some(own) = self.loaded.files[self.index(from)].package.clone() else {
+            let msg = format!("`{}`: this file belongs to no package (there is no {MANIFEST} above it)", import.path);
+            return fail(self, codes::E_NO_PACKAGE, msg);
+        };
+        let (name, rel) = rest.split_once('/').unwrap_or((rest, ""));
+        let plain = !rel.is_empty() && rel.split('/').all(|c| crate::pkg::tree::component_error(c).is_none());
+        if manifest::name_error(name).is_some() || !plain || !rel.ends_with(".vow") {
+            let msg = format!("`{}` is not a package import: expected `{PACKAGE}NAME/file.vow`, without `.` or `..`", import.path);
+            return fail(self, codes::E_PACKAGE_IMPORT_PATH, msg);
+        }
+        let dep = self.graph.as_ref().and_then(|g| {
+            g.get(&own.name).filter(|p| p.deps.iter().any(|d| d == name)).and_then(|_| g.get(name)).cloned()
+        });
+        let Some(dep) = dep else {
+            let msg = format!("`{name}` is not a dependency of package `{}`, the package of this file", own.name);
+            self.loaded.diags.push(
+                Diag::new(codes::E_NOT_A_DEPENDENCY, import.span, msg)
+                    .note(format!("add a `dep {name} ..` line to the {MANIFEST} of `{}`, then `vow fetch`", own.name)),
+            );
+            return None;
+        };
+        let package = FilePackage { name: dep.name.clone(), dir: dep.dir.clone(), dependency: true };
+        let display = dep.dir.join(rel).display().to_string();
+        if let Some(files) = &dep.files {
+            return self.git_target(import, display, rel, files, package);
+        }
+        let canon = match identity(&dep.dir.join(rel)) {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("cannot read imported file `{display}`: {e}");
+                return fail(self, codes::E_IMPORT_UNREADABLE, msg);
+            }
+        };
+        // A symbolic link must not lead out of the package, nor into another one.
+        if package_dir(&canon).as_deref() != Some(dep.dir.as_path()) {
+            let msg = format!("`{}` leads outside the directory of package `{name}`", import.path);
+            return fail(self, codes::E_LEAVES_PACKAGE, msg);
+        }
+        self.target(import, display, canon, From::Disk(Some(package)))
+    }
+
+    /// A relative import in a file of a git package, resolved among its verified files.
+    fn resolve_in_git(&mut self, from: u32, import: &vow_syntax::Import, own: &FilePackage) -> Option<u32> {
+        let files = self.files_of(&own.name)?;
+        let importer = &self.loaded.files[self.index(from)].canon;
+        let mut parts: Vec<String> = importer
+            .strip_prefix(&own.dir)
+            .unwrap_or(Path::new(""))
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        parts.pop();
+        for c in import.path.split('/') {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        let msg = format!("`{}` leads outside the directory of package `{}`", import.path, own.name);
+                        self.loaded.diags.push(Diag::new(codes::E_LEAVES_PACKAGE, import.span, msg));
+                        return None;
+                    }
+                }
+                c => parts.push(c.to_string()),
+            }
+        }
+        let rel = parts.join("/");
+        let display = own.dir.join(&rel).display().to_string();
+        let package = FilePackage { dependency: true, ..own.clone() };
+        self.git_target(import, display, &rel, &files, package)
+    }
+
+    fn git_target(
+        &mut self,
+        import: &vow_syntax::Import,
+        display: String,
+        rel: &str,
+        files: &crate::pkg::tree::Tree,
+        package: FilePackage,
+    ) -> Option<u32> {
+        let canon = package.dir.join(rel);
+        let text = files.0.get(rel).map(|b| std::str::from_utf8(b));
+        let (code, msg) = match text {
+            Some(Ok(text)) => {
+                let text = text.to_string();
+                return self.target(import, display, canon, From::Verified(&text, package));
+            }
+            Some(Err(_)) => (codes::E_IMPORT_NOT_UTF8, format!("imported file `{display}` is not valid UTF-8")),
+            None => (codes::E_IMPORT_UNREADABLE, format!("package `{}` has no file `{rel}`", package.name)),
+        };
+        self.loaded.diags.push(Diag::new(code, import.span, msg));
+        None
+    }
+
+    /// The file number of the file `canon`, loading it from `source` if it is new.
+    fn target(&mut self, import: &vow_syntax::Import, display: String, canon: PathBuf, source: From) -> Option<u32> {
         let err = |code, msg: String| Diag::new(code, import.span, msg);
         if let Some(&target) = self.by_canon.get(&canon) {
             if self.on_stack[self.index(target)] {
@@ -297,11 +525,13 @@ impl Loader {
             }
             return None;
         }
-        if let Some(text) = library {
-            return Some(self.enter(display, text.to_string(), canon, true));
-        }
+        let package = match source {
+            From::Library(text) => return Some(self.enter(display, text.to_string(), canon, true, None)),
+            From::Verified(text, package) => return Some(self.enter(display, text.to_string(), canon, false, Some(package))),
+            From::Disk(package) => package,
+        };
         match read_text(&canon) {
-            Ok(text) => Some(self.enter(display, text, canon, false)),
+            Ok(text) => Some(self.enter(display, text, canon, false, package)),
             Err(ReadError::Io(e)) => {
                 let msg = format!("cannot read imported file `{display}`: {e}");
                 self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));

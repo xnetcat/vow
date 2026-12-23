@@ -1,0 +1,3 @@
+// Written by `vow fetch`. Do not edit.
+lock 1
+path numbers "../numbers" version 0.1.0 deps

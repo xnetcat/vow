@@ -498,6 +498,26 @@ code is missing here):
 | `E4004` | An absolute import path |
 | `E4005` | An imported file that is not valid UTF-8 |
 | `E4006` | A program of more than 10,000 files |
+| `E4010` | A malformed `vow.pkg` |
+| `E4011` | A name that no package may have |
+| `E4012` | A package version that is not MAJOR.MINOR.PATCH |
+| `E4013` | A dependency listed twice, out of order or on itself |
+| `E4014` | A dependency address that is refused: an absolute path, a git address that may not be fetched, a partial commit hash |
+| `E4015` | A dependency that cannot be read, has no `vow.pkg` or has another name there |
+| `E4016` | Two versions of one package in a program |
+| `E4017` | A git package with a path dependency or a `file:` dependency it may not have |
+| `E4018` | A `vow.lock` that is missing or does not match the manifests |
+| `E4019` | A malformed `vow.lock` |
+| `E4020` | A git dependency that has not been fetched |
+| `E4021` | Package contents that do not match `vow.lock` |
+| `E4022` | A package with contents that are not allowed: a symbolic link, a special file, too much |
+| `E4023` | A `pkg:` import in a file that belongs to no package |
+| `E4024` | An import of a package that is not a direct dependency |
+| `E4025` | A malformed `pkg:` import path |
+| `E4026` | An import of a file outside the importing package's directory |
+| `E4027` | A declaration in a package file outside the package's names |
+| `E4028` | A `test.` declaration that is not a `proc` with no parameters returning `Bool` |
+| `E4029` | Fetching a git dependency failed |
 
 ## 8. Not yet in the language
 

@@ -124,7 +124,21 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
 /// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, target == Target::Wasm))
+    on_big_stack(|| lower_here(env, target == Target::Wasm, None))
+}
+
+/// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
+/// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
+/// program's own `main`, if it has one, is not part of it.
+pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, false, Some(TestEntry { name, pass, fail })))
+}
+
+#[derive(Clone, Copy)]
+struct TestEntry<'a> {
+    name: &'a str,
+    pass: i64,
+    fail: i64,
 }
 
 /// Checks every `extern proc` and every `export` in `env` against the rules of the host
@@ -143,9 +157,13 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(env: &Env, with_exports: bool) -> Result<Program, Vec<Diag>> {
+fn lower_here(env: &Env, with_exports: bool, test: Option<TestEntry>) -> Result<Program, Vec<Diag>> {
     let mut l = Lowerer::new(env);
-    let main = match l.main() {
+    let entry = match test {
+        Some(t) => l.test_main(t),
+        None => l.main(),
+    };
+    let main = match entry {
         Ok(m) => m,
         Err(e) => return Err(vec![e]),
     };
@@ -676,6 +694,29 @@ impl<'e> Lowerer<'e> {
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
         self.func_instance(&f, &cx, &[], f.span).map(|(id, _)| id)
+    }
+
+    /// The `main` of a test program: `if name() { pass } else { fail }`.
+    fn test_main(&mut self, t: TestEntry) -> LResult<FuncId> {
+        let Some(Decl::Fn(f)) = self.env.decl(t.name) else {
+            return Err(internal(Span::NONE, "a test that is not a declared function"));
+        };
+        self.main_span = f.span;
+        if f.kind != FnKind::Proc || !f.params.is_empty() {
+            return Err(internal(f.span, "a test that is not a proc without parameters"));
+        }
+        let f = f.clone();
+        let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
+        let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
+        let id = self.fns.reserve();
+        let body = Expr::If {
+            cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
+            then: Box::new(Expr::Int(t.pass)),
+            els: Box::new(Expr::Int(t.fail)),
+            result: Ty::I64,
+        };
+        self.fns.define(id, Func { name: "main".into(), params: 0, locals: Vec::new(), ret: Ty::I64, body });
+        Ok(id)
     }
 
     // ----- Host interface (9.11) -----

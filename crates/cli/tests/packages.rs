@@ -1,0 +1,505 @@
+//! Packages (docs/v2/D.md): `vow new`, `add`, `fetch`, `pkg:` imports, the lock and
+//! the content hashes, and every way a package might reach outside itself. Git
+//! dependencies come from bare repositories in temporary directories, never the network.
+
+mod common;
+use common::*;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// A directory of packages with its own package cache.
+struct World {
+    dir: TempDir,
+}
+
+impl World {
+    fn new(tag: &str) -> World {
+        World { dir: TempDir::new(tag) }
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        std::fs::canonicalize(&self.dir.0).expect("canonical").join(p)
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.path("pkg-cache")
+    }
+
+    fn put(&self, p: &str, text: &str) {
+        let p = self.path(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    }
+
+    fn read(&self, p: &str) -> String {
+        std::fs::read_to_string(self.path(p)).unwrap_or_else(|e| panic!("{p}: {e}"))
+    }
+
+    /// A package directory with its files.
+    fn package(&self, dir: &str, name: &str, deps: &str, files: &[(&str, &str)]) {
+        self.put(&format!("{dir}/vow.pkg"), &format!("package {name}\nversion 0.1.0\n{deps}"));
+        for (file, text) in files {
+            self.put(&format!("{dir}/{file}"), text);
+        }
+    }
+
+    fn vow_in(&self, dir: &str, args: &[&str]) -> Out {
+        let mut c = Command::new(vow_bin());
+        c.args(args).current_dir(self.path(dir)).env("VOW_PKG_DIR", self.cache()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        run_cmd(&mut c, Duration::from_secs(120))
+    }
+
+    fn ok(&self, dir: &str, args: &[&str]) -> Out {
+        let out = self.vow_in(dir, args);
+        assert_eq!(out.status, Some(0), "{args:?} in {dir}:\n{}{}", out.stdout, out.stderr);
+        out
+    }
+
+    /// Runs `vow` and expects a diagnostic with `code`.
+    fn fails(&self, dir: &str, args: &[&str], code: &str) -> Out {
+        let out = self.vow_in(dir, args);
+        assert!(
+            out.status == Some(1) || (args.first() == Some(&"run") && out.status == Some(125)),
+            "{args:?} in {dir}: {:?}\n{}{}",
+            out.status,
+            out.stdout,
+            out.stderr
+        );
+        assert!(out.stderr.contains(&format!("error[{code}]")), "{args:?} in {dir} wants {code}:\n{}", out.stderr);
+        out
+    }
+
+    fn git(&self, dir: &str, args: &[&str]) -> String {
+        let mut c = Command::new("git");
+        c.arg("-C")
+            .arg(self.path(dir))
+            .args(["-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        let out = run_cmd(&mut c, Duration::from_secs(60));
+        assert_eq!(out.status, Some(0), "git {args:?}: {}", out.stderr);
+        out.stdout.trim().to_string()
+    }
+
+    /// Commits everything in `dir` and returns the address of a bare copy and the commit.
+    fn publish(&self, dir: &str) -> (String, String) {
+        if !self.path(dir).join(".git").exists() {
+            self.git(dir, &["init", "--quiet"]);
+        }
+        self.git(dir, &["add", "-A"]);
+        self.git(dir, &["commit", "--quiet", "--allow-empty", "-m", "c"]);
+        let rev = self.git(dir, &["rev-parse", "HEAD"]);
+        let bare = format!("{dir}.git");
+        let _ = std::fs::remove_dir_all(self.path(&bare));
+        let (from, to) = (self.path(dir), self.path(&bare));
+        self.git(".", &["clone", "--quiet", "--bare", s(&from), s(&to)]);
+        (format!("file://{}", to.display()), rev)
+    }
+
+    fn cached(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.cache()).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+    }
+}
+
+impl Drop for World {
+    /// The cache is read-only, so it has to be made writable to be removed.
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut todo = vec![self.dir.0.clone()];
+        while let Some(d) = todo.pop() {
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755));
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    todo.push(e.path());
+                }
+            }
+        }
+    }
+}
+
+const MAIN_USES_A: &str = "import \"pkg:a/a.vow\";\nproc main() -> i64 { io.print_i64(a.f()); 0 }\n";
+
+#[test]
+fn new_add_and_run_with_path_dependencies() {
+    let w = World::new("pkg-path");
+    w.ok(".", &["new", "app"]);
+    assert_eq!(w.read("app/vow.pkg"), "package app\nversion 0.1.0\n");
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "42\n");
+    w.ok("app", &["check", "tests.vow"]);
+    // An existing directory is never written into.
+    assert_eq!(w.vow_in(".", &["new", "app"]).status, Some(2));
+    for bad in ["std", "option", "test", "Main", "a-b", "-x", "io", "i64"] {
+        assert_eq!(w.vow_in(".", &["new", bad]).status, Some(2), "{bad}");
+        assert!(bad.starts_with('-') || !w.path(bad).exists(), "{bad}");
+    }
+
+    w.package("b", "b", "", &[("lib/b.vow", "fn b.g() -> i64 { 40 }\n")]);
+    w.package("a", "a", "dep b path \"../b\"\n", &[
+        ("a.vow", "import \"sub/one.vow\";\n"),
+        ("sub/one.vow", "import \"pkg:b/lib/b.vow\";\nimport \"../sub/two.vow\";\nfn a.f() -> i64 { b.g() + a.two() }\n"),
+        ("sub/two.vow", "fn a.two() -> i64 { 2 }\n"),
+    ]);
+    // Before the dependency is added, its files cannot be named.
+    w.put("app/main.vow", MAIN_USES_A);
+    w.fails("app", &["check", "main.vow"], "E4024");
+    let out = w.ok("app", &["add", "a", "--path", "../a"]);
+    assert!(out.stdout.contains("added `a`") && out.stdout.contains("(2 package(s))"), "{}", out.stdout);
+    assert_eq!(w.read("app/vow.pkg"), "package app\nversion 0.1.0\ndep a path \"../a\"\n");
+    assert_eq!(
+        w.read("app/vow.lock"),
+        "// Written by `vow fetch`. Do not edit.\nlock 1\npath a \"../a\" version 0.1.0 deps b\npath b \"../b\" version 0.1.0 deps\n"
+    );
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "42\n");
+    // From outside the package's directory just the same, and for wasm.
+    assert_eq!(w.ok(".", &["run", "app/main.vow"]).stdout, "42\n");
+    w.ok("app", &["build", "main.vow", "--target", "wasm", "-o", "out.wasm"]);
+    // Path dependencies are read as they are now.
+    w.put("b/lib/b.vow", "fn b.g() -> i64 { 1 }\n");
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "3\n");
+
+    // A transitive dependency is not a direct one.
+    w.put("app/direct.vow", "import \"pkg:b/lib/b.vow\";\nproc main() -> i64 { 0 }\n");
+    w.fails("app", &["check", "direct.vow"], "E4024");
+    // A name from a dependency that is not imported says what to import.
+    w.put("app/hidden.vow", "proc main() -> i64 { b.g() }\n");
+    w.put("app/both.vow", "import \"pkg:a/a.vow\";\nimport \"hidden.vow\";\n");
+    w.put("app/lib.vow", "fn app.h() -> i64 { b.g() }\n");
+    w.put("app/hint.vow", "import \"pkg:a/a.vow\";\nimport \"lib.vow\";\nproc main() -> i64 { app.h() }\n");
+    let out = w.fails("app", &["check", "hint.vow"], "E1015");
+    assert!(out.stderr.contains("add `import \"pkg:b/lib/b.vow\";`"), "{}", out.stderr);
+}
+
+#[test]
+fn the_lock_must_match_the_manifests() {
+    let w = World::new("pkg-lock");
+    w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", MAIN_USES_A)]);
+    w.package("a", "a", "", &[("a.vow", "fn a.f() -> i64 { 1 }\n")]);
+    w.fails("app", &["check", "main.vow"], "E4018");
+    w.ok("app", &["fetch"]);
+    w.ok("app", &["check", "main.vow"]);
+    let lock = w.read("app/vow.lock");
+    // A dependency gains a dependency, changes its version, or the lock is edited.
+    w.package("c", "c", "", &[]);
+    w.package("a", "a", "dep c path \"../c\"\n", &[]);
+    w.fails("app", &["check", "main.vow"], "E4018");
+    w.fails("app", &["run", "main.vow"], "E4018");
+    w.package("a", "a", "", &[]);
+    w.put("a/vow.pkg", "package a\nversion 0.2.0\n");
+    w.fails("app", &["check", "main.vow"], "E4018");
+    w.put("a/vow.pkg", "package a\nversion 0.1.0\n");
+    for damaged in [lock.replace("\"../a\"", "\"../c\""), format!("{lock}path zz \"../c\" version 0.1.0 deps\n")] {
+        w.put("app/vow.lock", &damaged);
+        w.fails("app", &["check", "main.vow"], "E4018");
+    }
+    w.put("app/vow.lock", "lock 1\nnonsense\n");
+    w.fails("app", &["check", "main.vow"], "E4019");
+    w.fails("app", &["fetch"], "E4019");
+    w.put("app/vow.lock", &lock);
+    w.ok("app", &["check", "main.vow"]);
+    // Broken manifests are diagnostics with positions, in the file that is broken.
+    w.put("a/vow.pkg", "package a\nversion one\n");
+    let out = w.fails("app", &["check", "main.vow"], "E4012");
+    assert!(out.stderr.contains("a/vow.pkg:2:9:"), "{}", out.stderr);
+    w.put("a/vow.pkg", "package other\nversion 0.1.0\n");
+    w.fails("app", &["check", "main.vow"], "E4015");
+    std::fs::remove_file(w.path("a/vow.pkg")).expect("rm");
+    w.fails("app", &["check", "main.vow"], "E4015");
+}
+
+#[test]
+fn a_package_file_cannot_leave_its_package() {
+    let w = World::new("pkg-escape");
+    w.put("secret.vow", "fn a.secret() -> i64 { 1 }\n");
+    w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", MAIN_USES_A), ("own.vow", "fn app.x() -> i64 { 1 }\n")]);
+    w.package("a", "a", "", &[("a.vow", "fn a.f() -> i64 { 1 }\n"), ("inner/vow.pkg", "package inner\nversion 0.1.0\n"), ("inner/i.vow", "fn a.i() -> i64 { 1 }\n")]);
+    w.ok("app", &["fetch"]);
+    let secret = w.path("secret.vow");
+    std::os::unix::fs::symlink(&secret, w.path("a/link.vow")).expect("link");
+    std::os::unix::fs::symlink(w.path("."), w.path("a/up")).expect("link");
+    for (import, code) in [
+        ("../secret.vow", "E4026"),
+        ("../app/own.vow", "E4026"),
+        ("link.vow", "E4026"),
+        ("up/secret.vow", "E4026"),
+        ("inner/i.vow", "E4026"),
+        ("pkg:a/../secret.vow", "E4025"),
+        (secret.to_str().expect("utf-8"), "E4004"),
+    ] {
+        w.put("a/a.vow", &format!("import \"{import}\";\nfn a.f() -> i64 {{ 1 }}\n"));
+        w.fails("app", &["check", "main.vow"], code);
+    }
+    w.put("a/a.vow", "fn a.f() -> i64 { 1 }\n");
+    // The same through `pkg:`.
+    for (import, code) in [
+        ("pkg:a/link.vow", "E4026"),
+        ("pkg:a/up/secret.vow", "E4026"),
+        ("pkg:a/inner/i.vow", "E4026"),
+        ("pkg:a//etc/x.vow", "E4025"),
+        ("pkg:a/../secret.vow", "E4025"),
+        ("pkg:a/./a.vow", "E4025"),
+        ("pkg:a/a.txt", "E4025"),
+        ("pkg:a", "E4025"),
+        ("pkg:../secret.vow", "E4025"),
+        ("pkg:nope/a.vow", "E4024"),
+        ("pkg:app/own.vow", "E4024"),
+        ("pkg:a/missing.vow", "E4002"),
+        // The application may not reach into a dependency by a path either.
+        ("../a/a.vow", "E4026"),
+        ("../secret.vow", "E4026"),
+    ] {
+        w.put("app/main.vow", &format!("import \"{import}\";\nproc main() -> i64 {{ 0 }}\n"));
+        w.fails("app", &["check", "main.vow"], code);
+    }
+    // A file outside every package has no dependencies.
+    w.put("loose.vow", "import \"pkg:a/a.vow\";\nproc main() -> i64 { 0 }\n");
+    w.fails(".", &["check", "loose.vow"], "E4023");
+}
+
+#[test]
+fn packages_keep_to_their_names_and_have_no_builtins() {
+    let w = World::new("pkg-names");
+    w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", MAIN_USES_A)]);
+    w.package("a", "a", "", &[("a.vow", "fn a.f() -> i64 { 1 }\n")]);
+    w.ok("app", &["fetch"]);
+    for decl in [
+        "fn other() -> i64 { 1 }",
+        "fn app.x() -> i64 { 1 }",
+        "fn ab.x() -> i64 { 1 }",
+        "type T { mk }",
+        "proc main() -> i64 { 0 }",
+        "proc test.one() -> Bool { true }",
+        "axiom bad: Eq(i64, 0, 1);",
+    ] {
+        w.put("a/a.vow", &format!("fn a.f() -> i64 {{ 1 }}\n{decl}\n"));
+        let out = w.fails("app", &["check", "main.vow"], "E4027");
+        assert!(out.stderr.contains("a.vow:2:1:"), "{}", out.stderr);
+    }
+    w.put("a/a.vow", "fn a.f() -> i64 { 1 }\nbuiltin fn a.zero() -> i64;\n");
+    w.fails("app", &["check", "main.vow"], "E1012");
+    // A type named after the package is fine, and so are its constructors.
+    w.put("a/a.vow", "type a { one }\ntype a.T { mk }\nfn a.f() -> i64 { match a.one { one => 1 } }\n");
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "1\n");
+    // The program's own files, imported, keep to its name too; `main` and tests are fine.
+    w.put("app/helper.vow", "fn helper() -> i64 { 1 }\n");
+    w.put("app/two.vow", "import \"helper.vow\";\nproc main() -> i64 { 0 }\n");
+    w.fails("app", &["check", "two.vow"], "E4027");
+    w.put("app/helper.vow", "fn app.helper() -> i64 { 1 }\nproc test.t() -> Bool { true }\nproc main() -> i64 { 0 }\n");
+    w.put("app/two.vow", "import \"helper.vow\";\n");
+    w.ok("app", &["check", "two.vow"]);
+}
+
+/// Two packages called the same, from different places, cannot both be in a program.
+#[test]
+fn one_version_of_each_package() {
+    let w = World::new("pkg-versions");
+    w.package("app", "app", "dep a path \"../a\"\ndep b path \"../b\"\n", &[("main.vow", "proc main() -> i64 { 0 }\n")]);
+    w.package("a", "a", "dep x path \"../x1\"\n", &[]);
+    w.package("b", "b", "dep x path \"../x2\"\n", &[]);
+    w.package("x1", "x", "", &[]);
+    w.package("x2", "x", "", &[]);
+    let out = w.fails("app", &["fetch"], "E4016");
+    assert!(out.stderr.contains("app -> a -> x: path ") && out.stderr.contains("app -> b -> x: path "), "{}", out.stderr);
+    assert!(!w.path("app/vow.lock").exists(), "nothing is written");
+    // The same directory by two roads is one package, and a cycle between packages is
+    // not one of versions.
+    w.package("b", "b", "dep x path \"../a/../x1\"\n", &[]);
+    w.package("x1", "x", "dep app path \"../app\"\n", &[]);
+    w.ok("app", &["fetch"]);
+    w.ok("app", &["check", "main.vow"]);
+    // A dependency named like the program is another package.
+    w.package("x1", "x", "dep app path \"../other\"\n", &[]);
+    w.package("other", "app", "", &[]);
+    w.fails("app", &["fetch"], "E4016");
+}
+
+#[test]
+fn a_dependency_s_axioms_and_externs_are_reported_and_checked_at_run_time() {
+    let w = World::new("pkg-axioms");
+    w.package("app", "app", "dep a path \"../a\"\n", &[("main.vow", "import \"pkg:a/a.vow\";\nproc main() -> i64 { a.read(100000000) }\n")]);
+    // A false axiom "proves" every index in bounds.
+    let lie = "axiom a.lie: (ghost i: i64) -> (ghost n: i64) -> Eq(Bool, i < n, true);\n\
+               axiom a.low: (ghost i: i64) -> Eq(Bool, 0 <= i, true);\n\
+               proc a.read(i: i64) -> i64 {\n  let v = Array.new(i64, 4, 0, auto);\n  \
+               let x = Array.get(i64, 4, v, i, a.low(i), a.lie(i, 4));\n  Array.drop(i64, 4, v);\n  x\n}\n\
+               extern proc a.host(n: i64) -> i64 = \"env\" \"host\";\n";
+    w.package("a", "a", "", &[("a.vow", lie)]);
+    w.ok("app", &["fetch"]);
+    let out = w.ok("app", &["check", "main.vow"]);
+    assert!(out.stdout.contains("assumed from package a: axioms a.lie, a.low; assumed from package a: externs a.host"), "{}", out.stdout);
+    let out = w.ok("app", &["check", "main.vow", "--json"]);
+    assert_eq!(node_json(&out.stdout, "j.packages[0].name + ':' + j.packages[0].axioms + ':' + j.packages[0].externs"), "a:a.lie,a.low:a.host");
+    // The bounds check stops the program.
+    for args in [["run", "main.vow"].as_slice(), &["run", "main.vow", "--no-opt"]] {
+        let out = w.vow_in("app", args);
+        assert_eq!(out.status, None, "SIGILL from the check: {:?} {}{}", out.status, out.stdout, out.stderr);
+    }
+}
+
+/// The dependencies `lib` (with its own dependency `base`) published as repositories, and
+/// an application that uses `lib`.
+fn git_world(tag: &str) -> (World, String, String) {
+    let w = World::new(tag);
+    w.package("base", "base", "", &[("base.vow", "fn base.one() -> i64 { 1 }\n")]);
+    let (base_url, base_rev) = w.publish("base");
+    let deps = format!("dep base git \"{base_url}\" rev {base_rev}\n");
+    w.package("lib", "lib", &deps, &[
+        ("lib.vow", "import \"src/more.vow\";\n"),
+        ("src/more.vow", "import \"pkg:base/base.vow\";\nfn lib.two() -> i64 { base.one() + 1 }\n"),
+    ]);
+    let (url, rev) = w.publish("lib");
+    w.package("app", "app", "", &[("main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.two()); 0 }\n")]);
+    (w, url, rev)
+}
+
+#[test]
+fn git_dependencies_are_fetched_once_hashed_and_used_offline() {
+    let (w, url, rev) = git_world("pkg-git");
+    w.ok("app", &["add", "lib", "--git", &url, "--rev", &rev]);
+    assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
+    let lock = w.read("app/vow.lock");
+    assert!(lock.contains("git base \"") && lock.contains("git lib \"") && lock.matches("sha256 ").count() == 2, "{lock}");
+    assert_eq!(w.cached().len(), 2, "no temporary left: {:?}", w.cached());
+    for dir in w.cached() {
+        assert!(!dir.join(".git").exists());
+        assert!(std::fs::metadata(dir.join("vow.pkg")).expect("meta").permissions().readonly());
+    }
+    // With the repositories gone, everything still works: nothing is fetched again.
+    for r in ["base.git", "lib.git"] {
+        std::fs::rename(w.path(r), w.path(&format!("{r}.gone"))).expect("mv");
+    }
+    w.ok("app", &["run", "main.vow"]);
+    w.ok("app", &["fetch"]);
+    assert_eq!(w.read("app/vow.lock"), lock);
+    // Changed contents in the cache are noticed by every build.
+    let lib = w.cached().into_iter().find(|d| d.join("lib.vow").exists()).expect("lib");
+    let more = lib.join("src/more.vow");
+    let original = std::fs::read(&more).expect("read");
+    let writable = |p: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    writable(&more);
+    std::fs::write(&more, "fn lib.two() -> i64 { 666 }\n").expect("write");
+    for args in [["check", "main.vow"].as_slice(), &["run", "main.vow"], &["build", "main.vow", "--target", "wasm"]] {
+        let out = w.fails("app", args, "E4021");
+        assert!(out.stderr.contains("src/more.vow (") && out.stderr.contains("the hash covers these 3 file(s)"), "{}", out.stderr);
+    }
+    std::fs::write(&more, &original).expect("write");
+    w.ok("app", &["check", "main.vow"]);
+    // An added file, a nested package or a link count as changes too.
+    writable(&lib);
+    for (name, text) in [("extra.vow", "x"), ("src/vow.pkg", "package q\nversion 0.0.1\n")] {
+        writable(lib.join(name).parent().expect("parent"));
+        std::fs::write(lib.join(name), text).expect("write");
+        w.fails("app", &["check", "main.vow"], "E4021");
+        std::fs::remove_file(lib.join(name)).expect("rm");
+    }
+    std::os::unix::fs::symlink("/etc/passwd", lib.join("link.vow")).expect("link");
+    w.fails("app", &["check", "main.vow"], "E4021");
+    // A missing entry is not fetched by a build.
+    std::fs::remove_file(lib.join("link.vow")).expect("rm");
+    std::fs::rename(&lib, w.path("moved")).expect("mv");
+    w.fails("app", &["run", "main.vow"], "E4020");
+    w.fails("app", &["fetch"], "E4029");
+    for r in ["base.git", "lib.git"] {
+        std::fs::rename(w.path(&format!("{r}.gone")), w.path(r)).expect("mv");
+    }
+    w.ok("app", &["fetch"]);
+    w.ok("app", &["run", "main.vow"]);
+    // A lock that records other contents for the commit is not overwritten.
+    let at = lock.find("git lib ").expect("lib");
+    let sha = lock[at..].find("sha256 ").expect("sha") + at + 7;
+    let mut forged = lock.clone();
+    forged.replace_range(sha..sha + 64, &"0".repeat(64));
+    w.put("app/vow.lock", &forged);
+    w.fails("app", &["check", "main.vow"], "E4020");
+    w.fails("app", &["fetch"], "E4021");
+    assert_eq!(w.read("app/vow.lock"), forged);
+}
+
+#[test]
+fn git_packages_cannot_reach_outside_or_carry_links() {
+    let w = World::new("pkg-git-bad");
+    w.package("app", "app", "", &[("main.vow", "import \"pkg:g/g.vow\";\nproc main() -> i64 { 0 }\n")]);
+    let add = |url: &str, rev: &str| w.vow_in("app", &["add", "g", "--git", url, "--rev", rev]);
+    let rejected = |out: Out, text: &str| {
+        assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+        assert!(out.stderr.contains(text), "{}", out.stderr);
+        assert!(!w.read("app/vow.pkg").contains("dep"), "nothing is written");
+        assert!(w.cached().iter().all(|d| !d.to_string_lossy().contains(".tmp-")), "{:?}", w.cached());
+    };
+    // A path dependency of a git package would read the user's disk.
+    w.package("secret", "secret", "", &[]);
+    w.package("g", "g", "dep secret path \"../secret\"\n", &[("g.vow", "")]);
+    let (url, rev) = w.publish("g");
+    rejected(add(&url, &rev), "error[E4017]");
+    // Symbolic links.
+    w.package("g", "g", "", &[]);
+    std::os::unix::fs::symlink("/etc/passwd", w.path("g/p.vow")).expect("link");
+    let (url, rev) = w.publish("g");
+    rejected(add(&url, &rev), "symbolic link");
+    std::fs::remove_file(w.path("g/p.vow")).expect("rm");
+    // No manifest, the wrong name, a commit that is not there.
+    std::fs::remove_file(w.path("g/vow.pkg")).expect("rm");
+    let (url, rev) = w.publish("g");
+    rejected(add(&url, &rev), "has no vow.pkg");
+    w.package("g", "other", "", &[]);
+    let (url, rev) = w.publish("g");
+    rejected(add(&url, &rev), "error[E4015]");
+    rejected(add(&url, &"1".repeat(40)), "error[E4029]");
+    // Partial hashes, branch names, options and other transports are refused outright.
+    for (url, rev) in [
+        (url.as_str(), "HEAD"),
+        (url.as_str(), &rev[..12]),
+        (url.as_str(), "--upload-pack=touch pwned"),
+        ("--upload-pack=touch pwned", rev.as_str()),
+        ("ext::sh -c 'touch pwned'", rev.as_str()),
+        ("git://127.0.0.1/x", rev.as_str()),
+        ("https://user:secret@127.0.0.1/x", rev.as_str()),
+    ] {
+        let out = add(url, rev);
+        assert_eq!(out.status, Some(2), "{url} {rev}: {}", out.stderr);
+        assert!(!out.stderr.contains("secret"), "a password is not echoed: {}", out.stderr);
+    }
+    assert!(!w.path("app/pwned").exists());
+    // Submodules are left out, and a nested package is not part of the package.
+    w.package("g", "g", "", &[("g.vow", "fn g.x() -> i64 { 1 }\n"), ("demo/vow.pkg", "package demo\nversion 0.1.0\n"), ("demo/d.vow", "")]);
+    std::fs::write(w.path("g/.gitattributes"), "*.vow text eol=crlf filter=nope\n").expect("write");
+    let other = w.publish("secret").1;
+    w.git("g", &["update-index", "--add", "--cacheinfo", &format!("160000,{other},sub")]);
+    w.git("g", &["commit", "--quiet", "-m", "sub"]);
+    let (url, rev) = w.publish("g");
+    let out = add(&url, &rev);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let has = |d: &PathBuf| std::fs::metadata(d.join("g.vow")).is_ok_and(|m| m.len() > 0);
+    let dir = w.cached().into_iter().find(has).expect("g");
+    assert!(!dir.join("sub").exists() && !dir.join("demo").exists());
+    assert_eq!(std::fs::read(dir.join("g.vow")).expect("read"), b"fn g.x() -> i64 { 1 }\n", "no line ending conversion");
+    w.ok("app", &["check", "main.vow"]);
+}
+
+/// The example workspace: its committed locks are current, its tests pass in each package,
+/// and its files are in the canonical layout.
+#[test]
+fn the_example_workspace() {
+    let dir = root().join("examples/workspace");
+    for (at, passed) in [("", 2), ("packages/numbers", 3), ("packages/shapes", 3)] {
+        let mut c = Command::new(vow_bin());
+        c.arg("test").current_dir(dir.join(at));
+        let out = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!(out.status, Some(0), "{at}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.ends_with(&format!("{passed} passed, 0 failed\n")), "{at}: {}", out.stdout);
+    }
+    let out = vow(&["run", s(&dir.join("main.vow"))]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "12\n100\n0\n144\n"), "{}", out.stderr);
+    let mut files = vow_files(&dir);
+    files.extend(vow_files(&dir.join("packages/numbers")));
+    files.extend(vow_files(&dir.join("packages/shapes")));
+    let mut args = vec!["fmt", "--check"];
+    args.extend(files.iter().map(|p| s(p)));
+    let out = vow(&args);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+}

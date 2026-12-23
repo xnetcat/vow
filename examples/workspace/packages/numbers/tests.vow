@@ -1,0 +1,11 @@
+import "numbers.vow";
+
+proc test.clamp_moves_into_the_range() -> Bool {
+  std.and(numbers.clamp(-5, 0, 10) == 0, numbers.clamp(15, 0, 10) == 10)
+}
+
+proc test.clamp_keeps_what_is_inside() -> Bool { numbers.clamp(7, 0, 10) == 7 }
+
+proc test.the_ends_are_inside() -> Bool {
+  std.and(numbers.within(0, 0, 10), numbers.within(10, 0, 10))
+}
