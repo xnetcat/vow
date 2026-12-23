@@ -1,6 +1,9 @@
 //! Shared helpers: term builders, a brute-force reference and a random problem generator.
 #![allow(dead_code)]
 
+pub mod shapes;
+pub mod text;
+
 pub use vow_arith::{Expr, Fact, Rel};
 
 pub fn a(k: u32) -> Expr {

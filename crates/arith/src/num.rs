@@ -125,6 +125,9 @@ pub(crate) fn gcd(mut a: u128, mut b: u128) -> u128 {
 }
 
 pub(crate) fn div_floor(a: i128, b: i128) -> Option<i128> {
+    if b == 1 {
+        return Some(a);
+    }
     let q = a.checked_div(b)?;
     let r = a.checked_rem(b)?;
     if r != 0 && (r < 0) != (b < 0) {
@@ -135,6 +138,12 @@ pub(crate) fn div_floor(a: i128, b: i128) -> Option<i128> {
 }
 
 pub(crate) fn div_ceil(a: i128, b: i128) -> Option<i128> {
+    if b == 1 {
+        return Some(a);
+    }
+    if b == -1 {
+        return a.checked_neg();
+    }
     let q = a.checked_div(b)?;
     let r = a.checked_rem(b)?;
     if r != 0 && (r < 0) == (b < 0) {
@@ -249,4 +258,49 @@ pub(crate) fn inverse(a: u64) -> u64 {
         x = x.wrapping_mul(2u64.wrapping_sub(a.wrapping_mul(x)));
     }
     x
+}
+
+/// Hashing for the tables of the solver, which hold few and small keys: quick, and the same in
+/// every run.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fast;
+
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, Fast>;
+pub(crate) type Set<K> = std::collections::HashSet<K, Fast>;
+
+pub(crate) struct FastHasher(u64);
+
+impl std::hash::BuildHasher for Fast {
+    type Hasher = FastHasher;
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // The high bits are the well-mixed ones; the table indexes by the low bits.
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_u128(&mut self, n: u128) {
+        self.write_u64(n as u64);
+        self.write_u64((n >> 64) as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
 }
