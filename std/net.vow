@@ -441,14 +441,19 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
     ok(h) => {
       net.set_timeout(h, 21, wait, refl(Bool, true));
       let b = net.encoded(a);
-      let r = net.connect_once(40, h, b, 28, refl(Bool, true), refl(Bool, true));
+      let r = loop () -> io.Done {
+        match net.connect_once(40, h, b, 28, refl(Bool, true), refl(Bool, true)) {
+          ok => break(io.Done.ok),
+          // Connecting goes on, and the same call again waits for it.
+          error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+        }
+      };
       Bytes.drop(40, b);
       match r {
         ok => { net.set_timeout(h, 21, 0, refl(Bool, true)); io.Open.ok(h) },
         error(code) => {
           io.close(h);
-          // EINPROGRESS: the time was up. An interrupted `connect` goes on without us; this
-          // one is given up instead.
+          // EINPROGRESS: the time was up.
           io.Open.error(if code == 115 { io.timed_out() } else { code })
         }
       }

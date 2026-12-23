@@ -17,6 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vow_ir::SysOp;
 
 const ENOENT: i64 = 2;
+const EINTR: i64 = 4;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const EAGAIN: i64 = 11;
@@ -28,6 +29,7 @@ const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
 const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
+const ENAMETOOLONG: i64 = 36;
 const ENOTEMPTY: i64 = 39;
 const ENOTSOCK: i64 = 88;
 const EADDRINUSE: i64 = 98;
@@ -47,6 +49,9 @@ pub enum Event {
     Error(i64),
     /// Nothing arrives until one read's time limit has passed (`EAGAIN`).
     Silence,
+    /// This many nanoseconds pass before what follows arrives. A read with a shorter time
+    /// limit fails with `EAGAIN` before.
+    Pause(i64),
 }
 
 /// A connection the program has or had, as the other side saw it.
@@ -73,7 +78,7 @@ enum Kind {
     Stdout,
     Stderr,
     File { file: usize, at: usize, read: bool, write: bool, append: bool },
-    Dir { entries: Vec<(Vec<u8>, bool)>, at: usize },
+    Dir { path: Vec<u8>, entries: Vec<(Vec<u8>, bool)>, at: usize },
     /// A stream socket before it listens or connects.
     Socket { v6: bool, bound: Option<SocketAddr> },
     Listener { bound: SocketAddr },
@@ -88,6 +93,14 @@ struct Place {
     last: Last,
     /// The path ends with `/`, which only a directory may.
     slash: bool,
+    /// The last component is too long for a name.
+    long: bool,
+}
+
+impl Place {
+    fn named(self) -> Result<Place, i64> {
+        if self.long { Err(ENAMETOOLONG) } else { Ok(self) }
+    }
 }
 
 /// The last component of a path.
@@ -112,6 +125,8 @@ pub struct World {
     handles: BTreeMap<i64, usize>,
     /// What each handle stands for; several handles may share one.
     open: Vec<Kind>,
+    /// The time limits of reads (`SO_RCVTIMEO`), in nanoseconds.
+    limits: BTreeMap<usize, i64>,
     wall: i64,
     monotonic: i64,
     random: u64,
@@ -143,6 +158,7 @@ impl World {
             stderr: Vec::new(),
             handles: BTreeMap::from([(0, 0), (1, 1), (2, 2)]),
             open: vec![Kind::Stdin, Kind::Stdout, Kind::Stderr],
+            limits: BTreeMap::new(),
             wall: 946_684_800 * NS,
             monotonic: NS,
             random: 0,
@@ -236,7 +252,8 @@ impl World {
     }
 
     /// Makes the operation with this number (the first is 0) fail with an error number,
-    /// having done nothing; except that `close` always closes, as on Linux.
+    /// having done nothing; except that `close` always closes, as on Linux. An operation
+    /// that never waits cannot be interrupted: `EINTR` (4) does not make it fail.
     pub fn fail_at(&mut self, operation: u64, error: i64) {
         self.failures.insert(operation, error);
     }
@@ -275,7 +292,12 @@ impl World {
     pub(crate) fn perform(&mut self, op: SysOp, args: &[i64], memory: &mut [u8], output: &mut Vec<u8>) -> i64 {
         let n = self.operations;
         self.operations += 1;
-        if let Some(e) = self.failures.get(&n).copied() {
+        let waits = matches!(
+            op,
+            SysOp::Read | SysOp::Write | SysOp::Open | SysOp::Fsync | SysOp::Sleep | SysOp::Getrandom | SysOp::Connect
+                | SysOp::Accept | SysOp::Sendto | SysOp::Recvfrom
+        );
+        if let Some(e) = self.failures.get(&n).copied().filter(|e| *e != EINTR || waits) {
             if op == SysOp::Close {
                 let _ = self.close(args[0]);
             }
@@ -300,15 +322,19 @@ impl World {
             SysOp::Open => self.open(&text(memory, a[0]), a[1]),
             SysOp::Close => self.close(a[0]).map(|()| 0),
             SysOp::Stat | SysOp::Lstat => {
-                let node = self.node(&text(memory, a[0]))?;
-                let s = self.stat(&node);
+                let path = text(memory, a[0]);
+                let node = self.node(&path)?;
+                let s = self.stat(&self.place(&path)?.path, &node);
                 memory[at(1)..][..s.len()].copy_from_slice(&s);
                 Ok(0)
             }
             SysOp::Fstat => {
                 let s = match self.kind(a[0])? {
-                    &mut Kind::File { file, .. } => self.stat(&Node::File(file)),
-                    Kind::Dir { .. } => self.stat(&Node::Dir),
+                    &mut Kind::File { file, .. } => self.stat(b"", &Node::File(file)),
+                    Kind::Dir { path, .. } => {
+                        let path = path.clone();
+                        self.stat(&path, &Node::Dir)
+                    }
                     Kind::Stdin | Kind::Stdout | Kind::Stderr => stat(0o010_600, 0, 0), // a pipe
                     _ => stat(0o140_777, 0, 0),
                 };
@@ -375,7 +401,7 @@ impl World {
                 Ok(0)
             }
             SysOp::Getdents => {
-                let Kind::Dir { entries, at: next } = self.kind(a[0])? else { return Err(ENOTDIR) };
+                let Kind::Dir { entries, at: next, .. } = self.kind(a[0])? else { return Err(ENOTDIR) };
                 let (start, room) = (at(1), at(2));
                 let mut used = 0;
                 while let Some((name, dir)) = entries.get(*next) {
@@ -418,8 +444,7 @@ impl World {
                 let until = s.saturating_mul(NS).saturating_add(ns);
                 let now = if a[0] == 0 { self.wall } else { self.monotonic };
                 let time = if a[1] == 1 { until.saturating_sub(now).max(0) } else { until };
-                self.wall = self.wall.saturating_add(time);
-                self.monotonic = self.monotonic.saturating_add(time);
+                self.pass(time);
                 Ok(0)
             }
             SysOp::Getrandom => {
@@ -465,7 +490,7 @@ impl World {
                     Kind::Socket { .. } | Kind::Stream { .. } => return Err(EINVAL),
                     _ => return Err(ENOTSOCK),
                 };
-                let events = self.incoming.pop_front().ok_or(EAGAIN)?;
+                let Some(events) = self.incoming.pop_front() else { return Err(self.time_limit(a[0])) };
                 let far = self.unused_address(near.is_ipv6());
                 let connection = self.connect(events);
                 self.add(Kind::Stream { connection, near, far })
@@ -486,7 +511,7 @@ impl World {
             }
             SysOp::Recvfrom => {
                 let Kind::Datagram { arrived, .. } = self.kind(a[0])? else { return Err(ENOTSOCK) };
-                let (from, bytes) = arrived.pop_front().ok_or(EAGAIN)?;
+                let Some((from, bytes)) = arrived.pop_front() else { return Err(self.time_limit(a[0])) };
                 let n = bytes.len().min(at(2));
                 memory[at(1)..][..n].copy_from_slice(&bytes[..n]);
                 put_address(memory, at(4), at(5), from);
@@ -561,11 +586,30 @@ impl World {
                 put_address(memory, at(1), at(2), far);
                 Ok(0)
             }
-            SysOp::Setsockopt => match self.kind(a[0])? {
-                Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } | Kind::Stream { .. } => Ok(0),
-                _ => Err(ENOTSOCK),
-            },
+            SysOp::Setsockopt => {
+                let (Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } | Kind::Stream { .. }) = self.kind(a[0])? else {
+                    return Err(ENOTSOCK);
+                };
+                if (a[1], a[2]) == (1, 20) {
+                    let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
+                    let limit = word(at(3)).saturating_mul(NS).saturating_add(word(at(3) + 8).saturating_mul(1000));
+                    self.limits.insert(self.handles[&a[0]], limit);
+                }
+                Ok(0)
+            }
         }
+    }
+
+    /// Lets the time limit of a read pass, if there is one, and yields `EAGAIN`.
+    fn time_limit(&mut self, handle: i64) -> i64 {
+        let limit = self.handles.get(&handle).and_then(|open| self.limits.get(open)).copied().unwrap_or(0);
+        self.pass(limit);
+        EAGAIN
+    }
+
+    fn pass(&mut self, ns: i64) {
+        self.wall = self.wall.saturating_add(ns);
+        self.monotonic = self.monotonic.saturating_add(ns);
     }
 
     fn random_byte(&mut self) -> u8 {
@@ -632,10 +676,21 @@ impl World {
             Kind::Dir { .. } => Err(EISDIR),
             Kind::Stream { connection, .. } => {
                 let events = &mut self.connections[*connection].events;
+                if let Some(Event::Pause(ns)) = events.front_mut() {
+                    let limit = self.limits.get(&open).copied().filter(|limit| *limit > 0).unwrap_or(i64::MAX);
+                    if *ns > limit {
+                        *ns -= limit;
+                        return Err(self.time_limit(handle));
+                    }
+                    let ns = *ns;
+                    events.pop_front();
+                    self.pass(ns);
+                    return self.receive(handle, most);
+                }
                 match events.pop_front() {
                     None => Ok(Vec::new()),
                     Some(Event::Error(e)) => Err(e),
-                    Some(Event::Silence) => Err(EAGAIN),
+                    Some(Event::Silence | Event::Pause(_)) => Err(self.time_limit(handle)),
                     Some(Event::Data(bytes)) if bytes.len() > most => {
                         let (now, later) = bytes.split_at(most);
                         events.push_front(Event::Data(later.to_vec()));
@@ -645,7 +700,7 @@ impl World {
                 }
             }
             Kind::Datagram { arrived, .. } => {
-                let (_, bytes) = arrived.pop_front().ok_or(EAGAIN)?;
+                let Some((_, bytes)) = arrived.pop_front() else { return Err(self.time_limit(handle)) };
                 Ok(bytes[..bytes.len().min(most)].to_vec())
             }
             Kind::Socket { .. } | Kind::Listener { .. } => Err(ENOTCONN),
@@ -687,11 +742,20 @@ impl World {
 
     /// Where a path leads: every component but the last must be a directory.
     fn place(&self, path: &[u8]) -> Result<Place, i64> {
+        self.resolve(path).and_then(Place::named)
+    }
+
+    /// The same, before a look at the last component, which may be too long for a name.
+    fn resolve(&self, path: &[u8]) -> Result<Place, i64> {
         if path.is_empty() {
             return Err(ENOENT);
         }
-        let mut place = Place { path: b"/".to_vec(), last: Last::Root, slash: path.ends_with(b"/") };
+        if path.len() > 4095 {
+            return Err(ENAMETOOLONG);
+        }
+        let mut place = Place { path: b"/".to_vec(), last: Last::Root, slash: path.ends_with(b"/"), long: false };
         for part in path.split(|b| *b == b'/').filter(|p| !p.is_empty()) {
+            place = place.named()?;
             match self.nodes.get(&place.path) {
                 None => return Err(ENOENT),
                 Some(Node::File(_)) => return Err(ENOTDIR),
@@ -705,6 +769,7 @@ impl World {
                     place.path.truncate(up);
                 }
                 name => {
+                    place.long = name.len() > 255;
                     place.last = Last::Name;
                     if place.path != b"/" {
                         place.path.push(b'/');
@@ -763,7 +828,7 @@ impl World {
             Some(Node::Dir) => {
                 let mut entries = vec![(b".".to_vec(), true), (b"..".to_vec(), true)];
                 entries.extend(self.children(&place.path));
-                return self.add(Kind::Dir { entries, at: 0 });
+                return self.add(Kind::Dir { path: place.path, entries, at: 0 });
             }
             Some(Node::File(_)) if directory || place.slash => return Err(ENOTDIR),
             Some(Node::File(file)) => file,
@@ -781,11 +846,13 @@ impl World {
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<i64, i64> {
-        let (old, new) = (self.place(from)?, self.place(to)?);
+        let (old, new) = (self.resolve(from)?, self.resolve(to)?);
         if old.last != Last::Name || new.last != Last::Name {
             return Err(EBUSY);
         }
+        let old = old.named()?;
         let node = self.nodes.get(&old.path).ok_or(ENOENT)?;
+        let new = new.named()?;
         let inside = |inner: &[u8], outer: &[u8]| inner.starts_with(&[outer, b"/"].concat());
         match (node, self.nodes.get(&new.path)) {
             (Node::File(_), _) if old.slash || new.slash => return Err(ENOTDIR),
@@ -807,10 +874,14 @@ impl World {
         Ok(0)
     }
 
-    fn stat(&self, node: &Node) -> [u8; 144] {
+    fn stat(&self, path: &[u8], node: &Node) -> [u8; 144] {
         match node {
             Node::File(i) => stat(0o100_644, self.files[*i].len() as i64, *i as u64 + 2),
-            Node::Dir => stat(0o040_755, 4096, 1),
+            // Files have small numbers; a directory's comes from its path (FNV-1a).
+            Node::Dir => {
+                let hash = path.iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));
+                stat(0o040_755, 4096, hash >> 1 | 1 << 62)
+            }
         }
     }
 }

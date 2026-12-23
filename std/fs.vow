@@ -264,13 +264,44 @@ proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
   }
 }
 
+type fs.Identity { none, some(device: i64, number: i64) }
+
+proc fs.identity(r: io.Filled(144)) -> fs.Identity {
+  match r {
+    ok(b) => {
+      let device = fs.number(144, b, 0, 8, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+      let number = fs.number(144, b, 8, 16, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+      Bytes.drop(144, b);
+      fs.Identity.some(device, number)
+    },
+    error(b, code) => { Bytes.drop(144, b); fs.Identity.none }
+  }
+}
+
+// Whether the path leads to the file that is open.
+proc fs.leads_to(ref path: Str, ref h: io.Handle) -> Bool {
+  let there = match fs.path(path) {
+    bad => fs.Identity.none,
+    ok(p, last, lo, hi, zero) => { let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi, zero)); Str.drop(p); i },
+  };
+  match there {
+    none => false,
+    some(device, number) => match fs.identity(fs.fstat_once(h, fs.stat_buffer())) {
+      none => false,
+      some(device2, number2) => if device == device2 { number == number2 } else { false },
+    },
+  }
+}
+
 // Copies the contents of one file to another (not its permissions or times): the number of
-// bytes.
+// bytes. A file is not copied onto itself, by whatever names: that would empty it, and is
+// the error `io.invalid()`.
 proc fs.copy(ref from: Str, ref to: Str) -> io.Value {
   match fs.open(from) {
     error(code) => io.Value.error(code),
     ok(source) => {
-      match fs.create(to) {
+      let opened = if fs.leads_to(to, source) { io.Open.error(io.invalid()) } else { fs.create(to) };
+      match opened {
         error(code) => { io.close(source); io.Value.error(code) },
         ok(target) => {
           let r = fs.copy_all(source, target);
@@ -316,6 +347,8 @@ proc fs.create_dir(ref path: Str) -> io.Done {
 
 // Makes the directory and those above it that are missing. `ok` when it is there already.
 proc fs.create_dir_all(ref path: Str) -> io.Done {
+  // Nothing is made for a path that is wrong further on.
+  if option.is_some(i64, text.find_byte(path, 0, 0)) { io.Done.error(io.invalid()) } else {
   loop (from: i64 = 1) -> io.Done {
     // The path up to the next `/`, or all of it.
     let end = option.or(i64, text.find_byte(path, 47, from), Str.len(path));
@@ -325,7 +358,9 @@ proc fs.create_dir_all(ref path: Str) -> io.Done {
       ok => io.Done.ok,
       error(code) => {
         match fs.metadata(part) {
-          ok(kind, size, mode, modified) => if kind == fs.directory() { io.Done.ok } else { io.Done.error(io.not_directory()) },
+          ok(kind, size, mode, modified) => if kind == fs.directory() { io.Done.ok } else {
+            io.Done.error(if end < Str.len(path) { io.not_directory() } else { code })
+          },
           error(other) => io.Done.error(code),
         }
       }
@@ -335,7 +370,7 @@ proc fs.create_dir_all(ref path: Str) -> io.Done {
       error(code) => break(io.Done.error(code)),
       ok => if end < Str.len(path) { continue(end + 1) } else { break(io.Done.ok) },
     }
-  }
+  }}
 }
 
 // Removes a file or a symbolic link.

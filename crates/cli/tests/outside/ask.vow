@@ -1,0 +1,79 @@
+// Sends requests over one connection and prints what comes back. The arguments: the host,
+// the port, the longest body, the two times of `http.Limits` in milliseconds, and then a
+// method, a target and a body for each request.
+
+import "std/http.vow";
+import "std/env.vow";
+
+proc a.fields(s: Str, ref hs: http.Headers) -> Str {
+  match hs {
+    nil => s,
+    cons(name, value, rest) => {
+      let s = http.put(Str.concat(s, name), "=");
+      a.fields(http.put(Str.concat(s, value), "\n"), rest)
+    }
+  }
+}
+
+// The status, a line for each field, an empty line, the body, and a newline.
+proc a.show(r: http.Response) -> Unit {
+  match r {
+    mk(status, headers, body) => {
+      let s = a.fields(std.push_newline(Str.from_i64(status)), headers);
+      http.drop_headers(headers);
+      std.print_line(http.put(std.push_newline(s), body))
+    }
+  }
+}
+
+proc a.error(code: i64) -> i64 {
+  std.print_line(std.push_i64("error ", code));
+  code
+}
+
+proc a.skip(l: text.List, n: i64) -> text.List {
+  loop (l: text.List = l, n: i64 = n) -> text.List {
+    if n == 0 { break(l) } else { match l { nil => break(text.List.nil), cons(s, rest) => { Str.drop(s); continue(rest, n - 1) } } }
+  }
+}
+
+proc a.asks(c: http.Client, args: text.List) -> i64 {
+  loop (c: http.Client = c, args: text.List = args) -> i64 {
+    match args {
+      nil => { http.close_client(c); break(0) },
+      cons(method, rest) => {
+        let target = text.nth(rest, 0, "");
+        let body = text.nth(rest, 1, "");
+        match http.ask(c, method, target, http.add(http.Headers.nil, "x-from", "vow"), body) {
+          error(code) => { text.drop_list(rest); break(a.error(code)) },
+          ok(c, r) => { a.show(r); continue(c, a.skip(rest, 2)) },
+        }
+      }
+    }
+  }
+}
+
+proc a.number(ref args: text.List, i: i64) -> i64 {
+  let s = text.nth(args, i, "");
+  let n = option.or(i64, text.parse_i64(s), 0);
+  Str.drop(s);
+  n
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => a.error(code),
+    ok(args) => {
+      let host = text.nth(args, 0, "");
+      let port = a.number(args, 1);
+      let limits = http.with_times(http.with_body(http.limits(), a.number(args, 2)), a.number(args, 3) * 1000000, a.number(args, 4) * 1000000);
+      let rest = a.skip(args, 5);
+      let c = http.connect(host, port, limits);
+      Str.drop(host);
+      match c {
+        error(code) => { text.drop_list(rest); a.error(code) },
+        ok(c) => a.asks(c, rest),
+      }
+    }
+  }
+}

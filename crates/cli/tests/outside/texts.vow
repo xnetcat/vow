@@ -1,0 +1,132 @@
+// Runs one operation of the library on texts per line of the standard input and prints its
+// result. A line is `operation argument argument`, the arguments percent-encoded.
+
+import "std/http.vow";
+import "std/random.vow";
+
+proc t.encoded(s: Str) -> Str {
+  let n = Str.len(s);
+  let r = loop (i: i64 = 0, r: Str = "") -> Str {
+    if i < n {
+      let b = text.byte_at(s, i);
+      let plain = if text.is_digit(b) { true } else { let l = text.lower_byte(b); if l < 97 { false } else { l < 123 } };
+      if plain { continue(i + 1, text.push_byte(r, b)) } else {
+        let r = Str.push(r, 37, refl(Bool, true), refl(Bool, true));
+        let r = if b < 16 { Str.push(r, 48, refl(Bool, true), refl(Bool, true)) } else { r };
+        continue(i + 1, text.push_hex(r, b))
+      }
+    } else { break(r) }
+  };
+  Str.drop(s);
+  r
+}
+
+proc t.show(s: Str) -> Unit { std.print_line(t.encoded(s)) }
+
+proc t.number(n: i64) -> Unit { std.print_line(Str.from_i64(n)) }
+
+proc t.bool(b: Bool) -> Unit { t.number(if b { 1 } else { 0 }) }
+
+proc t.option(o: option.Option(i64)) -> Unit { match o { none => std.print_line("none"), some(n) => t.number(n) } }
+
+// Every element, encoded, with a `,` after it.
+proc t.list(l: text.List) -> Unit {
+  let s = loop (l: text.List = l, s: Str = "") -> Str {
+    match l { nil => break(s), cons(x, rest) => continue(rest, Str.push(http.put(s, t.encoded(x)), 44, refl(Bool, true), refl(Bool, true))) }
+  };
+  std.print_line(s)
+}
+
+proc t.maybe(m: http.Maybe) -> Unit { match m { none => std.print_line("none"), some(s) => t.show(Str.push(s, 33, refl(Bool, true), refl(Bool, true))) } }
+
+proc t.address(a: option.Option(net.Address)) -> Unit {
+  match a { none => std.print_line("none"), some(a) => std.print_line(net.show(a)) }
+}
+
+proc t.url(u: http.Url) -> Unit {
+  match u {
+    error(code) => t.number(code),
+    ok(host, port, target) => t.list(text.List.cons(host, text.List.cons(Str.from_i64(port), text.List.cons(target, text.List.nil)))),
+  }
+}
+
+proc t.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; Str.drop(what); r }
+
+proc t.two(ref op: Str, ref a: Str, ref b: Str) -> Bool {
+  if t.is(op, "find") { t.option(text.find(a, b, 0)); true } else {
+  if t.is(op, "contains") { t.bool(text.contains(a, b)); true } else {
+  if t.is(op, "starts") { t.bool(text.starts_with(a, b)); true } else {
+  if t.is(op, "ends") { t.bool(text.ends_with(a, b)); true } else {
+  if t.is(op, "compare") { { let c = text.compare(a, b); t.number(if c < 0 { 0 - 1 } else { if c == 0 { 0 } else { 1 } }) }; true } else {
+  if t.is(op, "same") { t.bool(text.same_ignoring_case(a, b)); true } else {
+  if t.is(op, "split") { t.list(text.split(a, b)); true } else {
+  if t.is(op, "join") { let l = text.words(a); let s = text.join(l, b); text.drop_list(l); t.show(s); true } else {
+  if t.is(op, "query") { t.maybe(http.query(a, b)); true } else {
+  if t.is(op, "slice") {
+    let l = text.words(b);
+    let from = text.nth(l, 0, "");
+    let to = text.nth(l, 1, "");
+    text.drop_list(l);
+    t.show(text.slice(a, option.or(i64, text.parse_i64(from), 0), option.or(i64, text.parse_i64(to), 0)));
+    Str.drop(from);
+    Str.drop(to);
+    true
+  } else { false }}}}}}}}}}
+}
+
+proc t.one(ref op: Str, ref a: Str) -> Bool {
+  if t.is(op, "trim") { t.show(text.trim(a)); true } else {
+  if t.is(op, "parse") { t.option(text.parse_i64(a)); true } else {
+  if t.is(op, "hex") { t.option(text.parse_hex(a)); true } else {
+  if t.is(op, "tohex") { std.print_line(text.push_hex("", option.or(i64, text.parse_i64(a), 0))); true } else {
+  if t.is(op, "lines") { t.list(text.lines(a)); true } else {
+  if t.is(op, "words") { t.list(text.words(a)); true } else {
+  if t.is(op, "sort") { t.list(text.sort(text.words(a))); true } else {
+  if t.is(op, "decode") { t.maybe(http.decoded(a, false)); true } else {
+  if t.is(op, "path") { t.show(http.path(a)); true } else {
+  if t.is(op, "ip") { t.address(net.parse_ip(a, 80)); true } else {
+  if t.is(op, "url") { t.url(http.parse_url(a)); true } else {
+  if t.is(op, "name") { t.bool(net.good_name(a)); true } else {
+  if t.is(op, "date") {
+    let ns = option.or(i64, text.parse_i64(a), 0);
+    std.print_line(Str.push(http.put(Str.push(time.rfc3339(ns), 32, refl(Bool, true), refl(Bool, true)), time.http_date(ns)), 32, refl(Bool, true), refl(Bool, true)));
+    true
+  } else {
+  if t.is(op, "random") {
+    match random.next(random.from(option.or(i64, text.parse_i64(a), 0))) {
+      mk(x, rng) => match random.below(10, rng, refl(Bool, true)) { mk(y, rng, lo, hi) => { t.number(x); t.number(y); true } }
+    }
+  } else { false }}}}}}}}}}}}}}
+}
+
+proc t.line(line: Str) -> Unit {
+  let space = " ";
+  let l = text.split(line, space);
+  Str.drop(space);
+  Str.drop(line);
+  let op = text.nth(l, 0, "");
+  let a = text.nth(l, 1, "");
+  let b = text.nth(l, 2, "");
+  text.drop_list(l);
+  let a2 = match http.decoded(a, false) { some(s) => s, none => "bad" };
+  let b2 = match http.decoded(b, false) { some(s) => s, none => "bad" };
+  Str.drop(a);
+  Str.drop(b);
+  if t.two(op, a2, b2) { Unit.unit } else { if t.one(op, a2) { Unit.unit } else { std.print_line("unknown operation") } };
+  Str.drop(op);
+  Str.drop(a2);
+  Str.drop(b2)
+}
+
+proc main() -> i64 {
+  match io.stdin() {
+    error(code) => code,
+    ok(h) => loop (r: io.Reader = io.reader(h)) -> i64 {
+      match io.read_line(r) {
+        end(r) => { io.close_reader(r); break(0) },
+        error(r, code) => { io.close_reader(r); break(code) },
+        line(r, s) => { t.line(s); continue(r) },
+      }
+    },
+  }
+}

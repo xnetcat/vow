@@ -21,8 +21,8 @@
  *
  * The outside world (std/io.vow and the modules on it) is the import `vow.sys`, which this file
  * implements (`systemCalls` below). In Node: files and directories through `node:fs`, the standard
- * streams, clocks, waiting and random bytes; without `stdin`, `env` and `output` the process's own are
- * used. In a browser: the streams given here, arguments, environment, clocks and random bytes; waiting
+ * streams, clocks, waiting and random bytes; without `stdin` and `env` the process's own are used, and
+ * without `output` its standard error. In a browser: the streams given here, arguments, environment, clocks and random bytes; waiting
  * only in a worker. Everything else, and every socket in both, is the error ENOSYS (38, "not supported
  * here"), which the program sees as a value.
  *
@@ -257,7 +257,7 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
     for (const [bit, theirs] of known) if (flags & bit) bits |= theirs;
     const fd = need().openSync(bytes, bits, mode);
     const s = need().fstatSync(fd);
-    if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync(bytes, { encoding: "buffer" }), users: 1 });
+    if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
     return add({ kind: "file", fd, regular: s.isFile(), append: (flags & 0o2000) !== 0, at: 0, users: 1 });
   };
   const close = (h) => {
@@ -382,7 +382,6 @@ export function systemCalls({ memory, output, stdin, args = [], env }) {
       // of the outside world.
       if (typeof e?.code !== "string") throw e;
       return BigInt(-(ERRNO[e.code] ?? (e.code.startsWith("ERR_") ? 22 : 5))); // ERR_: refused by Node
-
     }
   };
 }

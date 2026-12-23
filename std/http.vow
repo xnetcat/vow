@@ -31,8 +31,8 @@ type http.Limits {
     headers: i64, // bytes in all header fields; also the trailers and extensions of a chunked body
     count: i64,   // number of header fields
     body: i64,    // bytes in a body
-    wait: i64,    // nanoseconds without a byte from the other side, or for it to take 64 KiB
-    total: i64,   // nanoseconds from the first bytes of a message to its last
+    wait: i64,    // nanoseconds in which nothing comes, or nothing is taken
+    total: i64,   // nanoseconds for a message to come, and for each 64 KiB sent to be taken
   ),
 }
 
@@ -540,29 +540,34 @@ proc http.body(i: http.In, frame: http.Frame, l: http.Limits) -> http.Piece {
 
 // ----- Writing -----
 
-// Writes all of `s`, 64 KiB at a time: each time the other side must take that much within
-// the time limit.
-proc http.write(ref h: io.Handle, ref s: Str) -> io.Done {
-  loop (at: i64 = 0) -> io.Done {
-    let n = Str.len(s);
+// Writes all of `s`. One operation may take as long as `net.set_timeouts` says, and each
+// 64 KiB no longer than `total`, however little at a time the other side takes.
+proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
+  let n = Str.len(s);
+  // `s[at .. stop]` is being written, since before `until - total` if `until` is not 0.
+  loop (at: i64 = 0, stop: i64 = if n < 65536 { n } else { 65536 }, until: i64 = 0) -> io.Done {
     if n <= at { break(io.Done.ok) } else {
-      if 0 <= at with lo {
-        let size = if n - at < 65536 { n - at } else { 65536 };
-        if 0 <= size with some {
-          if size <= Str.len(s) - at with fits {
-            match io.write_text_once(h, s, at, size, lo, some, fits) {
-              ok(count, clo, chi) => if count < size { break(io.Done.error(io.timed_out())) } else { continue(at + count) },
-              error(code) => if code == io.interrupted() { continue(at) } else { break(io.Done.error(code)) },
+      if at < stop with some {
+        if 0 <= at with lo {
+          if stop <= Str.len(s) with fits {
+            match io.write_text_once(h, s, at, stop - at, lo, auto, auto) {
+              error(code) => if code == io.interrupted() { continue(at, stop, until) } else { break(io.Done.error(code)) },
+              ok(count, clo, chi) => if at + count == stop { continue(stop, stop, 0) } else {
+                let now = time.monotonic();
+                if until == 0 { continue(at + count, stop, now + total) } else {
+                  if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
+                }
+              },
             }
           } else { break(io.Done.error(io.invalid())) }
         } else { break(io.Done.error(io.invalid())) }
-      } else { break(io.Done.error(io.invalid())) }
+      } else { continue(at, if n - at < 65536 { n } else { at + 65536 }, 0) }
     }
   }
 }
 
 proc http.write_in(ref i: http.In, ref s: Str) -> io.Done {
-  match i { mk(r, until, total) => match r { mk(h, b, at, end, ended, lo, mid, hi) => http.write(h, s) } }
+  match i { mk(r, until, total) => match r { mk(h, b, at, end, ended, lo, mid, hi) => http.write(h, s, total) } }
 }
 
 // Writes `head`, which it frees, and `body`: in one operation when the body is small.

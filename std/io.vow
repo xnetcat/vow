@@ -307,6 +307,11 @@ proc io.close_reader(r: io.Reader) -> io.Done {
   }
 }
 
+// Writes all of `s` to the connection that `r` reads from.
+proc io.write_back(ref r: io.Reader, ref s: Str) -> io.Done {
+  match r { mk(h, b, at, end, ended, lo, mid, hi) => io.write_all(h, s) }
+}
+
 // How many bytes can be taken without reading.
 fn io.buffered(ref r: io.Reader) -> i64 {
   match r { mk(h, b, at, end, ended, lo, mid, hi) => end - at }
