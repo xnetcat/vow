@@ -916,8 +916,9 @@ proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
   loop (at: i64 = option.or(i64, text.find_byte(target, '?', 0), Str.len(target)) + 1) -> http.Maybe {
     if Str.len(target) < at { break(http.Maybe.none) } else {
       let end = option.or(i64, text.find_byte(target, '&', at), Str.len(target));
-      let equals = option.or(i64, text.find_byte(target, '=', at), end);
-      let equals = if equals < end { equals } else { end };
+      // Only up to `end`: a search to the end of the target for each parameter would make
+      // `?a&a&a..` take time that grows with the square of its length.
+      let equals = loop (k: i64 = at) -> i64 { if k < end && text.byte_at(target, k) != '=' { continue(k + 1) } else { break(k) } };
       let raw = text.slice(target, at, equals);
       let key = http.decoded(raw, true);
       Str.drop(raw);

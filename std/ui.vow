@@ -20,6 +20,7 @@ import "std/text.vow";
 import "std/vec.vow";
 import "std/option.vow";
 import "std/html.vow";
+import "std/table.vow";
 
 // ----- The browser -----
 
@@ -362,10 +363,12 @@ proc ui.filled(n: i64, x: i64) -> vec.Vec(i64) {
   }
 }
 
-fn ui.slot(key: i64, mask: i64) -> i64 {
-  let h = key * -7046029254386353131;
-  i64.and(i64.xor(h, i64.shr_u(h, 32)), mask)
-}
+// Where the search for a key starts: from the hash of the maps, with the secret of the process, so
+// that keys from a stranger cannot all be made to start at the same place.
+fn ui.slot(key: i64, mask: i64) -> i64 { i64.and(i64.shr_u(table.mix(key), 32), mask) }
+
+// The key of the child at `at`.
+fn ui.key(ref s: Str, at: i64) -> i64 { html.word(s, at + 16) }
 
 // What to do for each new child: -1 make it, 2 * k change the old child `k` where it is, 2 * k + 1 put it here first.
 // `olds`: where the old children begin.
@@ -373,15 +376,16 @@ type ui.Plan : Own { plan(o: ui.Out, olds: vec.Vec(i64), steps: vec.Vec(i64)) }
 
 type ui.Found : Own { found(steps: vec.Vec(i64), used: vec.Vec(i64), ends: vec.Vec(i64), before: vec.Vec(i64)) }
 
-// The old child for the one at `j` of `b`, or -1. `table`: old children + 1 by key; `used`: those that have a place.
+// The old child for the one at `j` of `b`, or -1. `table`: old children + 1 by key, the first of each key only; `used`:
+// those that have a place.
 proc ui.look_up(ref table: vec.Vec(i64), ref used: vec.Vec(i64), ref olds: vec.Vec(i64), ref a: Str, ref b: Str, j: i64, mask: i64) -> i64 {
   if html.has(html.flags(html.word(b, j)), 2) {
-    loop (h: i64 = ui.slot(html.word(b, j + 16), mask)) -> i64 {
+    let key = ui.key(b, j);
+    loop (h: i64 = ui.slot(key, mask)) -> i64 {
       let k = ui.get(table, h) - 1;
-      if k < 0 { break(0 - 1) } else {
-        let hit = if ui.get(used, k) == 0 { ui.alike(a, ui.get(olds, k), b, j) } else { false };
-        if hit { break(k) } else { continue(i64.and(h + 1, mask)) }
-      }
+      if k < 0 { break(0 - 1) } else if ui.key(a, ui.get(olds, k)) == key {
+        break(if ui.get(used, k) == 0 && ui.alike(a, ui.get(olds, k), b, j) { k } else { 0 - 1 })
+      } else { continue(i64.and(h + 1, mask)) }
     }
   } else { 0 - 1 }
 }
@@ -395,14 +399,18 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
   let n = vec.len(i64, olds);
   let size = loop (size: i64 = 8) -> i64 { if size < n * 2 { continue(size * 2) } else { break(size) } };
   let mask = size - 1;
-  // Of two with the same key the first is found first.
+  // Of children with the same key only the first is in the table, and only the first new one with that key can be
+  // matched with it: many of them would make each search go through all of them.
   let table = loop (k: i64 = 0, table: vec.Vec(i64) = ui.filled(size, 0)) -> vec.Vec(i64) {
     if n <= k { break(table) } else {
       let at = ui.get(olds, k);
       if html.has(html.flags(html.word(a, at)), 2) {
-        let free = loop (h: i64 = ui.slot(html.word(a, at + 16), mask)) -> i64 {
-          if ui.get(table, h) == 0 { break(h) } else { continue(i64.and(h + 1, mask)) }
+        let key = ui.key(a, at);
+        let free = loop (h: i64 = ui.slot(key, mask)) -> i64 {
+          let e = ui.get(table, h);
+          if e == 0 { break(h) } else if ui.key(a, ui.get(olds, e - 1)) == key { break(0 - 1) } else { continue(i64.and(h + 1, mask)) }
         };
+        // -1 when the key is there already: `ui.set` leaves the table as it is.
         continue(k + 1, ui.set(table, free, k + 1))
       } else { continue(k + 1, table) }
     }

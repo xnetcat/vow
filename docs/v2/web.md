@@ -157,7 +157,10 @@ proc main() -> i64 {
 **Keys.** Give the elements of a list a key when they can move, or when one in the middle can go. An element
 keeps its focus, its selection, what is typed into it and its place in the document as long as its key
 stays; without keys the first is changed into the new first, and so on. Two children with the same key are both
-shown, but which is which is then a guess.
+shown, but only the first of them can keep the element of the first old child with that key; the others are made
+anew. The search for keys uses the hash of the maps with the secret of the instance (`docs/v2/speed.md`), and
+`html.key_text` SipHash with it, so keys that strangers choose cannot make a change of the page cost more than
+its size: a page therefore imports the words of the secret that it reads, and `web/vow.js` draws them.
 
 **Fields.** The attribute `value` is what a field has at first. `html.value` is what it shows now, after each
 change of the page; use it when the state has the text. When the user types on while the page is changed to
