@@ -49,6 +49,7 @@
 mod check;
 mod interp;
 mod layout;
+mod middle;
 mod mir;
 mod mopt;
 mod opt;
@@ -56,6 +57,8 @@ mod ra;
 mod range;
 mod resources;
 mod wasm;
+mod thin;
+mod wasmopt;
 mod x86;
 mod x86opt;
 
@@ -221,11 +224,22 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     on_big_stack(|| {
         let validated = check::validate_for(program, Target::Wasm)?;
         if options.optimize {
-            if let Some((optimized, mut v)) = optimized(program, &validated, Target::Wasm)? {
-                // The module keeps the interface of the program as written: the builtin
-                // imports and the memory export do not depend on what the optimiser removed.
-                v.uses = v.uses.union(validated.uses);
-                return wasm::emit(&optimized, &v);
+            let result = match optimized(program, &validated, Target::Wasm)? {
+                Some((optimized, mut v)) => {
+                    // The module keeps the interface of the program as written: the builtin
+                    // imports and the memory export do not depend on what the optimiser removed.
+                    v.uses = v.uses.union(validated.uses);
+                    match wasmopt::emit(&optimized, &v) {
+                        Err(e) if e.kind == ErrorKind::Limit => wasm::emit(&optimized, &v),
+                        other => other,
+                    }
+                }
+                None => wasmopt::emit(program, &validated),
+            };
+            match result {
+                // As on x86-64: the plain emitter's bounds were checked by `validate`.
+                Err(e) if e.kind == ErrorKind::Limit => {}
+                other => return other,
             }
         }
         wasm::emit(program, &validated)

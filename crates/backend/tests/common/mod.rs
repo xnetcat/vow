@@ -438,7 +438,7 @@ pub fn scratch_path(stem: &str, ext: &str) -> PathBuf {
 /// instantiates the module with the builtin `vow` functions and the test `env` functions
 /// (mirroring `test_host`), makes the calls (BigInt arguments), stops at an abort, and
 /// prints one line: `OK <imports> <exports> <output as hex or -> <R:value | A:code>...`,
-/// or `ERR <message>`.
+/// or `ERR <message> after <output as hex or ->`.
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
 class VowAbort { constructor(code) { this.code = code; } }
@@ -494,7 +494,7 @@ for (const job of jobs) {
     }
     lines.push(['OK', imports, exports, Buffer.concat(out).toString('hex') || '-', ...events].join(' '));
   } catch (e) {
-    lines.push('ERR ' + String(e).replace(/\n/g, ' '));
+    lines.push('ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + (Buffer.concat(out).toString('hex') || '-'));
   }
 }
 process.stdout.write(lines.join('\n') + '\n');

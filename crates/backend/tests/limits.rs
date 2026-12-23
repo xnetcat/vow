@@ -104,7 +104,7 @@ fn wasm_function_size_is_bounded() {
         };
         rejects(&build(3000), "code may exceed 7000000 bytes");
         let p = build(1500);
-        let wasm = emit_wasm(&p).unwrap();
+        let wasm = emit_wasm_with(&p, false).unwrap();
         assert!(wasm.len() > 4_000_000, "the accepted case is large: {} bytes", wasm.len());
         expect("big body", p, &[], 1500 * 997);
     });

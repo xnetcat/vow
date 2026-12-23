@@ -62,12 +62,13 @@
 
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
-use crate::mir::{self, Addr, BinOp, Cc, Cfg, Cond, Fun, Inst, Op, RtFn, Term, B, NONE, V};
-use crate::mopt::{self, Effects, Inliner};
+use crate::mir::{Addr, BinOp, Cc, Cfg, Cond, Fun, Inst, Op, RtFn, Term, B, NONE, V};
+use crate::middle::{in_func, middle};
+use crate::mopt::{self, Traits};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
-use crate::{opt, BackendError, Options};
-use vow_ir::{FuncId, Program, INITIAL_MEMORY};
+use crate::{BackendError, Options};
+use vow_ir::{Program, INITIAL_MEMORY};
 
 const CC_AE: u8 = 0x3;
 const CC_B: u8 = 0x2;
@@ -870,6 +871,7 @@ impl Gen<'_> {
                     RtFn::Grow => self.rt.grow,
                     RtFn::PrintBytes => self.rt.print_bytes,
                     RtFn::Fill => self.rt.fill,
+                    RtFn::Host(_) => unreachable!("validate_for rejects imports"),
                 };
                 self.a.mark(Mark::Call { to, tail: false });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
@@ -1192,95 +1194,11 @@ fn exit(a: &mut impl Code) {
 // ---------------------------------------------------------------------------------------
 // Program
 
-/// The simplified and inlined functions, `None` for those no longer called, and the order
-/// to generate them in (callees first).
-struct Module {
-    funs: Vec<Option<Fun>>,
-    order: Vec<usize>,
-    effects: Vec<Effects>,
-}
-
-fn call_sites(f: &Fun, mut g: impl FnMut(u32)) {
-    for b in &f.blocks {
-        for i in &b.insts {
-            if let Inst::Call { func, .. } = i {
-                g(*func);
-            }
-        }
-        if let Term::Tail { func, .. } = &b.term {
-            g(*func);
-        }
-    }
-}
-
-fn middle(program: &Program, validated: &Validated, options: &Options) -> Result<Module, BackendError> {
-    let n = program.funcs.len();
-    let mut funs = Vec::with_capacity(n);
-    for (i, func) in program.funcs.iter().enumerate() {
-        let f = mir::build(program, &validated.layout, FuncId(i as u32), func, options.bounds_checks).map_err(|e| in_func(program, i, e))?;
-        funs.push(Some(f));
-    }
-    let mut calls = vec![0; n];
-    let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for (i, f) in funs.iter().enumerate() {
-        if let Some(f) = f {
-            call_sites(f, |g| {
-                calls[g as usize] += 1;
-                succ[i].push(g);
-            });
-        }
-    }
-    let total: usize = funs.iter().flatten().map(Fun::size).sum();
-    let mut recursive = vec![false; n];
-    let comps = opt::sccs(&succ);
-    for comp in &comps {
-        let cyclic = comp.len() > 1 || succ[comp[0]].contains(&(comp[0] as u32));
-        comp.iter().for_each(|f| recursive[*f] = cyclic);
-    }
-    let mut effects = vec![mopt::ANY_EFFECT; n];
-    let mut inl =
-        Inliner { bodies: vec![None; n], sizes: vec![0; n], calls, recursive, budget: [4 * total + 4_000, total + 4_000], main: program.main.0 };
-    let order: Vec<usize> = comps.into_iter().flatten().collect();
-    for &i in &order {
-        let mut f = funs[i].take().expect("each function is in one component");
-        let mut calls = false;
-        call_sites(&f, |_| calls = true);
-        if calls {
-            mopt::tidy(&mut f, &effects);
-            inl.inline(&mut f, i);
-        }
-        mopt::simplify(&mut f, &effects);
-        effects[i] = mopt::summarize(&f, &effects);
-        inl.sizes[i] = f.size();
-        inl.bodies[i] = Some(f);
-    }
-    // What main still reaches.
-    let mut funs = inl.bodies;
-    let mut reached = vec![false; n];
-    let mut work = vec![program.main.0];
-    while let Some(f) = work.pop() {
-        if !std::mem::replace(&mut reached[f as usize], true) {
-            if let Some(f) = &funs[f as usize] {
-                call_sites(f, |g| work.push(g));
-            }
-        }
-    }
-    for (f, r) in funs.iter_mut().zip(&reached) {
-        if !r {
-            *f = None;
-        }
-    }
-    Ok(Module { funs, order: order.into_iter().filter(|i| reached[*i]).collect(), effects })
-}
-
-fn in_func(program: &Program, i: usize, e: BackendError) -> BackendError {
-    BackendError { kind: e.kind, message: format!("function {} ({}): {}", i, program.funcs[i].name, e.message) }
-}
-
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let uses = validated.uses;
-    let mut module = middle(program, validated, options)?;
+    let traits = Traits::x86(options.bounds_checks, ARG_REGS.len());
+    let mut module = middle(program, validated, &traits, &[program.main.0])?;
     let mut asm = Asm::default();
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let abort_134 = asm.label();
@@ -1337,7 +1255,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut destroys = vec![CALLER_SAVED; program.funcs.len()];
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
-        let frame = mopt::finish(&mut f, &module.effects, options.bounds_checks, ARG_REGS.len());
+        let frame = mopt::finish(&mut f, &module.effects, &traits);
         let here = origin + asm.code.len() as u64;
         pad(&mut asm, padding(here, 0) as usize);
         asm.bind(func_labels[i]);

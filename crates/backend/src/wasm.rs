@@ -55,6 +55,7 @@
 
 use crate::check::Validated;
 use crate::layout::Layout;
+use crate::middle::in_func;
 use crate::limits::MAX_WASM_MEMORY;
 use crate::resources::Resources;
 use crate::BackendError;
@@ -64,58 +65,79 @@ use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
 /// The size of a Wasm page.
 const PAGE: i64 = 65536;
 
-mod op {
+pub(crate) mod op {
     pub const UNREACHABLE: u8 = 0x00;
+    pub const LOOP: u8 = 0x03;
+    pub const BLOCK: u8 = 0x02;
+    pub const IF: u8 = 0x04;
+    pub const ELSE: u8 = 0x05;
+    pub const END: u8 = 0x0B;
+    pub const BR: u8 = 0x0C;
+    pub const BR_IF: u8 = 0x0D;
+    pub const BR_TABLE: u8 = 0x0E;
     pub const RETURN: u8 = 0x0F;
+    pub const CALL: u8 = 0x10;
+    pub const DROP: u8 = 0x1A;
     pub const SELECT: u8 = 0x1B;
+    pub const LOCAL_GET: u8 = 0x20;
+    pub const LOCAL_SET: u8 = 0x21;
+    pub const LOCAL_TEE: u8 = 0x22;
     pub const GLOBAL_GET: u8 = 0x23;
     pub const GLOBAL_SET: u8 = 0x24;
+    pub const I32_LOAD: u8 = 0x28;
     pub const I64_LOAD: u8 = 0x29;
+    pub const I32_LOAD8_U: u8 = 0x2D;
     pub const I64_LOAD8_U: u8 = 0x31;
     pub const I64_STORE: u8 = 0x37;
+    pub const I32_STORE8: u8 = 0x3A;
     pub const I64_STORE8: u8 = 0x3C;
     pub const MEMORY_SIZE: u8 = 0x3F;
     pub const MEMORY_GROW: u8 = 0x40;
     pub const I32_CONST: u8 = 0x41;
+    pub const I64_CONST: u8 = 0x42;
+    pub const I32_EQZ: u8 = 0x45;
     pub const I32_EQ: u8 = 0x46;
-    /// `0xFC 11 0`: `memory.fill` on memory 0.
-    pub const MEMORY_FILL: [u8; 3] = [0xFC, 0x0B, 0x00];
     pub const I64_EQZ: u8 = 0x50;
+    pub const I64_EQ: u8 = 0x51;
     pub const I64_NE: u8 = 0x52;
+    pub const I64_LT_S: u8 = 0x53;
+    pub const I64_LT_U: u8 = 0x54;
+    pub const I32_GT_S: u8 = 0x4A;
+    pub const I32_LE_S: u8 = 0x4C;
     pub const I64_GT_S: u8 = 0x55;
     pub const I64_GT_U: u8 = 0x56;
+    pub const I64_LE_S: u8 = 0x57;
+    pub const I64_GE_S: u8 = 0x59;
+    pub const I32_ADD: u8 = 0x6A;
+    pub const I32_SUB: u8 = 0x6B;
+    pub const I32_MUL: u8 = 0x6C;
+    pub const I32_AND: u8 = 0x71;
     pub const I32_OR: u8 = 0x72;
+    pub const I32_XOR: u8 = 0x73;
+    pub const I32_SHL: u8 = 0x74;
+    pub const I32_SHR_U: u8 = 0x76;
+    pub const I64_ADD: u8 = 0x7C;
+    pub const I64_SUB: u8 = 0x7D;
+    pub const I64_MUL: u8 = 0x7E;
+    pub const I64_DIV_S: u8 = 0x7F;
+    pub const I64_REM_S: u8 = 0x81;
     pub const I64_AND: u8 = 0x83;
     pub const I64_OR: u8 = 0x84;
     pub const I64_XOR: u8 = 0x85;
     pub const I64_SHL: u8 = 0x86;
     pub const I64_SHR_S: u8 = 0x87;
     pub const I64_SHR_U: u8 = 0x88;
-    pub const I32: u8 = 0x7F;
-    pub const IF: u8 = 0x04;
-    pub const ELSE: u8 = 0x05;
-    pub const END: u8 = 0x0B;
-    pub const LOOP: u8 = 0x03;
-    pub const BR: u8 = 0x0C;
-    pub const CALL: u8 = 0x10;
-    pub const LOCAL_GET: u8 = 0x20;
-    pub const LOCAL_SET: u8 = 0x21;
-    pub const I64_CONST: u8 = 0x42;
-    pub const I64_EQ: u8 = 0x51;
-    pub const I64_LT_S: u8 = 0x53;
-    pub const I64_LE_S: u8 = 0x57;
-    pub const I64_ADD: u8 = 0x7C;
-    pub const I64_SUB: u8 = 0x7D;
-    pub const I64_MUL: u8 = 0x7E;
-    pub const I64_DIV_S: u8 = 0x7F;
-    pub const I64_REM_S: u8 = 0x81;
     pub const I32_WRAP_I64: u8 = 0xA7;
     pub const I64_EXTEND_I32_U: u8 = 0xAD;
-    pub const BLOCK_EMPTY: u8 = 0x40;
+    /// `0xFC 11 0`: `memory.fill` on memory 0.
+    pub const MEMORY_FILL: [u8; 3] = [0xFC, 0x0B, 0x00];
+    /// Value types.
+    pub const I32: u8 = 0x7F;
     pub const I64: u8 = 0x7E;
+    pub const BLOCK_EMPTY: u8 = 0x40;
 }
 
-fn uleb(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn uleb(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let byte = (v & 0x7F) as u8;
         v >>= 7;
@@ -127,7 +149,7 @@ fn uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-fn sleb(out: &mut Vec<u8>, mut v: i64) {
+pub(crate) fn sleb(out: &mut Vec<u8>, mut v: i64) {
     loop {
         let byte = (v & 0x7F) as u8;
         v >>= 7;
@@ -154,13 +176,13 @@ fn section(out: &mut Vec<u8>, id: u8, contents: &[u8]) {
 /// Function types (parameter and result value types), numbered in order of first use so
 /// that output is deterministic.
 #[derive(Default)]
-struct Types {
+pub(crate) struct Types {
     list: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Types {
     /// The type `(i64 × params) -> (i64 × results)`.
-    fn index(&mut self, params: u32, results: u32) -> u32 {
+    pub(crate) fn index(&mut self, params: u32, results: u32) -> u32 {
         self.index_of(vec![op::I64; params as usize], vec![op::I64; results as usize])
     }
 
@@ -176,7 +198,7 @@ impl Types {
     }
 
     /// The block type of a block producing `results` slots.
-    fn block_type(&mut self, out: &mut Vec<u8>, results: u32) {
+    pub(crate) fn block_type(&mut self, out: &mut Vec<u8>, results: u32) {
         match results {
             0 => out.push(op::BLOCK_EMPTY),
             1 => out.push(op::I64),
@@ -188,25 +210,69 @@ impl Types {
     }
 }
 
-/// Function indices the code refers to besides IR functions.
-struct Indices {
-    print_i64: u32,
-    print_bytes: u32,
-    abort: u32,
+/// Function indices the code refers to.
+pub(crate) struct Indices {
+    pub(crate) print_i64: u32,
+    pub(crate) print_bytes: u32,
+    pub(crate) abort: u32,
     /// The first program import.
-    user_imports: u32,
-    /// IR function `f` is `funcs + f`.
-    funcs: u32,
+    pub(crate) user_imports: u32,
+    /// The Wasm function of each IR function, `u32::MAX` for one without code.
+    pub(crate) funcs: Vec<u32>,
     /// The `Fill64` helper.
-    fill: u32,
+    pub(crate) fill: u32,
     /// The `MemGrow` helper.
-    grow: u32,
+    pub(crate) grow: u32,
+    /// The first function of `Shared::extra`.
+    pub(crate) extra: u32,
 }
 
 pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
+    let all: Vec<usize> = (0..program.funcs.len()).collect();
+    assemble(program, validated, &all, |index, shared, idx| {
+        FuncGen::new(program, &validated.layout, &mut shared.types, idx, FuncId(index as u32), &program.funcs[index])
+            .generate(&validated.resources[index])
+    })
+}
+
+/// What function bodies add to the module.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub(crate) types: Types,
+    /// The functions whose types are not those of the program, and their types.
+    pub(crate) retyped: Vec<(usize, u32)>,
+    /// Functions with no counterpart in the program: their types and bodies.
+    pub(crate) extra: Vec<(u32, Vec<u8>)>,
+    /// The value types of the module's own mutable globals, which start as 0. They follow
+    /// the memory's size (global 0 where there is a memory).
+    globals: Vec<u8>,
+    first_global: u32,
+}
+
+impl Shared {
+    /// The `n`th of the module's own globals of type `ty`.
+    pub(crate) fn global(&mut self, ty: u8, n: usize) -> u32 {
+        let known = self.globals.iter().enumerate().filter(|g| *g.1 == ty).nth(n);
+        let i = known.map(|g| g.0).unwrap_or_else(|| {
+            self.globals.push(ty);
+            self.globals.len() - 1
+        });
+        self.first_global + i as u32
+    }
+}
+
+/// The module around the code of the functions in `order`, which `body` generates; every
+/// function called from `order` or from outside must be in it.
+pub(crate) fn assemble(
+    program: &Program,
+    validated: &Validated,
+    order: &[usize],
+    mut body: impl FnMut(usize, &mut Shared, &Indices) -> Result<Vec<u8>, BackendError>,
+) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
-    let mut types = Types::default();
+    let mut shared = Shared { first_global: u32::from(uses.memory), ..Shared::default() };
+    let types = &mut shared.types;
 
     // Imports: (module, name, type), builtins first.
     let mut imports: Vec<(&str, &str, u32)> = Vec::new();
@@ -226,24 +292,30 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         let t = types.index(import.params.len() as u32, layout.slots(import.ret));
         imports.push((&import.module, &import.name, t));
     }
-    let funcs = imports.len() as u32;
-    let grow = funcs + program.funcs.len() as u32;
+    let first = imports.len() as u32;
+    let mut funcs = vec![u32::MAX; program.funcs.len()];
+    for (index, f) in (first..).zip(order) {
+        funcs[*f] = index;
+    }
+    let grow = first + order.len() as u32;
     let fill = grow + u32::from(uses.grow);
-    let idx = Indices { print_i64, print_bytes, abort, user_imports, funcs, grow, fill };
+    let extra = fill + u32::from(uses.fill);
+    let idx = Indices { print_i64, print_bytes, abort, user_imports, funcs, grow, fill, extra };
 
     let slots = |tys: &[Ty]| tys.iter().map(|t| layout.slots(*t)).sum::<u32>();
-    let mut func_types: Vec<u32> = program
-        .funcs
+    let mut func_types: Vec<u32> = order
         .iter()
+        .map(|f| &program.funcs[*f])
         .map(|f| types.index(slots(&f.locals[..f.params as usize]), layout.slots(f.ret)))
         .collect();
 
-    let mut bodies = Vec::with_capacity(program.funcs.len() + 1);
-    for (index, func) in program.funcs.iter().enumerate() {
-        let body = FuncGen::new(program, layout, &mut types, &idx, FuncId(index as u32), func)
-            .generate(&validated.resources[index])
-            .map_err(|e| BackendError { kind: e.kind, message: format!("function {} ({}): {}", index, func.name, e.message) })?;
-        bodies.push(body);
+    let mut bodies = Vec::with_capacity(order.len() + 1);
+    for &index in order {
+        bodies.push(body(index, &mut shared, &idx).map_err(|e| in_func(program, index, e))?);
+    }
+    let Shared { mut types, retyped, extra, globals, .. } = shared;
+    for (f, ty) in retyped {
+        func_types[(idx.funcs[f] - first) as usize] = ty;
     }
     if uses.grow {
         func_types.push(types.index(1, 1));
@@ -253,18 +325,22 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         func_types.push(types.index(3, 0));
         bodies.push(fill_helper());
     }
+    for (ty, body) in extra {
+        func_types.push(ty);
+        bodies.push(body);
+    }
     // What the host calls for each export: the function, or its entry function.
     let mut entries: HashMap<FuncId, u32> = HashMap::new();
     let mut export_index = Vec::with_capacity(program.exports.len());
     for export in &program.exports {
         let func = &program.funcs[export.func.0 as usize];
         let params = &func.locals[..func.params as usize];
-        let target = funcs + export.func.0;
+        let target = idx.funcs[export.func.0 as usize];
         export_index.push(if params.contains(&Ty::Bool) {
             *entries.entry(export.func).or_insert_with(|| {
-                func_types.push(func_types[export.func.0 as usize]);
+                func_types.push(func_types[(target - first) as usize]);
                 bodies.push(entry_function(params, target));
-                funcs + bodies.len() as u32 - 1
+                first + bodies.len() as u32 - 1
             })
         } else {
             target
@@ -311,15 +387,20 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         uleb(&mut sec, (INITIAL_MEMORY / PAGE) as u64);
         uleb(&mut sec, (MAX_WASM_MEMORY / PAGE) as u64);
         section(&mut module, 5, &sec);
-
-        // Global 0: the logical size, a mutable i64.
+    }
+    if uses.memory || !globals.is_empty() {
         let mut sec = Vec::new();
-        uleb(&mut sec, 1);
-        sec.push(op::I64);
-        sec.push(0x01);
-        sec.push(op::I64_CONST);
-        sleb(&mut sec, INITIAL_MEMORY);
-        sec.push(op::END);
+        uleb(&mut sec, u64::from(uses.memory) + globals.len() as u64);
+        let mut global = |ty: u8, value: i64| {
+            sec.extend_from_slice(&[ty, 0x01, if ty == op::I64 { op::I64_CONST } else { op::I32_CONST }]);
+            sleb(&mut sec, value);
+            sec.push(op::END);
+        };
+        if uses.memory {
+            // Global 0: the logical size, a mutable i64.
+            global(op::I64, INITIAL_MEMORY);
+        }
+        globals.iter().for_each(|ty| global(*ty, 0));
         section(&mut module, 6, &sec);
     }
 
@@ -327,7 +408,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     uleb(&mut sec, 1 + program.exports.len() as u64 + u64::from(uses.memory));
     name(&mut sec, "main");
     sec.push(0x00);
-    uleb(&mut sec, u64::from(idx.funcs + program.main.0));
+    uleb(&mut sec, u64::from(idx.funcs[program.main.0 as usize]));
     for (export, index) in program.exports.iter().zip(&export_index) {
         name(&mut sec, &export.name);
         sec.push(0x00);
@@ -676,7 +757,7 @@ impl<'a> FuncGen<'a> {
                     self.code.push(op::BR);
                     uleb(&mut self.code, u64::from(self.depth));
                 } else {
-                    self.call(self.idx.funcs + func.0);
+                    self.call(self.idx.funcs[func.0 as usize]);
                 }
             }
             Expr::CallImport { import, args } => {

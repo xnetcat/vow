@@ -8,7 +8,7 @@
 //! and the ends of `i64`: a counter that starts at 0 and is below something wherever it is
 //! increased comes out as at least 0.
 
-use crate::mir::{BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
+use crate::mir::{Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
 
 /// All numbers from `lo` to `hi`; never empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl Range {
     }
 }
 
-fn bin(op: BinOp, a: Range, b: Range) -> Range {
+pub(crate) fn bin(op: BinOp, a: Range, b: Range) -> Range {
     let (al, ah, bl, bh) = (i128::from(a.lo), i128::from(a.hi), i128::from(b.lo), i128::from(b.hi));
     let count = (b.lo == b.hi).then_some(b.lo & 63);
     match op {
@@ -133,7 +133,9 @@ struct Param {
     changes: u8,
 }
 
-struct Walk<'a> {
+/// The intervals of a function's values, at one place at a time: [`Walk::open`] and
+/// [`Walk::close`] go down and up its dominator tree.
+pub(crate) struct Walk<'a> {
     f: &'a Fun,
     cfg: &'a Cfg,
     /// The interval of each value whose definition dominates the current place, there.
@@ -143,6 +145,9 @@ struct Walk<'a> {
     params: Vec<Param>,
     changed: bool,
     dividends: Map<V, Range>,
+    /// Addresses past this do not occur: an access behind which the program goes on had a
+    /// smaller one, and not a negative one. 0 if accesses tell nothing.
+    memory: i64,
 }
 
 /// Whether `divide` in `mopt.rs` can use the interval of the dividend.
@@ -157,46 +162,96 @@ pub(crate) fn dividends(f: &Fun, cfg: &Cfg) -> Map<V, Range> {
     if !insts().any(wanted) {
         return Map::default();
     }
-    let size = insts().count() + cfg.rpo.len();
-    let n = f.nv as usize;
-    let mut w = Walk {
-        f,
-        cfg,
-        now: vec![ALL; n],
-        undo: Vec::new(),
-        params: vec![Param::default(); n],
-        changed: true,
-        dividends: Map::default(),
-    };
-    let children = cfg.children(f.blocks.len());
-    for _ in 0..(MAX_VISITS / size).clamp(4, MAX_WALKS) {
-        w.changed = false;
-        // (block, next child, length of `undo` before the block)
-        let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
-        while let Some(&(b, child, mark)) = stack.last() {
-            if child == 0 {
-                w.block(b);
-            }
-            match children[b as usize].get(child) {
-                Some(&c) => {
-                    stack.last_mut().expect("non-empty").1 += 1;
-                    stack.push((c, 0, w.undo.len()));
-                }
-                None => {
-                    w.restore(mark);
-                    stack.pop();
-                }
-            }
-        }
-        if !w.changed {
-            return w.dividends;
-        }
-    }
-    Map::default()
+    Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
 }
 
-impl Walk<'_> {
-    fn at(&self, op: Op) -> Range {
+impl<'a> Walk<'a> {
+    /// The intervals of block parameters, or `None` if they take too long to find. With a
+    /// `memory` other than 0 every address behind which the program goes on lies below it.
+    pub(crate) fn new(f: &'a Fun, cfg: &'a Cfg, memory: i64) -> Option<Walk<'a>> {
+        let size = cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum::<usize>();
+        let n = f.nv as usize;
+        let mut w = Walk {
+            f,
+            cfg,
+            now: vec![ALL; n],
+            undo: Vec::new(),
+            params: vec![Param::default(); n],
+            changed: true,
+            dividends: Map::default(),
+            memory,
+        };
+        let children = cfg.children(f.blocks.len());
+        for _ in 0..(MAX_VISITS / size).clamp(4, MAX_WALKS) {
+            w.changed = false;
+            // (block, next child, length of `undo` before the block)
+            let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
+            while let Some(&(b, child, mark)) = stack.last() {
+                if child == 0 {
+                    w.block(b);
+                }
+                match children[b as usize].get(child) {
+                    Some(&c) => {
+                        stack.last_mut().expect("non-empty").1 += 1;
+                        stack.push((c, 0, w.undo.len()));
+                    }
+                    None => {
+                        w.restore(mark);
+                        stack.pop();
+                    }
+                }
+            }
+            if !w.changed {
+                return Some(w);
+            }
+        }
+        None
+    }
+
+    /// Goes to the start of block `b`, whose immediate dominator was left last; returns what
+    /// [`Walk::close`] needs to go back there.
+    pub(crate) fn open(&mut self, b: B) -> usize {
+        let mark = self.undo.len();
+        self.enter(b);
+        mark
+    }
+
+    pub(crate) fn close(&mut self, mark: usize) {
+        self.restore(mark);
+    }
+
+    /// The interval of the address `a`, if it does not wrap round, before instruction `i`.
+    pub(crate) fn address(&self, a: &Addr) -> (i128, i128) {
+        let (base, index) = (self.at(a.base), self.at(a.index));
+        let part = |b: i64, i: i64| i128::from(b) + (i128::from(i) << a.shift) + i128::from(a.disp);
+        (part(base.lo, index.lo), part(base.hi, index.hi))
+    }
+
+    /// Takes in that an access at `a` was inside the memory: `base + (index << shift) + disp`
+    /// is, modulo 2^64, a number from 0 to `memory`.
+    fn accessed(&mut self, a: &Addr) {
+        if self.memory == 0 {
+            return;
+        }
+        let exact = |lo: i128, hi: i128| Some((i64::try_from(lo).ok()?, i64::try_from(hi).ok()?));
+        let (lo, hi) = (-i128::from(a.disp), i128::from(self.memory) - i128::from(a.disp));
+        // Where `index << shift` does not wrap, the other terms are equal to what is left of the
+        // address if that fits an `i64`, and not only modulo 2^64.
+        let (base, index) = (self.at(a.base), self.at(a.index));
+        let Some((ilo, ihi)) = exact(i128::from(index.lo) << a.shift, i128::from(index.hi) << a.shift) else { return };
+        if let Some((lo, hi)) = exact(lo - i128::from(ihi), hi - i128::from(ilo)) {
+            self.narrow(a.base, base.within(lo, hi));
+        }
+        if let Some((lo, hi)) = exact(lo - i128::from(base.hi), hi - i128::from(base.lo)) {
+            // The least multiple of `1 << shift` in there, and the largest.
+            let up = (i128::from(lo) + (1 << a.shift) - 1) >> a.shift;
+            if up <= i128::from(hi >> a.shift) {
+                self.narrow(a.index, index.within(up as i64, hi >> a.shift));
+            }
+        }
+    }
+
+    pub(crate) fn at(&self, op: Op) -> Range {
         match op {
             Op::I(k) => Range::of(k),
             Op::V(v) => self.now[v as usize],
@@ -266,27 +321,9 @@ impl Walk<'_> {
     }
 
     fn block(&mut self, b: B) {
-        let block: &Block = &self.f.blocks[b as usize];
-        for p in &block.params {
-            self.now[*p as usize] = self.params[*p as usize].range.unwrap_or(ALL);
-        }
-        if let [p] = self.cfg.preds[b as usize] {
-            if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
-                if t.to != f.to {
-                    self.assume(*cond, t.to == b);
-                }
-            }
-        }
-        for i in &block.insts {
-            if let (true, Inst::Div { dst, a, .. }) = (wanted(i), i) {
-                self.dividends.insert(*dst, self.at(*a));
-            }
-            // The results of calls, like the parameters of the function, stay at `ALL`.
-            let r = self.value(i);
-            if let Some(d) = i.dst() {
-                self.now[d as usize] = r;
-            }
-        }
+        self.enter(b);
+        let block: &'a Block = &self.f.blocks[b as usize];
+        block.insts.iter().for_each(|i| self.step(i));
         match &block.term {
             Term::Br { cond, t, f } => {
                 for (e, holds) in [(t, true), (f, false)] {
@@ -297,6 +334,36 @@ impl Walk<'_> {
                 }
             }
             t => t.edges().for_each(|e| self.pass(e)),
+        }
+    }
+
+    /// To the start of block `b`.
+    fn enter(&mut self, b: B) {
+        let block: &'a Block = &self.f.blocks[b as usize];
+        for p in &block.params {
+            self.now[*p as usize] = self.params[*p as usize].range.unwrap_or(ALL);
+        }
+        if let [p] = self.cfg.preds[b as usize] {
+            if let Term::Br { cond, t, f } = &self.f.blocks[p as usize].term {
+                if t.to != f.to {
+                    self.assume(*cond, t.to == b);
+                }
+            }
+        }
+    }
+
+    /// Past instruction `i`.
+    pub(crate) fn step(&mut self, i: &Inst) {
+        if let (true, Inst::Div { dst, a, .. }) = (wanted(i), i) {
+            self.dividends.insert(*dst, self.at(*a));
+        }
+        // The results of calls, like the parameters of the function, stay at `ALL`.
+        let r = self.value(i);
+        if let Some(d) = i.dst() {
+            self.now[d as usize] = r;
+        }
+        if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = i {
+            self.accessed(addr);
         }
     }
 
@@ -380,6 +447,7 @@ mod tests {
                         params: vec![],
                         changed: false,
                         dividends: Map::default(),
+                        memory: 0,
                     };
                     w.assume(Cond::cmp(cc, Op::V(0), Op::V(1)), holds);
                     for (x, y) in members(a).into_iter().flat_map(|x| members(b).into_iter().map(move |y| (x, y))) {
