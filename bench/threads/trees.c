@@ -1,5 +1,5 @@
-// The binary trees of `bench/apps/trees`, on all processors: one large tree is made, walked
-// and freed by several threads, and many smaller ones are, each by one.
+// The binary trees of `bench/apps/trees`, four times as many, on all processors: one large
+// tree is made, walked and freed by several threads, and many smaller ones are, each by one.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -128,7 +128,7 @@ static void *trees(void *arg) {
 }
 
 static void rounds(int max) {
-  for (int depth = 4, iterations = 65536; depth <= max; depth += 2, iterations /= 4) {
+  for (int depth = 4, iterations = 262144; depth <= max; depth += 2, iterations /= 4) {
     Loop loop = {.depth = depth, .iterations = iterations, .grain = iterations >= 64 ? iterations / 64 : 1};
     pthread_t others[threads];
     for (int k = 1; k < threads; k++) start(&others[k], trees, &loop);

@@ -1,5 +1,5 @@
-// The binary trees of `bench/apps/trees`, on all processors: one large tree is made, walked
-// and freed by several threads, and many smaller ones are, each by one.
+// The binary trees of `bench/apps/trees`, four times as many, on all processors: one large
+// tree is made, walked and freed by several threads, and many smaller ones are, each by one.
 
 import "std/par.vow";
 
@@ -61,7 +61,7 @@ proc show(label: Str, depth: i64, nodes: i64) -> Unit {
 
 // `iterations` halves twice as the depth grows by two.
 proc rounds(max: i64) -> Unit {
-  loop (depth: i64 = 4, iterations: i64 = 65536) -> Unit {
+  loop (depth: i64 = 4, iterations: i64 = 262144) -> Unit {
     if depth <= max {
       let nodes = par.fold(i64, i64, depth, 0, iterations, i64.div(iterations, 64, refl(Bool, false)), 0,
         proc(ref depth: i64, i: i64) => one(depth), fn(a: i64, b: i64) => a + b);

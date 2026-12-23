@@ -21,7 +21,7 @@
 //!    thread has just freed whenever there is something, threads that build and free large
 //!    structures by turns would pass the same few blocks around for ever.)
 //! 3. **The region** of a thread: a block of [`REGION`] bytes from which it cuts small
-//!    blocks of any size when the store has none. Only the thread writes to it.
+//!    blocks of any size when the store has none for it. Only the thread writes to it.
 //! 4. **The heap**, as described in `rt`: free blocks that merge with their neighbours.
 //!
 //! Levels 2 and 4 are used only with the lock at [`HEAP_LOCK`] held. All blocks of the first

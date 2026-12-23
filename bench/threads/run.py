@@ -15,8 +15,6 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 APPS = ["trees", "mandelbrot"]
 LANGS = {"vow": "vow", "c": "clang", "rust": "rustc", "cs": "dotnet"}
-# The same programs without threads, for what threads cost.
-PLAIN = {"trees": os.path.join(HERE, "..", "apps", "trees", "trees.vow")}
 
 ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
 
@@ -25,9 +23,8 @@ def build(app, lang, out):
     """Builds one program; returns the command that runs it."""
     path = os.path.join(out, f"{app}-{lang}")
     source = os.path.join(HERE, app)
-    if lang in ("vow", "vow-plain"):
-        file = PLAIN[app] if lang == "vow-plain" else source + ".vow"
-        command = [VOW, "build", file, "--target", "linux-x86_64", "--no-cache", "-o", path]
+    if lang == "vow":
+        command = [VOW, "build", source + ".vow", "--target", "linux-x86_64", "--no-cache", "-o", path]
     elif lang == "c":
         command = ["clang", "-O2", "-pthread", source + ".c", "-o", path]
     elif lang == "rust":
@@ -82,6 +79,15 @@ def measure(command, threads):
     return wall, usage.ru_utime + usage.ru_stime, output
 
 
+def cycles(command, threads):
+    """The cycles in user mode of all threads together, in one run."""
+    cpus = idlest(threads)
+    done = subprocess.run(["perf", "stat", "-x,", "-e", "cycles:u"] + command, check=True, env=ENV, text=True,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          preexec_fn=lambda: os.sched_setaffinity(0, cpus))
+    return int(next(line for line in done.stderr.splitlines() if ",cycles:u," in line).split(",")[0])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=15)
@@ -89,6 +95,7 @@ def main():
     parser.add_argument("--apps", default=",".join(APPS))
     parser.add_argument("--langs", default=",".join(LANGS))
     parser.add_argument("--out", default=os.path.join(ROOT, "target", "bench", "threads"))
+    parser.add_argument("--cycles", action="store_true", help="also the cycles of all threads, with perf")
     parser.add_argument("--json", help="where to write the results")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -96,9 +103,10 @@ def main():
     langs = [lang for lang in args.langs.split(",") if shutil.which(LANGS[lang]) or lang == "vow"]
     results = {}
     for app in args.apps.split(","):
-        programs = {lang: build(app, lang, args.out) for lang in langs + ["vow-plain"] * (app in PLAIN)}
-        cases = [(lang, t) for lang in programs for t in ([1] if lang == "vow-plain" else counts)]
+        programs = {lang: build(app, lang, args.out) for lang in langs}
+        cases = [(lang, t) for lang in programs for t in counts]
         runs = {case: [] for case in cases}
+        counted = {case: [] for case in cases}
         outputs = set()
         # Every case once, then all of them again: what else the machine does meets each alike.
         for _ in range(args.runs):
@@ -106,16 +114,24 @@ def main():
                 wall, cpu, output = measure(programs[lang], t)
                 runs[lang, t].append((wall, cpu))
                 outputs.add(output)
+                if args.cycles:
+                    counted[lang, t].append(cycles(programs[lang], t))
         if len(outputs) != 1:
             sys.exit(f"{app}: the programs print different things")
         print(f"{app} (the best of {args.runs} runs)")
-        print(f"  {'':10}{'processors':>10}{'wall ms':>10}{'speed-up':>10}{'CPU ms':>10}")
+        print(f"  {'':10}{'processors':>10}{'wall ms':>10}{'speed-up':>10}{'CPU ms':>10}"
+              + f"{'10^6 cycles':>13}" * args.cycles)
         for lang, t in cases:
             wall, cpu = (min(r[i] for r in runs[lang, t]) for i in range(2))
-            alone = min(r[0] for r in runs[lang, counts[0]]) if lang != "vow-plain" else wall
-            results.setdefault(app, {})[f"{lang}/{t}"] = {"wall_ms": round(wall * 1e3, 1), "cpu_ms": round(cpu * 1e3, 1),
-                                                         "all_wall_ms": [round(r[0] * 1e3, 1) for r in runs[lang, t]]}
-            print(f"  {lang:10}{t:10}{wall * 1e3:10.0f}{alone / wall:10.2f}{cpu * 1e3:10.0f}")
+            alone = min(r[0] for r in runs[lang, counts[0]])
+            row = {"wall_ms": round(wall * 1e3, 1), "cpu_ms": round(cpu * 1e3, 1),
+                   "all_wall_ms": [round(r[0] * 1e3, 1) for r in runs[lang, t]]}
+            line = f"  {lang:10}{t:10}{wall * 1e3:10.0f}{alone / wall:10.2f}{cpu * 1e3:10.0f}"
+            if args.cycles:
+                row["cycles"] = min(counted[lang, t])
+                line += f"{row['cycles'] / 1e6:13.0f}"
+            results.setdefault(app, {})[f"{lang}/{t}"] = row
+            print(line)
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1)

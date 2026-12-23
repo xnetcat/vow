@@ -321,7 +321,7 @@ def main():
         print(f"  {r['title']}: {r['defence']}")
 
     result = dict(
-        tools=dict(vow=VOW, clang=version(["clang", "--version"]),
+        tools=dict(vow=os.path.relpath(VOW, ROOT), clang=version(["clang", "--version"]),
                    rustc=version(["rustc", "--version"]), dotnet=dotnet.version,
                    node=version(["node", "--version"])),
         passed=not failures,
@@ -419,7 +419,7 @@ row("loop", "infinite loop",
 row("data_race", "data race",
     "C: a mutex or atomics, ThreadSanitizer. Rust: the borrow checker, then atomics or a mutex. "
     "C#: `lock` or Interlocked. JavaScript: Atomics, or message passing.",
-    vow=ne("Vow version 1 has no threads or shared memory, so a race cannot be written."),
+    vow=ce("E2502"),
     c=wrong(r"\d{7,8}"), san=wrong(r"\d{7,8}"), rust=ce("E0499"), cs=wrong(r"\d{7,8}"),
     js=wrong(r"\d{7,8}"))
 row("wrong_algorithm", "clamp that breaks its specification",
@@ -448,6 +448,7 @@ EXTRA += [
     ("recursion", "Vow", "total_fixed.vow", runs("0")),
     ("loop", "Vow", "total.vow", ce("E2037")),
     ("loop", "Vow", "total_fixed.vow", runs("6")),
+    ("data_race", "Vow", "fixed.vow", runs("40000000")),
     ("wrong_algorithm", "Vow", "fixed.vow", runs("3")),
     ("wrong_algorithm", "Vow", "nospec.vow", wrong("4")),
 ]

@@ -1,5 +1,5 @@
-// The binary trees of `bench/apps/trees`, on all processors: one large tree is made and
-// walked by several threads, and many smaller ones are, each by one.
+// The binary trees of `bench/apps/trees`, four times as many, on all processors: one large
+// tree is made and walked by several threads, and many smaller ones are, each by one.
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,7 +31,7 @@ static class Program {
   }
 
   static void Rounds(int max) {
-    for (int depth = 4, iterations = 65536; depth <= max; depth += 2, iterations /= 4) {
+    for (int depth = 4, iterations = 262144; depth <= max; depth += 2, iterations /= 4) {
       long sum = 0;
       int d = depth;
       Parallel.For(0, iterations, () => 0L, (i, _, nodes) => nodes + Check(Make(d)), nodes => Interlocked.Add(ref sum, nodes));

@@ -1,0 +1,41 @@
+proc work(counts: Array(i64, 4)) -> Array(i64, 4) {
+  loop (i: i64 = 0, k: i64 = 0, counts: Array(i64, 4) = counts) -> Array(i64, 4) {
+    if i < 20000000 {
+      if 0 <= k with lo {
+        if k < 4 with hi {
+          let old = Array.get(i64, 4, counts, k, lo, hi);
+          continue(
+            i + 1, if k == 3 { 0 } else { k + 1 }, Array.set(i64, 4, counts, k, old + 1, lo, hi)
+          )
+        } else {
+          continue(i, 0, counts)
+        }
+      } else {
+        continue(i, 0, counts)
+      }
+    } else {
+      break(counts)
+    }
+  }
+}
+proc total(counts: Array(i64, 4)) -> i64 {
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if 0 <= i with lo {
+      if i < 4 with hi {
+        continue(i + 1, n + Array.get(i64, 4, counts, i, lo, hi))
+      } else {
+        break(n)
+      }
+    } else {
+      break(n)
+    }
+  };
+  Array.drop(i64, 4, counts);
+  n
+}
+proc main() -> i64 {
+  par let a = work(Array.new(i64, 4, 0, refl(Bool, true))),
+    b = work(Array.new(i64, 4, 0, refl(Bool, true)));
+  io.print_i64(total(a) + total(b));
+  0
+}

@@ -1,5 +1,5 @@
-// The binary trees of `bench/apps/trees`, on all processors: one large tree is made, walked
-// and freed by several threads, and many smaller ones are, each by one.
+// The binary trees of `bench/apps/trees`, four times as many, on all processors: one large
+// tree is made, walked and freed by several threads, and many smaller ones are, each by one.
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::thread;
@@ -65,7 +65,7 @@ fn drop_par(t: Tree, forks: u32) {
 
 /// Many trees of each depth: every thread takes the next 64th of them until there are none.
 fn rounds(max: u32, threads: usize) {
-    let mut iterations = 65536;
+    let mut iterations = 262144;
     for depth in (4..=max).step_by(2) {
         let grain = (iterations / 64).max(1);
         let (next, sum) = (AtomicUsize::new(0), AtomicI64::new(0));
