@@ -160,7 +160,9 @@ fn fs.metadata_of(ref b: Bytes(144)) -> fs.Metadata {
   let size = fs.number(144, b, 48, 56, 0);
   let seconds = fs.number(144, b, 88, 96, 0);
   let nanoseconds = fs.number(144, b, 96, 104, 0);
-  fs.Metadata.ok(i64.and(i64.shr_u(mode, 12), 15), size, i64.and(mode, 4095), seconds * 1000000000 + nanoseconds)
+  // Anyone can give a file a time that is further away than 292 years: it counts as the last one there is.
+  let modified = if 9223372035 < seconds { 9223372036854775807 } else if seconds < -9223372036 { -9223372036854775808 } else { seconds * 1000000000 + nanoseconds };
+  fs.Metadata.ok(i64.and(i64.shr_u(mode, 12), 15), size, i64.and(mode, 4095), modified)
 }
 
 fn fs.stat_buffer() -> Bytes(144) { Bytes.new(144, 0) }
@@ -242,26 +244,27 @@ proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
   }
 }
 
-type fs.Identity { none, some(device: i64, number: i64) }
+type fs.Identity { error(code: i64), some(device: i64, number: i64) }
 
 proc fs.identity(r: io.Filled(144)) -> fs.Identity {
-  let ok(b) = r else { error(b, code) => { Bytes.drop(144, b); fs.Identity.none } };
+  let ok(b) = r else { error(b, code) => { Bytes.drop(144, b); fs.Identity.error(code) } };
   let device = fs.number(144, b, 0, 8, 0);
   let number = fs.number(144, b, 8, 16, 0);
   Bytes.drop(144, b);
   fs.Identity.some(device, number)
 }
 
-// Whether the path leads to the file that is open.
-proc fs.leads_to(ref path: Str, ref h: io.Handle) -> Bool {
+// `io.exists()` when the path leads to the file that is open, `ok` when it does not. Any other error
+// says that this is not known.
+proc fs.leads_elsewhere(ref path: Str, ref h: io.Handle) -> io.Done {
   let there = match fs.path(path) {
-    bad => fs.Identity.none,
+    bad => fs.Identity.error(io.invalid()),
     ok(p, last, lo, hi) => { let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi)); Str.drop(p); i },
   };
-  let some(device, number) = there else { none => false };
+  let some(device, number) = there else { error(code) => if code == io.not_found() { io.Done.ok } else { io.Done.error(code) } };
   match fs.identity(fs.fstat_once(h, fs.stat_buffer())) {
-    none => false,
-    some(device2, number2) => device == device2 && number == number2,
+    error(code) => io.Done.error(code),
+    some(device2, number2) => if device == device2 && number == number2 { io.Done.error(io.exists()) } else { io.Done.ok },
   }
 }
 
@@ -270,7 +273,10 @@ proc fs.leads_to(ref path: Str, ref h: io.Handle) -> Bool {
 // the error `io.invalid()`.
 proc fs.copy(ref from: Str, ref to: Str) -> io.Value {
   let ok(source) = fs.open(from) else { error(code) => io.Value.error(code) };
-  let opened = if fs.leads_to(to, source) { io.Open.error(io.invalid()) } else { fs.create(to) };
+  let opened = match fs.leads_elsewhere(to, source) {
+    ok => fs.create(to),
+    error(code) => io.Open.error(if code == io.exists() { io.invalid() } else { code }),
+  };
   let ok(target) = opened else { error(code) => { io.close(source); io.Value.error(code) } };
   let r = fs.copy_all(source, target);
   io.close(source);
