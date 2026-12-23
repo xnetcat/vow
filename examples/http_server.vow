@@ -91,9 +91,9 @@ proc server.fail(what: Str, code: i64) -> i64 {
 }
 
 // Argument number `i`, a number from 0 to `most`; `other` when there is none, -1 when it is
-// something else.
+// something else or cannot be read.
 proc server.number(i: i64, most: i64, other: i64) -> i64 {
-  let ok(args) = env.args() else { error(code) => other };
+  let ok(args) = env.args() else { error(code) => -1 };
   let s = text.nth(args, i, "");
   text.drop_list(args);
   let n = if Str.len(s) == 0 { other } else { option.or(i64, text.parse_i64(s), -1) };

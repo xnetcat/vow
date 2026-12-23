@@ -5,8 +5,9 @@
 //   vow build examples/webapp/browser.vow --target web -o out/crew --base / --title "Before we launch" --style examples/webapp/style.css
 //   vow run examples/webapp/main.vow -- out/crew out/jobs.json 8080
 //
-// It listens on 127.0.0.1 only, and answers one request after the other. The first page comes as HTML, so that it can be read, searched and
-// added to without scripts; the browser then goes on with the same page.
+// It listens on 127.0.0.1 only. Several threads read requests and write answers; one, which has the jobs, answers one request after
+// the other. The first page comes as HTML, so that it can be read, searched and added to without scripts; the browser then goes on
+// with the same page.
 //
 //   GET /                    the page; `?find=` and `?who=` choose the jobs
 //   POST /                   the form for a new job, from a browser without scripts
@@ -15,6 +16,7 @@
 import "std/site.vow";
 import "std/env.vow";
 import "std/time.vow";
+import "std/chan.vow";
 import "view.vow";
 
 // `seat`: the last one that was given to a page.
@@ -34,19 +36,20 @@ fn server.free(s: Server) -> Unit {
 
 // ----- The file -----
 
-// The jobs in `file`; none when it does not exist.
+// The jobs in `file`; none when it does not exist. A file that is there and cannot be read is not an empty one: the next
+// change would write over it.
 proc board.load(ref file: Str) -> board.Read {
-  if fs.exists(file) {
-    match fs.read(file) {
-      error(code) => board.Read.failed(io.message(code)),
-      ok(s) => {
-        let r = board.parse(s);
-        Str.drop(s);
-        r
-      },
-    }
-  } else {
-    board.Read.ok(board.empty())
+  match fs.read(file) {
+    error(code) => if code == io.not_found() {
+      board.Read.ok(board.empty())
+    } else {
+      board.Read.failed(io.message(code))
+    },
+    ok(s) => {
+      let r = board.parse(s);
+      Str.drop(s);
+      r
+    },
   }
 }
 
@@ -308,33 +311,104 @@ proc answer(s: Server, ref q: http.Request) -> Answer {
 
 // ----- Connections -----
 
-// One request for each connection, and no long wait for one: a browser opens connections before it needs them, and while
-// this program waits for one it answers no other.
-proc serve(s: Server, h: io.Handle) -> Answer {
-  let c = http.open(h, http.with_times(http.limits(), 300000000, 5000000000));
-  match http.next(c) {
-    closed(why) => Answer.answer(s, plain(400, "")),
-    request(w, q) => {
-      let r = answer(s, q);
+// A request, and where its answer goes; or the code of the error with which a thread stopped accepting connections.
+type Ask : Own {
+  ask(q: http.Request, to: chan.Sender(http.Response)),
+  failed(code: i64),
+}
+
+proc free_ask(a: Ask) -> Unit {
+  match a {
+    ask(q, to) => {
       http.drop_request(q);
-      match r {
-        answer(s, r) => match r {
-          mk(status, headers, body) => {
-            http.close(
-              http.respond(
-                w, http.Response.mk(status, http.add(headers, "connection", "close"), body)
-              ),
-            );
-            Answer.answer(s, plain(200, ""))
-          },
-        },
-        stop(why) => {
-          http.close(http.respond(w, plain(500, "The jobs cannot be read any more.")));
-          Answer.stop(why)
-        },
+      chan.close(http.Response, to)
+    },
+    failed(code) => Unit.unit,
+  }
+}
+
+// The answer of the thread that has the jobs.
+proc ask(ref asks: chan.Sender(Ask), q: http.Request) -> http.Response {
+  match chan.new(http.Response, 1) {
+    ends(to, from) => {
+      match chan.send(Ask, asks, Ask.ask(q, to)) {
+        sent => Unit.unit,
+        refused(a) => free_ask(a),
       }
+      let r = match chan.recv(http.Response, from) {
+        got(r) => r,
+        closed => plain(503, "This server is at its end."),
+      };
+      chan.finish(http.Response, from, http.drop_response);
+      r
     },
   }
+}
+
+proc reply(to: chan.Sender(http.Response), r: http.Response) -> Unit {
+  match chan.send(http.Response, to, r) {
+    sent => Unit.unit,
+    refused(r) => http.drop_response(r),
+  }
+  chan.close(http.Response, to)
+}
+
+// The answer is the last one of its connection, so that no page keeps a thread.
+fn last(r: http.Response) -> http.Response {
+  match r {
+    mk(status, headers, body) => http.Response.mk(
+      status, http.Headers.cons("connection", "close", headers), body
+    ),
+  }
+}
+
+// Serves one connection after the other. A browser opens some before it needs them, and a busy one may take long to send
+// what it opened one for: that keeps only this thread.
+proc serve(l: net.Listener, asks: chan.Sender(Ask)) -> Unit {
+  let code = loop () -> i64 {
+    match net.accept(l) {
+      error(code) => break(code),
+      ok(h) => {
+        loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
+          match http.next(c) {
+            closed(why) => break(Unit.unit),
+            request(w, q) => continue(http.respond(w, last(ask(asks, q)))),
+          }
+        }
+        continue()
+      },
+    }
+  };
+  net.close_listener(l);
+  match chan.send(Ask, asks, Ask.failed(code)) {
+    sent => Unit.unit,
+    refused(a) => free_ask(a),
+  }
+  chan.close(Ask, asks)
+}
+
+// How many connections are served at the same time: a browser opens up to six.
+fn threads() -> i64 {
+  24
+}
+
+// Starts the threads. 0, or the code of the error with which that failed.
+proc serve_all(ref l: net.Listener, asks: chan.Sender(Ask)) -> i64 {
+  let code = loop (n: i64 = 0) -> i64 {
+    if n < threads() {
+      match net.share_listener(l) {
+        error(code) => break(code),
+        ok(other) => {
+          spawn serve(other, chan.clone_sender(Ask, asks));
+          continue(n + 1)
+        },
+      }
+    } else {
+      break(0)
+    }
+  };
+  chan.close(Ask, asks);
+  code
 }
 
 proc fail(what: Str, why: Str) -> i64 {
@@ -342,25 +416,69 @@ proc fail(what: Str, why: Str) -> i64 {
   1
 }
 
-proc run(s: Server, l: net.Listener) -> i64 {
-  loop (s: Server = s, l: net.Listener = l) -> i64 {
-    match net.accept(l) {
-      error(code) => {
-        server.free(s);
-        net.close_listener(l);
-        break(fail("accepting: ", io.message(code)))
+// Takes no more connections, and waits until the answers that were given are sent and the open connections are closed.
+proc finish(l: net.Listener, asks: chan.Receiver(Ask)) -> Unit {
+  net.stop_listening(l);
+  net.close_listener(l);
+  loop () -> Unit {
+    match chan.recv(Ask, asks) {
+      got(a) => {
+        free_ask(a);
+        continue()
       },
-      ok(h) => match serve(s, h) {
-        answer(s, r) => {
-          http.drop_response(r);
-          continue(s, l)
+      closed => break(Unit.unit),
+    }
+  }
+  chan.finish(Ask, asks, free_ask)
+}
+
+type Stopped : Own { stopped(what: Str, why: Str) }
+
+// Answers what the threads ask, until something is so wrong that the server cannot go on.
+proc answer_all(s: Server, ref asks: chan.Receiver(Ask)) -> Stopped {
+  loop (s: Server = s) -> Stopped {
+    match chan.recv(Ask, asks) {
+      closed => {
+        server.free(s);
+        break(Stopped.stopped("accepting: ", io.message(io.failed())))
+      },
+      got(a) => match a {
+        failed(code) => {
+          server.free(s);
+          break(Stopped.stopped("accepting: ", io.message(code)))
         },
-        stop(why) => {
-          net.close_listener(l);
-          break(fail("the jobs: ", why))
+        ask(q, to) => {
+          let r = answer(s, q);
+          http.drop_request(q);
+          match r {
+            answer(s, r) => {
+              reply(to, r);
+              continue(s)
+            },
+            stop(why) => {
+              reply(to, plain(500, "The jobs cannot be read any more."));
+              break(Stopped.stopped("the jobs: ", why))
+            },
+          }
         },
       },
     }
+  }
+}
+
+proc run(s: Server, l: net.Listener) -> i64 {
+  match chan.new(Ask, threads()) {
+    ends(asks, taken) => {
+      let code = serve_all(l, asks);
+      let r = if code == 0 {
+        answer_all(s, taken)
+      } else {
+        server.free(s);
+        Stopped.stopped("the threads: ", io.message(code))
+      };
+      finish(l, taken);
+      match r { stopped(what, why) => fail(what, why) }
+    },
   }
 }
 

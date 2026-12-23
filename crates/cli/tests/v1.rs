@@ -504,6 +504,45 @@ proc main() -> i64 {{
     }
 }
 
+/// What optimisation changes and what not (LANGUAGE.md 9.5): an endless loop stays one, also when
+/// its result is not used, and only a recursion that would overflow the stack can do otherwise.
+#[test]
+fn optimisation_and_programs_that_never_end() {
+    #[derive(Debug, PartialEq)]
+    enum End {
+        Never,
+        Overflow,
+        Prints(&'static str),
+    }
+    use End::*;
+    let cases = [
+        ("loop", "proc f(n: i64) -> i64 { loop (i: i64 = n) -> i64 { continue(i + 1) } }", "let x = f(0); io.print_i64(2); 0", Never, Never),
+        ("call", "proc f(n: i64) -> i64 { if n == 5 { 7 } else { f(n) } }", "let x = f(3); io.print_i64(2); 0", Never, Never),
+        ("sum", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "f(0)", Overflow, Never),
+        ("unused", "proc f(n: i64) -> i64 { 1 + f(n + 1) }", "let x = f(0); 0", Overflow, Never),
+        ("both", "proc f(n: i64) -> i64 { let a = f(n + 1); let b = f(n + 2); i64.xor(a, b) }", "f(0)", Overflow, Overflow),
+        ("deep", "proc f(n: i64) -> i64 { if n == 0 { 0 } else { 1 + f(n - 1) } }", "io.print_i64(f(20000000)); 0", Overflow, Prints("1\n20000000\n")),
+    ];
+    let dir = TempDir::new("never-end");
+    for (name, decls, body, plain, optimised) in cases {
+        let p = dir.path(&format!("{name}.vow"));
+        std::fs::write(&p, format!("{decls}\nproc main() -> i64 {{ io.print_i64(1); {body} }}\n")).expect("write");
+        for (flags, want) in [(&["--no-opt"][..], plain), (&[], optimised)] {
+            let exe = p.with_extension("exe");
+            let b = vow(&[&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe)], flags].concat());
+            assert_eq!(b.status, Some(0), "{}{}", b.stdout, b.stderr);
+            // What ends at all ends in a few milliseconds.
+            let out = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(if want == Never { 2 } else { 60 }));
+            let what = format!("{name} {flags:?}: {:?} {} {}", out.status, out.stdout, out.stderr);
+            match want {
+                Never => assert!(out.timed_out && !out.stdout.contains('2'), "{what}"),
+                Overflow => assert!(!out.timed_out && out.status.is_none() && out.stderr.starts_with("stack overflow: "), "{what}"),
+                Prints(text) => assert_eq!((out.status, &out.stdout[..]), (Some(0), text), "{what}"),
+            }
+        }
+    }
+}
+
 /// What nothing at compile time rules out: a stack or a memory that is too small. The
 /// program ends as documented, after what it printed so far, and says why.
 #[test]

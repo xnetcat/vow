@@ -166,8 +166,9 @@ To replace a file so that nobody ever sees half of it, write a new file beside i
 ## Time and random numbers
 
 `time.now()` is the time in nanoseconds since 1970, `time.monotonic()` a clock for measuring that is
-never set back. `time.sleep(ns)`; `time.rfc3339(ns)` and `time.http_date(ns)` format, `time.civil(ns)`
-gives the parts. All dates are in UTC.
+never set back. `time.sleep(ns)`; `time.after(at, ns)` is the end of a wait that begins at `at`, and
+the largest number instead of one that wraps. `time.rfc3339(ns)` and `time.http_date(ns)` format,
+`time.civil(ns)` gives the parts. All dates are in UTC.
 
 `random.fill` and `random.seed` get bytes from the system that are fit for keys. The generator
 (`random.from`, `random.next`, `random.below`) is a pure function of its seed, not fit for secrets:
@@ -232,12 +233,17 @@ proc main() -> i64 {
   (`net.close_listener`).
 - Everything waits. `net.set_timeouts(h, reading, writing)` limits each single read and write; after
   that it is the error `io.timed_out()`. Set it on every connection with someone you do not trust.
+  0 is no limit; less than a microsecond, or a negative number, is a microsecond.
+- A port is a number from 0 to 65535. With any other one every operation is the error
+  `io.invalid()`, and `net.parse_ip` gives `none`.
 - `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
 - `net.udp(address)`, `net.send_to`, `net.receive_from` for datagrams.
 - `net.lookup(name, port)` finds the addresses of a name: in `/etc/hosts`, then from the name
   servers in `/etc/resolv.conf`, over UDP and, for long answers, TCP. Search domains and other
-  options there are not used. It asks up to 3 servers twice, 2 seconds each. IPv4 addresses come
-  first. `net.dial(name, port, wait)` connects to the first address that answers.
+  options there are not used. It asks up to 3 servers twice, for at most 2 seconds each, however
+  slowly an answer comes. IPv4 addresses come first. `io.not_found()` means that there is no such
+  name; a file that cannot be read, or servers that do not answer, are other errors.
+  `net.dial(name, port, wait)` connects to the first address that answers.
 
 A thread serves one connection at a time. `http.serve` uses several threads ([`THREADS.md`](THREADS.md),
 section 4), and `net.share_listener` gives each its own handle of the same listener, for a server
@@ -292,19 +298,24 @@ proc run(l: net.Listener) -> i64 {
 
 - **Reading.** Bodies by length and chunked, several requests on a connection, `Expect:
   100-continue`, HTTP/1.0 clients. A request comes as a whole, with its body in memory.
+- **Targets.** `/path?query`, `*` for `OPTIONS`, and `http://host/path?query`, which clients send to a
+  proxy; of visible ASCII, without a `#`. When the target names a host, that is the host of the
+  request: the field `host`, whatever it said, has it instead, so that a program sees one answer.
 - **Refusing.** Anything that is not exactly the form of RFC 9112 is answered with a status from 400
   on and ends the connection; `http.next` then says `closed(status)`. That includes everything by
   which one request can be hidden in another: `Content-Length` twice, with a sign, or together with
   `Transfer-Encoding`; `Transfer-Encoding` that is not just `chunked`, or in HTTP/1.0; lines that end
-  with LF alone; a space before a colon; continued lines; wrong chunk sizes; more than one `Host`.
+  with LF alone; a space before a colon; continued lines; wrong chunk sizes; more than one `Host`,
+  or none in HTTP/1.1; a `Host` that is not a name or an address with perhaps a port.
 - **Limits.** `http.limits()` has the defaults: a first line of 8 KiB, fields of 64 KiB together and at
   most 100, a body of 1 MiB, 10 seconds without a byte, 60 seconds for a request and for the client to
   take each 64 KiB of an answer. `http.with_body` and `http.with_times` change them.
 - **Answering.** `http.respond` adds `date`, `content-length` and `connection`. A response that would
   break the protocol (a name that is no token, a line end in a value, a `content-length` of its own)
-  is replaced by the status 500, so text from outside in a header cannot add another header.
-  `http.start`, `http.send` and `http.finish` send an answer in pieces.
-- **Targets.** `http.path`, `http.query(target, name)` and `http.decoded`. A path is not decoded and not
+  is replaced by the status 500, so text from outside in a header cannot add another header. The
+  statuses 204, 205 and 304 are sent without the body. `http.start`, `http.send` and `http.finish`
+  send an answer in pieces.
+- **Paths.** `http.path`, `http.query(target, name)` and `http.decoded`. A path is not decoded and not
   cleaned of `..`: do both before using it as the name of a file.
 
 A client fetches one document with `http.fetch(url, limits)`, sends any request with `http.request`, or
