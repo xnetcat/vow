@@ -155,7 +155,7 @@ impl Gen {
             0..=2 => load64(self.address(env, false)),
             3 => load8(self.address(env, true)),
             4 | 5 => {
-                let op = self.one(&[PrimOp::Add, PrimOp::Sub, PrimOp::Mul, PrimOp::Xor, PrimOp::Or]);
+                let op = self.one(&[PrimOp::Add, PrimOp::Sub, PrimOp::Mul, PrimOp::Xor, PrimOp::Or, PrimOp::MulHigh]);
                 prim(op, vec![self.value(env, d), self.value(env, d)])
             }
             6 => {

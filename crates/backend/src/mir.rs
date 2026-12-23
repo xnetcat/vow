@@ -73,6 +73,10 @@ pub(crate) enum BinOp {
     /// Rotation to the left, by the count modulo 64. Only `mopt::lower` makes it, after the
     /// vector passes, which do not know it.
     Rotl,
+    /// Rotation of the low 32 bits to the left, by the count modulo 32; the high 32 bits of the
+    /// result are 0. By 0 it cuts a number to 32 bits. Made as `Rotl`, only for x86-64 and by
+    /// constants.
+    Rotl32,
 }
 
 impl BinOp {
@@ -81,7 +85,7 @@ impl BinOp {
     }
 
     pub(crate) fn is_shift(self) -> bool {
-        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl)
+        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl | BinOp::Rotl32)
     }
 
     pub(crate) fn eval(self, x: i64, y: i64) -> i64 {
@@ -97,6 +101,7 @@ impl BinOp {
             BinOp::ShrU => (x as u64).wrapping_shr(y as u32) as i64,
             BinOp::ShrS => x.wrapping_shr(y as u32),
             BinOp::Rotl => x.rotate_left(y as u32 & 63),
+            BinOp::Rotl32 => i64::from((x as u32).rotate_left(y as u32 & 31)),
         }
     }
 }
@@ -399,6 +404,8 @@ pub(crate) enum Inst {
     Div { rem: bool, dst: V, a: Op, b: Op },
     /// The high 64 bits of the signed 128-bit product `a * k`.
     MulHi { dst: V, a: Op, k: i64 },
+    /// The high 64 bits of the 128-bit product of two numbers without sign (x86-64 only).
+    MulHigh { dst: V, a: Op, b: Op },
     /// The address itself.
     Lea { dst: V, addr: Addr },
     /// 1 if the condition holds, else 0.
@@ -507,7 +514,7 @@ impl Inst {
                 let u = if op.commutes() || a == b { Until::Start } else { Until::End };
                 f(*b, u, true);
             }
-            Inst::Div { a, b, .. } => {
+            Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                 f(*a, Until::Start, true);
                 f(*b, Until::Clobber, true);
             }
@@ -586,7 +593,7 @@ impl Inst {
             *a = a.normal();
         }
         match self {
-            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -641,6 +648,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
+            | Inst::MulHigh { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -672,6 +680,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
+            | Inst::MulHigh { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -700,6 +709,7 @@ impl Inst {
         match self {
             Inst::Bin { .. }
             | Inst::MulHi { .. }
+            | Inst::MulHigh { .. }
             | Inst::Lea { .. }
             | Inst::Set { .. }
             | Inst::Select { .. }
@@ -1527,6 +1537,7 @@ impl Builder<'_> {
         let inst = match op {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
+            PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
@@ -1965,7 +1976,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
     let addr = |a: &Addr| is(&a.base, Int) && is(&a.index, Int);
     let dst = |c: Class| i.dst().is_some_and(|d| f.class(d) == c);
     match i {
-        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
+        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
         Inst::MulHi { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),

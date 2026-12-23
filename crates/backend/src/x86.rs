@@ -1175,6 +1175,10 @@ impl<'a> FuncGen<'a> {
                 }
                 self.asm.bind(done);
             }
+            PrimOp::MulHigh => {
+                self.asm.bytes(&[0x48, 0xF7, 0xE1]); // mul rcx (rdx:rax)
+                self.asm.bytes(&[0x48, 0x89, 0xD0]); // mov rax, rdx
+            }
             PrimOp::And => self.asm.bytes(&[0x48, 0x21, 0xC8]), // and rax, rcx
             PrimOp::Or => self.asm.bytes(&[0x48, 0x09, 0xC8]), // or rax, rcx
             PrimOp::Xor => self.asm.bytes(&[0x48, 0x31, 0xC8]), // xor rax, rcx

@@ -631,6 +631,19 @@ impl Numberer<'_> {
         }
     }
 
+    /// A value with the same low `bits` bits as `op`, before it was masked or its sign repeated.
+    fn low_bits(&self, mut op: Op, bits: i64) -> Op {
+        while let Some(&Inst::Bin { op: outer, a, b: Op::I(k), .. }) = self.def(op) {
+            let mask = (1i64 << bits) - 1;
+            op = match (outer, self.def(a)) {
+                (BinOp::And, _) if k & mask == mask => a,
+                (BinOp::ShrS | BinOp::ShrU, Some(&Inst::Bin { op: BinOp::Shl, a: x, b: Op::I(j), .. })) if j == k && (0..=64 - bits).contains(&k) => x,
+                _ => break,
+            };
+        }
+        op
+    }
+
     /// Whether `op` is 0 or 1.
     fn truth(&self, op: Op, fuel: u32) -> bool {
         match (self.def(op), op) {
@@ -931,6 +944,8 @@ impl Numberer<'_> {
                 _ => Simple::Inst(i.clone()),
             },
             Inst::MulHi { a: Op::I(x), k, .. } => Simple::Is(Op::I(((i128::from(x) * i128::from(k)) >> 64) as i64)),
+            Inst::MulHigh { a: Op::I(x), b: Op::I(y), .. } => Simple::Is(Op::I(crate::wide::mul_high(x, y))),
+            Inst::MulHigh { a: Op::I(0 | 1), .. } | Inst::MulHigh { b: Op::I(0 | 1), .. } => Simple::Is(Op::I(0)),
             Inst::Copy { src, .. } => Simple::Is(src),
             Inst::Set { dst, cond } => {
                 let c = self.cond(cond);
@@ -981,7 +996,8 @@ impl Numberer<'_> {
                 // The store rounds.
                 let val = match self.def(val) {
                     Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
-                    _ => val,
+                    _ if elem == Elem::F32 => val,
+                    _ => self.low_bits(val, 8 * elem.bytes()),
                 };
                 Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
             }
@@ -1768,7 +1784,7 @@ fn speculation_cost(i: &Inst) -> Option<u32> {
     Some(match i {
         Inst::Bin { op: BinOp::Mul, .. } => 2,
         Inst::Div { b: Op::I(d), .. } if d.unsigned_abs().is_power_of_two() => 3,
-        Inst::Div { .. } | Inst::MulHi { .. } => 6,
+        Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => 6,
         Inst::Select { .. } | Inst::Set { .. } => 2,
         Inst::Const { .. } | Inst::Copy { .. } => 0,
         Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => 12,
@@ -2378,7 +2394,12 @@ struct Lower<'a> {
     here: u32,
     out: Vec<Inst>,
     mul_high: bool,
+    /// Whether there are instructions on the low 32 bits of a register.
+    half_registers: bool,
 }
+
+/// The mask of the low 32 bits.
+const LOW32: i64 = 0xffff_ffff;
 
 /// The values used by more than addresses and the sums and products that make them up.
 fn needed_values(f: &Fun, cfg: &Cfg) -> Vec<bool> {
@@ -2426,6 +2447,31 @@ impl Lower<'_> {
             ((BinOp::Shl, x, k), (BinOp::ShrU, y, j)) | ((BinOp::ShrU, y, j), (BinOp::Shl, x, k)) if x == y && k + j == 64 => Some((x, k)),
             _ => None,
         }
+    }
+
+    /// `x` and `k` if the low 32 bits of `a` are those of `x`, rotated to the left by `k`: if `a` is
+    /// `(y | x << 32) >> (32 - k)` (unsigned), where `y` is the low 32 bits of `x` and nothing else.
+    fn half_rotation(&self, a: Op) -> Option<(Op, i64)> {
+        let bin = |o: Op| match o {
+            Op::V(v) => match self.def.get(v) {
+                Some(&Inst::Bin { op, a, b, .. }) => Some((op, a, b)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (BinOp::ShrU, both, Op::I(k @ 1..=31)) = bin(a)? else { return None };
+        let (BinOp::Or | BinOp::Xor | BinOp::Add, p, q) = bin(both)? else { return None };
+        [(p, q), (q, p)].into_iter().find_map(|(low, high)| {
+            let (BinOp::Shl, x, Op::I(32)) = bin(high)? else { return None };
+            let cut = match bin(low)? {
+                (BinOp::And, y, Op::I(LOW32)) if y == x => true,
+                // `simplify` takes the mask away where it sees that it does nothing.
+                (BinOp::And, _, Op::I(m)) => low == x && (0..=LOW32).contains(&m),
+                (BinOp::ShrU, _, Op::I(j)) => low == x && (32..64).contains(&j),
+                _ => false,
+            };
+            cut.then_some((x, 32 - k))
+        })
     }
 
     fn emit(&mut self, make: impl FnOnce(V) -> Inst) -> Op {
@@ -2723,7 +2769,7 @@ fn lower(f: &mut Fun, traits: &Traits) {
             def.set(d, i);
         }
     }
-    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high };
+    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high, half_registers: traits.x86_forms };
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
         let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
@@ -2743,6 +2789,10 @@ fn lower(f: &mut Fun, traits: &Traits) {
                     if let Some((x, k)) = lo.rotation(a, b) {
                         i = Inst::Bin { op: BinOp::Rotl, dst, a: x, b: Op::I(k) };
                     }
+                }
+                Inst::Bin { op: BinOp::And, dst, a, b: Op::I(LOW32) } if lo.half_registers => {
+                    let (x, k) = lo.half_rotation(a).unwrap_or((a, 0));
+                    i = Inst::Bin { op: BinOp::Rotl32, dst, a: x, b: Op::I(k) };
                 }
                 _ => {}
             }
@@ -2844,6 +2894,12 @@ fn legalize(f: &mut Fun) {
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
                 Inst::MulHi { a, .. } => x.register(a),
+                Inst::MulHigh { a, b, .. } => {
+                    if matches!(b, Op::I(_)) {
+                        std::mem::swap(a, b);
+                    }
+                    x.register(b);
+                }
                 Inst::Set { cond, .. } => x.cond(cond),
                 Inst::Select { cond, t, f, .. } => match min_max(*cond, *t, *f) {
                     Some((_, mut a, mut b)) => {
