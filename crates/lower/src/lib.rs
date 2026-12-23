@@ -49,6 +49,7 @@ mod par;
 mod rt;
 mod sys;
 mod term;
+mod types;
 mod vec;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
@@ -78,6 +79,7 @@ pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_D
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
+use types::Types;
 
 /// Lowering diagnostic codes. Stable: never renumber, only append.
 pub mod codes {
@@ -242,7 +244,7 @@ fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Pr
     }
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
-    let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports, data };
+    let program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has_threads) = (l.main_span, l.has_threads);
     match vow_backend::validate(&program) {
         Ok(()) => Ok((program, has_threads)),
@@ -431,7 +433,7 @@ type LResult<T> = Result<T, Diag>;
 
 struct Lowerer<'e> {
     env: &'e Env,
-    types: Vec<TypeDef>,
+    types: Types,
     insts: Vec<Rc<DataInst>>,
     /// Instances by data type and per-field representation (kept with its type, or
     /// erased), so two instances share an IR type only when they agree on every field.
@@ -727,7 +729,7 @@ impl<'e> Lowerer<'e> {
     fn new(env: &'e Env) -> Self {
         Lowerer {
             env,
-            types: Vec::new(),
+            types: Types::default(),
             insts: Vec::new(),
             type_by_layout: HashMap::new(),
             nf_memo: HashMap::new(),
@@ -1268,8 +1270,11 @@ impl<'e> Lowerer<'e> {
         let id = match self.type_by_layout.get(&lkey) {
             Some(t) => *t,
             None => {
-                let id = TypeId(u32::try_from(self.types.len()).unwrap_or(u32::MAX));
-                self.types.push(TypeDef { name, ctors: ctor_defs });
+                let Some(id) = self.types.add(TypeDef { name, ctors: ctor_defs }) else {
+                    let most = vow_backend::limits::MAX_VALUE_SLOTS;
+                    return Err(err(E_LIMIT, span, format!("a value of `{}` takes more than {most} slots of 8 bytes", at.show()))
+                        .note("limit: a value of a data type is stored whole, with the values in its fields; put large data in an `Array`"));
+                };
                 self.insts.push(Rc::new(DataInst {
                     fields,
                     boxed,
