@@ -878,3 +878,184 @@ and copy nothing (9.10).
 
 `vow build` optimises by default. Optimisation never changes what a program prints, what
 `main` returns, or whether it terminates. `--no-opt` turns it off.
+
+## Reference: every operator, builtin and form
+
+### Operators
+
+Only these, and only on `i64`: `+` `-` `*` (wrapping), unary `-`, and the comparisons
+`==` `<` `<=` `>` `>=` (signed, giving `Bool`; `a > b` is `b < a`).
+Grouping: one arithmetic operator per chain (`a + b + c`; else parenthesise), and one
+comparison may join two such chains (`a - b < c + d`); comparisons never chain.
+
+| Does not exist | Write instead |
+|---|---|
+| `a != b` | `std.not(a == b)`, or `if a == b { .. } else { .. }` with the branches swapped |
+| `!a` | `std.not(a)` |
+| `a && b`, `a \|\| b` | `std.and(a, b)`, `std.or(a, b)` (both sides run); to short-circuit, or to give `auto` a fact per test, nest `if`s with `with` |
+| `a / b`, `a % b` | `i64.div(a, b, nz)`, `i64.rem(a, b, nz)` |
+| `==` on `Bool` or `Str` | `match`/`if`; `Str.eq(a, b)` |
+| `a & b`, `a \| b`, `a ^ b`, `~a` | `i64.and(a, b)`, `i64.or(a, b)`, `i64.xor(a, b)`, `i64.xor(a, -1)` |
+| `a << b`, `a >> b` | `i64.shl(a, b)`; `i64.shr_u(a, b)` (fills with zeros) or `i64.shr_s(a, b)` (with the sign) |
+| `+=`, unary `+`, `.field` | nothing: there is no assignment; read fields with `match` |
+
+### Core types and builtins
+
+`i64`; `Bool` with `true`, `false` (internally `Bool.true`, `Bool.false`); `Unit` with
+`Unit.unit`; `Type`, `Type(n)`; `Own`, the sort of linear types.
+
+```text
+fn i64.add(a: i64, b: i64) -> i64  // `a + b`, wrapping
+fn i64.sub(a: i64, b: i64) -> i64  // `a - b`, wrapping
+fn i64.mul(a: i64, b: i64) -> i64  // `a * b`, wrapping
+fn i64.and(a: i64, b: i64) -> i64  // bitwise and
+fn i64.or(a: i64, b: i64) -> i64  // bitwise or
+fn i64.xor(a: i64, b: i64) -> i64  // bitwise exclusive or
+fn i64.shl(a: i64, b: i64) -> i64  // `a` shifted left by `b` modulo 64 (every shift's count is)
+fn i64.shr_u(a: i64, b: i64) -> i64  // shifted right, filled with zeros
+fn i64.shr_s(a: i64, b: i64) -> i64  // shifted right, filled with the sign: division by 2^b rounding down
+fn i64.eq(a: i64, b: i64) -> Bool  // `a == b`
+fn i64.lt(a: i64, b: i64) -> Bool  // `a < b`
+fn i64.le(a: i64, b: i64) -> Bool  // `a <= b`
+fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // quotient, toward zero
+fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
+proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
+Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
+refl(A, a)  // proof of `Eq(A, a, a)`
+Eq.elim(A, a, b, P, h, d)  // from `h: Eq(A, a, b)` and `d: P(a, refl(A, a))`, gives `P(b, h)`
+```
+
+```vow
+proc main() -> i64 {
+  let q = i64.div(-7, 2, refl(Bool, false));
+  let r = i64.rem(-7, 2, refl(Bool, false));
+  io.print_i64(q);
+  io.print_i64(r);
+  io.print_i64(i64.add(1, i64.mul(2, i64.sub(10, 7))));
+  if std.and(i64.eq(q, -3), std.or(i64.lt(r, q), i64.le(r, q))) { io.print_i64(0) } else { io.print_i64(-q) };
+  if std.not(2 >= 3) { io.print_i64(1) } else { io.print_i64(2) };
+  0
+}
+// prints: -3
+// prints: -1
+// prints: 7
+// prints: 3
+// prints: 1
+```
+
+### Arrays, bytes, strings and their laws (`std/builtins.vow`)
+
+`ref` is borrowed, `ghost` erased; anything else is consumed if linear.
+
+```text
+type Array(T: Type, n: i64) : Own  // linear; `n` values of `T`
+fn Array.new(ghost T: Type, n: i64, fill: T, ghost nonneg: Eq(Bool, 0 <= n, true)) -> Array(T, n)  // `n` copies of `fill`
+fn Array.len(ghost T: Type, ghost n: i64, ref a: Array(T, n)) -> i64  // the length, at run time
+fn Array.get(ghost T: Type, ghost n: i64, ref a: Array(T, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> T  // element `i`
+fn Array.set(ghost T: Type, ghost n: i64, a: Array(T, n), i: i64, v: T, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> Array(T, n)  // consumes `a`; element `i` replaced
+fn Array.drop(ghost T: Type, ghost n: i64, a: Array(T, n)) -> Unit  // frees the array
+axiom Array.len_is: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(i64, Array.len(T, n, a), n)  // law: the run-time length is `n`
+axiom Array.len_nonneg: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
+axiom Array.get_irrel: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, a, i, lo1, hi1), Array.get(T, n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+axiom Array.get_new: (ghost T: Type) -> (ghost n: i64) -> (ghost fill: T) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.new(T, n, fill, nonneg), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+axiom Array.get_set_same: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), i, lo2, hi2), v)  // law: read back what was written
+axiom Array.get_set_other: (ghost T: Type) -> (ghost n: i64) -> (ghost a: Array(T, n)) -> (ghost i: i64) -> (ghost v: T) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(T, Array.get(T, n, Array.set(T, n, a, i, v, lo, hi), j, lo2, hi2), Array.get(T, n, a, j, lo2, hi2))  // law: other indices are unchanged
+type Bytes(n: i64) : Own  // linear; `n` bytes, one byte of memory each
+fn Bytes.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, 0 <= fill, true), ghost hi: Eq(Bool, fill < 256, true)) -> Bytes(n)  // `n` bytes `fill`
+fn Bytes.len(ghost n: i64, ref b: Bytes(n)) -> i64  // the length, at run time
+fn Bytes.get(ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // byte `i`, as 0..255
+fn Bytes.set(ghost n: i64, b: Bytes(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, 0 <= v, true), ghost vhi: Eq(Bool, v < 256, true)) -> Bytes(n)  // consumes `b`; byte `i` replaced
+fn Bytes.drop(ghost n: i64, b: Bytes(n)) -> Unit  // frees the buffer
+fn Bytes.to_str(ghost n: i64, b: Bytes(n)) -> Str  // the string with the bytes of `b`; no copy
+axiom Bytes.len_is: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Bytes.len(n, b), n)  // law: the run-time length is `n`
+axiom Bytes.len_nonneg: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true)  // law: every buffer has `0 <= n`
+axiom Bytes.get_lo: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, 0 <= Bytes.get(n, b, i, lo, hi), true)  // law: a byte is at least 0
+axiom Bytes.get_hi: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, Bytes.get(n, b, i, lo, hi) < 256, true)  // law: a byte is below 256
+axiom Bytes.get_irrel: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, b, i, lo1, hi1), Bytes.get(n, b, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+axiom Bytes.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, 0 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 256, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new buffer holds `fill` everywhere
+axiom Bytes.get_set_same: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: read back what was written
+axiom Bytes.get_set_other: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, 0 <= v, true)) -> (ghost vhi: Eq(Bool, v < 256, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, Bytes.get(n, Bytes.set(n, b, i, v, lo, hi, vlo, vhi), j, lo2, hi2), Bytes.get(n, b, j, lo2, hi2))  // law: other indices are unchanged
+axiom Bytes.to_str_len: (ghost n: i64) -> (ghost b: Bytes(n)) -> Eq(i64, Str.len(Bytes.to_str(n, b)), n)  // law: the string has `n` bytes
+axiom Bytes.to_str_byte: (ghost n: i64) -> (ghost b: Bytes(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(Bytes.to_str(n, b)), true)) -> Eq(i64, Str.byte(Bytes.to_str(n, b), i, lo2, hi2), Bytes.get(n, b, i, lo, hi))  // law: which are those of the buffer
+type Str : Own  // linear string of bytes
+fn Str.len(ref s: Str) -> i64  // length in bytes
+fn Str.byte(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < Str.len(s), true)) -> i64  // byte `i`, as 0..255
+fn Str.push(s: Str, b: i64, ghost lo: Eq(Bool, 0 <= b, true), ghost hi: Eq(Bool, b < 256, true)) -> Str  // appends byte `b`
+fn Str.concat(a: Str, ref b: Str) -> Str  // appends a copy of `b` to `a`
+fn Str.eq(ref a: Str, ref b: Str) -> Bool  // byte equality
+fn Str.clone(ref s: Str) -> Str  // a copy
+fn Str.from_i64(n: i64) -> Str  // decimal text of `n`
+fn Str.drop(s: Str) -> Unit  // frees the string
+fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
+proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
+axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true)  // law: a length is never negative
+axiom Str.byte_lo: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true)  // law: a byte is at least 0
+axiom Str.byte_hi: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)  // law: a byte is below 256
+axiom Str.to_bytes_get: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`
+```
+
+### The standard library (`std/std.vow`)
+
+Built in: `std.*` needs no `import`, has no axioms, and the `std` prefix is reserved.
+
+```text
+type std.Empty  // the type with no values
+fn std.absurd(ghost A: Type, e: std.Empty) -> A  // from an impossible value, anything
+fn std.sym(ghost A: Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a)  // symmetry of `Eq`
+fn std.trans(ghost A: Type, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c)  // transitivity of `Eq`
+fn std.cong(ghost A: Type, ghost B: Type, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b))  // apply `f` to both sides
+fn std.subst(ghost A: Type, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b)  // turns `x : P(a)` into `P(b)`; runs at run time
+fn std.not(b: Bool) -> Bool  // boolean not
+fn std.and(a: Bool, b: Bool) -> Bool  // boolean and (both arguments evaluated)
+fn std.or(a: Bool, b: Bool) -> Bool  // boolean or (both arguments evaluated)
+fn std.le_refl(ghost a: i64) -> Eq(Bool, a <= a, true)  // `a <= a`
+fn std.lt_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a < b, true), ghost h2: Eq(Bool, b < c, true)) -> Eq(Bool, a < c, true)  // transitivity of `<`
+fn std.le_trans(ghost a: i64, ghost b: i64, ghost c: i64, ghost h1: Eq(Bool, a <= b, true), ghost h2: Eq(Bool, b <= c, true)) -> Eq(Bool, a <= c, true)  // transitivity of `<=`
+fn std.lt_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, true)) -> Eq(Bool, a <= b, true)  // `a < b` gives `a <= b`
+fn std.not_lt(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a < b, false)) -> Eq(Bool, b <= a, true)  // not `a < b` gives `b <= a`
+fn std.not_le(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a <= b, false)) -> Eq(Bool, b < a, true)  // not `a <= b` gives `b < a`
+fn std.eq_true(ghost a: i64, ghost b: i64, ghost h: Eq(Bool, a == b, true)) -> Eq(i64, a, b)  // a true `==` test gives `Eq(i64, a, b)`
+fn std.min(a: i64, b: i64) -> i64  // the smaller
+fn std.max(a: i64, b: i64) -> i64  // the larger
+fn std.abs(a: i64) -> i64  // the magnitude (`MIN` for `MIN`)
+fn std.min_le_left(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= a, true)  // `min(a, b) <= a`
+fn std.min_le_right(a: i64, b: i64) -> Eq(Bool, std.min(a, b) <= b, true)  // `min(a, b) <= b`
+fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb: Eq(Bool, c <= b, true)) -> Eq(Bool, c <= std.min(a, b), true)  // below both, so below `min(a, b)`
+fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true)  // `a <= max(a, b)`
+fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true)  // `b <= max(a, b)`
+fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true)  // not negative, but for `MIN`
+fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
+fn std.push_newline(s: Str) -> Str  // appends a newline
+proc std.print_line(s: Str) -> Unit  // prints `s` and a newline, frees `s`
+```
+
+### Declarations and expressions
+
+`x?` optional, `x*` repeated, `,*` comma-separated (trailing comma allowed).
+
+```text
+file     := import* decl*                         import := "import" STRING ";"
+decl     := "type" NAME ("(" param,* ")")? (":" ("Type" ("(" INT ")")? | "Own"))? "{" ctor,* "}"
+          | "export"? ("fn" | "proc") NAME "(" param,* ")" "->" expr ("decreases" expr)? block
+          | "extern" "proc" NAME "(" param,* ")" "->" expr "=" STRING STRING ";"
+          | "axiom" NAME ":" expr ";"
+ctor     := NAME ("(" param,+ ")")?              param := ("ghost" | "ref")? NAME ":" expr
+expr     := INT | STRING | "true" | "false" | NAME | expr "(" expr,* ")" | "(" expr ")"
+          | expr OP expr | "-" expr | "?" | "auto" | "Type" ("(" INT ")")? | "Own"
+          | block | match | if | loop | "continue" "(" expr,* ")" | "break" "(" expr ")"
+          | "fn" "(" param,+ ")" "=>" expr                              // lambda
+          | "(" "ghost"? NAME ":" expr ")" "->" expr | expr "->" expr   // function types
+block    := "{" stmt* expr "}"
+stmt     := "ghost"? "let" NAME (":" expr)? "=" expr ";" | expr ";"
+match    := "match" expr ("as" NAME)? ("with" NAME)? ("returns" expr)? "{" arm,* "}"
+arm      := (CTOR | "true" | "false") ("(" NAME,+ ")")? "=>" expr
+if       := "if" expr ("with" NAME)? block "else" (block | if)        // `else` is required
+loop     := "loop" "(" ("ghost"? NAME ":" expr "=" expr),* ")" "->" expr block
+```
+
+`NAME` may be dotted for globals (`P.mk`); `_` is a binder that cannot be used. Patterns
+do not nest and there is no wildcard arm. `decreases` is for `fn` only. Integer literals
+may use `_` (`1_000_000`); comments are `//`. `ref` is only for parameters of `fn`, `proc`
+and `extern`. Lambdas and partial application are for
+types and proofs: a closure at run time does not build (E3004 and other E3xxx).
+There are no statements other than these, no `while`/`for`, `return`, `struct` or mutation.

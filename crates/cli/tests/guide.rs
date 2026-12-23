@@ -170,12 +170,15 @@ fn the_text_on_input_and_output_names_what_is_there() {
 }
 
 #[test]
-fn the_hole_output_in_the_guide_is_what_vow_prints() {
+fn the_diagnostic_shown_in_the_guide_is_what_vow_prints() {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     let all = blocks(&guide);
-    let (_, sample, _) = all.iter().find(|(i, _, _)| i == "vow-error").expect("hole sample");
-    let (_, shown, _) = all.iter().find(|(i, _, _)| i == "text").expect("hole output");
-    let dir = TempDir::new("guide-hole");
+    // The first `text` block is the output of the failing sample before it.
+    let at = all.iter().position(|(i, _, _)| i == "text").expect("shown output");
+    let (info, sample, _) = &all[at - 1];
+    assert_eq!(info, "vow-error", "the shown output follows its sample");
+    let shown = &all[at].1;
+    let dir = TempDir::new("guide-shown");
     let file = dir.path("prog.vow");
     std::fs::write(&file, sample).expect("write");
     let out = vow(&["check", s(&file)]);
@@ -186,12 +189,12 @@ fn the_hole_output_in_the_guide_is_what_vow_prints() {
     }
 }
 
-/// The reference section at the end of the guide, and those of docs/v2/float.md and
-/// docs/v2/vectors.md.
+/// The list of declarations at the end of the language reference, and those of
+/// docs/v2/float.md and docs/v2/vectors.md.
 fn reference() -> String {
-    let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
-    let at = guide.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
-    let mut all = guide[at..].to_string();
+    let doc = std::fs::read_to_string(root().join("docs/LANGUAGE.md")).expect("reference");
+    let at = doc.find("\n## Reference: every operator, builtin and form\n").expect("reference section");
+    let mut all = doc[at..].to_string();
     for text in [float_text(), vectors_text()] {
         all += &text[text.find("\n## Reference\n").expect("reference section")..];
     }
