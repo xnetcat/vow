@@ -303,6 +303,13 @@ fn shapes() -> Vec<(String, Program)> {
         // The arrays start at any multiple of 4, the floats at one of 8.
         turn(vec![prim(PrimOp::FStore, vec![add(int(D), mul(p[0].clone(), int(8))), x])], vec![])
     }));
+    // Those of 16 bits are binary32 numbers, of those of 32 bits only some are.
+    for e in [Elem::I16, Elem::I32] {
+        all.push(shape(&format!("products in binary32 of {e:?}"), 4, (A, F), &[], |_, p| {
+            let x = prim(PrimOp::FFromI64, vec![load(e, &p[2], p[0].clone())]);
+            turn(vec![store(Elem::F32, &p[3], p[0].clone(), prim(PrimOp::FMul, vec![x, float(3.0)]))], vec![])
+        }));
+    }
     all
 }
 
