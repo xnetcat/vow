@@ -593,6 +593,8 @@ enum Src {
     I(i64),
     /// A float by its bits.
     F(u64),
+    /// This word of the secret. Never a destination.
+    Secret(u8),
 }
 
 impl Src {
@@ -600,6 +602,7 @@ impl Src {
         match self {
             Src::R(r) => Rm::R(r),
             Src::M(d) => stack(d),
+            Src::Secret(k) => x86rt::secret(k),
             Src::I(_) | Src::F(_) => unreachable!("a constant has no address"),
         }
     }
@@ -698,6 +701,7 @@ impl Gen<'_> {
                 Loc::S(s) => Src::M(self.slot(s)),
                 Loc::K(k) => Src::I(k),
                 Loc::F(x) => Src::F(x),
+                Loc::Secret(k) => Src::Secret(k),
                 // Only for a vreg nothing reads; its value does not matter.
                 Loc::None => Src::I(0),
             },
@@ -787,17 +791,17 @@ impl Gen<'_> {
                     }
                 }
             },
-            (Src::M(d), Src::M(s)) if free & CALLER_SAVED_INT != 0 => {
+            (Src::M(d), Src::M(_) | Src::Secret(_)) if free & CALLER_SAVED_INT != 0 => {
                 let r = free.trailing_zeros() as u8;
-                mov_r_rm(&mut self.a, r, stack(s));
+                mov_r_rm(&mut self.a, r, src.rm());
                 mov_rm_r(&mut self.a, stack(d), r);
             }
-            (Src::M(d), Src::M(s)) => {
+            (Src::M(d), Src::M(_) | Src::Secret(_)) => {
                 // `push` reads its operand before it moves `rsp`, `pop` writes after.
-                enc(&mut self.a, false, false, &[0xFF], 6, stack(s));
+                enc(&mut self.a, false, false, &[0xFF], 6, src.rm());
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(d));
             }
-            (Src::I(_) | Src::F(_), _) => unreachable!("a constant is no destination"),
+            (Src::I(_) | Src::F(_) | Src::Secret(_), _) => unreachable!("a constant is no destination"),
         }
     }
 
@@ -946,7 +950,7 @@ impl Gen<'_> {
             (false, Src::R(r), Src::I(0)) => enc(&mut self.a, true, false, &[0x85], r, Rm::R(r)),
             (false, _, Src::I(k)) => alu_imm(&mut self.a, 7, sa.rm(), k as i32),
             (false, _, Src::R(r)) => enc(&mut self.a, true, false, &[0x39], r, sa.rm()),
-            (_, _, Src::M(_) | Src::F(_)) => unreachable!("the second operand of a comparison has a register"),
+            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_)) => unreachable!("the second operand of a comparison has a register"),
         }
         Ok(Test::One(cc as u8))
     }
@@ -1323,6 +1327,11 @@ impl Gen<'_> {
                     mov_r_rm(&mut self.a, d, SIZE);
                 }
             }
+            Inst::Secret { dst, word } => {
+                if let Some(d) = self.dst(*dst) {
+                    self.load(d, Src::Secret(*word), true);
+                }
+            }
             Inst::Own { dst } => {
                 if let Some(d) = self.dst(*dst) {
                     x86par::load_block(&mut self.a, d, x86par::OWN);
@@ -1410,7 +1419,7 @@ impl Gen<'_> {
             BinOp::And => &[0x23],
             BinOp::Or => &[0x0B],
             BinOp::Xor => &[0x33],
-            BinOp::Shl | BinOp::ShrU | BinOp::ShrS => unreachable!("shifts are encoded apart"),
+            BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl => unreachable!("shifts are encoded apart"),
         };
         enc(&mut self.a, true, false, opcode, d, rm);
     }
@@ -1418,6 +1427,7 @@ impl Gen<'_> {
     fn bin(&mut self, op: BinOp, d: u8, mut a: Src, mut b: Src) {
         if op.is_shift() {
             let ext = match op {
+                BinOp::Rotl => 0,
                 BinOp::Shl => 4,
                 BinOp::ShrU => 5,
                 _ => 7,
@@ -1445,7 +1455,7 @@ impl Gen<'_> {
                 match b {
                     Src::I(c) => return enc(&mut self.a, true, false, &[LEA], d, based(x, c as i32)),
                     Src::R(y) => return enc(&mut self.a, true, false, &[LEA], d, Rm::M { base: Some(x), index: Some((y, 0)), disp: 0 }),
-                    Src::M(_) | Src::F(_) => {}
+                    Src::M(_) | Src::F(_) | Src::Secret(_) => {}
                 }
             }
         }
@@ -1591,7 +1601,7 @@ impl Gen<'_> {
                 self.end();
                 // Moves leave the flags alone, except for zeroing a register.
                 let kept = match inst {
-                    Inst::Load { .. } | Inst::Store { .. } | Inst::Lea { .. } => true,
+                    Inst::Load { .. } | Inst::Store { .. } | Inst::Lea { .. } | Inst::Secret { .. } => true,
                     Inst::LoadAs { .. } | Inst::StoreAs { .. } => true,
                     Inst::Const { val, .. } => *val != 0,
                     Inst::Copy { src, .. } => !matches!(self.src(*src), Src::I(_)),
@@ -1743,7 +1753,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let threads = threads.as_ref();
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
-    let segment = x86rt::segment(&uses, uses.memory || threads.is_some());
+    let segment = x86rt::segment(&uses, uses.memory || uses.secret != 0 || threads.is_some());
     let origin = x86::code_address(segment.is_some());
 
     emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
@@ -1752,6 +1762,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         x86::emit_data(&mut asm, program, data, |asm, at| mov_r_imm(asm, RDI, i64::from(HEAP) + at, false));
     }
+    x86rt::emit_draw_secret(&mut asm, &uses);
     if detect {
         vector::x86::emit_detect(&mut asm);
     }
@@ -1940,7 +1951,7 @@ fn function(
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved_mask & (1 << r) == 0,
             Loc::S(_) => false,
-            Loc::None | Loc::K(_) | Loc::F(_) => true,
+            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) => true,
         };
         let outside: Vec<B> = cfg.rpo.iter().copied().filter(|b| !cfg.dominates(at, *b)).collect();
         // The parameters of the block itself are passed before the prologue runs.

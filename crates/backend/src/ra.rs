@@ -133,6 +133,8 @@ pub(crate) enum Loc {
     K(i64),
     /// The same for a float.
     F(u64),
+    /// This word of the secret: a constant that is in memory.
+    Secret(u8),
 }
 
 /// A spilled operand (or result) in a register for one instruction.
@@ -329,6 +331,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             match i {
                 Inst::Const { dst, val } => constant[*dst as usize] = Some(Loc::K(*val)),
                 Inst::FConst { dst, bits } => constant[*dst as usize] = Some(Loc::F(*bits)),
+                Inst::Secret { dst, word } => constant[*dst as usize] = Some(Loc::Secret(*word)),
                 _ => {}
             }
             let (mask, until) = clobbers(i, calls);
@@ -479,8 +482,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             last: v as V,
             members: 1,
             segs,
-            // A float constant is as well an operand in memory.
-            cost: if matches!(constant[v], Some(Loc::F(_))) { cost[v].div_ceil(4) } else { cost[v] },
+            // A float constant is as well an operand in memory, and so is a secret.
+            cost: if matches!(constant[v], Some(Loc::F(_) | Loc::Secret(_))) { cost[v].div_ceil(4) } else { cost[v] },
             reg: None,
             evicted: 0,
             kind: f.class(v as V),
@@ -543,8 +546,8 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             member = a.next[v as usize];
             let recompute = a.classes[c as usize].members == 1 && constant[v as usize].is_some();
             // Integer constants can take the place of a register only where they are moved,
-            // floats have a place in memory.
-            let immediate = recompute && f.class(v) == Kind::Int;
+            // floats and secrets have a place in memory.
+            let immediate = recompute && matches!(constant[v as usize], Some(Loc::K(_)));
             let mut list: Vec<Use> = uses[v as usize].iter().map(|u| u.0).collect();
             list.sort_by_key(|u| u.number);
             let mut i = 0;

@@ -74,6 +74,8 @@
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const BUILTIN = new Set(["print_i64", "print_bytes", "abort", "sys"]);
+const SECRETS = 5; // vow.secret0 to vow.secret4
+const SECRET = /^secret[0-4]$/;
 const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64", "bytes", "view", "handle"]);
 const TEXT = new Set(["str", "bytes", "view"]);
 
@@ -299,6 +301,16 @@ function wrapExports({ instance, view, ours, wanted, decoder }) {
     };
   }
   return wrapped;
+}
+
+// ----- The secret -----
+
+// The secret of an instance (`vow.secret0` to `vow.secret4`, `i64` globals that never change): random numbers for
+// its hash maps, so that nobody who does not know them can choose keys that collide. Each instance draws its own,
+// from the source of random numbers for keys. `names` are those that the module imports.
+export function secrets(names = Array.from({ length: SECRETS }, (_, k) => `secret${k}`)) {
+  const words = crypto.getRandomValues(new BigInt64Array(names.length));
+  return Object.fromEntries(names.map((name, k) => [name, words[k]]));
 }
 
 // ----- The outside world -----
@@ -559,8 +571,13 @@ export async function loadVow(source, options = {}) {
 
   // Link check: the module's imports and the declared ones must be the same set.
   const wanted = new Map();
+  const secret = [];
   for (const imp of WebAssembly.Module.imports(module)) {
     const key = `${imp.module}.${imp.name}`;
+    if (imp.module === "vow" && imp.kind === "global" && SECRET.test(imp.name)) {
+      secret.push(imp.name);
+      continue;
+    }
     if (imp.kind !== "function") fail(`import ${key} is a ${imp.kind}, not a function`);
     if (imp.module === "vow") {
       if (!BUILTIN.has(imp.name)) fail(`the module imports vow.${imp.name}, which this loader does not provide`);
@@ -593,6 +610,7 @@ export async function loadVow(source, options = {}) {
       print_bytes: (addr, len) => put(1, new Uint8Array(view(), addr >>> 0, len >>> 0).slice()),
       abort: (code) => { throw new VowAbort(fromWasm.i64(code)); },
       sys: systemCalls({ memory: view, output: put, stdin, args, env: environment }),
+      ...(secret.length > 0 ? secrets(secret) : {}),
     },
   });
   for (const { module: from, name, sig } of linked.values()) {

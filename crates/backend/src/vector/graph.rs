@@ -705,6 +705,8 @@ impl Reader<'_> {
             _ => 1,
         };
         let (d, n) = match i {
+            // Made after these passes; refused if it were not.
+            Inst::Bin { op: BinOp::Rotl, .. } => return None,
             Inst::Bin { op, dst, a, b } => {
                 let (mut a, mut b) = (self.op(*a), self.op(*b));
                 if op.commutes() && matches!(self.get(a), Node::Inv(Op::I(_))) {

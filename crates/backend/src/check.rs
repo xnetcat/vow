@@ -44,7 +44,7 @@ use crate::limits::{
 use crate::resources::{self, Resources};
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM};
 use crate::{BackendError, Target};
-use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId};
+use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
 /// What validation learned that the emitters need.
 pub(crate) struct Validated {
@@ -72,6 +72,8 @@ pub(crate) struct Uses {
     pub(crate) spawn: bool,
     /// Locks, sleeping and the word of a thread.
     pub(crate) sync: bool,
+    /// The words of the secret, one bit each.
+    pub(crate) secret: u8,
 }
 
 impl Uses {
@@ -87,6 +89,7 @@ impl Uses {
             par: self.par || other.par,
             spawn: self.spawn || other.spawn,
             sync: self.sync || other.sync,
+            secret: self.secret | other.secret,
         }
     }
 
@@ -142,6 +145,8 @@ impl Uses {
                 self.sync = true;
             }
             PrimOp::Own | PrimOp::SetOwn => self.sync = true,
+            // A word that does not exist is refused elsewhere.
+            PrimOp::Secret(k) => self.secret |= 1u8.checked_shl(k.into()).unwrap_or(0),
             PrimOp::Add
             | PrimOp::Sub
             | PrimOp::Mul
@@ -221,7 +226,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Sys(op) => (&[Ty::I64; vow_ir::MAX_SYS_ARGS][..op.row().args.len()], Ty::I64),
         PrimOp::Lock | PrimOp::Unlock | PrimOp::SetOwn => (&[Ty::I64], Ty::Unit),
         PrimOp::Wait | PrimOp::Wake => (&[Ty::I64, Ty::I64], Ty::Unit),
-        PrimOp::Own => (&[], Ty::I64),
+        PrimOp::Own | PrimOp::Secret(_) => (&[], Ty::I64),
     }
 }
 
@@ -712,6 +717,11 @@ impl<'a> Checker<'a> {
             Expr::Prim { op, args } => {
                 let (params, ret) = prim_signature(*op);
                 self.args(|| format!("{:?}", op), args, params)?;
+                if let PrimOp::Secret(k) = op {
+                    if *k >= SECRET_WORDS {
+                        return Err(BackendError::new(format!("{op:?} does not exist: a secret has {SECRET_WORDS} words")));
+                    }
+                }
                 if let PrimOp::Sys(sys) = op {
                     for (i, (arg, kind)) in args.iter().zip(sys.row().args).enumerate() {
                         if matches!(kind, SysArg::Is(n) if *arg != Expr::Int(*n)) {

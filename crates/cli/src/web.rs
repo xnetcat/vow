@@ -72,6 +72,8 @@ const RUNTIME: &str = include_str!("../../../web/vow-ui.js");
 /// The part of the loader between these two lines is the outside world (`vow.sys`), which most pages
 /// do not use.
 const SYSTEM: (&str, &str) = ("// ----- The outside world -----\n", "export async function loadVow(");
+/// And this one draws the secret of the hash maps (`vow.secret0` ..), for pages with maps.
+const SECRET: (&str, &str) = ("// ----- The secret -----\n", SYSTEM.0);
 
 /// How `index.html` says who wrote it.
 const GENERATOR: &str = "<meta name=\"generator\" content=\"vow build --target web\">";
@@ -175,15 +177,17 @@ fn hashed(name: &str, kind: &str, bytes: &[u8]) -> String {
 
 fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     // How the module's list of imports has it. The same bytes elsewhere only make the script longer.
-    let import = b"\x03vow\x03sys";
-    let uses_system = module.windows(import.len()).any(|w| w == import);
+    let imports = |name: &[u8]| module.windows(name.len()).any(|w| w == name);
+    let uses_system = imports(b"\x03vow\x03sys");
+    // `vow.secret0` and so on, which are globals (3) and nothing else.
+    let uses_secret = imports(b"\x03vow\x07secret");
     let wasm = hashed("app", "wasm", &module);
     let own = site.script.as_ref().map(|s| (hashed("own", "js", s), s.clone()));
     let mut js = String::new();
     if let Some((name, _)) = &own {
         js.push_str(&format!("import * as own from \"./{name}\";\n"));
     }
-    js.push_str(&runtime(uses_system));
+    js.push_str(&runtime(uses_system, uses_secret));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
     let given = if own.is_some() { ", { imports: own.imports, effects: own.effects }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
@@ -197,14 +201,19 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world when the
-/// program does not use it.
-fn runtime(uses_system: bool) -> String {
+/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world and the
+/// secret when the program does not use them.
+fn runtime(uses_system: bool, uses_secret: bool) -> String {
     let mut loader = LOADER.to_string();
-    if !uses_system {
-        let (from, to) = SYSTEM;
-        let (a, b) = (loader.find(from).unwrap_or(0), loader.find(to).unwrap_or(0));
-        loader.replace_range(a..b, "const systemCalls = () => undefined;\n");
+    // The secret first: its part ends where that of the outside world starts.
+    for (used, (from, to), instead) in [
+        (uses_secret, SECRET, "const secrets = () => ({});\n"),
+        (uses_system, SYSTEM, "const systemCalls = () => undefined;\n"),
+    ] {
+        if !used {
+            let (a, b) = (loader.find(from).unwrap_or(0), loader.find(to).unwrap_or(0));
+            loader.replace_range(a..b, instead);
+        }
     }
     let ui = RUNTIME.replace("import { loadVow } from \"./vow.js\";\n", "");
     smaller(&format!("{loader}\n{ui}"))
@@ -303,12 +312,16 @@ mod tests {
             }
             assert!(!comment);
         }
-        assert_eq!((LOADER.matches(SYSTEM.0).count(), LOADER.matches(SYSTEM.1).count()), (1, 1));
-        assert!(LOADER.find(SYSTEM.0) < LOADER.find(SYSTEM.1));
-        for all in [runtime(true), runtime(false)] {
+        for (from, to) in [SYSTEM, SECRET] {
+            assert_eq!((LOADER.matches(from).count(), LOADER.matches(to).count()), (1, 1));
+            assert!(LOADER.find(from) < LOADER.find(to));
+        }
+        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k));
+        for all in &all {
             assert!(!all.contains("import {") && !all.lines().any(|l| l.starts_with("export ")), "the parts are one module");
         }
-        assert!(runtime(true).contains("getRandomValues") && !runtime(false).contains("getRandomValues"));
+        let draws = |js: &str| js.matches("getRandomValues").count();
+        assert_eq!(all.map(|js| draws(&js)), [2, 1, 1, 0], "random numbers for the system and for the secret, each when it is used");
     }
 
     #[test]

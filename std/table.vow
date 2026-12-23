@@ -419,21 +419,71 @@ fn table.fold(
 
 // ----- Keys -----
 
-// Spreads the bits of `x` over the high half, which is what the index uses. No two numbers
-// have the same result.
+// ----- The secret -----
+
+// The secret of the process: five numbers drawn at random before the program starts, from the
+// system's source for keys. They are the same whenever they are asked for until the program ends.
+// No law says what they are, so whatever is proved holds for any numbers, and the compiler never
+// computes them.
+builtin fn table.secret0() -> i64;
+builtin fn table.secret1() -> i64;
+builtin fn table.secret2() -> i64;
+builtin fn table.secret3() -> i64;
+builtin fn table.secret4() -> i64;
+
+// The number whose eight bytes are those of `s` from `i` on, the lowest first (`text.word`).
+builtin fn table.word(
+  ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - 8, true),
+) -> i64;
+
+// The number whose lowest bytes are those of `s` that are left after its words of eight bytes, and
+// whose highest is the length modulo 256; the others are 0. Safe for every string: it looks only at
+// bytes of `s` and at the space for them, and what is not a byte of `s` does not get into the result.
+builtin fn table.tail(ref s: Str) -> i64;
+
+// The hash of a number. No two numbers have the same.
 fn table.mix(x: i64) -> i64 {
-  let a = i64.xor(x, i64.shr_u(x, 32)) * -7046029254386353131;
-  i64.xor(a, i64.shr_u(a, 29)) * -4658895280553007687
+  let a = i64.xor(x, table.secret0()) * i64.or(table.secret1(), 1);
+  i64.xor(a, i64.shr_u(a, 32)) * i64.or(table.secret2(), 1)
 }
 
-// FNV-1a over the bytes of `s` from `i` on.
-fn table.hash_from(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true))
-    -> i64 decreases Str.len(s) - i {
-  if i < Str.len(s) { table.hash_from(s, i + 1,
-    i64.xor(h, Str.byte(s, i)) * 1099511628211) } else { h }
+type table.Sip { sip(a: i64, b: i64, c: i64, d: i64) }
+
+fn table.rotate(x: i64, n: i64) -> i64 { i64.or(i64.shl(x, n), i64.shr_u(x, 64 - n)) }
+
+fn table.sip_round(s: table.Sip) -> table.Sip {
+  let sip(a, b, c, d) = s;
+  let a = a + b;
+  let c = c + d;
+  let b = i64.xor(table.rotate(b, 13), a);
+  let d = i64.xor(table.rotate(d, 16), c);
+  let a = table.rotate(a, 32) + d;
+  let c = c + b;
+  table.Sip.sip(a, i64.xor(table.rotate(b, 17), c), table.rotate(c, 32), i64.xor(table.rotate(d, 21), a))
 }
 
-fn table.hash_str(ref s: Str) -> i64 { table.mix(table.hash_from(s, 0, -3750763034362895579)) }
+fn table.sip_word(s: table.Sip, m: i64) -> table.Sip {
+  let sip(a, b, c, d) = s;
+  let sip(a, b, c, d) = table.sip_round(table.Sip.sip(a, b, c, i64.xor(d, m)));
+  table.Sip.sip(i64.xor(a, m), b, c, d)
+}
+
+fn table.sip_words(ref s: Str, i: i64, h: table.Sip, ghost lo: Eq(Bool, 0 <= i, true)) -> table.Sip
+    decreases Str.len(s) - i {
+  if i <= Str.len(s) - 8 { table.sip_words(s, i + 8, table.sip_word(h, table.word(s, i))) } else { h }
+}
+
+// SipHash-1-3 of the bytes of `s`.
+fn table.hash_str(ref s: Str) -> i64 {
+  let k = table.secret3();
+  let l = table.secret4();
+  let h = table.Sip.sip(i64.xor(k, 8317987319222330741), i64.xor(l, 7237128888997146477),
+    i64.xor(k, 7816392313619706465), i64.xor(l, 8387220255154660723));
+  let sip(a, b, c, d) = table.sip_word(table.sip_words(s, 0, h), table.tail(s));
+  let h = table.sip_round(table.sip_round(table.sip_round(table.Sip.sip(a, b, i64.xor(c, 255), d))));
+  let sip(a, b, c, d) = h;
+  i64.xor(i64.xor(a, b), i64.xor(c, d))
+}
 
 fn table.same(a: i64, b: i64) -> Bool { a == b }
 

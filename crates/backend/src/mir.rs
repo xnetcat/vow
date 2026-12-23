@@ -70,6 +70,9 @@ pub(crate) enum BinOp {
     Shl,
     ShrU,
     ShrS,
+    /// Rotation to the left, by the count modulo 64. Only `mopt::lower` makes it, after the
+    /// vector passes, which do not know it.
+    Rotl,
 }
 
 impl BinOp {
@@ -78,7 +81,7 @@ impl BinOp {
     }
 
     pub(crate) fn is_shift(self) -> bool {
-        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS)
+        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl)
     }
 
     pub(crate) fn eval(self, x: i64, y: i64) -> i64 {
@@ -93,6 +96,7 @@ impl BinOp {
             BinOp::Shl => x.wrapping_shl(y as u32),
             BinOp::ShrU => (x as u64).wrapping_shr(y as u32) as i64,
             BinOp::ShrS => x.wrapping_shr(y as u32),
+            BinOp::Rotl => x.rotate_left(y as u32 & 63),
         }
     }
 }
@@ -430,6 +434,8 @@ pub(crate) enum Inst {
     /// A loop in vector instructions (`vector.rs`). The operands and results are those that
     /// [`Kernel`] describes, all of them integers.
     Vector { kernel: Rc<Kernel>, args: Vec<Op>, rets: Vec<V> },
+    /// A word of the process's secret: a constant whose value nobody knows here. Pure.
+    Secret { dst: V, word: u8 },
 }
 
 /// What a load or store moves.
@@ -529,7 +535,7 @@ impl Inst {
                 f(*t, if matches!(e, Op::I(_)) { Until::End } else { Until::Start }, true);
                 f(*e, Until::Start, true);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } | Inst::Secret { .. } => {}
             Inst::Copy { src, .. } => f(*src, Until::Start, true),
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, a, b, .. } => {
                 f(*a, Until::End, true);
@@ -596,7 +602,7 @@ impl Inst {
                 f(t);
                 f(e);
             }
-            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } => {}
+            Inst::Const { .. } | Inst::MemSize { .. } | Inst::FConst { .. } | Inst::Own { .. } | Inst::Secret { .. } => {}
             Inst::Copy { src, .. } => f(src),
             Inst::FBin { a, b, .. } => {
                 f(a);
@@ -648,6 +654,7 @@ impl Inst {
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
             | Inst::Own { dst }
+            | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
@@ -678,6 +685,7 @@ impl Inst {
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
             | Inst::Own { dst }
+            | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
@@ -700,6 +708,7 @@ impl Inst {
             | Inst::FUn { .. }
             | Inst::Conv { .. }
             | Inst::FConst { .. }
+            | Inst::Secret { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -1517,6 +1526,7 @@ impl Builder<'_> {
         let dst = self.f.fresh_of(if float { Class::Float } else { Class::Int });
         let inst = match op {
             PrimOp::Own => Inst::Own { dst },
+            PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
@@ -1963,7 +1973,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
             let float = f.class(*dst) == Float;
             cond_classed(f, cond) && is(t, f.class(*dst)) && is(e, f.class(*dst)) && (!float || min_max(*cond, *t, *e).is_some())
         }
-        Inst::Const { .. } | Inst::MemSize { .. } | Inst::Own { .. } => dst(Int),
+        Inst::Const { .. } | Inst::MemSize { .. } | Inst::Own { .. } | Inst::Secret { .. } => dst(Int),
         Inst::Copy { dst, src } => is(src, f.class(*dst)),
         Inst::Load { wide, addr: a, .. } => addr(a) && (*wide || dst(Int)),
         Inst::Store { wide, addr: a, val } => addr(a) && (*wide || is(val, Int)),

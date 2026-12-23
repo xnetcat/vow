@@ -2366,7 +2366,7 @@ fn unsigned_magic(d: u64, most: u64, narrow: bool) -> Option<(i64, u8)> {
 }
 
 struct Lower<'a> {
-    /// The defining instruction of each vreg.
+    /// The defining instruction of each vreg (as it was before this pass).
     def: Defs,
     def_block: Vec<B>,
     cfg: &'a Cfg,
@@ -2412,6 +2412,22 @@ struct Linear {
 }
 
 impl Lower<'_> {
+    /// `x` and `k` if `a` and `b` are `x << k` and `x >> (64 - k)` (unsigned), in either order: their
+    /// bits do not overlap, so their `or`, `xor` and sum are the rotation of `x` by `k`.
+    fn rotation(&self, a: Op, b: Op) -> Option<(Op, i64)> {
+        let shift = |o: Op| match o {
+            Op::V(v) => match self.def.get(v) {
+                Some(&Inst::Bin { op: op @ (BinOp::Shl | BinOp::ShrU), a: x, b: Op::I(k), .. }) if (1..64).contains(&k) => Some((op, x, k)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match (shift(a)?, shift(b)?) {
+            ((BinOp::Shl, x, k), (BinOp::ShrU, y, j)) | ((BinOp::ShrU, y, j), (BinOp::Shl, x, k)) if x == y && k + j == 64 => Some((x, k)),
+            _ => None,
+        }
+    }
+
     fn emit(&mut self, make: impl FnOnce(V) -> Inst) -> Op {
         let v = self.def.fresh();
         let i = make(v);
@@ -2723,6 +2739,11 @@ fn lower(f: &mut Fun, traits: &Traits) {
                     lo.out.push(Inst::Copy { dst, src: r });
                     continue;
                 }
+                Inst::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, dst, a, b } => {
+                    if let Some((x, k)) = lo.rotation(a, b) {
+                        i = Inst::Bin { op: BinOp::Rotl, dst, a: x, b: Op::I(k) };
+                    }
+                }
                 _ => {}
             }
             if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::LoadAs { addr, .. } | Inst::StoreAs { addr, .. } = &mut i {
@@ -2882,6 +2903,7 @@ fn legalize(f: &mut Fun) {
                 | Inst::Copy { .. }
                 | Inst::MemSize { .. }
                 | Inst::Own { .. }
+                | Inst::Secret { .. }
                 | Inst::Call { .. }
                 | Inst::Vector { .. }
                 | Inst::Rt { .. } => {}

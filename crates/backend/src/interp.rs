@@ -19,7 +19,7 @@ use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::Scope;
-use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS};
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -111,7 +111,12 @@ pub(crate) struct State<'h> {
     world: World,
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
+    secret: [i64; SECRET_WORDS as usize],
 }
+
+/// The secret of an interpreter that was given no other: the first digits of pi.
+pub const DEFAULT_SECRET: [i64; SECRET_WORDS as usize] =
+    [0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344, -0x5bf6_c7dd_d660_ce30, 0x082e_fa98_ec4e_6c89, 0x4528_21e6_38d0_1377];
 
 /// The memory of a valid program at its start.
 fn initial_memory(program: &Program) -> Vec<u8> {
@@ -140,6 +145,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 host: None,
                 world: World::new(),
                 aborted: None,
+                secret: DEFAULT_SECRET,
             },
         })
     }
@@ -158,6 +164,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// one another at any memory access. With 0, the default, a thread runs until it waits.
     pub fn set_schedule(&mut self, seed: u64) {
         self.state.threads.seed = seed;
+    }
+
+    /// The secret of the process (`PrimOp::Secret`), which is always the same without this.
+    pub fn set_secret(&mut self, words: [i64; SECRET_WORDS as usize]) {
+        self.state.secret = words;
     }
 
     /// The size in bytes beyond which `MemGrow` fails (and the program ends as
@@ -286,6 +297,7 @@ fn run_with_threads(program: &Program, state: &mut State, fid: FuncId, args: Vec
         host: None,
         world: World::new(),
         aborted: None,
+        secret: state.secret,
     };
     let mutex = Mutex::new(std::mem::replace(state, empty));
     let turn = Condvar::new();
@@ -799,6 +811,9 @@ where
                 Value::Unit
             }
             PrimOp::Own => Value::Int(self.own),
+            PrimOp::Secret(k) => {
+                Value::Int(*self.state.secret.get(usize::from(k)).ok_or_else(|| bug("a word beyond the secret"))?)
+            }
             PrimOp::SetOwn => {
                 self.own = a;
                 Value::Unit

@@ -76,6 +76,11 @@ enum How {
     /// How many bytes of `args[0]` from `args[1]` on are those of `args[2]` from `args[3]` on,
     /// up to the first that differs, `args[4]` at most.
     Common,
+    /// This word of the secret of the process.
+    Secret(u8),
+    /// What is left of the string `args[0]` after its words of eight bytes, as `Word` with zeros
+    /// for the bytes that are not there, and the low byte of its length in the highest.
+    Tail,
 }
 
 pub(crate) struct Builtin {
@@ -92,6 +97,10 @@ use A::*;
 
 const fn op(name: &'static str, params: usize, runtime: usize, op: SysOp, args: &'static [A], give: Give) -> Builtin {
     Builtin { name, params, runtime, how: Op(op, args, give) }
+}
+
+const fn secret(name: &'static str, word: u8) -> Builtin {
+    Builtin { name, params: 0, runtime: 0, how: How::Secret(word) }
 }
 
 /// Close-on-exec, for sockets.
@@ -158,6 +167,13 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "text.word", params: 4, runtime: 2, how: Word },
     Builtin { name: "text.common", params: 10, runtime: 5, how: Common },
     op("net.share_once", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    secret("table.secret0", 0),
+    secret("table.secret1", 1),
+    secret("table.secret2", 2),
+    secret("table.secret3", 3),
+    secret("table.secret4", 4),
+    Builtin { name: "table.word", params: 4, runtime: 2, how: Word },
+    Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
@@ -203,6 +219,23 @@ fn operand(a: A, v: &[Expr]) -> Expr {
         Data(i, more) => add(v[i].clone(), int(STR_BYTES + more)),
         At(i, j) => data(&v[i], v[j].clone()),
     }
+}
+
+/// See [`How::Tail`], for the string `s` of `len` bytes.
+///
+/// It loads the word with the last byte, which lies in the block of `s` as the space for the bytes
+/// is a multiple of 8. For the empty string that is the word before the bytes, its capacity.
+/// The bytes that are left are the lowest `len % 8` of that word, so a shift by `64 - 8 (len % 8)` to
+/// the left takes all others out of it, and all eight if none is left, and one to the right puts them
+/// back. The first is made in two steps, as a shift by 64 is one by 0.
+fn tail(s: &Expr, len: &Expr) -> Expr {
+    let shl = |a, b| prim(PrimOp::Shl, vec![a, b]);
+    let last = load(data(s, prim(PrimOp::And, vec![sub(len.clone(), int(1)), int(-8)])));
+    // Counts are taken modulo 64.
+    let bits = shl(len.clone(), int(3));
+    let left = shl(shl(last, sub(int(63), bits.clone())), int(1));
+    let some = prim(PrimOp::ShrU, vec![left, sub(int(0), bits)]);
+    prim(PrimOp::Or, vec![some, shl(len.clone(), int(56))])
 }
 
 impl Lowerer<'_> {
@@ -251,6 +284,8 @@ impl Lowerer<'_> {
                     }));
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
+                How::Secret(k) => return Ok(prim(PrimOp::Secret(k), vec![])),
+                Tail => return Ok(cx.bind(load(v[0].clone()), |_, len| tail(&v[0], &len))),
                 Common => {
                     let f = l.fns.common();
                     return Ok(call(f, vec![data(&v[0], v[1].clone()), data(&v[2], v[3].clone()), int(0), v[4].clone()]));
@@ -288,7 +323,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | WithCapacity | PushWord | Word | Common => return Err(internal(span, b.name, "has no result type")),
+                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail => return Err(internal(span, b.name, "has no result type")),
             })
         })
     }

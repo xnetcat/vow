@@ -170,6 +170,8 @@ const vow = {
   print_bytes: (addr, len) => { out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0))); },
   abort: (code) => { throw new VowAbort(code); },
 };
+// The secret of the hash maps, a new one for each instance as in web/vow.js.
+crypto.getRandomValues(new BigInt64Array(5)).forEach((word, k) => { vow[`secret${k}`] = word; });
 const env = {
   log: (level, addr, len) => { out.push(Buffer.from(`[${level}] ${text(addr, len)}\n`, 'latin1')); },
   show: (addr, len) => { out.push(Buffer.from(`<${text(addr, len)}>\n`, 'latin1')); },
@@ -313,7 +315,13 @@ pub fn run_all(src: &str) -> (String, i64) {
 /// Runs `main` only in the interpreter (for programs too slow to run thrice), with the
 /// leak check.
 pub fn run_interp(src: &str) -> (String, i64) {
-    let i = interp(&lower(src));
+    run_interp_files(&[src])
+}
+
+/// The same for several files, as `run_all_files` takes them.
+pub fn run_interp_files(files: &[&str]) -> (String, i64) {
+    let env = check_files(files).unwrap_or_else(|d| panic!("check failed: {d:#?}"));
+    let i = interp(&vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}")));
     let Exit::Return(code) = i.exit else { panic!("aborted: {:?}", i.exit) };
     (String::from_utf8_lossy(&i.output).into_owned(), code)
 }

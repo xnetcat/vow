@@ -5,7 +5,7 @@
 // by the time `main` returns (the allocator keeps the live block count at offset 16);
 // otherwise this exits with status 3.
 import { readFileSync, writeSync } from "node:fs";
-import { systemCalls } from "../../../web/vow.js";
+import { secrets, systemCalls } from "../../../web/vow.js";
 
 const bytes = readFileSync(process.argv[2]);
 const out = [];
@@ -22,6 +22,7 @@ const { instance } = await WebAssembly.instantiate(bytes, {
       output: (stream, data) => { if (stream === 1) out.push(Buffer.from(data)); else writeSync(2, data); },
       args: process.argv.slice(3),
     }),
+    ...secrets(),
   },
 });
 memory = instance.exports.memory || null;

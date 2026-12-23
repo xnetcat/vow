@@ -23,56 +23,69 @@ fn shr(x: i64, n: u32) -> i64 {
     ((x as u64) >> n) as i64
 }
 
-/// `table.mix` of the library.
-fn mix(x: i64) -> i64 {
-    let a = (x ^ shr(x, 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as i64);
-    (a ^ shr(a, 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9_u64 as i64)
+/// `table.mix` of the library, with the secret `s`.
+fn mix(s: &[i64; 5], x: i64) -> i64 {
+    let a = (x ^ s[0]).wrapping_mul(s[1] | 1);
+    (a ^ shr(a, 32)).wrapping_mul(s[2] | 1)
 }
 
-/// The inverse of an odd number modulo 2^64.
-fn inverse(a: i64) -> i64 {
-    (0..6).fold(a, |x: i64, _| x.wrapping_mul(2i64.wrapping_sub(a.wrapping_mul(x))))
-}
-
-/// The number whose `mix` is `h`.
+/// Keys of three sets, made by the program from the secret it has, and the number `j` of each: small
+/// numbers; keys with the same tag, so that every search looks at all of them; and keys whose
+/// searches start at the last slots of the index and go on at its start. `index_of` gives back `j`,
+/// which is what the output shows, so that it is the same for every secret.
+const KEYS: &str = r#"
+fn better(a: i64, x: i64) -> i64 { x * (2 - (a * x)) }
+// The inverse of an odd number modulo 2^64: each step doubles the bits that are right, of which there are 3 at first.
+fn inverse(a: i64) -> i64 { better(a, better(a, better(a, better(a, better(a, a))))) }
 fn unmix(h: i64) -> i64 {
-    let a = h.wrapping_mul(inverse(0xbf58_476d_1ce4_e5b9_u64 as i64));
-    let a = a ^ shr(a, 29) ^ shr(a, 58);
-    let a = a.wrapping_mul(inverse(0x9e37_79b9_7f4a_7c15_u64 as i64));
-    a ^ shr(a, 32)
+  let f = h * inverse(i64.or(table.secret2(), 1));
+  let a = i64.xor(f, i64.shr_u(f, 32));
+  i64.xor(a * inverse(i64.or(table.secret1(), 1)), table.secret0())
+}
+fn key_of(mode: i64, j: i64) -> i64 {
+  if mode == 0 { j - 20 }
+  else { if mode == 1 { unmix(i64.or(305419896 * 4294967296, j)) } else { unmix(i64.or((-1 - i64.and(j, 3)) * 4294967296, j)) } }
+}
+fn index_of(mode: i64, k: i64) -> i64 { if mode == 0 { k + 20 } else { i64.and(table.mix(k), 4294967295) } }
+fn next(x: i64) -> i64 { (x * 6364136223846793005) + 1442695040888963407 }
+"#;
+
+#[test]
+fn the_hash_of_numbers_is_the_one_described() {
+    let src = r#"
+proc main() -> i64 {
+  io.print_i64(table.mix(0)); io.print_i64(table.mix(1)); io.print_i64(table.mix(-1)); io.print_i64(table.mix(9223372036854775807));
+  0
+}
+"#;
+    let s = vow_backend::DEFAULT_SECRET;
+    let want: String = [0, 1, -1, i64::MAX].iter().map(|x| format!("{}\n", mix(&s, *x))).collect();
+    assert_eq!(run_interp_files(&[VEC, OPTION, TABLE, src]), (want, 0));
 }
 
-/// Key number `j` of one of three sets: small numbers; keys with the same tag, so that every
-/// search looks at all of them; and keys whose searches start at the last slots of the index
-/// and go on at its start.
-fn key(mode: i64, j: i64) -> i64 {
-    match mode {
-        0 => j - 20,
-        1 => unmix((0x1234_5678 << 32) | j),
-        _ => unmix(((-1 - (j & 3)) << 32) | j),
-    }
-}
-
-/// The same in Vow, as the function `key_of`.
-fn key_source() -> String {
-    format!(
-        r#"
-fn unmix(h: i64) -> i64 {{
-  let a = h * {};
-  let a = i64.xor(i64.xor(a, i64.shr_u(a, 29)), i64.shr_u(a, 58));
-  let a = a * {};
-  i64.xor(a, i64.shr_u(a, 32))
+#[test]
+fn the_keys_of_the_tests_have_the_hashes_they_should() {
+    let src = format!(
+        r#"{KEYS}
+proc main() -> i64 {{
+  let n = loop (j: i64 = 0, tag: i64 = 0, last: i64 = 0, back: i64 = 0) -> i64 {{
+    if j < 64 {{
+      let t = i64.shr_u(table.mix(key_of(1, j)), 32) == 305419896;
+      let l = i64.and(i64.shr_u(table.mix(key_of(2, j)), 32), 3) == 3 - i64.and(j, 3);
+      let b = index_of(1, key_of(1, j)) == j && index_of(2, key_of(2, j)) == j && index_of(0, key_of(0, j)) == j;
+      continue(j + 1, if t {{ tag + 1 }} else {{ tag }}, if l {{ last + 1 }} else {{ last }}, if b {{ back + 1 }} else {{ back }})
+    }} else {{ break((tag * 10000 + last) * 100 + back) }}
+  }};
+  io.print_i64(n);
+  let same = loop (j: i64 = 0, n: i64 = 0, x: i64 = 5) -> i64 {{
+    if j < 1000 {{ let x = next(x); continue(j + 1, if unmix(table.mix(x)) == x {{ n + 1 }} else {{ n }}, x) }} else {{ break(n) }}
+  }};
+  io.print_i64(same);
+  0
 }}
-fn key_of(mode: i64, j: i64) -> i64 {{
-  if mode == 0 {{ j - 20 }}
-  else {{ if mode == 1 {{ unmix(i64.or({}, j)) }} else {{ unmix(i64.or((-1 - i64.and(j, 3)) * 4294967296, j)) }} }}
-}}
-fn next(x: i64) -> i64 {{ (x * 6364136223846793005) + 1442695040888963407 }}
-"#,
-        inverse(0xbf58_476d_1ce4_e5b9_u64 as i64),
-        inverse(0x9e37_79b9_7f4a_7c15_u64 as i64),
-        0x1234_5678_i64 << 32
-    )
+"#
+    );
+    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, &src]), ("64006464\n1000\n".into(), 0));
 }
 
 /// A map as `std/map.vow` describes it: in the order of insertion, and a removed key is
@@ -102,21 +115,10 @@ impl<V> Model<V> {
 }
 
 #[test]
-fn the_keys_of_the_tests_have_the_hashes_they_should() {
-    for x in [0, 1, -1, 20, i64::MAX, i64::MIN, 0x0123_4567_89ab_cdef] {
-        assert_eq!(unmix(mix(x)), x);
-    }
-    for j in 0..64 {
-        assert_eq!(shr(mix(key(1, j)), 32), 0x1234_5678);
-        assert_eq!(shr(mix(key(2, j)), 32) & 3, 3 - (j & 3));
-    }
-}
-
-#[test]
 fn numbers_to_numbers_against_a_model() {
     let steps = 6000;
     let src = format!(
-        r#"{}
+        r#"{KEYS}
 fn some_or(o: option.Owned(i64), other: i64) -> i64 {{ match o {{ none => other, some(v) => v }} }}
 type Step : Own {{ step(m: intmap.Map(i64), r: i64) }}
 proc one(m: intmap.Map(i64), op: i64, k: i64, i: i64) -> Step {{
@@ -127,10 +129,10 @@ proc one(m: intmap.Map(i64), op: i64, k: i64, i: i64) -> Step {{
   else {{ if op == 6 {{ match intmap.insert(i64, m, k, i) {{ fresh(m) => Step.step(m, -7), replaced(m, old) => Step.step(m, old) }} }}
   else {{ let r = if intmap.has(i64, m, k) {{ 1 }} else {{ 2 }}; Step.step(intmap.change(i64, m, k, fn(o: option.Owned(i64)) => some_or(o, i) * 5), r) }} }} }} }} }}
 }}
-proc report(ref m: intmap.Map(i64), sum: i64) -> Unit {{
+proc report(mode: i64, ref m: intmap.Map(i64), sum: i64) -> Unit {{
   io.print_i64(sum);
   io.print_i64(intmap.len(i64, m));
-  io.print_i64(intmap.fold(i64, i64, m, 7, fn(acc: i64, k: i64, v: i64) => (((acc * 31) + k) * 31) + v))
+  io.print_i64(intmap.fold(i64, i64, m, 7, fn(acc: i64, k: i64, v: i64) => (((acc * 31) + index_of(mode, k)) * 31) + v))
 }}
 proc run(mode: i64, seed: i64) -> Unit {{
   let m = loop (i: i64 = 0, x: i64 = seed, sum: i64 = 0, m: intmap.Map(i64) = intmap.new(i64)) -> intmap.Map(i64) {{
@@ -140,11 +142,11 @@ proc run(mode: i64, seed: i64) -> Unit {{
       match one(m, i64.and(i64.shr_u(x, 40), 7), k, i) {{
         step(m, r) => {{
           let sum = (sum * 31) + r;
-          let u: Unit = if i64.and(i, 511) == 0 {{ report(m, sum) }} else {{ Unit.unit }};
+          let u: Unit = if i64.and(i, 511) == 0 {{ report(mode, m, sum) }} else {{ Unit.unit }};
           continue(i + 1, x, sum, m)
         }},
       }}
-    }} else {{ report(m, sum); break(m) }}
+    }} else {{ report(mode, m, sum); break(m) }}
   }};
   let all = loop (j: i64 = 0, sum: i64 = 0) -> i64 {{
     if j < 64 {{ continue(j + 1, (sum * 31) + intmap.get(i64, m, key_of(mode, j), -9)) }} else {{ break(sum) }}
@@ -154,10 +156,10 @@ proc run(mode: i64, seed: i64) -> Unit {{
 }}
 proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
 "#,
-        key_source()
     );
     let mut want = String::new();
-    for (mode, seed) in [(0, 1), (1, 2), (2, 3)] {
+    // The keys of each set are given by their numbers, which is all that the output shows of them.
+    for seed in [1, 2, 3] {
         let mut m: Model<i64> = Model::default();
         let (mut x, mut sum): (i64, i64) = (seed, 0);
         let report = |m: &Model<i64>, sum: i64, want: &mut String| {
@@ -168,7 +170,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
         };
         for i in 0..steps {
             x = next(x);
-            let k = key(mode, shr(x, 58));
+            let k = shr(x, 58);
             let r = match shr(x, 40) & 7 {
                 0 | 1 => {
                     m.set(k, i);
@@ -194,7 +196,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
             }
         }
         report(&m, sum, &mut want);
-        let all = (0..64).fold(0i64, |s, j| s.wrapping_mul(31).wrapping_add(m.at(key(mode, j)).map_or(-9, |v| *v)));
+        let all = (0..64).fold(0i64, |s, j| s.wrapping_mul(31).wrapping_add(m.at(j).map_or(-9, |v| *v)));
         want.push_str(&format!("{all}\n"));
     }
     assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, &src]), (want, 0));
@@ -205,7 +207,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
 fn strings_to_strings_against_a_model() {
     let steps = 2500;
     let src = format!(
-        r#"{}
+        r#"{KEYS}
 fn name(j: i64) -> Str {{
   let s = Str.from_i64(j);
   if i64.and(j, 1) == 0 {{ s }} else {{ let t = Str.concat("key with a longer name ", s); let u = Str.drop(s); t }}
@@ -248,7 +250,6 @@ proc main() -> i64 {{
   0
 }}
 "#,
-        key_source()
     );
     let name = |j: i64| if j & 1 == 0 { j.to_string() } else { format!("key with a longer name {j}") };
     let text = |i: i64| (i * i).to_string();

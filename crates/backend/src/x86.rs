@@ -298,6 +298,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
             asm.bytes(&(at as i32).to_le_bytes());
         });
     }
+    x86rt::emit_draw_secret(&mut asm, &uses);
     if let Some(t) = threads {
         x86par::emit_start(&mut asm, t, &around);
     }
@@ -351,7 +352,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     emit_data_bytes(&mut asm, program, data);
     let code = asm.finish()?;
     // The addresses do not depend on whether there is a segment: jumps are relative.
-    Ok(elf_with_bss(&code, x86rt::segment(&uses, threads.is_some())))
+    Ok(elf_with_bss(&code, x86rt::segment(&uses, uses.secret != 0 || threads.is_some())))
 }
 
 /// `mmap(0, rbx, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)` into
@@ -1013,6 +1014,11 @@ impl<'a> FuncGen<'a> {
                 });
                 return Ok(());
             }
+            PrimOp::Secret(k) => {
+                mov_r_rm(self.asm, RAX, x86rt::secret(k));
+                self.asm.store(a, RAX);
+                return Ok(());
+            }
             PrimOp::Own => {
                 x86par::load_block(self.asm, RAX, x86par::OWN);
                 self.asm.store(a, RAX);
@@ -1222,6 +1228,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Wait
             | PrimOp::Wake
             | PrimOp::Own
+            | PrimOp::Secret(_)
             | PrimOp::SetOwn
             | PrimOp::Load16
             | PrimOp::Load32
