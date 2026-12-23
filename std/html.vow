@@ -36,6 +36,7 @@
 import "std/text.vow";
 import "std/vec.vow";
 import "std/option.vow";
+import "std/table.vow";
 
 // ----- The form in memory -----
 //
@@ -508,7 +509,7 @@ fn html.class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
 // What tells `e` from the other children of its parent when they are put in another order, taken away
 // or added: the element that was shown for the same key before is used again, with what the user typed
 // into it. Without keys, children are matched by position. Two children with the same key are allowed
-// but lose that advantage.
+// but lose that advantage: of those, only the first can be matched with the first of the old ones.
 fn html.key(ghost M: Type, e: html.Node(M), key: i64) -> html.Node(M) {
   match e {
     unchecked(body, msgs, tag, head, own, last, flags, old) =>
@@ -516,13 +517,10 @@ fn html.key(ghost M: Type, e: html.Node(M), key: i64) -> html.Node(M) {
   }
 }
 
-fn html.hash_from(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
-  if i < Str.len(s) with hi { html.hash_from(s, i + 1, i64.xor(h, Str.byte(s, i, lo, hi)) * 1099511628211, auto) } else { h }
-}
-
-// The same with a text as the key (its 64-bit FNV-1a hash).
+// The same with a text as the key: its hash in the maps, SipHash with the secret of the process, so that
+// no one who chooses texts and does not know the secret can make two of them the same key.
 fn html.key_text(ghost M: Type, e: html.Node(M), ref key: Str) -> html.Node(M) {
-  html.key(M, e, html.hash_from(key, 0, -3750763034362895579, refl(Bool, true)))
+  html.key(M, e, table.hash_str(key))
 }
 
 // ----- State of form elements -----

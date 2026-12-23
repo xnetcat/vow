@@ -585,3 +585,96 @@ for (const browser of [false, true]) {{
     assert!(res.status == Some(0), "{}{}", res.stdout, res.stderr);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+const MAPPED: &str = r#"
+import "std/intmap.vow";
+import "std/map.vow";
+
+export proc numbers(n: i64) -> i64 {
+  let m = loop (i: i64 = 0, m: intmap.Map(i64) = intmap.new(i64)) -> intmap.Map(i64) {
+    if i < n { continue(i + 1, intmap.set(i64, m, i * 4096, i)) } else { break(m) }
+  };
+  let r = intmap.len(i64, m) * 1000 + intmap.get(i64, m, 4096 * 7, 0 - 1);
+  intmap.free(i64, m, fn(c: i64) => Unit.unit);
+  r
+}
+export proc words(n: i64) -> i64 {
+  let m = loop (i: i64 = 0, m: map.Map(i64) = map.new(i64)) -> map.Map(i64) {
+    if i < n {
+      let w = Str.push("", 97 + i64.rem(i, 7));
+      let m = map.update(i64, m, w, 0, fn(c: i64) => c + 1);
+      Str.drop(w);
+      continue(i + 1, m)
+    } else { break(m) }
+  };
+  let a = "a";
+  let r = map.len(i64, m) * 1000 + map.get(i64, m, a, 0);
+  Str.drop(a);
+  map.free(i64, m, fn(c: i64) => Unit.unit);
+  r
+}
+proc main() -> i64 { 0 }
+"#;
+
+const MARKUP: &str = r#"
+import "std/html.vow";
+
+export proc page(key: i64) -> i64 {
+  let e = html.key(i64, html.text(i64, html.el(i64, "p"), "a < b"), key);
+  let out = html.render(i64, e);
+  html.free(i64, e);
+  let n = Str.len(out);
+  Str.drop(out);
+  n
+}
+proc main() -> i64 { 0 }
+"#;
+
+/// The secret of the hash maps is five `i64` globals `vow.secret0` .. that the loader draws for each
+/// instance: a module imports those that it reads and nothing else, and one without maps none.
+#[test]
+fn a_module_imports_the_words_of_the_secret_that_it_reads() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("secret");
+    let keyed = MARKUP.replace("html.key(i64, html.text(i64, html.el(i64, \"p\"), \"a < b\"), key)", "{ let k = if key < 5 { \"a\" } else { \"b\" }; let e = html.key_text(i64, html.text(i64, html.el(i64, \"p\"), \"a < b\"), k); Str.drop(k); e }");
+    assert_ne!(keyed, MARKUP);
+    let mut built = Vec::new();
+    for (name, text) in [("mapped", MAPPED), ("markup", MARKUP), ("keyed", keyed.as_str())] {
+        let src = dir.join(format!("{name}.vow"));
+        std::fs::write(&src, text).unwrap();
+        built.push(build_wasm(&src, &dir, name));
+    }
+    let [mapped, markup, keyed] = &built[..] else { unreachable!() };
+    node(
+        &dir,
+        "secret",
+        &format!(
+            r#"
+const globals = (path) => {{
+  const all = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path)));
+  const words = all.filter((i) => i.kind !== "function").map((i) => `${{i.module}}.${{i.name}}:${{i.kind}}`);
+  return words.sort();
+}};
+const words = (ks) => ks.map((k) => `vow.secret${{k}}:global`);
+assert.deepEqual(globals({mapped:?}), words([0, 1, 2, 3, 4]));
+assert.deepEqual(globals({markup:?}), []);
+assert.deepEqual(globals({keyed:?}), words([3, 4]));
+
+// Each instance has its own words, and the maps work with any of them.
+const exports = {{ numbers: {{ params: ["i64"], result: "i64" }}, words: {{ params: ["i64"], result: "i64" }}, page: {{ params: ["i64"], result: "i64" }} }};
+const load = async (path, names) => (await loadVow(readFileSync(path), {{ exports: Object.fromEntries(names.map((n) => [n, exports[n]])) }})).exports;
+for (let k = 0; k < 3; k++) {{
+  const app = await load({mapped:?}, ["numbers", "words"]);
+  assert.equal(app.numbers(5000), 5000 * 1000 + 7);
+  assert.equal(app.words(100), 7 * 1000 + 15);
+}}
+assert.equal((await load({markup:?}, ["page"])).page(3), "<p>a &lt; b</p>".length);
+assert.equal((await load({keyed:?}, ["page"])).page(3), "<p>a &lt; b</p>".length);
+"#
+        ),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

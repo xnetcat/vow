@@ -7,10 +7,16 @@
 // four of its slots would be in use. A map holds at most 3221225472 keys: one more ends the
 // program, as when there is no memory left.
 //
-// The hash function is fixed: it is the same in every program and every run. Different keys
-// have different hashes, but keys that are chosen to start their search at the same slot make
-// an operation take a time proportional to the number of keys. Do not use a map for keys that
-// an attacker chooses when time matters: sort instead.
+// The hash of a key mixes it with three numbers that the process draws at random when it starts
+// (`table.mix`). Different keys have different hashes, and someone who chooses the keys and sees
+// only how long the program takes does not know which of them start their search at the same
+// slot. Keys with a structure (numbers in a row, multiples of a power of two, pointers) spread
+// as random ones do; that is tested, not proved. The mix is fast and not cryptographic: someone
+// who can time a great many operations of one process finely may learn enough of the secret to
+// choose keys that share a slot. For keys of strangers where that matters, use `std/map.vow`
+// with the decimal digits of the numbers. `intmap.fold` and `intmap.each` go in the order of
+// insertion, which does not depend on the hash. Printing the index of a map, or a hash, gives
+// the secret away.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends,
 // and a key that is found is the one that was looked for (`same` in `table.Place`). What is

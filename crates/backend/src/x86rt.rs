@@ -56,6 +56,41 @@ const POLL: i32 = STATE + 80;
 /// Where the kernel describes a terminal (`struct termios`, 36 bytes).
 const TERMINAL: i32 = STATE + 128;
 
+/// The secret, away from what is written while the program runs (`x86par.rs` uses the state
+/// page up to offset 1024).
+const SECRET: i32 = STATE + 1024;
+
+/// Where word `k` of the secret is.
+pub(crate) fn secret(k: u8) -> Rm {
+    Rm::Abs(SECRET + 8 * i32::from(k))
+}
+
+/// Before `main` and any other thread: draws the secret, if the program uses it. It is not
+/// written again.
+pub(crate) fn emit_draw_secret(asm: &mut Asm, uses: &Uses) {
+    if uses.secret == 0 {
+        return;
+    }
+    let bytes = 8 * i32::from(vow_ir::SECRET_WORDS);
+    let (again, drawn) = (asm.label(), asm.label());
+    // getrandom(SECRET, bytes, 0): all of so few bytes, or an error.
+    asm.bind(again);
+    mov_r_imm(asm, RDI, i64::from(SECRET), false);
+    mov_r_imm(asm, RSI, bytes.into(), false);
+    mov_r_imm(asm, RDX, 0, false);
+    mov_r_imm(asm, RAX, SysOp::Getrandom.row().number, false);
+    asm.bytes(&SYSCALL);
+    alu_imm(asm, 7, Rm::R(RAX), bytes);
+    asm.jcc(CC_E, drawn);
+    alu_imm(asm, 7, Rm::R(RAX), -EINTR);
+    asm.jcc(CC_E, again);
+    // Going on with numbers that others know would be a silent loss of what they are for.
+    crate::x86opt::emit_complain(asm, b"the system gives no random numbers\n");
+    mov_r_imm(asm, RDI, 134, false);
+    emit_exit(asm);
+    asm.bind(drawn);
+}
+
 /// The registers that hold an operation's operands (`rcx` becomes `r10`).
 pub(crate) const SYS_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 

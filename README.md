@@ -122,7 +122,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
-| trusted `builtin`s in `std/` | 115 functions, 11 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 122 functions, 11 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the two backends and the optimiser (tested against a reference interpreter), and whoever

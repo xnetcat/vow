@@ -27,6 +27,9 @@
 //! An operand that is an address is one in the module's memory; the host reads and writes
 //! only the ranges `SYS_TABLE` in `vow-ir` names, checking them.
 //!
+//! `vow.secret0` to `vow.secret4` are immutable globals of type `i64`, the words of `PrimOp::Secret`: random
+//! numbers that the host draws for each instance. Only those the program uses are imported.
+//!
 //! `vow.print_bytes` receives `i32` values that the host must read as unsigned (in
 //! JavaScript, `addr >>> 0`). `vow.abort` must not return (a JavaScript host throws); if
 //! it does, the module executes `unreachable`.
@@ -35,7 +38,7 @@
 //!
 //! A program that uses any memory operation or has data gets one memory, of `INITIAL_MEMORY` bytes
 //! (one page, or as many as its data needs) initially and at most `MAX_WASM_MEMORY` (65,535 pages), and a mutable `i64`
-//! global (global 0) holding the program-visible size in bytes, which `MemSize` reads.
+//! global (the first after the imported ones) holding the program-visible size in bytes, which `MemSize` reads.
 //! `MemGrow(n)` (the helper) grows the global by exactly `n` and the Wasm memory by the
 //! whole pages that needs; Wasm pages start zeroed and bytes past the logical size are
 //! never written, so new bytes are zero. Growth past `MAX_WASM_MEMORY`, or that the engine
@@ -72,7 +75,7 @@ use crate::limits::MAX_WASM_MEMORY;
 use crate::resources::Resources;
 use crate::BackendError;
 use std::collections::HashMap;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, MAX_SYS_ARGS};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// The size of a Wasm page.
 const PAGE: i64 = 65536;
@@ -143,6 +146,7 @@ pub(crate) mod op {
     pub const I64_XOR: u8 = 0x85;
     pub const I64_SHL: u8 = 0x86;
     pub const I64_SHR_S: u8 = 0x87;
+    pub const I64_ROTL: u8 = 0x89;
     pub const I64_SHR_U: u8 = 0x88;
     pub const I32_WRAP_I64: u8 = 0xA7;
     pub const I64_EXTEND_I32_U: u8 = 0xAD;
@@ -309,6 +313,17 @@ pub(crate) struct Indices {
     pub(crate) grow: u32,
     /// The first function of `Shared::extra`.
     pub(crate) extra: u32,
+    /// The words of the secret that the program uses, one bit each. They are the first globals.
+    pub(crate) secrets: u8,
+    /// The global with the memory's size.
+    pub(crate) size: u32,
+}
+
+impl Indices {
+    /// The global of word `k` of the secret.
+    pub(crate) fn secret(&self, k: u8) -> u32 {
+        (self.secrets & ((1 << k) - 1)).count_ones()
+    }
 }
 
 pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
@@ -328,7 +343,7 @@ pub(crate) struct Shared {
     /// Functions with no counterpart in the program: their types and bodies.
     pub(crate) extra: Vec<(u32, Vec<u8>)>,
     /// The value types of the module's own mutable globals, which start as 0. They follow
-    /// the memory's size (global 0 where there is a memory).
+    /// the imported words of the secret and then the memory's size, where there is a memory.
     globals: Vec<u8>,
     first_global: u32,
 }
@@ -355,7 +370,8 @@ pub(crate) fn assemble(
 ) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
-    let mut shared = Shared { first_global: u32::from(uses.memory), ..Shared::default() };
+    let size = uses.secret.count_ones();
+    let mut shared = Shared { first_global: size + u32::from(uses.memory), ..Shared::default() };
     let types = &mut shared.types;
 
     // Imports: (module, name, type), builtins first.
@@ -386,7 +402,7 @@ pub(crate) fn assemble(
     let grow = first + order.len() as u32;
     let fill = grow + u32::from(uses.grow);
     let extra = fill + u32::from(uses.fill);
-    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra };
+    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size };
 
     let slots = |tys: &[Ty]| tys.iter().flat_map(|t| values(layout, *t)).collect::<Vec<u8>>();
     let mut func_types: Vec<u32> = order
@@ -446,14 +462,19 @@ pub(crate) fn assemble(
     }
     section(&mut module, 1, &sec);
 
-    if !imports.is_empty() {
+    if !imports.is_empty() || uses.secret != 0 {
         let mut sec = Vec::new();
-        uleb(&mut sec, imports.len() as u64);
+        uleb(&mut sec, imports.len() as u64 + u64::from(size));
         for (module_name, field, t) in &imports {
             name(&mut sec, module_name);
             name(&mut sec, field);
             sec.push(0x00);
             uleb(&mut sec, u64::from(*t));
+        }
+        for k in (0..SECRET_WORDS).filter(|k| uses.secret >> k & 1 != 0) {
+            name(&mut sec, "vow");
+            name(&mut sec, &format!("secret{k}"));
+            sec.extend_from_slice(&[0x03, op::I64, 0x00]); // a global that never changes
         }
         section(&mut module, 2, &sec);
     }
@@ -492,7 +513,7 @@ pub(crate) fn assemble(
             sec.push(op::END);
         };
         if uses.memory {
-            // Global 0: the logical size, a mutable i64.
+            // The logical size, a mutable i64.
             global(op::I64, program.initial_memory());
         }
         globals.iter().for_each(|ty| global(*ty, 0));
@@ -655,7 +676,7 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
         uleb(c, u64::from(idx.abort));
         c.extend_from_slice(&[op::UNREACHABLE, op::END]);
     };
-    c.extend_from_slice(&[op::GLOBAL_GET, 0]);
+    c.extend_from_slice(&[op::GLOBAL_GET, idx.size as u8]);
     set(&mut c, 1);
     // if n == 0 { return old }
     get(&mut c, 0);
@@ -692,7 +713,7 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
     c.push(op::END);
     // size = new; old
     get(&mut c, 2);
-    c.extend_from_slice(&[op::GLOBAL_SET, 0]);
+    c.extend_from_slice(&[op::GLOBAL_SET, idx.size as u8]);
     get(&mut c, 1);
     c.push(op::END);
     c
@@ -1062,7 +1083,8 @@ impl<'a> FuncGen<'a> {
                 self.address(n);
                 self.call(self.idx.print_bytes);
             }
-            PrimOp::MemSize => self.code.extend_from_slice(&[op::GLOBAL_GET, 0]),
+            PrimOp::MemSize => self.code.extend_from_slice(&[op::GLOBAL_GET, self.idx.size as u8]),
+            PrimOp::Secret(k) => self.code.extend_from_slice(&[op::GLOBAL_GET, self.idx.secret(k) as u8]),
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),

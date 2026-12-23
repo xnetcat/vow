@@ -103,6 +103,7 @@ pub(crate) fn bin(op: BinOp, a: Range, b: Range) -> Range {
             Some(k) => Range { lo: a.lo >> k, hi: a.hi >> k },
             None => Range { lo: a.lo.min(0), hi: a.hi.max(-1) },
         },
+        BinOp::Rotl => ALL,
     }
 }
 

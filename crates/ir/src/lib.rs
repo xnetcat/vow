@@ -107,6 +107,17 @@
 //! WebAssembly has no threads here: `Par` makes its calls in order, and a program with `Spawn`
 //! or one of the six operations above is [unsupported](Expr::Spawn).
 //!
+//! # The secret
+//!
+//! `Secret(k)` with `k < SECRET_WORDS` is a number that is drawn at random before the program starts
+//! and is the same whenever and in whichever thread it is evaluated, until the program ends.
+//! So a backend may compute it anywhere, once or often or not at all, but knows nothing about its
+//! value: folding it to a number would put the secret into the file. Each word is drawn on
+//! its own, from the system's source for keys (`getrandom`, or the host in WebAssembly, below); without one the program
+//! does not start. The reference interpreter takes fixed numbers unless it is given others.
+//! They are there for hash functions (`std/table.vow`), and what a program does must not depend on them but in time:
+//! that is up to the producer.
+//!
 //! # Host interface
 //!
 //! `imports` are functions provided by the host, called with `CallImport`. Their
@@ -124,7 +135,8 @@
 //! functions are imported from module `vow` only when the program uses them:
 //! `print_i64 (i64)`, `print_bytes (i32 addr, i32 len)`, whose arguments the host reads as
 //! unsigned, `abort (i64)`, and `sys (number, a0, .., a5) -> result`, all `i64`, for every
-//! `Sys` operation; addresses are offsets into the exported memory.
+//! `Sys` operation; addresses are offsets into the exported memory. A `Secret(k)` is the immutable global
+//! `vow.secret0`, .., of type `i64`: the host gives each a random value of 64 bits for each instance.
 //! - `vow_backend::validate` enforces these invariants and the size limits in
 //!   `vow_backend::limits`. A program it accepts compiles on both targets.
 
@@ -326,7 +338,12 @@ pub enum PrimOp {
     FLoad32,
     /// `(addr: I64, value: F64) -> Unit`, rounds to binary32
     FStore32,
+    /// `() -> I64`: this word of the process's secret, below [`SECRET_WORDS`]
+    Secret(u8),
 }
+
+/// How many words the secret of a process has.
+pub const SECRET_WORDS: u8 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {

@@ -459,6 +459,8 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         imports.push("vow.sys:function".to_string());
     }
     imports.extend(p.imports.iter().map(|i| format!("{}.{}:function", i.module, i.name)));
+    // The words of the secret that are used, and only those, as globals after the functions.
+    imports.extend((0..SECRET_WORDS).filter(|k| used.contains(&PrimOp::Secret(*k))).map(|k| format!("vow.secret{k}:global")));
     let mut exports = vec!["main:function".to_string()];
     exports.extend(p.exports.iter().map(|e| format!("{}:function", e.name)));
     if memory {
@@ -483,6 +485,11 @@ pub fn scratch_path(stem: &str, ext: &str) -> PathBuf {
 /// (mirroring `test_host`), makes the calls (BigInt arguments), stops at an abort, and
 /// prints one line: `OK <imports> <exports> <output as hex or -> <R:value | A:code>...`,
 /// or `ERR <message> after <output as hex or ->`.
+fn node_runner() -> String {
+    let words: Vec<String> = vow_backend::DEFAULT_SECRET.iter().map(|w| format!("{w}n")).collect();
+    format!("const SECRET = [{}];\n{NODE_RUNNER}", words.join(", "))
+}
+
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
 const { Buffer } = require('buffer');
@@ -548,6 +555,8 @@ for (const job of jobs) {
         return s;
       },
     };
+    // The words of the secret, fixed so that a program gives what the interpreter gives (`SECRET`).
+    SECRET.forEach((word, k) => { vow[`secret${k}`] = word; });
     const instance = new WebAssembly.Instance(mod, { vow, env });
     memory = instance.exports.memory || null;
     const events = [];
@@ -580,7 +589,7 @@ pub fn unhex(s: &str) -> Vec<u8> {
 /// arguments to give `node`.
 pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
     let runner = scratch_path("runner", "cjs");
-    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    std::fs::write(&runner, node_runner()).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
     let spec = scratch_path("jobs", "json");
@@ -623,7 +632,7 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
 /// `run_wasm_sessions` under another engine.
 pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
     let runner = scratch_path("runner", "cjs");
-    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    std::fs::write(&runner, node_runner()).expect("write node runner");
     let mut spec = String::from("[");
     let mut paths = Vec::new();
     for (i, (module, calls)) in jobs.iter().enumerate() {
@@ -818,7 +827,7 @@ fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, 
 /// was still running.
 pub fn run_wasm_timeout(module: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
     let runner = scratch_path("runner", "cjs");
-    std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
+    std::fs::write(&runner, node_runner()).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
     let spec = scratch_path("jobs", "json");

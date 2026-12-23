@@ -474,6 +474,7 @@ fn opcode(o: BinOp) -> u8 {
         BinOp::Shl => op::I64_SHL,
         BinOp::ShrU => op::I64_SHR_U,
         BinOp::ShrS => op::I64_SHR_S,
+        BinOp::Rotl => op::I64_ROTL,
     }
 }
 
@@ -853,7 +854,8 @@ impl Select<'_> {
                 self.put(Code::Call(self.kernels.function(kernel)), Order::Effect, args, rets.clone());
                 self.addresses.call();
             }
-            Inst::MemSize { dst } => self.put(Code::GlobalGet(0), Order::Read, vec![], vec![*dst]),
+            Inst::MemSize { dst } => self.put(Code::GlobalGet(self.idx.size), Order::Read, vec![], vec![*dst]),
+            Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
             Inst::Own { .. } => unreachable!("`validate_for` rejects threads for this target"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
