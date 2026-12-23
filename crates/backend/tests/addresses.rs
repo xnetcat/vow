@@ -225,7 +225,7 @@ fn check(seeds: std::ops::Range<u64>) -> usize {
                 (Ok(exit), Ok(o)) => assert_eq!((&o.output, o.exit), (&output, *exit), "address seed {}, optimize: {}", seed, mode),
                 (Err(e), Err(m)) if e.kind == ErrorKind::Runtime && e.message.contains("outside the memory") => {
                     let (what, printed) = m.rsplit_once(" after ").expect("the runner gives the output");
-                    assert!(what.contains("out of bounds") || what.contains("unreachable"), "address seed {}: {}", seed, m);
+                    assert!(outside_the_memory(what), "address seed {}: {}", seed, m);
                     assert_eq!(unhex(printed), output, "address seed {}, optimize: {}: output before {}", seed, mode, e.message);
                 }
                 _ => panic!("address seed {}, optimize: {}: interpreter {:?}, Wasm {:?}", seed, mode, want, run),
@@ -283,7 +283,7 @@ fn addresses_below_the_largest_memory_are_outside() {
     for below in [MASK + 1, 0x1_0000, 0x1_0008, 0x1_8000, 0x2_0000, 0x3_0000, 1 << 31, 1 << 32, (1 << 32) + (1 << 20)] {
         for r in run(-below) {
             let e = r.expect_err("an address below 0");
-            assert!(e.contains("out of bounds") || e.contains("unreachable"), "{below} below: {e}");
+            assert!(outside_the_memory(&e), "{below} below: {e}");
         }
     }
 }

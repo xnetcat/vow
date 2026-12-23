@@ -553,7 +553,7 @@ fn out_of_range_addresses_fail_instead_of_wrapping() {
             assert_eq!(err.kind, ErrorKind::Runtime, "{}", name);
             assert!(err.message.contains("outside the memory"), "{}: {}", name, err.message);
             let wasm = run_wasm_batch(&[emit_wasm(&p).unwrap()]).remove(0);
-            assert!(wasm.as_ref().is_err_and(|e| e.contains("out of bounds")), "{}: {:?}", name, wasm);
+            assert!(wasm.as_ref().is_err_and(|e| outside_the_memory(e)), "{}: {:?}", name, wasm);
             let elf = run_elf(&emit_elf_x86_64(&p).unwrap());
             assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{}: {:?}", name, elf);
         }

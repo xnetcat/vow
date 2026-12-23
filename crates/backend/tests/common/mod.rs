@@ -677,6 +677,13 @@ pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<
     results
 }
 
+/// Whether this is what an engine says of an access outside the memory, or of the
+/// `unreachable` behind a test that found one; engines differ in how they put it.
+pub fn outside_the_memory(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.contains("out of bounds") || e.contains("unreachable")
+}
+
 /// Runs each module's `main` under Node.
 pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
     let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();

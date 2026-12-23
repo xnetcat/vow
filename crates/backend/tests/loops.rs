@@ -476,6 +476,57 @@ fn what_the_next_turn_needs_is_kept_while_the_rest_is_computed() {
     check_all(&programs);
 }
 
+/// An export whose loops need different parameters and variables. A Wasm engine calls it anew
+/// each time a loop is left, with the parameters as they were, so none of them may give its
+/// place to a variable of the loop behind the one that needs it.
+#[test]
+fn parameters_are_there_again_when_a_loop_goes_on() {
+    let mut pb = ProgramBuilder::new();
+    // The first `needs` of the others are added in each turn, and the rest are not used.
+    let loops = [1usize, 2, 5].map(|needs| {
+        let f = pb.declare("turn", &vec![Ty::I64; needs + 2], Ty::I64);
+        pb.define(f, |_, p| {
+            let (n, sum) = (p[0].clone(), p[1].clone());
+            let mut args = vec![sub(n.clone(), int(1))];
+            args.push(p[2..].iter().fold(mul(sum.clone(), int(3)), |s, x| add(prim(PrimOp::Xor, vec![s, n.clone()]), x.clone())));
+            args.extend(p[2..].iter().cloned());
+            if_(lt(int(0), n), call(f, args), sum, Ty::I64)
+        });
+        f
+    });
+    let more = pb.declare("more", &[Ty::I64; 6], Ty::I64);
+    pb.define(more, |_, p| {
+        let p: Vec<Expr> = p.to_vec();
+        let next = vec![sub(p[0].clone(), int(1)), add(p[2].clone(), p[0].clone()), mul(p[3].clone(), int(5)), add(p[4].clone(), p[5].clone()), p[1].clone(), sub(p[2].clone(), p[4].clone())];
+        let sum = p[1..].iter().cloned().reduce(add).expect("a variable");
+        if_(lt(int(0), p[0].clone()), call(more, next), sum, Ty::I64)
+    });
+    let e = pb.func("e", &[Ty::I64; 9], Ty::I64, |fb, p| {
+        let n = p[0].clone();
+        let first = call(loops[2], [&[n.clone(), int(1)], &p[1..6]].concat());
+        fb.let_(Ty::I64, first, |fb, a| {
+            let second = call(more, vec![n.clone(), a.clone(), int(2), int(3), int(4), int(5)]);
+            fb.let_(Ty::I64, second, |fb, b| {
+                let third = call(loops[1], vec![n.clone(), b, p[6].clone(), p[7].clone()]);
+                fb.let_(Ty::I64, third, |_, c| add(a, call(loops[0], vec![n, c, p[8].clone()])))
+            })
+        })
+    });
+    pb.export("e", e);
+    let main = pb.func("main", &[], Ty::I64, |_, _| int(0));
+    let p = pb.finish(main);
+    let args = |n: i64| std::iter::once(n).chain((1..9).map(|k| k * 1_000_003 - 9)).collect::<Vec<i64>>();
+    let calls: Vec<Call> = [0, 3, 40, 60_000].map(|n| ("e", args(n))).to_vec();
+    let want = interp_session(&p, &calls, None).expect("runs");
+    for mode in NATIVE_MODES {
+        let wasm = emit_wasm_in(&p, mode).expect("emit");
+        for engine in engines() {
+            let run = run_wasm_sessions_in(engine, &[(wasm.clone(), calls.clone())]).remove(0);
+            assert!(run.expect("runs").1 == want, "(optimize, checks) {mode:?} under {engine}");
+        }
+    }
+}
+
 #[test]
 fn random_loops_0() {
     batch(0);
