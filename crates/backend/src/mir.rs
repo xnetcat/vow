@@ -55,6 +55,7 @@ impl Op {
         match class {
             Class::Int => Op::I(0),
             Class::Float => Op::F(0),
+            Class::Pair => unreachable!("no slot of a value is a pair"),
         }
     }
 }
@@ -428,7 +429,7 @@ pub(crate) enum Inst {
     FBinMem { op: FBinOp, dst: V, a: Op, addr: Addr },
     /// The word of the thread. Not pure: `Routine::SetOwn` changes it.
     Own { dst: V },
-    /// Reads or writes a number with fewer than 64 bits.
+    /// Reads or writes a number with fewer than 64 bits, or a pair.
     LoadAs { elem: Elem, dst: V, addr: Addr },
     StoreAs { elem: Elem, addr: Addr, val: Op },
     /// A loop in vector instructions (`vector.rs`). The operands and results are those that
@@ -436,6 +437,56 @@ pub(crate) enum Inst {
     Vector { kernel: Rc<Kernel>, args: Vec<Op>, rets: Vec<V> },
     /// A word of the process's secret: a constant whose value nobody knows here. Pure.
     Secret { dst: V, word: u8 },
+    /// Works on two numbers at once ([`Class::Pair`]), or makes pairs or takes them apart. Pure.
+    /// An operation without a second operand has `I(0)` there. `slp.rs` makes them.
+    Wide { op: WideOp, dst: V, a: Op, b: Op },
+}
+
+/// What an [`Inst::Wide`] does. The two numbers of a pair are called lanes, and lane 0 is the
+/// one at the lower address. A pair does not know whether its lanes are integers or floats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WideOp {
+    /// The same operation in both lanes, with the results of [`Inst::FBin`].
+    Float(FBinOp),
+    /// `Sqrt`, `Abs` or `Neg`
+    Unary(FUnOp),
+    /// `Add`, `Sub`, `And`, `Or` or `Xor`
+    Int(BinOp),
+    /// `Shl` or `ShrU` of both lanes by a constant.
+    Shift(BinOp, u8),
+    Const(u64, u64),
+    /// `a`, a number of this class, in both lanes.
+    Splat(Class),
+    /// `a` in lane 0 and `b` in lane 1, both numbers of this class.
+    Join(Class),
+    /// Lane 0 or 1 of `a`, as a number of this class.
+    Lane(Class, u8),
+    /// Lane `x` of `a` in lane 0, and lane `y` of `b` in lane 1.
+    Shuffle(u8, u8),
+}
+
+impl WideOp {
+    /// Whether the operands can be exchanged.
+    pub(crate) fn commutes(self) -> bool {
+        match self {
+            WideOp::Float(op) => op.commutes(),
+            WideOp::Int(op) => op.commutes(),
+            _ => false,
+        }
+    }
+
+    /// The classes of the operands (`None`: there is none) and of the result.
+    fn classes(self) -> (Option<Class>, Option<Class>, Class) {
+        use Class::Pair;
+        match self {
+            WideOp::Float(_) | WideOp::Int(_) | WideOp::Shuffle(..) => (Some(Pair), Some(Pair), Pair),
+            WideOp::Unary(_) | WideOp::Shift(..) => (Some(Pair), None, Pair),
+            WideOp::Const(..) => (None, None, Pair),
+            WideOp::Splat(c) => (Some(c), None, Pair),
+            WideOp::Join(c) => (Some(c), Some(c), Pair),
+            WideOp::Lane(c, _) => (Some(Pair), None, c),
+        }
+    }
 }
 
 /// What a load or store moves.
@@ -450,6 +501,8 @@ pub(crate) enum Elem {
     F32,
     /// The 64 bits of a value of either class.
     Word,
+    /// Two of them.
+    Pair,
 }
 
 impl Elem {
@@ -459,6 +512,16 @@ impl Elem {
             Elem::I16 => 2,
             Elem::I32 | Elem::F32 => 4,
             Elem::Word => 8,
+            Elem::Pair => 16,
+        }
+    }
+
+    /// What is loaded or stored by [`Inst::LoadAs`] and [`Inst::StoreAs`].
+    fn class(self) -> Class {
+        match self {
+            Elem::F32 => Class::Float,
+            Elem::Pair => Class::Pair,
+            _ => Class::Int,
         }
     }
 
@@ -473,7 +536,7 @@ impl Elem {
             Elem::U8 => (0, 255),
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
-            Elem::F32 | Elem::Word => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Word | Elem::Pair => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -568,6 +631,13 @@ impl Inst {
             Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => {
                 args.iter().for_each(|a| f(*a, Until::Start, true))
             }
+            Inst::Wide { op, a, b, .. } => {
+                // An operand of 16 bytes in memory would have to be aligned.
+                let memory = matches!(op, WideOp::Splat(_) | WideOp::Join(_) | WideOp::Lane(..));
+                let twice = matches!(op, WideOp::Float(FBinOp::Min | FBinOp::Max));
+                f(*a, if twice { Until::End } else { Until::Start }, memory);
+                f(*b, if !twice && (op.commutes() || a == b) { Until::Start } else { Until::End }, memory);
+            }
         }
     }
 
@@ -586,7 +656,7 @@ impl Inst {
             *a = a.normal();
         }
         match self {
-            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::Wide { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -656,6 +726,7 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::Wide { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -687,6 +758,7 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::Wide { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
@@ -709,6 +781,7 @@ impl Inst {
             | Inst::Conv { .. }
             | Inst::FConst { .. }
             | Inst::Secret { .. }
+            | Inst::Wide { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -1987,10 +2060,14 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Conv { op, a, .. } => is(a, op.classes().0) && dst(op.classes().1),
         Inst::FConst { .. } => dst(Float),
         Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),
-        Inst::LoadAs { elem, addr: a, .. } => addr(a) && dst(if *elem == Elem::F32 { Float } else { Int }),
-        Inst::StoreAs { elem, addr: a, val } => addr(a) && is(val, if *elem == Elem::F32 { Float } else { Int }),
+        Inst::LoadAs { elem, addr: a, .. } => addr(a) && dst(elem.class()),
+        Inst::StoreAs { elem, addr: a, val } => addr(a) && is(val, elem.class()),
         Inst::Vector { kernel, args, rets } => {
             args.len() == kernel.args() && rets.len() == kernel.rets() && args.iter().all(|a| is(a, Int)) && rets.iter().all(|r| f.class(*r) == Int)
+        }
+        Inst::Wide { op, a, b, .. } => {
+            let (x, y, z) = op.classes();
+            is(a, x.unwrap_or(Int)) && is(b, y.unwrap_or(Int)) && dst(z)
         }
     }
 }

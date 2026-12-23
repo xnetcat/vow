@@ -14,7 +14,7 @@
 //! An operand of which only the low 32 bits are needed is computed with 32-bit
 //! instructions where that gives the same bits.
 
-use super::{Arg, Code, Node, Order};
+use super::{Arg, Code, Imm, Node, Order};
 use crate::wasm::op;
 
 /// An instruction, with values in place of locals.
@@ -35,6 +35,8 @@ pub(super) enum Ins {
     /// An instruction with this first byte and this number.
     Prefixed(u8, u32),
     Mem(u8, u32),
+    /// A vector instruction.
+    Simd(u32, Imm),
     Call(u32),
     GlobalGet(u32),
     GlobalSet(u32),
@@ -201,6 +203,12 @@ impl Stack<'_> {
                 if o == op::F32_STORE {
                     self.out.push(Ins::Num(op::F32_DEMOTE_F64));
                 }
+            }
+            Code::Simd(n, imm) => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::Simd(n, imm));
             }
             Code::Call(f) => {
                 if low {

@@ -68,6 +68,15 @@ pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
 
 /// Runs all programs in all ways. Returns how many have vector loops.
 pub fn compare(programs: &[(String, Program)]) -> usize {
+    compare_in(programs, false)
+}
+
+/// The same, and also runs what has no vector instructions, or would have none without `vectors`.
+pub fn compare_all(programs: &[(String, Program)]) -> usize {
+    compare_in(programs, true)
+}
+
+fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
     type Job = (usize, &'static str, Vec<u8>);
     let wants: Vec<Outcome> = parallel(programs, |(name, p)| {
         vow_backend::validate(p).unwrap_or_else(|e| panic!("{}: invalid: {}", name, e));
@@ -75,18 +84,22 @@ pub fn compare(programs: &[(String, Program)]) -> usize {
         Outcome { output: run.output, exit: run.exits[0] }
     });
     let numbered: Vec<usize> = (0..programs.len()).collect();
+    let vectors = AtomicU64::new(0);
     let jobs: Vec<Vec<Job>> = parallel(&numbered, |k| {
         let p = &programs[*k].1;
         let auto = native(p, Vectors::Auto);
-        if auto == native(p, Vectors::Off) {
-            return Vec::new();
+        let off = native(p, Vectors::Off);
+        let same = auto == off;
+        let mut jobs = if all { vec![(*k, "without vectors", off)] } else { Vec::new() };
+        if same {
+            return jobs;
         }
-        let mut jobs = vec![(*k, "SSE2 only", native(p, Vectors::Base))];
+        vectors.fetch_add(1, Ordering::Relaxed);
+        jobs.push((*k, "SSE2 only", native(p, Vectors::Base)));
         jobs.extend(without_avx2(&auto).map(|elf| (*k, "AVX2 absent", elf)));
         jobs.push((*k, "AVX2", auto));
         jobs
     });
-    let vectors = jobs.iter().filter(|j| !j.is_empty()).count();
     let jobs: Vec<Job> = jobs.into_iter().flatten().collect();
     parallel(&jobs, |(k, how, elf)| {
         let (name, want) = (&programs[*k].0, &wants[*k]);
@@ -94,19 +107,22 @@ pub fn compare(programs: &[(String, Program)]) -> usize {
         assert!(output == want.output, "{} ({}): {}", name, how, first_difference(&output, &want.output));
         assert_eq!(status, want.exit.status(), "{} ({}): exit status", name, how);
     });
-    wasm(programs, &wants);
-    vectors
+    wasm(programs, &wants, Vectors::Auto, all);
+    if all {
+        wasm(programs, &wants, Vectors::Off, true);
+    }
+    vectors.into_inner() as usize
 }
 
-/// Runs the modules that have vector loops.
-pub fn wasm(programs: &[(String, Program)], wants: &[Outcome]) {
+/// Runs the modules with `vectors`: all of them, or those for which that makes a difference.
+pub fn wasm(programs: &[(String, Program)], wants: &[Outcome], vectors: Vectors, all: bool) {
     let modules = parallel(programs, |(name, p)| {
         let emit = |vectors| {
             let options = Options { vectors, ..Options::default() };
             vow_backend::emit_wasm(p, &options).unwrap_or_else(|e| panic!("{}: emit Wasm: {}", name, e))
         };
-        let auto = emit(Vectors::Auto);
-        (auto != emit(Vectors::Off)).then_some(auto)
+        let module = emit(vectors);
+        (all || module != emit(Vectors::Off)).then_some(module)
     });
     let some: Vec<usize> = (0..programs.len()).filter(|k| modules[*k].is_some()).collect();
     let jobs: Vec<(Vec<u8>, Vec<Call>)> = some.iter().filter_map(|k| Some((modules[*k].clone()?, vec![("main", vec![])]))).collect();

@@ -24,10 +24,11 @@
 //!    A constant is recomputed instead of being kept in a slot.
 //!
 //! Integers and floats have registers of their own ([`Class`](crate::mir::Class)); the
-//! numbers from [`XMM0`] on are those of floats. Everything above holds for both, and spill
-//! slots are shared.
+//! numbers from [`XMM0`] on are those of floats and of pairs. Everything above holds for all, and
+//! integers and floats share spill slots. Pairs have others, so that two places on the stack are the
+//! same or do not touch.
 
-use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, WideOp, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -90,6 +91,7 @@ pub(crate) fn places(kinds: impl IntoIterator<Item = Kind>) -> Vec<Place> {
         let reg = match k {
             Kind::Int => ints.next(),
             Kind::Float => floats.next(),
+            Kind::Pair => unreachable!("no slot of a value is a pair"),
         };
         reg.map_or_else(
             || {
@@ -127,7 +129,7 @@ pub(crate) enum Loc {
     /// Never read.
     None,
     R(u8),
-    /// A spill slot.
+    /// A spill slot; for a pair this one and the next.
     S(u32),
     /// A constant, recomputed at each use.
     K(i64),
@@ -135,6 +137,8 @@ pub(crate) enum Loc {
     F(u64),
     /// This word of the secret: a constant that is in memory.
     Secret(u8),
+    /// The same for a pair of constants.
+    P(u64, u64),
 }
 
 /// A spilled operand (or result) in a register for one instruction.
@@ -257,6 +261,8 @@ struct Use {
     until: Until,
     /// The instruction accepts the operand in memory, or a constant moved into place.
     memory: bool,
+    /// It accepts a pair of constants in memory (which is aligned, as a spill slot is not).
+    pooled: bool,
     /// The use is a move (a call's argument, a returned value, a jump's argument).
     moved: bool,
 }
@@ -270,6 +276,7 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
         Inst::Div { .. } | Inst::MulHi { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
+        Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => (1 << FTEMP, Until::End),
         _ => (0, Until::Start),
     }
 }
@@ -316,9 +323,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         for (k, i) in block.insts.iter().enumerate() {
             let number = s + 1 + k as u32;
             let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
+            let pooled = matches!(i, Inst::Wide { op, .. } if !matches!(op, WideOp::Float(FBinOp::Min | FBinOp::Max)));
             i.operands(|o, until, memory| {
                 if let Op::V(v) = o {
-                    uses.push((v, (Use { number, until, memory, moved }, b)));
+                    uses.push((v, (Use { number, until, memory, pooled, moved }, b)));
                     cost[v as usize] += w;
                 }
             });
@@ -332,6 +340,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 Inst::Const { dst, val } => constant[*dst as usize] = Some(Loc::K(*val)),
                 Inst::FConst { dst, bits } => constant[*dst as usize] = Some(Loc::F(*bits)),
                 Inst::Secret { dst, word } => constant[*dst as usize] = Some(Loc::Secret(*word)),
+                Inst::Wide { op: WideOp::Const(x, y), dst, .. } => constant[*dst as usize] = Some(Loc::P(*x, *y)),
                 _ => {}
             }
             let (mask, until) = clobbers(i, calls);
@@ -379,6 +388,14 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                         hint(Op::V(*dst), Hint::Same(*x));
                     }
                 }
+                Inst::Wide { op, dst, a, b } => {
+                    for (o, tied) in [(a, true), (b, op.commutes())] {
+                        if let (Op::V(x), true) = (o, tied) {
+                            hint(*o, Hint::Same(*dst));
+                            hint(Op::V(*dst), Hint::Same(*x));
+                        }
+                    }
+                }
                 Inst::Select { dst, t, f, .. } => {
                     for o in [t, f] {
                         if let Op::V(x) = o {
@@ -410,7 +427,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         let number = s + 1 + block.insts.len() as u32;
         let mut note = |o: Op, memory: bool, moved: bool| {
             if let Op::V(v) = o {
-                uses.push((v, (Use { number, until: Until::Start, memory, moved }, b)));
+                uses.push((v, (Use { number, until: Until::Start, memory, pooled: false, moved }, b)));
                 cost[v as usize] += w;
             }
         };
@@ -483,7 +500,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             members: 1,
             segs,
             // A float constant is as well an operand in memory, and so is a secret.
-            cost: if matches!(constant[v], Some(Loc::F(_) | Loc::Secret(_))) { cost[v].div_ceil(4) } else { cost[v] },
+            cost: if matches!(constant[v], Some(Loc::F(_) | Loc::Secret(_) | Loc::P(..))) { cost[v].div_ceil(4) } else { cost[v] },
             reg: None,
             evicted: 0,
             kind: f.class(v as V),
@@ -556,7 +573,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 let (mut until, mut needed) = (0, false);
                 while i < list.len() && list[i].number == number {
                     let u = list[i];
-                    if !(u.moved || u.memory && !immediate) {
+                    if !(u.moved || u.memory && !immediate || u.pooled && recompute) {
                         needed = true;
                     }
                     until = until.max(u.until as u32);
@@ -575,6 +592,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
 
     // Slots, shared by classes that are never live together.
     let mut slots: Vec<Segs> = Vec::new();
+    let mut pair_slots: Vec<Segs> = Vec::new();
     let mut loc = vec![Loc::None; nv];
     let mut brief = Vec::new();
     for c in &a.classes {
@@ -587,6 +605,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             None if c.members == 0 => continue,
             None if c.members == 1 && constant[c.first as usize].is_some() => constant[c.first as usize].expect("just tested"),
             None => {
+                let slots = if c.kind == Kind::Pair { &mut pair_slots } else { &mut slots };
                 let s = slots.iter().position(|s| !overlap(s, &c.segs)).unwrap_or_else(|| {
                     slots.push(Vec::new());
                     slots.len() - 1
@@ -602,9 +621,15 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             v = a.next[v as usize];
         }
     }
+    // Those of the pairs are behind the others.
+    for v in (0..nv).filter(|v| f.class(*v as V) == Kind::Pair) {
+        if let Loc::S(s) = &mut loc[v] {
+            *s = slots.len() as u32 + 2 * *s;
+        }
+    }
     brief.sort_by_key(|b| (b.number, b.result, b.v));
     debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
-    Alloc { loc, slots: slots.len() as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
+    Alloc { loc, slots: (slots.len() + 2 * pair_slots.len()) as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
 }
 
 struct Assigner {
@@ -683,7 +708,7 @@ impl Assigner {
         let kind = class.kind;
         let mut order: Vec<u8> = match kind {
             Kind::Int => ORDER.to_vec(),
-            Kind::Float => (XMM0..=FTEMP).collect(),
+            Kind::Float | Kind::Pair => (XMM0..=FTEMP).collect(),
         };
         let mut score = [0u64; REGS];
         let mut v = class.first;
@@ -697,7 +722,7 @@ impl Assigner {
                         d => match self.classes[d as usize].reg {
                             Some(r) => score[r as usize] += 2 * w,
                             // Its turn comes later: a register that will still do for it.
-                            None if kind == Kind::Float => {
+                            None if kind != Kind::Int => {
                                 let segs = &self.classes[d as usize].segs;
                                 if !overlap(segs, &class.segs) {
                                     order.iter().filter(|r| self.is_free(**r, segs)).for_each(|r| score[*r as usize] += w);

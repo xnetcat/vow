@@ -82,7 +82,7 @@
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
 use crate::middle::{in_func, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
@@ -232,7 +232,10 @@ fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
 const SD: u8 = 0xF2;
 /// The same for a binary32 number.
 const SS: u8 = 0xF3;
+/// The same for two 64-bit floats.
+const PD: u8 = 0x66;
 const UCOMISD: (u8, u8) = (0x66, 0x2E);
+const UNPCKLPD: u8 = 0x14;
 const ANDPS: u8 = 0x54;
 const ORPS: u8 = 0x56;
 const XORPS: u8 = 0x57;
@@ -595,15 +598,19 @@ enum Src {
     F(u64),
     /// This word of the secret. Never a destination.
     Secret(u8),
+    /// Two words from `[rsp + disp]` on. They are never part of an `M`.
+    W(i32),
+    /// Two words that are constants. Never a destination.
+    P(u64, u64),
 }
 
 impl Src {
     fn rm(self) -> Rm {
         match self {
             Src::R(r) => Rm::R(r),
-            Src::M(d) => stack(d),
+            Src::M(d) | Src::W(d) => stack(d),
             Src::Secret(k) => x86rt::secret(k),
-            Src::I(_) | Src::F(_) => unreachable!("a constant has no address"),
+            Src::I(_) | Src::F(_) | Src::P(..) => unreachable!("a constant has no address"),
         }
     }
 }
@@ -698,10 +705,12 @@ impl Gen<'_> {
             Op::F(x) => Src::F(x),
             Op::V(v) => match self.alloc.loc[v as usize] {
                 Loc::R(r) => Src::R(r),
+                Loc::S(s) if self.f.class(v) == Class::Pair => Src::W(self.slot(s)),
                 Loc::S(s) => Src::M(self.slot(s)),
                 Loc::K(k) => Src::I(k),
                 Loc::F(x) => Src::F(x),
                 Loc::Secret(k) => Src::Secret(k),
+                Loc::P(x, y) => Src::P(x, y),
                 // Only for a vreg nothing reads; its value does not matter.
                 Loc::None => Src::I(0),
             },
@@ -752,6 +761,7 @@ impl Gen<'_> {
         match s {
             Src::F(bits) => self.a.constant(bits),
             Src::I(k) => self.a.constant(k as u64),
+            Src::P(x, y) => self.a.pooled([x, y, 0, 0], 16),
             other => other.rm(),
         }
     }
@@ -768,6 +778,11 @@ impl Gen<'_> {
             Src::I(k) if is_float(r) => self.load(r, Src::F(k as u64), keep_flags),
             Src::F(k) => mov_r_imm(&mut self.a, r, k as i64, keep_flags),
             Src::I(v) => mov_r_imm(&mut self.a, r, v, keep_flags),
+            Src::P(0, 0) => sse(&mut self.a, 0, false, XORPS, r, Rm::R(r)),
+            Src::W(_) | Src::P(..) => {
+                let m = self.frm(src);
+                sse(&mut self.a, 0, false, 0x10, r, m); // movups
+            }
             other => mov_r_rm(&mut self.a, r, other.rm()),
         }
     }
@@ -777,6 +792,15 @@ impl Gen<'_> {
         match (dst, src) {
             _ if dst == src => {}
             (Src::R(r), s) => self.load(r, s, false),
+            (Src::W(d), Src::R(s)) => sse(&mut self.a, 0, false, 0x11, s, stack(d)), // movups
+            (Src::W(d), Src::W(e)) => {
+                self.mov(Src::M(d), Src::M(e), free);
+                self.mov(Src::M(d + 8), Src::M(e + 8), free);
+            }
+            (Src::W(d), Src::P(x, y)) => {
+                self.mov(Src::M(d), Src::I(x as i64), free);
+                self.mov(Src::M(d + 8), Src::I(y as i64), free);
+            }
             (m, Src::R(s)) => mov_rm_r(&mut self.a, m.rm(), s),
             (m, Src::F(k)) => self.mov(m, Src::I(k as i64), free),
             (Src::M(d), Src::I(v)) => match i32::try_from(v) {
@@ -801,7 +825,8 @@ impl Gen<'_> {
                 enc(&mut self.a, false, false, &[0xFF], 6, src.rm());
                 enc(&mut self.a, false, false, &[0x8F], 0, stack(d));
             }
-            (Src::I(_) | Src::F(_) | Src::Secret(_), _) => unreachable!("a constant is no destination"),
+            (Src::I(_) | Src::F(_) | Src::Secret(_) | Src::P(..), _) => unreachable!("a constant is no destination"),
+            (Src::W(_), _) | (_, Src::W(_) | Src::P(..)) => unreachable!("a pair and a single number"),
         }
     }
 
@@ -812,6 +837,19 @@ impl Gen<'_> {
                 for (r, s) in [(r, s), (s, r), (r, s)] {
                     sse(&mut self.a, 0, false, XORPS, r, Rm::R(s));
                 }
+            }
+            (Src::R(r), Src::W(d)) | (Src::W(d), Src::R(r)) => {
+                // What was in memory goes over the stack to it, one word at a time.
+                enc(&mut self.a, true, false, &[LEA], RSP, stack(-16)); // keeps the flags
+                sse(&mut self.a, 0, false, 0x11, r, stack(0));
+                sse(&mut self.a, 0, false, 0x10, r, stack(d + 16));
+                // `pop` computes its address after it has moved `rsp`.
+                enc(&mut self.a, false, false, &[0x8F], 0, stack(d + 8));
+                enc(&mut self.a, false, false, &[0x8F], 0, stack(d + 8));
+            }
+            (Src::W(d), Src::W(e)) => {
+                self.swap(Src::M(d), Src::M(e));
+                self.swap(Src::M(d + 8), Src::M(e + 8));
             }
             (Src::R(r), other) | (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
             (other, Src::R(r)) if is_float(r) => self.swap_float(r, other),
@@ -950,7 +988,7 @@ impl Gen<'_> {
             (false, Src::R(r), Src::I(0)) => enc(&mut self.a, true, false, &[0x85], r, Rm::R(r)),
             (false, _, Src::I(k)) => alu_imm(&mut self.a, 7, sa.rm(), k as i32),
             (false, _, Src::R(r)) => enc(&mut self.a, true, false, &[0x39], r, sa.rm()),
-            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_)) => unreachable!("the second operand of a comparison has a register"),
+            (_, _, Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::P(..)) => unreachable!("the second operand of a comparison has a register"),
         }
         Ok(Test::One(cc as u8))
     }
@@ -1002,9 +1040,9 @@ impl Gen<'_> {
         }
     }
 
-    /// `d = d op rm`, one instruction. Its `Min` and `Max` give the second operand if the two
-    /// are not ordered.
-    fn fop(&mut self, op: FBinOp, d: u8, rm: Rm) {
+    /// `d = d op rm`, one instruction, for one number (`SD`) or two (`PD`). Its `Min` and `Max`
+    /// give the second operand if the two are not ordered.
+    fn fop(&mut self, op: FBinOp, d: u8, rm: Rm, prefix: u8) {
         let opcode = match op {
             FBinOp::Add => 0x58,
             FBinOp::Mul => 0x59,
@@ -1013,19 +1051,19 @@ impl Gen<'_> {
             FBinOp::Div => 0x5E,
             FBinOp::Max => 0x5F,
         };
-        sse(&mut self.a, SD, false, opcode, d, rm);
+        sse(&mut self.a, prefix, false, opcode, d, rm);
     }
 
     fn fbin(&mut self, op: FBinOp, d: u8, mut a: Src, mut b: Src) {
         if matches!(op, FBinOp::Min | FBinOp::Max) {
-            return self.min_max(op, d, a, b);
+            return self.min_max(op, d, a, b, SD);
         }
         if op.commutes() && b == Src::R(d) && a != b {
             std::mem::swap(&mut a, &mut b);
         }
         self.load(d, a, true);
         let b = self.frm(b);
-        self.fop(op, d, b);
+        self.fop(op, d, b, SD);
     }
 
     /// `FMin` and `FMax`: the instruction in both orders, which gives two different results
@@ -1035,12 +1073,12 @@ impl Gen<'_> {
     /// or a NaN. For the larger one: let the results be `x` and `y`. If they are the same,
     /// `x ^ y` is 0 and `(x | 0) - 0 = x`; for two zeros that is `-0 - (-0) = 0`, and with a
     /// NaN `x | (x ^ y) = x | y` is one.
-    fn min_max(&mut self, op: FBinOp, d: u8, a: Src, b: Src) {
+    fn min_max(&mut self, op: FBinOp, d: u8, a: Src, b: Src, prefix: u8) {
         let (ra, rb) = (self.frm(a), self.frm(b));
         self.load(d, a, true);
-        self.fop(op, d, rb);
+        self.fop(op, d, rb, prefix);
         self.load(FTEMP, b, true);
-        self.fop(op, FTEMP, ra);
+        self.fop(op, FTEMP, ra, prefix);
         let (d, t) = (Rm::R(d), FTEMP);
         let Rm::R(r) = d else { unreachable!() };
         if op == FBinOp::Min {
@@ -1048,7 +1086,7 @@ impl Gen<'_> {
         } else {
             sse(&mut self.a, 0, false, XORPS, t, d);
             sse(&mut self.a, 0, false, ORPS, r, Rm::R(t));
-            self.fop(FBinOp::Sub, r, Rm::R(t));
+            self.fop(FBinOp::Sub, r, Rm::R(t), prefix);
         }
     }
 
@@ -1090,8 +1128,8 @@ impl Gen<'_> {
             let limit = self.a.constant(f64::to_bits(4_503_599_627_370_496.0));
             sse(&mut self.a, UCOMISD.0, false, UCOMISD.1, d, limit);
             self.a.jcc(CC_AE, from);
-            self.fop(FBinOp::Add, d, limit);
-            self.fop(FBinOp::Sub, d, limit);
+            self.fop(FBinOp::Add, d, limit, SD);
+            self.fop(FBinOp::Sub, d, limit, SD);
         } else {
             sse(&mut self.a, SD, true, 0x2C, RAX, Rm::R(x)); // cvttsd2si rax, x
             alu_imm(&mut self.a, 7, Rm::R(RAX), 1); // overflows for `i64::MIN` only
@@ -1105,7 +1143,7 @@ impl Gen<'_> {
                 self.a.put(&[1]);
                 let one = self.a.mask(f64::to_bits(1.0));
                 sse(&mut self.a, 0, false, ANDPS, FTEMP, one);
-                self.fop(fix, d, Rm::R(FTEMP));
+                self.fop(fix, d, Rm::R(FTEMP), SD);
             }
         }
         let sign = self.a.mask(SIGN);
@@ -1215,7 +1253,7 @@ impl Gen<'_> {
                     let (a, b) = (self.src(a), self.src(b));
                     self.load(d, a, true);
                     let b = self.frm(b);
-                    return self.fop(op, d, b);
+                    return self.fop(op, d, b, SD);
                 }
                 let (t, f) = (self.src(*t), self.src(*f));
                 match self.compare(*cond) {
@@ -1280,6 +1318,7 @@ impl Gen<'_> {
                         sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
                     }
+                    Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
                 }
             }
@@ -1301,6 +1340,7 @@ impl Gen<'_> {
                         self.a.put(&(v as i32).to_le_bytes());
                     }
                     (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
+                    (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
                     (Elem::F32, s) => {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m);                // movss
@@ -1392,7 +1432,7 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.heap(*addr);
                 self.load(d, self.src(*a), true);
-                self.fop(*op, d, m);
+                self.fop(*op, d, m, SD);
             }
             Inst::FUn { op, dst, a } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -1406,6 +1446,90 @@ impl Gen<'_> {
                 if let Some(d) = self.dst(*dst) {
                     self.load(d, Src::F(*bits), true);
                 }
+            }
+            Inst::Wide { op, dst, a, b } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.wide(*op, d, self.src(*a), self.src(*b));
+            }
+        }
+    }
+
+    /// `d = op(a, b)` for pairs. Those among the operands have registers or are constants; none of
+    /// these instructions touches the flags.
+    fn wide(&mut self, op: WideOp, d: u8, mut a: Src, mut b: Src) {
+        if op.commutes() && b == Src::R(d) && a != b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        match op {
+            WideOp::Float(op @ (FBinOp::Min | FBinOp::Max)) => self.min_max(op, d, a, b, PD),
+            WideOp::Float(op) => {
+                self.load(d, a, true);
+                let m = self.frm(b);
+                self.fop(op, d, m, PD);
+            }
+            WideOp::Unary(FUnOp::Sqrt) => {
+                let m = self.frm(a);
+                sse(&mut self.a, PD, false, 0x51, d, m);
+            }
+            WideOp::Unary(op) => {
+                self.load(d, a, true);
+                let (opcode, m) = if op == FUnOp::Abs { (ANDPS, self.a.mask(!SIGN)) } else { (XORPS, self.a.mask(SIGN)) };
+                sse(&mut self.a, 0, false, opcode, d, m);
+            }
+            WideOp::Int(op) => {
+                let opcode = match op {
+                    BinOp::Add => 0xD4,
+                    BinOp::Sub => 0xFB,
+                    BinOp::And => 0xDB,
+                    BinOp::Or => 0xEB,
+                    BinOp::Xor => 0xEF,
+                    _ => unreachable!("not made for pairs"),
+                };
+                self.load(d, a, true);
+                let m = self.frm(b);
+                sse(&mut self.a, 0x66, false, opcode, d, m);
+            }
+            WideOp::Shift(op, by) => {
+                self.load(d, a, true);
+                let ext = if op == BinOp::Shl { 6 } else { 2 };
+                sse(&mut self.a, 0x66, false, 0x73, ext, Rm::R(d)); // psllq, psrlq
+                self.a.put(&[by]);
+            }
+            WideOp::Const(x, y) => self.load(d, Src::P(x, y), true),
+            WideOp::Splat(_) => {
+                self.load(d, a, true);
+                sse(&mut self.a, 0x66, false, UNPCKLPD, d, Rm::R(d));
+            }
+            WideOp::Join(_) => {
+                self.load(d, a, true);
+                match b {
+                    Src::R(r) if is_float(r) => sse(&mut self.a, 0x66, false, UNPCKLPD, d, b.rm()),
+                    Src::R(_) => {
+                        self.load(FTEMP, b, true);
+                        sse(&mut self.a, 0x66, false, UNPCKLPD, d, Rm::R(FTEMP));
+                    }
+                    _ => {
+                        let m = self.frm(b);
+                        sse(&mut self.a, 0x66, false, 0x16, d, m); // movhpd
+                    }
+                }
+            }
+            WideOp::Lane(_, k) => match a {
+                Src::W(at) => mov_r_rm(&mut self.a, d, stack(at + 8 * i32::from(k))),
+                Src::P(x, y) => self.load(d, Src::F(if k == 0 { x } else { y }), true),
+                _ if k == 0 => self.load(d, a, true),
+                _ => {
+                    let t = if is_float(d) { d } else { FTEMP };
+                    self.load(t, a, true);
+                    sse(&mut self.a, 0x66, false, 0x15, t, Rm::R(t)); // unpckhpd
+                    self.load(d, Src::R(t), true);
+                }
+            },
+            WideOp::Shuffle(x, y) => {
+                self.load(d, a, true);
+                let m = self.frm(b);
+                sse(&mut self.a, 0x66, false, 0xC6, d, m); // shufpd
+                self.a.put(&[x | y << 1]);
             }
         }
     }
@@ -1455,7 +1579,7 @@ impl Gen<'_> {
                 match b {
                     Src::I(c) => return enc(&mut self.a, true, false, &[LEA], d, based(x, c as i32)),
                     Src::R(y) => return enc(&mut self.a, true, false, &[LEA], d, Rm::M { base: Some(x), index: Some((y, 0)), disp: 0 }),
-                    Src::M(_) | Src::F(_) | Src::Secret(_) => {}
+                    Src::M(_) | Src::F(_) | Src::Secret(_) | Src::W(_) | Src::P(..) => {}
                 }
             }
         }
@@ -1609,6 +1733,7 @@ impl Gen<'_> {
                     Inst::FBin { .. } | Inst::FBinMem { .. } | Inst::FConst { .. } => true,
                     Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow),
                     Inst::Conv { op, .. } => *op != ConvOp::ToInt,
+                    Inst::Wide { .. } => true,
                     _ => false,
                 };
                 if !kept {
@@ -1730,9 +1855,9 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     mopt::start_checks();
     let uses = validated.uses;
     let records = Records::new(program, &validated.layout);
-    let traits = Traits::x86(options.bounds_checks, ARG_REGS.len());
-    let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
+    let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
+    let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
     let detect = vector::run(&mut module, vector::x86_isas(vectors));
     let mut asm = Asm::default();
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
@@ -1918,7 +2043,7 @@ fn function(
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             Inst::Div { .. } | Inst::MulHi { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
-            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } => writes |= 1 << FTEMP,
+            Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => writes |= 1 << FTEMP,
             Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
         }
@@ -1951,7 +2076,7 @@ fn function(
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved_mask & (1 << r) == 0,
             Loc::S(_) => false,
-            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) => true,
+            Loc::None | Loc::K(_) | Loc::F(_) | Loc::Secret(_) | Loc::P(..) => true,
         };
         let outside: Vec<B> = cfg.rpo.iter().copied().filter(|b| !cfg.dominates(at, *b)).collect();
         // The parameters of the block itself are passed before the prologue runs.

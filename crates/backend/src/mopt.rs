@@ -23,6 +23,7 @@
 //! - [`remove_dead`].
 //!
 //! [`finish`]:
+//! - `unroll.rs`: loops with few turns, whose number is known, are written out;
 //! - [`rotate`]: a loop tested at the top gets a copy of its test in front of it, so that
 //!   the loop itself tests at the bottom and its body is known to run once entered;
 //! - [`spread_dispatch`]: an interpreter's jump table is copied to the end of each case;
@@ -33,6 +34,7 @@
 //!   `range.rs` finds the dividend not negative, or below some limit), addresses are
 //!   split into what changes in the innermost loop and what does not, and
 //!   multiplications by some constants become shifts and additions;
+//! - `slp.rs`: two numbers in one register, where the target has some for that;
 //! - [`legalize`], [`combine`], [`fold_memory`]: operands the instructions have forms for;
 //! - [`sink`], [`sink_updates`]: values move to where they are needed, so that paths without
 //!   the need skip them and fewer registers are busy;
@@ -47,9 +49,10 @@
 use crate::float;
 use crate::mir::{
     min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
-    NONE, V,
+    WideOp, NONE, V,
 };
 use crate::range::{dividends, Range, ALL};
+use crate::unroll;
 use std::rc::Rc;
 
 /// What the passes have to know about the target.
@@ -72,18 +75,20 @@ pub(crate) struct Traits {
     /// Functions of at most this many instructions are inlined at calls that are likely to run
     /// often: inside a loop or a recursive function.
     pub(crate) inline_in_loop: usize,
+    /// There are registers for two numbers, and instructions for them (`slp.rs`).
+    pub(crate) pairs: bool,
 }
 
 impl Traits {
     pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), inline_in_loop: 160, pairs: false }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, inline_in_loop: 60, pairs: false }
     }
 }
 
@@ -440,7 +445,7 @@ struct Known {
 }
 
 /// Whether accesses at `a` and `b` cannot overlap.
-fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
+pub(crate) fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
     a.base == b.base && a.index == b.index && a.shift == b.shift && {
         let d = b.disp.wrapping_sub(a.disp);
         // Far enough apart in both directions, modulo 2^64.
@@ -2897,6 +2902,12 @@ fn legalize(f: &mut Fun) {
                     x.float(b);
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                Inst::Wide { op: WideOp::Splat(_), a, .. } => x.register(a),
+                Inst::Wide { op: WideOp::Join(_), a, b, .. } => {
+                    x.register(a);
+                    x.register(b);
+                }
+                Inst::Wide { .. } => {}
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
                 Inst::Const { .. }
                 | Inst::FConst { .. }
@@ -3255,6 +3266,12 @@ fn split_edges(f: &mut Fun) {
 /// expects. Returns the block that may hold the prologue (see [`split_frame`]).
 pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
     let bounds_checks = traits.bounds_checks;
+    if !bounds_checks && unroll::run(f) {
+        check(f, "unroll");
+        simplify_as(f, funcs, false, ROUNDS);
+        unroll::overwritten(f);
+        check(f, "overwritten");
+    }
     if rotate(f) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
@@ -3270,6 +3287,10 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     drop_params(f);
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
+    if traits.pairs {
+        crate::slp::run(f, funcs.len());
+        check(f, "slp");
+    }
     if traits.x86_forms {
         legalize(f);
     }
