@@ -1,0 +1,382 @@
+//! `std/net.vow`: TCP and UDP between the program and itself and between it and Rust, and
+//! names: `/etc/hosts`, and name servers that answer, stay silent, or lie.
+
+mod outside;
+
+use outside::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::process::Stdio;
+use std::time::Duration;
+use vow_backend::{Event, World};
+
+fn net() -> &'static Program {
+    program("crates/cli/tests/outside/net.vow")
+}
+
+const NATIVE: [Target; 2] = [Target::Native, Target::Plain];
+
+fn have_ipv6() -> bool {
+    TcpListener::bind("[::1]:0").is_ok()
+}
+
+fn versions() -> &'static [&'static str] {
+    if have_ipv6() { &["4", "6"] } else { &["4"] }
+}
+
+#[test]
+fn a_program_talks_to_itself() {
+    let dir = Dir::new("talk");
+    for target in NATIVE {
+        for version in versions() {
+            let ran = net().run(target, &["talk", version], b"", &dir.0);
+            let want = "nobody: timed out\nagain: address in use\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
+                        client read: good bye\nthen the pipe is broken\n";
+            assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}, IPv{version}");
+            let ran = net().run(target, &["datagrams", version], b"", &dir.0);
+            let want = "received one datagram\nreceived \nreceived one datagram\nsilence: timed out\nlong: too long\n";
+            assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}, IPv{version}");
+        }
+    }
+}
+
+#[test]
+fn datagrams_with_rust() {
+    for target in NATIVE {
+        for version in versions() {
+            let sizes = [0usize, 1, 1000, 65_000];
+            let count = sizes.len().to_string();
+            let mut child = net().command(target).args(["echo", version, &count]).stdout(Stdio::piped()).spawn().expect("start");
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
+            let ip: IpAddr = if *version == "6" { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
+            let u = UdpSocket::bind((ip, 0)).expect("bind");
+            u.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+            let to = SocketAddr::new(ip, line.trim().parse().expect("port"));
+            for size in sizes {
+                let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();
+                u.send_to(&bytes, to).expect("send");
+                let mut got = vec![0; 70_000];
+                let (n, from) = u.recv_from(&mut got).expect("receive");
+                assert!(from == to && got[..n] == bytes, "{size} bytes");
+            }
+            assert_eq!(wait(&mut child, Duration::from_secs(20)), Some(0));
+        }
+    }
+}
+
+/// The program in `examples/`, which answers by lines.
+#[test]
+fn the_example_echo_server_works() {
+    for target in NATIVE {
+        let mut child = program("examples/echo_server.vow").command(target).stdout(Stdio::piped()).spawn().expect("start");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
+        let address: SocketAddr = line.trim().strip_prefix("listening on ").expect("address").parse().expect("address");
+        assert!(address.ip().is_loopback());
+        let connect = || {
+            let c = std::net::TcpStream::connect(address).expect("connect");
+            c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+            c
+        };
+        let mut c = connect();
+        c.write_all(b"one\ntwo\r\n\nth").expect("write");
+        std::thread::sleep(Duration::from_millis(20));
+        c.write_all(b"ree\nno end").expect("write");
+        c.shutdown(std::net::Shutdown::Write).expect("shutdown");
+        let mut s = String::new();
+        c.read_to_string(&mut s).expect("read");
+        assert_eq!(s, "one\ntwo\r\n\nthree\nno end\n");
+        // A line that is too long ends the connection, not the server.
+        let mut c = connect();
+        let _ = c.write_all(&vec![b'x'; 200_000]);
+        let mut v = Vec::new();
+        let _ = c.read_to_end(&mut v);
+        assert!(v.is_empty());
+        let mut c = connect();
+        c.write_all(b"stop\n").expect("write");
+        let mut s = String::new();
+        c.read_to_string(&mut s).expect("read");
+        assert_eq!(s, "stop\n");
+        assert_eq!(wait(&mut child, Duration::from_secs(20)), Some(0));
+    }
+}
+
+// ----- Names -----
+
+/// A name in the form of a message.
+fn wire(name: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    for part in name.trim_end_matches('.').split('.') {
+        v.push(part.len() as u8);
+        v.extend(part.bytes());
+    }
+    v.push(0);
+    v
+}
+
+/// One record: the name points to the one in the question.
+fn record(kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xC0, 12];
+    v.extend(kind.to_be_bytes());
+    v.extend([0, 1, 0, 0, 1, 0]);
+    v.extend((data.len() as u16).to_be_bytes());
+    v.extend(data);
+    v
+}
+
+/// The answer to a question with these flags and records.
+fn reply(question: &[u8], flags: u16, records: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = question[..2].to_vec();
+    v.extend(flags.to_be_bytes());
+    v.extend([0, 1]);
+    v.extend((records.len() as u16).to_be_bytes());
+    v.extend([0; 4]);
+    v.extend(&question[12..]);
+    v.extend(records.concat());
+    v
+}
+
+const OK: u16 = 0x8180;
+
+/// What a well-behaved server says to a question: `host.example` has an alias and three
+/// addresses, everything else does not exist.
+fn answer(question: &[u8]) -> Vec<u8> {
+    assert_eq!(question[2..12], [1, 0, 0, 1, 0, 0, 0, 0, 0, 0], "a question, and recursion desired");
+    let name = &question[12..question.len() - 4];
+    let kind = question[question.len() - 3];
+    assert_eq!(question[question.len() - 2..], [0, 1]);
+    if name != wire("host.example") {
+        return reply(question, OK | 3, &[]);
+    }
+    let alias = record(5, &wire("other.example"));
+    // The records are of the alias, whose name points into the one before.
+    let ends = |kind: u16, data: &[u8]| {
+        let mut r = record(kind, data);
+        r[1] = (question.len() + 12) as u8;
+        r
+    };
+    let v6: Ipv6Addr = "2001:db8::7".parse().expect("address");
+    match kind {
+        1 => reply(question, OK, &[alias, ends(1, &[192, 0, 2, 1]), ends(1, &[192, 0, 2, 2])]),
+        28 => reply(question, OK, &[alias, ends(28, &v6.octets())]),
+        _ => panic!("kind {kind}"),
+    }
+}
+
+/// Runs `net.vow` in the interpreter with these arguments.
+fn run(args: &[&str], setup: impl Fn(&mut World)) -> String {
+    let (it, _) = net().interpret(|w| {
+        w.set_args(&[&["net"], args].concat());
+        setup(w);
+    });
+    String::from_utf8_lossy(it.output()).into_owned()
+}
+
+const HOSTS: &str = "# 1.1.1.1 commented\n127.0.0.1 localhost\n10.0.0.1\tServer server.lan # x\n\n::5 server\n10.0.0.2 other#name\nfe80::1%lo zone\n\
+                     10.0.0.3 other\nbad server\n10.0.0.4 server";
+
+#[test]
+fn names_in_the_hosts_file() {
+    let hosts = |w: &mut World| w.add_file("/etc/hosts", HOSTS);
+    for (name, want) in [
+        ("localhost", "127.0.0.1:80\n"),
+        ("LOCALHOST", "127.0.0.1:80\n"),
+        ("server", "10.0.0.1:80\n[::5]:80\n10.0.0.4:80\n"),
+        ("server.lan", "10.0.0.1:80\n"),
+        ("other", "10.0.0.2:80\n10.0.0.3:80\n"),
+        ("10.9.8.7", "10.9.8.7:80\n"),
+        ("::1", "[::1]:80\n"),
+        ("", "error: no such file or directory\n"),
+        ("bad name", "error: no such file or directory\n"),
+        ("name\nserver", "error: no such file or directory\n"),
+        // Without a name server.
+        ("commented", "error: timed out\n"),
+        ("zone", "error: timed out\n"),
+    ] {
+        assert_eq!(run(&["lookup", name], hosts), want, "{name:?}");
+    }
+    assert_eq!(run(&["lookup", "localhost"], |_| {}), "127.0.0.1:80\n");
+}
+
+#[test]
+fn names_from_name_servers() {
+    let conf = "nameserver 10.0.0.53\n# nameserver 1.1.1.1\noptions x\nnameserver bad\nnameserver ::53\nnameserver 10.0.0.54\nnameserver 10.0.0.55\n";
+    let servers: Vec<SocketAddr> = ["10.0.0.53:53", "[::53]:53", "10.0.0.54:53"].iter().map(|s| s.parse().expect("address")).collect();
+    let elsewhere: SocketAddr = "10.0.0.99:53".parse().expect("address");
+    let found = "192.0.2.1:80\n192.0.2.2:80\n[2001:db8::7]:80\n";
+    type Serve = fn(usize, &[u8]) -> Vec<(Option<usize>, Vec<u8>)>;
+    let ask = |name: &str, serve: Serve| {
+        let servers = servers.clone();
+        run(&["lookup", name], move |w| {
+            w.add_file("/etc/resolv.conf", conf);
+            let servers = servers.clone();
+            w.set_datagrams(move |to, question| {
+                // The fourth server is never asked.
+                let i = servers.iter().position(|s| *s == to).expect("a server");
+                serve(i, question).into_iter().map(|(from, v)| (from.map_or(elsewhere, |i| servers[i]), v)).collect()
+            });
+        })
+    };
+    assert_eq!(ask("host.example", |i, q| vec![(Some(i), answer(q))]), found);
+    assert_eq!(ask("host.example.", |i, q| vec![(Some(i), answer(q))]), found);
+    assert_eq!(ask("nobody.example", |i, q| vec![(Some(i), answer(q))]), "error: no such file or directory\n");
+    // The first servers are silent, or say that they cannot.
+    assert_eq!(ask("host.example", |i, q| if i == 2 { vec![(Some(2), answer(q))] } else { vec![] }), found);
+    assert_eq!(ask("host.example", |i, q| vec![(Some(i), if i == 1 { answer(q) } else { reply(q, OK | 2, &[]) })]), found);
+    assert_eq!(ask("host.example", |_, _| vec![]), "error: timed out\n");
+    assert_eq!(ask("host.example", |i, q| vec![(Some(i), reply(q, OK | 5, &[]))]), "error: input or output error\n");
+    // The name is there but has no address.
+    assert_eq!(ask("host.example", |i, q| vec![(Some(i), reply(q, OK, &[]))]), "error: no such file or directory\n");
+
+    // Lies come before the truth: from another address, with another number, about another
+    // name or kind, questions, and bytes without sense. They are passed over.
+    let lies: Serve = |i, q| {
+        let lie = |q: &[u8]| reply(q, OK, &[record(1, &[6, 6, 6, 6]), record(28, &[6; 16])]);
+        let mut number = q.to_vec();
+        number[1] ^= 1;
+        let mut name = q.to_vec();
+        name[13] ^= 1;
+        let mut kind = q.to_vec();
+        let at = kind.len() - 3;
+        kind[at] ^= 1;
+        let mut short = q.to_vec();
+        short.truncate(q.len() - 1);
+        vec![
+            (None, lie(q)),
+            (Some((i + 1) % 3), lie(q)),
+            (Some(i), lie(&number)),
+            (Some(i), lie(&name)),
+            (Some(i), lie(&kind)),
+            (Some(i), reply(q, 0x0100, &[record(1, &[6, 6, 6, 6])])),
+            (Some(i), short),
+            (Some(i), vec![]),
+            (Some(i), vec![0xff; 600]),
+            (Some(i), answer(q)),
+        ]
+    };
+    assert_eq!(ask("host.example", lies), found);
+
+    // Answers to the question that make no sense are the failure of that server.
+    for broken in [
+        // More records than there are.
+        (|q| {
+            let mut v = answer(q);
+            v[7] = 200;
+            v
+        }) as fn(&[u8]) -> Vec<u8>,
+        // A record that is longer than the message.
+        |q| reply(q, OK, &[vec![0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 200, 1, 2, 3, 4]]),
+        // A name without an end, and one with a part of a kind that does not exist.
+        |q| reply(q, OK, &[vec![63]]),
+        |q| reply(q, OK, &[vec![0x80, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4]]),
+    ] {
+        let run = run(&["lookup", "host.example"], |w| {
+            w.add_file("/etc/resolv.conf", "nameserver 10.0.0.53\nnameserver 10.0.0.54\n");
+            w.set_datagrams(move |to, q| vec![(to, if to.ip() == IpAddr::from([10, 0, 0, 53]) { broken(q) } else { answer(q) })]);
+        });
+        assert_eq!(run, found);
+    }
+    // An address of the wrong size is none.
+    let wrong: Serve = |i, q| vec![(Some(i), reply(q, OK, &[record(1, &[1, 2, 3]), record(28, &[1; 15]), record(1, &[1, 2, 3, 4])]))];
+    assert_eq!(ask("host.example", wrong), "1.2.3.4:80\n");
+}
+
+/// Damaged answers of the right server never do more than fail.
+#[test]
+fn random_answers_of_a_name_server() {
+    for seed in 0..400 {
+        run(&["lookup", "host.example"], |w| {
+            w.add_file("/etc/resolv.conf", "nameserver 10.0.0.53\n");
+            let mut rng = Rng(seed);
+            w.set_datagrams(move |to, q| {
+                let mut v = answer(q);
+                for _ in 0..1 + rng.below(4) {
+                    let at = 2 + rng.below(v.len() - 2);
+                    match rng.below(3) {
+                        0 => v.truncate(at + 1),
+                        _ => v[at] = *rng.pick(&[0, 1, 0x3f, 0x40, 0xc0, 0xff, rng.0 as u8]),
+                    }
+                    if v.len() < 4 {
+                        break;
+                    }
+                }
+                vec![(to, v)]
+            });
+        });
+    }
+}
+
+#[test]
+fn every_operation_of_a_lookup_can_fail() {
+    let setup = |w: &mut World| {
+        w.set_args(&["net", "dial", "host.example", "80"]);
+        w.add_file("/etc/hosts", HOSTS);
+        w.add_file("/etc/resolv.conf", "nameserver 10.0.0.53\nnameserver ::53\n");
+        w.set_datagrams(|to, q| vec![(to, answer(q))]);
+        // The first address does not answer.
+        w.add_server("192.0.2.2:80".parse().expect("address"), vec![Event::Silence]);
+        w.add_server("[2001:db8::7]:80".parse().expect("address"), vec![Event::Silence]);
+    };
+    let good = with_faults(net(), &[5, 11, 24, 101], setup, |_| Vec::new(), |good, failed, what| {
+        let next: &[u8] = b"[2001:db8::7]:80\n";
+        assert!(failed.result != 0 || failed.output == good.output || failed.output == next, "{what}: {failed:?}");
+    });
+    assert_eq!(String::from_utf8_lossy(&good.output), "192.0.2.2:80\n");
+    // A name server that cuts its answer is asked over TCP.
+    let setup = |w: &mut World| {
+        w.set_args(&["net", "lookup", "host.example"]);
+        w.add_file("/etc/resolv.conf", "nameserver 10.0.0.53\n");
+        w.set_datagrams(|to, q| vec![(to, reply(q, OK | 0x200, &[]))]);
+    };
+    assert_eq!(run(&["lookup", "host.example"], setup), "error: connection refused\n");
+}
+
+/// A name server over real sockets, with an answer that needs TCP.
+#[test]
+fn a_real_name_server() {
+    let dir = Dir::new("dns");
+    for target in NATIVE {
+        let (udp, tcp) = loop {
+            let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+            if let Ok(tcp) = TcpListener::bind(udp.local_addr().expect("address")) {
+                break (udp, tcp);
+            }
+        };
+        udp.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let port = udp.local_addr().expect("address").port().to_string();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut b = [0; 600];
+                for long in [false, true] {
+                    let (n, from) = udp.recv_from(&mut b).expect("question");
+                    // The answer to another question first.
+                    udp.send_to(b"nonsense", from).expect("send");
+                    udp.send_to(&if long { reply(&b[..n], OK | 0x200, &[]) } else { answer(&b[..n]) }, from).expect("send");
+                    if long {
+                        let (mut c, _) = tcp.accept().expect("accept");
+                        let mut size = [0; 2];
+                        c.read_exact(&mut size).expect("size");
+                        let mut q = vec![0; u16::from_be_bytes(size) as usize];
+                        c.read_exact(&mut q).expect("question");
+                        assert_eq!(q, b[..n]);
+                        let all: Vec<Vec<u8>> = (0..200).map(|i| record(1, &[10, 1, 1, i])).collect();
+                        let v = reply(&q, OK, &all);
+                        c.write_all(&(v.len() as u16).to_be_bytes()).expect("write");
+                        c.write_all(&v[..700]).expect("write");
+                        std::thread::sleep(Duration::from_millis(20));
+                        c.write_all(&v[700..]).expect("write");
+                    }
+                }
+            });
+            let ran = net().run(target, &["ask", &port, "host.example", "28"], b"", &dir.0);
+            assert_eq!(ran.text(), "[2001:db8::7]:80\n");
+            let ran = net().run(target, &["ask", &port, "host.example", "1"], b"", &dir.0);
+            assert_eq!(ran.text(), (0..200).map(|i| format!("10.1.1.{i}:80\n")).collect::<String>());
+        });
+        // Nobody there: the wait is as long as asked for, or the system says it at once.
+        drop((udp, tcp));
+        let ran = net().run(target, &["ask", &port, "host.example", "1"], b"", &dir.0);
+        assert!(["error: connection refused\n", "error: timed out\n"].contains(&ran.text()), "{}", ran.text());
+    }
+}

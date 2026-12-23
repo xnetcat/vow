@@ -1,0 +1,200 @@
+// Sockets and names, one thing at a time; the first argument says which:
+//
+//   talk 4|6            a connection from the program to itself, over IPv4 or IPv6
+//   echo 4|6 COUNT      prints a port and sends that many datagrams back to where they came from
+//   datagrams 4|6       a datagram from one of its sockets to another
+//   lookup NAME         the addresses of a name
+//   ask PORT NAME KIND  what the name server on this port of 127.0.0.1 answers
+//   dial NAME PORT      connects, and prints the address of the other side
+
+import "std/net.vow";
+import "std/env.vow";
+
+proc n.put(s: Str, t: Str) -> Str { let r = Str.concat(s, t); Str.drop(t); r }
+
+proc n.fail(what: Str, code: i64) -> i64 {
+  std.print_line(n.put(what, io.message(code)));
+  code
+}
+
+proc n.say(what: Str) -> i64 { std.print_line(what); 0 }
+
+proc n.any_local(six: Bool) -> net.Address { if six { net.Address.v6(0, 1, 0) } else { net.local(0) } }
+
+proc n.read(what: Str, ref h: io.Handle) -> i64 {
+  match io.read_all(h) { ok(s) => n.say(n.put(what, s)), error(code) => n.fail(what, code) }
+}
+
+// Both ends of a connection to itself, which it closes.
+proc n.both(c: io.Handle, s: io.Handle) -> i64 {
+  net.set_no_delay(c);
+  net.set_timeouts(s, 30000000, 30000000);
+  let same = match net.far_address(s) {
+    error(code) => false,
+    ok(a) => match net.near_address(c) { error(code) => false, ok(b) => net.same_address(a, b) },
+  };
+  n.say(if same { "the addresses match" } else { "the addresses do not match" });
+  let hello = "hello";
+  let sent = io.write_all(c, hello);
+  // There is no end yet: the time passes.
+  n.read("without an end: ", s);
+  io.write_all(c, hello);
+  Str.drop(hello);
+  net.finish_writing(c);
+  n.read("server read: ", s);
+  let answer = "good bye";
+  io.write_all(s, answer);
+  io.close(s);
+  n.read("client read: ", c);
+  // The other side is gone: an error, sooner or later, and no signal.
+  let code = loop (i: i64 = 0) -> i64 {
+    match io.write_all(c, answer) { ok => if i < 100 { time.sleep(1000000); continue(i + 1) } else { break(0) }, error(code) => break(code) }
+  };
+  Str.drop(answer);
+  io.close(c);
+  match sent { ok => n.say(if code == io.broken_pipe() { "then the pipe is broken" } else { if code == io.reset() { "then the pipe is broken" } else { "no error" } }), error(code) => code }
+}
+
+proc n.talk(six: Bool) -> i64 {
+  match net.listen(n.any_local(six)) {
+    error(code) => n.fail("listen: ", code),
+    ok(l) => {
+      net.set_accept_timeout(l, 10000000);
+      match net.accept(l) { ok(h) => { io.close(h); n.say("a connection from nowhere") }, error(code) => n.fail("nobody: ", code) };
+      let r = match net.listener_address(l) {
+        error(code) => n.fail("address: ", code),
+        ok(a) => {
+          // The address is in use.
+          match net.listen(a) { ok(l2) => { net.close_listener(l2); n.say("a second listener") }, error(code) => n.fail("again: ", code) };
+          match net.connect(a, 1000000000) {
+            error(code) => n.fail("connect: ", code),
+            ok(c) => match net.accept(l) {
+              error(code) => { io.close(c); n.fail("accept: ", code) },
+              ok(s) => n.both(c, s),
+            },
+          }
+        }
+      };
+      net.close_listener(l);
+      r
+    }
+  }
+}
+
+proc n.datagrams(six: Bool) -> i64 {
+  match net.udp(n.any_local(six)) {
+    error(code) => n.fail("udp: ", code),
+    ok(u) => match net.udp(n.any_local(six)) {
+      error(code) => { net.close_udp(u); n.fail("udp: ", code) },
+      ok(v) => {
+        net.set_udp_timeout(v, 1000000000);
+        match net.udp_address(v) {
+          error(code) => n.fail("address: ", code),
+          ok(a) => {
+            let s = "one datagram";
+            let empty = "";
+            net.send_to(u, a, s);
+            net.send_to(u, a, empty);
+            net.send_to(u, a, s);
+            Str.drop(s);
+            Str.drop(empty);
+            loop (i: i64 = 0) -> i64 {
+              if i == 3 { break(0) } else {
+                match net.receive_from(v) {
+                  error(code) => n.fail("receive: ", code),
+                  ok(from, s) => {
+                    let right = match net.udp_address(u) { ok(b) => net.same_address(from, b), error(code) => false };
+                    n.say(n.put(if right { "received " } else { "received from elsewhere " }, s))
+                  },
+                };
+                continue(i + 1)
+              }
+            }
+          },
+        };
+        net.set_udp_timeout(v, 10000000);
+        let r = match net.receive_from(v) { error(code) => { n.fail("silence: ", code); 0 }, ok(from, s) => n.say(s) };
+        // Too long for a datagram.
+        let long = loop (i: i64 = 0, s: Str = "0123456789abcdef") -> Str { if i < 13 { let t = Str.clone(s); continue(i + 1, n.put(s, t)) } else { break(s) } };
+        match net.udp_address(v) { error(code) => 0, ok(a) => match net.send_to(u, a, long) { ok => n.say("sent it"), error(code) => n.fail("long: ", code) } };
+        Str.drop(long);
+        net.close_udp(u);
+        net.close_udp(v);
+        r
+      },
+    },
+  }
+}
+
+proc n.echo(six: Bool, count: i64) -> i64 {
+  match net.udp(n.any_local(six)) {
+    error(code) => n.fail("udp: ", code),
+    ok(u) => {
+      net.set_udp_timeout(u, 10000000000);
+      match net.udp_address(u) { ok(a) => io.print_i64(net.port(a)), error(code) => io.print_i64(0) };
+      loop (u: net.Udp = u, left: i64 = count) -> i64 {
+        if left == 0 { net.close_udp(u); break(0) } else {
+          match net.receive_from(u) {
+            error(code) => { net.close_udp(u); break(code) },
+            ok(from, s) => { net.send_to(u, from, s); Str.drop(s); continue(u, left - 1) },
+          }
+        }
+      }
+    }
+  }
+}
+
+proc n.show(l: net.Addresses) -> i64 {
+  loop (l: net.Addresses = l) -> i64 { match l { nil => break(0), cons(a, rest) => { std.print_line(net.show(a)); continue(rest) } } }
+}
+
+proc n.answer(a: net.Answer) -> i64 {
+  match a {
+    addresses(l) => n.show(l),
+    unknown => n.say("unknown"),
+    cut => n.say("cut"),
+    other => n.say("other"),
+    error(code) => n.fail("error: ", code),
+  }
+}
+
+proc n.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; Str.drop(what); r }
+
+proc n.number(ref s: Str) -> i64 { option.or(i64, text.parse_i64(s), 0) }
+
+proc n.run(ref what: Str, ref a: Str, ref b: Str, ref c: Str) -> i64 {
+  if n.is(what, "talk") { n.talk(n.is(a, "6")) } else {
+  if n.is(what, "echo") { n.echo(n.is(a, "6"), n.number(b)) } else {
+  if n.is(what, "datagrams") { n.datagrams(n.is(a, "6")) } else {
+  if n.is(what, "lookup") { match net.lookup(a, 80) { ok(l) => n.show(l), error(code) => n.fail("error: ", code) } } else {
+  if n.is(what, "ask") { n.answer(net.ask(net.local(n.number(a)), b, n.number(c), 80, 500000000)) } else {
+  if n.is(what, "dial") {
+    match net.dial(a, n.number(b), 1000000000) {
+      error(code) => n.fail("error: ", code),
+      ok(h) => {
+        let r = match net.far_address(h) { ok(a) => n.say(net.show(a)), error(code) => n.fail("error: ", code) };
+        io.close(h);
+        r
+      }
+    }
+  } else { n.say("what?") }}}}}}
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(args) => {
+      let what = text.nth(args, 0, "");
+      let a = text.nth(args, 1, "");
+      let b = text.nth(args, 2, "");
+      let c = text.nth(args, 3, "");
+      text.drop_list(args);
+      let r = n.run(what, a, b, c);
+      Str.drop(what);
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(c);
+      r
+    }
+  }
+}

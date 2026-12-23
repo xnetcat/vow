@@ -379,7 +379,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                     rets.iter().zip(v_places(f, rets)).for_each(|(v, p)| args_at(p).into_iter().for_each(|h| hint(Op::V(*v), h)));
                 }
                 Inst::Rt { args, ret, .. } => {
-                    args.iter().zip([RDI, RSI, RDX]).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
+                    args.iter().zip(crate::x86rt::SYS_REGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
                     ret.iter().for_each(|v| hint(Op::V(*v), Hint::Reg(RAX)));
                 }
                 _ => {}

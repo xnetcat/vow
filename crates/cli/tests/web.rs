@@ -357,3 +357,85 @@ await rejects({{ ...ab, ...rest, "my.host.log": {{ result: "i64", fn: () => 1n }
         ),
     );
 }
+
+/// The outside world as the loader gives it: in Node, and where there is no Node, as in a
+/// browser. The operations are called directly, on a memory of this test.
+#[test]
+fn the_loader_implements_the_outside_world() {
+    if !node_available() {
+        eprintln!("skipped: no node");
+        return;
+    }
+    let dir = work_dir("world");
+    let loader = root().join("web/vow.js");
+    let script = format!(
+        r#"
+import {{ systemCalls }} from {loader:?};
+import assert from "node:assert/strict";
+const memory = new ArrayBuffer(65536);
+const bytes = new Uint8Array(memory);
+const put = (at, s) => {{ bytes.set(new TextEncoder().encode(s + "\0"), at); return BigInt(at); }};
+const text = (at, n) => new TextDecoder().decode(bytes.slice(at, at + Number(n)));
+const world = (options) => {{
+  const written = [];
+  const sys = systemCalls({{ memory: () => memory, output: (stream, b) => written.push([stream, new TextDecoder().decode(b)]), ...options }});
+  return {{ written, sys: (n, ...a) => sys(BigInt(n), ...[...a, 0, 0, 0, 0, 0, 0].slice(0, 6).map(BigInt)) }};
+}};
+const real = globalThis.process;
+for (const browser of [false, true]) {{
+  if (browser) globalThis.process = undefined;
+  const {{ sys, written }} = world({{ stdin: "input", args: ["a", "ü"], env: {{ A: "b", C: "" }} }});
+  if (browser) globalThis.process = real;
+  // Streams.
+  assert.equal(sys(0, 0, 100, 3), 3n);
+  assert.equal(sys(0, 0, 103, 50), 2n);
+  assert.equal(sys(0, 0, 105, 50), 0n);
+  assert.equal(text(100, 5), "input");
+  assert.equal(sys(1, 1, put(200, "out"), 3), 3n);
+  assert.equal(sys(1, 2, 200, 2), 2n);
+  assert.deepEqual(written, [[1, "out"], [2, "ou"]]);
+  // Handles: a copy lives on when the first is closed, and none is used after it.
+  const copy = sys(72, 1, 1030, 3);
+  assert.equal(copy, 3n);
+  assert.equal(sys(3, 1), 0n);
+  assert.equal(sys(3, 1), -9n);
+  assert.equal(sys(1, 1, 200, 1), -9n);
+  assert.equal(sys(1, copy, 200, 1), 1n);
+  assert.equal(sys(3, copy), 0n);
+  for (const h of [-1, 99, 2n ** 40n]) assert.equal(sys(0, h, 0, 1), -9n);
+  // Arguments and environment.
+  const list = (name) => {{
+    const h = sys(2, put(300, name), 0, 0);
+    assert.ok(h >= 3n);
+    const n = sys(0, h, 400, 1000);
+    assert.equal(sys(3, h), 0n);
+    return text(400, n);
+  }};
+  assert.equal(list("/proc/self/cmdline"), "vow-program\0a\0ü\0");
+  assert.equal(list("/proc/self/environ"), "A=b\0C=\0");
+  // Clocks and random bytes.
+  assert.equal(sys(228, 0, 500), 0n);
+  assert.ok(Math.abs(Number(new DataView(memory).getBigInt64(500, true)) - Date.now() / 1000) < 100);
+  assert.equal(sys(228, 7, 500), -22n);
+  bytes.fill(0, 600, 701);
+  assert.equal(sys(318, 600, 100), 100n);
+  assert.ok(bytes.slice(600, 700).some((b) => b !== 0) && bytes[700] === 0);
+  // Files are for Node only, and sockets for neither.
+  const files = [[2, put(700, "/nothing/here"), 0, 0], [4, 700, 800], [83, 700, 511], [87, 700], [82, 700, 700]];
+  for (const f of files) assert.equal(sys(...f), browser ? -38n : -2n, f);
+  for (const n of [41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 54, 60, 9, 1000]) assert.equal(sys(n), -38n, n);
+  // An address outside of the memory is no error of the world: the module is broken.
+  for (const a of [[0, 0, 65536, 1], [0, 0, -1, 1], [0, 0, 0, 65537], [1, 2, 65530, 10], [228, 0, 65530], [318, 65530, 10]]) {{
+    assert.throws(() => sys(...a), RangeError, a);
+  }}
+  bytes.fill(1);
+  assert.throws(() => sys(2, 100, 0, 0), RangeError);
+}}
+"#
+    );
+    let path = dir.join("world.mjs");
+    std::fs::write(&path, script).unwrap();
+    let res = run_cmd(Command::new("node").arg(&path), Duration::from_secs(60));
+    assert!(res.status == Some(0), "{}{}", res.stdout, res.stderr);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

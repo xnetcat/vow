@@ -32,12 +32,15 @@
 //!   loop and `continue`), each argument with its [`ArgPos`]. `let` keeps a value of an
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
+//! - **The outside world**: an `io.Handle` is a number, and the builtins of `std/io.vow` and
+//!   the modules on top of it are operations of the IR (see [`sys`]).
 //!
 //! Everything outside the runtime subset is an `E3xxx` diagnostic (see [`codes`]). The
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
 mod rt;
+mod sys;
 mod term;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
@@ -886,7 +889,7 @@ impl<'e> Lowerer<'e> {
                 (BOOL, 0) => return Ok(Some(Ty::Bool)),
                 (UNIT, 0) => return Ok(Some(Ty::Unit)),
                 (F64, 0) => return Ok(Some(Ty::F64)),
-                (STR, 0) => return Ok(Some(Ty::I64)),
+                (STR | IO_HANDLE, 0) => return Ok(Some(Ty::I64)),
                 (ARRAY, 2) => {
                     let elem = Nf { term: args[0].clone(), names: nf.names.clone() };
                     self.elem_rt(&elem, span)?;
@@ -1361,7 +1364,10 @@ impl<'e> Lowerer<'e> {
                     return Err(partial(e.params.len()));
                 }
                 match &e.link {
-                    Link::Builtin => self.lower_builtin(cx, &e, &args, span),
+                    Link::Builtin => match sys::find(&e.name) {
+                        Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
+                        None => self.lower_builtin(cx, &e, &args, span),
+                    },
                     Link::Import { .. } => self.lower_import(cx, &e, &args, want, span),
                 }
             }

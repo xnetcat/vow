@@ -574,7 +574,10 @@ fn killing_vow_run_leaves_nothing_behind() {
     use std::time::{Duration, Instant};
     let dir = TempDir::new("run-kill");
     let p = dir.path("spin.vow");
-    std::fs::write(&p, "proc spin(i: i64) -> i64 { spin(i + 1) }\nproc main() -> i64 { io.print_i64(1); spin(0) }\n").expect("write");
+    // Output to a pipe is held back while a program computes: it is told to write it.
+    let source = "import \"std/io.vow\";\nproc spin(i: i64) -> i64 { spin(i + 1) }\n\
+                  proc main() -> i64 { io.print_i64(1); io.flush(); spin(0) }\n";
+    std::fs::write(&p, source).expect("write");
     let tmp = dir.path("tmp");
     std::fs::create_dir(&tmp).expect("tmp");
     let mut child = std::process::Command::new(vow_bin())

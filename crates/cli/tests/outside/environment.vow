@@ -1,0 +1,79 @@
+// Prints the arguments, one per line, a variable of the environment, whether the clocks
+// move, whether random numbers differ, and how large a file is that has a hole of 5 GB.
+
+import "std/fs.vow";
+import "std/env.vow";
+import "std/time.vow";
+import "std/random.vow";
+
+proc e.args() -> Unit {
+  match env.args() {
+    error(code) => io.print_i64(code),
+    ok(l) => loop (l: text.List = l) -> Unit { match l { nil => break(Unit.unit), cons(s, rest) => { std.print_line(s); continue(rest) } } },
+  }
+}
+
+proc e.var(name: Str) -> Unit {
+  let v = env.var(name);
+  Str.drop(name);
+  match v {
+    value(s) => std.print_line(s),
+    missing => std.print_line("missing"),
+    error(code) => io.print_i64(code),
+  }
+}
+
+proc e.clocks() -> i64 {
+  let from = time.monotonic();
+  let wall = time.now();
+  time.sleep(20000000);
+  let passed = time.monotonic() - from;
+  let wall_passed = time.now() - wall;
+  // After 2020.
+  if wall < 1577836800000000000 { 1 } else { if passed < 20000000 { 2 } else { if wall_passed < 0 { 3 } else { 0 } } }
+}
+
+proc e.random() -> i64 {
+  match random.seed() {
+    error(code) => code,
+    ok(a) => match random.seed() { error(code) => code, ok(b) => if a == b { 1 } else { 0 } },
+  }
+}
+
+proc e.large(ref path: Str) -> i64 {
+  match fs.create(path) {
+    error(code) => code,
+    ok(h) => {
+      let s = "end";
+      fs.seek(h, 5000000000);
+      io.write_all(h, s);
+      Str.drop(s);
+      let size = match fs.metadata_of_handle(h) { ok(kind, size, mode, modified) => size, error(code) => 0 - code };
+      io.close(h);
+      // The last bytes, read back.
+      match fs.open(path) {
+        error(code) => code,
+        ok(h) => {
+          fs.seek(h, 5000000000);
+          match io.read_all(h) { ok(s) => std.print_line(s), error(code) => io.print_i64(code) };
+          io.close(h);
+          if size == 5000000003 { 0 } else { 1 }
+        }
+      }
+    }
+  }
+}
+
+proc main() -> i64 {
+  e.args();
+  e.var("VOW_TEST");
+  e.var("VOW_TEST_EMPTY");
+  e.var("VOW_TEST_NONE");
+  io.print_i64(e.clocks());
+  io.print_i64(e.random());
+  let path = "large";
+  let r = e.large(path);
+  fs.remove(path);
+  Str.drop(path);
+  r
+}

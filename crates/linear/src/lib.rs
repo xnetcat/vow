@@ -25,7 +25,7 @@
 pub mod codes;
 
 use codes::*;
-use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, STR, STR_DROP};
+use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
 use vow_core::{Arm, Decl, Diag, LoopVar, Mult, Name, Param, Span, Term};
 
 /// The parameter multiplicities of the globals a declaration calls.
@@ -245,6 +245,7 @@ fn hint_drop(ty: &str, name: &str, drop: &str) -> String {
 fn hint_consume(ty: Option<&str>) -> String {
     match ty {
         Some(t) if t == STR => format!("free it with `{STR_DROP}`"),
+        Some(t) if t == IO_HANDLE => format!("close it with `{IO_CLOSE}`"),
         Some(t) if t == ARRAY || t.starts_with("Array(") => hint_drop(t, ARRAY, ARRAY_DROP),
         Some(t) if t == BYTES || t.starts_with("Bytes(") => hint_drop(t, BYTES, BYTES_DROP),
         _ => "take it apart with a `match` that consumes its linear fields".into(),

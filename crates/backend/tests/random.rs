@@ -10,7 +10,8 @@
 //! Memory operations are in bounds by construction: addresses are reduced into a scratch
 //! region at the bottom of the memory (`((e % m) + m) % m`, inside the initial 64 KiB) or
 //! measured down from `MemSize` at the top, `MemGrow` adds at most 999 bytes, and
-//! `PrintBytes` prints at most 63 bytes from the scratch region. A rare `Abort` ends a
+//! `PrintBytes` prints at most 63 bytes from the scratch region. `Sys` operations read a
+//! fixed standard input into the region or write parts of it out. A rare `Abort` ends a
 //! program early with an arbitrary code.
 //!
 //! Every program is compared in every mode (see `check_all`). To
@@ -343,7 +344,8 @@ impl Gen {
         }
         match ty {
             Ty::F64 => self.float_shaped(d, env),
-            Ty::I64 => match self.rng.below(23) {
+            Ty::I64 => match self.rng.below(24) {
+                23 => self.outside(d, env),
                 19 | 20 => prim(BITS[self.rng.below(BITS.len())], vec![self.expr(Ty::I64, d, env), self.expr(Ty::I64, d, env)]),
                 13 => self.duplicated(d, env),
                 14 => self.edge_arith(d, env),
@@ -410,6 +412,28 @@ impl Gen {
                 let args = fields.iter().map(|f| self.expr(*f, d, env)).collect();
                 ctor(t, c as u32, args)
             }
+        }
+    }
+
+    /// An operation of the outside world that yields the same on every target: reading the
+    /// standard input into memory, writing memory to the standard output, and some that
+    /// fail or do nothing.
+    fn outside(&mut self, d: u32, env: &[(LocalId, Ty)]) -> Expr {
+        let which = self.rng.below(11);
+        if which == 10 {
+            return sys(SysOp::Close, vec![int(-1)]);
+        }
+        let a = self.address(64, d, env);
+        match which {
+            0 => return sys(SysOp::Getrandom, vec![a, int(0), int(0)]),
+            1 => return sys(SysOp::ClockGettime, vec![int(99), a]),
+            _ => {}
+        }
+        let n = Self::reduce(self.expr(Ty::I64, d, env), 65);
+        match which {
+            2..=5 => sys(SysOp::Read, vec![int(0), a, n]),
+            6..=8 => sys(SysOp::Write, vec![int(1), a, n]),
+            _ => sys(SysOp::Lseek, vec![int(-1), a, n]),
         }
     }
 
@@ -630,6 +654,7 @@ struct Stats {
     fills: usize,
     grows: usize,
     print_bytes: usize,
+    operations: usize,
     aborts: usize,
     floats: usize,
 }
@@ -656,8 +681,9 @@ fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
             stats.fills += usize::from(*op == PrimOp::Fill64);
             stats.grows += usize::from(*op == PrimOp::MemGrow);
             stats.print_bytes += usize::from(*op == PrimOp::PrintBytes);
+            stats.operations += usize::from(matches!(op, PrimOp::Sys(_)));
             stats.aborts += usize::from(*op == PrimOp::Abort);
-            stats.floats += usize::from(*op as u8 >= PrimOp::FAdd as u8);
+            stats.floats += usize::from(*op != PrimOp::Fill64 && format!("{op:?}").starts_with('F'));
             args.iter().for_each(|a| count(stats, f, a));
         }
         Expr::Ctor { args, .. } => {
@@ -693,7 +719,7 @@ fn run_batch(batch: u64) {
             count(&mut stats, FuncId(i as u32), &func.body);
         }
         let p = print_result(p);
-        match vow_backend::interpret(&p, FUEL) {
+        match interp_session(&p, &[("main", vec![])], None) {
             Err(e) if e.message == "out of fuel" => hanging.push((seed, p)),
             _ => programs.push((format!("seed {}", seed), p)),
         }
@@ -723,8 +749,8 @@ fn run_batch(batch: u64) {
     let n = if batch % 2 == 1 { n / 4 } else { n };
     assert!(types > n && stats.matches > n && stats.calls > n && stats.divisions > n, "{:?}", stats);
     assert!(stats.self_calls > n / 4, "{:?}", stats);
-    assert!(stats.loads > n && stats.stores > n && stats.fills > n / 8, "{:?}", stats);
-    assert!(stats.grows > n / 4 && stats.print_bytes > n / 5, "{:?}", stats);
+    assert!(stats.loads > n && stats.stores > n * 4 / 5 && stats.fills > n / 8, "{:?}", stats);
+    assert!(stats.grows > n / 4 && stats.print_bytes > n / 5 && stats.operations > n / 4, "{:?}", stats);
     assert!(if batch % 2 == 1 { stats.floats > 20 * n } else { stats.floats == 0 }, "{:?}", stats);
     assert!(aborted > 0 && aborted < BATCH as usize / 4, "{} of {} programs aborted", aborted, n);
 }
@@ -742,6 +768,7 @@ fn check_hanging(programs: &[(u64, Program)]) {
             let partial = Interpreter::new(p)
                 .map(|mut it| {
                     it.set_fuel(FUEL);
+                    it.world_mut().set_stdin(stdin_bytes());
                     let _ = it.run_main();
                     it.take_output()
                 })
@@ -811,7 +838,7 @@ fn random_programs_9() {
 fn chosen_seeds() {
     let programs: Vec<(String, Program)> = seeds()
         .map(|s| (format!("seed {}", s), print_result(Gen::program(s))))
-        .filter(|(_, p)| vow_backend::interpret(p, FUEL).is_ok())
+        .filter(|(_, p)| interp_session(p, &[("main", vec![])], None).is_ok())
         .collect();
     programs.chunks(500).for_each(|c| drop(check_all(c)));
 }

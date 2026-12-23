@@ -1,0 +1,298 @@
+//! Running programs that use the outside world: in the interpreter with its in-memory world,
+//! as native executables, optimised and not, and as WebAssembly under Node.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use vow_backend::{Exit, Interpreter, World};
+
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root")
+}
+
+/// A fresh, empty directory, removed on drop.
+pub struct Dir(pub PathBuf);
+
+impl Dir {
+    pub fn new(tag: &str) -> Dir {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("io-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary directory");
+        Dir(dir)
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Native,
+    /// Native without the optimiser.
+    Plain,
+    Wasm,
+}
+
+pub const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Wasm];
+
+/// A checked program and what it was built to.
+pub struct Program {
+    path: PathBuf,
+    text: String,
+    ir: vow_ir::Program,
+    built: Mutex<HashMap<Target, PathBuf>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub status: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Ran {
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.stdout).expect("text")
+    }
+}
+
+/// The program in `path` below the repository, checked and lowered once per test process.
+pub fn program(path: &str) -> &'static Program {
+    let path = root().join(path);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    source(path.to_str().expect("path"), &text)
+}
+
+/// The same for a program in a string. `name` stands for its path.
+pub fn source(name: &str, text: &str) -> &'static Program {
+    static ALL: OnceLock<Mutex<HashMap<String, &'static Program>>> = OnceLock::new();
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = all.get(name) {
+        assert_eq!(p.text, text, "{name}: two programs with one name");
+        return p;
+    }
+    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), name, text);
+    assert!(checked.ok(), "{name}: {:?}", checked.diags);
+    let ir = vow_lower::lower(checked.checker.env()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let p = Box::leak(Box::new(Program { path: name.into(), text: text.into(), ir, built: Mutex::default() }));
+    all.insert(name.into(), p);
+    p
+}
+
+/// Waits for a child, and kills it after `limit`.
+pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
+    let start = Instant::now();
+    loop {
+        match child.try_wait().expect("wait") {
+            Some(s) => return s.code(),
+            None if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the program did not end within {limit:?}");
+            }
+            None => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
+/// Runs a command with this standard input and collects what it writes.
+pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {cmd:?}: {e}"));
+    let mut input = child.stdin.take().expect("stdin");
+    let mut out = child.stdout.take().expect("stdout");
+    let mut err = child.stderr.take().expect("stderr");
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // The program may end without reading everything.
+            let _ = input.write_all(stdin);
+        });
+        let out = scope.spawn(move || {
+            let mut v = Vec::new();
+            let _ = out.read_to_end(&mut v);
+            v
+        });
+        let err = scope.spawn(move || {
+            let mut v = Vec::new();
+            let _ = err.read_to_end(&mut v);
+            v
+        });
+        let status = wait(&mut child, Duration::from_secs(120));
+        (status, out.join().expect("stdout"), err.join().expect("stderr"))
+    });
+    Ran { status, stdout, stderr }
+}
+
+impl Program {
+    /// Runs `main` in the interpreter, in the world that `setup` makes.
+    pub fn interpret_raw(&self, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, Exit) {
+        let mut it = Interpreter::new(&self.ir).expect("valid program");
+        it.set_fuel(4_000_000_000);
+        setup(it.world_mut());
+        let exit = it.run_main().unwrap_or_else(|e| panic!("{}: {e}", self.path.display()));
+        (it, exit)
+    }
+
+    /// The same; the program must return, and then have neither a heap block nor a handle.
+    pub fn interpret(&self, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
+        let (it, exit) = self.interpret_raw(setup);
+        let Exit::Return(result) = exit else { panic!("{}: {exit:?}", self.path.display()) };
+        if let Some(live) = it.memory().get(16..24) {
+            let live = i64::from_le_bytes(live.try_into().expect("8 bytes"));
+            assert_eq!(live, 0, "{}: heap blocks live after `main`", self.path.display());
+        }
+        assert_eq!(it.world().open_handles(), 0, "{}: handles open after `main`", self.path.display());
+        (it, result)
+    }
+
+    /// The built program.
+    pub fn build(&self, target: Target) -> PathBuf {
+        let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
+        built
+            .entry(target)
+            .or_insert_with(|| {
+                static COUNTER: AtomicUsize = AtomicUsize::new(0);
+                let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+                let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("io-programs");
+                std::fs::create_dir_all(&dir).expect("directory");
+                let out = dir.join(format!("{}-{n}", std::process::id()));
+                let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
+                let bytes = match target {
+                    Target::Wasm => vow_backend::emit_wasm(&self.ir, &options),
+                    _ => vow_backend::emit_elf_x86_64(&self.ir, &options),
+                };
+                write_executable(&out, &bytes.expect("emit"));
+                out
+            })
+            .clone()
+    }
+
+    /// A command that runs the program; arguments can be added.
+    pub fn command(&self, target: Target) -> Command {
+        let built = self.build(target);
+        if target == Target::Wasm {
+            let mut c = Command::new("node");
+            c.arg(root().join("crates/cli/tests/run_wasm.mjs")).arg(built);
+            c
+        } else {
+            Command::new(built)
+        }
+    }
+
+    /// Runs the program in `dir`. The status of the WebAssembly module is taken from the
+    /// line that the runner adds.
+    pub fn run<S: AsRef<OsStr>>(&self, target: Target, args: &[S], stdin: &[u8], dir: &Path) -> Ran {
+        let mut ran = run(self.command(target).args(args).current_dir(dir), stdin);
+        if target == Target::Wasm {
+            assert_eq!(ran.status, Some(0), "{}: node: {}", self.path.display(), String::from_utf8_lossy(&ran.stderr));
+            let at = ran.stdout.len() - 1;
+            let start = ran.stdout[..at].windows(6).rposition(|w| w == b"main: ").expect("main line");
+            let result: i64 = std::str::from_utf8(&ran.stdout[start + 6..at]).expect("number").parse().expect("number");
+            ran.stdout.truncate(start);
+            ran.status = Some((result & 255) as i32);
+        }
+        ran
+    }
+}
+
+/// Writes an executable that no other thread's child process holds open for writing: a
+/// child forked between the write and the close would make starting it fail with `ETXTBSY`.
+fn write_executable(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, bytes).expect("write");
+    let status = Command::new("cp").arg(&temp).arg(path).status().expect("cp");
+    assert!(status.success());
+    let _ = std::fs::remove_file(&temp);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// SplitMix64: test data that is the same on every run.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number below `n`, which is not 0.
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    pub fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.below(from.len())]
+    }
+}
+
+/// What a run of a program in the interpreter's world came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub result: i64,
+    pub output: Vec<u8>,
+    /// What `inspect` found in the world.
+    pub world: Vec<Vec<u8>>,
+}
+
+/// Runs a program in a world where one operation fails: every operation once, with each of
+/// some errors, and once more with every transfer cut short. It must always return, without
+/// a heap block or a handle left ([`Program::interpret`] checks that). When the operation was only
+/// interrupted, or transfers were short, everything must be as in a world where all goes
+/// well; `inspect` says what everything is. `check` looks at the outcome after an error: the
+/// first argument is that of the good run.
+pub fn with_faults(
+    p: &Program,
+    errors: &[i64],
+    setup: impl Fn(&mut World),
+    inspect: impl Fn(&World) -> Vec<Vec<u8>>,
+    check: impl Fn(&Outcome, &Outcome, &str),
+) -> Outcome {
+    let run = |change: &dyn Fn(&mut World)| {
+        let (it, result) = p.interpret(|w| {
+            setup(w);
+            change(w);
+        });
+        (Outcome { result, output: it.output().to_vec(), world: inspect(it.world()) }, it.world().operations())
+    };
+    let (good, operations) = run(&|_| {});
+    assert!(operations > 0);
+    for bytes in [1, 3, 1000] {
+        let (short, _) = run(&|w| w.limit_transfers(bytes));
+        assert_eq!(short, good, "{}: transfers of {bytes} bytes", p.path.display());
+    }
+    for at in 0..operations {
+        let (interrupted, _) = run(&|w| w.fail_at(at, 4));
+        assert_eq!(interrupted, good, "{}: operation {at} of {operations} interrupted", p.path.display());
+        for error in errors {
+            let (failed, _) = run(&|w| w.fail_at(at, *error));
+            check(&good, &failed, &format!("{}: operation {at} of {operations} failed with {error}", p.path.display()));
+        }
+    }
+    good
+}

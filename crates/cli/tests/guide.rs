@@ -114,6 +114,43 @@ fn the_text_on_floating_point_names_what_is_there() {
 }
 
 #[test]
+fn every_sample_of_input_and_output_checks() {
+    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let (good, bad) = check_samples("guide-io", &text);
+    assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+/// Every `module.name` that docs/v2/io.md gives in code font is declared, and it says how
+/// many declarations are trusted.
+#[test]
+fn the_text_on_input_and_output_names_what_is_there() {
+    let text = std::fs::read_to_string(root().join("docs/v2/io.md")).expect("io.md");
+    let modules = ["io", "fs", "env", "time", "random", "net", "http", "text"];
+    let source = |m: &str| std::fs::read_to_string(root().join(format!("std/{m}.vow"))).expect("module");
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut trusted = 0;
+    for m in modules {
+        let code = source(m);
+        names.extend(declarations(&code).into_iter().map(|(name, _)| name));
+        trusted += code.lines().filter(|l| l.starts_with("builtin ") && !l.starts_with("builtin type ")).count();
+    }
+    names.extend(["std", "builtins"].iter().flat_map(|m| declarations(&source(m))).map(|(name, _)| name));
+    names.extend(vow_core::builtins::BUILTINS.iter().map(|(name, _)| name.to_string()));
+    assert!(text.contains(&format!("There are {trusted} and the type")), "{trusted} builtins");
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if modules.contains(&module) && !["vow", "rs"].contains(&rest) {
+            assert!(names.contains(name), "docs/v2/io.md names `{name}`, which is not declared");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 50, "{seen} names");
+}
+
+#[test]
 fn the_hole_output_in_the_guide_is_what_vow_prints() {
     let guide = std::fs::read_to_string(root().join("docs/AGENT_GUIDE.md")).expect("guide");
     let all = blocks(&guide);

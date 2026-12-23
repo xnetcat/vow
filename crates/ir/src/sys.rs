@@ -1,0 +1,203 @@
+//! The operations of the outside world: files, sockets, clocks, random bytes.
+//!
+//! `PrimOp::Sys(op)` performs one of them. Its operands are `I64`, one per entry of the
+//! operation's [`Row::args`], and its result is an `I64`: what the operation yields, or
+//! minus the Linux error number. On x86-64 Linux it is the system call [`Row::number`]; in
+//! WebAssembly a call of the one import `vow.sys`, whose parameters are the number and six
+//! arguments (0 for those an operation does not have); in the interpreter it acts on a
+//! world in memory that a test sets up.
+//!
+//! The table is all that a backend, the validator or an optimiser knows about an
+//! operation. It says which operands are addresses in the linear memory and how many bytes
+//! behind each may be read or written. The source program guarantees that these ranges lie
+//! inside the memory; every implementation still checks them, since the cost is small next
+//! to that of the operation. A backend that keeps the memory elsewhere than at address 0
+//! translates exactly the operands the table calls addresses.
+//!
+//! An operation is an effect: it happens exactly once, in program order with every other
+//! effect, whether or not its result is used. It reads and writes the memory its row says
+//! and nothing else of it, and never changes the memory's size.
+//!
+//! Standard output: what the program printed before an operation that is not
+//! [`Row::quiet`] is visible to the outside when the operation starts. An implementation
+//! that collects output writes it out first.
+
+/// One operation. [`SysOp::row`] describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum SysOp {
+    Read,
+    Write,
+    Open,
+    Close,
+    Stat,
+    Fstat,
+    Lstat,
+    Lseek,
+    /// `fcntl` with `F_DUPFD_CLOEXEC`: another number for an open file, at least 3.
+    Dup,
+    Fsync,
+    Rename,
+    Mkdir,
+    Rmdir,
+    Unlink,
+    Getdents,
+    ClockGettime,
+    /// `clock_nanosleep`, without the time that is left.
+    Sleep,
+    Getrandom,
+    Socket,
+    Connect,
+    /// `accept4`, without the address of the other side.
+    Accept,
+    Sendto,
+    Recvfrom,
+    Shutdown,
+    Bind,
+    Listen,
+    Getsockname,
+    Getpeername,
+    Setsockopt,
+}
+
+/// What an operand is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysArg {
+    /// A number, passed as it is.
+    Int,
+    /// A number that must be the literal given here. (0 where the call takes a pointer
+    /// that may be null: the operand is never an address.)
+    Is(i64),
+    /// The address of bytes that end with a zero byte, which lies inside the memory. The
+    /// operation reads them.
+    Text,
+    /// The address of bytes the operation reads.
+    Reads(Extent),
+    /// The address of bytes the operation may write. What it does not write keeps its value.
+    Writes(Extent),
+    /// The address of bytes the operation reads and may then write.
+    Updates(Extent),
+}
+
+/// How many bytes an operand's address stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    Bytes(i64),
+    /// As many as this operand, a number, says.
+    Operand(u8),
+    /// As many as the 32-bit number at the address in this operand says before the call.
+    At(u8),
+}
+
+/// One row of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub op: SysOp,
+    /// The name of the system call.
+    pub name: &'static str,
+    /// Its number on x86-64 Linux, which WebAssembly hosts get, too.
+    pub number: i64,
+    pub args: &'static [SysArg],
+    /// The operation cannot wait for anything outside the program and cannot observe what
+    /// was printed, so that output may still be held back while it runs.
+    pub quiet: bool,
+}
+
+impl Row {
+    /// Whether the operation may write to the linear memory.
+    pub fn writes(&self) -> bool {
+        self.args.iter().any(|a| matches!(a, SysArg::Writes(_) | SysArg::Updates(_)))
+    }
+
+    /// Whether the operation may read the linear memory.
+    pub fn reads(&self) -> bool {
+        self.args.iter().any(|a| matches!(a, SysArg::Reads(_) | SysArg::Updates(_) | SysArg::Text))
+    }
+}
+
+/// The most operands an operation has.
+pub const MAX_SYS_ARGS: usize = 6;
+
+/// `sizeof(struct stat)`.
+pub const STAT_BYTES: i64 = 144;
+/// `sizeof(struct timespec)`: seconds and nanoseconds, 64 bits each.
+pub const TIMESPEC_BYTES: i64 = 16;
+/// `F_DUPFD_CLOEXEC`.
+const DUP_CLOSE_ON_EXEC: i64 = 1030;
+/// The first number of a file that is not one of the three standard streams.
+pub const FIRST_HANDLE: i64 = 3;
+
+use Extent::{At, Bytes, Operand};
+use SysArg::{Int, Is, Reads, Text, Updates, Writes};
+
+const fn row(op: SysOp, name: &'static str, number: i64, args: &'static [SysArg]) -> Row {
+    Row { op, name, number, args, quiet: false }
+}
+
+const fn quiet(op: SysOp, name: &'static str, number: i64, args: &'static [SysArg]) -> Row {
+    Row { op, name, number, args, quiet: true }
+}
+
+/// Every operation, in the order of [`SysOp`].
+pub const SYS_TABLE: &[Row] = &[
+    row(SysOp::Read, "read", 0, &[Int, Writes(Operand(2)), Int]),
+    row(SysOp::Write, "write", 1, &[Int, Reads(Operand(2)), Int]),
+    row(SysOp::Open, "open", 2, &[Text, Int, Int]),
+    row(SysOp::Close, "close", 3, &[Int]),
+    row(SysOp::Stat, "stat", 4, &[Text, Writes(Bytes(STAT_BYTES))]),
+    row(SysOp::Fstat, "fstat", 5, &[Int, Writes(Bytes(STAT_BYTES))]),
+    row(SysOp::Lstat, "lstat", 6, &[Text, Writes(Bytes(STAT_BYTES))]),
+    row(SysOp::Lseek, "lseek", 8, &[Int, Int, Int]),
+    quiet(SysOp::Dup, "fcntl", 72, &[Int, Is(DUP_CLOSE_ON_EXEC), Is(FIRST_HANDLE)]),
+    row(SysOp::Fsync, "fsync", 74, &[Int]),
+    row(SysOp::Rename, "rename", 82, &[Text, Text]),
+    row(SysOp::Mkdir, "mkdir", 83, &[Text, Int]),
+    row(SysOp::Rmdir, "rmdir", 84, &[Text]),
+    row(SysOp::Unlink, "unlink", 87, &[Text]),
+    row(SysOp::Getdents, "getdents64", 217, &[Int, Writes(Operand(2)), Int]),
+    quiet(SysOp::ClockGettime, "clock_gettime", 228, &[Int, Writes(Bytes(TIMESPEC_BYTES))]),
+    row(SysOp::Sleep, "clock_nanosleep", 230, &[Int, Int, Reads(Bytes(TIMESPEC_BYTES)), Is(0)]),
+    row(SysOp::Getrandom, "getrandom", 318, &[Writes(Operand(1)), Int, Int]),
+    quiet(SysOp::Socket, "socket", 41, &[Int, Int, Int]),
+    row(SysOp::Connect, "connect", 42, &[Int, Reads(Operand(2)), Int]),
+    row(SysOp::Accept, "accept4", 288, &[Int, Is(0), Is(0), Int]),
+    row(SysOp::Sendto, "sendto", 44, &[Int, Reads(Operand(2)), Int, Int, Reads(Operand(5)), Int]),
+    row(SysOp::Recvfrom, "recvfrom", 45, &[Int, Writes(Operand(2)), Int, Int, Writes(At(5)), Updates(Bytes(4))]),
+    row(SysOp::Shutdown, "shutdown", 48, &[Int, Int]),
+    quiet(SysOp::Bind, "bind", 49, &[Int, Reads(Operand(2)), Int]),
+    quiet(SysOp::Listen, "listen", 50, &[Int, Int]),
+    quiet(SysOp::Getsockname, "getsockname", 51, &[Int, Writes(At(2)), Updates(Bytes(4))]),
+    quiet(SysOp::Getpeername, "getpeername", 52, &[Int, Writes(At(2)), Updates(Bytes(4))]),
+    quiet(SysOp::Setsockopt, "setsockopt", 54, &[Int, Int, Int, Reads(Operand(4)), Int]),
+];
+
+impl SysOp {
+    pub fn row(self) -> &'static Row {
+        &SYS_TABLE[self as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_is_in_order_and_its_rows_make_sense() {
+        let mut numbers = std::collections::BTreeSet::new();
+        for (i, r) in SYS_TABLE.iter().enumerate() {
+            assert_eq!(r.op as usize, i, "{:?} is out of place", r.op);
+            assert_eq!(r.op.row(), r);
+            assert!(r.args.len() <= MAX_SYS_ARGS);
+            assert!(numbers.insert(r.number), "{} twice", r.number);
+            for a in r.args {
+                let (Reads(e) | Writes(e) | Updates(e)) = a else { continue };
+                match e {
+                    Bytes(n) => assert!(*n > 0),
+                    // A count is a plain number, and one in memory has four bytes to be read.
+                    Operand(j) => assert_eq!(r.args[*j as usize], Int, "{}", r.name),
+                    At(j) => assert_eq!(r.args[*j as usize], Updates(Bytes(4)), "{}", r.name),
+                }
+            }
+        }
+    }
+}

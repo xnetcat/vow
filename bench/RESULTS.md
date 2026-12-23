@@ -118,9 +118,42 @@ Node's start. It is slower than the JavaScript port under Node in seven of the t
   language gained byte arrays and records in arrays. Their improvement is partly the
   source, not only the compiler.
 - The Vow sources are plain, like the C and Rust ones; there is no expert-tuned Vow.
-- These are small programs without input or threads.
+- These are small programs without threads.
 - The proofs in these programs are about memory: every access is in bounds, everything is
   freed exactly once. That the answers are right is checked by comparing the outputs.
+
+## Input and output, 23 December 2026
+
+`wc` counts the lines, words and bytes of a file of 100 MiB, read 64 KiB at a time. The minimum of 7
+runs (`results/wc.json`), relative to clang -O2, at a load of 40 to 70:
+
+| Vow | gcc -O2 | clang -O3 | Rust | C# | Bun | Deno | Node | Python | Vow as Wasm | tuned C | tuned Rust |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1.21 | 0.85 | 0.92 | 1.00 | 1.47 | 1.24 | 1.89 | 1.57 | 2.79 | 2.11 | 0.06 | 0.05 |
+
+**Vow loses this one**: it is about a fifth slower than plain C and Rust. All of them look at one byte
+at a time and spend most cycles on branches the processor cannot predict. The tuned ports look at
+many bytes at once; Vow has no vector instructions. Python's port uses the string functions of its
+runtime, which are written in C. Cycles are those in user mode: the 1600 reads of the file are not
+counted, and are the same in every language.
+
+The HTTP server (`http/run.py`, the best of 5 runs at a load of 60 to 80):
+
+| | | requests per second | CPU of the server for a request: user | system |
+|---|---|---:|---:|---:|
+| One request at a time | Vow | 6,125 | 5.1 us | 28.7 us |
+| | C | 13,883 | 3.9 us | 21.9 us |
+| 16 requests at a time | Vow | 20,756 | 3.2 us | 16.3 us |
+| | C | 14,982 | 3.5 us | 18.4 us |
+| A connection for each | Vow | 4,574 | 10.7 us | 81.9 us |
+| | C | 3,158 | 11.1 us | 94.6 us |
+
+The requests per second say little here. Client and server take turns, so with this load they
+measure when each got a processor: in an earlier run the first case gave 11,031 for Vow and
+11,990 for C. The times of the server's processor are steadier. Both servers make the same system
+calls, except that Vow asks for the time of the `date` field with one more, which C reads from memory
+the kernel shares. Nearly all the time is the kernel's, and the two are equal within the noise,
+except that Vow needs about 1.3 times the user time when requests come one at a time.
 
 ## Safety
 

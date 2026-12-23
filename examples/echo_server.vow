@@ -1,0 +1,70 @@
+// Sends back every line it gets, one connection at a time.
+//
+//     vow run examples/echo_server.vow -- [PORT]
+//
+// It listens on 127.0.0.1 only. The line `stop` ends the server; a connection that says
+// nothing for 30 seconds is closed. Try it with `nc 127.0.0.1 PORT`.
+
+import "std/net.vow";
+import "std/env.vow";
+
+// Answers one connection. Whether to go on afterwards.
+proc echo.serve(h: io.Handle) -> Bool {
+  net.set_timeouts(h, 30000000000, 30000000000);
+  net.set_no_delay(h);
+  loop (r: io.Reader = io.reader(h)) -> Bool {
+    match io.read_line_max(r, 65536) {
+      end(r) => { io.close_reader(r); break(true) },
+      error(r, code) => { io.close_reader(r); break(true) },
+      line(r, s) => {
+        let word = "stop";
+        let stop = text.compare(s, word) == 0;
+        Str.drop(word);
+        let line = std.push_newline(s);
+        let sent = io.write_back(r, line);
+        Str.drop(line);
+        let ends = match sent { ok => stop, error(code) => true };
+        if ends { io.close_reader(r); break(if stop { false } else { true }) } else { continue(r) }
+      },
+    }
+  }
+}
+
+proc echo.fail(code: i64) -> i64 {
+  io.eprint_line(io.message(code));
+  1
+}
+
+proc main() -> i64 {
+  let port = match env.args() {
+    error(code) => 0,
+    ok(args) => {
+      let s = text.nth(args, 0, "0");
+      text.drop_list(args);
+      let port = option.or(i64, text.parse_i64(s), 0);
+      Str.drop(s);
+      port
+    },
+  };
+  match net.listen(net.local(port)) {
+    error(code) => echo.fail(code),
+    ok(l) => {
+      match net.listener_address(l) {
+        error(code) => { echo.fail(code); Unit.unit },
+        ok(a) => {
+          let s = "listening on ";
+          let t = net.show(a);
+          let line = Str.concat(s, t);
+          Str.drop(t);
+          std.print_line(line)
+        },
+      };
+      loop (l: net.Listener = l) -> i64 {
+        match net.accept(l) {
+          ok(h) => if echo.serve(h) { continue(l) } else { net.close_listener(l); break(0) },
+          error(code) => { net.close_listener(l); break(echo.fail(code)) },
+        }
+      }
+    }
+  }
+}

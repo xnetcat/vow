@@ -1,0 +1,129 @@
+// A server that answers each request with what it understood of it. It listens on
+// 127.0.0.1, prints its port, and serves as many connections as the first argument says,
+// one after the other; then, or when no connection comes for ten seconds, it ends. The
+// other arguments are limits: the longest body, and the times for `http.Limits`, in
+// milliseconds.
+//
+// The target decides about the form of the answer: `/none` has the status 204, `/stream` is
+// sent in pieces, `/bad-name`, `/bad-value`, `/bad-length`, `/bad-status`, `/bad-stream` are
+// mistakes, `/close` asks for the end of the connection, `/abandon` gets no answer.
+
+import "std/http.vow";
+import "std/env.vow";
+
+proc s.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; Str.drop(what); r }
+
+proc s.fields(s: Str, ref hs: http.Headers) -> Str {
+  match hs {
+    nil => s,
+    cons(name, value, rest) => {
+      let s = http.put(Str.concat(s, name), "=");
+      s.fields(http.put(Str.concat(s, value), "\n"), rest)
+    }
+  }
+}
+
+// `GET /target 1`, a line for each field, an empty line, and the body.
+proc s.described(ref method: Str, ref target: Str, minor: i64, ref headers: http.Headers, ref body: Str) -> Str {
+  let s = Str.push(Str.clone(method), 32, refl(Bool, true), refl(Bool, true));
+  let s = Str.push(Str.concat(s, target), 32, refl(Bool, true), refl(Bool, true));
+  let s = std.push_newline(std.push_i64(s, minor));
+  Str.concat(std.push_newline(s.fields(s, headers)), body)
+}
+
+proc s.mistake(w: http.Waiting, status: i64, name: Str, value: Str, body: Str) -> http.Conn {
+  http.respond(w, http.Response.mk(status, http.add(http.Headers.nil, name, value), body))
+}
+
+proc s.answer(w: http.Waiting, ref target: Str, body: Str) -> http.Conn {
+  if s.is(target, "/none") { http.respond(w, http.text(204, body)) } else {
+  if s.is(target, "/bad-name") { s.mistake(w, 200, "a b", "c", body) } else {
+  if s.is(target, "/bad-value") { s.mistake(w, 200, "location", "/x\r\nset-cookie: a=b", body) } else {
+  if s.is(target, "/bad-length") { s.mistake(w, 200, "content-length", "1", body) } else {
+  if s.is(target, "/bad-status") { s.mistake(w, 100, "a", "b", body) } else {
+  if s.is(target, "/close") { s.mistake(w, 200, "connection", "close", body) } else {
+  if s.is(target, "/bad-stream") {
+    let t = http.send(http.start(w, 200, http.add(http.Headers.nil, "transfer-encoding", "x")), body);
+    Str.drop(body);
+    http.finish(t)
+  } else {
+  if s.is(target, "/stream") {
+    let half = i64.shr_u(Str.len(body), 1);
+    let a = text.slice(body, 0, half);
+    let b = text.slice(body, half, Str.len(body));
+    Str.drop(body);
+    let empty = "";
+    let t = http.send(http.start(w, 200, http.Headers.nil), a);
+    let t = http.send(t, empty);
+    let t = http.send(t, b);
+    Str.drop(a);
+    Str.drop(b);
+    Str.drop(empty);
+    http.finish(t)
+  } else {
+    http.respond(w, http.text(200, body))
+  }}}}}}}}
+}
+
+type s.Next : Own { go(c: http.Conn), gone }
+
+proc s.request(w: http.Waiting, q: http.Request) -> s.Next {
+  match q {
+    mk(method, target, minor, headers, body) => {
+      let d = s.described(method, target, minor, headers, body);
+      let r = if s.is(target, "/abandon") { http.abandon(w); Str.drop(d); s.Next.gone } else { s.Next.go(s.answer(w, target, d)) };
+      Str.drop(method);
+      Str.drop(target);
+      http.drop_headers(headers);
+      Str.drop(body);
+      r
+    }
+  }
+}
+
+// Serves a connection, and prints why it ended.
+proc s.serve(h: io.Handle, l: http.Limits) -> Unit {
+  loop (c: http.Conn = http.open(h, l)) -> Unit {
+    match http.next(c) {
+      closed(why) => { io.print_i64(why); break(Unit.unit) },
+      request(w, q) => match s.request(w, q) {
+        go(c) => continue(c),
+        gone => { let s = "abandoned"; std.print_line(s); break(Unit.unit) },
+      },
+    }
+  }
+}
+
+proc s.number(ref args: text.List, i: i64, other: i64) -> i64 {
+  let s = text.nth(args, i, "");
+  let n = option.or(i64, text.parse_i64(s), other);
+  Str.drop(s);
+  n
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(args) => {
+      let count = s.number(args, 0, 1);
+      let limits = http.with_body(http.limits(), s.number(args, 1, 1048576));
+      let limits = http.with_times(limits, s.number(args, 2, 10000) * 1000000, s.number(args, 3, 60000) * 1000000);
+      text.drop_list(args);
+      match net.listen(net.local(0)) {
+        error(code) => code,
+        ok(l) => {
+          net.set_accept_timeout(l, 10000000000);
+          match net.listener_address(l) { ok(a) => io.print_i64(net.port(a)), error(code) => io.print_i64(0 - code) };
+          loop (l: net.Listener = l, left: i64 = count) -> i64 {
+            if left == 0 { net.close_listener(l); break(0) } else {
+              match net.accept(l) {
+                ok(h) => { s.serve(h, limits); continue(l, left - 1) },
+                error(code) => { net.close_listener(l); break(code) },
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

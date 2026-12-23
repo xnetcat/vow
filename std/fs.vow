@@ -1,0 +1,495 @@
+// Files and directories. `import "std/fs.vow";`
+//
+// A path is a string of bytes as Linux takes it: relative to the working directory unless
+// it starts with `/`, with any bytes in it but a zero byte. A path with a zero byte is the
+// error `io.invalid()`, never a shorter path.
+
+import "std/io.vow";
+
+// ----- Paths -----
+
+// A path with a zero byte after it, and none before, as the operations want it. The ghost
+// fields say where the zero byte is.
+type fs.Path : Own {
+  ok(
+    path: Str, ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+    ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+  ),
+  bad,
+}
+
+proc fs.path(ref path: Str) -> fs.Path {
+  match text.find_byte(path, 0, 0) {
+    some(at) => fs.Path.bad,
+    none => {
+      let p = Str.push(Str.clone(path), 0, refl(Bool, true), refl(Bool, true));
+      let last = Str.len(p) - 1;
+      if 0 <= last with lo {
+        if last < Str.len(p) with hi {
+          if Str.byte(p, last, lo, hi) == 0 with zero { fs.Path.ok(p, last, lo, hi, zero) } else { Str.drop(p); fs.Path.bad }
+        } else { Str.drop(p); fs.Path.bad }
+      } else { Str.drop(p); fs.Path.bad }
+    }
+  }
+}
+
+// ----- Trusted operations -----
+// Each takes a path with a proof that a zero byte lies in it: the kernel reads the path up
+// to its first zero byte, so it reads only bytes of the string. None writes to memory but
+// those with a buffer of the size of the structure they fill. Whatever numbers are given as
+// flags, modes and positions, the kernel checks them and touches no other memory.
+
+// `open(path, flags, mode)`
+builtin proc fs.open_once(
+  ref path: Str, flags: i64, mode: i64,
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Open;
+
+// `stat(path, struct stat)`: 144 bytes.
+builtin proc fs.stat_once(
+  ref path: Str, b: Bytes(144),
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Filled(144);
+
+// The same for a symbolic link itself.
+builtin proc fs.lstat_once(
+  ref path: Str, b: Bytes(144),
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Filled(144);
+
+builtin proc fs.fstat_once(ref h: io.Handle, b: Bytes(144)) -> io.Filled(144);
+
+// `lseek(h, offset, whence)`: the new position.
+builtin proc fs.seek_once(ref h: io.Handle, offset: i64, whence: i64) -> io.Value;
+
+builtin proc fs.sync_once(ref h: io.Handle) -> io.Done;
+
+builtin proc fs.rename_once(
+  ref from: Str, ref to: Str,
+  ghost flast: i64, ghost flo: Eq(Bool, 0 <= flast, true), ghost fhi: Eq(Bool, flast < Str.len(from), true),
+  ghost fzero: Eq(Bool, Str.byte(from, flast, flo, fhi) == 0, true),
+  ghost tlast: i64, ghost tlo: Eq(Bool, 0 <= tlast, true), ghost thi: Eq(Bool, tlast < Str.len(to), true),
+  ghost tzero: Eq(Bool, Str.byte(to, tlast, tlo, thi) == 0, true),
+) -> io.Done;
+
+builtin proc fs.mkdir_once(
+  ref path: Str, mode: i64,
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Done;
+
+builtin proc fs.rmdir_once(
+  ref path: Str,
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Done;
+
+builtin proc fs.unlink_once(
+  ref path: Str,
+  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
+  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+) -> io.Done;
+
+// `getdents64`: the next entries of a directory, at most `len` bytes of them. Safe: the
+// first `len` bytes of `b` exist.
+builtin proc fs.entries_once(
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64,
+  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n, true),
+) -> io.Read(n, len);
+
+// ----- Opening -----
+
+// Again when a signal interrupted it, which happens on slow file systems. Every file is
+// closed when the program runs another one (`O_CLOEXEC`, 524288).
+proc fs.open_with(ref path: Str, flags: i64, mode: i64) -> io.Open {
+  match fs.path(path) {
+    bad => io.Open.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => {
+      let r = loop () -> io.Open {
+        match fs.open_once(p, i64.or(flags, 524288), mode, last, lo, hi, zero) {
+          ok(h) => break(io.Open.ok(h)),
+          error(code) => if code == io.interrupted() { continue() } else { break(io.Open.error(code)) },
+        }
+      };
+      Str.drop(p);
+      r
+    }
+  }
+}
+
+// For reading.
+proc fs.open(ref path: Str) -> io.Open { fs.open_with(path, 0, 0) }
+
+// For writing: a new file, or one emptied first.
+proc fs.create(ref path: Str) -> io.Open { fs.open_with(path, 577, 438) }
+
+// For writing: a new file; `io.exists()` when something is there.
+proc fs.create_new(ref path: Str) -> io.Open { fs.open_with(path, 193, 438) }
+
+// For writing at the end; a new file when there is none.
+proc fs.append(ref path: Str) -> io.Open { fs.open_with(path, 1089, 438) }
+
+// ----- What is there -----
+
+type fs.Metadata {
+  // `kind` is one of the numbers `fs.file()` and so on. `mode` has the permissions (the low
+  // 12 bits). `modified` counts nanoseconds since 1970.
+  ok(kind: i64, size: i64, mode: i64, modified: i64),
+  error(code: i64),
+}
+
+fn fs.file() -> i64 { 8 }
+fn fs.directory() -> i64 { 4 }
+fn fs.link() -> i64 { 10 }
+fn fs.pipe() -> i64 { 1 }
+fn fs.socket() -> i64 { 12 }
+fn fs.character_device() -> i64 { 2 }
+fn fs.block_device() -> i64 { 6 }
+
+// The number in the `count` bytes of `b` that end before `end`, the lowest byte first.
+fn fs.number(ghost n: i64, ref b: Bytes(n), from: i64, at: i64, more: i64,
+  ghost lo: Eq(Bool, 0 <= from, true), ghost mid: Eq(Bool, from <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> i64
+  decreases at {
+  if from < at with some {
+    fs.number(n, b, from, at - 1, (more * 256) + Bytes.get(n, b, at - 1, auto, auto), lo, auto, auto)
+  } else { more }
+}
+
+// The fields of a `struct stat`.
+fn fs.metadata_of(ref b: Bytes(144)) -> fs.Metadata {
+  let mode = fs.number(144, b, 24, 28, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  let size = fs.number(144, b, 48, 56, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  let seconds = fs.number(144, b, 88, 96, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  let nanoseconds = fs.number(144, b, 96, 104, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  fs.Metadata.ok(i64.and(i64.shr_u(mode, 12), 15), size, i64.and(mode, 4095), (seconds * 1000000000) + nanoseconds)
+}
+
+fn fs.stat_buffer() -> Bytes(144) { Bytes.new(144, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true)) }
+
+proc fs.metadata_from(r: io.Filled(144)) -> fs.Metadata {
+  match r {
+    ok(b) => { let m = fs.metadata_of(b); Bytes.drop(144, b); m },
+    error(b, code) => { Bytes.drop(144, b); fs.Metadata.error(code) }
+  }
+}
+
+// Of what the path leads to.
+proc fs.metadata(ref path: Str) -> fs.Metadata {
+  match fs.path(path) {
+    bad => fs.Metadata.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => {
+      let m = fs.metadata_from(fs.stat_once(p, fs.stat_buffer(), last, lo, hi, zero));
+      Str.drop(p);
+      m
+    }
+  }
+}
+
+// The same, except that of a symbolic link it is the link's own.
+proc fs.link_metadata(ref path: Str) -> fs.Metadata {
+  match fs.path(path) {
+    bad => fs.Metadata.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => {
+      let m = fs.metadata_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi, zero));
+      Str.drop(p);
+      m
+    }
+  }
+}
+
+proc fs.metadata_of_handle(ref h: io.Handle) -> fs.Metadata { fs.metadata_from(fs.fstat_once(h, fs.stat_buffer())) }
+
+// Whether the path leads to something. An error (no permission to look, say) is `false`: use
+// `fs.metadata` where that matters.
+proc fs.exists(ref path: Str) -> Bool {
+  match fs.metadata(path) { ok(kind, size, mode, modified) => true, error(code) => false }
+}
+
+// ----- Whole files -----
+
+// All bytes of a file, however long it says it is: files in /proc say 0.
+proc fs.read(ref path: Str) -> io.Text {
+  match fs.open(path) {
+    error(code) => io.Text.error(code),
+    ok(h) => {
+      let size = match fs.metadata_of_handle(h) { ok(kind, size, mode, modified) => size, error(code) => 0 };
+      let r = match io.read_onto(h, "", if size == 0 { 4095 } else { size }) {
+        ok(s, count) => io.Text.ok(s),
+        error(s, code) => { Str.drop(s); io.Text.error(code) }
+      };
+      io.close(h);
+      r
+    }
+  }
+}
+
+// Writes `s` through a handle and closes it. `ok`: all of it was written.
+proc fs.write_and_close(opened: io.Open, ref s: Str) -> io.Done {
+  match opened {
+    error(code) => io.Done.error(code),
+    ok(h) => {
+      match io.write_all(h, s) {
+        ok => io.close(h),
+        error(code) => { io.close(h); io.Done.error(code) }
+      }
+    }
+  }
+}
+
+// Makes `s` the contents of the file. After an error the file may have a part of `s`: to
+// replace a file in one step, write a new one beside it and `fs.rename` it.
+proc fs.write(ref path: Str, ref s: Str) -> io.Done { fs.write_and_close(fs.create(path), s) }
+
+// Adds `s` to the end of the file, which is made when it is missing.
+proc fs.append_text(ref path: Str, ref s: Str) -> io.Done { fs.write_and_close(fs.append(path), s) }
+
+// Moves everything from the position of `from` to that of `to`: the number of bytes.
+proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
+  let b = Bytes.new(65536, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  loop (b: Bytes(65536) = b, total: i64 = 0) -> io.Value {
+    match io.read(65536, from, b, 0, 65536, refl(Bool, true), refl(Bool, true), refl(Bool, true)) {
+      error(b, code) => { Bytes.drop(65536, b); break(io.Value.error(code)) },
+      ok(b, count, lo, hi) => {
+        if count == 0 { Bytes.drop(65536, b); break(io.Value.ok(total)) } else {
+          match io.write(65536, to, b, 0, count, refl(Bool, true), lo, hi) {
+            ok => continue(b, total + count),
+            error(code) => { Bytes.drop(65536, b); break(io.Value.error(code)) }
+          }
+        }
+      }
+    }
+  }
+}
+
+type fs.Identity { none, some(device: i64, number: i64) }
+
+proc fs.identity(r: io.Filled(144)) -> fs.Identity {
+  match r {
+    ok(b) => {
+      let device = fs.number(144, b, 0, 8, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+      let number = fs.number(144, b, 8, 16, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+      Bytes.drop(144, b);
+      fs.Identity.some(device, number)
+    },
+    error(b, code) => { Bytes.drop(144, b); fs.Identity.none }
+  }
+}
+
+// Whether the path leads to the file that is open.
+proc fs.leads_to(ref path: Str, ref h: io.Handle) -> Bool {
+  let there = match fs.path(path) {
+    bad => fs.Identity.none,
+    ok(p, last, lo, hi, zero) => { let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi, zero)); Str.drop(p); i },
+  };
+  match there {
+    none => false,
+    some(device, number) => match fs.identity(fs.fstat_once(h, fs.stat_buffer())) {
+      none => false,
+      some(device2, number2) => if device == device2 { number == number2 } else { false },
+    },
+  }
+}
+
+// Copies the contents of one file to another (not its permissions or times): the number of
+// bytes. A file is not copied onto itself, by whatever names: that would empty it, and is
+// the error `io.invalid()`.
+proc fs.copy(ref from: Str, ref to: Str) -> io.Value {
+  match fs.open(from) {
+    error(code) => io.Value.error(code),
+    ok(source) => {
+      let opened = if fs.leads_to(to, source) { io.Open.error(io.invalid()) } else { fs.create(to) };
+      match opened {
+        error(code) => { io.close(source); io.Value.error(code) },
+        ok(target) => {
+          let r = fs.copy_all(source, target);
+          io.close(source);
+          match io.close(target) {
+            ok => r,
+            error(code) => match r { ok(n) => io.Value.error(code), error(first) => io.Value.error(first) },
+          }
+        }
+      }
+    }
+  }
+}
+
+// ----- Positions -----
+
+// Moves to a position counted from the start of the file: the position.
+proc fs.seek(ref h: io.Handle, position: i64) -> io.Value { fs.seek_once(h, position, 0) }
+
+proc fs.position(ref h: io.Handle) -> io.Value { fs.seek_once(h, 0, 1) }
+
+// Moves to the end of the file: its size.
+proc fs.seek_end(ref h: io.Handle) -> io.Value { fs.seek_once(h, 0, 2) }
+
+// Waits until what was written to the file is on the disk.
+proc fs.sync(ref h: io.Handle) -> io.Done {
+  loop () -> io.Done {
+    match fs.sync_once(h) {
+      ok => break(io.Done.ok),
+      error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+    }
+  }
+}
+
+// ----- Directories -----
+
+proc fs.create_dir(ref path: Str) -> io.Done {
+  match fs.path(path) {
+    bad => io.Done.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => { let r = fs.mkdir_once(p, 511, last, lo, hi, zero); Str.drop(p); r }
+  }
+}
+
+// Makes the directory and those above it that are missing. `ok` when it is there already.
+proc fs.create_dir_all(ref path: Str) -> io.Done {
+  // Nothing is made for a path that is wrong further on.
+  if option.is_some(i64, text.find_byte(path, 0, 0)) { io.Done.error(io.invalid()) } else {
+  loop (from: i64 = 1) -> io.Done {
+    // The path up to the next `/`, or all of it.
+    let end = option.or(i64, text.find_byte(path, 47, from), Str.len(path));
+    let part = text.slice(path, 0, end);
+    let made = fs.create_dir(part);
+    let there = match made {
+      ok => io.Done.ok,
+      error(code) => {
+        match fs.metadata(part) {
+          ok(kind, size, mode, modified) => if kind == fs.directory() { io.Done.ok } else {
+            io.Done.error(if end < Str.len(path) { io.not_directory() } else { code })
+          },
+          error(other) => io.Done.error(code),
+        }
+      }
+    };
+    Str.drop(part);
+    match there {
+      error(code) => break(io.Done.error(code)),
+      ok => if end < Str.len(path) { continue(end + 1) } else { break(io.Done.ok) },
+    }
+  }}
+}
+
+// Removes a file or a symbolic link.
+proc fs.remove(ref path: Str) -> io.Done {
+  match fs.path(path) {
+    bad => io.Done.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => { let r = fs.unlink_once(p, last, lo, hi, zero); Str.drop(p); r }
+  }
+}
+
+// Removes an empty directory.
+proc fs.remove_dir(ref path: Str) -> io.Done {
+  match fs.path(path) {
+    bad => io.Done.error(io.invalid()),
+    ok(p, last, lo, hi, zero) => { let r = fs.rmdir_once(p, last, lo, hi, zero); Str.drop(p); r }
+  }
+}
+
+// Gives a file or directory another name, on the same file system. What has that name is
+// replaced in one step.
+proc fs.rename(ref from: Str, ref to: Str) -> io.Done {
+  match fs.path(from) {
+    bad => io.Done.error(io.invalid()),
+    ok(f, flast, flo, fhi, fzero) => {
+      let r = match fs.path(to) {
+        bad => io.Done.error(io.invalid()),
+        ok(t, tlast, tlo, thi, tzero) => {
+          let r = fs.rename_once(f, t, flast, flo, fhi, fzero, tlast, tlo, thi, tzero);
+          Str.drop(t);
+          r
+        }
+      };
+      Str.drop(f);
+      r
+    }
+  }
+}
+
+type fs.Names : Own {
+  ok(names: text.List),
+  error(code: i64),
+}
+
+// The bytes from `from` to the next zero byte.
+proc fs.entry_name(ref b: Bytes(32768), from: i64, count: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, count <= 32768, true)) -> Str {
+  loop (i: i64 = from, name: Str = "", ghost ilo: Eq(Bool, 0 <= i, true) = lo) -> Str {
+    if i < count with more {
+      let x = Bytes.get(32768, b, i, ilo, auto);
+      if x == 0 { break(name) } else {
+        ghost let xlo = Bytes.get_lo(32768, b, i, ilo, auto);
+        ghost let xhi = Bytes.get_hi(32768, b, i, ilo, auto);
+        continue(i + 1, Str.push(name, x, xlo, xhi), auto)
+      }
+    } else {
+      break(name)
+    }
+  }
+}
+
+// Whether a name is `.` or `..`.
+fn fs.is_dots(ref name: Str) -> Bool {
+  if text.byte_at(name, 0) == 46 {
+    if Str.len(name) == 1 { true } else { if text.byte_at(name, 1) == 46 { Str.len(name) == 2 } else { false } }
+  } else { false }
+}
+
+// Puts the names of the entries in the first `count` bytes of `b` before `names`. An entry
+// is: inode number (8 bytes), position (8), size of the entry (2), kind (1), name, zero byte.
+proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List,
+  ghost some: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= 32768, true)) -> text.List {
+  loop (at: i64 = 0, names: text.List = names, ghost lo: Eq(Bool, 0 <= at, true) = refl(Bool, true)) -> text.List {
+    if at < count - 19 with room {
+      let size = fs.number(32768, b, at + 16, at + 18, 0, auto, auto, auto);
+      let name = fs.entry_name(b, at + 19, count, auto, hi);
+      let names = if fs.is_dots(name) { Str.drop(name); names } else { text.List.cons(name, names) };
+      if 0 < size with more {
+        if size < 65536 with small { continue(at + size, names, auto) } else { break(names) }
+      } else { break(names) }
+    } else {
+      break(names)
+    }
+  }
+}
+
+// The names in a directory, in byte order, without `.` and `..`.
+proc fs.list(ref path: Str) -> fs.Names {
+  // 65536: the path must lead to a directory.
+  match fs.open_with(path, 65536, 0) {
+    error(code) => fs.Names.error(code),
+    ok(h) => {
+      let b = Bytes.new(32768, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+      let r = loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
+        match fs.entries_once(32768, h, b, 32768, refl(Bool, true), refl(Bool, true)) {
+          error(b, code) => { Bytes.drop(32768, b); text.drop_list(names); break(fs.Names.error(code)) },
+          ok(b, count, lo, hi) => {
+            if count == 0 {
+              Bytes.drop(32768, b);
+              break(fs.Names.ok(text.sort(names)))
+            } else {
+              let more = fs.entry_names(b, count, names, lo, hi);
+              continue(b, more)
+            }
+          }
+        }
+      };
+      io.close(h);
+      r
+    }
+  }
+}
+
+// ----- Names in paths -----
+
+// `dir` and `name` with one `/` between them.
+fn fs.join(ref dir: Str, ref name: Str) -> Str {
+  let n = Str.len(dir);
+  if n == 0 { Str.clone(name) } else {
+    let s = Str.clone(dir);
+    let s = if text.byte_at(dir, n - 1) == 47 { s } else { Str.push(s, 47, refl(Bool, true), refl(Bool, true)) };
+    Str.concat(s, name)
+  }
+}

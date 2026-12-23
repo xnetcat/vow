@@ -3,6 +3,7 @@
 //! or build and 126 when its input cannot be read or its executable cannot be written or
 //! started.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,7 +16,7 @@ const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
   vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
-  vow run FILE [--no-cache] [--no-recheck] [--no-opt]
+  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
 FILE is the root file; the files it imports are loaded with it. Every declaration is
 checked by the kernel and re-checked by an independent second checker; it is accepted
 only when both accept it (linear ownership is checked by the kernel's ownership checker
@@ -24,6 +25,7 @@ only).
 --no-cache    check every declaration, reading and writing no proof cache
 --no-recheck  check with the kernel alone, without the second checker
 --no-opt      do not optimise the generated code
+-- ARG...     arguments for the program (`env.args` of std/env.vow)
 exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
 program's status (main's result, low 8 bits), or 125 if the program does not check or
 build, 126 if FILE cannot be read or the executable cannot be written or started";
@@ -48,9 +50,21 @@ struct Args {
     no_opt: bool,
     target: Option<Target>,
     out: Option<String>,
+    /// What follows `--`, for the program that `vow run` starts.
+    program_args: Vec<OsString>,
 }
 
-fn parse_args(argv: &[String]) -> Result<Args, String> {
+fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
+    // The program's arguments are any bytes; vow's own must be text.
+    let mut program_args = Vec::new();
+    if argv.first().is_some_and(|a| a == "run") {
+        if let Some(i) = argv.iter().position(|a| a == "--") {
+            program_args = argv.split_off(i + 1);
+            argv.pop();
+        }
+    }
+    let text = |a: OsString| a.into_string().map_err(|a| format!("not valid UTF-8: `{}`", a.to_string_lossy()));
+    let argv = argv.into_iter().map(text).collect::<Result<Vec<String>, String>>()?;
     let cmd = match argv.first().map(String::as_str) {
         Some("check") => Cmd::Check,
         Some("build") => Cmd::Build,
@@ -59,7 +73,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         None => return Err("missing command".into()),
     };
     let mut args =
-        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None };
+        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None, program_args };
     let mut file = None;
     let mut it = argv[1..].iter();
     while let Some(a) = it.next() {
@@ -103,8 +117,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse_args(&argv) {
+    let args = match parse_args(std::env::args_os().skip(1).collect()) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("vow: {e}\n{USAGE}");
@@ -298,7 +311,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
     let opened = std::fs::File::open(&exe);
     let _ = std::fs::remove_file(&exe);
     let e = match opened {
-        Ok(f) => become_program(&f),
+        Ok(f) => become_program(&f, &args.program_args),
         Err(e) => e,
     };
     eprintln!("vow: cannot run {}: {e}", exe.display());
@@ -310,13 +323,13 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
 /// and the terminal are the program's own. A child process would outlive a `vow run`
 /// that is killed. Returns only when the program cannot be started; retries briefly on
 /// `ETXTBSY`.
-fn become_program(f: &std::fs::File) -> std::io::Error {
+fn become_program(f: &std::fs::File, args: &[OsString]) -> std::io::Error {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let path = format!("/proc/self/fd/{}", f.as_raw_fd());
     let mut tries = 0;
     loop {
-        let e = std::process::Command::new(&path).arg0("vow-program").exec();
+        let e = std::process::Command::new(&path).arg0("vow-program").args(args).exec();
         if e.raw_os_error() != Some(26) || tries == 50 {
             return e;
         }

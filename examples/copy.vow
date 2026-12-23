@@ -1,0 +1,129 @@
+// Copies a file and checks the copy: what was written is read back and compared.
+//
+//     vow run examples/copy.vow -- FROM TO
+//
+// `TO` must not exist. When anything goes wrong, what was made of it is removed: only a
+// file this program made itself.
+
+import "std/fs.vow";
+import "std/env.vow";
+
+proc copy.complain(what: Str, ref name: Str, code: i64) -> i64 {
+  let colon = ": ";
+  let why = io.message(code);
+  let s = Str.concat(Str.concat(Str.concat(what, name), colon), why);
+  Str.drop(colon);
+  Str.drop(why);
+  io.eprint_line(s);
+  1
+}
+
+type copy.Same : Own {
+  // Everything taken from both readers was the same.
+  same(a: io.Reader, b: io.Reader),
+  different(a: io.Reader, b: io.Reader),
+}
+
+// Takes what both readers hold, as far as the shorter goes, and compares it.
+proc copy.compare_piece(a: io.Reader, b: io.Reader) -> copy.Same {
+  let n = io.buffered(a);
+  let m = io.buffered(b);
+  let most = if n < m { n } else { m };
+  match io.take(a, "", most) {
+    mk(a, s) => match io.take(b, "", most) {
+      mk(b, t) => {
+        let same = text.compare(s, t) == 0;
+        Str.drop(s);
+        Str.drop(t);
+        if same { copy.Same.same(a, b) } else { copy.Same.different(a, b) }
+      }
+    }
+  }
+}
+
+// Whether two inputs have the same bytes, and how many: `ok(count)`, `ok(-1)` when they
+// differ. Closes both.
+proc copy.compare(a: io.Handle, b: io.Handle) -> io.Value {
+  loop (a: io.Reader = io.reader(a), b: io.Reader = io.reader(b), count: i64 = 0) -> io.Value {
+    match io.fill(a) {
+      error(a, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) },
+      end(a) => match io.fill(b) {
+        error(b, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) },
+        end(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(count)) },
+        some(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(0 - 1)) },
+      },
+      some(a) => {
+        let had = io.buffered(a);
+        match io.fill(b) {
+          error(b, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) },
+          end(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(0 - 1)) },
+          some(b) => match copy.compare_piece(a, b) {
+            same(a, b) => { let taken = had - io.buffered(a); continue(a, b, count + taken) },
+            different(a, b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(0 - 1)) },
+          },
+        }
+      }
+    }
+  }
+}
+
+// Writes the copy, and has the system put it on the disk. After an error there is no copy.
+proc copy.write(ref from: Str, ref to: Str) -> io.Done {
+  match fs.open(from) {
+    error(code) => io.Done.error(code),
+    ok(source) => match fs.create_new(to) {
+      error(code) => { io.close(source); io.Done.error(code) },
+      ok(target) => {
+        let copied = match fs.copy_all(source, target) { ok(count) => fs.sync(target), error(code) => io.Done.error(code) };
+        io.close(source);
+        let closed = io.close(target);
+        let r = match copied { ok => closed, error(code) => copied };
+        match r { ok => r, error(code) => { fs.remove(to); r } }
+      }
+    },
+  }
+}
+
+proc copy.verify(ref from: Str, ref to: Str) -> io.Value {
+  match fs.open(from) {
+    error(code) => io.Value.error(code),
+    ok(a) => match fs.open(to) { error(code) => { io.close(a); io.Value.error(code) }, ok(b) => copy.compare(a, b) },
+  }
+}
+
+proc copy.run(ref from: Str, ref to: Str) -> i64 {
+  if fs.exists(to) { copy.complain("cannot copy to ", to, io.exists()) } else {
+    match copy.write(from, to) {
+      error(code) => copy.complain("cannot copy ", from, code),
+      ok => match copy.verify(from, to) {
+        error(code) => { fs.remove(to); copy.complain("cannot check ", to, code) },
+        ok(count) => {
+          if count < 0 { fs.remove(to); copy.complain("the copy is not the same: ", to, io.failed()) } else {
+            let s = "copied and checked ";
+            let unit = " bytes";
+            let s = Str.concat(std.push_i64(s, count), unit);
+            Str.drop(unit);
+            std.print_line(s);
+            0
+          }
+        },
+      },
+    }
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => 1,
+    ok(args) => {
+      let n = text.length(args);
+      let from = text.nth(args, 0, "");
+      let to = text.nth(args, 1, "");
+      text.drop_list(args);
+      let status = if n == 2 { copy.run(from, to) } else { io.eprint_line("usage: copy FROM TO"); 2 };
+      Str.drop(from);
+      Str.drop(to);
+      status
+    }
+  }
+}

@@ -212,7 +212,7 @@ fn callees(e: &Expr, out: &mut Vec<u32>) {
     for_each_child(e, |c| callees(c, out));
 }
 
-/// Whether `op` has an effect: output, a store, growth or an abort.
+/// Whether `op` has an effect: output, a store, growth, an abort or anything outside.
 fn effectful(op: PrimOp) -> bool {
     matches!(
         op,
@@ -224,6 +224,7 @@ fn effectful(op: PrimOp) -> bool {
             | PrimOp::MemGrow
             | PrimOp::Abort
             | PrimOp::FStore
+            | PrimOp::Sys(_)
     )
 }
 

@@ -8,15 +8,15 @@
 //! every access is bounds-checked: the IR promises in-bounds accesses, so a violation is
 //! reported as a runtime error. `MemGrow` grows it byte-exactly up to a configurable
 //! maximum, beyond which the program ends as `Abort(134)`. Output from `PrintI64` and
-//! `PrintBytes` is collected, in order, as bytes.
+//! `PrintBytes` is collected, in order, as bytes. `Sys` acts on a [`World`] in memory.
 //!
 //! Only programs that passed `validate` reach this module. Running out of fuel, nesting
 //! calls too deep for the interpreter, dividing by zero and accessing memory out of
 //! bounds (which the IR contract rules out) are reported as errors.
 
-use crate::{check, float, on_big_stack, BackendError};
+use crate::{check, float, on_big_stack, BackendError, World};
 use std::rc::Rc;
-use vow_ir::{Expr, Func, FuncId, ImportId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Extent, Func, FuncId, ImportId, PrimOp, Program, SysArg, SysOp, Ty, INITIAL_MEMORY, MAX_SYS_ARGS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -100,6 +100,7 @@ struct State<'h> {
     memory: Vec<u8>,
     output: Vec<u8>,
     host: Option<HostFn<'h>>,
+    world: World,
     /// Set once the program aborted; it then accepts no more calls.
     aborted: Option<i64>,
 }
@@ -117,6 +118,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 memory: vec![0; INITIAL_MEMORY as usize],
                 output: Vec::new(),
                 host: None,
+                world: World::new(),
                 aborted: None,
             },
         })
@@ -136,6 +138,16 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// Installs the implementation of the program's host imports.
     pub fn set_host(&mut self, host: impl FnMut(HostCall<'_>) -> Result<i64, String> + Send + 'h) {
         self.state.host = Some(Box::new(host));
+    }
+
+    /// The world the program's `Sys` operations act on.
+    pub fn world(&self) -> &World {
+        &self.state.world
+    }
+
+    /// The world, to set it up.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.state.world
     }
 
     /// Runs `main`.
@@ -522,18 +534,48 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
         }))
     }
 
+    /// An operation of the outside world, once its ranges are known to lie in the memory.
+    fn sys(&mut self, op: SysOp, args: &[i64]) -> Result<i64, BackendError> {
+        let prim = PrimOp::Sys(op);
+        for (arg, &addr) in op.row().args.iter().zip(args) {
+            let extent = match arg {
+                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Text => {
+                    let start = self.range(prim, addr, 1)?.start;
+                    if !self.state.memory[start..].contains(&0) {
+                        return Err(BackendError::runtime(format!("{:?} reads text without an end at address {}", prim, addr)));
+                    }
+                    continue;
+                }
+                SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => e,
+            };
+            let len = match extent {
+                Extent::Bytes(n) => *n,
+                Extent::Operand(i) => args[*i as usize],
+                Extent::At(i) => {
+                    let r = self.range(prim, args[*i as usize], 4)?;
+                    let m = &self.state.memory[r];
+                    i64::from(u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
+                }
+            };
+            self.range(prim, addr, len)?;
+        }
+        let state = &mut *self.state;
+        Ok(state.world.perform(op, args, &mut state.memory, &mut state.output))
+    }
+
     fn prim(&mut self, fid: FuncId, op: PrimOp, args: &[Expr], env: &mut Env) -> R<Value> {
         if let Some(v) = self.float_prim(fid, op, args, env)? {
             return Ok(v);
         }
-        let mut ints = [0i64; 3];
+        let mut ints = [0i64; MAX_SYS_ARGS];
         if args.len() > ints.len() {
             return Err(bug("primitive arity").into());
         }
         for (slot, arg) in ints.iter_mut().zip(args) {
             *slot = self.int(fid, arg, env)?;
         }
-        let [a, b, c] = ints;
+        let [a, b, c, ..] = ints;
         Ok(match op {
             PrimOp::Add => Value::Int(a.wrapping_add(b)),
             PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
@@ -595,6 +637,7 @@ impl<'p, 's, 'h> Interp<'p, 's, 'h> {
                 Value::Unit
             }
             PrimOp::Abort => return Err(Halt::Abort(a)),
+            PrimOp::Sys(op) => Value::Int(self.sys(op, &ints[..args.len()])?),
             _ => return Err(bug("float primitive").into()),
         })
     }

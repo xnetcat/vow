@@ -62,6 +62,16 @@
 //! newline. `Abort(code)` ends the program at once: nothing after it runs, and the result
 //! is `code` (the process exit status on Linux, low eight bits).
 //!
+//! # The outside world
+//!
+//! `Sys(op)` reads and writes files and sockets, tells the time and so on (`sys.rs`): the
+//! table [`SYS_TABLE`] says for each operation which operands are addresses and what happens
+//! to the memory behind them. A program that uses one has a memory. Output from `PrintI64`
+//! and `PrintBytes` may be held back, but not beyond the end of the program, however it
+//! ends, nor beyond the start of a `Sys` that could wait or observe it ([`Row::quiet`]).
+//! When standard output cannot be written, a Linux program ends with status 1, whatever
+//! `main` returns.
+//!
 //! # Host interface
 //!
 //! `imports` are functions provided by the host, called with `CallImport`. Their
@@ -78,9 +88,14 @@
 //! it as `memory`, so no export may have that name. The builtin host
 //! functions are imported from module `vow` only when the program uses them:
 //! `print_i64 (i64)`, `print_bytes (i32 addr, i32 len)`, whose arguments the host reads as
-//! unsigned, and `abort (i64)`.
+//! unsigned, `abort (i64)`, and `sys (number, a0, .., a5) -> result`, all `i64`, for every
+//! `Sys` operation; addresses are offsets into the exported memory.
 //! - `vow_backend::validate` enforces these invariants and the size limits in
 //!   `vow_backend::limits`. A program it accepts compiles on both targets.
+
+mod sys;
+
+pub use sys::{Extent, Row, SysArg, SysOp, FIRST_HANDLE, MAX_SYS_ARGS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -237,6 +252,9 @@ pub enum PrimOp {
     FLoad,
     /// `(addr: I64, value: F64) -> Unit`
     FStore,
+    /// `(I64, ..) -> I64`: one operation of the outside world, with an operand for each entry
+    /// of its row in [`SYS_TABLE`]. See the documentation of `sys.rs`.
+    Sys(SysOp),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -29,7 +29,7 @@ use crate::BackendError;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, INITIAL_MEMORY};
+use vow_ir::{Expr, Func, FuncId, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 
 pub(crate) type V = u32;
 pub(crate) type B = u32;
@@ -354,6 +354,10 @@ pub(crate) enum RtFn {
     Grow,
     PrintBytes,
     Fill,
+    /// One operation of the outside world. The operands are as in the IR: an address is an
+    /// offset into the memory, which the emitter turns into what its target needs. What it
+    /// may do to the memory is in its row ([`SysOp::row`]).
+    Sys(SysOp),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1236,6 +1240,8 @@ impl Builder<'_> {
                 return Ok(vec![]);
             }
             PrimOp::MemGrow => Inst::Rt { f: RtFn::Grow, args: a, ret: Some(dst) },
+            // Checks its ranges itself.
+            PrimOp::Sys(op) => Inst::Rt { f: RtFn::Sys(op), args: a, ret: Some(dst) },
             PrimOp::Abort => {
                 // What follows is unreachable.
                 let next = self.block(vec![]);

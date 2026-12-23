@@ -23,13 +23,23 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `floats.vow` | numbers read from text, their mean and deviation, a zero by Newton's method, and a table of `std/math.vow` functions |
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
 | `ledger/` | three files with imports; an account type whose balance is proved to stay in `0..=limit` |
+| `wc.vow` | counts lines, words and bytes of files or the standard input, as the system's `wc` does |
+| `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
+| `copy.vow` | copies a file, reads both back and compares them byte by byte |
+| `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1 |
 | `rejected/hole.vow` | deliberately fails: a hole's goal and context, and a missing proof |
 | `rejected/*.vow` | one ownership mistake each (use after move, double free, forgotten drop, consumed in one branch, returned borrow, `ref` of a non-variable, borrowed and consumed in one call, loop consuming an outer value), with the exact diagnostic in its `// error:` line |
+
+The programs that read files or the network have no `.expected` file: `crates/cli/tests/io.rs`,
+`net.rs` and `http.rs` compare them with the tools of the system and talk to them.
 
 ```sh
 vow check examples/bounded.vow          # prints the axioms the program uses (none)
 vow run examples/loop.vow; echo $?      # 118, the low 8 bits of main's result
 vow check examples/rejected/hole.vow    # exit status 1, with the hole's goal
+vow run examples/wc.vow -- std/*.vow    # arguments for the program come after `--`
+vow run examples/http_server.vow -- 8080 # then open http://127.0.0.1:8080/
 ```
 
 `web/index.html` runs a WebAssembly build in a browser:

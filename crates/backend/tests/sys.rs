@@ -1,0 +1,800 @@
+//! The operations of the outside world: that both ways to native code agree with the
+//! interpreter's world and with Linux, that output held back is never lost, late or out of
+//! order, that no operation touches memory outside the program's, and that `validate`
+//! rejects what the table does not allow.
+
+mod common;
+use common::*;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use vow_backend::{Event, World};
+
+/// Where a test program keeps text and buffers; the rest of the first page.
+const TEXT: i64 = 4096;
+const BUF: i64 = 16384;
+
+/// Builds straight-line programs: steps run in order.
+#[derive(Default)]
+struct Steps {
+    steps: Vec<Expr>,
+    text: i64,
+}
+
+impl Steps {
+    fn new() -> Steps {
+        Steps { steps: Vec::new(), text: TEXT }
+    }
+
+    /// Stores bytes at an address of their own, which it returns.
+    fn bytes(&mut self, bytes: &[u8]) -> i64 {
+        let at = self.text;
+        self.text += (bytes.len() as i64 + 8) & !7;
+        assert!(self.text <= BUF);
+        for (i, chunk) in bytes.chunks(8).enumerate() {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.push(store64(int(at + 8 * i as i64), int(i64::from_le_bytes(word))));
+        }
+        at
+    }
+
+    fn text(&mut self, s: &str) -> i64 {
+        self.bytes(format!("{}\0", s).as_bytes())
+    }
+
+    /// A step without a result.
+    fn push(&mut self, e: Expr) {
+        self.steps.push(e);
+    }
+
+    /// Performs an operation and prints its result.
+    fn sys(&mut self, op: SysOp, args: &[i64]) {
+        self.push(print(sys(op, args.iter().map(|a| int(*a)).collect())));
+    }
+
+    /// Performs an operation without looking at its result.
+    fn quietly(&mut self, op: SysOp, args: &[i64]) -> &mut Self {
+        self.push(sys(op, args.iter().map(|a| int(*a)).collect()));
+        self
+    }
+
+    fn say(&mut self, s: &str) {
+        let at = self.bytes(s.as_bytes());
+        self.push(print_bytes(int(at), int(s.len() as i64)));
+    }
+
+    fn program(self, last: Expr) -> Program {
+        main_only(|fb| {
+            self.steps.into_iter().rev().fold(last, |rest, e| {
+                let ty = if matches!(e, Expr::Prim { op: PrimOp::Sys(_), .. }) { Ty::I64 } else { Ty::Unit };
+                let local = fb.fresh(ty);
+                Expr::Let { local, val: Box::new(e), body: Box::new(rest) }
+            })
+        })
+    }
+}
+
+/// An executable that is removed at the end.
+struct Program_(PathBuf);
+
+impl Drop for Program_ {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn install(p: &Program, mode: (bool, bool)) -> Program_ {
+    let path = scratch_path("sys", "elf");
+    std::fs::write(&path, emit_native(p, mode).expect("emit")).expect("write elf");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    Program_(path)
+}
+
+/// `spawn`, again while another thread's fork still has the file open for writing.
+fn spawn(c: &mut Command) -> Child {
+    for _ in 0..200 {
+        match c.spawn() {
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            other => return other.expect("spawn"),
+        }
+    }
+    panic!("the executable stays busy");
+}
+
+fn output(c: &mut Command) -> Output {
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn(c).wait_with_output().expect("wait")
+}
+
+fn interp(p: &Program, setup: impl FnOnce(&mut World)) -> (Vec<u8>, Exit, u64) {
+    let mut it = Interpreter::new(p).expect("valid");
+    it.set_fuel(FUEL);
+    setup(it.world_mut());
+    let exit = it.run_main().expect("runs");
+    let n = it.world().operations();
+    (it.take_output(), exit, n)
+}
+
+fn temp_dir() -> PathBuf {
+    let dir = scratch_path("dir", "d");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+// ---------------------------------------------------------------------------------------
+// Files: the world in memory behaves as Linux does
+
+/// Every path below `dir` with its kind and contents.
+fn tree(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(at: &Path, name: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for e in std::fs::read_dir(at).expect("read_dir") {
+            let e = e.expect("entry");
+            let path = format!("{}/{}", name, e.file_name().to_string_lossy());
+            if e.file_type().expect("type").is_dir() {
+                out.push((path.clone(), None));
+                walk(&e.path(), &path, out);
+            } else {
+                out.push((path, Some(std::fs::read(e.path()).expect("read"))));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort();
+    out
+}
+
+/// A random sequence of operations on files with few names, so that they collide.
+fn file_operations(rng: &mut Rng) -> Program {
+    let mut s = Steps::new();
+    let names = ["a", "b", "d", "d/a", "d/e", "d/e/x", "a/x", ".", "d/", "", "d/../b", "./a", "b/", "nowhere/x"];
+    let at: Vec<i64> = names.iter().map(|n| s.text(n)).collect();
+    let words = s.bytes(b"The quick brown fox jumps over the lazy dog.");
+    // The kind of file a `struct stat` describes.
+    let kind = |at: i64| prim(PrimOp::And, vec![load64(int(at + 24)), int(0o170_000)]);
+    for _ in 0..30 {
+        let name = at[rng.below(at.len())];
+        // Handles 3 to 6: some open, some not.
+        let h = 3 + rng.below(4) as i64;
+        let n = rng.below(40) as i64;
+        match rng.below(16) {
+            0..=3 => {
+                let flags = [0, 0, 1 | 0o100, 2 | 0o100, 1 | 0o100 | 0o1000, 1 | 0o2000 | 0o100, 2, 1 | 0o100 | 0o200, 0o200_000];
+                s.sys(SysOp::Open, &[name, flags[rng.below(flags.len())] | 0o2_000_000, 0o644]);
+            }
+            4 | 5 => {
+                s.sys(SysOp::Read, &[h, BUF, n]);
+                s.push(print_bytes(int(BUF), int(40)));
+            }
+            6..=8 => s.sys(SysOp::Write, &[h, words + rng.below(4) as i64, n]),
+            9 => s.sys(SysOp::Close, &[h]),
+            10 => {
+                // The position in a directory is the file system's own business.
+                s.quietly(SysOp::Fstat, &[h, BUF + 64]);
+                let to = sys(SysOp::Lseek, vec![int(h), int(rng.below(60) as i64 - 10), int([0, 1, 2, 9][rng.below(4)])]);
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(to), Expr::Unit, Ty::Unit));
+            }
+            11 => s.sys(SysOp::Mkdir, &[name, 0o755]),
+            12 => s.sys(if rng.chance(50) { SysOp::Rmdir } else { SysOp::Unlink }, &[name]),
+            13 => s.sys(SysOp::Rename, &[name, at[rng.below(at.len())]]),
+            14 => {
+                s.quietly(SysOp::Stat, &[at[0], BUF + 64]);
+                s.sys([SysOp::Stat, SysOp::Lstat][rng.below(2)], &[name, BUF + 64]);
+                // The kind of file; for a file, its size.
+                s.push(print(kind(BUF + 64)));
+                s.push(if_(eq(kind(BUF + 64), int(0o100_000)), print(load64(int(BUF + 64 + 48))), Expr::Unit, Ty::Unit));
+            }
+            _ => s.sys(SysOp::Dup, &[h, 1030, 3]),
+        }
+    }
+    s.program(int(0))
+}
+
+#[test]
+fn files_in_the_world_and_on_linux_agree() {
+    let seeds: Vec<u64> = (0..150).collect();
+    parallel(&seeds, |seed| {
+        let p = file_operations(&mut Rng(*seed));
+        let mut it = Interpreter::new(&p).unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
+        it.run_main().unwrap_or_else(|e| panic!("seed {}: {}", seed, e));
+        for mode in NATIVE_MODES {
+            let dir = temp_dir();
+            let program = install(&p, mode);
+            let got = output(Command::new(&program.0).current_dir(&dir));
+            let files = tree(&dir);
+            std::fs::remove_dir_all(&dir).expect("remove temp dir");
+            let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            assert_eq!(show(&got.stdout), show(it.output()), "seed {} {:?}", seed, mode);
+            assert!(got.status.success(), "seed {} {:?}: {:?}", seed, mode, got.status);
+            for (path, contents) in &files {
+                match contents {
+                    Some(c) => assert_eq!(it.world().file(path), Some(&c[..]), "seed {}: {}", seed, path),
+                    None => assert!(it.world().is_dir(path), "seed {}: {}", seed, path),
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn directories_list_their_entries_in_every_buffer_size() {
+    // Reads a directory with 60 names through a buffer of 280 bytes and prints the names.
+    let mut b = ProgramBuilder::new();
+    // name(at): prints the bytes up to a zero byte, and a newline.
+    let name = b.declare("name", &[Ty::I64], Ty::Unit);
+    b.define(name, |fb, a| {
+        let more = fb.seq(print_bytes(a[0].clone(), int(1)), call(name, vec![add(a[0].clone(), int(1))]));
+        if_(eq(load8(a[0].clone()), int(0)), print_bytes(int(TEXT + 8), int(1)), more, Ty::Unit)
+    });
+    let show = b.declare("show", &[Ty::I64, Ty::I64], Ty::Unit);
+    b.define(show, |fb, a| {
+        // show(at, end): prints the name of each entry.
+        let size = prim(PrimOp::And, vec![load64(add(a[0].clone(), int(16))), int(0xFFFF)]);
+        let body = fb.let_(Ty::I64, size, |fb, size| {
+            fb.seq(call(name, vec![add(a[0].clone(), int(19))]), call(show, vec![add(a[0].clone(), size), a[1].clone()]))
+        });
+        if_(lt(a[0].clone(), a[1].clone()), body, Expr::Unit, Ty::Unit)
+    });
+    let list = b.declare("list", &[Ty::I64], Ty::I64);
+    b.define(list, |fb, a| {
+        fb.let_(Ty::I64, sys(SysOp::Getdents, vec![a[0].clone(), int(BUF), int(280)]), |fb, n| {
+            let more = fb.seq(call(show, vec![int(BUF), add(int(BUF), n.clone())]), call(list, vec![a[0].clone()]));
+            if_(lt(int(0), n.clone()), more, n, Ty::I64)
+        })
+    });
+    let main = b.func("main", &[], Ty::I64, |fb, _| {
+        let list = call(list, vec![sys(SysOp::Open, vec![int(TEXT), int(0o200_000), int(0)])]);
+        let list = fb.seq(store8(int(TEXT + 8), int(i64::from(b'\n'))), list);
+        fb.seq(store64(int(TEXT), int(i64::from(b'.'))), list)
+    });
+    let p = b.finish(main);
+    let names: Vec<String> = (0..60).map(|i| format!("file-{}{}", i, "x".repeat(i))).collect();
+    let mut want: Vec<String> = names.iter().cloned().chain([".".into(), "..".into()]).collect();
+    want.sort();
+    let sorted = |out: &[u8]| {
+        let mut got: Vec<String> =
+            out.split(|b| *b == b'\n').filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+        got.sort();
+        got
+    };
+    let (out, exit, _) = interp(&p, |w| {
+        w.set_args(&[]);
+        for n in &names {
+            w.add_file(&format!("/here/{}", n), "");
+        }
+        // The world's working directory is its root, which has directories of its own.
+    });
+    assert_eq!(exit, Exit::Return(0));
+    assert_eq!(sorted(&out), [".", "..", "here", "proc"]);
+    let dir = temp_dir();
+    names.iter().for_each(|n| std::fs::write(dir.join(n), "").expect("write"));
+    for mode in NATIVE_MODES {
+        let got = output(Command::new(&install(&p, mode).0).current_dir(&dir));
+        assert_eq!((got.status.code(), sorted(&got.stdout)), (Some(0), want.clone()));
+    }
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+// ---------------------------------------------------------------------------------------
+// Sockets
+
+/// A listener on a loopback address prints its port, takes one connection, and echoes one
+/// message; then nothing more comes, so a time limit passes.
+#[test]
+fn a_connection_works_in_the_world_and_on_linux() {
+    let mut s = Steps::new();
+    // sockaddr_in { AF_INET, port 0, 127.0.0.1 }
+    let address = s.bytes(&[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let length = s.bytes(&28u32.to_le_bytes());
+    let time = s.bytes(&[1i64.to_le_bytes(), 0i64.to_le_bytes()].concat());
+    s.sys(SysOp::Socket, &[2, 1 | 0o2_000_000, 0]);
+    s.sys(SysOp::Bind, &[3, address, 16]);
+    s.sys(SysOp::Listen, &[3, 16]);
+    s.sys(SysOp::Getsockname, &[3, BUF, length]);
+    s.push(print(load64(int(length)))); // 16
+    let byte = |at: i64| load8(int(BUF + at));
+    s.say("port ");
+    s.push(print(add(mul(byte(2), int(256)), byte(3))));
+    s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]);
+    s.sys(SysOp::Getpeername, &[4, BUF + 64, length]);
+    s.push(print(load8(int(BUF + 64))));
+    s.sys(SysOp::Setsockopt, &[4, 1, 20, time, 16]); // SO_RCVTIMEO: one second
+    s.sys(SysOp::Read, &[4, BUF, 100]);
+    s.push(print(sys(SysOp::Write, vec![int(4), int(BUF), int(5)])));
+    s.sys(SysOp::Read, &[4, BUF, 100]); // EAGAIN after the second
+    s.sys(SysOp::Shutdown, &[4, 1]);
+    s.sys(SysOp::Write, &[4, BUF, 5]); // EPIPE, and the program goes on
+    s.sys(SysOp::Close, &[4]);
+    s.sys(SysOp::Close, &[3]);
+    s.sys(SysOp::Close, &[3]);
+    let p = s.program(int(7));
+    let want = |port: &str| {
+        format!("3\n0\n0\n0\n16\nport {}\n4\n0\n2\n0\n5\n5\n-11\n0\n-32\n0\n0\n-9\n", port)
+    };
+
+    let mut it = Interpreter::new(&p).expect("valid");
+    it.world_mut().add_incoming(vec![Event::Data(b"hello".to_vec()), Event::Silence]);
+    assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
+    let out = String::from_utf8(it.take_output()).expect("text");
+    let port = |out: &str| out.lines().find_map(|l| l.strip_prefix("port ").map(String::from)).expect("a port");
+    assert_eq!(out, want(&port(&out)));
+    assert_eq!(it.world().connections()[0].sent, b"hello");
+    assert!(it.world().connections()[0].closed && it.world().connections()[0].finished);
+    assert_eq!(it.world().open_handles(), 0);
+
+    for mode in NATIVE_MODES {
+        let program = install(&p, mode);
+        let mut child = spawn(Command::new(&program.0).stdout(Stdio::piped()));
+        let mut out = child.stdout.take().expect("piped");
+        // The port is visible before the program waits for a connection.
+        let mut text = String::new();
+        let mut byte = [0];
+        while !text.contains("port ") || !text.ends_with('\n') {
+            out.read_exact(&mut byte).expect("the port");
+            text.push(char::from(byte[0]));
+        }
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port(&text).parse().expect("a number"))).expect("connect");
+        client.write_all(b"hello").expect("send");
+        let mut back = Vec::new();
+        client.read_to_end(&mut back).expect("receive");
+        assert_eq!(back, b"hello");
+        out.read_to_string(&mut text).expect("the rest");
+        assert_eq!(text, want(&port(&text)), "{:?}", mode);
+        assert_eq!(child.wait().expect("wait").code(), Some(7));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Standard output is held back, and never lost, late or out of order
+
+/// `f(n)`: prints n and calls itself with n - 1, `last` at 0.
+fn printing(n: i64, last: impl FnOnce(&mut Fb) -> Expr) -> Program {
+    let mut b = ProgramBuilder::new();
+    let f = b.declare("f", &[Ty::I64], Ty::I64);
+    b.define(f, |fb, a| {
+        let last = last(fb);
+        let more = fb.seq(print(a[0].clone()), call(f, vec![sub(a[0].clone(), int(1))]));
+        if_(eq(a[0].clone(), int(0)), last, more, Ty::I64)
+    });
+    let main = b.func("main", &[], Ty::I64, |_, _| call(f, vec![int(n)]));
+    b.finish(main)
+}
+
+fn countdown(n: i64) -> Vec<u8> {
+    lines(&(1..=n).rev().collect::<Vec<i64>>())
+}
+
+#[test]
+fn output_survives_every_way_to_end() {
+    // Runs the stack full, in a function that cannot become a loop: it has something to do
+    // after the call.
+    let mut overflow = printing(1000, |_| call(FuncId(2), vec![int(1)]));
+    overflow.funcs.push(Func {
+        name: "deep".into(),
+        params: 1,
+        locals: vec![Ty::I64, Ty::I64, Ty::Unit],
+        ret: Ty::I64,
+        body: Expr::Let {
+            local: LocalId(1),
+            val: Box::new(call(FuncId(2), vec![add(Expr::Local(LocalId(0)), int(1))])),
+            body: Box::new(Expr::Let {
+                local: LocalId(2),
+                val: Box::new(print(Expr::Local(LocalId(1)))),
+                body: Box::new(Expr::Local(LocalId(1))),
+            }),
+        },
+    });
+    let programs = [
+        ("return", printing(1000, |_| int(3)), Some(3), ""),
+        ("abort", printing(1000, |fb| fb.seq(abort(int(5)), int(0))), Some(5), ""),
+        ("no memory", printing(1000, |_| mem_grow(int(i64::MAX))), Some(134), "out of memory"),
+        ("outside", printing(1000, |_| load64(int(i64::MAX))), None, ""),
+        ("full stack", overflow, None, ""),
+    ];
+    for (name, p, status, message) in &programs {
+        for mode in NATIVE_MODES {
+            if *name == "outside" && !mode.1 {
+                continue; // nothing is checked in this mode, and nothing is promised
+            }
+            let program = install(p, mode);
+            let got = output(&mut Command::new(&program.0));
+            let err = String::from_utf8_lossy(&got.stderr);
+            assert!(got.stdout == countdown(1000), "{} {:?}: {} bytes, {:?}", name, mode, got.stdout.len(), got.status);
+            assert_eq!(got.status.code(), *status, "{} {:?}: {}", name, mode, err);
+            assert!(err.contains(message) || !mode.0, "{} {:?}: {}", name, mode, err);
+            if status.is_none() {
+                let signal = got.status.signal();
+                assert!(matches!(signal, Some(4 | 11)), "{} {:?}: {:?}", name, mode, signal);
+            }
+        }
+    }
+}
+
+#[test]
+fn ordered_with_every_other_way_to_the_same_output() {
+    let mut s = Steps::new();
+    s.quietly(SysOp::Dup, &[1, 1030, 3]);
+    let w = s.bytes(b"direct\nother\n");
+    for i in 0..5 {
+        s.push(print(int(i)));
+        s.quietly(SysOp::Write, &[1, w, 7]);
+        s.say("printed ");
+        s.quietly(SysOp::Write, &[3, w + 7, 6]);
+    }
+    let p = s.program(int(0));
+    let want: String = (0..5).map(|i| format!("{}\ndirect\nprinted other\n", i)).collect();
+    let (out, _, _) = interp(&p, |_| {});
+    assert_eq!(String::from_utf8_lossy(&out), want);
+    for mode in NATIVE_MODES {
+        let program = install(&p, mode);
+        assert_eq!(String::from_utf8_lossy(&output(&mut Command::new(&program.0)).stdout), want, "{:?}", mode);
+        // Into a file, too.
+        let path = scratch_path("out", "txt");
+        let file = std::fs::File::create(&path).expect("create");
+        assert!(spawn(Command::new(&program.0).stdout(file)).wait().expect("wait").success());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
+        std::fs::remove_file(&path).expect("remove");
+    }
+}
+
+#[test]
+fn large_pieces_and_every_length_come_out_whole() {
+    // print_bytes of every length from 0 to 200, then pieces as large as the buffer and
+    // larger, with small ones between.
+    let mut b = ProgramBuilder::new();
+    let fill = b.declare("fill", &[Ty::I64], Ty::Unit);
+    b.define(fill, |fb, a| {
+        let value = add(int(33), rem(mul(a[0].clone(), int(7)), int(89)));
+        let more = fb.seq(store8(a[0].clone(), value), call(fill, vec![add(a[0].clone(), int(1))]));
+        if_(lt(a[0].clone(), int(200_000)), more, Expr::Unit, Ty::Unit)
+    });
+    let lengths = b.declare("lengths", &[Ty::I64], Ty::Unit);
+    b.define(lengths, |fb, a| {
+        let more = fb.seq(print_bytes(add(int(64), a[0].clone()), a[0].clone()), call(lengths, vec![add(a[0].clone(), int(1))]));
+        if_(lt(a[0].clone(), int(1500)), more, Expr::Unit, Ty::Unit)
+    });
+    let main = b.func("main", &[], Ty::I64, |fb, _| {
+        let mut body = int(0);
+        for n in [1, 65_536, 5, 65_535, 1, 1, 65_537, 40_000, 40_000, 131_072, 3, 199_000] {
+            body = fb.seq(print_bytes(int(64), int(n)), body);
+        }
+        let body = fb.seq(call(lengths, vec![int(0)]), body);
+        let body = fb.seq(call(fill, vec![int(64)]), body);
+        fb.let_(Ty::I64, mem_grow(int(150_000)), |_, _| body)
+    });
+    check("large pieces", b.finish(main));
+}
+
+#[test]
+fn a_closed_or_full_output_ends_the_program() {
+    // Many prints: the buffer runs over long before the end.
+    let long = printing(200_000, |_| int(0));
+    let short = printing(10, |_| int(0));
+    for mode in NATIVE_MODES {
+        for p in [&long, &short] {
+            let program = install(p, mode);
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+            let got = spawn(Command::new(&program.0).stdout(full).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+            assert_eq!(String::from_utf8_lossy(&got.stderr), "cannot write to standard output\n");
+
+            // A reader that is gone: the signal, as for every filter. (Rust ignores it, and
+            // a program inherits that; so the default is set again.)
+            let (reader, writer) = std::io::pipe().expect("pipe");
+            drop(reader);
+            let mut c = Command::new("sh");
+            c.arg("-c").arg("exec \"$0\"").arg(&program.0).stdout(writer).stderr(Stdio::piped());
+            let got = spawn(&mut c).wait_with_output().expect("wait");
+            assert!(got.status.signal() == Some(13) || got.status.code() == Some(1), "{:?} {:?}", mode, got.status);
+            assert!(got.stderr.is_empty(), "nothing is said about a reader that is gone");
+
+            // No standard output at all.
+            let mut c = Command::new("sh");
+            c.arg("-c").arg("exec \"$0\" >&-").arg(&program.0).stderr(Stdio::piped());
+            let got = spawn(&mut c).wait_with_output().expect("wait");
+            assert_eq!(got.status.code(), Some(1), "{:?}", mode);
+        }
+    }
+}
+
+#[test]
+fn an_output_that_does_not_block_is_waited_for() {
+    let p = printing(200_000, |_| int(0));
+    for mode in NATIVE_MODES {
+        // One end of a socket pair in non-blocking mode; the other is read slowly.
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("pair");
+        theirs.set_nonblocking(true).expect("nonblocking");
+        let program = install(&p, mode);
+        let mut child = spawn(Command::new(&program.0).stdout(OwnedFd::from(theirs)));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (mut got, mut ours) = (Vec::new(), ours);
+        ours.read_to_end(&mut got).expect("read");
+        assert!(child.wait().expect("wait").success());
+        assert!(got == countdown(200_000), "{:?}: {} bytes", mode, got.len());
+    }
+}
+
+#[test]
+fn output_is_written_in_large_pieces() {
+    if Command::new("strace").arg("-V").output().is_err() {
+        eprintln!("no strace: not counted");
+        return;
+    }
+    let trace = |p: &Program, mode| {
+        let program = install(p, mode);
+        let log = scratch_path("strace", "log");
+        // A copy that nothing holds open for writing: strace cannot tell us it was busy.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let got = output(Command::new("strace").arg("-f").arg("-o").arg(&log).arg(&program.0));
+        assert!(got.status.success(), "{:?}: {}", got.status, String::from_utf8_lossy(&got.stderr));
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .expect("log")
+            .lines()
+            .filter_map(|l| Some(l.split_once(' ')?.1.trim().split_once('(')?.0.to_string()))
+            .collect();
+        std::fs::remove_file(&log).expect("remove");
+        calls
+    };
+    let p = printing(100_000, |_| int(0)); // 588,895 bytes
+    for mode in NATIVE_MODES {
+        let calls = trace(&p, mode);
+        let writes = calls.iter().filter(|c| *c == "write").count();
+        assert_eq!(writes, 588_895_usize.div_ceil(65_536 - 7).max(9), "{:?}: {:?}", mode, calls);
+        // A program that neither prints nor touches the world: nothing but its end (and
+        // what sets up the message for a full stack).
+        let calls = trace(&main_only(|_| int(0)), mode);
+        assert!(calls.iter().all(|c| ["execve", "sigaltstack", "rt_sigaction", "exit_group"].contains(&&c[..])), "{:?}", calls);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The table is obeyed
+
+/// Operands that satisfy every operation's row: addresses inside the memory, counts small,
+/// handles that are not open.
+fn harmless(op: SysOp) -> Vec<i64> {
+    let row = op.row();
+    row.args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| match a {
+            SysArg::Is(n) => *n,
+            SysArg::Text => TEXT, // empty text: no such file
+            SysArg::Reads(_) | SysArg::Writes(_) => BUF + 256 * i as i64,
+            SysArg::Updates(_) => TEXT + 8, // a length of 0
+            // Counts are 8; a handle is -1; a clock is none.
+            SysArg::Int if row.args.iter().any(|b| matches!(b, SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) if *j as usize == i)) => 8,
+            SysArg::Int => -1,
+        })
+        .collect()
+}
+
+#[test]
+fn every_operation_runs_on_every_target() {
+    let mut s = Steps::new();
+    for row in SYS_TABLE {
+        s.sys(row.op, &harmless(row.op));
+    }
+    let p = s.program(int(0));
+    vow_backend::validate(&p).expect("valid");
+    let (out, _, n) = interp(&p, |_| {});
+    assert_eq!(n, SYS_TABLE.len() as u64);
+    let shown = String::from_utf8(out).expect("text");
+    let results: Vec<i64> = shown.lines().map(|l| l.parse().expect("a number")).collect();
+    assert_eq!(results.len(), SYS_TABLE.len());
+    for mode in NATIVE_MODES {
+        let got = output(&mut Command::new(&install(&p, mode).0));
+        let lines: Vec<i64> = String::from_utf8(got.stdout).expect("text").lines().map(|l| l.parse().expect("a number")).collect();
+        assert_eq!(lines.len(), results.len(), "{:?}: {:?}", mode, got.status);
+        for ((row, here), there) in SYS_TABLE.iter().zip(&lines).zip(&results) {
+            assert!(*here < 0 && *there < 0, "{}: {} on Linux, {} in the world", row.name, here, there);
+        }
+    }
+    // The module passes each number, the operands and zeros to `vow.sys`.
+    let calls = SYS_TABLE
+        .iter()
+        .map(|r| {
+            let mut c = vec![r.number];
+            c.extend(harmless(r.op));
+            c.resize(1 + MAX_SYS_ARGS, 0);
+            c.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+        })
+        .collect::<Vec<_>>();
+    for optimize in MODES {
+        assert_eq!(calls_of_sys(&emit_wasm_with(&p, optimize).expect("emit")), calls);
+    }
+}
+
+/// What a module gives `vow.sys`, one line per call.
+fn calls_of_sys(module: &[u8]) -> Vec<String> {
+    let (js, wasm) = (scratch_path("sys", "js"), scratch_path("sys", "wasm"));
+    std::fs::write(&wasm, module).expect("write");
+    let source = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[2]));\n\
+        const vow = { print_i64() {}, sys: (...a) => { console.log(a.join(',')); return -38n; } };\n\
+        new WebAssembly.Instance(m, { vow }).exports.main();\n";
+    std::fs::write(&js, source).expect("write");
+    let out = Command::new("node").arg(&js).arg(&wasm).output().expect("node");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = (std::fs::remove_file(&js), std::fs::remove_file(&wasm));
+    String::from_utf8(out.stdout).expect("text").lines().map(String::from).collect()
+}
+
+/// Every address of every operation, moved so that its range leaves the memory in all the
+/// ways there are: the native program must stop before the system call, in every mode (the
+/// checks are not among those the program's proofs make unnecessary).
+#[test]
+fn no_operation_leaves_the_memory() {
+    let end = INITIAL_MEMORY;
+    let mut jobs: Vec<(String, Program)> = Vec::new();
+    for row in SYS_TABLE {
+        for (i, a) in row.args.iter().enumerate() {
+            let len = match a {
+                SysArg::Int | SysArg::Is(_) => continue,
+                SysArg::Text => 1,
+                SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => match e {
+                    Extent::Bytes(n) => *n,
+                    Extent::Operand(_) => 8,
+                    Extent::At(_) => 16,
+                },
+            };
+            let mut try_ = |what: &str, change: &dyn Fn(&mut Vec<i64>)| {
+                let mut args = harmless(row.op);
+                let mut s = Steps::new();
+                if row.args.iter().any(|a| matches!(a, SysArg::Writes(Extent::At(_)))) {
+                    s.push(store64(int(TEXT + 8), int(16)));
+                }
+                change(&mut args);
+                // The operands come from memory, so that no optimiser can see them.
+                let at = 1024;
+                args.iter().enumerate().for_each(|(k, v)| s.push(store64(int(at + 8 * k as i64), int(*v))));
+                s.push(print(int(1)));
+                let operands = row.args.iter().zip(&args).enumerate().map(|(k, (a, v))| match a {
+                    SysArg::Is(_) => int(*v),
+                    _ => load64(int(at + 8 * k as i64)),
+                });
+                s.push(print(sys(row.op, operands.collect())));
+                jobs.push((format!("{} operand {} {}", row.name, i, what), s.program(int(0))));
+            };
+            try_("one byte over the end", &|a| a[i] = end - len + 1);
+            try_("at the end", &|a| a[i] = end);
+            try_("negative", &|a| a[i] = -len);
+            try_("far away", &|a| a[i] = i64::MAX - 3);
+            try_("wrapping", &|a| a[i] = -1);
+            if let SysArg::Reads(Extent::Operand(j)) | SysArg::Writes(Extent::Operand(j)) = a {
+                try_("negative count", &|a| a[*j as usize] = -1);
+                try_("smallest count", &|a| a[*j as usize] = i64::MIN);
+                try_("largest count", &|a| a[*j as usize] = i64::MAX);
+                try_("count over the end", &|a| a[*j as usize] = end - a[i] + 1);
+            }
+        }
+    }
+    assert!(jobs.len() > 150, "{}", jobs.len());
+    parallel(&jobs, |(name, p)| {
+        let mut it = Interpreter::new(p).unwrap_or_else(|e| panic!("{}: {}", name, e));
+        let e = it.run_main().expect_err(name);
+        assert!(e.message.contains("outside the memory"), "{}: {}", name, e);
+        for mode in NATIVE_MODES {
+            let got = output(&mut Command::new(&install(p, mode).0));
+            assert_eq!((got.status.signal(), &got.stdout[..]), (Some(4), &b"1\n"[..]), "{} {:?}", name, mode);
+        }
+    });
+}
+
+/// The last byte of the memory is inside, and so is an empty range at its end.
+#[test]
+fn the_edges_of_the_memory_are_inside() {
+    let end = INITIAL_MEMORY;
+    let mut s = Steps::new();
+    s.push(store8(int(end - 1), int(65)));
+    s.sys(SysOp::Write, &[1, end - 1, 1]);
+    s.sys(SysOp::Write, &[1, end, 0]);
+    s.sys(SysOp::Write, &[1, 0, 0]);
+    s.push(store8(int(end - 1), int(0)));
+    s.sys(SysOp::Unlink, &[end - 1]);
+    s.sys(SysOp::Read, &[0, end - 1, 1]);
+    s.push(print(load8(int(end - 1))));
+    s.sys(SysOp::Getrandom, &[end - 1, 1, 0]);
+    let p = s.program(int(0));
+    let want = "A1\n0\n0\n-2\n1\n90\n1\n";
+    let (out, _, _) = interp(&p, |w| w.set_stdin("Z"));
+    assert_eq!(String::from_utf8_lossy(&out), want);
+    for mode in NATIVE_MODES {
+        let program = install(&p, mode);
+        let mut child = spawn(Command::new(&program.0).stdin(Stdio::piped()).stdout(Stdio::piped()));
+        child.stdin.take().expect("piped").write_all(b"Z").expect("write");
+        let got = child.wait_with_output().expect("wait");
+        assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{:?}", mode);
+    }
+}
+
+/// What an operation writes is read after it, and what was stored before it is there when
+/// it reads: the optimiser may not carry memory across.
+#[test]
+fn memory_is_not_carried_across_an_operation() {
+    let mut s = Steps::new();
+    s.push(store64(int(BUF), int(1)));
+    s.push(print(load64(int(BUF))));
+    s.sys(SysOp::Read, &[0, BUF, 8]);
+    s.push(print(load64(int(BUF))));
+    s.push(store64(int(BUF), int(i64::from_le_bytes(*b"stored.\n"))));
+    s.sys(SysOp::Write, &[1, BUF, 8]);
+    s.push(store64(int(BUF), int(2)));
+    s.push(print(load64(int(BUF))));
+    let p = s.program(int(0));
+    let outcome = check("memory across operations", p);
+    let read = i64::from_le_bytes(stdin_bytes()[..8].try_into().expect("eight"));
+    assert_eq!(String::from_utf8_lossy(&outcome.output), format!("1\n8\n{}\nstored.\n8\n2\n", read));
+}
+
+/// An operation whose result nobody uses still happens, once, in order.
+#[test]
+fn an_unused_result_does_not_drop_the_operation() {
+    let mut s = Steps::new();
+    let at = s.bytes(b"abc");
+    s.quietly(SysOp::Write, &[1, at, 1]);
+    s.quietly(SysOp::Write, &[1, at + 1, 1]);
+    s.quietly(SysOp::Write, &[1, at + 1, 1]);
+    s.quietly(SysOp::Write, &[1, at + 2, 1]);
+    assert_eq!(check("unused results", s.program(int(0))).output, b"abbc");
+}
+
+#[test]
+fn what_the_table_forbids_is_invalid() {
+    let invalid = |e: Expr, what: &str| {
+        let e = vow_backend::validate(&main_only(|_| e)).expect_err(what);
+        assert_eq!(e.kind, ErrorKind::Invalid, "{}: {}", what, e);
+    };
+    invalid(sys(SysOp::Read, vec![int(0), int(64)]), "an operand missing");
+    invalid(sys(SysOp::Close, vec![int(0), int(64)]), "one too many");
+    invalid(sys(SysOp::Close, vec![boolean(true)]), "not a number");
+    invalid(sys(SysOp::Accept, vec![int(3), int(64), int(0), int(0)]), "a pointer the table does not know");
+    invalid(sys(SysOp::Accept, vec![int(3), int(0), add(int(0), int(0)), int(0)]), "a pointer that is not a literal");
+    invalid(sys(SysOp::Dup, vec![int(3), int(0), int(3)]), "another fcntl command");
+    invalid(sys(SysOp::Dup, vec![int(3), int(1030), int(0)]), "a handle below 3");
+    invalid(sys(SysOp::Sleep, vec![int(0), int(0), int(64), int(64)]), "the time that is left");
+    vow_backend::validate(&main_only(|_| sys(SysOp::Close, vec![int(3)]))).expect("valid");
+}
+
+/// A closed standard input or output number is given to the next file. `Dup` never is.
+#[test]
+fn a_duplicate_is_never_a_standard_stream() {
+    let mut s = Steps::new();
+    let name = s.text("/dev/null");
+    s.sys(SysOp::Open, &[name, 0, 0]);
+    s.sys(SysOp::Dup, &[0, 1030, 3]);
+    let p = s.program(int(0));
+    let (out, _, _) = interp(&p, |w| {
+        w.close_standard_streams();
+        w.add_file("/dev/null", "");
+    });
+    assert_eq!(out, b"0\n3\n");
+    for mode in NATIVE_MODES {
+        let got = output(Command::new("sh").arg("-c").arg("exec \"$0\" <&-").arg(&install(&p, mode).0));
+        assert_eq!(String::from_utf8_lossy(&got.stdout), "0\n3\n", "{:?}", mode);
+    }
+}
+
+/// Programs that only print keep the usual `SIGPIPE`; those that write elsewhere ignore it.
+#[test]
+fn writing_to_a_closed_pipe_is_an_error_value() {
+    let mut s = Steps::new();
+    let at = s.bytes(b"x");
+    s.quietly(SysOp::Write, &[1, at, 1]);
+    s.push(if_(
+        eq(sys(SysOp::Write, vec![int(1), int(at), int(1)]), int(-32)),
+        abort(int(9)),
+        Expr::Unit,
+        Ty::Unit,
+    ));
+    let p = s.program(int(0));
+    for mode in NATIVE_MODES {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let program = install(&p, mode);
+        let status = spawn(Command::new(&program.0).stdout(writer)).wait().expect("wait");
+        assert_eq!(status.code(), Some(9), "{:?} {:?}", mode, status);
+    }
+}

@@ -74,6 +74,10 @@ pub const STR_TO_BYTES: &str = "Str.to_bytes";
 pub const STR_FROM_I64: &str = "Str.from_i64";
 pub const STR_DROP: &str = "Str.drop";
 pub const IO_PRINT_STR: &str = "io.print_str";
+/// The builtin type of open files and connections, declared by `std/io.vow`, and the
+/// builtin that ends one.
+pub const IO_HANDLE: &str = "io.Handle";
+pub const IO_CLOSE: &str = "io.close";
 
 /// The builtin type of floating point numbers (IEEE 754 binary64), declared by the
 /// standard library, and its operations. The kernel never computes them.

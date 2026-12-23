@@ -18,7 +18,8 @@
 //!    IR documents. Each non-parameter local is assigned by exactly one `Let` or match
 //!    binder, and a `Local` is used only inside the scope of its binder (or is a
 //!    parameter). A `Match` has one arm per constructor and one binder per field. A
-//!    `CallImport` names an existing import and passes arguments of its parameter types.
+//!    `CallImport` names an existing import and passes arguments of its parameter types. An
+//!    operand of a `Sys` that the table gives a value (`SysArg::Is`) is that literal.
 //!    An `F64` constant that is a NaN has the canonical bits.
 //! 9. The resources each function needs (see `resources`) are within the limits: its x86
 //!    frame and its Wasm locals each take at most `MAX_FRAME_SLOTS` slots, its Wasm body at
@@ -36,7 +37,7 @@ use crate::limits::{
 use crate::resources::{self, Resources};
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM};
 use crate::{BackendError, Target};
-use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, Ty, TypeId};
+use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SysArg, SysOp, Ty, TypeId};
 
 /// What validation learned that the emitters need.
 pub(crate) struct Validated {
@@ -50,7 +51,7 @@ pub(crate) struct Validated {
 /// Which primitive operations occur anywhere in the program.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Uses {
-    /// Any memory operation (loads, stores, fills, `MemSize`, `MemGrow`, `PrintBytes`).
+    /// Any memory operation (loads, stores, fills, `MemSize`, `MemGrow`, `PrintBytes`, `Sys`).
     pub(crate) memory: bool,
     pub(crate) grow: bool,
     pub(crate) fill: bool,
@@ -58,6 +59,8 @@ pub(crate) struct Uses {
     pub(crate) print_bytes: bool,
     /// `Abort` itself; `MemGrow` can also abort.
     pub(crate) abort: bool,
+    /// The operations of the outside world, one bit each: bit `op as u8`.
+    pub(crate) sys: u64,
 }
 
 impl Uses {
@@ -69,7 +72,17 @@ impl Uses {
             print_i64: self.print_i64 || other.print_i64,
             print_bytes: self.print_bytes || other.print_bytes,
             abort: self.abort || other.abort,
+            sys: self.sys | other.sys,
         }
+    }
+
+    /// Whether the program writes to standard output through `PrintI64` or `PrintBytes`.
+    pub(crate) fn prints(&self) -> bool {
+        self.print_i64 || self.print_bytes
+    }
+
+    pub(crate) fn has_sys(&self, op: SysOp) -> bool {
+        self.sys >> op as u8 & 1 != 0
     }
 
     fn note(&mut self, op: PrimOp) {
@@ -95,6 +108,10 @@ impl Uses {
             }
             PrimOp::PrintI64 => self.print_i64 = true,
             PrimOp::Abort => self.abort = true,
+            PrimOp::Sys(op) => {
+                self.memory = true;
+                self.sys |= 1 << op as u8;
+            }
             PrimOp::Add
             | PrimOp::Sub
             | PrimOp::Mul
@@ -167,6 +184,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::FFromI64 | PrimOp::FFromBits | PrimOp::FLoad => (&[Ty::I64], Ty::F64),
         PrimOp::FToI64 | PrimOp::FToBits => (&[Ty::F64], Ty::I64),
         PrimOp::FStore => (&[Ty::I64, Ty::F64], Ty::Unit),
+        PrimOp::Sys(op) => (&[Ty::I64; vow_ir::MAX_SYS_ARGS][..op.row().args.len()], Ty::I64),
     }
 }
 
@@ -584,6 +602,13 @@ impl<'a> Checker<'a> {
             Expr::Prim { op, args } => {
                 let (params, ret) = prim_signature(*op);
                 self.args(|| format!("{:?}", op), args, params)?;
+                if let PrimOp::Sys(sys) = op {
+                    for (i, (arg, kind)) in args.iter().zip(sys.row().args).enumerate() {
+                        if matches!(kind, SysArg::Is(n) if *arg != Expr::Int(*n)) {
+                            return Err(BackendError::new(format!("argument {i} of {op:?} must be the literal the table gives")));
+                        }
+                    }
+                }
                 Ok(ret)
             }
             Expr::Ctor { ty, ctor, args } => {
