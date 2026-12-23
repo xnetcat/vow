@@ -198,8 +198,8 @@ proc main() -> i64 {
 - Not covered: what words in a `style` attribute or in `html.add_css` do to the look of the page, and where a relative or
   `https:` address leads.
 
-This is tested by parsing what `html.render` writes with the parser of a browser, for every element and attribute
-and many hostile strings, and is not a theorem: the grammar of HTML is not part of the checker.
+This is tested, not proved: `crates/cli/tests/browser/html.mjs` puts hostile strings into every place of many trees,
+and a browser must read back exactly the tree that was built. The grammar of HTML is not known to the checker.
 
 ## Events
 

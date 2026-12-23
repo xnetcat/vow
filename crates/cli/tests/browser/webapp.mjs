@@ -80,6 +80,7 @@ const job = (id, title, who = "", done = false) => ({ id, title, who, done });
   assert.equal((await tell({ do: "add", job: job(1, "a"), before: 0 }, { origin: "http://evil.example" })).status, 403);
   assert.equal((await raw("GET", "/", { host: `evil.example:${server.port}` })).status, 403);
   assert.equal((await raw("POST", "/", { ...FORM, origin: "null" }, "title=a")).status, 403);
+  assert.equal((await raw("POST", "/", { ...FORM, origin: [`http://127.0.0.1:${server.port}`, "http://evil.example"] }, "title=a")).status, 403);
   assert.equal((await raw("POST", "/api/jobs", { "content-type": "text/plain" }, '{"do":"add","job":{"id":1,"title":"a"},"before":0}')).status, 415);
   assert.equal((await raw("POST", "/", { "content-type": "text/plain" }, "title=a")).status, 405);
   assert.equal((await raw("PUT", "/api/jobs", JSON_TYPE, "{}")).status, 415);
