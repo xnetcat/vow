@@ -11,43 +11,32 @@ type Item : Own {
   mk(name: Str, price: f64, count: i64, hot: Bool),
 }
 
-fn Item.free(x: Item) -> Unit { match x { mk(name, price, count, hot) => Str.drop(name) } }
+fn Item.free(x: Item) -> Unit { let mk(name, price, count, hot) = x; Str.drop(name) }
 
 fn cheaper(ref a: Item, ref b: Item) -> Bool { a.price <=. b.price }
 
 proc show(ref x: Item) -> Unit {
-  std.print_line(float.push_fixed(Str.push(Str.clone(x.name), 32, auto, auto), x.price, 2))
+  std.print_line(float.push_fixed(Str.push(Str.clone(x.name), ' '), x.price, 2))
 }
 
 fn value(ref x: Item) -> f64 { x.price *. f64.from_i64(x.count) }
 
 proc main() -> i64 {
-  let v = vec.push(
-    Item,
-    vec.push(
-      Item, vec.push(Item, vec.new(Item), Item.mk("pear", 2.5, 4, true)),
-      Item.mk("fig", 0.75, 10, false)
-    ),
-    Item.mk("kiwi", 1.25, 3, true)
-  );
+  let v = vec.push(Item, vec.new(Item), Item.mk("pear", 2.5, 4, true));
+  let v = vec.push(Item, v, Item.mk("fig", 0.75, 10, false));
+  let v = vec.push(Item, v, Item.mk("kiwi", 1.25, 3, true));
   let sorted = sort.vec(Item, v, cheaper);
   vec.each(Item, sorted, proc(i: i64, ref x: Item) => show(x));
   let factor = 2.0;
-  let total = vec.fold(
-    Item, f64, sorted, 0.0, fn(acc: f64, ref x: Item) => acc +. (factor *. value(x))
-  );
+  let total = vec.fold(Item, f64, sorted, 0.0, fn(acc: f64, ref x: Item) => acc +. factor *. value(x));
   float.print(total);
   vec.free_all(Item, sorted, Item.free);
   let fs = vec.push(f64, vec.push(f64, vec.push(f64, vec.new(f64), 3.5), -1.25), 0.5);
   let fs = sort.vec(f64, fs, fn(a: f64, b: f64) => a <=. b);
   vec.each(f64, fs, proc(i: i64, x: f64) => float.print(x));
   vec.drop(f64, fs);
-  let a = "a";
-  let b = "b";
-  let m = map.set(f64, map.set(f64, map.new(f64), a, 1.5), b, 2.5);
-  float.print(map.get(f64, m, b, 0.0));
-  Str.drop(a);
-  Str.drop(b);
+  let m = map.set(f64, map.set(f64, map.new(f64), "a", 1.5), "b", 2.5);
+  float.print(map.get(f64, m, "b", 0.0));
   map.free(f64, m, fn(x: f64) => Unit.unit);
   0
 }

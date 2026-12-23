@@ -3,8 +3,8 @@
 
 // Crosses out sq, sq + p, sq + 2p, ... below n.
 proc cross(n: i64, a: Array(Bool, n), p: i64, sq: i64, ghost p_lo: Eq(Bool, 0 < p, true), ghost p_hi: Eq(Bool, p < 100000000, true), ghost sq_lo: Eq(Bool, 0 <= sq, true), ghost n_hi: Eq(Bool, n <= 100000000, true)) -> Array(Bool, n) {
-  loop (j: i64 = sq, ghost lo: Eq(Bool, 0 <= j, true) = sq_lo, b: Array(Bool, n) = a) -> Array(Bool, n) {
-    if j < n with hi { continue(j + p, auto, Array.set(Bool, n, b, j, true, lo, hi)) } else { break(b) }
+  loop (j: i64 = sq, b: Array(Bool, n) = a, ghost lo: Eq(Bool, 0 <= j, true)) -> Array(Bool, n) {
+    if j < n { continue(j + p, Array.set(Bool, n, b, j, true)) } else { break(b) }
   }
 }
 
@@ -13,14 +13,14 @@ proc sieve(n: i64, a: Array(Bool, n), ghost n_hi: Eq(Bool, n <= 100000000, true)
   loop (
     p: i64 = 2,
     sq: i64 = 4,
-    ghost p_lo: Eq(Bool, 2 <= p, true) = refl(Bool, true),
-    ghost sq_lo: Eq(Bool, p <= sq, true) = refl(Bool, true),
     b: Array(Bool, n) = a,
+    ghost p_lo: Eq(Bool, 2 <= p, true),
+    ghost sq_lo: Eq(Bool, p <= sq, true),
   ) -> Array(Bool, n) {
-    if sq < n with h {
-      let composite = Array.get(Bool, n, b, p, auto, auto);
-      let c = if composite { b } else { cross(n, b, p, sq, auto, auto, auto, n_hi) };
-      continue(p + 1, sq + p + p + 1, auto, auto, c)
+    if sq < n {
+      let composite = Array.get(Bool, n, b, p);
+      let c = if composite { b } else { cross(n, b, p, sq) };
+      continue(p + 1, sq + p + p + 1, c)
     } else {
       break(b)
     }
@@ -28,18 +28,18 @@ proc sieve(n: i64, a: Array(Bool, n), ghost n_hi: Eq(Bool, n <= 100000000, true)
 }
 
 proc main() -> i64 {
-  let a = sieve(20000000, Array.new(Bool, 20000000, false, refl(Bool, true)), refl(Bool, true));
-  let r = loop (i: i64 = 2, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), count: i64 = 0, last: i64 = 0, sum: i64 = 0) -> Unit {
-    if i < 20000000 with hi {
-      if Array.get(Bool, 20000000, a, i, lo, hi) {
-        continue(i + 1, auto, count, last, sum)
+  let a = sieve(20000000, Array.new(Bool, 20000000, false));
+  let r = loop (i: i64 = 2, count: i64 = 0, last: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < 20000000 {
+      if Array.get(Bool, 20000000, a, i) {
+        continue(i + 1, count, last, sum)
       } else {
-        continue(i + 1, auto, count + 1, i, sum + i)
+        continue(i + 1, count + 1, i, sum + i)
       }
     } else {
       io.print_i64(count);
       io.print_i64(last);
-      io.print_i64(i64.rem(sum, 1000000007, refl(Bool, false)));
+      io.print_i64(i64.rem(sum, 1000000007));
       break(Unit.unit)
     }
   };

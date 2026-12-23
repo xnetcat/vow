@@ -1,13 +1,13 @@
 // 400x400 integer matrices in flat arrays: a = (a * b) mod 1009, eight times.
 // Prints the trace after every multiplication and a checksum of the final matrix.
 
-fn next(x: i64) -> i64 { i64.rem((x * 1366) + 150889, 714025, refl(Bool, false)) }
+fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
 
 proc random(seed: i64) -> Array(i64, 160000) {
-  loop (i: i64 = 0, x: i64 = seed, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(i64, 160000) = Array.new(i64, 160000, 0, refl(Bool, true))) -> Array(i64, 160000) {
-    if i < 160000 with hi {
+  loop (i: i64 = 0, x: i64 = seed, a: Array(i64, 160000) = Array.new(i64, 160000, 0), ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+    if i < 160000 {
       let y = next(x);
-      continue(i + 1, y, auto, Array.set(i64, 160000, a, i, i64.rem(y, 1009, refl(Bool, false)), lo, hi))
+      continue(i + 1, y, Array.set(i64, 160000, a, i, i64.rem(y, 1009)))
     } else {
       break(a)
     }
@@ -20,11 +20,11 @@ proc add_row(
   ghost c_lo: Eq(Bool, 0 <= ci, true), ghost c_hi: Eq(Bool, ci <= 159600, true),
   ghost b_lo: Eq(Bool, 0 <= bk, true), ghost b_hi: Eq(Bool, bk <= 159600, true),
 ) -> Array(i64, 160000) {
-  loop (j: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true) = refl(Bool, true), d: Array(i64, 160000) = c) -> Array(i64, 160000) {
-    if j < 400 with hi {
-      let x = Array.get(i64, 160000, b, bk + j, auto, auto);
-      let y = Array.get(i64, 160000, d, ci + j, auto, auto);
-      continue(j + 1, auto, Array.set(i64, 160000, d, ci + j, y + (f * x), auto, auto))
+  loop (j: i64 = 0, d: Array(i64, 160000) = c, ghost lo: Eq(Bool, 0 <= j, true)) -> Array(i64, 160000) {
+    if j < 400 {
+      let x = Array.get(i64, 160000, b, bk + j);
+      let y = Array.get(i64, 160000, d, ci + j);
+      continue(j + 1, Array.set(i64, 160000, d, ci + j, y + f * x))
     } else {
       break(d)
     }
@@ -32,17 +32,17 @@ proc add_row(
 }
 
 proc multiply(ref a: Array(i64, 160000), ref b: Array(i64, 160000)) -> Array(i64, 160000) {
-  loop (i: i64 = 0, ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), c: Array(i64, 160000) = Array.new(i64, 160000, 0, refl(Bool, true))) -> Array(i64, 160000) {
-    if i < 400 with i_hi {
-      let row = loop (k: i64 = 0, ghost k_lo: Eq(Bool, 0 <= k, true) = refl(Bool, true), d: Array(i64, 160000) = c) -> Array(i64, 160000) {
-        if k < 400 with k_hi {
-          let f = Array.get(i64, 160000, a, (i * 400) + k, auto, auto);
-          continue(k + 1, auto, add_row(d, b, i * 400, k * 400, f, auto, auto, auto, auto))
+  loop (i: i64 = 0, c: Array(i64, 160000) = Array.new(i64, 160000, 0), ghost i_lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+    if i < 400 {
+      let row = loop (k: i64 = 0, d: Array(i64, 160000) = c, ghost k_lo: Eq(Bool, 0 <= k, true)) -> Array(i64, 160000) {
+        if k < 400 {
+          let f = Array.get(i64, 160000, a, i * 400 + k);
+          continue(k + 1, add_row(d, b, i * 400, k * 400, f))
         } else {
           break(d)
         }
       };
-      continue(i + 1, auto, row)
+      continue(i + 1, row)
     } else {
       break(c)
     }
@@ -50,10 +50,10 @@ proc multiply(ref a: Array(i64, 160000), ref b: Array(i64, 160000)) -> Array(i64
 }
 
 proc reduce(c: Array(i64, 160000)) -> Array(i64, 160000) {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(i64, 160000) = c) -> Array(i64, 160000) {
-    if i < 160000 with hi {
-      let x = Array.get(i64, 160000, a, i, lo, hi);
-      continue(i + 1, auto, Array.set(i64, 160000, a, i, i64.rem(x, 1009, refl(Bool, false)), lo, hi))
+  loop (i: i64 = 0, a: Array(i64, 160000) = c, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+    if i < 160000 {
+      let x = Array.get(i64, 160000, a, i);
+      continue(i + 1, Array.set(i64, 160000, a, i, i64.rem(x, 1009)))
     } else {
       break(a)
     }
@@ -61,15 +61,15 @@ proc reduce(c: Array(i64, 160000)) -> Array(i64, 160000) {
 }
 
 proc trace(ref a: Array(i64, 160000)) -> i64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), t: i64 = 0) -> i64 {
-    if i < 400 with hi { continue(i + 1, auto, t + Array.get(i64, 160000, a, i * 401, auto, auto)) } else { break(t) }
+  loop (i: i64 = 0, t: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 400 { continue(i + 1, t + Array.get(i64, 160000, a, i * 401)) } else { break(t) }
   }
 }
 
 proc checksum(ref a: Array(i64, 160000)) -> i64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), h: i64 = 7) -> i64 {
-    if i < 160000 with hi {
-      continue(i + 1, auto, i64.rem((h * 31) + Array.get(i64, 160000, a, i, lo, hi), 1000003, refl(Bool, false)))
+  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < 160000 {
+      continue(i + 1, i64.rem(h * 31 + Array.get(i64, 160000, a, i), 1000003))
     } else {
       break(h)
     }

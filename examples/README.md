@@ -9,15 +9,15 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 
 | File | Shows |
 |---|---|
-| `div.vow` | checked division: the non-zero proof comes from `if b == 0 with h` |
-| `bounded.vow` | a bounded type with ghost proof fields, built with the standard library's order lemmas; `std.subst` at run time |
+| `div.vow` | checked division: the proof that the divisor is not zero comes from `if b == 0` |
+| `bounded.vow` | a bounded type with ghost proof fields, whose proofs the compiler finds; `std.subst` at run time |
 | `loop.vow` | a tail-recursive loop over 200 million iterations, and Collatz steps |
 | `light.vow` | a state machine over an enum, with a proof that three steps return to the start |
 | `nat.vow` | natural numbers with proofs by induction, next to runtime code on i64 |
 | `generic.vow` | polymorphic data and functions instantiated at closed types; `Unit` results |
 | `fib.vow` | procs, loops and proc call hoisting |
 | `search.vow` | insertion sort and binary search on an array, every index proved in bounds; loop invariants as ghost loop variables; a search result that carries `a[i] == key`, used to append `a[i]` to a string with no range check |
-| `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`) in its result type, used at the call site to divide without a zero check |
+| `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`, and `g` divides both) in its result type, used by its caller to divide without a zero check |
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |
 | `sha256.vow` | SHA-256 with the bit operations on `i64` and a `Bytes` buffer for the padded message; 32-bit words kept in range with `i64.and`; every index proved in bounds |
 | `floats.vow` | numbers read from text, their mean and deviation, a zero by Newton's method, and a table of `std/math.vow` functions |

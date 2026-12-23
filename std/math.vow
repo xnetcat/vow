@@ -44,7 +44,7 @@ fn math.sum(a: f64, b: f64) -> math.Two {
 fn math.sum_any(a: f64, b: f64) -> math.Two {
   let s = a +. b;
   let t = s -. a;
-  math.Two.mk(s, (a -. (s -. t)) +. (b -. t))
+  math.Two.mk(s, a -. (s -. t) +. (b -. t))
 }
 
 // `a * b`, when it neither overflows nor loses bits below the smallest number: the halves
@@ -57,7 +57,7 @@ fn math.product(a: f64, b: f64) -> math.Two {
   let d = 134217729.0 *. b;
   let b1 = d -. (d -. b);
   let b2 = b -. b1;
-  math.Two.mk(p, ((((a1 *. b1) -. p) +. (a1 *. b2)) +. (a2 *. b1)) +. (a2 *. b2))
+  math.Two.mk(p, a1 *. b1 -. p +. a1 *. b2 +. a2 *. b1 +. a2 *. b2)
 }
 
 // Half of the square of `x`: that of its first 26 bits, which is exact, and the rest.
@@ -68,15 +68,16 @@ fn math.half_square(x: f64) -> math.Two {
 
 // `n / d` to about 100 bits, when `math.product` of the quotient and `d` is exact.
 fn math.divide(n: math.Two, d: math.Two) -> math.Two {
-  match n { mk(n1, n2) => match d { mk(d1, d2) => {
-    let q = n1 /. d1;
-    match math.product(q, d1) { mk(p1, p2) => math.Two.mk(q, (((n1 -. p1) -. p2) +. (n2 -. (q *. d2))) /. d1) }
-  } } }
+  let mk(n1, n2) = n;
+let mk(d1, d2) = d;
+let q = n1 /. d1;
+let mk(p1, p2) = math.product(q, d1);
+math.Two.mk(q, (n1 -. p1 -. p2 +. (n2 -. q *. d2)) /. d1)
 }
 
-fn math.first(x: math.Two) -> f64 { match x { mk(high, low) => high } }
+fn math.first(x: math.Two) -> f64 { let mk(high, low) = x; high }
 
-fn math.joined(x: math.Two) -> f64 { match x { mk(high, low) => high +. low } }
+fn math.joined(x: math.Two) -> f64 { let mk(high, low) = x; high +. low }
 
 // `x`, with the sign of `sign`.
 fn math.with_sign(x: f64, sign: f64) -> f64 { if f64.to_bits(sign) < 0 { f64.neg(x) } else { x } }
@@ -88,9 +89,7 @@ fn math.power_of_two(k: i64) -> f64 { f64.from_bits(i64.shl(k + 1023, 52)) }
 fn math.scale(y: f64, k: i64) -> f64 {
   if k < -1022 {
     (y *. math.power_of_two(k + 128)) *. math.power_of_two(-128)
-  } else {
-    if k < 1024 { y *. math.power_of_two(k) } else { (y *. math.power_of_two(k - 1)) *. 2.0 }
-  }
+  } else if k < 1024 { y *. math.power_of_two(k) } else { (y *. math.power_of_two(k - 1)) *. 2.0 }
 }
 
 // ----- Exponentials -----
@@ -99,10 +98,10 @@ fn math.scale(y: f64, k: i64) -> f64 {
 fn math.exp_poly(r: f64) -> f64 {
   let r2 = r *. r;
   let r4 = r2 *. r2;
-  let p0 = (0.1666666666666668 +. (r *. 0.04166666666666641)) +. (r2 *. (0.008333333333318425 +. (r *. 0.0013888888889034272)));
-  let p1 = (0.00019841269893615103 +. (r *. 2.4801587024176473e-5)) +. (r2 *. (2.755723716563763e-6 +. (r *. 2.7557526792168627e-7)));
-  let p2 = 2.5111351464282947e-8 +. (r *. 2.0838455767921532e-9);
-  p0 +. (r4 *. (p1 +. (r4 *. p2)))
+  let p0 = 0.1666666666666668 +. r *. 0.04166666666666641 +. r2 *. (0.008333333333318425 +. r *. 0.0013888888889034272);
+  let p1 = 0.00019841269893615103 +. r *. 2.4801587024176473e-5 +. r2 *. (2.755723716563763e-6 +. r *. 2.7557526792168627e-7);
+  let p2 = 2.5111351464282947e-8 +. r *. 2.0838455767921532e-9;
+  p0 +. r4 *. (p1 +. r4 *. p2)
 }
 
 // The number `(high + low) * 2^exp`; |low| is far below 1.
@@ -111,50 +110,47 @@ type math.Scaled { mk(high: f64, low: f64, exp: i64) }
 // `e^(r + t) * 2^k` for |r| <= ln(2)/2 and a tiny `t`.
 fn math.exp_near(r: f64, t: f64, k: i64) -> math.Scaled {
   let r2 = r *. r;
-  let rest = ((0.5 *. r2) +. ((r2 *. r) *. math.exp_poly(r))) +. (t +. (t *. r));
+  let rest = 0.5 *. r2 +. (r2 *. r) *. math.exp_poly(r) +. (t +. t *. r);
   let high = 1.0 +. r;
-  math.Scaled.mk(high, (r -. (high -. 1.0)) +. rest, k)
+  math.Scaled.mk(high, r -. (high -. 1.0) +. rest, k)
 }
 
 // `e^(x + t)` for |x| below 750 and a small `t`.
 fn math.exp_scaled(x: f64, t: f64) -> math.Scaled {
   // The nearest whole number to x / ln(2) is in the last bits of `n`.
-  let n = (x *. 1.4426950408889634) +. 6755399441055744.0;
+  let n = x *. 1.4426950408889634 +. 6755399441055744.0;
   let k = n -. 6755399441055744.0;
   // ln(2) in two parts, the first with 42 bits, so that its product is exact.
-  let a = x -. (k *. 0.6931471805598903);
-  let b = (k *. 5.497923018708371e-14) -. t;
+  let a = x -. k *. 0.6931471805598903;
+  let b = k *. 5.497923018708371e-14 -. t;
   let r = a -. b;
-  math.exp_near(r, (a -. r) -. b, f64.to_bits(n) - 4843621399236968448)
+  math.exp_near(r, a -. r -. b, f64.to_bits(n) - 4843621399236968448)
 }
 
 // The value, rounded once.
 fn math.join(x: math.Scaled) -> f64 {
-  match x { mk(high, low, k) => {
-    let y = high +. low;
-    if std.or(-1022 < k, std.and(k == -1022, 1.0 <=. y)) { math.scale(y, k) } else {
-      // Below the smallest normal number the last place is that of 2^(-1022 - k).
-      let place = math.power_of_two(std.min(-1022 - k, 1023));
-      match math.sum(place, high) { mk(s1, s2) => math.scale((s1 +. (s2 +. low)) -. place, k) }
-    }
-  } }
+  let mk(high, low, k) = x;
+  let y = high +. low;
+  if std.or(-1022 < k, std.and(k == -1022, 1.0 <=. y)) { math.scale(y, k) } else {
+    // Below the smallest normal number the last place is that of 2^(-1022 - k).
+    let place = math.power_of_two(std.min(-1022 - k, 1023));
+    let mk(s1, s2) = math.sum(place, high);
+    math.scale(s1 +. (s2 +. low) -. place, k)
+  }
 }
 
 // e^x.
 fn math.exp(x: f64) -> f64 decreases 0 {
-  if x >. 710.0 { float.inf() } else { if x <. -746.0 { 0.0 } else { math.join(math.exp_scaled(x, 0.0)) } }
+  if x >. 710.0 { float.inf() } else if x <. -746.0 { 0.0 } else { math.join(math.exp_scaled(x, 0.0)) }
 }
 
 // 2^x.
 fn math.exp2(x: f64) -> f64 decreases 0 {
-  if x >=. 1024.0 { float.inf() } else {
-    if x <. -1075.0 { 0.0 } else {
-      let n = x +. 6755399441055744.0;
-      let r = x -. (n -. 6755399441055744.0);
-      match math.product(r, 0.6931471805599453) {
-        mk(p, q) => math.join(math.exp_near(p, q +. (r *. 2.3190468138462996e-17), f64.to_bits(n) - 4843621399236968448)),
-      }
-    }
+  if x >=. 1024.0 { float.inf() } else if x <. -1075.0 { 0.0 } else {
+    let n = x +. 6755399441055744.0;
+    let r = x -. (n -. 6755399441055744.0);
+    let mk(p, q) = math.product(r, 0.6931471805599453);
+    math.join(math.exp_near(p, q +. r *. 2.3190468138462996e-17, f64.to_bits(n) - 4843621399236968448))
   }
 }
 
@@ -164,18 +160,18 @@ fn math.exp2(x: f64) -> f64 decreases 0 {
 fn math.log_poly(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (0.6666666666666735 +. (z *. 0.3999999999940748)) +. (z2 *. (0.28571428744142524 +. (z *. 0.22222198378361815)));
-  let p1 = (0.18183575171491548 +. (z *. 0.15313755605136403)) +. (z2 *. 0.14799067666549012);
-  p0 +. (z4 *. p1)
+  let p0 = 0.6666666666666735 +. z *. 0.3999999999940748 +. z2 *. (0.28571428744142524 +. z *. 0.22222198378361815);
+  let p1 = 0.18183575171491548 +. z *. 0.15313755605136403 +. z2 *. 0.14799067666549012;
+  p0 +. z4 *. p1
 }
 
 // (ln((1+s)/(1-s)) - 2 s - 2/3 s^3) / s^5 for z = s^2, |s| <= 0.0705.
 fn math.log_poly_tail(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (0.39999999999999997 +. (z *. 0.2857142857144122)) +. (z2 *. (0.222222222093657 +. (z *. 0.18181824594065846)));
-  let p1 = 0.15382930789120386 +. (z *. 0.13556946716999926);
-  p0 +. (z4 *. p1)
+  let p0 = 0.39999999999999997 +. z *. 0.2857142857144122 +. z2 *. (0.222222222093657 +. z *. 0.18181824594065846);
+  let p1 = 0.15382930789120386 +. z *. 0.13556946716999926;
+  p0 +. z4 *. p1
 }
 
 // `m * 2^exp`, with `m` between the square roots of 1/2 and 2.
@@ -193,29 +189,25 @@ fn math.split(x: f64) -> math.Split {
 // What a logarithm is where it is no number of the usual kind: `x` is 0, negative,
 // infinite or NaN.
 fn math.log_special(x: f64) -> f64 {
-  if x ==. 0.0 { f64.neg(float.inf()) } else { if x <. 0.0 { float.nan() } else { x } }
+  if x ==. 0.0 { f64.neg(float.inf()) } else if x <. 0.0 { float.nan() } else { x }
 }
 
-fn math.is_positive(x: f64) -> Bool { if 0.0 <. x { x <. float.inf() } else { false } }
+fn math.is_positive(x: f64) -> Bool { 0.0 <. x && x <. float.inf() }
 
 // The natural logarithm.
 fn math.log(x: f64) -> f64 decreases 0 {
   if math.is_positive(x) {
-    match math.split(x) {
-      mk(m, exp) => {
-        let k = f64.from_i64(exp);
-        let f = m -. 1.0;
-        let s = f /. (2.0 +. f);
-        let z = s *. s;
-        // ln(1 + f) = f - h + s (h + z P(z)), where `h` is half of the square of `f`.
-        match math.half_square(f) { mk(h1, h2) => {
-          let low = (s *. ((h1 +. h2) +. (z *. math.log_poly(z)))) +. (k *. 5.497923018708371e-14);
-          match math.sum(f, f64.neg(h1)) { mk(a1, a2) => match math.sum(k *. 0.6931471805598903, a1) { mk(b1, b2) =>
-            b1 +. (b2 +. (a2 +. (low -. h2)))
-          } }
-        } }
-      },
-    }
+    let mk(m, exp) = math.split(x);
+    let k = f64.from_i64(exp);
+    let f = m -. 1.0;
+    let s = f /. (2.0 +. f);
+    let z = s *. s;
+    // ln(1 + f) = f - h + s (h + z P(z)), where `h` is half of the square of `f`.
+    let mk(h1, h2) = math.half_square(f);
+    let low = s *. (h1 +. h2 +. z *. math.log_poly(z)) +. k *. 5.497923018708371e-14;
+    let mk(a1, a2) = math.sum(f, f64.neg(h1));
+let mk(b1, b2) = math.sum(k *. 0.6931471805598903, a1);
+b1 +. (b2 +. (a2 +. (low -. h2)))
   } else {
     math.log_special(x)
   }
@@ -227,50 +219,44 @@ type math.Center { mk(c: f64, high: f64, low: f64) }
 fn math.center(m: f64) -> math.Center {
   if m <. 0.875 {
     math.Center.mk(0.78125, -0.24686007793152578, -1.361743371748368e-17)
-  } else {
-    if m <. 1.14 { math.Center.mk(1.0, 0.0, 0.0) } else { math.Center.mk(1.28125, 0.24783616390458127, -1.2432209578702523e-17) }
-  }
+  } else if m <. 1.14 { math.Center.mk(1.0, 0.0, 0.0) } else { math.Center.mk(1.28125, 0.24783616390458127, -1.2432209578702523e-17) }
 }
 
 // ln(m * 2^k) to about 68 bits.
 fn math.log_parts(m: f64, k: f64) -> math.Two {
-  match math.center(m) { mk(c, log1, log2) =>
+  let mk(c, log1, log2) = math.center(m);
   // s = (m - c) / (m + c), so that ln(m / c) = 2 s + 2/3 s^3 + s^5 Q(s^2).
-  match math.sum_any(m, c) { mk(d1, d2) => {
-    let n = m -. c;
-    let s1 = n /. d1;
-    match math.product(s1, d1) { mk(p1, p2) => {
-      let s2 = (((n -. p1) -. p2) -. (s1 *. d2)) /. d1;
-      match math.product(s1, s1) { mk(z1, y2) => {
-        let z2 = y2 +. ((2.0 *. s1) *. s2);
-        match math.product(s1, z1) { mk(c1, x2) => {
-          let c2 = x2 +. ((s1 *. z2) +. (s2 *. z1));
-          match math.product(c1, 0.6666666666666666) { mk(t1, w2) => {
-            let t2 = w2 +. ((c1 *. 3.700743415417188e-17) +. (c2 *. 0.6666666666666666));
-            let rest = (c1 *. z1) *. math.log_poly_tail(z1);
-            match math.sum(k *. 0.6931471805598903, log1) { mk(a1, a2) =>
-            match math.sum(a1, 2.0 *. s1) { mk(b1, b2) =>
-            match math.sum(b1, t1) { mk(e1, e2) =>
-              math.sum(e1, ((a2 +. b2) +. e2) +. (((2.0 *. s2) +. (t2 +. rest)) +. ((k *. 5.497923018708371e-14) +. log2)))
-            } } }
-          } }
-        } }
-      } }
-    } }
-  } } }
+  let mk(d1, d2) = math.sum_any(m, c);
+  let n = m -. c;
+  let s1 = n /. d1;
+  let mk(p1, p2) = math.product(s1, d1);
+  let s2 = (n -. p1 -. p2 -. s1 *. d2) /. d1;
+  let mk(z1, y2) = math.product(s1, s1);
+  let z2 = y2 +. (2.0 *. s1) *. s2;
+  let mk(c1, x2) = math.product(s1, z1);
+  let c2 = x2 +. (s1 *. z2 +. s2 *. z1);
+  let mk(t1, w2) = math.product(c1, 0.6666666666666666);
+  let t2 = w2 +. (c1 *. 3.700743415417188e-17 +. c2 *. 0.6666666666666666);
+  let rest = (c1 *. z1) *. math.log_poly_tail(z1);
+  let mk(a1, a2) = math.sum(k *. 0.6931471805598903, log1);
+  let mk(b1, b2) = math.sum(a1, 2.0 *. s1);
+  let mk(e1, e2) = math.sum(b1, t1);
+  math.sum(e1, a2 +. b2 +. e2 +. (2.0 *. s2 +. (t2 +. rest) +. (k *. 5.497923018708371e-14 +. log2)))
 }
 
 // `x` times the number `c1 + c2`, rounded, and added to `k`.
 fn math.times(x: math.Two, c1: f64, c2: f64, k: f64) -> f64 {
-  match x { mk(x1, x2) => match math.product(x1, c1) { mk(p1, p2) => match math.sum(k, p1) { mk(s1, s2) =>
-    s1 +. (s2 +. (p2 +. ((x1 *. c2) +. (x2 *. c1))))
-  } } }
+  let mk(x1, x2) = x;
+let mk(p1, p2) = math.product(x1, c1);
+let mk(s1, s2) = math.sum(k, p1);
+s1 +. (s2 +. (p2 +. (x1 *. c2 +. x2 *. c1)))
 }
 
 // The logarithm to base 2, exact for a power of two.
 fn math.log2(x: f64) -> f64 decreases 0 {
   if math.is_positive(x) {
-    match math.split(x) { mk(m, k) => math.times(math.log_parts(m, 0.0), 1.4426950408889634, 2.0355273740931033e-17, f64.from_i64(k)) }
+    let mk(m, k) = math.split(x);
+    math.times(math.log_parts(m, 0.0), 1.4426950408889634, 2.0355273740931033e-17, f64.from_i64(k))
   } else {
     math.log_special(x)
   }
@@ -279,7 +265,8 @@ fn math.log2(x: f64) -> f64 decreases 0 {
 // The logarithm to base 10, exact for a power of ten.
 fn math.log10(x: f64) -> f64 decreases 0 {
   if math.is_positive(x) {
-    match math.split(x) { mk(m, k) => math.times(math.log_parts(m, f64.from_i64(k)), 0.4342944819032518, 1.098319650216765e-17, 0.0) }
+    let mk(m, k) = math.split(x);
+    math.times(math.log_parts(m, f64.from_i64(k)), 0.4342944819032518, 1.098319650216765e-17, 0.0)
   } else {
     math.log_special(x)
   }
@@ -290,45 +277,38 @@ fn math.log10(x: f64) -> f64 decreases 0 {
 // `x^y` for finite `x` above 0 and finite `y`, but not 1 to a power from 2^996 up, which has
 // no halves.
 fn math.pow_positive(x: f64, y: f64) -> f64 {
-  match math.split(x) { mk(m, k) => match math.log_parts(m, f64.from_i64(k)) { mk(log1, log2) => {
-    let e = y *. log1;
-    if e >. 710.0 { float.inf() } else {
-      if e <. -746.0 { 0.0 } else {
-        match math.product(y, log1) { mk(p1, p2) => math.join(math.exp_scaled(p1, p2 +. (y *. log2))) }
-      }
-    }
-  } } }
+  let mk(m, k) = math.split(x);
+let mk(log1, log2) = math.log_parts(m, f64.from_i64(k));
+let e = y *. log1;
+if e >. 710.0 { float.inf() } else if e <. -746.0 { 0.0 } else {
+  let mk(p1, p2) = math.product(y, log1);
+  math.join(math.exp_scaled(p1, p2 +. y *. log2))
+}
 }
 
 fn math.is_whole(x: f64) -> Bool { f64.trunc(x) ==. x }
 
 // Whether the whole number `x` is odd. From 2^53 on all are even.
 fn math.is_odd(x: f64) -> Bool {
-  if f64.abs(x) <. 9007199254740992.0 { i64.and(f64.to_i64(x), 1) == 1 } else { false }
+  f64.abs(x) <. 9007199254740992.0 && i64.and(f64.to_i64(x), 1) == 1
 }
 
 // `x^y`, where one of them is 0, infinite or NaN, or `x` is negative, or `y` is huge.
 fn math.pow_special(x: f64, y: f64) -> f64 {
-  if std.or(y ==. 0.0, x ==. 1.0) { 1.0 } else {
-    if std.or(float.is_nan(x), float.is_nan(y)) { float.nan() } else {
-      let size = f64.abs(x);
-      if f64.abs(y) ==. float.inf() {
-        if size ==. 1.0 { 1.0 } else { if float.same(size <. 1.0, y <. 0.0) { float.inf() } else { 0.0 } }
-      } else {
-        let odd = std.and(float.is_negative(x), std.and(math.is_whole(y), math.is_odd(y)));
-        let r = if size ==. 0.0 {
-          if y <. 0.0 { float.inf() } else { 0.0 }
-        } else {
-          if size ==. float.inf() {
-            if y <. 0.0 { 0.0 } else { float.inf() }
-          } else {
-            if std.or(0.0 <. x, math.is_whole(y)) {
-              if size ==. 1.0 { 1.0 } else { math.pow_positive(size, y) }
-            } else { float.nan() }
-          }
-        };
-        if odd { f64.neg(r) } else { r }
-      }
+  if std.or(y ==. 0.0, x ==. 1.0) { 1.0 } else if std.or(float.is_nan(x), float.is_nan(y)) { float.nan() } else {
+    let size = f64.abs(x);
+    if f64.abs(y) ==. float.inf() {
+      if size ==. 1.0 { 1.0 } else if float.same(size <. 1.0, y <. 0.0) { float.inf() } else { 0.0 }
+    } else {
+      let odd = std.and(float.is_negative(x), std.and(math.is_whole(y), math.is_odd(y)));
+      let r = if size ==. 0.0 {
+        if y <. 0.0 { float.inf() } else { 0.0 }
+      } else if size ==. float.inf() {
+        if y <. 0.0 { 0.0 } else { float.inf() }
+      } else if std.or(0.0 <. x, math.is_whole(y)) {
+        if size ==. 1.0 { 1.0 } else { math.pow_positive(size, y) }
+      } else { float.nan() };
+      if odd { f64.neg(r) } else { r }
     }
   }
 }
@@ -343,15 +323,15 @@ fn math.pow(x: f64, y: f64) -> f64 decreases 0 {
 // (sinh(x) - x) / x^3 for z = x^2, |x| <= 0.7.
 fn math.sinh_poly(z: f64) -> f64 {
   let z2 = z *. z;
-  let p0 = (0.16666666666666657 +. (z *. 0.00833333333333684)) +. (z2 *. (0.00019841269836639187 +. (z *. 2.7557322034501728e-6)));
-  p0 +. ((z2 *. z2) *. (2.5051246208240978e-8 +. (z *. 1.6189065284895222e-10)))
+  let p0 = 0.16666666666666657 +. z *. 0.00833333333333684 +. z2 *. (0.00019841269836639187 +. z *. 2.7557322034501728e-6);
+  p0 +. (z2 *. z2) *. (2.5051246208240978e-8 +. z *. 1.6189065284895222e-10)
 }
 
 // (cosh(x) - 1 - x^2/2) / x^4 for z = x^2, |x| <= 0.36.
 fn math.cosh_poly(z: f64) -> f64 {
   let z2 = z *. z;
-  let p0 = (0.04166666666666669 +. (z *. 0.0013888888888867945)) +. (z2 *. (2.480158736095969e-5 +. (z *. 2.755724113507707e-7)));
-  p0 +. ((z2 *. z2) *. 2.0925207440885277e-9)
+  let p0 = 0.04166666666666669 +. z *. 0.0013888888888867945 +. z2 *. (2.480158736095969e-5 +. z *. 2.755724113507707e-7);
+  p0 +. (z2 *. z2) *. 2.0925207440885277e-9
 }
 
 // With more digits than a `f64`.
@@ -362,20 +342,21 @@ fn math.sinh_near(x: f64) -> math.Two {
 
 fn math.cosh_near(x: f64) -> math.Two {
   let z = x *. x;
-  math.sum(1.0, (0.5 *. z) +. ((z *. z) *. math.cosh_poly(z)))
+  math.sum(1.0, 0.5 *. z +. (z *. z) *. math.cosh_poly(z))
 }
 
 // `e^x / 2 + sign * e^-x / 2` for `x` in 0.36..711.
 fn math.half_sum(x: f64, sign: f64) -> f64 {
-  match math.exp_scaled(x, 0.0) { mk(high, low, k) => match math.sum(high, low) { mk(a1, a2) => {
-    if k < 32 {
-      let c = sign *. math.power_of_two(-2 * k);
-      match math.divide(math.Two.mk(1.0, 0.0), math.Two.mk(a1, a2)) { mk(q1, q2) =>
-      match math.sum(a1, q1 *. c) { mk(s1, s2) => math.scale(s1 +. (s2 +. (a2 +. (q2 *. c))), k - 1) } }
-    } else {
-      math.scale(a1, k - 1)
-    }
-  } } }
+  let mk(high, low, k) = math.exp_scaled(x, 0.0);
+let mk(a1, a2) = math.sum(high, low);
+if k < 32 {
+  let c = sign *. math.power_of_two(-2 * k);
+  let mk(q1, q2) = math.divide(math.Two.mk(1.0, 0.0), math.Two.mk(a1, a2));
+  let mk(s1, s2) = math.sum(a1, q1 *. c);
+  math.scale(s1 +. (s2 +. (a2 +. q2 *. c)), k - 1)
+} else {
+  math.scale(a1, k - 1)
+}
 }
 
 fn math.sinh(x: f64) -> f64 decreases 0 {
@@ -391,27 +372,21 @@ fn math.cosh(x: f64) -> f64 decreases 0 {
   let size = f64.abs(x);
   if size <. 0.36 {
     math.first(math.cosh_near(size))
-  } else {
-    if size <. 711.0 { math.half_sum(size, 1.0) } else { size *. float.inf() }
-  }
+  } else if size <. 711.0 { math.half_sum(size, 1.0) } else { size *. float.inf() }
 }
 
 fn math.tanh(x: f64) -> f64 decreases 0 {
   let size = f64.abs(x);
   if size <. 0.36 {
     if size <. 1.0e-8 { x } else { math.joined(math.divide(math.sinh_near(x), math.cosh_near(x))) }
-  } else {
-    if size <. 20.0 {
-      // 1 - 2 / (e^(2 x) + 1)
-      match math.exp_scaled(2.0 *. size, 0.0) { mk(high, low, k) =>
-      match math.sum(high, low) { mk(a1, a2) =>
-      match math.sum(a1, math.power_of_two(0 - k)) { mk(d1, d2) =>
-      match math.divide(math.Two.mk(math.power_of_two(1 - k), 0.0), math.Two.mk(d1, d2 +. a2)) { mk(q1, q2) =>
-      match math.sum(1.0, f64.neg(q1)) { mk(s1, s2) => math.with_sign(s1 +. (s2 -. q2), x) } } } } }
-    } else {
-      if float.is_nan(x) { x } else { math.with_sign(1.0, x) }
-    }
-  }
+  } else if size <. 20.0 {
+    // 1 - 2 / (e^(2 x) + 1)
+    let mk(high, low, k) = math.exp_scaled(2.0 *. size, 0.0);
+    let mk(a1, a2) = math.sum(high, low);
+    let mk(d1, d2) = math.sum(a1, math.power_of_two(-k));
+    match math.divide(math.Two.mk(math.power_of_two(1 - k), 0.0), math.Two.mk(d1, d2 +. a2)) { mk(q1, q2) =>
+    match math.sum(1.0, f64.neg(q1)) { mk(s1, s2) => math.with_sign(s1 +. (s2 -. q2), x) } }
+  } else if float.is_nan(x) { x } else { math.with_sign(1.0, x) }
 }
 
 // ----- Trigonometric functions -----
@@ -420,18 +395,18 @@ fn math.tanh(x: f64) -> f64 decreases 0 {
 fn math.sin_poly(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (-0.041666666666666324 +. (z *. 0.008333333333322316)) +. (z2 *. (-0.00019841269829725216 +. (z *. 2.755731366206148e-6)));
-  let p1 = -2.5050753265092574e-8 +. (z *. 1.5896504975467335e-10);
-  p0 +. (z4 *. p1)
+  let p0 = -0.041666666666666324 +. z *. 0.008333333333322316 +. z2 *. (-0.00019841269829725216 +. z *. 2.755731366206148e-6);
+  let p1 = -2.5050753265092574e-8 +. z *. 1.5896504975467335e-10;
+  p0 +. z4 *. p1
 }
 
 // (cos(x) - 1 + x^2/2) / x^4 for z = x^2, |x| <= pi/4.
 fn math.cos_poly(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (0.0416666666666666 +. (z *. -0.001388888888887399)) +. (z2 *. (2.4801587289394903e-5 +. (z *. -2.7557314326023604e-7)));
-  let p1 = 2.087571955774313e-9 +. (z *. -1.1359448630332592e-11);
-  p0 +. (z4 *. p1)
+  let p0 = 0.0416666666666666 +. z *. -0.001388888888887399 +. z2 *. (2.4801587289394903e-5 +. z *. -2.7557314326023604e-7);
+  let p1 = 2.087571955774313e-9 +. z *. -1.1359448630332592e-11;
+  p0 +. z4 *. p1
 }
 
 // The angle `n * pi/2 + high + low`, with `n` modulo 4 and |high + low| <= pi/4.
@@ -439,84 +414,60 @@ type math.Angle { mk(n: i64, high: f64, low: f64) }
 
 // 2/pi in binary, 64 digits after the point at a time; 0 before the first.
 fn math.two_over_pi(i: i64) -> i64 {
-  if i < 0 { 0 } else {
-    if i < 10 {
-      if i < 5 {
-        if i < 2 {
-          if i < 1 {
-            -6703182060581546711
-          } else {
-            -277156292786332224
-          }
+  if i < 0 { 0 } else if i < 10 {
+    if i < 5 {
+      if i < 2 {
+        if i < 1 {
+          -6703182060581546711
         } else {
-          if i < 3 {
-            -2638381946312093631
-          } else {
-            if i < 4 {
-              -121206125134887583
-            } else {
-              -5249950069107600672
-            }
-          }
+          -277156292786332224
         }
+      } else if i < 3 {
+        -2638381946312093631
+      } else if i < 4 {
+        -121206125134887583
       } else {
-        if i < 7 {
-          if i < 6 {
-            452944820249399836
-          } else {
-            -135693905287338178
-          }
-        } else {
-          if i < 8 {
-            -1692731182770600828
-          } else {
-            if i < 9 {
-              -1613291254968254911
-            } else {
-              4148332274289687028
-            }
-          }
-        }
+        -5249950069107600672
       }
+    } else if i < 7 {
+      if i < 6 {
+        452944820249399836
+      } else {
+        -135693905287338178
+      }
+    } else if i < 8 {
+      -1692731182770600828
+    } else if i < 9 {
+      -1613291254968254911
     } else {
-      if i < 15 {
-        if i < 12 {
-          if i < 11 {
-            -7168499653074671557
-          } else {
-            2303758334597371919
-          }
-        } else {
-          if i < 13 {
-            -1211730484530615009
-          } else {
-            if i < 14 {
-              7869616827067468215
-            } else {
-              5712322887342352941
-            }
-          }
-        }
-      } else {
-        if i < 17 {
-          if i < 16 {
-            8441921394348257659
-          } else {
-            4397547296490951402
-          }
-        } else {
-          if i < 18 {
-            7780917995555872008
-          } else {
-            if i < 19 {
-              6197850593633725355
-            } else {
-              -1094449336203069923
-            }
-          }
-        }
-      }
+      4148332274289687028
     }
+  } else if i < 15 {
+    if i < 12 {
+      if i < 11 {
+        -7168499653074671557
+      } else {
+        2303758334597371919
+      }
+    } else if i < 13 {
+      -1211730484530615009
+    } else if i < 14 {
+      7869616827067468215
+    } else {
+      5712322887342352941
+    }
+  } else if i < 17 {
+    if i < 16 {
+      8441921394348257659
+    } else {
+      4397547296490951402
+    }
+  } else if i < 18 {
+    7780917995555872008
+  } else if i < 19 {
+    6197850593633725355
+  } else {
+    -1094449336203069923
   }
 }
 
@@ -530,36 +481,33 @@ fn math.word(x: i64, exp: i64) -> f64 { f64.from_i64(x) *. math.power_of_two(exp
 // A finite `x` of any size, positive, from 2^20 on. The product with 2/pi is exact but for
 // the digits of 2/pi that only make whole turns, and those after 192 that count.
 fn math.reduce_large(x: f64) -> math.Angle {
-  match float.binary(f64.to_bits(x)) {
-    mk(m, q) => {
+  let mk(m, q) = float.binary(f64.to_bits(x));
       // Digits before `at - 64` of 2/pi give multiples of 4 quarter turns.
-      let at = q + 62;
-      let i = i64.shr_s(at, 6) - 1;
-      let sh = i64.and(at, 63);
-      let g2 = math.digits(i + 2, sh);
-      let g1 = math.digits(i + 1, sh);
-      let w2 = m * g2;
-      let y1 = m * g1;
-      let w1 = y1 + float.high(m, g2);
-      let w0 = (m * math.digits(i, sh)) + float.high(m, g1) + float.carry(w1, y1);
-      // Two bits for the quarter, and the fraction as a number with a sign.
-      let f0 = i64.or(i64.shl(w0, 2), i64.shr_u(w1, 62));
-      let f1 = i64.or(i64.shl(w1, 2), i64.shr_u(w2, 62));
-      let f2 = i64.shl(w2, 2);
-      let minus = i64.shr_s(f0, 63);
-      let n = i64.shr_u(w0, 62) - minus;
-      // Its size; the last digit does not matter.
-      let a0 = i64.xor(f0, minus);
-      let a1 = i64.xor(f1, minus);
-      let a2 = i64.xor(f2, minus);
-      let low = math.word(i64.shr_u(a1, 32), -96) +. (math.word(i64.and(a1, 4294967295), -128) +. math.word(i64.shr_u(a2, 32), -160));
-      match math.sum(math.word(i64.shr_u(a0, 32), -32), math.word(i64.and(a0, 4294967295), -64)) { mk(b1, b2) =>
-      match math.sum(b1, b2 +. low) { mk(c1, c2) =>
-      match math.product(c1, 1.5707963267948966) { mk(p1, p2) =>
-      match math.sum(p1, p2 +. ((c1 *. 6.123233995736766e-17) +. (c2 *. 1.5707963267948966))) { mk(r1, r2) =>
-        if minus < 0 { math.Angle.mk(n, f64.neg(r1), f64.neg(r2)) } else { math.Angle.mk(n, r1, r2) }
-      } } } }
-    },
+  let at = q + 62;
+  let i = i64.shr_s(at, 6) - 1;
+  let sh = i64.and(at, 63);
+  let g2 = math.digits(i + 2, sh);
+  let g1 = math.digits(i + 1, sh);
+  let w2 = m * g2;
+  let y1 = m * g1;
+  let w1 = y1 + float.high(m, g2);
+  let w0 = m * math.digits(i, sh) + float.high(m, g1) + float.carry(w1, y1);
+  // Two bits for the quarter, and the fraction as a number with a sign.
+  let f0 = i64.or(i64.shl(w0, 2), i64.shr_u(w1, 62));
+  let f1 = i64.or(i64.shl(w1, 2), i64.shr_u(w2, 62));
+  let f2 = i64.shl(w2, 2);
+  let minus = i64.shr_s(f0, 63);
+  let n = i64.shr_u(w0, 62) - minus;
+  // Its size; the last digit does not matter.
+  let a0 = i64.xor(f0, minus);
+  let a1 = i64.xor(f1, minus);
+  let a2 = i64.xor(f2, minus);
+  let low = math.word(i64.shr_u(a1, 32), -96) +. (math.word(i64.and(a1, 4294967295), -128) +. math.word(i64.shr_u(a2, 32), -160));
+  let mk(b1, b2) = math.sum(math.word(i64.shr_u(a0, 32), -32), math.word(i64.and(a0, 4294967295), -64));
+  let mk(c1, c2) = math.sum(b1, b2 +. low);
+  let mk(p1, p2) = math.product(c1, 1.5707963267948966);
+  match math.sum(p1, p2 +. (c1 *. 6.123233995736766e-17 +. c2 *. 1.5707963267948966)) { mk(r1, r2) =>
+    if minus < 0 { math.Angle.mk(n, f64.neg(r1), f64.neg(r2)) } else { math.Angle.mk(n, r1, r2) }
   }
 }
 
@@ -568,26 +516,24 @@ fn math.reduce(x: f64) -> math.Angle {
   let size = f64.abs(x);
   if size <=. 0.7853981633974483 {
     math.Angle.mk(0, x, 0.0)
-  } else {
-    if size <. 1048576.0 {
-      let t = (x *. 0.6366197723675814) +. 6755399441055744.0;
-      let k = t -. 6755399441055744.0;
-      let n = i64.and(f64.to_bits(t), 3);
-      // pi/2 in parts of 33 bits, whose products with `k` are exact.
-      match math.sum_any(x -. (k *. 1.5707963267341256), 0.0 -. (k *. 6.077100506303966e-11)) { mk(a1, a2) =>
-        if f64.abs(a1) >. 1.0e-6 {
-          match math.sum(a1, a2 -. (k *. 2.0222662487959506e-21)) { mk(r1, r2) => math.Angle.mk(n, r1, r2) }
-        } else {
-          // Close to a multiple of pi/2, most digits are gone.
-          match math.sum_any(a1, 0.0 -. (k *. 2.0222662487111665e-21)) { mk(b1, b2) =>
-          match math.sum(b1, (a2 +. b2) -. (k *. 8.4784276603689e-32)) { mk(r1, r2) => math.Angle.mk(n, r1, r2) } }
-        }
-      }
+  } else if size <. 1048576.0 {
+    let t = x *. 0.6366197723675814 +. 6755399441055744.0;
+    let k = t -. 6755399441055744.0;
+    let n = i64.and(f64.to_bits(t), 3);
+    // pi/2 in parts of 33 bits, whose products with `k` are exact.
+    let mk(a1, a2) = math.sum_any(x -. k *. 1.5707963267341256, 0.0 -. k *. 6.077100506303966e-11);
+    if f64.abs(a1) >. 1.0e-6 {
+      let mk(r1, r2) = math.sum(a1, a2 -. k *. 2.0222662487959506e-21);
+      math.Angle.mk(n, r1, r2)
     } else {
-      match math.reduce_large(size) { mk(n, r1, r2) =>
-        if x <. 0.0 { math.Angle.mk(0 - n, f64.neg(r1), f64.neg(r2)) } else { math.Angle.mk(n, r1, r2) }
-      }
+      // Close to a multiple of pi/2, most digits are gone.
+      let mk(b1, b2) = math.sum_any(a1, 0.0 -. k *. 2.0222662487111665e-21);
+      let mk(r1, r2) = math.sum(b1, a2 +. b2 -. k *. 8.4784276603689e-32);
+      math.Angle.mk(n, r1, r2)
     }
+  } else {
+    let mk(n, r1, r2) = math.reduce_large(size);
+    if x <. 0.0 { math.Angle.mk(-n, f64.neg(r1), f64.neg(r2)) } else { math.Angle.mk(n, r1, r2) }
   }
 }
 
@@ -596,28 +542,25 @@ fn math.sin_near(x: f64, t: f64) -> math.Two {
   let z = x *. x;
   // Most of x^3/6 is x^3/8, and nearly all of that the cube of `x` cut to 17 bits after the
   // point, which is exact.
-  let a = (x +. 51539607552.0) -. 51539607552.0;
-  let cut = (0.125 *. (x -. a)) *. (z +. (a *. (x +. a)));
-  match math.sum(x, f64.neg(((0.125 *. a) *. a) *. a)) { mk(s1, s2) =>
-    math.sum(s1, s2 +. ((((x *. z) *. math.sin_poly(z)) -. cut) +. (t *. (1.0 -. (0.5 *. z)))))
-  }
+  let a = x +. 51539607552.0 -. 51539607552.0;
+  let cut = (0.125 *. (x -. a)) *. (z +. a *. (x +. a));
+  let mk(s1, s2) = math.sum(x, f64.neg(((0.125 *. a) *. a) *. a));
+  math.sum(s1, s2 +. ((x *. z) *. math.sin_poly(z) -. cut +. t *. (1.0 -. 0.5 *. z)))
 }
 
 fn math.cos_near(x: f64, t: f64) -> math.Two {
   let z = x *. x;
-  match math.half_square(x) { mk(h1, h2) => {
-    let w = 1.0 -. h1;
-    math.sum(w, ((1.0 -. w) -. h1) +. (((z *. z) *. math.cos_poly(z)) -. (h2 +. (x *. t))))
-  } }
+  let mk(h1, h2) = math.half_square(x);
+  let w = 1.0 -. h1;
+  math.sum(w, 1.0 -. w -. h1 +. ((z *. z) *. math.cos_poly(z) -. (h2 +. x *. t)))
 }
 
 // The sine of `angle` and `more` quarters.
 fn math.turned(angle: math.Angle, more: i64) -> f64 {
-  match angle { mk(n, x, t) => {
-    let q = n + more;
-    let r = if i64.and(q, 1) == 0 { math.first(math.sin_near(x, t)) } else { math.first(math.cos_near(x, t)) };
-    if i64.and(q, 2) == 0 { r } else { f64.neg(r) }
-  } }
+  let mk(n, x, t) = angle;
+  let q = n + more;
+  let r = if i64.and(q, 1) == 0 { math.first(math.sin_near(x, t)) } else { math.first(math.cos_near(x, t)) };
+  if i64.and(q, 2) == 0 { r } else { f64.neg(r) }
 }
 
 // The sine of `x` radians.
@@ -638,12 +581,11 @@ fn math.tan(x: f64) -> f64 decreases 0 {
   let size = f64.abs(x);
   if size <. float.inf() {
     if size <. 1.0e-8 { x } else {
-      match math.reduce(x) { mk(n, y, t) =>
-        if i64.and(n, 1) == 0 {
-          math.joined(math.divide(math.sin_near(y, t), math.cos_near(y, t)))
-        } else {
-          f64.neg(math.joined(math.divide(math.cos_near(y, t), math.sin_near(y, t))))
-        }
+      let mk(n, y, t) = math.reduce(x);
+      if i64.and(n, 1) == 0 {
+        math.joined(math.divide(math.sin_near(y, t), math.cos_near(y, t)))
+      } else {
+        f64.neg(math.joined(math.divide(math.cos_near(y, t), math.sin_near(y, t))))
       }
     }
   } else {
@@ -657,49 +599,48 @@ fn math.tan(x: f64) -> f64 decreases 0 {
 fn math.asin_poly(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (0.16666666666666763 +. (z *. 0.07499999999970261)) +. (z2 *. (0.044642857175121696 +. (z *. 0.03038194268358225)));
-  let p1 = (0.022372215661105036 +. (z *. 0.017351600079999002)) +. (z2 *. (0.013980961569926856 +. (z *. 0.011397775159131974)));
-  let p2 = (0.010786533130409951 +. (z *. 0.003683028092746079)) +. (z2 *. (0.02176353031988169 +. (z *. -0.02107733361888557)));
+  let p0 = 0.16666666666666763 +. z *. 0.07499999999970261 +. z2 *. (0.044642857175121696 +. z *. 0.03038194268358225);
+  let p1 = 0.022372215661105036 +. z *. 0.017351600079999002 +. z2 *. (0.013980961569926856 +. z *. 0.011397775159131974);
+  let p2 = 0.010786533130409951 +. z *. 0.003683028092746079 +. z2 *. (0.02176353031988169 +. z *. -0.02107733361888557);
   let p3 = 0.03267691434677434;
-  p0 +. (z4 *. (p1 +. (z4 *. (p2 +. (z4 *. p3)))))
+  p0 +. z4 *. (p1 +. z4 *. (p2 +. z4 *. p3))
 }
 
 // (atan(x) - x) / x^3 for z = x^2, |x| <= 7/16.
 fn math.atan_poly(z: f64) -> f64 {
   let z2 = z *. z;
   let z4 = z2 *. z2;
-  let p0 = (-0.3333333333333292 +. (z *. 0.19999999999873905)) +. (z2 *. (-0.14285714272265912 +. (z *. 0.11111110394562013)));
-  let p1 = (-0.09090886845699062 +. (z *. 0.07691871511028699)) +. (z2 *. (-0.06661024267269347 +. (z *. 0.05833244890262346)));
-  let p2 = (-0.04975539317824494 +. (z *. 0.03650054159759733)) +. (z2 *. -0.016254849653156437);
-  p0 +. (z4 *. (p1 +. (z4 *. p2)))
+  let p0 = -0.3333333333333292 +. z *. 0.19999999999873905 +. z2 *. (-0.14285714272265912 +. z *. 0.11111110394562013);
+  let p1 = -0.09090886845699062 +. z *. 0.07691871511028699 +. z2 *. (-0.06661024267269347 +. z *. 0.05833244890262346);
+  let p2 = -0.04975539317824494 +. z *. 0.03650054159759733 +. z2 *. -0.016254849653156437;
+  p0 +. z4 *. (p1 +. z4 *. p2)
 }
 
 // 2 asin(sqrt(z)) for `z` in 0..1/4.
 fn math.asin_root(z: f64) -> math.Two {
   let s = f64.sqrt(z);
-  match math.product(s, s) { mk(p1, p2) => {
+  let mk(p1, p2) = math.product(s, s);
     // What the root misses.
-    let t = if s ==. 0.0 { 0.0 } else { ((z -. p1) -. p2) /. (2.0 *. s) };
-    math.sum(2.0 *. s, 2.0 *. (((s *. z) *. math.asin_poly(z)) +. t))
-  } }
+  let t = if s ==. 0.0 { 0.0 } else { (z -. p1 -. p2) /. (2.0 *. s) };
+  math.sum(2.0 *. s, 2.0 *. ((s *. z) *. math.asin_poly(z) +. t))
 }
 
 // `high + low - x`.
 fn math.minus(high: f64, low: f64, x: math.Two) -> f64 {
-  match x { mk(x1, x2) => match math.sum(high, f64.neg(x1)) { mk(s1, s2) => s1 +. (s2 +. (low -. x2)) } }
+  let mk(x1, x2) = x;
+  let mk(s1, s2) = math.sum(high, f64.neg(x1));
+  s1 +. (s2 +. (low -. x2))
 }
 
 // NaN outside -1..1.
 fn math.asin(x: f64) -> f64 decreases 0 {
   let size = f64.abs(x);
   if size <=. 0.5 {
-    if size <. 1.0e-8 { x } else { let z = x *. x; x +. ((x *. z) *. math.asin_poly(z)) }
+    if size <. 1.0e-8 { x } else { let z = x *. x; x +. (x *. z) *. math.asin_poly(z) }
+  } else if size <=. 1.0 {
+    math.with_sign(math.minus(1.5707963267948966, 6.123233995736766e-17, math.asin_root(0.5 *. (1.0 -. size))), x)
   } else {
-    if size <=. 1.0 {
-      math.with_sign(math.minus(1.5707963267948966, 6.123233995736766e-17, math.asin_root(0.5 *. (1.0 -. size))), x)
-    } else {
-      float.nan()
-    }
+    float.nan()
   }
 }
 
@@ -708,41 +649,38 @@ fn math.acos(x: f64) -> f64 decreases 0 {
   if size <=. 0.5 {
     let z = x *. x;
     math.minus(1.5707963267948966, 6.123233995736766e-17, math.Two.mk(x, (x *. z) *. math.asin_poly(z)))
+  } else if size <=. 1.0 {
+    let r = math.asin_root(0.5 *. (1.0 -. size));
+    if x <. 0.0 { math.minus(3.141592653589793, 1.2246467991473532e-16, r) } else { math.first(r) }
   } else {
-    if size <=. 1.0 {
-      let r = math.asin_root(0.5 *. (1.0 -. size));
-      if x <. 0.0 { math.minus(3.141592653589793, 1.2246467991473532e-16, r) } else { math.first(r) }
-    } else {
-      float.nan()
-    }
+    float.nan()
   }
 }
 
 // atan(c + t) for `c` with the arc tangent `high + low`, |t| <= 7/16 and a tiny `e`.
 fn math.atan_from(high: f64, low: f64, t: f64, e: f64) -> math.Two {
   let z = t *. t;
-  match math.sum(high, t) { mk(s1, s2) => math.sum(s1, s2 +. (low +. (e +. ((t *. z) *. math.atan_poly(z))))) }
+  let mk(s1, s2) = math.sum(high, t);
+  math.sum(s1, s2 +. (low +. (e +. (t *. z) *. math.atan_poly(z))))
 }
 
 // atan(x + e) for `x` at least 0 and an `e` tiny beside it.
 fn math.atan_parts(x: f64, e: f64) -> math.Two {
   if x <. 0.4375 {
     let z = x *. x;
-    math.sum(x, ((x *. z) *. math.atan_poly(z)) +. e)
+    math.sum(x, (x *. z) *. math.atan_poly(z) +. e)
   } else {
-    let d = e /. (1.0 +. (x *. x));
+    let d = e /. (1.0 +. x *. x);
     if x <. 1.1875 {
       if x <. 0.6875 {
-        math.atan_from(0.4636476090008061, 2.2698777452961687e-17, ((2.0 *. x) -. 1.0) /. (2.0 +. x), d)
+        math.atan_from(0.4636476090008061, 2.2698777452961687e-17, (2.0 *. x -. 1.0) /. (2.0 +. x), d)
       } else {
         math.atan_from(0.7853981633974483, 3.061616997868383e-17, (x -. 1.0) /. (x +. 1.0), d)
       }
+    } else if x <. 2.4375 {
+      math.atan_from(0.982793723247329, 1.3903311031230998e-17, (x -. 1.5) /. (1.0 +. 1.5 *. x), d)
     } else {
-      if x <. 2.4375 {
-        math.atan_from(0.982793723247329, 1.3903311031230998e-17, (x -. 1.5) /. (1.0 +. (1.5 *. x)), d)
-      } else {
-        math.atan_from(1.5707963267948966, 6.123233995736766e-17, -1.0 /. x, d)
-      }
+      math.atan_from(1.5707963267948966, 6.123233995736766e-17, -1.0 /. x, d)
     }
   }
 }
@@ -753,26 +691,21 @@ fn math.atan(x: f64) -> f64 decreases 0 {
     // From 2^60 on the result is pi/2, for infinity too.
     if size <. 1152921504606846976.0 {
       math.with_sign(math.first(math.atan_parts(size, 0.0)), x)
-    } else {
-      if float.is_nan(x) { x } else { math.with_sign(1.5707963267948966, x) }
-    }
+    } else if float.is_nan(x) { x } else { math.with_sign(1.5707963267948966, x) }
   }
 }
 
 // atan2 for `a` and `b` finite and above 0; the angle is on the other side when `back`.
 fn math.atan_ratio(a: f64, b: f64, back: Bool) -> f64 {
   // Far from the ends of the range the remainder of the division is exact.
-  let f = if f64.max(a, b) >. 1.0e200 { 6.223015277861142e-61 } else { if f64.min(a, b) <. 1.0e-200 { 1.6069380442589903e60 } else { 1.0 } };
+  let f = if f64.max(a, b) >. 1.0e200 { 6.223015277861142e-61 } else if f64.min(a, b) <. 1.0e-200 { 1.6069380442589903e60 } else { 1.0 };
   let u = a *. f;
   let v = b *. f;
   let q = u /. v;
-  if q >. 1.0e18 { 1.5707963267948966 } else {
-    if q <. 1.0e-18 { if back { 3.141592653589793 } else { a /. b } } else {
-      match math.product(q, v) { mk(p1, p2) => {
-        let r = math.atan_parts(q, ((u -. p1) -. p2) /. v);
-        if back { math.minus(3.141592653589793, 1.2246467991473532e-16, r) } else { math.first(r) }
-      } }
-    }
+  if q >. 1.0e18 { 1.5707963267948966 } else if q <. 1.0e-18 { if back { 3.141592653589793 } else { a /. b } } else {
+    let mk(p1, p2) = math.product(q, v);
+    let r = math.atan_parts(q, (u -. p1 -. p2) /. v);
+    if back { math.minus(3.141592653589793, 1.2246467991473532e-16, r) } else { math.first(r) }
   }
 }
 
@@ -784,15 +717,9 @@ fn math.atan2(y: f64, x: f64) -> f64 decreases 0 {
     let back = float.is_negative(x);
     let r = if a ==. 0.0 {
       if back { 3.141592653589793 } else { 0.0 }
-    } else {
-      if b ==. 0.0 { 1.5707963267948966 } else {
-        if a ==. float.inf() {
-          if b ==. float.inf() { if back { 2.356194490192345 } else { 0.7853981633974483 } } else { 1.5707963267948966 }
-        } else {
-          if b ==. float.inf() { if back { 3.141592653589793 } else { 0.0 } } else { math.atan_ratio(a, b, back) }
-        }
-      }
-    };
+    } else if b ==. 0.0 { 1.5707963267948966 } else if a ==. float.inf() {
+      if b ==. float.inf() { if back { 2.356194490192345 } else { 0.7853981633974483 } } else { 1.5707963267948966 }
+    } else if b ==. float.inf() { if back { 3.141592653589793 } else { 0.0 } } else { math.atan_ratio(a, b, back) };
     math.with_sign(r, y)
   }
 }
@@ -800,29 +727,25 @@ fn math.atan2(y: f64, x: f64) -> f64 decreases 0 {
 // ----- Roots and remainders -----
 
 fn math.root_of_squares(a: f64, b: f64) -> f64 {
-  match math.product(a, a) { mk(a1, a2) => match math.product(b, b) { mk(b1, b2) => match math.sum(a1, b1) { mk(s1, s2) => {
-    let r = f64.sqrt(s1);
-    match math.product(r, r) { mk(p1, p2) => r +. ((((s1 -. p1) -. p2) +. (s2 +. (a2 +. b2))) /. (2.0 *. r)) }
-  } } } }
+  let mk(a1, a2) = math.product(a, a);
+let mk(b1, b2) = math.product(b, b);
+let mk(s1, s2) = math.sum(a1, b1);
+let r = f64.sqrt(s1);
+let mk(p1, p2) = math.product(r, r);
+r +. (s1 -. p1 -. p2 +. (s2 +. (a2 +. b2))) /. (2.0 *. r)
 }
 
 // The square root of `x^2 + y^2`, which does not overflow unless the result does.
 fn math.hypot(x: f64, y: f64) -> f64 decreases 0 {
   let a = f64.max(f64.abs(x), f64.abs(y));
   let b = f64.min(f64.abs(x), f64.abs(y));
-  if std.or(f64.abs(x) ==. float.inf(), f64.abs(y) ==. float.inf()) { float.inf() } else {
-    if b *. 1.0e17 <=. a { a +. b } else {
-      if a >. 1.0e150 { math.root_of_squares(a *. 2.409919865102884e-181, b *. 2.409919865102884e-181) *. 4.149515568880993e180 } else {
-        if b <. 1.0e-140 { math.root_of_squares(a *. 4.149515568880993e180, b *. 4.149515568880993e180) *. 2.409919865102884e-181 } else { math.root_of_squares(a, b) }
-      }
-    }
-  }
+  if std.or(f64.abs(x) ==. float.inf(), f64.abs(y) ==. float.inf()) { float.inf() } else if b *. 1.0e17 <=. a { a +. b } else if a >. 1.0e150 { math.root_of_squares(a *. 2.409919865102884e-181, b *. 2.409919865102884e-181) *. 4.149515568880993e180 } else if b <. 1.0e-140 { math.root_of_squares(a *. 4.149515568880993e180, b *. 4.149515568880993e180) *. 2.409919865102884e-181 } else { math.root_of_squares(a, b) }
 }
 
 // Halley's step for the cube root of `a`.
 fn math.cbrt_step(y: f64, a: f64) -> f64 {
   let c = (y *. y) *. y;
-  y *. ((c +. (2.0 *. a)) /. ((2.0 *. c) +. a))
+  y *. ((c +. 2.0 *. a) /. (2.0 *. c +. a))
 }
 
 // The cube root.
@@ -832,23 +755,23 @@ fn math.cbrt(x: f64) -> f64 decreases 0 {
     // Out of the ranges where a step would overflow or the last one would lose digits.
     let small = size <. 1.0e-200;
     let large = 1.0e300 <. size;
-    let a = if small { size *. 3.2138760885179806e60 } else { if large { size *. 3.111507638930571e-61 } else { size } };
+    let a = if small { size *. 3.2138760885179806e60 } else if large { size *. 3.111507638930571e-61 } else { size };
     // A third of the exponent: within 4 percent. Each step then triples the digits.
-    let y0 = f64.from_bits(i64.div(f64.to_bits(a), 3, refl(Bool, false)) + 3071306043645493248);
+    let y0 = f64.from_bits(i64.div(f64.to_bits(a), 3) + 3071306043645493248);
     let y = math.cbrt_step(math.cbrt_step(y0, a), a);
-    match math.product(y, y) { mk(p1, p2) => match math.product(p1, y) { mk(q1, q2) => {
-      let r = y +. ((((a -. q1) -. q2) -. (p2 *. y)) /. (3.0 *. p1));
-      math.with_sign(if small { r *. 6.776263578034403e-21 } else { if large { r *. 147573952589676412928.0 } else { r } }, x)
-    } } }
+    let mk(p1, p2) = math.product(y, y);
+let mk(q1, q2) = math.product(p1, y);
+let r = y +. (a -. q1 -. q2 -. p2 *. y) /. (3.0 *. p1);
+math.with_sign(if small { r *. 6.776263578034403e-21 } else if large { r *. 147573952589676412928.0 } else { r }, x)
   }
 }
 
 // `r * 2^n` modulo `m`, for `r` below `m` and `m` below 2^53.
 fn math.shifted(r: i64, n: i64, m: i64, ghost some: Eq(Bool, m == 0, false)) -> i64 decreases n {
-  if 10 < n with more {
-    math.shifted(i64.rem(i64.shl(r, 10), m, some), n - 10, m, some)
+  if 10 < n {
+    math.shifted(i64.rem(i64.shl(r, 10), m), n - 10, m)
   } else {
-    i64.rem(i64.shl(r, n), m, some)
+    i64.rem(i64.shl(r, n), m)
   }
 }
 
@@ -859,11 +782,11 @@ fn math.fmod(x: f64, y: f64) -> f64 decreases 0 {
   let b = f64.abs(y);
   if std.and(a <. float.inf(), 0.0 <. b) {
     if a <. b { x } else {
-      match float.binary(f64.to_bits(a)) { mk(m, q) => match float.binary(f64.to_bits(b)) { mk(d, p) =>
-        if d == 0 with zero { float.nan() } else {
-          math.with_sign(math.scale(f64.from_i64(math.shifted(i64.rem(m, d, zero), q - p, d, zero)), p), x)
-        }
-      } }
+      let mk(m, q) = float.binary(f64.to_bits(a));
+let mk(d, p) = float.binary(f64.to_bits(b));
+if d == 0 { float.nan() } else {
+  math.with_sign(math.scale(f64.from_i64(math.shifted(i64.rem(m, d), q - p, d)), p), x)
+}
     }
   } else {
     float.nan()

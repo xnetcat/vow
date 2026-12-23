@@ -20,18 +20,16 @@ proc insert(t: Tree, k: i64) -> Tree {
   match t {
     leaf => Tree.node(Tree.leaf, k, Tree.leaf),
     node(l, x, r) =>
-      if k < x {
-        Tree.node(insert(l, k), x, r)
-      } else {
-        if x < k { Tree.node(l, x, insert(r, k)) } else { Tree.node(l, x, r) }
-      },
+      if k < x { Tree.node(insert(l, k), x, r) }
+      else if x < k { Tree.node(l, x, insert(r, k)) }
+      else { Tree.node(l, x, r) },
   }
 }
 
 proc contains(ref t: Tree, k: i64) -> Bool {
   match t {
     leaf => false,
-    node(l, x, r) => if k < x { contains(l, k) } else { if x < k { contains(r, k) } else { true } },
+    node(l, x, r) => if k < x { contains(l, k) } else if x < k { contains(r, k) } else { true },
   }
 }
 
@@ -47,38 +45,29 @@ proc walk(ref t: Tree, s: Str) -> Str {
   match t {
     leaf => s,
     node(l, x, r) => {
-      let s1 = walk(l, s);
-      let d = Str.from_i64(x);
-      let s2 = Str.concat(s1, d);
-      Str.drop(d);
-      walk(r, Str.push(s2, 32, refl(Bool, true), refl(Bool, true)))
-    },
+      let s = std.push_i64(walk(l, s), x);
+      walk(r, Str.push(s, ' '))
+    }
   }
 }
 
 proc free(t: Tree) -> Unit {
   match t {
     leaf => Unit.unit,
-    node(l, x, r) => {
-      free(l);
-      free(r)
-    },
+    node(l, x, r) => { free(l); free(r) }
   }
 }
 
 proc main() -> i64 {
   let t = loop (i: i64 = 0, acc: Tree = Tree.leaf) -> Tree {
     if i < 20 {
-      continue(i + 1, insert(acc, i64.rem(i * 7, 20, refl(Bool, false))))
+      continue(i + 1, insert(acc, i64.rem(i * 7, 20)))
     } else {
       break(acc)
     }
   };
   let t2 = insert(insert(t, 5), 100);
-  let line = walk(t2, "");
-  let out = Str.push(line, 10, refl(Bool, true), refl(Bool, true));
-  io.print_str(out);
-  Str.drop(out);
+  std.print_line(walk(t2, ""));
   io.print_i64(size(t2));
   io.print_i64(if contains(t2, 13) { 1 } else { 0 });
   io.print_i64(if contains(t2, 42) { 1 } else { 0 });

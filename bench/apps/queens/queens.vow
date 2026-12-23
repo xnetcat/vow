@@ -8,36 +8,30 @@ proc place(
   n: i64, row: i64, count: i64, cols: Array(Bool, 13), up: Array(Bool, 25), down: Array(Bool, 25),
   ghost n_hi: Eq(Bool, n <= 13, true), ghost r_lo: Eq(Bool, 0 <= row, true), ghost r_hi: Eq(Bool, row <= n, true),
 ) -> State {
-  if row < n with more {
+  if row < n {
     loop (
       c: i64 = 0, k: i64 = count,
       cs: Array(Bool, 13) = cols, us: Array(Bool, 25) = up, ds: Array(Bool, 25) = down,
-      ghost c_lo: Eq(Bool, 0 <= c, true) = refl(Bool, true),
+      ghost c_lo: Eq(Bool, 0 <= c, true),
     ) -> State {
-      if c < n with c_hi {
-        if Array.get(Bool, 13, cs, c, c_lo, auto) {
-          continue(c + 1, k, cs, us, ds, auto)
+      if c < n {
+        if Array.get(Bool, 13, cs, c) {
+          continue(c + 1, k, cs, us, ds)
+        } else if Array.get(Bool, 25, us, row + c) {
+          continue(c + 1, k, cs, us, ds)
+        } else if Array.get(Bool, 25, ds, row - c + 12) {
+          continue(c + 1, k, cs, us, ds)
         } else {
-          if Array.get(Bool, 25, us, row + c, auto, auto) {
-            continue(c + 1, k, cs, us, ds, auto)
-          } else {
-            if Array.get(Bool, 25, ds, (row - c) + 12, auto, auto) {
-              continue(c + 1, k, cs, us, ds, auto)
-            } else {
-              let cs1 = Array.set(Bool, 13, cs, c, true, auto, auto);
-              let us1 = Array.set(Bool, 25, us, row + c, true, auto, auto);
-              let ds1 = Array.set(Bool, 25, ds, (row - c) + 12, true, auto, auto);
-              match place(n, row + 1, k, cs1, us1, ds1, n_hi, auto, auto) {
-                mk(k2, cs2, us2, ds2) => continue(
-                  c + 1, k2,
-                  Array.set(Bool, 13, cs2, c, false, auto, auto),
-                  Array.set(Bool, 25, us2, row + c, false, auto, auto),
-                  Array.set(Bool, 25, ds2, (row - c) + 12, false, auto, auto),
-                  auto,
-                ),
-              }
-            }
-          }
+          let cs1 = Array.set(Bool, 13, cs, c, true);
+          let us1 = Array.set(Bool, 25, us, row + c, true);
+          let ds1 = Array.set(Bool, 25, ds, row - c + 12, true);
+          let mk(k2, cs2, us2, ds2) = place(n, row + 1, k, cs1, us1, ds1);
+          continue(
+            c + 1, k2,
+            Array.set(Bool, 13, cs2, c, false),
+            Array.set(Bool, 25, us2, row + c, false),
+            Array.set(Bool, 25, ds2, row - c + 12, false),
+          )
         }
       } else {
         break(State.mk(k, cs, us, ds))
@@ -49,24 +43,20 @@ proc place(
 }
 
 proc main() -> i64 {
-  loop (n: i64 = 4, ghost lo: Eq(Bool, 0 <= n, true) = refl(Bool, true)) -> Unit {
-    if n <= 13 with hi {
-      match place(
+  loop (n: i64 = 4, ghost lo: Eq(Bool, 0 <= n, true)) -> Unit {
+    if n <= 13 {
+      let mk(count, cols, up, down) = place(
         n, 0, 0,
-        Array.new(Bool, 13, false, refl(Bool, true)), Array.new(Bool, 25, false, refl(Bool, true)), Array.new(Bool, 25, false, refl(Bool, true)),
-        hi, auto, auto,
-      ) {
-        mk(count, cols, up, down) => {
-          Array.drop(Bool, 13, cols);
-          Array.drop(Bool, 25, up);
-          Array.drop(Bool, 25, down);
-          io.print_i64(count);
-          continue(n + 1, auto)
-        },
-      }
+        Array.new(Bool, 13, false), Array.new(Bool, 25, false), Array.new(Bool, 25, false),
+      );
+      Array.drop(Bool, 13, cols);
+      Array.drop(Bool, 25, up);
+      Array.drop(Bool, 25, down);
+      io.print_i64(count);
+      continue(n + 1)
     } else {
       break(Unit.unit)
     }
-  };
+  }
   0
 }

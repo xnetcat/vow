@@ -51,7 +51,7 @@ proc triangle(i: i64, n: i64, acc: i64) -> i64 {
 }
 
 fn gauss(n: i64) -> i64 {
-  i64.div(n * (n - 1), 2, refl(Bool, false))
+  i64.div(n * (n - 1), 2)
 }
 
 proc main() -> i64 {

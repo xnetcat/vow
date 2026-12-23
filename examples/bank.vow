@@ -6,7 +6,7 @@ type Account {
   account(balance: i64, ghost ok: Eq(Bool, 0 <= balance && balance <= 1000000000, true)),
 }
 
-type Moved(a : Account, b : Account) {
+type Moved(a: Account, b: Account) {
   moved(
     from: Account, to: Account,
     ghost same: Eq(i64, from.balance + to.balance, a.balance + b.balance)
@@ -22,7 +22,7 @@ fn move(a: Account, b: Account, amount: i64) -> Moved(a, b) {
   }
 }
 
-type Bank(n : i64) : Own { bank(accounts: Array(Account, n), refused: i64) }
+type Bank(n: i64) : Own { bank(accounts: Array(Account, n), refused: i64) }
 
 fn transfer(n: i64, b: Bank(n), from: i64, to: i64, amount: i64) -> Bank(n) {
   let bank(accounts, refused) = b;

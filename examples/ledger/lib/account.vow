@@ -15,11 +15,11 @@ type Account {
 }
 
 fn Account.empty() -> Account {
-  Account.mk(0, refl(Bool, true), refl(Bool, true))
+  Account.mk(0)
 }
 
 fn Account.cents(a: Account) -> i64 {
-  match a { mk(c, lo, hi) => c }
+  a.cents
 }
 
 // The result of an operation that can be refused: the account either way.
@@ -28,44 +28,21 @@ type Outcome {
   refused(a: Account),
 }
 
-fn Account.deposit(a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, true), ghost a_hi: Eq(Bool, amount <= Account.limit(), true)) -> Outcome {
-  match a {
-    mk(c, lo, hi) =>
-      if (c + amount) <= Account.limit() with fits {
-        Outcome.done(Account.mk(c + amount, auto, fits))
-      } else {
-        Outcome.refused(Account.mk(c, lo, hi))
-      },
-  }
+fn Account.deposit(
+  a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, true), ghost a_hi: Eq(Bool, amount <= Account.limit(), true),
+) -> Outcome {
+  if a.cents + amount <= Account.limit() { Outcome.done(Account.mk(a.cents + amount)) } else { Outcome.refused(a) }
 }
 
 fn Account.withdraw(a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, true)) -> Outcome {
-  match a {
-    mk(c, lo, hi) =>
-      if amount <= c with enough {
-        Outcome.done(Account.mk(c - amount, auto, auto))
-      } else {
-        Outcome.refused(Account.mk(c, lo, hi))
-      },
-  }
+  if amount <= a.cents { Outcome.done(Account.mk(a.cents - amount)) } else { Outcome.refused(a) }
 }
 
 // Prints "ok 12.05" or "refused 12.05" with the balance after the operation, and
 // returns the account.
 proc Outcome.report(o: Outcome) -> Account {
-  let ok = "ok ";
-  let no = "refused ";
-  let line = match o {
-    done(a) => Money.append(Str.clone(ok), Account.cents(a)),
-    refused(a) => Money.append(Str.clone(no), Account.cents(a)),
-  };
-  Str.drop(ok);
-  Str.drop(no);
-  let out = Str.push(line, 10, refl(Bool, true), refl(Bool, true));
-  io.print_str(out);
-  Str.drop(out);
   match o {
-    done(a) => a,
-    refused(a) => a,
+    done(a) => { std.print_line(Money.append("ok ", a.cents)); a }
+    refused(a) => { std.print_line(Money.append("refused ", a.cents)); a }
   }
 }

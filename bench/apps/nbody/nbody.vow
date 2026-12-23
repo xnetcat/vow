@@ -6,62 +6,62 @@ import "std/float.vow";
 // Five bodies of seven numbers: position, velocity, mass.
 proc add(a: Array(f64, 35), at: i64, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64,
          ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= 28, true)) -> Array(f64, 35) {
-  let a = Array.set(f64, 35, a, at, x, lo, auto);
-  let a = Array.set(f64, 35, a, at + 1, y, auto, auto);
-  let a = Array.set(f64, 35, a, at + 2, z, auto, auto);
-  let a = Array.set(f64, 35, a, at + 3, vx *. 365.24, auto, auto);
-  let a = Array.set(f64, 35, a, at + 4, vy *. 365.24, auto, auto);
-  let a = Array.set(f64, 35, a, at + 5, vz *. 365.24, auto, auto);
-  Array.set(f64, 35, a, at + 6, mass *. 39.47841760435743, auto, auto)
+  let a = Array.set(f64, 35, a, at, x);
+  let a = Array.set(f64, 35, a, at + 1, y);
+  let a = Array.set(f64, 35, a, at + 2, z);
+  let a = Array.set(f64, 35, a, at + 3, vx *. 365.24);
+  let a = Array.set(f64, 35, a, at + 4, vy *. 365.24);
+  let a = Array.set(f64, 35, a, at + 5, vz *. 365.24);
+  Array.set(f64, 35, a, at + 6, mass *. 39.47841760435743)
 }
 
 proc bodies() -> Array(f64, 35) {
-  let a = Array.new(f64, 35, 0.0, refl(Bool, true));
-  let a = add(a, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, auto, auto);
+  let a = Array.new(f64, 35, 0.0);
+  let a = add(a, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
   let a = add(a, 7, 4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
-    1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04, auto, auto);
+    1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04);
   let a = add(a, 14, 8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01,
-    -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05, 2.85885980666130812e-04, auto, auto);
+    -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05, 2.85885980666130812e-04);
   let a = add(a, 21, 1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01,
-    2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05, 4.36624404335156298e-05, auto, auto);
+    2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05, 4.36624404335156298e-05);
   add(a, 28, 1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01,
-    2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05, auto, auto)
+    2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05)
 }
 
 // Gives the Sun the velocity that makes the momentum of all bodies zero.
 proc settle(b: Array(f64, 35)) -> Array(f64, 35) {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, a: Array(f64, 35) = b) -> Array(f64, 35) {
-    if i < 5 with hi {
-      let m = Array.get(f64, 35, a, (i * 7) + 6, auto, auto);
-      continue(i + 1, auto, x +. (m *. Array.get(f64, 35, a, (i * 7) + 3, auto, auto)),
-        y +. (m *. Array.get(f64, 35, a, (i * 7) + 4, auto, auto)), z +. (m *. Array.get(f64, 35, a, (i * 7) + 5, auto, auto)), a)
+  loop (i: i64 = 0, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, a: Array(f64, 35) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(f64, 35) {
+    if i < 5 {
+      let m = Array.get(f64, 35, a, i * 7 + 6);
+      continue(i + 1, x +. m *. Array.get(f64, 35, a, i * 7 + 3), y +. m *. Array.get(f64, 35, a, i * 7 + 4),
+        z +. m *. Array.get(f64, 35, a, i * 7 + 5), a)
     } else {
-      let a = Array.set(f64, 35, a, 3, f64.neg(x) /. 39.47841760435743, auto, auto);
-      let a = Array.set(f64, 35, a, 4, f64.neg(y) /. 39.47841760435743, auto, auto);
-      break(Array.set(f64, 35, a, 5, f64.neg(z) /. 39.47841760435743, auto, auto))
+      let a = Array.set(f64, 35, a, 3, f64.neg(x) /. 39.47841760435743);
+      let a = Array.set(f64, 35, a, 4, f64.neg(y) /. 39.47841760435743);
+      break(Array.set(f64, 35, a, 5, f64.neg(z) /. 39.47841760435743))
     }
   }
 }
 
-fn square(x: f64, y: f64, z: f64) -> f64 { ((x *. x) +. (y *. y)) +. (z *. z) }
+fn square(x: f64, y: f64, z: f64) -> f64 { x *. x +. y *. y +. z *. z }
 
 proc energy(ref a: Array(f64, 35)) -> f64 {
-  loop (i: i64 = 0, ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), e: f64 = 0.0) -> f64 {
-    if i < 5 with i_hi {
-      let x = Array.get(f64, 35, a, i * 7, auto, auto);
-      let y = Array.get(f64, 35, a, (i * 7) + 1, auto, auto);
-      let z = Array.get(f64, 35, a, (i * 7) + 2, auto, auto);
-      let m = Array.get(f64, 35, a, (i * 7) + 6, auto, auto);
-      let v = square(Array.get(f64, 35, a, (i * 7) + 3, auto, auto), Array.get(f64, 35, a, (i * 7) + 4, auto, auto), Array.get(f64, 35, a, (i * 7) + 5, auto, auto));
-      let rest = loop (j: i64 = i + 1, ghost j_lo: Eq(Bool, 0 <= j, true) = auto, e: f64 = e +. ((0.5 *. m) *. v)) -> f64 {
-        if j < 5 with j_hi {
-          let d = square(x -. Array.get(f64, 35, a, j * 7, auto, auto), y -. Array.get(f64, 35, a, (j * 7) + 1, auto, auto), z -. Array.get(f64, 35, a, (j * 7) + 2, auto, auto));
-          continue(j + 1, auto, e -. ((m *. Array.get(f64, 35, a, (j * 7) + 6, auto, auto)) /. f64.sqrt(d)))
+  loop (i: i64 = 0, e: f64 = 0.0, ghost i_lo: Eq(Bool, 0 <= i, true)) -> f64 {
+    if i < 5 {
+      let x = Array.get(f64, 35, a, i * 7);
+      let y = Array.get(f64, 35, a, i * 7 + 1);
+      let z = Array.get(f64, 35, a, i * 7 + 2);
+      let m = Array.get(f64, 35, a, i * 7 + 6);
+      let v = square(Array.get(f64, 35, a, i * 7 + 3), Array.get(f64, 35, a, i * 7 + 4), Array.get(f64, 35, a, i * 7 + 5));
+      let rest = loop (j: i64 = i + 1, e: f64 = e +. (0.5 *. m) *. v, ghost j_lo: Eq(Bool, 0 <= j, true)) -> f64 {
+        if j < 5 {
+          let d = square(x -. Array.get(f64, 35, a, j * 7), y -. Array.get(f64, 35, a, j * 7 + 1), z -. Array.get(f64, 35, a, j * 7 + 2));
+          continue(j + 1, e -. (m *. Array.get(f64, 35, a, j * 7 + 6)) /. f64.sqrt(d))
         } else {
           break(e)
         }
       };
-      continue(i + 1, auto, rest)
+      continue(i + 1, rest)
     } else {
       break(e)
     }
@@ -70,41 +70,41 @@ proc energy(ref a: Array(f64, 35)) -> f64 {
 
 // One step: each pair of bodies pulls on both, then every body moves.
 proc advance(b: Array(f64, 35), dt: f64) -> Array(f64, 35) {
-  loop (i: i64 = 0, ghost i_lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), a: Array(f64, 35) = b) -> Array(f64, 35) {
-    if i < 5 with i_hi {
-      let x = Array.get(f64, 35, a, i * 7, auto, auto);
-      let y = Array.get(f64, 35, a, (i * 7) + 1, auto, auto);
-      let z = Array.get(f64, 35, a, (i * 7) + 2, auto, auto);
-      let m = Array.get(f64, 35, a, (i * 7) + 6, auto, auto);
-      continue(i + 1, auto, loop (
-        j: i64 = i + 1, ghost j_lo: Eq(Bool, 0 <= j, true) = auto,
-        vx: f64 = Array.get(f64, 35, a, (i * 7) + 3, auto, auto),
-        vy: f64 = Array.get(f64, 35, a, (i * 7) + 4, auto, auto),
-        vz: f64 = Array.get(f64, 35, a, (i * 7) + 5, auto, auto),
+  loop (i: i64 = 0, a: Array(f64, 35) = b, ghost i_lo: Eq(Bool, 0 <= i, true)) -> Array(f64, 35) {
+    if i < 5 {
+      let x = Array.get(f64, 35, a, i * 7);
+      let y = Array.get(f64, 35, a, i * 7 + 1);
+      let z = Array.get(f64, 35, a, i * 7 + 2);
+      let m = Array.get(f64, 35, a, i * 7 + 6);
+      continue(i + 1, loop (
+        j: i64 = i + 1, vx: f64 = Array.get(f64, 35, a, i * 7 + 3),
+        vy: f64 = Array.get(f64, 35, a, i * 7 + 4),
+        vz: f64 = Array.get(f64, 35, a, i * 7 + 5),
         a: Array(f64, 35) = a,
+        ghost j_lo: Eq(Bool, 0 <= j, true),
       ) -> Array(f64, 35) {
-        if j < 5 with j_hi {
-          let dx = x -. Array.get(f64, 35, a, j * 7, auto, auto);
-          let dy = y -. Array.get(f64, 35, a, (j * 7) + 1, auto, auto);
-          let dz = z -. Array.get(f64, 35, a, (j * 7) + 2, auto, auto);
+        if j < 5 {
+          let dx = x -. Array.get(f64, 35, a, j * 7);
+          let dy = y -. Array.get(f64, 35, a, j * 7 + 1);
+          let dz = z -. Array.get(f64, 35, a, j * 7 + 2);
           let d = square(dx, dy, dz);
           let pull = dt /. (d *. f64.sqrt(d));
-          let p = Array.get(f64, 35, a, (j * 7) + 6, auto, auto) *. pull;
+          let p = Array.get(f64, 35, a, j * 7 + 6) *. pull;
           let q = m *. pull;
-          let ux = Array.get(f64, 35, a, (j * 7) + 3, auto, auto);
-          let a = Array.set(f64, 35, a, (j * 7) + 3, ux +. (dx *. q), auto, auto);
-          let uy = Array.get(f64, 35, a, (j * 7) + 4, auto, auto);
-          let a = Array.set(f64, 35, a, (j * 7) + 4, uy +. (dy *. q), auto, auto);
-          let uz = Array.get(f64, 35, a, (j * 7) + 5, auto, auto);
-          let a = Array.set(f64, 35, a, (j * 7) + 5, uz +. (dz *. q), auto, auto);
-          continue(j + 1, auto, vx -. (dx *. p), vy -. (dy *. p), vz -. (dz *. p), a)
+          let ux = Array.get(f64, 35, a, j * 7 + 3);
+          let a = Array.set(f64, 35, a, j * 7 + 3, ux +. dx *. q);
+          let uy = Array.get(f64, 35, a, j * 7 + 4);
+          let a = Array.set(f64, 35, a, j * 7 + 4, uy +. dy *. q);
+          let uz = Array.get(f64, 35, a, j * 7 + 5);
+          let a = Array.set(f64, 35, a, j * 7 + 5, uz +. dz *. q);
+          continue(j + 1, vx -. dx *. p, vy -. dy *. p, vz -. dz *. p, a)
         } else {
-          let a = Array.set(f64, 35, a, (i * 7) + 3, vx, auto, auto);
-          let a = Array.set(f64, 35, a, (i * 7) + 4, vy, auto, auto);
-          let a = Array.set(f64, 35, a, (i * 7) + 5, vz, auto, auto);
-          let a = Array.set(f64, 35, a, i * 7, x +. (dt *. vx), auto, auto);
-          let a = Array.set(f64, 35, a, (i * 7) + 1, y +. (dt *. vy), auto, auto);
-          break(Array.set(f64, 35, a, (i * 7) + 2, z +. (dt *. vz), auto, auto))
+          let a = Array.set(f64, 35, a, i * 7 + 3, vx);
+          let a = Array.set(f64, 35, a, i * 7 + 4, vy);
+          let a = Array.set(f64, 35, a, i * 7 + 5, vz);
+          let a = Array.set(f64, 35, a, i * 7, x +. dt *. vx);
+          let a = Array.set(f64, 35, a, i * 7 + 1, y +. dt *. vy);
+          break(Array.set(f64, 35, a, i * 7 + 2, z +. dt *. vz))
         }
       })
     } else {

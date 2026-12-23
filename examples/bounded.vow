@@ -1,48 +1,25 @@
 // A bounded value type: a percentage carries ghost proofs that 0 <= value <= 100.
 //
 // The proofs are ghost fields, so at run time a Percent is just one i64. Every way of
-// building one must supply the proofs: from `if ... with h`, from refl on literals, or
-// from the standard library's order lemmas about i64 (std.not_lt, std.le_trans,
-// std.lt_le, std.eq_true), which are proved, so `vow check` lists no axioms.
+// building one must prove them. Here the compiler does, from the conditions of the `if`s
+// and from the ghost fields of the values that are read, so none is written.
 
 type Percent {
   mk(value: i64, ghost lo: Eq(Bool, 0 <= value, true), ghost hi: Eq(Bool, value <= 100, true)),
 }
 
 fn Percent.value(p: Percent) -> i64 {
-  match p {
-    mk(v, lo, hi) => v,
-  }
+  p.value
 }
 
-// Clamps x into [0, 100]. In the middle branch, `neg` says `x < 0` is false, and
-// std.not_lt turns that into `0 <= x`.
+// Clamps x into [0, 100]. In the middle branch `x < 0` is false, so `0 <= x`.
 fn Percent.clamp(x: i64) -> Percent {
-  if x < 0 with neg {
-    Percent.mk(0, refl(Bool, true), refl(Bool, true))
-  } else {
-    if x <= 100 with small {
-      Percent.mk(x, std.not_lt(x, 0, neg), small)
-    } else {
-      Percent.mk(100, refl(Bool, true), refl(Bool, true))
-    }
-  }
+  if x < 0 { Percent.mk(0) } else if x <= 100 { Percent.mk(x) } else { Percent.mk(100) }
 }
 
-// Caps a non-negative x by p. When x < v, the bound x <= 100 comes from x < v,
-// v <= 100 (the ghost field of p) and transitivity.
+// Caps x by p. `x <= 100` comes from x < p.value and p.value <= 100, a ghost field of p.
 fn Percent.cap(p: Percent, x: i64) -> Percent {
-  match p {
-    mk(v, lo, hi) => if 0 <= x with xlo {
-      if x < v with xv {
-        Percent.mk(x, xlo, std.le_trans(x, v, 100, std.lt_le(x, v, xv), hi))
-      } else {
-        Percent.mk(v, lo, hi)
-      }
-    } else {
-      Percent.mk(0, refl(Bool, true), refl(Bool, true))
-    },
-  }
+  if x < 0 { Percent.mk(0) } else if x < p.value { Percent.mk(x) } else { p }
 }
 
 // A value below a bound that is a runtime value. Below(n) has the same layout for every
@@ -54,17 +31,11 @@ type Below(bound: i64) {
 // When a == b, a Below(a) is a Below(b): std.subst rewrites the type along the
 // equation that std.eq_true derives from the runtime test `a == b`.
 fn Below.retag(a: i64, b: i64, x: Below(a), fallback: Below(b)) -> Below(b) {
-  if a == b with same {
-    std.subst(i64, fn(n: i64) => Below(n), a, b, std.eq_true(a, b, same), x)
-  } else {
-    fallback
-  }
+  if a == b { std.subst(i64, fn(n: i64) => Below(n), a, b, std.eq_true(a, b), x) } else { fallback }
 }
 
 fn Below.value(n: i64, x: Below(n)) -> i64 {
-  match x {
-    mk(v, ok) => v,
-  }
+  x.value
 }
 
 proc main() -> i64 {
@@ -74,8 +45,8 @@ proc main() -> i64 {
   io.print_i64(Percent.value(Percent.cap(Percent.clamp(80), 30)));
   io.print_i64(Percent.value(Percent.cap(Percent.clamp(20), 30)));
   let n = 10;
-  let x = Below.mk(n, 3, refl(Bool, true));
-  let y = Below.retag(n, 10, x, Below.mk(10, 9, refl(Bool, true)));
+  let x = Below.mk(n, 3);
+  let y = Below.retag(n, 10, x, Below.mk(10, 9));
   io.print_i64(Below.value(10, y));
   Percent.value(Percent.clamp(77))
 }

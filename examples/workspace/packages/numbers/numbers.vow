@@ -7,5 +7,5 @@ fn numbers.clamp(x: i64, lo: i64, hi: i64) -> i64 {
 
 // Whether `x` is already inside `lo..hi`.
 fn numbers.within(x: i64, lo: i64, hi: i64) -> Bool {
-  std.and(lo <= x, x <= hi)
+  lo <= x && x <= hi
 }

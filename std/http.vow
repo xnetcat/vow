@@ -39,11 +39,13 @@ type http.Limits {
 fn http.limits() -> http.Limits { http.Limits.mk(8192, 65536, 100, 1048576, 10000000000, 60000000000) }
 
 fn http.with_body(l: http.Limits, most: i64) -> http.Limits {
-  match l { mk(line, headers, count, body, wait, total) => http.Limits.mk(line, headers, count, most, wait, total) }
+  let mk(line, headers, count, body, wait, total) = l;
+  http.Limits.mk(line, headers, count, most, wait, total)
 }
 
 fn http.with_times(l: http.Limits, wait: i64, total: i64) -> http.Limits {
-  match l { mk(line, headers, count, body, w, t) => http.Limits.mk(line, headers, count, body, wait, total) }
+  let mk(line, headers, count, body, w, t) = l;
+  http.Limits.mk(line, headers, count, body, wait, total)
 }
 
 // ----- Header fields -----
@@ -92,18 +94,15 @@ proc http.reverse_headers(hs: http.Headers) -> http.Headers {
 fn http.token_byte(b: i64) -> Bool {
   let l = text.lower_byte(b);
   if l < 97 {
-    if text.is_digit(b) { true } else {
-    if b < 33 { false } else {
-    if b == 34 { false } else {
-    if b == 40 { false } else {
-    if b == 41 { false } else {
-    if b == 44 { false } else {
-    if b == 47 { false } else {
-    if b < 58 { true } else { 93 < b }
-    }}}}}}}
-  } else {
-    if l < 123 { true } else { if b == 124 { true } else { b == 126 } }
-  }
+    if text.is_digit(b) { true } else
+    if b < 33 { false } else
+    if b == '"' { false } else
+    if b == '(' { false } else
+    if b == ')' { false } else
+    if b == ',' { false } else
+    if b == '/' { false } else
+    { b < 58 || 93 < b }
+  } else { l < 123 || b == '|' || b == '~' }
 }
 
 // Whether `s[from .. to]` is a token: at least one byte, all of them as above.
@@ -118,7 +117,7 @@ proc http.is_value(ref s: Str, from: i64, to: i64) -> Bool {
   loop (i: i64 = from) -> Bool {
     if i < to {
       let b = text.byte_at(s, i);
-      if b < 32 { if b == 9 { continue(i + 1) } else { break(false) } } else { if b == 127 { break(false) } else { continue(i + 1) } }
+      if b < 32 { if b == '\t' { continue(i + 1) } else { break(false) } } else if b == 127 { break(false) } else { continue(i + 1) }
     } else { break(true) }
   }
 }
@@ -128,7 +127,7 @@ proc http.is_visible(ref s: Str, from: i64, to: i64) -> Bool {
   loop (i: i64 = from) -> Bool {
     if i < to {
       let b = text.byte_at(s, i);
-      if b < 33 { break(false) } else { if b < 127 { continue(i + 1) } else { break(false) } }
+      if b < 33 { break(false) } else if b < 127 { continue(i + 1) } else { break(false) }
     } else { break(from < to) }
   }
 }
@@ -149,19 +148,20 @@ proc http.is_exactly(ref s: Str, what: Str) -> Bool {
 }
 
 proc http.is_head(ref q: http.Request) -> Bool {
-  match q { mk(method, target, minor, headers, body) => http.is_exactly(method, "HEAD") }
+  let mk(method, target, minor, headers, body) = q;
+  http.is_exactly(method, "HEAD")
 }
 
-proc http.minor(ref q: http.Request) -> i64 { match q { mk(method, target, minor, headers, body) => minor } }
+proc http.minor(ref q: http.Request) -> i64 { let mk(method, target, minor, headers, body) = q; minor }
 
 proc http.drop_request(q: http.Request) -> Unit {
-  match q { mk(method, target, minor, headers, body) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body) } }
+  let mk(method, target, minor, headers, body) = q; Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body)
 }
 
 type http.Response : Own { mk(status: i64, headers: http.Headers, body: Str) }
 
 proc http.drop_response(r: http.Response) -> Unit {
-  match r { mk(status, headers, body) => { http.drop_headers(headers); Str.drop(body) } }
+  let mk(status, headers, body) = r; http.drop_headers(headers); Str.drop(body)
 }
 
 // A response with plain text.
@@ -171,41 +171,43 @@ proc http.text(status: i64, body: Str) -> http.Response {
 
 // The words the standard gives a status.
 fn http.reason(status: i64) -> Str {
-  if status == 200 { "OK" } else {
-  if status == 201 { "Created" } else {
-  if status == 202 { "Accepted" } else {
-  if status == 204 { "No Content" } else {
-  if status == 206 { "Partial Content" } else {
-  if status == 301 { "Moved Permanently" } else {
-  if status == 302 { "Found" } else {
-  if status == 303 { "See Other" } else {
-  if status == 304 { "Not Modified" } else {
-  if status == 307 { "Temporary Redirect" } else {
-  if status == 308 { "Permanent Redirect" } else {
-  if status == 400 { "Bad Request" } else {
-  if status == 401 { "Unauthorized" } else {
-  if status == 403 { "Forbidden" } else {
-  if status == 404 { "Not Found" } else {
-  if status == 405 { "Method Not Allowed" } else {
-  if status == 408 { "Request Timeout" } else {
-  if status == 409 { "Conflict" } else {
-  if status == 410 { "Gone" } else {
-  if status == 411 { "Length Required" } else {
-  if status == 413 { "Content Too Large" } else {
-  if status == 414 { "URI Too Long" } else {
-  if status == 415 { "Unsupported Media Type" } else {
-  if status == 416 { "Range Not Satisfiable" } else {
-  if status == 417 { "Expectation Failed" } else {
-  if status == 422 { "Unprocessable Content" } else {
-  if status == 429 { "Too Many Requests" } else {
-  if status == 431 { "Request Header Fields Too Large" } else {
-  if status == 500 { "Internal Server Error" } else {
-  if status == 501 { "Not Implemented" } else {
-  if status == 502 { "Bad Gateway" } else {
-  if status == 503 { "Service Unavailable" } else {
-  if status == 504 { "Gateway Timeout" } else {
-  if status == 505 { "HTTP Version Not Supported" } else { "" }
-  }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+  match status {
+    200 => "OK",
+    201 => "Created",
+    202 => "Accepted",
+    204 => "No Content",
+    206 => "Partial Content",
+    301 => "Moved Permanently",
+    302 => "Found",
+    303 => "See Other",
+    304 => "Not Modified",
+    307 => "Temporary Redirect",
+    308 => "Permanent Redirect",
+    400 => "Bad Request",
+    401 => "Unauthorized",
+    403 => "Forbidden",
+    404 => "Not Found",
+    405 => "Method Not Allowed",
+    408 => "Request Timeout",
+    409 => "Conflict",
+    410 => "Gone",
+    411 => "Length Required",
+    413 => "Content Too Large",
+    414 => "URI Too Long",
+    415 => "Unsupported Media Type",
+    416 => "Range Not Satisfiable",
+    417 => "Expectation Failed",
+    422 => "Unprocessable Content",
+    429 => "Too Many Requests",
+    431 => "Request Header Fields Too Large",
+    500 => "Internal Server Error",
+    501 => "Not Implemented",
+    502 => "Bad Gateway",
+    503 => "Service Unavailable",
+    504 => "Gateway Timeout",
+    505 => "HTTP Version Not Supported",
+    _ => "",
+  }
 }
 
 // ----- Reading -----
@@ -218,7 +220,7 @@ fn http.reason(status: i64) -> Str {
 // costs no system call but the read.) `total`: as in `http.Limits`.
 type http.In : Own { mk(r: io.Reader, until: i64, total: i64) }
 
-proc http.close_in(i: http.In) -> Unit { match i { mk(r, until, total) => { io.close_reader(r); Unit.unit } } }
+proc http.close_in(i: http.In) -> Unit { let mk(r, until, total) = i; io.close_reader(r); }
 
 type http.More : Own {
   some(i: http.In),
@@ -228,17 +230,14 @@ type http.More : Own {
 // Reads the next piece of a message. The end of the input is the error 400: a message has not
 // ended.
 proc http.more(i: http.In) -> http.More {
-  match i {
-    mk(r, until, total) => {
-      let now = time.monotonic();
-      let until = if until == 0 { now + total } else { until };
-      if until <= now { http.More.bad(http.In.mk(r, until, total), 408) } else {
-        match io.fill(r) {
-          some(r) => http.More.some(http.In.mk(r, until, total)),
-          end(r) => http.More.bad(http.In.mk(r, until, total), 400),
-          error(r, code) => http.More.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { 0 - code }),
-        }
-      }
+  let mk(r, until, total) = i;
+  let now = time.monotonic();
+  let until = if until == 0 { now + total } else { until };
+  if until <= now { http.More.bad(http.In.mk(r, until, total), 408) } else {
+    match io.fill(r) {
+      some(r) => http.More.some(http.In.mk(r, until, total)),
+      end(r) => http.More.bad(http.In.mk(r, until, total), 400),
+      error(r, code) => http.More.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { -code }),
     }
   }
 }
@@ -252,21 +251,20 @@ type http.Piece : Own {
 // `long`. A CR elsewhere in it is left to the checks of what the line means: none allows it.
 proc http.line(i: http.In, most: i64, long: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
-    match i {
-      mk(r, until, total) => match io.take_until(r, s, 10, most + 1) {
-        found(r, s) => {
-          let i = http.In.mk(r, until, total);
-          let n = Str.len(s);
-          if text.byte_at(s, n - 1) == 13 { break(http.Piece.ok(i, text.truncate(s, n - 1))) } else {
-            Str.drop(s);
-            break(http.Piece.bad(i, 400))
-          }
-        },
-        full(r, s) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), long)) },
-        more(r, s) => match http.more(http.In.mk(r, until, total)) {
-          some(i) => continue(i, s),
-          bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
-        },
+    let mk(r, until, total) = i;
+    match io.take_until(r, s, '\n', most + 1) {
+      found(r, s) => {
+        let i = http.In.mk(r, until, total);
+        let n = Str.len(s);
+        if text.byte_at(s, n - 1) == '\r' { break(http.Piece.ok(i, text.truncate(s, n - 1))) } else {
+          Str.drop(s);
+          break(http.Piece.bad(i, 400))
+        }
+      },
+      full(r, s) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), long)) },
+      more(r, s) => match http.more(http.In.mk(r, until, total)) {
+        some(i) => continue(i, s),
+        bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
       },
     }
   }
@@ -278,7 +276,7 @@ type http.Fields : Own {
   bad(i: http.In, problem: i64),
 }
 
-fn http.is_blank(b: i64) -> Bool { if b == 32 { true } else { b == 9 } }
+fn http.is_blank(b: i64) -> Bool { b == ' ' || b == '\t' }
 
 // The place of the first byte from `i` on that is not a space or tabulator, or the end.
 proc http.skip_blank(ref s: Str, i: i64) -> i64 {
@@ -295,23 +293,21 @@ proc http.blank_end(ref s: Str, from: i64) -> i64 {
 // Header fields up to the empty line after them, the last one first.
 proc http.fields(i: http.In, room: i64, count: i64) -> http.Fields {
   loop (i: http.In = i, hs: http.Headers = http.Headers.nil, room: i64 = room, left: i64 = count) -> http.Fields {
-    match http.line(i, room, 431) {
-      bad(i, problem) => { http.drop_headers(hs); break(http.Fields.bad(i, problem)) },
-      ok(i, s) => {
-        let n = Str.len(s);
-        if n == 0 { Str.drop(s); break(http.Fields.ok(i, hs, room)) } else {
-          // A line that starts with a space continues the one before: the empty name is no
-          // token. Neither is one with a space before the colon.
-          let colon = option.or(i64, text.find_byte(s, 58, 0), 0);
-          let good = if http.is_token(s, 0, colon) { http.is_value(s, colon + 1, n) } else { false };
-          if good {
-            if left <= 0 { Str.drop(s); http.drop_headers(hs); break(http.Fields.bad(i, 431)) } else {
-              let value = text.slice(s, http.skip_blank(s, colon + 1), http.blank_end(s, colon + 1));
-              continue(i, http.Headers.cons(text.truncate(s, colon), value, hs), (room - n) - 2, left - 1)
-            }
-          } else { Str.drop(s); http.drop_headers(hs); break(http.Fields.bad(i, 400)) }
+    let ok(i, s) = http.line(i, room, 431) else {
+      bad(i, problem) => { http.drop_headers(hs); break(http.Fields.bad(i, problem)) }
+    };
+    let n = Str.len(s);
+    if n == 0 { Str.drop(s); break(http.Fields.ok(i, hs, room)) } else {
+      // A line that starts with a space continues the one before: the empty name is no
+      // token. Neither is one with a space before the colon.
+      let colon = option.or(i64, text.find_byte(s, ':', 0), 0);
+      let good = if http.is_token(s, 0, colon) { http.is_value(s, colon + 1, n) } else { false };
+      if good {
+        if left <= 0 { Str.drop(s); http.drop_headers(hs); break(http.Fields.bad(i, 431)) } else {
+          let value = text.slice(s, http.skip_blank(s, colon + 1), http.blank_end(s, colon + 1));
+          continue(i, http.Headers.cons(text.truncate(s, colon), value, hs), room - n - 2, left - 1)
         }
-      }
+      } else { Str.drop(s); http.drop_headers(hs); break(http.Fields.bad(i, 400)) }
     }
   }
 }
@@ -340,23 +336,19 @@ proc http.is(ref s: Str, what: Str) -> Bool {
 // Whether the comma-separated list `s` has the element `what`. Frees `what`.
 proc http.lists(ref s: Str, what: Str) -> Bool {
   loop (at: i64 = 0, what: Str = what) -> Bool {
-    let end = option.or(i64, text.find_byte(s, 44, at), Str.len(s));
+    let end = option.or(i64, text.find_byte(s, ',', at), Str.len(s));
     let piece = text.slice(s, at, end);
     let element = text.trim(piece);
     Str.drop(piece);
     let same = text.same_ignoring_case(element, what);
     Str.drop(element);
-    if same { Str.drop(what); break(true) } else {
-      if end < Str.len(s) { continue(end + 1, what) } else { Str.drop(what); break(false) }
-    }
+    if same { Str.drop(what); break(true) } else if end < Str.len(s) { continue(end + 1, what) } else { Str.drop(what); break(false) }
   }
 }
 
 // The number of 1 to 18 digits in `s`, or -2.
 proc http.digits(ref s: Str) -> i64 {
-  if 18 < Str.len(s) { 0 - 2 } else {
-    if text.is_digit(text.byte_at(s, 0)) { option.or(i64, text.parse_i64(s), 0 - 2) } else { 0 - 2 }
-  }
+  if 18 < Str.len(s) { 0 - 2 } else if text.is_digit(text.byte_at(s, 0)) { option.or(i64, text.parse_i64(s), 0 - 2) } else { 0 - 2 }
 }
 
 // Whether `s` can be the name of a host with a port: nothing in it ends the name for one
@@ -366,38 +358,34 @@ proc http.is_host(ref s: Str) -> Bool {
     if i < Str.len(s) {
       let b = text.byte_at(s, i);
       // : [ ]
-      let more = if b == 58 { true } else { if b == 91 { true } else { b == 93 } };
-      if (if more { true } else { http.token_byte(b) }) { continue(i + 1) } else { break(false) }
+      let more = b == ':' || b == '[' || b == ']';
+      if more || http.token_byte(b) { continue(i + 1) } else { break(false) }
     } else { break(true) }
   }
 }
 
 proc http.fact(ref name: Str, ref value: Str, f: http.Facts) -> http.Facts {
-  match f {
-    mk(hosts, length, coding, closes, keeps, expects) => {
-      let n = Str.len(name);
-      if n == 4 {
-        if http.is(name, "host") { http.Facts.mk(if http.is_host(value) { hosts + 1 } else { 1000 }, length, coding, closes, keeps, expects) } else { f }
-      } else {
-      if n == 6 {
-        if http.is(name, "expect") { http.Facts.mk(hosts, length, coding, closes, keeps, if http.is(value, "100-continue") { if expects == 0 { 1 } else { expects } } else { 2 }) } else { f }
-      } else {
-      if n == 10 {
-        if http.is(name, "connection") {
-          http.Facts.mk(hosts, length, coding, if closes { true } else { http.lists(value, "close") }, if keeps { true } else { http.lists(value, "keep-alive") }, expects)
-        } else { f }
-      } else {
-      if n == 14 {
-        if http.is(name, "content-length") { http.Facts.mk(hosts, if length == 0 - 1 { http.digits(value) } else { 0 - 2 }, coding, closes, keeps, expects) } else { f }
-      } else {
-      if n == 17 {
-        if http.is(name, "transfer-encoding") {
-          http.Facts.mk(hosts, length, if coding == 0 { if http.is(value, "chunked") { 1 } else { 2 } } else { 3 }, closes, keeps, expects)
-        } else { f }
-      } else { f }
-      }}}}
-    }
-  }
+  let mk(hosts, length, coding, closes, keeps, expects) = f;
+  let n = Str.len(name);
+  if n == 4 {
+    if http.is(name, "host") { http.Facts.mk(if http.is_host(value) { hosts + 1 } else { 1000 }, length, coding, closes, keeps, expects) } else { f }
+  } else
+  if n == 6 {
+    if http.is(name, "expect") { http.Facts.mk(hosts, length, coding, closes, keeps, if http.is(value, "100-continue") { if expects == 0 { 1 } else { expects } } else { 2 }) } else { f }
+  } else
+  if n == 10 {
+    if http.is(name, "connection") {
+      http.Facts.mk(hosts, length, coding, if closes { true } else { http.lists(value, "close") }, if keeps { true } else { http.lists(value, "keep-alive") }, expects)
+    } else { f }
+  } else
+  if n == 14 {
+    if http.is(name, "content-length") { http.Facts.mk(hosts, if length == 0 - 1 { http.digits(value) } else { 0 - 2 }, coding, closes, keeps, expects) } else { f }
+  } else
+  if n == 17 {
+    if http.is(name, "transfer-encoding") {
+      http.Facts.mk(hosts, length, if coding == 0 { if http.is(value, "chunked") { 1 } else { 2 } } else { 3 }, closes, keeps, expects)
+    } else { f }
+  } else { f }
 }
 
 proc http.facts(ref hs: http.Headers, f: http.Facts) -> http.Facts {
@@ -415,20 +403,15 @@ type http.Frame {
 
 // `missing`: what no field about it means.
 fn http.frame(f: http.Facts, minor: i64, missing: http.Frame) -> http.Frame {
-  match f {
-    mk(hosts, length, coding, closes, keeps, expects) => {
-      if coding == 0 {
-        if length == 0 - 1 { missing } else { if length < 0 { http.Frame.bad(400) } else { http.Frame.length(length) } }
-      } else {
-        // A length with a transfer coding, or a transfer coding from a program that cannot
-        // know it, is how one request is hidden in another.
-        if length == 0 - 1 {
-          if minor == 0 { http.Frame.bad(400) } else {
-            if coding == 1 { http.Frame.chunked } else { if coding == 2 { http.Frame.bad(501) } else { http.Frame.bad(400) } }
-          }
-        } else { http.Frame.bad(400) }
-      }
-    }
+  let mk(hosts, length, coding, closes, keeps, expects) = f;
+  if coding == 0 {
+    if length == 0 - 1 { missing } else if length < 0 { http.Frame.bad(400) } else { http.Frame.length(length) }
+  } else {
+    // A length with a transfer coding, or a transfer coding from a program that cannot
+    // know it, is how one request is hidden in another.
+    if length == 0 - 1 {
+      if minor == 0 { http.Frame.bad(400) } else if coding == 1 { http.Frame.chunked } else if coding == 2 { http.Frame.bad(501) } else { http.Frame.bad(400) }
+    } else { http.Frame.bad(400) }
   }
 }
 
@@ -436,20 +419,14 @@ fn http.frame(f: http.Facts, minor: i64, missing: http.Frame) -> http.Frame {
 proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
   let whole = Str.len(s) + n;
   loop (i: http.In = i, s: Str = s) -> http.Piece {
-    match i {
-      mk(r, until, total) => {
-        let missing = whole - Str.len(s);
-        match io.take(r, s, missing) {
-          mk(r, s) => {
-            let i = http.In.mk(r, until, total);
-            if whole <= Str.len(s) { break(http.Piece.ok(i, s)) } else {
-              match http.more(i) {
-                some(i) => continue(i, s),
-                bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
-              }
-            }
-          }
-        }
+    let mk(r, until, total) = i;
+    let missing = whole - Str.len(s);
+    let mk(r, s) = io.take(r, s, missing);
+    let i = http.In.mk(r, until, total);
+    if whole <= Str.len(s) { break(http.Piece.ok(i, s)) } else {
+      match http.more(i) {
+        some(i) => continue(i, s),
+        bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
       }
     }
   }
@@ -458,24 +435,18 @@ proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
 // Everything up to the end of the connection.
 proc http.to_end(i: http.In, most: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
-    match i {
-      mk(r, until, total) => {
-        let room = (most + 1) - Str.len(s);
-        match io.take(r, s, room) {
-          mk(r, s) => {
-            if most < Str.len(s) { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 413)) } else {
-              // The end is no problem here.
-              let now = time.monotonic();
-              let until = if until == 0 { now + total } else { until };
-              if until <= now { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 408)) } else {
-                match io.fill(r) {
-                  some(r) => continue(http.In.mk(r, until, total), s),
-                  end(r) => break(http.Piece.ok(http.In.mk(r, until, total), s)),
-                  error(r, code) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { 0 - code })) },
-                }
-              }
-            }
-          }
+    let mk(r, until, total) = i;
+    let room = most + 1 - Str.len(s);
+    let mk(r, s) = io.take(r, s, room);
+    if most < Str.len(s) { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 413)) } else {
+      // The end is no problem here.
+      let now = time.monotonic();
+      let until = if until == 0 { now + total } else { until };
+      if until <= now { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 408)) } else {
+        match io.fill(r) {
+          some(r) => continue(http.In.mk(r, until, total), s),
+          end(r) => break(http.Piece.ok(http.In.mk(r, until, total), s)),
+          error(r, code) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { -code })) },
         }
       }
     }
@@ -485,7 +456,7 @@ proc http.to_end(i: http.In, most: i64) -> http.Piece {
 // The size in the first line of a chunk: hexadecimal digits, and perhaps extensions after a
 // `;`, which mean nothing here. -1: wrong.
 proc http.chunk_size(ref s: Str) -> i64 {
-  let end = option.or(i64, text.find_byte(s, 59, 0), Str.len(s));
+  let end = option.or(i64, text.find_byte(s, ';', 0), Str.len(s));
   if 15 < end { 0 - 1 } else {
     let digits = text.slice(s, 0, end);
     let n = option.or(i64, text.parse_hex(digits), 0 - 1);
@@ -498,43 +469,40 @@ proc http.chunk_size(ref s: Str) -> i64 {
 // trailers, which are checked and dropped.
 proc http.chunks(i: http.In, most: i64, extra: i64, count: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "", extra: i64 = extra) -> http.Piece {
-    match http.line(i, 1024, 400) {
-      bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
-      ok(i, line) => {
-        let n = http.chunk_size(line);
-        // More than a size needs: extensions, or zeros. They may not cost more than headers.
-        let extra = if 16 < Str.len(line) { extra - Str.len(line) } else { extra };
-        Str.drop(line);
-        let bad = if n < 0 { 400 } else { if extra < 0 { 400 } else { if most - Str.len(s) < n { 413 } else { 0 } } };
-        if bad == 0 {
-          if n == 0 {
-            match http.fields(i, extra, count) {
-              bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
-              ok(i, hs, room) => { http.drop_headers(hs); break(http.Piece.ok(i, s)) },
-            }
-          } else {
-            match http.exactly(i, s, n) {
-              bad(i, problem) => break(http.Piece.bad(i, problem)),
-              ok(i, s) => match http.line(i, 0, 400) {
-                bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
-                ok(i, line) => { Str.drop(line); continue(i, s, extra) },
-              },
-            }
-          }
-        } else { Str.drop(s); break(http.Piece.bad(i, bad)) }
+    let ok(i, line) = http.line(i, 1024, 400) else {
+      bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) }
+    };
+    let n = http.chunk_size(line);
+    // More than a size needs: extensions, or zeros. They may not cost more than headers.
+    let extra = if 16 < Str.len(line) { extra - Str.len(line) } else { extra };
+    Str.drop(line);
+    let bad = if n < 0 { 400 } else if extra < 0 { 400 } else if most - Str.len(s) < n { 413 } else { 0 };
+    if bad == 0 {
+      if n == 0 {
+        match http.fields(i, extra, count) {
+          bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
+          ok(i, hs, room) => { http.drop_headers(hs); break(http.Piece.ok(i, s)) },
+        }
+      } else {
+        let ok(i, s) = http.exactly(i, s, n) else {
+          bad(i, problem) => break(http.Piece.bad(i, problem)),
+        };
+        match http.line(i, 0, 400) {
+          bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
+          ok(i, line) => { Str.drop(line); continue(i, s, extra) },
+        }
       }
-    }
+    } else { Str.drop(s); break(http.Piece.bad(i, bad)) }
   }
 }
 
 proc http.body(i: http.In, frame: http.Frame, l: http.Limits) -> http.Piece {
-  match l {
-    mk(line, headers, count, body, wait, total) => match frame {
-      length(n) => if body < n { http.Piece.bad(i, 413) } else { http.exactly(i, "", n) },
-      chunked => http.chunks(i, body, headers, count),
-      rest => http.to_end(i, body),
-      bad(problem) => http.Piece.bad(i, problem),
-    },
+  let mk(line, headers, count, body, wait, total) = l;
+  match frame {
+    length(n) => if body < n { http.Piece.bad(i, 413) } else { http.exactly(i, "", n) },
+    chunked => http.chunks(i, body, headers, count),
+    rest => http.to_end(i, body),
+    bad(problem) => http.Piece.bad(i, problem),
   }
 }
 
@@ -546,28 +514,26 @@ proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
   let n = Str.len(s);
   // `s[at .. stop]` is being written, since before `until - total` if `until` is not 0.
   loop (at: i64 = 0, stop: i64 = if n < 65536 { n } else { 65536 }, until: i64 = 0) -> io.Done {
-    if n <= at { break(io.Done.ok) } else {
-      if at < stop with some {
-        if 0 <= at with lo {
-          if stop <= Str.len(s) with fits {
-            match io.write_text_once(h, s, at, stop - at, lo, auto, auto) {
-              error(code) => if code == io.interrupted() { continue(at, stop, until) } else { break(io.Done.error(code)) },
-              ok(count, clo, chi) => if at + count == stop { continue(stop, stop, 0) } else {
-                let now = time.monotonic();
-                if until == 0 { continue(at + count, stop, now + total) } else {
-                  if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
-                }
-              },
-            }
-          } else { break(io.Done.error(io.invalid())) }
+    if n <= at { break(io.Done.ok) } else if at < stop {
+      if 0 <= at {
+        if stop <= Str.len(s) {
+          match io.write_text_once(h, s, at, stop - at) {
+            error(code) => if code == io.interrupted() { continue(at, stop, until) } else { break(io.Done.error(code)) },
+            ok(count) => if at + count == stop { continue(stop, stop, 0) } else {
+              let now = time.monotonic();
+              if until == 0 { continue(at + count, stop, now + total) } else if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
+            },
+          }
         } else { break(io.Done.error(io.invalid())) }
-      } else { continue(at, if n - at < 65536 { n } else { at + 65536 }, 0) }
-    }
+      } else { break(io.Done.error(io.invalid())) }
+    } else { continue(at, if n - at < 65536 { n } else { at + 65536 }, 0) }
   }
 }
 
 proc http.write_in(ref i: http.In, ref s: Str) -> io.Done {
-  match i { mk(r, until, total) => match r { mk(h, b, at, end, ended, lo, mid, hi) => http.write(h, s, total) } }
+  let mk(r, until, total) = i;
+  let mk(h, b, at, end, ended) = r;
+  http.write(h, s, total)
 }
 
 // Writes `head`, which it frees, and `body`: in one operation when the body is small.
@@ -595,24 +561,16 @@ proc http.put(s: Str, t: Str) -> Str {
 // control characters, so that a value from outside cannot add fields or a message; and the
 // ones that say where the message ends are left to this library.
 proc http.sendable(ref hs: http.Headers) -> Bool {
-  match hs {
-    nil => true,
-    cons(name, value, rest) => {
-      let good = if http.is_token(name, 0, Str.len(name)) { http.is_value(value, 0, Str.len(value)) } else { false };
-      let ours = if http.is(name, "content-length") { true } else { http.is(name, "transfer-encoding") };
-      if good { if ours { false } else { http.sendable(rest) } } else { false }
-    }
-  }
+  let cons(name, value, rest) = hs else { nil => true };
+  let good = if http.is_token(name, 0, Str.len(name)) { http.is_value(value, 0, Str.len(value)) } else { false };
+  let ours = if http.is(name, "content-length") { true } else { http.is(name, "transfer-encoding") };
+  if good { if ours { false } else { http.sendable(rest) } } else { false }
 }
 
 proc http.put_fields(s: Str, ref hs: http.Headers) -> Str {
-  match hs {
-    nil => s,
-    cons(name, value, rest) => {
-      let s = http.put(Str.concat(s, name), ": ");
-      http.put_fields(http.put(Str.concat(s, value), "\r\n"), rest)
-    }
-  }
+  let cons(name, value, rest) = hs else { nil => s };
+  let s = http.put(Str.concat(s, name), ": ");
+  http.put_fields(http.put(Str.concat(s, value), "\r\n"), rest)
 }
 
 // ----- Server -----
@@ -626,16 +584,13 @@ type http.Waiting : Own { mk(i: http.In, l: http.Limits, closes: Bool, minor: i6
 
 // Takes a connection from `net.accept`.
 proc http.open(h: io.Handle, l: http.Limits) -> http.Conn {
-  match l {
-    mk(line, headers, count, body, wait, total) => {
-      net.set_no_delay(h);
-      net.set_timeouts(h, wait, wait);
-      http.Conn.mk(http.In.mk(io.reader(h), 0, total), l, false)
-    }
-  }
+  let mk(line, headers, count, body, wait, total) = l;
+  net.set_no_delay(h);
+  net.set_timeouts(h, wait, wait);
+  http.Conn.mk(http.In.mk(io.reader(h), 0, total), l, false)
 }
 
-proc http.close(c: http.Conn) -> Unit { match c { mk(i, l, closes) => http.close_in(i) } }
+proc http.close(c: http.Conn) -> Unit { let mk(i, l, closes) = c; http.close_in(i) }
 
 type http.Next : Own {
   request(w: http.Waiting, q: http.Request),
@@ -657,55 +612,48 @@ proc http.version(ref s: Str, at: i64) -> i64 {
   Str.drop(name);
   let major = text.byte_at(s, at + 5);
   let minor = text.byte_at(s, at + 7);
-  let good = if known { if text.is_digit(major) { if text.byte_at(s, at + 6) == 46 { text.is_digit(minor) } else { false } } else { false } } else { false };
+  let good = known && text.is_digit(major) && text.byte_at(s, at + 6) == '.' && text.is_digit(minor);
   if good { if major == 49 { if minor == 48 { 0 } else { 1 } } else { 505 } } else { 400 }
 }
 
 // Tells a client that waits before it sends a body to go on, unless some of it is here.
 proc http.go_on(ref i: http.In) -> Unit {
-  match i {
-    mk(r, until, total) => if io.buffered(r) == 0 {
-      let s = "HTTP/1.1 100 Continue\r\n\r\n";
-      http.write_in(i, s);
-      Str.drop(s)
-    } else { Unit.unit }
+  let mk(r, until, total) = i;
+  if io.buffered(r) == 0 {
+    let s = "HTTP/1.1 100 Continue\r\n\r\n";
+    http.write_in(i, s);
+    Str.drop(s)
   }
 }
 
 // The rest of a request after its first line.
 proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor: i64) -> http.Got {
-  match l {
-    mk(line, headers, count, body, wait, total) => match http.fields(i, headers, count) {
-      bad(i, problem) => { Str.drop(method); Str.drop(target); http.Got.bad(i, problem) },
-      ok(i, hs, room) => {
-        let f = http.facts(hs, http.no_facts());
-        match f {
-          mk(hosts, length, coding, closes, keeps, expects) => {
-            let frame = http.frame(f, minor, http.Frame.length(0));
-            let frame = match frame {
-              bad(problem) => frame,
-              length(n) => if hosts == 1 { frame } else { if hosts == 0 { if minor == 0 { frame } else { http.Frame.bad(400) } } else { http.Frame.bad(400) } },
-              chunked => if hosts == 1 { frame } else { http.Frame.bad(400) },
-              rest => frame,
-            };
-            let waits = match frame {
-              length(n) => if n == 0 { false } else { n <= body },
-              chunked => true,
-              rest => false,
-              bad(problem) => false,
-            };
-            let frame = if expects == 2 { match frame { bad(problem) => frame, length(n) => http.Frame.bad(417), chunked => http.Frame.bad(417), rest => frame } } else { frame };
-            if expects == 1 {
-              if waits { if minor == 1 { http.go_on(i) } else { Unit.unit } } else { Unit.unit }
-            } else { Unit.unit };
-            match http.body(i, frame, l) {
-              bad(i, problem) => { Str.drop(method); Str.drop(target); http.drop_headers(hs); http.Got.bad(i, problem) },
-              ok(i, s) => http.Got.ok(i, http.Request.mk(method, target, minor, http.reverse_headers(hs), s), if closes { true } else { if minor == 0 { if keeps { false } else { true } } else { false } }),
-            }
-          }
-        }
-      }
-    },
+  let mk(line, headers, count, body, wait, total) = l;
+  let ok(i, hs, room) = http.fields(i, headers, count) else {
+    bad(i, problem) => { Str.drop(method); Str.drop(target); http.Got.bad(i, problem) }
+  };
+  let f = http.facts(hs, http.no_facts());
+  let mk(hosts, length, coding, closes, keeps, expects) = f;
+  let frame = http.frame(f, minor, http.Frame.length(0));
+  let frame = match frame {
+    bad(problem) => frame,
+    length(n) => if hosts == 1 { frame } else if hosts == 0 { if minor == 0 { frame } else { http.Frame.bad(400) } } else { http.Frame.bad(400) },
+    chunked => if hosts == 1 { frame } else { http.Frame.bad(400) },
+    rest => frame,
+  };
+  let waits = match frame {
+    length(n) => if n == 0 { false } else { n <= body },
+    chunked => true,
+    rest => false,
+    bad(problem) => false,
+  };
+  let frame = if expects == 2 { match frame { bad(problem) => frame, length(n) => http.Frame.bad(417), chunked => http.Frame.bad(417), rest => frame } } else { frame };
+  if expects == 1 {
+    if waits { if minor == 1 { http.go_on(i) } }
+  }
+  match http.body(i, frame, l) {
+    bad(i, problem) => { Str.drop(method); Str.drop(target); http.drop_headers(hs); http.Got.bad(i, problem) },
+    ok(i, s) => http.Got.ok(i, http.Request.mk(method, target, minor, http.reverse_headers(hs), s), if closes { true } else if minor == 0 { if keeps { false } else { true } } else { false }),
   }
 }
 
@@ -713,7 +661,7 @@ proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor:
 proc http.is_absolute(ref target: Str) -> Bool {
   let plain = "http://";
   let safe = "https://";
-  let r = if text.starts_with(target, plain) { true } else { text.starts_with(target, safe) };
+  let r = text.starts_with(target, plain) || text.starts_with(target, safe);
   Str.drop(plain);
   Str.drop(safe);
   r
@@ -721,39 +669,34 @@ proc http.is_absolute(ref target: Str) -> Bool {
 
 // Reads a request, of which at least one byte is there.
 proc http.read_request(i: http.In, l: http.Limits, again: Bool) -> http.Got {
-  match l {
-    mk(most, headers, count, body, wait, total) => match http.line(i, most, 414) {
-      bad(i, problem) => http.Got.bad(i, problem),
-      ok(i, s) => {
-        let n = Str.len(s);
-        if n == 0 {
-          Str.drop(s);
-          // Some clients send an empty line after a body: one is passed over.
-          if again { http.read_request(i, l, false) } else { http.Got.bad(i, 400) }
-        } else {
-          let first = option.or(i64, text.find_byte(s, 32, 0), 0);
-          let second = option.or(i64, text.find_byte(s, 32, first + 1), 0);
-          let version = if second + 9 == n { http.version(s, second + 1) } else { 400 };
-          let start = text.byte_at(s, first + 1);
-          let good = if http.is_token(s, 0, first) { http.is_visible(s, first + 1, second) } else { false };
-          let method = text.slice(s, 0, first);
-          let target = text.slice(s, first + 1, second);
-          let star = if start == 42 { if second == first + 2 { http.is(method, "OPTIONS") } else { false } } else { false };
-          let formed = if start == 47 { true } else { if star { true } else { http.is_absolute(target) } };
-          Str.drop(s);
-          let problem = if good {
-            // A tunnel is not this library's work.
-            if text.byte_at(method, 0) == 67 { if http.is(method, "CONNECT") { 501 } else { 0 } } else { 0 }
-          } else { 400 };
-          let problem = if problem == 0 { if version < 2 { if formed { 0 } else { 400 } } else { version } } else { problem };
-          if problem == 0 { http.read_rest(i, l, method, target, version) } else {
-            Str.drop(method);
-            Str.drop(target);
-            http.Got.bad(i, problem)
-          }
-        }
-      }
-    },
+  let mk(most, headers, count, body, wait, total) = l;
+  let ok(i, s) = http.line(i, most, 414) else { bad(i, problem) => http.Got.bad(i, problem) };
+  let n = Str.len(s);
+  if n == 0 {
+    Str.drop(s);
+    // Some clients send an empty line after a body: one is passed over.
+    if again { http.read_request(i, l, false) } else { http.Got.bad(i, 400) }
+  } else {
+    let first = option.or(i64, text.find_byte(s, ' ', 0), 0);
+    let second = option.or(i64, text.find_byte(s, ' ', first + 1), 0);
+    let version = if second + 9 == n { http.version(s, second + 1) } else { 400 };
+    let start = text.byte_at(s, first + 1);
+    let good = if http.is_token(s, 0, first) { http.is_visible(s, first + 1, second) } else { false };
+    let method = text.slice(s, 0, first);
+    let target = text.slice(s, first + 1, second);
+    let star = if start == '*' { if second == first + 2 { http.is(method, "OPTIONS") } else { false } } else { false };
+    let formed = if start == '/' { true } else if star { true } else { http.is_absolute(target) };
+    Str.drop(s);
+    let problem = if good {
+      // A tunnel is not this library's work.
+      if text.byte_at(method, 0) == 'C' { if http.is(method, "CONNECT") { 501 } else { 0 } } else { 0 }
+    } else { 400 };
+    let problem = if problem == 0 { if version < 2 { if formed { 0 } else { 400 } } else { version } } else { problem };
+    if problem == 0 { http.read_rest(i, l, method, target, version) } else {
+      Str.drop(method);
+      Str.drop(target);
+      http.Got.bad(i, problem)
+    }
   }
 }
 
@@ -761,7 +704,7 @@ proc http.read_request(i: http.In, l: http.Limits, again: Bool) -> http.Got {
 // with the connection, -3: there is none and none is meant.
 proc http.head(status: i64, ref hs: http.Headers, length: i64, closes: Bool, minor: i64) -> Str {
   let s = std.push_i64("HTTP/1.1 ", status);
-  let s = http.put(Str.push(s, 32, refl(Bool, true), refl(Bool, true)), http.reason(status));
+  let s = http.put(Str.push(s, ' '), http.reason(status));
   let s = http.put(s, "\r\n");
   let date = "date";
   let dated = 0 < http.count(hs, date);
@@ -771,34 +714,28 @@ proc http.head(status: i64, ref hs: http.Headers, length: i64, closes: Bool, min
   let s = if length < 0 { if length == 0 - 1 { http.put(s, "transfer-encoding: chunked\r\n") } else { s } } else {
     http.put(std.push_i64(http.put(s, "content-length: "), length), "\r\n")
   };
-  let s = if closes { http.put(s, "connection: close\r\n") } else { if minor == 0 { http.put(s, "connection: keep-alive\r\n") } else { s } };
+  let s = if closes { http.put(s, "connection: close\r\n") } else if minor == 0 { http.put(s, "connection: keep-alive\r\n") } else { s };
   http.put(s, "\r\n")
 }
 
 proc http.linger(i: http.In) -> Unit {
-  match i {
-    mk(r, until, total) => match r {
-      mk(h, b, at, end, ended, lo, mid, hi) => {
-        net.finish_writing(h);
-        net.set_timeouts(h, 200000000, 0);
-        let until = time.monotonic() + 1000000000;
-        loop (h: io.Handle = h, b: Bytes(65536) = b) -> Unit {
-          match io.read(65536, h, b, 0, 65536, refl(Bool, true), refl(Bool, true), refl(Bool, true)) {
-            ok(b, count, clo, chi) => {
-              if (if count == 0 { true } else { until < time.monotonic() }) { io.close(h); break(Bytes.drop(65536, b)) } else { continue(h, b) }
-            },
-            error(b, code) => { io.close(h); break(Bytes.drop(65536, b)) },
-          }
-        }
-      }
-    }
+  let mk(r, until, total) = i;
+  let mk(h, b, at, end, ended) = r;
+  net.finish_writing(h);
+  net.set_timeouts(h, 200000000, 0);
+  let until = time.monotonic() + 1000000000;
+  loop (h: io.Handle = h, b: Bytes(65536) = b) -> Unit {
+    let ok(b, count) = io.read(65536, h, b, 0, 65536) else {
+      error(b, code) => { io.close(h); break(Bytes.drop(65536, b)) }
+    };
+    if (if count == 0 { true } else { until < time.monotonic() }) { io.close(h); break(Bytes.drop(65536, b)) } else { continue(h, b) }
   }
 }
 
 // Answers a wrong request and closes. The rest of what the client sends is read for up to a
 // second: closing before would make the system throw away the answer.
 proc http.refuse(i: http.In, status: i64) -> Unit {
-  let body = Str.push(http.put(Str.push(Str.from_i64(status), 32, refl(Bool, true), refl(Bool, true)), http.reason(status)), 10, refl(Bool, true), refl(Bool, true));
+  let body = Str.push(http.put(Str.push(Str.from_i64(status), ' '), http.reason(status)), '\n');
   let hs = http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8");
   let head = http.head(status, hs, Str.len(body), true, 1);
   http.drop_headers(hs);
@@ -809,28 +746,24 @@ proc http.refuse(i: http.In, status: i64) -> Unit {
 
 // Waits for the next request. A wrong one is answered here, and ends the connection.
 proc http.next(c: http.Conn) -> http.Next {
-  match c {
-    mk(i, l, closes) => {
-      if closes { http.close_in(i); http.Next.closed(0) } else {
-        match i {
-          mk(r, until, total) => match io.fill(r) {
-            end(r) => { io.close_reader(r); http.Next.closed(0) },
-            // Silence between two requests is no error.
-            error(r, code) => { io.close_reader(r); http.Next.closed(if code == io.timed_out() { 0 } else { 0 - code }) },
-            some(r) => match http.read_request(http.In.mk(r, 0, total), l, true) {
-              ok(i, q, closes) => {
-                let bare = http.is_head(q);
-                let minor = http.minor(q);
-                http.Next.request(http.Waiting.mk(i, l, closes, minor, bare), q)
-              },
-              bad(i, problem) => {
-                if 0 < problem { http.refuse(i, problem) } else { http.close_in(i) };
-                http.Next.closed(problem)
-              },
-            },
-          }
-        }
-      }
+  let mk(i, l, closes) = c;
+  if closes { http.close_in(i); http.Next.closed(0) } else {
+    let mk(r, until, total) = i;
+    match io.fill(r) {
+      end(r) => { io.close_reader(r); http.Next.closed(0) },
+      // Silence between two requests is no error.
+      error(r, code) => { io.close_reader(r); http.Next.closed(if code == io.timed_out() { 0 } else { -code }) },
+      some(r) => match http.read_request(http.In.mk(r, 0, total), l, true) {
+        ok(i, q, closes) => {
+          let bare = http.is_head(q);
+          let minor = http.minor(q);
+          http.Next.request(http.Waiting.mk(i, l, closes, minor, bare), q)
+        },
+        bad(i, problem) => {
+          if 0 < problem { http.refuse(i, problem) } else { http.close_in(i) }
+          http.Next.closed(problem)
+        },
+      },
     }
   }
 }
@@ -872,30 +805,24 @@ proc http.ready(hs: http.Headers) -> http.Ready {
 //
 // When sending fails, the next `http.next` says that the connection is closed.
 proc http.respond(w: http.Waiting, r: http.Response) -> http.Conn {
-  match r {
-    mk(status, headers, body) => {
-      if http.is_final(status) {
-        match http.ready(headers) {
-          bad => { Str.drop(body); http.respond(w, http.mistake()) },
-          ok(hs, asked) => match w {
-            mk(i, l, closes, minor, bare) => {
-              let closes = if asked { true } else { closes };
-              let none = if status == 204 { true } else { status == 304 };
-              let head = http.head(status, hs, if none { 0 - 3 } else { Str.len(body) }, closes, minor);
-              http.drop_headers(hs);
-              let sent = if (if none { true } else { bare }) { let r = http.write_in(i, head); Str.drop(head); r } else { http.write_both(i, head, body) };
-              Str.drop(body);
-              match sent { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
-            }
-          },
-        }
-      } else { http.drop_headers(headers); Str.drop(body); http.respond(w, http.mistake()) }
-    }
-  }
+  let mk(status, headers, body) = r;
+  if http.is_final(status) {
+    let ok(hs, asked) = http.ready(headers) else {
+      bad => { Str.drop(body); http.respond(w, http.mistake()) }
+    };
+    let mk(i, l, closes, minor, bare) = w;
+    let closes = asked || closes;
+    let none = status == 204 || status == 304;
+    let head = http.head(status, hs, if none { 0 - 3 } else { Str.len(body) }, closes, minor);
+    http.drop_headers(hs);
+    let sent = if none || bare { let r = http.write_in(i, head); Str.drop(head); r } else { http.write_both(i, head, body) };
+    Str.drop(body);
+    match sent { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
+  } else { http.drop_headers(headers); Str.drop(body); http.respond(w, http.mistake()) }
 }
 
 // Closes the connection without an answer.
-proc http.abandon(w: http.Waiting) -> Unit { match w { mk(i, l, closes, minor, bare) => http.close_in(i) } }
+proc http.abandon(w: http.Waiting) -> Unit { let mk(i, l, closes, minor, bare) = w; http.close_in(i) }
 
 // An answer whose body is sent piece by piece: long, or not known in advance. `form`: 0:
 // chunked, 1: as it is, 2: not at all.
@@ -905,54 +832,45 @@ type http.Stream : Own { mk(i: http.In, l: http.Limits, closes: Bool, form: i64)
 // fields: the answer is then the status 500, and the pieces go nowhere.
 proc http.start(w: http.Waiting, status: i64, headers: http.Headers) -> http.Stream {
   let ready = if http.is_final(status) { http.ready(headers) } else { http.drop_headers(headers); http.Ready.bad };
-  match ready {
-    bad => match http.respond(w, http.mistake()) { mk(i, l, closes) => http.Stream.mk(i, l, closes, 2) },
-    ok(hs, asked) => match w {
-      mk(i, l, closes, minor, bare) => {
-        // HTTP/1.0 knows no chunks: the end of the connection is the end of the body.
-        let closes = if asked { true } else { if minor == 0 { true } else { closes } };
-        let none = if status == 204 { true } else { status == 304 };
-        let head = http.head(status, hs, if none { 0 - 3 } else { if minor == 0 { 0 - 2 } else { 0 - 1 } }, closes, minor);
-        http.drop_headers(hs);
-        let sent = http.write_in(i, head);
-        Str.drop(head);
-        let form = if (if none { true } else { bare }) { 2 } else { if minor == 0 { 1 } else { 0 } };
-        match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
-      }
-    },
-  }
+  let ok(hs, asked) = ready else {
+    bad => match http.respond(w, http.mistake()) { mk(i, l, closes) => http.Stream.mk(i, l, closes, 2) }
+  };
+  let mk(i, l, closes, minor, bare) = w;
+      // HTTP/1.0 knows no chunks: the end of the connection is the end of the body.
+  let closes = asked || minor == 0 || closes;
+  let none = status == 204 || status == 304;
+  let head = http.head(status, hs, if none { 0 - 3 } else if minor == 0 { 0 - 2 } else { 0 - 1 }, closes, minor);
+  http.drop_headers(hs);
+  let sent = http.write_in(i, head);
+  Str.drop(head);
+  let form = if none || bare { 2 } else if minor == 0 { 1 } else { 0 };
+  match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
 }
 
 // Sends the next piece. After an error the rest goes nowhere, and `http.finish` gives a
 // connection that is closed.
 proc http.send(t: http.Stream, ref piece: Str) -> http.Stream {
-  match t {
-    mk(i, l, closes, form) => {
+  let mk(i, l, closes, form) = t;
       // An empty chunk would be the end.
-      if (if form == 2 { true } else { Str.len(piece) == 0 }) { http.Stream.mk(i, l, closes, form) } else {
-        let sent = if form == 1 { http.write_in(i, piece) } else {
-          let s = http.put(text.push_hex("", Str.len(piece)), "\r\n");
-          http.write_both(i, s, piece)
-        };
-        let sent = match sent { ok => if form == 1 { sent } else { let s = "\r\n"; let r = http.write_in(i, s); Str.drop(s); r }, error(code) => sent };
-        match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
-      }
-    }
+  if form == 2 || Str.len(piece) == 0 { http.Stream.mk(i, l, closes, form) } else {
+    let sent = if form == 1 { http.write_in(i, piece) } else {
+      let s = http.put(text.push_hex("", Str.len(piece)), "\r\n");
+      http.write_both(i, s, piece)
+    };
+    let sent = match sent { ok => if form == 1 { sent } else { let s = "\r\n"; let r = http.write_in(i, s); Str.drop(s); r }, error(code) => sent };
+    match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
   }
 }
 
 // Ends the answer.
 proc http.finish(t: http.Stream) -> http.Conn {
-  match t {
-    mk(i, l, closes, form) => {
-      if form == 0 {
-        let s = "0\r\n\r\n";
-        let r = http.write_in(i, s);
-        Str.drop(s);
-        match r { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
-      } else { http.Conn.mk(i, l, closes) }
-    }
-  }
+  let mk(i, l, closes, form) = t;
+  if form == 0 {
+    let s = "0\r\n\r\n";
+    let r = http.write_in(i, s);
+    Str.drop(s);
+    match r { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
+  } else { http.Conn.mk(i, l, closes) }
 }
 
 // ----- Targets -----
@@ -960,12 +878,12 @@ proc http.finish(t: http.Stream) -> http.Conn {
 // The path of a target: up to the `?`, and without the host if there is one. It is not
 // decoded: `/a%2Fb` and `/a/b` are different.
 proc http.path(ref target: Str) -> Str {
-  let end = option.or(i64, text.find_byte(target, 63, 0), Str.len(target));
+  let end = option.or(i64, text.find_byte(target, '?', 0), Str.len(target));
   if http.is_absolute(target) {
     let slashes = "//";
     let host = option.or(i64, text.find(target, slashes, 0), 0) + 2;
     Str.drop(slashes);
-    let from = option.or(i64, text.find_byte(target, 47, host), end);
+    let from = option.or(i64, text.find_byte(target, '/', host), end);
     if from < end { text.slice(target, from, end) } else { "/" }
   } else { text.slice(target, 0, end) }
 }
@@ -977,16 +895,14 @@ type http.Maybe : Own { none, some(s: Str) }
 proc http.decoded(ref s: Str, plus: Bool) -> http.Maybe {
   loop (at: i64 = 0, r: Str = "") -> http.Maybe {
     let b = text.byte_at(s, at);
-    if b < 0 { break(http.Maybe.some(r)) } else {
-      if b == 37 {
-        let high = text.hex_value(text.byte_at(s, at + 1));
-        let low = text.hex_value(text.byte_at(s, at + 2));
-        if (if high < 0 { true } else { low < 0 }) { Str.drop(r); break(http.Maybe.none) } else {
-          continue(at + 3, text.push_byte(r, (high * 16) + low))
-        }
-      } else {
-        continue(at + 1, text.push_byte(r, if plus { if b == 43 { 32 } else { b } } else { b }))
+    if b < 0 { break(http.Maybe.some(r)) } else if b == '%' {
+      let high = text.hex_value(text.byte_at(s, at + 1));
+      let low = text.hex_value(text.byte_at(s, at + 2));
+      if high < 0 || low < 0 { Str.drop(r); break(http.Maybe.none) } else {
+        continue(at + 3, text.push_byte(r, high * 16 + low))
       }
+    } else {
+      continue(at + 1, text.push_byte(r, if plus { if b == '+' { 32 } else { b } } else { b }))
     }
   }
 }
@@ -994,10 +910,10 @@ proc http.decoded(ref s: Str, plus: Bool) -> http.Maybe {
 // The decoded value of the first parameter `name` in the query of a target, `?a=1&b=2`.
 // `none`: there is no such parameter, or it is not well-formed.
 proc http.query(ref target: Str, ref name: Str) -> http.Maybe {
-  loop (at: i64 = option.or(i64, text.find_byte(target, 63, 0), Str.len(target)) + 1) -> http.Maybe {
+  loop (at: i64 = option.or(i64, text.find_byte(target, '?', 0), Str.len(target)) + 1) -> http.Maybe {
     if Str.len(target) < at { break(http.Maybe.none) } else {
-      let end = option.or(i64, text.find_byte(target, 38, at), Str.len(target));
-      let equals = option.or(i64, text.find_byte(target, 61, at), end);
+      let end = option.or(i64, text.find_byte(target, '&', at), Str.len(target));
+      let equals = option.or(i64, text.find_byte(target, '=', at), end);
       let equals = if equals < end { equals } else { end };
       let raw = text.slice(target, at, equals);
       let key = http.decoded(raw, true);
@@ -1026,25 +942,24 @@ type http.Connected : Own {
 
 // The name of a server with its port, unless that is 80, for the field `host`.
 proc http.authority(ref host: Str, port: i64) -> Str {
-  let bare = option.is_some(i64, text.find_byte(host, 58, 0));
+  let bare = option.is_some(i64, text.find_byte(host, ':', 0));
   let s = if bare { http.put(Str.concat("[", host), "]") } else { Str.clone(host) };
-  if port == 80 { s } else { std.push_i64(Str.push(s, 58, refl(Bool, true), refl(Bool, true)), port) }
+  if port == 80 { s } else { std.push_i64(Str.push(s, ':'), port) }
 }
 
 // Connects to a server, by name or address.
 proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
-  match l {
-    mk(line, headers, count, body, wait, total) => match net.dial(host, port, wait) {
-      error(code) => http.Connected.error(code),
-      ok(h) => match http.open(h, l) { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port), false)) },
-    },
+  let mk(line, headers, count, body, wait, total) = l;
+  match net.dial(host, port, wait) {
+    error(code) => http.Connected.error(code),
+    ok(h) => match http.open(h, l) { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port), false)) },
   }
 }
 
-proc http.close_client(c: http.Client) -> Unit { match c { mk(i, l, host, closes) => { Str.drop(host); http.close_in(i) } } }
+proc http.close_client(c: http.Client) -> Unit { let mk(i, l, host, closes) = c; Str.drop(host); http.close_in(i) }
 
 // Whether everything that came was read.
-proc http.is_clean(ref i: http.In) -> Bool { match i { mk(r, until, total) => io.buffered(r) == 0 } }
+proc http.is_clean(ref i: http.In) -> Bool { let mk(r, until, total) = i; io.buffered(r) == 0 }
 
 type http.Asked : Own {
   ok(c: http.Client, r: http.Response),
@@ -1055,11 +970,7 @@ type http.Asked : Own {
 }
 
 fn http.code(problem: i64) -> i64 {
-  if problem < 0 { 0 - problem } else {
-    if problem == 408 { io.timed_out() } else {
-      if problem == 413 { io.too_long() } else { if problem == 431 { io.too_long() } else { io.malformed() } }
-    }
-  }
+  if problem < 0 { -problem } else if problem == 408 { io.timed_out() } else if problem == 413 { io.too_long() } else if problem == 431 { io.too_long() } else { io.malformed() }
 }
 
 type http.Answer : Own {
@@ -1075,46 +986,37 @@ proc http.status(ref s: Str) -> i64 {
   let full = Str.len(digits) == 3;
   Str.drop(digits);
   let after = text.byte_at(s, 12);
-  let formed = if text.byte_at(s, 8) == 32 { if after < 0 { true } else { after == 32 } } else { false };
+  let formed = text.byte_at(s, 8) == ' ' && (after < 0 || after == 32);
   if version < 2 { if full { if formed { if http.is_value(s, 0, Str.len(s)) { status } else { 0 - 1 } } else { 0 - 1 } } else { 0 - 1 } } else { 0 - 1 }
 }
 
 // Reads the answer to a request; `bare`: to `HEAD`. Answers from 100 to 199 say that there is
 // one to come: at most `left` are passed over.
 proc http.read_answer(i: http.In, l: http.Limits, bare: Bool, left: i64) -> http.Answer {
-  match l {
-    mk(most, headers, count, body, wait, total) => match http.line(i, most, 431) {
+  let mk(most, headers, count, body, wait, total) = l;
+  let ok(i, s) = http.line(i, most, 431) else { bad(i, problem) => http.Answer.bad(i, problem) };
+  let status = http.status(s);
+  let minor = http.version(s, 0);
+  Str.drop(s);
+  // 101 changes the protocol, which nobody asked for.
+  if status < 100 || status == 101 { http.Answer.bad(i, 400) } else {
+    let ok(i, hs, room) = http.fields(i, headers, count) else {
       bad(i, problem) => http.Answer.bad(i, problem),
-      ok(i, s) => {
-        let status = http.status(s);
-        let minor = http.version(s, 0);
-        Str.drop(s);
-        // 101 changes the protocol, which nobody asked for.
-        if (if status < 100 { true } else { status == 101 }) { http.Answer.bad(i, 400) } else {
-          match http.fields(i, headers, count) {
-            bad(i, problem) => http.Answer.bad(i, problem),
-            ok(i, hs, room) => {
-              if status < 200 {
-                http.drop_headers(hs);
-                if left == 0 { http.Answer.bad(i, 400) } else { http.read_answer(i, l, bare, left - 1) }
-              } else {
-                let f = http.facts(hs, http.no_facts());
-                let none = if bare { true } else { if status == 204 { true } else { status == 304 } };
-                let frame = if none { http.Frame.length(0) } else { http.frame(f, minor, http.Frame.rest) };
-                let ends = match frame { rest => true, length(n) => false, chunked => false, bad(problem) => true };
-                match http.body(i, frame, l) {
-                  bad(i, problem) => { http.drop_headers(hs); http.Answer.bad(i, problem) },
-                  ok(i, s) => {
-                    let closes = match f { mk(hosts, length, coding, closes, keeps, expects) => if closes { true } else { if minor == 0 { if keeps { false } else { true } } else { false } } };
-                    http.Answer.ok(i, http.Response.mk(status, http.reverse_headers(hs), s), if ends { true } else { closes })
-                  },
-                }
-              }
-            },
-          }
-        }
-      }
-    },
+    };
+    if status < 200 {
+      http.drop_headers(hs);
+      if left == 0 { http.Answer.bad(i, 400) } else { http.read_answer(i, l, bare, left - 1) }
+    } else {
+      let f = http.facts(hs, http.no_facts());
+      let none = bare || status == 204 || status == 304;
+      let frame = if none { http.Frame.length(0) } else { http.frame(f, minor, http.Frame.rest) };
+      let ends = match frame { rest => true, length(n) => false, chunked => false, bad(problem) => true };
+      let ok(i, s) = http.body(i, frame, l) else {
+        bad(i, problem) => { http.drop_headers(hs); http.Answer.bad(i, problem) }
+      };
+      let closes = match f { mk(hosts, length, coding, closes, keeps, expects) => if closes { true } else if minor == 0 { if keeps { false } else { true } } else { false } };
+      http.Answer.ok(i, http.Response.mk(status, http.reverse_headers(hs), s), ends || closes)
+    }
   }
 }
 
@@ -1122,45 +1024,40 @@ proc http.read_answer(i: http.In, l: http.Limits, bare: Bool, left: i64) -> http
 // the form in which they are sent. The fields `host`, if there is none, and `content-length`
 // are added.
 proc http.ask(c: http.Client, method: Str, target: Str, headers: http.Headers, body: Str) -> http.Asked {
-  match c {
-    mk(i, l, host, closes) => {
-      let start = text.byte_at(target, 0);
-      let good = if http.is_token(method, 0, Str.len(method)) {
-        if http.is_visible(target, 0, Str.len(target)) { if start == 47 { http.sendable(headers) } else { if start == 42 { http.sendable(headers) } else { false } } } else { false }
-      } else { false };
-      let code = if good { if closes { io.broken_pipe() } else { 0 } } else { io.invalid() };
-      if code == 0 {
-        let bare = http.is_exactly(method, "HEAD");
-        let name = "host";
-        let hosted = 0 < http.count(headers, name);
-        Str.drop(name);
-        let s = http.put(Str.push(method, 32, refl(Bool, true), refl(Bool, true)), target);
-        let s = http.put(s, " HTTP/1.1\r\n");
-        let s = if hosted { s } else { http.put(Str.concat(http.put(s, "host: "), host), "\r\n") };
-        let s = http.put_fields(s, headers);
-        http.drop_headers(headers);
-        // Methods that have a body say so when it is empty, too.
-        let first = text.byte_at(s, 0);
-        let s = if (if Str.len(body) == 0 { first == 80 } else { true }) { http.put(std.push_i64(http.put(s, "content-length: "), Str.len(body)), "\r\n") } else { s };
-        let sent = http.write_both(i, http.put(s, "\r\n"), body);
-        Str.drop(body);
-        // A server may answer before it has read everything, and close.
-        let failed = match sent { ok => 0, error(code) => code };
-        let i = match i { mk(r, until, total) => http.In.mk(r, 0, total) };
-        match http.read_answer(i, l, bare, 20) {
-          ok(i, r, ends) => {
-            // Bytes that nobody asked for belong to no answer.
-            let clean = http.is_clean(i);
-            let closes = if ends { true } else { if clean { 0 < failed } else { true } };
-            http.Asked.ok(http.Client.mk(i, l, host, closes), r)
-          },
-          bad(i, problem) => { http.close_in(i); Str.drop(host); http.Asked.error(if failed == 0 { http.code(problem) } else { failed }) },
-        }
-      } else {
-        http.close_in(i); Str.drop(host); Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body);
-        http.Asked.error(code)
-      }
-    }
+  let mk(i, l, host, closes) = c;
+  let start = text.byte_at(target, 0);
+  let good = if http.is_token(method, 0, Str.len(method)) {
+    if http.is_visible(target, 0, Str.len(target)) { if start == '/' { http.sendable(headers) } else if start == '*' { http.sendable(headers) } else { false } } else { false }
+  } else { false };
+  let code = if good { if closes { io.broken_pipe() } else { 0 } } else { io.invalid() };
+  if code == 0 {
+    let bare = http.is_exactly(method, "HEAD");
+    let name = "host";
+    let hosted = 0 < http.count(headers, name);
+    Str.drop(name);
+    let s = http.put(Str.push(method, ' '), target);
+    let s = http.put(s, " HTTP/1.1\r\n");
+    let s = if hosted { s } else { http.put(Str.concat(http.put(s, "host: "), host), "\r\n") };
+    let s = http.put_fields(s, headers);
+    http.drop_headers(headers);
+    // Methods that have a body say so when it is empty, too.
+    let first = text.byte_at(s, 0);
+    let s = if (if Str.len(body) == 0 { first == 'P' } else { true }) { http.put(std.push_i64(http.put(s, "content-length: "), Str.len(body)), "\r\n") } else { s };
+    let sent = http.write_both(i, http.put(s, "\r\n"), body);
+    Str.drop(body);
+    // A server may answer before it has read everything, and close.
+    let failed = match sent { ok => 0, error(code) => code };
+    let i = match i { mk(r, until, total) => http.In.mk(r, 0, total) };
+    let ok(i, r, ends) = http.read_answer(i, l, bare, 20) else {
+      bad(i, problem) => { http.close_in(i); Str.drop(host); http.Asked.error(if failed == 0 { http.code(problem) } else { failed }) }
+    };
+    // Bytes that nobody asked for belong to no answer.
+    let clean = http.is_clean(i);
+    let closes = if ends { true } else if clean { 0 < failed } else { true };
+    http.Asked.ok(http.Client.mk(i, l, host, closes), r)
+  } else {
+    http.close_in(i); Str.drop(host); Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body);
+    http.Asked.error(code)
   }
 }
 
@@ -1178,23 +1075,23 @@ proc http.parse_url(ref url: Str) -> http.Url {
   let is_safe = text.starts_with(url, safe);
   Str.drop(plain);
   Str.drop(safe);
-  let n = option.or(i64, text.find_byte(url, 35, 0), Str.len(url));
-  let bad = if is_plain { if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() } } else { if is_safe { io.no_protocol() } else { io.invalid() } };
+  let n = option.or(i64, text.find_byte(url, '#', 0), Str.len(url));
+  let bad = if is_plain { if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() } } else if is_safe { io.no_protocol() } else { io.invalid() };
   if bad == 0 {
-    let slash = option.or(i64, text.find_byte(url, 47, 7), n);
-    let question = option.or(i64, text.find_byte(url, 63, 7), n);
+    let slash = option.or(i64, text.find_byte(url, '/', 7), n);
+    let question = option.or(i64, text.find_byte(url, '?', 7), n);
     let end = if slash < question { slash } else { question };
     let end = if end < n { end } else { n };
     let whole = text.slice(url, 7, end);
-    let target = if end == n { "/" } else { if end == question { http.put("/", text.slice(url, end, n)) } else { text.slice(url, end, n) } };
+    let target = if end == n { "/" } else if end == question { http.put("/", text.slice(url, end, n)) } else { text.slice(url, end, n) };
     // The colon before the port is after the bracket, if there is one.
-    let bracket = if text.byte_at(whole, 0) == 91 { option.or(i64, text.find_byte(whole, 93, 0), 0 - 1) } else { 0 };
-    let colon = option.or(i64, text.find_byte(whole, 58, if bracket < 0 { 0 } else { bracket }), Str.len(whole));
+    let bracket = if text.byte_at(whole, 0) == '[' { option.or(i64, text.find_byte(whole, ']', 0), 0 - 1) } else { 0 };
+    let colon = option.or(i64, text.find_byte(whole, ':', if bracket < 0 { 0 } else { bracket }), Str.len(whole));
     let digits = text.slice(whole, colon + 1, Str.len(whole));
     let port = if colon == Str.len(whole) { 80 } else { http.digits(digits) };
     Str.drop(digits);
     let host = if bracket == 0 { text.slice(whole, 0, colon) } else { text.slice(whole, 1, bracket) };
-    let shape = if bracket == 0 { net.good_name(host) } else { if bracket < 0 { false } else { colon == bracket + 1 } };
+    let shape = if bracket == 0 { net.good_name(host) } else if bracket < 0 { false } else { colon == bracket + 1 };
     Str.drop(whole);
     if (if shape { if port < 0 { false } else { port < 65536 } } else { false }) { http.Url.ok(host, port, target) } else {
       Str.drop(host);
@@ -1212,19 +1109,17 @@ type http.Reply : Own {
 // One request on a connection of its own. Redirections are not followed. The codes are
 // those of `http.ask`, `net.dial` and `http.parse_url`.
 proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply {
-  match http.parse_url(url) {
-    error(code) => { Str.drop(method); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) },
-    ok(host, port, target) => {
-      let connected = http.connect(host, port, l);
-      Str.drop(host);
-      match connected {
-        error(code) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) },
-        ok(c) => match http.ask(c, method, target, http.add(headers, "connection", "close"), body) {
-          error(code) => http.Reply.error(code),
-          ok(c, r) => { http.close_client(c); http.Reply.ok(r) },
-        },
-      }
-    }
+  let ok(host, port, target) = http.parse_url(url) else {
+    error(code) => { Str.drop(method); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
+  };
+  let connected = http.connect(host, port, l);
+  Str.drop(host);
+  let ok(c) = connected else {
+    error(code) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
+  };
+  match http.ask(c, method, target, http.add(headers, "connection", "close"), body) {
+    error(code) => http.Reply.error(code),
+    ok(c, r) => { http.close_client(c); http.Reply.ok(r) },
   }
 }
 

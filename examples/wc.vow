@@ -15,7 +15,7 @@ type wc.Result {
 }
 
 fn wc.plus(a: wc.Counts, b: wc.Counts) -> wc.Counts {
-  match a { mk(l, w, c) => match b { mk(l2, w2, c2) => wc.Counts.mk(l + l2, w + w2, c + c2) } }
+  wc.Counts.mk(a.lines + b.lines, a.words + b.words, a.bytes + b.bytes)
 }
 
 type wc.State { mk(lines: i64, words: i64, inside: Bool) }
@@ -23,13 +23,13 @@ type wc.State { mk(lines: i64, words: i64, inside: Bool) }
 // Goes on counting in the first `count` bytes of a buffer. `inside`: the byte before was part
 // of a word.
 proc wc.piece(ref b: Bytes(65536), count: i64, lines: i64, words: i64, inside: Bool, ghost fits: Eq(Bool, count <= 65536, true)) -> wc.State {
-  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true)) -> wc.State {
-    if i < count with more {
-      let x = Bytes.get(65536, b, i, lo, auto);
+  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside, ghost lo: Eq(Bool, 0 <= i, true)) -> wc.State {
+    if i < count {
+      let x = Bytes.get(65536, b, i);
       if text.is_space(x) {
-        continue(i + 1, if x == 10 { lines + 1 } else { lines }, words, false, auto)
+        continue(i + 1, if x == '\n' { lines + 1 } else { lines }, words, false)
       } else {
-        continue(i + 1, lines, if inside { words } else { words + 1 }, true, auto)
+        continue(i + 1, lines, if inside { words } else { words + 1 }, true)
       }
     } else { break(wc.State.mk(lines, words, inside)) }
   }
@@ -37,47 +37,40 @@ proc wc.piece(ref b: Bytes(65536), count: i64, lines: i64, words: i64, inside: B
 
 // Counts what can be read from `h`, and closes it.
 proc wc.count(h: io.Handle) -> wc.Result {
-  let b = Bytes.new(65536, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
-  loop (h: io.Handle = h, b: Bytes(65536) = b, lines: i64 = 0, words: i64 = 0, inside: Bool = false, bytes: i64 = 0) -> wc.Result {
-    match io.read(65536, h, b, 0, 65536, refl(Bool, true), refl(Bool, true), refl(Bool, true)) {
-      ok(b, count, some, fits) => {
-        if count == 0 {
-          Bytes.drop(65536, b);
-          io.close(h);
-          break(wc.Result.ok(wc.Counts.mk(lines, words, bytes)))
-        } else {
-          match wc.piece(b, count, lines, words, inside, fits) { mk(lines, words, inside) => continue(h, b, lines, words, inside, bytes + count) }
-        }
-      },
-      error(b, code) => { Bytes.drop(65536, b); io.close(h); break(wc.Result.error(code)) },
+  loop (h: io.Handle = h, b: Bytes(65536) = Bytes.new(65536, 0), lines: i64 = 0, words: i64 = 0, inside: Bool = false, bytes: i64 = 0) -> wc.Result {
+    let ok(b, count) = io.read(65536, h, b, 0, 65536) else {
+      error(b, code) => { Bytes.drop(65536, b); io.close(h); break(wc.Result.error(code)) }
+    };
+    if count == 0 {
+      Bytes.drop(65536, b);
+      io.close(h);
+      break(wc.Result.ok(wc.Counts.mk(lines, words, bytes)))
+    } else {
+      let mk(lines, words, inside) = wc.piece(b, count, lines, words, inside);
+      continue(h, b, lines, words, inside, bytes + count)
     }
   }
 }
 
-proc wc.opened(o: io.Open) -> wc.Result { match o { ok(h) => wc.count(h), error(code) => wc.Result.error(code) } }
+proc wc.opened(o: io.Open) -> wc.Result {
+  let ok(h) = o else { error(code) => wc.Result.error(code) };
+  wc.count(h)
+}
 
 // Prints the counts and the name, and frees the name.
 proc wc.show(c: wc.Counts, name: Str) -> Unit {
-  match c {
-    mk(lines, words, bytes) => {
-      let s = Str.push(Str.from_i64(lines), 32, refl(Bool, true), refl(Bool, true));
-      let s = Str.push(std.push_i64(s, words), 32, refl(Bool, true), refl(Bool, true));
-      let s = std.push_i64(s, bytes);
-      let s = if Str.len(name) == 0 { s } else { Str.concat(Str.push(s, 32, refl(Bool, true), refl(Bool, true)), name) };
-      Str.drop(name);
-      std.print_line(s)
-    }
-  }
+  let s = Str.push(Str.from_i64(c.lines), ' ');
+  let s = Str.push(std.push_i64(s, c.words), ' ');
+  let s = std.push_i64(s, c.bytes);
+  let s = if Str.len(name) == 0 { s } else { Str.concat(Str.push(s, ' '), name) };
+  Str.drop(name);
+  std.print_line(s)
 }
 
 proc wc.complain(name: Str, code: i64) -> Unit {
-  let s = "wc: ";
-  let s = Str.concat(s, name);
-  Str.drop(name);
-  let colon = ": ";
   let why = io.message(code);
-  let s = Str.concat(Str.concat(s, colon), why);
-  Str.drop(colon);
+  let s = Str.concat(Str.concat(Str.concat("wc: ", name), ": "), why);
+  Str.drop(name);
   Str.drop(why);
   io.eprint_line(s)
 }
@@ -85,28 +78,21 @@ proc wc.complain(name: Str, code: i64) -> Unit {
 // Counts every file; the exit status is 1 when one could not be read.
 proc wc.files(names: text.List, several: Bool) -> i64 {
   loop (names: text.List = names, total: wc.Counts = wc.Counts.mk(0, 0, 0), status: i64 = 0) -> i64 {
-    match names {
-      nil => { if several { wc.show(total, "total") } else { Unit.unit }; break(status) },
-      cons(name, rest) => match wc.opened(fs.open(name)) {
-        ok(counts) => { wc.show(counts, name); continue(rest, wc.plus(total, counts), status) },
-        error(code) => { wc.complain(name, code); continue(rest, total, 1) },
-      },
+    let cons(name, rest) = names else { nil => { if several { wc.show(total, "total") } break(status) } };
+    match wc.opened(fs.open(name)) {
+      ok(counts) => { wc.show(counts, name); continue(rest, wc.plus(total, counts), status) },
+      error(code) => { wc.complain(name, code); continue(rest, total, 1) },
     }
   }
 }
 
 proc main() -> i64 {
-  match env.args() {
-    error(code) => { wc.complain("arguments", code); 1 },
-    ok(names) => {
-      let n = text.length(names);
-      if n == 0 {
-        text.drop_list(names);
-        match wc.opened(io.stdin()) {
-          ok(counts) => { wc.show(counts, ""); 0 },
-          error(code) => { wc.complain("standard input", code); 1 },
-        }
-      } else { wc.files(names, 1 < n) }
-    }
-  }
+  let ok(names) = env.args() else { error(code) => { wc.complain("arguments", code); 1 } };
+  let n = text.length(names);
+  if n == 0 {
+    text.drop_list(names);
+    let ok(counts) = wc.opened(io.stdin()) else { error(code) => { wc.complain("standard input", code); 1 } };
+    wc.show(counts, "");
+    0
+  } else { wc.files(names, 1 < n) }
 }

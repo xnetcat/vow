@@ -7,48 +7,43 @@ import "std/env.vow";
 type wc.State { mk(lines: i64, words: i64, inside: Bool) }
 
 proc wc.piece(ref b: Bytes(65536), count: i64, lines: i64, words: i64, inside: Bool, ghost fits: Eq(Bool, count <= 65536, true)) -> wc.State {
-  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true)) -> wc.State {
-    if i < count with more {
-      let x = Bytes.get(65536, b, i, lo, auto);
+  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside, ghost lo: Eq(Bool, 0 <= i, true)) -> wc.State {
+    if i < count {
+      let x = Bytes.get(65536, b, i);
       if text.is_space(x) {
-        continue(i + 1, if x == 10 { lines + 1 } else { lines }, words, false, auto)
+        continue(i + 1, if x == '\n' { lines + 1 } else { lines }, words, false)
       } else {
-        continue(i + 1, lines, if inside { words } else { words + 1 }, true, auto)
+        continue(i + 1, lines, if inside { words } else { words + 1 }, true)
       }
     } else { break(wc.State.mk(lines, words, inside)) }
   }
 }
 
 proc wc.count(h: io.Handle) -> i64 {
-  let b = Bytes.new(65536, 0, refl(Bool, true), refl(Bool, true), refl(Bool, true));
+  let b = Bytes.new(65536, 0);
   loop (h: io.Handle = h, b: Bytes(65536) = b, lines: i64 = 0, words: i64 = 0, inside: Bool = false, bytes: i64 = 0) -> i64 {
-    match io.read(65536, h, b, 0, 65536, refl(Bool, true), refl(Bool, true), refl(Bool, true)) {
-      ok(b, count, some, fits) => {
-        if count == 0 {
-          Bytes.drop(65536, b);
-          io.close(h);
-          io.print_i64(lines);
-          io.print_i64(words);
-          io.print_i64(bytes);
-          break(0)
-        } else {
-          match wc.piece(b, count, lines, words, inside, fits) { mk(lines, words, inside) => continue(h, b, lines, words, inside, bytes + count) }
-        }
-      },
-      error(b, code) => { Bytes.drop(65536, b); io.close(h); break(1) },
+    let ok(b, count) = io.read(65536, h, b, 0, 65536) else {
+      error(b, code) => { Bytes.drop(65536, b); io.close(h); break(1) }
+    };
+    if count == 0 {
+      Bytes.drop(65536, b);
+      io.close(h);
+      io.print_i64(lines);
+      io.print_i64(words);
+      io.print_i64(bytes);
+      break(0)
+    } else {
+      let mk(lines, words, inside) = wc.piece(b, count, lines, words, inside);
+      continue(h, b, lines, words, inside, bytes + count)
     }
   }
 }
 
 proc main() -> i64 {
-  match env.args() {
-    error(code) => 1,
-    ok(args) => {
-      let path = text.nth(args, 0, "");
-      text.drop_list(args);
-      let opened = fs.open(path);
-      Str.drop(path);
-      match opened { ok(h) => wc.count(h), error(code) => 1 }
-    }
-  }
+  let ok(args) = env.args() else { error(code) => 1 };
+  let path = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = fs.open(path);
+  Str.drop(path);
+  match opened { ok(h) => wc.count(h), error(code) => 1 }
 }

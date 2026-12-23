@@ -2,7 +2,7 @@
 // a table of values.
 //
 // - A literal of type `f64` has a decimal point, and the operators on `f64` have a dot
-//   after them. One arithmetic operator per chain, so sums of products have parentheses.
+//   after them: `*.` and `/.` before `+.` and `-.`, and these before `<.` and `==.`.
 // - An `f64` is a value like an `i64`: a loop variable, a field, an argument. No operation
 //   needs a proof: `0.0 /. 0.0` is NaN.
 // - `float.parse_part` borrows the text and needs its range in bounds. It gives an
@@ -19,26 +19,23 @@ type Stats { stats(n: i64, mean: f64, squares: f64) }
 // The statistics of the numbers seen so far and `x`, without keeping the numbers
 // (Welford's method).
 fn include(s: Stats, x: f64) -> Stats {
-  match s {
-    stats(n, mean, squares) => {
-      let d = x -. mean;
-      let next = mean +. (d /. f64.from_i64(n + 1));
-      Stats.stats(n + 1, next, squares +. (d *. (x -. next)))
-    },
-  }
+  let stats(n, mean, squares) = s;
+  let d = x -. mean;
+  let next = mean +. d /. f64.from_i64(n + 1);
+  Stats.stats(n + 1, next, squares +. d *. (x -. next))
 }
 
 // The statistics of the numbers between the spaces of `text`; words that are none are
 // left out.
 proc read(ref text: Str) -> Stats {
-  loop (i: i64 = 0, start: i64 = 0, ghost lo: Eq(Bool, 0 <= start, true) = refl(Bool, true),
-        ghost order: Eq(Bool, start <= i, true) = refl(Bool, true), s: Stats = Stats.stats(0, 0.0, 0.0)) -> Stats {
-    if i < Str.len(text) with inside {
-      if Str.byte(text, i, auto, inside) == 32 {
-        let s = match float.parse_part(text, start, i, auto, auto) { none => s, some(x) => include(s, x) };
-        continue(i + 1, i + 1, auto, auto, s)
+  loop (i: i64 = 0, start: i64 = 0, s: Stats = Stats.stats(0, 0.0, 0.0),
+        ghost lo: Eq(Bool, 0 <= start, true), ghost order: Eq(Bool, start <= i, true)) -> Stats {
+    if i < Str.len(text) {
+      if Str.byte(text, i) == ' ' {
+        let s = match float.parse_part(text, start, i) { none => s, some(x) => include(s, x) };
+        continue(i + 1, i + 1, s)
       } else {
-        continue(i + 1, start, auto, auto, s)
+        continue(i + 1, start, s)
       }
     } else {
       break(s)
@@ -50,10 +47,10 @@ proc read(ref text: Str) -> Stats {
 // the value stays the same.
 proc fixed_point() -> Stats {
   loop (n: i64 = 0, x: f64 = 1.0) -> Stats {
-    let next = x -. ((math.cos(x) -. x) /. (f64.neg(math.sin(x)) -. 1.0));
-    if next ==. x { break(Stats.stats(n, x, 0.0)) } else {
-      if n < 50 { continue(n + 1, next) } else { break(Stats.stats(n, float.nan(), 0.0)) }
-    }
+    let next = x -. (math.cos(x) -. x) /. (f64.neg(math.sin(x)) -. 1.0);
+    if next ==. x { break(Stats.stats(n, x, 0.0)) }
+    else if n < 50 { continue(n + 1, next) }
+    else { break(Stats.stats(n, float.nan(), 0.0)) }
   }
 }
 
@@ -61,7 +58,7 @@ proc fixed_point() -> Stats {
 proc cell(line: Str, x: f64) -> Str {
   let text = float.to_fixed(x, 4);
   let padded = loop (i: i64 = Str.len(text), line: Str = line) -> Str {
-    if i < 10 { continue(i + 1, Str.push(line, 32, refl(Bool, true), refl(Bool, true))) } else { break(line) }
+    if i < 10 { continue(i + 1, Str.push(line, ' ')) } else { break(line) }
   };
   let line = Str.concat(padded, text);
   Str.drop(text);
@@ -70,15 +67,11 @@ proc cell(line: Str, x: f64) -> Str {
 
 proc main() -> i64 {
   let text = "3.5 -1.25 2.0e2 n/a 7 0.1 ";
-  let count = match read(text) {
-    stats(n, mean, squares) => {
-      float.print(mean);
-      float.print(f64.sqrt(squares /. f64.from_i64(n)));
-      n
-    },
-  };
+  let stats(count, mean, squares) = read(text);
+  float.print(mean);
+  float.print(f64.sqrt(squares /. f64.from_i64(count)));
   Str.drop(text);
-  match fixed_point() { stats(steps, x, rest) => float.print(x) };
+  float.print(fixed_point().mean);
   loop (i: i64 = 0) -> Unit {
     if i <= 4 {
       let x = f64.from_i64(i) *. 0.5;
@@ -87,7 +80,7 @@ proc main() -> i64 {
     } else {
       break(Unit.unit)
     }
-  };
+  }
   // Every NaN is the same one, whatever made it, and equal to nothing.
   let nan = 0.0 *. float.inf();
   float.print(nan);

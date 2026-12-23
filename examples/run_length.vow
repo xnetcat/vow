@@ -1,7 +1,7 @@
 // A run-length codec for strings: `aaab` is `3a1b`, with runs of at most 9.
 
 // The length of a run: one digit, and not more than the `room` that is left.
-type Run(room : i64) {
+type Run(room: i64) {
   run(n: i64, ghost ok: Eq(Bool, 1 <= n && n <= 9 && n <= room, true)),
 }
 
