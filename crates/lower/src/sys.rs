@@ -67,6 +67,13 @@ enum How {
     Append,
     /// The string with only its first bytes, as many as the second argument says.
     Cut,
+    /// Appends the eight bytes of the number `args[1]` to the string `args[0]`, lowest first.
+    PushWord,
+    /// The number whose eight bytes, lowest first, are in the string `args[0]` from `args[1]` on.
+    Word,
+    /// How many bytes of `args[0]` from `args[1]` on are those of `args[2]` from `args[3]` on,
+    /// up to the first that differs, `args[4]` at most.
+    Common,
 }
 
 pub(crate) struct Builtin {
@@ -144,6 +151,9 @@ const BUILTINS: &[Builtin] = &[
     Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
     Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
     Builtin { name: "text.cut", params: 4, runtime: 2, how: Cut },
+    Builtin { name: "text.push_word", params: 2, runtime: 2, how: PushWord },
+    Builtin { name: "text.word", params: 4, runtime: 2, how: Word },
+    Builtin { name: "text.common", params: 10, runtime: 5, how: Common },
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
@@ -217,6 +227,20 @@ impl Lowerer<'_> {
                     return Ok(call(f, vec![v[0].clone(), data(&v[1], v[2].clone()), v[3].clone()]));
                 }
                 Cut => return Ok(cx.seq(store(v[0].clone(), v[1].clone()), v[0].clone())),
+                PushWord => {
+                    return Ok(cx.bind(load(v[0].clone()), |cx, len| {
+                        let need = add(len.clone(), int(8));
+                        cx.bind(l.fns.str_reserve(v[0].clone(), need.clone()), |cx, s| {
+                            let longer = cx.seq(store(s.clone(), need), s.clone());
+                            cx.seq(store(data(&s, len), v[1].clone()), longer)
+                        })
+                    }));
+                }
+                Word => return Ok(load(data(&v[0], v[1].clone()))),
+                Common => {
+                    let f = l.fns.common();
+                    return Ok(call(f, vec![data(&v[0], v[1].clone()), data(&v[2], v[3].clone()), int(0), v[4].clone()]));
+                }
                 ReadText => Read(1, 2),
                 Op(_, _, give) | Address(_, _, _, give) => give,
             };
@@ -250,7 +274,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut => return Err(internal(span, b.name, "has no result type")),
+                Append | Cut | PushWord | Word | Common => return Err(internal(span, b.name, "has no result type")),
             })
         })
     }
@@ -344,6 +368,31 @@ impl FnTable {
                 })
             });
             fb.finish("rt.str_append", Ty::I64, body)
+        })
+    }
+
+    /// `rt.common(a, b, k, n) -> I64`: the first `i` from `k` to `n` at which the bytes at `a + i`
+    /// and `b + i` differ, or `n`. No byte at or beyond `n` is read. `k <= n`.
+    fn common(&mut self) -> FuncId {
+        let bytes = self.memo("rt.common_bytes", |_, me| {
+            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
+            let (a, b, k, n) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
+            let same = prim(PrimOp::Eq, vec![
+                crate::rt::load8(add(a.clone(), k.clone())),
+                crate::rt::load8(add(b.clone(), k.clone())),
+            ]);
+            let next = call(me, vec![a, b, add(k.clone(), int(1)), n.clone()]);
+            let body = if_(lt(k.clone(), n), if_(same, next, k.clone(), Ty::I64), k, Ty::I64);
+            fb.finish("rt.common_bytes", Ty::I64, body)
+        });
+        self.memo("rt.common", |_, me| {
+            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
+            let (a, b, k, n) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
+            let args = |k: Expr| vec![a.clone(), b.clone(), k, n.clone()];
+            let same = prim(PrimOp::Eq, vec![load(add(a.clone(), k.clone())), load(add(b.clone(), k.clone()))]);
+            let some = if_(same, call(me, args(add(k.clone(), int(8)))), call(bytes, args(k.clone())), Ty::I64);
+            let body = if_(le(add(k.clone(), int(8)), n.clone()), some, call(bytes, args(k)), Ty::I64);
+            fb.finish("rt.common", Ty::I64, body)
         })
     }
 

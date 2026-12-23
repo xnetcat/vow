@@ -1,0 +1,106 @@
+// Builds elements step by step for `html.mjs`. The state is the elements that are open, the innermost first.
+import "std/html.vow";
+
+type Open : Own { nil, cons(e: html.Node(i64), rest: Open) }
+
+export fn start() -> Open { Open.nil }
+
+export fn open(s: Open, tag: Str) -> Open { Open.cons(html.el(i64, tag), s) }
+
+fn on_top(s: Open, f: (e: html.Node(i64)) -> html.Node(i64)) -> Open {
+  match s { nil => Open.nil, cons(e, rest) => Open.cons(f(e), rest) }
+}
+
+export fn attr(s: Open, name: Str, value: Str) -> Open {
+  match s { nil => { Str.drop(name); Str.drop(value); Open.nil }, cons(e, rest) => Open.cons(html.attr(i64, e, name, value), rest) }
+}
+
+export fn write(s: Open, t: Str) -> Open {
+  match s { nil => { Str.drop(t); Open.nil }, cons(e, rest) => Open.cons(html.text(i64, e, t), rest) }
+}
+
+export fn show(s: Open, ref t: Str) -> Open {
+  match s { nil => Open.nil, cons(e, rest) => Open.cons(html.show(i64, e, t), rest) }
+}
+
+export fn class(s: Open, t: Str) -> Open {
+  match s { nil => { Str.drop(t); Open.nil }, cons(e, rest) => Open.cons(html.class(i64, e, t), rest) }
+}
+
+export fn value(s: Open, t: Str) -> Open {
+  match s { nil => { Str.drop(t); Open.nil }, cons(e, rest) => Open.cons(html.value(i64, e, t), rest) }
+}
+
+export fn data(s: Open, id: Str, json: Str) -> Open { Open.cons(html.data(i64, id, json), s) }
+
+export fn script(s: Open, code: Str) -> Open { Open.cons(html.unchecked_script(i64, code), s) }
+
+export fn raw(s: Open, markup: Str) -> Open {
+  match s { nil => { Str.drop(markup); Open.nil }, cons(e, rest) => Open.cons(html.unchecked_html(i64, e, markup), rest) }
+}
+
+export fn listen(s: Open, event: Str, key: Str, n: i64) -> Open {
+  match s { nil => { Str.drop(event); Str.drop(key); Open.nil }, cons(e, rest) => Open.cons(html.handler(i64, e, event, key, 0, n), rest) }
+}
+
+export fn flag(s: Open, name: Str, on: Bool) -> Open {
+  match s { nil => { Str.drop(name); Open.nil }, cons(e, rest) => Open.cons(html.flag(i64, e, name, on), rest) }
+}
+
+export fn check(s: Open, on: Bool) -> Open { on_top(s, fn(e: html.Node(i64)) => html.checked(i64, e, on)) }
+
+export fn key(s: Open, k: i64) -> Open { on_top(s, fn(e: html.Node(i64)) => html.key(i64, e, k)) }
+
+// The innermost open element becomes the last child of the next one.
+export fn close(s: Open) -> Open {
+  match s {
+    nil => Open.nil,
+    cons(e, rest) => match rest {
+      nil => Open.cons(e, Open.nil),
+      cons(parent, more) => Open.cons(html.add(i64, parent, e), more),
+    },
+  }
+}
+
+export proc finish(s: Open) -> Str {
+  loop (s: Open = s, out: Str = "") -> Str {
+    match s {
+      nil => break(out),
+      cons(e, rest) => {
+        let out = html.render_onto(i64, out, e);
+        html.free(i64, e);
+        continue(rest, out)
+      }
+    }
+  }
+}
+
+// The messages of the outermost element in the order of its handlers, and what a frame says about their number.
+export proc messages(ref s: Open) -> Str {
+  match s {
+    nil => "",
+    cons(e, rest) => {
+      let f = html.frame(i64, e);
+      let out = std.push_i64("", html.handlers(html.word(f, 0)));
+      Str.drop(f);
+      loop (i: i64 = 0, out: Str = out, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Str {
+        if i < vec.len(i64, e.msgs) with hi {
+          continue(i + 1, std.push_i64(text.push_byte(out, 32), vec.at(i64, e.msgs, i, lo, hi)), auto)
+        } else { break(out) }
+      }
+    }
+  }
+}
+
+// A node whose string is no tree at all, to be drawn: this must end and stay inside the string.
+export proc forged(body: Str, tag: i64, head: i64, flags: i64) -> Str {
+  let e = html.Node.unchecked(i64, body, vec.new(i64), tag, head, 0, 0 - 1, flags, 0);
+  let e = html.attr(i64, e, "a", "b");
+  let e = html.text(i64, e, "t");
+  let e = html.flag(i64, e, "a", false);
+  let out = html.render(i64, e);
+  html.free(i64, e);
+  out
+}
+
+proc main() -> i64 { 0 }
