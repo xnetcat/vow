@@ -1,0 +1,312 @@
+// RSA signatures (RFC 8017) with moduli of 2048 to 4096 bits: checking both kinds, PKCS #1 v1.5 and PSS,
+// and making the second. `import "std/crypto/rsa.vow";`
+//
+// `kind` says which hash was used, for the message and inside PSS: 256, 384 or 512. Numbers are
+// strings of bytes, the highest first, without zeros in front.
+
+import "std/crypto/mont.vow";
+import "std/crypto/sha2.vow";
+
+// ----- The public operation -----
+
+// `sig^e` modulo `n`, as many bytes as `n` has; the empty string if the key is not one that is
+// accepted, or `sig` is not a number below `n` with as many bytes.
+proc rsa.recovered(ref n: Str, ref e: Str, ref sig: Str) -> Str {
+  let size = Str.len(n);
+  let bits = mont.bits(n);
+  let k = mont.parts(bits);
+  let odd = i64.and(i64.and(text.byte_at(n, size - 1), text.byte_at(e, Str.len(e) - 1)), 1) == 1;
+  // The exponents that exist are small. 1 would make everything a signature.
+  let fit = 2048 <= bits && bits <= 4096 && 8 * size < bits + 8 && Str.len(sig) == size && odd
+    && Str.len(e) <= 4 && 1 < mont.bits(e);
+  if fit && 0 < k && k <= 80 && bits <= 52 * k && size <= 1000 {
+    let w = mont.load(480, Array.new(i64, 480, 0), k, 0, n, 0, size);
+    let w = mont.load(480, w, k, 240, sig, 0, if Str.len(sig) == size { size } else { 0 });
+    if mont.below(480, w, k, 240, 0) == -1 {
+      let mk(w, inv) = mont.prepare(480, w, 0, k, bits);
+      let m = mont.Mod.mk(0, k, inv);
+      let w = mont.enter(480, w, m, 240, 240);
+      let w = mont.leave(480, mont.power(480, w, m, 320, 240, e), m, 320, 320, 400);
+      let r = mont.store(480, w, k, 320, size);
+      Array.drop(i64, 480, w);
+      r
+    } else {
+      Array.drop(i64, 480, w);
+      ""
+    }
+  } else {
+    ""
+  }
+}
+
+// ----- PKCS #1 v1.5 -----
+
+// What stands before the hash: which one it is, in DER.
+fn rsa.prefix(kind: i64) -> Str {
+  if kind == 256 {
+    "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"
+  } else if kind == 384 {
+    "\x30\x41\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02\x05\x00\x04\x30"
+  } else {
+    "\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40"
+  }
+}
+
+// 0, 1, bytes 255, 0, the prefix and the hash: `size` bytes.
+proc rsa.padded(kind: i64, ref hash: Str, size: i64) -> Str {
+  let prefix = rsa.prefix(kind);
+  let fill = size - 3 - Str.len(prefix) - Str.len(hash);
+  let r = loop (i: i64 = 0, r: Str = "\x00\x01") -> Str {
+    if i < fill { continue(i + 1, text.push_byte(r, 255)) } else { break(r) }
+  };
+  let r = Str.concat(Str.concat(text.push_byte(r, 0), prefix), hash);
+  Str.drop(prefix);
+  r
+}
+
+// Whether `sig` is a signature of `hash` with padding of version 1.5. What must stand in the signature is
+// made and compared, not read: nothing can hide in it.
+proc rsa.verify(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: Str) -> Bool {
+  if Str.len(hash) == sha2.size(kind) {
+    let have = rsa.recovered(n, e, sig);
+    let want = rsa.padded(kind, hash, Str.len(n));
+    let ok = if 0 < Str.len(have) { Str.eq(have, want) } else { false };
+    Str.drop(have);
+    Str.drop(want);
+    ok
+  } else {
+    false
+  }
+}
+
+// ----- PSS -----
+
+// `s` with its bytes from `from` on combined with the mask made of `seed` (MGF1).
+proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
+  let n = Str.len(s);
+  let r = loop (i: i64 = 0, at: i64 = 0, b: Bytes(n) = Str.to_bytes(s)) -> Bytes(n) {
+    if at < len {
+      let count = text.push_byte(text.push_byte("\x00\x00", i64.shr_u(i, 8)), i);
+      let h = sha2.finish(sha2.add(sha2.add(sha2.new(kind), seed), count));
+      Str.drop(count);
+      let some = Str.len(h);
+      let b = loop (j: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= j, true)) -> Bytes(n) {
+        if j < some && at + j < len {
+          let t = from + at + j;
+          let b = if 0 <= t && t < n {
+            let x = i64.xor(Bytes.get(n, b, t), Str.byte(h, j));
+            Bytes.set(n, b, t, i64.and(x, 255))
+          } else {
+            b
+          };
+          continue(j + 1, b)
+        } else {
+          break(b)
+        }
+      };
+      Str.drop(h);
+      continue(i + 1, at + some, b)
+    } else {
+      break(b)
+    }
+  };
+  Bytes.to_str(n, r)
+}
+
+// The hash of 8 zeros, the hash of the message and the salt.
+proc rsa.salted(kind: i64, ref hash: Str, ref salt: Str) -> Str {
+  sha2.finish(
+    sha2.add(sha2.add(sha2.add(sha2.new(kind), "\x00\x00\x00\x00\x00\x00\x00\x00"), hash), salt)
+  )
+}
+
+// `s` with the bits of its first byte that `mask` has.
+proc rsa.first(s: Str, mask: i64) -> Str {
+  let n = Str.len(s);
+  let b = Str.to_bytes(s);
+  let b = if 0 < n {
+    let x = i64.and(Bytes.get(n, b, 0), mask);
+    Bytes.set(n, b, 0, i64.and(x, 255))
+  } else {
+    b
+  };
+  Bytes.to_str(n, b)
+}
+
+// The first byte of a block for PSS may have one bit less than the modulus, so that it is smaller. If the
+// modulus has a bit in a byte of its own, that byte is 0 and not part of the block.
+fn rsa.mask(bits: i64) -> i64 {
+  i64.shr_u(255, i64.and(8 - i64.and(bits - 1, 7), 7))
+}
+
+// Whether `sig` is a PSS signature of `hash`, with a salt as long as the hash.
+proc rsa.verify_pss(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: Str) -> Bool {
+  let size = sha2.size(kind);
+  let all = rsa.recovered(n, e, sig);
+  let bits = mont.bits(n);
+  // The block: a masked part of `len` bytes, a hash, and a byte 188.
+  let skip = if i64.and(bits, 7) == 1 { 1 } else { 0 };
+  let len = Str.len(all) - skip - size - 1;
+  let mask = rsa.mask(bits);
+  let fit = Str.len(hash) == size && 0 < Str.len(all) && size + 2 <= len
+    && text.byte_at(all, Str.len(all) - 1) == 188 && (skip == 0 || text.byte_at(all, 0) == 0)
+    && i64.and(text.byte_at(all, skip), i64.xor(mask, 255)) == 0;
+  if fit {
+    let h = text.slice(all, skip + len, skip + len + size);
+    let db = rsa.first(rsa.masked(kind, text.slice(all, skip, skip + len), 0, len, h), mask);
+    // Zeros, a 1, and the salt.
+    let zero = loop (i: i64 = 0, ok: Bool = true) -> Bool {
+      if i < len - size - 1 { continue(i + 1, ok && text.byte_at(db, i) == 0) } else { break(ok) }
+    };
+    let salt = text.slice(db, len - size, len);
+    let want = rsa.salted(kind, hash, salt);
+    let ok = zero && text.byte_at(db, len - size - 1) == 1 && Str.eq(want, h);
+    Str.drop(want);
+    Str.drop(salt);
+    Str.drop(db);
+    Str.drop(h);
+    Str.drop(all);
+    ok
+  } else {
+    Str.drop(all);
+    false
+  }
+}
+
+// ----- Signing -----
+
+// A secret key as PKCS #1 has it: the modulus, the public exponent, two primes, of which the second has no
+// more bits than the first, the secret exponent modulo each of them less 1, and 1 / q modulo p.
+type rsa.Key : Own {
+  mk(n: Str, e: Str, p: Str, q: Str, dp: Str, dq: Str, qinv: Str),
+}
+
+proc rsa.drop_key(k: rsa.Key) -> Unit {
+  let mk(n, e, p, q, dp, dq, qinv) = k;
+  Str.drop(n);
+  Str.drop(e);
+  ct.wipe_text(p);
+  ct.wipe_text(q);
+  ct.wipe_text(dp);
+  ct.wipe_text(dq);
+  ct.wipe_text(qinv)
+}
+
+// Places in the workspace of 2640: the modulus n at 0 and the primes at 240 and 480, with what belongs to
+// them; numbers at 720, 800, .. 1120; and the table for powers at 1200.
+
+// The number at 720, with parts beyond the `k` that a prime has, to the power `e` modulo the prime
+// at `at`, at `r`.
+proc rsa.part(
+  w: Array(i64, 2640), m: mont.Mod, r: i64, ref e: Str,
+  ghost mf: Eq(Bool, mont.fits(2640, m), true), ghost few: Eq(Bool, m.k <= 40, true),
+  ghost rf: Eq(Bool, 0 <= r && r <= 1120, true)
+) -> Array(i64, 2640) {
+  // The number is a + b R; times R it is `enter(a) + enter(enter(b))`.
+  let w = mont.enter(2640, w, m, 1040, 720 + m.k);
+  let w = mont.enter(2640, w, m, 1040, 1040);
+  let w = mont.enter(2640, w, m, 960, 720);
+  let w = mont.add(2640, w, m.k, 960, 960, 1040);
+  mont.leave(2640, mont.secret_power(2640, w, m, r, 960, 1200, e), m, r, r, 1120)
+}
+
+// Sets the parts from `l` up to `k` of the number at `r` to 0.
+proc rsa.widened(
+  w: Array(i64, 2640), l: i64, k: i64, r: i64, ghost lo: Eq(Bool, 0 <= l && k <= 80, true),
+  ghost rf: Eq(Bool, 0 <= r && r <= 2560, true)
+) -> Array(i64, 2640) {
+  loop (i: i64 = l, w: Array(i64, 2640) = w, ghost ilo: Eq(Bool, l <= i, true)) -> Array(
+    i64, 2640
+  ) {
+    if i < k { continue(i + 1, Array.set(i64, 2640, w, r + i, 0)) } else { break(w) }
+  }
+}
+
+type rsa.Signed : Own {
+  ok(s: Str),
+  // The numbers of the key do not belong together, or are not of the size that is accepted.
+  bad_key,
+}
+
+// The number whose `size` bytes are `block`, which is below n, to the power of the secret exponent.
+// That it is the right one is checked with the public exponent: a wrong one, from a key that is
+// damaged or a fault of the machine, could give the primes away.
+proc rsa.secret(ref key: rsa.Key, ref block: Str) -> rsa.Signed {
+  let size = Str.len(key.n);
+  let bits = mont.bits(key.n);
+  let half = mont.bits(key.p);
+  let other = mont.bits(key.q);
+  let k = mont.parts(bits);
+  let l = mont.parts(half);
+  let odd = i64.and(
+    i64.and(text.byte_at(key.p, Str.len(key.p) - 1), text.byte_at(key.q, Str.len(key.q) - 1)),
+    text.byte_at(key.n, size - 1)
+  );
+  let fit = 2048 <= bits && bits <= 4096 && Str.len(block) == size && i64.and(odd, 1) == 1 && 0
+    < other && other <= half && half + other - 1 <= bits && bits <= half + other;
+  if fit && 0 < k && k <= 80 && bits <= 52 * k && 0 < l && l <= 40 && half <= 52 * l && other <= 52
+    * l && size <= 1000 && 0 < half && 0 < other {
+    let w = Array.new(i64, 2640, 0);
+    let w = mont.load(2640, w, k, 0, key.n, 0, Str.len(key.n));
+    let w = mont.load(2640, w, l, 240, key.p, 0, Str.len(key.p));
+    let w = mont.load(2640, w, l, 480, key.q, 0, Str.len(key.q));
+    let mk(w, ninv) = mont.prepare(2640, w, 0, k, bits);
+    let mk(w, pinv) = mont.prepare(2640, w, 240, l, half);
+    let mk(w, qinv) = mont.prepare(2640, w, 480, l, other);
+    let n = mont.Mod.mk(0, k, ninv);
+    let p = mont.Mod.mk(240, l, pinv);
+    let q = mont.Mod.mk(480, l, qinv);
+    let w = mont.load(2640, w, 80, 720, block, 0, Str.len(block));
+    let w = rsa.part(w, p, 800, key.dp);
+    let w = rsa.part(w, q, 880, key.dq);
+    // (m1 - m2) / q modulo p at 960; q is below 2 p, since it has no more bits.
+    let w = mont.sub(2640, w, p, 1, 960, 800, 880);
+    let w = mont.load(2640, w, l, 1040, key.qinv, 0, Str.len(key.qinv));
+    let w = mont.enter(2640, w, p, 1040, 1040);
+    let w = mont.reduce(2640, mont.mul(2640, w, p, 960, 960, 1040), p, 960);
+    // Times q, plus m2: below n, so it does not matter that it is computed modulo n.
+    let w = rsa.widened(rsa.widened(w, l, k, 960), l, k, 880);
+    let w = mont.load(2640, w, k, 1040, key.q, 0, Str.len(key.q));
+    let w = mont.enter(2640, w, n, 1040, 1040);
+    let w = mont.reduce(2640, mont.mul(2640, w, n, 960, 960, 1040), n, 960);
+    let w = mont.add(2640, w, k, 960, 960, 880);
+    let s = mont.store(2640, w, k, 960, size);
+    ct.wipe_words(2640, w);
+    let back = rsa.recovered(key.n, key.e, s);
+    let same = ct.same_text(back, block);
+    ct.wipe_text(back);
+    if same {
+      rsa.Signed.ok(s)
+    } else {
+      ct.wipe_text(s);
+      rsa.Signed.bad_key
+    }
+  } else {
+    rsa.Signed.bad_key
+  }
+}
+
+// A PSS signature of `hash`, with a salt that should be as many random bytes as the hash has.
+proc rsa.sign_pss(kind: i64, ref key: rsa.Key, ref hash: Str, ref salt: Str) -> rsa.Signed {
+  let size = Str.len(key.n);
+  let bits = mont.bits(key.n);
+  let skip = if i64.and(bits, 7) == 1 { 1 } else { 0 };
+  let len = size - skip - sha2.size(kind) - 1;
+  let fill = len - Str.len(salt) - 1;
+  if Str.len(hash) == sha2.size(kind) && Str.len(salt) == Str.len(hash) && 0 < fill {
+    let h = rsa.salted(kind, hash, salt);
+    let zeros = loop (i: i64 = 0, r: Str = "") -> Str {
+      if i < fill + skip { continue(i + 1, text.push_byte(r, 0)) } else { break(r) }
+    };
+    let db = Str.concat(text.push_byte(zeros, 1), salt);
+    let db = rsa.masked(kind, db, skip, len, h);
+    let db = if skip == 0 { rsa.first(db, rsa.mask(bits)) } else { db };
+    let block = text.push_byte(Str.concat(db, h), 188);
+    Str.drop(h);
+    let r = rsa.secret(key, block);
+    Str.drop(block);
+    r
+  } else {
+    rsa.Signed.bad_key
+  }
+}

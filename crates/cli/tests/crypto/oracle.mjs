@@ -1,0 +1,182 @@
+// `node oracle.mjs GROUP COUNT SEED` prints questions for `tool.vow` with the answers of Node's crypto
+// module (OpenSSL) or of BigInts: `QUESTION<tab>ANSWER` on each line. The same seed gives the same
+// questions, except for signatures with random numbers in them.
+import crypto from "node:crypto";
+
+const [group, count, seed] = process.argv.slice(2);
+let state = BigInt(seed ?? 1);
+const next = () => {
+  state = (state + 0x9e3779b97f4a7c15n) & 0xffffffffffffffffn;
+  let z = state;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & 0xffffffffffffffffn;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & 0xffffffffffffffffn;
+  return z ^ (z >> 31n);
+};
+const below = (n) => Number(next() % BigInt(n));
+const pick = (list) => list[below(list.length)];
+const bytes = (n) => Buffer.from(Array.from({ length: n }, () => below(256)));
+// Random bytes, or all the same: 0 and 255 are the extremes of every number.
+const some = (n) => (below(4) === 0 ? Buffer.alloc(n, pick([0, 255])) : bytes(n));
+const hex = (b) => (b.length ? Buffer.from(b).toString("hex") : "-");
+const num = (b) => BigInt("0x" + (Buffer.from(b).toString("hex") || "0"));
+const big = (x, n) => Buffer.from(x.toString(16).padStart(2 * n, "0"), "hex");
+const lines = [];
+const ask = (answer, ...words) =>
+  lines.push(words.map((w) => (typeof w === "object" ? hex(w) : w)).join(" ") + "\t" + (typeof answer === "object" ? hex(answer) : answer));
+const flip = (b) => { const r = Buffer.from(b); r[below(r.length)] ^= 1 << below(8); return r; };
+const kinds = [256, 384, 512];
+// Lengths around the borders of blocks.
+const border = () => pick([0, 1, 3, 15, 16, 17, 31, 32, 33, 47, 48, 55, 56, 57, 63, 64, 65, 111, 112, 113, 119, 120, 127, 128, 129, 191, 192, 255, 256, 257, below(700)]);
+const power = (a, e, m) => {
+  let r = 1n % m;
+  for (a %= m; e > 0n; e >>= 1n) { if (e & 1n) r = (r * a) % m; a = (a * a) % m; }
+  return r;
+};
+
+const groups = {
+  sha(i) {
+    const kind = pick(kinds);
+    const s = some(i < 300 ? i : border());
+    ask(crypto.createHash("sha" + kind).update(s).digest(), "sha", kind, s);
+  },
+  hmac() {
+    const kind = pick(kinds);
+    const [key, s, info] = [some(border()), some(border()), some(border() % 150)];
+    const mac = crypto.createHmac("sha" + kind, key).update(s).digest();
+    ask(mac, "hmac", kind, key, s);
+    ask(mac, "hkdf-extract", kind, key, s);
+    const len = pick([1, 12, 16, 32, 48, 64, 65, 200, 255 * (kind / 8)]);
+    // Node's function extracts first: what it then expands is the key for ours.
+    const salt = some(kind / 8);
+    const prk = crypto.createHmac("sha" + kind, salt).update(s).digest();
+    ask(Buffer.from(crypto.hkdfSync("sha" + kind, s, salt, info, len)), "hkdf-expand", kind, prk, info, len);
+  },
+  chacha(i) {
+    const [key, nonce, ad] = [some(32), some(12), some(border() % 80)];
+    const s = some(i < 330 ? i : pick([511, 512, 1023, 1024, 1025, 1919, 1920, 1921, 1983, 1984, 1985, 2047, 2048, 2049, 5000, 16385]));
+    const c = crypto.createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+    c.setAAD(ad);
+    const sealed = Buffer.concat([c.update(s), c.final(), c.getAuthTag()]);
+    ask(sealed, "chacha-seal", key, nonce, ad, s);
+    ask(s, "chacha-open", key, nonce, ad, sealed);
+    ask("forged", "chacha-open", key, nonce, ad, flip(sealed));
+    ask("forged", "chacha-open", key, flip(nonce), ad, sealed);
+    if (ad.length) ask("forged", "chacha-open", key, nonce, flip(ad), sealed);
+  },
+  // Products, squares, inverses modulo 2^255 - 19 of numbers whose five parts are as great as they get.
+  f25519() {
+    const p = (1n << 255n) - 19n, m = (1n << 51n) - 1n;
+    const part = () => pick([() => next() & m, () => next() >> 11n, () => pick([0n, 1n, m, m - 1n, m - 18n, m - 19n, m + 8192n, (1n << 53n) - 1n])])();
+    const number = () => Array.from({ length: 5 }, part);
+    const value = (l) => l.reduce((r, x, i) => r + (x << BigInt(51 * i)), 0n);
+    const words = (l) => Buffer.concat(l.map((x) => big(x, 8).reverse()));
+    const [x, y] = [number(), number()];
+    const [a, b] = [value(x), value(y)];
+    const out = (v) => big(((v % p) + p) % p, 32).reverse();
+    ask(Buffer.concat([out(a * b), out(a * a), out(b * b + 121665n * a), out(power(a * b, p - 2n, p) * (a * a - b * b))]), "f25519", words(x), words(y));
+  },
+  x25519() {
+    const pkcs = Buffer.from("302e020100300506032b656e04220420", "hex"), spki = Buffer.from("302a300506032b656e032100", "hex");
+    const k = some(32);
+    const u = pick([bytes(32), Buffer.concat([Buffer.from([below(20)]), Buffer.alloc(31)]), Buffer.concat([Buffer.from([0xed + below(19)]), Buffer.alloc(30, 255), Buffer.from([127 + 128 * below(2)])])]);
+    const secret = crypto.createPrivateKey({ key: Buffer.concat([pkcs, k]), format: "der", type: "pkcs8" });
+    ask(crypto.createPublicKey(secret).export({ format: "der", type: "spki" }).subarray(12), "x25519-public", k);
+    let answer = "refused";
+    try { answer = crypto.diffieHellman({ privateKey: secret, publicKey: crypto.createPublicKey({ key: Buffer.concat([spki, u]), format: "der", type: "spki" }) }); } catch {}
+    ask(answer, "x25519", k, u);
+    ask("refused", "x25519", k, u.subarray(0, below(32)));
+  },
+  // Powers modulo odd numbers of all sizes, those next to a power of 2 included.
+  power(i) {
+    const bits = i % 40 === 0 ? pick([3072, 4095, 4096]) : pick([8, 50, 51, 52, 53, 64, 103, 104, 105, 256, 384, 521, 1024, 2048]);
+    const top = 1n << BigInt(bits - 1);
+    const size = Math.ceil(bits / 8);
+    const m = pick([() => (num(bytes(size)) % top) | top | 1n, () => 2n * top - pick([1n, 3n, 5n]), () => top + pick([1n, 3n])])();
+    const a = pick([() => num(bytes(size)) % m, () => m - 1n, () => pick([0n, 1n, 2n])])();
+    const e = pick([Buffer.from([1, 0, 1]), Buffer.alloc(0), some(8), some(bits < 600 ? size : 3)]);
+    ask(big(power(a, num(e), m), size + (i % 3)), pick(["power", "secret-power"]), big(m, size + (i % 3)), big(a, size), e);
+  },
+  ecdsa(i) {
+    const [bits, name, order] = pick([
+      [256, "prime256v1", 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n],
+      [384, "secp384r1", 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n],
+    ]);
+    const size = bits / 8;
+    const d = pick([() => (num(bytes(size)) % (order - 1n)) + 1n, () => pick([1n, 2n, 3n, 15n, 16n, 17n, order - 1n, order - 2n])])();
+    const pair = crypto.createECDH(name);
+    pair.setPrivateKey(big(d, size));
+    const point = pair.getPublicKey();
+    ask(point, "ecdsa-public", bits, big(d, size));
+    const part = (from) => point.subarray(1 + from * size, 1 + (from + 1) * size).toString("base64url");
+    const key = crypto.createPrivateKey({ format: "jwk", key: { kty: "EC", crv: "P-" + bits, d: big(d, size).toString("base64url"), x: part(0), y: part(1) } });
+    // Node hashes what it signs, so the tool is given the hash.
+    const kind = pick(kinds);
+    const text = some(border());
+    const hash = crypto.createHash("sha" + kind).update(text).digest();
+    const sig = crypto.sign("sha" + kind, text, { key, dsaEncoding: "ieee-p1363" });
+    ask("good", "ecdsa-verify", bits, point, hash, sig);
+    ask("bad", "ecdsa-verify", bits, point, flip(hash.subarray(0, size)), sig);
+    ask("bad", "ecdsa-verify", bits, point, hash, flip(sig));
+    ask("bad", "ecdsa-verify", bits, flip(point), hash, sig);
+    const [r, s] = [num(sig.subarray(0, size)), num(sig.subarray(size))];
+    // The other signature with the same r is good as well, and nothing is outside 1 to n - 1.
+    ask("good", "ecdsa-verify", bits, point, hash, Buffer.concat([big(r, size), big(order - s, size)]));
+    const wrong = pick([[0n, s], [r, 0n], [order, s], [r, order], [r, (1n << BigInt(bits)) - 1n]]);
+    ask("bad", "ecdsa-verify", bits, point, hash, Buffer.concat(wrong.map((x) => big(x, size))));
+    ask("bad", "ecdsa-verify", bits, point.subarray(0, below(2 * size + 1)), hash, sig);
+    if (i % 20 === 0) for (const x of [0n, order, (1n << BigInt(bits)) - 1n]) ask("bad key", "ecdsa-public", bits, big(x, size));
+  },
+  rsa(i) {
+    // Keys are slow to make: a few, of sizes that are and are not multiples of 8.
+    const sizes = [2048, 2049, 2055, 3072, 4096];
+    keys[i % sizes.length] ??= crypto.generateKeyPairSync("rsa", { modulusLength: sizes[i % sizes.length], publicExponent: i % 5 === 1 ? 3 : 65537 }).privateKey;
+    const key = keys[i % sizes.length];
+    const { n, e, p, q, dp, dq, qi } = Object.fromEntries(Object.entries(key.export({ format: "jwk" })).map(([k, v]) => [k, Buffer.from(v, "base64url")]));
+    const kind = pick(kinds);
+    const text = some(border());
+    const hash = crypto.createHash("sha" + kind).update(text).digest();
+    const sig = crypto.sign("sha" + kind, text, key);
+    ask("good", "rsa-verify", kind, n, e, hash, sig);
+    ask("bad", "rsa-verify", kind, n, e, flip(hash), sig);
+    ask("bad", "rsa-verify", kind, n, e, hash, flip(sig));
+    ask("bad", "rsa-verify", pick(kinds.filter((k) => k !== kind)), n, e, hash, sig);
+    ask("bad", "pss-verify", kind, n, e, hash, sig);
+    ask("bad", "rsa-verify", kind, n, e, hash, sig.subarray(0, below(sig.length)));
+    if (num(sig) + num(n) < 1n << BigInt(8 * n.length)) ask("bad", "rsa-verify", kind, n, e, hash, big(num(sig) + num(n), n.length));
+    // Padding that is not quite right, signed with the secret key.
+    const size = n.length;
+    const raw = (block) => crypto.privateEncrypt({ key, padding: crypto.constants.RSA_NO_PADDING }, block);
+    const good = crypto.publicDecrypt({ key, padding: crypto.constants.RSA_NO_PADDING }, sig);
+    ask("good", "rsa-verify", kind, n, e, hash, raw(good));
+    const bent = Buffer.from(good);
+    bent[below(size - kind / 8)] ^= 1 << below(2);
+    ask("bad", "rsa-verify", kind, n, e, hash, num(bent) < num(n) ? raw(bent) : Buffer.alloc(size));
+    // A shorter padding with more behind the hash.
+    const short = Buffer.concat([good.subarray(0, 12), good.subarray(good.indexOf(0, 2)), Buffer.alloc(good.indexOf(0, 2) - 12, 7)]);
+    ask("bad", "rsa-verify", kind, n, e, hash, raw(short));
+    const pss = (saltLength) => crypto.sign("sha" + kind, text, { key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength });
+    const s2 = pss(kind / 8);
+    ask("good", "pss-verify", kind, n, e, hash, s2);
+    ask("bad", "pss-verify", kind, n, e, flip(hash), s2);
+    ask("bad", "pss-verify", kind, n, e, hash, flip(s2));
+    ask("bad", "pss-verify", kind, n, e, hash, pss(pick([0, 20, kind / 8 - 1, kind / 8 + 1])));
+    ask("bad", "rsa-verify", kind, n, e, hash, s2);
+    // With the salt of the signature just made ours must be the same.
+    const block = crypto.publicDecrypt({ key, padding: crypto.constants.RSA_NO_PADDING }, s2);
+    ask(s2, "pss-sign", kind, n, e, p, q, dp, dq, qi, hash, saltOf(block, kind, key.asymmetricKeyDetails.modulusLength));
+    ask("bad key", "pss-sign", kind, n, e, p, q, flip(dp), dq, qi, hash, Buffer.alloc(kind / 8));
+    ask("bad key", "pss-sign", kind, n, e, q, p, dp, dq, qi, hash, Buffer.alloc(kind / 8));
+  },
+};
+const keys = [];
+const saltOf = (block, kind, bits) => {
+  const size = kind / 8;
+  const em = bits % 8 === 1 ? block.subarray(1) : block;
+  const h = em.subarray(em.length - size - 1, em.length - 1);
+  const db = Buffer.from(em.subarray(0, em.length - size - 1));
+  let mask = Buffer.alloc(0);
+  for (let i = 0; mask.length < db.length; i++) mask = Buffer.concat([mask, crypto.createHash("sha" + kind).update(h).update(Buffer.from([0, 0, 0, i])).digest()]);
+  return Buffer.from(db.map((b, i) => b ^ mask[i])).subarray(db.length - size);
+};
+for (let i = 0; i < Number(count); i++) groups[group](i);
+process.stdout.write(lines.join("\n") + "\n");

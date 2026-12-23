@@ -1,0 +1,189 @@
+// Numbers modulo p = 2^255 - 19, for `std/crypto/x25519.vow`. `import "std/crypto/f25519.vow";`
+//
+// A number is held in five parts of 51 bits, the lowest first. There are no carry flags in the
+// language, so a column of a product is kept as two sums: `l`, the products modulo 2^64, and `h`,
+// the products divided by 2^51. Then `l - h * 2^51` is the sum of the low 51 bits of the products,
+// exactly, because that sum is far below 2^64; and `h` belongs to the next column.
+//
+// Parts may be greater than 2^51 for a while. *Small* means: all below 2^51 + 2^13, as `mul`,
+// `square` and `load` give them. `add` and `sub` want small numbers and give parts below 2^53, which
+// `mul` and `square` take. Nothing branches: the time is always the same.
+
+import "std/crypto/ct.vow";
+import "std/text.vow";
+
+type f25519.Fe { mk(a: i64, b: i64, c: i64, d: i64, e: i64) }
+
+// The product divided by 2^51, for `a < 2^56` and `b < 2^59`.
+fn f25519.high(a: i64, b: i64) -> i64 {
+  i64.mul_high(i64.shl(a, 8), i64.shl(b, 5))
+}
+
+// A small number from the five columns of a product.
+fn f25519.carried(
+  l0: i64, l1: i64, l2: i64, l3: i64, l4: i64, h0: i64, h1: i64, h2: i64, h3: i64, h4: i64
+) -> f25519.Fe {
+  let m = 2251799813685247;
+  let r0 = l0 - i64.shl(h0, 51) + 19 * h4;
+  let r1 = l1 - i64.shl(h1, 51) + h0;
+  let r2 = l2 - i64.shl(h2, 51) + h1;
+  let r3 = l3 - i64.shl(h3, 51) + h2;
+  let r4 = l4 - i64.shl(h4, 51) + h3;
+  let r1 = r1 + i64.shr_u(r0, 51);
+  let r2 = r2 + i64.shr_u(r1, 51);
+  let r3 = r3 + i64.shr_u(r2, 51);
+  let r4 = r4 + i64.shr_u(r3, 51);
+  let r0 = i64.and(r0, m) + 19 * i64.shr_u(r4, 51);
+  let r1 = i64.and(r1, m) + i64.shr_u(r0, 51);
+  f25519.Fe.mk(i64.and(r0, m), r1, i64.and(r2, m), i64.and(r3, m), i64.and(r4, m))
+}
+
+fn f25519.mul(x: f25519.Fe, y: f25519.Fe) -> f25519.Fe {
+  let mk(a0, a1, a2, a3, a4) = x;
+  let mk(b0, b1, b2, b3, b4) = y;
+  let c1 = 19 * b1;
+  let c2 = 19 * b2;
+  let c3 = 19 * b3;
+  let c4 = 19 * b4;
+  f25519.carried(
+    a0 * b0 + a1 * c4 + a2 * c3 + a3 * c2 + a4 * c1,
+    a0 * b1 + a1 * b0 + a2 * c4 + a3 * c3 + a4 * c2,
+    a0 * b2 + a1 * b1 + a2 * b0 + a3 * c4 + a4 * c3,
+    a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * c4,
+    a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0,
+    f25519.high(a0, b0) + f25519.high(a1, c4) + f25519.high(a2, c3) + f25519.high(a3, c2)
+      + f25519.high(a4, c1),
+    f25519.high(a0, b1) + f25519.high(a1, b0) + f25519.high(a2, c4) + f25519.high(a3, c3)
+      + f25519.high(a4, c2),
+    f25519.high(a0, b2) + f25519.high(a1, b1) + f25519.high(a2, b0) + f25519.high(a3, c4)
+      + f25519.high(a4, c3),
+    f25519.high(a0, b3) + f25519.high(a1, b2) + f25519.high(a2, b1) + f25519.high(a3, b0)
+      + f25519.high(a4, c4),
+    f25519.high(a0, b4) + f25519.high(a1, b3) + f25519.high(a2, b2) + f25519.high(a3, b1)
+      + f25519.high(a4, b0),
+  )
+}
+
+fn f25519.square(x: f25519.Fe) -> f25519.Fe {
+  let mk(a0, a1, a2, a3, a4) = x;
+  let d0 = 2 * a0;
+  let d1 = 2 * a1;
+  let d2 = 2 * a2;
+  let c3 = 19 * a3;
+  let c4 = 19 * a4;
+  f25519.carried(
+    a0 * a0 + d1 * c4 + d2 * c3, d0 * a1 + d2 * c4 + a3 * c3, d0 * a2 + a1 * a1 + 2 * a3 * c4,
+    d0 * a3 + d1 * a2 + a4 * c4, d0 * a4 + d1 * a3 + a2 * a2,
+    f25519.high(a0, a0) + f25519.high(d1, c4) + f25519.high(d2, c3),
+    f25519.high(d0, a1) + f25519.high(d2, c4) + f25519.high(a3, c3),
+    f25519.high(d0, a2) + f25519.high(a1, a1) + f25519.high(2 * a3, c4),
+    f25519.high(d0, a3) + f25519.high(d1, a2) + f25519.high(a4, c4),
+    f25519.high(d0, a4) + f25519.high(d1, a3) + f25519.high(a2, a2)
+  )
+}
+
+fn f25519.add(x: f25519.Fe, y: f25519.Fe) -> f25519.Fe {
+  f25519.Fe.mk(x.a + y.a, x.b + y.b, x.c + y.c, x.d + y.d, x.e + y.e)
+}
+
+// `x - y`, with 2 p added to it so that no part is below 0.
+fn f25519.sub(x: f25519.Fe, y: f25519.Fe) -> f25519.Fe {
+  let p = 4503599627370494;
+  f25519.Fe.mk(x.a + (p - 36) - y.a, x.b + p - y.b, x.c + p - y.c, x.d + p - y.d, x.e + p - y.e)
+}
+
+// `x + k * y` for a small `x`, `0 <= k < 2^20` and parts of `y` below 2^53.
+fn f25519.add_times(x: f25519.Fe, k: i64, y: f25519.Fe) -> f25519.Fe {
+  f25519.carried(
+    x.a + k * y.a, x.b + k * y.b, x.c + k * y.c, x.d + k * y.d, x.e + k * y.e, f25519.high(y.a, k),
+    f25519.high(y.b, k), f25519.high(y.c, k), f25519.high(y.d, k), f25519.high(y.e, k)
+  )
+}
+
+// `x` where the mask has ones, `y` where it has zeros.
+fn f25519.pick(mask: i64, x: f25519.Fe, y: f25519.Fe) -> f25519.Fe {
+  f25519.Fe.mk(
+    ct.pick(mask, x.a, y.a), ct.pick(mask, x.b, y.b), ct.pick(mask, x.c, y.c),
+    ct.pick(mask, x.d, y.d), ct.pick(mask, x.e, y.e)
+  )
+}
+
+// `x` squared `n` times.
+proc f25519.squares(x: f25519.Fe, n: i64) -> f25519.Fe {
+  loop (i: i64 = 0, x: f25519.Fe = x) -> f25519.Fe {
+    if i < n { continue(i + 1, f25519.square(x)) } else { break(x) }
+  }
+}
+
+type f25519.Powers { mk(low: f25519.Fe, all: f25519.Fe) }
+
+// `x^11` and `x^(2^250 - 1)`.
+proc f25519.powers(x: f25519.Fe) -> f25519.Powers {
+  let x2 = f25519.square(x);
+  let x9 = f25519.mul(f25519.squares(x2, 2), x);
+  let x11 = f25519.mul(x9, x2);
+  let n5 = f25519.mul(f25519.square(x11), x9);
+  let n10 = f25519.mul(f25519.squares(n5, 5), n5);
+  let n20 = f25519.mul(f25519.squares(n10, 10), n10);
+  let n40 = f25519.mul(f25519.squares(n20, 20), n20);
+  let n50 = f25519.mul(f25519.squares(n40, 10), n10);
+  let n100 = f25519.mul(f25519.squares(n50, 50), n50);
+  let n200 = f25519.mul(f25519.squares(n100, 100), n100);
+  f25519.Powers.mk(x11, f25519.mul(f25519.squares(n200, 50), n50))
+}
+
+// `1 / x`, and 0 for 0: `x^(p - 2)`.
+proc f25519.inverse(x: f25519.Fe) -> f25519.Fe {
+  let mk(x11, n250) = f25519.powers(x);
+  f25519.mul(f25519.squares(n250, 5), x11)
+}
+
+// The 32 bytes of `b` from `at` on as a number, the lowest byte first, without the highest bit.
+fn f25519.load(
+  ghost n: i64, ref b: Bytes(n), at: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, 32 <= n && at <= n - 32, true)
+) -> f25519.Fe {
+  let m = 2251799813685247;
+  let w0 = word.load(n, b, at);
+  let w1 = word.load(n, b, at + 8);
+  let w2 = word.load(n, b, at + 16);
+  let w3 = word.load(n, b, at + 24);
+  f25519.Fe.mk(
+    i64.and(w0, m), i64.and(i64.or(i64.shr_u(w0, 51), i64.shl(w1, 13)), m),
+    i64.and(i64.or(i64.shr_u(w1, 38), i64.shl(w2, 26)), m),
+    i64.and(i64.or(i64.shr_u(w2, 25), i64.shl(w3, 39)), m), i64.and(i64.shr_u(w3, 12), m)
+  )
+}
+
+type f25519.Words { mk(a: i64, b: i64, c: i64, d: i64) }
+
+// A small number as the four words of the one from 0 to p - 1 that it stands for.
+fn f25519.words(x: f25519.Fe) -> f25519.Words {
+  let m = 2251799813685247;
+  let mk(a, b, c, d, e) = x;
+  // How many times p goes into it, 0 or 1: the carry out of the sum with 19.
+  let q = i64.shr_u(a + 19, 51);
+  let q = i64.shr_u(b + q, 51);
+  let q = i64.shr_u(c + q, 51);
+  let q = i64.shr_u(d + q, 51);
+  let q = i64.shr_u(e + q, 51);
+  let a = a + 19 * q;
+  let b = b + i64.shr_u(a, 51);
+  let c = c + i64.shr_u(b, 51);
+  let d = d + i64.shr_u(c, 51);
+  let e = i64.and(e + i64.shr_u(d, 51), m);
+  let a = i64.and(a, m);
+  let b = i64.and(b, m);
+  let c = i64.and(c, m);
+  let d = i64.and(d, m);
+  f25519.Words.mk(
+    i64.or(a, i64.shl(b, 51)), i64.or(i64.shr_u(b, 13), i64.shl(c, 38)),
+    i64.or(i64.shr_u(c, 26), i64.shl(d, 25)), i64.or(i64.shr_u(d, 39), i64.shl(e, 12))
+  )
+}
+
+// Appends the 32 bytes of a small number, the lowest first.
+fn f25519.push(r: Str, x: f25519.Fe) -> Str {
+  let mk(a, b, c, d) = f25519.words(x);
+  text.push_word(text.push_word(text.push_word(text.push_word(r, a), b), c), d)
+}

@@ -1,0 +1,113 @@
+//! The primitives of `std/crypto`: published vectors, the answers of Node's crypto module (OpenSSL)
+//! and of its big integers on many inputs, on every target; and whether the machine code does
+//! the same work whatever the secrets are.
+
+mod outside;
+
+use outside::*;
+use std::path::Path;
+use std::process::Command;
+
+const TOOL: &str = "crates/cli/tests/crypto/tool.vow";
+
+/// Asks `tool.vow` all questions in one run and compares the answers.
+fn compare(target: Target, what: &str, asked: &[(String, String)]) {
+    let questions: String = asked.iter().map(|(q, _)| format!("{q}\n")).collect();
+    let ran = program(TOOL).run::<&str>(target, &[], questions.as_bytes(), Path::new("."));
+    assert_eq!(ran.status, Some(0), "{what} on {target:?}: {}", ran.text());
+    let answers: Vec<&str> = ran.text().lines().collect();
+    for ((question, want), answer) in asked.iter().zip(&answers) {
+        assert!(want == answer, "{what} on {target:?}: {question}\n  gives {answer}\n  not   {want}");
+    }
+    assert_eq!(answers.len(), asked.len(), "{what} on {target:?}");
+}
+
+fn vectors() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(root().join("crates/cli/tests/crypto/vectors.txt")).unwrap();
+    let pair = |line: &str| line.split_once(" = ").map(|(q, a)| (q.to_string(), a.to_string())).unwrap();
+    text.lines().filter(|l| !l.starts_with('#')).map(pair).collect()
+}
+
+fn asked_of_node(group: &str, count: usize, seed: u64) -> Vec<(String, String)> {
+    let mut cmd = Command::new("node");
+    cmd.arg(root().join("crates/cli/tests/crypto/oracle.mjs")).args([group, &count.to_string(), &seed.to_string()]);
+    let ran = run(&mut cmd, b"");
+    assert_eq!(ran.status, Some(0), "node: {group}");
+    ran.text().lines().map(|l| l.split_once('\t').map(|(q, a)| (q.to_string(), a.to_string())).unwrap()).collect()
+}
+
+#[test]
+fn published_vectors() {
+    for target in TARGETS {
+        compare(target, "vectors", &vectors());
+    }
+}
+
+/// How many random questions of each kind; the wide test asks 25 times as many.
+const GROUPS: &[(&str, usize)] =
+    &[("sha", 420), ("hmac", 150), ("chacha", 360), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24), ("rsa", 10)];
+
+#[test]
+fn random_inputs_give_what_openssl_gives() {
+    for (group, count) in GROUPS {
+        for target in TARGETS {
+            compare(target, group, &asked_of_node(group, *count, 7));
+        }
+    }
+}
+
+#[test]
+#[ignore = "takes minutes"]
+fn many_random_inputs() {
+    for seed in 100..110 {
+        for (group, count) in GROUPS {
+            compare(Target::Native, group, &asked_of_node(group, count * 5, seed));
+        }
+    }
+}
+
+/// Instructions and branches of `secret.vow` with these secrets, the fewest of some runs: what
+/// interrupts the program is counted as well, one instruction each time. `None` without `perf`.
+fn work(what: &str, secrets: &[u8]) -> Option<(i64, i64)> {
+    let exe = program("crates/cli/tests/crypto/secret.vow").build(Target::Native);
+    let count = || {
+        let mut cmd = Command::new("perf");
+        cmd.args(["stat", "-x,", "-e", "instructions:u,branches:u"]).arg(&exe).arg(what);
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().ok()?;
+        std::io::Write::write_all(&mut child.stdin.take()?, secrets).ok()?;
+        let out = child.wait_with_output().ok()?;
+        assert!(out.status.code() != Some(1), "{what} gave no result");
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut counts = text.lines().filter_map(|l| l.split(',').next()?.parse().ok());
+        Some((counts.next()?, counts.next()?))
+    };
+    let runs: Vec<(i64, i64)> = (0..5).map(|_| count()).collect::<Option<_>>()?;
+    runs.into_iter().min()
+}
+
+/// The time must not depend on secrets: neither which branches are taken nor how often. (Which
+/// addresses are read is not seen here; the sources use no secret as an index.)
+#[test]
+fn the_same_work_for_all_secrets() {
+    if work("sha256", b"abc").is_none() {
+        eprintln!("skipped: `perf stat` cannot count instructions here");
+        return;
+    }
+    let cases = [
+        ("sha256", 500), ("sha384", 500), ("hkdf", 32), ("chacha-seal", 1532), ("chacha-open", 1532), ("x25519", 64),
+        ("power", 384), ("ecdsa-256", 32), ("ecdsa-384", 48),
+    ];
+    let mut rng = Rng(5);
+    for (what, size) in cases {
+        let mut inputs = vec![vec![1; size], vec![0x7f; size], [vec![0; size - 1], vec![9]].concat()];
+        // An order of a curve starts with 255: these stay below it.
+        inputs.extend((0..5).map(|_| (0..size).map(|i| if i == 0 { 0x55 } else { rng.next() as u8 }).collect()));
+        let counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
+        let (low, high) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+        let noise = 4 + low.0 / 1_000_000;
+        assert!(high.0 - low.0 <= noise, "{what}: {counts:?}");
+        let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
+        assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
+    }
+}

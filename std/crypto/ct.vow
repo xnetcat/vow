@@ -1,0 +1,81 @@
+// Working with secrets without telling the clock: choices by masks, comparison in the same time
+// whatever differs, and wiping. `import "std/crypto/ct.vow";`
+//
+// A *mask* is 0 or -1 (all bits 0, all bits 1). Nothing here branches on, or uses as an index,
+// anything but lengths, and neither does the machine code made of it: that is tested, by
+// counting instructions and branches for different secrets (docs/TLS.md), not proved.
+
+import "std/crypto/word.vow";
+
+// -1 if `x` is 0, else 0.
+fn ct.is_zero(x: i64) -> i64 {
+  i64.shr_s(i64.and(i64.xor(x, -1), x - 1), 63)
+}
+
+// -1 if `a` is `b`, else 0.
+fn ct.same(a: i64, b: i64) -> i64 { ct.is_zero(i64.xor(a, b)) }
+
+// `a` where the mask has ones, `b` where it has zeros.
+fn ct.pick(mask: i64, a: i64, b: i64) -> i64 {
+  i64.xor(b, i64.and(mask, i64.xor(a, b)))
+}
+
+// Whether the `len` bytes of `a` from `i` on are those of `b` from `j` on. The time depends on
+// `len` only.
+proc ct.same_bytes(
+  ghost n: i64, ref a: Bytes(n), i: i64, ghost m: i64, ref b: Bytes(m), j: i64, len: i64,
+  ghost ilo: Eq(Bool, 0 <= i, true), ghost jlo: Eq(Bool, 0 <= j, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost ihi: Eq(Bool, len <= n - i, true),
+  ghost jhi: Eq(Bool, len <= m - j, true)
+) -> Bool {
+  ghost let _ = Bytes.len_nonneg(n, a);
+  ghost let _ = Bytes.len_nonneg(m, b);
+  let differ = loop (k: i64 = 0, d: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 {
+    if k < len {
+      continue(k + 1, i64.or(d, i64.xor(Bytes.get(n, a, i + k), Bytes.get(m, b, j + k))))
+    } else {
+      break(d)
+    }
+  };
+  differ == 0
+}
+
+// Whether two strings are the same. The time depends on their lengths only.
+proc ct.same_text(ref a: Str, ref b: Str) -> Bool {
+  let n = Str.len(a);
+  if n == Str.len(b) {
+    let differ = loop (k: i64 = 0, d: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 {
+      if k < n {
+        continue(k + 1, i64.or(d, i64.xor(Str.byte(a, k), Str.byte(b, k))))
+      } else {
+        break(d)
+      }
+    };
+    differ == 0
+  } else {
+    false
+  }
+}
+
+// Sets every byte to 0 and frees the buffer. (Copies that the compiler kept in registers or on the
+// stack are not reached: docs/TLS.md.)
+proc ct.wipe(n: i64, b: Bytes(n)) -> Unit {
+  let b = loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+    if i < n { continue(i + 1, Bytes.set(n, b, i, 0)) } else { break(b) }
+  };
+  Bytes.drop(n, b)
+}
+
+proc ct.wipe_words(n: i64, a: Array(i64, n)) -> Unit {
+  let a = loop (i: i64 = 0, a: Array(i64, n) = a, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(
+    i64, n
+  ) {
+    if i < n { continue(i + 1, Array.set(i64, n, a, i, 0)) } else { break(a) }
+  };
+  Array.drop(i64, n, a)
+}
+
+proc ct.wipe_text(s: Str) -> Unit {
+  let n = Str.len(s);
+  ct.wipe(n, Str.to_bytes(s))
+}
