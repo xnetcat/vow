@@ -200,10 +200,28 @@ fn reference() -> String {
     doc[at..].to_string()
 }
 
+/// The line without its comment. `//` in a string, such as `"http://"`, does not begin one.
+fn uncommented(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let (mut i, mut inside) = (0, false);
+    while i < bytes.len() {
+        match (bytes[i], bytes.get(i + 1)) {
+            (b'\\', _) => i += 1,
+            // The letter `"`, not a string.
+            (b'\'', Some(b'"')) if !inside => i += 2,
+            (b'"', _) => inside = !inside,
+            (b'/', Some(b'/')) if !inside => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
 /// Every declaration of a standard library file as `(name, header)`: the text up to the
 /// body or `;`, without `builtin`, on one line.
 fn declarations(source: &str) -> Vec<(String, String)> {
-    let code: String = source.lines().map(|l| l.split("//").next().unwrap_or("").to_string() + " ").collect();
+    let code: String = source.lines().map(|l| uncommented(l).to_string() + " ").collect();
     let words: Vec<&str> = code.split_whitespace().collect();
     let code = words.join(" ");
     let (mut out, mut depth, mut start, mut body) = (Vec::new(), 0i32, 0, false);

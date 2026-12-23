@@ -177,10 +177,9 @@ fn hashed(name: &str, kind: &str, bytes: &[u8]) -> String {
 
 fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     // How the module's list of imports has it. The same bytes elsewhere only make the script longer.
-    let imports = |name: &[u8]| module.windows(name.len()).any(|w| w == name);
-    let uses_system = imports(b"\x03vow\x03sys");
+    let uses_system = has(&module, "\x03vow\x03sys");
     // `vow.secret0` and so on, which are globals (3) and nothing else.
-    let uses_secret = imports(b"\x03vow\x07secret");
+    let uses_secret = has(&module, "\x03vow\x07secret");
     let wasm = hashed("app", "wasm", &module);
     let own = site.script.as_ref().map(|s| (hashed("own", "js", s), s.clone()));
     let mut js = String::new();
@@ -269,24 +268,58 @@ fn is_hashed_name(name: &str) -> bool {
         && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether `text` has `part` in it.
+fn has(text: &[u8], part: &str) -> bool {
+    text.windows(part.len()).any(|w| w == part.as_bytes())
+}
+
+/// The contents of the `index.html` in `dir` that an earlier build wrote; `None` when there is none. One that is
+/// something else, or that cannot be read and so may be, is an error: it would be overwritten.
+fn earlier_page(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    let page = dir.join("index.html");
+    // The name itself, so that a link to a file that is not there counts as someone's, too.
+    match std::fs::symlink_metadata(&page) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    match std::fs::read(&page) {
+        Ok(old) if has(&old, GENERATOR) => Ok(Some(old)),
+        Ok(_) => Err(io::Error::other("it has an index.html that `vow build` did not write; choose another -o")),
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("it has an index.html that cannot be read ({e}), so it may not be from an earlier `vow build`; choose another -o"),
+        )),
+    }
+}
+
 /// Writes `files` to the directory `dir`, `index.html` after the files that it names, and then removes what an
 /// earlier build left there that is no longer needed. Other files stay. An `index.html` that is not from an
-/// earlier build is an error, and nothing is written.
+/// earlier build, or cannot be read, is an error, and nothing is written.
 pub fn write_site(dir: &Path, files: &[(String, Vec<u8>)]) -> io::Result<()> {
-    if std::fs::read_to_string(dir.join("index.html")).is_ok_and(|old| !old.contains(GENERATOR)) {
-        return Err(io::Error::other("it has an index.html that `vow build` did not write; choose another -o"));
-    }
+    let mut earlier = earlier_page(dir)?.unwrap_or_default();
     std::fs::create_dir_all(dir)?;
+    // The names of the earlier build are in its page, and in the script that the page names.
+    let mut old = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str().filter(|n| is_hashed_name(n)) {
+            if entry.file_type()?.is_file() {
+                old.push(name.to_string());
+            }
+        }
+    }
+    for name in &old {
+        if name.ends_with(".js") && has(&earlier, name) {
+            earlier.extend(std::fs::read(dir.join(name))?);
+        }
+    }
     for (name, bytes) in files {
         write_file(&dir.join(name), bytes, 0o644)?;
     }
     let new: BTreeSet<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.to_str().is_some_and(|n| is_hashed_name(n) && !new.contains(n)) && entry.file_type()?.is_file() {
-            std::fs::remove_file(entry.path())?;
-        }
+    for name in old.iter().filter(|n| !new.contains(n.as_str()) && has(&earlier, n)) {
+        std::fs::remove_file(dir.join(name))?;
     }
     Ok(())
 }

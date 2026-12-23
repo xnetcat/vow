@@ -61,6 +61,7 @@ proc t.two(ref op: Str, ref a: Str, ref b: Str) -> Bool {
   if t.is(op, "same") { t.bool(text.same_ignoring_case(a, b)); true } else {
   if t.is(op, "split") { t.list(text.split(a, b)); true } else {
   if t.is(op, "join") { let l = text.words(a); let s = text.join(l, b); text.drop_list(l); t.show(s); true } else {
+  if t.is(op, "after") { t.number(time.after(option.or(i64, text.parse_i64(a), 0), option.or(i64, text.parse_i64(b), 0))); true } else {
   if t.is(op, "query") { t.maybe(http.query(a, b)); true } else {
   if t.is(op, "slice") {
     let l = text.words(b);
@@ -71,7 +72,7 @@ proc t.two(ref op: Str, ref a: Str, ref b: Str) -> Bool {
     Str.drop(from);
     Str.drop(to);
     true
-  } else { false }}}}}}}}}}
+  } else { false }}}}}}}}}}}
 }
 
 proc t.one(ref op: Str, ref a: Str) -> Bool {

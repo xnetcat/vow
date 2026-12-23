@@ -895,7 +895,11 @@ impl<'g> Checker<'g> {
         let r = self.let_value(ctx, (mult, ty.as_ref(), &val, span), mode, pos);
         ctx.append(results);
         if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == E_AUTO_UNPROVED) {
-            d.notes.push("what the other branches of this `par let` return is not known here: they run at the same time".into());
+            // Once, however many statements are around the place.
+            let note = "what the other branches of this `par let` return is not known here: they run at the same time";
+            if !d.notes.iter().any(|n| n == note) {
+                d.notes.push(note.into());
+            }
         }
         let b = r?;
         Ok(Bound { ty: shift(&b.ty, beside), val: shift(&b.val, beside), ..b })

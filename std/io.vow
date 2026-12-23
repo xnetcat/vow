@@ -406,13 +406,14 @@ type io.Exact : Own {
 // Appends the next `n` bytes to `s`. When there are fewer, or reading fails, `s` has those
 // that came.
 proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact {
-  let whole = Str.len(s) + n;
-  loop (r: io.Reader = r, s: Str = s) -> io.Exact {
-    let missing = whole - Str.len(s);
+  // What is missing is counted down: the length at the end can be more than there is a number for.
+  loop (r: io.Reader = r, s: Str = s, missing: i64 = n) -> io.Exact {
+    let before = Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
-    if whole <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
+    let missing = missing - (Str.len(s) - before);
+    if missing <= 0 { break(io.Exact.ok(r, s)) } else {
       match io.fill(r) {
-        some(r) => continue(r, s),
+        some(r) => continue(r, s, missing),
         end(r) => break(io.Exact.end(r, s)),
         error(r, code) => break(io.Exact.error(r, s, code)),
       }

@@ -73,7 +73,8 @@ builtin proc net.receive_from_once(
 // ----- Addresses -----
 
 // An IP address and a port. `v4`: the address as a number of 32 bits. `v6`: its two halves of
-// 64 bits.
+// 64 bits. A port is from 0 to 65535: with another one, or an IPv4 address of more bits, every
+// operation is the error `io.invalid()`.
 type net.Address {
   v4(ip: i64, port: i64),
   v6(high: i64, low: i64, port: i64),
@@ -84,6 +85,8 @@ fn net.port(a: net.Address) -> i64 { match a { v4(ip, port) => port, v6(high, lo
 fn net.with_port(a: net.Address, port: i64) -> net.Address {
   match a { v4(ip, old) => net.Address.v4(ip, port), v6(high, low, old) => net.Address.v6(high, low, port) }
 }
+
+fn net.is_port(port: i64) -> Bool { 0 <= port && port < 65536 }
 
 // 127.0.0.1: this machine, not reachable from others.
 fn net.local(port: i64) -> net.Address { net.Address.v4(2130706433, port) }
@@ -114,22 +117,28 @@ fn net.get(ghost n: i64, ref b: Bytes(n), at: i64, count: i64, more: i64,
 
 fn net.new_buffer() -> Bytes(40) { Bytes.new(40, 0) }
 
+type net.Encoded : Own {
+  ok(b: Bytes(40)),
+  error(code: i64),
+}
+
 // The address as the kernel wants it, in the first 28 bytes. (An IPv4 one needs only 16 of
-// them; the kernel does not look at the rest.)
-fn net.encoded(a: net.Address) -> Bytes(40) {
+// them; the kernel does not look at the rest.) `io.invalid()`: a number does not fit its place;
+// cut to its low bits it would be another address.
+fn net.encoded(a: net.Address) -> net.Encoded {
   let t = net.new_buffer();
   match a {
-    v4(ip, port) => {
+    v4(ip, port) => if net.is_port(port) && 0 <= ip && ip < 4294967296 {
       let t = Bytes.set(40, t, 0, 2);
       let t = net.put(40, t, 2, port, 2);
-      net.put(40, t, 4, ip, 4)
-    },
-    v6(high, low, port) => {
+      net.Encoded.ok(net.put(40, t, 4, ip, 4))
+    } else { Bytes.drop(40, t); net.Encoded.error(io.invalid()) },
+    v6(high, low, port) => if net.is_port(port) {
       let t = Bytes.set(40, t, 0, 10);
       let t = net.put(40, t, 2, port, 2);
       let t = net.put(40, t, 8, high, 8);
-      net.put(40, t, 16, low, 8)
-    }
+      net.Encoded.ok(net.put(40, t, 16, low, 8))
+    } else { Bytes.drop(40, t); net.Encoded.error(io.invalid()) }
   }
 }
 
@@ -302,15 +311,16 @@ proc net.parse_v6(ref s: Str) -> net.V6 {
   }
 }
 
-// An IP address in text, `127.0.0.1` or `::1`, with this port. Not a name.
+// An IP address in text, `127.0.0.1` or `::1`, with this port. `none`: it is something else, such
+// as a name, or there is no such port.
 proc net.parse_ip(ref s: Str, port: i64) -> option.Option(net.Address) {
-  match net.parse_v4(s) {
+  if net.is_port(port) { match net.parse_v4(s) {
     some(ip) => option.Option.some(net.Address, net.Address.v4(ip, port)),
     none => match net.parse_v6(s) {
       some(high, low) => option.Option.some(net.Address, net.Address.v6(high, low, port)),
       none => option.Option.none(net.Address),
     },
-  }
+  } } else { option.Option.none(net.Address) }
 }
 
 // ----- Options -----
@@ -326,12 +336,12 @@ proc net.set(ref h: io.Handle, level: i64, name: i64, a: i64, b: i64, wide: Bool
 }
 
 proc net.set_timeout(ref h: io.Handle, name: i64, ns: i64, ghost known: Eq(Bool, net.known_option(1, name), true)) -> io.Done {
-  let us = if ns <= 0 { 0 } else if ns < 1000 { 1 } else { i64.div(ns, 1000) };
+  let us = if ns == 0 { 0 } else if ns < 1000 { 1 } else { i64.div(ns, 1000) };
   net.set(h, 1, name, i64.div(us, 1000000), i64.rem(us, 1000000), true)
 }
 
 // How long one read and one write (or connecting, or accepting) may wait, in nanoseconds. 0:
-// for ever. Less than a microsecond counts as one.
+// for ever. Less than a microsecond counts as one, also what is left of a time that is over.
 proc net.set_timeouts(ref h: io.Handle, reading: i64, writing: i64) -> io.Done {
   match net.set_timeout(h, 20, reading) {
     error(code) => io.Done.error(code),
@@ -359,7 +369,7 @@ proc net.socket(a: net.Address, kind: i64) -> io.Open {
 }
 
 proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
-  let b = net.encoded(a);
+  let ok(b) = net.encoded(a) else { error(code) => io.Done.error(code) };
   let r = net.bind_once(40, h, b, 28);
   Bytes.drop(40, b);
   r
@@ -428,9 +438,9 @@ proc net.far_address(ref h: io.Handle) -> net.Named { net.named(net.far_once(h, 
 // Connects to an address. `wait`: how long that may take, in nanoseconds; 0 is as long as
 // the system tries (minutes).
 proc net.connect(a: net.Address, wait: i64) -> io.Open {
-  let ok(h) = net.socket(a, 1) else { error(code) => io.Open.error(code) };
+  let ok(b) = net.encoded(a) else { error(code) => io.Open.error(code) };
+  let ok(h) = net.socket(a, 1) else { error(code) => { Bytes.drop(40, b); io.Open.error(code) } };
   net.set_timeout(h, 21, wait);
-  let b = net.encoded(a);
   let r = loop () -> io.Done {
     match net.connect_once(40, h, b, 28) {
       ok => break(io.Done.ok),
@@ -483,7 +493,7 @@ proc net.set_udp_timeout(ref u: net.Udp, ns: i64) -> io.Done {
 // Sends `s` as one datagram.
 proc net.send_to(ref u: net.Udp, a: net.Address, ref s: Str) -> io.Done {
   let mk(h) = u;
-  let b = net.encoded(a);
+  let ok(b) = net.encoded(a) else { error(code) => io.Done.error(code) };
   let r = loop () -> io.Done {
     match net.send_to_once(40, h, b, 28, s, 0, Str.len(s)) {
       ok(count) => break(io.Done.ok),
@@ -544,6 +554,11 @@ proc net.move_addresses(a: net.Addresses, b: net.Addresses) -> net.Addresses {
 }
 
 proc net.found_one(a: net.Address) -> net.Found { net.Found.ok(net.Addresses.cons(a, net.Addresses.nil)) }
+
+// `l`, or the error `code` when it has no address.
+proc net.found_any(l: net.Addresses, code: i64) -> net.Found {
+  match l { nil => net.Found.error(code), cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)) }
+}
 
 // Whether `s` can be the name of a machine: parts of 1 to 63 letters, digits, `-` and `_`,
 // with dots between them, at most 253 bytes. (A dot at the end is allowed and means nothing.)
@@ -720,13 +735,12 @@ fn net.same_address(a: net.Address, b: net.Address) -> Bool {
   }
 }
 
-// Asks a server over UDP and waits at most `wait` nanoseconds. Datagrams that are not from
+// Asks a server over UDP and waits until `time.monotonic()` is `until`. Datagrams that are not from
 // the server, or do not answer the question, are passed over.
-proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
+proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, until: i64) -> net.Answer {
   let ok(u) = net.udp(if net.is_v6(server) { net.Address.v6(0, 0, 0) } else { net.any(0) }) else {
     error(code) => net.Answer.error(code),
   };
-  let until = time.monotonic() + wait;
   let r = match net.send_to(u, server, question) {
     error(code) => net.Answer.error(code),
     ok => loop () -> net.Answer {
@@ -750,22 +764,52 @@ proc net.ask_udp(server: net.Address, ref question: Str, kind: i64, port: i64, w
   r
 }
 
-// Asks a server over TCP: for answers too long for a datagram.
-proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
-  let ok(h) = net.connect(server, wait) else { error(code) => net.Answer.error(code) };
-  net.set_timeouts(h, wait, wait);
+proc net.set_reader_timeout(ref r: io.Reader, ns: i64) -> io.Done {
+  let mk(h, b, at, end, ended) = r;
+  net.set_timeout(h, 20, ns)
+}
+
+// The next `n` bytes, as `io.take_exact`, when they are there before `time.monotonic()` is `until`: a time
+// limit for each read alone would let the other side send one byte at a time for as long as it likes.
+proc net.take_until(r: io.Reader, n: i64, until: i64) -> io.Exact {
+  loop (r: io.Reader = r, s: Str = "") -> io.Exact {
+    let missing = n - Str.len(s);
+    let mk(r, s) = io.take(r, s, missing);
+    if n <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
+      let left = until - time.monotonic();
+      if left <= 0 { break(io.Exact.error(r, s, io.timed_out())) } else {
+        net.set_reader_timeout(r, left);
+        match io.fill(r) {
+          some(r) => continue(r, s),
+          end(r) => break(io.Exact.end(r, s)),
+          error(r, code) => break(io.Exact.error(r, s, code)),
+        }
+      }
+    }
+  }
+}
+
+// Asks a server over TCP, for answers too long for a datagram, and waits until `time.monotonic()` is
+// `until`, however the answer comes.
+proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, until: i64) -> net.Answer {
+  // A limit of 0 would be none.
+  let left = until - time.monotonic();
+  let opened = if left <= 0 { io.Open.error(io.timed_out()) } else { net.connect(server, left) };
+  let ok(h) = opened else { error(code) => net.Answer.error(code) };
+  let left = until - time.monotonic();
+  net.set_timeout(h, 21, if left <= 0 { 1 } else { left });
   let n = Str.len(question);
   let message = Str.concat(text.push_byte(text.push_byte("", i64.shr_u(n, 8)), n), question);
   let sent = io.write_all(h, message);
   Str.drop(message);
   let ok() = sent else { error(code) => { io.close(h); net.Answer.error(code) } };
-  let ok(r, s) = io.take_exact(io.reader(h), "", 2) else {
+  let ok(r, s) = net.take_until(io.reader(h), 2, until) else {
     end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
     error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
   };
   let size = net.pair(s, 0);
   Str.drop(s);
-  let ok(r, s) = io.take_exact(r, "", size) else {
+  let ok(r, s) = net.take_until(r, size, until) else {
     end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
     error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
   };
@@ -775,15 +819,17 @@ proc net.ask_tcp(server: net.Address, ref question: Str, kind: i64, port: i64, w
   answer
 }
 
-// Asks one name server for the addresses of `name`; `kind` as in `net.question`.
+// Asks one name server for the addresses of `name`; `kind` as in `net.question`. It takes at most
+// `wait` nanoseconds, over UDP and TCP together.
 proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64) -> net.Answer {
   match random.seed() {
     error(code) => net.Answer.error(code),
     // The number is random: who cannot see the question cannot answer it.
     ok(id) => {
       let question = net.question(name, kind, id);
-      let r = match net.ask_udp(server, question, kind, port, wait) {
-        cut => net.ask_tcp(server, question, kind, port, wait),
+      let until = time.after(time.monotonic(), wait);
+      let r = match net.ask_udp(server, question, kind, port, until) {
+        cut => net.ask_tcp(server, question, kind, port, until),
         addresses(l) => net.Answer.addresses(l),
         unknown => net.Answer.unknown,
         other => net.Answer.other,
@@ -817,44 +863,49 @@ proc net.ask_any(ref servers: net.Addresses, ref name: Str, kind: i64, port: i64
   }
 }
 
-// The addresses that these name servers know of `name`.
+// The addresses that these name servers know of `name`, which must be a good one (`net.good_name`).
 proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.Found {
-  match net.ask_any(servers, name, 1, port) {
+  if net.good_name(name) { match net.ask_any(servers, name, 1, port) {
     unknown => net.Found.error(io.not_found()),
     cut => net.Found.error(io.failed()),
     other => net.Found.error(io.failed()),
     error(code) => net.Found.error(code),
     addresses(four) => {
+      // Without an answer about these the others are still good; but when there are no others,
+      // nobody has said that there is no such name.
       let six = match net.ask_any(servers, name, 28, port) {
-        addresses(l) => l,
-        unknown => net.Addresses.nil,
-        cut => net.Addresses.nil,
-        other => net.Addresses.nil,
-        error(code) => net.Addresses.nil,
+        addresses(l) => net.Found.ok(l),
+        unknown => net.Found.error(io.not_found()),
+        cut => net.Found.error(io.failed()),
+        other => net.Found.error(io.failed()),
+        error(code) => net.Found.error(code),
       };
-      match net.move_addresses(net.move_addresses(four, net.Addresses.nil), six) {
-        nil => net.Found.error(io.not_found()),
-        cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)),
+      let four = net.move_addresses(four, net.Addresses.nil);
+      match six {
+        ok(six) => net.found_any(net.move_addresses(four, six), io.not_found()),
+        error(code) => net.found_any(net.move_addresses(four, net.Addresses.nil), code),
       }
     }
-  }
+  } } else { net.Found.error(io.not_found()) }
+}
+
+// The contents of a file, or nothing when there is no such file.
+proc net.settings(path: Str) -> io.Text {
+  let r = fs.read(path);
+  Str.drop(path);
+  match r { ok(s) => io.Text.ok(s), error(code) => if code == io.not_found() { io.Text.ok("") } else { io.Text.error(code) } }
 }
 
 proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
-  let path = "/etc/hosts";
-  let hosts = fs.read(path);
-  Str.drop(path);
-  let known = match hosts { ok(s) => net.in_hosts(s, name, port), error(code) => net.Addresses.nil };
-  match known {
+  let ok(hosts) = net.settings("/etc/hosts") else { error(code) => net.Found.error(code) };
+  match net.in_hosts(hosts, name, port) {
     cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)),
     nil => {
       let here = "localhost";
       let is_here = text.same_ignoring_case(name, here);
       Str.drop(here);
       if is_here { net.found_one(net.local(port)) } else {
-        let path = "/etc/resolv.conf";
-        let conf = match fs.read(path) { ok(s) => s, error(code) => "" };
-        Str.drop(path);
+        let ok(conf) = net.settings("/etc/resolv.conf") else { error(code) => net.Found.error(code) };
         let servers = net.servers(conf);
         let r = net.lookup_at(servers, name, port);
         net.drop_addresses(servers);
@@ -866,12 +917,13 @@ proc net.lookup_name(ref name: Str, port: i64) -> net.Found {
 
 // The addresses of a machine, with this port: at least one, the IPv4 ones first. `name` is an
 // address in text, a name in `/etc/hosts`, or one the name servers in `/etc/resolv.conf`
-// know (its other settings are not used). `io.not_found()`: there is no such name.
+// know (its other settings are not used). `io.not_found()`: there is no such name;
+// `io.invalid()`: there is no such port.
 proc net.lookup(ref name: Str, port: i64) -> net.Found {
-  match net.parse_ip(name, port) {
+  if net.is_port(port) { match net.parse_ip(name, port) {
     some(a) => net.found_one(a),
     none => if net.good_name(name) { net.lookup_name(name, port) } else { net.Found.error(io.not_found()) },
-  }
+  } } else { net.Found.error(io.invalid()) }
 }
 
 // Connects to a machine by name or address: to the first of its addresses that answers.

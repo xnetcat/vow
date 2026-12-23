@@ -6,6 +6,7 @@
 //   lookup NAME         the addresses of a name
 //   ask PORT NAME KIND  what the name server on this port of 127.0.0.1 answers
 //   dial NAME PORT      connects, and prints the address of the other side
+//   port PORT           what every operation that takes a port says to this one
 
 import "std/net.vow";
 import "std/env.vow";
@@ -28,6 +29,9 @@ proc n.read(what: Str, ref h: io.Handle) -> i64 {
 // Both ends of a connection to itself, which it closes.
 proc n.both(c: io.Handle, s: io.Handle) -> i64 {
   net.set_no_delay(c);
+  // What is left of a time that is over is no time, and not one without an end.
+  net.set_timeouts(s, -1, 0);
+  n.read("too late: ", s);
   net.set_timeouts(s, 30000000, 30000000);
   let same = match net.far_address(s) {
     error(code) => false,
@@ -162,6 +166,32 @@ proc n.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; S
 
 proc n.number(ref s: Str) -> i64 { option.or(i64, text.parse_i64(s), 0) }
 
+proc n.done(what: Str, r: io.Done) -> i64 { match r { ok => n.say(n.put(what, "ok")), error(code) => n.fail(what, code) } }
+
+proc n.opened(what: Str, r: io.Open) -> i64 { match r { ok(h) => { io.close(h); n.say(n.put(what, "ok")) }, error(code) => n.fail(what, code) } }
+
+proc n.found(what: Str, r: net.Found) -> i64 {
+  match r { ok(l) => { net.drop_addresses(l); n.say(n.put(what, "ok")) }, error(code) => n.fail(what, code) }
+}
+
+proc n.with_port(port: i64) -> i64 {
+  match net.listen(net.local(port)) { ok(l) => { net.close_listener(l); n.say("listen: ok") }, error(code) => n.fail("listen: ", code) };
+  match net.udp(net.Address.v6(0, 1, port)) { ok(u) => { net.close_udp(u); n.say("udp: ok") }, error(code) => n.fail("udp: ", code) };
+  n.opened("connect: ", net.connect(net.local(port), 1000000000));
+  match net.udp(net.any(0)) {
+    ok(u) => { let s = "s"; n.done("send: ", net.send_to(u, net.local(port), s)); Str.drop(s); net.close_udp(u); 0 },
+    error(code) => n.fail("send: ", code),
+  };
+  let name = "localhost";
+  n.found("lookup: ", net.lookup(name, port));
+  n.opened("dial: ", net.dial(name, port, 1000000000));
+  Str.drop(name);
+  let address = "::1";
+  let known = net.parse_ip(address, port);
+  Str.drop(address);
+  match known { none => n.say("parse: none"), some(a) => n.say("parse: some") }
+}
+
 proc n.run(ref what: Str, ref a: Str, ref b: Str, ref c: Str) -> i64 {
   if n.is(what, "talk") { n.talk(n.is(a, "6")) } else {
   if n.is(what, "echo") { n.echo(n.is(a, "6"), n.number(b)) } else {
@@ -177,7 +207,8 @@ proc n.run(ref what: Str, ref a: Str, ref b: Str, ref c: Str) -> i64 {
         r
       }
     }
-  } else { n.say("what?") }}}}}}
+  } else {
+  if n.is(what, "port") { n.with_port(n.number(a)) } else { n.say("what?") }}}}}}}
 }
 
 proc main() -> i64 {

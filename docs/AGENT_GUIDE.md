@@ -595,8 +595,8 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 
 ## Threads
 
-`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means exactly the two
-`let`s in order. A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
+`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two
+`let`s in order (proc calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
 other consumes.
 `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait; threads talk over
 channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly `par let`
@@ -688,7 +688,7 @@ io         stdin() stdout() reader(h) read_line(r) read_stdin() read_all(h) writ
            writer(h) put_line(w, s) finish(w) eprint_line(s) close(h) message(code) flush()
 fs         read(path) write(path, ref s) append_text(path, ref s) open(path) create(path) exists(path)
            list(path) create_dir_all(path) remove(path) rename(from, to) join(dir, name) metadata(path)
-env, time  env.args(), env.get(name)   time.now() time.monotonic() (ns)  time.sleep(ns)  time.rfc3339(ns)
+env, time  env.args() env.var(name)  time.now() time.monotonic() time.sleep(ns) time.after(at, ns) rfc3339(ns)
 random     from(seed) next(rng) below(n, rng, ..)  seed()  fill(n, b)
 net        local(port) any(port) listen(a) accept(l) dial(host, port, wait_ns) set_timeouts(h, r, w)
            close_listener(l) udp(a) lookup(name, port) share_listener(l) finish_writing(h)
@@ -738,8 +738,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 ## What Vow cannot do
 
 - **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove
-  it), an endless loop in a `proc`, too deep non-tail recursion (the program stops with
-  `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
+  it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
+  with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
   closures that are stored or returned, mutual recursion, universe polymorphism.
 - Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are

@@ -38,8 +38,8 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
    `proc` may loop forever and do input and output, and exists only at run time.
 5. **Nothing unproved at run time.** Indices, divisors and ranges are proved, not checked. What
    only the outside world decides is a value the program must match on.
-6. **The same program means the same on every target**, optimised or not. The reference
-   interpreter (`crates/backend`) defines it.
+6. **The same program means the same on every target**, optimised or not, while its stack and
+   memory last (9.5). The reference interpreter (`crates/backend`) defines it.
 7. **Errors are for machines.** Every diagnostic has a stable code, a source span, and the
    expected and actual types in normal form. A hole `?` prints its goal and context.
 
@@ -895,7 +895,7 @@ The mark has no meaning for reduction.
 ### 7.4 Parallel calls and threads
 
 `par let x = f(a), y = g(b);` means what `let x = f(a); let y = g(b);` means, and may run the calls
-at the same time. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
+at the same time; proc calls inside the arguments come before all of them. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
 rules (a branch does not use an earlier result, what one borrows no other consumes, what is
 spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.md) states them and
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
@@ -998,8 +998,8 @@ exported `main` in WebAssembly. A file without a `main` is a library; a `main` o
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
 Only a call in tail position to the enclosing function itself is guaranteed not to grow the
-stack, so such loops may run for any number of iterations. Any other recursion uses stack space
-(the optimiser turns some of it into loops), and its depth is bounded by the platform stack: a
+stack, so such loops may run for any number of iterations. Any other recursion may use stack space,
+as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
 standard error and is killed by `SIGSEGV`, and a WebAssembly engine raises its own error. Neither
 is detected at compile time. Running out of memory ends the program with status 134.
@@ -1097,10 +1097,15 @@ Lowering (`crates/lower`) does this:
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
 conversions, bulk memory and, unless built with `--no-simd`, `simd128`.
 
-`vow build` optimises by default. Optimisation never changes what a program prints, what `main`
-returns, or whether it terminates. `--no-opt` turns it off. Loops become vector loops on their own
-([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds checks, since every index is proved; a
-program with axioms of its own gets them back.
+`vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
+enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
+an endless loop stays one, also when nothing uses its result. What it does change is how much stack
+a recursion needs, because it turns some recursion into loops. One that is too deep with `--no-opt`
+may then give its result, and one without an end may run for ever, where without optimisation it
+ends with a stack overflow. Do not count on either.
+
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
+checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
 
@@ -1286,6 +1291,7 @@ code is missing here):
 | `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
+| `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |

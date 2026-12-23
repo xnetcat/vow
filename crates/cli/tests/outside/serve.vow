@@ -1,12 +1,13 @@
 // A server that answers each request with what it understood of it. It listens on
 // 127.0.0.1, prints its port, and serves as many connections as the first argument says,
 // one after the other; then, or when no connection comes for ten seconds, it ends. The
-// other arguments are limits: the longest body, and the times for `http.Limits`, in
-// milliseconds.
+// other arguments are limits: the longest body, the times for `http.Limits`, in
+// milliseconds, and the longest line; a negative time is the longest there is.
 //
-// The target decides about the form of the answer: `/none` has the status 204, `/stream` is
-// sent in pieces, `/bad-name`, `/bad-value`, `/bad-length`, `/bad-status`, `/bad-stream` are
-// mistakes, `/close` asks for the end of the connection, `/abandon` gets no answer.
+// The target decides about the form of the answer: `/none` has the status 204, `/reset` 205,
+// `/stream` is sent in pieces, `/reset-stream` too with the status 205, `/bad-name`,
+// `/bad-value`, `/bad-length`, `/bad-status`, `/bad-stream` are mistakes, `/close` asks for the
+// end of the connection, `/abandon` gets no answer.
 
 import "std/http.vow";
 import "std/env.vow";
@@ -37,11 +38,17 @@ proc s.mistake(w: http.Waiting, status: i64, name: Str, value: Str, body: Str) -
 
 proc s.answer(w: http.Waiting, ref target: Str, body: Str) -> http.Conn {
   if s.is(target, "/none") { http.respond(w, http.text(204, body)) } else {
+  if s.is(target, "/reset") { http.respond(w, http.text(205, body)) } else {
   if s.is(target, "/bad-name") { s.mistake(w, 200, "a b", "c", body) } else {
   if s.is(target, "/bad-value") { s.mistake(w, 200, "location", "/x\r\nset-cookie: a=b", body) } else {
   if s.is(target, "/bad-length") { s.mistake(w, 200, "content-length", "1", body) } else {
   if s.is(target, "/bad-status") { s.mistake(w, 100, "a", "b", body) } else {
   if s.is(target, "/close") { s.mistake(w, 200, "connection", "close", body) } else {
+  if s.is(target, "/reset-stream") {
+    let t = http.send(http.start(w, 205, http.Headers.nil), body);
+    Str.drop(body);
+    http.finish(t)
+  } else {
   if s.is(target, "/bad-stream") {
     let t = http.send(http.start(w, 200, http.add(http.Headers.nil, "transfer-encoding", "x")), body);
     Str.drop(body);
@@ -62,7 +69,7 @@ proc s.answer(w: http.Waiting, ref target: Str, body: Str) -> http.Conn {
     http.finish(t)
   } else {
     http.respond(w, http.text(200, body))
-  }}}}}}}}
+  }}}}}}}}}}
 }
 
 type s.Next : Own { go(c: http.Conn), gone }
@@ -101,13 +108,21 @@ proc s.number(ref args: text.List, i: i64, other: i64) -> i64 {
   n
 }
 
+fn s.with_line(l: http.Limits, line: i64) -> http.Limits {
+  let mk(old, headers, count, body, wait, total) = l;
+  http.Limits.mk(line, headers, count, body, wait, total)
+}
+
+fn s.time(ms: i64) -> i64 { if ms < 0 { 9223372036854775807 } else { ms * 1000000 } }
+
 proc main() -> i64 {
   match env.args() {
     error(code) => code,
     ok(args) => {
       let count = s.number(args, 0, 1);
       let limits = http.with_body(http.limits(), s.number(args, 1, 1048576));
-      let limits = http.with_times(limits, s.number(args, 2, 10000) * 1000000, s.number(args, 3, 60000) * 1000000);
+      let limits = http.with_times(limits, s.time(s.number(args, 2, 10000)), s.time(s.number(args, 3, 60000)));
+      let limits = s.with_line(limits, s.number(args, 4, 8192));
       text.drop_list(args);
       match net.listen(net.local(0)) {
         error(code) => code,

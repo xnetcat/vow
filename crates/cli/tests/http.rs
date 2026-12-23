@@ -80,6 +80,32 @@ fn value(s: &[u8]) -> bool {
     s.iter().all(|b| *b == b'\t' || (*b >= 32 && *b != 127))
 }
 
+/// The host with its port in a target of the form `http://host/path`.
+fn authority(target: &[u8]) -> Option<&[u8]> {
+    let scheme = [&b"http://"[..], b"https://"].into_iter().find(|s| target.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s)))?;
+    target[scheme.len()..].split(|b| b"/?".contains(b)).next()
+}
+
+/// A name or an address, an IPv6 address in brackets, and perhaps `:` and the number of a port.
+fn host(s: &[u8]) -> bool {
+    let (good, rest) = match s.strip_prefix(b"[") {
+        Some(s) => {
+            let end = s.iter().position(|b| *b == b']').unwrap_or(s.len());
+            let address = std::str::from_utf8(&s[..end]).unwrap_or("");
+            (end < s.len() && address.parse::<std::net::Ipv6Addr>().is_ok(), s.get(end + 1..).unwrap_or(&[]))
+        }
+        None => {
+            let (name, rest) = s.split_at(s.iter().position(|b| *b == b':').unwrap_or(s.len()));
+            (!name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'*+".contains(b)), rest)
+        }
+    };
+    let port = |p: &[u8]| {
+        let number = p.iter().try_fold(0u32, |n, b| b.is_ascii_digit().then(|| (n * 10 + u32::from(b - b'0')).min(65536)));
+        number.is_some_and(|n| n < 65536)
+    };
+    good && (rest.is_empty() || rest.strip_prefix(b":").is_some_and(port))
+}
+
 struct Parser<'a> {
     rest: &'a [u8],
 }
@@ -170,22 +196,20 @@ impl<'a> Parser<'a> {
         }
         let parts: Vec<&[u8]> = line.splitn(3, |b| *b == b' ').collect();
         let [method, target, version] = parts[..] else { return Err(400) };
-        if !token(method) || target.is_empty() || !target.iter().all(u8::is_ascii_graphic) {
+        if !token(method) {
             return Err(400);
-        }
-        if method.eq_ignore_ascii_case(b"CONNECT") {
-            return Err(501);
         }
         let minor = match version {
             [b'H', b'T', b'T', b'P', b'/', b'1', b'.', minor] if minor.is_ascii_digit() => (*minor != b'0') as u8,
             [b'H', b'T', b'T', b'P', b'/', major, b'.', minor] if major.is_ascii_digit() && minor.is_ascii_digit() => return Err(505),
             _ => return Err(400),
         };
-        let formed = target.starts_with(b"/")
-            || target.starts_with(b"http://")
-            || target.starts_with(b"https://")
-            || (target == b"*" && method.eq_ignore_ascii_case(b"OPTIONS"));
-        if !formed {
+        let visible = !target.is_empty() && target.iter().all(u8::is_ascii_graphic);
+        if visible && method.eq_ignore_ascii_case(b"CONNECT") {
+            return Err(501);
+        }
+        let formed = target.starts_with(b"/") || authority(target).is_some_and(host) || (target == b"*" && method == b"OPTIONS");
+        if !visible || target.contains(&b'#') || !formed {
             return Err(400);
         }
         let mut room = l.headers;
@@ -209,6 +233,11 @@ impl<'a> Parser<'a> {
             _ => return Err(400),
         };
         r.good_host()?;
+        // The host of the target is the host of the request.
+        if let Some(host) = authority(target) {
+            r.headers.retain(|(name, _)| !name.eq_ignore_ascii_case(b"host"));
+            r.headers.insert(0, (b"host".to_vec(), host.to_vec()));
+        }
         if r.values("expect").iter().any(|v| !v.eq_ignore_ascii_case(b"100-continue")) {
             return Err(417);
         }
@@ -226,9 +255,8 @@ impl<'a> Parser<'a> {
 
 impl Request {
     fn good_host(&self) -> Result<(), i64> {
-        let good = |h: &[u8]| h.iter().all(|b| token(&[*b]) || b":[]".contains(b));
         match self.values("host")[..] {
-            [h] if good(h) => Ok(()),
+            [h] if h.is_empty() || host(h) => Ok(()),
             [] if self.minor == 0 => Ok(()),
             _ => Err(400),
         }
@@ -393,8 +421,35 @@ fn table() -> Vec<(Vec<u8>, Vec<i64>)> {
         ("GET a HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         ("GET * HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         ("OPTIONS * HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[200]),
-        ("GET http://h/x HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[200]),
+        ("options * HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("OPTIONS *x HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET  HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET /a#b HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET /\x7f HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET /\t HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET ?a HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET h:80 HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET ftp://h/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         ("CONNECT h:443 HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[501]),
+        ("CONNECT \u{e9} HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        // Targets with a host: a wrong one is refused, a right one is the host of the request.
+        ("GET http://h/x HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[200]),
+        ("GET http://right:81/x HTTP/1.1\r\nA: b\r\nHost: wrong\r\nC: d\r\n\r\n".into(), &[200]),
+        ("GET HTTPS://right?x HTTP/1.1\r\nHost: wrong\r\n\r\n".into(), &[200]),
+        ("GET http://right HTTP/1.0\r\nA: b\r\n\r\n".into(), &[200]),
+        ("GET http://[::1]:81/ HTTP/1.1\r\nHost:\r\n\r\n".into(), &[200]),
+        ("GET http://right/ HTTP/1.1\r\n\r\n".into(), &[400]),
+        ("GET http://right/ HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n".into(), &[400]),
+        ("GET http:// HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http:///x HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://?x HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://:80/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://a@b/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://a\\b/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://h:99999/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://[localhost]/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http://h/a#b HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
+        ("GET http:/h/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         // Line ends that one reader takes for one and another does not.
         ("GET / HTTP/1.1\nHost: h\n\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost: h\n\r\n".into(), &[400]),
@@ -418,6 +473,23 @@ fn table() -> Vec<(Vec<u8>, Vec<i64>)> {
         ("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost: a@b\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n".into(), &[200]),
+        ("GET / HTTP/1.1\r\nHost: [::ffff:1.2.3.4]\r\n\r\n".into(), &[200]),
+        ("GET / HTTP/1.1\r\nHost: h_1.example-2:65535\r\n\r\n".into(), &[200]),
+        ("GET / HTTP/1.1\r\nHost: h:\r\n\r\n".into(), &[200]),
+        ("GET / HTTP/1.1\r\nHost: h:65536\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: h:18446744073709551696\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: h:x\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: h:-1\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: :80\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: a:80:81\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: ::1\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: [::1\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: [::1]80\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: [h]\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: []\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: a#b\r\n\r\n".into(), &[400]),
+        ("GET / HTTP/1.1\r\nHost: a%40b\r\n\r\n".into(), &[400]),
+        ("GET http://a%40b/ HTTP/1.1\r\nHost: h\r\n\r\n".into(), &[400]),
         ("GET / HTTP/1.1\r\nHost:\r\n\r\n".into(), &[200]),
         // Lengths.
         (post("Content-Length: 3\r\n", "abc") + ok, &[200, 200]),
@@ -533,13 +605,13 @@ fn some_requests(rng: &mut Rng) -> Vec<u8> {
         let line_end: &[u8] = if rng.chance(2) { b"\n" } else { b"\r\n" };
         v.extend(mostly(rng, 95, 6, &["GET", "POST", "PUT", "HEADER", "OPTIONS", "get", "CONNECT"]));
         v.push(b' ');
-        v.extend(mostly(rng, 90, 2, &["/", "/a/b?c=d", "*", "http://h/x", "/%00", "x"]));
+        v.extend(mostly(rng, 85, 2, &["/", "/a/b?c=d", "*", "http://h/x", "/%00", "x", "HTTP://i:81?/", "http://a:b/", "http://[::1]/", "/#"]));
         v.extend(mostly(rng, 90, 2, &[" HTTP/1.1", " HTTP/1.0", " HTTP/1.2", " HTTP/2.0", " HTTP/1.x", ""]));
         v.extend(line_end);
         let body: Vec<u8> = (0..rng.below(30)).map(|_| *rng.pick(b"ab\r\n0:3")).collect();
         let mut fields: Vec<Vec<u8>> = Vec::new();
         if rng.chance(95) {
-            fields.push(mostly(rng, 95, 3, &["Host: h", "host:h:80", "HOST:\t h ", "Host: a b"]).to_vec());
+            fields.push(mostly(rng, 95, 3, &["Host: h", "host:h:80", "HOST:\t h ", "Host: a b", "Host: [::2]:1", "Host: h:1:2"]).to_vec());
         }
         let chunked = rng.chance(40);
         if chunked {
@@ -700,6 +772,19 @@ fn answers_have_the_form_of_the_standard() {
     let a = answers(&v);
     assert_eq!((a.len(), a[0].status, a[0].get("content-length"), a[0].get("transfer-encoding")), (2, 204, None, None));
 
+    // 205 says that nothing is in the body, whatever the program gave, also in pieces.
+    for target in ["/reset", "/reset-stream"] {
+        for old in [false, true] {
+            let first = if old { format!("GET {target} HTTP/1.0\r\nConnection: keep-alive\r\n\r\n") } else { ask(target) };
+            let v = sent(&(first + &next));
+            let a = answers(&v);
+            assert_eq!((a[0].status, a[0].get("content-length"), a[0].get("transfer-encoding")), (205, Some("0"), None), "{}", text(&v));
+            assert_eq!(count(&v, format!("GET {target}").as_bytes()), 0, "{}", text(&v));
+            // What was given in pieces ends a connection of HTTP/1.0, as before.
+            assert_eq!(a.len(), if old && target == "/reset-stream" { 1 } else { 2 }, "{}", text(&v));
+        }
+    }
+
     // `HEAD`: the fields of `GET` without the body.
     let v = sent(&ask("/").replace("GET", "HEAD"));
     let a = read_answer(&mut &v[..], true).expect("answer");
@@ -788,6 +873,40 @@ fn slow_requests_end() {
     // A connection that breaks.
     assert_eq!(run(vec![data("GET /"), Event::Error(104)]), (vec![], -104));
     assert_eq!(run(vec![Event::Error(104)]), (vec![], -104));
+}
+
+/// The largest number is a limit like any other: one that no message reaches. In the world of
+/// the interpreter and in the real one, whose clock and whose limits for a connection differ.
+#[test]
+fn the_largest_limits_are_no_limits() {
+    let largest = i64::MAX.to_string();
+    let args = ["1", &largest, "-1", "-1", &largest];
+    let input = "GET /a HTTP/1.1\r\nHost: h\r\n\r\nPOST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc\
+                 POST /c HTTP/1.1\r\nHost: h\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    // Whole, in pieces with long pauses, and with answers that are taken one byte at a time.
+    let slow: Vec<Event> = input.as_bytes().chunks(5).flat_map(|c| [Event::Pause(3600 * SECOND), Event::Data(c.to_vec())]).collect();
+    for (events, bytes) in [(whole(input.as_bytes()), None), (slow, None), (whole(input.as_bytes()), Some(1))] {
+        let (it, _) = server().interpret(|w| {
+            w.set_args(&[&["serve"], &args[..]].concat());
+            w.add_incoming(events);
+            if let Some(bytes) = bytes {
+                w.limit_transfers(bytes);
+            }
+        });
+        assert_eq!(check_answers(input.as_bytes(), &it.world().connections()[0].sent, "interpreter"), 0);
+    }
+    for target in NATIVE {
+        let mut s = Running::start(server(), target, &args);
+        let mut c = s.connect();
+        for piece in input.as_bytes().chunks(50) {
+            c.write_all(piece).expect("write");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).expect("read");
+        assert_eq!(check_answers(input.as_bytes(), &got, &format!("{target:?}")), 0);
+        assert_eq!((s.line(), s.end()), ("0".to_string(), Some(0)));
+    }
 }
 
 /// Every operation of the server fails once: it never keeps a block or a handle, and never
@@ -1211,17 +1330,43 @@ fn the_client_reads_right_and_wrong_answers() {
     assert_eq!(got, "200\nContent-Length=1\n\n1\nerror 32\n");
 }
 
+/// A client whose limits are the largest numbers takes an answer up to its end.
+#[test]
+fn a_client_without_limits() {
+    let largest = i64::MAX.to_string();
+    for answer in ["HTTP/1.1 200 OK\r\n\r\nup to the end", "HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nup to the end"] {
+        for size in [answer.len(), 1] {
+            let (it, _) = client().interpret(|w| {
+                // A client that never gets on uses it up.
+                w.add_server("127.0.0.1:81".parse().expect("address"), answer.as_bytes().chunks(size).map(|c| Event::Data(c.to_vec())).collect());
+                w.set_args(&["ask", "127.0.0.1", "81", &largest, "-1", "-1", "GET", "/", ""]);
+            });
+            let got = String::from_utf8_lossy(it.output()).into_owned();
+            assert!(got.starts_with("200\n") && got.ends_with("\n\nup to the end\n"), "{got}");
+        }
+    }
+}
+
 /// A request that would not be one is not sent.
 #[test]
 fn the_client_sends_no_wrong_request() {
-    for (method, target) in [("GET", "/a b"), ("GET", "/a\r\nX: y"), ("G T", "/"), ("", "/"), ("GET", ""), ("GET", "a"), ("GET", "/\u{e9}")] {
+    let run = |method: &str, target: &str, body: &str| {
         let (it, _) = client().interpret(|w| {
             w.add_server("127.0.0.1:81".parse().expect("address"), whole(b"HTTP/1.1 200 OK\r\n\r\n"));
-            w.set_args(&["ask", "127.0.0.1", "81", "1000", "10000", "60000", method, target, ""]);
+            w.set_args(&["ask", "127.0.0.1", "81", "1000", "10000", "60000", method, target, body]);
         });
-        assert_eq!(String::from_utf8_lossy(it.output()), "error 22\n", "{method} {target}");
-        assert_eq!(it.world().connections()[0].sent, b"");
+        (String::from_utf8_lossy(it.output()).into_owned(), String::from_utf8_lossy(&it.world().connections()[0].sent).into_owned())
+    };
+    let wrong = [("GET", "/a b"), ("GET", "/a\r\nX: y"), ("G T", "/"), ("", "/"), ("GET", ""), ("GET", "a"), ("GET", "/\u{e9}"), ("GET", "/a#b"),
+        ("GET", "*"), ("OPTIONS", "*x"), ("GET", "http://h/")];
+    for (method, target) in wrong {
+        assert_eq!(run(method, target, ""), ("error 22\n".into(), String::new()), "{method} {target}");
     }
+    // The host is said once: by the caller, or by the client.
+    assert_eq!(run("GET", "/", "hosts"), ("error 22\n".into(), String::new()));
+    let (got, sent) = run("GET", "/", "host");
+    assert_eq!((&got[..], &sent[..]), ("200\n\n\n", "GET / HTTP/1.1\r\nHost: other:8080\r\nx-from: vow\r\n\r\n"));
+    assert_eq!(run("OPTIONS", "*", "").1, "OPTIONS * HTTP/1.1\r\nhost: 127.0.0.1:81\r\nx-from: vow\r\n\r\n");
 }
 
 #[test]

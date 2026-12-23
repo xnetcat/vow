@@ -702,6 +702,65 @@ proc main() -> i64 {
     built("par-module", &src.replace("SIZES", &calls)).prints(3, 0, &want);
 }
 
+/// Ranges whose length is more than the largest number, and empty ones for which the difference
+/// of the two ends wraps to a positive number: the pieces are what they should be, in order, and
+/// there is an end.
+#[test]
+fn ranges_of_every_size() {
+    let src = "
+import \"std/par.vow\";
+proc join(a: Str, b: Str) -> Str { let s = Str.concat(a, b); Str.drop(b); s }
+proc piece(u: i64, lo: i64, hi: i64) -> Str { std.push_newline(std.push_i64(Str.push(std.push_i64(\"\", lo), 32, auto, auto), hi)) }
+fn plus(a: i64, b: i64) -> i64 { a + b }
+proc pieces(lo: i64, hi: i64, grain: i64) -> Unit {
+  let u = 0;
+  std.print_line(par.blocks(i64, Str, u, lo, hi, grain, piece, join))
+}
+proc nothing(lo: i64, hi: i64, grain: i64) -> Unit {
+  let u = 0;
+  par.each(i64, u, lo, hi, grain, proc(ref u: i64, i: i64) => io.print_i64(i));
+  io.print_i64(par.fold(i64, i64, u, lo, hi, grain, 0, fn(ref u: i64, i: i64) => 1, plus))
+}
+proc main() -> i64 {
+  CALLS
+  0
+}";
+    fn pieces(lo: i64, hi: i64, grain: i64, into: &mut String) {
+        let n = i128::from(hi) - i128::from(lo);
+        if n <= i128::from(grain) || n < 2 {
+            *into += &format!("{lo} {hi}\n");
+        } else {
+            let middle = (i128::from(lo) + n / 2) as i64;
+            pieces(lo, middle, grain, into);
+            pieces(middle, hi, grain, into);
+        }
+    }
+    let (most, least) = (i64::MAX, i64::MIN);
+    let mut calls = String::new();
+    let mut want = String::new();
+    for (lo, hi, grain) in [
+        (least, most, 1i64 << 61),
+        (least, most, most),
+        (-6_000_000_000_000_000_000, 6_000_000_000_000_000_001, 1_000_000_000_000_000_000),
+        (least, 0, most),
+        (-1, most, most),
+        (most - 5, most, 2),
+        (least, least + 7, 0),
+        (-3, 4, least),
+    ] {
+        calls += &format!("pieces({lo}, {hi}, {grain});\n");
+        pieces(lo, hi, grain, &mut want);
+        want += "\n";
+    }
+    for (lo, hi) in [(most, least), (6_000_000_000_000_000_000, -6_000_000_000_000_000_000), (0, least), (most, -2), (most, most), (least, least)] {
+        for grain in [least, 0, 1, most] {
+            calls += &format!("nothing({lo}, {hi}, {grain});\n");
+            want += "0\n";
+        }
+    }
+    built("ranges", &src.replace("CALLS", &calls)).prints(2, 0, &want);
+}
+
 /// Sorting values that own memory, with many that are equal.
 #[test]
 fn sorting_strings() {

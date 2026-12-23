@@ -132,10 +132,8 @@ impl<'g> Machine<'g> {
 
     /// `t` outside the innermost `n` binders of its scope; none if it mentions one of them.
     pub fn outside(&self, t: &TermRef, n: u32) -> R<Option<TermRef>> {
-        for k in 0..n {
-            if self.has_free(t, k)? {
-                return Ok(None);
-            }
+        if self.has_free_of(t, 0, n)? {
+            return Ok(None);
         }
         // None of the values is used; a hole is not accepted anywhere.
         self.rebind(t, &vec![hole(); n as usize], 0).map(Some)
@@ -340,14 +338,19 @@ impl<'g> Machine<'g> {
 
     /// Whether variable `k` (at the top of `t`) occurs free in `t`.
     pub fn has_free(&self, t: &TermRef, k: u32) -> R<bool> {
+        self.has_free_of(t, k, 1)
+    }
+
+    /// Whether one of the `n` variables from `k` on (at the top of `t`) occurs free in `t`.
+    fn has_free_of(&self, t: &TermRef, k: u32, n: u32) -> R<bool> {
         let _g = self.enter()?;
         self.tick(1)?;
         if self.fv(t)? <= k {
             return Ok(false);
         }
-        let f = |x: &TermRef, b: u32| self.has_free(x, k.saturating_add(b));
+        let f = |x: &TermRef, b: u32| self.has_free_of(x, k.saturating_add(b), n);
         Ok(match &**t {
-            Term::Var { idx, .. } => *idx == k,
+            Term::Var { idx, .. } => idx.checked_sub(k).is_some_and(|i| i < n),
             Term::Global { .. }
             | Term::Type { .. }
             | Term::Int { .. }

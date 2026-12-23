@@ -39,7 +39,8 @@ proc main() -> i64 {
 }
 ```
 
-1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means.
+1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means
+   when `a` and `b` call no proc; if they do, those calls come first, all of them (rule 3).
    A compiler may produce the code of the second for the first, and for WebAssembly this one
    does.
 2. **A branch is a call that can run on its own** (`E2530`): of a `fn` or `proc` declared with a body, or
@@ -50,7 +51,9 @@ proc main() -> i64 {
 4. **A branch knows nothing of the results of earlier branches.** It does not mention one, neither in
    its call nor in its type (`E2531`), and `auto` does not see them either: a branch is checked with what
    was known before the statement. A proc need not return, so a proof that another branch returns may
-   never exist. After the statement every result is there.
+   never exist. The rule does not ask whether the other branch is a `fn`, which always returns: write a
+   lemma that two branches need as a `ghost let` before the statement. After the statement every
+   result is there.
 5. **What one branch borrows no other branch consumes** (`E2532`). A branch borrows the roots
    (LANGUAGE.md 7.3) of what is passed for the `ref` parameters of its call, from the start
    of the statement to its end. A place inside another argument is only read while the arguments
@@ -107,9 +110,9 @@ the same as when its branches run one after the other.
 **In core terms** the statement is the nested `let`s, each but the last marked `with next`. The
 mark has no meaning for reduction or equality: two terms that differ in marks are equal. For typing
 it takes something away and adds nothing: the type and the value of a branch are checked in the
-context before the statement, without the variables of the branches before it (rule 4). So whatever is
-accepted with marks is accepted without them, and no axiom and no rule about parallel evaluation is
-added to the logic.
+context before the statement, without the variables of the branches before it (rule 4). So a derivation
+for the term with marks is one for the term without them, and no axiom and no rule about parallel
+evaluation is added to the logic.
 
 **Why it is sound.** That the meaning is the same has to be shown for the compiled program. Take two
 branches `f(a)` and `g(b)` whose arguments are values.

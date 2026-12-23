@@ -511,10 +511,12 @@ that are there. Without scripts the form still works.
 // A guest book: the server and the page in one file.
 //   vow build book.vow --target web -o book-site --base / --title "Guest book"
 //   vow run book.vow -- book-site 8080
+// native only: `main`, for the threads of the server
 import "std/ui.vow";
 import "std/json.vow";
 import "std/site.vow";
 import "std/env.vow";
+import "std/chan.vow";
 
 // ----- Both sides: what there is, its rules, its form in JSON -----
 
@@ -719,24 +721,80 @@ proc answer(ref s: site.Site, book: vec.Vec(Entry), ref q: http.Request) -> Answ
   r
 }
 
-// The answer is the last one of its connection.
+// A request, and where its answer goes.
+type Ask : Own { ask(q: http.Request, to: chan.Sender(http.Response)) }
+
+proc drop_ask(a: Ask) -> Unit { match a { ask(q, to) => { http.drop_request(q); chan.close(http.Response, to) } } }
+
+// The answer of the thread that has the book.
+proc ask(ref asks: chan.Sender(Ask), q: http.Request) -> http.Response {
+  match chan.new(http.Response, 1) {
+    ends(to, from) => {
+      match chan.send(Ask, asks, Ask.ask(q, to)) { sent => Unit.unit, refused(a) => drop_ask(a) }
+      let r = match chan.recv(http.Response, from) { got(r) => r, closed => http.text(503, "") };
+      chan.finish(http.Response, from, http.drop_response);
+      r
+    },
+  }
+}
+
+// The answer is the last one of its connection, so that no page keeps a thread.
 fn last(r: http.Response) -> http.Response {
   match r { mk(status, hs, body) => http.Response.mk(status, http.Headers.cons("connection", "close", hs), body) }
 }
 
-// One request for each connection, and half a second for it to come: a browser opens some before it needs them.
-proc run(s: site.Site, l: net.Listener) -> i64 {
-  let limits = http.with_times(http.limits(), 500000000, 5000000000);
-  loop (book: vec.Vec(Entry) = vec.new(Entry), s: site.Site = s, l: net.Listener = l) -> i64 {
+// One connection after the other. A browser opens some before it needs them: that keeps only this thread waiting.
+proc serve(l: net.Listener, asks: chan.Sender(Ask)) -> Unit {
+  let code = loop () -> i64 {
     match net.accept(l) {
-      error(code) => { free_book(book); site.free(s); net.close_listener(l); break(code) },
-      ok(h) => match http.next(http.open(h, limits)) {
-        closed(why) => continue(book, s, l),
-        request(w, q) => match answer(s, book, q) {
-          answer(book, r) => { http.drop_request(q); http.close(http.respond(w, last(r))); continue(book, s, l) },
-        },
+      error(code) => break(code),
+      ok(h) => {
+        loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
+          match http.next(c) {
+            closed(why) => break(Unit.unit),
+            request(w, q) => continue(http.respond(w, last(ask(asks, q)))),
+          }
+        }
+        continue()
       },
     }
+  };
+  io.eprint_line(io.message(code));
+  net.close_listener(l);
+  chan.close(Ask, asks)
+}
+
+// Sixteen threads read requests and write answers; this one has the book, and answers one request after the other.
+proc run(s: site.Site, l: net.Listener) -> i64 {
+  match chan.new(Ask, 16) {
+    ends(asks, taken) => {
+      loop (n: i64 = 1) -> Unit {
+        if 16 <= n { break(Unit.unit) } else {
+          match net.share_listener(l) {
+            error(code) => break(Unit.unit),
+            ok(other) => { spawn serve(other, chan.clone_sender(Ask, asks)); continue(n + 1) },
+          }
+        }
+      }
+      spawn serve(l, asks);
+      loop (book: vec.Vec(Entry) = vec.new(Entry), s: site.Site = s) -> Unit {
+        match chan.recv(Ask, taken) {
+          closed => { free_book(book); site.free(s); break(Unit.unit) },
+          got(a) => match a {
+            ask(q, to) => match answer(s, book, q) {
+              answer(book, r) => {
+                http.drop_request(q);
+                match chan.send(http.Response, to, r) { sent => Unit.unit, refused(r) => http.drop_response(r) }
+                chan.close(http.Response, to);
+                continue(book, s)
+              },
+            },
+          },
+        }
+      }
+      chan.finish(Ask, taken, drop_ask);
+      1
+    },
   }
 }
 
@@ -747,7 +805,7 @@ proc main() -> i64 {
       let dir = text.nth(args, 0, "book-site");
       let port = text.nth(args, 1, "8080");
       text.drop_list(args);
-      let n = option.or(i64, text.parse_i64(port), 8080);
+      let n = option.or(i64, text.parse_i64(port), -1);
       let r = match site.open(dir) {
         failed(why) => { std.print_line(why); 1 },
         ok(s) => match net.listen(net.local(n)) {
@@ -773,7 +831,9 @@ proc main() -> i64 {
   that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server. If
   something got into the page all the same, it would not run.
-- This server has one thread and answers one request after the other.
+- One thread has the book and answers one request after the other. The others wait for the clients, as many at a time as
+  there are threads: with a single thread for both, a connection on which nothing comes would hold up everyone, and a
+  short limit for it would cut off a client that is only slow.
 
 In a larger application put the shared part, the page and the server into files of their own, as `examples/webapp/` does: a
 module of types and rules, one with the state and `view`, which the other two import.

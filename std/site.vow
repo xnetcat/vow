@@ -92,7 +92,9 @@ proc site.shell(ref page: Str) -> option.Owned(site.Shell) {
   }
 }
 
-type site.Read : Own { skip, ok(body: Str), failed(why: Str) }
+type site.Read : Own { skip, ok(body: Str), failed(why: Str, code: i64) }
+
+type site.Page : Own { ok(shell: site.Shell), failed(why: Str) }
 
 proc site.read(ref dir: Str, ref name: Str) -> site.Read {
   if text.byte_at(name, 0) == 46 {
@@ -107,7 +109,7 @@ proc site.read(ref dir: Str, ref name: Str) -> site.Read {
       match fs.read(path) {
         ok(body) => site.Read.ok(body),
         error(code) => site.Read.failed(
-          http.put(http.put(Str.clone(name), ": "), io.message(code))
+          http.put(http.put(Str.clone(name), ": "), io.message(code)), code
         ),
       }
     } else {
@@ -121,22 +123,32 @@ proc site.read(ref dir: Str, ref name: Str) -> site.Read {
 // Reads all files in the directory `dir`, except those whose name starts with a dot. Directories in it are left out.
 proc site.open(ref dir: Str) -> site.Opened {
   let first = "index.html";
-  let page = site.read(dir, first);
-  let shell = match page {
-    skip => option.Owned.none(site.Shell),
-    failed(why) => {
+  let strange = "There is no index.html made by `vow build --target web`.";
+  let shell = match site.read(dir, first) {
+    skip => site.Page.failed(strange),
+    // One that cannot be read may well be there.
+    failed(why, code) => if code == io.not_found() {
       Str.drop(why);
-      option.Owned.none(site.Shell)
+      site.Page.failed(strange)
+    } else {
+      Str.drop(strange);
+      site.Page.failed(why)
     },
     ok(body) => {
       let r = site.shell(body);
       Str.drop(body);
-      r
+      match r {
+        none => site.Page.failed(strange),
+        some(shell) => {
+          Str.drop(strange);
+          site.Page.ok(shell)
+        },
+      }
     },
   };
   let r = match shell {
-    none => site.Opened.failed("There is no index.html made by `vow build --target web`."),
-    some(shell) => match fs.list(dir) {
+    failed(why) => site.Opened.failed(why),
+    ok(shell) => match fs.list(dir) {
       error(code) => {
         site.free_shell(shell);
         site.Opened.failed(io.message(code))
@@ -155,7 +167,7 @@ proc site.open(ref dir: Str) -> site.Opened {
               Str.drop(name);
               continue(names, s)
             },
-            failed(why) => {
+            failed(why, code) => {
               Str.drop(name);
               text.drop_list(names);
               site.free(s);

@@ -46,7 +46,7 @@ pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
 pub const E_VARIABLE_IS_CTOR: &str = "E2083";
-pub const E_PAR_RESULT: &str = "E2531";
+pub const E_PAR_RESULT: &str = "E2539";
 pub const E_INTERNAL: &str = "E2099";
 pub const E_FLOAT_TYPE: &str = "E2040";
 

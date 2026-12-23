@@ -1075,7 +1075,7 @@ fn down(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 decreases n { if n == 0 
         let d = mark(head, Run::WithNext)(&orig);
         let codes = |e: Vec<vow_core::Diag>| e.iter().map(|d| d.code.to_string()).collect::<Vec<_>>();
         let k = codes(s.env.check_decl(&d).expect_err(target));
-        assert!(k.iter().all(|c| ["E2531", "E2035", "E2037"].contains(&c.as_str())), "kernel: {target}: {k:?}");
+        assert!(k.iter().all(|c| ["E2539", "E2035", "E2037"].contains(&c.as_str())), "kernel: {target}: {k:?}");
         let r = codes(s.rc.add(&d).expect_err(target));
         assert!(r.iter().all(|c| ["E2538", "E2631", "E2633"].contains(&c.as_str())), "second checker: {target}: {r:?}");
         // One after the other: `setup` gave that to the kernel.
@@ -1104,6 +1104,15 @@ proc one() -> i64 { 1 }";
         let e = s.env.check_decl(&d).unwrap_or_else(|e| panic!("kernel: {target}: {e:?}"));
         s.rc.add(&e).unwrap_or_else(|e| panic!("second checker: {target}: {e:?}"));
     }
+}
+
+/// Looking for earlier results costs each branch one walk over its terms, not one for each
+/// earlier branch.
+#[test]
+fn very_many_branches() {
+    let branches: Vec<String> = (0..2000).map(|i| format!("a{i} = two(n + {i})")).collect();
+    let mut s = setup(RUNS, &format!("fn t(n: i64) -> i64 {{ par let {}; a0 + a1999 }}", branches.join(", ")));
+    s.rc.add(&s.target[0].clone()).unwrap_or_else(|e| panic!("second checker: {e:?}"));
 }
 
 /// The same marks where they belong.
