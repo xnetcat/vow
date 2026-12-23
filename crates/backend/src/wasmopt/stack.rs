@@ -40,6 +40,12 @@ pub(super) enum Ins {
     GlobalSet(u32),
     /// Stops the program if the condition holds.
     TrapIf,
+    /// Copies a value to the global that belongs to its local (see `resume.rs`).
+    Save(u32),
+    /// Sets every local that is saved anywhere in the function from its global.
+    Restore,
+    /// The value is in its local from here on, since a `Restore` put it there. No code.
+    Restored(u32),
 }
 
 /// The most computations nested in one another; more go through locals.
@@ -97,6 +103,13 @@ pub(super) fn code(nodes: &[Node], uses: &Uses, def: &mut [u32], left: &mut [u32
                     }
                 }
             }
+            Code::Save => {
+                for v in node.args.iter().filter_map(|a| a.value()) {
+                    s.left[v as usize] -= 1;
+                    s.out.push(Ins::Save(v));
+                }
+            }
+            Code::Restored => node.dsts.iter().for_each(|v| s.out.push(Ins::Restored(*v))),
             _ => {
                 for v in &node.dsts {
                     s.out.push(if uses.total[*v as usize] > 0 { Ins::Set(*v) } else { Ins::Drop });
@@ -194,7 +207,7 @@ impl Stack<'_> {
             Code::GlobalSet(g) => self.out.push(Ins::GlobalSet(g)),
             Code::TrapIf => self.out.push(Ins::TrapIf),
             Code::End => {}
-            Code::Move => unreachable!("moves have no value"),
+            Code::Move | Code::Save | Code::Restored => unreachable!("they have no value of their own"),
         }
         self.operands(node, depth);
     }

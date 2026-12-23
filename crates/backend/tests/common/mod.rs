@@ -474,6 +474,7 @@ pub fn scratch_path(stem: &str, ext: &str) -> PathBuf {
 /// or `ERR <message> after <output as hex or ->`.
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
+const { Buffer } = require('buffer');
 class VowAbort { constructor(code) { this.code = code; } }
 const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
@@ -567,7 +568,7 @@ pub fn unhex(s: &str) -> Vec<u8> {
 /// Writes the Node runner and a job running `module`'s `main`; returns their paths, the
 /// arguments to give `node`.
 pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
-    let runner = scratch_path("runner", "js");
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
@@ -579,10 +580,38 @@ pub fn node_job(module: &[u8]) -> (PathBuf, PathBuf) {
 /// A Wasm run: the module's interface (imports, exports) and the session.
 pub type WasmRun = Result<((String, String), Session), String>;
 
-/// Runs each Wasm module under Node (one process for all of them), making `calls` on
-/// each. Panics if Node is missing: the Wasm tests must not silently skip.
+/// The JavaScript engine that runs the Wasm modules of the tests: Node (V8), or what the
+/// environment variable `VOW_ENGINE` says, `bun` (JavaScriptCore) or `deno`.
+fn default_engine() -> &'static str {
+    static ENGINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| std::env::var("VOW_ENGINE").unwrap_or_else(|_| "node".to_string()))
+}
+
+/// The engines on this machine, for tests that use all of them; the default one always.
+pub fn engines() -> Vec<&'static str> {
+    let there = |e: &str| Command::new(e).arg("--version").output().is_ok_and(|o| o.status.success());
+    let others = ["node", "bun", "deno"].into_iter().filter(|e| *e != default_engine() && there(e));
+    std::iter::once(default_engine()).chain(others).collect()
+}
+
+/// The command that runs a script.
+fn script(engine: &str) -> Command {
+    let mut c = Command::new(engine);
+    if engine == "deno" {
+        c.args(["run", "--allow-read", "--allow-env"]);
+    }
+    c
+}
+
+/// Runs each Wasm module under the default engine (one process for all of them), making
+/// `calls` on each. Panics if it is missing: the Wasm tests must not silently skip.
 pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
-    let runner = scratch_path("runner", "js");
+    run_wasm_sessions_in(default_engine(), jobs)
+}
+
+/// `run_wasm_sessions` under another engine.
+pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let mut spec = String::from("[");
     let mut paths = Vec::new();
@@ -603,16 +632,16 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
     spec.push(']');
     let spec_path = scratch_path("jobs", "json");
     std::fs::write(&spec_path, spec).expect("write jobs");
-    let child = Command::new("node")
+    let child = script(engine)
         .arg(&runner)
         .arg(&spec_path)
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .expect("`node` must be installed to run the WebAssembly tests (it was not found)");
+        .unwrap_or_else(|e| panic!("`{}` must be installed to run the WebAssembly tests: {}", engine, e));
     // Generous: a module that never ends is a miscompilation and must fail the test.
-    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).expect("node did not finish: a module does not terminate");
-    assert!(status.success(), "node failed: {:?}", status);
-    let stdout = String::from_utf8(stdout).expect("node output is UTF-8");
+    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT * 5).unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
+    assert!(status.success(), "{} failed: {:?}", engine, status);
+    let stdout = String::from_utf8(stdout).expect("the runner's output is UTF-8");
     let results: Vec<WasmRun> = stdout
         .lines()
         .map(|line| {
@@ -634,7 +663,7 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
             Ok(((words[1].to_string(), words[2].to_string()), Session { output: unhex(words[3]), exits }))
         })
         .collect();
-    assert_eq!(results.len(), jobs.len(), "node printed one line per module");
+    assert_eq!(results.len(), jobs.len(), "{} printed one line per module", engine);
     let _ = std::fs::remove_file(&runner);
     let _ = std::fs::remove_file(&spec_path);
     for p in paths {
@@ -770,13 +799,13 @@ fn run_elf_status(elf: &[u8], timeout: std::time::Duration) -> Option<(Vec<u8>, 
 /// Runs a module's `main` under Node for at most `timeout`: its output, or `None` if it
 /// was still running.
 pub fn run_wasm_timeout(module: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
-    let runner = scratch_path("runner", "js");
+    let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, NODE_RUNNER).expect("write node runner");
     let wasm = scratch_path("module", "wasm");
     std::fs::write(&wasm, module).expect("write wasm");
     let spec = scratch_path("jobs", "json");
     std::fs::write(&spec, format!("[{{\"path\":{:?},\"calls\":[[\"main\"]]}}]", wasm.display().to_string())).expect("write jobs");
-    let child = Command::new("node").arg(&runner).arg(&spec).stdout(std::process::Stdio::piped()).spawn().expect("node");
+    let child = script(default_engine()).arg(&runner).arg(&spec).stdout(std::process::Stdio::piped()).spawn().expect("the engine");
     let result = wait_with_timeout(child, timeout);
     for p in [runner, wasm, spec] {
         let _ = std::fs::remove_file(p);

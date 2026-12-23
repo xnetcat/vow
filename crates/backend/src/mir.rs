@@ -35,8 +35,9 @@ use vow_ir::{Expr, Func, FuncId, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 pub(crate) type V = u32;
 pub(crate) type B = u32;
 
-/// The most instructions a function may have here; larger ones go to the plain backend.
-pub(crate) const MAX_INSTS: usize = 1_000_000;
+/// The most instructions a function may have here; larger ones go to the plain backend. No
+/// program that `validate` accepts has one today, so the tests of this crate use less.
+pub(crate) const MAX_INSTS: usize = if cfg!(test) { 20_000 } else { 1_000_000 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Op {

@@ -233,25 +233,42 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     on_big_stack(|| {
         let validated = check::validate_for(program, Target::Wasm)?;
         if options.optimize {
-            let result = match optimized(program, &validated, Target::Wasm)? {
-                Some((optimized, mut v)) => {
-                    // The module keeps the interface of the program as written: the builtin
-                    // imports and the memory export do not depend on what the optimiser removed.
-                    v.uses = v.uses.union(validated.uses);
-                    match wasmopt::emit(&optimized, &v) {
-                        Err(e) if e.kind == ErrorKind::Limit => wasm::emit(&optimized, &v),
-                        other => other,
-                    }
-                }
-                None => wasmopt::emit(program, &validated),
-            };
-            match result {
+            match optimizing_wasm(program, &validated, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
                 Err(e) if e.kind == ErrorKind::Limit => {}
                 other => return other,
             }
         }
         wasm::emit(program, &validated)
+    })
+}
+
+/// What the optimising emitter makes of `program`, with `instead` in its place if the optimised
+/// IR is over one of its limits.
+fn optimizing_wasm(
+    program: &Program,
+    validated: &check::Validated,
+    instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
+) -> Result<Vec<u8>, BackendError> {
+    let Some((optimized, mut v)) = optimized(program, validated, Target::Wasm)? else {
+        return wasmopt::emit(program, validated);
+    };
+    // The module keeps the interface of the program as written: the builtin imports and the
+    // memory export do not depend on what the optimiser removed.
+    v.uses = v.uses.union(validated.uses);
+    match wasmopt::emit(&optimized, &v) {
+        Err(e) if e.kind == ErrorKind::Limit => instead(&optimized, &v).map_err(|_| e),
+        other => other,
+    }
+}
+
+/// `emit_wasm`, but an error ([`ErrorKind::Limit`]) where it would fall back on the plain
+/// emitter. For tests: a program that is not optimised is slow, not wrong.
+#[doc(hidden)]
+pub fn optimized_wasm(program: &Program) -> Result<Vec<u8>, BackendError> {
+    on_big_stack(|| {
+        let validated = check::validate_for(program, Target::Wasm)?;
+        optimizing_wasm(program, &validated, |_, _| Err(BackendError::limit("no other emitter")))
     })
 }
 
@@ -291,5 +308,39 @@ fn optimized(
         Ok(v) => Ok(Some((optimized, v))),
         Err(e) if e.kind == ErrorKind::Limit => Ok(None),
         Err(e) => Err(BackendError::new(format!("internal error: the optimiser produced an invalid program: {}", e))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Ty};
+
+    /// `n` additions of the size of the memory to itself, in a tree of little depth.
+    fn sum(n: usize) -> Program {
+        fn tree(n: usize) -> Expr {
+            match n {
+                0 => Expr::Local(LocalId(0)),
+                _ => Expr::Prim { op: PrimOp::Add, args: vec![tree((n - 1) / 2), tree(n - 1 - (n - 1) / 2)] },
+            }
+        }
+        let size = Expr::Prim { op: PrimOp::MemSize, args: vec![] };
+        let body = Expr::Let { local: LocalId(0), val: Box::new(size), body: Box::new(tree(n)) };
+        let main = Func { name: "main".into(), params: 0, locals: vec![Ty::I64], ret: Ty::I64, body };
+        Program { types: vec![], funcs: vec![main], main: FuncId(0), imports: vec![], exports: vec![] }
+    }
+
+    #[test]
+    fn a_function_too_large_for_the_optimising_emitters_is_made_by_the_plain_ones() {
+        let options = Options::default();
+        let small = sum(mir::MAX_INSTS / 2);
+        assert!(optimized_wasm(&small).unwrap() == emit_wasm(&small, &options).unwrap());
+        // Over the limits of `opt.rs`, too, so the program is the one that was given.
+        let large = sum(50_000);
+        let e = optimized_wasm(&large).unwrap_err();
+        assert_eq!((e.kind, e.message.contains("function too large")), (ErrorKind::Limit, true), "{}", e.message);
+        let plain = Options { optimize: false, ..options };
+        assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
+        assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
     }
 }

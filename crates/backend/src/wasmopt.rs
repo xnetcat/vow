@@ -38,8 +38,8 @@ mod stack;
 
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
-use crate::middle::middle;
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, V};
+use crate::middle::{call_sites, middle};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
@@ -114,6 +114,10 @@ enum Code {
     TrapIf,
     /// Each operand to the result with its number, all at once.
     Move,
+    /// Saves its operands for when the function is entered again, and says that its results
+    /// are back (`resume.rs`).
+    Save,
+    Restored,
     /// Leaves its operands on the stack for the end of the block.
     End,
 }
@@ -147,7 +151,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     roots.extend(program.exports.iter().map(|e| e.func.0));
     let mut module = middle(program, validated, &traits, &roots)?;
     let order = std::mem::take(&mut module.order);
-    let levels = levels(&module.funs, &order);
+    let rare = rare(&module.funs, &order, &roots);
     let layout = &validated.layout;
     let slots = |ty| (0..layout.slots(ty)).map(|s| Vt::of(layout.class(ty, s))).collect();
     let mut results: Vec<Vec<Vt>> = program.funcs.iter().map(|f| slots(f.ret)).collect();
@@ -163,7 +167,6 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         let mut f = module.funs[i].take().expect("reached functions are kept");
         mopt::finish(&mut f, &module.effects, &traits);
         let cfg = Cfg::new(&f);
-        let deep = cfg.depth.iter().max().is_some_and(|d| *d > levels[i]);
         let returned = f.blocks.iter().find_map(|b| match &b.term {
             Term::Ret(vals) => Some(types(&f, vals.iter().copied())),
             _ => None,
@@ -172,8 +175,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
         let results = returned.unwrap_or_else(|| std::mem::take(&mut results[i]));
         let ty = shared.types.index_of(codes(&types(&f, f.params.iter().map(|p| Op::V(*p)))), codes(&results));
         shared.retyped.push((i, ty));
-        let code = if levels[i] <= 1 && deep {
-            let code = function(&f, &cfg, Some(&results), shared, idx)?;
+        let code = if rare[i] && !cfg.loops.is_empty() {
+            // `main` is called once, and a turn of its loops may take long. Others are more
+            // likely to be called again, and then with loops that make few turns.
+            let again = Again { results: &results, start: if i == program.main.0 as usize { 2 } else { 16 } };
+            let code = function(&f, &cfg, Some(again), shared, idx)?;
             total += code.len() as u64;
             let body = idx.extra + shared.extra.len() as u32;
             shared.extra.push((ty, code));
@@ -198,44 +204,45 @@ fn codes(types: &[Vt]) -> Vec<u8> {
     types.iter().map(|t| *t as u8).collect()
 }
 
-/// In how many loops, one inside the other, the calls of each function are, along the calls
-/// from outside; 2 stands for more, and for functions that call themselves. `order` has
-/// functions before their callers.
-fn levels(funs: &[Option<Fun>], order: &[usize]) -> Vec<u32> {
-    let mut place = vec![usize::MAX; funs.len()];
-    order.iter().enumerate().for_each(|(k, i)| place[*i] = k);
-    // (caller, callee, loops around the call)
-    let mut calls = Vec::new();
-    for &i in order {
+/// Which functions run about once: those called from outside, or from one place that is in no
+/// loop of such a function. `order` has functions before their callers.
+fn rare(funs: &[Option<Fun>], order: &[usize], roots: &[u32]) -> Vec<bool> {
+    let mut calls = vec![0; funs.len()];
+    let mut root = vec![false; funs.len()];
+    roots.iter().for_each(|f| root[*f as usize] = true);
+    funs.iter().flatten().for_each(|f| call_sites(f, |g| calls[g as usize] += 1));
+    let mut rare = vec![false; funs.len()];
+    for &i in order.iter().rev() {
+        rare[i] |= root[i] && calls[i] == 0;
+        if !rare[i] {
+            continue;
+        }
         let f = funs[i].as_ref().expect("reached functions are kept");
         let cfg = Cfg::new(f);
-        for (b, block) in f.blocks.iter().enumerate() {
+        for (_, block) in f.blocks.iter().enumerate().filter(|(b, _)| cfg.depth[*b] == 0) {
             for x in &block.insts {
                 if let Inst::Call { func, .. } = x {
-                    let back = place[*func as usize] >= place[i];
-                    calls.push((i, *func as usize, if back { 2 } else { cfg.depth[b] }));
+                    let g = *func as usize;
+                    rare[g] |= calls[g] == 1 && !root[g];
                 }
             }
         }
     }
-    let mut levels = vec![0; funs.len()];
-    let mut again = true;
-    while std::mem::take(&mut again) {
-        for &(caller, callee, depth) in calls.iter().rev() {
-            let level = (levels[caller] + depth).min(2);
-            if level > levels[callee] {
-                levels[callee] = level;
-                again = true;
-            }
-        }
-    }
-    levels
+    rare
+}
+
+/// How a function is left and entered again.
+struct Again<'a> {
+    /// The types of its results.
+    results: &'a [Vt],
+    /// About the turns of its loops before it is left for the first time.
+    start: i32,
 }
 
 /// The code of a function, with its locals and length but without the length of the whole.
-/// With `results`, the types of the results, its loops can be left and entered again
+/// With `again` its loops can be left and entered again
 /// (`resume.rs`).
-fn function(f: &Fun, cfg: &Cfg, results: Option<&[Vt]>, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
+fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
     let ends: Vec<End> = f
         .blocks
         .iter()
@@ -256,29 +263,47 @@ fn function(f: &Fun, cfg: &Cfg, results: Option<&[Vt]>, shared: &mut Shared, idx
         },
         _ => false,
     };
-    let plan = results.and_then(|_| resume::Plan::new(f, cfg, &ends));
-    let (nodes, ty, items, plan) = match &plan {
+    let plan = again.as_ref().and_then(|_| resume::Plan::new(f, cfg, &ends));
+    let (nodes, ty, items, plan) = match plan {
         None => {
             let shape = shape::shape(cfg, &ends, long)?;
             let (nodes, ty) = select(f, cfg, idx, |b| shape.negate[b as usize]);
             (nodes, ty, shape.items, None)
         }
         Some(p) => {
+            let again = again.expect("asked for");
             let shape = shape::shape(&p.cfg, &p.ends, |b| p.original(b).is_some_and(long))?;
             let (nodes, mut ty) = select(f, cfg, idx, |b| shape.negate[p.home(b) as usize]);
-            let nodes = p.fill(nodes, &mut ty, &f.params, results.expect("asked for"), &shape.negate, shared);
-            (nodes, ty, shape.items, Some(&p.cfg))
+            let nodes = p.fill(nodes, &mut ty, &f.params, again.results, again.start, &shape.negate, shared);
+            (nodes, ty, shape.items, Some(p))
         }
     };
-    let cfg = plan.unwrap_or(cfg);
+    let cfg = plan.as_ref().map_or(cfg, |p| &p.cfg);
     let uses = count(&nodes, ty.len());
     let (mut def, mut left) = (vec![u32::MAX; ty.len()], vec![0; ty.len()]);
-    let code: Vec<Vec<Ins>> = nodes.iter().map(|n| stack::code(n, &uses, &mut def, &mut left)).collect();
-    let locals = locals::assign(cfg, &code, &f.params, &ty);
+    let mut code: Vec<Vec<Ins>> = nodes.iter().map(|n| stack::code(n, &uses, &mut def, &mut left)).collect();
+    if let Some(p) = &plan {
+        // Behind the operand of the jump, whose local may be needed for something else.
+        code[p.pick() as usize].push(Ins::Restore);
+    }
+    let locals = locals::assign(cfg, &code, &f.params, &ty, plan.is_some());
     if locals.count as u64 > MAX_FRAME_SLOTS {
         return Err(BackendError::limit("too many locals for the optimising Wasm emitter"));
     }
-    let body = encode(items, &code, &locals, shared);
+    // The global of each local that is saved.
+    let mut saved = vec![NONE; locals.count];
+    let mut taken = Vt::ALL.map(|t| (t, resume::reserved(t)));
+    for i in code.iter().flatten() {
+        if let Ins::Save(v) = i {
+            let global = &mut saved[locals.of[*v as usize] as usize];
+            if *global == NONE {
+                let n = taken.iter_mut().find(|n| n.0 == ty[*v as usize]).expect("all types are listed");
+                *global = shared.global(n.0 as u8, n.1);
+                n.1 += 1;
+            }
+        }
+    }
+    let body = encode(items, &code, &locals.groups, &Names { local: &locals.of, saved: &saved }, shared);
     if body.len() as u64 > MAX_WASM_FUNCTION_BYTES {
         return Err(BackendError::limit("function too large for the optimising Wasm emitter"));
     }
@@ -678,7 +703,13 @@ impl Select<'_> {
             Inst::Lea { dst, addr } => {
                 let (base, index) = (self.wide(addr.base), self.wide(addr.index));
                 let sum = self.sum(base, index, addr.shift, 0);
-                self.put(Code::Num(op::I64_ADD), Order::Pure, vec![sum, Arg::I64(addr.disp)], vec![*dst]);
+                match sum {
+                    Arg::V(v) if addr.disp == 0 && v as usize >= self.same.len() => {
+                        // The sum itself, under its own name.
+                        self.out.last_mut().expect("just made").dsts[0] = *dst;
+                    }
+                    _ => self.put(Code::Num(op::I64_ADD), Order::Pure, vec![sum, Arg::I64(addr.disp)], vec![*dst]),
+                }
             }
             Inst::Set { dst, cond } => {
                 let c = self.cond(*cond, true);
@@ -871,11 +902,19 @@ impl Select<'_> {
 // ---------------------------------------------------------------------------------------
 // Encoding
 
-/// The bytes of a function.
-fn encode(items: Vec<Item>, code: &[Vec<Ins>], locals: &locals::Locals, shared: &mut Shared) -> Vec<u8> {
+/// Where values are.
+struct Names<'a> {
+    /// The local of each value.
+    local: &'a [u32],
+    /// The global of each local that is saved, `NONE` for the others.
+    saved: &'a [u32],
+}
+
+/// The bytes of a function, with these numbers of locals of each type.
+fn encode(items: Vec<Item>, code: &[Vec<Ins>], groups: &[(u32, Vt)], names: &Names, shared: &mut Shared) -> Vec<u8> {
     let mut out = Vec::new();
-    uleb(&mut out, locals.groups.len() as u64);
-    for (n, t) in &locals.groups {
+    uleb(&mut out, groups.len() as u64);
+    for (n, t) in groups {
         uleb(&mut out, u64::from(*n));
         out.push(*t as u8);
     }
@@ -891,7 +930,7 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], locals: &locals::Locals, shared: 
     for (k, item) in items.iter().enumerate() {
         left = false;
         match item {
-            Item::Code(b) => instructions(&code[*b as usize], &locals.of, &mut out),
+            Item::Code(b) => instructions(&code[*b as usize], names, &mut out),
             Item::Block(b) | Item::Loop(b) => {
                 out.push(if matches!(item, Item::Loop(_)) { op::LOOP } else { op::BLOCK });
                 shared.types.block_type(&mut out, &[]);
@@ -910,7 +949,7 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], locals: &locals::Locals, shared: 
                     Item::Code(b) => Some(*b),
                     _ => None,
                 });
-                let n = rest.map(|b| instructions(&code[b as usize], &locals.of, &mut out)).count();
+                let n = rest.map(|b| instructions(&code[b as usize], names, &mut out)).count();
                 let nothing = out.len() == start + 1 && items[k + 1 + n] == Item::End;
                 out.truncate(if nothing { start } else { start + 1 });
             }
@@ -955,8 +994,8 @@ fn encode(items: Vec<Item>, code: &[Vec<Ins>], locals: &locals::Locals, shared: 
     out
 }
 
-fn instructions(code: &[Ins], local: &[u32], out: &mut Vec<u8>) {
-    let name = |v: u32| local[v as usize];
+fn instructions(code: &[Ins], names: &Names, out: &mut Vec<u8>) {
+    let name = |v: u32| names.local[v as usize];
     let with = |out: &mut Vec<u8>, o: u8, n: u32| {
         out.push(o);
         uleb(out, u64::from(n));
@@ -1003,6 +1042,16 @@ fn instructions(code: &[Ins], local: &[u32], out: &mut Vec<u8>) {
             Ins::Call(f) => with(out, op::CALL, f),
             Ins::GlobalGet(g) => with(out, op::GLOBAL_GET, g),
             Ins::GlobalSet(g) => with(out, op::GLOBAL_SET, g),
+            Ins::Save(v) => {
+                let l = name(v);
+                with(out, op::LOCAL_GET, l);
+                with(out, op::GLOBAL_SET, names.saved[l as usize]);
+            }
+            Ins::Restore => (0..).zip(names.saved).filter(|(_, g)| **g != NONE).for_each(|(l, g)| {
+                with(out, op::GLOBAL_GET, *g);
+                with(out, op::LOCAL_SET, l);
+            }),
+            Ins::Restored(_) => {}
             Ins::TrapIf => out.extend_from_slice(&[op::IF, op::BLOCK_EMPTY, op::UNREACHABLE, op::END]),
         }
         k += 1;

@@ -293,3 +293,164 @@ impl Shaper<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::Lists;
+
+    /// Pseudorandom numbers (SplitMix64).
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            ((z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB) >> 33) as usize % n
+        }
+    }
+
+    fn graph(ends: &[End]) -> Cfg {
+        Cfg::of(ends.len(), Lists::of(ends.iter().map(|e| e.to())))
+    }
+
+    fn random(rng: &mut Rng) -> Vec<End> {
+        let n = 2 + rng.below(14);
+        // No edge leads to the entry.
+        let near = |rng: &mut Rng, b: usize| if rng.below(3) == 0 { 1 + rng.below(n - 1) } else { (b + 1 + rng.below(4)).min(n - 1) } as B;
+        (0..n)
+            .map(|b| match rng.below(20) {
+                0..=2 => End::Return,
+                3 => End::Stop,
+                4..=8 => End::Jump(near(rng, b)),
+                9..=11 => End::Table((0..1 + rng.below(6)).map(|_| near(rng, b)).collect()),
+                _ => End::Branch(near(rng, b), near(rng, b)),
+            })
+            .collect()
+    }
+
+    /// Where a block goes: `choice` decides.
+    fn to(end: &End, choice: usize) -> Option<B> {
+        match end {
+            End::Jump(t) => Some(*t),
+            End::Branch(t, f) => Some(if choice.is_multiple_of(2) { *t } else { *f }),
+            End::Table(all) => Some(all[choice % all.len()]),
+            End::Return | End::Stop => None,
+        }
+    }
+
+    /// The blocks whose code runs, as Wasm does it, with these choices.
+    fn run(ends: &[End], shape: &Shape, choices: &[usize]) -> Vec<B> {
+        let items = &shape.items;
+        // For each construct where it ends, and where its `else` is.
+        let (mut end, mut other, mut open) = (vec![0; items.len()], vec![None; items.len()], Vec::new());
+        for (k, i) in items.iter().enumerate() {
+            match i {
+                Item::Block(_) | Item::Loop(_) | Item::If => open.push(k),
+                Item::Else => other[*open.last().expect("in an `if`")] = Some(k),
+                Item::End => end[open.pop().expect("every end has a start")] = k,
+                _ => {}
+            }
+        }
+        assert!(open.is_empty());
+        let (mut seen, mut at, mut open) = (Vec::new(), 0, Vec::<usize>::new());
+        let mut choice = 0;
+        loop {
+            // A branch to `b`: behind the innermost `block` for it, or to the start of its `loop`.
+            let branch = |open: &mut Vec<usize>, b: B| loop {
+                let k = *open.last().expect("a branch leads out of something that is open");
+                match items[k] {
+                    Item::Loop(h) if h == b => return k + 1,
+                    Item::Block(y) if y == b => {
+                        open.pop();
+                        return end[k] + 1;
+                    }
+                    _ => open.pop(),
+                };
+            };
+            let Some(item) = items.get(at) else { panic!("ran off the end after {:?}", seen) };
+            at += 1;
+            match item {
+                Item::Code(b) => {
+                    if seen.len() == choices.len() {
+                        return seen;
+                    }
+                    choice = choices[seen.len()];
+                    seen.push(*b);
+                    // Whether the condition that was left holds.
+                    if let End::Branch(..) = ends[*b as usize] {
+                        choice = usize::from(choice.is_multiple_of(2) != shape.negate[*b as usize]);
+                    }
+                }
+                Item::Block(_) | Item::Loop(_) => open.push(at - 1),
+                Item::If => {
+                    let k = at - 1;
+                    match (choice != 0, other[k]) {
+                        (true, _) => open.push(k),
+                        (false, Some(e)) => {
+                            open.push(k);
+                            at = e + 1;
+                        }
+                        (false, None) => at = end[k] + 1,
+                    }
+                }
+                Item::Else => at = end[open.pop().expect("in an `if`")] + 1,
+                Item::End => drop(open.pop()),
+                Item::Br(b) => at = branch(&mut open, *b),
+                Item::BrIf(b) if choice != 0 => at = branch(&mut open, *b),
+                Item::BrIf(_) => {}
+                Item::Table(all) => at = branch(&mut open, all[choice % all.len()]),
+                Item::Return | Item::Stop => return seen,
+            }
+        }
+    }
+
+    #[test]
+    fn structured_code_runs_the_blocks_the_graph_does() {
+        let mut rng = Rng(7);
+        let (mut done, mut loops, mut left_out) = (0, 0, 0);
+        while done < 20_000 {
+            let ends = random(&mut rng);
+            let cfg = graph(&ends);
+            let entered_twice = cfg.rpo.iter().any(|&y| {
+                let back = |p: &&B| cfg.index[**p as usize] >= cfg.index[y as usize];
+                cfg.preds[y as usize].iter().filter(back).any(|p| !cfg.dominates(y, *p))
+            });
+            if entered_twice {
+                left_out += 1;
+                continue;
+            }
+            done += 1;
+            loops += cfg.loops.len();
+            let wanted = rng.below(2) == 0;
+            let shape = shape(&cfg, &ends, |_| wanted).unwrap();
+            for _ in 0..4 {
+                let choices: Vec<usize> = (0..60).map(|_| rng.below(60)).collect();
+                let (mut b, mut want) = (Some(0), Vec::new());
+                while let Some(x) = b.filter(|_| want.len() < choices.len()) {
+                    b = to(&ends[x as usize], choices[want.len()]);
+                    want.push(x);
+                }
+                assert_eq!(run(&ends, &shape, &choices), want, "{:?}\n{:?}", ends, shape.items);
+            }
+        }
+        assert!(loops > done / 2 && left_out < done, "{} loops, {} graphs left out", loops, left_out);
+    }
+
+    /// A jump table with `n` blocks to go to.
+    fn nested(n: usize) -> Vec<End> {
+        let targets: Vec<B> = (1..=n as B).collect();
+        let mut ends = vec![End::Table(targets)];
+        ends.resize(n + 1, End::Return);
+        ends
+    }
+
+    #[test]
+    fn code_nested_too_deep_is_over_a_limit() {
+        let ends = nested(MAX_DEPTH);
+        assert!(shape(&graph(&ends), &ends, |_| false).is_ok());
+        let ends = nested(MAX_DEPTH + 1);
+        let e = shape(&graph(&ends), &ends, |_| false).err().expect("too deep");
+        assert_eq!(e.kind, crate::ErrorKind::Limit);
+    }
+}

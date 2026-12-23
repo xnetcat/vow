@@ -38,8 +38,8 @@ struct Local {
 }
 
 /// `params` are the values that come in locals 0, 1 and so on; `ty` is the type of each
-/// value.
-pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt]) -> Locals {
+/// value. With `alone` no other value gets the local of a parameter.
+pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt], alone: bool) -> Locals {
     let n = code.len();
     // Positions of each block, and one more so that empty blocks have some too.
     let mut start = vec![0u32; n];
@@ -58,8 +58,8 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt]) ->
         for (k, i) in code[b as usize].iter().enumerate() {
             let p = start[b as usize] + k as u32;
             match *i {
-                Ins::Get(v) => mentions.push((v, p, false, b)),
-                Ins::Set(v) | Ins::Tee(v) => mentions.push((v, p, true, b)),
+                Ins::Get(v) | Ins::Save(v) => mentions.push((v, p, false, b)),
+                Ins::Set(v) | Ins::Tee(v) | Ins::Restored(v) => mentions.push((v, p, true, b)),
                 Ins::MoveGet { from, to } => {
                     mentions.push((from, p, false, b));
                     pairs.push((from, to));
@@ -88,7 +88,8 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt]) ->
     let weight = |v: u32| first[v as usize + 1] - first[v as usize];
     for &p in params {
         of[p as usize] = locals.len() as u32;
-        locals.push(Local { ty: ty[p as usize], busy: spans[p as usize].clone(), weight: weight(p), fixed: true });
+        let busy = if alone { vec![(0, at)] } else { spans[p as usize].clone() };
+        locals.push(Local { ty: ty[p as usize], busy, weight: weight(p), fixed: true });
     }
     let mut order: Vec<u32> = (0..nv as u32).filter(|v| of[*v as usize] == NONE && !spans[*v as usize].is_empty()).collect();
     order.sort_by_key(|v| (spans[*v as usize][0].0, *v));

@@ -2,10 +2,11 @@
 //!
 //! Engines compile a module twice: first quickly to slow code, and later, function by
 //! function, to fast code. A call takes the fast code once it is there, but what is running
-//! stays in the slow code until it returns (V8 and SpiderMonkey do not change over inside a
-//! function). A program whose work is one long loop in `main` would never leave the slow
-//! code. So a function that is called rarely and has loops gets a way out of them: now and
-//! then it saves what is live, returns, and is called again, which goes on where it stopped.
+//! stays in the slow code until it returns: V8 and SpiderMonkey do not change over inside a
+//! function (JavaScriptCore does). A program whose work is one long loop in `main` would
+//! never leave the slow code. So a function that runs about once and has loops gets a way
+//! out of them: now and then it saves what is live, returns, and is called again, which goes
+//! on where it stopped.
 //!
 //! The function that others call is only this loop (see [`again`]):
 //! ```text
@@ -14,58 +15,64 @@
 //! where `point` is a global that is 0 except between leaving the body and entering it again.
 //! Nothing else runs in between, so one set of globals serves all functions.
 //!
-//! In the body some loops are *points*, with numbers from 1 on. In front of the header of
-//! such a loop comes a new one, `top`, and in front of one that is in no other, `begin`:
+//! In the body the loops that are in no other loop are *points*, with numbers from 1 on. A
+//! new block takes the place of the header of such a loop, and there are ways out and back:
 //! ```text
-//! begin:    fuel = START; goto top
-//! top:      fuel -= 1; if fuel <= 0 goto save
-//!           if at != 0 goto pick          (if there are points inside this loop)
-//! header:   …
+//! top:      fuel -= 1; if fuel == 0 goto save
+//! header:   …                                         (its turns end with `goto top`)
 //! save:     globals = live variables; point = number; return anything
-//! pick:     goto `restore` of the point inside this loop with number `at`
-//! restore:  live variables = globals; at = 0; goto top
+//! restore:  live variables = globals; goto top
 //! ```
+//! The function starts with
+//! ```text
+//!           if point != 0 goto pick
+//!           fuel = amount = start; …                  (the code of the function)
+//! pick:     goto restore of `point`; point = 0; fuel = amount += amount / 4 + 1
+//! ```
+//! All of that is outside of the loop, so to the engine what the loop does not change stays
+//! such. The next call gets a quarter more `fuel` than the last one. So whatever a turn costs,
+//! the fast code is used soon after it is there, compared to the time it took to be made, and
+//! later the way out costs nothing.
+//!
 //! A loop without others inside that has a counter pays less. Its header is entered as
 //! before, and its turns end in a test of a few bits of the counter, which are all 0 once in
-//! [`BLOCK`] turns. Only then does it go to `top`, which makes a loop of its own around it:
+//! [`BLOCK`] turns. Only then does it go to `turn`, which makes a loop of its own around it:
 //! ```text
 //! latch:    if counter & mask != 0 goto header
-//! turn:     fuel -= BLOCK; if fuel <= 0 goto save
+//! turn:     fuel -= 1; if fuel == 0 goto save
 //! top:      goto header
 //! ```
-//! The function starts with `at = point; point = 0`. If `at` is a point inside another, the
-//! way to it leads through `top` of the one around it, so every loop still has one entry.
 //!
-//! The next call gets a quarter more `fuel` than the last one, up to [`MOST`]. So whatever a
-//! turn of the loop costs, the fast code is used soon after it is there, compared to the time
-//! it took to be made, and later the way out costs nothing.
+//! A loop inside another is no point: at most one turn of the outer loop is spent in it with
+//! slow code, and a test in every turn of the inner loop costs more than that is worth.
 //!
-//! # Which loops
+//! # Variables
 //!
-//! A loop inside another needs a point only if it alone runs for long. Each point costs a
-//! little in the loop around it: engines keep a variable in one register as long as nothing
-//! else sets it, and `restore` does. So points are the loops that are in no other, and those
-//! directly inside them that run in each of their turns.
+//! What is saved is what is live at `top`, but the locals of the function are what is read
+//! back: `pick`, the block that chooses the point, sets all locals that any point saves
+//! ([`Ins::Restore`](super::stack::Ins)), whether they are live there or not, and `restore`
+//! only says which values are in them from then on. So there is one copy of that code for
+//! all points. For this every local has a global of its own, and the parameters of the
+//! function, which come again with the next call, share their locals with no value.
 
 use super::shape::End;
 use super::{Arg, Code, Node, Order, Vt};
 use crate::mir::{BinOp, Cc, Cfg, Fun, Inst, Lists, Map, Op, Term, B, NONE, V};
 use crate::wasm::{op, uleb, Shared};
 
-/// The turns before the function is left for the first time, and about the most.
-const START: i32 = 2;
-const MOST: i32 = 1 << 13;
 /// The turns a loop with a counter makes at once; a loop that makes no more is no point.
 const BLOCK: i32 = 1 << 10;
 /// The most points in a function.
 const MAX_POINTS: usize = 64;
-/// A loop inside another that has no counter and fewer instructions than this is no point:
-/// the test would cost too much.
-const MIN_INSTS: usize = 12;
 
 /// The module's globals of type `i32`: `point`, `fuel`, and then those for variables.
 const POINT: usize = 0;
 const AMOUNT: usize = 1;
+
+/// The number of globals of a type that are not for variables.
+pub(super) fn reserved(ty: Vt) -> usize {
+    if ty == Vt::I32 { AMOUNT + 1 } else { 0 }
+}
 
 /// The new graph of a function: the blocks it had, except that the entry has moved, and the
 /// ones described above.
@@ -80,33 +87,19 @@ pub(super) struct Plan {
 
 struct Point {
     header: B,
-    /// The point around this one, or `NONE`.
-    parent: u32,
-    /// How many points are inside; they come next in the list.
-    inside: usize,
-    begin: B,
     top: B,
     save: B,
     restore: B,
-    /// The test of `at` and `pick`, if there are points inside.
-    test: B,
-    pick: B,
     /// The end of a turn, if the loop has a counter, and what is tested of it.
     latch: B,
     turn: B,
     counter: Option<(V, i64)>,
 }
 
-/// A loop that is a point: the loop, the position of the point around it or `NONE`, and its
-/// counter with the bits to test.
-type Choice = (u32, u32, Option<(V, i64)>);
-
-/// The loops of `f` that are points.
-fn choose(f: &Fun, cfg: &Cfg) -> Vec<Choice> {
-    let mut inside = vec![Vec::new(); cfg.loops.len() + 1];
-    for (i, l) in cfg.loops.iter().enumerate() {
-        inside[if l.parent == NONE { cfg.loops.len() } else { l.parent as usize }].push(i as u32);
-    }
+/// The loops of `f` that are points, by their headers, with the counter and its bits to test.
+fn choose(f: &Fun, cfg: &Cfg) -> Vec<(B, Option<(V, i64)>)> {
+    let mut leaf = vec![true; cfg.loops.len()];
+    cfg.loops.iter().filter(|l| l.parent != NONE).for_each(|l| leaf[l.parent as usize] = false);
     let mut sums = Map::default();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         if let Inst::Bin { op: BinOp::Add, dst, a: Op::V(a), b: Op::I(n) } = i {
@@ -114,30 +107,10 @@ fn choose(f: &Fun, cfg: &Cfg) -> Vec<Choice> {
         }
     }
     let mut points = Vec::new();
-    for &l in &inside[cfg.loops.len()] {
-        let leaf = inside[l as usize].is_empty();
-        let counter = if leaf { counter(f, cfg, &sums, l) } else { None };
-        if points.len() == MAX_POINTS {
-            break;
-        }
-        if counter.as_ref().is_some_and(|c| c.short) {
-            continue;
-        }
-        let at = points.len() as u32;
-        points.push((l, NONE, counter.map(|c| (c.v, c.mask))));
-        for &m in &inside[l as usize] {
-            let h = cfg.loops[m as usize].header;
-            let always = back(cfg, cfg.loops[l as usize].header).all(|b| cfg.dominates(h, b));
-            let leaf = inside[m as usize].is_empty();
-            let counter = if leaf { self::counter(f, cfg, &sums, m) } else { None };
-            let size: usize = cfg.loops[m as usize].blocks.iter().map(|b| f.blocks[*b as usize].insts.len()).sum();
-            let worth = match &counter {
-                Some(c) => !c.short,
-                None => !leaf || size >= MIN_INSTS,
-            };
-            if always && worth && points.len() < MAX_POINTS {
-                points.push((m, at, counter.map(|c| (c.v, c.mask))));
-            }
+    for (l, inner) in cfg.loops.iter().zip(leaf) {
+        let counter = if inner { counter(f, cfg, &sums, l.header) } else { None };
+        if l.parent == NONE && points.len() < MAX_POINTS && !counter.as_ref().is_some_and(|c| c.short) {
+            points.push((l.header, counter.map(|c| (c.v, c.mask))));
         }
     }
     points
@@ -164,8 +137,7 @@ fn constant(o: Op) -> Option<i64> {
     }
 }
 
-fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, l: u32) -> Option<Counter> {
-    let h = cfg.loops[l as usize].header;
+fn counter(f: &Fun, cfg: &Cfg, sums: &Map<V, (V, i64)>, h: B) -> Option<Counter> {
     let args = |b: B, k: usize| f.blocks[b as usize].term.edges().filter(move |e| e.to == h).map(move |e| e.args[k]);
     f.blocks[h as usize].params.iter().enumerate().find_map(|(k, &p)| {
         let by = |o: Op| match o {
@@ -205,31 +177,24 @@ impl Plan {
             if wanted { blocks - 1 } else { NONE }
         };
         let (entry, pick) = (block(true), block(true));
-        let mut points: Vec<Point> = Vec::new();
-        for &(l, parent, counter) in &chosen {
-            let inside = chosen.iter().filter(|c| c.1 == points.len() as u32).count();
-            points.push(Point {
-                header: cfg.loops[l as usize].header,
-                parent,
-                inside,
-                begin: block(parent == NONE),
+        let points: Vec<Point> = chosen
+            .into_iter()
+            .map(|(header, counter)| Point {
+                header,
                 top: block(true),
                 save: block(true),
                 restore: block(true),
-                test: block(inside > 0),
-                pick: block(inside > 0),
                 latch: block(counter.is_some()),
                 turn: block(counter.is_some()),
                 counter,
-            });
-        }
+            })
+            .collect();
         let mut at = vec![NONE; ends.len()];
         points.iter().enumerate().for_each(|(k, p)| at[p.header as usize] = k as u32);
         let home = |b: B| if b == 0 { entry } else { b };
         // Where an edge leads.
         let way = |from: B, to: B| match points.get(at[to as usize] as usize) {
             Some(p) if p.latch != NONE && cfg.dominates(to, from) => p.latch,
-            Some(p) if p.begin != NONE && !cfg.dominates(to, from) => p.begin,
             Some(p) => p.top,
             None => home(to),
         };
@@ -244,27 +209,21 @@ impl Plan {
                 End::Stop => End::Stop,
             };
         }
-        let table = |ways: Vec<B>| if ways.len() == 1 { End::Jump(ways[0]) } else { End::Table(ways) };
-        new[0] = End::Branch(pick, points.get(at[0] as usize).map_or(entry, |p| p.begin));
-        new[pick as usize] = table(points.iter().map(|p| points.get(p.parent as usize).map_or(p.restore, |q| q.top)).collect());
-        for (k, p) in points.iter().enumerate() {
-            let next = if p.test == NONE { home(p.header) } else { p.test };
-            if p.begin != NONE {
-                new[p.begin as usize] = End::Jump(p.top);
-            }
+        new[0] = End::Branch(pick, entry);
+        new[pick as usize] = match &points[..] {
+            [p] => End::Jump(p.restore),
+            all => End::Table(all.iter().map(|p| p.restore).collect()),
+        };
+        for p in &points {
             if p.latch == NONE {
-                new[p.top as usize] = End::Branch(next, p.save);
+                new[p.top as usize] = End::Branch(home(p.header), p.save);
             } else {
-                new[p.top as usize] = End::Jump(next);
-                new[p.latch as usize] = End::Branch(next, p.turn);
+                new[p.top as usize] = End::Jump(home(p.header));
+                new[p.latch as usize] = End::Branch(home(p.header), p.turn);
                 new[p.turn as usize] = End::Branch(p.top, p.save);
             }
             new[p.save as usize] = End::Return;
             new[p.restore as usize] = End::Jump(p.top);
-            if p.test != NONE {
-                new[p.test as usize] = End::Branch(p.pick, home(p.header));
-                new[p.pick as usize] = table(points[k + 1..=k + p.inside].iter().map(|p| p.restore).collect());
-            }
         }
         let cfg = Cfg::of(new.len(), Lists::of(new.iter().map(|e| e.to())));
         Some(Plan { ends: new, cfg, entry, pick, points })
@@ -282,85 +241,87 @@ impl Plan {
 
     /// Puts the instructions of the function's blocks in their new places and adds those of
     /// the new blocks. `negate` says which conditions are needed the other way round;
-    /// `results` are the types of the results of the function.
-    pub(super) fn fill(&self, mut nodes: Vec<Vec<Node>>, ty: &mut Vec<Vt>, params: &[V], results: &[Vt], negate: &[bool], shared: &mut Shared) -> Vec<Vec<Node>> {
+    /// `results` are the types of the function's results, and `start` how often `fuel` is
+    /// decreased before it is left for the first time.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fill(
+        &self,
+        mut nodes: Vec<Vec<Node>>,
+        ty: &mut Vec<Vt>,
+        params: &[V],
+        results: &[Vt],
+        start: i32,
+        negate: &[bool],
+        shared: &mut Shared,
+    ) -> Vec<Vec<Node>> {
+        // Conditions are 0 or something else, and `negate` asks for the opposite.
+        let test = |w: &mut Writer, b: B, v: u32| {
+            let c = if negate[b as usize] { w.num(b, op::I32_EQZ, vec![Arg::V(v)]) } else { v };
+            w.put(b, Code::End, Order::Pure, vec![Arg::V(c)], vec![]);
+        };
         nodes.resize(self.ends.len(), Vec::new());
         nodes.swap(0, self.entry as usize);
         let live = self.live(&nodes, ty.len(), params);
-        let mut w = Writer { nodes, ty, negate };
+        let mut w = Writer { nodes, ty };
         let (at, fuel) = (w.fresh(Vt::I32), w.fresh(Vt::I32));
         let point = shared.global(Vt::I32 as u8, POINT);
         let amount = shared.global(Vt::I32 as u8, AMOUNT);
-        w.get(0, point, at);
-        w.set(0, point, Arg::I32(0));
-        w.branch(0, at);
+        let get = |w: &mut Writer, b, global, v| w.put(b, Code::GlobalGet(global), Order::Read, vec![], vec![v]);
+        let set = |w: &mut Writer, b, global, a| w.put(b, Code::GlobalSet(global), Order::Effect, vec![a], vec![]);
+        get(&mut w, 0, point, at);
+        test(&mut w, 0, at);
+        let code = std::mem::take(&mut w.nodes[self.entry as usize]);
+        w.copy(self.entry, Arg::I32(start), fuel);
+        set(&mut w, self.entry, amount, Arg::I32(start));
+        w.nodes[self.entry as usize].extend(code);
+        set(&mut w, self.pick, point, Arg::I32(0));
         let last = w.fresh(Vt::I32);
-        w.get(self.pick, amount, last);
+        get(&mut w, self.pick, amount, last);
         let quarter = w.num(self.pick, op::I32_SHR_U, vec![Arg::V(last), Arg::I32(2)]);
         let more = w.num(self.pick, op::I32_ADD, vec![Arg::V(last), Arg::V(quarter)]);
-        let more = w.num(self.pick, op::I32_ADD, vec![Arg::V(more), Arg::I32(1)]);
-        let less = w.num(self.pick, op::I32_GT_S, vec![Arg::I32(MOST), Arg::V(last)]);
-        let now = w.num(self.pick, op::SELECT, vec![Arg::V(more), Arg::V(last), Arg::V(less)]);
+        let now = w.num(self.pick, op::I32_ADD, vec![Arg::V(more), Arg::I32(1)]);
         w.copy(self.pick, Arg::V(now), fuel);
-        w.set(self.pick, amount, Arg::V(now));
-        w.table(self.pick, &self.ends, at, 1);
-        let nested = self.points.iter().any(|p| p.inside > 0);
+        set(&mut w, self.pick, amount, Arg::V(now));
+        if let End::Table(_) = self.ends[self.pick as usize] {
+            let index = w.num(self.pick, op::I32_SUB, vec![Arg::V(at), Arg::I32(1)]);
+            w.put(self.pick, Code::End, Order::Pure, vec![Arg::V(index)], vec![]);
+        }
         for (k, p) in self.points.iter().enumerate() {
-            if p.begin != NONE {
-                w.set(p.begin, amount, Arg::I32(START));
-                w.copy(p.begin, Arg::I32(START), fuel);
+            if let Some((counter, mask)) = p.counter {
+                let bits = w.fresh(Vt::I64);
+                w.put(p.latch, Code::Num(op::I64_AND), Order::Pure, vec![Arg::V(counter), Arg::I64(mask)], vec![bits]);
+                let bits = match u32::try_from(mask) {
+                    Ok(_) => w.num(p.latch, op::I32_WRAP_I64, vec![Arg::V(bits)]),
+                    Err(_) => w.num(p.latch, op::I64_NE, vec![Arg::V(bits), Arg::I64(0)]),
+                };
+                test(&mut w, p.latch, bits);
             }
-            let (b, turns) = match p.counter {
-                Some((counter, mask)) => {
-                    let bits = w.fresh(Vt::I64);
-                    w.put(p.latch, Code::Num(op::I64_AND), Order::Pure, vec![Arg::V(counter), Arg::I64(mask)], vec![bits]);
-                    if negate[p.latch as usize] {
-                        w.test(p.latch, op::I64_EQZ, vec![Arg::V(bits)]);
-                    } else {
-                        w.test(p.latch, op::I64_NE, vec![Arg::V(bits), Arg::I64(0)]);
-                    }
-                    (p.turn, BLOCK)
-                }
-                None => (p.top, 1),
-            };
-            let x = w.num(b, op::I32_SUB, vec![Arg::V(fuel), Arg::I32(turns)]);
+            let b = if p.counter.is_some() { p.turn } else { p.top };
+            let x = w.num(b, op::I32_SUB, vec![Arg::V(fuel), Arg::I32(1)]);
             w.copy(b, Arg::V(x), fuel);
-            w.test(b, if negate[b as usize] { op::I32_LE_S } else { op::I32_GT_S }, vec![Arg::V(x), Arg::I32(0)]);
-
-            let mut taken = Vt::ALL.map(|t| (t, if t == Vt::I32 { AMOUNT + 1 } else { 0 }));
-            for &v in &live[k] {
-                let t = w.ty[v as usize];
-                let n = taken.iter_mut().find(|n| n.0 == t).expect("all types are listed");
-                let global = shared.global(t as u8, n.1);
-                n.1 += 1;
-                w.set(p.save, global, Arg::V(v));
-                w.get(p.restore, global, v);
-            }
-            w.set(p.save, point, Arg::I32(k as i32 + 1));
+            test(&mut w, b, fuel);
+            w.put(p.save, Code::Save, Order::Effect, live[k].iter().map(|v| Arg::V(*v)).collect(), vec![]);
+            set(&mut w, p.save, point, Arg::I32(k as i32 + 1));
             w.put(p.save, Code::End, Order::Pure, results.iter().map(|t| t.zero()).collect(), vec![]);
-            if nested {
-                w.copy(p.restore, Arg::I32(0), at);
-            }
-            if p.inside > 0 {
-                w.branch(p.test, at);
-                w.table(p.pick, &self.ends, at, k as i32 + 2);
-            }
+            w.put(p.restore, Code::Restored, Order::Effect, vec![], live[k].clone());
         }
         w.nodes
+    }
+
+    /// The block at whose end all locals that are saved get their values back.
+    pub(super) fn pick(&self) -> B {
+        self.pick
     }
 
     /// The variables that are live at the top of each point, in order, without parameters of
     /// the function: those come again with the next call.
     fn live(&self, nodes: &[Vec<Node>], values: usize, params: &[V]) -> Vec<Vec<u32>> {
-        // Nothing is needed from before these blocks: they set it all, or lead to ones that do.
-        let mut stops = vec![false; nodes.len()];
         let mut point = vec![NONE; nodes.len()];
+        // Nothing is needed from before these blocks: they set all that is needed behind them.
+        let mut stops = vec![false; nodes.len()];
         for (k, p) in self.points.iter().enumerate() {
             point[p.top as usize] = k as u32;
             stops[p.restore as usize] = true;
-            if p.pick != NONE {
-                stops[p.pick as usize] = true;
-            }
         }
         let mut skip = vec![false; values];
         params.iter().for_each(|v| skip[*v as usize] = true);
@@ -417,7 +378,6 @@ impl Plan {
 struct Writer<'a> {
     nodes: Vec<Vec<Node>>,
     ty: &'a mut Vec<Vt>,
-    negate: &'a [bool],
 }
 
 impl Writer<'_> {
@@ -430,14 +390,6 @@ impl Writer<'_> {
         self.nodes[b as usize].push(Node { code, order, args, dsts });
     }
 
-    fn get(&mut self, b: B, global: u32, v: u32) {
-        self.put(b, Code::GlobalGet(global), Order::Read, vec![], vec![v]);
-    }
-
-    fn set(&mut self, b: B, global: u32, a: Arg) {
-        self.put(b, Code::GlobalSet(global), Order::Effect, vec![a], vec![]);
-    }
-
     fn copy(&mut self, b: B, a: Arg, v: u32) {
         self.put(b, Code::Move, Order::Effect, vec![a], vec![v]);
     }
@@ -447,28 +399,6 @@ impl Writer<'_> {
         let v = self.fresh(Vt::I32);
         self.put(b, Code::Num(code), Order::Pure, args, vec![v]);
         v
-    }
-
-    /// Ends `b` with a branch to its first successor if `v` is not 0.
-    fn branch(&mut self, b: B, v: u32) {
-        if self.negate[b as usize] {
-            return self.test(b, op::I32_EQZ, vec![Arg::V(v)]);
-        }
-        self.put(b, Code::End, Order::Pure, vec![Arg::V(v)], vec![]);
-    }
-
-    /// Ends `b` with a branch on the result of `code`.
-    fn test(&mut self, b: B, code: u8, args: Vec<Arg>) {
-        let c = self.num(b, code, args);
-        self.put(b, Code::End, Order::Pure, vec![Arg::V(c)], vec![]);
-    }
-
-    /// Ends `b` with the choice between the points from number `first` on.
-    fn table(&mut self, b: B, ends: &[End], at: u32, first: i32) {
-        if let End::Table(_) = ends[b as usize] {
-            let x = self.num(b, op::I32_SUB, vec![Arg::V(at), Arg::I32(first)]);
-            self.put(b, Code::End, Order::Pure, vec![Arg::V(x)], vec![]);
-        }
     }
 }
 
