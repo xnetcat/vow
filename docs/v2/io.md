@@ -348,7 +348,7 @@ A program that does not use an operation has none of this in it.
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 35 and the type
+The declarations with `builtin` in the modules are believed, not proved. There are 39 and the type
 `io.Handle`. Each does one operation of the system, or one step on a string, and the comment on each says why it is safe. In general:
 
 - An address given to the system is the start of a `Bytes` or `Str` the program owns or borrows,

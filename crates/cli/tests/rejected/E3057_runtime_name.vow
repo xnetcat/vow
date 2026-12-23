@@ -1,0 +1,11 @@
+// expect: E3057
+// An exported function with a name of the runtime: `vow.str_new` is what the loader calls
+// to make a string. `vow check` rejects it, so it builds for no target.
+
+export fn vow.str_new(n: i64) -> i64 {
+  16
+}
+
+proc main() -> i64 {
+  0
+}

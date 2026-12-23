@@ -40,6 +40,7 @@
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
 mod funcs;
+mod host;
 mod rt;
 mod sys;
 mod term;
@@ -66,6 +67,8 @@ use vow_ir::{
 };
 use vow_kernel::{pretty, Binding, Env};
 
+pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
+
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -88,6 +91,9 @@ pub mod codes {
     pub const E_EXTERN_SIG: &str = "E3014";
     pub const E_EXPORT_SIG: &str = "E3015";
     // E3016 was a parameter `T: Own` at run time, which version 2 allows. Not to be reused.
+    pub const E_EXPORT_OPEN_TYPE: &str = "E3055";
+    pub const E_EXPORT_HANDLES: &str = "E3056";
+    pub const E_EXPORT_NAME: &str = "E3057";
     pub const E_INTERNAL: &str = "E3999";
 
     /// Every lowering code with a one-line description.
@@ -107,6 +113,9 @@ pub mod codes {
         (E_TOO_MANY_INSTANCES, "a function or data type needs too many instances (it calls itself with ever new type or function arguments)"),
         (E_EXTERN_SIG, "an `extern proc` whose signature the host interface does not allow (9.11)"),
         (E_EXPORT_SIG, "an `export` function whose signature or name the host interface does not allow (9.11)"),
+        (E_EXPORT_OPEN_TYPE, "an `export` function with a linear parameter or result whose type depends on another parameter"),
+        (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
+        (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
     ];
 }
@@ -124,14 +133,29 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
 /// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, target == Target::Wasm, None))
+    on_big_stack(|| lower_here(env, target == Target::Wasm, Start::Main))
+}
+
+/// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
+/// `export`. The program's own `main`, if it has one, is not part of it: nothing would call
+/// it, and in a program for both sides it is the server.
+pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, true, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
 /// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
 /// program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, false, Some(TestEntry { name, pass, fail })))
+    on_big_stack(|| lower_here(env, false, Start::Test(TestEntry { name, pass, fail })))
+}
+
+/// Where a program starts.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    Main,
+    Test(TestEntry<'a>),
+    Page,
 }
 
 #[derive(Clone, Copy)]
@@ -157,11 +181,12 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
     })
 }
 
-fn lower_here(env: &Env, with_exports: bool, test: Option<TestEntry>) -> Result<Program, Vec<Diag>> {
+fn lower_here(env: &Env, with_exports: bool, start: Start) -> Result<Program, Vec<Diag>> {
     let mut l = Lowerer::new(env);
-    let entry = match test {
-        Some(t) => l.test_main(t),
-        None => l.main(),
+    let entry = match start {
+        Start::Main => l.main(),
+        Start::Test(t) => l.test_main(t),
+        Start::Page => Ok(l.define_main(Expr::Int(0))),
     };
     let main = match entry {
         Ok(m) => m,
@@ -385,6 +410,8 @@ struct Lowerer<'e> {
     imports: Vec<Import>,
     import_by_name: HashMap<Name, (ImportId, Vec<HostParam>)>,
     exports: Vec<Export>,
+    interface: Interface,
+    handle_types: host::HandleTypes,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
     main_span: Span,
@@ -667,6 +694,8 @@ impl<'e> Lowerer<'e> {
             imports: Vec::new(),
             import_by_name: HashMap::new(),
             exports: Vec::new(),
+            interface: Interface::default(),
+            handle_types: HashMap::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
             main_span: Span::NONE,
@@ -708,15 +737,18 @@ impl<'e> Lowerer<'e> {
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
         let (test, _) = self.func_instance(&f, &cx, &[], f.span)?;
-        let id = self.fns.reserve();
-        let body = Expr::If {
+        Ok(self.define_main(Expr::If {
             cond: Box::new(Expr::Call { func: test, args: Vec::new() }),
             then: Box::new(Expr::Int(t.pass)),
             els: Box::new(Expr::Int(t.fail)),
             result: Ty::I64,
-        };
+        }))
+    }
+
+    fn define_main(&mut self, body: Expr) -> FuncId {
+        let id = self.fns.reserve();
         self.fns.define(id, Func { name: "main".into(), params: 0, locals: Vec::new(), ret: Ty::I64, body });
-        Ok(id)
+        id
     }
 
     // ----- Host interface (9.11) -----
@@ -848,50 +880,6 @@ impl<'e> Lowerer<'e> {
                 _ => None,
             })
             .collect()
-    }
-
-    /// Checks and instantiates every `export` function and records it.
-    fn exports(&mut self) {
-        for f in self.export_decls() {
-            let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
-            match self.export_sig(&f).and_then(|()| self.func_instance(&f, &cx, &[], f.span)) {
-                Ok((id, _)) => self.exports.push(Export { name: f.name.to_string(), func: id }),
-                Err(d) => self.push_diag(d),
-            }
-        }
-    }
-
-    /// Checks the name and the signature of one `export` function.
-    fn export_sig(&mut self, f: &FnDecl) -> LResult<()> {
-        let bad = |span: Span, what: String| {
-            err(E_EXPORT_SIG, span, format!("`export {}`: {what}", f.name)).note(
-                "an export's parameters may be `i64`, `f64` or `Bool`, and its result `i64`, `f64`, `Bool` or `Unit` (LANGUAGE.md 9.11)",
-            )
-        };
-        if &*f.name == "memory" {
-            return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
-        }
-        let mut entries = Vec::new();
-        for p in &f.params {
-            let pspan = if p.span == Span::NONE { f.span } else { p.span };
-            let nf = self.normalize_in(&entries, &p.ty, pspan)?;
-            let ok = p.mult == Mult::Many
-                && matches!(&*nf.term, Term::Global { name, .. } if [I64, BOOL, F64].contains(&&**name));
-            if !ok {
-                let what = match p.mult {
-                    Mult::Ghost => format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name),
-                    Mult::Ref => format!("parameter `{}` is borrowed (`ref`)", p.name),
-                    _ => format!("parameter `{}` has type `{}`", p.name, nf.show()),
-                };
-                return Err(bad(pspan, what));
-            }
-            entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased));
-        }
-        let nf = self.normalize_in(&entries, &f.ret, f.ret.span().to(f.span))?;
-        if !matches!(&*nf.term, Term::Global { name, .. } if [I64, BOOL, F64, UNIT].contains(&&**name)) {
-            return Err(bad(f.span, format!("the result has type `{}`", nf.show())));
-        }
-        Ok(())
     }
 
     // ----- Effects -----

@@ -10,13 +10,14 @@ use std::process::ExitCode;
 
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
-use vow_cli::{build, commands, check_loaded, load, new_checker, new_checker_with, render, Checked, DeclChecker, Target, FIRST_USER_FILE};
+use vow_cli::{build, commands, check_loaded, load, new_checker, new_checker_with, render, web, Checked, DeclChecker, Target, FIRST_USER_FILE};
 use vow_core::Diag;
 
 const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
   vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
+  vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
   vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
 {COMMANDS}
 FILE is the root file; the files it imports are loaded with it. Every declaration is
@@ -27,6 +28,10 @@ only).
 --no-cache    check every declaration, reading and writing no proof cache
 --no-recheck  check with the kernel alone, without the second checker
 --no-opt      do not optimise the generated code
+--target web  write a directory for a web server: a page written with std/ui.vow as a module, the
+              scripts that run it, and index.html, whose title, language (en), style sheet and
+              start of all addresses (such as / when it is shown at several) are options;
+              --script gives the browser's side of the program's own `extern proc`s
 -- ARG...     arguments for the program (`env.args` of std/env.vow)
 exit status: 0 ok, 1 diagnostics, 2 usage or IO error. `vow run` exits with the
 program's status (main's result, low 8 bits), or 125 if the program does not check or
@@ -56,8 +61,19 @@ struct Args {
     no_opt: bool,
     target: Option<Target>,
     out: Option<String>,
+    /// For `--target web`: the page's title, language, style sheet, script and base.
+    site: Option<SiteArgs>,
     /// What follows `--`, for the program that `vow run` starts.
     program_args: Vec<OsString>,
+}
+
+#[derive(Default)]
+struct SiteArgs {
+    title: Option<String>,
+    lang: Option<String>,
+    style: Option<String>,
+    script: Option<String>,
+    base: Option<String>,
 }
 
 fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
@@ -79,8 +95,11 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         None => return Err("missing command".into()),
     };
     let mut args =
-        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None, program_args };
+        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None, site: None, program_args };
     let mut file = None;
+    let mut site = SiteArgs::default();
+    let mut web = false;
+    let mut only_web = None; // an option that means nothing without `--target web`
     let mut it = argv[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -89,17 +108,32 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--target" if cmd == Cmd::Build => {
-                args.target = Some(match it.next().map(String::as_str) {
+                let target = it.next().map(String::as_str);
+                web = target == Some("web");
+                args.target = Some(match target {
                     Some("wasm") => Target::Wasm,
                     Some("linux-x86_64") => Target::LinuxX86_64,
-                    Some(t) => return Err(format!("unknown target `{t}`; expected wasm or linux-x86_64")),
+                    Some("web") => Target::Wasm,
+                    Some(t) => return Err(format!("unknown target `{t}`; expected wasm, linux-x86_64 or web")),
                     None => return Err("--target needs a value".into()),
-                })
+                });
             }
             "-o" if cmd == Cmd::Build => match it.next() {
                 Some(o) => args.out = Some(o.clone()),
                 None => return Err("-o needs a value".into()),
             },
+            "--title" | "--lang" | "--style" | "--script" | "--base" if cmd == Cmd::Build => {
+                let Some(v) = it.next() else { return Err(format!("{a} needs a value")) };
+                let place = match a.as_str() {
+                    "--title" => &mut site.title,
+                    "--lang" => &mut site.lang,
+                    "--style" => &mut site.style,
+                    "--script" => &mut site.script,
+                    _ => &mut site.base,
+                };
+                *place = Some(v.clone());
+                only_web = Some(a);
+            }
             s if s.starts_with('-') && s != "-" => return Err(format!("unknown option `{s}`")),
             s => {
                 if file.is_some() {
@@ -111,7 +145,12 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     args.file = file.ok_or("missing FILE")?;
     if cmd == Cmd::Build && args.target.is_none() {
-        return Err("missing --target wasm|linux-x86_64".into());
+        return Err("missing --target wasm|linux-x86_64|web".into());
+    }
+    if web {
+        args.site = Some(site);
+    } else if let Some(o) = only_web {
+        return Err(format!("{o} is an option of --target web"));
     }
     Ok(args)
 }
@@ -261,6 +300,11 @@ fn default_output(file: &str, target: Target) -> PathBuf {
 }
 
 fn output_path(args: &Args, target: Target) -> PathBuf {
+    if args.site.is_some() && args.out.is_none() {
+        let mut dir = default_output(&args.file, Target::LinuxX86_64).into_os_string();
+        dir.push("-web");
+        return dir.into();
+    }
     args.out.clone().map(PathBuf::from).unwrap_or_else(|| default_output(&args.file, target))
 }
 
@@ -282,6 +326,9 @@ fn compile(args: &Args, c: &Checked, target: Target) -> Result<Vec<u8>, Vec<Diag
 
 fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     let Some(target) = args.target else { return ExitCode::from(2) };
+    if let Some(site) = &args.site {
+        return cmd_build_site(args, c, site, &output_path(args, target));
+    }
     let bytes = match compile(args, c, target) {
         Ok(b) => b,
         Err(diags) => {
@@ -298,6 +345,48 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     report(args, c, &[]);
     if !args.json {
         println!("wrote {} ({} bytes)", out.display(), bytes.len());
+    }
+    ExitCode::from(0)
+}
+
+fn cmd_build_site(args: &Args, c: &Checked, site: &SiteArgs, dir: &Path) -> ExitCode {
+    let mut read = Vec::new();
+    for path in [&site.style, &site.script] {
+        match path.as_ref().map(std::fs::read).transpose() {
+            Ok(b) => read.push(b),
+            Err(e) => {
+                eprintln!("vow: cannot read {}: {e}", path.as_deref().unwrap_or_default());
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let script = read.pop().flatten();
+    let style = read.pop().flatten();
+    let stem = Path::new(&args.file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let site = web::Site {
+        title: site.title.clone().unwrap_or(stem),
+        lang: site.lang.clone().unwrap_or_else(|| "en".into()),
+        base: site.base.clone().unwrap_or_default(),
+        style,
+        script,
+    };
+    let options = vow_backend::Options { optimize: !args.no_opt, ..Default::default() };
+    let files = match web::bundle(c, &options, &site) {
+        Ok(f) => f,
+        Err(diags) => {
+            report(args, c, &diags);
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(e) = web::write_site(dir, &files) {
+        eprintln!("vow: cannot write {}: {e}", dir.display());
+        return ExitCode::from(2);
+    }
+    report(args, c, &[]);
+    if !args.json {
+        for (name, bytes) in &files {
+            println!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
+        }
     }
     ExitCode::from(0)
 }

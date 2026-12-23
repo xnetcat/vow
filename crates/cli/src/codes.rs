@@ -1,5 +1,5 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 9.2) and from its packages (E4010 to E4049); the one `E3xxx` code here is about the chosen target.
+//! of a program (LANGUAGE.md 9.2) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.
@@ -17,6 +17,8 @@ pub const E_TOO_MANY_FILES: &str = "E4006";
 /// A program that uses something the chosen target does not provide: an `extern proc`
 /// on `linux-x86_64`.
 pub const E_UNSUPPORTED_ON_TARGET: &str = "E3900";
+/// `vow build --target web` of a program that does not have the exports of a page.
+pub const E_NO_PAGE: &str = "E3058";
 
 /// A malformed `vow.pkg`.
 pub const E_MANIFEST_SYNTAX: &str = "E4010";
@@ -88,4 +90,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PACKAGE_DECL_NAME, "a declaration in a package file outside the package's names"),
     (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` with no parameters returning `Bool`"),
     (E_FETCH, "fetching a git dependency failed"),
+    (E_NO_PAGE, "a program without the exports of a page, built for the web"),
 ];

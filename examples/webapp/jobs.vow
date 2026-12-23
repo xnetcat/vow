@@ -1,0 +1,404 @@
+// The jobs of a crew, and everything that can happen to them. The server and the page in the browser both use this
+// file: a change is made in the browser at once with `board.apply`, and by the server with the same function.
+import "std/json.vow";
+
+// ----- One job -----
+
+fn job.is_blank(ref s: Str) -> Bool { text.skip(s, 0, false) == Str.len(s) }
+
+fn job.fits(ref title: Str, ref who: Str) -> Bool {
+  if job.is_blank(title) {
+    false
+  } else {
+    if Str.len(title) <= 200 { Str.len(who) <= 40 } else { false }
+  }
+}
+
+// The last field is a proof that costs nothing at run time: there is no job with a blank title, or with one that is too
+// long, wherever it comes from, because no one can write such a value.
+type Job : Own {
+  job(id: i64, title: Str, who: Str, done: Bool, ghost fits: Eq(Bool, job.fits(title, who), true)),
+}
+
+type job.Checked : Own { ok(job: Job), failed(why: Str) }
+
+fn job.why_not(ref title: Str, ref who: Str) -> Str {
+  if job.is_blank(title) {
+    "Write what needs doing."
+  } else {
+    if 200 < Str.len(title) {
+      "That is too long for one job. Split it, or leave something out."
+    } else {
+      "That name is too long. Use at most 40 letters."
+    }
+  }
+}
+
+fn job.trimmed(s: Str) -> Str {
+  let t = text.trim(s);
+  Str.drop(s);
+  t
+}
+
+// The one way from text to a job, for the form, the answers of the server, its requests and its file.
+fn job.check(id: i64, title: Str, who: Str, done: Bool) -> job.Checked {
+  let title = job.trimmed(title);
+  let who = job.trimmed(who);
+  if job.fits(title, who) with fits {
+    job.Checked.ok(Job.job(id, title, who, done, fits))
+  } else {
+    let why = job.why_not(title, who);
+    Str.drop(title);
+    Str.drop(who);
+    job.Checked.failed(why)
+  }
+}
+
+fn job.free(j: Job) -> Unit {
+  match j {
+    job(id, title, who, done, fits) => {
+      Str.drop(title);
+      Str.drop(who)
+    },
+  }
+}
+
+// ----- The board -----
+
+type Board : Own { board(jobs: vec.Vec(Job), version: i64) }
+
+// What can happen. Doing one twice is the same as doing it once, so a change whose answer was lost can be sent again.
+// `before`: the job it is put in front of, 0 for the end.
+type Change : Own {
+  add(job: Job, before: i64),
+  edit(job: Job), // the title and the name of the job with its number
+  mark(id: i64, done: Bool),
+  move(id: i64, before: i64),
+  remove(id: i64),
+}
+
+fn board.empty() -> Board { Board.board(vec.new(Job), 0) }
+
+fn board.free(b: Board) -> Unit {
+  match b { board(jobs, version) => vec.free_all(Job, jobs, fn(j: Job) => job.free(j)) }
+}
+
+fn change.free(c: Change) -> Unit {
+  match c {
+    add(job, before) => job.free(job),
+    edit(job) => job.free(job),
+    mark(id, done) => Unit.unit,
+    move(id, before) => Unit.unit,
+    remove(id) => Unit.unit,
+  }
+}
+
+fn change.id(ref c: Change) -> i64 {
+  match c {
+    add(job, before) => job.id,
+    edit(job) => job.id,
+    mark(id, done) => id,
+    move(id, before) => id,
+    remove(id) => id,
+  }
+}
+
+fn change.before(ref c: Change) -> i64 {
+  match c {
+    add(job, before) => before,
+    edit(job) => 0,
+    mark(id, done) => 0,
+    move(id, before) => before,
+    remove(id) => 0,
+  }
+}
+
+// Where the job `id` is, or -1.
+proc board.find(ref b: Board, id: i64) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+    if i < vec.len(Job, b.jobs) with hi {
+      if vec.at(Job, b.jobs, i, lo, hi).id == id { break(i) } else { continue(i + 1, auto) }
+    } else {
+      break(0 - 1)
+    }
+  }
+}
+
+// Moves the job at `from` to `to`; those between them make room.
+proc board.slide(jobs: vec.Vec(Job), from: i64, to: i64) -> vec.Vec(Job) {
+  loop (jobs: vec.Vec(Job) = jobs, i: i64 = from) -> vec.Vec(Job) {
+    let j = if i < to { i + 1 } else { i - 1 };
+    if i == to {
+      break(jobs)
+    } else {
+      if 0 <= i with ilo {
+        if 0 <= j with jlo {
+          if i < vec.len(Job, jobs) with ihi {
+            if j < vec.len(Job, jobs) with jhi {
+              continue(vec.exchange(Job, jobs, i, j, ilo, ihi, jlo, jhi), j)
+            } else {
+              break(jobs)
+            }
+          } else {
+            break(jobs)
+          }
+        } else {
+          break(jobs)
+        }
+      } else {
+        break(jobs)
+      }
+    }
+  }
+}
+
+// What a crew can have on one board.
+fn board.most() -> i64 { 1000 }
+
+// Whether there is no room for what `c` adds.
+proc board.is_full(ref b: Board, ref c: Change) -> Bool {
+  match c {
+    add(job, before) => if board.most() <= vec.len(Job, b.jobs) {
+      board.find(b, job.id) < 0
+    } else {
+      false
+    },
+    edit(job) => false,
+    mark(id, done) => false,
+    move(id, before) => false,
+    remove(id) => false,
+  }
+}
+
+fn board.no_room() -> Str { "There is no room for more jobs. Remove some that are done." }
+
+proc board.put(jobs: vec.Vec(Job), job: Job, to: i64) -> vec.Vec(Job) {
+  let last = vec.len(Job, jobs);
+  board.slide(vec.push(Job, jobs, job), last, if to < 0 { last } else { to })
+}
+
+// The board after the change. A change to a job that is no longer there does nothing.
+proc board.apply(b: Board, c: Change) -> Board {
+  let at = board.find(b, change.id(c));
+  let before = board.find(b, change.before(c));
+  match b {
+    board(jobs, version) => {
+      let n = vec.len(Job, jobs);
+      if 0 <= at with lo {
+        if at < vec.len(Job, jobs) with hi {
+          let jobs = match c {
+            add(job, before) => {
+              job.free(job);
+              jobs
+            },
+            edit(job) => {
+              let old = vec.at(Job, jobs, at, lo, hi).done;
+              match job {
+                job(id, title, who, done, fits) => match vec.swap(
+                  Job, jobs, at, Job.job(id, title, who, old, fits), lo, hi
+                ) {
+                  taken(jobs, was) => {
+                    job.free(was);
+                    jobs
+                  },
+                },
+              }
+            },
+            mark(id, done) => match vec.update(
+              Job, jobs, at,
+              fn(j: Job) => match j {
+                job(id, title, who, was, fits) => Job.job(id, title, who, done, fits),
+              },
+              lo, hi
+            ) { sized(jobs, len) => jobs },
+            // Without the job itself, those after it are one place further to the front.
+            move(id, next) => board.slide(
+              jobs, at,
+              if before < 0 { n - 1 } else { if at < before { before - 1 } else { before } }
+            ),
+            remove(id) => {
+              let jobs = board.slide(jobs, at, n - 1);
+              if 0 < vec.len(Job, jobs) with some {
+                match vec.pop(Job, jobs, some) {
+                  taken(jobs, was) => {
+                    job.free(was);
+                    jobs
+                  },
+                }
+              } else {
+                jobs
+              }
+            },
+          };
+          Board.board(jobs, version + 1)
+        } else {
+          change.free(c);
+          Board.board(jobs, version)
+        }
+      } else {
+        match c {
+          add(job, next) => if n < board.most() {
+            Board.board(board.put(jobs, job, before), version + 1)
+          } else {
+            job.free(job);
+            Board.board(jobs, version)
+          },
+          edit(job) => {
+            job.free(job);
+            Board.board(jobs, version)
+          },
+          mark(id, done) => Board.board(jobs, version),
+          move(id, next) => Board.board(jobs, version),
+          remove(id) => Board.board(jobs, version),
+        }
+      }
+    },
+  }
+}
+
+// ----- As JSON -----
+
+proc job.write(ref j: Job) -> json.Value {
+  json.put_bool(
+    json.put_str(
+      json.put_str(json.put_int(json.object(), "id", j.id), "title", Str.clone(j.title)), "who",
+      Str.clone(j.who)
+    ),
+    "done", j.done
+  )
+}
+
+fn job.read(ref v: json.Value) -> job.Checked {
+  let id = json.int(v, "id", 0);
+  if 0 < id {
+    job.check(id, json.str(v, "title", ""), json.str(v, "who", ""), json.bool(v, "done", false))
+  } else {
+    job.Checked.failed("A job needs a number.")
+  }
+}
+
+proc board.write(ref b: Board) -> json.Value {
+  json.put(
+    json.put_int(json.object(), "version", b.version), "jobs",
+    json.list_of(Job, b.jobs, proc(ref j: Job) => job.write(j))
+  )
+}
+
+type board.Read : Own { ok(board: Board), failed(why: Str) }
+
+fn board.read_job(r: board.Read, ref v: json.Value) -> board.Read {
+  match r {
+    failed(why) => board.Read.failed(why),
+    ok(b) => match job.read(v) {
+      failed(why) => {
+        board.free(b);
+        board.Read.failed(why)
+      },
+      ok(j) => match b {
+        board(jobs, version) => board.Read.ok(Board.board(vec.push(Job, jobs, j), version)),
+      },
+    },
+  }
+}
+
+fn board.read(ref v: json.Value) -> board.Read {
+  let start = json.int(v, "version", 0 - 1);
+  let jobs = json.member(
+    board.Read, v, "jobs", fn(ref x: json.Value) => match x {
+      null => board.Read.failed(""),
+      bool(b) => board.Read.failed(""),
+      int(n) => board.Read.failed(""),
+      num(n) => board.Read.failed(""),
+      text(s) => board.Read.failed(""),
+      object(names, values) => board.Read.failed(""),
+      list(items) => vec.fold(
+        json.Value, board.Read, items, board.Read.ok(Board.board(vec.new(Job), start)),
+        fn(r: board.Read, ref y: json.Value) => board.read_job(r, y)
+      ),
+    },
+  );
+  match jobs {
+    none => board.Read.failed("There is no list of jobs."),
+    some(r) => r,
+  }
+}
+
+proc change.named(what: Str) -> json.Value { json.put_str(json.object(), "do", what) }
+
+proc change.write(ref c: Change) -> json.Value {
+  match c {
+    add(job, before) => json.put_int(
+      json.put(change.named("add"), "job", job.write(job)), "before", before
+    ),
+    edit(job) => json.put(change.named("edit"), "job", job.write(job)),
+    mark(id, done) => json.put_bool(json.put_int(change.named("mark"), "id", id), "done", done),
+    move(id, before) => json.put_int(
+      json.put_int(change.named("move"), "id", id), "before", before
+    ),
+    remove(id) => json.put_int(change.named("remove"), "id", id),
+  }
+}
+
+type change.Read : Own { ok(change: Change), failed(why: Str) }
+
+fn is(ref s: Str, what: Str) -> Bool {
+  let r = Str.eq(s, what);
+  Str.drop(what);
+  r
+}
+
+proc change.read(ref v: json.Value) -> change.Read {
+  let what = json.str(v, "do", "");
+  let id = json.int(v, "id", 0);
+  let r = if is(what, "mark") {
+    change.Read.ok(Change.mark(id, json.bool(v, "done", false)))
+  } else {
+    if is(what, "move") {
+      change.Read.ok(Change.move(id, json.int(v, "before", 0)))
+    } else {
+      if is(what, "remove") {
+        change.Read.ok(Change.remove(id))
+      } else {
+        let add = is(what, "add");
+        if (if add { true } else { is(what, "edit") }) {
+          match json.member(job.Checked, v, "job", fn(ref x: json.Value) => job.read(x)) {
+            none => change.Read.failed("There is no job in this change."),
+            some(j) => match j {
+              failed(why) => change.Read.failed(why),
+              ok(j) => change.Read.ok(
+                if add { Change.add(j, json.int(v, "before", 0)) } else { Change.edit(j) }
+              ),
+            },
+          }
+        } else {
+          change.Read.failed("This is no change that a board knows.")
+        }
+      }
+    }
+  };
+  Str.drop(what);
+  r
+}
+
+// A change from the text of its JSON, as it is sent and stored.
+proc change.parse(ref s: Str) -> change.Read {
+  match json.parse(s) {
+    error(e) => change.Read.failed(json.message(s, e)),
+    ok(v) => {
+      let r = change.read(v);
+      json.free(v);
+      r
+    },
+  }
+}
+
+proc board.parse(ref s: Str) -> board.Read {
+  match json.parse(s) {
+    error(e) => board.Read.failed(json.message(s, e)),
+    ok(v) => {
+      let r = board.read(v);
+      json.free(v);
+      r
+    },
+  }
+}

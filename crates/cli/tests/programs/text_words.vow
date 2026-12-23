@@ -1,0 +1,105 @@
+// The trusted word operations of `std/text.vow` against the same written with single bytes, on strings of
+// every length around a word, from every position, and UTF-8 forwards and backwards.
+import "std/text.vow";
+import "std/random.vow";
+
+fn word_by_bytes(ref s: Str, i: i64, k: i64) -> i64 decreases k {
+  if 0 < k with some { i64.or(word_by_bytes(s, i, k - 1), i64.shl(text.byte_at(s, i + (k - 1)), (k - 1) * 8)) } else { 0 }
+}
+
+proc common_by_bytes(ref a: Str, i: i64, ref b: Str, j: i64, n: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 {
+    if k < n { if text.byte_at(a, i + k) == text.byte_at(b, j + k) { continue(k + 1) } else { break(k) } } else { break(k) }
+  }
+}
+
+// 1 when the results differ.
+proc check_words(ref a: Str, i: i64) -> i64 {
+  if 0 <= i with lo {
+    if i <= Str.len(a) - 8 with hi { if text.word(a, i, lo, hi) == word_by_bytes(a, i, 8) { 0 } else { 1 } } else { 0 }
+  } else { 0 }
+}
+
+proc check_common(ref a: Str, i: i64, ref b: Str, j: i64) -> i64 {
+  let left = Str.len(a) - i;
+  let right = Str.len(b) - j;
+  let n = if left < right { left } else { right };
+  if 0 <= i with ilo { if 0 <= j with jlo { if 0 <= n with some {
+    if n <= Str.len(a) - i with ihi { if n <= Str.len(b) - j with jhi {
+      if text.common(a, i, b, j, n, ilo, jlo, some, ihi, jhi) == common_by_bytes(a, i, b, j, n) { 0 } else { 1 }
+    } else { 1 } } else { 1 }
+  } else { 0 } } else { 0 } } else { 0 }
+}
+
+// `n` bytes of only two values, so that long common parts happen.
+proc letters(n: i64, seed: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "", x: i64 = seed) -> Str {
+    if i < n {
+      let x = (x * 6364136223846793005) + 1442695040888963407;
+      continue(i + 1, text.push_byte(s, if i64.shr_u(x, 59) == 0 { 200 } else { 97 }), x)
+    } else { break(s) }
+  }
+}
+
+proc main() -> i64 {
+  let wrong = loop (n: i64 = 0, wrong: i64 = 0) -> i64 {
+    if n < 40 {
+      let a = letters(n, n);
+      let b = letters(n + 3, n + 100);
+      let w = loop (i: i64 = 0, w: i64 = 0) -> i64 {
+        if i <= n { continue(i + 1, w + check_words(a, i) + check_common(a, i, b, 0) + check_common(a, i, b, 3) + check_common(a, 0, a, i)) }
+        else { break(w) }
+      };
+      Str.drop(a);
+      Str.drop(b);
+      continue(n + 1, wrong + w)
+    } else { break(wrong) }
+  };
+  io.print_i64(wrong);
+  // Words come back as they were appended, whatever was there before.
+  let back = loop (n: i64 = 0, wrong: i64 = 0) -> i64 {
+    if n < 40 {
+      let x = (n * 6364136223846793005) - 1442695040888963407;
+      let s = text.push_word(text.push_word(letters(n, 5), x), i64.xor(x, 0 - 1));
+      ghost let len = Str.len_nonneg(s);
+      let w = if 0 <= n with lo { if n <= Str.len(s) - 16 with hi {
+        if text.word(s, n, lo, auto) == x { if text.word(s, n + 8, auto, auto) == i64.xor(x, 0 - 1) { 0 } else { 1 } } else { 1 }
+      } else { 1 } } else { 1 };
+      let w = if Str.len(s) == n + 16 { w } else { 1 };
+      Str.drop(s);
+      continue(n + 1, wrong + w)
+    } else { break(wrong) }
+  };
+  io.print_i64(back);
+  // Every character is written and recognised, and what is no character is not.
+  let lengths = loop (c: i64 = 0 - 3, sum: i64 = 0) -> i64 {
+    if c < 1114120 {
+      let s = text.push_char("", c);
+      let n = text.utf8_at(s, 0);
+      let whole = if n == Str.len(s) { n } else { 0 - 1000000000 };
+      Str.drop(s);
+      continue(c + 7, sum + whole)
+    } else { break(sum) }
+  };
+  io.print_i64(lengths);
+  // Lengths of what is replaced by one U+FFFD, as the encoding standard counts them.
+  let bad = "\x80\xc0\xaf\xe0\x80\xbf\xf0\x80\x80\xf4\x90\xed\xa0\xf0\x9f\x98a\xe2\x82";
+  loop (i: i64 = 0) -> Unit {
+    if i < Str.len(bad) { io.print_i64(text.utf8_at(bad, i)); continue(i + 1) } else { break(Unit.unit) }
+  };
+  io.print_i64(text.utf8_end(bad));
+  Str.drop(bad);
+  let good = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+  io.print_i64(text.utf8_end(good));
+  Str.drop(good);
+  // Room asked for is room only: the string is empty, for every number.
+  let some = text.push_word(text.with_capacity(100), 25185);
+  io.print_i64(Str.len(some));
+  io.print_i64(text.utf8_at(some, 0));
+  Str.drop(some);
+  let least = text.push_byte(text.with_capacity(0 - 5), 110);
+  io.print_i64(Str.len(least));
+  io.print_i64(text.utf8_at(least, 0));
+  Str.drop(least);
+  0
+}

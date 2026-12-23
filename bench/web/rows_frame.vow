@@ -1,0 +1,32 @@
+// The table of `rows.vow` for the experiment in `jsdiff.js`: `frame.step` gives the whole page to the browser, which finds
+// what is different from the one before.
+import "rows.vow";
+
+extern proc host.frame(ref frame: Str) -> Unit = "frame" "show";
+
+proc show(p: ui.Page(Model, Msg)) -> ui.Page(Model, Msg) {
+  match p {
+    page(state, shown, msgs, pending, next) => {
+      let e = view(state);
+      let new = html.frame(Msg, e);
+      host.frame(new);
+      Str.drop(shown);
+      vec.drop(Msg, msgs);
+      match e {
+        unchecked(body, msgs, tag, head, own, last, flags, key) => {
+          Str.drop(body);
+          ui.Page.page(Model, Msg, state, new, msgs, pending, next)
+        },
+      }
+    },
+  }
+}
+
+export proc frame.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  if text.byte_at(event, 0) == 3 {
+    Str.drop(event);
+    show(p)
+  } else {
+    ui.step(Model, Msg, p, event, update, view)
+  }
+}

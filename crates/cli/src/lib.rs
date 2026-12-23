@@ -9,6 +9,7 @@ pub mod json;
 pub mod load;
 pub mod pkg;
 pub mod render;
+pub mod web;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -48,6 +49,10 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("table.vow", include_str!("../../../std/table.vow")),
     ("map.vow", include_str!("../../../std/map.vow")),
     ("intmap.vow", include_str!("../../../std/intmap.vow")),
+    ("html.vow", include_str!("../../../std/html.vow")),
+    ("ui.vow", include_str!("../../../std/ui.vow")),
+    ("json.vow", include_str!("../../../std/json.vow")),
+    ("site.vow", include_str!("../../../std/site.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
@@ -426,7 +431,11 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
     };
     let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
-    emit(checked, &program, target, options)
+    let mut bytes = emit(checked, &program, target, options)?;
+    if target == Target::Wasm {
+        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+    }
+    Ok(bytes)
 }
 
 /// Builds the linux-x86_64 executable that runs the test `name` of a checked program

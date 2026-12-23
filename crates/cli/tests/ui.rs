@@ -1,0 +1,206 @@
+//! The web part of the standard library (`std/html.vow` and what builds on it), driven by the scripts in
+//! `tests/browser/` under Node and, where a Chromium is found, in a real browser.
+
+mod common;
+
+use common::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+fn work_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create work dir");
+    dir
+}
+
+/// Runs `tests/browser/NAME.mjs` with `args` and a new directory for its files as the last argument. The
+/// script says on its standard error what it leaves out, and why.
+fn script(name: &str, args: &[&Path], limit: u64) {
+    if !Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir(name);
+    let path = root().join("crates/cli/tests/browser").join(format!("{name}.mjs"));
+    let res = run_cmd(Command::new("node").arg(path).args(args).arg(dir.join("files")), Duration::from_secs(limit));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(res.status == Some(0) && !res.timed_out, "{name}.mjs failed:\n{}{}", res.stdout, res.stderr);
+    eprint!("{}", res.stderr);
+}
+
+/// Builds `tests/browser/NAME.vow` to WebAssembly.
+fn build(name: &str) -> PathBuf {
+    let source = root().join("crates/cli/tests/browser").join(format!("{name}.vow"));
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ui-{}-{name}.wasm", std::process::id()));
+    let res = vow(&["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "vow build {} failed:\n{}{}", source.display(), res.stdout, res.stderr);
+    out
+}
+
+#[test]
+fn no_string_can_add_markup() {
+    let wasm = build("html");
+    script("html", &[&wasm], 300);
+    let _ = std::fs::remove_file(wasm);
+}
+
+#[test]
+fn pages_change_as_told() {
+    let wasm = build("ui");
+    script("ui", &[&wasm], 300);
+    let _ = std::fs::remove_file(wasm);
+}
+
+#[test]
+fn json_agrees_with_node() {
+    let wasm = build("json");
+    script("json", &[&wasm], 300);
+    let _ = std::fs::remove_file(wasm);
+}
+
+/// `vow build --target web FILE` to the directory `out` with more options.
+fn build_site(source: &Path, out: &Path, more: &[&str]) -> Out {
+    let mut args = vec!["build", source.to_str().unwrap(), "--target", "web", "-o", out.to_str().unwrap()];
+    args.extend(more);
+    vow(&args)
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).expect("read").map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// The directory that `--target web` writes: what is in it, what stays and what goes when it is written again.
+#[test]
+fn a_page_is_a_directory_of_files_with_hashes_in_their_names() {
+    let dir = work_dir("site-build");
+    let here = root().join("crates/cli/tests/browser");
+    let (source, own, style) = (here.join("site.vow"), here.join("site_own.js"), dir.join("style.css"));
+    let out = dir.join("deep/site");
+    std::fs::write(&style, "#app button { color: rgb(1, 2, 3); }").unwrap();
+    let options = ["--title", "A & B", "--lang", "de", "--style", style.to_str().unwrap(), "--script", own.to_str().unwrap()];
+    let res = build_site(&source, &out, &options);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let first = names(&out);
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert_eq!(first.len(), 5, "{first:?}");
+    let mut kinds: Vec<&str> = first.iter().map(|n| n.rsplit('.').next().unwrap()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["css", "html", "js", "js", "wasm"], "{first:?}");
+    // The page names the style sheet, the script and the module; the script names its own part.
+    for name in &first {
+        let named = index.contains(&format!("\"{name}\"")) || name == "index.html" || name.starts_with("own.");
+        assert!(named && res.stdout.contains(name.as_str()), "{name}:\n{index}");
+    }
+    assert!(index.contains("<html lang=\"de\">") && index.contains("<title>A &amp; B</title>"), "{index}");
+    script("site", &[&out], 120);
+
+    // Another build with other files: the names that are not used any more go, everything else stays.
+    std::fs::write(out.join("picture.png"), "x").unwrap();
+    std::fs::write(out.join("app.js"), "x").unwrap();
+    std::fs::write(&style, "#app { color: red }").unwrap();
+    let res = build_site(&source, &out, &["--style", style.to_str().unwrap(), "--script", own.to_str().unwrap(), "--base", "/a\"b/"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let second = names(&out);
+    assert_eq!(second.len(), 7, "{second:?}");
+    assert!(second.contains(&"picture.png".into()) && second.contains(&"app.js".into()));
+    let kept: Vec<&String> = first.iter().filter(|n| second.contains(n)).collect();
+    assert_eq!(kept.len(), 4, "only the style sheet is another one: {first:?} {second:?}");
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(index.contains("href=\"/a&quot;b/app.") && index.contains("<title>site</title>"), "{index}");
+
+    // The page of someone else is not overwritten, and nothing is written next to it.
+    let foreign = dir.join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::write(foreign.join("index.html"), "<p>mine</p>").unwrap();
+    let res = build_site(&source, &foreign, &options);
+    assert_eq!(res.status, Some(2));
+    assert!(res.stderr.contains("index.html that `vow build` did not write"), "{}", res.stderr);
+    assert_eq!((names(&foreign), std::fs::read_to_string(foreign.join("index.html")).unwrap()), (vec!["index.html".to_string()], "<p>mine</p>".to_string()));
+
+    // An `extern proc` that nothing implements is an error now, not when the page is opened.
+    let res = build_site(&source, &dir.join("none"), &[]);
+    assert_eq!(res.status, Some(1));
+    assert!(res.stderr.contains("E3900") && res.stderr.contains("`shout`") && res.stderr.contains("--script"), "{}", res.stderr);
+    assert!(!dir.join("none").exists());
+    let res = build_site(&source, &dir.join("none"), &["--style", "no/such/file.css"]);
+    assert!(res.status == Some(2) && res.stderr.contains("no/such/file.css"), "{}", res.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_needs_its_three_exports() {
+    let dir = work_dir("exports");
+    let file = dir.join("p.vow");
+    let head = "type S : Own { s(n: i64) }\ntype T : Own { t(n: i64) }\nproc main() -> i64 { 0 }\n";
+    let start = "export fn page.start(data: Str, url: Str) -> S { Str.drop(data); Str.drop(url); S.s(0) }\n";
+    let step = "export fn page.step(p: S, event: Str) -> S { Str.drop(event); p }\n";
+    let stop = "export fn page.stop(p: S) -> Unit { match p { s(n) => Unit.unit } }\n";
+    let check = |text: String, want: Option<&str>| {
+        std::fs::write(&file, &text).unwrap();
+        let res = build_site(&file, &dir.join("out"), &["--json"]);
+        match want {
+            None => assert_eq!(res.status, Some(0), "{text}{}{}", res.stdout, res.stderr),
+            Some(want) => {
+                assert_eq!(res.status, Some(1), "{text}");
+                assert!(res.stdout.contains("\"E3058\"") && res.stdout.contains(want), "{text}{}", res.stdout);
+            }
+        }
+    };
+    check(format!("{head}{start}{step}{stop}"), None);
+    check(head.to_string(), Some("does not export `page.start`, `page.step`, `page.stop`"));
+    check(format!("{head}{start}{stop}"), Some("does not export `page.step`"));
+    let unfit = Some("do not fit together");
+    check(format!("{head}{start}{step}{}", stop.replace("p: S", "p: T").replace("s(n)", "t(n)")), unfit);
+    check(format!("{head}{start}{}{stop}", step.replace("p: S", "ref p: S").replace("Str.drop(event); p", "Str.drop(event); S.s(p.n)")), unfit);
+    check(format!("{head}{}{step}{stop}", start.replace("url: Str", "url: i64").replace("Str.drop(url); ", "")), unfit);
+    check(format!("{head}{}{step}{stop}", start.replace("-> S", "-> i64").replace("S.s(0)", "0")), unfit);
+    // `main` is for elsewhere, such as the server in the same file: a page needs none, and has nothing of it.
+    let head = head.replace("proc main() -> i64 { 0 }\n", "");
+    check(format!("{head}{start}{step}{stop}"), None);
+    let size = |dir: &Path| {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+        files.filter(|f| f.path().extension().is_some_and(|e| e == "wasm")).map(|f| f.metadata().unwrap().len()).sum::<u64>()
+    };
+    let alone = size(&dir.join("out"));
+    let main = "extern proc only(n: i64) -> Unit = \"server\" \"only\";\nproc main() -> i64 { only(1); io.print_i64(2); 0 }\n";
+    check(format!("import \"std/io.vow\";\n{head}{start}{step}{stop}{main}"), None);
+    assert_eq!(size(&dir.join("out")), alone);
+    let res = vow(&["build", file.to_str().unwrap(), "--target", "wasm", "--title", "x"]);
+    assert!(res.status == Some(2) && res.stderr.contains("--title is an option of --target web"), "{}", res.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `examples/webapp`: the server, the page, and both together.
+#[test]
+fn the_example_application_works_on_both_sides() {
+    let dir = work_dir("webapp-build");
+    let app = root().join("examples/webapp");
+    let (site, server) = (dir.join("site"), dir.join("server"));
+    let res = build_site(&app.join("browser.vow"), &site, &["--base", "/", "--title", "Before we launch", "--style", app.join("style.css").to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script("webapp", &[&server, &site], 600);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The complete application in docs/v2/web.md: one file, built for the server and as a page.
+#[test]
+fn the_application_in_the_guide_works() {
+    let text = std::fs::read_to_string(root().join("docs/v2/web.md")).unwrap();
+    let mut samples = text.split("```vow\n").skip(1).map(|b| b.split("```").next().unwrap());
+    let source = samples.find(|s| s.contains("page.start") && s.contains("net.listen(")).expect("the complete application");
+    let dir = work_dir("guide-build");
+    let (file, site, server) = (dir.join("book.vow"), dir.join("site"), dir.join("server"));
+    std::fs::write(&file, source).unwrap();
+    let res = build_site(&file, &site, &["--base", "/", "--title", "Guest book"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let res = vow(&["build", file.to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script("guide", &[&server, &site], 200);
+    let _ = std::fs::remove_dir_all(&dir);
+}

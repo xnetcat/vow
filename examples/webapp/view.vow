@@ -1,0 +1,627 @@
+// What the page knows and what it looks like. The server shows its first state as text, the browser every later one.
+import "std/html.vow";
+import "jobs.vow";
+
+// ----- What the page knows -----
+
+// What is typed into a form, and what is wrong with it.
+type Entry : Own {
+  entry(title: Str, who: Str, problem: Str),
+}
+
+// Which jobs are shown: those with `find` in them, and those of `who`: "" everyone's, " " those of nobody.
+type Filter : Own {
+  filter(find: Str, who: Str),
+}
+
+// What the page has not told the server yet: changes as JSON, the oldest first. `sending`: the oldest is on its way.
+// `failing`: the server did not answer the last time. Its new jobs get the numbers `seat * 4096 + made`: the server
+// gives every page another seat, so no two pages make the same number.
+type Net : Own {
+  net(unsent: vec.Vec(Str), sending: Bool, failing: Bool, seat: i64, made: i64),
+}
+
+// The last thing that happened, in words, and the change that takes it back, as JSON, or "".
+type Note : Own {
+  note(text: Str, undo: Str),
+}
+
+// The job that is dragged, and the one that it is over; 0 for none.
+type Drag {
+  drag(held: i64, over: i64),
+}
+
+type Model : Own {
+  model(
+    board: Board, entry: Entry, editing: i64, edit: Entry, filter: Filter, net: Net, note: Note,
+    drag: Drag
+  ),
+}
+
+type Msg {
+  none,
+  // The form for a new job, and the one in place of a job that is being changed.
+  title,
+  who,
+  add,
+  edit(id: i64),
+  edit_title,
+  edit_who,
+  save,
+  cancel,
+  // A job.
+  mark(id: i64),
+  up(id: i64),
+  down(id: i64),
+  remove(id: i64),
+  undo,
+  hush,
+  hold(id: i64),
+  over(id: i64),
+  drop,
+  let_go,
+  // Which ones are shown.
+  find,
+  whose,
+  everything,
+  went,
+  // What the server and the browser say.
+  sent,
+  unsent,
+  retry,
+  poll,
+  fresh,
+  stale,
+  kept,
+}
+
+fn entry.empty() -> Entry { Entry.entry("", "", "") }
+
+fn entry.free(e: Entry) -> Unit {
+  match e {
+    entry(title, who, problem) => {
+      Str.drop(title);
+      Str.drop(who);
+      Str.drop(problem)
+    },
+  }
+}
+
+fn filter.free(f: Filter) -> Unit {
+  match f {
+    filter(find, who) => {
+      Str.drop(find);
+      Str.drop(who)
+    },
+  }
+}
+
+fn note.free(n: Note) -> Unit {
+  match n {
+    note(text, undo) => {
+      Str.drop(text);
+      Str.drop(undo)
+    },
+  }
+}
+
+fn net.free(n: Net) -> Unit {
+  match n { net(unsent, sending, failing, seat, made) => json.free_names(unsent) }
+}
+
+fn model.free(m: Model) -> Unit {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      board.free(board);
+      entry.free(entry);
+      entry.free(edit);
+      filter.free(filter);
+      net.free(net);
+      note.free(note)
+    },
+  }
+}
+
+// The first state of a page, the same on both sides.
+fn model.first(board: Board, seat: i64, filter: Filter, entry: Entry) -> Model {
+  Model.model(
+    board, entry, 0, entry.empty(), filter, Net.net(vec.new(Str), false, false, seat, 0),
+    Note.note("", ""), Drag.drag(0, 0)
+  )
+}
+
+// The filter that an address asks for: `/?find=paint&who=Ada`.
+proc filter.of(ref url: Str) -> Filter {
+  let from = option.or(i64, text.find_byte(url, 63, 0), Str.len(url)) + 1;
+  let form = text.slice(url, from, option.or(i64, text.find_byte(url, 35, from), Str.len(url)));
+  let find = match html.field(form, "find") {
+    none => "",
+    some(s) => s,
+  };
+  let who = match html.field(form, "who") {
+    none => "",
+    some(s) => s,
+  };
+  Str.drop(form);
+  Filter.filter(find, who)
+}
+
+proc filter.url(ref f: Filter) -> Str {
+  let s = if Str.len(f.find) == 0 { "" } else { html.put_field("", "find", Str.clone(f.find)) };
+  let s = if Str.len(f.who) == 0 { s } else { html.put_field(s, "who", Str.clone(f.who)) };
+  let start = if Str.len(s) == 0 { "/" } else { "/?" };
+  html.push_all(start, s)
+}
+
+// The data that goes with the page: what `model.of` makes the same state of again.
+proc model.data(ref m: Model) -> Str {
+  let v = json.put(json.put_int(json.object(), "seat", m.net.seat), "board", board.write(m.board));
+  let e = json.put_str(
+    json.put_str(json.object(), "title", Str.clone(m.entry.title)), "who", Str.clone(m.entry.who)
+  );
+  json.to_str(json.put(v, "entry", json.put_str(e, "problem", Str.clone(m.entry.problem))))
+}
+
+proc model.of(ref data: Str, ref url: Str) -> Model {
+  let v = match json.parse(data) {
+    ok(v) => v,
+    error(e) => json.Value.null,
+  };
+  let board = match json.member(board.Read, v, "board", fn(ref x: json.Value) => board.read(x)) {
+    none => board.empty(),
+    some(r) => match r {
+      ok(b) => b,
+      failed(why) => {
+        Str.drop(why);
+        board.empty()
+      },
+    },
+  };
+  let entry = match json.member(
+    Entry, v, "entry",
+    fn(ref x: json.Value) => Entry.entry(
+      json.str(x, "title", ""), json.str(x, "who", ""), json.str(x, "problem", "")
+    ),
+  ) {
+    none => entry.empty(),
+    some(e) => e,
+  };
+  let seat = json.int(v, "seat", 0);
+  json.free(v);
+  model.first(board, seat, filter.of(url), entry)
+}
+
+// ----- Which jobs are shown -----
+
+// Whether `find` is in `s`; capital and small letters are the same.
+proc has_text(ref s: Str, ref find: Str) -> Bool {
+  let n = Str.len(find);
+  loop (at: i64 = 0, i: i64 = 0) -> Bool {
+    if i == n {
+      break(true)
+    } else {
+      if Str.len(s) < at + n {
+        break(false)
+      } else {
+        if text.lower_byte(text.byte_at(s, at + i)) == text.lower_byte(text.byte_at(find, i)) {
+          continue(at, i + 1)
+        } else {
+          continue(at + 1, 0)
+        }
+      }
+    }
+  }
+}
+
+proc filter.shows(ref f: Filter, ref j: Job) -> Bool {
+  let his = if Str.len(f.who) == 0 {
+    true
+  } else {
+    if text.byte_at(f.who, 0) == 32 { Str.len(j.who) == 0 } else { Str.eq(f.who, j.who) }
+  };
+  if his { if has_text(j.title, f.find) { true } else { has_text(j.who, f.find) } } else { false }
+}
+
+proc has_name(ref names: vec.Vec(Str), ref name: Str) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Bool {
+    if i < vec.len(Str, names) with hi {
+      if Str.eq(vec.at(Str, names, i, lo, hi), name) { break(true) } else { continue(i + 1, auto) }
+    } else {
+      break(false)
+    }
+  }
+}
+
+// Everyone who has a job, in the order of the jobs.
+proc board.crew(ref b: Board) -> vec.Vec(Str) {
+  loop (
+    i: i64 = 0, names: vec.Vec(Str) = vec.new(Str), ghost lo: Eq(Bool, 0 <= i, true) = auto
+  ) -> vec.Vec(Str) {
+    if i < vec.len(Job, b.jobs) with hi {
+      let new = if Str.len(vec.at(Job, b.jobs, i, lo, hi).who) == 0 {
+        false
+      } else {
+        if has_name(names, vec.at(Job, b.jobs, i, lo, hi).who) { false } else { true }
+      };
+      continue(
+        i + 1,
+        if new {
+          vec.push(Str, names, Str.clone(vec.at(Job, b.jobs, i, lo, hi).who))
+        } else {
+          names
+        },
+        auto
+      )
+    } else {
+      break(names)
+    }
+  }
+}
+
+// ----- What it looks like -----
+
+fn el(tag: Str) -> html.Node(Msg) { html.el(Msg, tag) }
+fn put(e: html.Node(Msg), name: Str, value: Str) -> html.Node(Msg) {
+  html.attr(Msg, e, name, value)
+}
+fn class(e: html.Node(Msg), names: Str) -> html.Node(Msg) { html.class(Msg, e, names) }
+fn add(e: html.Node(Msg), child: html.Node(Msg)) -> html.Node(Msg) { html.add(Msg, e, child) }
+fn label(tag: Str, s: Str) -> html.Node(Msg) { html.label(Msg, tag, s) }
+fn with_id(s: Str, id: i64) -> Str { std.push_i64(s, id) }
+fn joined(s: Str, ref t: Str) -> Str { Str.concat(s, t) }
+
+// A drawing of 16 by 16 units in the colour of the text around it.
+fn icon(path: Str) -> html.Node(Msg) {
+  add(
+    put(put(el("svg"), "viewBox", "0 0 16 16"), "aria-hidden", "true"), put(el("path"), "d", path)
+  )
+}
+
+// A button with a drawing on it; `what` says what it does.
+fn tool(id: Str, what: Str, path: Str, m: Msg) -> html.Node(Msg) {
+  let b = put(
+    put(put(class(el("button"), "tool"), "type", "button"), "id", id), "aria-label", what
+  );
+  html.on(Msg, add(b, icon(path)), "click", m)
+}
+
+fn button(what: Str, m: Msg) -> html.Node(Msg) {
+  html.on(Msg, put(label("button", what), "type", "button"), "click", m)
+}
+
+// A text field with its label.
+fn field(id: Str, name: Str, what: Str, value: Str, most: Str, typed: Msg) -> html.Node(Msg) {
+  let input = put(
+    put(put(put(el("input"), "id", Str.clone(id)), "name", name), "maxlength", most),
+    "autocomplete", "off"
+  );
+  let input = html.on(Msg, html.value(Msg, input, value), "input", typed);
+  add(add(class(el("div"), "field"), put(label("label", what), "for", id)), input)
+}
+
+fn show_problem(e: html.Node(Msg), ref problem: Str) -> html.Node(Msg) {
+  if Str.len(problem) == 0 {
+    e
+  } else {
+    add(e, put(class(html.show(Msg, el("p"), problem), "problem"), "role", "alert"))
+  }
+}
+
+proc show_entry(ref e: Entry) -> html.Node(Msg) {
+  let form = html.on(
+    Msg, put(put(class(el("form"), "new"), "method", "post"), "action", "/"), "submit", Msg.add
+  );
+  let form = add(
+    form,
+    class(
+      field("new-title", "title", "What needs doing?", Str.clone(e.title), "200", Msg.title), "wide"
+    ),
+  );
+  let form = add(form, field("new-who", "who", "Who does it?", Str.clone(e.who), "40", Msg.who));
+  show_problem(add(form, class(label("button", "Add job"), "main")), e.problem)
+}
+
+fn choice(value: Str, what: Str, ref now: Str) -> html.Node(Msg) {
+  let on = Str.eq(value, now);
+  html.selected(Msg, put(label("option", what), "value", value), on)
+}
+
+proc show_filter(ref f: Filter, ref b: Board) -> html.Node(Msg) {
+  let form = html.on(
+    Msg,
+    put(put(put(class(el("form"), "filter"), "method", "get"), "action", "/"), "role", "search"),
+    "submit", Msg.none
+  );
+  let find = put(
+    put(
+      html.value(Msg, put(put(el("input"), "id", "find"), "name", "find"), Str.clone(f.find)),
+      "type", "search"
+    ),
+    "autocomplete", "off"
+  );
+  let find = add(
+    add(class(el("div"), "field"), put(label("label", "Find a job"), "for", "find")),
+    html.on(Msg, find, "input", Msg.find)
+  );
+  let select = html.on(
+    Msg, put(put(el("select"), "id", "whose"), "name", "who"), "change", Msg.whose
+  );
+  let select = add(add(select, choice("", "Everyone", f.who)), choice(" ", "Nobody yet", f.who));
+  let crew = board.crew(b);
+  let select = loop (
+    i: i64 = 0, select: html.Node(Msg) = select, ghost lo: Eq(Bool, 0 <= i, true) = auto
+  ) -> html.Node(Msg) {
+    if i < vec.len(Str, crew) with hi {
+      continue(
+        i + 1,
+        add(
+          select,
+          choice(
+            Str.clone(vec.at(Str, crew, i, lo, hi)), Str.clone(vec.at(Str, crew, i, lo, hi)), f.who
+          ),
+        ),
+        auto
+      )
+    } else {
+      break(select)
+    }
+  };
+  // The name in the address may be of someone who has no job any more.
+  let known = if text.byte_at(f.who, 0) <= 32 { true } else { has_name(crew, f.who) };
+  let select = if known {
+    select
+  } else {
+    add(select, choice(Str.clone(f.who), Str.clone(f.who), f.who))
+  };
+  json.free_names(crew);
+  add(
+    add(form, find),
+    add(add(class(el("div"), "field"), put(label("label", "Whose jobs"), "for", "whose")), select)
+  )
+}
+
+proc show_edit(ref j: Job, ref e: Entry) -> html.Node(Msg) {
+  let form = html.on_key(
+    Msg, html.on(Msg, class(el("form"), "edit"), "submit", Msg.save), "Escape", Msg.cancel
+  );
+  let form = add(
+    form,
+    class(
+      field("edit-title", "title", "What needs doing?", Str.clone(e.title), "200", Msg.edit_title),
+      "wide"
+    ),
+  );
+  let form = add(
+    form, field("edit-who", "who", "Who does it?", Str.clone(e.who), "40", Msg.edit_who)
+  );
+  let form = add(add(form, class(label("button", "Save"), "main")), button("Cancel", Msg.cancel));
+  add(class(html.key(Msg, el("li"), j.id), "job"), show_problem(form, e.problem))
+}
+
+// `place`: which one it is of those to do, or 0 when it is done. `mark`: 1 the dragged job would go before this one, 2 after it.
+proc show_job(ref j: Job, place: i64, held: Bool, mark: i64) -> html.Node(Msg) {
+  let id = j.id;
+  let e = class(html.key(Msg, el("li"), id), "job");
+  let box = with_id("done-", id);
+  let check = html.checked(
+    Msg, put(put(el("input"), "type", "checkbox"), "id", Str.clone(box)), j.done
+  );
+  let check = html.on(Msg, check, "change", Msg.mark(id));
+  let e = if j.done {
+    e
+  } else {
+    add(e, put(html.number(Msg, class(el("span"), "place"), place), "aria-hidden", "true"))
+  };
+  let e = add(add(e, check), put(html.show(Msg, el("label"), j.title), "for", box));
+  let e = if Str.len(j.who) == 0 {
+    e
+  } else {
+    add(e, html.show(Msg, class(el("span"), "who"), j.who))
+  };
+  let tools = class(el("div"), "tools");
+  let tools = if j.done {
+    tools
+  } else {
+    let up = tool(
+      with_id("up-", id), joined("Move up: ", j.title), "M8 13V3M3.5 7.5 8 3l4.5 4.5", Msg.up(id)
+    );
+    add(
+      add(tools, up),
+      tool(
+        with_id("down-", id), joined("Move down: ", j.title), "M8 3v10M3.5 8.5 8 13l4.5-4.5",
+        Msg.down(id)
+      ),
+    )
+  };
+  let tools = add(
+    tools,
+    tool(
+      with_id("edit-", id), joined("Change: ", j.title), "M3 13l.7-3 6.8-6.8 2.3 2.3L6 12.3z",
+      Msg.edit(id)
+    ),
+  );
+  let e = add(
+    e,
+    add(
+      tools,
+      tool(
+        with_id("remove-", id), joined("Remove: ", j.title), "M4 4l8 8M12 4l-8 8", Msg.remove(id)
+      ),
+    ),
+  );
+  if j.done {
+    e
+  } else {
+    let e = html.on_key(
+      Msg, html.on_key(Msg, e, "Alt+ArrowUp", Msg.up(id)), "Alt+ArrowDown", Msg.down(id)
+    );
+    let e = html.on(
+      Msg, html.on(Msg, put(e, "draggable", "true"), "dragstart", Msg.hold(id)), "dragend",
+      Msg.let_go
+    );
+    let e = html.instead(
+      Msg, html.instead(Msg, html.on(Msg, e, "dragenter", Msg.over(id)), "dragover", Msg.none),
+      "drop", Msg.drop
+    );
+    let e = if held { class(e, "held") } else { e };
+    if mark == 1 { class(e, "before") } else { if mark == 2 { class(e, "after") } else { e } }
+  }
+}
+
+type Shown : Own { shown(list: html.Node(Msg), count: i64, all: i64) }
+
+// Puts the jobs that are done, or those that are not, into `list`, if the filter shows them.
+proc show_jobs(ref m: Model, list: html.Node(Msg), done: Bool) -> Shown {
+  let held = m.drag.held;
+  let from = board.find(m.board, held);
+  loop (
+    i: i64 = 0, list: html.Node(Msg) = list, count: i64 = 0, all: i64 = 0,
+    ghost lo: Eq(Bool, 0 <= i, true) = auto
+  ) -> Shown {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
+      let here = if done { is_done } else { if is_done { false } else { true } };
+      if here {
+        if filter.shows(m.filter, vec.at(Job, m.board.jobs, i, lo, hi)) {
+          let id = vec.at(Job, m.board.jobs, i, lo, hi).id;
+          let mark = if (if held == 0 { true } else { held == id }) {
+            0
+          } else {
+            if m.drag.over == id { if from < i { 2 } else { 1 } } else { 0 }
+          };
+          let row = if m.editing == id {
+            show_edit(vec.at(Job, m.board.jobs, i, lo, hi), m.edit)
+          } else {
+            show_job(
+              vec.at(Job, m.board.jobs, i, lo, hi), if done { 0 } else { all + 1 }, held == id, mark
+            )
+          };
+          continue(i + 1, add(list, row), count + 1, all + 1, auto)
+        } else {
+          continue(i + 1, list, count, all + 1, auto)
+        }
+      } else {
+        continue(i + 1, list, count, all, auto)
+      }
+    } else {
+      break(Shown.shown(list, count, all))
+    }
+  }
+}
+
+fn is_filtered(ref f: Filter) -> Bool {
+  if Str.len(f.find) == 0 { 0 < Str.len(f.who) } else { true }
+}
+
+fn jobs_in_words(n: i64, one: Str, more: Str) -> Str {
+  if n == 1 {
+    Str.drop(more);
+    one
+  } else {
+    let s = std.push_i64("", n);
+    let r = Str.concat(s, more);
+    Str.drop(one);
+    Str.drop(more);
+    r
+  }
+}
+
+proc show_state(ref n: Net) -> html.Node(Msg) {
+  let waiting = vec.len(Str, n.unsent);
+  let text = if n.failing {
+    if waiting == 0 {
+      "The server does not answer. You may be looking at an old list."
+    } else {
+      jobs_in_words(
+        waiting, "1 change is not saved yet. It is kept here and sent when the server answers.",
+        " changes are not saved yet. They are kept here and sent when the server answers."
+      )
+    }
+  } else {
+    if waiting == 0 { "Saved for everyone." } else { "Saving." }
+  };
+  let e = put(class(label("p", text), "state"), "role", "status");
+  if n.failing { class(e, "failing") } else { e }
+}
+
+proc view(ref m: Model) -> html.Node(Msg) {
+  let head = add(el("header"), label("h1", "Before we launch"));
+  let head = add(
+    add(head, label("p", "What the crew still has to do, in the order in which it has to happen.")),
+    show_state(m.net)
+  );
+  match show_jobs(m, class(el("ol"), "jobs"), false) {
+    shown(todo, todo_count, todo_all) => match show_jobs(m, class(el("ul"), "jobs"), true) {
+      shown(done, done_count, done_all) => {
+        let dry = class(put(el("section"), "aria-labelledby", "to-do"), "dry");
+        let dry = add(
+          dry,
+          add(
+            add(class(el("div"), "top"), put(label("h2", "To do"), "id", "to-do")),
+            show_filter(m.filter, m.board)
+          ),
+        );
+        let filtered = is_filtered(m.filter);
+        let dry = if 0 < todo_count {
+          add(dry, todo)
+        } else {
+          html.free(Msg, todo);
+          if filtered {
+            if 0 < todo_all {
+              add(
+                add(dry, class(label("p", "None of the jobs to do is like that."), "empty")),
+                button("Show every job", Msg.everything)
+              )
+            } else {
+              add(dry, class(label("p", "Nothing is left to do."), "empty"))
+            }
+          } else {
+            add(
+              dry,
+              class(
+                label(
+                  "p",
+                  if done_all == 0 {
+                    "No jobs yet. Write down the first one above."
+                  } else {
+                    "Nothing is left to do. She can go in the water."
+                  },
+                ),
+                "empty"
+              ),
+            )
+          }
+        };
+        let wet = class(put(el("section"), "aria-labelledby", "done"), "wet");
+        let count = std.push_i64(
+          html.push_all(std.push_i64("", done_all), " of "), done_all + todo_all
+        );
+        let title = put(label("h2", "Done"), "id", "done");
+        let wet = add(
+          wet, add(add(class(el("div"), "waterline"), title), class(label("p", count), "count"))
+        );
+        let wet = if 0 < done_count {
+          add(wet, done)
+        } else {
+          html.free(Msg, done);
+          if done_all == 0 {
+            add(wet, class(label("p", "Tick off a job, and it goes down here."), "empty"))
+          } else {
+            add(wet, class(label("p", "None of these jobs is like that."), "empty"))
+          }
+        };
+        let note = put(
+          class(add(el("div"), html.show(Msg, el("p"), m.note.text)), "note"), "role", "status"
+        );
+        let note = if Str.len(m.note.undo) == 0 {
+          note
+        } else {
+          add(note, button("Put it back", Msg.undo))
+        };
+        let note = if Str.len(m.note.text) == 0 { note } else { class(note, "said") };
+        let main = add(el("main"), show_entry(m.entry));
+        add(add(add(class(el("div"), "yard"), head), add(add(main, dry), wet)), note)
+      },
+    },
+  }
+}

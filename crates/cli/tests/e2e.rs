@@ -37,6 +37,8 @@ fn example_projects() -> Vec<PathBuf> {
 fn runnable() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> =
         vow_files(&examples()).into_iter().chain(example_projects()).chain(vow_files(&fixtures())).collect();
+    // Programs for these tests that import the standard library, which the fixtures of the parser cannot.
+    v.extend(vow_files(&root().join("crates/cli/tests/programs")));
     v.retain(|p| p.with_extension("expected").exists());
     v
 }
@@ -80,7 +82,7 @@ fn every_example_and_fixture_checks() {
 #[test]
 fn runnable_programs_agree_on_wasm_native_and_the_interpreter() {
     let programs = runnable();
-    assert!(programs.len() >= 10, "{programs:?}");
+    assert!(programs.len() >= 11, "{programs:?}");
     let handles: Vec<_> = programs
         .into_iter()
         .map(|p| {
@@ -161,7 +163,7 @@ fn every_lowering_code_has_a_rejected_program() {
         // Checking succeeds: these are lowering errors, except the host interface rules
         // (9.11), which `check` applies too.
         let c = vow(&["check", s(p)]);
-        if code == "E3014" || code == "E3015" {
+        if ["E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
             assert_eq!(c.status, Some(1), "{}", p.display());
             assert!(c.stderr.contains(&format!("error[{code}]")), "{}: {}", p.display(), c.stderr);
         } else {

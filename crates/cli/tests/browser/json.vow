@@ -1,0 +1,49 @@
+// For `json.mjs`: `std/json.vow` behind strings.
+import "std/json.vow";
+
+// The value in `s` written again, or `!` and the message.
+export proc again(ref s: Str) -> Str {
+  match json.parse(s) {
+    ok(v) => json.to_str(v),
+    error(e) => json.push_all("!", json.message(s, e)),
+  }
+}
+
+export proc deep(ref s: Str, depth: i64) -> Bool {
+  match json.parse_deep(s, depth) { ok(v) => { json.free(v); true }, error(e) => false }
+}
+
+type Point : Own { point(x: i64, y: f64, name: Str, on: Bool) }
+
+fn read_point(ref v: json.Value) -> Point {
+  Point.point(json.int(v, "x", -1), json.num(v, "y", 0.5), json.str(v, "name", "none"), json.bool(v, "on", true))
+}
+
+proc write_point(ref p: Point) -> json.Value {
+  match p { point(x, y, name, on) => json.put_bool(json.put_str(json.put_num(json.put_int(json.object(), "x", x), "y", y), "name", Str.clone(name)), "on", on) }
+}
+
+// The points in the member `points`, read and written.
+export proc points(ref s: Str) -> Str {
+  match json.parse(s) {
+    ok(v) => {
+      let l = json.items(Point, v, "points", fn(ref x: json.Value) => read_point(x));
+      json.free(v);
+      let out = json.list_of(Point, l, proc(ref p: Point) => write_point(p));
+      vec.free_all(Point, l, fn(p: Point) => match p { point(x, y, name, on) => Str.drop(name) });
+      json.to_str(json.put(json.put(json.object(), "points", out), "more", json.array()))
+    },
+    error(e) => json.message(s, e),
+  }
+}
+
+// Objects are built from whatever they are put on.
+export proc put_on(ref s: Str) -> Str {
+  match json.parse(s) { ok(v) => json.to_str(json.put_int(v, "new", 1)), error(e) => "" }
+}
+
+export proc number(x: f64) -> Str { json.push_num("", x) }
+
+export proc quote(ref s: Str) -> Str { json.push_str("", s) }
+
+proc main() -> i64 { 0 }

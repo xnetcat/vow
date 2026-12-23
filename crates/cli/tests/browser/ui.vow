@@ -1,0 +1,140 @@
+// A page for `ui.mjs` that shows whatever tree it is told to. The state is the description of the tree, one step in
+// each line, the first letter saying what: `<tag`, `>` for the end, `#key`, `=name TAB value`, `"text`,
+// `!event TAB key TAB number`, `?event TAB number` (instead of the browser's action), `v` a live value, `c0` and `c1`
+// for `checked`, `s0` and `s1` for `selected`, `R` markup, `C` a class.
+import "std/ui.vow";
+
+extern proc test.log(n: i64, ref text: Str, number: i64) -> Unit = "test" "log";
+
+type Msg { set, hit(n: i64), late, bad, ran }
+
+type Open : Own { nil, cons(e: html.Node(Msg), rest: Open) }
+
+proc put(s: Open, e: html.Node(Msg)) -> Open { Open.cons(e, s) }
+
+proc close(s: Open) -> Open {
+  match s {
+    nil => Open.nil,
+    cons(e, rest) => match rest {
+      nil => Open.cons(e, Open.nil),
+      cons(parent, more) => Open.cons(html.add(Msg, parent, e), more),
+    },
+  }
+}
+
+// The part `n` of the line between tabs.
+proc part(ref line: Str, n: i64) -> Str {
+  loop (from: i64 = 1, n: i64 = n) -> Str {
+    let end = option.or(i64, text.find_byte(line, 9, from), Str.len(line));
+    if n == 0 { break(text.slice(line, from, end)) } else { continue(end + 1, n - 1) }
+  }
+}
+
+proc part_number(ref line: Str, n: i64) -> i64 {
+  let s = part(line, n);
+  let r = option.or(i64, text.parse_i64(s), 0);
+  Str.drop(s);
+  r
+}
+
+proc one(e: html.Node(Msg), ref line: Str) -> html.Node(Msg) {
+  let what = text.byte_at(line, 0);
+  if what == 35 { html.key(Msg, e, part_number(line, 0)) } else {
+  if what == 61 { html.attr(Msg, e, part(line, 0), part(line, 1)) } else {
+  if what == 34 { html.text(Msg, e, part(line, 0)) } else {
+  if what == 33 {
+    let key = part(line, 1);
+    let n = Msg.hit(part_number(line, 2));
+    if Str.len(key) == 0 { Str.drop(key); html.on(Msg, e, part(line, 0), n) } else { html.on_key(Msg, e, key, n) }
+  } else {
+  if what == 63 { html.instead(Msg, e, part(line, 0), Msg.hit(part_number(line, 1))) } else {
+  if what == 118 { html.value(Msg, e, part(line, 0)) } else {
+  if what == 99 { html.checked(Msg, e, text.byte_at(line, 1) == 49) } else {
+  if what == 115 { html.selected(Msg, e, text.byte_at(line, 1) == 49) } else {
+  if what == 82 { html.unchecked_html(Msg, e, part(line, 0)) } else {
+  if what == 67 { html.class(Msg, e, part(line, 0)) } else { e }}}}}}}}}}
+}
+
+proc view(ref s: Str) -> html.Node(Msg) {
+  let end = Str.len(s);
+  let open = loop (at: i64 = 0, open: Open = Open.nil) -> Open {
+    if at < end {
+      let stop = option.or(i64, text.find_byte(s, 10, at), end);
+      let line = text.slice(s, at, stop);
+      let what = text.byte_at(line, 0);
+      let open = if what == 60 { put(open, html.el(Msg, part(line, 0))) } else {
+        if what == 62 { close(open) } else {
+          match open { nil => Open.nil, cons(e, rest) => Open.cons(one(e, line), rest) }
+        }
+      };
+      Str.drop(line);
+      continue(stop + 1, open)
+    } else { break(open) }
+  };
+  loop (open: Open = open) -> html.Node(Msg) {
+    match open {
+      nil => break(html.el(Msg, "main")),
+      cons(e, rest) => match rest { nil => break(e), cons(parent, more) => continue(Open.cons(html.add(Msg, parent, e), more)) },
+    }
+  }
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Str, Msg) {
+  test.log(0 - 1, url, 0);
+  ui.listen(Str, Msg, ui.done(Str, Msg, Str.clone(data)), "set", "set-tree", Msg.set)
+}
+
+// The text of a message `hit` that begins with `do:` starts an effect.
+proc act(s: Str, ref what: Str) -> ui.Step(Str, Msg) {
+  let k = text.byte_at(what, 3);
+  let a = text.slice(what, 4, Str.len(what));
+  let step = ui.done(Str, Msg, s);
+  if k == 102 { ui.fetch(Str, Msg, step, "f", "POST", a, "{\"a\":1}", Msg.ran, Msg.bad) } else {
+  if k == 97 { Str.drop(a); ui.after(Str, Msg, step, "t", 30, Msg.late) } else {
+  if k == 101 { Str.drop(a); ui.every(Str, Msg, step, "e", 10, Msg.late) } else {
+  if k == 120 { ui.cancel(Str, Msg, step, a) } else {
+  if k == 99 { ui.custom(Str, Msg, step, "c", a, "text", Msg.ran, Msg.bad) } else {
+  if k == 71 { ui.stored(Str, Msg, step, a, Msg.ran, Msg.bad) } else {
+  if k == 83 { ui.store(Str, Msg, step, a, "a stored text \xc3\xa9") } else {
+  if k == 70 { ui.forget(Str, Msg, step, a) } else {
+  if k == 103 { ui.go(Str, Msg, step, a) } else {
+  if k == 114 { ui.replace(Str, Msg, step, a) } else {
+  if k == 98 { Str.drop(a); ui.back(Str, Msg, step, 1) } else {
+  if k == 111 { ui.focus(Str, Msg, step, a) } else {
+  if k == 115 { ui.select(Str, Msg, step, a) } else {
+  if k == 116 { ui.title(Str, Msg, step, a) } else {
+  if k == 108 { ui.load(Str, Msg, step, a) } else {
+  if k == 112 { Str.drop(a); ui.listen(Str, Msg, step, "p", "popstate", Msg.ran) } else {
+  if k == 107 { ui.shortcut(Str, Msg, step, "k", a, Msg.ran) } else { Str.drop(a); step }}}}}}}}}}}}}}}}}
+}
+
+proc update(s: Str, m: Msg, ref input: ui.Input) -> ui.Step(Str, Msg) {
+  match m {
+    set => {
+      let what = "do:";
+      let r = if text.starts_with(input.text, what) { act(s, input.text) } else { Str.drop(s); ui.done(Str, Msg, Str.clone(input.text)) };
+      Str.drop(what);
+      r
+    },
+    hit(n) => { test.log(n, input.text, input.number); ui.done(Str, Msg, s) },
+    late => { test.log(0 - 2, input.text, input.number); ui.done(Str, Msg, s) },
+    bad => { test.log(0 - 3, input.text, input.number); ui.done(Str, Msg, s) },
+    ran => { test.log(0 - 4, input.text, input.number); ui.done(Str, Msg, s) },
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Str, Msg) { ui.start(Str, Msg, data, url, init) }
+
+export proc page.step(p: ui.Page(Str, Msg), event: Str) -> ui.Page(Str, Msg) { ui.step(Str, Msg, p, event, update, view) }
+
+export proc page.stop(p: ui.Page(Str, Msg)) -> Unit { ui.stop(Str, Msg, p, fn(s: Str) => Str.drop(s)) }
+
+// What a server would send for the same description.
+export proc text_of(ref s: Str) -> Str {
+  let e = view(s);
+  let out = html.render(Msg, e);
+  html.free(Msg, e);
+  out
+}
+
+proc main() -> i64 { 0 }
