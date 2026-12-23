@@ -344,10 +344,24 @@ impl Gen {
         if_(c, e, Expr::Unit, Ty::Unit)
     }
 
-    fn effect(&mut self, env: &Env) -> Expr {
+    /// What `effect` returns, or that together with a word it may write, loaded before and
+    /// behind it in the same straight code: neither load may swap with it.
+    fn around(&mut self, at: &Expr, effect: Expr) -> Expr {
+        if self.rng.chance(40) {
+            return effect;
+        }
+        add(mul(load64(at.clone()), int(3)), add(effect, load64(at.clone())))
+    }
+
+    fn effect(&mut self, fb: &mut Fb, env: &Env) -> Expr {
         self.cost += 6;
         match self.rng.below(12) {
-            0..=3 => store64(self.address(env, false), self.value(env, 1)),
+            0..=2 => store64(self.address(env, false), self.value(env, 1)),
+            3 => {
+                let at = self.address(env, false);
+                let stored = fb.seq(store64(at.clone(), self.value(env, 1)), int(5));
+                store64(self.address(env, false), self.around(&at, stored))
+            }
             4 | 5 => store8(self.address(env, true), self.value(env, 1)),
             6 if self.floats => prim(PrimOp::FStore, vec![self.float_address(env), self.float(env, 1)]),
             7 => {
@@ -356,8 +370,9 @@ impl Gen {
                 self.sometimes(env, then)
             }
             8 => {
-                let read = sys(SysOp::Read, vec![int(0), self.address(env, false), int(1 + self.rng.below(8) as i64)]);
-                let then = store64(self.address(env, false), read);
+                let at = self.address(env, false);
+                let read = sys(SysOp::Read, vec![int(0), at.clone(), int(1 + self.rng.below(8) as i64)]);
+                let then = store64(self.address(env, false), self.around(&at, read));
                 self.sometimes(env, then)
             }
             9 => {
@@ -398,7 +413,7 @@ impl Gen {
                 let kind = if self.floats && self.rng.chance(40) { Kind::Float } else { Kind::Int };
                 let ty = self.ty(kind);
                 let c = self.cond(&env, 1);
-                let (e, a, b) = (self.effect(&env), self.of(&env, kind, 1), self.of(&env, kind, 1));
+                let (e, a, b) = (self.effect(fb, &env), self.of(&env, kind, 1), self.of(&env, kind, 1));
                 let a = fb.seq(e, a);
                 let v = if self.rng.chance(50) { if_(c, a, b, ty) } else { if_(c, b, a, ty) };
                 fb.let_(ty, v, |fb, v| {
@@ -423,7 +438,7 @@ impl Gen {
                 })
             }
             _ => {
-                let e = self.effect(&env);
+                let e = self.effect(fb, &env);
                 let then = self.statements(fb, env, n - 1, last);
                 fb.seq(e, then)
             }

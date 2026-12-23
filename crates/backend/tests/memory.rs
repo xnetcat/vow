@@ -676,6 +676,57 @@ fn loads_are_not_kept_across_a_fill() {
     expect("loop", pb.finish(main), &[], 54);
 }
 
+/// What is loaded before something that writes and what is loaded behind it, where both are
+/// needed only after that: an emitter that computes operands late must not move the first
+/// load over the write, nor the second one before it.
+#[test]
+fn loads_do_not_swap_with_what_writes() {
+    type Write = fn(&mut Fb, FuncId) -> Expr;
+    type Read = fn() -> Expr;
+    const AT: i64 = 4000;
+    let writes: [(&str, Write); 7] = [
+        ("store64", |fb, _| fb.seq(store64(int(AT), int(-7)), int(1))),
+        ("store8", |fb, _| fb.seq(store8(int(AT), int(77)), int(1))),
+        ("fstore", |fb, _| fb.seq(prim(PrimOp::FStore, vec![int(AT), float(1.5)]), int(1))),
+        ("fill64", |fb, _| fb.seq(fill64(int(AT - 8), int(3), int(99)), int(1))),
+        ("read", |_, _| sys(SysOp::Read, vec![int(0), int(AT), int(5)])),
+        ("call", |_, f| call(f, vec![int(3)])),
+        ("grow", |_, _| mem_grow(int(1))),
+    ];
+    let reads: [(&str, Read); 4] = [
+        ("load64", || load64(int(AT))),
+        ("load8", || load8(int(AT))),
+        ("fload", || bits(prim(PrimOp::FLoad, vec![int(AT)]))),
+        ("size", mem_size),
+    ];
+    for (what, write) in writes {
+        for (how, read) in &reads {
+            let mut pb = ProgramBuilder::new();
+            // Calls itself, so that it stays a call.
+            let writer = pb.declare("writer", &[Ty::I64], Ty::I64);
+            pb.define(writer, |fb, p| {
+                let next = call(writer, vec![sub(p[0].clone(), int(1))]);
+                let next = add(next, int(1));
+                let body = fb.seq(store64(int(AT), p[0].clone()), next);
+                if_(lt(int(0), p[0].clone()), body, int(0), Ty::I64)
+            });
+            let main = pb.func("main", &[], Ty::I64, |fb, _| {
+                // Unknown to the optimiser, and as a float no NaN.
+                let first = sys(SysOp::Read, vec![int(0), int(AT), int(6)]);
+                let written = write(fb, writer);
+                fb.let_(Ty::I64, first, |fb, first| {
+                    fb.let_(Ty::I64, read(), |fb, before| {
+                        fb.let_(Ty::I64, written, |fb, written| {
+                            fb.let_(Ty::I64, read(), |_, after| add(mul(sub(before, after), int(10)), sub(written, first)))
+                        })
+                    })
+                })
+            });
+            check(&format!("{how} around {what}"), pb.finish(main));
+        }
+    }
+}
+
 #[test]
 fn fills_outside_the_memory_fail() {
     in_both_modes(|| {

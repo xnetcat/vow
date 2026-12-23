@@ -423,3 +423,150 @@ pub(super) fn again(body: u32, params: u32, results: &[Vt], shared: &mut Shared)
     out.extend_from_slice(&[op::BR_IF, 0, op::END, op::END]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::shape::Shape;
+    use super::super::{select, shape};
+    use super::*;
+    use crate::mir::Block;
+    use crate::wasm::Indices;
+    use crate::Options;
+
+    const START: i32 = 16;
+
+    /// ```text
+    /// (i, s) = (0, 0);        while i < turns[0] { (i, s) = (i + step, s + i) }
+    /// (j, t) = (turns[1], s); while 0 < j        { (j, t) = (j + less, t + j) }
+    /// return t
+    /// ```
+    /// `turns` and `less`, which is -1, are parameters, so only the first loop has a counter.
+    fn two_loops(step: i64) -> Fun {
+        let [first, second, less, i, s, i2, s2, j, t, j2, t2] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let v = Op::V;
+        let to = |to: B, args: &[Op]| crate::mir::Edge { to, args: args.to_vec() };
+        let add = |dst: V, a: V, b: Op| Inst::Bin { op: BinOp::Add, dst, a: v(a), b };
+        let while_ = |a: Op, b: Op, t: B, f: B| Term::Br { cond: crate::mir::Cond::cmp(Cc::L, a, b), t: to(t, &[]), f: to(f, &[]) };
+        let block = |params: &[V], insts: Vec<Inst>, term: Term| Block { params: params.to_vec(), insts, term };
+        let mut f = Fun::default();
+        f.blocks = vec![
+            block(&[], vec![], Term::Jmp(to(1, &[Op::I(0), Op::I(0)]))),
+            block(&[i, s], vec![], while_(v(i), v(first), 2, 3)),
+            block(&[], vec![add(i2, i, Op::I(step)), add(s2, s, v(i))], Term::Jmp(to(1, &[v(i2), v(s2)]))),
+            block(&[], vec![], Term::Jmp(to(4, &[v(second), v(s)]))),
+            block(&[j, t], vec![], while_(Op::I(0), v(j), 5, 6)),
+            block(&[], vec![add(j2, j, v(less)), add(t2, t, v(j))], Term::Jmp(to(4, &[v(j2), v(t2)]))),
+            block(&[], vec![], Term::Ret(vec![v(t)])),
+        ];
+        f.nv = 11;
+        f.params = vec![first, second, less];
+        f
+    }
+
+    /// Runs `two_loops` with these arguments, as [`again`] does. Returns its result and, for
+    /// each time it is left, the number of the point and the turns of that loop since the call.
+    fn run(f: &Fun, args: &[i64]) -> (i64, Vec<(i64, i64)>) {
+        let cfg = Cfg::new(f);
+        let ends = super::super::ends(f);
+        let plan = Plan::new(f, &cfg, &ends).expect("it has points");
+        let Shape { negate, .. } = shape::shape(&plan.cfg, &plan.ends, |_| false).unwrap();
+        let idx = Indices { print_i64: 0, print_bytes: 0, abort: 0, sys: 0, user_imports: 0, funcs: vec![], fill: 0, grow: 0, extra: 0 };
+        let (nodes, mut ty) = select(f, &cfg, &Options::default(), &idx, |b| negate[plan.home(b) as usize]);
+        let mut shared = Shared::default();
+        let nodes = plan.fill(nodes, &mut ty, &f.params, &[Vt::I64], START, &negate, &mut shared);
+        let point = shared.global(Vt::I32 as u8, POINT);
+
+        let (mut globals, mut saved) = (Map::default(), Vec::new());
+        let mut left = Vec::new();
+        loop {
+            // Nothing is in the locals of a call but its arguments.
+            let mut values: Map<u32, i64> = f.params.iter().copied().zip(args.iter().copied()).collect();
+            let (mut b, mut turns) = (0, [0; 2]);
+            let result = loop {
+                match plan.original(b) {
+                    Some(2) => turns[0] += 1,
+                    Some(5) => turns[1] += 1,
+                    _ => {}
+                }
+                let mut end = Vec::new();
+                for n in &nodes[b as usize] {
+                    let args: Vec<i64> = n
+                        .args
+                        .iter()
+                        .map(|a| match *a {
+                            Arg::V(v) => *values.get(&v).unwrap_or_else(|| panic!("value {v} is needed in block {b}, but not set")),
+                            Arg::I32(k) => i64::from(k),
+                            Arg::I64(k) => k,
+                            Arg::F64(_) => unreachable!("no floats"),
+                        })
+                        .collect();
+                    let results = match n.code {
+                        Code::Move => args,
+                        Code::GlobalGet(g) => vec![globals.get(&g).copied().unwrap_or(0)],
+                        Code::GlobalSet(g) => {
+                            globals.insert(g, args[0]);
+                            vec![]
+                        }
+                        Code::Save => {
+                            saved = args;
+                            vec![]
+                        }
+                        Code::Restored => saved.clone(),
+                        Code::End => {
+                            end = args;
+                            vec![]
+                        }
+                        Code::Num(code) => vec![match (code, &args[..]) {
+                            (op::I32_ADD | op::I64_ADD, [a, b]) => a + b,
+                            (op::I32_SUB, [a, b]) => a - b,
+                            (op::I64_AND, [a, b]) => a & b,
+                            (op::I32_SHR_U, [a, b]) => a >> b,
+                            (op::I64_LT_S, [a, b]) => i64::from(a < b),
+                            (op::I64_GE_S, [a, b]) => i64::from(a >= b),
+                            (op::I64_LE_S, [a, b]) => i64::from(a <= b),
+                            (op::I64_GT_S, [a, b]) => i64::from(a > b),
+                            (op::I64_NE, [a, b]) => i64::from(a != b),
+                            (op::I32_EQZ, [a]) => i64::from(*a == 0),
+                            (op::I32_WRAP_I64, [a]) => i64::from(*a as i32),
+                            _ => panic!("instruction {code:#x} is not expected"),
+                        }],
+                        _ => panic!("{n:?} is not expected"),
+                    };
+                    assert_eq!(n.dsts.len(), results.len());
+                    values.extend(n.dsts.iter().copied().zip(results));
+                }
+                b = match &plan.ends[b as usize] {
+                    End::Jump(t) => *t,
+                    End::Branch(t, f) => if (end[0] != 0) != negate[b as usize] { *t } else { *f },
+                    End::Table(all) => all[(end[0] as usize).min(all.len() - 1)],
+                    End::Return => break end[0],
+                    End::Stop => unreachable!("no exits"),
+                };
+            };
+            match globals.get(&point) {
+                None | Some(0) => return (result, left),
+                Some(p) => left.push((*p, turns[*p as usize - 1])),
+            }
+        }
+    }
+
+    #[test]
+    fn each_loop_is_left_soon_and_goes_on_where_it_was() {
+        for (step, first, second) in [(1, 200_000, 500), (8, 90_000, 14), (1 << 33, 20_000, 0), (3, 0, 40_000), (1, 16 * 1024, 15)] {
+            let (result, left) = run(&two_loops(step), &[first * step, second, -1]);
+            assert_eq!(result, step * (first * (first - 1) / 2) + second * (second + 1) / 2);
+            // The turns between two exits grow by a quarter, and in each loop anew. The loop
+            // with the counter counts at the end of a turn, the other one at the start.
+            let mut expected = Vec::new();
+            for (number, mut turns, block, before) in [(1, first, i64::from(BLOCK), 0), (2, second, 1, 1)] {
+                let mut amount = i64::from(START);
+                while turns >= amount * block - before {
+                    expected.push((number, amount * block - before));
+                    turns -= amount * block - before;
+                    amount += amount / 4 + 1;
+                }
+            }
+            assert_eq!(left, expected);
+        }
+    }
+}

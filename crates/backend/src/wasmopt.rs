@@ -256,12 +256,9 @@ struct Again<'a> {
     start: i32,
 }
 
-/// The code of a function, with its locals and length but without the length of the whole.
-/// With `again` its loops can be left and entered again
-/// (`resume.rs`).
-fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
-    let ends: Vec<End> = f
-        .blocks
+/// How the blocks of `f` end.
+fn ends(f: &Fun) -> Vec<End> {
+    f.blocks
         .iter()
         .map(|b| match &b.term {
             Term::Jmp(e) => End::Jump(e.to),
@@ -270,7 +267,13 @@ fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared:
             Term::Ret(_) | Term::Tail { .. } => End::Return,
             Term::Exit(_) => End::Stop,
         })
-        .collect();
+        .collect()
+}
+
+/// The code of a function, with its locals and length but without the length of the whole.
+/// With `again` its loops can be left and entered again (`resume.rs`).
+fn function(f: &Fun, cfg: &Cfg, again: Option<Again>, options: &Options, shared: &mut Shared, idx: &Indices) -> Result<Vec<u8>, BackendError> {
+    let ends = ends(f);
     // `x != 0` is longer than `x == 0`.
     let long = |b: B| match &f.blocks[b as usize].term {
         Term::Br { cond, .. } => match cond.cc {
