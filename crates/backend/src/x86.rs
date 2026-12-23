@@ -55,7 +55,7 @@
 //! happens. `MemGrow(n)` (the `grow` routine) adds `n` to the logical size; when that
 //! passes the committed bytes it commits up to the next 64 KiB boundary with `mprotect`.
 //! `n < 0`, growth past the reservation, or a failing `mprotect` (the kernel's commit
-//! limit) exits with status 134, as `Abort(134)` does. Committed pages past the logical
+//! limit) says so on the standard error and exits with status 134, as `Abort(134)` does. Committed pages past the logical
 //! size are never written, so new bytes are zero. Limits: at most 1 TiB, and under
 //! overcommit a growth the kernel grants may still meet the OOM killer when touched.
 //!
@@ -65,7 +65,8 @@
 //!
 //! # Runtime
 //!
-//! `_start` sets up the memory (if any), calls `main` and passes its result to
+//! `_start` has the kernel call a handler when the stack is full (`x86opt.rs`), sets up the
+//! memory (if any), calls `main` and passes its result to
 //! `exit_group`, as `Abort(code)` does with `code`. `print_i64` formats a value in a 32-byte
 //! stack buffer; `print_bytes` checks its range against the logical size (failing with
 //! `ud2`). Output and the operations of the outside world are in `x86rt.rs`, shared with
@@ -82,7 +83,7 @@ use crate::float;
 use crate::layout::Layout;
 use crate::resources::Resources;
 use crate::ra::RSP;
-use crate::x86opt::{alu_imm, based, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::x86opt::{alu_imm, based, emit_complain, emit_fault_handler, emit_handle_faults, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::BackendError;
@@ -263,6 +264,8 @@ struct Runtime {
     fill: Label,
     /// `ud2`: a memory access out of bounds.
     fault: Label,
+    /// Ends the program as out of memory, in a program with a memory.
+    no_memory: Option<Label>,
     /// Only in a program with threads.
     threads: Option<Threads>,
 }
@@ -274,21 +277,20 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let records = Records::new(program, layout);
     let threads = (uses.threads() || uses.sync).then(|| Threads::new(&mut asm));
+    let abort_134 = asm.label();
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
         grow: asm.label(),
         fill: asm.label(),
         fault: asm.label(),
+        no_memory: uses.memory.then_some(abort_134),
         threads,
     };
     let threads = threads.as_ref();
-    let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: uses.prints(), records: &records };
-    let abort_134 = asm.label();
+    let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler, data) = (asm.label(), asm.label(), asm.label());
 
-    if uses.prints() {
-        emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
-    }
+    emit_handle_faults(&mut asm, on_fault, end_of_handler, threads.is_some());
     x86rt::emit_ignore_sigpipe(&mut asm, &uses);
     if uses.memory {
         emit_memory_setup(&mut asm, abort_134, program.initial_memory());
@@ -313,12 +315,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, 
     if let Some(t) = threads {
         x86par::emit_runtime(&mut asm, t, &around);
     }
-    if uses.prints() {
-        emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
-    }
+    emit_fault_handler(&mut asm, on_fault, end_of_handler, &uses, &rt.io, threads);
     if uses.memory {
         asm.bind(abort_134);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
+        emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         asm.bytes(&[0xB8, 0xE7, 0x00, 0x00, 0x00]); // mov eax, 231 (exit_group)
         asm.bytes(&[0x0F, 0x05]); // syscall
@@ -1042,6 +1043,10 @@ impl<'a> FuncGen<'a> {
                 return Ok(());
             }
             PrimOp::Abort => {
+                if let (Some(no_memory), [Expr::Int(134)]) = (self.rt.no_memory, args) {
+                    self.asm.jmp(no_memory);
+                    return Ok(());
+                }
                 self.asm.load(RDI, a);
                 x86rt::emit_quit(self.asm, &self.uses, &self.rt.io);
                 return Ok(());
