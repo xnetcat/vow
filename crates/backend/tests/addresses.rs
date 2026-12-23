@@ -251,6 +251,43 @@ fn random_addresses_1() {
     batch(1);
 }
 
+/// In a memory of the largest size nearly every number of 32 bits is an address in it, so an
+/// address below 0 that is only cut to 32 bits would be one, too. The compiler knows from the
+/// mask how far below 0 these are.
+#[test]
+fn addresses_below_the_largest_memory_are_outside() {
+    const MASK: i64 = 0xfff8;
+    let max = vow_backend::limits::MAX_WASM_MEMORY;
+    let grow = || mem_grow(int(max - INITIAL_MEMORY));
+    let programs = |from: i64| {
+        [0, 8, 0x8000, MASK].map(|n| {
+            // The index is 0 to `MASK`, and `n` here; `hidden` is off once the memory has grown.
+            main_only(|fb| {
+                fb.let_(Ty::I64, hidden(n), |fb, n| {
+                    let at = add(prim(PrimOp::And, vec![n, int(MASK)]), int(from));
+                    let access = fb.seq(store64(at.clone(), int(77)), load64(at));
+                    fb.seq(print(grow()), access)
+                })
+            })
+        })
+    };
+    let run = |from: i64| {
+        let all: Vec<_> = programs(from).iter().flat_map(|p| MODES.map(|m| emit_wasm_with(p, m).unwrap())).collect();
+        run_wasm_batch(&all)
+    };
+    let last = max - MASK - 8;
+    for r in run(last) {
+        let r = r.expect("the memory grows to its largest size");
+        assert_eq!((r.output, r.exit), (lines(&[INITIAL_MEMORY]), Exit::Return(77)));
+    }
+    for below in [MASK + 1, 0x1_0000, 0x1_0008, 0x1_8000, 0x2_0000, 0x3_0000, 1 << 31, 1 << 32, (1 << 32) + (1 << 20)] {
+        for r in run(-below) {
+            let e = r.expect_err("an address below 0");
+            assert!(e.contains("out of bounds") || e.contains("unreachable"), "{below} below: {e}");
+        }
+    }
+}
+
 /// `VOW_SEEDS=from..to`: more seeds, or one failing seed (manual).
 #[test]
 #[ignore]

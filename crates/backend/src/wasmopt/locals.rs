@@ -19,6 +19,9 @@ type Span = (u32, u32);
 /// The most locals tried for one value before it gets a new one.
 const MAX_TRIED: usize = 64;
 
+/// The largest function that debug builds check afterwards, in blocks times locals.
+const MAX_CHECKED: usize = 1 << 22;
+
 pub(super) struct Locals {
     /// The local of each value, `NONE` for values that need none.
     pub(super) of: Vec<u32>,
@@ -54,6 +57,9 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt], al
     let mut mentions: Vec<(u32, u32, bool, u32)> = Vec::new();
     // Pairs of values worth one local.
     let mut pairs: Vec<(u32, u32)> = Vec::new();
+    // Of each move that copies a local, where that is read and where the other is set.
+    let mut moves: Vec<(u32, Span)> = Vec::new();
+    let mut read: Vec<u32> = Vec::new();
     for &b in &cfg.rpo {
         for (k, i) in code[b as usize].iter().enumerate() {
             let p = start[b as usize] + k as u32;
@@ -63,8 +69,13 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt], al
                 Ins::MoveGet { from, to } => {
                     mentions.push((from, p, false, b));
                     pairs.push((from, to));
+                    read.push(p);
                 }
-                Ins::MoveSet { to, .. } => mentions.push((to, p, true, b)),
+                Ins::MoveSet { to, .. } => {
+                    mentions.push((to, p, true, b));
+                    // The last one read is on top of the stack.
+                    moves.push((to, (read.pop().expect("read before"), p)));
+                }
                 _ => {}
             }
         }
@@ -76,7 +87,12 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt], al
     for v in 0..nv {
         first[v + 1] += first[v];
     }
-    let spans = spans(cfg, &mentions, &first, params, &start, &end);
+    let mut spans = spans(cfg, &mentions, &first, params, &start, &end);
+    // If both sides have the same local, there is no code for the move, and the value stays in
+    // the local while the operands of the other moves are computed.
+    for (to, span) in moves {
+        reserve(&mut spans[to as usize], span);
+    }
     let mut hints: Vec<Vec<u32>> = vec![Vec::new(); nv];
     for (a, b) in pairs {
         hints[a as usize].push(b);
@@ -114,7 +130,65 @@ pub(super) fn assign(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], ty: &[Vt], al
             local.busy.insert(i, *s);
         }
     }
-    number(of, locals, params.len())
+    let locals = number(of, locals, params.len());
+    if cfg!(debug_assertions) && n * locals.count <= MAX_CHECKED {
+        verify(cfg, code, params, &locals.of, locals.count);
+    }
+    locals
+}
+
+/// Follows each path through the code and panics where a value is read from a local that may
+/// hold another one.
+fn verify(cfg: &Cfg, code: &[Vec<Ins>], params: &[u32], of: &[u32], count: usize) {
+    let mut entry = vec![NONE; count];
+    params.iter().for_each(|p| entry[of[*p as usize] as usize] = *p);
+    let run = |b: u32, mut held: Vec<u32>, check: bool| {
+        let at = |v: u32| of[v as usize] as usize;
+        for (k, i) in code[b as usize].iter().enumerate() {
+            let needs = match *i {
+                Ins::Get(v) | Ins::Save(v) => Some(v),
+                // Read when the move is made, if it is no code.
+                Ins::MoveGet { from, to } => (at(from) != at(to)).then_some(from),
+                Ins::MoveSet { from, to } => (at(from) == at(to)).then_some(from),
+                _ => None,
+            };
+            if let Some(v) = needs.filter(|_| check) {
+                assert!(held[at(v)] == v, "{i:?}, instruction {k} of block {b}: local {} may hold {} instead of {v}", at(v), held[at(v)]);
+            }
+            match *i {
+                Ins::Set(v) | Ins::Tee(v) | Ins::Restored(v) | Ins::MoveSet { to: v, .. } => held[at(v)] = v,
+                Ins::Restore => {
+                    for i in code.iter().flatten() {
+                        if let Ins::Save(v) = i {
+                            held[at(*v)] = NONE;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        held
+    };
+    // The value in each local at the end of each block, `NONE` if it depends on the path.
+    let mut after: Vec<Option<Vec<u32>>> = vec![None; code.len()];
+    let before = |b: u32, after: &[Option<Vec<u32>>]| {
+        let from = cfg.preds[b as usize].iter().filter_map(|p| after[*p as usize].clone());
+        from.chain((b == cfg.rpo[0]).then(|| entry.clone())).reduce(|mut a, b| {
+            a.iter_mut().zip(b).filter(|(a, b)| **a != *b).for_each(|(a, _)| *a = NONE);
+            a
+        })
+    };
+    let mut changed = true;
+    while std::mem::take(&mut changed) {
+        for &b in &cfg.rpo {
+            let new = run(b, before(b, &after).expect("a block before it is done"), false);
+            changed |= after[b as usize].as_ref() != Some(&new);
+            after[b as usize] = Some(new);
+        }
+    }
+    for &b in &cfg.rpo {
+        run(b, before(b, &after).expect("all are done"), true);
+    }
 }
 
 /// Orders the locals by type, the ones the code names most first: indices below 128 take one
@@ -142,6 +216,14 @@ fn number(mut of: Vec<u32>, locals: Vec<Local>, params: usize) -> Locals {
     Locals { of, groups, count: locals.len() }
 }
 
+/// Adds an interval to those of a value.
+fn reserve(spans: &mut Vec<Span>, new: Span) {
+    let i = spans.partition_point(|s| s.1 < new.0);
+    let j = spans.partition_point(|s| s.0 <= new.1);
+    let whole = spans[i..j].iter().fold(new, |a, s| (a.0.min(s.0), a.1.max(s.1)));
+    spans.splice(i..j, [whole]);
+}
+
 /// Whether no interval of one overlaps one of the other. Both are in order.
 fn apart(busy: &[Span], need: &[Span]) -> bool {
     let mut i = need.first().map_or(0, |s| busy.partition_point(|b| b.1 <= s.0));
@@ -156,7 +238,7 @@ fn apart(busy: &[Span], need: &[Span]) -> bool {
     true
 }
 
-/// The intervals in which each value is live, in order.
+/// The intervals in which each value is live, in order and none of them empty.
 fn spans(cfg: &Cfg, mentions: &[(u32, u32, bool, u32)], first: &[u32], params: &[u32], start: &[u32], end: &[u32]) -> Vec<Vec<Span>> {
     let nv = first.len() - 1;
     let n = start.len();
@@ -204,6 +286,9 @@ fn spans(cfg: &Cfg, mentions: &[(u32, u32, bool, u32)], first: &[u32], params: &
         let mut spans: Vec<Span> = Vec::new();
         let mut add = |s: Span| match spans.last_mut() {
             Some(l) if l.1 >= s.0 => l.1 = l.1.max(s.1),
+            // A value that the first instruction of a block reads needs its local only until
+            // then. In order means that both the starts and the ends are, see `apart`.
+            _ if s.0 == s.1 => {}
             _ => spans.push(s),
         };
         if is_param[v as usize] {

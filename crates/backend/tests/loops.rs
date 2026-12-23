@@ -428,6 +428,54 @@ fn batch(n: u64) {
     assert!(printed > 2 * BATCH as usize);
 }
 
+/// A turn computes the next counter first, for its test, and then the other variables with
+/// values that are used twice and need a place of their own: not that of the counter, which
+/// waits for the next turn. The counter is each of the variables in turn.
+#[test]
+fn what_the_next_turn_needs_is_kept_while_the_rest_is_computed() {
+    let mut programs = Vec::new();
+    for count in 2..=6usize {
+        for counter in 0..count {
+            let mut pb = ProgramBuilder::new();
+            let f = pb.declare("turn", &vec![Ty::I64; count], Ty::I64);
+            pb.define(f, |fb, p| {
+                // Nothing else needs the counter, so the next one can take its place at once.
+                let others: Vec<Expr> = p.iter().enumerate().filter(|(i, _)| *i != counter).map(|(_, v)| v.clone()).collect();
+                let sum = others.iter().cloned().reduce(add).expect("a variable");
+                // Two ways into the next turn that have nothing in common, so that the test of
+                // the counter stays in front of what the next turn needs.
+                let mut turn = |by: i64| {
+                    let next = sub(p[counter].clone(), int(by));
+                    fb.let_(Ty::I64, next, |fb, next| {
+                        let args = (0..count).map(|i| {
+                            let (a, b) = (others[i % others.len()].clone(), others[(i + 1) % others.len()].clone());
+                            match i {
+                                _ if i == counter => next.clone(),
+                                // The divisor is compared with -1, and divides.
+                                _ if i as i64 % 2 == by - 1 => div(a, prim(PrimOp::Or, vec![b, int(1)])),
+                                _ => fb.let_(Ty::I64, add(a, b), |_, x| mul(x.clone(), x)),
+                            }
+                        });
+                        let again = call(f, args.collect());
+                        if_(le(next, int(0)), mul(sum.clone(), int(by)), again, Ty::I64)
+                    })
+                };
+                let (one, two) = (turn(1), turn(2));
+                if_(eq(prim(PrimOp::And, vec![others[0].clone(), int(1)]), int(1)), one, two, Ty::I64)
+            });
+            // Twice, so that it stays a function.
+            let main = pb.func("main", &[], Ty::I64, |fb, _| {
+                let start = |k: i64| call(f, (0..count).map(|i| if i == counter { int(4 + k) } else { load64(int(8 * i as i64)) }).collect());
+                let (one, two) = (start(1), start(5));
+                let fill = fill64(int(0), int(8), int(1_000_003));
+                fb.seq(fill, add(mul(one, int(3)), two))
+            });
+            programs.push((format!("{count} variables, the counter is number {counter}"), print_result(pb.finish(main))));
+        }
+    }
+    check_all(&programs);
+}
+
 #[test]
 fn random_loops_0() {
     batch(0);

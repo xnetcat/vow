@@ -1,9 +1,10 @@
 //! The plain WebAssembly emitter, which translates the IR as it is, and the module around the
-//! functions ([`assemble`]), which the optimising emitter in `wasmopt.rs` uses, too. What the
-//! two have in common are the sections `Module` and `Memory` here, except that optimised
-//! functions may have other types than the IR gives them, follow the IR's order only as far
-//! as the program still has them, and have more functions and globals of their own behind the
-//! ones named here ([`Shared`]).
+//! functions ([`assemble`]), which the optimising emitter in `wasmopt.rs` uses, too.
+//!
+//! The sections `Module` and `Memory` here hold for both, with these differences: optimised
+//! functions may have other types than the IR gives them, only those that are still called or
+//! exported are in the module, called ones before their callers, and there may be more
+//! functions and globals of their own behind the ones named here ([`Shared`]).
 //!
 //! # Module
 //!
