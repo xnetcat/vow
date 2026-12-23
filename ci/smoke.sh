@@ -21,41 +21,42 @@ import "std/vec.vow";
 import "std/text.vow";
 
 proc main() -> i64 {
-  let v = vec.push(i64, vec.new(i64), 40);
-  let v = vec.push(i64, v, 2);
-  let s = std.push_i64("sum ", vec.at(i64, v, 0) + vec.at(i64, v, 1));
-  std.print_line(s);
-  vec.free(i64, v);
+  let v = vec.push(i64, vec.push(i64, vec.new(i64), 7), 8);
+  std.print_line(std.push_i64("sum ", vec.len(i64, v) * 21));
+  vec.drop(i64, v);
   0
 }
 VOW
 cat > page.vow <<'VOW'
 import "std/ui.vow";
 
+type Model : Own { model(pokes: i64) }
 type Msg { poke }
 
-fn step(m: Msg, n: i64) -> i64 { match m { poke => n + 1 } }
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model, Msg, Model.model(0)) }
 
-fn view(ref n: i64) -> html.Html(Msg) {
-  html.button1(html.on_click(Msg, Msg.poke), html.text(Msg, std.push_i64("pokes ", n)))
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  let model(n) = s;
+  match m { poke => ui.done(Model, Msg, Model.model(n + 1)) }
 }
 
-export proc page.start(ref saved: Str, ref path: Str) -> ui.Page(i64, Msg) {
-  ui.begin(i64, Msg, 0, view, saved)
-}
+fn view(ref s: Model) -> html.Node(Msg) { html.label(Msg, "p", "a page") }
 
-export proc page.step(p: ui.Page(i64, Msg), ref event: Bytes(n), ghost n: i64) -> ui.Page(i64, Msg) {
-  ui.turn(i64, Msg, p, step, view, event, n)
-}
+fn free(s: Model) -> Unit { match s { model(n) => Unit.unit } }
 
-export proc page.stop(p: ui.Page(i64, Msg)) -> Unit { ui.close_scalar(i64, Msg, p) }
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(Model, Msg, data, url, init) }
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  ui.step(Model, Msg, p, event, update, view)
+}
+export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, free) }
 VOW
 
 vow check hello.vow
 vow build hello.vow --target wasm -o hello.wasm
 vow build page.vow --target web -o site
-for file in index.html vow.js vow-ui.js; do
-  [ -s "site/$file" ] || { echo "smoke: site/$file is missing" >&2; exit 1; }
+for file in index.html 'app.*.js' 'app.*.wasm'; do
+  # shellcheck disable=SC2086 # the pattern is meant to expand
+  [ -s "$(echo site/$file)" ] || { echo "smoke: site/$file is missing" >&2; exit 1; }
 done
 "$node" --input-type=module -e '
   import { readFileSync } from "node:fs";

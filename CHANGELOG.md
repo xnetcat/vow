@@ -1,0 +1,39 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first version that is meant to be published.
+
+### The language and its checkers
+
+- A small dependent type theory: preconditions are ghost arguments, invariants are ghost fields
+  and ghost loop variables, specifications are result types. `fn` is total, `proc` may loop.
+- Linear ownership checked at compile time, so there is no garbage collector.
+- A kernel and a second checker, written separately, that both check every declaration.
+- `auto`, an arithmetic solver that proves bounds and shows values when it cannot.
+- Data types, pattern matching, generics over copied and linear values, functions passed as
+  arguments, `f64`.
+- A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
+  leave out.
+
+### The compiler and the tools
+
+- Static x86-64 Linux executables, WebAssembly modules and browser pages, with no external
+  toolchain and no runtime library.
+- An optimiser for both targets, tested against a reference interpreter, with loops turned into
+  vector instructions.
+- `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
+  SHA-256. Checked declarations are cached.
+
+### The standard library
+
+- Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
+- Files, arguments, time, random numbers, TCP and UDP, an HTTP/1.1 server and client, JSON,
+  HTML.
+- `par let`, `spawn` and channels, without data races.
+- A page in the browser and its server from one program.
+
+### Around it
+
+- Release archives for x86-64 Linux and macOS with an install script, CI, and highlighting for
+  VS Code.
