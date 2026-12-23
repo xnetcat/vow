@@ -1277,11 +1277,14 @@ impl FnTable {
     /// special case.
     pub(crate) fn str_from_i64(&mut self) -> FuncId {
         let count = self.memo("rt.count_digits", |_, me| {
-            // (m <= 0, c) -> c + the number of digits of m after the first
-            let fb = Fb::new(&[Ty::I64, Ty::I64]);
-            let (m, c) = (fb.p(0), fb.p(1));
-            let body = if_(le(m.clone(), int(-10)), call(me, vec![div(m, 10), add(c.clone(), int(1))]), c, Ty::I64);
-            fb.finish("rt.count_digits", Ty::I64, body)
+            // (m <= 0, p = -10^c, 1 <= c <= 18) -> the number of digits of m, at least c. It
+            // compares with powers of ten, which takes a third of the time of dividing.
+            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64]);
+            let (m, p, c) = (fb.p(0), fb.p(1), fb.p(2));
+            let next = call(me, vec![m.clone(), mul(p.clone(), int(10)), add(c.clone(), int(1))]);
+            // The next power does not fit an `i64`, nor do numbers with 20 digits.
+            let more = if_(lt(c.clone(), int(18)), next, int(19), Ty::I64);
+            fb.finish("rt.count_digits", Ty::I64, if_(le(m, p), more, c, Ty::I64))
         });
         let write = self.memo("rt.write_digits", |_, me| {
             // (addr of the last digit, m <= 0) -> Unit
@@ -1301,7 +1304,7 @@ impl FnTable {
             let body = fb.let_(Ty::Bool, lt(n.clone(), int(0)), |fb, neg| {
                 let m = if_(neg.clone(), n.clone(), sub(int(0), n), Ty::I64);
                 fb.let_(Ty::I64, m, |fb, m| {
-                    fb.let_(Ty::I64, call(count, vec![m.clone(), int(1)]), |fb, digits| {
+                    fb.let_(Ty::I64, call(count, vec![m.clone(), int(-10), int(1)]), |fb, digits| {
                         let len = if_(neg.clone(), add(digits.clone(), int(1)), digits, Ty::I64);
                         fb.let_(Ty::I64, len, |fb, len| {
                             fb.let_(Ty::I64, call(with_cap, vec![len.clone()]), |fb, t| {
