@@ -64,7 +64,11 @@
 //! was written by this code from a successful `check_decl` under the same
 //! `KERNEL_VERSION` and verification mode (so, with a second checker, after both
 //! checkers accepted it), and (2) checking a declaration depends only on the declaration and
-//! the meaning of the globals it mentions, which the key captures.
+//! the meaning of the globals it mentions, which the key captures, and on the lemmas that
+//! `auto` found by their name. Those are named in the elaborated declaration only, so an entry
+//! also holds a hash of the globals that the elaboration added and of their meaning; when it
+//! differs from what the program declares now, the entry is a miss. (A lemma that is new
+//! cannot make an accepted declaration wrong, and rejected ones are not stored.)
 //!
 //! # Robustness
 //!
@@ -89,7 +93,7 @@ use vow_kernel::{decl_hash, sha256, Env, KERNEL_VERSION};
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/5";
+const FORMAT_VERSION: &str = "vow-cache/6";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -354,11 +358,25 @@ impl CachedEnv {
         names.into_iter().map(|d| self.dep_hash(&d).map(|h| (d, h))).collect()
     }
 
+    /// The hash of the globals that `elab` names and its source, which names `deps`, does not:
+    /// the lemmas that `auto` found, for the most part. `None` if one has no semantic hash.
+    fn added_hash(&mut self, elab: &Decl, deps: &[(Name, Hash)]) -> Option<Hash> {
+        let mut b = Vec::new();
+        for n in ser::deps(elab) {
+            if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
+                b.extend_from_slice(&(n.len() as u64).to_le_bytes());
+                b.extend_from_slice(n.as_bytes());
+                b.extend_from_slice(&self.dep_hash(&n)?);
+            }
+        }
+        Some(sha256(&b))
+    }
+
     fn check_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        let dep_hashes = if self.cache.is_some() { self.dep_hashes(decl) } else { None };
+        let mut dep_hashes = if self.cache.is_some() { self.dep_hashes(decl) } else { None };
         let key = dep_hashes.as_ref().map(|ds| on_stack_for(decl, || cache_key(decl, ds, &self.mode)));
-        if let Some(key) = &key {
-            match self.lookup(key, decl) {
+        if let (Some(key), Some(deps)) = (&key, &dep_hashes) {
+            match self.lookup(key, decl, deps) {
                 Some(Ok(elab)) => {
                     self.reused += 1;
                     self.record(&elab);
@@ -371,7 +389,7 @@ impl CachedEnv {
         self.checked += 1;
         let elab = self.env.check_decl(decl)?;
         if self.second.is_some() {
-            if self.has_unverified_dep(decl) {
+            if self.has_unverified_dep(decl) || self.has_unverified_dep(&elab) {
                 // The kernel accepted it against a dependency the second checker does not
                 // have; that dependency's own error is reported. Not re-checked, not
                 // recorded, not stored (it has no semantic hash: `dep_hashes` is `None`).
@@ -386,12 +404,13 @@ impl CachedEnv {
             }
             self.rechecked += 1;
         }
-        if dep_hashes.is_some() {
+        let added = dep_hashes.take().and_then(|ds| self.added_hash(&elab, &ds));
+        if added.is_some() {
             self.record(&elab);
         }
-        if let (Some(cache), Some(key)) = (&self.cache, &key) {
+        if let (Some(cache), Some(key), Some(added)) = (&self.cache, &key, &added) {
             let anchor = |s: Span| self.anchor(s);
-            let bytes = on_stack_for(&elab, || store::encode_entry(key, &ser::encode_decl(&elab, Some(&anchor))));
+            let bytes = on_stack_for(&elab, || store::encode_entry(key, added, &ser::encode_decl(&elab, Some(&anchor))));
             // The cache is an optimisation: a failed write only costs a later miss.
             let _ = cache.write(key, &bytes);
         }
@@ -427,11 +446,11 @@ impl CachedEnv {
     /// registered in the environment (and with the second checker); `None` (with the
     /// environment unchanged) on a miss. An error when the kernel took the entry and the
     /// second checker refused it, which a correct cache never causes.
-    fn lookup(&mut self, key: &Hash, decl: &Decl) -> Option<Result<Decl, Vec<Diag>>> {
+    fn lookup(&mut self, key: &Hash, decl: &Decl, deps: &[(Name, Hash)]) -> Option<Result<Decl, Vec<Diag>>> {
         let cache = self.cache.as_ref()?;
         // A redeclaration may hit too; `assume_decl` refuses it and the kernel reports it.
         let file = cache.read(key)?;
-        let bytes = store::decode_entry(&file, key)?;
+        let (added, bytes) = store::decode_entry(&file, key)?;
         let env = &self.env;
         let resolve = |name: &str| env.decl(name).map(|d| d.span());
         let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
@@ -440,7 +459,8 @@ impl CachedEnv {
             Err(ser::Bad::TooDeep) => (stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?, true),
             Err(ser::Bad::Malformed) => return None,
         };
-        if elab.name() == decl.name() && elab.span() == decl.span() && self.env.assume_decl(&elab).is_ok() {
+        let fits = elab.name() == decl.name() && elab.span() == decl.span() && self.added_hash(&elab, deps).as_ref() == Some(added);
+        if fits && self.env.assume_decl(&elab).is_ok() {
             if let Some(second) = self.second.as_mut() {
                 if let Err(ds) = second.assume(&elab) {
                     self.mark_unverified(&elab);
@@ -548,9 +568,10 @@ pub mod testing {
         crate::stack::on_big_stack(|| crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok())
     }
 
-    /// The bytes of an entry file holding `d` under `key`.
+    /// The bytes of an entry file holding `d`, which names no more globals than its source,
+    /// under `key`.
     pub fn encode_entry(key: &[u8; 32], d: &Decl) -> Vec<u8> {
-        crate::store::encode_entry(key, &encode_decl(d))
+        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), &encode_decl(d))
     }
 
     /// The dependencies of `d` as the cache computes them (equal to `vow_kernel::deps`).
@@ -558,15 +579,15 @@ pub mod testing {
         crate::ser::deps(d)
     }
 
-    /// The bytes of an entry file with an arbitrary payload after the key.
+    /// The bytes of an entry file with an arbitrary payload in the place of a declaration.
     pub fn encode_entry_raw(key: &[u8; 32], payload: &[u8]) -> Vec<u8> {
-        crate::store::encode_entry(key, payload)
+        crate::store::encode_entry(key, &vow_kernel::sha256(&[]), payload)
     }
 
     /// The declaration in an entry file, as the loader reads it.
     pub fn decode_entry(file: &[u8], key: &[u8; 32], base: Span) -> Option<Decl> {
         crate::stack::on_big_stack(|| {
-            let bytes = crate::store::decode_entry(file, key)?;
+            let (_, bytes) = crate::store::decode_entry(file, key)?;
             crate::ser::decode_decl(bytes, base, None, crate::ser::MAX_DEPTH).ok()
         })
     }

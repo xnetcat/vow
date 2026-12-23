@@ -1,0 +1,137 @@
+//! What is said about goals that are not proved: the values really falsify them, and the
+//! missing facts really prove them.
+
+mod common;
+use common::*;
+use vow_arith::{explain, prove, Unknown};
+
+/// The values found, by atom, and the missing facts.
+fn of(hyps: &[Fact], goal: &Fact) -> (Vec<i64>, Vec<Fact>) {
+    assert!(!prove(hyps, goal), "{goal:?} is proved");
+    let e = explain(hyps, goal);
+    let values = e.counterexample.unwrap_or_default();
+    if !e.missing.is_empty() {
+        assert!(prove(&[hyps, &e.missing].concat(), goal), "{:?} do not help {goal:?}", e.missing);
+        assert!(!prove(&[hyps, &e.missing].concat(), &lt(c(0), c(0))), "{:?} are absurd", e.missing);
+    }
+    (values.into_iter().filter(|(u, _)| matches!(u, Unknown::Atom(_))).map(|(_, x)| x).collect(), e.missing)
+}
+
+#[test]
+fn the_missing_side_of_a_range() {
+    let (i, n) = (a(0), a(1));
+    let (values, missing) = of(&[lt(i.clone(), n.clone())], &le(c(0), i.clone()));
+    assert_eq!(values.len(), 2);
+    assert!(values[0] < 0 && values[0] < values[1]);
+    // Nothing simpler than the goal itself would prove it.
+    assert_eq!(missing, []);
+    // `i + 1 <= n` follows from `i < n`.
+    let goal = le(add(i.clone(), c(1)), n.clone());
+    assert_eq!(of(&[le(c(0), i.clone())], &goal).1, [lt(i, n)]);
+}
+
+#[test]
+fn a_sum_that_may_wrap() {
+    let i = a(0);
+    let goal = lt(i.clone(), add(i.clone(), c(1)));
+    let (values, missing) = of(&[le(c(0), i.clone())], &goal);
+    assert_eq!(values, [i64::MAX]);
+    assert_eq!(missing, [lt(i, c(i64::MAX))]);
+}
+
+/// The place of a cell of a table: the product may wrap, and is small when both sizes are.
+#[test]
+fn a_product_that_may_wrap() {
+    let (r, col, h, w) = (a(0), a(1), a(2), a(3));
+    let hyps = [le(c(0), r.clone()), lt(r.clone(), h.clone()), le(c(0), col.clone()), lt(col.clone(), w.clone())];
+    for goal in [
+        le(c(0), add(mul(r.clone(), w.clone()), col.clone())),
+        lt(add(mul(r.clone(), w.clone()), col.clone()), mul(h.clone(), w.clone())),
+    ] {
+        let (values, missing) = of(&hyps, &goal);
+        assert!(values.len() == 4 && values[0].checked_mul(values[3]).and_then(|p| p.checked_add(values[1])).is_none_or(|_| values[2].checked_mul(values[3]).is_none()), "{values:?}");
+        assert_eq!(missing.len(), 2, "{missing:?}");
+    }
+}
+
+#[test]
+fn simple_values_are_preferred() {
+    let (x, y) = (a(0), a(1));
+    assert_eq!(of(&[], &lt(x.clone(), y.clone())).0, [0, 0]);
+    assert_eq!(of(&[lt(c(10), x.clone())], &lt(x.clone(), c(20))).0, [20]);
+    let (values, _) = of(&[eq(mul(x.clone(), y.clone()), c(42)), lt(c(1), x.clone())], &lt(y.clone(), c(0)));
+    assert!(values[0] * values[1] == 42 && values[0] > 1, "{values:?}");
+}
+
+/// A goal that is true but beyond the solver has no counterexample.
+#[test]
+fn no_values_for_a_true_goal() {
+    let (x, y, z) = (a(0), a(1), a(2));
+    let cube = |v: &Expr| mul(v.clone(), mul(v.clone(), v.clone()));
+    let small = |v: &Expr| [lt(c(0), v.clone()), lt(v.clone(), c(1000))];
+    let hyps = [small(&x), small(&y), small(&z)].concat();
+    let goal = not(eq(add(cube(&x), cube(&y)), cube(&z)));
+    assert!(!prove(&hyps, &goal));
+    assert_eq!(explain(&hyps, &goal).counterexample, None);
+}
+
+/// The slots of `common::eval`: the atoms, then the flags.
+fn slots(values: &[(Unknown, i64)]) -> Vec<i64> {
+    let mut env = vec![0; 10];
+    for (u, x) in values {
+        match u {
+            Unknown::Atom(a) => env[*a as usize] = *x,
+            Unknown::Flag(a) => env[FLAGS + *a as usize] = *x,
+        }
+    }
+    env
+}
+
+/// Random problems on 64 bits: what the solver proves has no counterexample that the search
+/// or evaluation at random and extreme values finds, and for what it does not prove the
+/// search mostly finds one. `VOW_ARITH_WIDE` is the number of problems.
+#[test]
+fn random_problems_on_64_bits() {
+    let count: u64 = std::env::var("VOW_ARITH_WIDE").ok().and_then(|n| n.parse().ok()).unwrap_or(4000);
+    let threads = 4;
+    let parts: Vec<(u64, u64, u64)> = std::thread::scope(|s| {
+        let work: Vec<_> = (0..threads)
+            .map(|t| s.spawn(move || (t..count).step_by(threads as usize).map(one_problem).collect::<Vec<_>>()))
+            .collect();
+        work.into_iter().flat_map(|w| w.join().expect("no panic")).collect()
+    });
+    let sum = |f: fn(&(u64, u64, u64)) -> u64| parts.iter().map(f).sum::<u64>();
+    let (proved, refuted, open) = (sum(|p| p.0), sum(|p| p.1), sum(|p| p.2));
+    println!("{proved} proved, {refuted} with a counterexample, {open} open");
+    assert!(proved * 5 > count && refuted > open * 4, "{proved} {refuted} {open}");
+}
+
+fn one_problem(i: u64) -> (u64, u64, u64) {
+    let (hyps, goal) = Gen::new(64, i.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x51).problem();
+    let proved = prove(&hyps, &goal);
+    let falsifies = |env: &[i64]| hyps.iter().all(|h| holds(h, 64, env)) && !holds(&goal, 64, env);
+    let e = explain(&hyps, &goal);
+    if let Some(values) = &e.counterexample {
+        let env = slots(values);
+        assert!(falsifies(&env), "not a counterexample: {hyps:?} |- {goal:?} at {env:?}");
+        assert!(!proved, "proved although false: {hyps:?} |- {goal:?} at {env:?}");
+        return (0, 1, 0);
+    }
+    if !proved && !e.missing.is_empty() {
+        assert!(prove(&[&hyps[..], &e.missing].concat(), &goal), "{:?} do not help", e.missing);
+    }
+    let mut rng = Rng::new(i);
+    let near = [0, 1, -1, 2, 7, 63, 64, i64::MAX, i64::MIN, 1 << 32, 0xffff_ffff];
+    for _ in 0..200 {
+        let env: Vec<i64> = (0..10)
+            .map(|k| match rng.below(3) {
+                _ if k >= FLAGS => rng.below(2) as i64,
+                0 => rng.next() as i64,
+                1 => (rng.next() as i64) >> rng.below(64),
+                _ => near[rng.below(near.len() as u64) as usize].wrapping_add(rng.below(3) as i64 - 1),
+            })
+            .collect();
+        assert!(!proved || !falsifies(&env), "proved although false: {hyps:?} |- {goal:?} at {env:?}");
+    }
+    (u64::from(proved), 0, u64::from(!proved))
+}

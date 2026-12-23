@@ -63,8 +63,8 @@ fn run_width(w: u32, count: u64) -> Stats {
                                     i,
                                     format!(
                                         "width {w}, problem {i} (fallback alone: {opaque})\nhyps: {hyps:#?}\ngoal: {goal:#?}\n\
-                                         counterexample (atoms 0,1,5): {:?}",
-                                        [env[0], env[1], env[5]]
+                                         counterexample (atoms, then flags): {:?}",
+                                        env
                                     ),
                                 ));
                                 break;

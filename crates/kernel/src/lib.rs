@@ -8,6 +8,7 @@
 //! - `auto`: translation of normal forms into the facts of the arithmetic solver;
 //! - `place`: borrowing a part of a value, and field access;
 //! - `procs`: functions with effects as arguments;
+//! - `signature`: what a diagnostic about a call says of the function;
 //! - `structural`: termination and positivity;
 //! - `pretty`, `hash`, `codes`: printing, hashing and diagnostic codes;
 //! - `stack`: every public entry point runs on a thread with a large stack.
@@ -18,9 +19,12 @@ mod check;
 pub mod codes;
 mod globals;
 mod hash;
+mod laws;
 mod place;
 mod pretty;
 mod procs;
+mod rest;
+mod signature;
 mod stack;
 mod structural;
 mod term_util;
@@ -83,7 +87,15 @@ fn failed(mut diags: Vec<Diag>, span: Span) -> Vec<Diag> {
     if diags.is_empty() {
         diags.push(Diag::new(E_INTERNAL, span, "check failed without a diagnostic"));
     }
-    diags
+    once(diags)
+}
+
+/// `diags` with each error once: the body of an arm `_`, or of one that nested patterns reach
+/// in several ways, is checked several times. (Errors at no place in the text are told apart by
+/// nothing, so they all stay.)
+fn once(diags: Vec<Diag>) -> Vec<Diag> {
+    let mut seen = HashSet::new();
+    diags.into_iter().filter(|d| d.span == Span::NONE || seen.insert((d.code, d.span, d.message.clone()))).collect()
 }
 
 /// Checks parameter types left to right, pushing each onto `ctx`. Returns the elaborated
@@ -549,7 +561,7 @@ impl Env {
         }));
         match own {
             Ok(diags) if diags.is_empty() => {}
-            Ok(diags) => return Err(diags),
+            Ok(diags) => return Err(once(diags)),
             Err(_) => return Err(vec![Diag::new(E_INTERNAL, f.span, "the ownership checker failed")]),
         }
         let rc = Rc::new(Decl::Fn(elab.clone()));

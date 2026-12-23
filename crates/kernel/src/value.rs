@@ -691,18 +691,20 @@ impl<'g> Ev<'g> {
             (Head::Match(m1), Head::Match(m2)) => {
                 self.conv_in(d, &m1.scrut, &m2.scrut)
                     && self.conv_in(d, &m1.scrut_ty, &m2.scrut_ty)
-                    && m1.eq_name.is_some() == m2.eq_name.is_some()
                     && self.conv_clo(d, &m1.motive, &m2.motive)
                     && m1.arms.len() == m2.arms.len()
                     && m1.arms.iter().all(|a1| {
                         m2.arms.iter().find(|a2| a2.ctor == a1.ctor).is_some_and(|a2| {
-                            let k = a1.binders.len() + usize::from(m1.eq_name.is_some());
-                            let vars: Vec<V> = (0..k).map(|i| vvar(d + i)).collect();
-                            a1.binders.len() == a2.binders.len()
+                            // The proof of the equation comes last. An arm that has it and
+                            // does not use it has the value of the same arm without it.
+                            let k = a1.binders.len();
+                            let vars: Vec<V> = (0..=k).map(|i| vvar(d + i)).collect();
+                            let (n1, n2) = (k + usize::from(m1.eq_name.is_some()), k + usize::from(m2.eq_name.is_some()));
+                            k == a2.binders.len()
                                 && self.conv_in(
-                                    d + k,
-                                    &self.inst_n(&a1.body, &vars),
-                                    &self.inst_n(&a2.body, &vars),
+                                    d + k + 1,
+                                    &self.inst_n(&a1.body, &vars[..n1]),
+                                    &self.inst_n(&a2.body, &vars[..n2]),
                                 )
                         })
                     })

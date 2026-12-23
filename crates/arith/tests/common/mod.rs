@@ -42,17 +42,28 @@ pub fn shr_u(x: Expr, y: Expr) -> Expr {
 pub fn shr_s(x: Expr, y: Expr) -> Expr {
     Expr::ShrS(Box::new(x), Box::new(y))
 }
+pub fn ite(f: Fact, x: Expr, y: Expr) -> Expr {
+    Expr::If(Box::new(f), Box::new(x), Box::new(y))
+}
+pub fn flag(k: u32) -> Expr {
+    Expr::Flag(k)
+}
+/// The truth value of `f` as a number.
+pub fn truth(f: Fact) -> Expr {
+    ite(f, c(1), c(0))
+}
 /// Whether `e` contains a term that satisfies `p`.
 pub fn mentions(e: &Expr, p: &dyn Fn(&Expr) -> bool) -> bool {
-    p(e) || operands(e).is_some_and(|(x, y)| mentions(x, p) || mentions(y, p))
+    p(e) || operands(e).into_iter().any(|x| mentions(x, p))
 }
-/// The two operands of an operation.
-pub fn operands(e: &Expr) -> Option<(&Expr, &Expr)> {
+/// The operands of an operation, those of its condition included.
+pub fn operands(e: &Expr) -> Vec<&Expr> {
     match e {
-        Expr::Const(_) | Expr::Atom(_) => None,
-        Expr::Add(x, y) | Expr::Sub(x, y) | Expr::Mul(x, y) | Expr::Div(x, y) | Expr::Rem(x, y) => Some((x, y)),
-        Expr::And(x, y) | Expr::Or(x, y) | Expr::Xor(x, y) => Some((x, y)),
-        Expr::Shl(x, y) | Expr::ShrU(x, y) | Expr::ShrS(x, y) => Some((x, y)),
+        Expr::Const(_) | Expr::Atom(_) | Expr::Flag(_) => vec![],
+        Expr::Add(x, y) | Expr::Sub(x, y) | Expr::Mul(x, y) | Expr::Div(x, y) | Expr::Rem(x, y) => vec![x, y],
+        Expr::And(x, y) | Expr::Or(x, y) | Expr::Xor(x, y) => vec![x, y],
+        Expr::Shl(x, y) | Expr::ShrU(x, y) | Expr::ShrS(x, y) => vec![x, y],
+        Expr::If(f, x, y) => vec![&f.lhs, &f.rhs, x, y],
     }
 }
 pub fn fact(rel: Rel, lhs: Expr, rhs: Expr) -> Fact {
@@ -154,8 +165,15 @@ pub fn eval(e: &Expr, w: u32, env: &[i64]) -> i64 {
             let (a, c) = (eval(x, w, env), places(eval(y, w, env), w));
             from_bits(w, |i| bit(a, (i + c).min(w - 1)))
         }
+        // The flags sit in the two places after the atoms.
+        Expr::Flag(k) => env[FLAGS + *k as usize],
+        Expr::If(f, x, y) => eval(if holds(f, w, env) { x } else { y }, w, env),
     }
 }
+
+/// Where the values of the flags begin in an assignment, and how many there are.
+pub const FLAGS: usize = 8;
+pub const MAX_FLAGS: usize = 2;
 
 pub fn holds(f: &Fact, w: u32, env: &[i64]) -> bool {
     let (l, r) = (eval(&f.lhs, w, env), eval(&f.rhs, w, env));
@@ -167,18 +185,16 @@ pub fn holds(f: &Fact, w: u32, env: &[i64]) -> bool {
     v == f.holds
 }
 
-fn atoms_of(e: &Expr, out: &mut Vec<u32>) {
-    if let Expr::Atom(k) = e {
-        out.push(*k);
-    }
-    if let Some((x, y)) = operands(e) {
-        atoms_of(x, out);
-        atoms_of(y, out);
+fn atoms_of(e: &Expr, out: &mut Vec<usize>) {
+    match e {
+        Expr::Atom(k) => out.push(*k as usize),
+        Expr::Flag(k) => out.push(FLAGS + *k as usize),
+        _ => operands(e).into_iter().for_each(|x| atoms_of(x, out)),
     }
 }
 
 /// A counterexample to `hyps => goal` at width `w`, found by trying every assignment.
-/// Atom numbers must be below 8.
+/// Atom numbers must be below 8 and flag numbers below 2.
 pub fn counterexample(w: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<i64>> {
     let mut ids = Vec::new();
     for f in hyps.iter().chain([goal]) {
@@ -188,11 +204,11 @@ pub fn counterexample(w: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<i64>> {
     ids.sort_unstable();
     ids.dedup();
     assert!(
-        ids.iter().all(|&k| k < 8),
-        "brute force supports atoms 0..8"
+        ids.iter().all(|&k| k < FLAGS + MAX_FLAGS),
+        "brute force supports atoms 0..8 and flags 0..2"
     );
-    let (lo, hi) = (min_of(w), max_of(w));
-    let mut env = vec![lo; 8];
+    let range = |k: usize| if k < FLAGS { (min_of(w), max_of(w)) } else { (0, 1) };
+    let mut env: Vec<i64> = (0..FLAGS + MAX_FLAGS).map(|k| range(k).0).collect();
     loop {
         if hyps.iter().all(|h| holds(h, w, &env)) && !holds(goal, w, &env) {
             return Some(env);
@@ -203,12 +219,12 @@ pub fn counterexample(w: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<i64>> {
             if i == ids.len() {
                 return None;
             }
-            let k = ids[i] as usize;
-            if env[k] < hi {
+            let k = ids[i];
+            if env[k] < range(k).1 {
                 env[k] += 1;
                 break;
             }
-            env[k] = lo;
+            env[k] = range(k).0;
             i += 1;
         }
     }
@@ -250,7 +266,7 @@ pub struct Gen {
     pub atoms: Vec<u32>,
 }
 
-const ATOM_IDS: [u32; 3] = [0, 1, 5];
+const ATOM_IDS: [u32; 4] = [0, 1, 5, 2];
 const RELS: [Rel; 3] = [Rel::Eq, Rel::Lt, Rel::Le];
 
 impl Gen {
@@ -285,7 +301,9 @@ impl Gen {
             };
         }
         let (x, y) = (self.expr(depth - 1), self.expr(depth - 1));
-        match self.rng.below(15) {
+        match self.rng.below(17) {
+            15 => ite(self.near_fact(), x, y),
+            16 => self.boolean(depth),
             0..=2 => add(x, y),
             3..=4 => sub(x, y),
             5..=6 => mul(x, y),
@@ -429,7 +447,70 @@ impl Gen {
         }
     }
 
+    /// A comparison of atoms and small constants.
+    fn near_fact(&mut self) -> Fact {
+        let (x, y) = (self.near_atom(), self.near_atom());
+        let y = if self.rng.chance(40) { c(self.rng.below(4) as i64 - 1) } else { y };
+        Fact { rel: self.rng.pick(&RELS), lhs: x, rhs: y, holds: self.rng.chance(80) }
+    }
+
+    /// A truth value as a number: `a`, `!a`, `a && b` or `a || b` of comparisons and flags.
+    fn boolean(&mut self, depth: u32) -> Expr {
+        if depth == 0 || self.rng.chance(30) {
+            return if self.rng.chance(20) { flag(self.rng.below(2) as u32) } else { truth(self.near_fact()) };
+        }
+        let (x, y) = (eq(self.boolean(depth - 1), c(1)), self.boolean(depth - 1));
+        match self.rng.below(3) {
+            0 => ite(x, c(0), c(1)),
+            1 => ite(x, y, c(0)),
+            _ => ite(x, c(1), y),
+        }
+    }
+
+    /// A problem about products: an index into a table, a product compared with another, a
+    /// polynomial written in two ways, or a remainder by an unknown.
+    fn product_problem(&mut self, hyps: &mut Vec<Fact>) -> Fact {
+        hyps.truncate(1);
+        // Mostly small, so that not every product wraps.
+        let small = |g: &mut Gen| g.rng.below(1 + (max_of(g.w) as u64).min(6)) as i64;
+        let pick = |g: &mut Gen| if g.rng.chance(65) { a(g.rng.pick(&g.atoms)) } else { c(small(g)) };
+        let (r, h, k, w) = (pick(self), pick(self), pick(self), pick(self));
+        for (x, y) in [(&r, &h), (&k, &w)] {
+            if self.rng.chance(80) {
+                hyps.push(le(c(self.rng.below(2) as i64), x.clone()));
+            }
+            if self.rng.chance(80) {
+                hyps.push(fact(self.rng.pick(&[Rel::Lt, Rel::Lt, Rel::Le]), x.clone(), y.clone()));
+            }
+        }
+        match self.rng.below(4) {
+            0 => hyps.push(le(h.clone(), div(c(max_of(self.w)), w.clone()))),
+            1 => {
+                let top = small(self);
+                hyps.push(le(h.clone(), c(top)));
+                hyps.push(le(w.clone(), c(max_of(self.w) / top.max(1))));
+            }
+            2 => hyps.push(eq(div(mul(h.clone(), w.clone()), w.clone()), h.clone())),
+            _ => {}
+        }
+        let g = match self.rng.below(9) {
+            0 | 1 => lt(add(mul(r, w.clone()), k), mul(h, w)),
+            2 => le(c(0), add(mul(r, w), k)),
+            3 => fact(self.rng.pick(&[Rel::Lt, Rel::Le]), mul(r, w.clone()), mul(h, w)),
+            4 => eq(mul(r.clone(), add(h.clone(), k.clone())), add(mul(k, r.clone()), mul(h, r))),
+            5 => eq(mul(sub(r.clone(), k.clone()), add(r.clone(), k.clone())), sub(mul(r.clone(), r), mul(k.clone(), k))),
+            6 => lt(rem(r, w.clone()), w),
+            7 => le(mul(div(h.clone(), w.clone()), w), h),
+            _ => eq(rem(add(mul(r, w.clone()), k.clone()), w), k),
+        };
+        self.perturb(&g)
+    }
+
     pub fn random_fact(&mut self) -> Fact {
+        if self.rng.chance(10) {
+            let (x, v) = (self.boolean(2), self.rng.below(2) as i64);
+            return if self.rng.chance(50) { eq(x, c(v)) } else { eq(c(v), x) };
+        }
         let rel = self.rng.pick(&RELS);
         let (l, r) = if self.rng.chance(50) {
             (self.near_atom(), self.near_atom())
@@ -475,10 +556,14 @@ impl Gen {
     }
 
     pub fn problem(&mut self) -> (Vec<Fact>, Fact) {
-        let n = 1 + self.rng.below(3) as usize;
+        let kind = self.rng.below(20);
+        // Four atoms at width 5 would be a million assignments.
+        let most = if kind >= 16 && self.w <= 4 { 4 } else { 3 };
+        let n = 1 + self.rng.below(most) as usize;
         self.atoms = ATOM_IDS[..n].to_vec();
         let mut hyps: Vec<Fact> = (0..self.rng.below(5)).map(|_| self.random_fact()).collect();
-        let goal = match self.rng.below(16) {
+        let goal = match kind {
+            16.. => self.product_problem(&mut hyps),
             0 | 1 => self.random_fact(),
             10 | 11 => self.division_problem(&mut hyps),
             12..=15 => self.bits_problem(&mut hyps),
@@ -542,6 +627,8 @@ pub fn show_expr(e: &Expr) -> String {
         Expr::Shl(x, y) => format!("shl({}, {})", show_expr(x), show_expr(y)),
         Expr::ShrU(x, y) => format!("shr_u({}, {})", show_expr(x), show_expr(y)),
         Expr::ShrS(x, y) => format!("shr_s({}, {})", show_expr(x), show_expr(y)),
+        Expr::Flag(k) => format!("flag{k}"),
+        Expr::If(f, x, y) => format!("(if {} {{ {} }} else {{ {} }})", show(f), show_expr(x), show_expr(y)),
     }
 }
 

@@ -11,9 +11,13 @@ use vow_core::{canonical_f64, Mult, Name, Term};
 use crate::term_util::{has_var, spine};
 
 const TOP: u8 = 0; // any expression: arrows, lambdas
-const BIN: u8 = 1; // an operator chain, the left of an arrow
-const UN: u8 = 2; // an operand of an operator
-const POST: u8 = 3; // the head of a call
+const BIN: u8 = 1; // the left of an arrow, and the operands of `||`
+const AND: u8 = 2; // the operands of `&&`
+const CMP: u8 = 3; // a comparison
+const SUM: u8 = 4; // the operands of a comparison, the left of `+` and `-`
+const PROD: u8 = 5; // the right of `+` and `-`, the left of `*`
+const UN: u8 = 6; // the right of `*`
+const POST: u8 = 7; // the head of a call
 
 /// Prints `term` in surface syntax. `names` are the names of the variables in scope,
 /// outermost first. Binders that would shadow a name in scope are renamed.
@@ -91,23 +95,67 @@ fn binder(name: &str, body: &Term, idx: u32, scope: &[String]) -> String {
     }
 }
 
-fn operator(name: &str) -> Option<&'static str> {
+/// The operator that `name` is written as, and how tightly it binds.
+fn operator(name: &str) -> Option<(&'static str, u8)> {
     Some(match name {
-        I64_ADD => "+",
-        I64_SUB => "-",
-        I64_MUL => "*",
-        I64_EQ => "==",
-        I64_LT => "<",
-        I64_LE => "<=",
-        F64_ADD => "+.",
-        F64_SUB => "-.",
-        F64_MUL => "*.",
-        F64_DIV => "/.",
-        F64_EQ => "==.",
-        F64_LT => "<.",
-        F64_LE => "<=.",
+        I64_ADD => ("+", SUM),
+        I64_SUB => ("-", SUM),
+        I64_MUL => ("*", PROD),
+        I64_EQ => ("==", CMP),
+        I64_LT => ("<", CMP),
+        I64_LE => ("<=", CMP),
+        F64_ADD => ("+.", SUM),
+        F64_SUB => ("-.", SUM),
+        F64_MUL => ("*.", PROD),
+        F64_DIV => ("/.", PROD),
+        F64_EQ => ("==.", CMP),
+        F64_LT => ("<.", CMP),
+        F64_LE => ("<=.", CMP),
         _ => return None,
     })
+}
+
+/// `f(a, b)` for a global `f` written as an operator.
+fn infix(t: &Term) -> Option<(&'static str, u8, &Term, &Term)> {
+    let (Term::Global { name, .. }, args) = spine(t) else { return None };
+    let (op, level) = operator(name)?;
+    match args.as_slice() {
+        [(a, _), (b, _)] => Some((op, level, a, b)),
+        _ => None,
+    }
+}
+
+/// A match on a `Bool` in the short form it is written in.
+enum Logic<'a> {
+    And(&'a Term, &'a Term),
+    Or(&'a Term, &'a Term),
+    Not(&'a Term),
+    /// `if c { a } else { b }`, with the name of `with h`.
+    If(&'a Term, Option<&'a Name>, &'a Term, &'a Term),
+}
+
+/// `t` in its short form, and whether its arms are in scope of a proof without a name, which
+/// they do not use.
+fn logic(t: &Term) -> Option<(Logic<'_>, bool)> {
+    let Term::Match { scrut, eq_name, motive, arms, borrow: false, .. } = t else { return None };
+    let (yes, no) = match arms.as_slice() {
+        [a, b] if &*a.ctor == "true" && &*b.ctor == "false" => (&*a.body, &*b.body),
+        [b, a] if &*a.ctor == "true" && &*b.ctor == "false" => (&*a.body, &*b.body),
+        _ => return None,
+    };
+    if motive.as_ref().is_some_and(|m| has_var(&m.body, 0)) {
+        return None;
+    }
+    let unnamed = eq_name.as_ref().is_some_and(|h| &**h == "_") && !has_var(yes, 0) && !has_var(no, 0);
+    let is = |t: &Term, n: &str| matches!(t, Term::Global { name, .. } if &**name == n);
+    let short = match (is(yes, BOOL_FALSE), is(no, BOOL_TRUE), is(no, BOOL_FALSE), is(yes, BOOL_TRUE)) {
+        _ if eq_name.is_some() && !unnamed => Logic::If(scrut, eq_name.as_ref(), yes, no),
+        (true, true, ..) => Logic::Not(scrut),
+        (_, _, true, _) => Logic::And(scrut, yes),
+        (.., true) => Logic::Or(scrut, no),
+        _ => Logic::If(scrut, None, yes, no),
+    };
+    Some((short, unnamed))
 }
 
 fn list(items: &[&Term], s: &mut Vec<String>, o: &mut String) {
@@ -196,15 +244,14 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::Loop { .. } => UN,
         Term::Int { value, .. } if *value < 0 => UN,
         Term::Float { bits, .. } if f64::from_bits(*bits).is_sign_negative() => UN,
-        Term::App { .. } => {
-            let (head, args) = spine(t);
-            match head {
-                Term::Global { name, .. } if args.len() == 2 && operator(name).is_some() => BIN,
-                _ => POST,
-            }
-        }
+        Term::App { .. } => infix(t).map_or(POST, |(_, level, ..)| level),
         Term::Match { .. } if field_access(t).is_some() => POST,
-        Term::Match { .. } => UN,
+        Term::Match { .. } => match logic(t) {
+            Some((Logic::And(..), _)) => AND,
+            Some((Logic::Or(..), _)) => BIN,
+            Some((Logic::Not(x), _)) if matches!(infix(x), Some(("==" | "==.", ..))) => CMP,
+            _ => UN,
+        },
         _ => POST,
     };
     let paren = level < prec;
@@ -341,23 +388,15 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             pp(body, s, TOP, o);
             s.pop();
         }
-        Term::App { .. } => {
-            let (head, args) = spine(t);
-            match head {
-                Term::Global { name, .. } if level == BIN => {
-                    pp(args[0].0, s, UN, o);
-                    o.push(' ');
-                    o.push_str(operator(name).unwrap_or("?"));
-                    o.push(' ');
-                    pp(args[1].0, s, UN, o);
-                }
-                _ => {
-                    pp(head, s, POST, o);
-                    let items: Vec<&Term> = args.iter().map(|(a, _)| &***a).collect();
-                    list(&items, s, o);
-                }
+        Term::App { .. } => match infix(t) {
+            Some((op, _, a, b)) => pp_infix(op, level, a, b, s, o),
+            None => {
+                let (head, args) = spine(t);
+                pp(head, s, POST, o);
+                let items: Vec<&Term> = args.iter().map(|(a, _)| &***a).collect();
+                list(&items, s, o);
             }
-        }
+        },
         Term::Let { .. } => {
             o.push_str("{ ");
             let mut cur = t;
@@ -395,6 +434,49 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         Term::EqElim { ty, lhs, rhs, motive, proof, base, .. } => {
             o.push_str("Eq.elim");
             list(&[ty, lhs, rhs, motive, proof, base], s, o);
+        }
+        Term::Match { .. } if logic(t).is_some() => {
+            let Some((short, unnamed)) = logic(t) else { return };
+            let arm = |t: &Term, prec: u8, h: Option<String>, s: &mut Vec<String>, o: &mut String| {
+                let mark = s.len();
+                s.extend(h.or_else(|| unnamed.then(|| "_".to_string())));
+                pp(t, s, prec, o);
+                s.truncate(mark);
+            };
+            match short {
+                Logic::And(a, b) => {
+                    pp(a, s, CMP, o);
+                    o.push_str(" && ");
+                    arm(b, AND, None, s, o);
+                }
+                Logic::Or(a, b) => {
+                    pp(a, s, AND, o);
+                    o.push_str(" || ");
+                    arm(b, BIN, None, s, o);
+                }
+                Logic::Not(x) => match infix(x) {
+                    Some(("==", _, a, b)) => pp_infix("!=", CMP, a, b, s, o),
+                    Some(("==.", _, a, b)) => pp_infix("!=.", CMP, a, b, s, o),
+                    _ => {
+                        o.push('!');
+                        pp(x, s, UN, o);
+                    }
+                },
+                Logic::If(c, name, a, b) => {
+                    o.push_str("if ");
+                    pp(c, s, BIN, o);
+                    let h = name.map(|h| fresh(h, s));
+                    if let Some(h) = &h {
+                        o.push_str(" with ");
+                        o.push_str(h);
+                    }
+                    for (open, branch) in [(" { ", a), (" } else { ", b)] {
+                        o.push_str(open);
+                        arm(branch, TOP, h.clone(), s, o);
+                    }
+                    o.push_str(" }");
+                }
+            }
         }
         Term::Match { scrut, eq_name, motive, arms, .. } => {
             o.push_str("match ");
@@ -454,6 +536,16 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
     if paren {
         o.push(')');
     }
+}
+
+/// `a op b`, where `op` binds as tightly as `level` and associates to the left.
+fn pp_infix(op: &str, level: u8, a: &Term, b: &Term, s: &mut Vec<String>, o: &mut String) {
+    // Comparisons do not chain: neither operand is one.
+    pp(a, s, if level == CMP { SUM } else { level }, o);
+    o.push(' ');
+    o.push_str(op);
+    o.push(' ');
+    pp(b, s, level + 1, o);
 }
 
 #[cfg(test)]

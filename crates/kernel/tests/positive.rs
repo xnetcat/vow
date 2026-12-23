@@ -580,7 +580,7 @@ fn pretty_printing() {
     assert_eq!(pretty(&arr(arr(x("Nat"), x("Nat")), x("Nat")).closed(), &[]), "(Nat -> Nat) -> Nat");
     assert_eq!(pretty(&gpi("p", x("Nat"), x("Nat")).closed(), &[]), "(ghost p: Nat) -> Nat");
     let ops = bin("i64.add", int(1), bin("i64.mul", int(2), int(-3)));
-    assert_eq!(pretty(&ops.closed(), &[]), "1 + (2 * -3)");
+    assert_eq!(pretty(&ops.closed(), &[]), "1 + 2 * -3");
     let l = lam("x", x("Nat"), lam("x", x("Nat"), idx(1)));
     assert_eq!(pretty(&l.closed(), &[]), "fn(x: Nat) => fn(x1: Nat) => x");
     let b = let_("a", int(1), glet("b", x("a"), x("b")));

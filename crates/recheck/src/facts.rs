@@ -2,13 +2,20 @@
 //! written independently of the kernel's: a soundness bug would live here.
 //!
 //! A fact is `Eq(i64, a, b)`, or `Eq(Bool, c, true|false)` / `Eq(Bool, true|false, c)`
-//! with `c` one of `i64.eq`, `i64.lt`, `i64.le` applied to exactly two terms. Terms are
+//! with `c` one of `i64.eq`, `i64.lt`, `i64.le` applied to exactly two terms, or any other
+//! `Eq(Bool, a, b)`, read as an equation between numbers: `true` is 1, `false` is 0, a
+//! comparison is `if` the comparison holds 1, else 0, and a truth value that is not one of
+//! these, nor a `match` on a `Bool`, is some number that is 0 or 1. Terms are
 //! literals, exactly-two-argument applications of `i64.add`, `i64.sub`, `i64.mul`,
 //! `i64.and`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u`, `i64.shr_s`, and
 //! exactly-three-argument applications of `i64.div`, `i64.rem` (dividend, divisor, and a
 //! proof that the divisor is non-zero, which is not part of the term: the operation's
-//! value is determined by the two numbers); every other term is an atom, and two atoms are one when their normal forms are
-//! syntactically identical (up to binder names).
+//! value is determined by the two numbers), and a `match` on a `Bool`, which has the value
+//! of the arm for what the scrutinee is; every other term is an atom, and two atoms are one
+//! when their normal forms are syntactically identical (up to binder names).
+//!
+//! The arms of a `match .. with h` are read as terms outside of the match, which they are
+//! when `h` occurs in none of their atoms. When it does, the match itself is the atom.
 //!
 //! Normal forms can be large, so a first attempt is made with facts in which only the
 //! arithmetic is in the open (`light`). They are equal to the normal forms by definition,
@@ -24,10 +31,41 @@ use crate::machine::{Ctx, Machine, R};
 
 type BinOp = fn(Box<Expr>, Box<Expr>) -> Expr;
 
-/// The atoms seen so far, by normal form.
+/// The atoms seen so far, by normal form: numbers, and truth values.
 #[derive(Default)]
 pub(crate) struct Atoms {
     terms: Vec<TermRef>,
+    truths: Vec<TermRef>,
+}
+
+/// What a term is a value of.
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Number,
+    Truth,
+}
+
+/// A `match` on a `Bool`.
+struct Choice {
+    scrut: TermRef,
+    /// Whether the arms are in scope of a proof of what the scrutinee is.
+    proof: bool,
+    yes: TermRef,
+    no: TermRef,
+}
+
+fn choice(t: &Term) -> Option<Choice> {
+    let Term::Match { scrut, scrut_ty: Some(ty), eq_name, arms, .. } = t else { return None };
+    let [a, b] = arms.as_slice() else { return None };
+    if global_name(ty) != Some(BOOL) || !a.binders.is_empty() || !b.binders.is_empty() {
+        return None;
+    }
+    let (yes, no) = match (&*a.ctor, &*b.ctor) {
+        ("true", "false") => (a, b),
+        ("false", "true") => (b, a),
+        _ => return None,
+    };
+    Some(Choice { scrut: scrut.clone(), proof: eq_name.is_some(), yes: yes.body.clone(), no: no.body.clone() })
 }
 
 fn global_name(t: &Term) -> Option<&str> {
@@ -61,83 +99,136 @@ fn division(t: &TermRef) -> Option<(BinOp, TermRef, TermRef)> {
     }
 }
 
+fn relation(name: &str) -> Option<Rel> {
+    match name {
+        I64_EQ => Some(Rel::Eq),
+        I64_LT => Some(Rel::Lt),
+        I64_LE => Some(Rel::Le),
+        _ => None,
+    }
+}
+
 impl Atoms {
-    fn atom(&mut self, m: &Machine, t: &TermRef) -> R<Expr> {
-        for (i, s) in self.terms.iter().enumerate() {
-            if m.syn_eq(s, t)? {
-                return Ok(Expr::Atom(u32::try_from(i).unwrap_or(u32::MAX)));
+    /// The unknown that `t` is. `t` is under `proofs` binders of proofs; `None` when it
+    /// mentions one of them.
+    fn atom(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Expr>> {
+        for i in 0..proofs {
+            if m.has_free(t, i)? {
+                return Ok(None);
             }
         }
-        self.terms.push(t.clone());
-        Ok(Expr::Atom(u32::try_from(self.terms.len() - 1).unwrap_or(u32::MAX)))
+        let holes = vec![mk(Term::Hole { span: vow_core::Span::NONE }); proofs as usize];
+        let t = m.rebind(t, &holes, 0)?;
+        let (seen, unknown): (_, fn(u32) -> Expr) = match sort {
+            Sort::Number => (&mut self.terms, Expr::Atom),
+            Sort::Truth => (&mut self.truths, Expr::Flag),
+        };
+        for (i, s) in seen.iter().enumerate() {
+            if m.syn_eq(s, &t)? {
+                return Ok(Some(unknown(u32::try_from(i).unwrap_or(u32::MAX))));
+            }
+        }
+        seen.push(t);
+        Ok(Some(unknown(u32::try_from(seen.len() - 1).unwrap_or(u32::MAX))))
     }
 
     /// The solver term of an `i64` term in normal form.
-    pub fn expr(&mut self, m: &Machine, t: &TermRef) -> R<Expr> {
+    pub fn expr(&mut self, m: &Machine, t: &TermRef) -> R<Option<Expr>> {
+        self.value(m, t, Sort::Number, 0)
+    }
+
+    /// The solver term of `t` under `proofs` binders of proofs, or `None` when an atom in it
+    /// mentions one of them.
+    fn value(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Expr>> {
         let _g = m.enter()?;
-        if let Term::Int { value, .. } = &**t {
-            return Ok(Expr::Const(*value));
+        m.tick(1)?;
+        if let Some(c) = choice(t) {
+            let under = proofs.saturating_add(u32::from(c.proof));
+            if let Some(yes) = self.value(m, &c.yes, sort, under)? {
+                if let Some(no) = self.value(m, &c.no, sort, under)? {
+                    let Some(test) = self.test(m, &c.scrut, true, proofs)? else { return Ok(None) };
+                    return Ok(Some(Expr::If(Box::new(test), Box::new(yes), Box::new(no))));
+                }
+            }
+            return self.atom(m, t, sort, proofs);
         }
-        if let Some((op, a, b)) = binary(t) {
-            let mk: Option<BinOp> = match op.as_str() {
-                I64_ADD => Some(Expr::Add),
-                I64_SUB => Some(Expr::Sub),
-                I64_MUL => Some(Expr::Mul),
-                I64_AND => Some(Expr::And),
-                I64_OR => Some(Expr::Or),
-                I64_XOR => Some(Expr::Xor),
-                I64_SHL => Some(Expr::Shl),
-                I64_SHR_U => Some(Expr::ShrU),
-                I64_SHR_S => Some(Expr::ShrS),
-                _ => None,
+        if sort == Sort::Truth {
+            if let Some(b) = truth(t) {
+                return Ok(Some(Expr::Const(i64::from(b))));
+            }
+            if binary(t).is_some_and(|(op, _, _)| relation(&op).is_some()) {
+                let Some(test) = self.test(m, t, true, proofs)? else { return Ok(None) };
+                return Ok(Some(Expr::If(Box::new(test), Box::new(Expr::Const(1)), Box::new(Expr::Const(0)))));
+            }
+            return self.atom(m, t, sort, proofs);
+        }
+        if let Term::Int { value, .. } = &**t {
+            return Ok(Some(Expr::Const(*value)));
+        }
+        let operation = binary(t).and_then(|(op, a, b)| {
+            let mk: BinOp = match op.as_str() {
+                I64_ADD => Expr::Add,
+                I64_SUB => Expr::Sub,
+                I64_MUL => Expr::Mul,
+                I64_AND => Expr::And,
+                I64_OR => Expr::Or,
+                I64_XOR => Expr::Xor,
+                I64_SHL => Expr::Shl,
+                I64_SHR_U => Expr::ShrU,
+                I64_SHR_S => Expr::ShrS,
+                _ => return None,
             };
-            if let Some(mk) = mk {
-                let x = self.expr(m, &a)?;
-                let y = self.expr(m, &b)?;
-                return Ok(mk(Box::new(x), Box::new(y)));
+            Some((mk, a, b))
+        });
+        let Some((mk, a, b)) = operation.or_else(|| division(t)) else {
+            return self.atom(m, t, sort, proofs);
+        };
+        let Some(x) = self.value(m, &a, sort, proofs)? else { return Ok(None) };
+        let Some(y) = self.value(m, &b, sort, proofs)? else { return Ok(None) };
+        Ok(Some(mk(Box::new(x), Box::new(y))))
+    }
+
+    /// The fact that the truth value `t` is `holds`; `proofs` as for `value`.
+    fn test(&mut self, m: &Machine, t: &TermRef, holds: bool, proofs: u32) -> R<Option<Fact>> {
+        if let Some((op, a, b)) = binary(t) {
+            if let Some(rel) = relation(&op) {
+                let Some(lhs) = self.value(m, &a, Sort::Number, proofs)? else { return Ok(None) };
+                let Some(rhs) = self.value(m, &b, Sort::Number, proofs)? else { return Ok(None) };
+                return Ok(Some(Fact { rel, lhs, rhs, holds }));
             }
         }
-        if let Some((mk, a, b)) = division(t) {
-            let x = self.expr(m, &a)?;
-            let y = self.expr(m, &b)?;
-            return Ok(mk(Box::new(x), Box::new(y)));
-        }
-        self.atom(m, t)
+        let lhs = self.value(m, t, Sort::Truth, proofs)?;
+        Ok(lhs.map(|lhs| Fact { rel: Rel::Eq, lhs, rhs: Expr::Const(i64::from(holds)), holds: true }))
     }
 
     /// The fact a type in normal form states, if it is one.
     pub fn fact(&mut self, m: &Machine, t: &TermRef) -> R<Option<Fact>> {
         let Term::Eq { ty, lhs, rhs, .. } = &**t else { return Ok(None) };
-        match global_name(ty) {
-            Some(I64) => {
-                let l = self.expr(m, lhs)?;
-                let r = self.expr(m, rhs)?;
-                Ok(Some(Fact { rel: Rel::Eq, lhs: l, rhs: r, holds: true }))
+        let sort = match global_name(ty) {
+            Some(I64) => Sort::Number,
+            Some(BOOL) => Sort::Truth,
+            _ => return Ok(None),
+        };
+        if sort == Sort::Truth {
+            if let Some(h) = truth(rhs) {
+                return self.test(m, lhs, h, 0);
             }
-            Some(BOOL) => {
-                let truth = |t: &Term| match global_name(t) {
-                    Some(BOOL_TRUE) => Some(true),
-                    Some(BOOL_FALSE) => Some(false),
-                    _ => None,
-                };
-                let (cmp, holds) = match (truth(lhs), truth(rhs)) {
-                    (None, Some(h)) => (lhs, h),
-                    (Some(h), None) => (rhs, h),
-                    _ => return Ok(None),
-                };
-                let Some((op, a, b)) = binary(cmp) else { return Ok(None) };
-                let rel = match op.as_str() {
-                    I64_EQ => Rel::Eq,
-                    I64_LT => Rel::Lt,
-                    I64_LE => Rel::Le,
-                    _ => return Ok(None),
-                };
-                let l = self.expr(m, &a)?;
-                let r = self.expr(m, &b)?;
-                Ok(Some(Fact { rel, lhs: l, rhs: r, holds }))
+            if let Some(h) = truth(lhs) {
+                return self.test(m, rhs, h, 0);
             }
-            _ => Ok(None),
         }
+        let Some(l) = self.value(m, lhs, sort, 0)? else { return Ok(None) };
+        let Some(r) = self.value(m, rhs, sort, 0)? else { return Ok(None) };
+        Ok(Some(Fact { rel: Rel::Eq, lhs: l, rhs: r, holds: true }))
+    }
+}
+
+/// The value of a constructor of `Bool`.
+fn truth(t: &Term) -> Option<bool> {
+    match global_name(t) {
+        Some(BOOL_TRUE) => Some(true),
+        Some(BOOL_FALSE) => Some(false),
+        _ => None,
     }
 }
 
@@ -149,22 +240,37 @@ fn is_arithmetic(t: &TermRef) -> bool {
 }
 
 /// `t`, a number or a truth value, with a variable that a `let` defined replaced by its
-/// definition where it is an operand, and every other part left as it is.
-fn light(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+/// definition where it is an operand or an arm of an `if`, and every other part left as it
+/// is. `t` is under `inner` binders that are not in `ctx`.
+fn light(m: &Machine, ctx: &Ctx, t: &TermRef, inner: u32) -> R<TermRef> {
     let _g = m.enter()?;
     m.tick(1)?;
     if let Term::Var { idx, .. } = &**t {
-        return match ctx.get(*idx).and_then(|e| e.def.clone()) {
-            Some(def) => light(m, ctx, &m.shift(&def, idx.saturating_add(1))?),
+        let def = idx.checked_sub(inner).and_then(|i| ctx.get(i)).and_then(|e| e.def.clone());
+        return match def {
+            Some(def) => light(m, ctx, &m.shift(&def, idx.saturating_add(1))?, inner),
             None => Ok(t.clone()),
         };
+    }
+    if let (Some(c), Term::Match { scrut_ty, eq_name, motive, borrow, span, arms, .. }) = (choice(t), &**t) {
+        let under = inner.saturating_add(u32::from(c.proof));
+        let arms = arms.iter().map(|a| Ok(vow_core::Arm { body: light(m, ctx, &a.body, under)?, ..a.clone() }));
+        return Ok(mk(Term::Match {
+            scrut: light(m, ctx, &c.scrut, inner)?,
+            scrut_ty: scrut_ty.clone(),
+            eq_name: eq_name.clone(),
+            motive: motive.clone(),
+            arms: arms.collect::<R<_>>()?,
+            borrow: *borrow,
+            span: *span,
+        }));
     }
     if !is_arithmetic(t) {
         return Ok(t.clone());
     }
     let (h, mut args) = spine(t);
     for a in args.iter_mut().take(2) {
-        *a = light(m, ctx, a)?;
+        *a = light(m, ctx, a, inner)?;
     }
     Ok(apps(h, &args))
 }
@@ -178,6 +284,6 @@ impl Atoms {
         if !matches!(global_name(&ty), Some(I64 | BOOL)) {
             return Ok(None);
         }
-        self.fact(m, &mk(Term::Eq { ty, lhs: light(m, ctx, lhs)?, rhs: light(m, ctx, rhs)?, span: *span }))
+        self.fact(m, &mk(Term::Eq { ty, lhs: light(m, ctx, lhs, 0)?, rhs: light(m, ctx, rhs, 0)?, span: *span }))
     }
 }

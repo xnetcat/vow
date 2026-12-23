@@ -744,7 +744,7 @@ impl<'g> Machine<'g> {
                 Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
                 Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
             ) => {
-                if q1.is_some() != q2.is_some() || a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
+                if a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
                     return Ok(false);
                 }
                 match (m1, m2) {
@@ -761,8 +761,13 @@ impl<'g> Machine<'g> {
                     if x.binders.len() != y.binders.len() {
                         return Ok(false);
                     }
-                    let k = arm_binders(x, q1.is_some()) as usize;
-                    if !self.under(ctx, k, |c| self.conv(c, &x.body, &y.body))? {
+                    // A match that gives its arms the equation has the same value as one that
+                    // does not when no arm uses it: both are the arm for what the scrutinee
+                    // is. So the arm without the proof is put in scope of it, unused.
+                    let proof = q1.is_some() || q2.is_some();
+                    let arm = |a: &Arm, has: bool| self.shift(&a.body, u32::from(proof && !has));
+                    let (bx, by) = (arm(x, q1.is_some())?, arm(y, q2.is_some())?);
+                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv(c, &bx, &by))? {
                         return Ok(false);
                     }
                 }
