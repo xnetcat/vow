@@ -391,6 +391,11 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     running.set(id, end);
   }
 
+  /** The element that a fragment of an address names, if any. */
+  function named(fragment) {
+    try { return fragment && document.getElementById(decodeURIComponent(fragment)); } catch { return document.getElementById(fragment); }
+  }
+
   const start = {
     1: (id, _, method, url, body) => soon(() => request(id, method, url, body)),
     2: (id, ms) => { const t = setTimeout(() => once(id, true, 0, ""), ms); running.set(id, () => clearTimeout(t)); },
@@ -417,7 +422,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     11: (_, __, key) => { try { localStorage.removeItem(key); } catch {} },
     12: (_, __, url) => {
       try { history.pushState(null, "", url); } catch (error) { console.error(error); return; }
-      later.push(() => { const e = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (e) e.scrollIntoView(); else scrollTo(0, 0); });
+      later.push(() => { const e = named(location.hash.slice(1)); if (e) e.scrollIntoView(); else scrollTo(0, 0); });
       soon(() => { for (const end of [...running.values()]) end.address?.(); });
     },
     13: (_, __, url) => { try { history.replaceState(null, "", url); } catch (error) { console.error(error); } },

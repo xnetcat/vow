@@ -898,3 +898,71 @@ proc html.document(ghost M: Type, e: html.Node(M)) -> Str {
   html.free(M, e);
   out
 }
+
+// ----- Forms -----
+
+// `s` from `from` to `to` with `+` for a space and `%xx` for a byte decoded; a `%` that is not followed by two
+// hexadecimal digits stands for itself, as in browsers.
+proc html.form_text(ref s: Str, from: i64, to: i64) -> Str {
+  loop (i: i64 = from, out: Str = "") -> Str {
+    if i < to {
+      let b = text.byte_at(s, i);
+      if b == 43 { continue(i + 1, text.push_byte(out, 32)) } else {
+        let high = if b == 37 { text.hex_value(text.byte_at(s, i + 1)) } else { 0 - 1 };
+        let low = if i + 2 < to { text.hex_value(text.byte_at(s, i + 2)) } else { 0 - 1 };
+        if (if high < 0 { true } else { low < 0 }) { continue(i + 1, text.push_byte(out, b)) }
+        else { continue(i + 3, text.push_byte(out, (high * 16) + low)) }
+      }
+    } else { break(out) }
+  }
+}
+
+// The value of the first field `name` of a form in the format `a=1&b=2`: the text of a "submit" message, or the body
+// that a browser sends for a form with `method` "post" when no script runs. `none`: there is no such field.
+proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
+  let found = loop (at: i64 = 0) -> option.Owned(Str) {
+    if Str.len(form) <= at { break(option.Owned.none(Str)) } else {
+      let end = option.or(i64, text.find_byte(form, 38, at), Str.len(form));
+      let equals = option.or(i64, text.find_byte(form, 61, at), end);
+      let equals = if equals < end { equals } else { end };
+      let key = html.form_text(form, at, equals);
+      let same = if at < end { text.compare(key, name) == 0 } else { false };
+      Str.drop(key);
+      if same { break(option.Owned.some(Str, html.form_text(form, equals + 1, end))) } else { continue(end + 1) }
+    }
+  };
+  Str.drop(name);
+  found
+}
+
+fn html.hex_digit(d: i64) -> i64 { if d < 10 { 48 + d } else { 55 + d } }
+
+// `s` at the end of `out` in the form that `html.form_text` reads: letters, digits, `*`, `-`, `.` and `_` as they are, `+`
+// for a space, `%XX` for every other byte.
+proc html.put_form_text(out: Str, ref s: Str) -> Str {
+  loop (i: i64 = 0, out: Str = out) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 { break(out) } else {
+      let c = text.lower_byte(b);
+      let plain = if (if 97 <= c { c < 123 } else { text.is_digit(b) }) { true } else {
+        if b == 42 { true } else { if b == 45 { true } else { if b == 46 { true } else { b == 95 } } }
+      };
+      let out = if plain { text.push_byte(out, b) } else {
+        if b == 32 { text.push_byte(out, 43) } else {
+          text.push_byte(text.push_byte(text.push_byte(out, 37), html.hex_digit(i64.shr_u(b, 4))), html.hex_digit(i64.and(b, 15)))
+        }
+      };
+      continue(i + 1, out)
+    }
+  }
+}
+
+// `form` with one more field at its end, for an address or the body of a request: start with "" or with a path and `?`.
+proc html.put_field(form: Str, name: Str, value: Str) -> Str {
+  let last = text.byte_at(form, Str.len(form) - 1);
+  let form = if (if last < 0 { true } else { last == 63 }) { form } else { text.push_byte(form, 38) };
+  let form = html.put_form_text(text.push_byte(html.put_form_text(form, name), 61), value);
+  Str.drop(name);
+  Str.drop(value);
+  form
+}

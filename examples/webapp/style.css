@@ -1,0 +1,177 @@
+/* Above the waterline is what still has to be done, below it what is done: with every job the water rises. */
+
+:root {
+  color-scheme: light dark;
+  --sail: #f3f7f8;
+  --paper: #ffffff;
+  --ink: #10242f;
+  --faded: #4d626d;
+  --edge: #7b909b;
+  --water: #0b5563;
+  --foam: #e2f4f2;
+  --spray: #a9d3d2;
+  --flag: #ffc21a;
+  --lead: #a92c18;
+  --side: max(1rem, calc((100vw - 48rem) / 3));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sail: #0f1b22;
+    --paper: #162831;
+    --ink: #e8f0f2;
+    --faded: #9db2bb;
+    --edge: #6d838e;
+    --water: #07323b;
+    --foam: #cde9e7;
+    --spray: #8fbdbd;
+    --lead: #ff9a85;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* What is scrolled to, such as the element with the focus, does not end up behind the note at the bottom. */
+html { scroll-padding-bottom: 6rem; }
+
+body {
+  margin: 0;
+  background: var(--sail);
+  color: var(--ink);
+  font: 1.0625rem/1.5 "Gill Sans Nova", "Gill Sans", "Gill Sans MT", Cabin, Candara, Carlito, "Noto Sans", sans-serif;
+}
+
+h1, h2, p, ol, ul { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+
+.yard, main { display: flex; flex-direction: column; min-width: 0; }
+.yard { min-height: 100vh; min-height: 100dvh; }
+main { flex: 1; }
+header, .new, .dry, .wet { padding-inline: var(--side) max(1rem, calc(100vw - var(--side) - 48rem)); }
+
+/* ----- What this is ----- */
+
+header { padding-block: clamp(1.5rem, 4vw, 2.75rem) 1.25rem; }
+h1 { font-size: clamp(2.25rem, 6vw, 3.5rem); font-weight: 700; line-height: 1.05; letter-spacing: -0.02em; }
+header p { max-width: 34rem; margin-top: 0.75rem; font-size: 1.125rem; }
+header .state { margin-top: 0.5rem; color: var(--faded); font-size: 1rem; }
+header .failing { color: var(--lead); font-weight: 600; }
+
+/* ----- Forms ----- */
+
+.new, .filter { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+.field { display: grid; gap: 0.25rem; flex: 1 1 10rem; min-width: 0; }
+.wide { flex: 3 1 16rem; }
+.top { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 0.75rem 2rem; }
+.filter { flex: 0 1 26rem; flex-wrap: nowrap; }
+.filter .field { flex: 1 1 0; }
+.field label { font-size: 0.9375rem; color: var(--faded); }
+
+input:not([type="checkbox"]), select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem;
+  border: 1.5px solid var(--edge);
+  border-radius: 3px;
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  min-height: 2.75rem;
+  padding: 0.375rem 1.125rem;
+  border: 1.5px solid currentcolor;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.main { border-color: var(--flag); background: var(--flag); color: #10242f; }
+.main:hover { background: #ffd04d; border-color: #ffd04d; }
+.problem { flex: 1 0 100%; color: var(--lead); font-weight: 600; }
+
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.wet :focus-visible { outline-color: var(--foam); }
+
+/* ----- Jobs ----- */
+
+h2 { font-size: 1.375rem; line-height: 1.2; }
+.dry { padding-block: 1.75rem 2.25rem; }
+.jobs { margin-top: 0.75rem; }
+.empty { margin-block: 0.75rem; }
+
+.job {
+  display: grid;
+  grid-template-columns: 2.25rem 2.25rem minmax(0, 1fr) auto;
+  align-items: start;
+  padding-block: 0.5rem;
+  border-radius: 3px;
+}
+.job > * { grid-row: 1; }
+.place { color: var(--faded); font-size: 1.5rem; font-weight: 700; line-height: 1.75rem; font-variant-numeric: tabular-nums; }
+.job > input { grid-column: 2; width: 1.375rem; height: 1.375rem; margin: 0.1875rem 0 0; accent-color: var(--water); cursor: pointer; }
+.job > label { grid-column: 3; font-size: 1.1875rem; line-height: 1.75rem; overflow-wrap: anywhere; cursor: pointer; }
+.who { grid-area: 2 / 3; color: var(--faded); overflow-wrap: anywhere; }
+.tools { grid-area: 1 / 4 / span 2; display: flex; }
+.tool { display: grid; place-items: center; width: 2.5rem; min-height: 2.25rem; padding: 0; border-color: transparent; color: var(--faded); }
+.tool:hover { border-color: currentcolor; color: inherit; }
+.tool svg { width: 1.125rem; fill: none; stroke: currentcolor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+.job:has(.edit) { display: block; padding-block: 0.5rem 1rem; }
+.edit { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+
+.held { opacity: 0.45; }
+.before { box-shadow: 0 -3px 0 var(--flag); }
+.after { box-shadow: 0 3px 0 var(--flag); }
+
+/* ----- The water ----- */
+
+.wet { position: relative; flex: 1; margin-top: 10px; padding-block: 1.25rem 6rem; background: var(--water); color: var(--foam); }
+.wet::before {
+  content: "";
+  position: absolute;
+  inset: -9px 0 auto;
+  height: 10px;
+  background: var(--water);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 10'%3E%3Cpath d='M0 5q16-8 32 0t32 0v5H0z'/%3E%3C/svg%3E") 0 0 / 64px 10px repeat-x;
+}
+.waterline { display: flex; align-items: baseline; gap: 0.75rem; }
+.count, .wet .who, .wet .tool, .wet .field label { color: var(--spray); }
+.wet .job { grid-template-columns: 0 2.25rem minmax(0, 1fr) auto; }
+.wet .job > input { accent-color: var(--flag); }
+.wet .problem { color: inherit; }
+.wet input:not([type="checkbox"]) { color: var(--ink); }
+
+/* ----- What just happened ----- */
+
+.note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.said {
+  position: fixed;
+  inset: auto auto 1rem max(1rem, var(--side));
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  width: auto;
+  max-width: calc(100vw - 2rem);
+  height: auto;
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--sail);
+  clip-path: none;
+}
+.said p { min-height: 2.75rem; padding-right: 0.5rem; align-content: center; overflow-wrap: anywhere; }
+.said button { flex: none; }
+.said :focus-visible { outline-color: var(--flag); }
+
+@media (max-width: 40rem) {
+  .job { grid-template-columns: 1.75rem 2.25rem minmax(0, 1fr) auto; }
+  .new .field { flex-basis: 100%; }
+  .new .main { flex: 1; }
+  .filter { flex: 1 0 100%; }
+  .tools { grid-area: 3 / 3 / auto / span 2; margin-left: -0.625rem; }
+}

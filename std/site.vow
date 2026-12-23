@@ -1,0 +1,311 @@
+// Serves the directory that `vow build --target web` wrote, and fills its page on the server.
+// `import "std/site.vow";`
+//
+//     match site.open(dir) {
+//       failed(why) => ..,
+//       ok(s) => .. match site.file(s, path) {
+//         some(r) => http.respond(w, r),                                          // a script, the module, a picture, ..
+//         none => http.respond(w, site.page(Msg, s, "Title", view(state), json)), // the page itself
+//       },
+//     }
+//
+// The files are read once and kept in memory. A request names one of them or none: no path of a request is ever
+// given to the file system.
+
+import "std/http.vow";
+import "std/fs.vow";
+import "std/vec.vow";
+import "std/option.vow";
+import "std/html.vow";
+
+type site.File : Own { file(name: Str, body: Str) }
+
+// `index.html` in pieces: up to its title, the title (as HTML), up to the page, and after it.
+type site.Shell : Own {
+  shell(head: Str, title: Str, top: Str, end: Str),
+}
+
+type site.Site : Own { site(files: vec.Vec(site.File), shell: site.Shell) }
+
+type site.Opened : Own { ok(s: site.Site), failed(why: Str) }
+
+fn site.free_file(f: site.File) -> Unit {
+  match f {
+    file(name, body) => {
+      Str.drop(name);
+      Str.drop(body)
+    },
+  }
+}
+
+fn site.free_shell(s: site.Shell) -> Unit {
+  match s {
+    shell(head, title, top, end) => {
+      Str.drop(head);
+      Str.drop(title);
+      Str.drop(top);
+      Str.drop(end)
+    },
+  }
+}
+
+fn site.free(s: site.Site) -> Unit {
+  match s {
+    site(files, shell) => {
+      site.free_shell(shell);
+      vec.free_all(site.File, files, fn(f: site.File) => site.free_file(f))
+    },
+  }
+}
+
+// ----- Reading -----
+
+// Where the first `what` in `s` from `from` on ends, or -1.
+proc site.after(ref s: Str, what: Str, from: i64) -> i64 {
+  let n = Str.len(what);
+  let at = option.or(i64, text.find(s, what, from), 0 - 1 - n);
+  Str.drop(what);
+  at + n
+}
+
+// `page`: what `vow build` writes to `index.html`. `none`: it is something else.
+proc site.shell(ref page: Str) -> option.Owned(site.Shell) {
+  let title = site.after(page, "<title>", 0);
+  let title_end = site.after(page, "</title>", title);
+  let top = site.after(page, "<div id=\"app\">", title_end);
+  let end = site.after(page, "</div>", top);
+  let all = if 0 < title {
+    if 0 < title_end { if 0 < top { end == top + 6 } else { false } } else { false }
+  } else {
+    false
+  };
+  if all {
+    option.Owned.some(
+      site.Shell,
+      site.Shell.shell(
+        text.slice(page, 0, title), text.slice(page, title, title_end - 8),
+        text.slice(page, title_end - 8, top), text.slice(page, end, Str.len(page))
+      ),
+    )
+  } else {
+    option.Owned.none(site.Shell)
+  }
+}
+
+type site.Read : Own { skip, ok(body: Str), failed(why: Str) }
+
+proc site.read(ref dir: Str, ref name: Str) -> site.Read {
+  if text.byte_at(name, 0) == 46 {
+    site.Read.skip
+  } else {
+    let path = fs.join(dir, name);
+    let plain = match fs.metadata(path) {
+      ok(kind, size, mode, modified) => kind == fs.file(),
+      error(code) => true,
+    };
+    let r = if plain {
+      match fs.read(path) {
+        ok(body) => site.Read.ok(body),
+        error(code) => site.Read.failed(
+          http.put(http.put(Str.clone(name), ": "), io.message(code))
+        ),
+      }
+    } else {
+      site.Read.skip
+    };
+    Str.drop(path);
+    r
+  }
+}
+
+// Reads all files in the directory `dir`, except those whose name starts with a dot. Directories in it are left out.
+proc site.open(ref dir: Str) -> site.Opened {
+  let first = "index.html";
+  let page = site.read(dir, first);
+  let shell = match page {
+    skip => option.Owned.none(site.Shell),
+    failed(why) => {
+      Str.drop(why);
+      option.Owned.none(site.Shell)
+    },
+    ok(body) => {
+      let r = site.shell(body);
+      Str.drop(body);
+      r
+    },
+  };
+  let r = match shell {
+    none => site.Opened.failed("There is no index.html made by `vow build --target web`."),
+    some(shell) => match fs.list(dir) {
+      error(code) => {
+        site.free_shell(shell);
+        site.Opened.failed(io.message(code))
+      },
+      ok(names) => loop (
+        names: text.List = names, s: site.Site = site.Site.site(vec.new(site.File), shell)
+      ) -> site.Opened {
+        match names {
+          nil => break(site.Opened.ok(s)),
+          cons(name, names) => match if text.compare(name, first) == 0 {
+            site.Read.skip
+          } else {
+            site.read(dir, name)
+          } {
+            skip => {
+              Str.drop(name);
+              continue(names, s)
+            },
+            failed(why) => {
+              Str.drop(name);
+              text.drop_list(names);
+              site.free(s);
+              break(site.Opened.failed(why))
+            },
+            ok(body) => match s {
+              site(files, shell) => continue(
+                names, site.Site.site(vec.push(site.File, files, site.File.file(name, body)), shell)
+              ),
+            },
+          },
+        }
+      },
+    },
+  };
+  Str.drop(first);
+  r
+}
+
+// ----- Answers -----
+
+// The media type of a file by the end of its name.
+proc site.kind(ref name: Str) -> Str {
+  let dot = loop (i: i64 = Str.len(name)) -> i64 {
+    if i < 0 {
+      break(Str.len(name))
+    } else {
+      if text.byte_at(name, i) == 46 { break(i + 1) } else { continue(i - 1) }
+    }
+  };
+  let end = text.slice(name, dot, Str.len(name));
+  let kinds = " html text/html; js text/javascript; mjs text/javascript; css text/css; txt text/plain; wasm application/wasm; json application/json; map application/json; webmanifest application/manifest+json; svg image/svg+xml; png image/png; jpg image/jpeg; jpeg image/jpeg; gif image/gif; webp image/webp; avif image/avif; ico image/x-icon; woff2 font/woff2; mp3 audio/mpeg; mp4 video/mp4; pdf application/pdf;";
+  let what = Str.concat(" ", end);
+  let what = text.push_byte(what, 32);
+  let at = if Str.len(end) == 0 { 0 - 1 } else { option.or(i64, text.find(kinds, what, 0), 0 - 1) };
+  let kind = if at < 0 {
+    "application/octet-stream"
+  } else {
+    let from = at + Str.len(what);
+    text.slice(kinds, from, option.or(i64, text.find_byte(kinds, 59, from), from))
+  };
+  Str.drop(what);
+  Str.drop(kinds);
+  Str.drop(end);
+  let texts = "text/";
+  let kind = if text.starts_with(kind, texts) { http.put(kind, "; charset=utf-8") } else { kind };
+  Str.drop(texts);
+  kind
+}
+
+// Whether `vow build` put a hash of the content into the name: `app.0123456789abcdef.js`.
+proc site.has_hash(ref name: Str) -> Bool {
+  let from = option.or(i64, text.find_byte(name, 46, 0), 0) + 1;
+  let end = option.or(i64, text.find_byte(name, 46, from), 0);
+  if end == from + 16 {
+    loop (i: i64 = from) -> Bool {
+      if i < end {
+        let b = text.byte_at(name, i);
+        if (if b < 97 { 0 <= text.hex_value(b) } else { b <= 102 }) {
+          continue(i + 1)
+        } else {
+          break(false)
+        }
+      } else {
+        break(true)
+      }
+    }
+  } else {
+    false
+  }
+}
+
+// The file that the path of a request names: `/app.0123456789abcdef.js`. `none`: there is no such file.
+proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
+  let name = text.slice(path, 1, Str.len(path));
+  let r = loop (i: i64 = 0) -> option.Owned(http.Response) {
+    if 0 <= i with lo {
+      if i < vec.len(site.File, s.files) with hi {
+        if (
+          if text.byte_at(path, 0) == 47 {
+            text.compare(vec.at(site.File, s.files, i, lo, hi).name, name) == 0
+          } else {
+            false
+          }
+        ) {
+          let keep = if site.has_hash(name) {
+            "public, max-age=31536000, immutable"
+          } else {
+            "no-cache"
+          };
+          let hs = http.add(
+            http.add(http.Headers.nil, "content-type", site.kind(name)), "cache-control", keep
+          );
+          let hs = http.add(hs, "x-content-type-options", "nosniff");
+          break(
+            option.Owned.some(
+              http.Response,
+              http.Response.mk(200, hs, Str.clone(vec.at(site.File, s.files, i, lo, hi).body))
+            )
+          )
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(option.Owned.none(http.Response))
+      }
+    } else {
+      break(option.Owned.none(http.Response))
+    }
+  };
+  Str.drop(name);
+  r
+}
+
+// What a page may load and run: only what comes from the same server, scripts only from files. `style` attributes work.
+fn site.policy() -> Str {
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+// The page with the title `title` (the one given to `vow build` when it is empty), showing `view`, which it frees.
+// `data` is JSON text for the program in the browser (`page.start` gets it), or empty. The program takes over the elements
+// that are there, so `view` must be what the program shows for this data first.
+proc site.page(
+  ghost M: Type, ref s: site.Site, title: Str, view: html.Node(M), data: Str
+) -> http.Response {
+  let out = Str.clone(s.shell.head);
+  let out = if Str.len(title) == 0 {
+    Str.concat(out, s.shell.title)
+  } else {
+    html.escape(out, title)
+  };
+  Str.drop(title);
+  let out = html.render_onto(M, Str.concat(out, s.shell.top), view);
+  html.free(M, view);
+  let out = http.put(out, "</div>");
+  let out = if Str.len(data) == 0 {
+    Str.drop(data);
+    out
+  } else {
+    let d = html.data(M, "vow-data", data);
+    let out = html.render_onto(M, text.push_byte(out, 10), d);
+    html.free(M, d);
+    out
+  };
+  let hs = http.add(
+    http.add(http.Headers.nil, "content-type", "text/html; charset=utf-8"), "cache-control",
+    "no-cache"
+  );
+  let hs = http.add(
+    http.add(hs, "x-content-type-options", "nosniff"), "content-security-policy", site.policy()
+  );
+  http.Response.mk(200, hs, Str.concat(out, s.shell.end))
+}

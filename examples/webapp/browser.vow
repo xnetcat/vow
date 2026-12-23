@@ -1,0 +1,597 @@
+// The page in the browser. Build it with
+//
+//   vow build examples/webapp/browser.vow --target web -o DIR --base / --title "Before we launch" --style examples/webapp/style.css
+//
+// and serve it with `examples/webapp/main.vow`, which shows the first page. What the user changes is changed here at
+// once and told to the server one change after the other; until the server has answered, a change is kept in the browser's
+// storage, so nothing is lost while there is no connection, or when the page is loaded again.
+import "std/ui.vow";
+import "view.vow";
+
+fn same(m: Model) -> ui.Step(Model, Msg) { ui.done(Model, Msg, m) }
+
+// ----- Parts of the state -----
+
+fn set_board(m: Model, b: Board) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      board.free(board);
+      Model.model(b, entry, editing, edit, filter, net, note, drag)
+    },
+  }
+}
+
+fn set_entry(m: Model, e: Entry) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      entry.free(entry);
+      Model.model(board, e, editing, edit, filter, net, note, drag)
+    },
+  }
+}
+
+fn set_edit(m: Model, id: i64, e: Entry) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      entry.free(edit);
+      Model.model(board, entry, id, e, filter, net, note, drag)
+    },
+  }
+}
+
+fn set_filter(m: Model, f: Filter) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      filter.free(filter);
+      Model.model(board, entry, editing, edit, f, net, note, drag)
+    },
+  }
+}
+
+fn set_note(m: Model, text: Str, undo: Str) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => {
+      note.free(note);
+      Model.model(board, entry, editing, edit, filter, net, Note.note(text, undo), drag)
+    },
+  }
+}
+
+fn set_drag(m: Model, d: Drag) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => Model.model(
+      board, entry, editing, edit, filter, net, note, d
+    ),
+  }
+}
+
+fn set_link(m: Model, sending: Bool, failing: Bool) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => match net {
+      net(unsent, was, before, seat, made) => Model.model(
+        board, entry, editing, edit, filter, Net.net(unsent, sending, failing, seat, made), note,
+        drag
+      ),
+    },
+  }
+}
+
+// ----- Telling the server -----
+
+fn stored_name() -> Str { "before-we-launch" }
+
+// The changes that the server has not confirmed, as one JSON list, in the browser's storage.
+proc keep(s: ui.Step(Model, Msg)) -> ui.Step(Model, Msg) {
+  match s {
+    step(m, effects) => {
+      let list = json.to_str(
+        json.list_of(Str, m.net.unsent, proc(ref c: Str) => json.Value.text(Str.clone(c)))
+      );
+      let none = vec.len(Str, m.net.unsent) == 0;
+      let s = ui.Step.step(Model, Msg, m, effects);
+      if none {
+        Str.drop(list);
+        ui.forget(Model, Msg, s, stored_name())
+      } else {
+        ui.store(Model, Msg, s, stored_name(), list)
+      }
+    },
+  }
+}
+
+// Sends the oldest change, unless one is on its way.
+proc send(s: ui.Step(Model, Msg)) -> ui.Step(Model, Msg) {
+  match s {
+    step(m, effects) => {
+      let busy = m.net.sending;
+      if busy {
+        ui.Step.step(Model, Msg, m, effects)
+      } else {
+        if 0 < vec.len(Str, m.net.unsent) with some {
+          let body = Str.clone(vec.at(Str, m.net.unsent, 0, auto, some));
+          let failing = m.net.failing;
+          ui.fetch(
+            Model, Msg, ui.Step.step(Model, Msg, set_link(m, true, failing), effects), "sync",
+            "POST", "/api/jobs", body, Msg.sent, Msg.unsent
+          )
+        } else {
+          ui.Step.step(Model, Msg, m, effects)
+        }
+      }
+    },
+  }
+}
+
+// Makes the change `c` (JSON) here and puts it behind those that wait for the server.
+proc make(m: Model, c: Str) -> Model {
+  match change.parse(c) {
+    failed(why) => {
+      Str.drop(c);
+      set_note(m, why, "")
+    },
+    ok(change) => match m {
+      model(board, entry, editing, edit, filter, net, note, drag) => match net {
+        net(unsent, sending, failing, seat, made) => {
+          let net = Net.net(vec.push(Str, unsent, c), sending, failing, seat, made);
+          Model.model(board.apply(board, change), entry, editing, edit, filter, net, note, drag)
+        },
+      },
+    },
+  }
+}
+
+proc change(m: Model, c: Str) -> ui.Step(Model, Msg) { send(keep(same(make(m, c)))) }
+
+proc change_with(m: Model, c: Change) -> ui.Step(Model, Msg) {
+  let text = json.to_str(change.write(c));
+  change.free(c);
+  change(m, text)
+}
+
+// The board as the server has it, with what it does not know yet on top.
+proc take_board(m: Model, b: Board) -> Model {
+  let b = loop (i: i64 = 0, b: Board = b, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Board {
+    if i < vec.len(Str, m.net.unsent) with hi {
+      match change.parse(vec.at(Str, m.net.unsent, i, lo, hi)) {
+        ok(c) => continue(i + 1, board.apply(b, c), auto),
+        failed(why) => {
+          Str.drop(why);
+          continue(i + 1, b, auto)
+        },
+      }
+    } else {
+      break(b)
+    }
+  };
+  set_board(m, b)
+}
+
+// Without the oldest change, which the server has done or refused.
+proc confirmed(m: Model) -> Model {
+  match m {
+    model(board, entry, editing, edit, filter, net, note, drag) => match net {
+      net(unsent, sending, failing, seat, made) => {
+        let rest = loop (
+          unsent: vec.Vec(Str) = unsent, back: vec.Vec(Str) = vec.new(Str)
+        ) -> vec.Vec(Str) {
+          ghost let some = vec.len_nonneg(Str, unsent);
+          if 0 < vec.len(Str, unsent) with some {
+            match vec.pop(Str, unsent, some) {
+              taken(unsent, c) => continue(unsent, vec.push(Str, back, c)),
+            }
+          } else {
+            vec.free_all(Str, unsent, fn(s: Str) => Str.drop(s));
+            break(back)
+          }
+        };
+        // The oldest is the last one now.
+        let rest = if 0 < vec.len(Str, rest) with some {
+          match vec.pop(Str, rest, some) {
+            taken(rest, c) => {
+              Str.drop(c);
+              rest
+            },
+          }
+        } else {
+          rest
+        };
+        let unsent = loop (
+          rest: vec.Vec(Str) = rest, unsent: vec.Vec(Str) = vec.new(Str)
+        ) -> vec.Vec(Str) {
+          if 0 < vec.len(Str, rest) with some {
+            match vec.pop(Str, rest, some) {
+              taken(rest, c) => continue(rest, vec.push(Str, unsent, c)),
+            }
+          } else {
+            vec.free_all(Str, rest, fn(s: Str) => Str.drop(s));
+            break(unsent)
+          }
+        };
+        Model.model(
+          board, entry, editing, edit, filter, Net.net(unsent, false, false, seat, made), note, drag
+        )
+      },
+    },
+  }
+}
+
+fn try_again(m: Model) -> ui.Step(Model, Msg) {
+  ui.after(Model, Msg, same(set_link(m, false, true)), "retry", 3000, Msg.retry)
+}
+
+proc received(m: Model, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  match board.parse(input.text) {
+    ok(b) => send(keep(same(take_board(m, b)))),
+    failed(why) => {
+      Str.drop(why);
+      try_again(m)
+    },
+  }
+}
+
+proc not_sent(m: Model, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  let refused = if 400 <= input.number { input.number < 500 } else { false };
+  if refused {
+    // The board here has the change that the server refused: ask for the whole one.
+    let s = keep(same(set_note(confirmed(m), Str.clone(input.text), "")));
+    ui.fetch(Model, Msg, s, "sync", "GET", "/api/jobs", "", Msg.fresh, Msg.stale)
+  } else {
+    try_again(m)
+  }
+}
+
+proc ask(m: Model) -> ui.Step(Model, Msg) {
+  let busy = if m.net.sending { true } else { 0 < vec.len(Str, m.net.unsent) };
+  if busy {
+    same(m)
+  } else {
+    let url = std.push_i64("/api/jobs?version=", m.board.version);
+    ui.fetch(Model, Msg, same(m), "sync", "GET", url, "", Msg.fresh, Msg.stale)
+  }
+}
+
+// ----- Changing jobs -----
+
+// The jobs next to `id` that are shown in the same list, or 0; `beyond`: the job of the whole board behind the next one.
+type Around {
+  around(before: i64, after: i64, beyond: i64),
+}
+
+proc around(ref m: Model, id: i64, done: Bool) -> Around {
+  loop (
+    i: i64 = 0, before: i64 = 0, after: i64 = 0, seen: Bool = false,
+    ghost lo: Eq(Bool, 0 <= i, true) = auto
+  ) -> Around {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      let here = vec.at(Job, m.board.jobs, i, lo, hi).id;
+      if (if after == 0 { false } else { true }) {
+        break(Around.around(before, after, here))
+      } else {
+        if here == id {
+          continue(i + 1, before, after, true, auto)
+        } else {
+          let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
+          let same_list = if done { is_done } else { if is_done { false } else { true } };
+          let shown = if same_list {
+            filter.shows(m.filter, vec.at(Job, m.board.jobs, i, lo, hi))
+          } else {
+            false
+          };
+          if shown {
+            if seen {
+              continue(i + 1, before, here, seen, auto)
+            } else {
+              continue(i + 1, here, after, seen, auto)
+            }
+          } else {
+            continue(i + 1, before, after, seen, auto)
+          }
+        }
+      }
+    } else {
+      break(Around.around(before, after, 0))
+    }
+  }
+}
+
+proc is_done(ref m: Model, id: i64) -> Bool {
+  let i = board.find(m.board, id);
+  if 0 <= i with lo {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      vec.at(Job, m.board.jobs, i, lo, hi).done
+    } else {
+      false
+    }
+  } else {
+    false
+  }
+}
+
+// `text` with the title of the job `id` behind it.
+proc about(ref m: Model, text: Str, id: i64) -> Str {
+  let i = board.find(m.board, id);
+  if 0 <= i with lo {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      joined(text, vec.at(Job, m.board.jobs, i, lo, hi).title)
+    } else {
+      text
+    }
+  } else {
+    text
+  }
+}
+
+fn say(s: ui.Step(Model, Msg)) -> ui.Step(Model, Msg) {
+  ui.after(Model, Msg, s, "note", 10000, Msg.hush)
+}
+
+// A job left its list: the one that is in its place gets the focus.
+fn focus_near(s: ui.Step(Model, Msg), a: Around, what: Str) -> ui.Step(Model, Msg) {
+  let id = if a.after == 0 { a.before } else { a.after };
+  if id == 0 {
+    Str.drop(what);
+    ui.focus(Model, Msg, s, "new-title")
+  } else {
+    ui.focus(Model, Msg, s, with_id(what, id))
+  }
+}
+
+proc add_job(m: Model) -> ui.Step(Model, Msg) {
+  let id = (m.net.seat * 4096) + m.net.made + 1;
+  match job.check(id, Str.clone(m.entry.title), Str.clone(m.entry.who), false) {
+    failed(why) => {
+      let e = Entry.entry(Str.clone(m.entry.title), Str.clone(m.entry.who), why);
+      ui.focus(Model, Msg, same(set_entry(m, e)), "new-title")
+    },
+    ok(j) => if board.most() <= vec.len(Job, m.board.jobs) {
+      job.free(j);
+      let e = Entry.entry(Str.clone(m.entry.title), Str.clone(m.entry.who), board.no_room());
+      same(set_entry(m, e))
+    } else {
+      let note = joined("Added: ", j.title);
+      let e = Entry.entry("", Str.clone(m.entry.who), "");
+      match set_note(set_entry(m, e), note, "") {
+        model(board, entry, editing, edit, filter, net, note, drag) => match net {
+          net(unsent, sending, failing, seat, made) => {
+            let m = Model.model(
+              board, entry, editing, edit, filter,
+              Net.net(unsent, sending, failing, seat, made + 1), note, drag
+            );
+            ui.focus(Model, Msg, say(change_with(m, Change.add(j, 0))), "new-title")
+          },
+        },
+      }
+    },
+  }
+}
+
+proc start_edit(m: Model, id: i64) -> ui.Step(Model, Msg) {
+  let i = board.find(m.board, id);
+  if 0 <= i with lo {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      let e = Entry.entry(
+        Str.clone(vec.at(Job, m.board.jobs, i, lo, hi).title),
+        Str.clone(vec.at(Job, m.board.jobs, i, lo, hi).who), ""
+      );
+      ui.select(Model, Msg, same(set_edit(m, id, e)), "edit-title")
+    } else {
+      same(m)
+    }
+  } else {
+    same(m)
+  }
+}
+
+fn end_edit(s: ui.Step(Model, Msg), id: i64) -> ui.Step(Model, Msg) {
+  ui.focus(Model, Msg, s, with_id("edit-", id))
+}
+
+proc save_edit(m: Model) -> ui.Step(Model, Msg) {
+  let id = m.editing;
+  match job.check(id, Str.clone(m.edit.title), Str.clone(m.edit.who), false) {
+    failed(why) => {
+      let e = Entry.entry(Str.clone(m.edit.title), Str.clone(m.edit.who), why);
+      ui.focus(Model, Msg, same(set_edit(m, id, e)), "edit-title")
+    },
+    ok(j) => end_edit(change_with(set_edit(m, 0, entry.empty()), Change.edit(j)), id),
+  }
+}
+
+proc mark_job(m: Model, id: i64) -> ui.Step(Model, Msg) {
+  let done = is_done(m, id);
+  let a = around(m, id, done);
+  let note = about(m, if done { "To do again: " } else { "Done: " }, id);
+  focus_near(
+    say(change_with(set_note(m, note, ""), Change.mark(id, if done { false } else { true }))), a,
+    "done-"
+  )
+}
+
+proc move_job(m: Model, id: i64, up: Bool) -> ui.Step(Model, Msg) {
+  let a = around(m, id, false);
+  if (if up { a.before } else { a.after }) == 0 {
+    say(
+      same(
+        set_note(m, about(m, if up { "Already the first: " } else { "Already the last: " }, id), "")
+      ),
+    )
+  } else {
+    let note = about(m, if up { "One place up: " } else { "One place down: " }, id);
+    say(change_with(set_note(m, note, ""), Change.move(id, if up { a.before } else { a.beyond })))
+  }
+}
+
+proc remove_job(m: Model, id: i64) -> ui.Step(Model, Msg) {
+  let i = board.find(m.board, id);
+  if 0 <= i with lo {
+    if i < vec.len(Job, m.board.jobs) with hi {
+      let next = if i + 1 < vec.len(Job, m.board.jobs) with more {
+        vec.at(Job, m.board.jobs, i + 1, auto, more).id
+      } else {
+        0
+      };
+      let back = json.put_int(
+        json.put(change.named("add"), "job", job.write(vec.at(Job, m.board.jobs, i, lo, hi))),
+        "before", next
+      );
+      let a = around(m, id, is_done(m, id));
+      let note = about(m, "Removed: ", id);
+      // This one stays until something else happens: whoever is slow can still take it back.
+      let s = change_with(set_note(m, note, json.to_str(back)), Change.remove(id));
+      focus_near(ui.cancel(Model, Msg, s, "note"), a, "remove-")
+    } else {
+      same(m)
+    }
+  } else {
+    same(m)
+  }
+}
+
+// The dragged job goes to the other side of the one that it is over.
+proc drop_job(m: Model) -> ui.Step(Model, Msg) {
+  let held = m.drag.held;
+  let over = m.drag.over;
+  let from = board.find(m.board, held);
+  let to = board.find(m.board, over);
+  let m = set_drag(m, Drag.drag(0, 0));
+  if (if from < 0 { true } else { if to < 0 { true } else { from == to } }) {
+    same(m)
+  } else {
+    let before = if from < to {
+      if 0 <= to + 1 with lo {
+        if to + 1 < vec.len(Job, m.board.jobs) with hi {
+          vec.at(Job, m.board.jobs, to + 1, lo, hi).id
+        } else {
+          0
+        }
+      } else {
+        0
+      }
+    } else {
+      over
+    };
+    say(change_with(set_note(m, about(m, "Moved: ", held), ""), Change.move(held, before)))
+  }
+}
+
+proc show_only(m: Model, f: Filter) -> ui.Step(Model, Msg) {
+  let url = filter.url(f);
+  ui.replace(Model, Msg, same(set_filter(m, f)), url)
+}
+
+// ----- The three functions of the page -----
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  let s = ui.every(Model, Msg, same(model.of(data, url)), "poll", 3000, Msg.poll);
+  let s = ui.listen(Model, Msg, s, "address", "popstate", Msg.went);
+  ui.stored(Model, Msg, s, stored_name(), Msg.kept, Msg.none)
+}
+
+// Changes from an earlier visit that the server has not confirmed.
+proc take_kept(m: Model, ref text: Str) -> ui.Step(Model, Msg) {
+  match json.parse(text) {
+    error(e) => same(m),
+    ok(v) => {
+      let old = json.as_items(Str, v, fn(ref x: json.Value) => json.as_str(x, ""));
+      json.free(v);
+      let m = loop (i: i64 = 0, m: Model = m, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Model {
+        if i < vec.len(Str, old) with hi {
+          continue(i + 1, make(m, Str.clone(vec.at(Str, old, i, lo, hi))), auto)
+        } else {
+          break(m)
+        }
+      };
+      json.free_names(old);
+      send(keep(same(m)))
+    },
+  }
+}
+
+proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  match msg {
+    none => same(m),
+
+    title => {
+      let e = Entry.entry(Str.clone(input.text), Str.clone(m.entry.who), "");
+      same(set_entry(m, e))
+    },
+    who => {
+      let e = Entry.entry(Str.clone(m.entry.title), Str.clone(input.text), "");
+      same(set_entry(m, e))
+    },
+    add => add_job(m),
+    edit(id) => start_edit(m, id),
+    edit_title => {
+      let e = Entry.entry(Str.clone(input.text), Str.clone(m.edit.who), "");
+      let id = m.editing;
+      same(set_edit(m, id, e))
+    },
+    edit_who => {
+      let e = Entry.entry(Str.clone(m.edit.title), Str.clone(input.text), "");
+      let id = m.editing;
+      same(set_edit(m, id, e))
+    },
+    save => save_edit(m),
+    cancel => {
+      let id = m.editing;
+      end_edit(same(set_edit(m, 0, entry.empty())), id)
+    },
+
+    mark(id) => mark_job(m, id),
+    up(id) => move_job(m, id, true),
+    down(id) => move_job(m, id, false),
+    remove(id) => remove_job(m, id),
+    undo => {
+      let c = Str.clone(m.note.undo);
+      say(change(set_note(m, "It is back.", ""), c))
+    },
+    hush => same(set_note(m, "", "")),
+    hold(id) => same(set_drag(m, Drag.drag(id, 0))),
+    over(id) => {
+      let held = m.drag.held;
+      same(set_drag(m, Drag.drag(held, id)))
+    },
+    drop => drop_job(m),
+    let_go => same(set_drag(m, Drag.drag(0, 0))),
+
+    find => {
+      let f = Filter.filter(Str.clone(input.text), Str.clone(m.filter.who));
+      show_only(m, f)
+    },
+    whose => {
+      let f = Filter.filter(Str.clone(m.filter.find), Str.clone(input.text));
+      show_only(m, f)
+    },
+    everything => ui.focus(Model, Msg, show_only(m, Filter.filter("", "")), "find"),
+    went => same(set_filter(m, filter.of(input.text))),
+
+    sent => received(confirmed(m), input),
+    unsent => not_sent(m, input),
+    retry => {
+      let m = set_link(m, false, true);
+      if 0 < vec.len(Str, m.net.unsent) { send(same(m)) } else { ask(m) }
+    },
+    poll => ask(m),
+    fresh => if Str.len(input.text) == 0 {
+      same(set_link(m, false, false))
+    } else {
+      received(set_link(m, false, false), input)
+    },
+    stale => same(set_link(m, false, true)),
+    kept => take_kept(m, input.text),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) {
+  ui.start(Model, Msg, data, url, init)
+}
+
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  ui.step(Model, Msg, p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(Model, Msg)) -> Unit {
+  ui.stop(Model, Msg, p, fn(m: Model) => model.free(m))
+}
+
+proc main() -> i64 { 0 }

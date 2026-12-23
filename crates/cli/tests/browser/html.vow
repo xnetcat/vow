@@ -104,3 +104,10 @@ export proc forged(body: Str, tag: i64, head: i64, flags: i64) -> Str {
 }
 
 proc main() -> i64 { 0 }
+
+// `html.field`, with a sign for whether there is one.
+export proc field(ref form: Str, name: Str) -> Str {
+  match html.field(form, name) { none => "-", some(v) => { let s = Str.concat("+", v); Str.drop(v); s } }
+}
+
+export proc put_field(form: Str, name: Str, value: Str) -> Str { html.put_field(form, name, value) }

@@ -40,7 +40,7 @@ extern proc ui.host_caught(what: i64) -> Unit = "vow-ui" "caught";
 
 // What came with a message. `text`: for "input" and "change" the text of the field; for keys the name of the key as
 // in `html.on_key`; for "submit" the fields of the form as a browser would send them (`a=1&b=2`, see
-// `ui.field`); for a click in a link its address; else "". For the result of an effect, what it says.
+// `html.field`); for a click in a link its address; else "". For the result of an effect, what it says.
 // `number`: for a checkbox 1 or 0; for the answer of a server its status. `x`, `y`: the place of the pointer in
 // the window.
 type ui.Input : Own { input(text: Str, number: i64, x: i64, y: i64) }

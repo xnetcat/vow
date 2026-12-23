@@ -1,0 +1,49 @@
+// A page for `vow build --target web` with everything that such a page can bring along: an `extern proc` and an effect of its own
+// (`site_own.js`), and the outside world of the loader.
+import "std/ui.vow";
+import "std/time.vow";
+
+extern proc shout(ref s: Str) -> Unit = "own" "shout";
+
+type Msg { press, doubled, failed }
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Str, Msg) {
+  let hello = "hello";
+  shout(hello);
+  Str.drop(hello);
+  ui.done(Str, Msg, if 1700000000000000000 < time.now() { "ready" } else { "no clock" })
+}
+
+proc update(s: Str, m: Msg, ref input: ui.Input) -> ui.Step(Str, Msg) {
+  match m {
+    press => ui.custom(
+      Str, Msg, ui.done(Str, Msg, s), "double", "double", "ab", Msg.doubled, Msg.failed
+    ),
+    doubled => {
+      Str.drop(s);
+      ui.done(Str, Msg, Str.clone(input.text))
+    },
+    failed => {
+      Str.drop(s);
+      ui.done(Str, Msg, html.push_all("failed: ", Str.clone(input.text)))
+    },
+  }
+}
+
+fn view(ref s: Str) -> html.Node(Msg) {
+  html.on(Msg, html.show(Msg, html.el(Msg, "button"), s), "click", Msg.press)
+}
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Str, Msg) {
+  ui.start(Str, Msg, data, url, init)
+}
+
+export proc page.step(p: ui.Page(Str, Msg), event: Str) -> ui.Page(Str, Msg) {
+  ui.step(Str, Msg, p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(Str, Msg)) -> Unit {
+  ui.stop(Str, Msg, p, fn(s: Str) => Str.drop(s))
+}
+
+proc main() -> i64 { 0 }

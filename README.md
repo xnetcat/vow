@@ -42,6 +42,7 @@ vow check examples/rejected/use_after_move.vow --json   # machine-readable diagn
 ```
 vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
 vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
 ```
 

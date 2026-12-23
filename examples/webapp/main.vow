@@ -1,0 +1,435 @@
+// A task list for a crew that gets a boat ready: one program for the server and one for the browser, which share the jobs
+// and their rules (`jobs.vow`) and what the page looks like (`view.vow`). First build the page, then start the server with the
+// directory of the page, a file for the jobs, which it makes when there is none, and a port (without one: any that is free):
+//
+//   vow build examples/webapp/browser.vow --target web -o out/crew --base / --title "Before we launch" --style examples/webapp/style.css
+//   vow run examples/webapp/main.vow -- out/crew out/jobs.json 8080
+//
+// It listens on 127.0.0.1 only, and answers one request after the other. The first page comes as HTML, so that it can be read, searched and
+// added to without scripts; the browser then goes on with the same page.
+//
+//   GET /                    the page; `?find=` and `?who=` choose the jobs
+//   POST /                   the form for a new job, from a browser without scripts
+//   GET /api/jobs            all jobs as JSON; with `?version=` nothing (204) when that is the version it has
+//   POST /api/jobs           a change (`Change` in jobs.vow) as JSON; the answer is all jobs after it
+import "std/site.vow";
+import "std/env.vow";
+import "std/time.vow";
+import "view.vow";
+
+// `seat`: the last one that was given to a page.
+type Server : Own {
+  server(site: site.Site, board: Board, file: Str, port: i64, seat: i64),
+}
+
+fn server.free(s: Server) -> Unit {
+  match s {
+    server(site, board, file, port, seat) => {
+      site.free(site);
+      board.free(board);
+      Str.drop(file)
+    },
+  }
+}
+
+// ----- The file -----
+
+// The jobs in `file`; none when it does not exist.
+proc board.load(ref file: Str) -> board.Read {
+  if fs.exists(file) {
+    match fs.read(file) {
+      error(code) => board.Read.failed(io.message(code)),
+      ok(s) => {
+        let r = board.parse(s);
+        Str.drop(s);
+        r
+      },
+    }
+  } else {
+    board.Read.ok(board.empty())
+  }
+}
+
+// Writes all of the board to a file next to `file` and then puts that in its place: after a power cut there is the old
+// file or the new one, and never a part.
+proc board.save(ref b: Board, ref file: Str) -> io.Done {
+  let new = html.push_all(Str.clone(file), ".new");
+  let s = text.push_byte(json.to_str(board.write(b)), 10);
+  let r = match fs.create(new) {
+    error(code) => io.Done.error(code),
+    ok(h) => {
+      let r = match io.write_all(h, s) {
+        error(code) => io.Done.error(code),
+        ok => fs.sync(h),
+      };
+      io.close(h);
+      r
+    },
+  };
+  Str.drop(s);
+  let r = match r {
+    ok => fs.rename(new, file),
+    error(code) => io.Done.error(code),
+  };
+  Str.drop(new);
+  r
+}
+
+type Changed : Own {
+  ok(s: Server),
+  // The server does not have the change either.
+  failed(s: Server, code: i64),
+  // Neither the new jobs could be written nor the old ones read again.
+  lost(why: Str),
+}
+
+proc server.change(s: Server, c: Change) -> Changed {
+  match s {
+    server(site, board, file, port, seat) => {
+      let board = board.apply(board, c);
+      match board.save(board, file) {
+        ok => Changed.ok(Server.server(site, board, file, port, seat)),
+        error(code) => {
+          board.free(board);
+          match board.load(file) {
+            ok(old) => Changed.failed(Server.server(site, old, file, port, seat), code),
+            failed(why) => {
+              site.free(site);
+              Str.drop(file);
+              Changed.lost(why)
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+// ----- Answers -----
+
+fn plain(status: i64, s: Str) -> http.Response {
+  http.Response.mk(
+    status, http.Headers.cons("content-type", "text/plain; charset=utf-8", http.Headers.nil), s
+  )
+}
+
+proc show_board(ref b: Board) -> http.Response {
+  let hs = http.add(
+    http.add(http.Headers.nil, "content-type", "application/json"), "cache-control", "no-store"
+  );
+  http.Response.mk(200, hs, json.to_str(board.write(b)))
+}
+
+proc with_status(r: http.Response, status: i64) -> http.Response {
+  match r { mk(was, headers, body) => http.Response.mk(status, headers, body) }
+}
+
+type Answer : Own { answer(s: Server, r: http.Response), stop(why: Str) }
+
+// A seat for whoever makes new jobs, from which their numbers follow: about the milliseconds since 1970, or one more than the
+// last seat, so no two are the same, also when the server was started again.
+proc seat_after(last: i64) -> i64 {
+  let now = i64.shr_u(time.now(), 20);
+  if last < now { now } else { last + 1 }
+}
+
+// The page with the jobs as they are now.
+proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer {
+  match s {
+    server(site, board, file, port, seat) => {
+      let seat = seat_after(seat);
+      let m = model.first(board, seat, filter.of(target), entry);
+      let r = with_status(site.page(Msg, site, "", view(m), model.data(m)), status);
+      match m {
+        model(board, entry, editing, edit, filter, net, note, drag) => {
+          entry.free(entry);
+          entry.free(edit);
+          filter.free(filter);
+          net.free(net);
+          note.free(note);
+          Answer.answer(Server.server(site, board, file, port, seat), r)
+        },
+      }
+    },
+  }
+}
+
+proc field_of(ref form: Str, name: Str) -> Str {
+  match html.field(form, name) {
+    none => "",
+    some(s) => s,
+  }
+}
+
+// A job from the form of the page, sent by the browser itself. If it is in order, the answer leads back to the page, so that
+// loading it again does not add the job again.
+proc add_from_form(s: Server, ref form: Str) -> Answer {
+  let title = field_of(form, "title");
+  let who = field_of(form, "who");
+  let seat = seat_after(s.seat);
+  match job.check(seat * 4096, Str.clone(title), Str.clone(who), false) {
+    failed(why) => {
+      let top = "/";
+      let r = show_page(s, top, Entry.entry(title, who, why), 422);
+      Str.drop(top);
+      r
+    },
+    ok(j) => {
+      Str.drop(title);
+      Str.drop(who);
+      match server.change(s, Change.add(j, 0)) {
+        ok(s) => match s {
+          server(site, board, file, port, before) => Answer.answer(
+            Server.server(site, board, file, port, seat),
+            http.Response.mk(303, http.add(http.Headers.nil, "location", "/"), "")
+          ),
+        },
+        failed(s, code) => Answer.answer(
+          s, plain(500, http.put("The job could not be written down: ", io.message(code)))
+        ),
+        lost(why) => Answer.stop(why),
+      }
+    },
+  }
+}
+
+proc take_change(s: Server, ref body: Str) -> Answer {
+  match change.parse(body) {
+    failed(why) => Answer.answer(s, plain(422, why)),
+    ok(c) => {
+      let full = board.is_full(s.board, c);
+      if full {
+        change.free(c);
+        Answer.answer(s, plain(422, board.no_room()))
+      } else {
+        match server.change(s, c) {
+          ok(s) => {
+            let r = show_board(s.board);
+            Answer.answer(s, r)
+          },
+          failed(s, code) => Answer.answer(s, plain(500, io.message(code))),
+          lost(why) => Answer.stop(why),
+        }
+      }
+    },
+  }
+}
+
+proc header_is(ref q: http.Request, name: Str, what: Str) -> Bool {
+  let v = http.get(q.headers, name, "");
+  Str.drop(name);
+  let r = is(v, what);
+  Str.drop(v);
+  r
+}
+
+// Whether the request is for this server by the name that only this machine has for it, and does not come from a page of
+// another site: a page anywhere can make a browser on this machine send requests here.
+proc is_ours(ref q: http.Request, port: i64) -> Bool {
+  let host = std.push_i64("127.0.0.1:", port);
+  let local = std.push_i64("localhost:", port);
+  let name = "host";
+  let to = http.get(q.headers, name, "");
+  Str.drop(name);
+  let name = "origin";
+  let none = "none";
+  let from = http.get(q.headers, name, Str.clone(none));
+  Str.drop(name);
+  let origin = html.push_all("http://", Str.clone(to));
+  let known = if Str.eq(to, host) { true } else { Str.eq(to, local) };
+  let same = if Str.eq(from, none) { true } else { Str.eq(from, origin) };
+  Str.drop(host);
+  Str.drop(local);
+  Str.drop(to);
+  Str.drop(from);
+  Str.drop(origin);
+  Str.drop(none);
+  if known { same } else { false }
+}
+
+proc answer(s: Server, ref q: http.Request) -> Answer {
+  if is_ours(q, s.port) {
+    let path = http.path(q.target);
+    let get = if is(q.method, "GET") { true } else { is(q.method, "HEAD") };
+    let post = is(q.method, "POST");
+    let r = if is(path, "/") {
+      if get {
+        show_page(s, q.target, entry.empty(), 200)
+      } else {
+        if (
+          if post {
+            header_is(q, "content-type", "application/x-www-form-urlencoded")
+          } else {
+            false
+          }
+        ) {
+          add_from_form(s, q.body)
+        } else {
+          Answer.answer(s, plain(405, "The page takes the form for a new job, and nothing else."))
+        }
+      }
+    } else {
+      if is(path, "/api/jobs") {
+        if get {
+          let name = "version";
+          let version = match http.query(q.target, name) {
+            none => 0 - 1,
+            some(v) => {
+              let n = option.or(i64, text.parse_i64(v), 0 - 1);
+              Str.drop(v);
+              n
+            },
+          };
+          Str.drop(name);
+          let r = if version == s.board.version {
+            http.Response.mk(204, http.Headers.nil, "")
+          } else {
+            show_board(s.board)
+          };
+          Answer.answer(s, r)
+        } else {
+          // A form of another site cannot have this type.
+          if (if post { header_is(q, "content-type", "application/json") } else { false }) {
+            take_change(s, q.body)
+          } else {
+            Answer.answer(s, plain(415, "A change is sent with POST, as JSON."))
+          }
+        }
+      } else {
+        let r = match site.file(s.site, path) {
+          some(r) => if get {
+            r
+          } else {
+            http.drop_response(r);
+            plain(405, "This is a file, and can only be read.")
+          },
+          none => plain(404, "There is nothing here."),
+        };
+        Answer.answer(s, r)
+      }
+    };
+    Str.drop(path);
+    r
+  } else {
+    Answer.answer(s, plain(403, "This request does not come from the page of this server."))
+  }
+}
+
+// ----- Connections -----
+
+// One request for each connection, and no long wait for one: a browser opens connections before it needs them, and while
+// this program waits for one it answers no other.
+proc serve(s: Server, h: io.Handle) -> Answer {
+  let c = http.open(h, http.with_times(http.limits(), 300000000, 5000000000));
+  match http.next(c) {
+    closed(why) => Answer.answer(s, plain(400, "")),
+    request(w, q) => {
+      let r = answer(s, q);
+      http.drop_request(q);
+      match r {
+        answer(s, r) => match r {
+          mk(status, headers, body) => {
+            http.close(
+              http.respond(
+                w, http.Response.mk(status, http.add(headers, "connection", "close"), body)
+              ),
+            );
+            Answer.answer(s, plain(200, ""))
+          },
+        },
+        stop(why) => {
+          http.close(http.respond(w, plain(500, "The jobs cannot be read any more.")));
+          Answer.stop(why)
+        },
+      }
+    },
+  }
+}
+
+proc fail(what: Str, why: Str) -> i64 {
+  io.eprint_line(http.put(what, why));
+  1
+}
+
+proc run(s: Server, l: net.Listener) -> i64 {
+  loop (s: Server = s, l: net.Listener = l) -> i64 {
+    match net.accept(l) {
+      error(code) => {
+        server.free(s);
+        net.close_listener(l);
+        break(fail("accepting: ", io.message(code)))
+      },
+      ok(h) => match serve(s, h) {
+        answer(s, r) => {
+          http.drop_response(r);
+          continue(s, l)
+        },
+        stop(why) => {
+          net.close_listener(l);
+          break(fail("the jobs: ", why))
+        },
+      },
+    }
+  }
+}
+
+proc start(site: site.Site, file: Str, port: i64) -> i64 {
+  match board.load(file) {
+    failed(why) => {
+      site.free(site);
+      fail(http.put(file, ": "), why)
+    },
+    ok(board) => match net.listen(net.local(port)) {
+      error(code) => {
+        site.free(site);
+        board.free(board);
+        Str.drop(file);
+        fail("listening: ", io.message(code))
+      },
+      ok(l) => match net.listener_address(l) {
+        error(code) => {
+          site.free(site);
+          board.free(board);
+          Str.drop(file);
+          net.close_listener(l);
+          fail("the address: ", io.message(code))
+        },
+        ok(a) => {
+          std.print_line(http.put(http.put("http://", net.show(a)), "/"));
+          run(Server.server(site, board, file, net.port(a), 0), l)
+        },
+      },
+    },
+  }
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => fail("the arguments: ", io.message(code)),
+    ok(args) => {
+      let dir = text.nth(args, 0, "");
+      let file = text.nth(args, 1, "");
+      let last = text.nth(args, 2, "0");
+      text.drop_list(args);
+      let port = option.or(i64, text.parse_i64(last), 0 - 1);
+      Str.drop(last);
+      let ok = if Str.len(file) == 0 { false } else { if port < 0 { false } else { port < 65536 } };
+      if ok {
+        match site.open(dir) {
+          failed(why) => {
+            Str.drop(file);
+            fail(http.put(dir, ": "), why)
+          },
+          ok(site) => {
+            Str.drop(dir);
+            start(site, file, port)
+          },
+        }
+      } else {
+        Str.drop(dir);
+        Str.drop(file);
+        fail("usage: main.vow -- DIR FILE [PORT]", "")
+      }
+    },
+  }
+}

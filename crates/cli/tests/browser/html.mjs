@@ -250,6 +250,31 @@ for (let i = 0; i < 20000; i++) {
 }
 assert.deepEqual(app.live(), { blocks: 0, bytes: 0 });
 
+// ----- The fields of a form, against Node's reader of them -----
+
+for (let n = 0; n < 5000; n++) {
+  const parts = ["a", "b", "a=", "=", "&", "+", "%", "%4", "%41", "%c3%a9", "%zz", "=1", "&a=2", "a%3D", "%00", "%f0%9f"];
+  let form = "";
+  for (let k = random(9); k > 0; k--) form += pick(parts);
+  for (const name of ["a", "b", "", "ab", " ", "A", "é"]) {
+    const want = new URLSearchParams(`&${form}`).get(name);
+    assert.equal(x.field(form, name), want === null ? "-" : `+${want}`, `${name} in ${form}`);
+  }
+}
+
+assert.equal(x.field("é=%é🙂+", "é"), "+%é🙂 "); // Node reads this one wrongly
+
+for (let n = 0; n < 2000; n++) {
+  const want = new URLSearchParams();
+  let form = "";
+  for (let k = random(4); k >= 0; k--) {
+    const [name, value] = [text(), text()].map((s) => (typeof s === "string" ? s.toWellFormed() : "bytes"));
+    want.append(name, value);
+    form = x.put_field(form, name, value);
+  }
+  assert.equal(form, String(want));
+}
+
 // ----- In a browser -----
 
 if (!findBrowser()) {

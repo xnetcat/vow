@@ -125,6 +125,8 @@ export class Page {
 
   send(method, params = {}) { return this.browser.send(method, params, this.session); }
 
+  close() { return this.browser.send("Target.closeTarget", { targetId: this.target }); }
+
   event(method, params) {
     if (method === "Runtime.exceptionThrown") {
       const d = params.exceptionDetails;
