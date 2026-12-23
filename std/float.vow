@@ -11,6 +11,10 @@
 // Numbers are written like literals of the language, with digits on both sides of the
 // point: `1.0`, `-0.001`, `2.5e-7`. An exponent is used from 1e16 up and below 1e-4.
 // The other values are `inf`, `-inf` and `NaN`.
+//
+// `float.push`, `float.push_fixed` and `float.parse_part` have `decreases 0`, though none
+// calls itself, because the kernel never unfolds such a function: a goal about the length
+// of a text is about the call and not about its long body.
 
 import "std/option.vow";
 
@@ -368,7 +372,7 @@ fn float.push_number(s: Str, d: i64, n: i64, p: i64) -> Str {
 }
 
 // Appends the shortest text that reads back as `x`.
-fn float.push(s: Str, x: f64) -> Str {
+fn float.push(s: Str, x: f64) -> Str decreases 0 {
   let bits = f64.to_bits(x);
   if i64.and(i64.shr_u(bits, 52), 2047) == 2047 {
     float.push_special(s, bits)
@@ -614,7 +618,7 @@ fn float.push_short(s: Str, c: i64, q: i64, n: i64, ghost lo: Eq(Bool, 0 <= n, t
 // Appends `x` with `decimals` digits after the point (none, and no point, when that is 0
 // or less), from its exact value rounded to nearest, ties to even. The sign of a negative
 // value stays when it rounds to zero, and `-0.0` has one.
-fn float.push_fixed(s: Str, x: f64, decimals: i64) -> Str {
+fn float.push_fixed(s: Str, x: f64, decimals: i64) -> Str decreases 0 {
   let bits = f64.to_bits(x);
   if i64.and(i64.shr_u(bits, 52), 2047) == 2047 {
     float.push_special(s, bits)
@@ -924,7 +928,7 @@ fn float.magnitude(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true
 fn float.parse_part(
   ref s: Str, start: i64, end: i64,
   ghost lo: Eq(Bool, 0 <= start, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> option.Option(f64) {
+) -> option.Option(f64) decreases 0 {
   if start < end with some {
     let b = Str.byte(s, start, lo, auto);
     if b == 45 {

@@ -12,6 +12,7 @@ use common::*;
 use std::cmp::Ordering;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 // ----- Fixed point numbers -----
 
@@ -517,7 +518,7 @@ fn arguments(name: &str) -> &'static str {
             "if kind < 2 { any(-1022, 1023, false, r) } else { if kind < 5 { between(0.5, 2.0, r) } else { if kind == 5 { f64.from_bits(i64.shr_u(r, 13)) } else { 1.0 +. any(-52, -2, true, r) } } }"
         }
         "sin" | "cos" | "tan" => {
-            "if kind < 2 { between(-0.8, 0.8, r) } else { if kind < 4 { between(-20.0, 20.0, r) } else { if kind == 4 { between(-1.0e7, 1.0e7, r) } else { if kind == 5 { any(-30, 1023, true, r) } else { if kind == 6 { f64.from_i64(i64.shr_s(r, 40)) *. 1.5707963267948966 } else { f64.from_i64(i64.shr_s(r, 48)) *. 0.7853981633974483 } } } } }"
+            "if kind == 0 { between(-0.8, 0.8, r) } else { if kind == 1 { between(0.6, 0.97, r) } else { if kind < 4 { between(-20.0, 20.0, r) } else { if kind == 4 { between(-1.0e7, 1.0e7, r) } else { if kind == 5 { any(-30, 1023, true, r) } else { if kind == 6 { f64.from_i64(i64.shr_s(r, 40)) *. 1.5707963267948966 } else { f64.from_i64(i64.shr_s(r, 48)) *. 0.7853981633974483 } } } } } }"
         }
         "asin" | "acos" => {
             "if kind < 3 { between(-0.5, 0.5, r) } else { if kind < 6 { between(-1.0, 1.0, r) } else { if kind == 6 { math.with_sign(1.0 -. any(-53, -1, false, r), unit(q) -. 0.5) } else { any(-60, -1, true, r) } } }"
@@ -583,7 +584,7 @@ proc main() -> i64 {{
 /// The largest error of each function that `std/math.vow` states, in units in the last place.
 const BOUNDS: [(&str, f64); 18] = [
     ("exp", 0.63), ("exp2", 0.62), ("log", 0.65), ("log2", 0.51), ("log10", 0.51), ("pow", 0.62),
-    ("sin", 0.63), ("cos", 0.63), ("tan", 0.68), ("asin", 0.65), ("acos", 0.65), ("atan", 0.72), ("atan2", 0.75),
+    ("sin", 0.65), ("cos", 0.65), ("tan", 0.76), ("asin", 0.65), ("acos", 0.65), ("atan", 0.72), ("atan2", 0.75),
     ("sinh", 0.70), ("cosh", 0.61), ("tanh", 0.60), ("hypot", 0.51), ("cbrt", 0.51),
 ];
 
@@ -743,5 +744,65 @@ fn exact_results_are_exact() {
     let calls: Vec<String> = cases.iter().map(|(call, _)| call.clone()).collect();
     for (got, (call, want)) in results(&calls).into_iter().zip(cases) {
         assert_eq!(got.to_bits(), want.to_bits(), "{call} = {got:?}, not {want:?}");
+    }
+}
+
+/// Every function, and text written and read, on the arguments of the measurements: the
+/// same bits from the native code and the Wasm module, both with and without the optimiser.
+#[test]
+fn every_target_gives_the_same_bits() {
+    let mut src = String::from(COMMON);
+    let mut main = String::new();
+    for (name, _) in BOUNDS.iter().chain([&("fmod", 0.0)]) {
+        let two = second(name);
+        let (y, call) = if two.is_empty() { ("0.0", format!("math.{name}(x)")) } else { (two, format!("math.{name}(x, y)")) };
+        src += &format!(
+            r#"
+fn {name}_first(kind: i64, r: i64, q: i64) -> f64 {{ {} }}
+fn {name}_second(kind: i64, x: f64, q: i64) -> f64 {{ {y} }}
+proc {name}_hash() -> i64 {{
+  loop (i: i64 = 0, h: i64 = 7) -> i64 {{
+    if i < 4000 {{
+      let r = mix((i + 1) * -7046029254386353131);
+      let q = mix(r);
+      let x = {name}_first(i64.and(i, 7), r, q);
+      let y = {name}_second(i64.and(i, 7), x, q);
+      let z = {call};
+      let text = float.push(float.push_fixed(float.push("", z), x, i64.and(q, 15)), y);
+      let back = match float.parse_part(text, 0, std.min(Str.len(text), i64.and(r, 31)), refl(Bool, true), std.min_le_left(Str.len(text), i64.and(r, 31))) {{ none => 1.5, some(v) => v }};
+      let n = (Str.len(text) * 1000) + (if 0 < Str.len(text) with some {{ Str.byte(text, Str.len(text) - 1, auto, auto) }} else {{ 0 }});
+      Str.drop(text);
+      continue(i + 1, mix(i64.xor(h, f64.to_bits(z)) + i64.xor(n, f64.to_bits(back))))
+    }} else {{ break(h) }}
+  }}
+}}
+"#,
+            arguments(name)
+        );
+        main += &format!("  io.print_i64({name}_hash());\n");
+    }
+    src += &format!("proc main() -> i64 {{\n{main}  0\n}}\n");
+    let dir = TempDir::new("targets");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    let mut outputs = Vec::new();
+    for opt in [&[][..], &["--no-opt"][..]] {
+        for target in ["linux-x86_64", "wasm"] {
+            let out = dir.path("p.out");
+            let built = vow(&[&["build", s(&file), "--target", target, "-o", s(&out)][..], opt].concat());
+            assert_eq!(built.status, Some(0), "{}{}", built.stdout, built.stderr);
+            let run = if target == "wasm" {
+                run_cmd(Command::new("node").arg(root().join("crates/cli/tests/run_wasm.mjs")).arg(&out), Duration::from_secs(120))
+            } else {
+                run_cmd(&mut Command::new(&out), Duration::from_secs(120))
+            };
+            assert_eq!(run.status, Some(0), "{target} {opt:?}: {}", run.stderr);
+            // The runner of Wasm adds the result of `main`.
+            outputs.push((target, opt, run.stdout.trim_end_matches("main: 0\n").to_string()));
+        }
+    }
+    assert_eq!(outputs[0].2.lines().count(), BOUNDS.len() + 1);
+    for (target, opt, out) in &outputs {
+        assert_eq!(*out, outputs[0].2, "{target} {opt:?} differs");
     }
 }

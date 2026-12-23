@@ -98,22 +98,32 @@ So a comparison says nothing about equality: `x ==. y` is not a proof of `Eq(f64
 must not be, since `0.0 ==. -0.0`. When an index comes from a float, test it as an integer:
 
 ```vow
-import "std/float.vow";
+import "std/math.vow";
 
-// The place of `x` among `n` equal parts of 0..1.
-fn bin(x: f64, n: i64, ghost some: Eq(Bool, 0 < n, true)) -> i64 {
-  let i = f64.to_i64(x *. f64.from_i64(n));
-  std.max(0, std.min(i, n - 1))
+// Counts the point `(x, y)` in one of the eight directions from the origin.
+proc count(t: Array(i64, 8), x: f64, y: f64) -> Array(i64, 8) {
+  let i = f64.to_i64(f64.floor(math.atan2(y, x) *. (4.0 /. math.pi()))) + 4;
+  if 0 <= i with lo {
+    if i < 8 with hi {
+      let n = Array.get(i64, 8, t, i, auto, auto);
+      Array.set(i64, 8, t, i, n + 1, auto, auto)
+    } else { t }
+  } else { t }
 }
 
 proc main() -> i64 {
-  std.print_line(std.push_i64("", bin(0.37, 10, refl(Bool, true))));
-  std.print_line(std.push_i64("", bin(float.inf(), 10, refl(Bool, true))));
+  let t = count(count(Array.new(i64, 8, 0, refl(Bool, true)), 1.0, 0.5), 3.0, 0.1);
+  io.print_i64(Array.get(i64, 8, t, 4, refl(Bool, true), refl(Bool, true)));
+  Array.drop(i64, 8, t);
   0
 }
-// prints: 3
-// prints: 9
+// prints: 2
 ```
+
+The functions of `std/float.vow` and `std/math.vow` do not unfold in proofs, so a goal about
+`math.atan2(y, x)` is about that call and not its body. (They are declared with `decreases 0`; do
+the same for a long `fn` of your own when `auto` says that a normal form is too large,
+`E2025`. The lemma `f.unfold` still gives the body.)
 
 ## `std/float.vow`: text
 
@@ -163,7 +173,7 @@ proc main() -> i64 {
 `math.cbrt` `math.fmod`, and `math.pi()` and `math.e()`. The square root is `f64.sqrt`.
 
 The results are within one unit in the last place of the exact ones. That is measured, not
-proved: the top of the file has the largest error seen of each function, all below 0.75.
+proved: the top of the file has the largest error seen of each function, at most 0.76.
 `math.fmod` and `f64.sqrt` are exact. Angles of any size are reduced exactly. Special arguments give what C99 says. The functions are written in Vow, so the
 results are the same on every target, and may differ in the last bit from those of the C
 library.
