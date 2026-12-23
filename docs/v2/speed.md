@@ -26,10 +26,11 @@ proc main() -> i64 {
   let v = sort.stable(Run, v, more_points);
   io.print_i64(vec.fold(Run, i64, v, 0, fn(n: i64, r: Run) => n * 10 + r.name));
   vec.drop(Run, v);
-  let l = text.sort(text.words("pear apple fig apple"));
-  let s = text.join(l, " ");
-  io.print_str(std.push_newline(s));
-  text.drop_list(l);
+  let words = text.words("pear apple fig apple");
+  let words = text.sort(words);
+  let line = text.join(words, " ");
+  text.drop_list(words);
+  std.print_line(line);
   0
 }
 // prints: 213
