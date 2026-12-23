@@ -580,6 +580,95 @@ fn programs_without_memory_pay_nothing_for_it() {
     });
 }
 
+/// Loads and stores of 16 and 32 bits: which bytes they touch, what they cut off, and the sign.
+#[test]
+fn narrow_numbers_keep_their_low_bits_and_their_sign() {
+    let of = |op, args| prim(op, args);
+    let (load16, store16) = (|a| prim(PrimOp::Load16, vec![a]), |a, v| of(PrimOp::Store16, vec![a, v]));
+    let (load32, store32) = (|a| prim(PrimOp::Load32, vec![a]), |a, v| of(PrimOp::Store32, vec![a, v]));
+    let values = [0, 1, -1, 127, 128, 32767, 32768, -32768, -32769, 65535, 65536, 0x7FFF_FFFF, 0x8000_0000, -0x8000_0001, 0x1_0000_0000, MIN, MAX];
+    let mut want = Vec::new();
+    for v in values {
+        let (low16, low32) = (v & 0xFFFF, v & 0xFFFF_FFFF);
+        want.extend([i64::from(v as i16), low16 << 16 | !(0xFFFF << 16), i64::from(v as i32), low32 << 16 | !(0xFFFF_FFFF << 16)]);
+    }
+    let mut pb = ProgramBuilder::new();
+    // The value as a constant and as one the optimiser does not know, at any address.
+    let round = pb.declare("round", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    pb.define(round, |fb, p| {
+        let (v, at, left) = (p[0].clone(), p[1].clone(), p[2].clone());
+        let stmts = vec![
+            store64(at.clone(), int(-1)),
+            store16(add(at.clone(), int(2)), v.clone()),
+            print(load16(add(at.clone(), int(2)))),
+            print(load64(at.clone())),
+            store64(at.clone(), int(-1)),
+            store32(add(at.clone(), int(2)), v.clone()),
+            print(load32(add(at.clone(), int(2)))),
+            print(load64(at.clone())),
+        ];
+        let body = block(fb, stmts, call(round, vec![v, add(at, int(8)), sub(left.clone(), int(1))]));
+        if_(eq(left, int(0)), int(0), body, Ty::I64)
+    });
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let stmts = values.iter().map(|v| fb_drop(call(round, vec![int(*v), int(4093), int(1)]))).collect();
+        block(fb, stmts, int(0))
+    });
+    expect("narrow numbers", pb.finish(main), &want, 0);
+    let p = main_only(|fb| {
+        let mut stmts = Vec::new();
+        for v in values {
+            stmts.extend([store64(int(800), int(-1)), store16(int(802), int(v)), print(load16(int(802))), print(load64(int(800)))]);
+            stmts.extend([store64(int(800), int(-1)), store32(int(802), int(v)), print(load32(int(802))), print(load64(int(800)))]);
+        }
+        block(fb, stmts, int(0))
+    });
+    expect("narrow constants", p, &want, 0);
+}
+
+/// A call for its effects.
+fn fb_drop(e: Expr) -> Expr {
+    when(eq(e, int(1)), Expr::Unit)
+}
+
+/// The last bytes of the memory, and one more.
+#[test]
+fn narrow_accesses_outside_the_memory_fail() {
+    let ops: [(PrimOp, i64); 3] = [(PrimOp::Load16, 2), (PrimOp::Load32, 4), (PrimOp::FLoad32, 4)];
+    let load = |op, at| {
+        let x = prim(op, vec![at]);
+        if op == PrimOp::FLoad32 { bits(x) } else { x }
+    };
+    let store = |op, at| match op {
+        PrimOp::Load16 => prim(PrimOp::Store16, vec![at, int(-5)]),
+        PrimOp::Load32 => prim(PrimOp::Store32, vec![at, int(-5)]),
+        _ => prim(PrimOp::FStore32, vec![at, float(1.5)]),
+    };
+    for (op, bytes) in ops {
+        let p = main_only(|fb| fb.seq(store(op, sub(mem_size(), int(bytes))), load(op, sub(mem_size(), int(bytes)))));
+        check(&format!("the last {bytes} bytes"), p);
+    }
+    let mut programs = Vec::new();
+    for (op, bytes) in ops {
+        for at in [INITIAL_MEMORY - bytes + 1, INITIAL_MEMORY, -1, -bytes, MIN, MAX, MAX - bytes + 1, (1 << 32) + 8] {
+            for known in [true, false] {
+                let at = if known { int(at) } else { add(mem_size(), int(at.wrapping_sub(INITIAL_MEMORY))) };
+                programs.push((format!("{op:?} at {at:?}"), main_only(|_| load(op, at.clone()))));
+                programs.push((format!("a store like {op:?} at {at:?}"), main_only(|fb| fb.seq(store(op, at.clone()), int(0)))));
+            }
+        }
+    }
+    in_both_modes(|| {
+        let modules: Vec<Vec<u8>> = programs.iter().map(|(_, p)| emit_wasm(p).unwrap()).collect();
+        for ((name, p), wasm) in programs.iter().zip(run_wasm_batch(&modules)) {
+            assert!(vow_backend::interpret(p, FUEL).is_err(), "{name}");
+            assert!(wasm.as_ref().is_err_and(|e| outside_the_memory(e)), "{name}: {wasm:?}");
+            let elf = run_elf(&emit_elf_x86_64(p).unwrap());
+            assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{name}: {elf:?}");
+        }
+    });
+}
+
 /// The values `Fill64` is tested with: equal bytes and different ones.
 const FILLS: [i64; 5] = [0, -1, 0x7F7F_7F7F_7F7F_7F7F, 0x0102_0304_0506_0708, 0x0101_0101_0101_0100];
 
@@ -684,19 +773,25 @@ fn loads_do_not_swap_with_what_writes() {
     type Write = fn(&mut Fb, FuncId) -> Expr;
     type Read = fn() -> Expr;
     const AT: i64 = 4000;
-    let writes: [(&str, Write); 7] = [
+    let writes: [(&str, Write); 10] = [
         ("store64", |fb, _| fb.seq(store64(int(AT), int(-7)), int(1))),
         ("store8", |fb, _| fb.seq(store8(int(AT), int(77)), int(1))),
         ("fstore", |fb, _| fb.seq(prim(PrimOp::FStore, vec![int(AT), float(1.5)]), int(1))),
+        ("store16", |fb, _| fb.seq(prim(PrimOp::Store16, vec![int(AT + 4), int(-77)]), int(1))),
+        ("store32", |fb, _| fb.seq(prim(PrimOp::Store32, vec![int(AT - 1), int(-77)]), int(1))),
+        ("fstore32", |fb, _| fb.seq(prim(PrimOp::FStore32, vec![int(AT), float(1.5)]), int(1))),
         ("fill64", |fb, _| fb.seq(fill64(int(AT - 8), int(3), int(99)), int(1))),
         ("read", |_, _| sys(SysOp::Read, vec![int(0), int(AT), int(5)])),
         ("call", |_, f| call(f, vec![int(3)])),
         ("grow", |_, _| mem_grow(int(1))),
     ];
-    let reads: [(&str, Read); 4] = [
+    let reads: [(&str, Read); 7] = [
         ("load64", || load64(int(AT))),
         ("load8", || load8(int(AT))),
         ("fload", || bits(prim(PrimOp::FLoad, vec![int(AT)]))),
+        ("load16", || prim(PrimOp::Load16, vec![int(AT)])),
+        ("load32", || prim(PrimOp::Load32, vec![int(AT)])),
+        ("fload32", || bits(prim(PrimOp::FLoad32, vec![int(AT)]))),
         ("size", mem_size),
     ];
     for (what, write) in writes {

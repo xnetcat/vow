@@ -16,9 +16,9 @@ use vow_core::Diag;
 const USAGE: &str = "\
 usage:
   vow check FILE [--json] [--no-cache] [--no-recheck]
-  vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
+  vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
-  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
+  vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 {COMMANDS}
 FILE is the root file; the files it imports are loaded with it. Every declaration is
 checked by the kernel and re-checked by an independent second checker; it is accepted
@@ -28,6 +28,7 @@ only).
 --no-cache    check every declaration, reading and writing no proof cache
 --no-recheck  check with the kernel alone, without the second checker
 --no-opt      do not optimise the generated code
+--no-simd     use no vector instructions: for WebAssembly engines without simd128
 --target web  write a directory for a web server: a page written with std/ui.vow as a module, the
               scripts that run it, and index.html, whose title, language (en), style sheet and
               start of all addresses (such as / when it is shown at several) are options;
@@ -59,6 +60,7 @@ struct Args {
     no_cache: bool,
     no_recheck: bool,
     no_opt: bool,
+    no_simd: bool,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -94,8 +96,19 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         Some(other) => return Err(format!("unknown command `{other}`")),
         None => return Err("missing command".into()),
     };
-    let mut args =
-        Args { cmd, file: String::new(), json: false, no_cache: false, no_recheck: false, no_opt: false, target: None, out: None, site: None, program_args };
+    let mut args = Args {
+        cmd,
+        file: String::new(),
+        json: false,
+        no_cache: false,
+        no_recheck: false,
+        no_opt: false,
+        no_simd: false,
+        target: None,
+        out: None,
+        site: None,
+        program_args,
+    };
     let mut file = None;
     let mut site = SiteArgs::default();
     let mut web = false;
@@ -107,6 +120,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-cache" => args.no_cache = true,
             "--no-recheck" => args.no_recheck = true,
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
+            "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -321,11 +335,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn options(args: &Args) -> vow_backend::Options {
+    let vectors = if args.no_simd { vow_backend::Vectors::Off } else { vow_backend::Vectors::Auto };
+    vow_backend::Options { optimize: !args.no_opt, vectors, ..Default::default() }
+}
+
 fn compile(args: &Args, c: &Checked, target: Target) -> Result<Vec<u8>, Vec<Diag>> {
     if !c.ok() {
         return Err(c.diags.clone());
     }
-    build(c, target, &vow_backend::Options { optimize: !args.no_opt, ..Default::default() })
+    build(c, target, &options(args))
 }
 
 fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
@@ -374,7 +393,7 @@ fn cmd_build_site(args: &Args, c: &Checked, site: &SiteArgs, dir: &Path) -> Exit
         style,
         script,
     };
-    let options = vow_backend::Options { optimize: !args.no_opt, ..Default::default() };
+    let options = options(args);
     let files = match web::bundle(c, &options, &site) {
         Ok(f) => f,
         Err(diags) => {

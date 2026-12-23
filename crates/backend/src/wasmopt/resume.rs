@@ -447,7 +447,7 @@ mod tests {
         let to = |to: B, args: &[Op]| crate::mir::Edge { to, args: args.to_vec() };
         let add = |dst: V, a: V, b: Op| Inst::Bin { op: BinOp::Add, dst, a: v(a), b };
         let while_ = |a: Op, b: Op, t: B, f: B| Term::Br { cond: crate::mir::Cond::cmp(Cc::L, a, b), t: to(t, &[]), f: to(f, &[]) };
-        let block = |params: &[V], insts: Vec<Inst>, term: Term| Block { params: params.to_vec(), insts, term };
+        let block = |params: &[V], insts: Vec<Inst>, term: Term| Block { params: params.to_vec(), insts, term, rare: false };
         let mut f = Fun::default();
         f.blocks = vec![
             block(&[], vec![], Term::Jmp(to(1, &[Op::I(0), Op::I(0)]))),
@@ -471,7 +471,7 @@ mod tests {
         let plan = Plan::new(f, &cfg, &ends).expect("it has points");
         let Shape { negate, .. } = shape::shape(&plan.cfg, &plan.ends, |_| false).unwrap();
         let idx = Indices { print_i64: 0, print_bytes: 0, abort: 0, sys: 0, user_imports: 0, funcs: vec![], fill: 0, grow: 0, extra: 0 };
-        let (nodes, mut ty) = select(f, &cfg, &Options::default(), &idx, |b| negate[plan.home(b) as usize]);
+        let (nodes, mut ty) = select(f, &cfg, &Options::default(), &idx, &super::super::Kernels::default(), |b| negate[plan.home(b) as usize]);
         let mut shared = Shared::default();
         let nodes = plan.fill(nodes, &mut ty, &f.params, &[Vt::I64], START, &negate, &mut shared);
         let point = shared.global(Vt::I32 as u8, POINT);

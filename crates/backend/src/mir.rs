@@ -26,6 +26,7 @@ use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
 use std::cell::RefCell;
@@ -137,6 +138,8 @@ pub(crate) enum FUnOp {
     Ceil,
     Trunc,
     Nearest,
+    /// To the nearest binary32 number.
+    Narrow,
 }
 
 impl FUnOp {
@@ -149,6 +152,7 @@ impl FUnOp {
             FUnOp::Ceil => PrimOp::FCeil,
             FUnOp::Trunc => PrimOp::FTrunc,
             FUnOp::Nearest => PrimOp::FNearest,
+            FUnOp::Narrow => PrimOp::FRound32,
         };
         float::unary(op, x).expect("a unary operation on floats")
     }
@@ -403,6 +407,52 @@ pub(crate) enum Inst {
     FBinMem { op: FBinOp, dst: V, a: Op, addr: Addr },
     /// The word of the thread. Not pure: `Routine::SetOwn` changes it.
     Own { dst: V },
+    /// Reads or writes a number with fewer than 64 bits.
+    LoadAs { elem: Elem, dst: V, addr: Addr },
+    StoreAs { elem: Elem, addr: Addr, val: Op },
+    /// A loop in vector instructions (`vector.rs`). The operands and results are those that
+    /// [`Kernel`] describes, all of them integers.
+    Vector { kernel: Rc<Kernel>, args: Vec<Op>, rets: Vec<V> },
+}
+
+/// What a load or store moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Elem {
+    /// A byte, zero-extended.
+    U8,
+    /// Sign-extended.
+    I16,
+    I32,
+    /// A binary32 number, which is a float (of 64 bits) here.
+    F32,
+    /// The 64 bits of a value of either class.
+    Word,
+}
+
+impl Elem {
+    pub(crate) fn bytes(self) -> i64 {
+        match self {
+            Elem::U8 => 1,
+            Elem::I16 => 2,
+            Elem::I32 | Elem::F32 => 4,
+            Elem::Word => 8,
+        }
+    }
+
+    /// What a [`Inst::Load`] or [`Inst::Store`] moves.
+    pub(crate) fn of(wide: bool) -> Elem {
+        if wide { Elem::Word } else { Elem::U8 }
+    }
+
+    /// The intervals of the integers it can hold: what is read lies in it.
+    pub(crate) fn range(self) -> (i64, i64) {
+        match self {
+            Elem::U8 => (0, 255),
+            Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
+            Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
+            Elem::F32 | Elem::Word => (i64::MIN, i64::MAX),
+        }
+    }
 }
 
 /// How long an operand must keep its register within its instruction.
@@ -439,7 +489,7 @@ impl Inst {
                 f(*b, Until::Clobber, true);
             }
             Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
-            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } => addr(a, Until::Start, &mut f),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, Until::Start, &mut f),
             Inst::Set { cond, .. } => {
                 f(cond.a, Until::Start, true);
                 f(cond.b, Until::Start, false);
@@ -474,7 +524,7 @@ impl Inst {
             }
             Inst::FUn { op, a, .. } => {
                 // The rounding sequences read their operand again after they wrote the result.
-                let once = matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg);
+                let once = matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow);
                 f(*a, if once { Until::Start } else { Until::End }, once);
             }
             Inst::Conv { op: ConvOp::ToInt, a, .. } => f(*a, Until::End, false),
@@ -483,7 +533,7 @@ impl Inst {
                 f(*a, Until::Start, true);
                 addr(m, Until::Start, &mut f);
             }
-            Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+            Inst::Store { addr: a, val, .. } | Inst::StoreAs { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
                 addr(a, Until::Start, &mut f);
                 f(*val, Until::Start, false);
             }
@@ -492,7 +542,9 @@ impl Inst {
                 addr(m, Until::End, &mut f);
             }
             Inst::Check { addr: a, .. } => f(*a, Until::Start, false),
-            Inst::Call { args, .. } | Inst::Rt { args, .. } => args.iter().for_each(|a| f(*a, Until::Start, true)),
+            Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => {
+                args.iter().for_each(|a| f(*a, Until::Start, true))
+            }
         }
     }
 
@@ -516,7 +568,7 @@ impl Inst {
                 f(b);
             }
             Inst::MulHi { a, .. } => f(a),
-            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } => addr(a, &mut f),
+            Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, &mut f),
             Inst::Set { cond, .. } => {
                 f(&mut cond.a);
                 f(&mut cond.b);
@@ -538,7 +590,7 @@ impl Inst {
                 f(a);
                 addr(m, &mut f);
             }
-            Inst::Store { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
+            Inst::Store { addr: a, val, .. } | Inst::StoreAs { addr: a, val, .. } | Inst::Update { addr: a, val, .. } => {
                 addr(a, &mut f);
                 f(val);
             }
@@ -547,15 +599,15 @@ impl Inst {
                 addr(m, &mut f);
             }
             Inst::Check { addr: a, .. } => f(a),
-            Inst::Call { args, .. } | Inst::Rt { args, .. } => args.iter_mut().for_each(f),
+            Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => args.iter_mut().for_each(f),
         }
     }
 
     pub(crate) fn defs(&self, mut f: impl FnMut(V)) {
         match self {
-            Inst::Call { rets, .. } => rets.iter().for_each(|r| f(*r)),
+            Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter().for_each(|r| f(*r)),
             Inst::Rt { ret, .. } => ret.iter().for_each(|r| f(*r)),
-            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             _ => f(self.dst().expect("the others have one result")),
         }
     }
@@ -579,8 +631,15 @@ impl Inst {
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
             | Inst::Own { dst }
+            | Inst::LoadAs { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
-            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. } => None,
+            Inst::Store { .. }
+            | Inst::StoreAs { .. }
+            | Inst::Update { .. }
+            | Inst::Check { .. }
+            | Inst::Call { .. }
+            | Inst::Rt { .. }
+            | Inst::Vector { .. } => None,
         }
     }
 
@@ -602,9 +661,10 @@ impl Inst {
             | Inst::FConst { dst, .. }
             | Inst::FBinMem { dst, .. }
             | Inst::Own { dst }
+            | Inst::LoadAs { dst, .. }
             | Inst::MemSize { dst } => f(dst),
-            Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
-            Inst::Call { rets, .. } => rets.iter_mut().for_each(f),
+            Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
+            Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
             Inst::Rt { ret, .. } => ret.iter_mut().for_each(f),
         }
     }
@@ -629,9 +689,27 @@ impl Inst {
         }
     }
 
+    /// Where a load or store of one value is, and what it moves.
+    pub(crate) fn access(&self) -> Option<(&Addr, Elem)> {
+        match self {
+            Inst::Load { wide, addr, .. } | Inst::Store { wide, addr, .. } => Some((addr, Elem::of(*wide))),
+            Inst::LoadAs { elem, addr, .. } | Inst::StoreAs { elem, addr, .. } => Some((addr, *elem)),
+            _ => None,
+        }
+    }
+
     /// Whether the instruction must stay even if nothing uses its result.
     pub(crate) fn effect(&self) -> bool {
-        matches!(self, Inst::Store { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::Call { .. } | Inst::Rt { .. })
+        matches!(
+            self,
+            Inst::Store { .. }
+                | Inst::StoreAs { .. }
+                | Inst::Update { .. }
+                | Inst::Check { .. }
+                | Inst::Call { .. }
+                | Inst::Rt { .. }
+                | Inst::Vector { .. }
+        )
     }
 }
 
@@ -725,6 +803,9 @@ pub(crate) struct Block {
     pub(crate) params: Vec<V>,
     pub(crate) insts: Vec<Inst>,
     pub(crate) term: Term,
+    /// It runs seldom, next to what is around it (`vector.rs`): nothing moves from here into
+    /// what runs more often, and registers go to the others first.
+    pub(crate) rare: bool,
 }
 
 /// What each vreg holds. Those not mentioned are integers.
@@ -799,7 +880,7 @@ impl Fun {
     }
 
     pub(crate) fn add_block(&mut self, params: Vec<V>, insts: Vec<Inst>, term: Term) -> B {
-        self.blocks.push(Block { params, insts, term });
+        self.blocks.push(Block { params, insts, term, rare: false });
         self.blocks.len() as B - 1
     }
 
@@ -857,6 +938,7 @@ fn fun_of(op: PrimOp) -> Option<FUnOp> {
         PrimOp::FCeil => FUnOp::Ceil,
         PrimOp::FTrunc => FUnOp::Trunc,
         PrimOp::FNearest => FUnOp::Nearest,
+        PrimOp::FRound32 => FUnOp::Narrow,
         _ => return None,
     })
 }
@@ -1429,6 +1511,31 @@ impl Builder<'_> {
                 self.push(Inst::Store { wide, addr: Addr::of(a[0]), val: a[1] })?;
                 return Ok(vec![]);
             }
+            PrimOp::Load16 | PrimOp::Load32 | PrimOp::FLoad32 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::FStore32 => {
+                let elem = match op {
+                    PrimOp::Load16 | PrimOp::Store16 => Elem::I16,
+                    PrimOp::Load32 | PrimOp::Store32 => Elem::I32,
+                    _ => Elem::F32,
+                };
+                self.check(a[0], false)?;
+                // The last byte. If the first lies in the memory, the sum does not wrap.
+                let last = match a[0] {
+                    Op::I(k) => Op::I(k.wrapping_add(elem.bytes() - 1)),
+                    first if self.bounds_checks => {
+                        let last = self.f.fresh();
+                        self.push(Inst::Bin { op: BinOp::Add, dst: last, a: first, b: Op::I(elem.bytes() - 1) })?;
+                        Op::V(last)
+                    }
+                    first => first,
+                };
+                self.check(last, false)?;
+                let addr = Addr::of(a[0]);
+                if let Some(val) = a.get(1) {
+                    self.push(Inst::StoreAs { elem, addr, val: *val })?;
+                    return Ok(vec![]);
+                }
+                Inst::LoadAs { elem, dst, addr }
+            }
             PrimOp::MemSize => Inst::MemSize { dst },
             PrimOp::PrintI64 | PrimOp::PrintBytes | PrimOp::Fill64 => {
                 let f = match op {
@@ -1853,6 +1960,11 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Conv { op, a, .. } => is(a, op.classes().0) && dst(op.classes().1),
         Inst::FConst { .. } => dst(Float),
         Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),
+        Inst::LoadAs { elem, addr: a, .. } => addr(a) && dst(if *elem == Elem::F32 { Float } else { Int }),
+        Inst::StoreAs { elem, addr: a, val } => addr(a) && is(val, if *elem == Elem::F32 { Float } else { Int }),
+        Inst::Vector { kernel, args, rets } => {
+            args.len() == kernel.args() && rets.len() == kernel.rets() && args.iter().all(|a| is(a, Int)) && rets.iter().all(|r| f.class(*r) == Int)
+        }
     }
 }
 

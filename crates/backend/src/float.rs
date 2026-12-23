@@ -20,6 +20,21 @@ pub(crate) fn bits(x: f64) -> u64 {
     }
 }
 
+/// `FLoad32`: the number with these binary32 bits, which binary64 has, too.
+pub(crate) fn from_f32(x: u32) -> u64 {
+    bits(f64::from(f32::from_bits(x)))
+}
+
+/// `FStore32`: the bits of the nearest binary32 number, ties to even.
+pub(crate) fn to_f32(x: u64) -> u32 {
+    let y = f64::from_bits(x) as f32;
+    if y.is_nan() {
+        0x7fc0_0000
+    } else {
+        y.to_bits()
+    }
+}
+
 /// `FMin`: NaN if either operand is, and `-0.0` below `0.0`.
 pub(crate) fn min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
@@ -72,6 +87,7 @@ pub(crate) fn unary(op: PrimOp, a: u64) -> Option<u64> {
         PrimOp::FCeil => x.ceil(),
         PrimOp::FTrunc => x.trunc(),
         PrimOp::FNearest => x.round_ties_even(),
+        PrimOp::FRound32 => f64::from(x as f32),
         _ => return None,
     }))
 }

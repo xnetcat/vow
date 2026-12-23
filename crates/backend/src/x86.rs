@@ -1059,6 +1059,20 @@ impl<'a> FuncGen<'a> {
                 self.asm.store(a, RAX);
                 return Ok(());
             }
+            PrimOp::Load16 | PrimOp::Load32 | PrimOp::FLoad32 => {
+                self.asm.load(RAX, a);
+                self.check_narrow(if op == PrimOp::Load16 { 2 } else { 4 });
+                match op {
+                    PrimOp::Load16 => self.asm.bytes(&[0x49, 0x0F, 0xBF, 0x04, 0x07]), // movsx rax, word [r15 + rax]
+                    PrimOp::Load32 => self.asm.bytes(&[0x49, 0x63, 0x04, 0x07]), // movsxd rax, dword [r15 + rax]
+                    _ => {
+                        self.asm.bytes(&[0xF3, 0x41, 0x0F, 0x5A, 0x04, 0x07]); // cvtss2sd xmm0, [r15 + rax]
+                        self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    }
+                }
+                self.asm.store(a, RAX);
+                return Ok(());
+            }
             PrimOp::FSqrt
             | PrimOp::FAbs
             | PrimOp::FNeg
@@ -1066,6 +1080,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::FCeil
             | PrimOp::FTrunc
             | PrimOp::FNearest
+            | PrimOp::FRound32
             | PrimOp::FFromI64
             | PrimOp::FToI64
             | PrimOp::FFromBits
@@ -1116,6 +1131,19 @@ impl<'a> FuncGen<'a> {
                 self.asm.bytes(&[0x4C, 0x39, 0xF0]); // cmp rax, r14
                 self.asm.jcc(CC_AE, self.rt.fault);
                 self.asm.bytes(&[0x41, 0x88, 0x0C, 0x07]); // mov [r15 + rax], cl
+                return Ok(());
+            }
+            PrimOp::Store16 | PrimOp::Store32 | PrimOp::FStore32 => {
+                self.check_narrow(if op == PrimOp::Store16 { 2 } else { 4 });
+                match op {
+                    PrimOp::Store16 => self.asm.bytes(&[0x66, 0x41, 0x89, 0x0C, 0x07]), // mov [r15 + rax], cx
+                    PrimOp::Store32 => self.asm.bytes(&[0x41, 0x89, 0x0C, 0x07]), // mov [r15 + rax], ecx
+                    _ => {
+                        self.asm.bytes(&[0x66, 0x48, 0x0F, 0x6E, 0xC1]); // movq xmm0, rcx
+                        self.asm.bytes(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
+                        self.asm.bytes(&[0xF3, 0x41, 0x0F, 0x11, 0x04, 0x07]); // movss [r15 + rax], xmm0
+                    }
+                }
                 return Ok(());
             }
             PrimOp::Add => self.asm.bytes(&[0x48, 0x01, 0xC8]), // add rax, rcx
@@ -1180,6 +1208,7 @@ impl<'a> FuncGen<'a> {
             | PrimOp::FCeil
             | PrimOp::FTrunc
             | PrimOp::FNearest
+            | PrimOp::FRound32
             | PrimOp::FEq
             | PrimOp::FLt
             | PrimOp::FLe
@@ -1193,10 +1222,22 @@ impl<'a> FuncGen<'a> {
             | PrimOp::Wait
             | PrimOp::Wake
             | PrimOp::Own
-            | PrimOp::SetOwn => unreachable!("handled above"),
+            | PrimOp::SetOwn
+            | PrimOp::Load16
+            | PrimOp::Load32
+            | PrimOp::FLoad32 => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
         Ok(())
+    }
+
+    /// Stops the program unless the `width` bytes at the address in `rax` lie in the memory.
+    fn check_narrow(&mut self, width: u8) {
+        self.asm.bytes(&[0x4C, 0x39, 0xF0]); // cmp rax, r14
+        self.asm.jcc(CC_AE, self.rt.fault);
+        self.asm.bytes(&[0x48, 0x8D, 0x50, width - 1]); // lea rdx, [rax + width - 1]
+        self.asm.bytes(&[0x4C, 0x39, 0xF2]); // cmp rdx, r14
+        self.asm.jcc(CC_AE, self.rt.fault);
     }
 
     /// `op xmm<reg>, qword [m]` for the scalar double instruction `F2 0F op`.
@@ -1314,6 +1355,13 @@ impl<'a> FuncGen<'a> {
                 self.asm.bind(done);
                 self.asm.store(a, RAX);
                 return;
+            }
+            PrimOp::FRound32 => {
+                self.sd_mem(0x10, 0, a);
+                self.asm.bytes(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
+                self.asm.bytes(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
+                self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                self.asm.store(a, RAX);
             }
             PrimOp::FNearest => {
                 // For |x| < 2^52, adding and subtracting 2^52 rounds |x| to an integer, ties

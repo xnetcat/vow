@@ -27,7 +27,7 @@
 //! numbers from [`XMM0`] on are those of floats. Everything above holds for both, and spill
 //! slots are shared.
 
-use crate::mir::{Cfg, Class as Kind, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -64,6 +64,15 @@ pub(crate) const CALLEE_SAVED: [u8; 6] = [RBX, RBP, R12, R13, R14, R15];
 pub(crate) const CALLER_SAVED_INT: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10 | 1 << R11;
 /// Every register a call may destroy, as a bit set: all for floats are among them.
 pub(crate) const CALLER_SAVED: u32 = CALLER_SAVED_INT | 0xFFFF << XMM0;
+
+/// Where the operands of an `Inst::Vector` are: first those a call may destroy.
+pub(crate) const VECTOR_ARGS: [u8; 13] = [RDI, RSI, RCX, R8, R9, R10, R11, RBX, RBP, R12, R13, R14, R15];
+
+/// Where its results are: the number of turns done in `rax`, and each reduction where the
+/// operand with its first value was, which are the last ones.
+pub(crate) fn vector_results(args: usize, rets: usize) -> impl Iterator<Item = u8> {
+    std::iter::once(RAX).chain((args + 1 - rets..args).map(|k| VECTOR_ARGS[k]))
+}
 
 /// Where a value passed to a call, or returned by it, travels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,7 +262,8 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
         Inst::Div { .. } | Inst::MulHi { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
-        Inst::Call { .. } | Inst::Rt { .. } => (calls(i), Until::Clobber),
+        Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
+        Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         _ => (0, Until::Start),
     }
 }
@@ -299,7 +309,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
         for (k, i) in block.insts.iter().enumerate() {
             let number = s + 1 + k as u32;
-            let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. });
+            let moved = matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
             i.operands(|o, until, memory| {
                 if let Op::V(v) = o {
                     uses.push((v, (Use { number, until, memory, moved }, b)));
@@ -377,6 +387,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 Inst::Call { args, rets, .. } => {
                     args.iter().zip(op_places(f, args)).for_each(|(a, p)| args_at(p).into_iter().for_each(|h| hint(*a, h)));
                     rets.iter().zip(v_places(f, rets)).for_each(|(v, p)| args_at(p).into_iter().for_each(|h| hint(Op::V(*v), h)));
+                }
+                Inst::Vector { args, rets, .. } => {
+                    args.iter().zip(VECTOR_ARGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));
+                    rets.iter().zip(vector_results(args.len(), rets.len())).for_each(|(v, r)| hint(Op::V(*v), Hint::Reg(r)));
                 }
                 Inst::Rt { args, ret, .. } => {
                     args.iter().zip(crate::x86rt::SYS_REGS).for_each(|(a, r)| hint(*a, Hint::Reg(r)));

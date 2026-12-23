@@ -41,9 +41,9 @@ vow check examples/rejected/use_after_move.vow --json   # machine-readable diagn
 
 ```
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt]
+vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
-vow run FILE [--no-cache] [--no-recheck] [--no-opt] [-- ARG...]
+vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 ```
 
 `FILE` is the root file of the program; the files it imports (`import "lib.vow";`,
@@ -52,7 +52,8 @@ relative to the importing file) are loaded with it, and the standard library
 into the binary. `--json` prints one JSON
 document instead of text, `--no-cache` checks every declaration without reading or
 writing the proof cache (`$VOW_CACHE_DIR`, default `.vow-cache`), `--no-recheck` checks
-with the kernel alone (see below), and `--no-opt` turns code optimisation off. Every
+with the kernel alone (see below), `--no-opt` turns code optimisation off, and `--no-simd`
+compiles for WebAssembly engines without vector instructions (`docs/v2/vectors.md`). Every
 declaration the kernel accepts is re-checked, in its elaborated form, by the independent
 second checker before it counts as verified; the summary line (and `rechecked` in the
 JSON) says how many were, and a disagreement is an error. Exit status: 0 success, 1 diagnostics, 2 usage or IO error.

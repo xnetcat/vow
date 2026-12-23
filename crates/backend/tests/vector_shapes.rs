@@ -1,0 +1,531 @@
+//! The loops that `docs/v2/vectors.md` promises vector instructions for, each on its own: that
+//! there are any, and that every number of turns from 0 to 70 gives what the interpreter does,
+//! wherever the arrays start. And the loops that must stay as they are, and the places where a
+//! vector loop could go wrong: arrays that overlap by any number of bytes, elements that end
+//! with the memory, searches whose limit lies far behind it.
+
+mod common;
+use common::vectors::*;
+use common::*;
+use vow_backend::Vectors;
+
+/// Where the arrays of a test are; each has room for 4 kB.
+const A: i64 = 0x1000;
+const B: i64 = 0x2000;
+const C: i64 = 0x3000;
+/// binary64 and binary32 numbers.
+const D: i64 = 0x4000;
+const F: i64 = 0x5000;
+
+/// What a loop does in a turn: the writes, and the next values of the reductions.
+struct Turn {
+    writes: Vec<Expr>,
+    next: Vec<Expr>,
+    /// Leaves the loop, before the writes.
+    leave: Option<Expr>,
+}
+
+fn turn(writes: Vec<Expr>, next: Vec<Expr>) -> Turn {
+    Turn { writes, next, leave: None }
+}
+
+/// `fn name(i, n, a, b, reductions..)`: a loop with `i` from its first value while `i < n` (or,
+/// for a negative step, while `n < i`), which returns the counter and prints the reductions.
+fn counted(pb: &mut ProgramBuilder, step: i64, accs: &[Ty], body: impl FnOnce(&mut Fb, &[Expr]) -> Turn) -> FuncId {
+    let mut params = vec![Ty::I64; 4];
+    params.extend(accs);
+    let f = pb.declare("run", &params, Ty::I64);
+    pb.define(f, |fb, p| {
+        let t = body(fb, p);
+        let finish = |fb: &mut Fb| {
+            let mut e = p[0].clone();
+            for (a, ty) in p[4..].iter().zip(accs).rev() {
+                e = fb.seq(print(if *ty == Ty::F64 { bits(a.clone()) } else { a.clone() }), e);
+            }
+            e
+        };
+        let mut args = vec![add(p[0].clone(), int(step)), p[1].clone(), p[2].clone(), p[3].clone()];
+        args.extend(t.next);
+        let mut e = call(f, args);
+        for w in t.writes.into_iter().rev() {
+            e = fb.seq(w, e);
+        }
+        if let Some(c) = t.leave {
+            let out = finish(fb);
+            e = if_(c, out, e, Ty::I64);
+        }
+        let more = if step > 0 { lt(p[0].clone(), p[1].clone()) } else { lt(p[1].clone(), p[0].clone()) };
+        let out = finish(fb);
+        if_(more, e, out, Ty::I64)
+    });
+    f
+}
+
+fn load(e: Elem, base: &Expr, i: Expr) -> Expr {
+    prim(e.load(), vec![at(e, base, i)])
+}
+
+fn store(e: Elem, base: &Expr, i: Expr, v: Expr) -> Expr {
+    prim(e.store(), vec![at(e, base, i), v])
+}
+
+fn at(e: Elem, base: &Expr, i: Expr) -> Expr {
+    add(base.clone(), if e.bytes() == 1 { i } else { mul(i, int(e.bytes())) })
+}
+
+/// Integers of all sizes at `A`, `B` and `C`, and floats at `D` and `F`.
+fn contents() -> Vec<(i64, Vec<u8>)> {
+    let mut rng = Rng(99);
+    let mut bytes = |from: i64, small: bool| {
+        (from, (0..4096).map(|k| if small && k % 8 > 1 { 0 } else { rng.next() as u8 }).collect::<Vec<u8>>())
+    };
+    let mut data = vec![bytes(A, false), bytes(B, false), bytes(C, true)];
+    let special = [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e-40, f64::MAX];
+    let x = |k: usize| if k % 11 == 7 { special[k / 11 % 7] } else { (k * k % 1013) as f64 / 8.0 - 60.0 };
+    data.push((D, (0..512).flat_map(|k| x(k).to_le_bytes()).collect()));
+    data.push((F, (0..1024).flat_map(|k| (x(k) as f32).to_le_bytes()).collect()));
+    data
+}
+
+/// `main` calls `f` once for each list of arguments, and prints what it returns and the memory
+/// that holds integers; floats are printed by the loops that made them.
+fn runs(mut pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>]) -> Program {
+    let show = pb.declare("show", &[Ty::I64, Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    pb.define(show, |_, p| {
+        // Not a loop of vectors: every sum needs the one before.
+        let x = if_(
+            lt(p[0].clone(), int(F)),
+            bits(prim(PrimOp::FLoad, vec![p[0].clone()])),
+            bits(prim(PrimOp::FLoad32, vec![p[0].clone()])),
+            Ty::I64,
+        );
+        let sum = prim(PrimOp::Xor, vec![mul(p[2].clone(), int(0x0100_0000_01B3)), x]);
+        let go = call(show, vec![add(p[0].clone(), p[3].clone()), p[1].clone(), sum, p[3].clone()]);
+        if_(lt(p[0].clone(), p[1].clone()), go, p[2].clone(), Ty::I64)
+    });
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let mut e = print(call(show, vec![int(D), int(D + 4096), int(0), int(8)]));
+        e = fb.seq(e, print(call(show, vec![int(F), int(F + 4096), int(0), int(4)])));
+        e = fb.seq(e, print_bytes(int(A), int(3 * 4096)));
+        for args in calls.iter().rev() {
+            let r = print(call(f, args.clone()));
+            e = fb.seq(r, e);
+        }
+        fb.seq(e, int(0))
+    });
+    let mut p = pb.finish(main);
+    p.data = contents();
+    p
+}
+
+/// Whether there are vector loops: in the native program, in one for SSE2 only, and in Wasm.
+fn vectors(p: &Program) -> [bool; 3] {
+    let wasm = |v| vow_backend::emit_wasm(p, &Options { vectors: v, ..Options::default() }).expect("emit Wasm");
+    let off = native(p, Vectors::Off);
+    [native(p, Vectors::Auto) != off, native(p, Vectors::Base) != off, wasm(Vectors::Auto) != wasm(Vectors::Off)]
+}
+
+/// The arguments for every count from 0 to 70, each with arrays that start somewhere else.
+fn all_counts(a: i64, b: i64, unit: i64, accs: &[Expr]) -> Vec<Vec<Expr>> {
+    (0..=70)
+        .map(|n| {
+            let mut args = vec![int(0), int(n), int(a + unit * (n % 13)), int(b + unit * (n * 7 % 19))];
+            args.extend(accs.iter().cloned());
+            args
+        })
+        .collect()
+}
+
+/// A loop of the given body, for every count.
+fn shape(name: &str, unit: i64, from: (i64, i64), accs: &[(Ty, Expr)], body: impl FnOnce(&mut Fb, &[Expr]) -> Turn) -> (String, Program) {
+    let mut pb = ProgramBuilder::new();
+    let types: Vec<Ty> = accs.iter().map(|a| a.0).collect();
+    let first: Vec<Expr> = accs.iter().map(|a| a.1.clone()).collect();
+    let f = counted(&mut pb, 1, &types, body);
+    (name.into(), runs(pb, f, &all_counts(from.0, from.1, unit, &first)))
+}
+
+const INTS: [Elem; 4] = [Elem::U8, Elem::I16, Elem::I32, Elem::I64];
+
+/// `x` as the number that its low bits are in an element of `e`.
+fn wrapped(e: Elem, x: Expr) -> Expr {
+    match e {
+        Elem::U8 => prim(PrimOp::And, vec![x, int(255)]),
+        Elem::I64 => x,
+        _ => {
+            let up = int(64 - 8 * e.bytes());
+            prim(PrimOp::ShrS, vec![prim(PrimOp::Shl, vec![x, up.clone()]), up])
+        }
+    }
+}
+
+fn shapes() -> Vec<(String, Program)> {
+    let mut all = Vec::new();
+    let i64s = |k: i64| (Ty::I64, int(k));
+    for e in INTS {
+        let z = e.bytes();
+        all.push(shape(&format!("fill {e:?}"), z, (A, B), &[], |_, p| turn(vec![store(e, &p[2], p[0].clone(), int(77))], vec![])));
+        all.push(shape(&format!("copy {e:?}"), z, (A, B), &[], |_, p| {
+            turn(vec![store(e, &p[2], p[0].clone(), load(e, &p[3], p[0].clone()))], vec![])
+        }));
+        all.push(shape(&format!("a + 3 b {e:?}"), z, (A, B), &[], |_, p| {
+            let x = add(load(e, &p[2], p[0].clone()), mul(load(e, &p[3], p[0].clone()), int(3)));
+            turn(vec![store(e, &p[2], p[0].clone(), x)], vec![])
+        }));
+        all.push(shape(&format!("sum {e:?}"), z, (A, B), &[i64s(5)], |_, p| {
+            turn(vec![], vec![add(p[4].clone(), load(e, &p[2], p[0].clone()))])
+        }));
+        all.push(shape(&format!("least and greatest {e:?}"), z, (A, B), &[i64s(i64::MAX), i64s(i64::MIN)], |_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            let least = if_(lt(x.clone(), p[4].clone()), x.clone(), p[4].clone(), Ty::I64);
+            turn(vec![], vec![least, if_(lt(p[5].clone(), x.clone()), x, p[5].clone(), Ty::I64)])
+        }));
+        all.push(shape(&format!("and, or, xor {e:?}"), z, (A, B), &[i64s(-1), i64s(0), i64s(9)], |_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            turn(vec![], [PrimOp::And, PrimOp::Or, PrimOp::Xor].iter().zip(&p[4..]).map(|(op, a)| prim(*op, vec![a.clone(), x.clone()])).collect())
+        }));
+        all.push(shape(&format!("how many are below {e:?}"), z, (A, B), &[i64s(0)], |_, p| {
+            let c = lt(load(e, &p[2], p[0].clone()), int(100));
+            turn(vec![], vec![if_(c, add(p[4].clone(), int(1)), p[4].clone(), Ty::I64)])
+        }));
+        all.push(shape(&format!("sum of some {e:?}"), z, (A, B), &[i64s(0)], |_, p| {
+            let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+            turn(vec![], vec![if_(lt(x, y.clone()), add(p[4].clone(), y), p[4].clone(), Ty::I64)])
+        }));
+        all.push(shape(&format!("update of some {e:?}"), z, (A, B), &[], |_, p| {
+            let (x, i) = (load(e, &p[2], p[0].clone()), p[0].clone());
+            turn(vec![if_(lt(x.clone(), load(e, &p[3], i.clone())), store(e, &p[2], i, sub(x, int(1))), Expr::Unit, Ty::Unit)], vec![])
+        }));
+        all.push(shape(&format!("search {e:?}"), z, (A, B), &[], |_, p| Turn {
+            leave: Some(eq(load(e, &p[2], p[0].clone()), int(100))),
+            ..turn(vec![], vec![])
+        }));
+        all.push(shape(&format!("comparison {e:?}"), z, (A, C), &[], |_, p| Turn {
+            leave: Some(if_(eq(load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone())), boolean(false), boolean(true), Ty::Bool)),
+            ..turn(vec![], vec![])
+        }));
+        all.push(shape(&format!("stencil {e:?}"), z, (A + 8, C + 8), &[], |_, p| {
+            let x = |d: i64| load(e, &p[2], add(p[0].clone(), int(d)));
+            turn(vec![store(e, &p[3], p[0].clone(), wrapped(e, sub(add(x(-1), x(1)), x(0))))], vec![])
+        }));
+        // From the end to the start.
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, -1, &[], |_, p| turn(vec![store(e, &p[2], p[0].clone(), load(e, &p[3], p[0].clone()))], vec![]));
+        let calls: Vec<Vec<Expr>> = (0..=70).map(|n| vec![int(n - 1), int(-1), int(A + z * (n % 5)), int(B + z * (n % 9))]).collect();
+        all.push((format!("copy backwards {e:?}"), runs(pb, f, &calls)));
+    }
+    all.push(shape("mean of three bytes", 1, (A, B), &[], |_, p| {
+        let x = |d: i64| load8(add(add(p[2].clone(), p[0].clone()), int(d)));
+        turn(vec![store8(add(p[3].clone(), p[0].clone()), div(add(add(x(0), x(1)), x(2)), int(3)))], vec![])
+    }));
+    all.push(shape("product of 32-bit rows", 4, (A, B), &[i64s(0)], |_, p| {
+        let x = mul(load(Elem::I32, &p[2], p[0].clone()), load(Elem::I32, &p[3], p[0].clone()));
+        turn(vec![], vec![add(p[4].clone(), x)])
+    }));
+    all.push(shape("product of 16-bit rows", 2, (A, B), &[i64s(0)], |_, p| {
+        let x = mul(load(Elem::I16, &p[2], p[0].clone()), load(Elem::I16, &p[3], p[0].clone()));
+        turn(vec![], vec![add(p[4].clone(), x)])
+    }));
+    all.push(shape("a row times a column of 16 bits", 2, (A, B), &[i64s(0)], |_, p| {
+        let x = mul(load(Elem::I16, &p[2], p[0].clone()), load(Elem::I16, &p[3], mul(p[0].clone(), int(9))));
+        turn(vec![], vec![add(p[4].clone(), x)])
+    }));
+    for e in [Elem::F64, Elem::F32] {
+        let z = e.bytes();
+        let from = if e == Elem::F64 { (D, D + 2048) } else { (F, F + 2048) };
+        all.push(shape(&format!("a x + y {e:?}"), z, from, &[], |_, p| {
+            let x = prim(PrimOp::FMul, vec![float(1.1), load(e, &p[2], p[0].clone())]);
+            turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FAdd, vec![x, load(e, &p[3], p[0].clone())]))], vec![])
+        }));
+        all.push(shape(&format!("least and greatest {e:?}"), z, from, &[(Ty::F64, float(f64::INFINITY)), (Ty::F64, float(-0.0))], |_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            turn(vec![], vec![prim(PrimOp::FMin, vec![p[4].clone(), x.clone()]), prim(PrimOp::FMax, vec![x, p[5].clone()])])
+        }));
+        all.push(shape(&format!("roots, rounded {e:?}"), z, from, &[], |_, p| {
+            let x = prim(PrimOp::FSqrt, vec![prim(PrimOp::FAbs, vec![load(e, &p[2], p[0].clone())])]);
+            turn(vec![store(e, &p[3], p[0].clone(), prim(PrimOp::FFloor, vec![x]))], vec![])
+        }));
+        all.push(shape(&format!("how many are negative {e:?}"), z, from, &[i64s(0)], |_, p| {
+            let c = prim(PrimOp::FLt, vec![load(e, &p[2], p[0].clone()), float(0.0)]);
+            turn(vec![], vec![if_(c, add(p[4].clone(), int(1)), p[4].clone(), Ty::I64)])
+        }));
+    }
+    all.push(shape("floats of 32-bit numbers", 4, (A, D), &[], |_, p| {
+        let x = prim(PrimOp::FFromI64, vec![load(Elem::I32, &p[2], p[0].clone())]);
+        // The arrays start at any multiple of 4, the floats at one of 8.
+        turn(vec![prim(PrimOp::FStore, vec![add(int(D), mul(p[0].clone(), int(8))), x])], vec![])
+    }));
+    all
+}
+
+/// Every shape has a vector loop on both targets, and gives the right results.
+#[test]
+fn the_loops_that_are_promised() {
+    let all = shapes();
+    let which = parallel(&all, |(_, p)| vectors(p));
+    // What SSE2 has no instruction for, and what does not pay there.
+    let narrow_only = |name: &str| {
+        let sse2 = [
+            "least and greatest I64",
+            "least and greatest F",
+            "roots, rounded",
+            "how many are below I64",
+            "sum of some I64",
+            "update of some I64",
+            "search I64",
+            "comparison I64",
+            "copy backwards U8",
+            "product of 32-bit rows",
+        ];
+        sse2.iter().any(|s| name.starts_with(s))
+    };
+    let mut missing = Vec::new();
+    for ((name, _), [auto, base, wasm]) in all.iter().zip(which) {
+        if !auto || !wasm || !base && !narrow_only(name) {
+            missing.push(format!("{name}: AVX2 or SSE2 {auto}, SSE2 {base}, Wasm {wasm}"));
+        }
+    }
+    assert!(missing.is_empty(), "loops without vectors:\n{}", missing.join("\n"));
+    compare(&all);
+}
+
+/// What must not be done in vectors: the code is byte for byte what it is without them.
+#[test]
+fn the_loops_that_stay_as_they_are() {
+    let i64s = |k: i64| (Ty::I64, int(k));
+    let (w, f64s) = (Elem::I64, Elem::F64);
+    let mut all = vec![
+        // The order of the additions can be seen in the result.
+        shape("sum of floats", 8, (D, D + 2048), &[(Ty::F64, float(0.0))], |_, p| {
+            turn(vec![], vec![prim(PrimOp::FAdd, vec![p[4].clone(), load(f64s, &p[2], p[0].clone())])])
+        }),
+        shape("product of rows of floats", 8, (D, D + 2048), &[(Ty::F64, float(0.0))], |_, p| {
+            let x = prim(PrimOp::FMul, vec![load(f64s, &p[2], p[0].clone()), load(f64s, &p[3], p[0].clone())]);
+            turn(vec![], vec![prim(PrimOp::FAdd, vec![p[4].clone(), x])])
+        }),
+        // Every sum is that of the one before.
+        shape("running sum", 8, (A, B), &[], |_, p| {
+            let x = add(load(w, &p[2], p[0].clone()), load(w, &p[2], add(p[0].clone(), int(1))));
+            turn(vec![store(w, &p[2], add(p[0].clone(), int(1)), x)], vec![])
+        }),
+        shape("recurrence", 8, (A, B), &[i64s(1)], |_, p| turn(vec![], vec![add(mul(p[4].clone(), int(31)), load(w, &p[2], p[0].clone()))])),
+        shape("output in a turn", 8, (A, B), &[i64s(1)], |_, p| {
+            let say = if_(eq(load(w, &p[3], p[0].clone()), int(50)), print(p[4].clone()), Expr::Unit, Ty::Unit);
+            turn(vec![say], vec![add(p[4].clone(), load(w, &p[2], p[0].clone()))])
+        }),
+        shape("a divisor that may be zero", 8, (C, B), &[i64s(0)], |_, p| {
+            let by = prim(PrimOp::Or, vec![load(w, &p[2], p[0].clone()), int(1)]);
+            turn(vec![], vec![add(p[4].clone(), div(load(w, &p[3], p[0].clone()), by))])
+        }),
+        shape("a write before the way out", 8, (A, B), &[], |fb, p| {
+            let x = load(w, &p[2], p[0].clone());
+            let mut t = turn(vec![], vec![]);
+            let zero = fb.fresh(Ty::Unit);
+            let write = store(w, &p[3], p[0].clone(), int(1));
+            t.leave = Some(Expr::Let { local: zero, val: Box::new(write), body: Box::new(eq(x, int(0))) });
+            t
+        }),
+        shape("a table", 8, (A, C), &[i64s(0)], |_, p| {
+            let k = prim(PrimOp::And, vec![load(w, &p[2], p[0].clone()), int(255)]);
+            turn(vec![], vec![add(p[4].clone(), load(w, &int(B), k))])
+        }),
+        shape("a table that is written", 8, (A, C), &[], |_, p| {
+            let k = prim(PrimOp::And, vec![load(w, &p[2], p[0].clone()), int(255)]);
+            turn(vec![store(w, &int(B), k.clone(), add(load(w, &int(B), k), int(1)))], vec![])
+        }),
+        // What the scalar loop reads only sometimes and nothing says is there.
+        shape("a read under a condition", 8, (A, B), &[i64s(0)], |_, p| {
+            let c = lt(load(Elem::U8, &p[3], p[0].clone()), int(100));
+            let far = if_(c, int(0), load(w, &add(p[2].clone(), int(1 << 40)), p[0].clone()), Ty::I64);
+            turn(vec![], vec![add(p[4].clone(), if_(lt(p[0].clone(), int(1 << 50)), int(1), far, Ty::I64))])
+        }),
+    ];
+    // The last one is only a sum of ones, and folded; it is there for its result.
+    let folded = all.pop().expect("there are some");
+    for ((name, _), v) in all.iter().zip(parallel(&all, |(_, p)| vectors(p))) {
+        assert_eq!(v, [false; 3], "{name}: has vectors");
+    }
+    all.push(folded);
+    check_all(&all);
+}
+
+/// A program that ends in one of the turns is one that leaves the loop there: the turns before it
+/// are done in vectors, and what it prints at the end is what they made.
+#[test]
+fn programs_that_end_in_some_turn() {
+    let all: Vec<(String, Program)> = (0..=70)
+        .map(|k| {
+            let mut pb = ProgramBuilder::new();
+            let f = counted(&mut pb, 1, &[Ty::I64], |fb, p| {
+                let x = load(Elem::I32, &p[2], p[0].clone());
+                let stop = fb.let_(Ty::Unit, print(p[4].clone()), |_, _| abort(int(3)));
+                turn(vec![if_(eq(x.clone(), int(-1)), stop, Expr::Unit, Ty::Unit)], vec![add(p[4].clone(), x)])
+            });
+            let mut p = runs(pb, f, &[vec![int(0), int(70), int(A), int(0), int(0)]]);
+            p.data = vec![(A, (0..80).flat_map(|i| (if i == k { -1i32 } else { 7 * i }).to_le_bytes()).collect())];
+            (format!("turn {k}"), p)
+        })
+        .collect();
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    compare(&all);
+}
+
+/// `a[i] = a[i] op b[i]` with `b` at every distance from `a` in both directions, forwards and
+/// backwards: what a turn writes is what a later one reads.
+#[test]
+fn arrays_that_overlap_by_any_number_of_bytes() {
+    let mut all = Vec::new();
+    for e in [Elem::U8, Elem::I16, Elem::I32, Elem::I64] {
+        for step in [1, -1] {
+            for two in [false, true] {
+                let mut pb = ProgramBuilder::new();
+                let f = counted(&mut pb, step, &[], |_, p| {
+                    let x = load(e, &p[3], p[0].clone());
+                    let x = if two { add(x, load(e, &p[2], p[0].clone())) } else { x };
+                    turn(vec![store(e, &p[2], p[0].clone(), x)], vec![])
+                });
+                let mut calls = Vec::new();
+                for d in -140..=140 {
+                    for n in [70, 33] {
+                        let (from, to) = if step > 0 { (0, n) } else { (n - 1, -1) };
+                        calls.push(vec![int(from), int(to), int(A + 1024), int(A + 1024 + d)]);
+                    }
+                }
+                all.push((format!("{e:?} step {step} {two}"), runs(pb, f, &calls)));
+            }
+        }
+    }
+    // Floats, whose places are multiples of their width.
+    for (e, base) in [(Elem::F64, D), (Elem::F32, F)] {
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, 1, &[], |_, p| {
+            let x = prim(PrimOp::FAdd, vec![load(e, &p[3], p[0].clone()), float(0.5)]);
+            turn(vec![store(e, &p[2], p[0].clone(), x)], vec![])
+        });
+        let calls: Vec<Vec<Expr>> = (-40..=40).map(|d| vec![int(0), int(70), int(base + 1024), int(base + 1024 + d * e.bytes())]).collect();
+        all.push((format!("{e:?}"), runs(pb, f, &calls)));
+    }
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    compare(&all);
+}
+
+/// Loops whose last (or first) element is the last (or first) of the memory: what is read or
+/// written beyond it ends the program.
+#[test]
+fn elements_at_both_ends_of_the_memory() {
+    let mut all = Vec::new();
+    for e in [Elem::U8, Elem::I16, Elem::I32, Elem::I64] {
+        let z = e.bytes();
+        for step in [1, -1] {
+            let mut pb = ProgramBuilder::new();
+            let f = counted(&mut pb, step, &[Ty::I64], |_, p| {
+                let x = load(e, &p[2], p[0].clone());
+                turn(vec![store(e, &p[2], p[0].clone(), add(x.clone(), int(1)))], vec![add(p[4].clone(), x)])
+            });
+            let mut calls = Vec::new();
+            for n in 0..=70 {
+                let (from, to) = if step > 0 { (0, n) } else { (n - 1, -1) };
+                calls.push(vec![int(from), int(to), int(INITIAL_MEMORY - n * z), int(0), int(0)]);
+                calls.push(vec![int(from), int(to), int(0), int(0), int(0)]);
+            }
+            all.push((format!("{e:?} step {step}"), runs(pb, f, &calls)));
+        }
+    }
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    compare(&all);
+}
+
+/// Searches that find something in time, though their limit lies behind the end of the memory
+/// or is the largest number there is.
+#[test]
+fn searches_that_stop_before_the_end_of_the_memory() {
+    let mut all = Vec::new();
+    for e in [Elem::U8, Elem::I16, Elem::I32, Elem::I64] {
+        let z = e.bytes();
+        let mut calls = Vec::new();
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, 1, &[Ty::I64], |_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            let y = load(e, &p[3], p[0].clone());
+            Turn { leave: Some(if_(eq(x.clone(), y), boolean(false), boolean(true), Ty::Bool)), ..turn(vec![], vec![add(p[4].clone(), x)]) }
+        });
+        for n in 1..=70 {
+            // The last element of the memory is the first that is different.
+            for limit in [n, n + 1, n + 40, INITIAL_MEMORY, 1 << 40, 1 << 62, i64::MAX] {
+                calls.push(vec![int(0), int(limit), int(INITIAL_MEMORY - n * z), int(A), int(0)]);
+            }
+        }
+        let mut p = runs(pb, f, &calls);
+        // Zeros everywhere but at the end.
+        p.data = vec![(A, vec![0; 4096]), (INITIAL_MEMORY - z, vec![1; z as usize])];
+        all.push((format!("{e:?}"), p));
+    }
+    // Backwards to the start of the memory, with a limit below it.
+    let mut pb = ProgramBuilder::new();
+    let f = counted(&mut pb, -1, &[], |_, p| Turn { leave: Some(eq(load8(add(p[2].clone(), p[0].clone())), int(9))), ..turn(vec![], vec![]) });
+    let calls: Vec<Vec<Expr>> =
+        (0..=70).flat_map(|n| [-1, -2, -100, i64::MIN].map(|to| vec![int(n), int(to), int(0), int(0)])).collect();
+    let mut p = runs(pb, f, &calls);
+    p.data = vec![(0, vec![9]), (1, vec![0; 200])];
+    all.push(("backwards".into(), p));
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    compare(&all);
+}
+
+/// Counters that start or stop at the ends of the numbers, and steps that jump over the limit.
+#[test]
+fn counters_at_the_ends_of_the_numbers() {
+    let mut all = Vec::new();
+    for step in [1i64, 3, 8, 1 << 40, -1, -5] {
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, step, &[Ty::I64, Ty::I64], |_, p| {
+            let i = p[0].clone();
+            let odd = eq(prim(PrimOp::And, vec![i.clone(), int(1)]), int(1));
+            turn(vec![], vec![prim(PrimOp::Xor, vec![p[4].clone(), mul(i, int(0x1234_5678_9ABC_DEF1))]), if_(odd, add(p[5].clone(), int(1)), p[5].clone(), Ty::I64)])
+        });
+        let mut calls = Vec::new();
+        for n in (0..=70).chain([1000]) {
+            for slack in [0, 1] {
+                let way = step.wrapping_mul(n);
+                let ends = if step > 0 {
+                    // The counter must not jump over the largest number.
+                    let last = i64::MAX - step + 1;
+                    [(i64::MIN, i64::MIN.wrapping_add(way)), (last.wrapping_sub(way), last - slack), (-way / 2, way / 2 + slack)]
+                } else {
+                    let last = i64::MIN - step - 1;
+                    [(i64::MAX, i64::MAX.wrapping_add(way)), (last.wrapping_sub(way), last + slack), (-way / 2, way / 2 - slack)]
+                };
+                // Counts that do not fit between the two are none.
+                calls.extend(ends.into_iter().filter(|(a, b)| a.abs_diff(*b) / step.unsigned_abs() <= 2000).map(|(a, b)| vec![int(a), int(b), int(0), int(0), int(0), int(0)]));
+            }
+        }
+        all.push((format!("step {step}"), runs(pb, f, &calls)));
+    }
+    compare(&all);
+}
+
+/// What is known of a counter inside its loop does not hold behind it, where it is one more: a
+/// value of 9 bits must not become one of 8.
+#[test]
+fn a_counter_is_one_more_behind_its_loop() {
+    let mut pb = ProgramBuilder::new();
+    let clear = pb.declare("clear", &[Ty::I64, Ty::I64], Ty::I64);
+    let below = pb.declare("below", &[Ty::I64, Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    pb.define(clear, |fb, p| {
+        // `while i < min(n, 256) { b[i] = 1 }`, and then what is below `i` in `a`.
+        let n = if_(lt(p[1].clone(), int(256)), p[1].clone(), int(256), Ty::I64);
+        let write = store8(add(int(B), p[0].clone()), int(1));
+        let go = fb.seq(write, call(clear, vec![add(p[0].clone(), int(1)), p[1].clone()]));
+        if_(lt(p[0].clone(), n), go, call(below, vec![int(0), int(200), p[0].clone(), int(0)]), Ty::I64)
+    });
+    pb.define(below, |_, p| {
+        let c = lt(load8(add(int(A), p[0].clone())), p[2].clone());
+        let count = if_(c, add(p[3].clone(), int(1)), p[3].clone(), Ty::I64);
+        let go = call(below, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), count]);
+        if_(lt(p[0].clone(), p[1].clone()), go, p[3].clone(), Ty::I64)
+    });
+    let calls: Vec<Vec<Expr>> = [0, 1, 100, 255, 256, 257, 1000].iter().map(|n| vec![int(0), int(*n)]).collect();
+    let all = [("counter".to_string(), runs(pb, clear, &calls))];
+    assert_eq!(vectors(&all[0].1), [true; 3]);
+    compare(&all);
+}

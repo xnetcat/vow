@@ -38,6 +38,7 @@
 //!   `0.0` (as WebAssembly).
 //! - `FFloor`, `FCeil`, `FTrunc` and `FNearest` (ties to even) give an integral value with
 //!   the sign of the operand, so `FCeil(-0.5)` is `-0.0`. They keep infinities.
+//! - `FRound32` gives what `FLoad32` reads after an `FStore32` of the operand.
 //! - `FEq`, `FLt` and `FLe` compare numbers: false when either side is NaN, and `0.0`
 //!   equals `-0.0`.
 //! - `FFromI64` rounds to the nearest, ties to even. `FToI64` truncates toward zero, gives
@@ -52,7 +53,11 @@
 //! is the address of the first new byte; `MemGrow(0)` yields the size and changes
 //! nothing; if `n < 0` or the memory cannot grow, the program ends as `Abort(134)` does. `Load64` and `Store64` read and write eight bytes, little endian;
 //! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits. `FLoad` and
-//! `FStore` do as `Load64` and `Store64` with the bits of an `F64`.
+//! `FStore` do as `Load64` and `Store64` with the bits of an `F64`. `Load16` and `Load32` yield two
+//! or four bytes sign-extended, `Store16` and `Store32` store the low 16 or 32 bits. `FLoad32` yields
+//! the binary32 number in four bytes, which every `F64` can hold, and `FStore32` rounds to the
+//! nearest one, ties to even: to an infinity from half a unit above the largest one on, and to
+//! zeros and subnormal numbers as IEEE 754 says. A NaN stays one, with bits that are not specified.
 //! `Fill64(addr, words, value)` stores `value` in `words` consecutive words of eight bytes,
 //! the first at `addr`; with `words <= 0` it does nothing, whatever `addr` is. The source
 //! program guarantees every access lies inside the memory, so a backend need not check;
@@ -278,6 +283,8 @@ pub enum PrimOp {
     FTrunc,
     /// `(F64) -> F64`, to the nearest integral value, ties to even
     FNearest,
+    /// `(F64) -> F64`, to the nearest binary32 number, ties to even
+    FRound32,
     /// `(F64, F64) -> Bool`
     FEq,
     FLt,
@@ -309,6 +316,16 @@ pub enum PrimOp {
     Own,
     /// `(value: I64) -> Unit`, sets that word
     SetOwn,
+    /// `(addr: I64) -> I64`, sign-extended
+    Load16,
+    Load32,
+    /// `(addr: I64, value: I64) -> Unit`, stores the low 16 or 32 bits
+    Store16,
+    Store32,
+    /// `(addr: I64) -> F64`, a binary32 number
+    FLoad32,
+    /// `(addr: I64, value: F64) -> Unit`, rounds to binary32
+    FStore32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

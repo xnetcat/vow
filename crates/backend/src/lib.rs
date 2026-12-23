@@ -72,6 +72,7 @@ mod range;
 mod resources;
 mod thin;
 mod threads;
+mod vector;
 mod wasm;
 mod wasmopt;
 mod world;
@@ -197,11 +198,26 @@ pub struct Options {
     ///
     /// Has no effect with `optimize: false`: that code always checks.
     pub bounds_checks: bool,
+    /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
+    /// vector loop makes one access of many.
+    pub vectors: Vectors,
+}
+
+/// Which vector instructions there are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vectors {
+    /// None: for WebAssembly engines without `simd128`.
+    Off,
+    /// Those of every machine: SSE2 on x86-64, `simd128` in WebAssembly.
+    Base,
+    /// On x86-64 also AVX2 where the program finds that the processor has it.
+    #[default]
+    Auto,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { optimize: true, bounds_checks: false }
+        Options { optimize: true, bounds_checks: false, vectors: Vectors::Auto }
     }
 }
 
@@ -290,7 +306,7 @@ fn optimizing_wasm(
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
         let validated = check::validate_for(program, Target::Wasm)?;
-        let options = Options { optimize: true, bounds_checks };
+        let options = Options { optimize: true, bounds_checks, ..Options::default() };
         optimizing_wasm(program, &validated, &options, |_, _| Err(BackendError::limit("no other emitter")))
     })
 }
