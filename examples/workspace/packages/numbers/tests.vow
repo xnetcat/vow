@@ -6,6 +6,4 @@ proc test.clamp_moves_into_the_range() -> Bool {
 
 proc test.clamp_keeps_what_is_inside() -> Bool { numbers.clamp(7, 0, 10) == 7 }
 
-proc test.the_ends_are_inside() -> Bool {
-  numbers.within(0, 0, 10) && numbers.within(10, 0, 10)
-}
+proc test.the_ends_are_inside() -> Bool { numbers.within(0, 0, 10) && numbers.within(10, 0, 10) }

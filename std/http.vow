@@ -653,7 +653,7 @@ proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor:
   }
   match http.body(i, frame, l) {
     bad(i, problem) => { Str.drop(method); Str.drop(target); http.drop_headers(hs); http.Got.bad(i, problem) },
-    ok(i, s) => http.Got.ok(i, http.Request.mk(method, target, minor, http.reverse_headers(hs), s), if closes { true } else if minor == 0 { if keeps { false } else { true } } else { false }),
+    ok(i, s) => http.Got.ok(i, http.Request.mk(method, target, minor, http.reverse_headers(hs), s), closes || minor == 0 && !keeps),
   }
 }
 
@@ -1014,7 +1014,7 @@ proc http.read_answer(i: http.In, l: http.Limits, bare: Bool, left: i64) -> http
       let ok(i, s) = http.body(i, frame, l) else {
         bad(i, problem) => { http.drop_headers(hs); http.Answer.bad(i, problem) }
       };
-      let closes = match f { mk(hosts, length, coding, closes, keeps, expects) => if closes { true } else if minor == 0 { if keeps { false } else { true } } else { false } };
+      let closes = match f { mk(hosts, length, coding, closes, keeps, expects) => closes || minor == 0 && !keeps };
       http.Answer.ok(i, http.Response.mk(status, http.reverse_headers(hs), s), ends || closes)
     }
   }
@@ -1093,7 +1093,7 @@ proc http.parse_url(ref url: Str) -> http.Url {
     let host = if bracket == 0 { text.slice(whole, 0, colon) } else { text.slice(whole, 1, bracket) };
     let shape = if bracket == 0 { net.good_name(host) } else if bracket < 0 { false } else { colon == bracket + 1 };
     Str.drop(whole);
-    if (if shape { if port < 0 { false } else { port < 65536 } } else { false }) { http.Url.ok(host, port, target) } else {
+    if shape && (if port < 0 { false } else { port < 65536 }) { http.Url.ok(host, port, target) } else {
       Str.drop(host);
       Str.drop(target);
       http.Url.error(io.invalid())

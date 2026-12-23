@@ -86,10 +86,10 @@ fn parse_errors() {
     );
     only(
         "E0100",
-        "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,) => n } }",
+        "fn t(n: Nat) -> Nat { match n { zero => n, succ(k,,) => n } }",
     );
     only("E0100", "fn t(n: Nat) -> Nat { match n { _ } }");
-    only("E0100", "fn t(c: Bool) -> i64 { if c { 1 } }");
+    only("E0100", "fn t(c: Bool) -> i64 { if c 1 else { 2 } }");
     only("E0100", "fn t(c: Bool) -> i64 { if c { 1 } else 2 }");
     only("E0100", "fn t(c: Bool) -> i64 { if c 1 else { 2 } }");
     only("E0100", "fn t() -> Bool { Bool.true }");

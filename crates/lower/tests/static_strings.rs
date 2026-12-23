@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use vow_backend::{Exit, Interpreter};
-use vow_lower::runtime::{HEAP_START, HEAP_TOP, LIVE_BLOCKS, LIVE_BYTES};
+use vow_lower::runtime::{HEAP_START, HEAP_TOP};
 
 /// Every kind of call that a literal can be lent to, twice, with the empty string too.
 const CALLS: &str = r#"
@@ -46,15 +46,16 @@ fn every_kind_of_call_takes_a_literal() {
 #[test]
 fn what_the_memory_starts_with() {
     let p = lower(r#"proc main() -> i64 { io.print_str("one"); io.print_str("one"); io.print_str(""); io.print_str("0123456789abcdef"); 0 }"#);
-    let [(at, slots), (first, blocks)] = &p.data[..] else { panic!("{:?}", p.data) };
+    let [(at, top), (first, blocks)] = &p.data[..] else { panic!("{:?}", p.data) };
     assert_eq!((*at, *first), (HEAP_TOP, HEAP_START));
-    assert_eq!((word(slots, 0), word(slots, LIVE_BLOCKS - at), word(slots, LIVE_BYTES - at)), (HEAP_START + 80, 2, 80));
+    assert_eq!(top[..], (HEAP_START + 80).to_le_bytes());
     assert_eq!((word(blocks, 0), word(blocks, 8), word(blocks, 16), &blocks[24..32]), (32, 3, 8, &b"one\0\0\0\0\0"[..]));
     assert_eq!((word(blocks, 32), word(blocks, 40), &blocks[56..80]), (48, 16, &b"0123456789abcdef\0\0\0\0\0\0\0\0"[..]));
-    // Nothing is allocated: the counters are at the end what they were at the start.
+    // Nothing is allocated: the top stays, and the counters, which do not count these, are 0.
     let mut it = Interpreter::new(&p).unwrap();
     assert_eq!(it.run_main().unwrap(), Exit::Return(0));
-    assert_eq!(&it.memory()[8..32], &slots[..]);
+    assert_eq!(it.memory()[8..16], top[..]);
+    assert_eq!(it.memory()[16..HEAP_START as usize], vec![0; HEAP_START as usize - 16]);
 
     for owned in [r#"let s = "one"; io.print_str(s); Str.drop(s); 0"#, r#"io.print_str(""); 0"#, "0"] {
         assert_eq!(lower(&format!("proc main() -> i64 {{ {owned} }}")).data, []);
@@ -92,6 +93,24 @@ proc main() -> i64 {
     }
     assert_eq!(word(it.memory(), HEAP_TOP) % 16, 0);
     assert_eq!(run_all(src).1, 0);
+}
+
+/// `rt.more` computes what the quick lists hold from the heap top. It must not take the static
+/// strings for that, or a program with many would give the lists back at every step.
+#[test]
+fn the_quick_lists_do_not_seem_full() {
+    let more = |text: &str| {
+        let p = lower(&format!("proc main() -> i64 {{ let s = Str.clone(\"{text}\"); let n = Str.len(s); Str.drop(s); n }}"));
+        assert_eq!(interp(&p).exit, Exit::Return(text.len() as i64));
+        let f = p.funcs.iter().find(|f| &*f.name == "rt.more").expect("allocates");
+        let size = p.data.iter().find(|(at, _)| *at == HEAP_START).map_or(0, |(_, bytes)| bytes.len() as i64);
+        (format!("{:?}", f.body), size)
+    };
+    let (none, size) = more("");
+    assert_eq!((none.matches(&format!("Int({HEAP_START})")).count(), size), (1, 0));
+    let (many, size) = more(&"x".repeat(100_000));
+    assert!(size > 100_000);
+    assert_eq!(many, none.replace(&format!("Int({HEAP_START})"), &format!("Int({})", HEAP_START + size)));
 }
 
 /// More literals than the usual first 64 KiB hold.

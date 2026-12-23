@@ -11,7 +11,7 @@
 //! |---|---|
 //! | 0 | unused: no block or pointer is ever 0 |
 //! | [`HEAP_TOP`] (8) | the end of the bump region; 0 until the first allocation when there are no static strings, then at least [`HEAP_START`] |
-//! | [`LIVE_BLOCKS`] (16) | the number of blocks allocated and not freed |
+//! | [`LIVE_BLOCKS`] (16) | the number of blocks allocated and not freed; static strings do not count |
 //! | [`LIVE_BYTES`] (24) | their total size in bytes, headers included |
 //! | [`HIGH_GROUP`] (32) | the address of a group counter above which every counter is 0 |
 //! | [`FREE_BYTES`] (40) | the total size of the free blocks |
@@ -48,9 +48,11 @@
 //! A string literal that is only borrowed (a `ref` argument) is not built at run time. It is
 //! a block like any other, in use and never freed, that is there when the program starts:
 //! the blocks of all these literals, each different one once, are the first ones after
-//! [`HEAP_START`], and [`HEAP_TOP`], [`LIVE_BLOCKS`] and [`LIVE_BYTES`] start with the values
-//! that account for them ([`FnTable::data`]). So every invariant above holds from the start.
-//! A program without such literals starts with memory that is all zero.
+//! [`HEAP_START`], and [`HEAP_TOP`] starts after them ([`FnTable::data`]). So every invariant
+//! above holds from the start. [`LIVE_BLOCKS`] and [`LIVE_BYTES`] do not count them: both are 0
+//! again when a program has freed what it allocated, and `rt.more`, which computes what the
+//! quick lists hold, knows how much they take. A program without such literals starts with
+//! memory that is all zero.
 //!
 //! # Quick lists
 //!
@@ -542,17 +544,20 @@ impl FnTable {
     /// `rt.more(total) -> block`: `rt.take` when no free list has a block that fits. The
     /// quick lists are given back first if they hold more than may be left unmerged.
     fn more(&mut self) -> FuncId {
-        self.memo("rt.more", |t, _| {
-            let (bump, flush, take) = (t.bump(), t.flush(), t.take());
-            let mut fb = Fb::new(&[Ty::I64]);
-            let total = fb.p(0);
-            // What is neither live nor free (negative before the first allocation).
-            let quick = sub(sub(sub(load(int(HEAP_TOP)), int(HEAP_START)), load(int(LIVE_BYTES))), load(int(FREE_BYTES)));
-            let limit = if_(lt(total.clone(), int(SMALL_LIMIT)), int(QUICK_LIMIT), int(0), Ty::I64);
-            let again = fb.seq(call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]), call(take, vec![total.clone()]));
-            let body = if_(lt(limit, quick), again, call(bump, vec![total]), Ty::I64);
-            fb.finish("rt.more", Ty::I64, body)
-        })
+        self.memo("rt.more", |t, _| t.more_from(HEAP_START))
+    }
+
+    /// `rt.more` when the first block that is not a static string is at `start`.
+    fn more_from(&mut self, start: i64) -> Func {
+        let (bump, flush, take) = (self.bump(), self.flush(), self.take());
+        let mut fb = Fb::new(&[Ty::I64]);
+        let total = fb.p(0);
+        // What is neither live nor free (negative before the first allocation).
+        let quick = sub(sub(sub(load(int(HEAP_TOP)), int(start)), load(int(LIVE_BYTES))), load(int(FREE_BYTES)));
+        let limit = if_(lt(total.clone(), int(SMALL_LIMIT)), int(QUICK_LIMIT), int(0), Ty::I64);
+        let again = fb.seq(call(flush, vec![int(QUICK_BASE + MIN_BLOCK / 2)]), call(take, vec![total.clone()]));
+        let body = if_(lt(limit, quick), again, call(bump, vec![total]), Ty::I64);
+        fb.finish("rt.more", Ty::I64, body)
     }
 
     /// `rt.flush(slot) -> Unit`: gives the blocks of the quick lists from `slot` on to the
@@ -988,15 +993,17 @@ impl FnTable {
     }
 
     /// What the memory holds when the program starts: nothing, or the static strings and the
-    /// slots that say so.
-    pub(crate) fn data(&self) -> Vec<(i64, Vec<u8>)> {
+    /// heap top after them. Called when everything is lowered and so all of them are known.
+    pub(crate) fn data(&mut self) -> Vec<(i64, Vec<u8>)> {
         if self.statics.is_empty() {
             return Vec::new();
         }
-        let bytes = self.statics.len() as i64;
-        let slots = [HEAP_START + bytes, self.static_strs.len() as i64, bytes];
-        let slots = slots.iter().flat_map(|w| w.to_le_bytes()).collect();
-        vec![(HEAP_TOP, slots), (HEAP_START, self.statics.clone())]
+        let start = HEAP_START + self.statics.len() as i64;
+        if let Some(id) = self.memo.get("rt.more").copied() {
+            let more = self.more_from(start);
+            self.define(id, more);
+        }
+        vec![(HEAP_TOP, start.to_le_bytes().to_vec()), (HEAP_START, self.statics.clone())]
     }
 
     /// `rt.str_grow(s, need) -> Str`: a copy of `s` with room for `need` bytes and at least
