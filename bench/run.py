@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import threading
 BENCH = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH)
 APPS_DIR = os.path.join(BENCH, "apps")
-APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path"]
+APPS = ["sieve", "matmul", "json", "wordcount", "vm", "trees", "queens", "life", "editdist", "path", "wc"]
 LANGS = ["vow", "vow-wasm", "c-O2", "c-O3", "c-tuned", "c-native", "gcc-O2", "rust", "rust-tuned", "cs", "node", "bun", "deno",
          "python"]
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
@@ -33,6 +34,26 @@ PYTHON_REDUCED = {
     "life": ("20", "20 of 200 generations"),
     "editdist": ("2500", "strings of 2,500 instead of 10,000 bytes (1/16 of the cells)"),
 }
+
+
+def words_file(path):
+    """100 MiB of words of 1 to 12 letters, 1 to 12 of them on a line: a text of 1 MiB,
+    100 times, each time from another place on."""
+    rng = random.Random(1)
+    text = bytearray()
+    while len(text) < 1 << 20:
+        words = ("".join(rng.choices("etaoinshrdlucmfwypvbgkqjxz.,-", k=rng.randint(1, 12))) for _ in range(rng.randint(1, 12)))
+        text += " ".join(words).encode() + b"\n"
+    del text[1 << 20:]
+    with open(path, "wb") as f:
+        for i in range(100):
+            at = i * 10007
+            f.write(text[at:] + text[:at])
+
+
+# Apps that read a file, whose path is their only argument, and what makes it (unless
+# `--input` names another).
+INPUTS = {"wc": words_file}
 
 FLAGS = {
     "vow": "vow build --target linux-x86_64 --no-cache",
@@ -107,7 +128,17 @@ def stripped_size(path, directory):
     return size
 
 
-def build(app, lang, out):
+def input_file(app, out):
+    """The path of the file that the app reads by default; makes it when it is not there."""
+    path = os.path.join(out, "input", app)
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        INPUTS[app](path + ".new")
+        os.rename(path + ".new", path)
+    return path
+
+
+def build(app, lang, out, arguments):
     """Returns a dict with the run command, compile CPU seconds and binary size."""
     directory = os.path.join(out, lang, app)
     shutil.rmtree(directory, ignore_errors=True)
@@ -157,7 +188,7 @@ def build(app, lang, out):
     elif lang == "bun":
         run = ["bun", source(app, "js")]
     elif lang == "deno":
-        run = ["deno", "run", source(app, "js")]
+        run = ["deno", "run"] + (["--allow-read"] if app in INPUTS else []) + [source(app, "js")]
     else:
         run = ["python3", "-I", source(app, "py")]
         if app in PYTHON_REDUCED:
@@ -167,7 +198,7 @@ def build(app, lang, out):
     if command:
         compile_seconds, _ = timed(command, directory)
         size = os.path.getsize(binary)
-    result = {"run": run, "compile_cpu_s": compile_seconds, "binary_bytes": size}
+    result = {"run": run + arguments, "compile_cpu_s": compile_seconds, "binary_bytes": size}
     if size is not None and lang.startswith(("c-", "gcc-", "rust")):  # Vow's has no symbols
         result["stripped_bytes"] = stripped_size(binary, directory)
     return result
@@ -326,6 +357,7 @@ def main():
     parser.add_argument("--quick", action="store_true", help=f"about a minute: {', '.join(QUICK_LANGS)}, 1 run")
     parser.add_argument("--jobs", type=int, default=3, choices=(1, 2, 3), help="processes measured or built at once")
     parser.add_argument("--out", default=os.path.join(ROOT, "target", "bench"), help="build directory")
+    parser.add_argument("--input", help=f"file for the programs that read one ({', '.join(INPUTS)}); default: made by this script")
     parser.add_argument("--json", help="result file (default: OUT/results.json)")
     args = parser.parse_args()
 
@@ -358,10 +390,11 @@ def main():
 
     def do_build(pair):
         try:
-            builds[pair] = build(*pair, out)
+            builds[pair] = build(*pair, out, inputs.get(pair[0], []))
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             fail(*pair, "build", error)
 
+    inputs = {app: [os.path.abspath(args.input) if args.input else input_file(app, out)] for app in apps if app in INPUTS}
     pairs = [(app, lang) for app in apps for lang in langs]
     print(f"building {len(pairs)} programs into {out}", file=sys.stderr)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

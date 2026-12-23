@@ -1,6 +1,6 @@
 # Benchmarks
 
-Ten programs, each written in Vow, C, Rust, C#, JavaScript and Python
+Eleven programs, each written in Vow, C, Rust, C#, JavaScript and Python
 (`apps/NAME/NAME.*`), and once more in C and Rust as an expert would tune them
 (`apps/NAME/NAME.tuned.*`). `run.py` builds them, checks that every language prints the same
 bytes, and measures them.
@@ -17,13 +17,14 @@ python3 bench/run.py --quick              # about a minute: fewer languages, 1 r
 python3 bench/run.py --apps sieve,vm --langs vow,c-O2,rust --runs 7
 VOW=/path/to/vow python3 bench/run.py     # another compiler
 python3 bench/run.py --json new.json      # where to write the results
+python3 bench/run.py --apps wc --input F  # the program that reads a file, with another file
 ```
 
 The Vow compiler is `$VOW`, or `target/release/vow` (`cargo build --release`). Programs are built under
 `target/bench` (`--out`), and the results are written there as `results.json` unless
 `--json` says otherwise. The recorded runs are `results/baseline.json` (version 1 of the
-compiler), `results/current.json` (every language) and `results/vow-c-rust.json` (Vow, clang
-and Rust, 15 runs); [`RESULTS.md`](RESULTS.md) explains them.
+compiler), `results/current.json` (every language), `results/vow-c-rust.json` (Vow, clang
+and Rust, 15 runs) and `results/wc.json` (the program that reads a file); [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 
 Languages: `vow`, `vow-wasm` (under Node with `crates/cli/tests/run_wasm.mjs`, which also
@@ -47,10 +48,23 @@ port, and the output says so).
 Cycles depend on what else the machine is doing (shared cores and caches); instructions
 hardly do. Compare results from one run, or repeat the baseline on the same machine.
 
+## The HTTP server
+
+```sh
+python3 bench/http/run.py                 # 5 runs of each case; needs clang
+```
+
+`http/server.vow` uses `std/http.vow`; `http/server.c` is a server in C that does the same work for each
+request with the same limits (its first lines say what). Both have one thread, serve one
+connection at a time, and give the same answer of 13 bytes. `http/load.c` is the client, on
+127.0.0.1: it checks the status, length and body of every answer. The table shows requests per second of
+wall time, which include the client, and the CPU time of the server alone.
+
 ## Rules of fairness
 
 - The same algorithm, the same data structure shapes, the same input generator and the
-  same sizes in every language. Inputs are generated inside the program.
+  same sizes in every language. Inputs are generated inside the program; `wc` reads a file
+  of 100 MiB that `run.py` makes, given as its argument, with reads of 64 KiB.
 - Each port is written as a competent programmer of that language would write it for
   speed: bytes and flags are bytes in every language that has them. A port is never
   weakened to make Vow look better.
