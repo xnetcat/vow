@@ -895,7 +895,7 @@ The mark has no meaning for reduction.
 ### 7.4 Parallel calls and threads
 
 `par let x = f(a), y = g(b);` means what `let x = f(a); let y = g(b);` means, and may run the calls
-at the same time. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
+at the same time; proc calls inside the arguments come before all of them. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
 rules (a branch does not use an earlier result, what one borrows no other consumes, what is
 spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.md) states them and
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
@@ -1285,6 +1285,7 @@ code is missing here):
 | `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |
 | `E2533` | A `ref` parameter of what `spawn` starts |
 | `E2538` | A `let` marked as a branch of a `par let` or as spawned that breaks a rule for these |
+| `E2539` | A branch of a `par let` in a core term that mentions the result of an earlier one, or a last branch that is missing |
 | `E2549` | Malformed input: the declaration was not elaborated by the kernel as expected |
 | `E2600` | Internal failure of the rechecker (a bug in it); the declaration is not verified |
 | `E2601` | A hole `?` in an elaborated declaration |

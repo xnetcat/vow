@@ -337,10 +337,16 @@ pub(crate) fn shift(t: &TermRef, n: u32) -> TermRef {
 
 /// Moves `t` out of its `n` innermost binders. An error if it mentions one of them.
 pub(crate) fn unshift(t: &TermRef, n: u32) -> Result<TermRef, ()> {
-    if (0..n).any(|i| has_var(t, i)) {
-        return Err(());
+    let inside = std::cell::Cell::new(false);
+    let moved = map_free(t, 0, &|j| {
+        inside.set(inside.get() || j < n);
+        j.saturating_sub(n)
+    });
+    if inside.get() {
+        Err(())
+    } else {
+        Ok(moved)
     }
-    Ok(map_free(t, 0, &|j| j - n))
 }
 
 /// `t` lives in a context of `depth` variables. Returns `t` moved under one new innermost
