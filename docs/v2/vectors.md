@@ -77,6 +77,114 @@ comparison and one jump more than before. With AVX2 the wide loop is followed by
 bytes for what is left, if there is one, and then by the scalar loop. No
 vector instruction is executed for fewer turns than its width.
 
+## Arrays of narrow numbers
+
+An `Array(i64, n)` takes 8 bytes for each number, and so half of a vector register of SSE2.
+`I32s(n)` and `I16s(n)` hold whole numbers of 4 and 2 bytes, and `F32s(n)` floats of 4
+bytes. They are used like `Bytes(n)`: owned, freed with `drop`, read through `ref`, changed in place by
+`set`, which consumes the array and gives it back.
+
+| type | an element is | what `set` and `new` ask for |
+|---|---|---|
+| `I32s(n)` | an `i64` in -2147483648..2147483647 | a proof that the value is in the range |
+| `I16s(n)` | an `i64` in -32768..32767 | a proof that the value is in the range |
+| `F32s(n)` | an `f64` that is a binary32 number | nothing: the value is rounded |
+
+An element is an ordinary `i64` or `f64` in the program, and all arithmetic is that of
+64 bits. Only the place in memory is narrow, and there is no conversion to write. That a
+value fits is a `ghost` argument, which `auto` fills in like the bounds of the index; that what
+is read is in the range is a law it knows. So a sum of two elements cannot overflow, and
+nothing has to be said about it:
+
+```vow
+// The greatest difference between neighbours.
+proc roughness(n: i64, ref a: I16s(n)) -> i64 {
+  loop (i: i64 = 1, top: i64 = 0, ghost lo: Eq(Bool, 1 <= i, true)) -> i64 {
+    if i < n {
+      let d = I16s.get(n, a, i) - I16s.get(n, a, i - 1);
+      let size = if d < 0 { -d } else { d };
+      continue(i + 1, if top < size { size } else { top })
+    } else {
+      break(top)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = I16s.new(5, -32768);
+  let a = I16s.set(5, a, 2, 32767);
+  io.print_i64(roughness(5, a));
+  I16s.drop(5, a);
+  0
+}
+// prints: 65535
+```
+
+A value that may not fit has to be made to fit first, and how is for the program to say: with
+a test that proves it, with a mask, or with a shift that repeats the sign.
+
+```vow-error
+// expect: E2035
+fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }
+```
+
+```vow
+type Fits {
+  mk(v: i64, ghost lo: Eq(Bool, -2147483648 <= v, true), ghost hi: Eq(Bool, v < 2147483648, true)),
+}
+
+// The nearest number in the range.
+fn clamp(x: i64) -> Fits {
+  if x < -2147483648 { Fits.mk(-2147483648) } else if x < 2147483648 { Fits.mk(x) } else { Fits.mk(2147483647) }
+}
+
+// a[i] = a[i] * 3, or the nearest number that fits.
+proc triple(n: i64, a: I32s(n)) -> I32s(n) {
+  loop (i: i64 = 0, out: I32s(n) = a, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(n) {
+    if i < n {
+      let mk(v) = clamp(I32s.get(n, out, i) * 3);
+      continue(i + 1, I32s.set(n, out, i, v))
+    } else {
+      break(out)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let a = triple(2, I32s.set(2, I32s.new(2, 14), 1, 2000000000));
+  io.print_i64(I32s.get(2, a, 0));
+  io.print_i64(I32s.get(2, a, 1));
+  I32s.drop(2, a);
+  0
+}
+// prints: 42
+// prints: 2147483647
+```
+
+`F32s.set` rounds as IEEE 754 says: to the nearest binary32 number, ties to even, and to
+an infinity from 2^128 - 2^103 on. `F32s.round` is the same function on its own. The laws say
+that an element is what was stored, rounded once, and that rounding a second time changes nothing,
+so a copied element is the same number. Nothing is stated about how far a number moves when
+it is rounded, and nothing about which numbers are binary32 numbers: `F32s.round(0.5)` is
+`0.5` when the program runs, but no proof says so, as with everything that is computed on
+floats (`docs/v2/float.md`).
+
+```vow
+proc main() -> i64 {
+  let a = F32s.set(2, F32s.new(2, 0.5), 1, 0.1);
+  io.print_i64(f64.to_i64(F32s.get(2, a, 0) *. 1.0e12));
+  io.print_i64(f64.to_i64(F32s.get(2, a, 1) *. 1.0e12));
+  F32s.drop(2, a);
+  0
+}
+// prints: 500000000000
+// prints: 100000001490
+```
+
+An array has the layout of `Array`: a word with the length, then the elements next to
+each other. A length whose size in bytes does not fit in memory stops the program with
+"out of memory", as for the others.
+
 ## How it works
 
 The pass runs on the control-flow graph of a function after inlining, on the same graph for
@@ -115,3 +223,51 @@ transition is paid. FMA is not used: it rounds once where the program rounds twi
 `simd128` is on by default: all browsers since 2023, Node, Bun and Deno have it. With `vow
 build --no-simd` a module does not contain any of its instructions. A vector loop is a
 function of its own in the module, which engines compile to fast code after a few calls.
+
+## Reference
+
+```text
+type I32s(n: i64) : Own  // linear; `n` numbers of 4 bytes each, in -2147483648..2147483647
+fn I32s.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, -2147483648 <= fill, true), ghost hi: Eq(Bool, fill < 2147483648, true)) -> I32s(n)  // `n` elements `fill`
+fn I32s.len(ghost n: i64, ref a: I32s(n)) -> i64  // the length, at run time
+fn I32s.get(ghost n: i64, ref a: I32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
+fn I32s.set(ghost n: i64, a: I32s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -2147483648 <= v, true), ghost vhi: Eq(Bool, v < 2147483648, true)) -> I32s(n)  // consumes `a`; element `i` becomes `v`
+fn I32s.drop(ghost n: i64, a: I32s(n)) -> Unit  // frees the array
+axiom I32s.len_is: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n)  // law: the run-time length is `n`
+axiom I32s.len_nonneg: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
+axiom I32s.get_lo: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -2147483648 <= I32s.get(n, a, i, lo, hi), true)  // law: an element is in the range
+axiom I32s.get_hi: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I32s.get(n, a, i, lo, hi) < 2147483648, true)  // law: an element is in the range
+axiom I32s.get_irrel: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+axiom I32s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -2147483648 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 2147483648, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+axiom I32s.get_set_same: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+axiom I32s.get_set_other: (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+type I16s(n: i64) : Own  // linear; `n` numbers of 2 bytes each, in -32768..32767
+fn I16s.new(n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true), ghost lo: Eq(Bool, -32768 <= fill, true), ghost hi: Eq(Bool, fill < 32768, true)) -> I16s(n)  // `n` elements `fill`
+fn I16s.len(ghost n: i64, ref a: I16s(n)) -> i64  // the length, at run time
+fn I16s.get(ghost n: i64, ref a: I16s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64  // element `i`
+fn I16s.set(ghost n: i64, a: I16s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true), ghost vlo: Eq(Bool, -32768 <= v, true), ghost vhi: Eq(Bool, v < 32768, true)) -> I16s(n)  // consumes `a`; element `i` becomes `v`
+fn I16s.drop(ghost n: i64, a: I16s(n)) -> Unit  // frees the array
+axiom I16s.len_is: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n)  // law: the run-time length is `n`
+axiom I16s.len_nonneg: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
+axiom I16s.get_lo: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, -32768 <= I16s.get(n, a, i, lo, hi), true)  // law: an element is in the range
+axiom I16s.get_hi: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(Bool, I16s.get(n, a, i, lo, hi) < 32768, true)  // law: an element is in the range
+axiom I16s.get_irrel: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+axiom I16s.get_new: (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost flo: Eq(Bool, -32768 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 32768, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)  // law: a new array holds `fill` everywhere
+axiom I16s.get_set_same: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)  // law: a read of what was written
+axiom I16s.get_set_other: (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+fn F32s.round(x: f64) -> f64  // the nearest binary32 number, ties to even; an infinity from 2^128 - 2^103 on; NaN for NaN
+type F32s(n: i64) : Own  // linear; `n` numbers of 4 bytes each, IEEE 754 binary32
+fn F32s.new(n: i64, fill: f64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> F32s(n)  // `n` elements `F32s.round(fill)`
+fn F32s.len(ghost n: i64, ref a: F32s(n)) -> i64  // the length, at run time
+fn F32s.get(ghost n: i64, ref a: F32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> f64  // element `i`, as the `f64` equal to it
+fn F32s.set(ghost n: i64, a: F32s(n), i: i64, v: f64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> F32s(n)  // consumes `a`; element `i` becomes `F32s.round(v)`
+fn F32s.drop(ghost n: i64, a: F32s(n)) -> Unit  // frees the array
+axiom F32s.round_twice: (ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))  // law: a rounded number stays as it is
+axiom F32s.len_is: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n)  // law: the run-time length is `n`
+axiom F32s.len_nonneg: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(Bool, 0 <= n, true)  // law: every array has `0 <= n`
+axiom F32s.get_rounded: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi))  // law: an element is a rounded number
+axiom F32s.get_irrel: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2))  // law: a read does not depend on the bound proofs
+axiom F32s.get_new: (ghost n: i64) -> (ghost fill: f64) -> (ghost nonneg: Eq(Bool, 0 <= n, true)) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill))  // law: a new array holds `fill` everywhere, rounded
+axiom F32s.get_set_same: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v))  // law: a read of what was written, rounded
+axiom F32s.get_set_other: (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true)) -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true)) -> (ghost ne: Eq(Bool, i == j, false)) -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2))  // law: a write leaves the other elements alone
+```

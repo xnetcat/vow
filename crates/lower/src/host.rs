@@ -101,7 +101,7 @@ impl Lowerer<'_> {
             (F64, 0) => return Some(HostType::F64),
             (BOOL, 0) => return Some(HostType::Bool),
             (STR, 0) => return Some(HostType::Str),
-            (IO_HANDLE, 0) | (BYTES, 1) | (ARRAY, 2) => true,
+            (IO_HANDLE, 0) | (BYTES | I32S | I16S | F32S, 1) | (ARRAY, 2) => true,
             (VEC, 1) if self.is_vec(name) => true,
             _ => matches!(self.env.decl(name), Some(Decl::Data(d)) if d.name == *name && d.sort == Sort::Own),
         };

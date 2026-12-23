@@ -33,7 +33,7 @@ pub mod codes;
 mod par;
 
 use codes::*;
-use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
+use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
 use vow_core::{Arm, Decl, Diag, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
 
 /// The parameter multiplicities of the globals a declaration calls.
@@ -283,6 +283,11 @@ fn hint_drop(ty: &str, name: &str, drop: &str) -> String {
     }
 }
 
+/// The name of the array of narrow numbers that `ty` is, if it is one.
+fn narrow(ty: &str) -> Option<&'static str> {
+    [I32S, I16S, F32S].into_iter().find(|n| ty.strip_prefix(n).is_some_and(|rest| rest.is_empty() || rest.starts_with('(')))
+}
+
 /// How to consume an owned value of the type `ty` (as [`Checker::type_name`] prints it).
 fn hint_consume(ty: Option<&str>) -> String {
     match ty {
@@ -290,7 +295,10 @@ fn hint_consume(ty: Option<&str>) -> String {
         Some(t) if t == IO_HANDLE => format!("close it with `{IO_CLOSE}`"),
         Some(t) if t == ARRAY || t.starts_with("Array(") => hint_drop(t, ARRAY, ARRAY_DROP),
         Some(t) if t == BYTES || t.starts_with("Bytes(") => hint_drop(t, BYTES, BYTES_DROP),
-        _ => "take it apart with a `match` that consumes its linear fields".into(),
+        _ => match ty.and_then(|t| Some((t, narrow(t)?))) {
+            Some((t, name)) => hint_drop(t, name, &format!("{name}.drop")),
+            None => "take it apart with a `match` that consumes its linear fields".into(),
+        },
     }
 }
 

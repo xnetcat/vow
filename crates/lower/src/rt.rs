@@ -122,6 +122,8 @@
 //!   the address [`EMPTY_STR`], which `Str.drop` does not free.
 //! - `Bytes(n)`: a string block of length `n`, so that `Bytes.to_str` and `Str.to_bytes`
 //!   change nothing at run time.
+//! - `I32s(n)`, `I16s(n)`, `F32s(n)`: a pointer to a block `[n][elements...]` with elements of
+//!   4, 2 and 4 bytes; see `narrow.rs`.
 //! - `vec.Vec(T)`: a pointer to a block `[len][cap][elements...]`; see the module `vec`.
 //! - A recursive field of a linear data type: a pointer to a block holding one flattened
 //!   value of the type.
@@ -144,6 +146,8 @@ mod vec;
 use std::collections::HashMap;
 
 use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeDef, TypeId};
+
+use crate::narrow::Narrow;
 
 pub const HEAP_TOP: i64 = 8;
 pub const LIVE_BLOCKS: i64 = 16;
@@ -1430,6 +1434,37 @@ impl FnTable {
                 let fail = oom(&mut fb, Ty::I64);
                 if_(le(n, int(MAX_REQUEST / stride)), make, fail, Ty::I64)
             };
+            fb.finish(&name, Ty::I64, body)
+        })
+    }
+
+    /// `I32s.new(n, fill)` and the like: `n >= 0`, and that `fill` fits, is proved by the caller.
+    pub(crate) fn narrow_new(&mut self, kind: Narrow) -> FuncId {
+        let name = format!("{}.new", kind.name());
+        self.memo(&name.clone(), |t, _| {
+            let (alloc, fill) = (t.alloc(), t.fill());
+            let mut fb = Fb::new(&[Ty::I64, kind.ty()]);
+            let (n, v) = (fb.p(0), fb.p(1));
+            let size = block_size(&mut fb, add(int(8), mul(n.clone(), int(kind.bytes()))));
+            // A word made of copies of the element with these low bits.
+            let word = |bits: Expr| match kind {
+                Narrow::I16 => mul(and(bits, 0xFFFF), int(0x0001_0001_0001_0001)),
+                _ => mul(and(bits, 0xFFFF_FFFF), int(0x0000_0001_0000_0001)),
+            };
+            let make = t.new_block(&mut fb, call(alloc, vec![size]), |_, fb, p, untouched| {
+                let all = |word: Expr| {
+                    let count = words(mul(n.clone(), int(kind.bytes())));
+                    vec![store(p.clone(), n.clone()), call(fill, vec![add(p.clone(), int(8)), count, word, untouched])]
+                };
+                if kind != Narrow::F32 {
+                    return fb.seqs(all(word(v)), p.clone());
+                }
+                // The word for the length, which every block has, shows the bits.
+                let bits = fb.let_(Ty::I64, prim(PrimOp::Load32, vec![p.clone()]), |fb, bits| fb.seqs(all(word(bits)), p.clone()));
+                fb.seqs(vec![prim(PrimOp::FStore32, vec![p.clone(), v])], bits)
+            });
+            let fail = oom(&mut fb, Ty::I64);
+            let body = if_(le(n.clone(), int(MAX_REQUEST / kind.bytes())), make, fail, Ty::I64);
             fb.finish(&name, Ty::I64, body)
         })
     }

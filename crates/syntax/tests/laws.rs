@@ -1,7 +1,8 @@
 //! The laws of `std/builtins.vow` and `std/vec.vow` are assumed, so one false law would make
 //! every proof worthless. Here each is evaluated, as written, in the model its comment
 //! describes: a `Bytes(n)` or an `Array(T, n)` is a function from `0..n-1` (nothing when
-//! `n < 0`), a `Str` a finite sequence of bytes, a `vec.Vec(T)` a finite sequence that is at
+//! `n < 0`), an `I32s(n)`, `I16s(n)` or `F32s(n)` one to the numbers that its elements hold, a
+//! `Str` a finite sequence of bytes, a `vec.Vec(T)` a finite sequence that is at
 //! most `MAX` long, and `Eq(A, a, b)` has a proof exactly when `a` and `b` are the same. One
 //! model in which all hold at once also means they are consistent.
 //!
@@ -20,6 +21,11 @@ const LEMMAS: &str = include_str!("../../../std/eq.vow");
 
 const MAX: i64 = i64::MAX;
 const INTS: [i64; 9] = [i64::MIN, -1, 0, 1, 2, 255, 256, MAX - 1, MAX];
+/// Tried as numbers for the elements of narrow arrays, besides [`INTS`]: the ends of the ranges.
+const ENDS: [i64; 8] = [-(1 << 31) - 1, -(1 << 31), (1 << 31) - 1, 1 << 31, -32769, -32768, 32767, 32768];
+/// Zeros, numbers that binary32 has and has not, too large and too small ones, and NaN. All
+/// NaNs are one value, so floats are compared by these bits.
+const FLOATS: [f64; 11] = [0.0, -0.0, 1.5, 0.1, -16777217.0, 1e300, 3.4028235677973366e38, 1e-46, -1e-45, f64::NEG_INFINITY, f64::NAN];
 
 /// `len` elements, all `fill` but for those in `at`.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +94,10 @@ enum Ty {
     Bool,
     Str,
     Bytes(i64),
+    /// `I32s(n)` or `I16s(n)`: the end of the range, and the length.
+    Ints(i64, i64),
+    F64,
+    F32s(i64),
     Array(Ty0, i64),
     Vec(Ty0),
     Taken(Ty0),
@@ -145,6 +155,22 @@ fn byte(v: &V) -> i64 {
     b
 }
 
+/// A number that fits an element of a narrow array with this end.
+fn fits(v: &V, end: i64) -> i64 {
+    let x = int(v);
+    assert!((-end..end).contains(&x), "{x} does not fit");
+    x
+}
+
+/// `F32s.round`, on bits.
+fn round(v: &V) -> i64 {
+    let x = f64::from(f64::from_bits(int(v) as u64) as f32);
+    if x.is_nan() { f64::NAN.to_bits() as i64 } else { x.to_bits() as i64 }
+}
+
+const I32: i64 = 1 << 31;
+const I16: i64 = 1 << 15;
+
 fn eval(t: &TermRef, env: &[V]) -> V {
     let ty = |t: Ty| V::Type(Box::new(t));
     let mut args = Vec::new();
@@ -172,6 +198,10 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("Bool", []) => ty(Ty::Bool),
         ("Str", []) => ty(Ty::Str),
         ("Bytes", [n]) => ty(Ty::Bytes(int(n))),
+        ("f64", []) => ty(Ty::F64),
+        ("I32s", [n]) => ty(Ty::Ints(I32, int(n))),
+        ("I16s", [n]) => ty(Ty::Ints(I16, int(n))),
+        ("F32s", [n]) => ty(Ty::F32s(int(n))),
         ("Array", [t, n]) => ty(Ty::Array(elem(t), int(n))),
         ("vec.Vec", [t]) => ty(Ty::Vec(elem(t))),
         ("vec.Taken", [t]) => ty(Ty::Taken(elem(t))),
@@ -183,8 +213,8 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("i64.lt", [x, y]) => V::Int(i64::from(int(x) < int(y))),
         ("i64.le", [x, y]) => V::Int(i64::from(int(x) <= int(y))),
         ("Array.new", [_, n, fill, V::Proof]) => new(n, int(fill)),
-        ("Array.len", [_, _, s]) | ("Bytes.len", [_, s]) | ("Str.len", [s]) => V::Int(seq(s).len),
-        ("Array.get", [_, n, s, i, V::Proof, V::Proof]) | ("Bytes.get", [n, s, i, V::Proof, V::Proof]) => {
+        ("Array.len", [_, _, s]) | ("Bytes.len" | "I32s.len" | "I16s.len" | "F32s.len", [_, s]) | ("Str.len", [s]) => V::Int(seq(s).len),
+        ("Array.get", [_, n, s, i, V::Proof, V::Proof]) | ("Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get", [n, s, i, V::Proof, V::Proof]) => {
             assert_eq!(int(n), seq(s).len);
             V::Int(seq(s).get(int(i)))
         }
@@ -197,6 +227,18 @@ fn eval(t: &TermRef, env: &[V]) -> V {
             assert_eq!(int(n), seq(s).len);
             V::Seq(seq(s).set(int(i), byte(v)))
         }
+        ("I32s.new", [n, fill, V::Proof, V::Proof, V::Proof]) => new(n, fits(fill, I32)),
+        ("I16s.new", [n, fill, V::Proof, V::Proof, V::Proof]) => new(n, fits(fill, I16)),
+        ("F32s.new", [n, fill, V::Proof]) => new(n, round(fill)),
+        (f @ ("I32s.set" | "I16s.set"), [n, s, i, v, V::Proof, V::Proof, V::Proof, V::Proof]) => {
+            assert_eq!(int(n), seq(s).len);
+            V::Seq(seq(s).set(int(i), fits(v, if f == "I32s.set" { I32 } else { I16 })))
+        }
+        ("F32s.set", [n, s, i, v, V::Proof, V::Proof]) => {
+            assert_eq!(int(n), seq(s).len);
+            V::Seq(seq(s).set(int(i), round(v)))
+        }
+        ("F32s.round", [x]) => V::Int(round(x)),
         ("Str.byte", [s, i, V::Proof, V::Proof]) => V::Int(seq(s).get(int(i))),
         ("Bytes.to_str", [_, s]) | ("Str.to_bytes", [s]) => s.clone(),
         ("vec.new", [_]) | ("vec.with_capacity", [_, _]) => new(&V::Int(0), 0),
@@ -269,13 +311,16 @@ fn values(t: &V) -> Vec<V> {
     let V::Type(t) = t else { panic!("not a type: {t:?}") };
     let bytes = [255, 0, 1];
     match &**t {
-        Ty::I64 => INTS.iter().map(|n| V::Int(*n)).collect(),
+        Ty::I64 => INTS.iter().chain(&ENDS).map(|n| V::Int(*n)).collect(),
+        Ty::F64 => FLOATS.iter().map(|x| V::Int(x.to_bits() as i64)).collect(),
         Ty::Bool => vec![V::Int(0), V::Int(1)],
         Ty::Universe => [Ty::I64, Ty::Bool, Ty::Empty].map(|t| V::Type(Box::new(t))).to_vec(),
         Ty::Empty => vec![],
         Ty::All(holds) => vec![V::Proof; usize::from(*holds)],
         Ty::Str => INTS.iter().flat_map(|n| seqs(*n, &bytes)).collect(),
         Ty::Bytes(n) => seqs(*n, &bytes),
+        Ty::Ints(end, n) => seqs(*n, &[-end, end - 1, 0]),
+        Ty::F32s(n) => seqs(*n, &[0.0f64, -1.5, f64::NAN].map(|x| x.to_bits() as i64)),
         Ty::Array(t, n) => seqs(*n, elems(*t)),
         Ty::Vec(t) => INTS.iter().flat_map(|n| seqs(*n, elems(*t))).collect(),
         Ty::Taken(_) => panic!("no law should range over `vec.Taken`"),
@@ -323,7 +368,7 @@ fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
 fn every_law_of_the_standard_library_holds_in_the_model() {
     let (all, vec) = (laws(&[STD]), laws(&[STD, LEMMAS, VEC]));
     // Two of the axioms of vectors are functions: for them this is that a result exists.
-    assert_eq!((all.len(), vec.len()), (20, 21));
+    assert_eq!((all.len(), vec.len()), (44, 21));
     for (name, r) in all.into_iter().chain(vec) {
         let n = r.unwrap_or_else(|e| panic!("`{name}` is {e}"));
         println!("{name}: {n} instances");
@@ -331,6 +376,8 @@ fn every_law_of_the_standard_library_holds_in_the_model() {
         let least = match &*name {
             "vec.len_new" => 3,
             "vec.with_capacity_new" => 27,
+            // That about rounding has only a number.
+            "F32s.round_twice" => FLOATS.len() as u64,
             _ => 30,
         };
         assert!(n >= least, "`{name}` was tried on {n} instances only");
@@ -357,6 +404,14 @@ fn wrong_laws_are_caught() {
             "Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill)",
             "Bytes.get(n, Bytes.new(n, fill, nonneg, flo, fhi), i, lo, hi), i)",
         ),
+        ("I32s.get_hi", "I32s.get(n, a, i, lo, hi) < 2147483648", "I32s.get(n, a, i, lo, hi) < 2147483647"),
+        ("I16s.get_lo", "-32768 <= I16s.get(n, a, i, lo, hi)", "-32767 <= I16s.get(n, a, i, lo, hi)"),
+        ("I32s.len_nonneg", "(ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)", "Eq(Bool, 0 <= n, true)"),
+        ("I16s.get_set_same", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), i)"),
+        // A float is rounded when it is stored.
+        ("F32s.get_set_same", "i, lo2, hi2), F32s.round(v))", "i, lo2, hi2), v)"),
+        ("F32s.get_new", "i, lo, hi), F32s.round(fill))", "i, lo, hi), fill)"),
+        ("F32s.round_twice", "Eq(f64, F32s.round(F32s.round(x)), F32s.round(x))", "Eq(f64, F32s.round(x), x)"),
     ];
     for (name, right, bad) in wrong {
         assert_eq!(STD.matches(right).count(), 1, "`{right}` is not in the file once");

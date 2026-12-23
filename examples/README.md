@@ -27,6 +27,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `page.vow` | a page as a value (`std/html.vow`) written as HTML text; what is in a string cannot become markup |
+| `samples.vow` | sound as 16-bit numbers (`I16s`): mixed with clipping, and measured, by loops that the compiler turns into vector loops |
 | `csv.vow` | the sums and averages of a CSV text by category, with bad lines counted |
 | `matrix.vow` | the product of two matrices in flat arrays: `r * w + c < h * w` for every index |
 | `wrap.vow` | wraps text to a width |

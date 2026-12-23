@@ -244,3 +244,204 @@ builtin fn f64.to_i64(x: f64) -> i64;
 // The value with these bits, and the bits of a value.
 builtin fn f64.from_bits(bits: i64) -> f64;
 builtin fn f64.to_bits(x: f64) -> i64;
+
+// Arrays of narrow numbers (docs/v2/vectors.md): `Bytes` with elements of 4 and of 2 bytes. They
+// take less memory than an `Array(i64, n)`, and vector instructions do more of them at once.
+// An element of `I32s(n)` is an `i64` in `-2^31..2^31-1`.
+builtin type I32s(n: i64) : Own;
+
+builtin fn I32s.new(
+  n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true),
+  ghost lo: Eq(Bool, -2147483648 <= fill, true), ghost hi: Eq(Bool, fill < 2147483648, true),
+) -> I32s(n);
+
+builtin fn I32s.len(ghost n: i64, ref a: I32s(n)) -> i64;
+
+builtin fn I32s.get(
+  ghost n: i64, ref a: I32s(n), i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> i64;
+
+builtin fn I32s.set(
+  ghost n: i64, a: I32s(n), i: i64, v: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+  ghost vlo: Eq(Bool, -2147483648 <= v, true), ghost vhi: Eq(Bool, v < 2147483648, true),
+) -> I32s(n);
+
+builtin fn I32s.drop(ghost n: i64, a: I32s(n)) -> Unit;
+
+// The laws of `Bytes`, for the same reasons: `I32s.new` and `I32s.set` are all that puts a number
+// into an `I32s(n)`, both demand a proof that it is in range, and 4 bytes hold every
+// number in the range. The read extends them with the sign.
+axiom I32s.len_is: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(i64, I32s.len(n, a), n);
+
+axiom I32s.len_nonneg: (ghost n: i64) -> (ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true);
+
+axiom I32s.get_lo:
+  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, -2147483648 <= I32s.get(n, a, i, lo, hi), true);
+
+axiom I32s.get_hi:
+  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, I32s.get(n, a, i, lo, hi) < 2147483648, true);
+
+axiom I32s.get_irrel:
+  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64)
+  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, I32s.get(n, a, i, lo1, hi1), I32s.get(n, a, i, lo2, hi2));
+
+axiom I32s.get_new:
+  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
+  -> (ghost flo: Eq(Bool, -2147483648 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 2147483648, true))
+  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(i64, I32s.get(n, I32s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
+
+axiom I32s.get_set_same:
+  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
+
+axiom I32s.get_set_other:
+  (ghost n: i64) -> (ghost a: I32s(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, -2147483648 <= v, true)) -> (ghost vhi: Eq(Bool, v < 2147483648, true))
+  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
+  -> (ghost ne: Eq(Bool, i == j, false))
+  -> Eq(i64, I32s.get(n, I32s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I32s.get(n, a, j, lo2, hi2));
+
+// An element of `I16s(n)` is an `i64` in `-32768..32767`.
+builtin type I16s(n: i64) : Own;
+
+builtin fn I16s.new(
+  n: i64, fill: i64, ghost nonneg: Eq(Bool, 0 <= n, true),
+  ghost lo: Eq(Bool, -32768 <= fill, true), ghost hi: Eq(Bool, fill < 32768, true),
+) -> I16s(n);
+
+builtin fn I16s.len(ghost n: i64, ref a: I16s(n)) -> i64;
+
+builtin fn I16s.get(
+  ghost n: i64, ref a: I16s(n), i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> i64;
+
+builtin fn I16s.set(
+  ghost n: i64, a: I16s(n), i: i64, v: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+  ghost vlo: Eq(Bool, -32768 <= v, true), ghost vhi: Eq(Bool, v < 32768, true),
+) -> I16s(n);
+
+builtin fn I16s.drop(ghost n: i64, a: I16s(n)) -> Unit;
+
+// The laws of `Bytes`, for the same reasons: `I16s.new` and `I16s.set` are all that puts a number
+// into an `I16s(n)`, both demand a proof that it is in range, and 2 bytes hold every
+// number in the range. The read extends them with the sign.
+axiom I16s.len_is: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(i64, I16s.len(n, a), n);
+
+axiom I16s.len_nonneg: (ghost n: i64) -> (ghost a: I16s(n)) -> Eq(Bool, 0 <= n, true);
+
+axiom I16s.get_lo:
+  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, -32768 <= I16s.get(n, a, i, lo, hi), true);
+
+axiom I16s.get_hi:
+  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(Bool, I16s.get(n, a, i, lo, hi) < 32768, true);
+
+axiom I16s.get_irrel:
+  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64)
+  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, I16s.get(n, a, i, lo1, hi1), I16s.get(n, a, i, lo2, hi2));
+
+axiom I16s.get_new:
+  (ghost n: i64) -> (ghost fill: i64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
+  -> (ghost flo: Eq(Bool, -32768 <= fill, true)) -> (ghost fhi: Eq(Bool, fill < 32768, true))
+  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(i64, I16s.get(n, I16s.new(n, fill, nonneg, flo, fhi), i, lo, hi), fill);
+
+axiom I16s.get_set_same:
+  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v);
+
+axiom I16s.get_set_other:
+  (ghost n: i64) -> (ghost a: I16s(n)) -> (ghost i: i64) -> (ghost v: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost vlo: Eq(Bool, -32768 <= v, true)) -> (ghost vhi: Eq(Bool, v < 32768, true))
+  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
+  -> (ghost ne: Eq(Bool, i == j, false))
+  -> Eq(i64, I16s.get(n, I16s.set(n, a, i, v, lo, hi, vlo, vhi), j, lo2, hi2), I16s.get(n, a, j, lo2, hi2));
+
+// `n` numbers of 4 bytes, IEEE 754 binary32. An element is read as the `f64` that is equal to it,
+// and `F32s.round` gives the binary32 number that is nearest to an `f64`, ties to even: an
+// infinity from 2^128 - 2^103 on, NaN for NaN, and a zero with the sign of the argument for
+// what is too small. Like the functions on `f64` it never computes at check time.
+builtin fn F32s.round(x: f64) -> f64;
+
+builtin type F32s(n: i64) : Own;
+
+// The array holds `F32s.round(fill)`, and after `F32s.set` the element is `F32s.round(v)`: no proof
+// is needed, and what does not fit is rounded.
+builtin fn F32s.new(n: i64, fill: f64, ghost nonneg: Eq(Bool, 0 <= n, true)) -> F32s(n);
+
+builtin fn F32s.len(ghost n: i64, ref a: F32s(n)) -> i64;
+
+builtin fn F32s.get(
+  ghost n: i64, ref a: F32s(n), i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> f64;
+
+builtin fn F32s.set(
+  ghost n: i64, a: F32s(n), i: i64, v: f64,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true),
+) -> F32s(n);
+
+builtin fn F32s.drop(ghost n: i64, a: F32s(n)) -> Unit;
+
+// The laws of `Array(f64, n)`, but that a number is rounded when it is stored. Nothing is said
+// about how far `F32s.round(x)` is from `x`; only that rounding twice is rounding once, and that
+// an element is a rounded number: so copying one from an array to another changes nothing.
+// (All NaNs are one value, so these hold for NaN, too.)
+axiom F32s.round_twice: (ghost x: f64) -> Eq(f64, F32s.round(F32s.round(x)), F32s.round(x));
+
+axiom F32s.len_is: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(i64, F32s.len(n, a), n);
+
+axiom F32s.len_nonneg: (ghost n: i64) -> (ghost a: F32s(n)) -> Eq(Bool, 0 <= n, true);
+
+axiom F32s.get_rounded:
+  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(f64, F32s.round(F32s.get(n, a, i, lo, hi)), F32s.get(n, a, i, lo, hi));
+
+axiom F32s.get_irrel:
+  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64)
+  -> (ghost lo1: Eq(Bool, 0 <= i, true)) -> (ghost hi1: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(f64, F32s.get(n, a, i, lo1, hi1), F32s.get(n, a, i, lo2, hi2));
+
+axiom F32s.get_new:
+  (ghost n: i64) -> (ghost fill: f64) -> (ghost nonneg: Eq(Bool, 0 <= n, true))
+  -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> Eq(f64, F32s.get(n, F32s.new(n, fill, nonneg), i, lo, hi), F32s.round(fill));
+
+axiom F32s.get_set_same:
+  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < n, true))
+  -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), i, lo2, hi2), F32s.round(v));
+
+axiom F32s.get_set_other:
+  (ghost n: i64) -> (ghost a: F32s(n)) -> (ghost i: i64) -> (ghost v: f64)
+  -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < n, true))
+  -> (ghost j: i64) -> (ghost lo2: Eq(Bool, 0 <= j, true)) -> (ghost hi2: Eq(Bool, j < n, true))
+  -> (ghost ne: Eq(Bool, i == j, false))
+  -> Eq(f64, F32s.get(n, F32s.set(n, a, i, v, lo, hi), j, lo2, hi2), F32s.get(n, a, j, lo2, hi2));
