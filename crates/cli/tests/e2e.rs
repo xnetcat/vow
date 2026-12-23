@@ -170,6 +170,12 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for target in ["wasm", "linux-x86_64"] {
             let out_file = tmp.path("out");
+            // Only WebAssembly has no threads: everywhere else the program builds and runs.
+            if code == "E3050" && target == "linux-x86_64" {
+                let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file)]);
+                assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
+                continue;
+            }
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());
@@ -180,6 +186,10 @@ fn every_lowering_code_has_a_rejected_program() {
             assert_eq!(h.status, Some(1));
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
+        }
+        if code == "E3050" {
+            covered.insert(code);
+            continue;
         }
         // `vow run` reports a program that does not build with 125, never with a status
         // the program itself could have produced as easily as 1.

@@ -395,26 +395,30 @@ impl Formatter<'_> {
         if !matches!(self.s.tok(*par), Tok::Ident(w) if &**w == "par") || *self.s.tok(*let_) != Tok::Let {
             return None;
         }
-        let mut out = Vec::new();
+        // A comment before `par` ends its line, so what follows it must not be nested yet; one
+        // after the first branch stands above the second, so it must.
+        let (mut first_line, mut rest) = (Vec::new(), Vec::new());
         for (n, (branch, comma)) in split(&self.s, nodes, &Tok::Comma).into_iter().enumerate() {
             let (Some(first), Some(last)) = (branch.first(), branch.last()) else { return None };
             if n > 0 {
-                out.push(Doc::Line);
-                self.s.before(first.first(), false, &mut out);
+                rest.push(Doc::Line);
+                self.s.before(first.first(), false, &mut rest);
                 self.placed.borrow_mut()[first.first()].0 = true;
             }
-            if let Some(comma) = comma {
+            if comma.is_some() {
                 self.placed.borrow_mut()[last.last()].1 = true;
-                out.push(self.line(branch, false));
+            }
+            let out = if n == 0 { &mut first_line } else { &mut rest };
+            out.push(self.line(branch, false));
+            if let Some(comma) = comma {
                 out.push(text(","));
-                self.s.after(last.last(), &mut out);
-                self.s.before(comma, false, &mut out);
-                self.s.after(comma, &mut out);
-            } else {
-                out.push(self.line(branch, false));
+                self.s.after(last.last(), &mut rest);
+                self.s.before(comma, false, &mut rest);
+                self.s.after(comma, &mut rest);
             }
         }
-        Some(group(nest(Doc::Concat(out))))
+        first_line.push(nest(Doc::Concat(rest)));
+        Some(group(Doc::Concat(first_line)))
     }
 
     /// The layout of a `{ .. }`, without the group around it.

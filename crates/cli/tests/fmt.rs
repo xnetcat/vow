@@ -151,6 +151,9 @@ fn the_layout() {
     let got = stable("par", &format!("proc f() -> i64 {{ par let {branch}, {branch}; a }}")).expect("parses");
     let line = format!("a = g({})", ["argument"; 7].join(", "));
     assert_eq!(got, format!("proc f() -> i64 {{\n  par let {line}, // c\n    {line}; // c\n  a\n}}\n"));
+    // A comment before it does not change where it begins.
+    let commented = "proc f() -> i64 {\n  // c\n  par let a = f(), // d\n    // e\n    b = f();\n  a\n}\n";
+    assert_eq!(stable("par after a comment", commented).expect("parses"), commented);
 }
 
 #[test]
