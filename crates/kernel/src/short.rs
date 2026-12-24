@@ -27,8 +27,9 @@ use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Clo, Head, Val, V};
 
 /// The level of the variable that stands for the argument 0 while it is not known, above that of
-/// every variable that a context can have. Argument `i` has the level `PLACE + i`.
-const PLACE: usize = 1 << 40;
+/// every variable that a context can have: so many do not fit into memory, also where an address has
+/// 32 bits, as in a browser. Argument `i` has the level `PLACE + i`.
+const PLACE: usize = 1 << (usize::BITS - 2);
 
 /// How many arguments are left out at the start of `args`.
 pub(crate) fn left_out(args: &[(&TermRef, Span)]) -> usize {
