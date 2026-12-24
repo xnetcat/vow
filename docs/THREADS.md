@@ -41,8 +41,8 @@ proc main() -> i64 {
 
 1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means
    when `a` and `b` call no proc; if they do, those calls come first, all of them (rule 3).
-   A compiler may produce the code of the second for the first, and for WebAssembly this one
-   does.
+   A compiler may produce the code of the second for the first, and for WebAssembly and ARM64
+   this one does.
 2. **A branch is a call that can run on its own** (`E2530`): of a `fn` or `proc` declared with a body, or
    of a variable of function type, with all arguments. It is not a constructor, a `builtin` or an
    `extern proc`: write a `fn` that calls it.
@@ -159,8 +159,8 @@ on without waiting. `spawn` has this meaning only in front of a name at the star
 3. The thread runs until its call returns or until the program ends, whichever comes first. The program
    ends when `main` returns, whatever its threads are doing; nothing waits for them. There is no
    handle for a thread and no way to stop one: use a channel to wait for it or to tell it something.
-4. `vow build --target wasm` rejects a program that can reach a `spawn` (`E3050`): a WebAssembly module
-   has one thread, and running the call to its end first would be another program.
+4. `vow build` rejects a program that can reach a `spawn` (`E3050`) for a target without threads, which are
+   WebAssembly and, for now, ARM64: running the call to its end first would be another program.
 
 ```vow-error
 // expect: E2533
@@ -248,7 +248,7 @@ proc main() -> i64 {
    the channel is empty. From the first `stop` of the last receiver on, sends are refused, so the
    number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. When the
    program ends while threads still run, what they and their channels hold goes with it.
-5. `vow build --target wasm` rejects a program that can reach a channel (`E3050`), because an end of it is
+5. `vow build` rejects a program that can reach a channel (`E3050`) for a target without threads, because an end of it is
    of no use without a second thread that could be waited for.
 
 **Why it is sound.** A channel is state that several threads change, through ends that are borrowed. That makes it the
