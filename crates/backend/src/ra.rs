@@ -179,10 +179,15 @@ pub(crate) struct Alloc {
     fixed: Fixed,
 }
 
+/// What an instruction costs if it never runs, for the room it takes, where one that runs once for
+/// each run of the function costs 4096. With 128 `wordcount` takes a tenth more cycles, with none
+/// the code of a web server is 1.5% larger.
+const SIZE: u64 = 96;
+
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
 struct Fixed {
     list: Vec<(u32, u32, u32)>,
-    /// For each of them, if it is a call: how often it runs; otherwise `u64::MAX`.
+    /// For each of them, if it is a call: how often it runs, and [`SIZE`]; otherwise `u64::MAX`.
     calls: Vec<u64>,
     /// Those that any of them destroys.
     any: u32,
@@ -406,7 +411,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             let (mask, until) = clobbers(i, calls);
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
-                fixed.calls.push(if moved { w } else { u64::MAX });
+                fixed.calls.push(if moved { w + SIZE } else { u64::MAX });
                 fixed.any |= mask;
             }
             let mut hint = |o: Op, h: Hint| {
@@ -939,40 +944,44 @@ mod tests {
         assert!(fixed.weights(&[(0, 20)], 10).is_none());
     }
 
-    /// Eight integers, a float and a float constant that a loop needs, and in it a call that is made
-    /// `often` times while the loop runs 800 times.
-    fn around_a_call(often: u64) -> Alloc {
+    /// Integers, a float and a float constant that a loop needs, and in it a division and a call that is made
+    /// `often` times while the loop runs 32768 times.
+    fn around_a_call(ints: V, often: u64) -> Alloc {
         let mut f = Fun::default();
-        f.params = (0..9).map(|k| f.fresh_of(if k < 8 { Kind::Int } else { Kind::Float })).collect();
+        f.params = (0..=ints).map(|k| f.fresh_of(if k < ints { Kind::Int } else { Kind::Float })).collect();
         let k = f.fresh_of(Kind::Float);
         let to = |to: B| Edge { to, args: Vec::new() };
         f.add_block(Vec::new(), vec![Inst::FConst { dst: k, bits: 1.5f64.to_bits() }], Term::Jmp(to(1)));
         let store = |v: V| Inst::Store { wide: true, addr: Addr::of(Op::I(64)), val: Op::V(v) };
-        let mut insts: Vec<Inst> = (0..8).map(store).collect();
+        let mut insts: Vec<Inst> = (0..ints).map(store).collect();
         for _ in 0..4 {
             let dst = f.fresh_of(Kind::Float);
-            insts.extend([Inst::FBin { op: FBinOp::Sub, dst, a: Op::V(k), b: Op::V(8) }, store(dst)]);
+            insts.extend([Inst::FBin { op: FBinOp::Sub, dst, a: Op::V(k), b: Op::V(ints) }, store(dst)]);
         }
         f.add_block(Vec::new(), insts, Term::Br { cond: Cond::cmp(Cc::L, Op::V(0), Op::V(1)), t: to(2), f: to(3) });
-        f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], Term::Jmp(to(1)));
+        let div = Inst::Div { rem: false, dst: f.fresh(), a: Op::V(0), b: Op::V(1) };
+        f.add_block(Vec::new(), vec![div, Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], Term::Jmp(to(1)));
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
         let cfg = Cfg::new(&f);
-        allocate(&f, &cfg, &[0, 1, 2, 3], &[1, 800, often, 1], &|_| CALLER_SAVED)
+        allocate(&f, &cfg, &[0, 1, 2, 3], &[4096, 32768, often, 4096], &|_| CALLER_SAVED)
     }
 
     #[test]
     fn values_are_stored_around_rare_calls_only() {
-        let rare = around_a_call(8);
+        let rare = around_a_call(8, 512);
         assert!(rare.loc[..10].iter().all(|l| matches!(l, Loc::R(_))), "{:?}", rare.loc);
         // Those that are in registers that calls keep are not stored, the constant is only read again.
         let stored = rare.saves.iter().filter(|s| matches!(s.at, Loc::S(_))).count();
         assert_eq!((stored, rare.saves.len()), (3, 4), "{:?}", rare.saves);
         assert!(rare.saves.iter().any(|s| matches!(s.at, Loc::F(_))));
         assert!(rare.saves.iter().all(|s| s.number == rare.saves[0].number && CALLER_SAVED & 1 << s.reg != 0));
-        // An integer has one use for each call then, the float has four.
-        let often = around_a_call(800);
+        let often = around_a_call(8, 32768);
         assert_eq!(often.loc[..8].iter().filter(|l| matches!(l, Loc::S(_))).count(), 2, "{:?}", often.loc);
-        assert!(often.saves.iter().all(|s| s.reg >= XMM0) && matches!(often.loc[8], Loc::R(_)), "{:?}", often.saves);
+        assert!(often.saves.is_empty(), "{:?}", often.saves);
+        // A division reads its operands after it has written to its registers: no value is there meanwhile.
+        let many = around_a_call(16, 512);
+        assert!(many.loc[..16].iter().all(|l| !matches!(l, Loc::R(RAX | RDX))), "{:?}", many.loc);
+        assert_eq!(many.loc[..16].iter().filter(|l| matches!(l, Loc::S(_))).count(), 16 - (ORDER.len() - 2), "{:?}", many.loc);
     }
 
     /// A variable that starts as a constant shares its register, but what it is later is not in the
@@ -989,7 +998,7 @@ mod tests {
         let double = Inst::FBin { op: FBinOp::Add, dst: next, a: Op::V(p), b: Op::V(p) };
         f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }, double], Term::Jmp(to(1, vec![Op::V(next)])));
         f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
-        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[1, 800, 8, 1], &|_| CALLER_SAVED);
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[4096, 32768, 512, 4096], &|_| CALLER_SAVED);
         assert!(matches!(a.loc[p as usize], Loc::R(_)) && a.loc[p as usize] == a.loc[k as usize], "{:?}", a.loc);
         assert!(matches!(a.saves[..], [Save { at: Loc::S(0), .. }]), "{:?}", a.saves);
     }

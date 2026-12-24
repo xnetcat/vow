@@ -174,7 +174,15 @@ impl Gen<'_> {
     fn step(&mut self, depth: usize) {
         let ty = if self.rng.chance(45) { Ty::F64 } else { Ty::I64 };
         let (x, y) = (self.one(ty), self.one(ty));
-        match self.rng.below(20) {
+        match self.rng.below(22) {
+            // Instructions that destroy registers, which are not calls.
+            20 | 21 => {
+                let (x, y) = (self.one(Ty::I64), self.one(Ty::I64));
+                let k = 3 + self.rng.below(100) as i64;
+                let y = if self.rng.chance(30) { int(k) } else { prim(PrimOp::Or, vec![y, int(1)]) };
+                let x = if self.rng.chance(50) { div(x, y) } else { rem(x, y) };
+                self.keep(Ty::I64, x);
+            }
             0..=8 => {
                 let op = if ty == Ty::F64 { FBIN[self.rng.below(FBIN.len())] } else { BIN[self.rng.below(BIN.len())] };
                 let shift = matches!(op, PrimOp::Shl | PrimOp::ShrU) && self.rng.chance(50);
