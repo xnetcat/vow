@@ -1231,6 +1231,13 @@ impl Gen<'_> {
                 enc(&mut self.a, true, false, &[0xF7], 5, rm); // imul rm (rdx:rax)
                 mov_r_rm(&mut self.a, d, Rm::R(RDX));
             }
+            Inst::MulHigh { dst, a, b } => {
+                let Some(d) = self.dst(*dst) else { return };
+                let rm = self.src(*b).rm();
+                self.load(RAX, self.src(*a), false);
+                enc(&mut self.a, true, false, &[0xF7], 4, rm); // mul rm (rdx:rax)
+                mov_r_rm(&mut self.a, d, Rm::R(RDX));
+            }
             Inst::Lea { dst, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.rm(*addr);
@@ -1550,12 +1557,25 @@ impl Gen<'_> {
             BinOp::And => &[0x23],
             BinOp::Or => &[0x0B],
             BinOp::Xor => &[0x33],
-            BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl => unreachable!("shifts are encoded apart"),
+            BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl | BinOp::Rotl32 => unreachable!("shifts are encoded apart"),
         };
         enc(&mut self.a, true, false, opcode, d, rm);
     }
 
     fn bin(&mut self, op: BinOp, d: u8, mut a: Src, mut b: Src) {
+        if let (BinOp::Rotl32, Src::I(k)) = (op, b) {
+            // `mov d32, a32` also when it is the same register: it clears the high half, which only
+            // a rotation by more than 0 does by itself.
+            let k = (k & 31) as u8;
+            if k == 0 || a != Src::R(d) {
+                enc(&mut self.a, false, false, &[0x8B], d, a.rm());
+            }
+            if k != 0 {
+                enc(&mut self.a, false, false, &[0xC1], 0, Rm::R(d)); // rol d32, k
+                self.a.put(&[k]);
+            }
+            return;
+        }
         if op.is_shift() {
             let ext = match op {
                 BinOp::Rotl => 0,
@@ -2060,7 +2080,7 @@ fn function(
             }
             Inst::Vector { .. } => writes |= destroyed(i),
             Inst::Rt { .. } => writes |= CALLER_SAVED,
-            Inst::Div { .. } | Inst::MulHi { .. } => writes |= 1 << RAX | 1 << RDX,
+            Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => writes |= 1 << FTEMP,
             Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,

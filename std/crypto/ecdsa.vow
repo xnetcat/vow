@@ -1,0 +1,247 @@
+// ECDSA signatures (FIPS 186-5) on P-256 and P-384. `import "std/crypto/ecdsa.vow";`
+//
+// A signature is the two numbers r and s, each with as many bytes as a coordinate, the highest
+// first; certificates and TLS pack them otherwise (`der.signature` in `std/crypto/der.vow`).
+// `kind` says which hash was used: 256, 384 or 512 for the ones of `std/crypto/sha2.vow`.
+
+import "std/crypto/ec.vow";
+import "std/crypto/hmac.vow";
+
+// Where things stand in the workspace, behind the point G at 160: a point at 184, then numbers.
+
+// Loads a hash as a number: its first bytes, as many as a coordinate has.
+proc ecdsa.load_hash(
+  w: Array(i64, 1280), c: ec.Curve, r: i64, ref hash: Str, ghost cf: Eq(Bool, ec.sound(c), true),
+  ghost rf: Eq(Bool, ec.number(r), true)
+) -> Array(i64, 1280) {
+  let size = ec.size(c.bits);
+  if Str.len(hash) < size {
+    mont.load(1280, w, c.n.k, r, hash, 0, Str.len(hash))
+  } else {
+    mont.load(1280, w, c.n.k, r, hash, 0, size)
+  }
+}
+
+// -1 if the number at `a` is from 1 to n - 1.
+proc ecdsa.in_range(
+  ref w: Array(i64, 1280), c: ec.Curve, a: i64, ghost cf: Eq(Bool, ec.sound(c), true),
+  ghost af: Eq(Bool, ec.number(a), true)
+) -> i64 {
+  i64.and(mont.below(1280, w, c.n.k, a, c.n.at), i64.xor(mont.is_zero(1280, w, c.n.k, a), -1))
+}
+
+type ecdsa.Checked : Own { mk(w: Array(i64, 1280), ok: Bool) }
+
+// Checks the numbers r at 208 and s at 216 for the hash at 224 and the point at 184.
+proc ecdsa.check(
+  w: Array(i64, 1280), c: ec.Curve, ghost cf: Eq(Bool, ec.sound(c), true)
+) -> ecdsa.Checked {
+  let n = c.n;
+  if i64.and(ecdsa.in_range(w, c, 208), ecdsa.in_range(w, c, 216)) == -1 {
+    // 1 / s at 240, then the hash and r divided by s at 224 and 232.
+    let w = mont.enter(1280, w, n, 232, 216);
+    let w = ec.inverse(w, n, c.bits, 240, 232);
+    let w = mont.reduce(1280, ec.mul(w, n, 224, 224, 240), n, 224);
+    let w = mont.reduce(1280, ec.mul(w, n, 232, 208, 240), n, 232);
+    let w = ec.multiples(w, c.p, 512, 160);
+    let w = ec.multiples(w, c.p, 896, 184);
+    let w = ec.two_times(w, c, 160, 224, 512, 232, 896);
+    // Not at infinity, and with x equal to r modulo n.
+    let w = mont.leave(1280, w, c.p, 248, 176, 56);
+    let some = mont.is_zero(1280, w, c.p.k, 248) == 0;
+    let w = ec.affine(w, c, 184, 160);
+    let w = mont.reduce(1280, w, n, 184);
+    let ok = if some { mont.same(1280, w, n.k, 184, 208) == -1 } else { false };
+    ecdsa.Checked.mk(w, ok)
+  } else {
+    ecdsa.Checked.mk(w, false)
+  }
+}
+
+// Whether `sig` is a signature of `hash` by the owner of the public key `point`: a byte 4 and the two
+// coordinates.
+proc ecdsa.verify(bits: i64, ref point: Str, ref hash: Str, ref sig: Str) -> Bool {
+  let c = ec.curve(bits);
+  let size = ec.size(bits);
+  if Str.len(sig) == 2 * size {
+    match ec.read(ec.space(bits), c, 184, point) {
+      ok(w) => {
+        let w = mont.load(1280, w, c.n.k, 208, sig, 0, size);
+        let w = mont.load(1280, w, c.n.k, 216, sig, size, size);
+        let mk(w, ok) = ecdsa.check(ecdsa.load_hash(w, c, 224, hash), c);
+        Array.drop(i64, 1280, w);
+        ok
+      },
+      bad(w) => {
+        Array.drop(i64, 1280, w);
+        false
+      },
+    }
+  } else {
+    false
+  }
+}
+
+// ----- Signing -----
+
+type ecdsa.Made : Own {
+  ok(s: Str),
+  // The number does not serve; others do.
+  no,
+}
+
+// The signature of `hash` with the key and the number `k`, which must be secret, used once and
+// evenly distributed.
+proc ecdsa.sign_with(bits: i64, ref key: Str, ref hash: Str, ref k: Str) -> ecdsa.Made {
+  let c = ec.curve(bits);
+  let n = c.n;
+  let size = ec.size(bits);
+  if Str.len(key) == size && Str.len(k) == size {
+    let w = ec.space(bits);
+    let w = mont.load(1280, w, n.k, 208, key, 0, size);
+    let w = mont.load(1280, w, n.k, 216, k, 0, size);
+    let w = ecdsa.load_hash(w, c, 224, hash);
+    let fit = i64.and(ecdsa.in_range(w, c, 208), ecdsa.in_range(w, c, 216));
+    if fit == -1 {
+      let w = ec.multiples(w, c.p, 512, 160);
+      let w = ec.affine(ec.times(w, c, 160, 216, 512), c, 184, 160);
+      // r at 184; then the hash plus r times the key at 240, and 1 / k at 232.
+      let w = mont.reduce(1280, w, n, 184);
+      let w = mont.enter(1280, w, n, 240, 208);
+      let w = ec.mul(w, n, 240, 240, 184);
+      let w = ec.add(w, n, 240, 240, 224);
+      let w = mont.enter(1280, w, n, 248, 216);
+      let w = ec.inverse(w, n, bits, 232, 248);
+      let w = mont.reduce(1280, ec.mul(w, n, 240, 240, 232), n, 240);
+      let good = i64.and(ecdsa.in_range(w, c, 184), ecdsa.in_range(w, c, 240));
+      let r = mont.store(1280, w, n.k, 184, size);
+      let s = mont.store(1280, w, n.k, 240, size);
+      let r = Str.concat(r, s);
+      Str.drop(s);
+      ct.wipe_words(1280, w);
+      if good == -1 {
+        ecdsa.Made.ok(r)
+      } else {
+        Str.drop(r);
+        ecdsa.Made.no
+      }
+    } else {
+      ct.wipe_words(1280, w);
+      ecdsa.Made.no
+    }
+  } else {
+    ecdsa.Made.no
+  }
+}
+
+// A step of the generator of RFC 6979, 3.2: a new key from the old, `v`, a byte and more.
+proc ecdsa.next_key(kind: i64, key: Str, ref v: Str, b: i64, ref more: Str) -> Str {
+  let one = text.push_byte("", b);
+  let m = hmac.add(hmac.add(hmac.add(hmac.new(kind, key), v), one), more);
+  Str.drop(one);
+  ct.wipe_text(key);
+  hmac.finish(m)
+}
+
+proc ecdsa.next_value(kind: i64, ref key: Str, v: Str) -> Str {
+  let r = hmac.of(kind, key, v);
+  ct.wipe_text(v);
+  r
+}
+
+// The hash modulo n, as many bytes as n has.
+proc ecdsa.short_hash(bits: i64, ref hash: Str) -> Str {
+  let c = ec.curve(bits);
+  let w = mont.reduce(1280, ecdsa.load_hash(ec.space(bits), c, 224, hash), c.n, 224);
+  let r = mont.store(1280, w, c.n.k, 224, ec.size(bits));
+  Array.drop(i64, 1280, w);
+  r
+}
+
+// `n` bytes, all `x`.
+proc ecdsa.repeated(n: i64, x: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, text.push_byte(s, x)) } else { break(s) }
+  }
+}
+
+type ecdsa.Drawn : Own { mk(v: Str, k: Str) }
+
+type ecdsa.Signed : Own {
+  ok(s: Str),
+  // The key is not a number from 1 to n - 1 with as many bytes as n.
+  bad_key,
+}
+
+// The signature of `hash` with a secret key. The number that must never repeat comes from the key and
+// the hash (RFC 6979), so that no source of random numbers can spoil it.
+proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Signed {
+  let c = ec.curve(bits);
+  let size = ec.size(bits);
+  let len = if Str.len(key) == size { size } else { 0 };
+  let w = mont.load(1280, ec.space(bits), c.n.k, 208, key, 0, len);
+  let fit = ecdsa.in_range(w, c, 208);
+  ct.wipe_words(1280, w);
+  if fit == -1 {
+    let short = ecdsa.short_hash(bits, hash);
+    let seed = text.append(
+      text.append(text.with_capacity(2 * size), key, 0, Str.len(key)), short, 0, Str.len(short)
+    );
+    Str.drop(short);
+    let v = ecdsa.repeated(sha2.size(kind), 1);
+    let key0 = ecdsa.next_key(kind, ecdsa.repeated(sha2.size(kind), 0), v, 0, seed);
+    let v = ecdsa.next_value(kind, key0, v);
+    let key1 = ecdsa.next_key(kind, key0, v, 1, seed);
+    let v = ecdsa.next_value(kind, key1, v);
+    ct.wipe_text(seed);
+    loop (gen: Str = key1, v: Str = v) -> ecdsa.Signed {
+      let mk(v, k) = loop (v: Str = v, t: Str = text.with_capacity(size + 64)) -> ecdsa.Drawn {
+        if Str.len(t) < size {
+          let v = ecdsa.next_value(kind, gen, v);
+          let t = text.append(t, v, 0, Str.len(v));
+          continue(v, t)
+        } else {
+          break(ecdsa.Drawn.mk(v, text.truncate(t, size)))
+        }
+      };
+      match ecdsa.sign_with(bits, key, hash, k) {
+        ok(s) => {
+          ct.wipe_text(k);
+          ct.wipe_text(v);
+          ct.wipe_text(gen);
+          break(ecdsa.Signed.ok(s))
+        },
+        no => {
+          ct.wipe_text(k);
+          let gen = ecdsa.next_key(kind, gen, v, 0, "");
+          let v = ecdsa.next_value(kind, gen, v);
+          continue(gen, v)
+        },
+      }
+    }
+  } else {
+    ecdsa.Signed.bad_key
+  }
+}
+
+// ----- Keys -----
+
+type ecdsa.Public : Own { ok(point: Str), bad_key }
+
+// The public key that belongs to a secret one: a byte 4 and two coordinates.
+proc ecdsa.public(bits: i64, ref key: Str) -> ecdsa.Public {
+  let c = ec.curve(bits);
+  let size = ec.size(bits);
+  let len = if Str.len(key) == size { size } else { 0 };
+  let w = mont.load(1280, ec.space(bits), c.n.k, 208, key, 0, len);
+  if ecdsa.in_range(w, c, 208) == -1 {
+    let w = ec.multiples(w, c.p, 512, 160);
+    let w = ec.affine(ec.times(w, c, 160, 208, 512), c, 184, 160);
+    let s = ec.write(w, c, 184);
+    ct.wipe_words(1280, w);
+    ecdsa.Public.ok(s)
+  } else {
+    ct.wipe_words(1280, w);
+    ecdsa.Public.bad_key
+  }
+}

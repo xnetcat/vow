@@ -15,13 +15,6 @@ const TABLE: &str = "std/table.vow";
 const TEXT: &str = "std/text.vow";
 const HTML: &str = "std/html.vow";
 const UI: &str = "std/ui.vow";
-const IO: &str = "std/io.vow";
-const FS: &str = "std/fs.vow";
-const TIME: &str = "std/time.vow";
-const RANDOM: &str = "std/random.vow";
-const NET: &str = "std/net.vow";
-const CHAN: &str = "std/chan.vow";
-const HTTP: &str = "std/http.vow";
 const FLOAT: &str = "std/float.vow";
 const JSON: &str = "std/json.vow";
 
@@ -33,6 +26,21 @@ proc repeat(s: Str, piece: Str, n: i64) -> Str {
   r
 }
 "#;
+
+/// Appends the module `file` to `all`, after those that it imports and that are not there yet.
+fn with_imports(file: &str, all: &mut Vec<String>) {
+    // `check_files` puts this one first.
+    if file == "std/eq.vow" || all.iter().any(|f| f == file) {
+        return;
+    }
+    let text = std::fs::read_to_string(repo().join(file)).expect("a module of the library");
+    for line in text.lines() {
+        if let Some(import) = line.strip_prefix("import \"").and_then(|l| l.split('"').next()) {
+            with_imports(import, all);
+        }
+    }
+    all.push(file.to_string());
+}
 
 /// The steps of `main` in `src`, which is given the size as `@N` and whether to do the work that
 /// is measured as `@WORK` (1) or only to make its input (0).
@@ -78,7 +86,10 @@ proc main() -> i64 {
   r
 }
 "#;
-    linear("http.query", &[VEC, OPTION, TEXT, IO, FS, TIME, RANDOM, NET, CHAN, HTTP], src, &SIZES, 2.4);
+    let mut files = Vec::new();
+    with_imports("std/http.vow", &mut files);
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    linear("http.query", &files, src, &SIZES, 2.4);
 }
 
 /// `aaaa..` split by `aa..abaa..a`, whose first and last bytes stand at every place: the search

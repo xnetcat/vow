@@ -28,7 +28,7 @@ The first version that is meant to be published.
 ### The standard library
 
 - Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
-- Files, arguments, time, random numbers, TCP and UDP, an HTTP/1.1 server and client, JSON,
+- Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
 - `par let`, `spawn` and channels, without data races.
 - A page in the browser and its server from one program.

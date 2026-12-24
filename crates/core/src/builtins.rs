@@ -134,6 +134,8 @@ pub const I16S: &str = "I16s";
 pub const F32S: &str = "F32s";
 /// To the nearest number that an `F32s` holds.
 pub const F32S_ROUND: &str = "F32s.round";
+/// The high half of the product of two numbers without sign. The kernel never computes it.
+pub const I64_MUL_HIGH: &str = "i64.mul_high";
 
 /// The lemma the kernel derives for a `decreases` function `f` is named `f` followed by
 /// this suffix (LANGUAGE.md 8.1).

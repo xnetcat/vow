@@ -495,6 +495,7 @@ fn opcode(o: BinOp) -> u8 {
         BinOp::ShrU => op::I64_SHR_U,
         BinOp::ShrS => op::I64_SHR_S,
         BinOp::Rotl => op::I64_ROTL,
+        BinOp::Rotl32 => unreachable!("not made for Wasm"),
     }
 }
 
@@ -954,7 +955,7 @@ impl Select<'_> {
             }
             Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
             Inst::Wide { op, dst, a, b } => self.pair(*op, *dst, *a, *b),
-            Inst::MulHi { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
+            Inst::MulHi { .. } | Inst::MulHigh { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }
         }

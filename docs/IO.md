@@ -14,7 +14,8 @@ examples here are checked by `crates/cli/tests/guide.rs`.
 | `std/time.vow` | clocks, waiting, dates |
 | `std/random.vow` | random bytes from the system, and a generator that repeats itself |
 | `std/net.vow` | TCP and UDP over IPv4 and IPv6, addresses, names |
-| `std/http.vow` | an HTTP/1.1 server and client |
+| `std/http.vow` | an HTTP/1.1 server and client, with and without TLS |
+| `std/tls.vow` | TLS 1.3 over a connection: [`TLS.md`](TLS.md) |
 | `std/text.vow` | searching, splitting, trimming, parsing, sorting strings |
 
 Each module is an ordinary source file with a comment on every declaration: read it for the
@@ -320,15 +321,17 @@ proc run(l: net.Listener) -> i64 {
 
 A client fetches one document with `http.fetch(url, limits)`, sends any request with `http.request`, or
 several on one connection with `http.connect` and `http.ask`. It has the same limits and is as strict.
-Redirections are not followed, and there is no TLS: an `https` URL is the error `io.no_protocol()`.
+Redirections are not followed. An `https://` address is fetched with TLS from a server whose certificate this
+machine trusts, and `http.serve_secure` is a server with a certificate of its own: [`TLS.md`](TLS.md).
 
 ```vow
 import "std/http.vow";
 
 proc main() -> i64 {
-  let url = "https://localhost/";
+  let url = "ftp://localhost/";
   let r = match http.fetch(url, http.with_body(http.limits(), 10000000)) {
-    error(code) => { std.print_line(io.message(code)); 1 },
+    // `io.message` too, but it does not know the errors of TLS.
+    error(code) => { std.print_line(tls.message(code)); 1 },
     ok(r) => match r {
       mk(status, headers, body) => {
         http.drop_headers(headers);
@@ -340,7 +343,7 @@ proc main() -> i64 {
   Str.drop(url);
   r
 }
-// prints: protocol not supported
+// prints: invalid argument
 ```
 
 ## Targets

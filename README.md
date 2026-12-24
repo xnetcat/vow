@@ -140,7 +140,7 @@ Vow, before writing it.
 
 - Integers, `f64`, strings, arrays, growable vectors, lists, hash maps, sorting; data types, pattern matching,
   generics over values that are copied and over linear values.
-- Files, arguments, time, random numbers, TCP and UDP, an HTTP/1.1 server and client, JSON, HTML.
+- Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON, HTML.
 - `par let`, `spawn` and channels, without data races; loops turned into vector instructions.
 - A page in the browser and its server from one program.
 
@@ -154,7 +154,9 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
-- Native code is x86-64 Linux only. There is no TLS. WebAssembly has no threads and no sockets.
+- Native code is x86-64 Linux only. WebAssembly has no threads and no sockets.
+- The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
+  ([`docs/TLS.md`](docs/TLS.md)).
 
 The full list of what is open is [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -170,7 +172,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
-| trusted `builtin`s in `std/` | 122 functions, 11 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 125 functions, 11 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the two backends and the optimiser (tested against a reference interpreter), and whoever

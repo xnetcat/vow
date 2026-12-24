@@ -14,7 +14,7 @@ security problems:
   one of the above;
 - `vow check`, `vow build`, `vow fetch` or `vow fmt` on a source file or package of a stranger
   running code, or reading or writing files outside what the command is about;
-- a flaw in the standard library (for example in `std/http.vow`) or in `web/` that a stranger
+- a flaw in the standard library (for example in `std/tls.vow` or `std/http.vow`) or in `web/` that a stranger
   who sends input to a program can use.
 
 The parts that are trusted without a proof are listed in [`README.md`](README.md). A mistake in

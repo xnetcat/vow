@@ -336,7 +336,7 @@ fn clobbers(i: &Inst, calls: &dyn Fn(&Inst) -> u32) -> (u32, Until) {
         Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
-        Inst::Div { .. } | Inst::MulHi { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
+        Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => (1 << FTEMP, Until::End),
@@ -475,6 +475,10 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                     hint(Op::V(*dst), Hint::Reg(if *rem { RDX } else { RAX }));
                 }
                 Inst::MulHi { dst, .. } => hint(Op::V(*dst), Hint::Reg(RDX)),
+                Inst::MulHigh { dst, a, .. } => {
+                    hint(*a, Hint::Reg(RAX));
+                    hint(Op::V(*dst), Hint::Reg(RDX));
+                }
                 Inst::Call { args, rets, .. } => {
                     args.iter().zip(op_places(f, args)).for_each(|(a, p)| args_at(p).into_iter().for_each(|h| hint(*a, h)));
                     rets.iter().zip(v_places(f, rets)).for_each(|(v, p)| args_at(p).into_iter().for_each(|h| hint(Op::V(*v), h)));

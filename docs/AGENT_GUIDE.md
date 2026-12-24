@@ -540,7 +540,11 @@ proc main() -> i64 {
 `answer(w: http.Waiting, q: http.Request) -> http.Step` returning `http.Step.go(http.respond(w, r))`
 (or `stop(..)`); `answer` can hold **no state** (a lambda cannot capture a channel). For state
 with threads, write your own accept loop over `net.share_listener`, one per `spawn`ed thread, and
-send messages to a thread that owns the state. Client: `http.fetch(url, http.limits())`. No TLS.
+send messages to a thread that owns the state. Client: `http.fetch(url, http.limits())`.
+
+HTTPS: `http.fetch` takes `https://` addresses and checks the certificate; `tls.message(code)` instead of
+`io.message(code)` has the texts of its errors. A server: `match tls.identity(chain_file, key_file) { ok(id) =>
+http.serve_secure(l, id, threads, http.limits(), answer), error(code) => .. }`. More in `docs/TLS.md`.
 
 ## A page in the browser
 
@@ -745,4 +749,4 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 - Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
   `Str` or `i64`.
 - Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads
-  only natively; no TLS.
+  only natively; TLS is 1.3 only, and its cryptography has had no outside audit.
