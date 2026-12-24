@@ -1,0 +1,35 @@
+// Two threads that hand a number to and fro 100000 times over two channels with room for one value: at each
+// step one of them has nothing to do but to wait for the other.
+
+import "std/chan.vow";
+
+proc answer(questions: chan.Receiver(i64), answers: chan.Sender(i64)) -> Unit {
+  loop () -> Unit {
+    match chan.recv(i64, questions) {
+      got(n) => match chan.send(i64, answers, n + 1) { sent => continue(), refused(n) => break(Unit.unit) },
+      closed => break(Unit.unit),
+    }
+  }
+  chan.close(i64, answers);
+  chan.drop(i64, questions)
+}
+
+proc main() -> i64 {
+  match chan.new(i64, 1) {
+    ends(ask, questions) => match chan.new(i64, 1) {
+      ends(answers, hear) => {
+        spawn answer(questions, answers);
+        let last = loop (round: i64 = 0, n: i64 = 0) -> i64 {
+          if round < 100000 {
+            match chan.send(i64, ask, n) { sent => Unit.unit, refused(n) => Unit.unit };
+            match chan.recv(i64, hear) { got(n) => continue(round + 1, n), closed => break(-1) }
+          } else { break(n) }
+        };
+        io.print_i64(last);
+        chan.close(i64, ask);
+        chan.drop(i64, hear);
+        0
+      },
+    },
+  }
+}

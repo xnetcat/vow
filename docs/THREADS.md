@@ -366,7 +366,7 @@ const status = await app.main();
 [`WEB.md`](WEB.md), "Threads", has the rest: calling exports that wait, what a page needs, and how to end a program.
 
 - **`par let` alone makes no threads.** A module with threads costs something outside of it: a memory that is shared, workers that take
-  some milliseconds to start, and two headers from the web server, without which a browser refuses to load it. A program
+  up to some tenths of a second to start, and two headers from the web server, without which a browser refuses to load it. A program
   that only has `par let` gives the same results in order, so it gets the module that needs none of this, unless
   it is built with `--threads`. A program that reaches a `spawn` or a channel has paid for that already: then its `par let`s run in threads,
   too, and `--threads` changes nothing.
@@ -387,7 +387,8 @@ const status = await app.main();
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 1008 bytes (large arrays, long strings) are allocated and freed under one lock. A program whose
   threads do little else does not get faster with more of them.
-- Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3`); `bench/RESULTS.md` has two programs.
+- Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3`); `bench/RESULTS.md` has two programs,
+  natively and in WebAssembly.
 - Up to 1024 calls can be on offer in one thread; a `par let` that finds no room makes its calls in order.
 - The number of threads of the pool is that of the processors at the first `par let` (`processors` in the options of
   `loadVow` for WebAssembly). A process that

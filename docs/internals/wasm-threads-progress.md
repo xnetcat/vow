@@ -39,8 +39,8 @@ This file is deleted at the end of the work.
 
 ## Next
 
-- `docs/WEB.md` ("Threads", "Work in the background"), `docs/IO.md`, `internals/wasm.md`.
-- Measurements. All suites, clippy, the comparison of all examples with the outputs from before.
+- Compare all examples with the outputs from before (`same.sh`), then merge `main` (ARM64 has no threads, so `E3050` stays for it).
+- All suites, clippy.
 
 ## Ruled out
 
