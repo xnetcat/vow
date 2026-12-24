@@ -33,6 +33,7 @@
 //!   loop and `continue`), each argument with its [`ArgPos`]. `let` keeps a value of an
 //!   erased type by the same test and any other value always.
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
+//! - **Recursion under a constructor**, `cons(x, f(rest))`, becomes a loop (see [`holes`]).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
 //! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
 //! - **Stored functions** are data, and a call of one looks at what it is (see [`stored`]).
@@ -46,6 +47,7 @@
 mod built;
 mod chan;
 mod funcs;
+mod holes;
 mod host;
 mod narrow;
 mod par;
@@ -143,7 +145,14 @@ use codes::*;
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: true }, Start::Main))
+}
+
+/// [`lower`] without the pass that makes loops of recursion under a constructor, for the tests that
+/// compare the two.
+#[doc(hidden)]
+pub fn lower_with_recursion(env: &Env) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process, holes: false }, Start::Main))
 }
 
 /// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
@@ -153,13 +162,13 @@ pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
     if target == Target::Wasm {
         return lower_wasm(env, false);
     }
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, Start::Main))
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
 /// (`vow_backend::Options::threads`), also when nothing else in the program does.
 pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -168,7 +177,7 @@ pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// export that may wait for another thread is an error ([`E_PAGE_WAITS`]): the exports of a page
 /// run on the browser's own thread.
 pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Page))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel }, holes: true }, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`) on a native target: its `main`
@@ -176,7 +185,7 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
 /// `fail`. The program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, start))
 }
 
 /// Where a program starts.
@@ -193,6 +202,8 @@ struct View {
     /// `export` functions are compiled.
     exports: bool,
     threads: Threads,
+    /// Recursion under a constructor becomes a loop ([`holes`]).
+    holes: bool,
 }
 
 /// What makes a program one whose memory threads share, which needs the allocator for that.
@@ -300,6 +311,9 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
     l.finish_stored();
     if !l.diags.is_empty() {
         return Err(l.diags);
+    }
+    if view.holes {
+        holes::fill(&mut l.fns, &l.types, &l.imports);
     }
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();

@@ -18,12 +18,16 @@ The first version that is meant to be published.
 - `rec { proc .. proc .. }`: procs that call each other. Data types may contain themselves through lists, options and other types
   that only contain their parameter, so `Expr` can contain a `List(Stmt(Expr))`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
-  leave out.
+  leave out. A `ref` argument of a type that may be copied is any expression: `ordmap.get(i64, V, le, m, 5, other)`.
+  Characters by number in literals: `"\u{fffd}"`. Patterns may leave out any proofs at the end.
+- In the arms of `match x`, `auto` knows what `x` is, so facts about `x` are facts about its fields. It knows the length of a
+  string literal, and finds laws about a function of a call by their names, such as `Str.len_push` and `vec.len_push`.
 
 ### The compiler and the tools
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
   browser pages, from every system, with no external toolchain and no runtime library.
+- Recursion under a constructor, `cons(x, f(rest))`, is a loop on every target, with or without the optimiser.
 - An optimiser for all targets, tested against a reference interpreter, with loops turned into
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by

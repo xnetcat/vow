@@ -39,12 +39,12 @@ fn every_fixture_parses() {
 fn nat_fixture_golden() {
     let expected = "\
 type Nat() : Type(0) { zero | succ(n: Nat) }
-fn add(n: Nat, m: Nat) -> Nat = (match n@1 | zero => m@0 | succ(k) => (Nat.succ (add k@0 m@1)))
+fn add(n: Nat, m: Nat) -> Nat = (match n@1 with _ | zero => m@1 | succ(k) => (Nat.succ (add k@1 m@2)))
 fn cong_succ(a: Nat, b: Nat, ghost h: (Eq Nat a@1 b@0)) -> (Eq Nat (Nat.succ a@2) (Nat.succ b@1)) = \
 (Eq.elim Nat a@2 b@1 (lam y: Nat. (lam e: (Eq Nat a@3 y@0). (Eq Nat (Nat.succ a@4) (Nat.succ y@1)))) h@0 (refl Nat (Nat.succ a@2)))
 fn add_zero(n: Nat) -> (Eq Nat (add n@0 Nat.zero) n@0) = \
-(match n@0 | zero => (refl Nat Nat.zero) | succ(k) => (cong_succ (add k@0 Nat.zero) k@0 (add_zero k@0)))
-fn to_i64(n: Nat) -> i64 = (match n@0 | zero => 0 | succ(k) => (i64.add (to_i64 k@0) 1))
+(match n@0 with _ | zero => (refl Nat Nat.zero) | succ(k) => (cong_succ (add k@1 Nat.zero) k@1 (add_zero k@1)))
+fn to_i64(n: Nat) -> i64 = (match n@0 with _ | zero => 0 | succ(k) => (i64.add (to_i64 k@1) 1))
 fn three() -> Nat = (Nat.succ (Nat.succ (Nat.succ Nat.zero)))
 fn three_plus_zero() -> (Eq Nat (add three Nat.zero) three) = (add_zero three)";
     assert_eq!(ok(FIXTURES[0].1), expected);

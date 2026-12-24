@@ -489,7 +489,7 @@ proc json.push_str(out: Str, ref s: Str) -> Str {
       if 127 < b {
         let n = text.utf8_at(s, i);
         if 0 < n { continue(out, from, i + n) } else {
-          continue(text.push_char(text.append_range(out, s, from, i), 65533), i - n, i - n)
+          continue(Str.concat(text.append_range(out, s, from, i), "\u{fffd}"), i - n, i - n)
         }
       } else {
         let quote = if b == 34 { true } else { b == 92 };

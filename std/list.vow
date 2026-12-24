@@ -2,7 +2,8 @@
 //
 // A list is a pointer to a block with the first element and the rest of the list. Adding and
 // removing at the front takes constant time; everything else goes through the list. For most
-// uses a `vec.Vec` is faster and smaller. No function here needs stack space for each element.
+// uses a `vec.Vec` is faster and smaller. No function here needs stack space for each element: a
+// call under `cons` is a loop (docs/LANGUAGE.md 9.1).
 
 import "std/vec.vow";
 
@@ -53,22 +54,20 @@ fn list.reverse_onto(ghost T: Own, l: list.List(T), onto: list.List(T)) -> list.
 
 fn list.reverse(ghost T: Own, l: list.List(T)) -> list.List(T) { list.reverse_onto(T, l, list.List.nil(T)) }
 
-// The elements of `a` and then those of `b`. It goes through `a` twice.
+// The elements of `a` and then those of `b`.
 fn list.append(ghost T: Own, a: list.List(T), b: list.List(T)) -> list.List(T) {
-  list.reverse_onto(T, list.reverse(T, a), b)
-}
-
-// What `f` makes of each element, last one first, and then the elements of `onto`.
-fn list.map_onto(ghost T: Own, ghost U: Own, l: list.List(T), f: (x: T) -> U, onto: list.List(U)) -> list.List(U) {
-  match l {
-    nil => onto,
-    cons(head, tail) => list.map_onto(T, U, tail, f, list.List.cons(U, f(head), onto)),
+  match a {
+    nil => b,
+    cons(head, tail) => list.List.cons(T, head, list.append(T, tail, b)),
   }
 }
 
 // What `f` makes of each element, in the same order.
 fn list.map(ghost T: Own, ghost U: Own, l: list.List(T), f: (x: T) -> U) -> list.List(U) {
-  list.reverse(U, list.map_onto(T, U, l, f, list.List.nil(U)))
+  match l {
+    nil => list.List.nil(U),
+    cons(head, tail) => list.List.cons(U, f(head), list.map(T, U, tail, f)),
+  }
 }
 
 // `f(.. f(f(start, x0), x1) .., xn)`.

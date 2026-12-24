@@ -465,6 +465,8 @@ pub(crate) struct FnTable {
     static_strs: HashMap<Vec<u8>, i64>,
     /// The program has threads: allocate as [`shared`] says.
     pub threaded: bool,
+    /// The functions of [`FnTable::box_fn`].
+    boxes: HashMap<FuncId, TypeId>,
 }
 
 impl FnTable {
@@ -1426,16 +1428,42 @@ impl FnTable {
     /// `box.T(v: T) -> I64`: a new block holding `v`.
     pub(crate) fn box_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         let name = format!("rt.box.{}", tid.0);
-        self.memo(&name.clone(), |t, _| {
+        let id = self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
             let mut fb = Fb::new(&[ty]);
             let v = fb.p(0);
-            let body = fb.let_(Ty::I64, t.alloc_known(box_block(types, ty)), |fb, p| {
+            let body = fb.let_(Ty::I64, t.empty_box(types, tid), |fb, p| {
                 let st = t.store_val(types, ty, p.clone(), v);
                 fb.seq(st, p)
             });
             fb.finish(&name, Ty::I64, body)
-        })
+        });
+        self.boxes.insert(id, tid);
+        id
+    }
+
+    /// The type of what `f` puts into a new block, if it is one of [`FnTable::box_fn`].
+    pub(crate) fn boxes(&self, f: FuncId) -> Option<TypeId> {
+        self.boxes.get(&f).copied()
+    }
+
+    /// A new block for a value of the type `tid`, with nothing in it yet.
+    pub(crate) fn empty_box(&mut self, types: &Types, tid: TypeId) -> Expr {
+        self.alloc_known(box_block(types, Ty::Data(tid)))
+    }
+
+    /// Where a value of the type `tid` with the constructor `ctor` has its parts in memory, as
+    /// [`FnTable::store_val`] puts them: the number in the first word if it has one, and the
+    /// offset of each field.
+    pub(crate) fn places(&self, types: &Types, tid: TypeId, ctor: u32) -> (Option<i64>, Vec<i64>) {
+        let tag = tagged(types, tid).then_some(i64::from(ctor));
+        let mut off = i64::from(tag.is_some());
+        let fields = types[tid.0 as usize].ctors[ctor as usize].fields.iter().map(|f| {
+            let at = 8 * off;
+            off += slots(types, *f);
+            at
+        });
+        (tag, fields.collect())
     }
 
     /// `unbox.T(p) -> T`: reads the value in the block `p` and frees the block.

@@ -350,7 +350,7 @@ fn shadowing() {
             "Nat",
             "match n { zero => n, succ(n) => { let n = Nat.succ(n); n } }"
         ),
-        "(match n@0 | zero => n@0 | succ(n) => (let n = (Nat.succ n@0). n@0))"
+        "(match n@0 with _ | zero => n@1 | succ(n) => (let n = (Nat.succ n@1). n@0))"
     );
 }
 
@@ -362,7 +362,7 @@ fn matches() {
             "Nat",
             "match n { zero => Nat.zero, succ(k) => k }"
         ),
-        "(match n@0 | zero => Nat.zero | succ(k) => k@0)"
+        "(match n@0 with _ | zero => Nat.zero | succ(k) => k@1)"
     );
     assert_eq!(
         body(
@@ -378,7 +378,7 @@ fn matches() {
             "Eq(Nat, n, n)",
             "match n as z returns Eq(Nat, z, z) { zero => refl(Nat, Nat.zero), succ(k) => refl(Nat, Nat.succ(k)) }"
         ),
-        "(match n@0 returns z. (Eq Nat z@0 z@0) | zero => (refl Nat Nat.zero) | succ(k) => (refl Nat (Nat.succ k@0)))"
+        "(match n@0 with _ returns z. (Eq Nat z@0 z@0) | zero => (refl Nat Nat.zero) | succ(k) => (refl Nat (Nat.succ k@1)))"
     );
     assert_eq!(
         body(
@@ -394,12 +394,12 @@ fn matches() {
             "Nat",
             "match n returns Nat { zero => n, succ(k) => n }"
         ),
-        "(match n@0 returns _. Nat | zero => n@0 | succ(k) => n@1)"
+        "(match n@0 with _ returns _. Nat | zero => n@1 | succ(k) => n@2)"
     );
     // `as z` without `returns` is accepted and has no effect.
     assert_eq!(
         body("n: Nat", "Nat", "match n as z { zero => n, succ(k) => k }"),
-        "(match n@0 | zero => n@0 | succ(k) => k@0)"
+        "(match n@0 with _ | zero => n@1 | succ(k) => k@1)"
     );
     assert_eq!(
         body("p: Pair(i64, Bool)", "Bool", "match p { mk(a, b) => b }"),

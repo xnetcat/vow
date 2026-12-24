@@ -59,6 +59,23 @@ impl Seq {
         s
     }
 
+    /// The elements of `self` and then those of `b`, as many as the greatest length has room for.
+    fn concat(&self, b: &Seq) -> Seq {
+        let fit = b.len.min(MAX - self.len);
+        let len = self.len + fit;
+        // The elements of the one with fewer are written out.
+        let (few, from, count) = if self.len <= fit { (self, 0, self.len) } else { (b, self.len, fit) };
+        assert!(count <= 1000, "too many elements to write out");
+        let mut s = if self.len <= fit {
+            let moved = b.at.range(..fit).map(|(i, v)| (i + self.len, *v)).collect();
+            Seq { len, fill: b.fill, at: moved }
+        } else {
+            Seq { len, ..self.clone() }
+        };
+        s.at.extend((0..count).map(|i| (from + i, few.get(i))));
+        s
+    }
+
     fn prefix(&self, n: i64) -> Seq {
         assert!(0 <= n && n <= self.len, "the first {n} of {self:?}");
         Seq { len: n, fill: self.fill, at: self.at.range(..n).map(|(i, v)| (*i, *v)).collect() }
@@ -188,6 +205,13 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         Term::Pi { .. } => return ty(Ty::All(all_hold(head, &mut env.to_vec()))),
         Term::Eq { lhs, rhs, .. } => return ty(Ty::Eq(eval(lhs, env), eval(rhs, env))),
         Term::Global { name, .. } => &**name,
+        Term::Match { scrut, eq_name, arms, .. } => {
+            let truth = if int(&eval(scrut, env)) == 1 { "true" } else { "false" };
+            let arm = arms.iter().find(|a| &*a.ctor == truth && a.binders.is_empty()).expect("an `if`");
+            // The arm may have a name for the proof of its condition.
+            let env: Vec<V> = env.iter().cloned().chain(eq_name.as_ref().map(|_| V::Proof)).collect();
+            return eval(&arm.body, &env);
+        }
         t => panic!("no law should mention {t:?}"),
     };
     let new = |n: &V, fill: i64| {
@@ -241,6 +265,8 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         }
         ("F32s.round", [x]) => V::Int(round(x)),
         ("Str.byte", [s, i, V::Proof, V::Proof]) => V::Int(seq(s).get(int(i))),
+        ("Str.push", [s, b, V::Proof, V::Proof]) => V::Seq(seq(s).push(byte(b))),
+        ("Str.concat", [a, b]) => V::Seq(seq(a).concat(seq(b))),
         ("Bytes.to_str", [_, s]) | ("Str.to_bytes", [s]) => s.clone(),
         ("vec.new", [_]) | ("vec.with_capacity", [_, _]) => new(&V::Int(0), 0),
         ("vec.len", [_, s]) => V::Int(seq(s).len),
@@ -369,7 +395,7 @@ fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
 fn every_law_of_the_standard_library_holds_in_the_model() {
     let (all, vec) = (laws(&[STD]), laws(&[STD, BASE, LEMMAS, VEC]));
     // Two of the axioms of vectors are functions: for them this is that a result exists.
-    assert_eq!((all.len(), vec.len()), (44, 21));
+    assert_eq!((all.len(), vec.len()), (46, 21));
     for (name, r) in all.into_iter().chain(vec) {
         let n = r.unwrap_or_else(|e| panic!("`{name}` is {e}"));
         println!("{name}: {n} instances");
@@ -431,6 +457,16 @@ fn wrong_laws_are_caught() {
         ("Bytes.len_nonneg", "(ghost b: Bytes(n)) -> Eq(Bool, 0 <= n, true)", "Eq(Bool, 0 <= n, true)"),
         ("Bytes.to_str_len", "Eq(i64, Str.len(Bytes.to_str(n, b)), n)", "Eq(i64, Str.len(Bytes.to_str(n, b)), 2)"),
         ("Str.byte_hi", "Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)", "Eq(Bool, Str.byte(s, i, lo, hi) < 128, true)"),
+        // The longest string has no room for one more, and two strings may be too long together.
+        ("Str.len_push", "if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) }", "Str.len(s) + 1"),
+        ("Str.len_push", "{ Str.len(s) + 1 } else { Str.len(s) }", "{ Str.len(s) + 1 } else { 0 }"),
+        (
+            "Str.len_concat",
+            "if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 }",
+            "Str.len(a) + Str.len(b)",
+        ),
+        ("Str.len_concat", "{ Str.len(a) + Str.len(b) } else { 9223372036854775807 }", "{ Str.len(a) + Str.len(b) } else { Str.len(a) }"),
+        ("Str.len_concat", "{ Str.len(a) + Str.len(b) } else", "{ Str.len(a) } else"),
         (
             "Bytes.get_set_other",
             "-> (ghost ne: Eq(Bool, i == j, false))\n  -> Eq(i64, Bytes",

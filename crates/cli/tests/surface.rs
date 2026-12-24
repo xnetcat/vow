@@ -597,6 +597,23 @@ fn a_literal_may_be_lent() {
     }
 }
 
+/// So may a value that needs no freeing, whatever it is written as: a generic function lends
+/// its keys, and those may be numbers. Both checkers see a `let` before the call.
+#[test]
+fn a_value_that_needs_no_freeing_may_be_lent() {
+    let src = "import \"std/ordmap.vow\";\n\
+         fn le(a: i64, b: i64) -> Bool { a <= b }\n\
+         fn twice(n: i64) -> i64 { n + n }\n\
+         proc main() -> i64 { let m = ordmap.set(i64, i64, le, ordmap.new(i64, i64, le), 5, 7); \
+         let m = ordmap.set(i64, i64, le, m, 6, 30); let k = 2; \
+         let r = ordmap.get(i64, i64, le, m, 5, 0) + ordmap.get(i64, i64, le, m, twice(k + 1), 0) + ordmap.get(i64, i64, le, m, 4, 5); \
+         FREE; r }\n";
+    let free = "ordmap.free(i64, i64, le, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit)";
+    let (status, _) = runs(&src.replace("FREE", free));
+    assert_eq!(status, 42);
+    rejected("fn f(ghost T: Own, ref x: T, y: T) -> T { y }\nfn g(n: i64, s: Str) -> Str { f(Str, Str.from_i64(n), s) }", "E2506");
+}
+
 /// A block that ends with `;`, or is empty, has the value `Unit.unit`, and so has an `if`
 /// without `else` whose condition is false. An `if`, `match`, `loop` or block that is a
 /// statement needs no `;`, and as the value of an arm no `,`.
@@ -694,6 +711,10 @@ fn numbers_of_bytes() {
     for (literal, code) in [("'ab'", "E0116"), ("''", "E0116"), ("'\u{e9}'", "E0116"), ("'\\q'", "E0006"), ("'a", "E0004")] {
         rejected(&format!("fn f() -> i64 {{ {literal} }}"), code);
     }
+    // By number, too, it is a byte and not a character.
+    accepted("fn f() -> Eq(i64, '\\u{61}', 97) { auto }");
+    rejected("fn f() -> i64 { '\\u{e9}' }", "E0116");
+    rejected("fn f() -> i64 { '\\u{d800}' }", "E0006");
 }
 
 /// A pattern may leave out the last fields when they are facts, and `auto` knows them.
@@ -711,7 +732,7 @@ fn facts_left_out_of_patterns() {
     .replace("other(a) => a,", "other(a, b) => a + b,"));
     assert_eq!(status, 12);
     for (body, says) in [
-        // Only facts, only at the end, and all or none of the others.
+        // Only proofs, only at the end, and all or none of the others.
         ("fn f(t: Two) -> i64 { match t { same => 0, other(a) => a } }", "constructor `other` has 2 fields but the arm binds 1"),
         ("fn f(m: Marked) -> i64 { let marked(v) = m; v }", "constructor `marked` has 2 fields but the arm binds 1"),
         ("fn f(t: Tagged) -> i64 { let tagged(v) = t; v }", "constructor `tagged` has 3 fields but the arm binds 1"),
@@ -719,6 +740,102 @@ fn facts_left_out_of_patterns() {
     ] {
         let e = rejected(&format!("{types}{body}"), "E2019");
         assert!(e.contains(says), "{body}\n{e}");
+    }
+}
+
+/// Those that are left out may prove anything, by whatever name the type is written; but
+/// what says more than that something holds keeps its name.
+#[test]
+fn proofs_left_out_of_patterns() {
+    let types = "fn half(n: i64) -> i64 { i64.div(n, 2) }\n\
+         fn Pos(n: i64) -> Type { Eq(Bool, 0 < n, true) }\n\
+         fn All(f: (i: i64) -> i64) -> Type { (i: i64) -> Pos(f(i)) }\n\
+         type Laws(f: (i: i64) -> i64) { laws(ghost all: All(f), same: Eq((i: i64) -> i64, f, f)) }\n";
+    let data = "type V(T: Type, y: T) { v(x: T, ghost is: Eq(T, x, y)) }\n\
+         type W : Own { w(s: Str, n: i64, ghost of: i64, ghost p: Pos(n), ghost l: Laws(fn(i: i64) => 1), ghost e: Eq(i64, of, n + 1)), none }\n\
+         fn left(ghost y: i64, a: V(i64, y)) -> i64 { let v(x) = a; x }\n\
+         // What is left out in the middle of a nested pattern, too, and `auto` still knows the last one.\n\
+         type Pair(y: i64) { pair(a: V(i64, y), b: i64) }\n\
+         fn both(ghost y: i64, a: Pair(y)) -> i64 { match a { pair(v(1), b) => b, pair(v(x), b) => x - b } }\n\
+         fn get(ref a: W) -> i64 { match a { w(s, n, of) => { ghost let same: Eq(i64, of, n + 1) = auto; n + Str.len(s) }, none => 0 } }\n\
+         fn free(a: W) -> Unit { match a { w(s, n, of, p, l) => Str.drop(s), none => Unit.unit } }\n";
+    let main = "proc main() -> i64 { let a = W.w(\"four\", 3, 4, auto, Laws.laws(fn(i: i64) => 1, fn(i: i64) => refl(Bool, true), refl((i: i64) -> i64, fn(i: i64) => 1)), auto); \
+         let n = get(a); free(a); \
+         n + left(5, V.v(i64, 5, 5, refl(i64, 5))) + both(1, Pair.pair(1, V.v(i64, 1, 1, refl(i64, 1)), 30)) + both(6, Pair.pair(6, V.v(i64, 6, 6, refl(i64, 6)), 5)) }\n";
+    assert_eq!(runs(&format!("{types}{data}{main}")).0, 43);
+    // A number, a truth value, one of two reasons, what is there at run time, what has no end.
+    for (rest, fields) in [
+        ("ghost n: i64", 2),
+        ("ghost b: Bool", 2),
+        ("ghost u: Unit", 2),
+        ("ghost p: Two", 2),
+        ("p: Eq(i64, 1, 1)", 2),
+        ("ghost r: Own", 2),
+        ("ghost f: (i: i64) -> i64", 2),
+        ("ghost a: Eq(i64, 1, 1), ghost n: i64", 3),
+        ("ghost r: More", 2),
+    ] {
+        let own = if rest.ends_with("Own") { ": Type(1) " } else { "" };
+        let src = format!(
+            "{types}type Two {{ one(ghost h: Eq(i64, 1, 1)), two(ghost h: Eq(i64, 1, 1)) }}\n\
+             type More : Own {{ more(ghost next: More, ghost h: Eq(i64, 1, 1)) }}\n\
+             type T {own}{{ t(x: i64, {rest}) }}\nfn f(v: T) -> i64 {{ match v {{ t(x) => x }} }}"
+        );
+        let e = rejected(&src, "E2019");
+        assert!(e.contains(&format!("constructor `t` has {fields} fields but the arm binds 1")), "{rest}\n{e}");
+    }
+}
+
+/// In the arm of a `match` on a variable `auto` knows what the variable is, one that exists at
+/// run time as well as a ghost: what is known about `d` is known about its fields.
+#[test]
+fn an_arm_knows_what_was_matched() {
+    let types = "type R { some(n: i64, ghost up: Eq(Bool, 0 < n, true)), none }\n\
+         type Two { two(a: i64, b: i64) }\n\
+         type Own2 : Own { own2(s: Str, n: i64) }\n\
+         type Up(n: i64) { up(ghost h: Eq(Bool, 0 < n, true)) }\n\
+         fn f(r: R) -> i64 { match r { some(n) => n, none => -1 } }\n\
+         fn sum(t: Two) -> i64 { t.a + t.b }\n\
+         fn len(ref o: Own2) -> i64 { Str.len(o.s) + o.n }\n";
+    // `[c]` is a number, and shows that `c` holds.
+    let shows = |body: &str| body.replace('[', "{ ghost let _: Eq(Bool, ").replace(']', ", true) = auto; 1 }");
+    for (params, body) in [
+        // From a fact about `d` to its field, a contradiction, and back.
+        ("d: R, h: Eq(Bool, f(d) == 7, true)", "match d { some(n) => [n == 7], none => [false] }"),
+        ("d: R", "match d { some(n) => [f(d) == n && 0 < f(d)], none => [f(d) < 0] }"),
+        ("d: Two, h: Eq(Bool, sum(d) == 7, true)", "{ let two(a, b) = d; [a + b == 7 && d.a == a] }"),
+        ("d: Two, h: Eq(Bool, d.a < 5, true)", "match d { two(3, b) => [b == d.b], two(a, b) => [a < 5] }"),
+        ("d: R, e: R, h: Eq(Bool, f(d) < f(e), true)", "match d { some(n) => match e { some(m) => [n < m], none => [false] }, none => [true] }"),
+        // The equation by its name says the same.
+        ("d: R, h: Eq(Bool, f(d) == 7, true)", "match d with same { some(n) => [n == 7], none => [false] }"),
+        // An equation that was given.
+        ("d: Two, e: Two, h: Eq(Two, e, d), k: Eq(Bool, sum(e) == 7, true)", "[sum(d) == 7]"),
+    ] {
+        let body = shows(body);
+        let proofs = params.replace("h: Eq", "ghost h: Eq").replace("k: Eq", "ghost k: Eq");
+        accepted(&format!("{types}fn t({proofs}) -> i64 {{ {body} }}"));
+        // The same with nothing there at run time, in a proof.
+        let ghosts = proofs.replace("d: ", "ghost d: ").replace("e: ", "ghost e: ");
+        accepted(&format!("{types}fn t({ghosts}) -> i64 {{ ghost let n: i64 = {body}; 1 }}"));
+    }
+    for good in [
+        // An owned value that is taken apart, and one that is lent.
+        "fn t(d: Own2, ghost h: Eq(Bool, len(d) == 7, true)) -> i64 { let own2(s, n) = d; ghost let _: Eq(i64, Str.len(s) + n, 7) = auto; Str.drop(s); n }",
+        "fn t(ref d: Own2, ghost h: Eq(Bool, len(d) == 7, true)) -> i64 { match d { own2(s, n) => { ghost let _: Eq(i64, Str.len(s) + n, 7) = auto; n } } }",
+        // A place is still one.
+        "fn t(ref d: Own2) -> i64 { Str.len(match d { own2(s, n) => s }) }",
+    ] {
+        accepted(&format!("{types}{good}"));
+    }
+    // Nothing that does not hold, and nothing about another value or a later variable of the name.
+    for body in [
+        "match d { some(n) => [f(d) == n + 1], none => 0 }",
+        "match d { some(n) => [f(e) == n], none => 0 }",
+        "match d { some(n) => { let d = e; [f(d) == n] }, none => 0 }",
+        "match d { some(n) => 1, none => [false] }",
+        "{ let r = match d { some(n) => n, none => 0 }; [f(d) == r] }",
+    ] {
+        rejected(&format!("{types}fn t(d: R, e: R) -> i64 {{ {} }}", shows(body)), "E2035");
     }
 }
 

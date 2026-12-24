@@ -14,9 +14,8 @@ vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
 ```
 
-Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot
-start). Write a little, check, fix the **first** diagnostic first. Write `?` for a term you do not
-know: error E2001 shows the type it needs and everything in scope.
+Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot start). Write a little,
+check, fix the **first** diagnostic first. For a term you do not know write `?`: E2001 shows its type and what is in scope.
 
 ## A program
 
@@ -52,12 +51,10 @@ proc main() -> i64 {                        // always this signature
 - Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself; procs that call each
   other go in one `rec { .. }` (below); two `fn`s cannot.
 - `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in expressions.
-- No implicit arguments: type arguments are written (`vec.push(Item, v, x)`,
-  `Array.get(i64, n, a, i)`). No overloading, no methods, no traits.
-- A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a
-  statement has value `Unit.unit`. `if`, `match`, `loop` as statements need no `;`.
-- There is **no mutation** (no assignment) and no `return`, `while`, `for`. State goes in
-  loop variables and `continue(new values)`.
+- No implicit arguments: type arguments are written (`vec.push(Item, v, x)`). No overloading, no methods, no traits.
+- A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a statement has value
+  `Unit.unit`. `if`, `match`, `loop` as statements need no `;`.
+- There is **no mutation** (no assignment) and no `return`, `while`, `for`: state goes in loop variables.
 
 ## Types and operators
 
@@ -208,15 +205,13 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 | update | the function takes it and gives it back: `let v = vec.push(T, v, x);` |
 
 - After a value is used up, its name is dead (E2501, E2502). Read first, consume last.
-- A `ref` argument is a variable, a field of one (`x.name`), an element `vec.at(..)` of one, or a
-  string literal. Anything else, a call's result or `Unit.unit`, must be bound with `let` first.
+- A `ref` argument is a variable, a field of one (`x.name`), an element `vec.at(..)` of one, or a string literal. Another
+  expression may stand there if its value needs no freeing (`i64`); a new `Str` must be bound with `let` first.
 - A `ref` parameter can only be read or matched (the arms' bindings are then borrowed too):
   never returned, stored or bound (E2505). Return `Str.clone(x)`.
-- `vec.at(T, v, i)` of a linear `T` can only be lent or matched in place, not `let`-bound (E2050).
-  To take it out: `vec.swap`, `vec.pop`, `vec.remove`.
+- `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
 - All arms of an `if`/`match` consume the same outer variables (E2504).
-- A loop body may read an outer linear variable but not consume it (E2508): carry it as a loop
-  variable and hand it out with `break`.
+- A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
 - A lambda cannot use a linear or borrowed variable from around it (E2509): pass it as an argument.
 - One call cannot borrow and consume the same variable: `Str.concat(s, s)` is E2507.
 
@@ -231,19 +226,17 @@ proc main() -> i64 {
 
 ## Proofs: what `auto` does for you
 
-A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bool, i < n, true)`,
-`Eq(i64, a, b)`. Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor
-`b != 0`. **Do not write them**: facts that are the last parameters of a function may be left out
-of the call, and the compiler proves each with `auto`. So `Array.get(i64, n, a, i)`.
+A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bool, i < n, true)`, `Eq(i64, a, b)`.
+Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor `b != 0`. **Do not write them**: facts that are
+the last parameters of a function may be left out of the call, and `auto` proves each. So `Array.get(i64, n, a, i)`.
 
 `auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`),
 `ghost` fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read,
-`let` definitions, value equations of numeric `match` arms, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
+`let` definitions, what `x` is in the arms of `match x`, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
 `f`. It decides all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and
 `max` written as `if`, bit masks and shifts.
 
-It does **not**: use induction, open recursive functions, or know anything about the result of a
-`proc` or loop beyond its type.
+It does **not** use induction, open recursive functions, or know of the result of a `proc` or loop more than its type.
 
 ### When it fails, four patterns
 
@@ -305,9 +298,10 @@ A type parameter like `n` is passed to the constructor (`Clamped.c(n, 0)`). A le
 
 A `fn` that calls itself on a smaller part of a data value needs nothing. Otherwise it needs
 `decreases <i64 measure>`: at each recursive call `auto` must prove the measure falls and stays
-`>= 0` (E2037). A `proc` needs none. A `decreases` function does not unfold in proofs; the kernel
+`>= 0` (E2037). A `proc` needs none; only a proc can walk a tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel
 gives the lemma `f.unfold(args) : Eq(R, f(args), body)`. A recursive proof is induction. A lemma
-named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked:
+named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked, and for `f(m.g(..))`
+one named `f_g` with `g`'s parameters: `vec.len_push`, `Str.len_push`. `Str.len("abc")` is the number 3.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
@@ -339,8 +333,14 @@ the stack. A loop keeps **no facts between rounds except the ghost variables you
 initial value (then `= auto`), and `continue` leaves them out. Each is proved at entry and at every `continue`. After
 the loop nothing is known but the type `R`: put a conclusion in a result type.
 
-The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`,
-`lo <= hi`, `hi <= n` for two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
+**Recursion and the stack.** Two kinds of recursion are loops as well: a call of the function itself in tail position, and
+one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Name what other calls give before
+it: `let y = g(x); cons(y, f(rest))`. Any other recursion takes stack for its depth: a few hundred thousand calls natively,
+about ten thousand in WebAssembly. That is plenty for a tree, but not for one as deep as the input is long. There, pass along
+what is built: `f(rest, vec.push(T, out, x))` for `vec.push(T, f(rest), x)`, `f(rest, sum + x)` for `x + f(rest)`; or write a `loop`.
+
+The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`, `lo <= hi`, `hi <= n` for
+two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
 
 ```vow
 type Found(n: i64) { at(i: i64, ghost ok: Eq(Bool, 0 <= i && i < n, true)), missing }
@@ -371,11 +371,11 @@ proc main() -> i64 {
 // prints: 3
 ```
 
-Ghost fields left out of a pattern (`at(i)` above) are fine when they are facts and last.
+Ghost fields left out of a pattern (`at(i)` above) are fine when they are proofs and last.
 
 ## Strings
 
-A literal `"..."` (`\n \t \r \0 \\ \" \xHH`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
+A literal `"..."` (`\n \t \r \0 \\ \" \xHH \u{e9}`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
 Build by consuming: `let s = Str.concat(s, t)`, `std.push_i64(s, n)`, `std.push_newline(s)`, `Str.push(s, byte)`,
 `text.push_byte(s, b)`. There is no interpolation and no `+` for strings. `std.print_line(s)` prints and **frees**
 `s`; `io.print_str(ref s)` prints without a newline; `io.print_i64(n)` prints a number and a newline.

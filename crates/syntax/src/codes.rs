@@ -12,7 +12,8 @@ pub const MALFORMED_INT: &str = "E0003";
 pub const UNTERMINATED_STRING: &str = "E0004";
 /// A line break inside a string literal.
 pub const NEWLINE_IN_STRING: &str = "E0005";
-/// A backslash in a string literal not followed by one of the escapes of section 2.
+/// A backslash in a string or byte literal not followed by one of the escapes of section 2, or
+/// a number in `\u{..}` that no character has.
 pub const BAD_ESCAPE: &str = "E0006";
 /// A float literal without a digit on both sides of its decimal point, without a decimal
 /// point, without a digit in its exponent, or with a misplaced `_`.
@@ -125,7 +126,7 @@ pub const ALL: &[(&str, &str)] = &[
         "a string literal without a closing quote",
     ),
     (NEWLINE_IN_STRING, "a line break inside a string literal"),
-    (BAD_ESCAPE, "an invalid escape in a string literal"),
+    (BAD_ESCAPE, "an invalid escape in a string or byte literal, or a number in `\\u{..}` that no character has"),
     (UNEXPECTED_TOKEN, "a token the grammar does not allow here"),
     (
         MIXED_OPERATORS,

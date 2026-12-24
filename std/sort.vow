@@ -1718,7 +1718,7 @@ fn sort.sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sort.Sorted(
 
 // The same without the proofs.
 fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T) {
-  let sorted(w, len, swaps, same, ordered) = sort.sorted(T, v, le);
+  let sorted(w, len, swaps) = sort.sorted(T, v, le);
   w
 }
 
@@ -1729,7 +1729,7 @@ fn sort.stable_sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sort.
 }
 
 fn sort.stable(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T) {
-  let sorted(w, len, swaps, same, ordered) = sort.stable_sorted(T, v, le);
+  let sorted(w, len, swaps) = sort.stable_sorted(T, v, le);
   w
 }
 
@@ -1893,7 +1893,7 @@ fn sort.sorted_array(ghost T: Type, ghost n: i64, a: Array(T, n), le: sort.Compa
 
 // The same without the proofs.
 fn sort.array(ghost T: Type, ghost n: i64, a: Array(T, n), le: sort.Compare(T)) -> Array(T, n) {
-  let sorted(w, swaps, same, ordered) = sort.sorted_array(T, n, a, le);
+  let sorted(w, swaps) = sort.sorted_array(T, n, a, le);
   w
 }
 

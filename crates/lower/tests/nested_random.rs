@@ -1,5 +1,6 @@
 //! Random data types that contain themselves through others, copyable and linear ones, with vectors:
-//! values of them are borrowed, copied, compared, shown, taken apart, moved through a group, kept by stored
+//! values of them are borrowed, copied, compared, shown, taken apart, made again by a function that calls
+//! itself under a constructor, moved through a group, kept by stored
 //! functions and used by several threads. The generator knows what each program prints. Every
 //! program runs in the interpreter, natively with and without the optimiser and as WebAssembly, and
 //! must leave no block behind; a block freed twice shows as a wrong text or a wrong count.
@@ -50,6 +51,7 @@ struct Data {
     ctors: Vec<Vec<Ty>>,
 }
 
+#[derive(Clone)]
 enum Value {
     Int(usize),
     Bool(bool),
@@ -265,6 +267,92 @@ impl Types {
     }
 }
 
+/// How the values of the root are made again, with every number of its own one higher: the calls of the
+/// function itself stand under a constructor, as they are or with a name before it, also under the
+/// constructors of the first field of another type that has values of the root.
+struct Again {
+    text: String,
+    /// The calls of itself.
+    calls: usize,
+}
+
+impl Types {
+    /// The number of the field that is taken apart, too, in this constructor of the root.
+    fn opened(&self, fields: &[Ty]) -> Option<usize> {
+        let of_root = |t: &Ty, c: usize| self.fields(t, c).iter().any(|f| matches!(f, Ty::Itself));
+        fields.iter().position(|t| matches!(t, Ty::Data(..)) && (0..self.data(t).ctors.len()).any(|c| of_root(t, c)))
+    }
+
+    fn again(&self, r: &mut Rng, name: &str) -> Again {
+        let (root, mut calls, mut arms, mut inside) = (self.root(), 0, String::new(), false);
+        let pattern = |c: usize, n: usize, v: &str| {
+            let vars: Vec<String> = (0..n).map(|j| format!("{v}{j}")).collect();
+            if n == 0 { format!("c{c}") } else { format!("c{c}({})", vars.join(", ")) }
+        };
+        for c in 0..root.ctors.len() {
+            let fields = self.fields(&Ty::Itself, c);
+            let opened = self.opened(&fields);
+            // The fields made again, the calls that get a name in `lets`.
+            let mut made = |fields: &[Ty], v: &str, lets: &mut String| -> Vec<String> {
+                fields.iter().enumerate().map(|(j, t)| match t {
+                    Ty::Int => format!("{v}{j} + 1"),
+                    Ty::Itself => {
+                        calls += 1;
+                        if r.percent(50) {
+                            return format!("{name}({v}{j})");
+                        }
+                        *lets += &format!("let {v}r{j} = {name}({v}{j}); ");
+                        format!("{v}r{j}")
+                    }
+                    _ => format!("{v}{j}"),
+                }).collect()
+            };
+            let mut lets = String::new();
+            let args = made(&fields, "f", &mut lets);
+            let whole = |args: &[String]| if args.is_empty() { format!("{}.c{c}", root.name) } else { format!("{}.c{c}({})", root.name, args.join(", ")) };
+            let body = match opened {
+                None => whole(&args),
+                Some(at) => {
+                    inside = true;
+                    let Ty::Data(i, types) = &fields[at] else { unreachable!() };
+                    let types: Vec<String> = types.iter().map(|t| self.show_type(t, root)).collect();
+                    let inner = (0..self.0[*i].ctors.len()).map(|k| {
+                        let of = self.fields(&fields[at], k);
+                        let mut lets = String::new();
+                        let own: Vec<String> = types.iter().cloned().chain(made(&of, "g", &mut lets)).collect();
+                        let mut args = args.clone();
+                        args[at] = if own.is_empty() { format!("{}.c{k}", self.0[*i].name) } else { format!("{}.c{k}({})", self.0[*i].name, own.join(", ")) };
+                        format!("{} => {{ {lets}{} }}", pattern(k, of.len(), "g"), whole(&args))
+                    });
+                    format!("match f{at} {{ {} }}", inner.collect::<Vec<_>>().join(", "))
+                }
+            };
+            arms += &format!("    {} => {{ {lets}{body} }},\n", pattern(c, fields.len(), "f"));
+        }
+        // What is inside of another type is not seen to be smaller.
+        let word = if inside || r.percent(40) { "proc" } else { "fn" };
+        Again { text: format!("{word} {name}(d: {0}) -> {0} {{\n  match d {{\n{arms}  }}\n}}\n", root.name), calls }
+    }
+
+    /// What that function makes of `v`.
+    fn made_again(&self, v: &Value) -> Value {
+        let Value::Ctor(c, vs) = v else { unreachable!() };
+        let fields = self.fields(&Ty::Itself, *c);
+        let opened = self.opened(&fields);
+        let own = |t: &Ty, v: &Value| match (t, v) {
+            (Ty::Int, Value::Int(n)) => Value::Int(n + 1),
+            (Ty::Itself, v) => self.made_again(v),
+            (_, v) => v.clone(),
+        };
+        let all = |ts: &[Ty], vs: &[Value]| ts.iter().zip(vs).map(|(t, v)| own(t, v)).collect::<Vec<_>>();
+        let mut made = all(&fields, vs);
+        if let Some((at, Value::Ctor(k, inner))) = opened.map(|at| (at, &vs[at])) {
+            made[at] = Value::Ctor(*k, all(&self.fields(&fields[at], *k), inner));
+        }
+        Value::Ctor(*c, made)
+    }
+}
+
 /// The text of a value as `derive (show)` writes it.
 fn shown(v: &Value) -> String {
     let all = |vs: &[Value]| vs.iter().map(shown).collect::<Vec<_>>().join(", ");
@@ -298,6 +386,9 @@ proc runK() -> Unit {
   D.free(a);
   let c = pingK(3, D.clone(b));
   io.print_i64(read); io.print_i64(again); io.print_i64(last);
+  let made = againK(D.clone(b));
+  std.print_line(D.show(made));
+  D.free(made);
   let f = fun.new(D, i64, Str, b, proc(ref e: D, n: i64) => if n == 0 { D.show(e) } else { let c = D.clone(e); let s = D.show(c); D.free(c); s }, proc(e: D) => D.free(e));
   par let p = askK(f, 0), q = askK(f, 1);
   std.print_line(p); std.print_line(q);
@@ -310,12 +401,13 @@ proc runK() -> Unit {
 }
 ";
 
-/// Runs one program for `seed`: how many of its types have themselves in a type that may be copied, and how
-/// many values were read by field accesses.
-fn program(seed: u64) -> (usize, usize) {
+/// Runs one program for `seed`: how many of its types have themselves in a type that may be copied, how
+/// many values were read by field accesses, and how many calls stand under a constructor.
+fn program(seed: u64) -> [usize; 3] {
     let mut r = Rng::new(seed);
+    let mut forms = Rng::new(seed ^ 0xA5A5);
     let (mut src, mut main, mut want) = (String::new(), String::new(), String::new());
-    let (mut copyable, mut reads, mut case) = (0, 0, 0);
+    let (mut copyable, mut reads, mut calls, mut case) = (0, 0, 0, 0);
     while case < 8 {
         let types = Types::random(&mut r, case);
         let root = types.root();
@@ -331,13 +423,17 @@ fn program(seed: u64) -> (usize, usize) {
         let sum: usize = paths.iter().map(|p| p.1).sum();
         let read = paths.iter().fold("0".to_string(), |s, p| format!("{s} + {}", p.0));
         src += &types.declarations();
+        let again = types.again(&mut forms, &format!("again{case}"));
+        calls += again.calls;
+        src += &again.text;
         let uses = USES.replace("VALUE", &types.expr(&Ty::Itself, &v)).replace("READ", &read);
         // `D` is a word of its own there, `K` ends the names.
         let uses = uses.replace("D.", &format!("{}.", root.name)).replace("K(", &format!("{case}("));
         src += &["(D", " D", "<D"].iter().fold(uses, |s, w| s.replace(w, &format!("{}{}", &w[..1], root.name)));
         let _ = writeln!(main, "  run{case}();");
         let s = shown(&v);
-        let _ = writeln!(want, "{s}\nsame\n{s}\n{sum}\n{sum}\n{sum}\n{s}\n{s}\nran");
+        let made = shown(&types.made_again(&v));
+        let _ = writeln!(want, "{s}\nsame\n{s}\n{sum}\n{sum}\n{sum}\n{made}\n{s}\n{s}\nran");
         case += 1;
     }
     let src = format!("{src}proc main() -> i64 {{\n{main}  0\n}}\n");
@@ -346,30 +442,33 @@ fn program(seed: u64) -> (usize, usize) {
         Ok((out, code)) => assert_eq!((&*out, code), (&*want, 0), "seed {seed}:\n{src}"),
         Err(_) => panic!("seed {seed}:\n{src}"),
     }
-    (copyable, reads)
+    [copyable, reads, calls]
 }
 
 /// Seeds in four threads: `cargo test` gives this file one.
 fn seeds(from: u64, to: u64) {
     let next = std::sync::atomic::AtomicU64::new(from);
     let work = || {
-        let mut found = (0, 0);
+        let mut found = [0; 3];
         loop {
             let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if seed >= to {
                 return found;
             }
-            let (copyable, reads) = program(seed);
-            found = (found.0 + copyable, found.1 + reads);
+            found = sum(found, program(seed));
         }
     };
-    let (copyable, reads) = std::thread::scope(|scope| {
+    let [copyable, reads, calls] = std::thread::scope(|scope| {
         let all: Vec<_> = (0..4).map(|_| std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, work).expect("a thread")).collect();
-        all.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        all.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).fold([0; 3], sum)
     });
-    println!("{} programs, {copyable} types inside of a copyable one, {reads} fields read", to - from);
+    println!("{} programs, {copyable} types inside of a copyable one, {reads} fields read, {calls} calls under a constructor", to - from);
     // The cases that this is about are among them.
-    assert!(copyable as u64 >= (to - from) && reads as u64 >= (to - from), "{copyable} {reads}");
+    assert!([copyable, reads, calls].iter().all(|n| *n as u64 >= to - from), "{copyable} {reads} {calls}");
+}
+
+fn sum(a: [usize; 3], b: [usize; 3]) -> [usize; 3] {
+    std::array::from_fn(|i| a[i] + b[i])
 }
 
 #[test]

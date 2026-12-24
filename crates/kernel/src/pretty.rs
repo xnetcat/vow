@@ -501,7 +501,9 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
                 o.push_str(z);
             }
             let h = eq_name.as_ref().map(|h| fresh(h, s));
-            if let Some(h) = &h {
+            // Not the equation of a match on a variable that no arm uses.
+            let named = eq_name.as_ref().is_some_and(|h| &**h != "_") || arms.iter().any(|a| has_var(&a.body, 0));
+            if let Some(h) = h.as_ref().filter(|_| named) {
                 o.push_str(" with ");
                 o.push_str(h);
             }

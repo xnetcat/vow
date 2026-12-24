@@ -336,3 +336,25 @@ proc main() -> i64 {
     }
     assert_eq!(run_all(src), (want, 0));
 }
+
+/// What the checkers say of the lengths of literals, pushes and joins is what a program measures.
+#[test]
+fn proved_lengths_are_the_lengths() {
+    let mut checks = String::new();
+    let mut expected = String::new();
+    for (text, n) in [
+        (r#""""#, 0),
+        (r#""abc""#, 3),
+        (r#""\0""#, 1),
+        (r#""é""#, 2),
+        (r#""\u{10ffff}\xff\r\n""#, 7),
+        (r#"Str.push("é", 0)"#, 3),
+        (r#"Str.concat("a\0", "\u{fffd}")"#, 5),
+        (r#"Str.push(Str.concat(Str.push("", 255), "bc"), 1)"#, 4),
+    ] {
+        checks += &format!("{{ ghost let _: Eq(i64, Str.len({text}), {n}) = auto; let s = {text}; io.print_i64(Str.len(s)); Str.drop(s); }}\n");
+        expected += &format!("{n}\n");
+    }
+    let (out, _) = run_all(&format!("proc main() -> i64 {{\n{checks} 0 }}"));
+    assert_eq!(out, expected);
+}

@@ -86,6 +86,17 @@ fn cond(scrut: TermRef, proof: Option<&str>, then_: (TermRef, Span), else_: (Ter
     Rc::new(Term::Match { scrut, scrut_ty: None, eq_name: proof.map(name), motive: None, arms, borrow: false, span })
 }
 
+/// Whether an expression is a name, perhaps in braces.
+fn is_name(mut e: &Expr) -> bool {
+    loop {
+        match &e.kind {
+            ExprKind::Name(_) => return true,
+            ExprKind::Block(b) if b.stmts.is_empty() => e = &b.tail,
+            _ => return false,
+        }
+    }
+}
+
 /// `!scrut`.
 fn not(scrut: TermRef, span: Span) -> TermRef {
     cond(scrut, None, (boolean(false, span), span), (boolean(true, span), span), span)
@@ -1238,9 +1249,13 @@ impl<'a> Resolver<'a> {
                         body,
                     }
                 });
-                // Arms for `true` and `false` have the proof as the branches of `if` do.
+                // Arms for `true` and `false` have the proof as the branches of `if` do. So has a
+                // match on a variable, for `auto`, unless it is `match x { c(a, b) => a }`: that is
+                // the field `a` of `x`, a place, and proves nothing.
                 let on_bool = m.arms.iter().any(|a| matches!(a.ctor.name.as_str(), "true" | "false"));
-                let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or(on_bool.then_some(UNNAMED));
+                let place = matches!(m.arms.as_slice(), [a] if is_name(&a.body));
+                let on_variable = matches!(&*scrut, Term::Var { .. }) && !place && !m.arms.is_empty();
+                let proof = m.with_name.as_ref().map(|h| h.name.as_str()).or((on_bool || on_variable).then_some(UNNAMED));
                 let arms = m.arms.iter().map(|arm| self.arm(arm, m.with_name.as_ref(), proof)).collect();
                 Rc::new(Term::Match {
                     scrut,

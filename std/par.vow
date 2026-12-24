@@ -106,11 +106,7 @@ proc par.pieces(
 fn par.within(
   ghost A: Own, ghost w: vec.Vec(A), ghost v: vec.Vec(A), ghost i: i64, ghost is: Eq(vec.Vec(A), w, v),
   ghost h: Eq(Bool, i < vec.len(A, v), true),
-) -> Eq(Bool, i < vec.len(A, w), true) {
-  ghost let same: Eq(i64, vec.len(A, w), vec.len(A, v)) =
-    eq.cong(vec.Vec(A), i64, fn(x: vec.Vec(A)) => vec.len(A, x), w, v, is);
-  auto
-}
+) -> Eq(Bool, i < vec.len(A, w), true) { auto }
 
 // `join(.. join(join(start, at(0, v[0])), at(1, v[1])) .., at(n - 1, v[n - 1]))` for a vector of
 // `n` elements, under the condition of `par.fold`.
@@ -151,7 +147,6 @@ proc par.pour(
     if 0 < vec.len(B, b) with some {
       match vec.take_last(B, b, some) {
         removed(rest, x, len) => {
-          ghost let more = vec.len_push(B, a, x, auto);
           continue(vec.push(B, a, x), rest, auto, auto)
         }
       }
@@ -178,7 +173,6 @@ proc par.fill(
         ghost len: Eq(i64, vec.len(B, v), hi - i) = auto) -> vec.Sized(B, hi - lo) {
         if lo < i with more {
           let x = f(c, i - 1, refl(C, c), auto, auto);
-          ghost let longer = vec.len_push(B, v, x, auto);
           continue(i - 1, vec.push(B, v, x), auto, auto, auto)
         } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
       }
@@ -187,7 +181,6 @@ proc par.fill(
         ghost len: Eq(i64, vec.len(B, v), i - lo) = auto) -> vec.Sized(B, hi - lo) {
         if i < hi with more {
           let x = f(c, i, refl(C, c), auto, auto);
-          ghost let longer = vec.len_push(B, v, x, auto);
           continue(i + 1, vec.push(B, v, x), auto, auto, auto)
         } else { break(vec.Sized.sized(B, hi - lo, v, auto)) }
       }
@@ -255,7 +248,6 @@ proc par.halve(
     if i < k with more {
       match vec.take_last(T, a, auto) {
         removed(rest, x, len) => {
-          ghost let longer = vec.len_push(T, b, x, auto);
           continue(i + 1, rest, vec.push(T, b, x), auto, auto, auto, auto)
         }
       }

@@ -40,7 +40,6 @@ fn ordmap.insert_at(
   ghost hi: Eq(Bool, i <= vec.len(T, v), true), ghost small: Eq(Bool, vec.len(T, v) <= 1000, true)
 ) -> vec.Sized(T, vec.len(T, v) + 1) {
   let n = vec.len(T, v);
-  ghost let _ = vec.len_push(T, v, x);
   ordmap.sink(T, vec.len(T, v) + 1, vec.push(T, v, x), i, n)
 }
 
@@ -85,7 +84,6 @@ fn ordmap.move(
 ) -> ordmap.Parts(T, m, n) decreases left {
   if 0 < left {
     let removed(a, x) = vec.take_last(T, a);
-    ghost let _ = vec.len_push(T, b, x);
     ordmap.move(T, m, n, a, vec.push(T, b, x), left - 1)
   } else {
     ordmap.Parts.parts(T, m, n, a, b)
@@ -99,7 +97,6 @@ fn ordmap.split(
 ) -> ordmap.Parts(T, k, vec.len(T, v) - k) {
   let left = vec.len(T, v) - k;
   ghost let n: i64 = vec.len(T, v) - k;
-  ghost let _ = vec.len_new(T);
   let parts(v, turned) = ordmap.move(T, k, n, v, vec.new(T), left);
   let parts(turned, rest) = ordmap.move(T, 0, n, turned, vec.new(T), left);
   let u = vec.free(T, turned);
@@ -113,7 +110,6 @@ fn ordmap.join(
 ) -> vec.Sized(T, vec.len(T, a) + vec.len(T, b)) {
   let left = vec.len(T, b);
   ghost let n: i64 = vec.len(T, a) + vec.len(T, b);
-  ghost let _ = vec.len_new(T);
   let parts(b, turned) = ordmap.move(T, 0, vec.len(T, b), b, vec.new(T), left);
   let u = vec.free(T, b);
   let parts(turned, a) = ordmap.move(T, 0, n, turned, a, left);
@@ -148,9 +144,6 @@ type ordmap.Map(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool) : Own {
 }
 
 fn ordmap.empty(ghost K: Own, ghost V: Own) -> ordmap.Node(K, V) {
-  ghost let a = vec.len_new(K);
-  ghost let b = vec.len_new(V);
-  ghost let c = vec.len_new(i64);
   ordmap.Node.node(K, V, vec.new(K), vec.new(V), vec.new(i64))
 }
 
@@ -895,10 +888,6 @@ fn ordmap.insert(
     }
   } else {
     // The root is full: another one goes above it.
-    ghost let a = vec.len_new(K);
-    ghost let b = vec.len_new(V);
-    ghost let c = vec.len_new(i64);
-    ghost let d = vec.len_push(i64, vec.new(i64), root);
     let top = ordmap.Node.node(K, V, vec.new(K), vec.new(V), vec.push(i64, vec.new(i64), root));
     let added(nodes, spare, root) = ordmap.add(K, V, nodes, spare, top);
     let changed(nodes, spare, left) = ordmap.put_in(

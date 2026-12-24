@@ -48,11 +48,14 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 - Source files are UTF-8. Comments run from `//` to the end of the line.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
 - Integer literals: decimal digits, optionally with `_` separators. Range that of `i64`.
-- Byte literals `'a'`, `'\n'`: the number of one byte.
+- Byte literals `'a'`, `'\n'`: the number of one byte. A character of more than one byte, `'é'` or
+  `'\u{e9}'`, is `E0116`.
 - Float literals have digits on both sides of the point and an optional exponent: `1.0`,
   `2.5e-3`. `1.`, `.5` and `1e3` are errors.
-- String literals `"..."` are on one line. The escapes are `\n \t \r \0 \\ \"` and `\xHH` (two hex
-  digits, one byte). Every other character stands for its UTF-8 bytes.
+- String literals `"..."` are on one line. The escapes are `\n \t \r \0 \\ \"`, `\xHH` (two hex
+  digits, one byte) and `\u{H..}` (one to six hex digits), which stands for the character with that
+  number. No character has a number above `10ffff` or from `d800` to `dfff` (`E0006`). A character
+  stands for its UTF-8 bytes.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
   with a meaning only where 3.2 puts them, and `derive` is one only after a type (3.1).
@@ -161,7 +164,11 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `auto` knows in it that the value is that number, and in the later arms that it is not; for
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested
   patterns, numbers and strings (`E0114`).
-- A pattern may leave out the last fields of a constructor when they are facts (3.6).
+- A pattern may leave out the last fields of a constructor when they are ghost and each is a
+  proof: its type is an equation `Eq(A, a, b)`, a function whose result is a proof, or a data
+  type with one constructor whose fields are all proofs. The kernel gives such a field the name
+  `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
+  holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
   that type is `E2083`: `cons(x, nil)` would match every list.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
@@ -382,7 +389,8 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results.
+arguments give equal results. It computes `Str.len` of a string literal, the number of its bytes:
+`Str.len("é")` is 2.
 
 ### 5.3 Data types
 
@@ -543,7 +551,7 @@ proof.
 ### 5.6 Declarations without bodies, strings, arrays and floats
 
 - `builtin type N(params) : sort;` introduces an opaque type constructor. `builtin fn` and
-  `builtin proc` introduce opaque operations. They never reduce. Their signatures are trusted: the
+  `builtin proc` introduce opaque operations. They never reduce, but for `Str.len` of a literal (5.2). Their signatures are trusted: the
   compiler implements them (9.3). They are not listed as axioms.
 - `extern proc p(params) -> R = "module" "name";` introduces an opaque procedure implemented by the
   host (9.4). A program cannot declare an `extern fn`.
@@ -731,7 +739,7 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
    to `auto`, and a ghost field that is none is `E1043`.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
-   loops along it, so a list of millions is no problem; `clone` uses a second list for that, `T.Spine`. A tree uses the stack for its
+   loops along it, so a list of millions is no problem. A tree uses the stack for its
    depth. So does JSON, whose text may be 256 levels deep.
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
@@ -757,7 +765,7 @@ proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
    argument (`E1010`), and nothing is known about a result besides its type.
 4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
    types are `E3013`.
-5. Of the calls in a group none is guaranteed not to grow the stack, except one of a proc to itself in tail position (9.1). A state
+5. Of the calls in a group none is guaranteed not to grow the stack, except those of a proc to itself that 9.1 lists. A state
    machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
 
 It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
@@ -823,7 +831,9 @@ this form, which has exactly one arm per constructor, in any order, each binding
 
 - `s` must have a data type `D(args)` after normalisation.
 - Field binders take the multiplicity of the field. With `with h`, the arm also binds
-  `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields.
+  `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields. A match on a variable binds
+  this equation without a name when the program gives none, for `auto` (8.2); so does one on a
+  `Bool`. The exception is `match x { c(a, b) => a }`, which is the place `x.a` (7.3).
 - **Result type.** With `returns T`, the motive is `T` with `z` bound to the scrutinee (`as z` is
   optional and only meaningful with `returns`); arm `c` is checked against
   `T[z := D.c(args, x1, .., xk)]` and the match has type `T[z := s]`. Without `returns`, the match
@@ -896,6 +906,9 @@ proc main() -> i64 {
   arguments; otherwise the declaration is rejected (`E2037`, with both goals and the facts). Such a
   function never unfolds. The kernel declares beside it the lemma
   `f.unfold : (params) -> Eq(R, f(params), body)`, with every parameter ghost.
+- There is no measure for a type that contains itself through a vector (`node(kids: vec.Vec(T))`): a `fn`
+  that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
+  `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
 - `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
   other (5.9); there is no mutual recursion of `fn`s.
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
@@ -1087,6 +1100,9 @@ P ::= x                      a variable
 ```
 
 - A `ref` argument may be any place, or a literal (5.6). The callee borrows the part it names.
+- Where the type may be copied (a generic `ref x: T` with `T` = `i64`), it may be any expression. Nothing has to be
+  freed after the call, so the kernel binds the value before it: `f(i64, a + 1)` is `let x = a + 1; f(i64, x)`. A value
+  of linear type needs an owner that frees it: `Str.len(Str.clone(s))` is `E2506`.
 - A `match` on a place other than an owned variable borrows it: the arms see the linear fields as
   `ref` variables, and nothing is consumed. A `match` on an owned variable takes it apart.
 - A projection or a field whose type may be copied can be read anywhere, as a value. One of
@@ -1209,11 +1225,19 @@ When the facts in scope do not prove a goal, `auto` looks at its unknowns and th
   that is a fact; for a variable of type `D(n, ..)`, `D.len_nonneg(n, .., x)`. A law must be
   declared before the goal, in the file of the goal or in that of `f` or `D`: what is accepted in a
   file depends on nothing else in a program.
+- For a function of a call, `f(.., g(b, ..))` with the call as the last argument, it uses `f_h(b, ..)`, where `h` is the last
+  part of the name of `g`: `Str.len_push` for `Str.len(Str.push(s, c))`, `vec.len_push` for
+  `vec.len(T, vec.push(T, v, x))`. Facts that such a law needs beyond the arguments of `g` have to follow from those
+  in scope. So one says about a function of one's own, `size_insert`, how large an `insert` makes a tree.
 - For a field `x.f`, or a function that returns one, it uses every field of `x` that is a fact.
+- For a term that mentions a variable `x`, when `Eq(D, x, b)` is in scope and `D` is not `i64` or
+  `Bool`, it uses that the term is equal to the same one with `b` for `x`, by `Eq.elim`. So in the arm
+  `c(a, b)` of `match x`, for an `x` that exists at run time or a ghost, it knows that `x.a` is `a`, and
+  what a function makes of `x`, as far as that computes.
 
 Each is checked like a term of the program and added to it: `auto` becomes
 `{ ghost let _ = Str.len_nonneg(s); auto }`. So nobody has to trust this. At most 16 are used for
-one goal. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
+one goal, and at most 16 equations. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
 laws for it. Other lemmas are brought into scope with `ghost let _ = lemma(..);`.
 
 ```vow
@@ -1246,12 +1270,30 @@ values of the types of `std/fun.vow` (5.7).
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
-Only a call in tail position to the enclosing function itself is guaranteed not to grow the
-stack, so such loops may run for any number of iterations. Any other recursion, a tail call to another proc of the
+Two kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
+
+1. A call in tail position to the enclosing function itself.
+2. A call to the enclosing function whose result goes straight into a constructor in tail position: `cons(x, f(rest))`, also
+   through several constructors, `cons(x, cons(y, f(rest)))`. The value is made first, with room for the rest, and `f` goes on as a loop that
+   fills it. In detail:
+   - The value has to be of the type that `f` returns. If several fields have such a call, `node(f(l), x, f(r))`, the last one is a
+     loop, and the others are calls like any other: a tree takes stack for its depth to the left.
+   - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
+     arithmetic of these (a division only by a number); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+     If `f` is a proc, its call comes before every other field, so this holds for those in front of it, too: `cons(g(x), f(rest))` is
+     a loop when `f` is a `fn`.
+   - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
+   - A function with a body of more than 100,000 nodes, or near a limit of the backends (`E3012`), stays as it is.
+
+   Nothing else changes: a program has no name for the value that is not complete yet, so no part of it, no other thread and no
+   `extern proc` can look at it, and if the memory runs out in the middle the program ends as it always does.
+
+Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) and a tail call to another proc of the
 same group (5.9) included, may use stack space,
 as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
-standard error and is killed by `SIGSEGV`, and a WebAssembly engine raises its own error. Neither
+standard error and is killed by `SIGSEGV` (status 139 in a shell). `web/vow.js` prints the same and gives the status 139 for `main` in every WebAssembly
+engine; an overflow in an `export` is the engine's own error. Neither
 is detected at compile time. Running out of memory ends the program with status 134.
 
 ### 9.2 Erasure and instantiation
@@ -1466,7 +1508,7 @@ code is missing here):
 | `E0003` | An integer literal with a misplaced `_` separator |
 | `E0004` | A string literal without a closing quote |
 | `E0005` | A line break inside a string literal |
-| `E0006` | An invalid escape in a string literal |
+| `E0006` | An invalid escape in a string or byte literal, or a number in `\u{..}` that no character has |
 | `E0007` | A float literal not of the form `1.0` or `2.5e-3` |
 | `E0008` | A float literal too large for an f64 |
 | `E0100` | A token the grammar does not allow here |
@@ -1559,7 +1601,7 @@ code is missing here):
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
 | `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
+| `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |
@@ -1756,6 +1798,8 @@ fn Str.drop(s: Str) -> Unit  // frees the string
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
 axiom Str.len_nonneg: (ghost s: Str) -> Eq(Bool, 0 <= Str.len(s), true)  // law: a length is never negative
+axiom Str.len_push: (ghost s: Str) -> (ghost b: i64) -> (ghost lo: Eq(Bool, 0 <= b, true)) -> (ghost hi: Eq(Bool, b < 256, true)) -> Eq(i64, Str.len(Str.push(s, b, lo, hi)), if Str.len(s) < 9223372036854775807 { Str.len(s) + 1 } else { Str.len(s) })  // law: a push adds one byte, if there is room
+axiom Str.len_concat: (ghost a: Str) -> (ghost b: Str) -> Eq(i64, Str.len(Str.concat(a, b)), if Str.len(b) <= 9223372036854775807 - Str.len(a) { Str.len(a) + Str.len(b) } else { 9223372036854775807 })  // law: joining adds the lengths, if there is room
 axiom Str.byte_lo: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, 0 <= Str.byte(s, i, lo, hi), true)  // law: a byte is at least 0
 axiom Str.byte_hi: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> Eq(Bool, Str.byte(s, i, lo, hi) < 256, true)  // law: a byte is below 256
 axiom Str.to_bytes_get: (ghost s: Str) -> (ghost i: i64) -> (ghost lo: Eq(Bool, 0 <= i, true)) -> (ghost hi: Eq(Bool, i < Str.len(s), true)) -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true)) -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi))  // law: the buffer has the bytes of `s`

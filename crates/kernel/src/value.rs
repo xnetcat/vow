@@ -11,7 +11,7 @@
 //! - a match reduces only on a constructor, `Eq.elim` only on `refl`;
 //! - eta expansion only adds arguments up to a function's arity;
 //! - a `fn` with `decreases`, a `builtin fn` and every other body-less function never
-//!   unfold;
+//!   unfold, but for the builtin `Str.len`, which is a number on a literal;
 //! - loops, `continue` and `break` evaluate to an inert value: they occur only in proc
 //!   bodies, and every `let` bound to a term containing a loop is opaque, so the checker
 //!   never needs their value.
@@ -20,10 +20,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
-use vow_core::{canonical_f64, Arm, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_LEN};
+use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
-use crate::globals::{Globals, Kind, Op};
+use crate::globals::{Global, Globals, Kind, Op};
 use crate::term_util::{app, global, mk, var};
 
 pub(crate) type V = Rc<Val>;
@@ -414,6 +414,14 @@ impl<'g> Ev<'g> {
                     return v;
                 }
             }
+            Some(Kind::Fn { body: None, .. }) if &*name == STR_LEN => {
+                let literal = sp.first().and_then(|s| if let Val::Str(bytes) = &**s { Some(bytes.len()) } else { None });
+                if let Some(n) = literal.and_then(|n| i64::try_from(n).ok()) {
+                    if sp.len() == 1 && self.g.get(&name).is_some_and(measures_strings) {
+                        return Rc::new(Val::Int(n));
+                    }
+                }
+            }
             _ => {}
         }
         Rc::new(Val::Neu(Head::Global(name), sp))
@@ -716,6 +724,18 @@ impl<'g> Ev<'g> {
 
 fn vbool(b: bool) -> V {
     vglobal(if b { BOOL_TRUE } else { BOOL_FALSE })
+}
+
+/// Whether `g`, declared as `Str.len`, is the builtin of that name: `(ref s: Str) -> i64`. A
+/// literal exists only where `Str` is the builtin type.
+fn measures_strings(g: &Global) -> bool {
+    let named = |t: &Term, name: &str| matches!(t, Term::Global { name: n, .. } if **n == *name);
+    match g.decl.as_deref() {
+        Some(Decl::Extern(e)) => {
+            e.link == Link::Builtin && matches!(&e.params[..], [s] if named(&s.ty, STR)) && named(&e.ret, I64)
+        }
+        _ => false,
+    }
 }
 
 /// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay

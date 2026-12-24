@@ -310,6 +310,17 @@ impl Rechecker {
     }
 }
 
+/// How a function without a body reduces.
+fn extern_kind(e: &ExternDecl) -> Kind {
+    let is = |t: &TermRef, name: &str| matches!(&**t, Term::Global { name: n, .. } if **n == *name);
+    let arity = e.params.len();
+    match (e.kind, &e.params[..]) {
+        (FnKind::Proc, _) => Kind::Proc { arity },
+        (_, [s]) if &*e.name == STR_LEN && e.link == Link::Builtin && is(&s.ty, STR) && is(&e.ret, I64) => Kind::Length,
+        _ => Kind::BuiltinFn { arity },
+    }
+}
+
 impl Core {
     fn new() -> Self {
         let mut rc = Core { globals: Globals::default(), assumptions: Vec::new() };
@@ -409,11 +420,7 @@ impl Core {
             params(&mut ck, &mut ctx, &e.params, true)?;
             ck.check_type(&mut ctx, &e.ret)?;
         }
-        let arity = e.params.len();
-        let kind = match e.kind {
-            FnKind::Total => Kind::BuiltinFn { arity },
-            FnKind::Proc => Kind::Proc { arity },
-        };
+        let kind = extern_kind(e);
         self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
         self.assumptions.push(e.name.to_string());
         Ok(())
@@ -537,11 +544,7 @@ impl Core {
                 if matches!(e.link, Link::Import { .. }) && e.kind != FnKind::Proc {
                     return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
                 }
-                let arity = e.params.len();
-                let kind = match e.kind {
-                    FnKind::Total => Kind::BuiltinFn { arity },
-                    FnKind::Proc => Kind::Proc { arity },
-                };
+                let kind = extern_kind(e);
                 self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind });
                 self.assumptions.push(e.name.to_string());
             }

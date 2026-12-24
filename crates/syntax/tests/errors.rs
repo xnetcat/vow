@@ -389,6 +389,25 @@ fn string_errors() {
     assert!(m.ends_with("found `\\\\u{7}`"), "{m}");
     let m = only("E0006", "fn t() -> i64 { \"\\é\" }");
     assert!(m.ends_with("found `\\é`"), "{m}");
+    for (escape, found) in [
+        ("\\u", "\\u"),
+        ("\\u0041", "\\u"),
+        ("\\u{}", "\\u{}"),
+        ("\\u{41", "\\u{41"),
+        ("\\u{ 41}", "\\u{"),
+        ("\\u{4_1}", "\\u{4"),
+        ("\\u{0000041}", "\\u{0000041}"),
+        ("\\u{g}", "\\u{"),
+        ("\\u{é}", "\\u{"),
+    ] {
+        let m = only("E0006", &format!("fn t() -> i64 {{ \"a{escape}\" }}"));
+        assert!(m.contains("expected one of") && m.ends_with(&format!("found `{found}`")), "{escape}: {m}");
+    }
+    // Numbers that are no character: halves of UTF-16 pairs, and those after the last one.
+    for escape in ["\\u{d800}", "\\u{DFFF}", "\\u{110000}", "\\u{ffffff}"] {
+        let m = only("E0006", &format!("fn t() -> i64 {{ \"a{escape}b\" }}"));
+        assert!(m.starts_with("no character has this number") && m.ends_with(&format!("found `{escape}`")), "{m}");
+    }
     // The span is the escape alone, and lexing goes on after the literal.
     let src = format!("{PRELUDE}\nfn t() -> i64 {{ \"ab\\qc\" }} fn u() -> i64 {{ nope }}");
     let diags = errs(&src);

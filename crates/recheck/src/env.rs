@@ -52,6 +52,9 @@ pub(crate) enum Kind {
     Fn { arity: usize, body: Option<TermRef>, rec_arg: Option<usize> },
     /// A `builtin fn` with this many parameters: total, and never unfolds.
     BuiltinFn { arity: usize },
+    /// `builtin fn Str.len(ref s: Str) -> i64`: the number of bytes of a string literal, and
+    /// stuck on anything else.
+    Length,
     /// A procedure (declared, builtin or extern): never unfolds, runtime only.
     Proc { arity: usize },
     Prim(Prim),
