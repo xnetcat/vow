@@ -12,7 +12,7 @@ use vow_core::{Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::term_util::{app, mk, shift, spine, var};
+use crate::term_util::{mk, shift, spine};
 use crate::value::{vvar, Head, Val, V};
 
 /// `B` when `ty` is `proc(B)`.
@@ -144,7 +144,8 @@ impl Checker<'_> {
         }
         let n = u32::try_from(binders.len()).unwrap_or(u32::MAX);
         let arg: TermRef = mk(arg.clone());
-        let mut body = (0..n).rev().fold(shift(&arg, n), |f, i| app(f, var(i)));
+        // What is wrong with the lambda is wrong with the argument: every part is there.
+        let mut body = (0..n).rev().fold(shift(&arg, n), |fun, idx| mk(Term::App { fun, arg: mk(Term::Var { idx, span }), span }));
         for (mult, name, dom) in binders.into_iter().rev() {
             body = mk(Term::Lam { mult, name, dom, body, span });
         }

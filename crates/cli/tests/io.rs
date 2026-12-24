@@ -314,7 +314,10 @@ fn texts_with_known_results() {
         ("path", "*", "", "*"),
         ("path", "http://host:80/x/y?z", "", "/x/y"),
         ("path", "http://host?/x", "", "/"),
-        ("path", "HTTP://host", "", "HTTP://host"),
+        // The scheme is the same in any letters.
+        ("path", "HTTP://host", "", "/"),
+        ("path", "hTTpS://host/a", "", "/a"),
+        ("path", "http:/host/a", "", "http:/host/a"),
         ("name", "localhost", "", "1"),
         ("name", "a-b_c.example.", "", "1"),
         ("name", "", "", "0"),
@@ -328,6 +331,17 @@ fn texts_with_known_results() {
         ("url", "http://h#/y", "", "h,80,/,"),
         ("url", "http://[::1]:81/", "", "::1,81,/,"),
         ("url", "http://[::1]/", "", "::1,80,/,"),
+        ("url", "HTTP://h/", "", "h,80,/,"),
+        ("url", "http://[::ffff:1.2.3.4]:65535?a", "", "::ffff:1.2.3.4,65535,/?a,"),
+        // Only an IPv6 address stands in brackets.
+        ("url", "http://[localhost]:1/", "", "22"),
+        ("url", "http://[127.0.0.1]/", "", "22"),
+        ("url", "http://[]/", "", "22"),
+        ("url", "http://[::1]:/", "", "22"),
+        ("url", "http://[::1]:65536/", "", "22"),
+        ("url", "http://[::1]:1:2/", "", "22"),
+        ("url", "http://[[::1]]/", "", "22"),
+        ("url", "http://::1/", "", "22"),
         ("url", "http://[::1", "", "22"),
         ("url", "http://[::1]x/", "", "22"),
         ("url", "http://user:pw@h/", "", "22"),
@@ -342,6 +356,16 @@ fn texts_with_known_results() {
         ("url", "http://h/a\r\nx:y", "", "22"),
         ("url", "https://h/", "", "93"),
         ("url", "ftp://h/", "", "22"),
+        // The sum of two times, or the last or first time there is.
+        ("after", "1", "2", "3"),
+        ("after", "-5", "9223372036854775807", "9223372036854775802"),
+        ("after", "9223372036854775806", "1", "9223372036854775807"),
+        ("after", "9223372036854775806", "2", "9223372036854775807"),
+        ("after", "9223372036854775807", "9223372036854775807", "9223372036854775807"),
+        ("after", "7", "0", "7"),
+        ("after", "5", "-9223372036854775808", "-9223372036854775803"),
+        ("after", "-2", "-9223372036854775807", "-9223372036854775808"),
+        ("after", "-9223372036854775808", "-9223372036854775808", "-9223372036854775808"),
         // SplitMix64 from its description.
         ("random", "0", "", "-2152535657050944081\n0"),
     ];
@@ -609,6 +633,72 @@ fn slow_input() {
     }
 }
 
+/// A reader takes as many bytes as asked for or says that there are fewer, for every number.
+#[test]
+fn exact_numbers_of_bytes() {
+    let mut input = "write a hello\n".to_string();
+    let mut want = "ok\n".to_string();
+    for (n, taken) in [
+        (0, ""),
+        (3, "hel"),
+        (5, "hello"),
+        (6, "end hello"),
+        (i64::MAX, "end hello"),
+        (i64::MAX - 1, "end hello"),
+        (-1, ""),
+        (i64::MIN, ""),
+    ] {
+        let _ = writeln!(input, "exact a {}", encode(n.to_string().as_bytes()));
+        let text = taken.strip_prefix("end ").map_or(format!("<{taken}"), |s| format!("end <{s}"));
+        let _ = writeln!(want, "ok {}", encode(text.as_bytes()));
+    }
+    let p = program("crates/cli/tests/outside/files.vow");
+    for bytes in [1, 1000] {
+        let (it, _) = p.interpret(|w| {
+            w.set_stdin(input.clone());
+            w.limit_transfers(bytes);
+        });
+        assert_eq!(String::from_utf8_lossy(it.output()), want);
+    }
+    let dir = Dir::new("exact");
+    for target in TARGETS {
+        assert_eq!(p.run::<&str>(target, &[], input.as_bytes(), &dir.0).text(), want, "{target:?}");
+    }
+}
+
+/// The time of a file is the one that the system says, or the last or first that a number of
+/// nanoseconds can say: anybody can give a file one from another age.
+#[test]
+fn times_of_files() {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = Dir::new("times");
+    let times = [
+        UNIX_EPOCH + Duration::new(1_600_000_000, 123_456_789),
+        UNIX_EPOCH - Duration::from_millis(1500),
+        UNIX_EPOCH + Duration::from_secs(9_000_000_000),
+        UNIX_EPOCH + Duration::from_secs(9_300_000_000),
+        UNIX_EPOCH + Duration::from_secs(15_000_000_000),
+    ];
+    let (mut input, mut want) = (String::new(), String::new());
+    let mut far = 0;
+    for (i, time) in times.into_iter().enumerate() {
+        let f = std::fs::File::create(dir.path(&i.to_string())).expect("create");
+        f.set_modified(time).expect("time");
+        // What the file system could keep.
+        let m = f.metadata().expect("metadata");
+        let ns = i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec());
+        far += i32::from(ns > i128::from(i64::MAX));
+        let _ = writeln!(input, "modified {i} ");
+        let _ = writeln!(want, "ok {}", ns.min(i64::MAX.into()));
+    }
+    assert!(far > 0, "this file system keeps no time after the year 2262");
+    for target in TARGETS {
+        let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
+        assert_eq!(ran.text(), want, "{target:?}");
+    }
+}
+
 // ----- A world that goes wrong -----
 
 const EIO: i64 = 5;
@@ -692,6 +782,38 @@ fn every_operation_can_fail() {
     });
     let want = "ok\nok\nok\nok 9\nok 9\nok\nok\nok y,\nok a,b,d,proc,x,\nok helXYmore\nok 8 9\nok 4 0\nyes\nok\nok\n";
     assert_eq!(String::from_utf8_lossy(&good.output), want);
+}
+
+/// Every error of copying a file is one of the copy, also when it cannot be found out whether the two
+/// paths lead to the same file: writing to it would destroy what is to be copied.
+#[test]
+fn a_copy_that_goes_wrong_says_so() {
+    let run = |fail: Option<u64>| {
+        let (it, _) = program("crates/cli/tests/outside/files.vow").interpret(|w| {
+            w.set_stdin("copy a b\n");
+            w.add_file("/a", "new");
+            w.add_file("/b", "old!");
+            if let Some(at) = fail {
+                w.fail_at(at, EIO);
+            }
+        });
+        let b = String::from_utf8_lossy(it.world().file("/b").expect("file")).into_owned();
+        (String::from_utf8_lossy(it.output()).into_owned(), b, it.world().operations())
+    };
+    let (said, b, operations) = run(None);
+    assert_eq!((&said[..], &b[..]), ("ok 3\n", "new"));
+    let mut silent = 0;
+    for at in 0..operations {
+        match run(Some(at)) {
+            (said, b, _) if said == "ok 3\n" => {
+                assert_eq!(b, "new", "operation {at}");
+                silent += 1;
+            }
+            (said, _, _) => assert!(said == "5\n" || said.is_empty(), "operation {at}: {said}"),
+        }
+    }
+    // Closing what was only read, which are the file and the standard input, and the end of that.
+    assert_eq!(silent, 3);
 }
 
 // ----- Arguments, environment, and odd files -----

@@ -151,7 +151,8 @@ mod vec;
 
 use std::collections::HashMap;
 
-use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeDef, TypeId};
+use crate::types::Types;
+use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeId};
 
 use crate::narrow::Narrow;
 
@@ -430,30 +431,23 @@ impl Fb {
 }
 
 /// Whether values of the type `t` have a tag in memory.
-fn tagged(types: &[TypeDef], t: TypeId) -> bool {
-    types[t.0 as usize].ctors.len() != 1
+fn tagged(types: &Types, t: TypeId) -> bool {
+    crate::types::tagged(&types[t.0 as usize])
 }
 
 /// The number of 8-byte slots a value of `ty` takes in memory.
-pub(crate) fn slots(types: &[TypeDef], ty: Ty) -> i64 {
-    match ty {
-        Ty::I64 | Ty::Bool | Ty::F64 => 1,
-        Ty::Unit => 0,
-        Ty::Data(t) => {
-            i64::from(tagged(types, t))
-                + types[t.0 as usize].ctors.iter().map(|c| c.fields.iter().map(|f| slots(types, *f)).sum::<i64>()).max().unwrap_or(0)
-        }
-    }
+fn slots(types: &Types, ty: Ty) -> i64 {
+    types.memory_slots(ty)
 }
 
 /// The size of the block of a boxed value of `ty`.
-fn box_block(types: &[TypeDef], ty: Ty) -> i64 {
+fn box_block(types: &Types, ty: Ty) -> i64 {
     ((8 * slots(types, ty) + 23) & -16).max(MIN_BLOCK)
 }
 
 /// The bytes from one element of an `Array(ty, n)` to the next: one for `Bool`, else the
 /// flattened value.
-pub(crate) fn stride(types: &[TypeDef], ty: Ty) -> i64 {
+pub(crate) fn stride(types: &Types, ty: Ty) -> i64 {
     match ty {
         Ty::Bool => 1,
         _ => 8 * slots(types, ty),
@@ -1330,7 +1324,7 @@ impl FnTable {
 
     /// Stores the value `v` (an expression without effects, such as a local) of type
     /// `ty` at `addr`.
-    pub(crate) fn store_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr, v: Expr) -> Expr {
+    pub(crate) fn store_val(&mut self, types: &Types, ty: Ty, addr: Expr, v: Expr) -> Expr {
         match ty {
             Ty::I64 => store(addr, v),
             Ty::F64 => prim(PrimOp::FStore, vec![addr, v]),
@@ -1344,7 +1338,7 @@ impl FnTable {
     }
 
     /// Loads a value of type `ty` from `addr`.
-    pub(crate) fn load_val(&mut self, types: &[TypeDef], ty: Ty, addr: Expr) -> Expr {
+    pub(crate) fn load_val(&mut self, types: &Types, ty: Ty, addr: Expr) -> Expr {
         match ty {
             Ty::I64 => load(addr),
             Ty::F64 => prim(PrimOp::FLoad, vec![addr]),
@@ -1358,7 +1352,7 @@ impl FnTable {
     }
 
     /// `store.T(addr, v: T) -> Unit`.
-    fn store_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+    fn store_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         let name = format!("rt.store.{}", tid.0);
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
@@ -1386,7 +1380,7 @@ impl FnTable {
     }
 
     /// `load.T(addr) -> T`.
-    fn load_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+    fn load_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         let name = format!("rt.load.{}", tid.0);
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
@@ -1419,7 +1413,7 @@ impl FnTable {
     }
 
     /// `box.T(v: T) -> I64`: a new block holding `v`.
-    pub(crate) fn box_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+    pub(crate) fn box_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         let name = format!("rt.box.{}", tid.0);
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
@@ -1434,7 +1428,7 @@ impl FnTable {
     }
 
     /// `unbox.T(p) -> T`: reads the value in the block `p` and frees the block.
-    pub(crate) fn unbox_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+    pub(crate) fn unbox_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         let name = format!("rt.unbox.{}", tid.0);
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
@@ -1448,14 +1442,14 @@ impl FnTable {
     }
 
     /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
-    pub(crate) fn peek_fn(&mut self, types: &[TypeDef], tid: TypeId) -> FuncId {
+    pub(crate) fn peek_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         self.load_fn(types, tid)
     }
 
     // ----- Arrays -----
 
     /// Stores the element `v` (an expression without effects) of an array at `addr`.
-    pub(crate) fn store_elem(&mut self, types: &[TypeDef], elem: Ty, addr: Expr, v: Expr) -> Expr {
+    pub(crate) fn store_elem(&mut self, types: &Types, elem: Ty, addr: Expr, v: Expr) -> Expr {
         match elem {
             Ty::Bool => store8(addr, if_(v, int(1), int(0), Ty::I64)),
             _ => self.store_val(types, elem, addr, v),
@@ -1463,7 +1457,7 @@ impl FnTable {
     }
 
     /// Loads the element of an array at `addr`.
-    pub(crate) fn load_elem(&mut self, types: &[TypeDef], elem: Ty, addr: Expr) -> Expr {
+    pub(crate) fn load_elem(&mut self, types: &Types, elem: Ty, addr: Expr) -> Expr {
         match elem {
             Ty::Bool => if_(eq(load8(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             _ => self.load_val(types, elem, addr),
@@ -1471,7 +1465,7 @@ impl FnTable {
     }
 
     /// `Array.new.T(n, fill: T) -> Array`: `n >= 0` is proved by the caller.
-    pub(crate) fn array_new(&mut self, types: &[TypeDef], elem: Ty, elem_name: &str) -> FuncId {
+    pub(crate) fn array_new(&mut self, types: &Types, elem: Ty, elem_name: &str) -> FuncId {
         let name = format!("Array.new({elem_name})");
         let stride = stride(types, elem);
         self.memo(&name.clone(), |t, _| {
@@ -1543,7 +1537,7 @@ impl FnTable {
     fn fill_values(
         &mut self,
         fb: &mut Fb,
-        types: &[TypeDef],
+        types: &Types,
         elem: Ty,
         elem_name: &str,
         start: Expr,
@@ -1570,7 +1564,7 @@ impl FnTable {
 
     /// `(addr, k, v) -> Unit`: stores `v` in the `k` elements from `addr`, for elements that
     /// `rt.fill` does not handle.
-    fn array_fill(&mut self, types: &[TypeDef], elem: Ty, elem_name: &str) -> FuncId {
+    fn array_fill(&mut self, types: &Types, elem: Ty, elem_name: &str) -> FuncId {
         let name = format!("Array.fill({elem_name})");
         let stride = 8 * slots(types, elem);
         self.memo(&name.clone(), |t, me| {

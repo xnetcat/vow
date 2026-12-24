@@ -8,12 +8,13 @@ mod test;
 
 use std::process::ExitCode;
 
+use crate::complain;
+
 /// The commands handled here.
 pub const NAMES: &[&str] = &["new", "add", "fetch", "test", "fmt"];
 
 /// The help text of these commands.
-pub const USAGE: &str = "\
-  vow new NAME
+pub const USAGE: &str = "  vow new NAME
   vow add NAME --path DIR | --git URL --rev COMMIT
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
@@ -44,15 +45,15 @@ pub fn run(argv: &[String], usage: &str) -> ExitCode {
     match done {
         Ok(status) => ExitCode::from(status),
         Err(Failure::Usage(e)) => {
-            eprintln!("vow: {e}\n{usage}");
+            complain!("vow: {e}\n{usage}");
             ExitCode::from(2)
         }
         Err(Failure::Io(e)) => {
-            eprintln!("vow: {e}");
+            complain!("vow: {e}");
             ExitCode::from(2)
         }
         Err(Failure::Rejected(text)) => {
-            eprint!("{text}");
+            complain!("{}", text.trim_end_matches('\n'));
             ExitCode::from(1)
         }
     }

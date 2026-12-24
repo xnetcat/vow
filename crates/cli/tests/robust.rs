@@ -199,3 +199,61 @@ fn a_check_that_would_copy_gigabytes_of_environments_gives_up_in_bounded_memory(
         assert!(!all.contains("memory allocation"), "({extra}) {all:.400}");
     }
 }
+
+/// Where address space is limited, as in many build services, the compiler makes do with a
+/// smaller stack (`vow_core::stack`): a small program needs little.
+#[test]
+fn a_small_program_builds_in_little_address_space() {
+    let dir = TempDir::new("robust-limit");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, "proc main() -> i64 { io.print_i64(1); 0 }\n").expect("write");
+    for kib in ["2000000", "1000000", "400000"] {
+        for target in ["linux-x86_64", "wasm"] {
+            let mut c = Command::new("sh");
+            c.args(["-c", "ulimit -v $0 && exec \"$@\"", kib, vow_bin(), "build", s(&file), "--no-cache", "--target", target, "-o", s(&dir.path("p.out"))]);
+            let out = run_cmd(&mut c, Duration::from_secs(120));
+            assert_eq!(out.status, Some(0), "{kib} KiB: {}{}", out.stdout, out.stderr);
+        }
+    }
+}
+
+/// `vow check f.vow | head -0`: nobody reads what the command prints. It ends with the
+/// status of an output error and says nothing, in place of a panic. With a closed standard
+/// error the status is that of the diagnostics.
+#[test]
+fn a_reader_that_goes_away_is_no_panic() {
+    let dir = TempDir::new("robust-pipe");
+    let good = dir.path("good.vow");
+    let bad = dir.path("bad.vow");
+    std::fs::write(&good, "proc main() -> i64 { io.print_i64(1); 0 }\n").expect("write");
+    std::fs::write(&bad, "proc main() -> i64 { nothing_of_that_name }\n").expect("write");
+    // `good` is on one line, so `vow fmt --check` prints its name.
+    let out_file = dir.path("p.out");
+    let build = ["build", s(&good), "--no-cache", "--target", "linux-x86_64", "-o", s(&out_file)];
+    let closed_out: [&[&str]; 5] =
+        [&["--help"], &["check", s(&good), "--no-cache"], &["check", s(&bad), "--no-cache", "--json"], &build, &["fmt", s(&good), "--check"]];
+    for args in closed_out {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let out = Command::new(vow_bin()).args(args).current_dir(dir.path("")).stdout(writer).output().expect("vow starts");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((out.status.code(), &*said), (Some(2), ""), "{args:?}");
+    }
+    for (args, status) in [(["check", s(&bad), "--no-cache"], 1), (["check", "missing.vow", "--no-cache"], 2), (["fmt", s(&bad), "--bad"], 2)] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let out = Command::new(vow_bin()).args(args).current_dir(dir.path("")).stderr(writer).output().expect("vow starts");
+        assert_eq!(out.status.code(), Some(status), "{args:?}");
+    }
+}
+
+/// The help is put together from two texts; every command stands on a line of its own,
+/// indented like the others.
+#[test]
+fn the_help_lists_every_command() {
+    let out = Command::new(vow_bin()).arg("--help").output().expect("vow starts");
+    let help = String::from_utf8(out.stdout).expect("utf-8");
+    for command in ["check", "build", "run", "new", "add", "fetch", "test", "fmt"] {
+        assert!(help.contains(&format!("\n  vow {command} ")) || help.contains(&format!("\n  vow {command}\n")), "{command}: {help}");
+    }
+}

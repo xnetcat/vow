@@ -10,6 +10,8 @@ repository = "https://github.com/xnetcat/vow"
 
 [profile.dev]
 opt-level = 1
+# Enough for backtraces; full debug information takes gigabytes.
+debug = "line-tables-only"
 
 # The reference interpreter runs the examples' long loops in the end-to-end tests.
 [profile.dev.package.vow-backend]

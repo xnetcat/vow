@@ -6,4 +6,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+vow-core = { path = "../core" }
 vow-ir = { path = "../ir" }

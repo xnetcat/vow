@@ -14,8 +14,7 @@ use vow_core::{Decl, Diag, FnKind, Term};
 
 use super::Failure;
 use crate::json::Json;
-use crate::load::{self, package_dir};
-use crate::pkg::manifest::MANIFEST;
+use crate::load::{self, is_package, package_dir};
 use crate::{build_test, check_loaded, codes, new_checker, render, Checked, FIRST_USER_FILE};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
@@ -97,7 +96,7 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
             }
             let kind = entry.file_type().map_err(fail)?;
             if kind.is_dir() {
-                if !path.join(MANIFEST).exists() {
+                if !is_package(&path) {
                     todo.push(path);
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {

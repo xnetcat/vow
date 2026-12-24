@@ -83,6 +83,16 @@ proc f.patch(ref a: Str, ref b: Str) -> io.Value {
   }
 }
 
+// `<` and after it the next `n` bytes of the file, when it has as many.
+proc f.exact(ref a: Str, n: i64) -> io.Text {
+  let ok(h) = fs.open(a) else { error(code) => io.Text.error(code) };
+  match io.take_exact(io.reader(h), "<", n) {
+    ok(r, s) => { io.close_reader(r); io.Text.ok(s) },
+    end(r, s) => { io.close_reader(r); io.Text.ok(http.put("end ", s)) },
+    error(r, s, code) => { io.close_reader(r); Str.drop(s); io.Text.error(code) },
+  }
+}
+
 proc f.is(ref s: Str, what: Str) -> Bool { let r = text.compare(s, what) == 0; Str.drop(what); r }
 
 proc f.run(ref op: Str, ref a: Str, ref b: Str) -> Unit {
@@ -100,8 +110,10 @@ proc f.run(ref op: Str, ref a: Str, ref b: Str) -> Unit {
   if f.is(op, "list") { f.names(fs.list(a)) } else {
   if f.is(op, "stat") { f.metadata(fs.metadata(a)) } else {
   if f.is(op, "exists") { std.print_line(if fs.exists(a) { "yes" } else { "no" }) } else {
+  if f.is(op, "exact") { f.text(f.exact(a, option.or(i64, text.parse_i64(b), 0))) } else {
+  if f.is(op, "modified") { f.value(match fs.metadata(a) { ok(kind, size, mode, modified) => io.Value.ok(modified), error(code) => io.Value.error(code) }) } else {
     std.print_line("unknown operation")
-  }}}}}}}}}}}}}}
+  }}}}}}}}}}}}}}}}
 }
 
 proc f.line(line: Str) -> Unit {
