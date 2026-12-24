@@ -16,3 +16,13 @@ debug = "line-tables-only"
 # The reference interpreter runs the examples' long loops in the end-to-end tests.
 [profile.dev.package.vow-backend]
 opt-level = 3
+
+# The compiler as a module for a page (crates/play): what a visitor downloads. A panic ends the module there,
+# and `site/play` starts another.
+[profile.play]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

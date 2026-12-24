@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>play.js</title>
+<link rel="icon" href="data:,">
+<!-- A page to try play.js by hand. It has no design on purpose. -->
+<textarea id="text" rows="20" cols="100" spellcheck="false" aria-label="Program"></textarea>
+<p>
+  <button id="run">Run</button> <button id="page">Run as a page</button> <button id="format">Format</button>
+  <label>Input <input id="input"></label> <span id="state" role="status">starting</span>
+</p>
+<pre id="said"></pre>
+<pre id="output"></pre>
+<div id="here"></div>
+<script type="module">
+import { startPlay } from "./play.js";
+
+const $ = (id) => document.getElementById(id);
+const play = startPlay();
+let page = null;
+
+$("text").value = `import "std/map.vow";
+
+fn at(n: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64 { i }
+
+fn middle(n: i64) -> i64 {
+  if 1 < n { at(n, i64.div(n, 2)) } else { 0 }
+}
+
+proc main() -> i64 {
+  std.print_line("hello");
+  middle(5) - 2
+}
+`;
+
+async function check() {
+  const said = await play.check($("text").value);
+  if (!said) return;
+  $("state").textContent = `${said.ok ? "ok" : "wrong"}, ${said.declarations} declarations, ${said.ms.toFixed(1)} ms`;
+  const proved = (said.proved ?? []).map((p) => `${p.file}:${p.from}-${p.to}: ${p.goal}${p.by ? `, for ${p.by}` : ""}`);
+  $("said").textContent = [...said.diagnostics.map((d) => d.text), ...proved, `hash ${said.hash}`, `laws ${said.laws.join(", ") || "none"}`, `axioms ${said.axioms.join(", ") || "none"}`].join("\n");
+}
+
+$("text").addEventListener("input", check);
+$("run").addEventListener("click", async () => {
+  $("output").textContent = "";
+  const ran = await play.run($("text").value, { input: $("input").value, onOutput: (text) => $("output").append(text) });
+  $("output").append(`\n${ran.stopped ? `stopped: ${ran.stopped}` : `exit status ${ran.code}`}, ${ran.ms.toFixed(0)} ms\n${ran.errors}`);
+});
+$("page").addEventListener("click", async () => {
+  page?.stop();
+  page = await play.runPage($("text").value, $("here"));
+  if (!page.ok) $("output").textContent = page.diagnostics.map((d) => d.text).join("\n");
+});
+$("format").addEventListener("click", async () => {
+  const made = await play.format($("text").value);
+  if (made.ok) $("text").value = made.text;
+  check();
+});
+play.ready.then(check, (error) => { $("state").textContent = error.message; });
+</script>
+</html>

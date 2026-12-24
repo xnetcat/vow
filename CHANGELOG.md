@@ -38,6 +38,8 @@ The first version that is meant to be published.
   with its repair; diagnostics end with the command. `vow help CMD` has the options of one command and an example. `vow new`
   writes an `AGENTS.md`. A skill in `skills/vow`.
 - The site at https://xnetcat.github.io/vow/, whose pages a Vow program makes from the documents (`site/build.vow`).
+- The compiler and both checkers as a WebAssembly module, for a page that checks and runs programs without a server
+  ([`site/play`](site/play/README.md)).
 
 ### The standard library
 

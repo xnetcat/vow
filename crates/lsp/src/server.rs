@@ -271,8 +271,10 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    use std::os::unix::ffi::OsStringExt;
-    let path = PathBuf::from(std::ffi::OsString::from_vec(out));
+    #[cfg(unix)]
+    let path = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out));
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8(out).ok()?);
     (!path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
 }
 

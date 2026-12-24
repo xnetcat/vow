@@ -90,6 +90,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vow-play"
+version = "0.1.0"
+dependencies = [
+ "vow-backend",
+ "vow-cache",
+ "vow-cli",
+ "vow-core",
+ "vow-kernel",
+ "vow-lower",
+ "vow-lsp",
+]
+
+[[package]]
 name = "vow-recheck"
 version = "0.1.0"
 dependencies = [

@@ -11,6 +11,7 @@ use vow_core::{Diag, Span};
 use super::manifest::{self, Lock, Locked, Manifest, Source, MANIFEST};
 use super::tree::{self, Tree};
 use crate::codes;
+use crate::disk;
 use crate::load::relative_path;
 
 /// The manifests and lock read, so that diagnostics can point into them. They get the
@@ -150,7 +151,7 @@ pub fn resolve(
                             format!("`{from}` is a git package, so its dependencies must be git packages, but `{}` is a path", dep.name),
                         ));
                     }
-                    let dir = std::fs::canonicalize(from_dir.join(rel)).map_err(|e| {
+                    let dir = disk::canonicalize(from_dir.join(rel)).map_err(|e| {
                         fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read dependency `{}` at `{rel}`: {e}", dep.name))
                     })?;
                     Source::Path(dir.display().to_string())
@@ -189,7 +190,7 @@ pub fn resolve(
             let manifest_path = dir.join(MANIFEST);
             let text = match &files {
                 Some(t) => t.0.get(MANIFEST).map(|b| String::from_utf8(b.clone()).map_err(|_| "not valid UTF-8".to_string())),
-                None => Some(std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())),
+                None => Some(disk::read_to_string(&manifest_path).map_err(|e| e.to_string())),
             };
             let text = match text {
                 Some(Ok(t)) => t,

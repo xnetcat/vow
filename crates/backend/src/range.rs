@@ -335,6 +335,7 @@ impl<'a> Walk<'a> {
             }
             Inst::Const { val, .. } => Range::of(*val),
             Inst::Copy { src, .. } => self.at(*src),
+            Inst::Ctz { zero, .. } => Range::up_to(if *zero { 64 } else { 63 }),
             Inst::Load { wide: false, .. } => Range::up_to(255),
             Inst::LoadAs { elem, .. } => Range { lo: elem.range().0, hi: elem.range().1 },
             Inst::MemSize { .. } => Range::up_to(i64::MAX),

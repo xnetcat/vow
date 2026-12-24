@@ -2,16 +2,21 @@
 //! `expand`, `query`, `guide` and `lsp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
-mod expand;
+pub mod expand;
+#[cfg(not(target_arch = "wasm32"))]
 mod fmt;
 pub mod guide;
 pub mod help;
 pub mod lsp;
+#[cfg(not(target_arch = "wasm32"))]
 mod project;
+#[cfg(not(target_arch = "wasm32"))]
 mod test;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::complain;
 
 /// The commands handled here.
@@ -28,6 +33,7 @@ pub enum Failure {
 }
 
 /// Runs the command `argv[0]`, one of [`NAMES`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(argv: &[String]) -> ExitCode {
     let rest = &argv[1..];
     let done = match argv.first().map(String::as_str) {

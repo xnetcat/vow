@@ -25,6 +25,7 @@ mod look;
 mod place;
 mod pretty;
 mod procs;
+mod proofs;
 mod rest;
 mod signature;
 mod stack;
@@ -51,6 +52,7 @@ pub use auto::facts as arith_facts;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
 pub use look::{Look, Shown, Variable};
 pub use pretty::pretty;
+pub use proofs::{Consumed, Proof, Proofs};
 pub use stack::with_big_stack;
 
 /// The checked declarations so far. A clone shares the terms, so it costs one table.
@@ -63,7 +65,7 @@ pub struct Env {
     tainted: bool,
     /// The work left to the declaration being checked (`value::Budget`).
     budget: Rc<Budget>,
-    /// The place that [`Env::look`] looks at; `None` in every other environment.
+    /// What [`Env::look`] and [`Env::proofs`] take notes of; `None` in every other environment.
     watch: Option<Rc<look::Watch>>,
 }
 
@@ -270,6 +272,7 @@ impl Env {
             (I64_EQ, Op::Eq, binop(BOOL)),
             (I64_LT, Op::Lt, binop(BOOL)),
             (I64_LE, Op::Le, binop(BOOL)),
+            (I64_CTZ, Op::Ctz, pi(Mult::Many, "a", i64t(), i64t())),
         ];
         for (name, op, ty) in ops {
             let ty = Ev::new(&env.globals).eval(&[], &ty);
@@ -584,6 +587,7 @@ impl Env {
         if body.is_err() {
             ck.show_false_fact(&ctx, &f.body, &ret, &ctx.env, &f.ret);
         }
+        ck.note_written(&ctx, &f.body, &ctx.env, &f.ret);
         match body {
             Ok(body) if ck.diags.is_empty() => Ok(FnDecl { body, ..f }),
             _ => Err(failed(ck.diags, f.span)),

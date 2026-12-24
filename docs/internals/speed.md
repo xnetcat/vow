@@ -250,6 +250,40 @@ A map is at its worst just after it has grown: three blocks of twice the size, a
   the arguments is not returned, and an argument that is the same constant everywhere is not passed. WebAssembly had this
   before. `json` takes 5% fewer cycles, and `queens` 5% fewer instructions.
 
+What follows came from comparing the machine code of tuned programs with that of clang
+([`bench/RESULTS.md`](../../bench/RESULTS.md#tuned-programs-in-every-language-24-december-2026)):
+
+- **A value may have several places** (`split.rs`, x86-64). The allocator keeps a value in one register or in memory for
+  as long as it lives. So one that a hot loop needs, and that also lives through code with more values than registers,
+  was read from the stack in every turn. After a first allocation the values on the stack get another name inside such a
+  loop, or in front of an inner loop that they only live through, and the function is allocated again, at most three
+  times. What costs least of all that was tried is used, so no function gets worse by the estimate. The tuned `json`
+  takes 4% fewer cycles and `wordcount` 3 to 5%.
+- **A state that is only multiplied** (`strength.rs`, all targets), such as the program counter of an interpreter, whose
+  instructions are records of 32 bytes: the loop keeps the product, and then the address of the record, so the next
+  instruction is one addition away. Only a jump multiplies. The tuned `vm` executes 19% fewer instructions.
+- **Pointers hold the address in the process** (`near.rs`, x86-64). The memory starts at 2^29, which was a displacement of
+  four bytes in each access. A value that is mostly the base of accesses in loops now contains it, and the displacement
+  takes one byte. Where a value is a sum the change is free; elsewhere it costs an instruction, which has to pay for
+  itself eight times. In a large loop, which waits for its own code, this matters: the tuned `vm` takes 15% fewer cycles.
+  (clang's code for the same program takes 14% more if each displacement has four bytes.) Programs with
+  small loops do not get faster by it.
+- **A test of bits is a case** (`switches` in `mopt.rs`). `w & 7 == 0` became a test of `w` before the chain of comparisons
+  of `w & 7` with 1, 2, 3 could become a jump table, which then began with the second case.
+- **Sums under a condition** in loops of vector instructions (`vector/graph.rs`): `if a[i] < x { n + 1 } else { n }` is a sum of
+  zeros and ones. The tuned `sieve` counts 32 flags at a time.
+- **`i64.ctz`**, the number of zeros below the lowest bit, is one instruction on every target. The kernel computes it on
+  literals, two axioms say what it is, and code that looks at eight bytes at a time finds the first one of
+  interest with it. The tuned `json` takes 3% fewer cycles than with the multiplication that does the same.
+
+- **Searches in texts** (`std/text.vow`) looked at eight bytes at a time and then once more at each of the eight. Now the
+  first mark says where to go on: `text.find` and `text.find_byte` take 40% fewer cycles in long texts.
+
+`crates/backend/tests/states.rs` has random programs of these shapes: interpreters with states, tests of masks, pointers that
+move and meet, and more values than registers. Of the 24 plain ports `deque` takes 9% fewer cycles and the others what they
+took, natively and as WebAssembly; files are 2% smaller to 2% larger. The compiler executes 2 to 14% more instructions
+when the proofs are in the cache, most for `gzip` and `regex`, which take 0.4 and 0.7 seconds.
+
 ## 7. The benchmarks
 
 [`bench/RESULTS.md`](../../bench/RESULTS.md#the-library-and-scalar-code-23-december-2026) has all 15 programs before and after,
@@ -296,9 +330,10 @@ The optimiser and the allocator:
 
 - Not inlining functions with loops into rare places: no clear gain.
 - Comparing with a byte in memory directly in `queens`, whose time goes to 30 million branches that nothing predicts.
-- Keeping a value in a register in one part of a function and in memory in another, other than around calls. For
-  `maps` it would not matter: with the values in registers around its rare calls it takes 1% fewer instructions and as
-  many cycles as before.
+- An instruction of the tuned `vm` in one word instead of a record of four: 538 against 497 million cycles, as taking the
+  word apart takes more than three loads.
+- Pointers that hold the address in the process wherever that makes the code shorter: `queens` passes its arrays down a
+  recursion, and with half the price for an instruction it took 7% more cycles.
 - Keeping the length of a string in a register while a loop appends bytes: the loop would be 1.3 times as fast. It needs
   loads to move across the branch that makes room. The capacity would still be read each time: the byte that is
   written at an unknown index may be part of it, for all that the optimiser knows.

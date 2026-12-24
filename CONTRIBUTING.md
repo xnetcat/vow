@@ -32,6 +32,8 @@ What else CI runs, and you can run the same way:
 ```sh
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p vow-cli && python3 ci/examples.py   # all examples, native and Wasm
+site/play/build.py && node ci/play.mjs                       # the compiler in a page answers as `vow` does
+node site/play/tests/run.mjs                                 # and its JavaScript, in Node and Chromium
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
 python3 ci/arm_orders.py                                     # the order of memory of threads on ARM64
@@ -59,6 +61,7 @@ A source file passes through these crates, in this order:
 | The `vow` command, packages, formatter, web pages | `crates/cli` |
 | The site | `site/`: `vow run site/build.vow -- OUT` makes it from `docs/` and the page list `site/pages.toml`; `python3 ci/site.py` checks it, and with `--update` writes what is made from the documents and kept here |
 | The language server and `vow query` | `crates/lsp`; the kernel's side is `crates/kernel/src/look.rs` |
+| The compiler in a page | `crates/play` on the engine of `crates/lsp`, and [`site/play`](site/play/README.md); what `auto` proved is from `crates/kernel/src/proofs.rs` |
 
 `std/` (the standard library) and `web/` (the JavaScript of pages) are built into the compiler.
 

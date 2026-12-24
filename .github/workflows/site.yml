@@ -37,9 +37,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: cargo build --release -p vow-cli
-      # With the compiler in it, the programs on the pages can be run. Without, they can only be read.
       - name: The compiler for the browser
-        if: hashFiles('site/play/build.py') != ''
         run: python3 site/play/build.py "$RUNNER_TEMP/site/compiler"
       - name: Build and check
         run: VOW_BROWSER="$(command -v google-chrome)" python3 ci/site.py --keep "$RUNNER_TEMP/site" --require node,browser

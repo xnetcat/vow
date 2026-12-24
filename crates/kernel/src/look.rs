@@ -17,6 +17,7 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
 use crate::globals::data_decl;
 use crate::pretty::{mult_prefix, render_in, unique_names};
+use crate::proofs::Proof;
 use crate::stack;
 use crate::term_util::{mk, spine};
 use crate::value::{Head, Val, V};
@@ -60,13 +61,15 @@ pub struct Look {
     pub scope: Vec<Variable>,
 }
 
-/// The place looked at and what was seen there so far.
-pub(crate) struct Watch {
-    at: Span,
-    seen: RefCell<Option<Seen>>,
+/// What a check whose outcome is thrown away takes notes of.
+pub(crate) enum Watch {
+    /// The place looked at and what was seen there so far.
+    Place { at: Span, seen: RefCell<Option<Seen>> },
+    /// What was proved so far (`proofs.rs`).
+    Proofs(RefCell<Vec<Proof>>),
 }
 
-struct Seen {
+pub(crate) struct Seen {
     span: Span,
     ctx: Ctx,
     goal: Option<V>,
@@ -88,11 +91,12 @@ fn path_length(mut t: &Term) -> usize {
 impl Watch {
     /// Notes that `t` is about to be checked. Whether it is now the smallest term seen.
     fn enter(&self, ctx: &Ctx, t: &Term, goal: Option<&V>) -> bool {
-        let (span, at) = (t.span(), self.at);
+        let Watch::Place { at, seen } = self else { return false };
+        let span = t.span();
         if span.file != at.file || span.start > at.start || span.end < at.end {
             return false;
         }
-        let mut seen = self.seen.borrow_mut();
+        let mut seen = seen.borrow_mut();
         if seen.as_ref().is_some_and(|s| s.span.end - s.span.start <= span.end - span.start) {
             return false;
         }
@@ -102,7 +106,8 @@ impl Watch {
 
     /// Notes the type of `t`.
     fn typed(&self, t: &Term, ty: &V) {
-        if let Some(s) = self.seen.borrow_mut().as_mut().filter(|s| s.open && s.span == t.span()) {
+        let Watch::Place { seen, .. } = self else { return };
+        if let Some(s) = seen.borrow_mut().as_mut().filter(|s| s.open && s.span == t.span()) {
             // Taking a field is checked as a match, whose terms have the same span.
             if s.types.len() + 1 == path_length(t) {
                 s.types.push(ty.clone());
@@ -111,7 +116,8 @@ impl Watch {
     }
 
     fn leave(&self) {
-        if let Some(s) = self.seen.borrow_mut().as_mut() {
+        let Watch::Place { seen, .. } = self else { return };
+        if let Some(s) = seen.borrow_mut().as_mut() {
             s.open = false;
         }
     }
@@ -134,7 +140,7 @@ impl Checker<'_> {
 
     /// Whether a place is watched, in a term of the source: laws are not that.
     fn watched(&self) -> bool {
-        self.ev.budget.watch.is_some() && self.in_laws == 0
+        matches!(self.ev.budget.watch.as_deref(), Some(Watch::Place { .. })) && self.in_laws == 0
     }
 
     fn infer_watched(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
@@ -239,11 +245,12 @@ impl Env {
     /// declaration is accepted is not told.
     pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch { at, seen: RefCell::new(None) });
+            let watch = Rc::new(Watch::Place { at, seen: RefCell::new(None) });
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);
-            let seen = watch.seen.borrow_mut().take()?;
+            let Watch::Place { seen, .. } = &*watch else { return None };
+            let seen = seen.borrow_mut().take()?;
             let ck = Checker::new(&env.globals, false);
             let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
             let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);

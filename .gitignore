@@ -7,3 +7,4 @@ __pycache__/
 /site/compiler
 # Made by site/build.vow.
 /site/data/
+/site/play/dist/

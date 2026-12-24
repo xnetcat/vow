@@ -1,0 +1,205 @@
+// Shortest paths on a 1500x1500 grid from its first cell (Dijkstra, binary heap; tuned port).
+// Entering a cell costs 1 to 9. A cell can be in the heap several times; stale entries
+// are skipped when they come out. Every settled cell adds at most four entries, so the
+// heap never holds more than 4 * settled + 1: that is the proof that a push fits.
+// Prints four distances, the largest distance and a checksum of all of them.
+//
+// Tuned: a heap entry is one number, the distance above the cell, half the size of the plain
+// port's; the smaller child is chosen without a branch (the plain port's branch is
+// mispredicted about four times per entry removed); distances have 32 bits.
+
+fn next(x: i64) -> i64 {
+  i64.rem(x * 1366 + 150889, 714025)
+}
+
+// A heap entry: a distance in the high half, and in the low one a cell number with its bound.
+type Entry {
+  mk(e: i64, ghost cell: Eq(Bool, i64.and(e, 4294967295) < 2250000, true)),
+}
+
+fn entry(
+  d: i64, v: i64, ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 2250000, true)
+) -> Entry {
+  Entry.mk(i64.or(i64.shl(d, 32), v))
+}
+
+proc costs() -> Bytes(2250000) {
+  loop (
+    i: i64 = 0, x: i64 = 3, a: Bytes(2250000) = Bytes.new(2250000, 0),
+    ghost lo: Eq(Bool, 0 <= i, true), ghost x_lo: Eq(Bool, 0 <= x, true),
+    ghost x_hi: Eq(Bool, x < 714025, true)
+  ) -> Bytes(2250000) {
+    if i < 2250000 {
+      let y = next(x);
+      let c = 1 + i64.rem(i64.div(y, 11), 9);
+      continue(i + 1, y, Bytes.set(2250000, a, i, c))
+    } else {
+      break(a)
+    }
+  }
+}
+
+// Puts `e` into the heap of `n` entries.
+proc push(
+  h: Array(Entry, 9000001), n: i64, e: Entry, ghost lo: Eq(Bool, 0 <= n, true),
+  ghost hi: Eq(Bool, n < 9000001, true)
+) -> Array(Entry, 9000001) {
+  loop (
+    i: i64 = n, a: Array(Entry, 9000001) = h, ghost i_lo: Eq(Bool, 0 <= i, true),
+    ghost i_hi: Eq(Bool, i < 9000001, true)
+  ) -> Array(Entry, 9000001) {
+    if 0 < i {
+      let up = i64.shr_u(i - 1, 1);
+      let p = Array.get(Entry, 9000001, a, up);
+      if e.e < p.e {
+        continue(up, Array.set(Entry, 9000001, a, i, p))
+      } else {
+        break(Array.set(Entry, 9000001, a, i, e))
+      }
+    } else {
+      break(Array.set(Entry, 9000001, a, i, e))
+    }
+  }
+}
+
+// Removes the first entry; `n` is the number of entries left, so the last one is at `n`.
+proc pop(
+  h: Array(Entry, 9000001), n: i64, ghost lo: Eq(Bool, 0 <= n, true),
+  ghost hi: Eq(Bool, n < 9000001, true)
+) -> Array(Entry, 9000001) {
+  let e = Array.get(Entry, 9000001, h, n);
+  loop (
+    i: i64 = 0, a: Array(Entry, 9000001) = h, ghost i_lo: Eq(Bool, 0 <= i, true),
+    ghost i_hi: Eq(Bool, i <= n, true)
+  ) -> Array(Entry, 9000001) {
+    let l = i + i + 1;
+    if l + 1 < n {
+      let el = Array.get(Entry, 9000001, a, l);
+      let er = Array.get(Entry, 9000001, a, l + 1);
+      let c = if er.e < el.e { l + 1 } else { l };
+      let ec = if er.e < el.e { er } else { el };
+      if ec.e < e.e {
+        continue(c, Array.set(Entry, 9000001, a, i, ec))
+      } else {
+        break(Array.set(Entry, 9000001, a, i, e))
+      }
+    } else if l < n {
+      // The last entry can be an only child.
+      let el = Array.get(Entry, 9000001, a, l);
+      if el.e < e.e {
+        break(Array.set(Entry, 9000001, Array.set(Entry, 9000001, a, i, el), l, e))
+      } else {
+        break(Array.set(Entry, 9000001, a, i, e))
+      }
+    } else {
+      break(Array.set(Entry, 9000001, a, i, e))
+    }
+  }
+}
+
+// The distances and the heap (`n` entries, at most `max`).
+type Work(max: i64) : Own {
+  mk(
+    dist: I32s(2250000), heap: Array(Entry, 9000001), n: i64, ghost lo: Eq(Bool, 0 <= n, true),
+    ghost hi: Eq(Bool, n <= max, true)
+  ),
+}
+
+// Offers the way to cell `v` that has length `d` before entering it. The heap may grow by
+// one entry, so the bound moves from `max` to `next`.
+proc relax(
+  ghost max: i64, ghost next: i64, ref cost: Bytes(2250000), w: Work(max), d: i64, v: i64,
+  ghost m_lt: Eq(Bool, max < next, true), ghost m_hi: Eq(Bool, next <= 9000001, true),
+  ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 2250000, true),
+  ghost d_lo: Eq(Bool, 0 <= d, true), ghost d_hi: Eq(Bool, d < 4294967296, true)
+) -> Work(next) {
+  let mk(dist, heap, n) = w;
+  let e = d + Bytes.get(2250000, cost, v);
+  // The new distance is below an old one, so it fits into 32 bits like that.
+  if e < I32s.get(2250000, dist, v) {
+    Work.mk(next, I32s.set(2250000, dist, v, e), push(heap, n, entry(e, v)), n + 1)
+  } else {
+    Work.mk(next, dist, heap, n)
+  }
+}
+
+// No way there: only the bound moves.
+proc skip(
+  ghost max: i64, ghost next: i64, w: Work(max), ghost m_lt: Eq(Bool, max < next, true),
+  ghost m_hi: Eq(Bool, next <= 9000001, true)
+) -> Work(next) {
+  let mk(dist, heap, n) = w;
+  Work.mk(next, dist, heap, n)
+}
+
+// The distances of all cells from cell 0.
+proc search(ref cost: Bytes(2250000)) -> I32s(2250000) {
+  loop (
+    settled: i64 = 0,
+    w: Work(4 * settled + 1) = Work.mk(
+      1, I32s.set(2250000, I32s.new(2250000, 1000000000), 0, 0),
+      Array.new(Entry, 9000001, Entry.mk(0)), 1
+    ),
+    ghost s_lo: Eq(Bool, 0 <= settled, true)
+  ) -> I32s(2250000) {
+    let mk(dist, heap, n) = w;
+    if settled < 2250000 && 0 < n {
+      let mk(top) = Array.get(Entry, 9000001, heap, 0);
+      let d = i64.shr_u(top, 32);
+      let v = i64.and(top, 4294967295);
+      let rest = pop(heap, n - 1);
+      if I32s.get(2250000, dist, v) < d {
+        continue(settled, Work.mk(4 * settled + 1, dist, rest, n - 1), s_lo)
+      } else {
+        let x = i64.rem(v, 1500);
+        let w0: Work(4 * settled + 1) = Work.mk(4 * settled + 1, dist, rest, n - 1);
+        let w1: Work(4 * settled + 2) = if 0 < x {
+          relax(4 * settled + 1, 4 * settled + 2, cost, w0, d, v - 1)
+        } else {
+          skip(4 * settled + 1, 4 * settled + 2, w0)
+        };
+        let w2: Work(4 * settled + 3) = if x < 1499 {
+          relax(4 * settled + 2, 4 * settled + 3, cost, w1, d, v + 1)
+        } else {
+          skip(4 * settled + 2, 4 * settled + 3, w1)
+        };
+        let w3: Work(4 * settled + 4) = if 1500 <= v {
+          relax(4 * settled + 3, 4 * settled + 4, cost, w2, d, v - 1500)
+        } else {
+          skip(4 * settled + 3, 4 * settled + 4, w2)
+        };
+        let w4: Work(4 * (settled + 1) + 1) = if v < 2248500 {
+          relax(4 * settled + 4, 4 * (settled + 1) + 1, cost, w3, d, v + 1500)
+        } else {
+          skip(4 * settled + 4, 4 * (settled + 1) + 1, w3)
+        };
+        continue(settled + 1, w4)
+      }
+    } else {
+      Array.drop(Entry, 9000001, heap);
+      break(dist)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let cost = costs();
+  let dist = search(cost);
+  Bytes.drop(2250000, cost);
+  io.print_i64(I32s.get(2250000, dist, 1499));
+  io.print_i64(I32s.get(2250000, dist, 1125750));
+  io.print_i64(I32s.get(2250000, dist, 2248500));
+  io.print_i64(I32s.get(2250000, dist, 2249999));
+  loop (i: i64 = 0, max: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < 2250000 {
+      let d = I32s.get(2250000, dist, i);
+      continue(i + 1, if max < d { d } else { max }, i64.rem(h * 31 + d, 1000003))
+    } else {
+      io.print_i64(max);
+      io.print_i64(h);
+      break(Unit.unit)
+    }
+  }
+  I32s.drop(2250000, dist);
+  0
+}

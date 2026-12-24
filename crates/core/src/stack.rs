@@ -80,7 +80,9 @@ impl<T> AssertSend<T> {
 /// interior mutability (`Rc`, `RefCell`: the compiler's terms, declarations and
 /// environments) is fine, because the two threads never run at the same time.
 pub unsafe fn on_big_stack<R>(f: impl FnOnce() -> R) -> R {
-    if is_big_stack() {
+    // WebAssembly has one thread here, whose stack is that of the engine. When it is too small, that
+    // ends the instance, and `crates/play` starts a new one.
+    if cfg!(target_arch = "wasm32") || is_big_stack() {
         f()
     } else {
         spawn_big(f)

@@ -100,6 +100,8 @@ pub(crate) struct Param {
     pub name: Name,
     /// Counted from 1.
     pub position: usize,
+    /// The call, the loop or the `continue`.
+    pub whole: Span,
 }
 
 /// `{ ghost let _ = law1; ghost let _ = law2; body }`.
@@ -410,10 +412,12 @@ impl Checker<'_> {
             let mut shown = Vec::new();
             for (u, x) in values.iter().take(MAX_SHOWN) {
                 let Some(t) = show(*u) else { continue };
-                shown.push(match u {
-                    Unknown::Atom(_) => format!("{t} = {x}"),
-                    Unknown::Flag(_) => format!("{t} = {}", *x == 1),
-                });
+                let value = match u {
+                    Unknown::Atom(_) => x.to_string(),
+                    Unknown::Flag(_) => (*x == 1).to_string(),
+                };
+                shown.push(format!("{t} = {value}"));
+                d.values.push((t, value));
             }
             let more = if hidden > 0 { format!(", and {hidden} more values") } else { String::new() };
             let holding = if facts.is_empty() { "" } else { ", and the facts hold," };

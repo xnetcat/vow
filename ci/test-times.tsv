@@ -47,8 +47,10 @@ vow-syntax:test:laws	23
 vow-lower:test:arrays	21
 vow-lower:test:library	20
 vow-backend:test:programs	18
+vow-backend:test:states	18
 vow-cli:test:test_runner	18
 vow-backend:test:shapes	17
+vow-play:test:answers	13
 vow-backend:test:addresses	13
 vow-lower:test:linear	13
 vow-backend:test:vectors	12

@@ -354,7 +354,14 @@ impl Gen {
             Ty::F64 => self.float_shaped(d, env),
             Ty::I64 => match self.rng.below(24) {
                 23 => self.outside(d, env),
-                19 | 20 => prim(BITS[self.rng.below(BITS.len())], vec![self.expr(Ty::I64, d, env), self.expr(Ty::I64, d, env)]),
+                19 | 20 if self.rng.chance(80) => {
+                    prim(BITS[self.rng.below(BITS.len())], vec![self.expr(Ty::I64, d, env), self.expr(Ty::I64, d, env)])
+                }
+                19 | 20 => {
+                    // Known not to be 0, or not.
+                    let a = self.expr(Ty::I64, d, env);
+                    prim(PrimOp::Ctz, vec![if self.rng.chance(30) { prim(PrimOp::Or, vec![a, int(1 << self.rng.below(64))]) } else { a }])
+                }
                 13 => self.duplicated(d, env),
                 14 => self.edge_arith(d, env),
                 15 => self.dead_call(d, env),
@@ -458,10 +465,11 @@ impl Gen {
             return self.leaf(Ty::I64, env);
         }
         let (a, b) = (self.pure_expr(depth - 1, env), self.pure_expr(depth - 1, env));
-        match self.rng.below(6) {
+        match self.rng.below(7) {
             0 => add(a, b),
             1 => sub(a, b),
             2 => mul(a, b),
+            6 => prim(PrimOp::Ctz, vec![a]),
             3 | 4 => prim(BITS[self.rng.below(BITS.len())], vec![a, b]),
             _ => div(a, int(DIVISORS[self.rng.below(DIVISORS.len())])),
         }

@@ -143,7 +143,7 @@ pub(crate) struct Budget {
     depth: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
-    /// The place whose terms `Env::look` notes; `None` in every other check.
+    /// What `Env::look` and `Env::proofs` take notes of; `None` in every other check.
     pub watch: Option<Rc<Watch>>,
 }
 
@@ -748,9 +748,13 @@ fn measures_strings(g: &Global) -> bool {
 /// Computes a saturated `i64` builtin on literals. Division and remainder by zero stay
 /// stuck: they are only reachable with a false proof of non-zeroness.
 fn compute(op: Op, sp: &[V]) -> Option<V> {
+    let int = |n: i64| Some(Rc::new(Val::Int(n)));
+    if let (Op::Ctz, [a]) = (op, sp) {
+        // 64 for 0.
+        return if let Val::Int(a) = &**a { int(i64::from(a.trailing_zeros())) } else { None };
+    }
     let (Val::Int(a), Val::Int(b)) = (&*sp[0], &*sp[1]) else { return None };
     let (a, b) = (*a, *b);
-    let int = |n: i64| Some(Rc::new(Val::Int(n)));
     match op {
         Op::Add => int(a.wrapping_add(b)),
         Op::Sub => int(a.wrapping_sub(b)),
@@ -769,5 +773,6 @@ fn compute(op: Op, sp: &[V]) -> Option<V> {
         Op::Eq => Some(vbool(a == b)),
         Op::Lt => Some(vbool(a < b)),
         Op::Le => Some(vbool(a <= b)),
+        Op::Ctz => None,
     }
 }

@@ -100,16 +100,21 @@ fn text.push_byte(s: Str, b: i64) -> Str { Str.push(s, i64.and(b, 255)) }
 // The number whose eight bytes are all `b`.
 fn text.eight_times(b: i64) -> i64 { i64.and(b, 255) * 72340172838076673 }
 
-// Whether `x` has a byte 0. Subtracting 1 from every byte borrows from a 0 first, which sets
-// its high bit; bytes that had theirs set before do not count.
-fn text.has_zero(x: i64) -> Bool {
-  i64.and(i64.and(x - 72340172838076673, i64.xor(x, -1)), -9187201950435737472) != 0
+// Marks the bytes of `x` that are 0 with their high bit; the result is 0 if there are none. Subtracting 1
+// from every byte borrows from a 0 first, which sets its high bit; bytes that had theirs set before do not
+// count. A byte behind a 0 may be marked as well, as a borrow goes up, but the first mark is always right.
+fn text.zeros(x: i64) -> i64 {
+  i64.and(i64.and(x - 72340172838076673, i64.xor(x, -1)), -9187201950435737472)
 }
 
-// The end of the words of eight bytes from `i` on without the byte that `all` consists of.
+// The number of the byte with the first mark.
+fn text.first_mark(marks: i64) -> i64 { i64.shr_u(i64.ctz(marks), 3) }
+
+// The first place from `i` on with the byte that `all` consists of, or that has fewer than eight bytes left.
 fn text.words_without(ref s: Str, all: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 {
-    if text.has_zero(i64.xor(text.word(s, i), all)) { i } else { text.words_without(s, all, i + 8) }
+    let marks = text.zeros(i64.xor(text.word(s, i), all));
+    if marks != 0 { i + text.first_mark(marks) } else { text.words_without(s, all, i + 8) }
   } else { i }
 }
 
@@ -141,13 +146,13 @@ fn text.matches_at(ref s: Str, ref what: Str, at: i64) -> Bool {
   0 <= at && at <= Str.len(s) && Str.len(what) <= Str.len(s) - at && text.matches_from(s, what, at, 0)
 }
 
-// Goes from `i` on over eight places at a time where the first byte of `what`, of which `first`
-// consists, does not stand together with its last one, `far` bytes after it.
+// The first place from `i` on where the first byte of `what`, of which `first` consists, stands
+// together with its last one, `far` bytes after it, or with too few bytes left to look at eight places.
 fn text.places_without(ref s: Str, first: i64, last: i64, far: i64, i: i64,
   ghost lo: Eq(Bool, 0 <= i, true), ghost flo: Eq(Bool, 0 <= far, true)) -> i64 decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 && far <= Str.len(s) - 8 - i {
-    let x = i64.or(i64.xor(text.word(s, i), first), i64.xor(text.word(s, i + far), last));
-    if text.has_zero(x) { i } else { text.places_without(s, first, last, far, i + 8) }
+    let marks = text.zeros(i64.or(i64.xor(text.word(s, i), first), i64.xor(text.word(s, i + far), last)));
+    if marks != 0 { i + text.first_mark(marks) } else { text.places_without(s, first, last, far, i + 8) }
   } else { i }
 }
 

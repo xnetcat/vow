@@ -179,7 +179,7 @@ fn divop(t: &Term) -> Option<(&str, &TermRef, &TermRef)> {
 
 /// The scrutinee of a `match` on a `Bool`, whether its arms bind the equation, and its arms
 /// for `true` and `false`.
-fn on_bool(t: &Term) -> Option<(&TermRef, bool, &TermRef, &TermRef)> {
+pub(crate) fn on_bool(t: &Term) -> Option<(&TermRef, bool, &TermRef, &TermRef)> {
     let Term::Match { scrut, scrut_ty: Some(ty), eq_name, arms, .. } = t else { return None };
     if !is_global(ty, BOOL) || arms.len() != 2 {
         return None;

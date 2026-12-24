@@ -882,6 +882,7 @@ impl Select<'_> {
             }
             Inst::Const { dst, val } => self.same[*dst as usize] = Some(Op::I(*val)),
             Inst::Copy { dst, src } => self.same[*dst as usize] = Some(*src),
+            Inst::Ctz { dst, a, .. } => self.put(Code::Num(op::I64_CTZ), Order::Pure, vec![self.wide(*a)], vec![*dst]),
             Inst::Load { wide, dst, addr } => {
                 let (at, offset) = self.address(addr);
                 let op = match (wide, self.ty[*dst as usize]) {

@@ -154,7 +154,7 @@ fn signature(d: &Decl) -> Decl {
 
 /// The hash of `d` as written but for its layout, and that of its layout: the positions relative
 /// to its start.
-fn text_hash(d: &Decl) -> (Hash, Hash) {
+pub(crate) fn text_hash(d: &Decl) -> (Hash, Hash) {
     let (text, layout) = on_stack_for(d, || ser::encode_apart(d));
     (sha256(&text), sha256(&layout))
 }

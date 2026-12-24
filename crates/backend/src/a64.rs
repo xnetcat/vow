@@ -322,7 +322,7 @@ pub(crate) fn rotate_half(d: u8, n: u8, by: u8) -> u32 {
     0x1380_0000 | x(n) << 16 | u32::from(by) << 10 | x(n) << 5 | x(d)
 }
 
-/// `rbit d, n ; clz d, d`: how many zeros are below the lowest 1.
+/// `rbit d, n ; clz d, d`: how many zeros are below the lowest 1; 64 for 0.
 pub(crate) fn zeros_below(d: u8, n: u8) -> [u32; 2] {
     [0xDAC0_0000 | x(n) << 5 | x(d), 0xDAC0_1000 | x(d) << 5 | x(d)]
 }

@@ -34,6 +34,7 @@ use std::path::{Component, Path, PathBuf};
 use vow_core::{Diag, Span};
 
 use crate::codes;
+use crate::disk;
 use crate::pkg::graph::{self, Graph, Sources};
 use crate::pkg::manifest::{self, LOCK, MANIFEST};
 
@@ -140,7 +141,7 @@ enum ReadError {
 }
 
 fn read_text(path: &Path) -> Result<String, ReadError> {
-    let bytes = std::fs::read(path).map_err(ReadError::Io)?;
+    let bytes = disk::read(path).map_err(ReadError::Io)?;
     String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
 }
 
@@ -158,7 +159,7 @@ fn join_display(dir: &Path, rel: &str) -> String {
 
 /// The canonical path of `path`, or failing that an absolute lexical form of it.
 fn identity(path: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(path)
+    disk::canonicalize(path)
 }
 
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
@@ -218,7 +219,7 @@ enum From<'a> {
 fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<Graph>), Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
-    let text = std::fs::read_to_string(&path)
+    let text = disk::read_to_string(&path)
         .map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
@@ -226,7 +227,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<(String, Option<
         return Ok((root.name, None));
     }
     let lock_path = dir.join(LOCK);
-    let text = std::fs::read_to_string(&lock_path).map_err(|e| {
+    let text = disk::read_to_string(&lock_path).map_err(|e| {
         fail(codes::E_LOCK_STALE, format!("cannot read {}: {e}; run `vow fetch`", lock_path.display()))
     })?;
     let file = sources.add(&lock_path, text.clone());
@@ -262,7 +263,7 @@ struct Loader<'a> {
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
 /// nowhere, reading it is an error; its files do not silently belong to no package or to another.
 pub fn is_package(dir: &Path) -> bool {
-    dir.join(MANIFEST).symlink_metadata().is_ok_and(|m| !m.is_dir())
+    disk::is_entry(&dir.join(MANIFEST))
 }
 
 /// The directory of the package `file` belongs to: the nearest one above it that is one.
