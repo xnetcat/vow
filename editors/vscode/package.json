@@ -1,0 +1,15 @@
+{
+  "name": "vow",
+  "displayName": "Vow",
+  "description": "Highlighting, comments and brackets for the Vow programming language",
+  "version": "0.1.0",
+  "publisher": "xnetcat",
+  "license": "Apache-2.0 WITH LLVM-exception",
+  "repository": { "type": "git", "url": "https://github.com/xnetcat/vow", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [{ "id": "vow", "aliases": ["Vow"], "extensions": [".vow"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "vow", "scopeName": "source.vow", "path": "./syntaxes/vow.tmLanguage.json" }]
+  }
+}

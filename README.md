@@ -1,5 +1,8 @@
 # Vow
 
+[![CI](https://github.com/xnetcat/vow/actions/workflows/ci.yml/badge.svg)](https://github.com/xnetcat/vow/actions/workflows/ci.yml)
+[![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
+
 Vow is a programming language meant to be written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled. Proofs are ordinary terms of that theory: a precondition
 is a ghost argument whose type is a proposition, an invariant is a ghost field or a ghost loop variable,
@@ -8,6 +11,52 @@ says what it could not prove, with values that show why. Memory is managed by li
 checked at compile time, so there is no garbage collector. Proofs and types are erased, and the compiler
 emits static x86-64 Linux executables, WebAssembly modules and browser pages itself, with no external
 toolchain and no runtime library.
+
+It is for programs that AI agents write and people have to rely on: an agent gets a precise diagnostic to work
+from, and a program that checks has no access out of bounds, no use of freed memory and no division by zero, as
+far as the checkers and the other [trusted parts](#what-is-trusted) are right.
+
+**State:** young. No outside party has audited it, native code is for one system only (x86-64 Linux), and you
+should expect compiler errors. See [Status and limits](#status-and-limits) and [What is trusted](#what-is-trusted).
+
+## Install
+
+A release holds one program, `vow`, with the standard library in it, for x86-64 Linux and for macOS on Intel
+processors; for other systems, build from source. This puts it into `~/.local/bin`, after checking its SHA-256, without `sudo`
+([`install.sh`](install.sh) says what else it can be told):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
+```
+
+Or build it from source with Rust 1.100; there are no dependencies to download:
+
+```sh
+git clone https://github.com/xnetcat/vow && cd vow
+cargo install --path crates/cli
+```
+
+Native programs need x86-64 Linux. On macOS `vow` checks programs and builds WebAssembly and web pages;
+`vow run` and `vow test` do not work there. WebAssembly is run here with Node.
+
+## A first program
+
+```sh
+cat > hello.vow <<'EOF'
+proc main() -> i64 {
+  let primes = Array.new(i64, 3, 7);
+  io.print_i64(Array.get(i64, 3, primes, 2));
+  Array.drop(i64, 3, primes);
+  0
+}
+EOF
+vow run hello.vow      # prints 7
+```
+
+The index is proved to be in bounds, not tested at run time: write `3` instead of `2` and the program does not
+compile. Next: [how to write Vow](docs/AGENT_GUIDE.md), [the reference](docs/LANGUAGE.md),
+[examples](examples/README.md), [editor support](editors/README.md), [contributing](CONTRIBUTING.md),
+[security](SECURITY.md), [changelog](CHANGELOG.md).
 
 ## A proof that catches a mistake
 
@@ -57,10 +106,9 @@ window.vow:7:66: error[E2035]: the arithmetic solver could not prove `lo`, argum
 the check as `len <= n - from` cannot overflow; the program then checks, has no bounds checks at run time,
 and prints `30` and `-1`.
 
-## Build and use
+## Commands
 
-Vow is built with Cargo and has no dependencies outside this repository. Native programs need x86-64 Linux;
-Wasm modules are run here with Node.
+From a clone, without installing (native programs need x86-64 Linux; Wasm modules are run here with Node):
 
 ```sh
 cargo build --release -p vow-cli          # the binary is target/release/vow
@@ -181,4 +229,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
 | `examples/`, `bench/` | programs with expected outputs; benchmarks |
 
-License: Apache-2.0.
+License: [Apache-2.0 WITH LLVM-exception](LICENSE), the licence of LLVM. The compiler puts parts of its runtime and
+standard library into the programs it builds; the exception lets you distribute what was compiled from your source
+without carrying our licence notices. The JavaScript that goes into pages is under [0BSD](web/LICENSE), which asks for
+nothing.

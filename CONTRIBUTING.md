@@ -1,0 +1,115 @@
+# Working on Vow
+
+## Build and test
+
+Vow is a Cargo workspace without dependencies outside this repository. It is built and tested
+with Rust 1.100 (the version CI installs is in `.github/workflows/ci.yml`).
+
+```sh
+cargo build --release -p vow-cli     # the compiler is target/release/vow
+cargo test -p vow-cli --test editors # one test target
+cargo test -p vow-cli --test e2e every_example        # one test, by a part of its name
+python3 ci/test.py                   # every test target, with a table of times and what was skipped
+python3 ci/test.py --shard 1/5       # the share of one CI job
+```
+
+Run them on x86-64 Linux: native executables are built for nothing else. The tests use
+
+| Tool | For | Without it |
+|---|---|---|
+| Node 22 | running WebAssembly | those tests fail; the web tests skip |
+| Git | tests of git packages | they fail |
+| `strace`, `taskset`, `readelf` | counting system calls, threads, executable headers | `strace` and `readelf` checks are left out; thread tests fail |
+| a Chromium | the browser half of the web tests; found in Playwright's cache, or set `VOW_BROWSER` | skipped |
+
+A passing test hides what it prints, so a skip is easy to miss with `cargo test`; `ci/test.py`
+lists the skipped parts at the end. Anywhere but on x86-64 Linux it leaves out what
+`ci/macos-skip.txt` names.
+
+What else CI runs, and you can run the same way:
+
+```sh
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p vow-cli && python3 ci/examples.py   # all examples, native and Wasm
+python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
+python3 ci/check_links.py                                    # links in the Markdown files
+ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
+```
+
+`ci/platforms.json` says which other platforms have a CI job and a release archive; `enabled`
+there is the switch.
+
+The code has no agreed rustfmt style yet, so CI does not check the format (`ci/format.sh` is
+ready for when it does). Do not reformat what you do not change.
+
+## How it fits together
+
+A source file passes through these crates, in this order:
+
+| Step | Crates |
+|---|---|
+| Lexing, parsing, desugaring, names | `crates/syntax`, on the terms and diagnostics of `crates/core` |
+| Type checking and proofs | `crates/kernel`, with `crates/arith` (`auto`) and `crates/linear` (ownership) |
+| The same again, written separately | `crates/recheck`, with `crates/arith` |
+| Remembering what was checked | `crates/cache` |
+| Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
+| Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |
+| The `vow` command, packages, formatter, web pages | `crates/cli` |
+
+`std/` (the standard library) and `web/` (the JavaScript of pages) are built into the compiler.
+
+Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
+[`docs/internals/`](docs/internals) for [threads](docs/internals/threads.md), the
+[vector pass](docs/internals/vectors.md), the [Wasm emitter](docs/internals/wasm.md) and
+[speed](docs/internals/speed.md), and [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is open.
+
+## The rules of the project
+
+1. **Soundness first.** A program that `vow check` accepts must not break memory safety or
+   prove something false. No feature and no speed-up is worth a hole. Try to break a new rule
+   before you hand it in, and keep the attempts as tests.
+2. **A regression test for every bug.** It fails without the fix.
+3. **No external dependencies.** Not in `Cargo.toml`, not in the Python or JavaScript of the
+   tests and tools.
+4. **Both checkers must agree.** A change to what the kernel accepts is made in
+   `crates/recheck` too, written from the reference and not copied from the kernel. A
+   disagreement (`E26xx`) is a bug.
+5. **Every target means the same.** The reference interpreter in `crates/backend` defines
+   what a program does; native code, WebAssembly and `--no-opt` must agree with it.
+6. **Documents follow behaviour.** Change the one document that describes what you changed.
+
+## Adding a diagnostic code
+
+1. Add the constant and its row in `ALL` in the `codes.rs` of the crate that reports it:
+   `syntax` (`E0xxx`, `E1xxx`), `kernel` (`E2xxx`), `linear` (`E25xx`), `recheck` (`E26xx`),
+   `lower` (`E3xxx`), `cli` (`E3xxx` about targets, `E4xxx`). Never reuse or renumber a code.
+2. Add its row to the table in section 11 of [`docs/LANGUAGE.md`](docs/LANGUAGE.md). The test
+   `every_diagnostic_code_is_documented` fails without it.
+3. Add a program that gets exactly this diagnostic. For the codes of `vow-lower` it goes in
+   `crates/cli/tests/rejected/`, with `// expect: CODE`, and a test insists on it.
+
+## Adding a builtin
+
+A `builtin` is trusted: the checkers believe its signature. Prefer a function written in Vow
+in `std/`. If it has to be a builtin:
+
+1. Name it in `crates/core/src/builtins.rs`.
+2. Declare it in the module of `std/` with `builtin fn` or `builtin proc`. Promise nothing in
+   the signature that the code does not do on every input, on every target.
+3. Lower it in `crates/lower`, to an instruction of the IR or to a function of the runtime.
+4. A new instruction needs the validator, the interpreter, the optimiser and both emitters in
+   `crates/backend`. A builtin that computes something while checking needs that rule in
+   `crates/kernel` and in `crates/recheck`.
+5. Add it to the list of declarations in [`docs/LANGUAGE.md`](docs/LANGUAGE.md) and correct the
+   counts of trusted declarations in the documents and `README.md`.
+6. Test it at the edges (zero, the largest values, empty, out of memory) in the interpreter,
+   natively and as WebAssembly, and check that no heap block stays allocated.
+
+## Changes
+
+Keep a pull request to one thing, say what you ran, and add a line to
+[`CHANGELOG.md`](CHANGELOG.md) when users notice the change. A new keyword or operator also goes
+into the grammar in [`editors/`](editors/README.md); a test says so.
+
+Contributions are under the same terms as the project,
+[Apache-2.0 WITH LLVM-exception](LICENSE).
