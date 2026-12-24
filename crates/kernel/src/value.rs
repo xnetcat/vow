@@ -24,6 +24,7 @@ use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{canonical_f64, Arm, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Globals, Kind, Op};
+use crate::look::Watch;
 use crate::term_util::{app, global, mk, var};
 
 pub(crate) type V = Rc<Val>;
@@ -142,11 +143,17 @@ pub(crate) struct Budget {
     depth: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
+    /// The place whose terms `Env::look` notes; `None` in every other check.
+    pub watch: Option<Rc<Watch>>,
 }
 
 impl Budget {
     pub fn new(limit: u64) -> Rc<Budget> {
-        Rc::new(Budget { left: Cell::new(limit), depth: Cell::new(0), spent: Cell::new(false), limit })
+        Budget::watching(limit, None)
+    }
+
+    pub fn watching(limit: u64, watch: Option<Rc<Watch>>) -> Rc<Budget> {
+        Rc::new(Budget { left: Cell::new(limit), depth: Cell::new(0), spent: Cell::new(false), limit, watch })
     }
 
     /// Whether the budget ran out (of steps or of depth).

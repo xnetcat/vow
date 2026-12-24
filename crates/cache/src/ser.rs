@@ -49,11 +49,13 @@ pub(crate) struct W<'b> {
     pub out: &'b mut Vec<u8>,
     base: Base,
     anchor: Option<Anchor<'b>>,
+    /// Where the spans go when they are not written between the rest.
+    apart: Option<Vec<u8>>,
 }
 
 impl<'b> W<'b> {
     pub fn new(out: &'b mut Vec<u8>, base: Base, anchor: Option<Anchor<'b>>) -> W<'b> {
-        W { out, base, anchor }
+        W { out, base, anchor, apart: None }
     }
 
     fn u8(&mut self, x: u8) {
@@ -110,6 +112,18 @@ impl<'b> W<'b> {
     }
 
     fn span(&mut self, s: Span) {
+        match self.apart.take() {
+            Some(mut spans) => {
+                std::mem::swap(self.out, &mut spans);
+                self.write_span(s);
+                std::mem::swap(self.out, &mut spans);
+                self.apart = Some(spans);
+            }
+            None => self.write_span(s),
+        }
+    }
+
+    fn write_span(&mut self, s: Span) {
         let b = self.base;
         if s == Span::NONE {
             self.u8(0);
@@ -379,6 +393,16 @@ pub(crate) fn encode_decl(d: &Decl, anchor: Option<Anchor>) -> Vec<u8> {
     let mut out = Vec::new();
     W::new(&mut out, Base::of(d.span()), anchor).decl(d);
     out
+}
+
+/// Serialises `d` without its spans, and its spans, relative to its own.
+pub(crate) fn encode_apart(d: &Decl) -> (Vec<u8>, Vec<u8>) {
+    let mut out = Vec::new();
+    let mut w = W::new(&mut out, Base::of(d.span()), None);
+    w.apart = Some(Vec::new());
+    w.decl(d);
+    let spans = w.apart.take().unwrap_or_default();
+    (out, spans)
 }
 
 /// Why input was refused. Either way it is a cache miss; `TooDeep` lets a caller retry

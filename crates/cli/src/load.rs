@@ -159,10 +159,19 @@ fn identity(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path)
 }
 
+/// Where the text of a file comes from before the disk is asked: what an editor has open, by
+/// canonical path. A file that was never saved has the canonical path of its directory and its name.
+pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
 /// Loads the program whose root file is `root`. With `root_text`, that text is used
 /// instead of reading `root`; imports are still read from disk relative to `root`.
 /// User files are numbered from `first_file`.
 pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Loaded, RootError> {
+    load_open(root, root_text, first_file, &|_| None)
+}
+
+/// [`load`], with the texts of the files that are `open`.
+pub fn load_open(root: &str, root_text: Option<String>, first_file: u32, open: Open) -> Result<Loaded, RootError> {
     let text = match root_text {
         Some(t) => t,
         None => match read_text(Path::new(root)) {
@@ -181,6 +190,7 @@ pub fn load(root: &str, root_text: Option<String>, first_file: u32) -> Result<Lo
         on_stack: Vec::new(),
         full: false,
         graph: None,
+        open,
     };
     let package = package_dir(&canon);
     let own = package.map(|dir| FilePackage { name: String::new(), dir, dependency: false });
@@ -234,7 +244,7 @@ struct Frame {
     next: usize,
 }
 
-struct Loader {
+struct Loader<'a> {
     loaded: Loaded,
     by_canon: HashMap<PathBuf, u32>,
     stack: Vec<Frame>,
@@ -244,6 +254,7 @@ struct Loader {
     full: bool,
     /// The packages of the program, when the root package has dependencies.
     graph: Option<Graph>,
+    open: Open<'a>,
 }
 
 /// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
@@ -257,7 +268,7 @@ pub fn package_dir(file: &Path) -> Option<PathBuf> {
     file.ancestors().skip(1).find(|d| is_package(d)).map(Path::to_path_buf)
 }
 
-impl Loader {
+impl Loader<'_> {
     fn number(&self, index: usize) -> u32 {
         self.loaded.first_file + index as u32
     }
@@ -374,7 +385,7 @@ impl Loader {
         let dir = Path::new(&importer.path).parent().unwrap_or(Path::new(""));
         let display = join_display(dir, &import.path);
         let read_path = dir.join(&import.path);
-        let canon = match identity(&read_path) {
+        let canon = match identity(&read_path).or_else(|e| self.unsaved(&read_path).ok_or(e)) {
             Ok(c) => c,
             Err(e) => {
                 let msg = format!("cannot read imported file `{display}`: {e}");
@@ -401,6 +412,13 @@ impl Loader {
             }
         }
         self.target(import, display, canon, From::Disk(package))
+    }
+
+    /// The path that identifies `path`, a file that is open and not on disk.
+    fn unsaved(&self, path: &Path) -> Option<PathBuf> {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let canon = identity(dir).ok()?.join(path.file_name()?);
+        (self.open)(&canon).map(|_| canon)
     }
 
     /// The verified contents of the git package `name`.
@@ -535,7 +553,7 @@ impl Loader {
             From::Verified(text, package) => return Some(self.enter(display, text.to_string(), canon, false, Some(package))),
             From::Disk(package) => package,
         };
-        match read_text(&canon) {
+        match (self.open)(&canon).map_or_else(|| read_text(&canon), Ok) {
             Ok(text) => Some(self.enter(display, text, canon, false, package)),
             Err(ReadError::Io(e)) => {
                 let msg = format!("cannot read imported file `{display}`: {e}");

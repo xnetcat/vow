@@ -1,0 +1,523 @@
+//! Results kept in memory, for a process that checks almost the same text again and again
+//! (`vow lsp`). Off unless [`CachedEnv::with_memory`] turns it on.
+//!
+//! The cache directory holds only declarations that checked, whose dependencies all did. While
+//! a program is being written most states of it are not like that, so the memory also holds
+//!
+//! - **failures**: the diagnostics of a declaration, placed at its current position. They are
+//!   reused only while the same laws are declared, because `auto` finds those by name;
+//! - **what depends on a failure**. The kernel accepts such a declaration only by checking it,
+//!   so its result is given back without registering it, and it is *owed*: before a
+//!   declaration that is not in the memory is checked, those it needs are registered by
+//!   checking them. A failure is registered by its signature, as after a full check.
+//!
+//! A name of the second and third kind is *unsure*: it has a revision instead of a semantic
+//! hash, and nothing that mentions one is read from or written to the cache directory.
+//!
+//! A diagnostic can show any name in what a declaration mentions, transitively. The semantic
+//! hashes leave out the names of variables, so the keys of the memory have the hash of all that
+//! text beside them (its layout does not matter).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use vow_core::builtins::UNFOLD_SUFFIX;
+use vow_core::{Decl, Diag, FnDecl, Name, Span, Term};
+use vow_kernel::sha256;
+
+use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
+
+/// What the names of the laws end with that `auto` looks for (LANGUAGE.md 8.1).
+const LAW_SUFFIXES: [&str; 5] = ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"];
+
+/// The results of earlier checks, shared by every [`CachedEnv`] they are given to.
+#[derive(Clone)]
+pub struct Memory(Rc<RefCell<Store>>);
+
+struct Store {
+    kept: HashMap<Hash, Kept>,
+    /// The size of `kept`, about, and the most it may be.
+    bytes: usize,
+    limit: usize,
+    /// Counts the uses, to find what was not used for long.
+    clock: u64,
+}
+
+struct Kept {
+    outcome: Outcome,
+    size: usize,
+    used: u64,
+}
+
+#[derive(Clone)]
+enum Outcome {
+    /// It checked: its elaborated form, the globals that its elaboration added, which
+    /// must still have the revisions that `added` is the hash of, and its semantic hash,
+    /// unless something it depends on failed.
+    Checked { elab: Rc<[u8]>, names: Rc<[Name]>, added: Hash, sem: Option<Hash> },
+    /// It failed: the diagnostics relative to its position, the laws there were, and whether the
+    /// kernel registered it by its signature.
+    Failed { diags: Rc<[Diag]>, laws: Hash, registered: bool },
+}
+
+impl Memory {
+    /// A memory that holds about `limit` bytes at most: when it is full, the half that was not
+    /// used for the longest time goes.
+    pub fn new(limit: usize) -> Memory {
+        Memory(Rc::new(RefCell::new(Store { kept: HashMap::new(), bytes: 0, limit, clock: 0 })))
+    }
+
+    /// About how many bytes it holds.
+    pub fn size(&self) -> usize {
+        self.0.borrow().bytes
+    }
+
+    fn get(&self, key: &Hash) -> Option<Outcome> {
+        let mut store = self.0.borrow_mut();
+        store.clock += 1;
+        let now = store.clock;
+        let kept = store.kept.get_mut(key)?;
+        kept.used = now;
+        Some(kept.outcome.clone())
+    }
+
+    fn put(&self, key: Hash, outcome: Outcome) {
+        let mut store = self.0.borrow_mut();
+        store.clock += 1;
+        let size = 200
+            + match &outcome {
+                Outcome::Checked { elab, names, .. } => elab.len() + 40 * names.len(),
+                Outcome::Failed { diags, .. } => {
+                    diags.iter().map(|d| 100 + d.message.len() + d.notes.iter().map(|n| 24 + n.len()).sum::<usize>()).sum()
+                }
+            };
+        let used = store.clock;
+        if let Some(old) = store.kept.insert(key, Kept { outcome, size, used }) {
+            store.bytes -= old.size;
+        }
+        store.bytes += size;
+        if store.bytes > store.limit {
+            let mut uses: Vec<u64> = store.kept.values().map(|k| k.used).collect();
+            uses.sort_unstable();
+            let middle = uses[uses.len() / 2];
+            store.kept.retain(|_, k| k.used >= middle);
+            store.bytes = store.kept.values().map(|k| k.size).sum();
+        }
+    }
+}
+
+/// The part of a [`CachedEnv`] that goes with a memory.
+#[derive(Clone)]
+pub(crate) struct Recall {
+    memory: Memory,
+    /// The revisions of the names that are unsure.
+    unsure: HashMap<Name, Hash>,
+    /// The declarations that the environment does not have yet, in order, and which one a
+    /// name belongs to.
+    owed: Vec<Option<Rc<Decl>>>,
+    owed_names: HashMap<Name, usize>,
+    /// The hash of the text of each declaration and of all that it mentions, by name.
+    texts: HashMap<Name, Hash>,
+    /// The declarations that `auto` can find by their name: the file and the text of each.
+    laws: Vec<(Name, u32, Hash)>,
+}
+
+/// Appends `h` and what it belongs to.
+fn entry(out: &mut Vec<u8>, name: &str, h: &Hash) {
+    out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(h);
+}
+
+/// The names that `d` declares.
+fn declared(d: &Decl) -> Vec<Name> {
+    let mut out = vec![d.name().clone()];
+    match d {
+        Decl::Data(d) => out.extend(d.ctors.iter().map(|c| Name::from(format!("{}.{}", d.name, c.name)))),
+        Decl::Fn(f) if f.decreases.is_some() => out.push(format!("{}{UNFOLD_SUFFIX}", f.name).into()),
+        _ => {}
+    }
+    out
+}
+
+/// `d` as the kernel has it after its body failed to check: a `fn` or `proc` whose body is a
+/// hole, which the kernel registers by its signature too. Others are registered by checking
+/// them again.
+fn signature(d: &Decl) -> Decl {
+    match d {
+        Decl::Fn(f) => Decl::Fn(FnDecl { body: Rc::new(Term::Hole { span: Span::NONE }), ..f.clone() }),
+        _ => d.clone(),
+    }
+}
+
+/// The hash of `d` as written but for its layout, and that of its layout: the positions relative
+/// to its start.
+fn text_hash(d: &Decl) -> (Hash, Hash) {
+    let (text, layout) = on_stack_for(d, || ser::encode_apart(d));
+    (sha256(&text), sha256(&layout))
+}
+
+/// `note` with every byte range `START..END` in it changed by `f`; `None` when `f` refuses one.
+/// Only notes of the ownership checker (`E25xx`) have such ranges.
+fn map_ranges(note: &str, f: &dyn Fn(u32, u32) -> Option<(u32, u32)>) -> Option<String> {
+    let b = note.as_bytes();
+    let digits = |from: usize| (from..b.len()).take_while(|&i| b[i].is_ascii_digit()).count();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let part_of_word = i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'.'));
+        let n = if part_of_word { 0 } else { digits(i) };
+        if n > 0 && b[i + n..].starts_with(b"..") {
+            let m = digits(i + n + 2);
+            if let (Ok(start), Ok(end)) = (note[i..i + n].parse(), note[i + n + 2..i + n + 2 + m].parse()) {
+                let (start, end) = f(start, end)?;
+                out.push_str(&format!("{start}..{end}"));
+                i += n + 2 + m;
+                continue;
+            }
+        }
+        let len = note[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&note[i..i + len]);
+        i += len;
+    }
+    Some(out)
+}
+
+/// `ds` with positions relative to `base`, the span of the declaration they are about. `None`
+/// when one points somewhere else.
+fn detach(ds: &[Diag], base: Span) -> Option<Rc<[Diag]>> {
+    let relative = |start: u32, end: u32| {
+        (base.start <= start && start <= end && end <= base.end).then(|| (start - base.start, end - base.start))
+    };
+    let one = |d: &Diag| {
+        let span = match d.span {
+            Span::NONE => Span::NONE,
+            s if s.file == base.file => {
+                let (start, end) = relative(s.start, s.end)?;
+                Span { file: 0, start, end }
+            }
+            _ => return None,
+        };
+        let ranges = d.code.starts_with("E25");
+        let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &relative) } else { Some(n.clone()) });
+        Some(Diag { span, notes: notes.collect::<Option<_>>()?, ..d.clone() })
+    };
+    ds.iter().map(one).collect()
+}
+
+/// The opposite of [`detach`].
+fn attach(ds: &[Diag], base: Span) -> Vec<Diag> {
+    let place = |start: u32, end: u32| Some((base.start + start, base.start + end));
+    let one = |d: &Diag| {
+        let span = match d.span {
+            Span::NONE => Span::NONE,
+            s => Span { file: base.file, start: base.start + s.start, end: base.start + s.end },
+        };
+        let ranges = d.code.starts_with("E25");
+        let notes = d.notes.iter().map(|n| if ranges { map_ranges(n, &place).unwrap_or_default() } else { n.clone() });
+        Diag { span, notes: notes.collect(), ..d.clone() }
+    };
+    ds.iter().map(one).collect()
+}
+
+impl CachedEnv {
+    /// Uses and fills `memory`. For an environment that has nothing yet.
+    pub fn with_memory(mut self, memory: &Memory) -> CachedEnv {
+        self.recall = Some(Recall {
+            memory: memory.clone(),
+            unsure: HashMap::new(),
+            owed: Vec::new(),
+            owed_names: HashMap::new(),
+            texts: HashMap::new(),
+            laws: Vec::new(),
+        });
+        self
+    }
+
+    /// A copy that goes on from the same state, which costs its tables, not the terms in them.
+    /// `None` when the second checker cannot be copied.
+    pub fn copy(&self) -> Option<CachedEnv> {
+        let second = match &self.second {
+            Some(s) => Some(s.copy()?),
+            None => None,
+        };
+        Some(CachedEnv {
+            env: self.env.clone(),
+            cache: self.cache.clone(),
+            second,
+            mode: self.mode.clone(),
+            unverified: self.unverified.clone(),
+            rechecked: self.rechecked,
+            sem: self.sem.clone(),
+            spans: self.spans.clone(),
+            reused: self.reused,
+            checked: self.checked,
+            recall: self.recall.clone(),
+            write: self.write,
+        })
+    }
+
+    /// Whether results are written to the cache directory. They are by default. A text that
+    /// nobody saved is not worth a file.
+    pub fn write_results(&mut self, yes: bool) {
+        self.write = yes;
+    }
+
+    /// The revision of `name` for the keys of the memory, and whether that is its semantic
+    /// hash. A name that nothing declares has one too.
+    fn revision(&mut self, name: &str) -> (Hash, bool) {
+        if let Some(h) = self.recall.as_ref().and_then(|r| r.unsure.get(name)) {
+            return (*h, false);
+        }
+        match self.dep_hash(name) {
+            Some(h) => (h, true),
+            None => ([0; 32], false),
+        }
+    }
+
+    /// The hash of the revisions of `names`, and whether all are sure.
+    fn revisions(&mut self, names: &[Name]) -> (Hash, bool) {
+        let mut sure = true;
+        let mut b = Vec::new();
+        for n in names {
+            let (h, s) = self.revision(n);
+            sure &= s;
+            entry(&mut b, n, &h);
+        }
+        (sha256(&b), sure)
+    }
+
+    /// The hash of the revisions of `names`, which the elaboration of `decl` added, and of which are
+    /// in its file.
+    fn added(&mut self, names: &[Name], decl: &Decl) -> Hash {
+        let mut b = self.revisions(names).0.to_vec();
+        b.extend(names.iter().map(|n| u8::from(self.is_in_file(n, decl.span().file))));
+        sha256(&b)
+    }
+
+    /// Checks `decl`, or takes its result from the memory.
+    pub(crate) fn check_remembered(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        let mut names = ser::deps(decl);
+        names.extend(ser::implicit_deps(decl).into_iter().filter(|n| n != decl.name()));
+        names.sort();
+        names.dedup();
+        let (deps, _) = self.revisions(&names);
+        let (own, layout) = text_hash(decl);
+        let text = self.whole_text(&own, &names);
+        let mut b = Vec::new();
+        entry(&mut b, &self.mode, &text);
+        b.extend_from_slice(&layout);
+        b.extend_from_slice(&deps);
+        let key = sha256(&b);
+        let Some(memory) = self.recall.as_ref().map(|r| r.memory.clone()) else { return self.check_or_load(decl) };
+
+        match memory.get(&key) {
+            Some(Outcome::Checked { elab, names: added_names, added, sem }) => {
+                if self.added(&added_names, decl) == added {
+                    if let Some(elab) = self.take_over(decl, &elab, sem) {
+                        self.know(decl, text, if sem.is_some() { None } else { Some((decl.clone(), key)) });
+                        return Ok(elab);
+                    }
+                }
+            }
+            Some(Outcome::Failed { diags, laws, registered }) if laws == self.laws(decl) => {
+                self.fail(decl, text, registered, true);
+                return Err(attach(&diags, decl.span()));
+            }
+            _ => {}
+        }
+
+        self.settle(decl, &names);
+        let result = self.check_or_load(decl);
+        match &result {
+            Ok(elab) => {
+                let sure = self.sem.contains_key(&**decl.name());
+                let mut added_names = ser::deps(elab);
+                added_names.retain(|n| names.binary_search(n).is_err());
+                let sem = if sure { self.dep_hash(decl.name()) } else { None };
+                let added = self.added(&added_names, decl);
+                let anchor = |s: Span| self.anchor(s);
+                let bytes = on_stack_for(elab, || ser::encode_decl(elab, Some(&anchor)));
+                memory.put(key, Outcome::Checked { elab: bytes.into(), names: added_names.into(), added, sem });
+                if !sure {
+                    self.unsure(decl, key);
+                }
+                self.know(decl, text, None);
+            }
+            Err(ds) => {
+                // Something the kernel accepted and the second checker did not is there.
+                let registered = self.env.global_type(decl.name()).is_some();
+                if !self.env.is_checked(decl.name()) {
+                    if let Some(diags) = detach(ds, decl.span()) {
+                        memory.put(key, Outcome::Failed { diags, laws: self.laws(decl), registered });
+                    }
+                }
+                self.fail(decl, text, registered, false);
+            }
+        }
+        result
+    }
+
+    /// Makes the environment have everything that checking `decl` needs, as far as the program
+    /// declares it. (Without a memory it always does.)
+    pub fn settle_for(&mut self, decl: &Decl) {
+        let names = ser::deps(decl);
+        self.settle(decl, &names);
+    }
+
+    /// Registers what is owed and `decl`, which mentions `names`, needs: these, what they
+    /// mention, and the laws.
+    fn settle(&mut self, decl: &Decl, names: &[Name]) {
+        let Some(recall) = &self.recall else { return };
+        if recall.owed_names.is_empty() {
+            return;
+        }
+        let mut needed: HashSet<usize> = HashSet::new();
+        let laws = recall.laws.iter().map(|(n, ..)| n);
+        let mut todo: Vec<Name> = names.iter().chain(laws).filter(|n| *n != decl.name()).cloned().collect();
+        while let Some(n) = todo.pop() {
+            let Some(&i) = recall.owed_names.get(&n) else { continue };
+            if needed.insert(i) {
+                todo.extend(recall.owed[i].iter().flat_map(|d| ser::deps(d)));
+            }
+        }
+        let mut order: Vec<usize> = needed.into_iter().collect();
+        order.sort_unstable();
+        for i in order {
+            let Some(d) = self.recall.as_mut().and_then(|r| r.owed[i].take()) else { continue };
+            if let Some(r) = &mut self.recall {
+                for n in declared(&d) {
+                    r.owed_names.remove(&n);
+                }
+            }
+            if let Ok(elab) = self.env.check_decl(&d) {
+                if self.second.is_some() {
+                    self.mark_unverified(&elab);
+                }
+            }
+        }
+    }
+
+    /// The hash of a text with the hash `own` that mentions `names`, and of theirs.
+    fn whole_text(&self, own: &Hash, names: &[Name]) -> Hash {
+        let mut b = own.to_vec();
+        for n in names {
+            entry(&mut b, n, self.recall.as_ref().and_then(|r| r.texts.get(n)).unwrap_or(&[0; 32]));
+        }
+        sha256(&b)
+    }
+
+    /// The hash of the laws that `auto` finds when it checks `decl`: which are in its file matters.
+    fn laws(&self, decl: &Decl) -> Hash {
+        let mut b = Vec::new();
+        for (name, file, h) in self.recall.iter().flat_map(|r| &r.laws) {
+            b.push(u8::from(*file == decl.span().file));
+            entry(&mut b, name, h);
+        }
+        sha256(&b)
+    }
+
+    /// The elaborated declaration `bytes` at the position of `decl`, registered when it has the
+    /// semantic hash `sem`. `None` when that is refused, which only a collision could cause.
+    fn take_over(&mut self, decl: &Decl, bytes: &[u8], sem: Option<Hash>) -> Option<Decl> {
+        let env = &self.env;
+        let resolve = |name: &str| env.decl(name).map(|d| d.span());
+        let (base, resolve) = (decl.span(), Some(&resolve as ser::Resolver));
+        let elab = match ser::decode_decl(bytes, base, resolve, INLINE_DEPTH) {
+            Err(ser::Bad::TooDeep) => stack::on_big_stack(|| ser::decode_decl(bytes, base, resolve, ser::MAX_DEPTH)).ok()?,
+            r => r.ok()?,
+        };
+        if elab.name() != decl.name() {
+            return None;
+        }
+        if let Some(h) = sem {
+            self.env.assume_decl(&elab).ok()?;
+            if let Some(second) = self.second.as_mut() {
+                second.assume(&elab).ok()?;
+            }
+            self.record(&elab);
+            self.sem.insert(elab.name().clone(), Sem::Done(h));
+        }
+        Some(elab)
+    }
+
+    /// Remembers the text of `decl`. With `owed` the environment does not have it.
+    fn know(&mut self, decl: &Decl, text: Hash, owed: Option<(Decl, Hash)>) {
+        if let Some((d, key)) = owed {
+            self.unsure(decl, key);
+            self.owe(d);
+        }
+        let Some(r) = &mut self.recall else { return };
+        if LAW_SUFFIXES.iter().any(|s| decl.name().ends_with(s)) {
+            r.laws.push((decl.name().clone(), decl.span().file, text));
+        }
+        for n in declared(decl) {
+            r.texts.insert(n, text);
+        }
+    }
+
+    fn owe(&mut self, d: Decl) {
+        if let Some(r) = &mut self.recall {
+            for n in declared(&d) {
+                r.owed_names.insert(n, r.owed.len());
+            }
+            r.owed.push(Some(Rc::new(d)));
+        }
+    }
+
+    fn unsure(&mut self, decl: &Decl, revision: Hash) {
+        if let Some(r) = &mut self.recall {
+            // A second declaration of a name does not replace the first.
+            for n in declared(decl).into_iter().filter(|n| !self.sem.contains_key(n)) {
+                r.unsure.entry(n).or_insert(revision);
+            }
+        }
+    }
+
+    /// `decl` failed: what mentions it depends on its signature. With `owed` the environment does
+    /// not have that yet.
+    fn fail(&mut self, decl: &Decl, text: Hash, registered: bool, owed: bool) {
+        let twice = self.recall.as_ref().is_some_and(|r| r.texts.contains_key(decl.name()));
+        if twice {
+            // The first declaration counts.
+            return;
+        }
+        let short = signature(decl);
+        let (own, _) = text_hash(&short);
+        let mut names = ser::deps(&short);
+        names.extend(ser::implicit_deps(&short));
+        let mut b = self.whole_text(&own, &names).to_vec();
+        b.extend_from_slice(if registered { b"signature" } else { b"nothing" });
+        self.unsure(decl, sha256(&b));
+        if owed && registered {
+            self.owe(short);
+        }
+        self.know(decl, text, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_move_with_their_declaration() {
+        let at = |start, end| Span { file: 3, start, end };
+        let d = Diag::new("E2502", at(110, 112), "m").note("first consumed here: 105..106").note("in arm `x1..2`");
+        let kept = detach(std::slice::from_ref(&d), at(100, 200)).unwrap();
+        assert_eq!(kept[0].notes[0], "first consumed here: 5..6");
+        assert_eq!(attach(&kept, at(100, 200)), vec![d.clone()]);
+        let moved = attach(&kept, Span { file: 7, start: 40, end: 140 });
+        assert_eq!(moved[0].span, Span { file: 7, start: 50, end: 52 });
+        assert_eq!(moved[0].notes, vec!["first consumed here: 45..46".to_string(), "in arm `x1..2`".into()]);
+        // Other diagnostics can have such text in a goal or a string.
+        let k = Diag::new("E2002", at(110, 112), "m").note("expected: 0..255");
+        assert_eq!(detach(std::slice::from_ref(&k), at(100, 200)).unwrap()[0].notes, k.notes);
+        // What points outside of the declaration cannot be placed again.
+        assert!(detach(&[Diag::new("E2502", at(110, 112), "m").note("here: 5..6")], at(100, 200)).is_none());
+        assert!(detach(&[Diag::new("E2002", at(90, 95), "m")], at(100, 200)).is_none());
+        let none = Diag::new("E2002", Span::NONE, "m");
+        assert_eq!(attach(&detach(std::slice::from_ref(&none), at(100, 200)).unwrap(), at(5, 9)), vec![none]);
+    }
+}

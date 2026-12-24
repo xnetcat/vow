@@ -35,6 +35,7 @@ impl Op {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Kind {
     /// A data type with this many parameters. Its constructors are in `Global::decl`.
     Data { params: usize },
@@ -56,6 +57,7 @@ pub(crate) enum Kind {
     Builtin(Op),
 }
 
+#[derive(Clone)]
 pub(crate) struct Global {
     /// The type, as a closed value.
     pub ty: V,

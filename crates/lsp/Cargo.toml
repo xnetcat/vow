@@ -1,0 +1,17 @@
+[package]
+name = "vow-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vow-core = { path = "../core" }
+vow-syntax = { path = "../syntax" }
+vow-kernel = { path = "../kernel" }
+vow-cache = { path = "../cache" }
+vow-recheck = { path = "../recheck" }
+vow-lower = { path = "../lower" }
+
+[dev-dependencies]
+vow-cli = { path = "../cli" }

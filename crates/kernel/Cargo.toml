@@ -9,3 +9,6 @@ repository.workspace = true
 vow-core = { path = "../core" }
 vow-arith = { path = "../arith" }
 vow-linear = { path = "../linear" }
+
+[dev-dependencies]
+vow-syntax = { path = "../syntax" }

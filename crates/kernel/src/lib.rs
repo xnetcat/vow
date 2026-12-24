@@ -9,6 +9,7 @@
 //! - `place`: borrowing a part of a value, and field access;
 //! - `procs`: functions with effects as arguments;
 //! - `signature`: what a diagnostic about a call says of the function;
+//! - `look`: what the checker knows at a place in the text, for editors;
 //! - `structural`: termination and positivity;
 //! - `pretty`, `hash`, `codes`: printing, hashing and diagnostic codes;
 //! - `stack`: every public entry point runs on a thread with a large stack.
@@ -20,6 +21,7 @@ pub mod codes;
 mod globals;
 mod hash;
 mod laws;
+mod look;
 mod place;
 mod pretty;
 mod procs;
@@ -47,10 +49,12 @@ use value::{vglobal, vvar, Budget, Ev, Val, V, STEP_LIMIT};
 
 pub use auto::facts as arith_facts;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
+pub use look::{Look, Shown, Variable};
 pub use pretty::pretty;
 pub use stack::with_big_stack;
 
-/// The checked declarations so far.
+/// The checked declarations so far. A clone shares the terms, so it costs one table.
+#[derive(Clone)]
 pub struct Env {
     globals: Globals,
     axioms: Vec<Name>,
@@ -59,6 +63,8 @@ pub struct Env {
     tainted: bool,
     /// The work left to the declaration being checked (`value::Budget`).
     budget: Rc<Budget>,
+    /// The place that [`Env::look`] looks at; `None` in every other environment.
+    watch: Option<Rc<look::Watch>>,
 }
 
 impl Default for Env {
@@ -208,7 +214,7 @@ pub struct Binding {
 impl Env {
     /// An environment containing the builtins of LANGUAGE.md section 5.2.
     pub fn new() -> Env {
-        let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT) };
+        let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT), watch: None };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
         // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
@@ -280,7 +286,7 @@ impl Env {
     }
 
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        self.budget = Budget::new(STEP_LIMIT);
+        self.budget = Budget::watching(STEP_LIMIT, self.watch.clone());
         let deepest = hash::decl_terms(decl).into_iter().map(stack::nesting).max().unwrap_or(0);
         let r = if deepest > stack::MAX_NESTING {
             let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);

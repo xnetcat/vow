@@ -220,6 +220,24 @@ pub fn parse_file_noting(
     options: &ParseOptions,
     implied: &mut Vec<Span>,
 ) -> Result<Vec<Decl>, Vec<Diag>> {
+    let (decls, diags) = parse_file_partly(globals, file, src, options, implied);
+    if diags.is_empty() {
+        Ok(decls)
+    } else {
+        Err(diags)
+    }
+}
+
+/// [`parse_file_noting`] for a file that may be half written: next to the diagnostics it
+/// returns the declarations that have none. One of them can mention a declaration that is not
+/// returned.
+pub fn parse_file_partly(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    implied: &mut Vec<Span>,
+) -> (Vec<Decl>, Vec<Diag>) {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
     implied.extend(final_units(&tokens));
@@ -230,12 +248,8 @@ pub fn parse_file_noting(
         visible: options.visible,
     };
     let decls = resolve::resolve_items(globals, items, vis, options.allow_builtin, implied, &mut diags);
-    if diags.is_empty() {
-        Ok(decls)
-    } else {
-        diags.sort_by_key(|d| (d.span.start, d.span.end));
-        Err(diags)
-    }
+    diags.sort_by_key(|d| (d.span.start, d.span.end));
+    (decls, diags)
 }
 
 /// Where a block ends with `Unit.unit`, and where the `else` of an `if` is empty but for
