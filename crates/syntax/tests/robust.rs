@@ -106,6 +106,10 @@ const VOCAB: &[&str] = &[
     "Array.get",
     "Str.drop",
     "io.print_str",
+    "rec",
+    "derive",
+    "par",
+    "spawn",
 ];
 
 const PRELUDE: &str =
@@ -171,8 +175,11 @@ fn random_v1_token_soup() {
         "import \"",
         "builtin type ",
         "extern proc e(",
+        "rec { ",
+        "rec { proc a() -> i64 { 1 } ",
+        "type T { a(x: i64) } derive (",
     ];
-    for i in 0..3000 {
+    for i in 0..4500 {
         let mut src = starts[i % starts.len()].to_string();
         for _ in 0..rng.below(60) {
             src.push_str(VOCAB[rng.below(VOCAB.len())]);

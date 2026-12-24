@@ -431,6 +431,23 @@ at a time); the other ciphers, the hashes, the curves and RSA as many as before.
 
 The tuned C for `nbody` takes four numbers at once with `-march=native`, which Vow only does in loops.
 
+## Stored functions, 24 December 2026
+
+`python3 bench/stored/run.py`: per call of a stored function, in a loop that picks one of eight, the least of five
+runs. C has a struct with a function pointer and a pointer to what it holds, Rust a `Box<dyn Fn>`.
+
+| | Vow | C (clang -O2) | Rust |
+|---|---:|---:|---:|
+| made in one place | 5.0 cycles, 17 instructions | 7.3, 17 | 7.5, 18 |
+| the same with a call that is known, for comparison | 4.8, 16 | | |
+| eight places, called in turn | 8.5, 22 | 13.0, 15 | 8.6, 16 |
+| eight places, in random order | 44.9, 26 | 29.2, 17 | 33.9, 18 |
+
+`std/fun.vow` compares the number of the place instead of jumping to an address. With one place nothing is left to compare,
+and the body is compiled into the caller. With several, a processor guesses the comparisons well when
+the order repeats. When it does not, up to three guesses for eight places can go wrong where a jump
+has one: 1.5 times the cycles of C.
+
 ## Machine
 
 AMD EPYC (virtual, 12 logical CPUs, 8 MiB L3), Linux 6.8. clang 18.1.3, gcc 13.3.0, rustc

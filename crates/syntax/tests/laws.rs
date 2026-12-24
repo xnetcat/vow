@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 use vow_core::{Decl, Term, TermRef};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// What the proofs in `std/vec.vow` use.
+/// What `std/vec.vow` uses.
+const BASE: &str = include_str!("../../../std/std.vow");
 const LEMMAS: &str = include_str!("../../../std/eq.vow");
 
 const MAX: i64 = i64::MAX;
@@ -366,7 +367,7 @@ fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
 
 #[test]
 fn every_law_of_the_standard_library_holds_in_the_model() {
-    let (all, vec) = (laws(&[STD]), laws(&[STD, LEMMAS, VEC]));
+    let (all, vec) = (laws(&[STD]), laws(&[STD, BASE, LEMMAS, VEC]));
     // Two of the axioms of vectors are functions: for them this is that a result exists.
     assert_eq!((all.len(), vec.len()), (44, 21));
     for (name, r) in all.into_iter().chain(vec) {
@@ -385,6 +386,42 @@ fn every_law_of_the_standard_library_holds_in_the_model() {
 }
 
 /// The check above fails for laws that are nearly right.
+/// The types in `HANDLES` are read as one set that does not depend on their arguments, and a data
+/// type may mention itself there. That is right as long as the logic knows nothing about their
+/// values: every builtin that mentions one is a `proc`, and no axiom does.
+#[test]
+fn the_library_says_nothing_about_handles() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut files = vec![dir];
+    let (mut types, mut procs) = (0, 0);
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).expect("a directory").map(|e| e.expect("an entry").path()));
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a module");
+        // The declarations that are trusted: from the word to the end of the declaration.
+        let code: String = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        for (word, trusted) in [("builtin fn ", true), ("axiom ", true), ("builtin proc ", false), ("builtin type ", false)] {
+            for (at, _) in code.match_indices(word) {
+                if at > 0 && !code[..at].ends_with('\n') {
+                    continue;
+                }
+                let decl = code[at..].split(';').next().unwrap_or("");
+                for name in vow_core::builtins::HANDLES {
+                    if decl.contains(name) {
+                        assert!(!trusted, "{}: {decl}", path.display());
+                        *(if word == "builtin type " { &mut types } else { &mut procs }) += 1;
+                    }
+                }
+            }
+        }
+    }
+    // All of them were seen, so the search finds what it looks for.
+    assert_eq!(types, vow_core::builtins::HANDLES.len());
+    assert!(procs >= 10, "{procs}");
+}
+
 #[test]
 fn wrong_laws_are_caught() {
     let wrong = [
@@ -444,7 +481,7 @@ fn wrong_laws_of_vectors_are_caught() {
         let end = rest.find(";").expect("a `;`");
         assert_eq!(rest[..end].matches(right).count(), 1, "`{right}` is not in `{name}` once");
         let changed = format!("{}{}{}", &VEC[..at], rest[..end].replace(right, bad), &rest[end..]);
-        let failed: Vec<String> = laws(&[STD, LEMMAS, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
+        let failed: Vec<String> = laws(&[STD, BASE, LEMMAS, &changed]).into_iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
         assert_eq!(failed, [name], "{bad}");
     }
 }

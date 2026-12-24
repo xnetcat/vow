@@ -12,13 +12,14 @@ use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// Imports a module of the library; the harness takes it off the front of a source.
-const IMPORT_VEC: &str = "import \"std/vec.vow\";\n";
-
-/// That module and the one it imports.
-fn vec_sources() -> [(String, bool); 2] {
-    ["std/eq.vow", "std/vec.vow"].map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true))
-}
+/// What a source may import; the harness takes it off the front, in this order.
+const IMPORTS: [(&str, &[&str]); 3] = [
+    ("import \"std/vec.vow\";\n", &["std/eq.vow", "std/vec.vow"]),
+    ("import \"std/chan.vow\";\n", &["std/chan.vow"]),
+    ("import \"std/fun.vow\";\n", &["std/fun.vow"]),
+];
+const IMPORT_VEC: &str = IMPORTS[0].0;
+const IMPORT_CHAN: &str = IMPORTS[1].0;
 
 /// Std and `src`: the elaborated declarations of `src`, both checkers loaded with
 /// everything before them, or the first diagnostic of the kernel.
@@ -27,13 +28,13 @@ fn elaborate(src: &str) -> Result<(Vec<Decl>, Env, Rechecker), (&'static str, St
     let mut env = Env::new();
     let mut rc = Rechecker::new();
     let mut files = std_sources();
-    let src = match src.strip_prefix(IMPORT_VEC) {
-        Some(rest) => {
-            files.extend(vec_sources());
-            rest
+    let mut src = src;
+    for (import, paths) in IMPORTS {
+        if let Some(rest) = src.strip_prefix(import) {
+            files.extend(paths.iter().map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
+            src = rest;
         }
-        None => src,
-    };
+    }
     for (i, (s, b)) in files.iter().enumerate() {
         for d in parse_file(&mut g, i as u32, s, &ParseOptions { allow_builtin: *b, visible: None }).expect("std parses") {
             let e = env.check_decl(&d).unwrap_or_else(|e| panic!("std: {e:?}"));
@@ -311,15 +312,111 @@ fn a_type_may_contain_vectors_of_itself() {
     }
 }
 
-/// Positivity through a type parameter is decided for the builtin vector only.
+/// A type may be an argument of another one that carries the parameter: contains values of it, in
+/// itself, in vectors and in other such types, and does nothing else with it.
+#[test]
+fn a_type_may_contain_itself_through_another_type() {
+    for src in [
+        "type D : Own { d(v: vec.Vec(Box(D))) }",
+        "type D : Own { d(v: Box(vec.Vec(D))) }",
+        "type List(T: Own) : Own { nil, cons(head: T, tail: List(T)) } type D : Own { d(n: i64, kids: List(D)) }",
+        "type Stmt(E: Own) : Own { eval(e: E), if_(c: E, then: vec.Vec(Stmt(E))) }
+         type Expr : Own { num(n: i64), block(all: vec.Vec(Stmt(Expr)), last: Box(Expr)) }",
+        // Its own parameters go along, in order; and it carries them again.
+        "type Two(A: Own, B: Own) : Own { a(x: A), b(x: B), more(all: vec.Vec(Two(A, B))) }
+         type D(T: Own) : Own { d(x: T, t: Two(D(T), Box(T))) } type E : Own { e(d: D(Box(E))) }",
+        // Copyable types, and a mix of both.
+        "type L(T: Type) { nil, cons(head: T, tail: L(T)) } type D { d(n: i64, kids: L(D)) }",
+        // A parameter that occurs in handles only, in ghost fields, or nowhere.
+        "type W(T: Own) : Own { w(ghost x: T, ghost l: vec.Vec(T)) } type D : Own { d(x: W(D)) }",
+        "type W(T: Own) : Own { w(n: i64) } type D : Own { d(x: W(D)) }",
+    ] {
+        both(&format!("{PEOPLE}{src}"));
+    }
+}
+
+/// The type itself is looked for in the types of the fields as they were elaborated, by both checkers: a
+/// `let` has the type of its value in it, and a field access and a `match` the type that they look at.
+#[test]
+fn a_type_that_was_left_out_is_an_occurrence() {
+    let helpers = "fn same(n: i64) -> Type { i64 } fn id(ghost T: Own, ghost x: T) -> i64 { 0 }
+        type W(A: Type) { w(a: A, b: { let y = a; i64 }) } type Q(T: Type) { q(n: T) }\n";
+    for field in [
+        "n: { let y = x; i64 }",
+        "n: { let y = 3; let z = x; i64 }",
+        "n: same({ let y = x; 3 })",
+        "ghost n: Eq(i64, { ghost let y = x; 3 }, 3)",
+        "ghost n: Eq(i64, id(D, x), 0)",
+        "ghost n: (k: i64) -> { let y = x; i64 }",
+        "n: W({ let y = x; i64 })",
+        "w: W(D)",
+    ] {
+        // `W` is for types that may be copied.
+        for sort in ["", " : Own"].iter().take(if field == "w: W(D)" { 1 } else { 2 }) {
+            rejects(&format!("{PEOPLE}{helpers}type D{sort} {{ c(ghost x: D, {field}), e }}"), "E2010");
+        }
+    }
+    for field in ["n: { let y = 3; i64 }", "n: same({ let y = k; y })", "ghost n: Eq(i64, { let y = k; y }, k)", "n: { let y = Q.q(i64, 3); i64 }", "w: W(i64)"] {
+        both(&format!("{PEOPLE}{helpers}type D {{ c(x: D, k: i64, {field}), e }}"));
+    }
+}
+
+/// Everything else that a type can do with a parameter keeps other types out of it.
+#[test]
+fn a_type_that_does_more_with_a_parameter_carries_it_not() {
+    for (params, field) in [
+        ("T: Own", "ghost f: T -> i64"),
+        ("T: Own", "ghost f: i64 -> T"),
+        ("T: Own", "ghost f: (T -> std.Empty) -> std.Empty"),
+        ("T: Own", "v: vec.Vec(T), ghost f: vec.Vec(T) -> i64"),
+        ("T: Own", "x: T, ghost e: Eq(T, x, x)"),
+        ("T: Own", "v: vec.Vec(T), ghost e: Eq(i64, vec.len(T, v), 0)"),
+        ("T: Own", "x: Id(T)"),
+        ("T: Own", "x: Const(T)"),
+        ("T: Own", "x: Neg(T)"),
+        ("T: Own", "x: vec.Vec(Neg(T))"),
+        ("T: Own", "x: Neg(Box(T))"),
+        ("T: Own", "x: Keyed(T)"),
+        ("T: Own, ghost x: T", "n: i64"),
+        ("T: Own, ghost f: T -> i64", "n: i64"),
+        ("T: Own, ghost F: T -> Own", "n: i64"),
+        ("ghost F: Own -> Own, T: Own", "x: F(T)"),
+    ] {
+        let helpers = "fn Id(T: Own) -> Own { T } fn Const(T: Own) -> Own { Str }
+            type Neg(T: Own) : Own { neg(ghost f: T -> std.Empty) }
+            type Keyed(T: Own) : Own { keyed(x: T, ghost e: Eq(T, x, x)) }\n";
+        // The other arguments are such that only the first matters.
+        let (more, arg) = match params {
+            "T: Own" => ("", "W(D)"),
+            "T: Own, ghost x: T" => ("(ghost x: D) -> ", "W(D, x)"),
+            "T: Own, ghost f: T -> i64" => ("(ghost f: D -> i64) -> ", "W(D, f)"),
+            "T: Own, ghost F: T -> Own" => ("(ghost F: D -> Own) -> ", "W(D, F)"),
+            _ => ("", "W(fn(T: Own) => T, D)"),
+        };
+        let src = format!("{PEOPLE}{helpers}type W({params}) : Own {{ w({field}) }}\n");
+        both(&src);
+        rejects(&format!("{src}type D : Own {{ d(ghost x: {more}{arg}) }}"), "E2010");
+        // What takes a function to `Own` is in a higher universe, so it is no element of a vector at all.
+        let code = if params.ends_with("-> Own") { "E2002" } else { "E2010" };
+        rejects(&format!("{src}type D : Own {{ d(ghost x: vec.Vec({more}{arg})) }}"), code);
+    }
+}
+
+/// What a program declares under the name of a vector or a handle is judged by what it is.
+#[test]
+fn a_type_of_the_name_of_a_builtin_carries_what_its_fields_say() {
+    both("type vec.Vec(T: Own) : Own { mk(x: T) } type D : Own { d(v: vec.Vec(vec.Vec(D))) }");
+    both("type chan.Sender(T: Own) : Own { mk(x: T) } type D : Own { d(v: chan.Sender(D)) }");
+    rejects("type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) } type D : Own { d(v: vec.Vec(D)) }", "E2010");
+    rejects("type chan.Sender(T: Own) : Own { mk(ghost f: T -> i64) } type D : Own { d(v: chan.Sender(D)) }", "E2010");
+}
+
 #[test]
 fn negative_occurrences_through_vectors_are_rejected() {
     for src in [
         "type D : Own { d(f: vec.Vec(D) -> i64) }",
         "type D : Own { d(ghost f: vec.Vec(D) -> i64) }",
         "type D : Own { d(ghost f: i64 -> vec.Vec(D)) }",
-        "type D : Own { d(v: vec.Vec(Box(D))) }",
-        "type D : Own { d(v: Box(vec.Vec(D))) }",
         "type D : Own { d(v: vec.Vec(vec.Vec(D) -> i64)) }",
         "type D(T: Own) : Own { d(v: vec.Vec(D(Box(T)))) }",
         "type D(T: Own) : Own { d(v: vec.Vec(D(vec.Vec(T)))) }",
@@ -331,7 +428,6 @@ fn negative_occurrences_through_vectors_are_rejected() {
     // to the left of an arrow, or nothing at all.
     for vec in [
         "type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n",
-        "type vec.Vec(T: Own) : Own { mk(x: T) }\n",
         "axiom vec.Vec: (T: Own) -> Own;\n",
         "fn vec.Vec(T: Own) -> Own { T }\n",
     ] {
@@ -341,29 +437,136 @@ fn negative_occurrences_through_vectors_are_rejected() {
     }
 }
 
+const HANDLES: &str = "import \"std/chan.vow\";
+import \"std/fun.vow\";
+type Box(T: Own) : Own { box(x: T) }
+";
+
+/// An end of a channel and a stored function are one set, whatever their arguments are, so an
+/// occurrence there is none (docs/LANGUAGE.md 5.3).
+#[test]
+fn a_type_may_mention_itself_in_a_handle() {
+    for src in [
+        "type Msg : Own { ask(reply: chan.Sender(Msg)), stop }",
+        "type Msg : Own { box(all: chan.Receiver(Msg), next: Msg) }",
+        "type State : Own { state(f: fun.Once(i64, State)) }",
+        // To the left of the arrow, on both sides, and deeper inside.
+        "type D : Own { d(f: fun.Proc(D, D)) }",
+        "type D : Own { d(f: fun.Proc(vec.Vec(D), Box(D))) }",
+        "type D : Own { d(ghost f: fun.Proc((x: D) -> std.Empty, i64)) }",
+        "type D : Own { d(f: fun.Proc(fun.Proc(D, i64), chan.Sender(D))) }",
+        // Inside another type, which gets one set as its argument.
+        "type D : Own { d(all: vec.Vec(chan.Sender(D)), one: Box(fun.Proc(D, i64)), more: vec.Vec(D)) }",
+        "type D : Own { d(ghost f: chan.Sender(D) -> i64) }",
+        // Not only on its own parameters.
+        "type D(T: Own) : Own { d(x: T, s: chan.Sender(D(vec.Vec(T))), f: fun.Proc(D(i64), T)) }",
+        "type D { d(ghost s: chan.Sender(D)) }",
+        "type D(ghost n: i64) : Own { d(x: chan.Sender(D(n + 1))) }",
+        "fn W(T: Own) -> Own { Box(T) } type D : Own { d(x: chan.Sender(W(D))) }",
+    ] {
+        both(&format!("import \"std/vec.vow\";\n{HANDLES}{src}"));
+    }
+}
+
+/// Everything beside the handle is an occurrence as before, and a type of the program that has
+/// the name of a handle is none.
+#[test]
+fn a_handle_does_not_hide_other_occurrences() {
+    for src in [
+        "type D : Own { d(f: chan.Sender(D) -> D) }",
+        "type D : Own { d(ghost f: D -> chan.Sender(D)) }",
+        "type D : Own { d(b: Fact(D), s: chan.Sender(D)) }",
+        "type D(T: Own) : Own { d(b: D(chan.Sender(T))) }",
+        "type D(T: Own) : Own { d(b: D(chan.Sender(D(T)))) }",
+        "type D : Own { d(ghost s: chan.Sender(i64), ghost h: Eq(Own, chan.Sender(D), D)) }",
+        "type D : Own { d(f: Pick(fun.Proc(D, i64), D)) }",
+        "type D : Own { d(p: proc(x: chan.Sender(D)) -> D) }",
+        // Only the builtins themselves are known to be one set, not what a function of the program
+        // does with its argument.
+        "fn W(T: Own) -> Own { chan.Sender(T) } type D : Own { d(x: W(D)) }",
+    ] {
+        let helpers = "fn Pick(A: Own, B: Own) -> Own { B }\ntype Fact(T: Own) : Own { fact(x: T, ghost e: Eq(T, x, x)) }\n";
+        rejects(&format!("{HANDLES}{helpers}{src}"), "E2010");
+    }
+    // A type of the program around a handle: its parameter occurs in the handle only.
+    both(&format!("{HANDLES}type W(T: Own) : Own {{ w(s: chan.Sender(T)) }} type D : Own {{ d(x: W(D)) }}"));
+    for (name, params, args) in [("chan.Sender", "T: Own", "D"), ("fun.Proc", "T: Own, R: Own", "D, i64")] {
+        for own in [
+            format!("type {name}({params}) : Own {{ mk(ghost f: T -> i64) }}"),
+            format!("axiom {name}: ({params}) -> Own;"),
+            format!("fn {name}({params}) -> Own {{ T }}"),
+        ] {
+            rejects(&format!("{own}\ntype D : Own {{ d(x: {name}({args})) }}"), "E2010");
+        }
+        // A type of that name that is declared here and mentions itself.
+        rejects(&format!("type {name}(T: Own) : Own {{ mk(ghost f: {name}(T) -> i64) }}"), "E2010");
+    }
+}
+
+/// What would be needed to get something false out of such a type: to look into a handle, to
+/// call one in the logic, to go from equal handles to equal types, to recurse through one.
+#[test]
+fn nothing_comes_out_of_a_handle_in_the_logic() {
+    let bad = "type Bad : Own { mk(f: fun.Proc(Bad, std.Empty)) }\n";
+    for (src, code) in [
+        ("fn f(b: Bad) -> std.Empty { match b { mk(f) => fun.call(Bad, std.Empty, f, b) } }", "E1010"),
+        ("fn f(ghost b: Bad) -> Eq(i64, 0, 1) { match b { mk(f) => { ghost let e = fun.call(Bad, std.Empty, f, b); auto } } }", "E1010"),
+        ("proc f(ref b: Bad) -> i64 { ghost let e = fun.call(Bad, std.Empty, b.f, b); 0 }", "E1010"),
+        ("fn f(ghost g: fun.Proc(Bad, std.Empty)) -> Unit { ghost let h = g(Bad.mk(g)); Unit.unit }", "E2007"),
+        ("fn f(g: fun.Proc(Bad, std.Empty)) -> Unit { match g { mk(x) => Unit.unit } }", "E2016"),
+        ("fn f(b: Bad) -> std.Empty { match b { mk(g) => f(g) } }", "E2002"),
+        ("fn f(b: Bad) -> std.Empty { match b { mk(g) => f(Bad.mk(g)) } }", "E2011"),
+        ("fn f(ghost A: Own, ghost B: Own, h: Eq(Own, chan.Sender(A), chan.Sender(B))) -> Eq(Own, A, B) { h }", "E2002"),
+        ("fn f(ghost A: Own, ghost B: Own, h: Eq(Own, chan.Sender(A), chan.Sender(B))) -> Eq(Own, A, B) { auto }", "E2034"),
+        ("fn f(ghost A: Own, ghost B: Own, h: Eq(Own, chan.Sender(A), chan.Sender(B))) -> Eq(Own, A, B) { match h { refl => refl(Own, A) } }", "E2016"),
+        ("fn f(ghost A: Own, h: Eq(Own, chan.Sender(A), chan.Receiver(A))) -> std.Empty { match h { } }", "E2016"),
+        ("fn f(ghost A: Own, b: chan.Sender(A)) -> std.Empty { match b { } }", "E2016"),
+        ("fn f(ghost A: Own) -> Eq(Own, chan.Sender(A), chan.Receiver(A)) { refl(Own, chan.Sender(A)) }", "E2002"),
+        ("fn f(ghost A: Own, s: chan.Sender(A)) -> chan.Receiver(A) { s }", "E2002"),
+        ("fn f(ghost a: chan.Sender(i64), ghost b: chan.Sender(i64)) -> Eq(chan.Sender(i64), a, b) { refl(chan.Sender(i64), a) }", "E2002"),
+        ("fn f(ghost a: chan.Sender(i64), ghost b: chan.Sender(i64)) -> Eq(chan.Sender(i64), a, b) { auto }", "E2034"),
+        ("fn f(ref a: chan.Sender(i64), ref b: chan.Sender(i64)) -> Bool { a == b }", "E2002"),
+        // A handle of such a type is linear as ever.
+        ("type C { c(f: fun.Proc(C, i64)) }", "E2028"),
+        ("fn f(b: Bad) -> Unit { Unit.unit }", "E2503"),
+    ] {
+        rejects(&format!("{HANDLES}{bad}{src}"), code);
+    }
+}
+
 /// The second checker decides positivity itself: declarations the kernel never made.
 #[test]
 fn the_second_checker_rejects_negative_occurrences_itself() {
     for (vec, d) in [
         (IMPORT_VEC, "type D : Own { d(f: vec.Vec(D) -> i64) }"),
         (IMPORT_VEC, "type D : Own { d(ghost f: i64 -> vec.Vec(D)) }"),
-        (IMPORT_VEC, "type B(T: Own) : Own { b(x: T) } type D : Own { d(v: vec.Vec(B(D))) }"),
+        (IMPORT_VEC, "type B(T: Own) : Own { b(x: T, ghost e: Eq(T, x, x)) } type D : Own { d(v: vec.Vec(B(D))) }"),
+        (IMPORT_VEC, "type B(T: Own) : Own { b(x: T, ghost e: Eq(T, x, x)) } type C(T: Own) : Own { c(b: vec.Vec(B(T))) } type D : Own { d(c: C(D)) }"),
+        (IMPORT_VEC, "type B(ghost F: i64 -> Own, T: Own) : Own { b(x: T, y: F(0)) } type D : Own { d(b: B(fn(ghost n: i64) => D, i64)) }"),
         (IMPORT_VEC, "type B(T: Own) : Own { b(x: T) } type D(T: Own) : Own { d(v: vec.Vec(D(B(T)))) }"),
         ("type vec.Vec(T: Own) : Own { mk(ghost f: T -> i64) }\n", "type D : Own { d(v: vec.Vec(D)) }"),
         ("axiom vec.Vec: (T: Own) -> Own;\n", "type D : Own { d(v: vec.Vec(D)) }"),
+        (IMPORT_CHAN, "type D : Own { d(ghost f: chan.Sender(D) -> D) }"),
+        (IMPORT_CHAN, "type D : Own { d(ghost f: D -> chan.Sender(D)) }"),
+        (IMPORT_CHAN, "type B(T: Own) : Own { b(x: T, ghost e: Eq(T, x, x)) } type D : Own { d(s: chan.Receiver(D), v: B(D)) }"),
+        (IMPORT_CHAN, "fn W(T: Own) -> Own { chan.Sender(T) } type D : Own { d(x: W(D)) }"),
+        ("type chan.Sender(T: Own) : Own { mk(ghost f: T -> i64) }\n", "type D : Own { d(v: chan.Sender(D)) }"),
+        ("axiom fun.Once: (T: Own, R: Own) -> Own;\n", "type D : Own { d(v: fun.Once(i64, D)) }"),
+        ("fn fun.Proc(T: Own, R: Own) -> Own { R }\n", "type D : Own { d(v: fun.Proc(i64, D)) }"),
     ] {
         let (_, _, mut rc) = elaborate(vec).unwrap_or_else(|(_, d)| panic!("{d}"));
         let mut g = Globals::with_builtins();
         let mut sources = std_sources();
-        if vec == IMPORT_VEC {
-            sources.extend(vec_sources());
+        let import = IMPORTS.iter().find(|i| i.0 == vec);
+        if let Some((_, paths)) = import {
+            sources.extend(paths.iter().map(|f| (std::fs::read_to_string(common::repo().join(f)).expect(f), true)));
         } else {
             sources.push((vec.to_string(), false));
         }
         for (i, (s, b)) in sources.iter().enumerate() {
             parse_file(&mut g, i as u32, s, &ParseOptions { allow_builtin: *b, visible: None }).unwrap();
         }
-        if vec != IMPORT_VEC {
+        if import.is_none() {
             for d in elaborate(vec).ok().unwrap().0 {
                 rc.add(&d).unwrap();
             }
@@ -372,7 +575,7 @@ fn the_second_checker_rejects_negative_occurrences_itself() {
         // All that the kernel fills in here is that the fields are linear.
         let mut decls: Vec<Decl> = decls.into_iter().collect();
         for d in &mut decls {
-            let Decl::Data(d) = d else { panic!() };
+            let Decl::Data(d) = d else { continue };
             for f in d.ctors.iter_mut().flat_map(|c| &mut c.fields).filter(|f| f.mult == Mult::Many) {
                 f.mult = Mult::Linear;
             }

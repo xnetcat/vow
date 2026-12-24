@@ -9,9 +9,7 @@ import "std/float.vow";
 // A record with a float, a string and a flag, kept in vectors and maps.
 type Item : Own {
   mk(name: Str, price: f64, count: i64, hot: Bool),
-}
-
-fn Item.free(x: Item) -> Unit { let mk(name, price, count, hot) = x; Str.drop(name) }
+} derive (free)
 
 fn cheaper(ref a: Item, ref b: Item) -> Bool { a.price <=. b.price }
 

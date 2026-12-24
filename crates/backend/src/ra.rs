@@ -716,7 +716,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         k.passed += passed;
     }
 
-    let mut a = Assigner { cfg, freq, uses: &uses, def_block: &def_block, classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0, machine: m };
+    let mut a = Assigner { cfg, freq, uses: &uses, def_block: &def_block, classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, look: 0, seen: Vec::new(), queue: BinaryHeap::new(), used: 0, machine: m };
     for c in 0..a.classes.len() as u32 {
         if a.classes[c as usize].members > 0 {
             a.enqueue(c);
@@ -833,6 +833,9 @@ struct Assigner<'a> {
     hints: Lists<(Hint, u64)>,
     busy: Vec<BTreeMap<u32, (u32, u32)>>,
     fixed: Fixed,
+    /// The number of the last look for conflicts, and of the last that met each class.
+    look: u32,
+    seen: Vec<u32>,
     /// (uses per length, cost, class)
     queue: BinaryHeap<(u64, u64, std::cmp::Reverse<u32>)>,
     used: Set,
@@ -898,24 +901,32 @@ impl Assigner<'_> {
         stored.values().all(|s| *s == 0)
     }
 
-    /// The classes in register `r` that overlap `segs`. `None` if `go_on` says of one that it is one too many.
-    fn conflicts(&self, r: u8, segs: &Segs, mut go_on: impl FnMut(u32) -> bool) -> Option<Vec<u32>> {
+    /// The classes in register `r` that are in the way of class `c`, and `sum` with what they cost, unless
+    /// that is `most` or more, or `fits` does not hold for one of them. Gives up at the first that decides
+    /// this: a register may hold thousands of values for one instruction each.
+    fn conflicts(&mut self, r: u8, c: u32, mut sum: u64, most: Option<u64>, fits: impl Fn(&Class) -> bool) -> Option<(u64, Vec<u32>)> {
+        let too_much = |sum: u64| most.is_some_and(|most| sum >= most);
         let busy = &self.busy[r as usize];
+        self.look += 1;
+        self.seen.resize(self.classes.len(), 0);
         let mut out: Vec<u32> = Vec::new();
-        for &(s, e) in segs {
-            for (_, &(end, c)) in busy.range(..e).rev() {
+        for &(s, e) in &self.classes[c as usize].segs {
+            for (_, &(end, d)) in busy.range(..e).rev() {
                 if end <= s {
                     break;
                 }
-                if !out.contains(&c) {
-                    if !go_on(c) {
-                        return None;
-                    }
-                    out.push(c);
+                if std::mem::replace(&mut self.seen[d as usize], self.look) == self.look {
+                    continue;
                 }
+                let class = &self.classes[d as usize];
+                sum = sum.saturating_add(class.cost);
+                if too_much(sum) || !fits(class) {
+                    return None;
+                }
+                out.push(d);
             }
         }
-        Some(out)
+        (!too_much(sum)).then_some((sum, out))
     }
 
     fn is_free(&self, r: u8, segs: &Segs) -> bool {
@@ -926,9 +937,9 @@ impl Assigner<'_> {
     /// No register holds a value where an instruction destroys it.
     fn nothing_lost(&self) -> bool {
         self.fixed.list.iter().all(|&(s, e, mask)| {
-            let here = vec![(s, e)];
-            let kept = |c: u32| self.fixed.lost(mask, self.classes[c as usize].kind);
-            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| self.conflicts(r, &here, |c| kept(c) & 1 << r == 0).is_some())
+            let kept = |r: u8, c: u32| self.fixed.lost(mask, self.classes[c as usize].kind) & 1 << r == 0;
+            let here = |r: u8| self.busy[r as usize].range(..e).rev().map(|(_, b)| *b).take_while(|b| b.0 > s);
+            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| here(r).all(|(_, c)| kept(r, c)))
         })
     }
 
@@ -1011,12 +1022,12 @@ impl Assigner<'_> {
         // Take the register of cheaper classes, or one that calls destroy, or both, if together that
         // is cheaper. A call takes a store and a load, which are two instructions more, while many
         // uses of a value in memory are part of an instruction that is there anyway.
-        let (cost, is_brief) = (class.cost, class.brief.is_some());
+        let (cost, is_brief, constant, passed) = (class.cost, class.brief.is_some(), class.constant, class.passed);
         let weights = if is_brief { None } else { self.fixed.weights(&class.segs, kind, cost) };
         let weights = weights.filter(|_| self.pays_in_each_loop(class));
         let around = |r: u8| match &weights {
             _ if allowed(&r) => 0,
-            Some(w) => w[r as usize].saturating_mul(if class.constant { 1 } else { 2 }).saturating_add(class.passed),
+            Some(w) => w[r as usize].saturating_mul(if constant { 1 } else { 2 }).saturating_add(passed),
             None => u64::MAX,
         };
         let mut best: Option<(u64, u8, Vec<u32>)> = None;
@@ -1025,15 +1036,9 @@ impl Assigner<'_> {
             if calls >= cost && !allowed(&r) {
                 continue;
             }
-            // It stops where the sum is too much: in a long function a register holds thousands of short values.
-            let pays = |sum: u64| (is_brief || sum < cost) && best.as_ref().is_none_or(|b| sum < b.0);
-            let mut sum = calls;
-            let list = self.conflicts(r, &self.classes[c as usize].segs, |d| {
-                let d = &self.classes[d as usize];
-                sum = sum.saturating_add(d.cost);
-                d.brief.is_none() && (is_brief || d.evicted < MAX_EVICTIONS) && pays(sum)
-            });
-            if let Some(list) = list.filter(|_| pays(sum)) {
+            let most = best.as_ref().map(|b| b.0).or((!is_brief).then_some(cost));
+            let fits = |d: &Class| d.brief.is_none() && (is_brief || d.evicted < MAX_EVICTIONS);
+            if let Some((sum, list)) = self.conflicts(r, c, calls, most, fits) {
                 best = Some((sum, r, list));
             }
         }

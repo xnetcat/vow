@@ -496,3 +496,89 @@ fn table.same(a: i64, b: i64) -> Bool { a == b }
 fn table.id(x: i64) -> i64 { x }
 
 fn table.done(x: i64) -> Unit { }
+
+// ----- What `derive` calls (LANGUAGE.md 5.8) -----
+//
+// Each function comes with functions for keys and values, and again as `.._with` for procs.
+
+// Gives every key and every value to its proc and frees the memory.
+proc table.drain(ghost K: Own, ghost V: Own, t: table.Table(K, V), key: proc(key: K) -> Unit, value: proc(value: V) -> Unit) -> Unit {
+  let table(keys, values, index) = t;
+  vec.drain(K, keys, key);
+  vec.drain(V, values, value);
+  vec.drop(i64, index)
+}
+
+// The same keys in the same places, so nothing is hashed.
+fn table.clone(ghost K: Own, ghost V: Own, ref t: table.Table(K, V), key: (ref key: K) -> K, value: (ref value: V) -> V) -> table.Table(K, V) {
+  match t {
+    table(keys, values, index, paired) => {
+      let sized(k, a) = vec.clone_sized(K, keys, key);
+      let sized(v, b) = vec.clone_sized(V, values, value);
+      table.Table.table(K, V, k, v, vec.clone(i64, index, table.id))
+    }
+  }
+}
+
+fn table.eq_from(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, same: (ref a: V, ref b: V) -> Bool,
+  ref a: table.Table(K, V), ref b: table.Table(K, V), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+) -> Bool decreases vec.len(K, a.keys) - i {
+  if i < vec.len(K, a.keys) && i < vec.len(V, a.values) {
+    match table.find(K, V, eq, b, vec.at(K, a.keys, i), hash(vec.at(K, a.keys, i))) {
+      absent => false,
+      at(j, l, k, v) => if same(vec.at(V, a.values, i), vec.at(V, b.values, j, l, v)) { table.eq_from(K, V, hash, eq, same, a, b, i + 1) } else { false },
+    }
+  } else { true }
+}
+
+// Whether both have the same keys with the same values, in whatever order.
+fn table.eq(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, same: (ref a: V, ref b: V) -> Bool,
+  ref a: table.Table(K, V), ref b: table.Table(K, V),
+) -> Bool {
+  if table.len(K, V, a) == table.len(K, V, b) { table.eq_from(K, V, hash, eq, same, a, b, 0) } else { false }
+}
+
+proc table.eq_with(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool, same: proc(ref a: V, ref b: V) -> Bool,
+  ref a: table.Table(K, V), ref b: table.Table(K, V),
+) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(K, a.keys) && i < vec.len(V, a.values) {
+      match table.find(K, V, eq, b, vec.at(K, a.keys, i), hash(vec.at(K, a.keys, i))) {
+        absent => break(false),
+        at(j, l, k, v) => { let r = same(vec.at(V, a.values, i), vec.at(V, b.values, j, l, v)); if r { continue(i + 1) } else { break(false) } },
+      }
+    } else { break(table.len(K, V, a) == table.len(K, V, b)) }
+  }
+}
+
+fn table.show_entry(out: Str, key: Str, value: Str) -> Str {
+  let out = if 1 < Str.len(out) { Str.concat(out, ", ") } else { out };
+  std.append(Str.concat(std.append(out, key), ": "), value)
+}
+
+// `{"a": 1, "b": 2}`, in the order of the keys in the table.
+fn table.show(ghost K: Own, ghost V: Own, ref t: table.Table(K, V), key: (ref key: K) -> Str, value: (ref value: V) -> Str) -> Str {
+  Str.push(table.fold(K, V, Str, t, "{", fn(out: Str, ref k: K, ref v: V) => table.show_entry(out, key(k), value(v))), '}')
+}
+
+proc table.show_with(ghost K: Own, ghost V: Own, ref t: table.Table(K, V), key: (ref key: K) -> Str, value: proc(ref value: V) -> Str) -> Str {
+  loop (i: i64 = 0, out: Str = "{", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(K, t.keys) && i < vec.len(V, t.values) {
+      let v = value(vec.at(V, t.values, i));
+      continue(i + 1, table.show_entry(out, key(vec.at(K, t.keys, i)), v))
+    } else { break(Str.push(out, '}')) }
+  }
+}
+
+proc table.clone_with(ghost K: Own, ghost V: Own, ref t: table.Table(K, V), key: (ref key: K) -> K, value: proc(ref value: V) -> V) -> table.Table(K, V) {
+  match t {
+    table(keys, values, index, paired) => {
+      let sized(k, a) = vec.clone_sized(K, keys, key);
+      let sized(v, b) = vec.clone_sized_with(V, values, value);
+      table.Table.table(K, V, k, v, vec.clone(i64, index, table.id))
+    }
+  }
+}

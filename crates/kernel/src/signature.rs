@@ -60,7 +60,8 @@ impl Checker<'_> {
                 let c = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).is_some_and(|n| n[1..] == *c.name))?;
                 (d.params.iter().chain(&c.fields).collect(), None)
             }
-            Decl::Axiom(_) => return None,
+            // The environment holds each member of a group as a function of its own.
+            Decl::Axiom(_) | Decl::Rec(_) => return None,
         };
         let operator = params.len() <= 2 && (name.starts_with("i64.") || name.starts_with("f64."));
         if params.is_empty() || operator {

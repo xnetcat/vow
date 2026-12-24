@@ -98,6 +98,17 @@ pub const PROC_WITHOUT_TYPE: &str = "E1016";
 /// In the range of ownership codes: a rule of `par let`, which only the source can show.
 pub const PAR_EARLIER_RESULT: &str = "E2531";
 
+/// A word in `derive (..)` that is not one of those of LANGUAGE.md 5.8, or one that comes twice.
+pub const DERIVE_WORD: &str = "E1040";
+/// A derived function needs a function that does not exist or that the file does not see.
+pub const DERIVE_FUNCTION: &str = "E1041";
+/// A field whose type has no name, so that nothing can be derived for it.
+pub const DERIVE_FIELD: &str = "E1042";
+/// A ghost field that `from_json` cannot fill in.
+pub const DERIVE_PROOF: &str = "E1043";
+/// A group `rec { .. }` that is empty or holds something other than procs.
+pub const GROUP_MEMBER: &str = "E1044";
+
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
     (UNEXPECTED_CHAR, "a character that cannot start any token"),
@@ -209,4 +220,9 @@ pub const ALL: &[(&str, &str)] = &[
     (PATTERN_ANNOTATION, "`as`, `with` or `returns` on a match with nested patterns, numbers or strings"),
     (TOO_MANY_CASES, "patterns whose translation would be too large"),
     (PAR_EARLIER_RESULT, "a branch of a `par let` mentions the result of an earlier branch"),
+    (DERIVE_WORD, "a word after `derive` that is none, or that comes twice"),
+    (DERIVE_FUNCTION, "`derive` for a field whose type does not have the function that is needed"),
+    (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
+    (DERIVE_PROOF, "`derive (json)` for a ghost field that is not an equation"),
+    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
 ];

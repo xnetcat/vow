@@ -3,9 +3,7 @@
 import "std/html.vow";
 import "std/vec.vow";
 
-type Book : Own { book(title: Str, address: Str, year: i64) }
-
-fn free_book(b: Book) -> Unit { match b { book(title, address, year) => { Str.drop(title); Str.drop(address) } } }
+type Book : Own { book(title: Str, address: Str, year: i64) } derive (free)
 
 // No events here, so the messages are of the type `Unit`.
 fn book_item(ref b: Book) -> html.Node(Unit) {
@@ -28,6 +26,6 @@ proc main() -> i64 {
   let books = vec.push(Book, books, Book.book("<script>alert('x')</script>", "javascript:alert(1)", 2024));
   let text = html.document(Unit, page(books));
   std.print_line(text);
-  vec.free_all(Book, books, fn(b: Book) => free_book(b));
+  vec.free_all(Book, books, Book.free);
   0
 }

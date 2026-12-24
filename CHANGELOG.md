@@ -12,7 +12,11 @@ The first version that is meant to be published.
 - A kernel and a second checker, written separately, that both check every declaration.
 - `auto`, an arithmetic solver that proves bounds and shows values when it cannot.
 - Data types, pattern matching, generics over copied and linear values, functions passed as
-  arguments, `f64`.
+  arguments, functions that are stored and returned (`std/fun.vow`), `f64`.
+- `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these functions for it as ordinary declarations,
+  which both checkers check, and `vow expand` prints them.
+- `rec { proc .. proc .. }`: procs that call each other. Data types may contain themselves through lists, options and other types
+  that only contain their parameter, so `Expr` can contain a `List(Stmt(Expr))`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
   leave out.
 
@@ -22,7 +26,7 @@ The first version that is meant to be published.
   browser pages, from every system, with no external toolchain and no runtime library.
 - An optimiser for all targets, tested against a reference interpreter, with loops turned into
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
-- `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
+- `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
 
 ### The standard library
@@ -33,7 +37,8 @@ The first version that is meant to be published.
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
 - `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are
-  workers of the browser, Node, Bun or Deno.
+  workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
+  `http.serve_with`, a server whose threads each have a state.
 - A page in the browser and its server from one program.
 
 ### Around it

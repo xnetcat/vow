@@ -41,6 +41,7 @@ pub const E_RUN_MARK: &str = "E2538";
 pub const E_TOO_DEEP: &str = "E2690";
 pub const E_GAVE_UP: &str = "E2691";
 pub const E_FLOAT_TYPE: &str = "E2640";
+pub const E_REC_MEMBER: &str = "E2660";
 
 /// Every code with a one-line meaning.
 pub const ALL: &[(&str, &str)] = &[
@@ -85,4 +86,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_GAVE_UP, "the reduction budget ran out; not verified"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_RUN_MARK, "a `let` marked as a branch of a `par let` or as spawned that breaks a rule for these"),
+    (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
 ];

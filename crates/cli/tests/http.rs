@@ -1149,6 +1149,7 @@ fn the_example_server_works() {
         assert_eq!(two(ask("GET", "/count?to=12", "")), (200, (1..=12).map(|n| format!("{n}\n")).collect()));
         assert_eq!(ask("GET", "/count?to=-1", "").0, 400);
         assert_eq!(ask("GET", "/nothing", "").0, 404);
+        assert_eq!(two(ask("GET", "/visits", "")), (200, "10\n".into()));
         drop((c, from));
 
         // The other client asks three things on one connection, the last ends the server.
@@ -1173,6 +1174,111 @@ fn echo(c: &TcpStream, from: &mut impl BufRead, body: &str) {
     to.write_all(text.as_bytes()).expect("write");
     let a = read_answer(from, false).expect("answer");
     assert_eq!((a.status, String::from_utf8_lossy(&a.body)), (200, body.into()));
+}
+
+/// `http.serve_with`: a state for each thread, and one that all share.
+fn states() -> &'static Program {
+    program("crates/cli/tests/outside/states.vow")
+}
+
+/// What the server printed at the end: the states that were made, those that were freed, what these had counted,
+/// twice, and what all of them counted together.
+fn at_the_end(line: &str) -> Vec<i64> {
+    line.split(' ').map(|n| n.parse().expect("number")).collect()
+}
+
+/// In the interpreter, in many orders of the threads: each has one state from the start to the end, and all are freed before
+/// `http.serve_with` returns. (`interpret_in` checks that no block and no handle is left.)
+#[test]
+fn every_thread_has_a_state_of_its_own() {
+    let connection = |targets: &[&str]| whole(targets.iter().map(|t| format!("GET {t} HTTP/1.1\r\nHost: h\r\n\r\n")).collect::<String>().as_bytes());
+    for order in 0..60 {
+        let (it, result) = states().interpret_in(Some(order), |w| {
+            w.set_args(&["states", "3"]);
+            w.add_incoming(connection(&["/a", "/b", "/c"]));
+            w.add_incoming(connection(&["/d"]));
+            w.add_incoming(connection(&["/e", "/stop", "/never"]));
+        });
+        let output = String::from_utf8_lossy(it.output()).into_owned();
+        let end = at_the_end(output.lines().nth(1).expect("the last line"));
+        let bodies: Vec<Vec<i64>> = it.world().connections().iter().flat_map(|c| answers(&c.sent)).map(|a| at_the_end(std::str::from_utf8(&a.body).expect("text"))).collect();
+        // A connection that nobody took before the end has no answers.
+        let n = bodies.len() as i64;
+        assert_eq!(end, [3, 3, n, n, n], "order {order}");
+        // 11: a thread found that no other connection comes, before `/stop` was answered.
+        assert!([0, 11].contains(&result), "order {order}: {result}");
+        assert!((2..=6).contains(&n), "order {order}: {n}");
+        let mut shared: Vec<i64> = bodies.iter().map(|b| b[2]).collect();
+        shared.sort_unstable();
+        assert_eq!(shared, (1..=n).collect::<Vec<_>>(), "order {order}: every request has its own number");
+        for id in 1..=3 {
+            let mut own: Vec<i64> = bodies.iter().filter(|b| b[0] == id).map(|b| b[1]).collect();
+            own.sort_unstable();
+            assert_eq!(own, (1..=own.len() as i64).collect::<Vec<_>>(), "order {order}: thread {id} keeps its count");
+        }
+    }
+}
+
+/// When a listener cannot be shared, or none accepts any more, the states that were made are freed as well.
+#[test]
+fn states_are_freed_after_every_error() {
+    let setup = |w: &mut World| {
+        w.set_args(&["states", "2"]);
+        w.add_incoming(whole(b"GET /a HTTP/1.1\r\nHost: h\r\n\r\nGET /stop HTTP/1.1\r\nHost: h\r\n\r\n"));
+    };
+    let end = |o: &[u8]| String::from_utf8_lossy(o).lines().last().filter(|l| l.contains(' ')).map(at_the_end);
+    let operations = states().interpret(setup).0.world().operations();
+    let (mut fewer, mut unwritten) = (0, 0);
+    for (at, error) in (0..operations).flat_map(|at| [(at, 24), (at, 104)]) {
+        let (it, result) = states().interpret(|w| {
+            setup(w);
+            // A server whose connection failed goes on, so it needs one more to be stopped by.
+            for _ in 0..2 {
+                w.add_incoming(whole(b"GET /stop HTTP/1.1\r\nHost: h\r\n\r\n"));
+            }
+            w.fail_at(at, error);
+        });
+        let Some(e) = end(it.output()) else {
+            // It did not start, or the last line is what could not be written.
+            unwritten += i64::from(result == 0);
+            continue;
+        };
+        assert_eq!((e[0], e[2], e[3]), (e[1], e[4], e[4]), "operation {at} failed with {error}");
+        fewer += i64::from(e[0] == 1);
+    }
+    assert!(fewer > 0, "the second listener never failed");
+    assert!(unwritten <= 2, "{unwritten} runs did not say how they ended");
+}
+
+/// With real threads: more clients than threads, and no request is counted twice or not at all.
+#[test]
+fn states_under_load() {
+    for target in NATIVE {
+        let mut s = Running::start(states(), target, &["5"]);
+        let ask = |s: &Running, targets: &[&str]| -> Vec<Vec<i64>> {
+            let c = s.connect();
+            let mut from = BufReader::new(&c);
+            let one = |t: &&str| {
+                (&c).write_all(format!("GET {t} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).expect("write");
+                at_the_end(std::str::from_utf8(&read_answer(&mut from, false).expect("answer").body).expect("text"))
+            };
+            targets.iter().map(one).collect()
+        };
+        let mut all: Vec<Vec<i64>> = std::thread::scope(|scope| {
+            let clients: Vec<_> = (0..12).map(|_| scope.spawn(|| (0..20).flat_map(|_| ask(&s, &["/"; 10])).collect::<Vec<_>>())).collect();
+            clients.into_iter().flat_map(|c| c.join().expect("client")).collect()
+        });
+        all.extend(ask(&s, &["/stop"]));
+        let n = all.len() as i64;
+        assert_eq!(n, 12 * 20 * 10 + 1);
+        for (what, mut numbers) in [("shared", all.iter().map(|b| (0, b[2])).collect::<Vec<_>>()), ("own", all.iter().map(|b| (b[0], b[1])).collect())] {
+            numbers.sort_unstable();
+            numbers.dedup();
+            assert_eq!(numbers.len() as i64, n, "{target:?}: the {what} numbers are all different");
+        }
+        assert_eq!(at_the_end(&s.line()), [5, 5, n, n, n], "{target:?}");
+        assert_eq!(s.end(), Some(0));
+    }
 }
 
 /// A server on several threads: all but one of them wait for clients that do not go on, and

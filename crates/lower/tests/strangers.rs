@@ -15,7 +15,6 @@ const TABLE: &str = "std/table.vow";
 const TEXT: &str = "std/text.vow";
 const HTML: &str = "std/html.vow";
 const UI: &str = "std/ui.vow";
-const FLOAT: &str = "std/float.vow";
 const JSON: &str = "std/json.vow";
 
 /// Repeats a piece of text.
@@ -40,6 +39,13 @@ fn with_imports(file: &str, all: &mut Vec<String>) {
         }
     }
     all.push(file.to_string());
+}
+
+/// The module `file` after all that it needs.
+fn module(file: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    with_imports(file, &mut files);
+    files
 }
 
 /// The steps of `main` in `src`, which is given the size as `@N` and whether to do the work that
@@ -86,8 +92,7 @@ proc main() -> i64 {
   r
 }
 "#;
-    let mut files = Vec::new();
-    with_imports("std/http.vow", &mut files);
+    let files = module("std/http.vow");
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
     linear("http.query", &files, src, &SIZES, 2.4);
 }
@@ -122,7 +127,9 @@ proc main() -> i64 {
   r
 }
 "#;
-    linear("json.parse", &[VEC, OPTION, TEXT, FLOAT, JSON], src, &SIZES, 2.4);
+    let files = module(JSON);
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    linear("json.parse", &files, src, &SIZES, 2.4);
 }
 
 #[test]
@@ -135,7 +142,9 @@ proc main() -> i64 {
   r
 }
 "#;
-    linear("json.parse of hard numbers", &[VEC, OPTION, TEXT, FLOAT, JSON], src, &SIZES, 2.4);
+    let files = module(JSON);
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    linear("json.parse of hard numbers", &files, src, &SIZES, 2.4);
 }
 
 #[test]

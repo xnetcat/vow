@@ -636,6 +636,67 @@ fn the_example_with_workers() {
     b.modules(MOST, |out, what| assert_eq!((out.status, out.stdout), (Some(0), format!("{digits}\n")), "{what}: {}", out.stderr));
 }
 
+/// A cell of `std/shared.vow` whose value has a stored function, which the threads call and replace, in procs that
+/// call each other. A half done change would show as a log of another length than the count.
+#[test]
+fn a_cell_that_several_threads_use() {
+    let src = r#"
+import "std/shared.vow";
+import "std/fun.vow";
+
+// A cell that holds a table of stored functions with an environment, used and replaced by threads; the threads
+// run procs that call each other.
+type Table : Own { table(f: fun.Proc(i64, i64), calls: i64, log: Str) }
+
+proc plus(k: i64) -> fun.Proc(i64, i64) {
+  fun.new(Str, i64, i64, Str.from_i64(k), proc(ref s: Str, x: i64) => x + k + Str.len(s) - Str.len(s), proc(s: Str) => Str.drop(s))
+}
+proc table.free(t: Table) -> Unit { let table(f, calls, log) = t; fun.drop(i64, i64, f); Str.drop(log) }
+
+rec {
+  proc even(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
+    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+      let r = shared.use(Table, i64, i64, c, k, proc(t: Table, k: i64) => {
+        let table(f, calls, log) = t;
+        let r = fun.call(i64, i64, f, 1000);
+        fun.drop(i64, i64, f);
+        shared.Did.did(Table, i64, Table.table(plus(k), calls + 1, Str.push(log, 'x')), if 1000 <= r && r <= 1003 { 1 } else { 0 })
+      });
+      r + odd(c, k, n - 1)
+    }
+  }
+  proc odd(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
+    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+      let r = shared.read(Table, i64, i64, c, k, proc(ref t: Table, k: i64) => if Str.len(t.log) == t.calls { 1 } else { 0 });
+      r + even(c, k, n - 1)
+    }
+  }
+}
+proc main() -> i64 {
+  let c = shared.new(Table, Table.table(plus(0), 0, ""));
+  par let x = even(shared.clone(Table, c), 1, 2000), y = odd(shared.clone(Table, c), 2, 2000), z = even(shared.clone(Table, c), 3, 2000);
+  io.print_i64(x + y + z);
+  io.print_i64(shared.read(Table, Unit, i64, c, Unit.unit, proc(ref t: Table, u: Unit) => t.calls));
+  shared.drop(Table, c, table.free);
+  0
+}
+"#;
+    built("cells", src).prints(5, 0, "6000\n3000\n");
+}
+
+/// A server has no sockets in WebAssembly, and says so.
+#[test]
+fn a_server_without_sockets() {
+    let src = std::fs::read_to_string(root().join("examples/http_server.vow")).expect("the example");
+    let dir = TempDir::new("no-sockets");
+    let (file, module) = (dir.path("p.vow"), dir.path("p.wasm"));
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["build", s(&file), "--target", "wasm", "-o", s(&module)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = run_cmd(&mut in_engine("node", &module), LIMIT);
+    assert_eq!((out.status, &*out.stdout, &*out.stderr), (Some(1), "", "listening: not supported here\n"));
+}
+
 /// A program that uses a channel and starts no thread.
 #[test]
 fn a_channel_on_one_thread() {
@@ -743,7 +804,7 @@ proc try(limit: i64, silent: i64, stop: Bool) -> i64 {
   }
 }
 proc main() -> i64 {
-  try(5000000, 40, false) + try(0, 0, true) + try(5000000, 0, true) + try(100000000000, 0, true)
+  try(5000000, 200, false) + try(0, 0, true) + try(5000000, 0, true) + try(100000000000, 0, true)
 }";
     let b = built("accept-together", src);
     // Four times what ends a thread: 11 is a limit that is over, 22 an address where nobody listens. WebAssembly has no sockets.

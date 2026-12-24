@@ -1,0 +1,376 @@
+// A small language: a parser by recursive descent, and a program that runs what it read.
+//
+//     fact = 1; n = 5;
+//     while n { fact = fact * n; n = n - 1; }
+//     print { twice = fact * 2; if twice > 200 { twice } else { 0 } };
+//
+// - Expressions contain statements and statements contain expressions. `Stmt` takes the type of its
+//   expressions as a parameter, and `Expr` contains a vector of `Stmt(Expr)`. `derive` writes `free` and
+//   `show` for both.
+// - `rec { .. }` holds procs that call each other: the parser is one group, the interpreter is another.
+// - The variables are a map that goes into each call and comes back in its result.
+
+import "std/vec.vow";
+import "std/map.vow";
+import "std/text.vow";
+
+type Stmt(E: Own) : Own {
+  set(name: Str, e: E),
+  print(e: E),
+  while_(test: E, body: E),
+  just(e: E),
+} derive (free, show)
+
+type Expr : Own {
+  num(n: i64),
+  var(name: Str),
+  op(byte: i64, a: Expr, b: Expr),
+  if_(test: Expr, then: Expr, other: Expr),
+  block(all: vec.Vec(Stmt(Expr)), last: Expr),
+} derive (free, show)
+
+// ----- Reading -----
+
+type Read(T: Own) : Own { read(x: T, next: i64), wrong(at: i64, what: Str) }
+
+fn is_letter(b: i64) -> Bool {
+  let c = i64.or(b, 32);
+  'a' <= c && c <= 'z'
+}
+
+proc word_end(ref s: Str, i: i64) -> i64 {
+  if is_letter(text.byte_at(s, i)) { word_end(s, i + 1) } else { i }
+}
+
+proc number_end(ref s: Str, i: i64) -> i64 {
+  if text.is_digit(text.byte_at(s, i)) { number_end(s, i + 1) } else { i }
+}
+
+// How tight an operator binds; 0 is none.
+fn level(b: i64) -> i64 {
+  match b {
+    '<' => 1,
+    '>' => 1,
+    '+' => 2,
+    '-' => 2,
+    '*' => 3,
+    '/' => 3,
+    _ => 0,
+  }
+}
+
+fn blanks(ref s: Str, i: i64) -> i64 { text.skip(s, i, false) }
+
+fn wrong(at: i64, what: Str) -> Read(Expr) { Read.wrong(Expr, at, what) }
+
+// `x` when the byte `b` is next, and the position after it.
+proc closed(ref s: Str, x: Expr, i: i64, b: i64) -> Read(Expr) {
+  let i = blanks(s, i);
+  if text.byte_at(s, i) == b {
+    Read.read(Expr, x, i + 1)
+  } else {
+    Expr.free(x);
+    wrong(i, if b < 0 { "expected the end" } else { text.push_byte("expected ", b) })
+  }
+}
+
+proc drop_all(all: vec.Vec(Stmt(Expr))) -> Unit { Expr.free(Expr.block(all, Expr.num(0))) }
+
+rec {
+  // Operators that bind at least as tight as `least`, from left to right.
+  proc expr(ref s: Str, i: i64, least: i64) -> Read(Expr) {
+    let read(a, i) = atom(s, blanks(s, i)) else { wrong(at, what) => wrong(at, what) };
+    more(s, a, i, least)
+  }
+
+  proc more(ref s: Str, a: Expr, i: i64, least: i64) -> Read(Expr) {
+    let i = blanks(s, i);
+    let b = text.byte_at(s, i);
+    if level(b) < least || level(b) == 0 {
+      Read.read(Expr, a, i)
+    } else {
+      match expr(s, i + 1, level(b) + 1) {
+        read(c, i) => more(s, Expr.op(b, a, c), i, least),
+        wrong(at, what) => {
+          Expr.free(a);
+          wrong(at, what)
+        },
+      }
+    }
+  }
+
+  proc atom(ref s: Str, i: i64) -> Read(Expr) {
+    let b = text.byte_at(s, i);
+    if text.is_digit(b) {
+      let end = number_end(s, i);
+      let digits = text.slice(s, i, end);
+      let n = text.parse_i64(digits);
+      Str.drop(digits);
+      match n {
+        some(n) => Read.read(Expr, Expr.num(n), end),
+        none => wrong(i, "a number that is too large"),
+      }
+    } else if b == '(' {
+      let read(e, i) = expr(s, i + 1, 0) else { wrong(at, what) => wrong(at, what) };
+      closed(s, e, i, ')')
+    } else if b == '{' {
+      block(s, i + 1, vec.new(Stmt(Expr)), '}')
+    } else if is_letter(b) {
+      let end = word_end(s, i);
+      let word = text.slice(s, i, end);
+      if Str.eq(word, "if") {
+        Str.drop(word);
+        choice(s, end)
+      } else {
+        Read.read(Expr, Expr.var(word), end)
+      }
+    } else {
+      wrong(i, "expected an expression")
+    }
+  }
+
+  // After `if`.
+  proc choice(ref s: Str, i: i64) -> Read(Expr) {
+    let read(test, i) = expr(s, i, 0) else { wrong(at, what) => wrong(at, what) };
+    match atom(s, blanks(s, i)) {
+      wrong(at, what) => {
+        Expr.free(test);
+        wrong(at, what)
+      },
+      read(then, i) => {
+        let i = blanks(s, i);
+        let end = if text.matches_at(s, "else", i) { i + 4 } else { i };
+        match (if end == i { wrong(i, "expected `else`") } else { atom(s, blanks(s, end)) }) {
+          wrong(at, what) => {
+            Expr.free(test);
+            Expr.free(then);
+            wrong(at, what)
+          },
+          read(other, i) => Read.read(Expr, Expr.if_(test, then, other), i),
+        }
+      },
+    }
+  }
+
+  // Statements up to `close`, with the value of the last one if no `;` follows, or else 0.
+  proc block(ref s: Str, i: i64, all: vec.Vec(Stmt(Expr)), close: i64) -> Read(Expr) {
+    let i = blanks(s, i);
+    if text.byte_at(s, i) == close {
+      Read.read(Expr, Expr.block(all, Expr.num(0)), i + 1)
+    } else {
+      match stmt(s, i) {
+        wrong(at, what) => {
+          drop_all(all);
+          wrong(at, what)
+        },
+        read(x, i) => {
+          let i = blanks(s, i);
+          let b = text.byte_at(s, i);
+          match x {
+            // The body of a `while` ends the statement.
+            while_(test, body) => block(
+              s, i, vec.push(Stmt(Expr), all, Stmt.while_(Expr, test, body)), close
+            ),
+            just(e) => if b == ';' {
+              block(s, i + 1, vec.push(Stmt(Expr), all, Stmt.just(Expr, e)), close)
+            } else {
+              closed(s, Expr.block(all, e), i, close)
+            },
+            set(name, e) => match closed(s, e, i, ';') {
+              read(e, i) => block(s, i, vec.push(Stmt(Expr), all, Stmt.set(Expr, name, e)), close),
+              wrong(at, what) => {
+                Str.drop(name);
+                drop_all(all);
+                wrong(at, what)
+              },
+            },
+            print(e) => match closed(s, e, i, ';') {
+              read(e, i) => block(s, i, vec.push(Stmt(Expr), all, Stmt.print(Expr, e)), close),
+              wrong(at, what) => {
+                drop_all(all);
+                wrong(at, what)
+              },
+            },
+          }
+        },
+      }
+    }
+  }
+
+  proc stmt(ref s: Str, i: i64) -> Read(Stmt(Expr)) {
+    let end = word_end(s, i);
+    let word = text.slice(s, i, end);
+    let after = blanks(s, end);
+    if Str.eq(word, "print") {
+      Str.drop(word);
+      let read(e, i) = expr(s, end, 0) else { wrong(at, what) => Read.wrong(Stmt(Expr), at, what) };
+      Read.read(Stmt(Expr), Stmt.print(Expr, e), i)
+    } else if Str.eq(word, "while") {
+      Str.drop(word);
+      let read(test, i) = expr(s, end, 0) else {
+        wrong(at, what) => Read.wrong(Stmt(Expr), at, what),
+      };
+      match atom(s, blanks(s, i)) {
+        read(body, i) => Read.read(Stmt(Expr), Stmt.while_(Expr, test, body), i),
+        wrong(at, what) => {
+          Expr.free(test);
+          Read.wrong(Stmt(Expr), at, what)
+        },
+      }
+    } else if end > i && text.byte_at(s, after) == '=' {
+      match expr(s, after + 1, 0) {
+        read(e, i) => Read.read(Stmt(Expr), Stmt.set(Expr, word, e), i),
+        wrong(at, what) => {
+          Str.drop(word);
+          Read.wrong(Stmt(Expr), at, what)
+        },
+      }
+    } else {
+      Str.drop(word);
+      let read(e, i) = expr(s, i, 0) else { wrong(at, what) => Read.wrong(Stmt(Expr), at, what) };
+      Read.read(Stmt(Expr), Stmt.just(Expr, e), i)
+    }
+  }
+}
+
+// ----- Running -----
+
+fn Vars() -> Own { map.Map(i64) }
+
+type Result : Own { value(n: i64, vars: Vars()), failed(why: Str, vars: Vars()) }
+
+fn compute(byte: i64, x: i64, y: i64, vars: Vars()) -> Result {
+  if byte == '/' {
+    if y == 0 { Result.failed("division by zero", vars) } else { Result.value(i64.div(x, y), vars) }
+  } else {
+    Result.value(
+      match byte {
+        '+' => x + y,
+        '-' => x - y,
+        '*' => x * y,
+        '<' => if x < y { 1 } else { 0 },
+        _ => if x > y { 1 } else { 0 },
+      },
+      vars
+    )
+  }
+}
+
+rec {
+  proc eval(ref e: Expr, vars: Vars()) -> Result {
+    match e {
+      num(n) => Result.value(n, vars),
+      var(name) => if map.has(i64, vars, name) {
+        let n = map.get(i64, vars, name, 0);
+        Result.value(n, vars)
+      } else {
+        Result.failed(Str.concat("no variable ", name), vars)
+      },
+      op(byte, a, b) => {
+        let value(x, vars) = eval(a, vars) else { failed(why, vars) => Result.failed(why, vars) };
+        let value(y, vars) = eval(b, vars) else { failed(why, vars) => Result.failed(why, vars) };
+        compute(byte, x, y, vars)
+      },
+      if_(test, then, other) => {
+        let value(x, vars) = eval(test, vars) else {
+          failed(why, vars) => Result.failed(why, vars),
+        };
+        if x == 0 { eval(other, vars) } else { eval(then, vars) }
+      },
+      block(all, last) => {
+        let value(_, vars) = steps(all, 0, vars) else {
+          failed(why, vars) => Result.failed(why, vars),
+        };
+        eval(last, vars)
+      },
+    }
+  }
+
+  proc steps(
+    ref all: vec.Vec(Stmt(Expr)), i: i64, vars: Vars(), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Result {
+    if i < vec.len(Stmt(Expr), all) {
+      let value(_, vars) = step(vec.at(Stmt(Expr), all, i), vars) else {
+        failed(why, vars) => Result.failed(why, vars),
+      };
+      steps(all, i + 1, vars)
+    } else {
+      Result.value(0, vars)
+    }
+  }
+
+  proc step(ref s: Stmt(Expr), vars: Vars()) -> Result {
+    match s {
+      set(name, e) => {
+        let value(x, vars) = eval(e, vars) else { failed(why, vars) => Result.failed(why, vars) };
+        Result.value(x, map.set(i64, vars, name, x))
+      },
+      print(e) => {
+        let value(x, vars) = eval(e, vars) else { failed(why, vars) => Result.failed(why, vars) };
+        io.print_i64(x);
+        Result.value(x, vars)
+      },
+      while_(test, body) => {
+        let value(x, vars) = eval(test, vars) else {
+          failed(why, vars) => Result.failed(why, vars),
+        };
+        if x == 0 {
+          Result.value(0, vars)
+        } else {
+          let value(_, vars) = eval(body, vars) else {
+            failed(why, vars) => Result.failed(why, vars),
+          };
+          step(s, vars)
+        }
+      },
+      just(e) => eval(e, vars),
+    }
+  }
+}
+
+proc run(s: Str) -> Unit {
+  // The end of the text closes the program; `text.byte_at` gives -1 there.
+  match block(s, 0, vec.new(Stmt(Expr)), -1) {
+    wrong(at, what) => std.print_line(
+      std.append(Str.concat(std.push_i64("error at ", at), ": "), what)
+    ),
+    read(e, _) => {
+      let why = match eval(e, map.new(i64)) {
+        value(n, vars) => {
+          map.free(i64, vars, fn(n: i64) => Unit.unit);
+          ""
+        },
+        failed(why, vars) => {
+          map.free(i64, vars, fn(n: i64) => Unit.unit);
+          std.append("error: ", why)
+        },
+      };
+      if Str.len(why) == 0 { Str.drop(why) } else { std.print_line(why) }
+      Expr.free(e)
+    },
+  }
+  Str.drop(s)
+}
+
+proc main() -> i64 {
+  run("fact = 1; n = 5; while n { fact = fact * n; n = n - 1; } print fact;");
+  // Statements in an expression in a statement.
+  run("a = 7; print { b = a * 2; if b > 10 { b - 10 } else { 0 } } + 100;");
+  let primes = Str.concat(
+    "n = 2; while n < 30 { d = 2; while { m = n - n / d * d; (d * d < n + 1) * (m > 0) } { d = d + 1; } ",
+    "if (d * d > n) { print n; 0 } else { 0 }; n = n + 1; }"
+  );
+  run(primes);
+  match expr("if a < 1 { b = 2 * a + 1; b } else { 3 }", 0, 0) {
+    read(e, _) => {
+      std.print_line(Expr.show(e));
+      Expr.free(e)
+    },
+    wrong(at, what) => Str.drop(what),
+  }
+  run("print 1 - 2 - 3; print 10 / (5 - 5);");
+  run("x = 1; print y;");
+  run("print (1 + 2;");
+  run("while 1 { print 7 * ; }");
+  0
+}

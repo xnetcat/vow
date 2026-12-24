@@ -247,9 +247,9 @@ proc main() -> i64 {
   name; a file that cannot be read, or servers that do not answer, are other errors.
   `net.dial(name, port, wait)` connects to the first address that answers.
 
-A thread serves one connection at a time. `http.serve` uses several threads ([`THREADS.md`](THREADS.md),
-section 4), and `net.share_listener` gives each its own handle of the same listener, for a server
-of your own.
+A thread serves one connection at a time. `http.serve` uses several threads, and `http.serve_with` gives each
+of them a state, such as a handle to what they share ([`THREADS.md`](THREADS.md), section 4). For a server of
+your own, `net.share_listener` gives each thread its own handle of the same listener.
 
 ## HTTP
 
