@@ -24,9 +24,11 @@
 //! that a call may destroy saves the others, `v8`-`v15`, whose lower halves belong to the caller.
 //! `v31` is free for steps in between, as are `x14`, `x16` and `x17`.
 //!
-//! No product and sum are joined to one instruction: that would round once and not twice.
+//! No product and sum of floats are joined to one instruction: that would round once and not twice.
+//!
+//! `words.rs` has other operations in place of those of NEON, for versions whose registers are two general ones.
 
-use super::{Half, Kernel, Lane, Mem, Reg, ReduceOp, Version, Vi, Vop, NO};
+use super::{words, Half, Isa, Kernel, Lane, Mem, Reg, ReduceOp, Version, Vi, Vop, NO};
 use crate::a64::neon::{self, Bits, Pick, V2, V3, VF2, VF3, VLong};
 use crate::a64::{self, Asm, Cc, Else, Label, Logic, Shift, Step, SP, V0, X16, X17};
 use crate::a64low::MEMORY;
@@ -130,16 +132,21 @@ const REGS: [u8; 31] = {
 /// How many of them a call may destroy.
 const FREE: usize = 23;
 
+/// The registers for `isa`, and how many of them a call may destroy.
+fn registers(isa: Isa) -> (&'static [u8], usize) {
+    if isa == Isa::Words { (&words::REGS, 0) } else { (&REGS, FREE) }
+}
+
 /// An instruction with its registers. `before`: what is first moved to `d`, where the
 /// instruction finds its first operand.
 #[derive(Clone, Copy, Debug)]
-struct Placed {
-    op: Vop,
-    mem: Option<Mem>,
-    d: u8,
-    a: u8,
-    b: u8,
-    c: u8,
+pub(super) struct Placed {
+    pub(super) op: Vop,
+    pub(super) mem: Option<Mem>,
+    pub(super) d: u8,
+    pub(super) a: u8,
+    pub(super) b: u8,
+    pub(super) c: u8,
     before: Option<u8>,
 }
 
@@ -153,15 +160,15 @@ struct Assigned {
     saved: usize,
 }
 
-/// Whether there are registers enough for `v`.
+/// Whether there are instructions for `v`, and registers enough.
 pub(super) fn fits(v: &Version) -> bool {
-    assign(v).is_some()
+    (v.isa != Isa::Words || words::known(v)) && assign(v).is_some()
 }
 
 struct Homes<'a> {
     v: &'a Version,
-    /// How many of [`REGS`] there are.
-    all: usize,
+    /// The registers there are.
+    regs: &'static [u8],
     /// The register of each value that lives through the loop.
     home: Vec<Option<u8>>,
     /// Constants that the loop does not read: they are made where the first instruction needs them.
@@ -171,20 +178,21 @@ struct Homes<'a> {
 }
 
 fn assign(v: &Version) -> Option<Assigned> {
-    [FREE, REGS.len()].into_iter().find_map(|all| try_assign(v, all))
+    let (regs, free) = registers(v.isa);
+    [free, regs.len()].into_iter().find_map(|all| try_assign(v, &regs[..all], free))
 }
 
-fn operands(i: &Vi) -> impl Iterator<Item = Reg> {
+pub(super) fn operands(i: &Vi) -> impl Iterator<Item = Reg> {
     [i.a, i.b, i.c].into_iter().filter(|r| *r != NO)
 }
 
-fn try_assign(v: &Version, all: usize) -> Option<Assigned> {
+fn try_assign(v: &Version, regs: &'static [u8], free: usize) -> Option<Assigned> {
     let n = v.regs as usize;
     let mut read = vec![false; n];
     let mut inside = vec![false; n];
     v.finish.iter().flat_map(operands).for_each(|r| read[r as usize] = true);
     v.body.iter().flat_map(operands).chain(v.carried.iter().copied()).for_each(|r| inside[r as usize] = true);
-    let mut h = Homes { v, all, home: vec![None; n], late: vec![None; n], free: REGS[..all].iter().rev().copied().collect(), most: 0 };
+    let mut h = Homes { v, regs, home: vec![None; n], late: vec![None; n], free: regs.iter().rev().copied().collect(), most: 0 };
     for i in &v.setup {
         let r = i.dst as usize;
         match i.op {
@@ -196,7 +204,7 @@ fn try_assign(v: &Version, all: usize) -> Option<Assigned> {
     let setup = h.piece(&v.setup)?;
     let body = h.piece(&v.body)?;
     let finish = h.piece(&v.finish)?;
-    Some(Assigned { setup, body, finish, saved: h.most.saturating_sub(FREE) })
+    Some(Assigned { setup, body, finish, saved: h.most.saturating_sub(free) })
 }
 
 impl Homes<'_> {
@@ -204,7 +212,7 @@ impl Homes<'_> {
     fn take(&mut self, but: &[u8]) -> Option<u8> {
         let at = self.free.iter().rposition(|r| !but.contains(r))?;
         let r = self.free.remove(at);
-        let number = REGS[..self.all].iter().position(|x| *x == r)?;
+        let number = self.regs.iter().position(|x| *x == r)?;
         self.most = self.most.max(number + 1);
         Some(r)
     }
@@ -212,8 +220,8 @@ impl Homes<'_> {
     fn give(&mut self, r: u8) {
         self.free.push(r);
         // The first ones are taken first, so that few are in use.
-        let number = |r: &u8| std::cmp::Reverse(REGS.iter().position(|x| x == r));
-        self.free.sort_by_key(number);
+        let regs = self.regs;
+        self.free.sort_by_key(|r| std::cmp::Reverse(regs.iter().position(|x| x == r)));
     }
 
     /// Registers for a piece of code without jumps, whose own values nothing after it reads.
@@ -336,10 +344,10 @@ impl Kernels {
     }
 }
 
-struct Gen<'a> {
-    asm: &'a mut Asm,
+pub(super) struct Gen<'a> {
+    pub(super) asm: &'a mut Asm,
     k: &'a Kernel,
-    v: &'a Version,
+    pub(super) v: &'a Version,
     /// Whether turns may have been done before this version starts.
     later: bool,
     /// What each pointer has more than the kernel was given.
@@ -356,18 +364,24 @@ fn moves(op: Vop) -> u8 {
 
 fn emit(asm: &mut Asm, k: &Kernel) {
     let versions: Vec<Assigned> = k.versions.iter().map(|v| assign(v).expect("the planner asked `fits`")).collect();
-    let saved = versions.iter().map(|v| v.saved).max().unwrap_or(0).div_ceil(2) as i64;
-    for p in 0..saved {
-        let step = if p == 0 { Step::Before } else { Step::None };
-        let r = V0 + 8 + 2 * p as u8;
-        asm.put(a64::pair(false, r, r + 1, SP, if p == 0 { -16 * saved } else { 16 * p }, step));
+    let saved = versions.iter().map(|v| v.saved).max().unwrap_or(0);
+    // All versions are of one kind.
+    let saved: Vec<(u8, u8)> = match k.versions[0].isa {
+        Isa::Words => words::PAIRS[..saved].to_vec(),
+        _ => (0..saved.div_ceil(2) as u8).map(|p| (V0 + 8 + 2 * p, V0 + 9 + 2 * p)).collect(),
+    };
+    let size = 16 * saved.len() as i64;
+    for (p, (r, s)) in (0..).zip(&saved) {
+        let (at, step) = if p == 0 { (-size, Step::Before) } else { (16 * p, Step::None) };
+        asm.put(a64::pair(false, *r, *s, SP, at, step));
     }
     // One instruction holds small distances only, so a pointer may start at its lowest access.
     let code = || k.versions.iter().flat_map(|v| &v.body);
     let bias: Vec<i64> = (0..k.ptrs.len() as u32)
         .map(|p| {
             let at = || code().filter_map(|i| i.mem.filter(|m| m.ptr == p).map(|m| (moves(i.op), i64::from(m.disp))));
-            if at().all(|(s, d)| neon::offset(s, d)) { 0 } else { at().map(|a| a.1).min().unwrap_or(0) }
+            let near = |(s, d): (u8, i64)| if k.versions[0].isa == Isa::Words { a64::pair_offset(d) } else { neon::offset(s, d) };
+            if at().all(near) { 0 } else { at().map(|a| a.1).min().unwrap_or(0) }
         })
         .collect();
     for (p, b) in bias.iter().enumerate() {
@@ -395,10 +409,9 @@ fn emit(asm: &mut Asm, k: &Kernel) {
         }
     }
     asm.bind(end);
-    for p in (0..saved).rev() {
-        let step = if p == 0 { Step::After } else { Step::None };
-        let r = V0 + 8 + 2 * p as u8;
-        asm.put(a64::pair(true, r, r + 1, SP, if p == 0 { 16 * saved } else { 16 * p }, step));
+    for (p, (r, s)) in (0..).zip(&saved).collect::<Vec<_>>().into_iter().rev() {
+        let (at, step) = if p == 0 { (size, Step::After) } else { (16 * p, Step::None) };
+        asm.put(a64::pair(true, *r, *s, SP, at, step));
     }
     asm.put(a64::RET);
 }
@@ -446,7 +459,7 @@ impl Gen<'_> {
         let mut k = 0;
         while let Some(i) = code.get(k) {
             k += 1;
-            if code.get(k).is_some_and(|j| self.pair(i, j)) {
+            if self.v.isa == Isa::Neon && code.get(k).is_some_and(|j| self.pair(i, j)) {
                 k += 1;
                 continue;
             }
@@ -476,13 +489,30 @@ impl Gen<'_> {
         (1 + self.k.ptrs.len() + k as usize) as u8
     }
 
-    fn reduction(&self, k: u16) -> u8 {
+    pub(super) fn reduction(&self, k: u16) -> u8 {
         (1 + self.k.ptrs.len() + self.k.values.len() + k as usize) as u8
+    }
+
+    /// A register with value `k` where this version starts.
+    pub(super) fn grown(&mut self, k: u16) -> u8 {
+        let (from, step) = (self.value(k), self.k.values[k as usize]);
+        if !self.later || step == 0 {
+            return from;
+        }
+        // What the value is after the turns that are done.
+        self.asm.mov_imm(X17, step);
+        self.asm.put(a64::madd(false, X17, X17, DONE, from));
+        X17
+    }
+
+    /// The register and the distance that give the address of `m`.
+    pub(super) fn place(&self, m: Mem) -> (u8, i64) {
+        (1 + m.ptr as u8, i64::from(m.disp) - self.bias[m.ptr as usize])
     }
 
     /// A load or store of `1 << s` bytes.
     fn access(&mut self, load: bool, s: u8, t: u8, m: Mem) {
-        let (mut p, mut k) = (1 + m.ptr as u8, i64::from(m.disp) - self.bias[m.ptr as usize]);
+        let (mut p, mut k) = self.place(m);
         if !neon::offset(s, k) {
             self.asm.add_imm(X16, p, k);
             (p, k) = (X16, 0);
@@ -510,6 +540,9 @@ impl Gen<'_> {
 
     /// `out`: where a `Leave` goes.
     fn inst(&mut self, i: &Placed, out: Label) {
+        if self.v.isa == Isa::Words {
+            return self.words(i);
+        }
         let Placed { op, d, a, b, c, .. } = *i;
         if let Some(from) = i.before {
             self.asm.put(neon::mov(d, from));
@@ -521,14 +554,7 @@ impl Gen<'_> {
             Vop::Copy => neon::mov(d, a),
             Vop::Const(k) => return self.constant(d, k),
             Vop::Splat(lane, k) => {
-                let mut from = self.value(k);
-                let step = self.k.values[k as usize];
-                if self.later && step != 0 {
-                    // What the value is after the turns that are done.
-                    self.asm.mov_imm(X17, step);
-                    self.asm.put(a64::madd(false, X17, X17, DONE, from));
-                    from = X17;
-                }
+                let from = self.grown(k);
                 neon::dup(of(lane), d, from)
             }
             Vop::SoFar(l, k) => neon::dup(of(l), d, self.reduction(k)),
@@ -536,9 +562,7 @@ impl Gen<'_> {
             Vop::Load(_) => return self.access(true, moves(op), d, i.mem.expect("a load")),
             Vop::Store(_) => return self.access(false, moves(op), a, i.mem.expect("a store")),
             Vop::LoadLane(lane, n) => {
-                let m = i.mem.expect("a load");
-                let k = i64::from(m.disp) - self.bias[m.ptr as usize];
-                let mut p = 1 + m.ptr as u8;
+                let (mut p, k) = self.place(i.mem.expect("a load"));
                 if k != 0 {
                     self.asm.add_imm(X16, p, k);
                     p = X16;
@@ -639,6 +663,11 @@ impl Gen<'_> {
             return self.asm.put(a64::to_bits(to, a));
         }
         self.asm.put(neon::first(signed, lane as u8, X16, a));
+        self.combine(to, op);
+    }
+
+    /// Puts `x16` together with the integer register `to`.
+    pub(super) fn combine(&mut self, to: u8, op: ReduceOp) {
         let logic = |op: Logic| a64::logic(op, false, to, to, X16, Shift::Lsl, 0);
         let word = match op {
             ReduceOp::Add => a64::add(to, to, X16),

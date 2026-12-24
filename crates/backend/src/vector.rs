@@ -27,13 +27,14 @@
 //! - `first.rs`: the first turns of a search, which stay scalar.
 //! - `graph.rs`: the loop's body as an expression graph.
 //! - `lower.rs`: from that to vector instructions.
-//! - `x86.rs`, `arm.rs`, `wasm.rs`: registers and encodings.
+//! - `x86.rs`, `arm.rs` with `words.rs`, `wasm.rs`: registers and encodings.
 
 pub(crate) mod arm;
 mod first;
 mod graph;
 mod lower;
 pub(crate) mod wasm;
+mod words;
 pub(crate) mod x86;
 
 use crate::middle::Module;
@@ -55,6 +56,8 @@ pub(crate) enum Isa {
     Wasm,
     /// ARM64
     Neon,
+    /// Two general registers of ARM64: only for lanes of 64 bits, where NEON is of no use.
+    Words,
 }
 
 impl Isa {
@@ -65,7 +68,7 @@ impl Isa {
     /// Whether there is an instruction for this minimum or maximum.
     fn has(self, op: Vop) -> bool {
         match op {
-            Vop::Best { lane: Lane::W8, .. } => false,
+            Vop::Best { lane: Lane::W8, .. } => self == Isa::Words,
             Vop::Best { lane, signed, .. } if self == Isa::Sse2 => (lane, signed) == (Lane::W1, false) || (lane, signed) == (Lane::W2, true),
             _ => true,
         }
@@ -133,8 +136,10 @@ enum Vop {
     Sub(Lane),
     Mul16,
     Mul32,
-    /// (Wasm)
+    /// (Wasm, `Words`)
     Mul64,
+    /// `a * b + c`, numbers of 64 bits (`Words`, see `words::join`).
+    MulAdd,
     /// The products, of 64 bits, of the even lanes of 32 bits (x86).
     MulU32,
     /// (AVX2)
@@ -355,13 +360,17 @@ pub(crate) fn x86_isas(v: Vectors) -> &'static [Isa] {
     match v {
         Vectors::Auto => &[Isa::Avx2, Isa::Sse2],
         Vectors::Base => &[Isa::Sse2],
-        Vectors::Off => &[],
+        Vectors::Off | Vectors::Words => &[],
     }
 }
 
 /// The kinds of vectors that ARM64 code may use: every processor has them.
 pub(crate) fn arm64_isas(v: Vectors) -> &'static [Isa] {
-    if v == Vectors::Off { &[] } else { &[Isa::Neon] }
+    match v {
+        Vectors::Off => &[],
+        Vectors::Words => &[Isa::Words],
+        _ => &[Isa::Neon, Isa::Words],
+    }
 }
 
 /// The most operands of a kernel: x86 has no more registers for them.
@@ -688,17 +697,22 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     // The best loop for each kind of vector, and the plain one for what that leaves.
     let mut found: Vec<(Option<Version>, Version)> = Vec::new();
     let reduces = body.updates.iter().any(|u| !matches!(u, Update::Step(_)));
+    // Only tests want no other kind, and then every loop that there can be.
+    let always = isas == [Isa::Words];
     let fits = |v: &Version| v.turns <= cap && u128::from(v.turns) <= most;
     for isa in isas {
+        if *isa == Isa::Words && (!found.is_empty() || !widths.whole()) {
+            continue;
+        }
         let Some(one) = lower::lower(&body, &widths, &places, *isa, 1, &mut values) else { continue };
-        if !fits(&one) || !pays(&one, body.cost) || *isa == Isa::Neon && !arm::fits(&one) {
+        if !fits(&one) || !always && !pays(&one, body.cost) || on_arm(*isa) && !arm::fits(&one) {
             continue;
         }
         let copies: u32 = match weight(&one) {
             _ if search => 1,
             // Half as wide as the registers of AVX2, and twice as many.
             0..=10 if *isa == Isa::Neon => 4,
-            0..=20 if *isa == Isa::Neon => 2,
+            0..=20 if on_arm(*isa) => 2,
             0..=6 if reduces => 4,
             7..=12 if reduces => 2,
             0..=5 => 2,
@@ -708,7 +722,7 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
         let copies = if found.is_empty() { copies } else { 1 };
         let more = [4, 2].into_iter().filter(|c| *c <= copies).find_map(|c| {
             lower::lower(&body, &widths, &places, *isa, c, &mut values)
-                .filter(|v| fits(v) && 2 * u128::from(v.turns) <= most && (*isa != Isa::Neon || arm::fits(v)))
+                .filter(|v| fits(v) && 2 * u128::from(v.turns) <= most && (!on_arm(*isa) || arm::fits(v)))
         });
         found.push((more, one));
     }
@@ -864,10 +878,16 @@ fn only_used(versions: &mut [Version], values: &mut Vec<Value>) {
     *values = kept;
 }
 
+/// Whether `arm.rs` writes the code.
+fn on_arm(isa: Isa) -> bool {
+    matches!(isa, Isa::Neon | Isa::Words)
+}
+
 /// What one round of a version costs, in instructions.
 fn weight(v: &Version) -> u32 {
     let own = |i: &Vi| match i.op {
         Vop::Copy | Vop::Const(_) => 0,
+        op if v.isa == Isa::Words => words::cost(op),
         // `movmskpd`, a test and a jump.
         Vop::Leave { .. } => 3,
         Vop::MulHigh16 | Vop::MulHigh32 if v.isa == Isa::Neon => 3,

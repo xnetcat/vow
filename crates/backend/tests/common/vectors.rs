@@ -86,8 +86,10 @@ pub fn compare(programs: &[(String, Program)]) -> usize {
         let p = &programs[*k].1;
         let auto = native(p, Vectors::Auto);
         if host().arm64() {
-            let some = neon(p, Vectors::Auto) != neon(p, Vectors::Off);
-            return if some { vec![(*k, "ARM64", emit_executable(p).expect("emit"))] } else { Vec::new() };
+            let emit = |vectors| vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, host()).expect("emit");
+            let none = emit(Vectors::Off);
+            let ways = [("ARM64", emit(Vectors::Auto)), ("ARM64, general registers", emit(Vectors::Words))];
+            return ways.into_iter().filter(|w| w.1 != none).map(|(how, exe)| (*k, how, exe)).collect();
         }
         if auto == native(p, Vectors::Off) {
             return Vec::new();

@@ -424,15 +424,72 @@ fn the_loops_that_are_promised() {
         ];
         sse2.iter().any(|s| name.starts_with(s))
     };
-    // The product of numbers of 64 bits, for which ARM64 has no instruction on vectors.
-    let no_neon = |name: &str| name.starts_with("a + 3 b I64");
     let mut missing = Vec::new();
     for ((name, _), [auto, base, wasm, neon]) in all.iter().zip(which) {
-        if !auto || !wasm || !base && !narrow_only(name) || !neon && !no_neon(name) {
+        if !auto || !wasm || !base && !narrow_only(name) || !neon {
             missing.push(format!("{name}: AVX2 or SSE2 {auto}, SSE2 {base}, Wasm {wasm}, ARM64 {neon}"));
         }
     }
     assert!(missing.is_empty(), "loops without vectors:\n{}", missing.join("\n"));
+    compare(&all);
+}
+
+/// Loops with products of 64 bits, for which NEON has no instruction: ARM64 does two turns side by side in
+/// general registers. Each has another operation next to the product.
+#[test]
+fn products_of_64_bits() {
+    let e = Elem::I64;
+    let mut all = Vec::new();
+    let from = (A, C);
+    let mut add_shape = |name: &str, accs: &[i64], body: &dyn Fn(&mut Fb, &[Expr]) -> Turn| {
+        let accs: Vec<(Ty, Expr)> = accs.iter().map(|k| (Ty::I64, int(*k))).collect();
+        all.push(shape(name, 8, from, &accs, |fb, p| body(fb, p)));
+    };
+    let x = |p: &[Expr]| load(e, &p[2], p[0].clone());
+    let y = |p: &[Expr]| load(e, &p[3], p[0].clone());
+    let write = |p: &[Expr], v: Expr| store(e, &p[3], p[0].clone(), v);
+    let op = |op: PrimOp, a: Expr, b: Expr| prim(op, vec![a, b]);
+    add_shape("a row of a product", &[], &|_, p| turn(vec![write(p, add(y(p), mul(x(p), int(0x1234_5678_9ABC))))], vec![]));
+    add_shape("a sum of products", &[5], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(x(p), y(p)))]));
+    add_shape("a difference of products", &[], &|_, p| turn(vec![write(p, sub(mul(x(p), x(p)), mul(x(p), int(1 << 40 | 1))))], vec![]));
+    add_shape("the greatest and the least product", &[i64::MIN, i64::MAX], &|_, p| {
+        let m = mul(x(p), y(p));
+        let best = |fb_a: Expr, b: Expr, max: bool| if max { if_(lt(b.clone(), fb_a.clone()), fb_a, b, Ty::I64) } else { if_(lt(fb_a.clone(), b.clone()), fb_a, b, Ty::I64) };
+        turn(vec![], vec![best(p[4].clone(), m.clone(), true), best(p[5].clone(), m, false)])
+    });
+    add_shape("some of the products", &[0], &|_, p| {
+        let m = mul(x(p), int(0x1_0000_0001));
+        turn(vec![], vec![add(p[4].clone(), if_(lt(m.clone(), y(p)), m, y(p), Ty::I64))])
+    });
+    let bits = |p: &[Expr]| {
+        let m = mul(x(p), int(-7));
+        op(PrimOp::Xor, op(PrimOp::ShrU, m.clone(), int(9)), op(PrimOp::ShrS, op(PrimOp::Shl, m, int(3)), int(5)))
+    };
+    for (name, first, all) in [("all bits", -1, PrimOp::And), ("some bits", 0, PrimOp::Or), ("odd bits", 77, PrimOp::Xor)] {
+        add_shape(name, &[first], &|_, p| turn(vec![], vec![op(all, p[4].clone(), bits(p))]));
+    }
+    // There are five registers of this kind, and nothing goes to the stack.
+    add_shape("too many values", &[-1, 0, 0, 1, 2], &|_, p| {
+        turn(vec![], (4..9).map(|k| add(p[k].clone(), mul(x(p), int(k as i64)))).collect())
+    });
+    add_shape("products of a counter", &[1], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(p[0].clone(), mul(p[0].clone(), x(p))))]));
+    add_shape("equal ones among products", &[0], &|_, p| {
+        turn(vec![], vec![add(p[4].clone(), if_(eq(mul(x(p), x(p)), y(p)), int(1), mul(y(p), int(3)), Ty::I64))])
+    });
+    for small in [Elem::U8, Elem::I16, Elem::I32] {
+        add_shape(&format!("numbers made wider {small:?}"), &[0], &|_, p| {
+            turn(vec![], vec![add(p[4].clone(), mul(load(small, &p[2], p[0].clone()), mul(y(p), y(p))))])
+        });
+    }
+    add_shape("a column", &[0], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(y(p), load(e, &p[2], mul(p[0].clone(), int(3)))))]));
+    add_shape("backwards", &[0], &|_, p| turn(vec![], vec![add(p[4].clone(), mul(y(p), load(e, &p[2], sub(int(80), p[0].clone()))))]));
+    let found = parallel(&all, |(_, p)| {
+        let off = neon(p, Vectors::Off);
+        [Vectors::Auto, Vectors::Words].map(|v| neon(p, v) != off)
+    });
+    let fits = |name: &str| name != "too many values";
+    let other: Vec<_> = all.iter().zip(found).filter(|(p, v)| *v != [fits(&p.0); 2]).map(|(p, v)| (&p.0, v)).collect();
+    assert!(other.is_empty(), "{other:?}");
     compare(&all);
 }
 

@@ -273,6 +273,9 @@ pub enum Vectors {
     /// On x86-64 also AVX2 where the program finds that the processor has it.
     #[default]
     Auto,
+    /// Only the loops that ARM64 has for general registers (`vector/words.rs`), also where vectors
+    /// are better or none of it pays. For tests.
+    Words,
 }
 
 impl Default for Options {

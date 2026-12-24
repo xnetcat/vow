@@ -33,6 +33,13 @@ pub(super) struct Plan {
     pairs: Vec<bool>,
 }
 
+impl Plan {
+    /// Whether no lane has less than 64 bits.
+    pub(super) fn whole(&self) -> bool {
+        self.least == 8
+    }
+}
+
 /// Whether numbers in `r` fit `w` bytes, and then whether they are signed there.
 fn fit(r: Range, w: u8) -> Option<bool> {
     let bits = 8 * u32::from(w);
@@ -382,8 +389,10 @@ pub(super) fn lower(b: &Body, plan: &Plan, places: &[Place], isa: Isa, unroll: u
     match done {
         Some(finish) => {
             let mut v = Version { isa, turns: n * unroll, setup, body, finish, regs, consts, carried };
-            if isa == Isa::Neon {
-                super::arm::join(&mut v);
+            match isa {
+                Isa::Neon => super::arm::join(&mut v),
+                Isa::Words => super::words::join(&mut v),
+                _ => {}
             }
             unused(&mut v);
             Some(v)
@@ -607,6 +616,10 @@ impl Lower<'_> {
         self.isa == Isa::Neon
     }
 
+    fn words(&self) -> bool {
+        self.isa == Isa::Words
+    }
+
     fn avx(&self) -> bool {
         self.isa == Isa::Avx2
     }
@@ -627,7 +640,7 @@ impl Lower<'_> {
     fn widen(&mut self, a: Reg, w: u8, signed: bool, high: bool) -> Reg {
         let l = Lane::of(w);
         match self.isa {
-            Isa::Wasm | Isa::Neon => self.op(Vop::Extend { from: l, signed, high }, a, NO),
+            Isa::Wasm | Isa::Neon | Isa::Words => self.op(Vop::Extend { from: l, signed, high }, a, NO),
             Isa::Avx2 => {
                 let half = if high { self.op(Vop::Upper, a, NO) } else { a };
                 self.op(Vop::Extend { from: l, signed, high: false }, half, NO)
@@ -945,7 +958,7 @@ impl Lower<'_> {
                     // The register takes only some of the bytes a full load would read.
                     let bytes = (per * u32::from(e)) as u8;
                     let signed = elem.range().0 < 0;
-                    if self.avx() || self.wasm() && w == 2 * e {
+                    if self.avx() || self.words() || self.wasm() && w == 2 * e {
                         return Some(self.mem(Vop::LoadExtend { from: Lane::of(e), to: Lane::of(w), signed }, at));
                     }
                     let mut r = self.mem(Vop::Load(bytes), at);
@@ -1010,7 +1023,7 @@ impl Lower<'_> {
         match (self.isa, w) {
             (Isa::Wasm, _) => self.op(Vop::Reverse(Lane::of(w)), a, NO),
             (Isa::Neon, 1..=4) => self.op(Vop::Reverse(Lane::of(w)), a, NO),
-            (Isa::Neon, _) => self.op(Vop::Swap, a, NO),
+            (Isa::Neon | Isa::Words, _) => self.op(Vop::Swap, a, NO),
             (Isa::Avx2, 8) => self.op(Vop::Permute(0x1B), a, NO),
             (Isa::Avx2, 4) => {
                 let r = self.op(Vop::Shuf32(0x1B), a, NO);
@@ -1254,7 +1267,7 @@ impl Lower<'_> {
                 if k >= bits { self.zero() } else { self.op(Vop::ShrU(l, k), x, NO) }
             }
             BinOp::ShrU => self.op(Vop::ShrU(l, k), x, NO),
-            _ if w < 8 || self.wasm() || self.neon() => self.op(Vop::ShrS(l, k.min(bits - 1)), x, NO),
+            _ if w < 8 || !matches!(self.isa, Isa::Sse2 | Isa::Avx2) => self.op(Vop::ShrS(l, k.min(bits - 1)), x, NO),
             _ => {
                 // The sign bit, moved with the others, is taken off again with all above it.
                 let r = self.op(Vop::ShrU(l, k), x, NO);
@@ -1278,7 +1291,7 @@ impl Lower<'_> {
                 let (even, odd) = (self.op(Vop::Shuf32(0x08), even, NO), self.op(Vop::Shuf32(0x08), odd, NO));
                 self.op(Vop::UnpackLow(Lane::W4), even, odd)
             }
-            _ if self.wasm() => self.op(Vop::Mul64, x, y),
+            _ if self.wasm() || self.words() => self.op(Vop::Mul64, x, y),
             _ if self.neon() => {
                 // There is none for 64 bits, and taking it apart costs more than the scalar one.
                 if !short(a) || !short(b) {
@@ -1374,7 +1387,7 @@ impl Lower<'_> {
                 if l == Lane::W8 && self.isa == Isa::Sse2 {
                     return None;
                 }
-                if !signed && self.neon() {
+                if !signed && (self.neon() || self.words()) {
                     return Some(self.op(Vop::GreaterU(l), x, y));
                 }
                 if !signed {
