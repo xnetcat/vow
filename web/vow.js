@@ -70,6 +70,10 @@
  * `abort(code)` throws a VowAbort (an Error with `.code`, a number). After an abort or any exception
  * thrown from inside an import, the instance has stopped midway, with memory in any state: every later call
  * of an export throws, and there is nothing to do but to load the program again.
+ *
+ * This file goes into every page that `vow build --target web` makes. You may use, copy and
+ * change it for any purpose, without conditions: web/LICENSE.
+ * SPDX-License-Identifier: 0BSD
  */
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);

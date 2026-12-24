@@ -82,7 +82,7 @@ Vow's map (section 7).
 
 ### Keys that an attacker chooses
 
-Both hashes take a secret that each process draws when it starts ([types.md](types.md), section 8): strings
+Both hashes take a secret that each process draws when it starts ([LIBRARY.md](../LIBRARY.md#stdmapvow-and-stdintmapvow)): strings
 go through SipHash-1-3 with two of its words as the key, as in Rust's `HashMap`, and numbers through
 `a = x + s0; b = (a ^ a >>> 32) * (s1 | 1); h = (b ^ b >>> 32) * (s2 | 1)`. Whoever chooses keys without
 seeing the secret cannot tell which of them share a slot. Before, the hashes were fixed and 100,000

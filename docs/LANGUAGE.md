@@ -1126,6 +1126,7 @@ vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow --version
 ```
 
 `FILE` is the root file of the program. `--json` prints one JSON document on stdout instead of

@@ -20,6 +20,7 @@ usage:
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]
   vow run FILE [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 {COMMANDS}
+  vow --version
 FILE is the root file; the files it imports are loaded with it. Every declaration is
 checked by the kernel and re-checked by an independent second checker; it is accepted
 only when both accept it (linear ownership is checked by the kernel's ownership checker
@@ -179,6 +180,10 @@ fn run() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     if argv.first().is_some_and(|a| a == "--help" || a == "-h" || a == "help") {
         say!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    if argv.first().is_some_and(|a| a == "--version" || a == "-V" || a == "version") {
+        say!("vow {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {

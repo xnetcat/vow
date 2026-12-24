@@ -1,0 +1,108 @@
+{
+  "name": "Vow",
+  "scopeName": "source.vow",
+  "fileTypes": ["vow"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#contextual" },
+    { "include": "#names" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [{ "name": "comment.line.double-slash.vow", "match": "//.*$" }]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.vow",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{ "include": "#escapes" }]
+        },
+        {
+          "name": "string.quoted.single.vow",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [{ "include": "#escapes" }]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        { "name": "constant.character.escape.vow", "match": "\\\\(?:[ntr0\\\\\"']|x[0-9A-Fa-f]{2})" },
+        { "name": "invalid.illegal.escape.vow", "match": "\\\\." }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.vow", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?\\b" },
+        { "name": "constant.numeric.integer.vow", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn|proc)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.vow" },
+            "2": { "name": "entity.name.function.vow" }
+          }
+        },
+        {
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.vow" },
+            "2": { "name": "entity.name.type.vow" }
+          }
+        },
+        {
+          "match": "\\b(axiom)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.axiom.vow" },
+            "2": { "name": "entity.name.function.axiom.vow" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.vow", "match": "\\b(if|else|match|with|loop|continue|break|returns|as|decreases|auto)\\b" },
+        { "name": "keyword.control.import.vow", "match": "\\b(import)\\b" },
+        { "name": "storage.type.vow", "match": "\\b(type|fn|proc|axiom|let)\\b" },
+        { "name": "storage.modifier.vow", "match": "\\b(ghost|ref|extern|export|builtin)\\b" },
+        { "name": "constant.language.boolean.vow", "match": "\\b(true|false)\\b" },
+        { "name": "support.type.universe.vow", "match": "\\b(Type|Own)\\b" }
+      ]
+    },
+    "contextual": {
+      "patterns": [
+        { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" }
+      ]
+    },
+    "names": {
+      "patterns": [
+        { "name": "support.type.builtin.vow", "match": "\\b(i64|f64|Bool|Unit|Str|Array|Bytes|Eq)\\b" },
+        { "name": "support.function.proof.vow", "match": "\\b(refl|Eq\\.elim)\\b" },
+        { "name": "entity.name.function.call.vow", "match": "\\b[a-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?=\\()" },
+        { "name": "variable.other.vow", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.float.vow", "match": "==\\.|!=\\.|<=\\.|>=\\.|\\+\\.|-\\.|\\*\\.|/\\.|<\\.|>\\." },
+        { "name": "keyword.operator.arrow.vow", "match": "->|=>" },
+        { "name": "keyword.operator.comparison.vow", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.logical.vow", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.arithmetic.vow", "match": "\\+|-|\\*" },
+        { "name": "keyword.operator.assignment.vow", "match": "=" },
+        { "name": "keyword.operator.hole.vow", "match": "\\?" },
+        { "name": "punctuation.vow", "match": "[(){},;:.]" }
+      ]
+    }
+  }
+}

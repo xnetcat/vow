@@ -1,0 +1,16 @@
+name: Feature
+description: Something Vow should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you wanted to write and could not
+      description: The program or task, and what you had to do instead.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: If it changes what the checkers accept, say why it stays sound.

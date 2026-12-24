@@ -1,0 +1,12 @@
+# Sources are compared and hashed byte for byte: line feeds everywhere.
+* text=auto eol=lf
+
+# GitHub's language statistics. They count `.vow` only once linguist knows a language of
+# that name; until then this changes nothing, and calling it another language would be false.
+*.vow linguist-language=Vow linguist-detectable
+
+# Written by programs.
+bench/results/*.json linguist-generated
+bench/safety/results.json linguist-generated
+Cargo.lock linguist-generated
+*.expected linguist-generated

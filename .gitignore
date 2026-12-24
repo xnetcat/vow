@@ -2,3 +2,5 @@ target/
 .vow-cache/
 *.wasm
 /out/
+__pycache__/
+/dist/

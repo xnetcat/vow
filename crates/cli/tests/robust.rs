@@ -257,3 +257,11 @@ fn the_help_lists_every_command() {
         assert!(help.contains(&format!("\n  vow {command} ")) || help.contains(&format!("\n  vow {command}\n")), "{command}: {help}");
     }
 }
+
+#[test]
+fn the_version_is_that_of_the_release() {
+    for arg in ["--version", "-V", "version"] {
+        let out = Command::new(vow_bin()).arg(arg).output().expect("vow starts");
+        assert_eq!((out.status.code(), out.stdout), (Some(0), format!("vow {}\n", env!("CARGO_PKG_VERSION")).into_bytes()), "{arg}");
+    }
+}
