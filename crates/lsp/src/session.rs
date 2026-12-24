@@ -13,11 +13,9 @@ use vow_syntax::{Tok, Token};
 use crate::engine::{Engine, Loaded};
 use crate::names::{Binder, Names, Role, SiteKind, UseKind};
 use crate::outline::range;
-use crate::text::Lines;
 use crate::program::{FileView, Reference, Target, Types, View};
+use crate::text::Lines;
 
-/// The names of texts that are kept, at least.
-const KEPT: usize = 128;
 /// The files of a workspace that are looked at.
 const MAX_FILES: usize = 10_000;
 
@@ -93,10 +91,9 @@ impl Session {
         if let Some(n) = self.names.get(&text.as_ptr()).filter(|n| Rc::ptr_eq(&n.text, text)) {
             return n.clone();
         }
-        if self.names.len() >= KEPT {
-            // What nobody else has is not a text of an open program any more.
-            self.names.retain(|_, n| Rc::strong_count(&n.text) > 1);
-        }
+        // A text that nobody else has, such as that before the last keystroke, is never asked for
+        // again. The tables of a file are many times larger than the file.
+        self.names.retain(|_, n| Rc::strong_count(&n.text) > 1);
         let names = Rc::new(Names::of(text.clone()));
         self.names.insert(text.as_ptr(), names.clone());
         names

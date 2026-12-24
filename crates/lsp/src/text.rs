@@ -37,6 +37,9 @@ pub struct Place {
 /// Where the lines of a text start. The protocol ends a line at `\n`, `\r\n` or `\r`.
 pub struct Lines {
     starts: Vec<usize>,
+    /// Whether each line has only characters of one byte, which are one unit in every encoding.
+    /// Counting the others for each place of a long line takes time.
+    plain: Vec<bool>,
 }
 
 impl Lines {
@@ -48,7 +51,9 @@ impl Lines {
                 starts.push(i + 1);
             }
         }
-        Lines { starts }
+        let ends = starts.iter().skip(1).copied().chain([text.len()]);
+        let plain = starts.iter().zip(ends).map(|(s, e)| b[*s..e].is_ascii()).collect();
+        Lines { starts, plain }
     }
 
     /// The bytes of `line` without what ends it.
@@ -67,7 +72,8 @@ impl Lines {
         }
         let line = self.starts.partition_point(|s| *s <= at) - 1;
         let range = self.line(text, line);
-        let unit = text[range.start..at.min(range.end)].chars().map(|c| encoding.units(c)).sum();
+        let before = &text[range.start..at.min(range.end)];
+        let unit = if self.plain[line] { before.len() } else { before.chars().map(|c| encoding.units(c)).sum() };
         Place { line, unit }
     }
 
@@ -78,6 +84,9 @@ impl Lines {
             return text.len();
         }
         let range = self.line(text, place.line);
+        if self.plain[place.line] {
+            return range.start + place.unit.min(range.len());
+        }
         let mut units = 0;
         for (i, c) in text[range.clone()].char_indices() {
             units += encoding.units(c);

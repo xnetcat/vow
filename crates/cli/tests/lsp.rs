@@ -929,16 +929,18 @@ fn a_long_session_has_bounded_memory() {
         // Always another text and another declaration.
         let text = format!("{start}\nfn extra{i}(n: i64) -> i64 {{ n + {i} }}\nfn more{i}(l: list.List(i64)) -> list.List(i64) {{ l }}\n");
         c.set(&uri, &text);
+        // An editor asks for the colours of every version.
+        c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");
         if i % 10 == 0 {
             c.request("textDocument/hover", &c.at(&uri, text.len() - 5, "")).ok();
         }
         assert!(c.diagnostics(&uri).is_empty());
-        if i == 300 {
+        if i == 50 {
             early = resident(c.id());
         }
     }
     if let (Some(early), Some(late)) = (early, resident(c.id())) {
-        assert!(late < early * 2 + 50_000, "{early} kB after 300 changes, {late} kB after 1500");
+        assert!(late < early + 20_000, "{early} kB after 50 changes, {late} kB after 1500");
     }
     c.shut_down();
 }
