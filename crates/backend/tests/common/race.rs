@@ -14,6 +14,10 @@
 //! access to memory that another thread asked for without an order after that. Starting a thread and
 //! waking one give no order, since hosts promise none.
 //!
+//! As in some engines, a thread does not hear that another one has made the memory larger: what it knows is the size at the
+//! start until it executes a `memory.grow` itself, and an access beyond that ends the run as a race does. The word by which
+//! the runtime notices orders nothing here, so that no race can hide behind it.
+//!
 //! [`Module::atomics`] and [`Module::weaken`] are for the test of the tests: they make an atomic
 //! instruction an ordinary one, or leave a notification out.
 
@@ -35,6 +39,8 @@ const ATOMIC: u16 = 0xFE00;
 const WEAK: u16 = 0xFD00;
 const BULK: u16 = 0xFC00;
 const NOP: u16 = 0x01;
+/// The word of `wasmpar.rs` that counts how often the memory became larger.
+const GROWN: usize = 16;
 
 #[derive(Clone)]
 struct Function {
@@ -297,7 +303,8 @@ impl Module {
         self.start.expect("a start function") as usize - self.imports.len() - 6
     }
 
-    /// How many there are: more in a module that starts threads, and more again with a pool.
+    /// How many there are: more in a module that starts threads, and more again with a pool. One is not counted,
+    /// which `refreshes` is about.
     fn parts(&self) -> usize {
         if !self.imports.iter().any(|i| i.0 == "wasi.thread-spawn") {
             7
@@ -315,16 +322,32 @@ impl Module {
         i.op = WEAK | i.op & 0xFF;
     }
 
-    /// Makes a call to a function that has no result and one parameter nothing: a lock that is not
+    /// Makes a call to a function that has no result and at most one parameter nothing: a lock that is not
     /// taken.
     pub fn leave_out(&mut self, (function, at): (usize, usize)) {
-        let i = &mut self.functions[function].code[at];
+        let i = self.functions[function].code[at];
         assert_eq!(i.op, 0x10);
-        *i = Ins { op: 0x1A, a: 0, b: 0 };
+        let f = &self.functions[i.a as usize - self.imports.len()];
+        assert!(f.params < 2 && f.results == 0);
+        self.functions[function].code[at] = Ins { op: if f.params == 1 { 0x1A } else { NOP }, a: 0, b: 0 };
     }
 
-    /// Lets the runtime look only a few times before it sleeps, which leaves the program what it is.
-    /// So the ways that begin with sleep are reached in short runs, too.
+    /// Whether the program ends right after this call.
+    pub fn ends_after(&self, (function, at): (usize, usize)) -> bool {
+        let code = &self.functions[function].code;
+        code[at + 1].op == 0x42 && code[at + 2].op == 0x10 && self.imports.get(code[at + 2].a as usize).is_some_and(|i| i.0 == "vow.abort")
+    }
+
+    /// Where the size that a thread knows may be brought up to date, in the runtime and in what the host calls: calls
+    /// of the last function of the runtime, which only a program whose memory grows has.
+    pub fn refreshes(&self) -> [Vec<(usize, usize)>; 2] {
+        let last = self.runtime() + self.parts();
+        self.calls(last).into_iter().partition::<Vec<_>, _>(|(f, _)| *f < last).into()
+    }
+
+    /// Lets the runtime look only a few times before it sleeps, and make the memory no larger than the program asks for,
+    /// which leaves the program what it is. So the ways that begin with sleep, or with memory that is new to a thread, are
+    /// reached in short runs, too.
     pub fn hurry(&mut self) {
         let (first, n) = (self.runtime(), self.parts());
         let mut found = 0;
@@ -334,6 +357,12 @@ impl Module {
             }
         }
         assert!(found >= if n == 21 { 4 } else { 3 }, "the numbers of `wasmpar.rs` are others");
+        // The steps are in the function that is the only one to grow the memory by more than nothing.
+        for f in self.functions[..first].iter_mut().filter(|f| f.code.iter().any(|i| i.op == 0x40)) {
+            let steps: Vec<&mut Ins> = f.code.iter_mut().filter(|i| i.op == 0x41 && matches!(i.b, 16 | 1024)).collect();
+            assert_eq!(steps.len(), 4, "the steps of `wasmpar.rs` are others");
+            steps.into_iter().for_each(|i| i.b = 1);
+        }
     }
 
     /// Where a function (not counting imports) is called.
@@ -424,6 +453,8 @@ struct Thread {
     about: Option<u64>,
     /// The host called it, and gets the result.
     returns: bool,
+    /// The size of the memory that it knows, in pages.
+    sees: usize,
 }
 
 /// What is known of a word of 32 bits that was used atomically.
@@ -535,6 +566,11 @@ impl<'m> Machine<'m> {
         &self.memory[self.module.base..self.pages * 65536]
     }
 
+    /// The lock with which the memory is made larger.
+    pub fn grow_lock(&self) -> u64 {
+        self.load(64, 4)
+    }
+
     /// The word at an address of the program.
     pub fn word(&self, at: i64) -> i64 {
         self.load(self.module.base + at as usize, 8) as i64
@@ -570,6 +606,21 @@ impl<'m> Machine<'m> {
         self.instance((self.module.exports[name], args.iter().map(|a| *a as u64).collect()), true, true);
     }
 
+    /// Calls an export in a thread of the host's own between two calls in the first one, and tells that one the result.
+    pub fn call_other(&mut self, name: &str, args: &[i64]) -> End {
+        assert!(self.threads[0].state == State::Done);
+        self.instance((self.module.exports[name], args.iter().map(|a| *a as u64).collect()), true, true);
+        let t = self.threads.len() - 1;
+        match self.run() {
+            Err(End::Deadlock) if self.threads[t].state == State::Done => {
+                let clock = self.threads[t].clock.clone();
+                join(&mut self.threads[0].clock, &clock);
+                End::Returned(self.threads[t].stack.pop().unwrap_or(0) as i64)
+            }
+            end => end.unwrap_or_else(|end| end),
+        }
+    }
+
     fn instance(&mut self, entry: (u32, Vec<u64>), sleeps: bool, returns: bool) {
         let imported = self.module.imported_globals.iter().map(|name| match name.as_str() {
             "vow.sleeps" => sleeps as u64,
@@ -582,7 +633,7 @@ impl<'m> Machine<'m> {
         let n = self.threads.len();
         let mut clock = vec![0; n + 1];
         clock[n] = 1;
-        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns };
+        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns, sees: self.module.initial };
         if let Some(f) = self.module.start {
             enter(self.module, &mut t, f as usize - self.module.imports.len());
         }
@@ -664,10 +715,13 @@ impl<'m> Machine<'m> {
 
     // ----- Memory -----
 
-    /// The address of `n` bytes, which must be there.
-    fn range(&self, at: u64, n: u64) -> Step<usize> {
+    /// The address of `n` bytes, which must be there and which thread `t` must know to be there.
+    fn range(&self, t: usize, at: u64, n: u64) -> Step<usize> {
         if at + n > self.pages as u64 * 65536 {
             return trap("out of bounds memory access");
+        }
+        if at + n > self.threads[t].sees as u64 * 65536 {
+            return Err(End::Race(format!("an access at {} beyond the size that is known here", at as i64 - self.module.base as i64)));
         }
         Ok(at as usize)
     }
@@ -782,7 +836,7 @@ impl<'m> Machine<'m> {
             if writes {
                 mark(&mut atom.written);
             }
-            if reads {
+            if reads && at != GROWN {
                 join(clock, &atom.released);
             }
             if writes {
@@ -906,7 +960,7 @@ impl<'m> Machine<'m> {
                     _ => 2,
                 };
                 let at = u64::from(pop!() as u32) + i.b;
-                let at = self.range(at, n as u64)?;
+                let at = self.range(t, at, n as u64)?;
                 self.plain(t, at, n, false)?;
                 let v = self.load(at, n);
                 let v = match i.op {
@@ -927,11 +981,16 @@ impl<'m> Machine<'m> {
                     _ => 2,
                 };
                 let (v, at) = (pop!(), u64::from(pop!() as u32) + i.b);
-                let at = self.range(at, n as u64)?;
+                let at = self.range(t, at, n as u64)?;
                 self.plain(t, at, n, true)?;
                 self.store(at, n, v);
             }
-            0x3F => push!(self.pages as u64),
+            // An engine may know better here than where it checks an access.
+            0x3F => {
+                let sees = x.sees;
+                let n = if self.next(2) == 0 { sees } else { self.pages };
+                self.threads[t].stack.push(n as u64);
+            }
             0x40 => {
                 let n = pop!() as u32 as usize;
                 if self.pages + n > self.grown.len() {
@@ -941,6 +1000,7 @@ impl<'m> Machine<'m> {
                     let now = epoch(t, x.clock[t]);
                     self.grown[self.pages..self.pages + n].fill(now);
                     self.pages += n;
+                    x.sees = self.pages;
                 }
             }
             0x41..=0x44 => push!(i.b),
@@ -1060,14 +1120,14 @@ impl<'m> Machine<'m> {
             op if op == BULK | 6 => push!((f64::from_bits(pop!()) as i64) as u64),
             op if op == BULK | 8 => {
                 let (n, from, to) = (pop!() as u32 as usize, pop!() as u32 as usize, u64::from(pop!() as u32));
-                let to = self.range(to, n as u64)?;
+                let to = self.range(t, to, n as u64)?;
                 self.plain(t, to, n, true)?;
                 self.memory[to..to + n].copy_from_slice(&module.data[i.a as usize][from..from + n]);
             }
             op if op == BULK | 9 => {}
             op if op == BULK | 11 => {
                 let (n, v, to) = (pop!() as u32 as usize, pop!() as u8, u64::from(pop!() as u32));
-                let to = self.range(to, n as u64)?;
+                let to = self.range(t, to, n as u64)?;
                 self.plain(t, to, n, true)?;
                 self.memory[to..to + n].fill(v);
             }
@@ -1094,7 +1154,7 @@ impl<'m> Machine<'m> {
         if !at.is_multiple_of(n) {
             return trap("unaligned atomic");
         }
-        let at = self.range(at, n)?;
+        let at = self.range(t, at, n)?;
         let n = n as usize;
         let old = self.load(at, n);
         let cut = |v: u64| if n == 4 { v as u32 as u64 } else { v };
@@ -1194,7 +1254,9 @@ impl<'m> Machine<'m> {
     }
 
     fn print(&mut self, t: usize, at: u64, n: u64) -> Step<()> {
-        let at = self.range(at + self.module.base as u64, n)?;
+        // The host sees to it that it knows the size.
+        self.threads[t].sees = self.pages;
+        let at = self.range(t, at + self.module.base as u64, n)?;
         self.plain(t, at, n as usize, false)?;
         self.output.extend_from_slice(&self.memory[at..at + n as usize]);
         Ok(())

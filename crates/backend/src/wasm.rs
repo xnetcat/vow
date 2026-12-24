@@ -405,7 +405,7 @@ pub(crate) fn assemble(
     let layout = &validated.layout;
     let uses = validated.uses;
     let size = uses.secret.count_ones();
-    let mut threads = (uses.threads() || uses.sync).then(|| Threads::new(records, uses.par));
+    let mut threads = (uses.threads() || uses.sync).then(|| Threads::new(records, uses.par, uses.grow));
     // The globals: the imported ones, those of a thread or the memory's size, and the others.
     let mut first_global = size + u32::from(uses.memory);
     if let Some(t) = &mut threads {
@@ -413,7 +413,8 @@ pub(crate) fn assemble(
         t.processors = size + 1;
         t.own = size + 1 + u32::from(uses.par);
         t.me = t.own + 1;
-        first_global = t.me + 1;
+        t.seen = t.me + 1;
+        first_global = t.seen + u32::from(uses.grow);
     }
     let mut shared = Shared { first_global, ..Shared::default() };
     let types = &mut shared.types;
@@ -512,10 +513,12 @@ pub(crate) fn assemble(
         let func = &program.funcs[export.func.0 as usize];
         let params = &func.locals[..func.params as usize];
         let target = idx.funcs[export.func.0 as usize];
-        export_index.push(if params.contains(&Ty::Bool) || func.ret == Ty::F64 {
+        // An address that the host passes may be one that another thread got.
+        let refresh = idx.threads.as_ref().filter(|t| t.grows && params.contains(&Ty::I64)).map(|t| t.function(Part::Refresh));
+        export_index.push(if params.contains(&Ty::Bool) || func.ret == Ty::F64 || refresh.is_some() {
             *entries.entry(export.func).or_insert_with(|| {
                 func_types.push(func_types[(target - first) as usize]);
-                bodies.push(entry_function(params, func.ret, target));
+                bodies.push(entry_function(params, func.ret, target, refresh));
                 first + bodies.len() as u32 - 1
             })
         } else {
@@ -584,7 +587,10 @@ pub(crate) fn assemble(
         uleb(&mut sec, (MAX_WASM_MEMORY / PAGE) as u64);
         section(&mut module, 5, &sec);
     }
-    let of_thread: &[u8] = if idx.threads.is_some() { &[op::I64, op::I32] } else { &[] };
+    let of_thread: &[u8] = match &idx.threads {
+        Some(t) => &[op::I64, op::I32, op::I32][..2 + usize::from(t.grows)],
+        None => &[],
+    };
     if own_memory || !of_thread.is_empty() || !globals.is_empty() {
         let mut sec = Vec::new();
         uleb(&mut sec, u64::from(own_memory) + of_thread.len() as u64 + globals.len() as u64);
@@ -688,11 +694,15 @@ pub(crate) const THREAD_EXPORT: &str = "wasi_thread_start";
 /// The entry function the host calls instead of the exported Wasm function `target`: passes
 /// the arguments on, each `Bool` normalised to 0 or 1 (any non-zero value is true), and
 /// makes an `F64` result canonical. `params` are the parameters of `target`, each `I64`,
-/// `F64` or `Bool` and so one slot. At most [`ENTRY_BYTES_PER_PARAM`] bytes for each
+/// `F64` or `Bool` and so one slot. First it calls `refresh`, if there is one. At most [`ENTRY_BYTES_PER_PARAM`] bytes for each
 /// parameter and [`ENTRY_BYTES`] more.
-fn entry_function(params: &[Ty], ret: Ty, target: u32) -> Vec<u8> {
+fn entry_function(params: &[Ty], ret: Ty, target: u32, refresh: Option<u32>) -> Vec<u8> {
     // No locals besides the parameters, or one `i64`.
     let mut c = if ret == Ty::F64 { vec![1, 1, op::I64] } else { vec![0] };
+    if let Some(f) = refresh {
+        c.push(op::CALL);
+        uleb(&mut c, u64::from(f));
+    }
     for (i, ty) in params.iter().enumerate() {
         c.push(op::LOCAL_GET);
         uleb(&mut c, i as u64);

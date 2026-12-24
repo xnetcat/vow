@@ -721,7 +721,7 @@ fn a_wake_wakes_as_many_as_it_says() {
 /// them, and [`Machine`] sees what an engine on x86-64 would not.
 #[test]
 fn every_atomic_instruction_is_needed() {
-    let programs = [locks_and_events(), tree_on_threads()];
+    let programs = [locks_and_events(), tree_on_threads(), growing_tree()];
     // How the first of some orders ends that does not end well.
     let fails = |k: usize, module: &Module, orders: u64| {
         let mut quick = module.clone();
@@ -739,9 +739,9 @@ fn every_atomic_instruction_is_needed() {
             assert_eq!(fails(k, &module_for_races(p, optimize), 240), None, "program {k}, optimize {optimize}");
         }
     }
-    // The runtime is the same in both programs and with both emitters, so that one module is enough to
-    // show it. The key is the number of the function, from the first of the runtime, or before that in
-    // one of the programs.
+    // The runtime is the same in all programs that use the same of it, and with both emitters, so that one module is
+    // enough to show it. The key is the number of the function, from the first of the runtime, or before that in
+    // one of the programs; but the one before it is that which makes the memory larger, if one does.
     let mut changes: std::collections::BTreeMap<(isize, usize, u8), Vec<(usize, Module)>> = Default::default();
     for (k, (p, _)) in programs.iter().enumerate() {
         let module = module_for_races(p, false);
@@ -752,19 +752,30 @@ fn every_atomic_instruction_is_needed() {
             let mut m = module.clone();
             m.weaken((f, at, op));
             let from_runtime = f as isize - module.runtime() as isize;
-            let key = if from_runtime < 0 { from_runtime - 1000 * k as isize } else { from_runtime };
+            let key = if from_runtime < if module.refreshes()[0].is_empty() { 0 } else { -1 } { from_runtime - 1000 * k as isize } else { from_runtime };
             changes.entry((key, at, op)).or_default().push((k, m));
         }
     }
     // The locks: where each of the first four functions (a lock is taken and given back, by the runtime and
     // for the program) is called.
     let module = module_for_races(&programs[0].0, false);
-    let locks: Vec<(usize, usize)> = (0..4).flat_map(|i| module.calls(module.runtime() + i)).collect();
+    let mut locks: Vec<(usize, usize)> = (0..4).flat_map(|i| module.calls(module.runtime() + i)).collect();
+    locks.retain(|at| !module.ends_after(*at)); // `memory_runs_out` is about these
     assert!(locks.len() >= 10, "{}", locks.len());
     parallel(&locks, |at| {
         let mut m = module.clone();
         m.leave_out(*at);
         assert!(fails(0, &m, 240).is_some(), "nothing shows that the call at {at:?} is needed");
+    });
+    // And each place where a thread may have to look at the size of the memory again, in the program that is about that.
+    let module = module_for_races(&programs[2].0, false);
+    let [refreshes, _] = module.refreshes();
+    assert_eq!(refreshes.len(), 4, "after a lock was taken and a record is done, and before the call in a record of either kind");
+    parallel(&refreshes, |at| {
+        let mut m = module.clone();
+        m.leave_out(*at);
+        let end = fails(2, &m, 240).unwrap_or_else(|| panic!("nothing shows that the size has to be looked at again at {at:?}"));
+        assert!(end.contains("beyond the size that is known here"), "{end}");
     });
     let changes: Vec<_> = changes.into_iter().collect();
     let left = parallel(&changes, |((f, at, op), all)| {
@@ -774,7 +785,8 @@ fn every_atomic_instruction_is_needed() {
         (!found).then_some(name)
     });
     assert!(changes.len() > 60, "only {} instructions", changes.len());
-    let left: Vec<String> = left.into_iter().flatten().collect();
+    let mut left: Vec<String> = left.into_iter().flatten().collect();
+    left.dedup(); // where the runtime has it at more than one place
     assert_eq!(left, NOT_NEEDED, "nothing shows that these of {} are needed", changes.len());
 }
 
@@ -852,6 +864,54 @@ fn tree_on_threads() -> (Program, String) {
     });
     (p, "81\n54\n27\n66\n".to_string())
 }
+
+/// And one whose threads pass each other memory in every way: as an argument and as the result of a call in a
+/// `Par`, to a new thread and to one that is used again, and in a word under a lock. Each time it is a new page.
+fn growing_tree() -> (Program, String) {
+    let mut pb = ProgramBuilder::new();
+    let c = common(&mut pb);
+    // `n` in new memory.
+    let new = pb.func("new", &[Ty::I64], Ty::I64, |fb, p| fb.let_(Ty::I64, mem_grow(int(65536)), |fb, at| fb.seq(store64(at.clone(), p[0].clone()), at)));
+    // Adds up what the threads get, and writes to what the one before got.
+    let count = pb.func("count", &[Ty::I64], Ty::Unit, |fb, p| {
+        fb.let_(Ty::I64, load64(p[0].clone()), |fb, x| {
+            let sum = store64(int(COUNT), add(load64(int(COUNT)), x));
+            let swap = fb.let_(Ty::I64, load64(int(BOX)), |fb, at| fb.seq(store64(int(BOX), p[0].clone()), store64(at, int(100))));
+            seqs(fb, vec![call(c.spin, vec![int(50)]), lock(), sum, swap, unlock()], call(c.finish, vec![]))
+        })
+    });
+    // The sum of the leaves, each one more than its number, in new memory.
+    let tree = pb.declare("tree", &[Ty::I64, Ty::I64], Ty::I64);
+    pb.define(tree, |fb, p| {
+        let n = p[0].clone();
+        let leaf = fb.let_(Ty::I64, load64(p[1].clone()), |fb, x| fb.seq(call(c.spin, vec![int(200)]), call(new, vec![add(x, int(1))])));
+        let calls = (0..3).map(|i| (Ty::I64, tree, vec![sub(n.clone(), int(1)), call(new, vec![int(i)])])).collect();
+        let more = par(fb, calls, |_, r| call(new, vec![r.iter().map(|at| load64(at.clone())).reduce(add).unwrap()]));
+        if_(eq(n, int(0)), leaf, more, Ty::I64)
+    });
+    let other = pb.func("other", &[Ty::I64], Ty::I64, |_, _| int(0));
+    pb.export("other", other);
+    let p = main_of(pb, |_| {
+        let spawn = |i: i64| Expr::Spawn { func: count, args: vec![call(new, vec![int(i)])] };
+        vec![
+            store64(int(BOX), call(new, vec![int(0)])),
+            spawn(1),
+            spawn(2),
+            print(load64(call(tree, vec![int(2), int(0)]))),
+            call(c.join, vec![int(2)]),
+            spawn(3),
+            spawn(4),
+            spawn(5),
+            print(load64(call(tree, vec![int(1), int(0)]))),
+            call(c.join, vec![int(5)]),
+            print(load64(int(COUNT))),
+        ]
+    });
+    (p, "18\n6\n15\n".to_string())
+}
+
+/// The address of new memory.
+const BOX: i64 = 1280;
 
 /// The threads of the pool sleep when there is nothing to do, and what is pushed later wakes one:
 /// then the second of two calls can end before the first, which it never does in one thread.
@@ -1011,7 +1071,6 @@ fn growing_from_every_thread() {
 /// or as the result of a call. (An executable may keep the size it checks against in a register.)
 #[test]
 fn memory_from_another_thread() {
-    const BOX: i64 = 1280;
     let make = |n: i64| {
         let mut pb = ProgramBuilder::new();
         let c = common(&mut pb);
