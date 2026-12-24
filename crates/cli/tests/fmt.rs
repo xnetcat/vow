@@ -64,8 +64,9 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
     assert!(formatted > 70, "{formatted} of {}", files.len());
 }
 
-/// Where a comment may stand: everywhere a line may end. One file at a time gets a
-/// comment after each token in turn, and one gets comments between all of them.
+/// Where a comment may stand: everywhere a line may end, which is not before a `?` that passes a
+/// failure on. One file at a time gets a comment after each token in turn, and one gets comments
+/// between all of them.
 #[test]
 fn comments_anywhere_are_kept() {
     for p in repository_files() {
@@ -73,7 +74,9 @@ fn comments_anywhere_are_kept() {
         if format(&src).is_err() {
             continue;
         }
-        let ends: Vec<usize> = vow_syntax::tokens(&src).iter().map(|t| t.span.end as usize).collect();
+        let tokens = vow_syntax::tokens(&src);
+        let ends = tokens.iter().enumerate().filter(|(i, _)| !vow_syntax::passes_on(&tokens, i + 1));
+        let ends: Vec<usize> = ends.map(|(_, t)| t.span.end as usize).collect();
         let what = p.display().to_string();
         let inject = |which: &dyn Fn(usize) -> Option<&'static str>| {
             let mut out = String::new();
@@ -101,7 +104,8 @@ fn comments_anywhere_are_kept() {
     }
 }
 
-/// One canonical layout: how the input was spaced and broken does not matter.
+/// One canonical layout: how the input was spaced and broken does not matter. Only a `?` that passes a
+/// failure on stays directly behind its value.
 #[test]
 fn the_input_s_spacing_does_not_matter() {
     for p in repository_files() {
@@ -110,8 +114,14 @@ fn the_input_s_spacing_does_not_matter() {
             continue;
         }
         let tokens = vow_syntax::tokens(&src);
-        let words: Vec<&str> =
-            tokens.iter().map(|t| &src[t.span.start as usize..t.span.end as usize]).filter(|w| !w.is_empty()).collect();
+        let mut words: Vec<String> = Vec::new();
+        for (i, t) in tokens.iter().enumerate().filter(|(_, t)| t.span.start < t.span.end) {
+            let word = &src[t.span.start as usize..t.span.end as usize];
+            match words.last_mut() {
+                Some(value) if vow_syntax::passes_on(&tokens, i) => value.push_str(word),
+                _ => words.push(word.into()),
+            }
+        }
         let what = p.display().to_string();
         let spaced = stable(&what, &words.join(" ")).expect("parses");
         assert_eq!(stable(&what, &words.join("\n")).expect("parses"), spaced, "{what}");
