@@ -91,10 +91,12 @@ fn every_access_asks_for_a_proof_that_all_lanes_are_there() {
         .map(|f| f.split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(" )", ")"));
     let mut accesses = 0;
     for decl in text.iter().flat_map(|t| t.split("builtin fn ").skip(1)) {
+        let decl = decl.split_once(';').expect("an end").0;
         let (name, rest) = decl.split_once('(').expect("parameters");
         let Some((lanes, wide, what)) = operation(name) else { continue };
         let n = lanes.count() << u32::from(wide);
-        let params = rest.split_once(") -> ").expect("a result").0;
+        let (params, result) = rest.split_once(") -> ").expect("a result");
+        let facts = result.split_once(" where ").map_or("", |r| r.1);
         let element = match lanes {
             Lanes::U8 => "Bytes(n)",
             Lanes::I16 => "I16s(n)",
@@ -105,22 +107,19 @@ fn every_access_asks_for_a_proof_that_all_lanes_are_there() {
         };
         let number = if lanes.float() { "f64" } else { "i64" };
         let ty = name.rsplit_once('.').unwrap().0;
-        let within = format!("ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= n - {n}, true)");
-        let lane = format!("ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < {n}, true)");
+        let (within, lane) = (format!("0 <= i, i <= n - {n}"), format!("0 <= k, k < {n}"));
         let want = match what {
-            What::At(..) if name.ends_with("load_str") => {
-                format!("ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(s) - {n}, true)")
-            }
-            What::At(SimdOp::Load, _) => format!("ghost n: i64, ref a: {element}, i: i64, {within}"),
-            What::At(..) => format!("ghost n: i64, a: {element}, i: i64, v: {ty}, {within}"),
-            What::Op(SimdOp::Get) => format!("v: {ty}, k: i64, {lane}"),
-            What::Op(SimdOp::Set) => format!("v: {ty}, k: i64, x: {number}, {lane}"),
+            What::At(..) if name.ends_with("load_str") => ("ref s: Str, i: i64".into(), format!("0 <= i, i <= Str.len(s) - {n}")),
+            What::At(SimdOp::Load, _) => (format!("ghost n: i64, ref a: {element}, i: i64"), within),
+            What::At(..) => (format!("ghost n: i64, a: {element}, i: i64, v: {ty}"), within),
+            What::Op(SimdOp::Get) => (format!("v: {ty}, k: i64"), lane),
+            What::Op(SimdOp::Set) => (format!("v: {ty}, k: i64, x: {number}"), lane),
             _ => {
-                assert!(!params.contains("ghost") && !params.contains("ref"), "{name} is one more access");
+                assert!(facts.is_empty() && !params.contains("ghost") && !params.contains("ref"), "{name} is one more access");
                 continue;
             }
         };
-        assert_eq!(params, want, "{name}");
+        assert_eq!((params.to_string(), facts.to_string()), want, "{name}");
         accesses += 1;
     }
     assert_eq!(accesses, 2 * (6 * 4 + 1));
