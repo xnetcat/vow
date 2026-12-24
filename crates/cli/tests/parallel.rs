@@ -625,6 +625,47 @@ fn freed_memory_serves_other_sizes() {
     b.modules_print(300_000_000 / 65536, 0, "3145728\n");
 }
 
+/// A new buffer of zeros holds zeros, as `Bytes.get_new` says, also where something else was before: a large
+/// buffer full of 255, freed just now. The lengths are those around which blocks become large ones.
+#[test]
+fn new_memory_is_cleared_in_a_program_with_threads() {
+    let lengths: Vec<i64> = (952..=1032).step_by(8).collect();
+    let src = r#"
+proc sum(ghost n: i64, ref b: Bytes(n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < Bytes.len(n, b) { continue(i + 1, s + Bytes.get(n, b, i)) } else { break(s) }
+  }
+}
+proc hold(n: i64, k: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> i64 {
+  if k <= 0 { 0 } else {
+    let b = Bytes.new(n, 0);
+    let s = sum(n, b);
+    let rest = hold(n, k - 1);
+    Bytes.drop(n, b);
+    s + rest
+  }
+}
+proc main() -> i64 {
+  par let x = hold(8, 1), y = hold(8, 1);
+  let big = Bytes.new(3000000, 255);
+  Bytes.drop(3000000, big);
+  io.print_i64(x + y + hold(LENGTH, 400));
+  0
+}
+"#;
+    // Only what comes after the first large buffer can find one: a program for each length.
+    for n in lengths {
+        let b = built(&format!("cleared{n}"), &src.replace("LENGTH", &n.to_string()));
+        for mode in MODES {
+            let out = run_cmd(&mut b.on(mode, SEVERAL), LIMIT);
+            assert_eq!((out.status, &*out.stdout), (Some(0), "0\n"), "{n} bytes, {mode}: {}", out.stderr);
+        }
+        if [976, 984].contains(&n) {
+            b.modules_print(MOST, 0, "0\n");
+        }
+    }
+}
+
 /// The example with a thread that owns what others share.
 #[test]
 fn the_example_with_workers() {

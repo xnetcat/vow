@@ -24,6 +24,8 @@ pub(crate) enum Prim {
     Eq,
     Lt,
     Le,
+    /// The number of zeros below the lowest bit that is set.
+    TrailingZeros,
 }
 
 impl Prim {
@@ -31,6 +33,7 @@ impl Prim {
     pub(crate) fn arity(self) -> usize {
         match self {
             Prim::Div | Prim::Rem => 3,
+            Prim::TrailingZeros => 1,
             _ => 2,
         }
     }

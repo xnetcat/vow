@@ -648,3 +648,53 @@ fn native_threads() {
         native(&Shape { threads: 4, turns: 60, ops: 300, slots: 100, fill: 9, one_way: false, spread }, 4);
     }
 }
+
+/// A large block is written to and freed, and then many small ones for `bytes` bytes lie there at once.
+/// Each must be 0 after what [`FnTable::new_block`] leaves to be cleared was cleared.
+fn after_a_large_one(bytes: i64) -> Program {
+    let mut t = FnTable { threaded: true, ..FnTable::default() };
+    let main = t.reserve();
+    let (alloc, free, fill) = (t.alloc(), t.free(), t.fill());
+    let new = t.memo("test.new", |t, _| {
+        let mut fb = Fb::new(&[Ty::I64]);
+        let n = fb.p(0);
+        let size = block_size(&mut fb, n.clone());
+        let body = t.new_block(&mut fb, call(alloc, vec![size]), |_, fb, p, from| {
+            let words = div(n.clone(), 8);
+            let zeros = call(fill, vec![p.clone(), words.clone(), int(0), from]);
+            let is_zero = |at: Expr| check(eq(load(at), int(0)), NOT_ZERO);
+            let last = add(p.clone(), sub(n, int(8)));
+            let mark = prim(PrimOp::Fill64, vec![p.clone(), words, int(-1)]);
+            fb.seqs(vec![zeros, is_zero(p.clone()), is_zero(last), mark], p)
+        });
+        fb.finish("test.new", Ty::I64, body)
+    });
+    let hold = t.memo("test.hold", |_, me| {
+        let mut fb = Fb::new(&[Ty::I64]);
+        let k = fb.p(0);
+        let one = fb.let_(Ty::I64, call(new, vec![int(bytes)]), |fb, p| {
+            fb.seq(call(me, vec![sub(k.clone(), int(1))]), call(free, vec![p]))
+        });
+        fb.finish("test.hold", Ty::Unit, if_(lt(int(0), k), one, Expr::Unit, Ty::Unit))
+    });
+    let mut fb = Fb::new(&[]);
+    let large = fb.let_(Ty::I64, call(new, vec![int(4 * REGION)]), |_, p| call(free, vec![p]));
+    let body = fb.seqs(vec![large, call(hold, vec![int(3 * REGION / bytes)])], int(0));
+    let body = fb.finish("main", Ty::I64, body);
+    t.define(main, body);
+    let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+    let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
+    vow_backend::validate(&p).expect("a valid program");
+    p
+}
+
+/// What is left of a region, too little for a block, goes with the last one, which may be large then by
+/// its header. It is a small one for all that: its memory was used, whatever the last large one found.
+#[test]
+fn small_blocks_are_cleared_whatever_their_header_says() {
+    for bytes in (SMALL_LIMIT - 80..SMALL_LIMIT + 40).step_by(8).chain([24, 40, 200, 488]) {
+        let p = after_a_large_one(bytes);
+        let mut it = Interpreter::new(&p).expect("valid program");
+        assert_eq!(it.run_main().expect("runs"), Exit::Return(0), "{bytes} bytes");
+    }
+}

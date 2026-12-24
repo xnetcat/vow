@@ -380,6 +380,7 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
 | `i64.div`, `i64.rem` | `(a, b, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64` |
 | `i64.mul_high` | `(a: i64) -> (b: i64) -> i64`: the high half of the product, both taken without sign |
+| `i64.ctz` | `(a: i64) -> i64`: how many zeros are below the lowest bit that is set, 64 for 0 |
 | `io.print_i64` | `proc (x: i64) -> Unit`, prints decimal and a newline |
 
 Division truncates toward zero. `i64.div(MIN, -1)` is `MIN` and `i64.rem(MIN, -1)` is `0`. The bit
@@ -389,7 +390,8 @@ zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), whi
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
 64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
 `i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
-arguments give equal results. It computes `Str.len` of a string literal, the number of its bytes:
+arguments give equal results. Nor does `auto` know more about `i64.ctz`, but two laws say what it is:
+`i64.ctz_range` and `i64.ctz_bit`. The kernel computes `Str.len` of a string literal, the number of its bytes, too:
 `Str.len("é")` is 2.
 
 ### 5.3 Data types
@@ -1812,6 +1814,9 @@ fn i64.le(a: i64, b: i64) -> Bool  // `a <= b`
 fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // quotient, toward zero
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
 fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
+fn i64.ctz(a: i64) -> i64  // how many zeros are below the lowest bit that is set; 64 for 0
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true)  // law: a count from 0 to 64
+axiom i64.ctz_bit: (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a))  // law: where the lowest bit of `a` is, which is `a & -a`
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`

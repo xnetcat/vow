@@ -237,6 +237,10 @@ fn eval(t: &TermRef, env: &[V]) -> V {
         ("i64.eq", [x, y]) => V::Int(i64::from(int(x) == int(y))),
         ("i64.lt", [x, y]) => V::Int(i64::from(int(x) < int(y))),
         ("i64.le", [x, y]) => V::Int(i64::from(int(x) <= int(y))),
+        ("i64.and", [x, y]) => V::Int(int(x) & int(y)),
+        ("i64.shl", [x, y]) => V::Int(int(x).wrapping_shl((int(y) & 63) as u32)),
+        // By its meaning, not by the instruction: how many of the lowest bits are 0.
+        ("i64.ctz", [x]) => V::Int((0..64).take_while(|k| int(x) >> k & 1 == 0).count() as i64),
         ("Array.new", [_, n, fill, V::Proof]) => new(n, int(fill)),
         ("Array.len", [_, _, s]) | ("Bytes.len" | "I32s.len" | "I16s.len" | "F32s.len", [_, s]) | ("Str.len", [s]) => V::Int(seq(s).len),
         ("Array.get", [_, n, s, i, V::Proof, V::Proof]) | ("Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get", [n, s, i, V::Proof, V::Proof]) => {
@@ -395,7 +399,7 @@ fn laws(sources: &[&str]) -> Vec<(String, Result<u64, String>)> {
 fn every_law_of_the_standard_library_holds_in_the_model() {
     let (all, vec) = (laws(&[STD]), laws(&[STD, BASE, LEMMAS, VEC]));
     // Two of the axioms of vectors are functions: for them this is that a result exists.
-    assert_eq!((all.len(), vec.len()), (46, 21));
+    assert_eq!((all.len(), vec.len()), (48, 21));
     for (name, r) in all.into_iter().chain(vec) {
         let n = r.unwrap_or_else(|e| panic!("`{name}` is {e}"));
         println!("{name}: {n} instances");
@@ -405,6 +409,8 @@ fn every_law_of_the_standard_library_holds_in_the_model() {
             "vec.with_capacity_new" => 27,
             // That about rounding has only a number.
             "F32s.round_twice" => FLOATS.len() as u64,
+            // One number, and in the second law any but 0.
+            "i64.ctz_range" | "i64.ctz_bit" => (INTS.len() + ENDS.len() - 1) as u64,
             _ => 30,
         };
         assert!(n >= least, "`{name}` was tried on {n} instances only");
@@ -481,6 +487,12 @@ fn wrong_laws_are_caught() {
         ("I16s.get_lo", "-32768 <= I16s.get(n, a, i, lo, hi)", "-32767 <= I16s.get(n, a, i, lo, hi)"),
         ("I32s.len_nonneg", "(ghost a: I32s(n)) -> Eq(Bool, 0 <= n, true)", "Eq(Bool, 0 <= n, true)"),
         ("I16s.get_set_same", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), v)", "I16s.set(n, a, i, v, lo, hi, vlo, vhi), i, lo2, hi2), i)"),
+        ("i64.ctz_range", "i64.ctz(a) <= 64, true)", "i64.ctz(a) <= 63, true)"),
+        ("i64.ctz_range", "0 <= i64.ctz(a) &&", "0 < i64.ctz(a) &&"),
+        // 1 shifted by 64 is 1, and 0 has no lowest bit.
+        ("i64.ctz_bit", "(a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1", "(a: i64) -> Eq(i64, i64.shl(1"),
+        ("i64.ctz_bit", "i64.and(a, -a));", "i64.and(a, a));"),
+        ("i64.ctz_bit", "i64.shl(1, i64.ctz(a))", "i64.shl(2, i64.ctz(a))"),
         // A float is rounded when it is stored.
         ("F32s.get_set_same", "i, lo2, hi2), F32s.round(v))", "i, lo2, hi2), v)"),
         ("F32s.get_new", "i, lo, hi), F32s.round(fill))", "i, lo, hi), fill)"),

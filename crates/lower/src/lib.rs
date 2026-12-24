@@ -669,6 +669,7 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         F64_TO_BITS => (PrimOp::FToBits, 1),
         F32S_ROUND => (PrimOp::FRound32, 1),
         I64_MUL_HIGH => (PrimOp::MulHigh, 2),
+        I64_CTZ => (PrimOp::Ctz, 1),
         _ => return None,
     })
 }

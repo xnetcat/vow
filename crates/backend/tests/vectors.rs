@@ -360,7 +360,7 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
             continue;
         }
         let x = g.int(d);
-        let new = match g.rng.below(16) {
+        let new = match g.rng.below(18) {
             0..=4 => add(a.clone(), x),
             5 => sub(a.clone(), x),
             6 => prim(g.pick(&[PrimOp::And, PrimOp::Or, PrimOp::Xor]), vec![a.clone(), x]),
@@ -371,6 +371,24 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
             // Recurrences.
             13 => add(mul(a.clone(), int(3)), x),
             14 if k > 0 && acc_types[k - 1] == Ty::I64 => add(x, local(acc + k - 1)),
+            // A sum of some turns that is cut in every turn, and what only looks like one.
+            15 | 16 => {
+                let some = if g.rng.chance(50) { add(a.clone(), x) } else { sub(a.clone(), x) };
+                let other = match g.rng.below(6) {
+                    0 => add(a.clone(), g.int(0)),
+                    1 => prim(PrimOp::And, vec![a.clone(), int(255)]),
+                    2 => g.int(0),
+                    _ => a.clone(),
+                };
+                let c = g.condition(1);
+                let sum = if g.rng.chance(50) { if_(c, some, other, Ty::I64) } else { if_(c, other, some, Ty::I64) };
+                if g.rng.chance(60) {
+                    prim(PrimOp::And, vec![sum, int(g.pick(&[255, 65535, 0xFFFF_FFFF]))])
+                } else {
+                    let by = int(g.pick(&[32, 48, 56]));
+                    prim(PrimOp::ShrS, vec![prim(PrimOp::Shl, vec![sum, by.clone()]), by])
+                }
+            }
             _ => x,
         };
         next.push(if g.rng.chance(35) { if_(g.condition(1), new, a, Ty::I64) } else { new });

@@ -1,5 +1,5 @@
-// `word.load`, `word.store` and `i64.mul_high` on pseudo-random numbers against the same made from single bytes and
-// from halves. The number that is printed at the end depends on all results; Node's big integers give the same one.
+// `word.load`, `word.store`, `i64.mul_high` and `i64.ctz` on pseudo-random numbers against the same made from single
+// bytes, halves and bits. The number that is printed at the end depends on all results; Node's big integers give the same one.
 import "std/crypto/word.vow";
 
 fn next(x: i64) -> i64 { (x * 6364136223846793005) + 1442695040888963407 }
@@ -73,6 +73,13 @@ proc store(b: Bytes(40), i: i64, x: i64) -> Bytes(40) {
   }
 }
 
+// How many zeros are below the lowest bit of `x`, one by one.
+proc zeros(x: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 {
+    if k < 64 && i64.and(i64.shr_u(x, k), 1) == 0 { continue(k + 1) } else { break(k) }
+  }
+}
+
 // From 0 to 32.
 fn place(x: i64) -> i64 {
   i64.and(i64.shr_u(x, 32), 31) + i64.and(i64.shr_u(x, 38), 1)
@@ -99,6 +106,8 @@ proc main() -> i64 {
       let w = if got == by_bytes(b, j) { w } else { w + 1 };
       let high = i64.mul_high(p, q);
       let w = if high == high_of_halves(p, q) { w } else { w + 1 };
+      let some = i64.shl(p, j * 2);
+      let w = if i64.ctz(some) == zeros(some) { w } else { w + 1 };
       continue(n + 1, x2, b, wrong + w, (i64.xor(sum, got) * 6364136223846793005) + high)
     } else {
       Bytes.drop(40, b);
