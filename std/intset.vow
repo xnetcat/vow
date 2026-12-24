@@ -14,7 +14,10 @@ fn intset.new() -> intset.Set { intset.Set.set(table.new(i64, Unit)) }
 fn intset.len(ref s: intset.Set) -> i64 { table.len(i64, Unit, s.t) }
 
 fn intset.has(ref s: intset.Set, k: i64) -> Bool {
-  match table.find(i64, Unit, table.same, s.t, k, table.mix(k)) { absent => false, at(i) => true }
+  match table.find(i64, Unit, table.same, s.t, k, table.mix(k)) {
+    absent => false,
+    at(i) => true,
+  }
 }
 
 // Puts `k` into the set.
@@ -24,7 +27,9 @@ fn intset.add(s: intset.Set, k: i64) -> intset.Set {
 }
 
 // A set after a change, and whether there was one.
-type intset.Changed : Own { changed(s: intset.Set, did: Bool) }
+type intset.Changed : Own {
+  changed(s: intset.Set, did: Bool),
+}
 
 // Puts `k` into the set, and says whether it is new there.
 fn intset.insert(s: intset.Set, k: i64) -> intset.Changed {
@@ -84,19 +89,28 @@ fn intset.take_all(s: intset.Set, v: vec.Vec(i64)) -> intset.Set decreases vec.l
 }
 
 // The set of the numbers in `v`, the last one first.
-fn intset.of_vec(v: vec.Vec(i64)) -> intset.Set { intset.take_all(intset.new(), v) }
+fn intset.of_vec(v: vec.Vec(i64)) -> intset.Set {
+  intset.take_all(intset.new(), v)
+}
 
-fn intset.add_from(s: intset.Set, ref v: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> intset.Set
-    decreases vec.len(i64, v) - i {
+fn intset.add_from(
+  s: intset.Set, ref v: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> intset.Set
+  decreases vec.len(i64, v) - i {
   if i < vec.len(i64, v) { intset.add_from(intset.add(s, vec.at(i64, v, i)), v, i + 1) } else { s }
 }
 
 // Adds every number of `b` to `a`.
-fn intset.union(a: intset.Set, ref b: intset.Set) -> intset.Set { intset.add_from(a, b.t.keys, 0) }
+fn intset.union(a: intset.Set, ref b: intset.Set) -> intset.Set {
+  intset.add_from(a, b.t.keys, 0)
+}
 
 // Adds those of the numbers in `v` to `s` that are in `b`, or that are not when `want` is `false`.
-fn intset.pick(s: intset.Set, ref v: vec.Vec(i64), ref b: intset.Set, want: Bool, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> intset.Set
-    decreases vec.len(i64, v) - i {
+fn intset.pick(
+  s: intset.Set, ref v: vec.Vec(i64), ref b: intset.Set, want: Bool, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> intset.Set
+  decreases vec.len(i64, v) - i {
   if i < vec.len(i64, v) {
     let keep = if intset.has(b, vec.at(i64, v, i)) { want } else { !want };
     intset.pick(if keep { intset.add(s, vec.at(i64, v, i)) } else { s }, v, b, want, i + 1)
@@ -106,17 +120,31 @@ fn intset.pick(s: intset.Set, ref v: vec.Vec(i64), ref b: intset.Set, want: Bool
 }
 
 // What is in both.
-fn intset.intersection(ref a: intset.Set, ref b: intset.Set) -> intset.Set { intset.pick(intset.new(), a.t.keys, b, true, 0) }
+fn intset.intersection(ref a: intset.Set, ref b: intset.Set) -> intset.Set {
+  intset.pick(intset.new(), a.t.keys, b, true, 0)
+}
 
 // What is in `a` and not in `b`.
-fn intset.difference(ref a: intset.Set, ref b: intset.Set) -> intset.Set { intset.pick(intset.new(), a.t.keys, b, false, 0) }
+fn intset.difference(ref a: intset.Set, ref b: intset.Set) -> intset.Set {
+  intset.pick(intset.new(), a.t.keys, b, false, 0)
+}
 
-fn intset.all_in(ref v: vec.Vec(i64), ref b: intset.Set, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
-    decreases vec.len(i64, v) - i {
-  if i < vec.len(i64, v) { intset.has(b, vec.at(i64, v, i)) && intset.all_in(v, b, i + 1) } else { true }
+fn intset.all_in(
+  ref v: vec.Vec(i64), ref b: intset.Set, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool
+  decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    intset.has(b, vec.at(i64, v, i)) && intset.all_in(v, b, i + 1)
+  } else {
+    true
+  }
 }
 
 // Whether everything in `a` is in `b`.
-fn intset.subset(ref a: intset.Set, ref b: intset.Set) -> Bool { intset.len(a) <= intset.len(b) && intset.all_in(a.t.keys, b, 0) }
+fn intset.subset(ref a: intset.Set, ref b: intset.Set) -> Bool {
+  intset.len(a) <= intset.len(b) && intset.all_in(a.t.keys, b, 0)
+}
 
-fn intset.same(ref a: intset.Set, ref b: intset.Set) -> Bool { intset.len(a) == intset.len(b) && intset.all_in(a.t.keys, b, 0) }
+fn intset.same(ref a: intset.Set, ref b: intset.Set) -> Bool {
+  intset.len(a) == intset.len(b) && intset.all_in(a.t.keys, b, 0)
+}

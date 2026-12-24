@@ -14,7 +14,10 @@ fn set.new() -> set.Set { set.Set.set(table.new(Str, Unit)) }
 fn set.len(ref s: set.Set) -> i64 { table.len(Str, Unit, s.t) }
 
 fn set.has(ref s: set.Set, ref k: Str) -> Bool {
-  match table.find(Str, Unit, Str.eq, s.t, k, table.hash_str(k)) { absent => false, at(i) => true }
+  match table.find(Str, Unit, Str.eq, s.t, k, table.hash_str(k)) {
+    absent => false,
+    at(i) => true,
+  }
 }
 
 // The string is copied when it is new.
@@ -24,7 +27,9 @@ fn set.add(s: set.Set, ref k: Str) -> set.Set {
 }
 
 // A set after a change, and whether there was one.
-type set.Changed : Own { changed(s: set.Set, did: Bool) }
+type set.Changed : Own {
+  changed(s: set.Set, did: Bool),
+}
 
 // Puts `k` itself into the set, and says whether it is new there.
 fn set.insert(s: set.Set, k: Str) -> set.Changed {
@@ -84,19 +89,28 @@ fn set.take_all(s: set.Set, v: vec.Vec(Str)) -> set.Set decreases vec.len(Str, v
 }
 
 // The set of the strings in `v`, the last one first.
-fn set.of_vec(v: vec.Vec(Str)) -> set.Set { set.take_all(set.new(), v) }
+fn set.of_vec(v: vec.Vec(Str)) -> set.Set {
+  set.take_all(set.new(), v)
+}
 
-fn set.add_from(s: set.Set, ref v: vec.Vec(Str), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> set.Set
-    decreases vec.len(Str, v) - i {
+fn set.add_from(
+  s: set.Set, ref v: vec.Vec(Str), i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> set.Set
+  decreases vec.len(Str, v) - i {
   if i < vec.len(Str, v) { set.add_from(set.add(s, vec.at(Str, v, i)), v, i + 1) } else { s }
 }
 
 // Adds every string of `b` to `a`.
-fn set.union(a: set.Set, ref b: set.Set) -> set.Set { set.add_from(a, b.t.keys, 0) }
+fn set.union(a: set.Set, ref b: set.Set) -> set.Set {
+  set.add_from(a, b.t.keys, 0)
+}
 
 // Adds those of the strings in `v` to `s` that are in `b`, or that are not when `want` is `false`.
-fn set.pick(s: set.Set, ref v: vec.Vec(Str), ref b: set.Set, want: Bool, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> set.Set
-    decreases vec.len(Str, v) - i {
+fn set.pick(
+  s: set.Set, ref v: vec.Vec(Str), ref b: set.Set, want: Bool, i: i64,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> set.Set
+  decreases vec.len(Str, v) - i {
   if i < vec.len(Str, v) {
     let keep = if set.has(b, vec.at(Str, v, i)) { want } else { !want };
     set.pick(if keep { set.add(s, vec.at(Str, v, i)) } else { s }, v, b, want, i + 1)
@@ -106,17 +120,26 @@ fn set.pick(s: set.Set, ref v: vec.Vec(Str), ref b: set.Set, want: Bool, i: i64,
 }
 
 // What is in both.
-fn set.intersection(ref a: set.Set, ref b: set.Set) -> set.Set { set.pick(set.new(), a.t.keys, b, true, 0) }
+fn set.intersection(ref a: set.Set, ref b: set.Set) -> set.Set {
+  set.pick(set.new(), a.t.keys, b, true, 0)
+}
 
 // What is in `a` and not in `b`.
-fn set.difference(ref a: set.Set, ref b: set.Set) -> set.Set { set.pick(set.new(), a.t.keys, b, false, 0) }
+fn set.difference(ref a: set.Set, ref b: set.Set) -> set.Set {
+  set.pick(set.new(), a.t.keys, b, false, 0)
+}
 
-fn set.all_in(ref v: vec.Vec(Str), ref b: set.Set, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
-    decreases vec.len(Str, v) - i {
+fn set.all_in(
+  ref v: vec.Vec(Str), ref b: set.Set, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool decreases vec.len(Str, v) - i {
   if i < vec.len(Str, v) { set.has(b, vec.at(Str, v, i)) && set.all_in(v, b, i + 1) } else { true }
 }
 
 // Whether everything in `a` is in `b`.
-fn set.subset(ref a: set.Set, ref b: set.Set) -> Bool { set.len(a) <= set.len(b) && set.all_in(a.t.keys, b, 0) }
+fn set.subset(ref a: set.Set, ref b: set.Set) -> Bool {
+  set.len(a) <= set.len(b) && set.all_in(a.t.keys, b, 0)
+}
 
-fn set.same(ref a: set.Set, ref b: set.Set) -> Bool { set.len(a) == set.len(b) && set.all_in(a.t.keys, b, 0) }
+fn set.same(ref a: set.Set, ref b: set.Set) -> Bool {
+  set.len(a) == set.len(b) && set.all_in(a.t.keys, b, 0)
+}

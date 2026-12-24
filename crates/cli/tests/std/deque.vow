@@ -45,8 +45,9 @@ proc step(r: Run, op: i64, push: i64) -> Run {
   }
 }
 
-fn all_right(ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
-    decreases deque.len(Str, d) - i {
+fn all_right(
+  ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool decreases deque.len(Str, d) - i {
   if i < deque.len(Str, d) {
     let here = deque.look(Str, Bool, d, i, fn(ref s: Str) => named(s, first + i));
     here && all_right(d, first, i + 1)
@@ -56,7 +57,9 @@ fn all_right(ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <
 }
 
 proc test.random_operations() -> Bool {
-  let r = loop (i: i64 = 0, rng: random.Rng = random.from(7), r: Run = Run.run(deque.new(Str), 0, true)) -> Run {
+  let r = loop (
+    i: i64 = 0, rng: random.Rng = random.from(7), r: Run = Run.run(deque.new(Str), 0, true)
+  ) -> Run {
     if i < 60000 {
       let mk(op, rng) = random.next(rng);
       // It grows for a while, then shrinks, and so on.
@@ -87,7 +90,9 @@ proc numbers(front: i64, back: i64) -> deque.Deque(i64) {
   }
 }
 
-fn digits(ref d: deque.Deque(i64)) -> i64 { deque.fold(i64, i64, d, 1, fn(a: i64, x: i64) => a * 10 + x + 4) }
+fn digits(ref d: deque.Deque(i64)) -> i64 {
+  deque.fold(i64, i64, d, 1, fn(a: i64, x: i64) => a * 10 + x + 4)
+}
 
 proc test.fold_goes_from_the_first_to_the_last() -> Bool {
   let d = numbers(4, 3);
@@ -98,7 +103,9 @@ proc test.fold_goes_from_the_first_to_the_last() -> Bool {
 
 proc test.to_vec_keeps_the_order() -> Bool {
   loop (front: i64 = 0, back: i64 = 0, ok: Bool = true) -> Bool {
-    if front == 5 { break(ok) } else {
+    if front == 5 {
+      break(ok)
+    } else {
       let v = deque.to_vec(i64, numbers(front, back));
       let sum = vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a * 10 + x + 5);
       let d = numbers(front, back);
@@ -118,8 +125,8 @@ proc test.swap_and_get() -> Bool {
   if 3 < deque.len(i64, d) {
     let popped(d, a) = deque.swap(i64, d, 0, 9);
     let popped(d, b) = deque.swap(i64, d, 3, 8);
-    let ok = a == -2 && b == 1 && deque.get(i64, d, 0) == 9 && deque.get(i64, d, 1) == -1 && deque.get(i64, d, 2) == 0
-      && deque.get(i64, d, 3) == 8;
+    let ok = a == -2 && b == 1 && deque.get(i64, d, 0) == 9 && deque.get(i64, d, 1) == -1
+      && deque.get(i64, d, 2) == 0 && deque.get(i64, d, 3) == 8;
     deque.free(i64, d, fn(x: i64) => Unit.unit);
     ok
   } else {

@@ -9,7 +9,9 @@ fn gone(x: i64) -> Unit { Unit.unit }
 
 // Whether everything comes out in order, `left` values in all.
 proc in_order(h: heap.Heap(i64, up), left: i64) -> Bool {
-  loop (h: heap.Heap(i64, up) = h, last: i64 = -9223372036854775808, left: i64 = left, ok: Bool = true) -> Bool {
+  loop (
+    h: heap.Heap(i64, up) = h, last: i64 = -9223372036854775808, left: i64 = left, ok: Bool = true
+  ) -> Bool {
     if 0 < heap.len(i64, up, h) {
       let popped(h, x) = heap.pop(i64, up, h);
       continue(h, x, left - 1, ok && last <= x)
@@ -20,8 +22,12 @@ proc in_order(h: heap.Heap(i64, up), left: i64) -> Bool {
   }
 }
 
-proc random_vec(n: i64, seed: i64, most: i64, ghost some: Eq(Bool, 0 < most, true)) -> vec.Vec(i64) {
-  loop (i: i64 = 0, rng: random.Rng = random.from(seed), v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+proc random_vec(n: i64, seed: i64, most: i64, ghost some: Eq(Bool, 0 < most, true)) -> vec.Vec(
+  i64
+) {
+  loop (i: i64 = 0, rng: random.Rng = random.from(seed), v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(
+    i64
+  ) {
     if i < n {
       let mk(x, rng) = random.below(most, rng);
       continue(i + 1, rng, vec.push(i64, v, x))
@@ -45,7 +51,9 @@ proc test.every_size_comes_out_in_order() -> Bool {
 }
 
 // The sum of the values, which shows that they are the same ones.
-fn sum(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a + x * x) }
+fn sum(ref v: vec.Vec(i64)) -> i64 {
+  vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a + x * x)
+}
 
 proc test.values_are_kept() -> Bool {
   let v = random_vec(5000, 3, 1000000);
@@ -58,7 +66,9 @@ proc test.values_are_kept() -> Bool {
 }
 
 // Puts `x` into the sorted `v`.
-proc insert(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) { sort.vec(i64, vec.push(i64, v, x), fn(a: i64, b: i64) => b <= a) }
+proc insert(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
+  sort.vec(i64, vec.push(i64, v, x), fn(a: i64, b: i64) => b <= a)
+}
 
 type Run : Own { run(h: heap.Heap(i64, up), v: vec.Vec(i64), ok: Bool) }
 
@@ -85,7 +95,10 @@ proc step(r: Run, op: i64, x: i64) -> Run {
 }
 
 proc test.random_operations() -> Bool {
-  let r = loop (i: i64 = 0, rng: random.Rng = random.from(11), r: Run = Run.run(heap.new(i64, up), vec.new(i64), true)) -> Run {
+  let r = loop (
+    i: i64 = 0, rng: random.Rng = random.from(11),
+    r: Run = Run.run(heap.new(i64, up), vec.new(i64), true)
+  ) -> Run {
     if i < 4000 {
       let mk(op, rng) = random.below(10, rng);
       let mk(x, rng) = random.below(300, rng);
@@ -108,7 +121,9 @@ fn sooner(ref x: Job, ref y: Job) -> Bool { x.at <= y.at }
 fn drop_job(j: Job) -> Unit { match j { job(name, at) => Str.drop(name) } }
 
 proc test.values_that_own_memory() -> Bool {
-  let h = loop (i: i64 = 0, h: heap.Heap(Job, sooner) = heap.new(Job, sooner)) -> heap.Heap(Job, sooner) {
+  let h = loop (i: i64 = 0, h: heap.Heap(Job, sooner) = heap.new(Job, sooner)) -> heap.Heap(
+    Job, sooner
+  ) {
     if i < 500 {
       let at = i64.rem(i * 7919, 500);
       continue(i + 1, heap.push(Job, sooner, h, Job.job(std.push_i64("job ", at), at)))
@@ -134,7 +149,9 @@ proc test.values_that_own_memory() -> Bool {
 }
 
 // An order that is none: nothing is lost, and everything ends.
-fn never(x: i64, y: i64) -> Bool { false }
+fn never(x: i64, y: i64) -> Bool {
+  false
+}
 
 proc test.an_order_that_is_none() -> Bool {
   let h = heap.of_vec(i64, never, random_vec(1000, 1, 1000));

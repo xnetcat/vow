@@ -35,7 +35,9 @@ proc bits(ref s: set.Set) -> i64 {
   }
 }
 
-fn count(x: i64, i: i64) -> i64 decreases i { if 0 < i { i64.and(x, 1) + count(i64.shr_u(x, 1), i - 1) } else { 0 } }
+fn count(x: i64, i: i64) -> i64 decreases i {
+  if 0 < i { i64.and(x, 1) + count(i64.shr_u(x, 1), i - 1) } else { 0 }
+}
 
 // Whether `s` holds exactly these, and frees it.
 proc is(s: set.Set, want: i64) -> Bool {

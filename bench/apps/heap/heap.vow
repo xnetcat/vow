@@ -22,7 +22,9 @@ proc drain(n: i64) -> i64 {
 }
 
 proc events(n: i64, size: i64) -> i64 {
-  let h = loop (i: i64 = 0, h: heap.Heap(i64, larger) = heap.new(i64, larger)) -> heap.Heap(i64, larger) {
+  let h = loop (i: i64 = 0, h: heap.Heap(i64, larger) = heap.new(i64, larger)) -> heap.Heap(
+    i64, larger
+  ) {
     if i < size { continue(i + 1, heap.push(i64, larger, h, -i)) } else { break(h) }
   };
   loop (i: i64 = 0, x: i64 = 5, sum: i64 = 0, h: heap.Heap(i64, larger) = h) -> i64 {

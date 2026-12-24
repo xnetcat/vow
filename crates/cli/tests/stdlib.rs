@@ -52,4 +52,4 @@ macro_rules! modules {
     )*};
 }
 
-modules! { deque heap set intset }
+modules! { deque heap set intset ordmap }
