@@ -646,6 +646,100 @@ fn what_is_worth_a_join_depends_on_the_machine() {
     compare_all(&[quotients, roots].map(|p| ("a join".to_string(), p)));
 }
 
+/// `a[0]` and `a[1]` are read, changed and written in each round of a loop. An Apple M4 hands a word on to the next round at once, and
+/// a pair only after some cycles: so there is none on ARM64, but if the next round goes on to the next two words there is.
+#[test]
+fn what_each_round_passes_on_in_memory_stays_apart_on_arm64() {
+    let program = |step: i64| {
+        let mut pb = ProgramBuilder::new();
+        let each = pb.declare("each", &[Ty::I64, Ty::I64], Ty::Unit);
+        pb.define(each, |fb, p| {
+            let (n, a) = (p[0].clone(), p[1].clone());
+            let new = |k: i64| prim(PrimOp::Xor, vec![add(load64(at(&a, k)), int(3 + k)), load64(at(&a, k + 10))]);
+            let next = call(each, vec![sub(n.clone(), int(1)), add(a.clone(), int(step))]);
+            let rest = fb.seq(store64(at(&a, 1), new(1)), next);
+            let body = fb.seq(store64(a.clone(), new(0)), rest);
+            if_(eq(n, int(0)), Expr::Unit, body, Ty::Unit)
+        });
+        on_arrays(pb, |_, a, _| call(each, vec![load64(int(ARGS + 16)), a]))
+    };
+    let (stays, goes_on) = (program(0), program(16));
+    assert_eq!(made(&stays, &SUM), [1, 1, 0]);
+    assert_eq!(made(&goes_on, &SUM), [1; 3]);
+    compare_all(&[stays, goes_on].map(|p| ("words".to_string(), p)));
+}
+
+/// Three pairs change places in each round of a loop, once in a ring and once without, and a call in each round keeps no register
+/// that holds a pair: so they go from stack to stack, all 16 bytes.
+#[test]
+fn pairs_change_places_on_the_stack() {
+    let program = |ring: bool| {
+        let mut pb = ProgramBuilder::new();
+        // It calls itself twice, so that it stays a function.
+        let write = pb.declare("write", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(write, |fb, p| {
+            let (a, n) = (p[0].clone(), p[1].clone());
+            let again = |k| call(write, vec![at(&a, k), sub(n.clone(), int(1))]);
+            let both = add(mul(again(1), int(3)), again(2));
+            let body = fb.seq(fstore(a.clone(), prim(PrimOp::FMul, vec![fload(a.clone()), float(0.75)])), both);
+            if_(eq(n.clone(), int(0)), int(1), body, Ty::I64)
+        });
+        let mut types = vec![Ty::I64, Ty::I64];
+        types.extend([Ty::F64; 6]);
+        let each = pb.declare("each", &types, Ty::Unit);
+        pb.define(each, |fb, p| {
+            let (n, a, x) = (p[0].clone(), p[1].clone(), |k: usize, lane: usize| p[2 + 2 * k + lane].clone());
+            let new = |lane| prim(PrimOp::FAdd, vec![prim(PrimOp::FMul, vec![x(0, lane), x(1, lane)]), x(2, lane)]);
+            let last = |lane| if ring { x(0, lane) } else { fload(at(&a, 4 + lane as i64)) };
+            let next = call(each, vec![sub(n.clone(), int(1)), a.clone(), x(1, 0), x(1, 1), x(2, 0), x(2, 1), last(0), last(1)]);
+            let stores = fb.seq(fstore(at(&a, 0), new(0)), fstore(at(&a, 1), new(1)));
+            let written = |k: i64| store64(int(ARGS + 24 + 8 * k), call(write, vec![at(&a, 2 + k), int(3)]));
+            let calls = fb.seq(written(1), written(2));
+            let round = fb.seq(calls, next);
+            let work = fb.seq(written(0), stores);
+            let body = fb.seq(work, round);
+            if_(eq(n, int(0)), Expr::Unit, body, Ty::Unit)
+        });
+        on_arrays(pb, |_, a, b| {
+            let mut args = vec![load64(int(ARGS + 24)), a];
+            args.extend((0..6).map(|k| fload(at(&b, k))));
+            call(each, args)
+        })
+    };
+    let programs = [program(true), program(false)];
+    // `mulpd`, `f64x2.mul` and `fmul v.2d, v.2d, v.2d`.
+    let product = Form { x86: &[0x66, 0x0F, 0x59], wasm: &[0xFD, 0xF2, 0x01], arm64: (0x6E60_DC00, 21) };
+    assert!(programs.iter().all(|p| made(p, &product).iter().all(|n| *n > 0)));
+    compare_all(&programs.map(|p| ("on the stack".to_string(), p)));
+}
+
+/// A vector loop that needs more than 23 registers saves the lower halves of `v8`-`v15` and destroys the upper ones, while a pair
+/// is waiting for what is behind the loop.
+#[test]
+fn a_pair_lives_through_a_vector_loop() {
+    let mut pb = ProgramBuilder::new();
+    let change = pb.declare("change", &[Ty::I64, Ty::I64], Ty::Unit);
+    pb.define(change, |fb, p| {
+        let (n, a) = (p[0].clone(), p[1].clone());
+        // Each constant has a register of its own.
+        let new = (0..26).fold(load64(a.clone()), |x, k| prim(if k % 2 == 0 { PrimOp::Xor } else { PrimOp::Add }, vec![x, int(0x1234_5677 * (k + 3))]));
+        let body = fb.seq(store64(a.clone(), new), call(change, vec![sub(n.clone(), int(1)), at(&a, 1)]));
+        if_(lt(int(0), n), body, Expr::Unit, Ty::Unit)
+    });
+    let program = on_arrays(pb, |fb, a, b| {
+        let square = |k| prim(PrimOp::FMul, vec![fload(at(&b, k)), fload(at(&b, k))]);
+        fb.let_(Ty::F64, square(0), |fb, x| {
+            fb.let_(Ty::F64, square(1), |fb, y| {
+                let changed = call(change, vec![add(load64(int(ARGS + 24)), int(14)), at(&a, 12)]);
+                let stored = fb.seq(fstore(at(&a, 0), prim(PrimOp::FSqrt, vec![x])), fstore(at(&a, 1), prim(PrimOp::FSqrt, vec![y])));
+                fb.seq(changed, stored)
+            })
+        })
+    });
+    assert_eq!(roots(&program), [1; 3]);
+    assert_eq!(compare_all(&[("a pair and a loop".to_string(), program)]), 1);
+}
+
 /// A word that another thread may be reading or writing is moved by an instruction of its own, and what
 /// comes before it stays there. (Of 16 bytes at once no processor promises that each half is whole.)
 #[test]

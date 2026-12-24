@@ -116,13 +116,15 @@ Where the table gives no reason, nobody has looked for one. Runs differ by a few
 Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
 `bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
 
-## Values around rare calls, when they come
+## Values around rare calls
 
-On x86-64 a value may be in a register that calls destroy, if they are rare: `Alloc::saves` lists the registers that are
-to be stored in front of a call and loaded again behind it, by the number of the instruction. `a64opt.rs` does not do that, so
-`Machine::saves` is off for ARM64 and the allocator lists none. To turn it on, `Gen` stores (unless `at` is a constant)
-before the instruction with that number and loads after it, as `x86opt.rs` does, and the test `no_saves_on_arm64` in
-`ra.rs` goes. On x86-64 `sorting` takes 7% fewer instructions with it, and `wordcount` 4%.
+As on x86-64, a value may be in a register that calls destroy, if they are rare: `Alloc::saves` lists the registers to store in front
+of a call and to load again behind it, and `Gen::save_around` does that. A constant is not stored but made again.
+
+A call keeps the lower half of `v8`-`v15` only. So a register has one of three properties for the allocator (`Machine::lost`,
+`Machine::halves`): calls destroy it, keep it, or keep it for a float and destroy it for a pair. `Fixed` asks for the kind of the value.
+On ARM64 a value in memory costs an instruction for each use, while on x86-64 it is often a part of one that is there anyway,
+so more is gained here: `wordcount` executes 10% fewer instructions, `maps` 7% and `sorting` 2%, for 2%, 3% and 3% fewer cycles.
 
 ## Threads
 
@@ -196,15 +198,45 @@ The pass is the one for all targets ([`vectors.md`](vectors.md)). It has two kin
   round does several turns with one jump.
 
 A kernel is a routine behind the functions. Its operands come in `x0` to `x12`; the turns done go back in `x13`. It
-destroys `v0`-`v7` and `v16`-`v31` and saves whatever else it uses, so a call keeps no vector: the lower halves of
-`v8`-`v15` belong to the caller and hold its floats. Nothing is spilled. A loop that needs more registers than there are gets
+destroys `v0`-`v7` and `v16`-`v31` and saves the lower halves of `v8`-`v15` if it uses them, which hold floats of the caller. A pair
+of the caller is lost in each of the 32 (`CLOBBERS`). Nothing is spilled. A loop that needs more registers than there are gets
 fewer copies of its body, or stays scalar.
 
 NEON has no `movmskpd`: a search reduces its mask with `umaxv` or `shrn`. `fmla` is never used, as in scalar code.
 `float32` arithmetic that is rounded in each step has four lanes and no conversion.
 
-Straight-line code has no pairs yet: `Traits::arm64` leaves `pairs` off. [`vectors.md`](vectors.md#what-another-machine-has-to-provide)
-lists what they need. `nbody` takes 22% fewer cycles with them on x86-64.
+## Pairs in straight-line code
+
+[`slp.rs`](vectors.md#straight-line-code) puts two values of 64 bits into one register `v`, and `a64opt.rs` has one instruction of NEON for each
+operation on them, or two (`Join` of integers, `Shuffle(0, 1)`). A pair on the stack takes 16 bytes at a multiple of 16, behind the
+other slots. A constant pair is made by one `movi` or `fmov` where there is one, else it is behind the code, at a multiple of 16.
+
+Moves between registers of floats copy all 16 bytes whatever they hold.
+Moves between two places on the stack go through `x16` in halves, because one register for vectors is kept for moves in a circle and may be in use.
+
+The costs in `slp.rs` were measured with small programs that go over an array, in cycles per round, without and with pairs:
+
+| program | without | with | |
+|---|---:|---:|---|
+| `a += b * c` for two floats | 2.92 | 1.84 | |
+| `min` and `max` of two each | 3.95 | 2.40 | one instruction, on x86-64 four |
+| square root of two | 4.63 | 2.98 | also 4.57 to 2.61 when they have to be joined and parted |
+| `a ^ b ^ c ^ d` for two integers | 3.50 | 2.19 | |
+| two quotients | 2.64 | 1.79 | |
+| the same, joined and parted | 2.62 | 2.91 | so a division counts little here: an M4 starts one in every cycle |
+| a copy of four integers | 2.09 | 1.84 | `ldp` and `stp` against `ldr q` and `str q` |
+| two sums in memory, always the same two words | 3.43 | 8.70 | left alone, see below |
+
+The last line is the one to know. An M4 hands a word that was just stored to the next load of it almost at once, but 16 bytes only after about seven
+cycles. A pair that is changed in memory at one address in each round of a short loop loses by that, so `Slp::carries` finds such words and leaves
+them apart. In a register, or when the next round goes on to other words, a pair loses nothing. It takes as long when 16 bytes are loaded that
+two instructions stored, 8 each.
+
+On x86-64 the pass also moves square roots and divisions to the front of long blocks. Here that is off: an M4 finds them itself, and `nbody` spilled
+so much for it that it executed 25% more instructions and took 5% more cycles.
+
+Tried and left out: `ldp q, q` and `stp q, q` (no program in `bench/` has a place for one, and four copied words took 1.73 cycles instead of
+1.69); and constants counting as much as other values for a register (`nbody` 2% fewer instructions in the same time).
 
 ## Tests
 
@@ -215,6 +247,8 @@ ARM64 Linux that is this backend. Besides:
   its text, and labels at every distance around each limit with where they should go.
 - `a64low/tests.rs` runs random graphs before and after the passes, and `a64twins/tests.rs` functions with two sides that are alike or
   nearly so.
+- `a64opt/tests.rs` computes every operation on pairs in all ways in which its registers can be the same, with a small model of the
+  instructions, and looks at where pairs are on the stack. `tests/straight.rs` and `tests/pressure.rs` run programs with them.
 - `tests/vector_shapes.rs` and `tests/vectors.rs` run each loop with NEON and once more with pairs of general registers, also where those would not pay.
 - `tests/par.rs` and `ci/arm_orders.py` check threads; see above.
 - `tests/arm64.rs` looks at the files (every page against the signature, no `svc` in a program for macOS), gives them to `codesign -v`,

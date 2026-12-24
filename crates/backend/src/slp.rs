@@ -158,6 +158,9 @@ struct Slp<'a> {
     groups: Vec<Group>,
     /// The group of each value and its lane there, or `NONE`.
     of: Vec<(u32, u8)>,
+    /// The first of two words that are stored one by one because of [`Slp::carries`], and the block. A load of both would have to
+    /// wait until they are in the cache.
+    apart: Vec<(B, Addr)>,
     /// The instructions of all groups that write.
     stores: Map<(B, u32), u32>,
     /// What [`Slp::total`] gives now.
@@ -262,6 +265,7 @@ impl Slp<'_> {
             orders: f.blocks.iter().map(|_| None).collect(),
             groups: Vec::new(),
             of: vec![(NONE, 0); nv],
+            apart: Vec::new(),
             stores: Map::default(),
             sum: 0,
             left: MAX_WORK,
@@ -324,6 +328,10 @@ impl Slp<'_> {
         if at.iter().all(|k| self.updates(b, *k)) {
             return false;
         }
+        if self.arm64 && at.iter().any(|k| self.carries(b, *k)) {
+            self.apart.extend(self.f.blocks[b as usize].insts[at[0] as usize].access().map(|(a, _)| (b, *a)));
+            return false;
+        }
         self.seed(Group { kind: Kind::Store, block: b, at, lanes: [NONE; 2], operands, active: true })
     }
 
@@ -334,6 +342,30 @@ impl Slp<'_> {
         let Some((_, _, Inst::Bin { a, b, .. })) = self.inst(v) else { return false };
         let read = |o: &Op| matches!(o, Op::V(v) if matches!(self.inst(*v), Some((_, _, Inst::Load { wide: true, addr: from, .. })) if *from == addr));
         self.uses[v as usize] == 1 && (read(a) || read(b))
+    }
+
+    /// Whether this store writes a word that every round of a short loop reads, computes with at most twice and writes again. An
+    /// Apple M4 hands a word to the next load of it almost at once, and 16 bytes seven cycles later, for which every
+    /// round would wait. (In a long loop nothing waits for it.)
+    fn carries(&self, b: B, k: u32) -> bool {
+        let insts = &self.f.blocks[b as usize].insts;
+        let Inst::Store { addr, val, .. } = insts[k as usize] else { return false };
+        let l = self.cfg.loop_of[b as usize];
+        let stays = |o: Op| !matches!(o, Op::V(v) if self.def[v as usize].0 != NONE && self.cfg.in_loop(self.def[v as usize].0, l));
+        l != NONE && insts.len() < WINDOW as usize && stays(addr.base) && stays(addr.index) && self.comes_from(val, addr, 2)
+    }
+
+    /// Whether `o` is what a load from `addr` gave, after at most `depth` operations.
+    fn comes_from(&self, o: Op, addr: Addr, depth: u32) -> bool {
+        let Op::V(v) = o else { return false };
+        match self.inst(v) {
+            Some((_, _, Inst::Load { wide: true, addr: from, .. })) => *from == addr,
+            Some((_, _, Inst::Bin { a, b, .. } | Inst::FBin { a, b, .. })) if depth > 0 => {
+                self.comes_from(*a, addr, depth - 1) || self.comes_from(*b, addr, depth - 1)
+            }
+            Some((_, _, Inst::FUn { a, .. })) if depth > 0 => self.comes_from(*a, addr, depth - 1),
+            _ => false,
+        }
     }
 
     /// Variables of a loop.
@@ -409,7 +441,7 @@ impl Slp<'_> {
         match (&insts[i as usize], &insts[j as usize]) {
             (Inst::Load { wide: true, addr: p, .. }, Inst::Load { wide: true, addr: q, .. }) => {
                 let next = Addr { disp: p.disp.checked_add(8)?, ..*p };
-                if next == *q { new(Kind::Load, Vec::new()) } else { None }
+                if next == *q && !self.apart.contains(&(b, *p)) { new(Kind::Load, Vec::new()) } else { None }
             }
             (Inst::FBin { op, a: p, b: q, .. }, Inst::FBin { op: o, a: r, b: s, .. }) if op == o => {
                 new(Kind::Op(WideOp::Float(*op)), self.matched([*p, *q], [*r, *s], op.commutes()))

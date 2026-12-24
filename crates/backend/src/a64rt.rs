@@ -21,7 +21,7 @@
 //! # Registers
 //!
 //! The routines take operands in `x0`-`x5`, return in `x0`, and destroy only what a call may
-//! destroy (`a64low::CALLER_SAVED`) and the emitter's registers. `sp` is a multiple of 16
+//! destroy (`a64low::LOST`) and the emitter's registers. `sp` is a multiple of 16
 //! wherever something is called.
 
 use crate::a64::{self, access, access_at, addsub_imm, load, mov, pair, store, Asm, Cc, Else, Label, Logic, Mem, Shift, Step, LR, SP, V0, ZR};
