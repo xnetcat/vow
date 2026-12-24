@@ -179,10 +179,11 @@ fn every_lowering_code_has_a_rejected_program() {
                 std::fs::remove_file(&out_file).expect("an output");
                 continue;
             }
-            // Only a page must not wait: everywhere else the program builds and runs.
+            // Only a page must not wait: everywhere else the program builds, if there are threads.
             let target = if code == "E3060" {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
-                assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
+                assert_eq!(b.status, Some(i32::from(!t.threads())), "{}: {}", p.display(), b.stderr);
+                assert_eq!(b.stderr.contains("error[E3050]"), !t.threads(), "{}: {}", p.display(), b.stderr);
                 "web"
             } else {
                 target
@@ -198,8 +199,9 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        if code == "E3060" {
-            assert_eq!(vow(&["run", s(p)]).status, Some(0));
+        // It is no page, and there may be threads here.
+        if ["E3050", "E3060"].contains(&code.as_str()) && threads() {
+            assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;
         }
