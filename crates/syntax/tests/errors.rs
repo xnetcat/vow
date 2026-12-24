@@ -581,6 +581,30 @@ fn derive_errors() {
     }
 }
 
+/// Types and tests for which no values can be made. What a test cannot have is only an error
+/// for `vow test`: to all others such a test is a proc like any.
+#[test]
+fn property_errors() {
+    let diags = errs("fn gen.open() -> i64 { 1 } type A : Own { a(x: A) } derive (gen)");
+    assert!(diags.iter().any(|d| d.code == "E1060" && d.message.contains("no value of `A` ever ends")), "{}", render(&diags));
+    SEEN.lock().unwrap().insert("E1060");
+    for (params, why) in [
+        ("f: (i64) -> i64", "`f` is a function"),
+        ("ghost T: Type, n: i64", "`T` is a type"),
+        ("ghost n: i64", "the ghost parameter `n` is no equation"),
+        ("_: i64", "each parameter needs a name of its own"),
+        ("n: i64, n: i64", "each parameter needs a name of its own"),
+    ] {
+        let src = format!("proc test.a({params}) -> Bool {{ true }}");
+        ok(&src);
+        let mut globals = Globals::with_builtins();
+        globals.run_tests_of(0);
+        let diags = parse_file(&mut globals, 0, &src, &ParseOptions::default()).expect_err(&src);
+        assert!(diags.len() == 1 && diags[0].code == "E1061" && diags[0].message.contains(why), "{src}: {}", render(&diags));
+        SEEN.lock().unwrap().insert("E1061");
+    }
+}
+
 /// One error for each mistake in a group, and none in what comes after it or calls a member.
 #[test]
 fn group_errors() {
@@ -680,7 +704,8 @@ fn service_errors() {
     // `main`, a test and an export get the real operations, and there must be one.
     let m = e("E1054", "proc main() -> i64 needs Clock, Fake { 1 }");
     assert!(m.contains("`get`"), "{m}");
-    e("E1054", "proc test.t() -> Bool needs Fake { true }");
+    // Once, however often it is used.
+    e("E1054", "proc go() -> i64 needs Fake { 1 } proc test.t() -> Bool needs Fake { go() == go() }");
     e("E1054", "export proc t() -> i64 needs Fake { 1 }");
     // A `fn` calls no proc.
     e("E1055", "fn t() -> i64 needs Clock { 1 }");
@@ -760,6 +785,7 @@ fn every_code_is_exercised() {
     pattern_errors();
     par_let_errors();
     derive_errors();
+    property_errors();
     group_errors();
     short_form_errors();
     service_errors();

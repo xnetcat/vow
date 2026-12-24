@@ -476,14 +476,14 @@ impl Checker<'_> {
         Some((n, proc, matches!(&*t, Val::Neu(Head::Global(u), _) if &**u == UNIT)))
     }
 
-    /// Whether the parameter of `name` at `index` is `ref`.
+    /// Whether the parameter of `name` at `index` does not take the value: it is `ref` or `ghost`.
     fn lends(&self, name: &str, index: usize) -> bool {
         let params = match self.ev.g.get(name).and_then(|g| g.decl.as_deref()) {
             Some(Decl::Fn(d)) => &d.params[..],
             Some(Decl::Extern(d)) => &d.params,
             _ => &[],
         };
-        params.get(index).is_some_and(|p| p.mult == Mult::Ref)
+        params.get(index).is_some_and(|p| matches!(p.mult, Mult::Ref | Mult::Ghost))
     }
 
     /// Which parameters of the type `head` are types whose values may be owned.

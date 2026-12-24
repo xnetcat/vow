@@ -17,3 +17,4 @@ vow-backend = { path = "../backend" }
 vow-lower = { path = "../lower" }
 vow-lsp = { path = "../lsp" }
 vow-cli = { path = "../cli" }
+vow-recheck = { path = "../recheck" }

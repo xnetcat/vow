@@ -97,7 +97,7 @@ async function compare(play, p) {
   if (!said.ok) {
     rejected++;
     const { stderr } = await native(["check", root], dir);
-    same(name, "the text of the diagnostics", said.diagnostics.map((d) => d.text).join(""), local(stderr.toString()).replace(/\d+ error\(s\)\n$/, ""));
+    same(name, "the text of the diagnostics", said.diagnostics.map((d) => d.text).join(""), local(stderr.toString()).replace(/\d+ error\(s\)\n(more: vow guide [E\d ]+\n)?$/, ""));
     return;
   }
 

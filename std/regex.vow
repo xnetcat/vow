@@ -12,8 +12,10 @@
 // referring to a group (`\1`) take more than linear time and are errors.
 //
 // The match is the first one, and of those the one that Perl, Python and JavaScript find: the first alternative that
-// leads to a match. A match of nothing right after another one does not count, as in Rust and Go. In a text that is
-// not UTF-8, no `.` and no class takes a byte that is wrong.
+// leads to a match. They differ among themselves where a round of a repetition can match nothing. Here, as in Rust,
+// no way comes to the same place of the expression twice at one place of the text: `(a??)*` finds nothing in `a`, and
+// `(b?|a)*` all of `ba`. A match of nothing right after another match does not count, as in Rust and Go. In a text
+// that is not UTF-8, no `.` and no class takes a byte that is wrong.
 //
 // Every search reads the text once from its end, also `find`, and then goes along the matches; so all matches of an
 // expression together take linear time as well. It needs two bytes for each byte of the text, up to 16 MB.
@@ -676,7 +678,7 @@ fn regex.copies(least: i64, most: i64) -> i64 {
 }
 
 // Repeats what stands from instruction `a` on, `least` to `most` times; `most` is -1 when there is no bound. A
-// repetition of what can match nothing has a way out after each round, as in Perl.
+// repetition of what can match nothing has a way out after each round, also the first.
 fn regex.repeated(
   b: regex.Build, a: i64, empty: Bool, least: i64, most: i64, lazy: Bool
 ) -> regex.Build {

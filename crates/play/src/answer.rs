@@ -109,8 +109,9 @@ pub fn proved(proofs: &[Proofs], analysis: &Analysis) -> Json {
                 add("fact", fact.span, plain(&fact.goal).to_string(), &fact.by);
             }
             for c in &p.consumed {
-                // The last one in the text; the others are on other paths.
-                let Some((at, by)) = c.places.last().filter(|(at, _)| of(*at).is_some()) else { continue };
+                // The last one in the text; the others are on other paths, and so is a `?` that frees it.
+                let passed = |at: &Span| f.text.get(at.start as usize..at.end as usize) == Some("?");
+                let Some((at, by)) = c.places.iter().rfind(|(at, _)| !passed(at)).filter(|(at, _)| of(*at).is_some()) else { continue };
                 // What stands for something else in the program, such as `x.f`, is not at its end where that is written.
                 if f.text.get(at.start as usize..at.end as usize) != Some(&c.name) {
                     continue;

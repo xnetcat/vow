@@ -163,10 +163,11 @@ fn places_are_in_the_text_whatever_it_is() {
 #[test]
 fn derived_functions_are_those_of_the_compiler() {
     let own = "import \"std/vec.vow\";\nimport \"std/hash.vow\";\nimport \"std/json.vow\";
-type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json)
-type Owned : Own { end, more(s: Str, next: Owned) } derive (free, clone, eq, cmp, hash, show, json)
-type Nested : Own { node(kids: vec.Vec(Nested)) } derive (free, clone, eq, cmp, hash, show, json)
-type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json)
+import \"std/gen.vow\";
+type Plain { a(n: i64, b: Bool), b } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Owned : Own { end, more(s: Str, next: Owned) } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Nested : Own { node(kids: vec.Vec(Nested)) } derive (free, clone, eq, cmp, hash, show, json, gen)
+type Pair(A: Own, B: Type) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json, gen)
 ";
     let loaded = load::load("own.vow", Some(own.into()), FIRST_USER_FILE).expect("the text is given");
     let mut globals = Globals::with_builtins();

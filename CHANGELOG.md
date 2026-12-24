@@ -14,7 +14,7 @@ The first version that is meant to be published.
 - Data types, pattern matching, generics over copied and linear values, functions passed as
   arguments, functions that are stored and returned (`std/fun.vow`), `f64`.
 - `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these functions for it as ordinary declarations,
-  which both checkers check, and `vow expand` prints them.
+  which both checkers check, and `vow expand` prints them. `gen` makes random values of a type for tests.
 - `rec { proc .. proc .. }`: procs that call each other. Data types may contain themselves through lists, options and other types
   that only contain their parameter, so `Expr` can contain a `List(Stmt(Expr))`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
@@ -43,6 +43,11 @@ The first version that is meant to be published.
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
+- Tests with parameters: `vow test` makes values for them, and shows the smallest for which the test fails, crashes or never
+  ends, with a line to run them again (`std/gen.vow`, [how small](docs/internals/properties.md)).
+- `vow test` does not run a test again that can only pass again, because nothing it reaches has changed. `--rerun` runs all.
+- `vow effects` says what a program and each of its dependencies reach of the system: files, network, clock and so on. With `allow` in
+  `vow.pkg`, a program or a dependency that reaches more is refused.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
 - `vow guide`: the guide for agents out of the compiler, whole or in parts, and for the usual codes of errors a program that has it
@@ -66,6 +71,8 @@ The first version that is meant to be published.
 - `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are
   workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
+- `std/model.vow`, a model checker: it goes through every state of a protocol and prints a shortest way to one that is wrong or
+  has no next one.
 - A page in the browser and its server from one program.
 
 ### Around it

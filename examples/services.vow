@@ -39,8 +39,8 @@ proc remind.split(ref s: Str, now: i64) -> remind.Parts {
     if Str.len(s) <= from {
       break(remind.Parts.parts(due, later))
     } else {
-      let end = option.or(i64, text.find_byte(s, '\n', from), Str.len(s));
-      let space = option.or(i64, text.find_byte(s, ' ', from), end);
+      let end = option.or(text.find_byte(s, '\n', from), Str.len(s));
+      let space = option.or(text.find_byte(s, ' ', from), end);
       let number = text.slice(s, from, space);
       let at = text.parse_i64(number);
       Str.drop(number);
@@ -76,7 +76,7 @@ proc remind.run(n: i64, ref file: Str, ref seconds: Str, ref what: Str) -> io.Te
   if n == 1 {
     remind.due(file)
   } else {
-    let number = if n == 3 { text.parse_i64(seconds) } else { option.Option.none(i64) };
+    let number = if n == 3 { text.parse_i64(seconds) } else { option.Option.none() };
     let some(seconds) = number else { none => io.Text.error(io.invalid()) };
     remind.add(file, seconds, what)?;
     io.Text.ok("")

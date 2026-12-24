@@ -22,7 +22,11 @@ fn checker() -> Box<dyn vow_cli::DeclChecker> {
 /// accepted them.
 #[track_caller]
 fn meaning(src: &str) -> Meaning {
-    let checked = vow_cli::check_program(checker(), "p.vow", src);
+    meaning_of(vow_cli::check_program(checker(), "p.vow", src), src)
+}
+
+#[track_caller]
+fn meaning_of(checked: vow_cli::Checked, src: &str) -> Meaning {
     let said: Vec<String> = checked.diags.iter().map(|d| format!("{} {} {}", d.code, d.message, d.notes.join("; "))).collect();
     assert!(checked.ok(), "{src}\n{}", said.join("\n"));
     let named = |n: &str| Some(vow_kernel::sha256(n.as_bytes()));
@@ -855,4 +859,33 @@ proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
     for part in ["// `sum` takes what it `needs` after its other arguments\n", "\n// `sum` in full\n", "at(n, a, i)?", "Disk.read(x * 0, auto)", "\n// `Put` in full\nservice Put(", "Put.put(4, 1, auto)", "Put.get(3, a)", "// `?` at "] {
         assert!(out.stdout.contains(part), "no `{part}` in\n{}", out.stdout);
     }
+}
+
+/// A test with parameters: also what `vow test` writes for it is the same for the short form.
+#[test]
+fn tests_with_parameters() {
+    let short = "import \"std/gen.vow\";
+import \"std/vec.vow\";
+type Even { even(n: i64) where even: 0 <= n } derive (show, gen)
+service Log { put(n: i64) -> Unit where 0 <= n }
+proc test.a(e: Even, ref v: vec.Vec(i64), i: i64) -> Bool where 0 <= i && i < 9, big: e.n < i {
+  if i < vec.len(v) { v[i] == e.n } else { true }
+}
+";
+    let long = "import \"std/gen.vow\";
+import \"std/vec.vow\";
+type Even { even(n: i64, ghost even: Eq(Bool, 0 <= n, true)) } derive (show, gen)
+service Log { put(n: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> Unit }
+proc test.a(e: Even, ref v: vec.Vec(i64), i: i64, ghost h: Eq(Bool, 0 <= i && i < 9, true), ghost big: Eq(Bool, e.n < i, true)) -> Bool {
+  if i < vec.len(i64, v) { vec.at(i64, v, i, auto, auto) == e.n } else { true }
+}
+";
+    let with_cases = |src: &str| {
+        let loaded = vow_cli::load::load("p.vow", Some(src.to_string()), vow_cli::FIRST_USER_FILE).expect("a program");
+        meaning_of(vow_cli::check_tests(checker(), &loaded), src)
+    };
+    let (a, b) = (with_cases(short), with_cases(long));
+    assert!(a.iter().any(|(n, _)| n == "test.a.Case.serve") && a.iter().any(|(n, _)| n == "Even.gen"), "{a:?}");
+    let differ: Vec<&String> = a.iter().zip(&b).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
+    assert!(a.len() == b.len() && differ.is_empty(), "{differ:?}");
 }

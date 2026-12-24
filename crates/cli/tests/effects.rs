@@ -1,0 +1,279 @@
+//! `vow effects` and the `allow` lines of `vow.pkg`: what a program reaches of the system. An answer that leaves
+//! something out is the error that counts, so most of these programs try to hide a call.
+
+mod common;
+use common::*;
+
+use std::process::Command;
+use std::time::Duration;
+
+fn vow_in(dir: &TempDir, at: &str, args: &[&str]) -> Out {
+    run_cmd(Command::new(vow_bin()).args(args).current_dir(dir.path(at)), Duration::from_secs(120))
+}
+
+fn put(dir: &TempDir, at: &str, text: &str) {
+    let path = dir.path(at);
+    std::fs::create_dir_all(path.parent().expect("a directory")).expect("mkdir");
+    std::fs::write(path, text).expect("write");
+}
+
+/// What `vow effects` prints for a program of one file.
+fn effects(text: &str) -> String {
+    let dir = TempDir::new("effects");
+    put(&dir, "t.vow", text);
+    let out = vow_in(&dir, ".", &["effects", "t.vow"]);
+    assert_eq!(out.status, Some(0), "{}\n{text}", out.stderr);
+    out.stdout
+}
+
+/// The kinds that `main` reaches when `body` is what it does.
+fn kinds(before: &str, body: &str) -> String {
+    let out = effects(&format!("{before}\nproc main() -> i64 {{ {body}; 0 }}\n"));
+    let line = out.lines().next().expect("a line");
+    line.strip_prefix("main: ").unwrap_or_else(|| panic!("{out}")).to_string()
+}
+
+#[test]
+fn every_kind_is_found() {
+    let (fs, io, time) = ("import \"std/fs.vow\";", "import \"std/io.vow\";", "import \"std/time.vow\";");
+    let cases = [
+        ("", "io.print_str(\"a\")", "output"),
+        ("", "io.print_i64(1)", "output"),
+        ("", "let a = 1", "none"),
+        (fs, "let r = fs.exists(\"a\")", "read-files"),
+        (fs, "let r = fs.remove(\"a\")", "write-files"),
+        (fs, "match fs.open(\"a\") { ok(h) => { io.close(h); }, error(_) => {} }", "read-files"),
+        (fs, "match fs.create(\"a\") { ok(h) => { io.close(h); }, error(_) => {} }", "write-files"),
+        (fs, "match fs.append(\"a\") { ok(h) => { io.close(h); }, error(_) => {} }", "write-files"),
+        // Opened for reading, but made if it is missing, emptied, or both read and written.
+        (fs, "match fs.open_with(\"a\", 64, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
+        (fs, "match fs.open_with(\"a\", 512, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
+        (fs, "match fs.open_with(\"a\", 2, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
+        // Flags that are not a number in the call.
+        (fs, "let f = 0; match fs.open_with(\"a\", f, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
+        (io, "match io.stdin() { ok(h) => { io.close(h); }, error(_) => {} }", "input"),
+        (io, "match io.stderr() { ok(h) => { io.close(h); }, error(_) => {} }", "output"),
+        (time, "let t = time.now()", "clock"),
+        (time, "let t = time.sleep(1)", "clock wait"),
+        ("import \"std/random.vow\";", "let r = random.seed()", "random"),
+        ("import \"std/env.vow\";", "match env.var(\"A\") { value(s) => { Str.drop(s); }, missing => {}, error(_) => {} }", "environment"),
+        ("import \"std/env.vow\"; import \"std/text.vow\";", "match env.args() { ok(l) => { text.drop_list(l); }, error(_) => {} }", "arguments"),
+        ("proc quiet(n: i64) -> Unit { let a = n; }", "spawn quiet(1)", "threads"),
+        ("proc one(n: i64) -> i64 { n }", "par let a = one(1), b = one(2)", "threads"),
+        ("extern proc h.f(n: i64) -> i64 = \"h\" \"f\";", "let a = h.f(1)", "host"),
+    ];
+    for (before, body, want) in cases {
+        assert_eq!(kinds(before, body), want, "{before} {body}");
+    }
+}
+
+/// However a call is hidden, it is there.
+#[test]
+fn nothing_hides_a_call() {
+    let clock = "import \"std/time.vow\"; proc tick(n: i64) -> i64 { time.now() + n }";
+    let cases = [
+        // A branch that is never taken, the body of a loop, the start of one.
+        (clock, "let a = if 1 == 2 { tick(1) } else { 0 }"),
+        (clock, "let a = loop (i: i64 = 0) -> i64 { if i < 3 { let t = tick(i); continue(i + 1) } else { break(i) } }"),
+        (clock, "let a = { let b = tick(2); b * 0 }"),
+        // Given to another proc, by itself, in another proc, or as an own type's part.
+        (&format!("{clock} proc run(f: proc(n: i64) -> i64) -> i64 {{ f(3) }}"), "let a = run(tick)"),
+        (&format!("{clock} proc run(f: proc(n: i64) -> i64) -> i64 {{ 3 }}"), "let a = run(proc(n: i64) => { let t = tick(n); t + 1 })"),
+        (&format!("{clock} proc run(f: proc(n: i64) -> i64) -> i64 {{ f(3) }} proc on(f: proc(n: i64) -> i64) -> i64 {{ run(f) }}"), "let a = on(tick)"),
+        (&format!("import \"std/fun.vow\"; {clock} proc free(e: Str) -> Unit {{ Str.drop(e) }} proc call(ref e: Str, a: i64) -> i64 {{ tick(a) }}"),
+            "let f = fun.new(Str, i64, i64, \"x\", call, free); let a = fun.call(i64, i64, f, 2); fun.drop(i64, i64, f)"),
+        // In the short forms: in a text, next to one, given for a service and under `?`.
+        (clock, "print_line($\"{1} {tick(1)}\")"),
+        (clock, "print(tick(1))"),
+        (&format!("{clock} service S {{ get(n: i64) -> i64 }} proc ask(n: i64) -> i64 where 0 <= n needs S {{ S.get(n) }}"),
+            "let a = provide S { get(n) => tick(n) } { ask(3) }"),
+        (&format!("{clock} type R {{ ok(n: i64), error(n: i64) }} proc r(n: i64) -> R {{ R.ok(tick(n)) }} proc twice() -> R {{ let a = r(1)?; R.ok(a) }}"), "let a = twice()"),
+        // Through a function that calls itself and a group of two.
+        (&format!("{clock} proc down(n: i64) -> i64 {{ if n < 1 {{ tick(0) }} else {{ down(n - 1) }} }}"), "let a = down(3)"),
+        (&format!("{clock} rec {{ proc a(n: i64) -> i64 {{ if n < 1 {{ 0 }} else {{ b(n - 1) }} }} proc b(n: i64) -> i64 {{ let t = tick(1); a(n) }} }}"), "let x = a(3)"),
+    ];
+    for (before, body) in cases {
+        let got = kinds(before, body);
+        assert!(got.split(' ').any(|k| k == "clock"), "{got}: {before} {body}");
+    }
+}
+
+/// The library's own procs are known by name, but only the library's.
+#[test]
+fn a_name_like_one_of_the_library_says_nothing() {
+    let before = "import \"std/time.vow\"; proc env.args() -> i64 { time.now() } proc fs.open_with(a: i64, flags: i64, b: i64) -> i64 { time.now() }";
+    assert_eq!(kinds(before, "let a = env.args()"), "clock");
+    assert_eq!(kinds(before, "let a = fs.open_with(0, 0, 0)"), "clock");
+}
+
+#[test]
+fn a_shortest_way_is_shown_for_each_start() {
+    let text = "import \"std/fs.vow\";\nproc c() -> Bool { fs.exists(\"a\") }\nproc b() -> Bool { c() }\nproc a() -> Bool { let x = b(); c() }\n\
+        proc unused() -> Bool { fs.exists(\"b\") }\nexport proc out(n: i64) -> i64 { io.print_i64(n); n }\nproc test.t() -> Bool { b() }\nproc main() -> i64 { let x = a(); 0 }\n";
+    let out = effects(text);
+    let want = "out: output\n  output: out -> io.print_i64\nmain: read-files\n  read-files: main -> a -> c -> fs.exists -> ";
+    assert!(out.starts_with(want), "{out}");
+    assert!(out.contains("test.t: read-files\n  read-files: test.t -> b -> c -> fs.exists -> "), "{out}");
+    assert!(!out.contains("unused"), "{out}");
+    let dir = TempDir::new("effects-json");
+    put(&dir, "t.vow", text);
+    let out = vow_in(&dir, ".", &["effects", "t.vow", "--json"]);
+    let rows = "j.procs.map(p => p.name + ':' + p.reaches.map(r => r.kind + '=' + r.way.slice(0, 3).map(s => s.name + '@' + s.file + ':' + s.line + ':' + s.column).join('>')).join()).join(' ')";
+    assert_eq!(
+        node_json(&out.stdout, rows),
+        "out:output=out@t.vow:6:1>io.print_i64@t.vow:6:34 main:read-files=main@t.vow:8:1>a@t.vow:8:30>c@t.vow:4:33 test.t:read-files=test.t@t.vow:7:1>b@t.vow:7:25>c@t.vow:3:20"
+    );
+    assert_eq!(node_json(&out.stdout, "[j.ok, j.packages.length].join()"), "true,0");
+    // A library: its procs, as nothing starts there.
+    assert_eq!(effects("proc p() -> i64 { io.print_i64(1); 1 }\nfn f() -> i64 { 1 }\n"), "p: output\n  output: p -> io.print_i64\n");
+    assert_eq!(effects("fn f() -> i64 { 1 }\n"), "no `main`, `export`, test or other proc\n");
+    // Errors in the program, and in the command line.
+    put(&dir, "bad.vow", "proc main() -> i64 { x }\n");
+    assert_eq!(vow_in(&dir, ".", &["effects", "bad.vow"]).status, Some(1));
+    let out = vow_in(&dir, ".", &["effects", "bad.vow", "--json"]);
+    assert_eq!((out.status, node_json(&out.stdout, "[j.ok, j.diagnostics[0].code].join()").as_str()), (Some(1), "false,E1001"));
+    for args in [&["effects"][..], &["effects", "t.vow", "bad.vow"], &["effects", "--all", "t.vow"], &["effects", "missing.vow"]] {
+        assert_eq!(vow_in(&dir, ".", args).status, Some(2), "{args:?}");
+    }
+}
+
+/// `app` uses `lib`, which uses `deep`.
+fn packages(app: &str, lib: &str, deep: &str) -> TempDir {
+    let dir = TempDir::new("effects-packages");
+    put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\n{app}\n"));
+    put(&dir, "lib/vow.pkg", &format!("package lib\nversion 0.1.0\n{lib}\n"));
+    put(&dir, "deep/vow.pkg", &format!("package deep\nversion 0.1.0\n{deep}\n"));
+    put(&dir, "deep/deep.vow", "import \"std/time.vow\";\nproc deep.now() -> i64 { time.now() }\nproc deep.rare() -> Bool { fs() }\n".replace("fs()", "true").as_str());
+    put(
+        &dir,
+        "lib/lib.vow",
+        "import \"pkg:deep/deep.vow\";\nimport \"std/fs.vow\";\nproc lib.stamp() -> i64 { deep.now() }\nproc lib.has() -> Bool { fs.exists(\"x\") }\n\
+         proc lib.each(n: i64, f: proc(n: i64) -> Unit) -> Unit { f(n) }\nfn lib.plain(n: i64) -> i64 { n }\n",
+    );
+    put(
+        &dir,
+        "app/main.vow",
+        "import \"pkg:lib/lib.vow\";\nproc show(n: i64) -> Unit { io.print_i64(n) }\nproc main() -> i64 { lib.each(lib.stamp(), show); 0 }\nproc test.has() -> Bool { !lib.has() }\n",
+    );
+    let out = vow_in(&dir, "app", &["fetch"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    dir
+}
+
+const LIB: &str = "dep lib path \"../lib\"";
+const DEEP: &str = "dep deep path \"../deep\"";
+
+/// An `extern proc` counts for the package that declares it, also when only the program calls it.
+#[test]
+fn a_dependency_answers_for_its_extern_procs() {
+    let dir = packages(&format!("{LIB} allow none"), "", "");
+    put(&dir, "lib/lib.vow", "extern proc lib.send(x: i64) -> i64 = \"host\" \"send\";\n");
+    put(&dir, "app/main.vow", "import \"pkg:lib/lib.vow\";\nproc main() -> i64 {\n  lib.send(3)\n}\n");
+    let out = vow_in(&dir, "app", &["check", "main.vow"]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    assert!(out.stderr.contains("main.vow:3:3: error[E5050]: package `lib` reaches `host`, which is not allowed"), "{}", out.stderr);
+    assert!(out.stderr.contains("  = main -> lib.send\n"), "{}", out.stderr);
+    let out = vow_in(&dir, "app", &["effects", "main.vow"]);
+    assert!(out.stdout.contains("\npackage lib: host\n  host: main -> lib.send\n"), "{}", out.stdout);
+}
+
+#[test]
+fn each_dependency_answers_for_its_own() {
+    let dir = packages(LIB, DEEP, "");
+    let out = vow_in(&dir, "app", &["effects", "main.vow"]);
+    // The clock is reached through both. What the program gives to `lib.each` is the program's own.
+    let first = "main: clock output\n  clock: main -> lib.stamp -> deep.now -> time.now -> ";
+    assert!(out.stdout.starts_with(first), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("\n  output: main -> show -> io.print_i64\ntest.has: read-files\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("\npackage deep: clock\n  clock: main -> lib.stamp -> deep.now -> time.now -> "), "{}", out.stdout);
+    assert!(out.stdout.contains("\npackage lib: read-files clock\n  read-files: test.has -> lib.has -> fs.exists -> "), "{}", out.stdout);
+}
+
+#[test]
+fn what_is_not_allowed_is_refused() {
+    // The `allow` of the program, of a dependency in the program's manifest, and in its own; what is allowed;
+    // and what is refused, with the package it is about.
+    let cases: &[[&str; 4]] = &[
+        [LIB, DEEP, "", ""],
+        [&format!("allow clock output\n{LIB}"), DEEP, "", ""],
+        [&format!("allow output\n{LIB}"), DEEP, "", "app clock"],
+        [&format!("allow clock files\n{LIB}"), DEEP, "", "app output"],
+        [&format!("{LIB} allow clock"), DEEP, "", ""],
+        [&format!("{LIB} allow none"), DEEP, "", "lib clock"],
+        // `lib` opens files, too, but this program does not come to that.
+        [LIB, &format!("allow clock\n{DEEP}"), "", ""],
+        [LIB, &format!("allow read-files\n{DEEP}"), "", "lib clock"],
+        [LIB, &format!("{DEEP} allow none"), "", "deep clock"],
+        [LIB, DEEP, "allow none", "deep clock"],
+        [LIB, DEEP, "allow clock", ""],
+    ];
+    for (i, [app, lib, deep, refused]) in cases.iter().enumerate() {
+        let dir = packages(app, lib, deep);
+        let commands = [&["check", "main.vow"][..], &["build", "main.vow", "-o", "out"], &["run", "main.vow"]];
+        for args in &commands[..if i < 3 { 3 } else { 1 }] {
+            let out = vow_in(&dir, "app", args);
+            match refused.split_once(' ') {
+                None => assert_eq!(out.status, Some(0), "{args:?} {app} | {lib} | {deep}: {}", out.stderr),
+                Some((package, kind)) => {
+                    assert_eq!(out.status, Some(if args[0] == "run" { 125 } else { 1 }), "{args:?} {app} | {lib} | {deep}");
+                    let text = format!("error[E5050]: package `{package}` reaches `{kind}`, which is not allowed");
+                    assert!(out.stderr.contains(&text) && out.stderr.matches("error[").count() == 1, "{app} | {lib} | {deep}: {}", out.stderr);
+                    assert!(out.stderr.contains("  = main -> ") && out.stderr.contains(&format!("add `{kind}` there")), "{}", out.stderr);
+                    assert!(!dir.path("app/out").exists());
+                }
+            }
+        }
+    }
+    // It says what is reached and tests what there is, allowed or not.
+    let dir = packages(&format!("allow none\n{LIB}"), DEEP, "allow none");
+    assert_eq!(vow_in(&dir, "app", &["effects", "main.vow"]).status, Some(0));
+    let out = vow_in(&dir, "app", &["test", "main.vow"]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+}
+
+/// A file of a package without `main`: what others could call counts.
+#[test]
+fn a_library_is_held_to_its_own_limits() {
+    let dir = packages(LIB, &format!("allow clock\n{DEEP}"), "");
+    let out = vow_in(&dir, "lib", &["fetch"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = vow_in(&dir, "lib", &["check", "lib.vow", "--json"]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    let row = "[j.diagnostics[0].code, j.diagnostics[0].file, j.diagnostics[0].line, j.diagnostics[0].notes[1]].join()";
+    let got = node_json(&out.stdout, row);
+    assert!(got.starts_with("E5050,lib.vow,4,") && got.ends_with("vow.pkg:3 says `allow clock`; add `read-files` there if it is meant"), "{got}");
+    // A file that is in no package has no limits.
+    put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow none\n{LIB}\n"));
+    put(&dir, "alone.vow", "proc main() -> i64 { io.print_i64(1); 0 }\n");
+    assert_eq!(vow_in(&dir, ".", &["check", "alone.vow"]).status, Some(0));
+}
+
+/// `vow test` gives a test with parameters the services it needs, and makes its values: both is what the test
+/// reaches, and how the two processes talk to each other is not.
+#[test]
+fn what_runs_a_test_with_values_counts() {
+    let text = "import \"std/fs.vow\";\nimport \"std/gen.vow\";\nproc say(n: i64) -> Unit { print_line(n) }\nservice Log { say(n: i64) -> Unit = say }\n\
+        proc note(n: i64) -> i64 needs Log { Log.say(n); n }\n\
+        type P { p(n: i64) } derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) { let a = fs.exists(\"a\"); gen.Of.made(P, P.p(gen.int(t))) }\n\
+        proc test.plain(n: i64, s: Str) -> Bool where 0 <= n { Str.drop(s); 0 <= n }\n\
+        proc test.needs(n: i64) -> Bool where 0 <= n needs Log { note(n) == n }\n\
+        proc test.given(n: i64) -> Bool { provide Log { say(n) => {} } { note(n) } == n }\n\
+        proc test.made(p: P) -> Bool { p.n == p.n }\n\
+        proc test.itself(n: i64) -> Bool { gen.serve(i64, proc(ref t: gen.Tape) => gen.Of.made(i64, n), proc(a: i64) => true, proc(a: i64) => vec.new(Str), proc(a: i64) => Unit.unit) }\n";
+    let out = effects(text);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[..5], [
+        "test.plain: none",
+        "test.needs: output",
+        "  output: test.needs -> Log.say -> say -> std.print -> io.print_str",
+        "test.given: none",
+        "test.made: read-files",
+    ], "{out}");
+    assert!(lines[5].starts_with("  read-files: test.made -> test.made.Case.gen -> P.gen -> fs.exists -> "), "{out}");
+    assert_eq!((lines[6], lines.len()), ("test.itself: input output", 9), "{out}");
+    // It is an error here, too, when nothing can make the values.
+    let dir = TempDir::new("effects");
+    put(&dir, "t.vow", "proc test.a(n: i64) -> Bool { true }\n");
+    let out = vow_in(&dir, ".", &["effects", "t.vow"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E1041]: `test.a` cannot be tested"), "{}", out.stderr);
+}

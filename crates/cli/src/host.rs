@@ -95,6 +95,57 @@ pub fn limit(command: &mut Command, memory: u64, seconds: u64) {
     }
 }
 
+/// What the system lets a new program use of the processor, its data, its stack and its addresses. The size of the
+/// stack decides how deep it can recurse.
+pub fn inherited_limits() -> [u64; 4] {
+    #[repr(C)]
+    struct RLimit {
+        current: u64,
+        maximum: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, limit: *mut RLimit) -> i32;
+    }
+    const RLIMIT_CPU: i32 = 0;
+    const RLIMIT_DATA: i32 = 2;
+    const RLIMIT_STACK: i32 = 3;
+    const RLIMIT_AS: i32 = if cfg!(target_os = "macos") { 5 } else { 9 };
+    [RLIMIT_CPU, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_AS].map(|resource| {
+        let mut limit = RLimit { current: 0, maximum: 0 };
+        // SAFETY: the call writes one value of this layout to the place it is given.
+        unsafe { getrlimit(resource, &mut limit) };
+        limit.current
+    })
+}
+
+/// The numbers of the files from which a test with parameters reads requests and to which it writes
+/// replies (`gen.requests_once` and `gen.replies_once` in `crates/lower/src/sys.rs`).
+pub const REQUESTS: i32 = 3;
+pub const REPLIES: i32 = 4;
+
+/// Gives a child process these ends of two pipes as its files [`REQUESTS`] and [`REPLIES`]. The
+/// caller sees to it that no other file of this process has these numbers.
+pub fn give(command: &mut Command, requests: std::io::PipeReader, replies: std::io::PipeWriter) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    // SAFETY: the closure runs between `fork` and `exec` and only makes system calls; it owns the
+    // files whose numbers it uses.
+    unsafe {
+        command.pre_exec(move || {
+            // The copies stay open in the program, unlike all other files.
+            for (from, to) in [(requests.as_raw_fd(), REQUESTS), (replies.as_raw_fd(), REPLIES)] {
+                if dup2(from, to) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Kills the tests that still run when this process ends, however it ends. Linux does that itself
 /// ([`limit`]). On macOS a shell waits at the end of a pipe that only this process holds, which the
 /// system closes with it, and knows which tests there are.

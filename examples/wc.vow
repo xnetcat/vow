@@ -60,9 +60,7 @@ proc wc.count(h: io.Handle) -> wc.Result {
   }
 }
 
-proc wc.opened(o: io.Open) -> wc.Result {
-  wc.count(o?)
-}
+proc wc.opened(o: io.Open) -> wc.Result { wc.count(o?) }
 
 // Prints the counts and the name, and frees the name.
 proc wc.show(c: wc.Counts, name: Str) {

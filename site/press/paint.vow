@@ -227,6 +227,7 @@ fn press.is_derived(ref w: Str) -> Bool {
     "cmp" => true,
     "hash" => true,
     "show" => true,
+    "gen" => true,
     "to_json" => true,
     "from_json" => true,
     _ => false,

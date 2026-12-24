@@ -386,7 +386,8 @@ type, an operation of a service, an `extern` and a `builtin` without `->`. `proc
 ### 3.8 Limits
 
 Expressions may nest at most 256 deep in the source and a declaration's core term at most 4000
-deep; beyond that is error `E0103`. Universe levels are at most `u32::MAX - 1`. The kernel
+deep; beyond that is error `E0103`. What follows a `?` in its block is nested in it, so a function
+has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
 `E2038`, never accepted.
@@ -417,7 +418,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -430,9 +431,12 @@ comments. In this order, with the `dep` lines sorted by name:
 ```text
 package NAME
 version MAJOR.MINOR.PATCH
+allow KIND..
 dep NAME path "RELATIVE/DIRECTORY"
-dep NAME git "URL" rev COMMIT
+dep NAME git "URL" rev COMMIT allow KIND..
 ```
+
+The `allow` line, and the `allow` at the end of any `dep` line, may be missing (4.4).
 
 `NAME` is `[a-z][a-z0-9_]*`, at most 64 characters, and not a keyword, `std`, `test`, `main`, a
 standard library module or a first segment of a standard library name. `COMMIT` is the full 40
@@ -468,6 +472,43 @@ length, content (numbers are 8 bytes, little endian).
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
 a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+
+### 4.4 What a program reaches
+
+A proc can reach the system it runs on only through procs of the library, an `extern proc`, `par let` and `spawn`, and
+`vow effects FILE` says which of these kinds a program reaches:
+
+| Kind | |
+|---|---|
+| `read-files` | reads files or directories, or what the system says about them |
+| `write-files` | makes, changes or removes files or directories |
+| `network` | opens or accepts connections |
+| `environment`, `arguments` | reads environment variables, the arguments of the program |
+| `clock`, `wait` | reads a clock; sleeps (`time.sleep` does both) |
+| `random` | asks the system for random numbers |
+| `threads` | `par let`, `spawn` |
+| `input`, `output` | opens the standard input; prints, or opens the standard output or error |
+| `host` | calls an `extern proc`, which can do anything |
+
+A program in Vow cannot start other processes. A proc reaches what every proc reaches that its text mentions: called, given to
+another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
+comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
+where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
+which each process draws when it starts, does not count.
+
+**Limits.** With a line `allow KIND..` in `vow.pkg`, `vow check`, `build` and `run` refuse a program of this package that
+reaches any other kind (`E5050`, with the shortest way there). `allow none` allows nothing, and `files` stands for `read-files write-files`.
+What counts is `main` and every `export`, with all that they reach in the library and in dependencies; in a file with neither, every
+proc whose name belongs to the package. An `allow` at the end of a `dep` line limits what the declarations of that dependency reach
+in the same way, for this program; what the program gives to them, such as a proc that prints, is the program's own. The `allow` in the `vow.pkg` of a dependency holds, too, so
+each can only make it less. A file in no package has no limits, and `vow test` does not look at them: a test may reach more than the program.
+
+```text
+package shop
+version 0.1.0
+allow network clock output
+dep json path "../json" allow none
+```
 
 ## 5. Types
 
@@ -845,6 +886,7 @@ proc main() -> i64 {
 | `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
 | `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
 | `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+| `gen` | `T.gen(ref t: gen.Tape) -> gen.Of(T)`, a proc that makes a value for a test (chapter 10, `vow test`); it needs `std/gen.vow` |
 
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
 both checkers like the rest of the program, so nothing about `derive` has to be trusted.
@@ -855,8 +897,8 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 2. **Type parameters become arguments**, one function for each, after the values:
    `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
    `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
-   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`.
-3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json` and `T.from_json` are procs, and so is a function that calls one,
+   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`; so has `gen`, with `gen_A`.
+3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json`, `T.from_json` and `T.gen` are procs, and so is a function that calls one,
    or one for a type that contains itself inside another type (`kids: vec.Vec(Tree)`). For a type with parameters there is
    also `T.eq_with` and so on, a proc that takes procs.
 4. **`eq` and `Eq`.** `T.eq_true(a, b, ghost h: Eq(Bool, T.eq(a, b), true)) -> Eq(T, a, b)` is derived where it is
@@ -867,7 +909,8 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    string, says nothing about the copy (there is no law that `Str.clone(s)` is equal to `s`), so `clone` of such a type is
    a type error: write that one by hand, with a test. `from_json` has to make the proof: a field
    `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
-   to `auto`, and a ghost field that is none is `E1043`.
+   to `auto`, and a ghost field that is none is `E1043`. `gen` tests such a field, and one of the type `Eq(i64, a, b)`, in the same way, and
+   makes the value again when the test fails. If that is mostly so, write `T.gen` by hand and make only values that pass.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
    loops along it, so a list of millions is no problem. A tree uses the stack for its
    depth. So does JSON, whose text may be 256 levels deep.
@@ -961,7 +1004,7 @@ proc main() -> i64 needs Clock { if pauses(0) < 0 { 1 } else { 0 } }
    parameters (`E1053`); the types are those of the service. A condition of the operation holds in `e` with or without a name. An operation `e` sees what is around the `provide`, and may use
    the same service from there. It may borrow what is around it, for as long as `body` runs (7.2, rule 9), which is how a fake keeps state.
 5. **`provide S = m(a, b) { body }`** gives `m.op(a, b, x, ..)` for each `op(x, ..)`, for operations that somebody has written already. The
-   standard library has them for tests (`std/fake.vow`). Several services are given at once with commas between them; none of these sees another.
+   standard library has them for tests (`std/fake.vow`). An `a` that calls something runs once, before `body`. Several services are given at once with commas between them; none of these sees another.
 6. **Where nobody calls.** `main`, an `export`ed proc and a test (`proc test.NAME() -> Bool`) may need only services whose every operation
    has a real one (`E1054`), and get those. No other proc can call one of them that `needs` something (`E1056`).
 7. **Names.** The real operations are procs with the names `S.op`, and `S` is taken too. Outside of `needs` and `provide` `S` means nothing (`E1051`).
@@ -1688,7 +1731,9 @@ vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
+vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
+         [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--no-cache] [--no-recheck] [--no-opt]
+vow effects FILE [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
@@ -1726,14 +1771,14 @@ one line that takes in `AGENTS.md`, for Claude Code. Both files are yours to cha
 ### `vow test`
 
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
-packages and hidden directories. The tests of a file are the `proc test.NAME() -> Bool` it declares
+packages and hidden directories. The tests of a file are the `proc test.NAME(..) -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
 Each file is checked on its own, each test is its own executable and process (`main` is not part of
 it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis"}], "errors":
+"unchanged", "filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "unchanged", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -1747,6 +1792,89 @@ proc main() {}
 ```
 
 The example `examples/workspace/` is an application with two packages.
+
+**A test that passed is not run again** as long as it could only pass again: it is `ok   FILE: NAME (unchanged)`, with the output it had.
+What it passed under is a SHA-256 over every declaration that the test reaches (types, proofs and those of the library, too), the compiler, the target, the
+options, the limits on time and memory with those of `ulimit`, and `--cases` and `--seed`. A comment, a declaration that the test does not reach or another place in the file
+changes nothing. These tests always run:
+
+- one that reaches the system (4.4) other than by printing, so also one with threads or a clock;
+- one with a hash in its hands (`T.hash`, `std/hash.vow`, `table.hash_str`, `html.key_text`, the slots of a table), which is another number in each process.
+  Using the maps and sets, whose results do not depend on it, is fine;
+- one that failed the last time, and all with `--rerun`, `--no-cache` or `--replay`.
+
+Results are kept in the cache directory, `$VOW_CACHE_DIR` or `.vow-cache`, which is trusted like the checked declarations there. An entry that is damaged counts as none.
+
+**A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
+
+```vow
+import "std/gen.vow";
+import "std/vec.vow";
+
+type Percent { percent(n: i64) where ok: 0 <= n && n <= 100 } derive (show, gen)
+
+fn part(p: Percent, of: i64) -> i64 { match p { percent(n) => i64.div(of * n, 100) } }
+
+proc test.a_part_is_not_more(p: Percent, of: i64) -> Bool
+  where 0 <= of && of <= 1000000000
+{
+  part(p, of) <= of
+}
+
+proc test.push_then_pop(v: vec.Vec(i64), x: i64) -> Bool {
+  let n = vec.len(v);
+  let v = vec.push(v, x);
+  let longer = vec.len(v) == n + 1;
+  vec.drop(v);
+  longer
+}
+
+proc main() {}
+```
+
+1. **Parameters.** The file imports `std/gen.vow`. `i64`, `Bool`, `f64`, `Str` (any bytes), `Unit`, vectors, lists, maps and options can
+   be made; a type `T` of the program needs `T.gen`, `T.show` and, when it is linear, `T.free`, by `derive (show, gen, free)` or by
+   hand ([`LIBRARY.md`](LIBRARY.md), `std/gen.vow`). What is missing is `E1041`. What is after `where`, or a ghost parameter with an
+   equation, is a condition: values that do not meet it are made again, and the number of these is said when it is large. If no values are
+   left, the test fails. A `ref` parameter is freed after the test. The result is written `Bool`.
+2. **The values.** The first case has the simplest values, later ones have larger ones. They depend on `--seed N` (0) and the number of the
+   case alone, so a run repeats, on every target. Extreme numbers, equal numbers and neighbours are more frequent than by chance.
+3. **A failure** is `false`, and every other way in which a test can fail, each case with 10 s or `--timeout`. `vow test` then looks for the
+   smallest values that fail in the same way, for at most 20 s (`--shrink S`). It works on the choices that values are made from
+   and not on the values, so whatever it shows was made by the generator and meets the conditions, and it works for each
+   type without a word about it. It shows the values, the case, how many tries it took, what the test printed for these values, and
+   a line to run this case again:
+
+   ```text
+   FAIL t.vow: test.sorted: returned false
+     v = [0, 0]
+     case 27 of 200 with seed 0; made smaller in 1 step (20 tried in 0.1 s)
+     again: vow test t.vow --filter test.sorted --replay 1,0,1
+   ```
+
+   The numbers after `--replay` are the choices. They mean the same values as long as the parameters and the generators stay as they
+   are, so what is worth keeping becomes a test without parameters. With `--replay`, a `--filter` that is the whole name of a test means only
+   that one. When the same values do not fail again, that is said: such a test depends on time, on threads or on files.
+4. **`--json`:** `property` is `null` for a test without parameters, and else `{"cases", "without_values", "refused", "seed", "failed"}`.
+   `failed` is `null` or `{"case", "values": [{"name", "value"}], "steps", "tried", "millis", "stopped", "notes", "replay", "again"}`.
+
+How small the values get is measured in [`internals/properties.md`](internals/properties.md).
+
+### `vow effects`
+
+Prints for `main`, every `export` and every test of the file what it reaches (4.4), with a shortest way to each kind, and then the same for
+the part of each dependency. In a file without any of these, for each of its procs. What gives a test its services and makes the values
+for its parameters belongs to the test.
+
+```text
+main: read-files output
+  read-files: main -> load -> fs.read -> fs.open -> fs.open_with
+  output: main -> io.print_i64
+package json: none
+```
+
+`--json`: `{"ok", "procs": [{"name", "reaches": [{"kind", "way": [{"name", "file", "line", "column"}]}]}], "packages": [..]}`, where the packages are like
+the procs. Each step of a way has the place where the step before mentions it, the first one that of its declaration.
 
 ### `vow fmt`
 
@@ -1900,10 +2028,10 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show` and `json`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
 | `E1041` | A function that a derived one would call and that is not there, or has other parameters |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
-| `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
+| `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
 | `E1050` | An operation of a service, or a proc that needs one, where nothing gives it; says who calls whom |
 | `E1051` | A name after `needs` or `provide` that is no service, or a service where a value or a type is expected |
@@ -1913,6 +2041,8 @@ code is missing here):
 | `E1055` | `needs` on a `fn`, or an operation of a service in one |
 | `E1056` | A proc with `needs` as a function value, or a call of one that is started from outside |
 | `E1058` | A `?` after an expression where more than the rest of the function would be left out: in a branch, block or loop whose value is used, after `&&` or `||`, in a type or a proof |
+| `E1060` | `derive (gen)` for a type each of whose values contains another one, so that none ever ends |
+| `E1061` | A test with a parameter for which no value can be made: a type, a function, a ghost one that is no equation, or one without a name of its own |
 | `E1070` | A `}` in a text with values `$".."` that ends no value |
 | `E1071` | A `where` with something that is not a condition |
 | `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
@@ -2081,8 +2211,9 @@ code is missing here):
 | `E4025` | A malformed `pkg:` import path |
 | `E4026` | An import of a file outside the importing package's directory |
 | `E4027` | A declaration in a package file outside the package's names |
-| `E4028` | A `test.` declaration that is not a `proc` with no parameters returning `Bool` |
+| `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
+| `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 
 ## 12. What the language does not have
 

@@ -34,6 +34,7 @@ vow-cli:test:tls	40
 vow-backend:test:pressure	39
 vow-cli:test:robust	37
 vow-lower:test:passing	37
+vow-cli:test:properties	65
 vow-lower:test:texts	35
 vow-lower:test:chan	33
 vow-lower:test:hashes	33
@@ -88,3 +89,5 @@ vow-recheck:test:truth	6
 vow-backend:test:conditions	5
 vow-cache:test:corruption	5
 vow-cli:test:net	5
+vow-cli:test:remembered	75
+vow-cli:test:effects	40

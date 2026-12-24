@@ -137,6 +137,7 @@ pub(crate) fn resolve_items(
             Item::Group(mut members, span) => {
                 let before = diags.len();
                 let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
+                let tests: Vec<_> = members.iter().filter_map(|d| tested(globals, d, vis)).collect();
                 with_services(globals, &mut members, src, vis, &later, diags);
                 let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), size: false, later: &later, diags };
                 // Every member is declared before the first body is read. A signature that
@@ -144,11 +145,15 @@ pub(crate) fn resolve_items(
                 let declared: Vec<bool> = members.iter().map(|d| r.declare_function(d)).collect();
                 let mut fns = members.into_iter().zip(declared).filter_map(|(d, ok)| r.function(d, ok));
                 let group = fns.next().map(|first| RecDecl { first, rest: fns.collect(), span });
-                if diags.len() == before {
+                let good = diags.len() == before;
+                if good {
                     out.extend(group.map(Decl::Rec));
                 }
                 for (n, i) in own {
                     globals.insert_implied(n, i);
+                }
+                for d in tests.iter().filter(|_| good) {
+                    out.extend(property(globals, d, file, derived, diags));
                 }
             }
             Item::Decl(mut d) if matches!(*d, ast::Decl::Service { .. }) => {
@@ -177,6 +182,7 @@ pub(crate) fn resolve_items(
                     ast::Decl::Data { derives, .. } if !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
+                let test = tested(globals, &d, vis);
                 with_services(globals, std::slice::from_mut(&mut *d), src, vis, &later, diags);
                 let mut r = Resolver {
                     globals,
@@ -200,6 +206,9 @@ pub(crate) fn resolve_items(
                 if let Some((n, i)) = ty {
                     globals.insert_type(n, i);
                 }
+                if let Some(d) = test.filter(|_| diags.len() == before) {
+                    out.extend(property(globals, &d, file, derived, diags));
+                }
                 if let Some((d, words)) = words.filter(|_| diags.len() == before) {
                     // Each word sees what the ones before it declared, so one at a time.
                     let sorted = derive::WORDS.iter().filter_map(|w| words.iter().find(|x| x.name == *w));
@@ -211,14 +220,7 @@ pub(crate) fn resolve_items(
                                 continue;
                             }
                         };
-                        let before = diags.len();
-                        let mut tokens = lexer::lex(vis.file, &text, diags);
-                        tokens.iter_mut().for_each(|t| t.span = word.span);
-                        let items = parser::parse(&tokens, diags);
-                        out.extend(resolve_items(globals, items, File { src: &text, ..file }, &mut Noted::default(), &mut Vec::new(), diags));
-                        for x in &mut diags[before..] {
-                            x.notes.push(crate::derived_note(&word.name));
-                        }
+                        out.extend(written_for(globals, &text, word.span, &word.name, file, diags));
                         if let ast::Decl::Data { name, .. } = &*d {
                             derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text });
                         }
@@ -241,6 +243,45 @@ fn with_services(globals: &mut Globals, decls: &mut [ast::Decl], src: &str, vis:
     for (name, needs) in own {
         let needs = needs.using(uses.get(&name).cloned().unwrap_or_default());
         globals.needs.entry(name).or_insert(needs);
+    }
+}
+
+/// The declarations of `text`, which stands for `word` at `span`.
+fn written_for(globals: &mut Globals, text: &str, span: Span, word: &str, file: File, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    let before = diags.len();
+    let mut tokens = lexer::lex(file.vis.file, text, diags);
+    tokens.iter_mut().for_each(|t| t.span = span);
+    let items = parser::parse(&tokens, diags);
+    let out = resolve_items(globals, items, File { src: text, ..file }, &mut Noted::default(), &mut Vec::new(), diags);
+    for x in &mut diags[before..] {
+        x.notes.push(crate::derived_note(word));
+    }
+    out
+}
+
+/// A copy of `d`, whose conditions are parameters by now and which has none for services, when it may be a test with parameters that is to be run.
+fn tested(globals: &Globals, d: &ast::Decl, vis: Vis) -> Option<ast::Decl> {
+    let there = matches!(d, ast::Decl::Fn { name, params, .. } if name.name.starts_with("test.") && !params.is_empty());
+    (there && globals.tested == Some(vis.file)).then(|| d.clone())
+}
+
+/// What runs the test `d` ([`derive::property`]).
+fn property(globals: &mut Globals, d: &ast::Decl, file: File, derived: &mut Vec<Derived>, diags: &mut Vec<Diag>) -> Vec<Decl> {
+    let ast::Decl::Fn { name, .. } = d else { return Vec::new() };
+    match derive::property(d, file.src, globals, file.vis) {
+        None => Vec::new(),
+        Some(Err(e)) => {
+            diags.extend(e);
+            Vec::new()
+        }
+        Some(Ok((data, text))) => {
+            // What is written has procs under `test.` that look like tests and are none.
+            let of = globals.tested.take();
+            let out = written_for(globals, &text, name.span, crate::TEST_WORD, file, diags);
+            globals.tested = of;
+            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text });
+            out
+        }
     }
 }
 

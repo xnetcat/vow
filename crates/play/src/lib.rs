@@ -193,7 +193,7 @@ impl Play {
     }
 
     /// `analysis` in the form that the driver has it. The library's declarations are counted, but not
-    /// among `user_decls`.
+    /// among `user_decls`, and what `derive` wrote is not told apart: only `vow test` asks for that.
     fn checked(&self, analysis: &Analysis) -> Checked {
         let engine = &self.session.engine;
         let diags: Vec<Diag> = analysis.diags[..analysis.as_check].to_vec();
@@ -218,7 +218,7 @@ impl Play {
         let declarations = if all { engine.prelude_size() + decls().map(|r| r.decls.len()).sum::<usize>() } else { 0 };
         let checker = engine.checkers(&self.root).unwrap_or_else(|| vow_cache::CachedEnv::new(None));
         let (axioms, laws) = vow_cli::axioms_used(checker.env(), &user_decls);
-        Checked { checker: Box::new(checker), sources, diags, declarations, axioms, laws, user_decls, packages: Vec::new() }
+        Checked { checker: Box::new(checker), sources, diags, declarations, axioms, laws, user_decls, packages: Vec::new(), derived: Default::default() }
     }
 
     /// The program as a WebAssembly module, or one with the exports of a page (`std/ui.vow`), and
@@ -260,8 +260,13 @@ impl Play {
         #[cfg(target_arch = "wasm32")]
         vow_cli::disk::put(files.texts.iter().map(|(n, t)| (n.clone(), t.clone())));
         let loaded = vow_cli::load::load(&files.root, Some(text.clone()), vow_cli::FIRST_USER_FILE);
+        // The library comes from the proofs, as in a check: what a `?` stands for depends on types.
+        let proofs = self.proofs.clone();
+        let checker = || -> Box<dyn vow_cli::DeclChecker> {
+            Box::new(vow_cache::CachedEnv::with_second_checker(Some(proofs), Some(Box::new(vow_recheck::Rechecker::new()))))
+        };
         let out = match loaded {
-            Ok(loaded) => vow_cli::commands::expand::written(&loaded, &files.root),
+            Ok(loaded) => vow_cli::commands::expand::written(&loaded, &files.root, checker),
             Err(e) => Err(Refused::Layout(e.to_string())),
         };
         #[cfg(target_arch = "wasm32")]

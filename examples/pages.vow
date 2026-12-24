@@ -11,12 +11,12 @@ import "std/path.vow";
 // The name of the page for the file `name`, or none when it is no Markdown: `a/b.md` is `b.html`.
 proc pages.name(ref name: Str) -> option.Owned(Str) {
   if !text.ends_with(name, ".md") {
-    option.Owned.none(Str)
+    option.Owned.none()
   } else {
     let last = path.name(name);
     let r = Str.concat(text.slice(last, 0, Str.len(last) - 3), ".html");
     Str.drop(last);
-    option.Owned.some(Str, r)
+    option.Owned.some(r)
   }
 }
 
@@ -34,7 +34,7 @@ proc pages.node(out: Str, ref n: md.Node) -> md.Took {
         none => Str.len(to),
       };
       let file = text.slice(to, 0, end);
-      let page = if pages.is_near(file) { pages.name(file) } else { option.Owned.none(Str) };
+      let page = if pages.is_near(file) { pages.name(file) } else { option.Owned.none() };
       Str.drop(file);
       match page {
         none => md.Took.usual(out),
@@ -50,7 +50,7 @@ proc pages.node(out: Str, ref n: md.Node) -> md.Took {
       let out = std.push_i64(Str.concat(out, "<h"), level);
       let out = Str.concat(md.push_escaped(Str.concat(out, " id=\""), id), "\"><a href=\"#");
       let out = Str.concat(md.push_escaped(out, id), "\">");
-      md.Took.around(out, Str.concat(std.push_i64("</a></h", level), ">\n"))
+      md.Took.around(out, $"</a></h{level}>\n")
     },
     _ => md.Took.usual(out),
   }
@@ -58,10 +58,10 @@ proc pages.node(out: Str, ref n: md.Node) -> md.Took {
 
 // The headings of the second level as a list of links.
 proc pages.contents(out: Str, ref heads: vec.Vec(md.Heading)) -> Str {
-  loop (out: Str = Str.concat(out, "<ul>\n"), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(md.Heading, heads) {
+  loop (out: Str = Str.concat(out, "<ul>\n"), i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(heads) {
       continue(
-        match vec.at(md.Heading, heads, i) {
+        match heads[i] {
           heading(level, id, title) => if level != 2 {
             out
           } else {
@@ -81,16 +81,12 @@ proc pages.contents(out: Str, ref heads: vec.Vec(md.Heading)) -> Str {
 proc pages.page(ref s: Str, ref name: Str) -> Str {
   let d = md.parse(s);
   let heads = md.headings(d);
-  let title = if 0 < vec.len(md.Heading, heads) {
-    Str.clone(vec.at(md.Heading, heads, 0).text)
-  } else {
-    Str.clone(name)
-  };
+  let title = if 0 < vec.len(heads) { Str.clone(heads[0].text) } else { Str.clone(name) };
   let start = "<!DOCTYPE html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>";
   let out = Str.concat(md.push_escaped(start, title), "</title>\n<nav>\n");
   Str.drop(title);
   let out = Str.concat(pages.contents(out, heads), "</nav>\n<main>\n");
-  vec.free_all(md.Heading, heads, md.Heading.free);
+  vec.free_all(heads, md.Heading.free);
   let body = md.render(d, md.safe(), pages.node);
   md.free(d);
   Str.concat(std.append(out, body), "</main>\n</html>\n")
@@ -128,15 +124,15 @@ proc pages.make(ref out: Str, ref file: Str) -> i64 {
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let v = text.to_vec(args);
-  let status = if vec.len(Str, v) < 2 {
+  let status = if vec.len(v) < 2 {
     io.eprint_line("usage: pages OUT FILE.md...");
     2
   } else {
-    match fs.create_dir_all(vec.at(Str, v, 0)) {
-      error(code) => pages.complain(vec.at(Str, v, 0), io.message(code)),
-      ok => loop (i: i64 = 1, status: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-        if i < vec.len(Str, v) {
-          let r = pages.make(vec.at(Str, v, 0), vec.at(Str, v, i));
+    match fs.create_dir_all(v[0]) {
+      error(code) => pages.complain(v[0], io.message(code)),
+      ok => loop (i: i64 = 1, status: i64 = 0) -> i64 where 0 <= i {
+        if i < vec.len(v) {
+          let r = pages.make(v[0], v[i]);
           continue(i + 1, std.max(status, r))
         } else {
           break(status)
@@ -144,6 +140,6 @@ proc main() -> i64 {
       },
     }
   };
-  vec.free_all(Str, v, Str.drop);
+  vec.free_all(v, Str.drop);
   status
 }

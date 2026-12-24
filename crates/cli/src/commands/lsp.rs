@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use vow_core::{Decl, Diag};
+use vow_kernel::Env;
 use vow_lsp::engine::{identity, Engine};
 use vow_lsp::host::{Host, NotFormatted, Open, Program, ProgramFile, Rules};
 use vow_lsp::json::Json;
@@ -100,6 +101,10 @@ impl Rules for Loaded {
         let package = self.0.file(file).filter(|_| file != self.0.first_file).and_then(|f| f.package.as_ref());
         package.into_iter().flat_map(|p| decl.named().filter_map(|(name, span)| crate::outside_package(p, name, span))).collect()
     }
+
+    fn limits(&self, env: &Env, number: &dyn Fn(u32) -> Option<u32>) -> Vec<Diag> {
+        crate::effects::check_limits(&crate::effects::Effects::numbered(env, &self.0, number))
+    }
 }
 
 impl Host for Driver {
@@ -118,7 +123,7 @@ impl Host for Driver {
     fn load(&self, root: &str, text: &str, open: Open) -> Program {
         let loaded = load::load_open(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
             // Unreachable: the root's text is given.
-            load::Loaded { first_file: FIRST_USER_FILE, files: Vec::new(), order: Vec::new(), diags: Vec::new() }
+            load::Loaded { first_file: FIRST_USER_FILE, files: Vec::new(), order: Vec::new(), diags: Vec::new(), limits: Vec::new() }
         });
         let numbers = FIRST_USER_FILE..;
         let files = numbers.zip(&loaded.files).map(|(n, f)| ProgramFile {

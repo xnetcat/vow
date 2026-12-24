@@ -105,10 +105,14 @@ pub const DERIVE_WORD: &str = "E1040";
 pub const DERIVE_FUNCTION: &str = "E1041";
 /// A field whose type has no name, so that nothing can be derived for it.
 pub const DERIVE_FIELD: &str = "E1042";
-/// A ghost field that `from_json` cannot fill in.
+/// A ghost field that `from_json` or a generator cannot fill in.
 pub const DERIVE_PROOF: &str = "E1043";
 /// A group `rec { .. }` that is empty or holds something other than procs.
 pub const GROUP_MEMBER: &str = "E1044";
+/// `derive (gen)` for a type whose values all contain another one.
+pub const GEN_ENDLESS: &str = "E1060";
+/// A parameter of a test for which no value can be made.
+pub const PROPERTY_PARAM: &str = "E1061";
 /// A `}` in a text with values that ends no value.
 pub const TEXT_BRACE: &str = "E1070";
 /// A `where` with something that is not a condition.
@@ -250,7 +254,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_WORD, "a word after `derive` that is none, or that comes twice"),
     (DERIVE_FUNCTION, "`derive` for a field whose type does not have the function that is needed"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
-    (DERIVE_PROOF, "`derive (json)` for a ghost field that is not an equation"),
+    (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
     (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
     (WHERE_CONDITION, "a `where` with something that is not a condition"),
@@ -263,4 +267,6 @@ pub const ALL: &[(&str, &str)] = &[
     (SERVICE_IN_FN, "`needs` on a `fn`, or an operation of a service in one"),
     (SERVICE_LOST, "a proc with `needs` as a function value, or a call of one that is started from outside"),
     (TRY_NO_REST, "`e?` where the function cannot be left"),
+    (GEN_ENDLESS, "`derive (gen)` for a type without a constructor that a value could end with"),
+    (PROPERTY_PARAM, "a parameter of a test for which no value can be made at random"),
 ];

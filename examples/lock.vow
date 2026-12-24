@@ -1,0 +1,115 @@
+// A lock whose threads sleep while they wait, as those of an operating system do, and every order in which
+// three threads can use it (`std/model.vow`). In the first version a wake-up can get lost. The second one
+// is repaired as Linux does it: a thread falls asleep only if the lock is still held at that moment.
+
+import "std/hash.vow";
+import "std/model.vow";
+
+// `drowsy`: it saw that the lock is held and is about to sleep.
+type Thread {
+  ready,
+  drowsy,
+  asleep,
+  inside,
+  done,
+} derive (eq, hash, show)
+
+type State { state(held: Bool, a: Thread, b: Thread, c: Thread) } derive (eq, hash, show, free)
+
+fn thread(s: State, i: i64) -> Thread {
+  match i {
+    0 => s.a,
+    1 => s.b,
+    _ => s.c,
+  }
+}
+
+fn put(s: State, i: i64, t: Thread) -> State {
+  match i {
+    0 => State.state(s.held, t, s.b, s.c),
+    1 => State.state(s.held, s.a, t, s.c),
+    _ => State.state(s.held, s.a, s.b, t),
+  }
+}
+
+fn hold(s: State, held: Bool) -> State { State.state(held, s.a, s.b, s.c) }
+
+fn is_asleep(s: State, i: i64) -> Bool { Thread.eq(thread(s, i), Thread.asleep) }
+
+// The lock is given back and one of the threads that sleep, whichever, is woken.
+fn leave(s: State, i: i64, ref who: Str, out: model.Steps(State)) -> model.Steps(State) {
+  let s = hold(put(s, i, Thread.done), false);
+  let a = is_asleep(s, 0);
+  let b = is_asleep(s, 1);
+  let c = is_asleep(s, 2);
+  let out = if a {
+    model.step_by(out, who, "leaves and wakes a", put(s, 0, Thread.ready))
+  } else {
+    out
+  };
+  let out = if b {
+    model.step_by(out, who, "leaves and wakes b", put(s, 1, Thread.ready))
+  } else {
+    out
+  };
+  let out = if c {
+    model.step_by(out, who, "leaves and wakes c", put(s, 2, Thread.ready))
+  } else {
+    out
+  };
+  if a || b || c { out } else { model.step_by(out, who, "leaves", s) }
+}
+
+// What thread `i`, called `who`, can do next.
+fn move(repaired: Bool, s: State, i: i64, ref who: Str, out: model.Steps(State)) -> model.Steps(
+  State
+) {
+  match thread(s, i) {
+    ready => if s.held {
+      model.step_by(out, who, "sees that it is held", put(s, i, Thread.drowsy))
+    } else {
+      model.step_by(out, who, "takes the lock", hold(put(s, i, Thread.inside), true))
+    },
+    drowsy => if repaired && !s.held {
+      model.step_by(out, who, "looks again", put(s, i, Thread.ready))
+    } else {
+      model.step_by(out, who, "falls asleep", put(s, i, Thread.asleep))
+    },
+    inside => leave(s, i, who, out),
+    _ => out,
+  }
+}
+
+// When every thread is done nothing happens any more, and that is right.
+fn next(repaired: Bool, s: State, out: model.Steps(State)) -> model.Steps(State) {
+  let out = move(repaired, s, 0, "a", move(repaired, s, 1, "b", move(repaired, s, 2, "c", out)));
+  match s {
+    state(_, done(), done(), done()) => model.step(out, "all rest", s),
+    _ => out,
+  }
+}
+
+fn one(t: Thread) -> i64 {
+  match t {
+    inside => 1,
+    _ => 0,
+  }
+}
+
+fn alone(s: State) -> Bool { one(s.a) + one(s.b) + one(s.c) <= 1 }
+
+proc look(repaired: Bool) -> Bool {
+  let start = State.state(false, Thread.ready, Thread.ready, Thread.ready);
+  model.check(
+    State.eq, State.hash, State.show, State.free, start, fn(s, out) => next(repaired, s, out),
+    alone, model.at_most(10000)
+  )
+}
+
+proc main() -> i64 {
+  print_line("The first version:");
+  let first = look(false);
+  print_line("The repaired one:");
+  let second = look(true);
+  if !first && second { 0 } else { 1 }
+}

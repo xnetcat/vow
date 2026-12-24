@@ -1,5 +1,6 @@
 //! The diagnostic codes of the driver itself. `E4xxx` codes come from loading the files
-//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target.
+//! of a program (LANGUAGE.md 4.1) and from its packages (E4010 to E4049); the `E3xxx` codes here are about the chosen target;
+//! `E5050` is about what a program may reach.
 //! Codes are stable: never reuse or renumber one.
 
 /// An import that leads, through any chain of imports, back to the importing file.
@@ -56,10 +57,13 @@ pub const E_PACKAGE_IMPORT_PATH: &str = "E4025";
 pub const E_LEAVES_PACKAGE: &str = "E4026";
 /// A declaration in a package file outside the package's names.
 pub const E_PACKAGE_DECL_NAME: &str = "E4027";
-/// A `test.` declaration that is not a `proc` with no parameters returning `Bool`.
+/// A `test.` declaration that is not a `proc` returning `Bool`.
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.
 pub const E_FETCH: &str = "E4029";
+
+/// A program or a dependency that reaches more of the system than a `vow.pkg` allows.
+pub const E_NOT_ALLOWED: &str = "E5050";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -88,7 +92,8 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PACKAGE_IMPORT_PATH, "a malformed `pkg:` import path"),
     (E_LEAVES_PACKAGE, "an import of a file outside the importing package's directory"),
     (E_PACKAGE_DECL_NAME, "a declaration in a package file outside the package's names"),
-    (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` with no parameters returning `Bool`"),
+    (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` returning `Bool`"),
     (E_FETCH, "fetching a git dependency failed"),
     (E_NO_PAGE, "a program without the exports of a page, built for the web"),
+    (E_NOT_ALLOWED, "a program or a dependency that reaches more of the system than an `allow` of `vow.pkg` lists"),
 ];

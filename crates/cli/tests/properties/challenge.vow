@@ -1,0 +1,252 @@
+// The problems of https://github.com/jlink/shrinking-challenge, on which libraries for tests with made values
+// compare how small the values get. Every test here fails; `properties.rs` has the values that must come out.
+import "std/gen.vow";
+import "std/vec.vow";
+
+// ----- bound5: five lists of 16-bit numbers; the sum of small sums is small, but for overflow -----
+
+fn wrap16(x: i64) -> i64 { let y = i64.and(x, 65535); if y >= 32768 { y - 65536 } else { y } }
+
+type Shorts : Own { shorts(v: vec.Vec(i64)) } derive (free, show)
+
+proc Shorts.gen(ref t: gen.Tape) -> gen.Of(Shorts) {
+  match gen.vec(i64, t, proc(ref t: gen.Tape) => gen.Of.made(i64, gen.between(t, -32768, 32767)), proc(x: i64) => Unit.unit) {
+    made(v) => gen.Of.made(Shorts, Shorts.shorts(v)),
+    refused => gen.Of.refused(Shorts),
+  }
+}
+
+proc sum16(ref s: Shorts, from: i64) -> i64 {
+  match s {
+    shorts(v) => loop (i: i64 = 0, sum: i64 = from, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+      if i < vec.len(i64, v) { continue(i + 1, wrap16(sum + vec.at(i64, v, i))) } else { break(sum) }
+    },
+  }
+}
+
+proc test.bound5(ref a: Shorts, ref b: Shorts, ref c: Shorts, ref d: Shorts, ref e: Shorts) -> Bool {
+  let small = sum16(a, 0) < 256 && sum16(b, 0) < 256 && sum16(c, 0) < 256 && sum16(d, 0) < 256 && sum16(e, 0) < 256;
+  !small || sum16(e, sum16(d, sum16(c, sum16(b, sum16(a, 0))))) < 1280
+}
+
+// ----- large union list: no more than four different numbers in all the lists -----
+
+proc has(ref v: vec.Vec(i64), x: i64) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) { if vec.at(i64, v, i) == x { break(true) } else { continue(i + 1) } } else { break(false) }
+  }
+}
+
+proc add_new(set: vec.Vec(i64), ref v: vec.Vec(i64)) -> vec.Vec(i64) {
+  loop (i: i64 = 0, set: vec.Vec(i64) = set, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(i64, v) {
+      let x = vec.at(i64, v, i);
+      continue(i + 1, if has(set, x) { set } else { vec.push(i64, set, x) })
+    } else { break(set) }
+  }
+}
+
+proc different(ref v: vec.Vec(i64)) -> i64 {
+  let set = add_new(vec.new(i64), v);
+  let n = vec.len(i64, set);
+  vec.drop(i64, set);
+  n
+}
+
+proc test.large_union_list(ref ls: vec.Vec(vec.Vec(i64))) -> Bool {
+  let set = loop (i: i64 = 0, set: vec.Vec(i64) = vec.new(i64), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(vec.Vec(i64), ls) { continue(i + 1, add_new(set, vec.at(vec.Vec(i64), ls, i))) } else { break(set) }
+  };
+  let n = vec.len(i64, set);
+  vec.drop(i64, set);
+  n <= 4
+}
+
+// ----- reverse: a list is the same when it is reversed -----
+
+proc test.reverse(ref v: vec.Vec(i64)) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) && 0 <= vec.len(i64, v) - 1 - i && vec.len(i64, v) - 1 - i < vec.len(i64, v) {
+      if vec.at(i64, v, i) == vec.at(i64, v, vec.len(i64, v) - 1 - i) { continue(i + 1) } else { break(false) }
+    } else { break(true) }
+  }
+}
+
+// ----- calculator: an expression without a division by a literal 0 never divides by 0 -----
+
+type Expr : Own { num(n: i64), add(a: Expr, b: Expr), div(a: Expr, b: Expr) } derive (free, show, gen)
+
+proc literal(ref e: Expr) -> Bool {
+  match e {
+    num(n) => false,
+    add(a, b) => literal(a) || literal(b),
+    div(a, b) => { let zero = match b { num(n) => n == 0, _ => false }; zero || literal(a) || literal(b) },
+  }
+}
+
+type Value { value(n: i64), by_zero }
+
+proc eval(ref e: Expr) -> Value {
+  match e {
+    num(n) => Value.value(n),
+    add(a, b) => match eval(a) {
+      by_zero => Value.by_zero,
+      value(x) => match eval(b) { by_zero => Value.by_zero, value(y) => Value.value(x + y) },
+    },
+    div(a, b) => match eval(a) {
+      by_zero => Value.by_zero,
+      value(x) => match eval(b) {
+        by_zero => Value.by_zero,
+        value(y) => if y == 0 { Value.by_zero } else { Value.value(i64.div(x, y)) },
+      },
+    },
+  }
+}
+
+proc test.calculator(ref e: Expr) -> Bool { literal(e) || (match eval(e) { value(n) => true, by_zero => false }) }
+
+// ----- length list: first a length, then so many numbers; none is 900 or more -----
+
+type Counted : Own { counted(v: vec.Vec(i64)) } derive (free, show)
+
+proc Counted.gen(ref t: gen.Tape) -> gen.Of(Counted) {
+  let n = gen.between(t, 1, 100);
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new(i64)) -> gen.Of(Counted) {
+    if i < n { continue(i + 1, vec.push(i64, v, gen.between(t, 0, 1000))) } else { break(gen.Of.made(Counted, Counted.counted(v))) }
+  }
+}
+
+proc test.length_list(ref c: Counted) -> Bool {
+  match c {
+    counted(v) => loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+      if i < vec.len(i64, v) { if vec.at(i64, v, i) >= 900 { break(false) } else { continue(i + 1) } } else { break(true) }
+    },
+  }
+}
+
+// ----- difference: of two positive numbers -----
+
+fn apart(a: i64, b: i64) -> i64 { if a < b { b - a } else { a - b } }
+
+proc test.difference_not_zero(a: i64, b: i64, ghost h: Eq(Bool, 0 < a && 0 < b, true)) -> Bool { a < 10 || apart(a, b) != 0 }
+
+proc test.difference_not_small(a: i64, b: i64, ghost h: Eq(Bool, 0 < a && 0 < b, true)) -> Bool {
+  a < 10 || apart(a, b) < 1 || 4 < apart(a, b)
+}
+
+proc test.difference_not_one(a: i64, b: i64, ghost h: Eq(Bool, 0 < a && 0 < b, true)) -> Bool { a < 10 || apart(a, b) != 1 }
+
+// ----- binheap: a wrong way to get a sorted list from a heap -----
+
+type Heap : Own { nil, heap(x: i64, l: Heap, r: Heap) } derive (free, show, clone)
+
+proc heap_from(ref t: gen.Tape, least: i64) -> Heap {
+  gen.open(t, 77);
+  let h = if gen.variant(t, 1, 2) == 1 {
+    let x = least + gen.below(t, 100);
+    let l = heap_from(t, x);
+    let r = heap_from(t, x);
+    Heap.heap(x, l, r)
+  } else { Heap.nil };
+  gen.close(t);
+  h
+}
+
+proc Heap.gen(ref t: gen.Tape) -> gen.Of(Heap) { gen.Of.made(Heap, heap_from(t, 0)) }
+
+proc merge(a: Heap, b: Heap) -> Heap {
+  match a {
+    nil => b,
+    heap(x, al, ar) => match b {
+      nil => Heap.heap(x, al, ar),
+      heap(y, bl, br) => {
+        if x <= y { Heap.heap(x, merge(ar, Heap.heap(y, bl, br)), al) } else { Heap.heap(y, merge(br, Heap.heap(x, al, ar)), bl) }
+      },
+    },
+  }
+}
+
+proc listed(out: vec.Vec(i64), h: Heap) -> vec.Vec(i64) {
+  match h { nil => out, heap(x, l, r) => listed(listed(vec.push(i64, out, x), l), r) }
+}
+
+proc is_sorted(ref v: vec.Vec(i64)) -> Bool {
+  loop (i: i64 = 1, ghost lo: Eq(Bool, 1 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) { if vec.at(i64, v, i - 1) <= vec.at(i64, v, i) { continue(i + 1) } else { break(false) } } else { break(true) }
+  }
+}
+
+proc test.binheap(h: Heap) -> Bool {
+  match h {
+    nil => true,
+    heap(x, l, r) => {
+      let v = listed(vec.push(i64, vec.new(i64), x), merge(l, r));
+      let ok = is_sorted(v);
+      vec.drop(i64, v);
+      ok
+    },
+  }
+}
+
+// ----- coupling: two places that name each other -----
+
+type Links : Own { links(v: vec.Vec(i64)) } derive (free, show)
+
+proc inside(ref l: Links) -> Bool {
+  match l {
+    links(v) => loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+      if i < vec.len(i64, v) { if vec.at(i64, v, i) < vec.len(i64, v) { continue(i + 1) } else { break(false) } } else { break(true) }
+    },
+  }
+}
+
+proc Links.gen(ref t: gen.Tape) -> gen.Of(Links) {
+  gen.such_that(Links, t, proc(ref t: gen.Tape) => {
+    match gen.vec(i64, t, proc(ref t: gen.Tape) => gen.Of.made(i64, gen.between(t, 0, 10)), proc(x: i64) => Unit.unit) {
+      made(v) => gen.Of.made(Links, Links.links(v)),
+      refused => gen.Of.refused(Links),
+    }
+  }, inside, Links.free)
+}
+
+proc test.coupling(ref l: Links) -> Bool {
+  match l {
+    links(v) => loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+      if i < vec.len(i64, v) {
+        let j = vec.at(i64, v, i);
+        let back = if 0 <= j && j < vec.len(i64, v) { vec.at(i64, v, j) } else { -1 };
+        if i != j && back == i { break(false) } else { continue(i + 1) }
+      } else { break(true) }
+    },
+  }
+}
+
+// ----- deletion: what is removed is not there any more -----
+
+proc without(ref v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
+  loop (i: i64 = 0, out: vec.Vec(i64) = vec.new(i64), gone: Bool = false, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(i64, v) {
+      let y = vec.at(i64, v, i);
+      if y == x && !gone { continue(i + 1, out, true) } else { continue(i + 1, vec.push(i64, out, y), gone) }
+    } else { break(out) }
+  }
+}
+
+proc test.deletion(ref v: vec.Vec(i64), x: i64) -> Bool {
+  let w = without(v, x);
+  let still = has(w, x);
+  vec.drop(i64, w);
+  !still
+}
+
+// ----- distinct: no list has three different numbers -----
+
+proc test.distinct(ref v: vec.Vec(i64)) -> Bool { different(v) < 3 }
+
+// ----- nested lists: the lists have no more than ten elements in all -----
+
+proc test.nested_lists(ref ls: vec.Vec(vec.Vec(i64))) -> Bool {
+  loop (i: i64 = 0, n: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(vec.Vec(i64), ls) { continue(i + 1, n + vec.len(i64, vec.at(vec.Vec(i64), ls, i))) } else { break(n <= 10) }
+  }
+}

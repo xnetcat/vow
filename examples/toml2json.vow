@@ -11,13 +11,12 @@ proc to_json(ref v: toml.Value) -> json.Value {
     int(n) => json.Value.int(n),
     num(x) => json.Value.num(x),
     text(s) => json.Value.text(Str.clone(s)),
-    list(items) => json.list_of(toml.Value, items, to_json),
-    table(names, values) => loop (
-      i: i64 = 0, out: json.Value = json.object(), ghost lo: Eq(Bool, 0 <= i, true)
-    ) -> json.Value {
-      if i < vec.len(Str, names) && i < vec.len(toml.Value, values) {
-        let inner = to_json(vec.at(toml.Value, values, i));
-        continue(i + 1, json.put(out, Str.clone(vec.at(Str, names, i)), inner))
+    list(items) => json.list_of(items, to_json),
+    table(names, values) => loop (i: i64 = 0, out: json.Value = json.object()) -> json.Value
+      where 0 <= i {
+      if i < vec.len(names) && i < vec.len(values) {
+        let inner = to_json(values[i]);
+        continue(i + 1, json.put(out, Str.clone(names[i]), inner))
       } else {
         break(out)
       }
@@ -57,12 +56,12 @@ proc convert(ref file: Str) -> i64 {
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let v = text.to_vec(args);
-  let status = if vec.len(Str, v) == 1 {
-    convert(vec.at(Str, v, 0))
+  let status = if vec.len(v) == 1 {
+    convert(v[0])
   } else {
     io.eprint_line("usage: toml2json FILE");
     2
   };
-  vec.free_all(Str, v, Str.drop);
+  vec.free_all(v, Str.drop);
   status
 }

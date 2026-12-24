@@ -1,0 +1,545 @@
+// What must hold for the modules of the library that read and write text, for all texts (docs/LIBRARY.md, sections 4
+// and 6). `properties.rs` runs this with more cases than usual.
+import "std/csv.vow";
+import "std/encoding.vow";
+import "std/float.vow";
+import "std/gen.vow";
+import "std/gzip.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/regex.vow";
+import "std/text.vow";
+import "std/url.vow";
+import "std/vec.vow";
+
+// ----- std/encoding.vow -----
+
+proc gives(d: encoding.Decoded, ref s: Str) -> Bool {
+  match d {
+    ok(r) => { let same = Str.eq(r, s); Str.drop(r); same },
+    bad(at) => false,
+  }
+}
+
+proc test.hex_comes_back(ref s: Str) -> Bool { let e = encoding.hex(s); let ok = gives(encoding.unhex(e), s); Str.drop(e); ok }
+
+proc test.base64_comes_back(ref s: Str, pad: Bool) -> Bool {
+  let e = encoding.base64(s);
+  let f = encoding.base64url(s, pad);
+  let ok = gives(encoding.unbase64(e), s) && gives(encoding.unbase64url(f, pad), s);
+  Str.drop(e);
+  Str.drop(f);
+  ok
+}
+
+proc test.percent_comes_back(ref s: Str) -> Bool {
+  let e = encoding.percent(s);
+  let f = encoding.form(s);
+  let ok = gives(encoding.unpercent(e), s) && gives(encoding.unform(f), s);
+  Str.drop(e);
+  Str.drop(f);
+  ok
+}
+
+// Texts in which most letters mean something to a decoder.
+type Coded : Own { coded(s: Str) } derive (free, show)
+proc Coded.gen(ref t: gen.Tape) -> gen.Of(Coded) { gen.Of.made(Coded, Coded.coded(gen.str_of(t, "AQgw=-_+/%09afAF"))) }
+
+// "It takes nothing but what the encoder writes, and capital hexadecimal digits."
+proc test.what_a_decoder_takes_the_encoder_writes(ref c: Coded) -> Bool {
+  let sixty_four = match encoding.unbase64(c.s) {
+    bad(at) => 0 <= at && at <= Str.len(c.s),
+    ok(r) => { let e = encoding.base64(r); let same = Str.eq(e, c.s); Str.drop(e); Str.drop(r); same },
+  };
+  let hex = match encoding.unhex(c.s) {
+    bad(at) => 0 <= at && at <= Str.len(c.s),
+    ok(r) => { let same = Str.len(r) * 2 == Str.len(c.s); Str.drop(r); same },
+  };
+  sixty_four && hex
+}
+
+proc test.repaired_is_utf8(s: Str) -> Bool {
+  let was = encoding.is_utf8(s);
+  let r = encoding.repaired(Str.clone(s));
+  let ok = encoding.is_utf8(r) && (!was || Str.eq(r, s));
+  Str.drop(r);
+  Str.drop(s);
+  ok
+}
+
+type Letters : Own { letters(s: Str) } derive (free, show)
+proc Letters.gen(ref t: gen.Tape) -> gen.Of(Letters) { gen.Of.made(Letters, Letters.letters(gen.utf8(t))) }
+
+proc test.characters_come_back(ref l: Letters) -> Bool {
+  let v = encoding.chars(l.s);
+  let s = encoding.of_chars(v);
+  let ok = Str.eq(s, l.s) && encoding.count(l.s) == vec.len(i64, v) && encoding.is_utf8(l.s);
+  Str.drop(s);
+  vec.drop(i64, v);
+  ok
+}
+
+// ----- std/text.vow and std/float.vow -----
+
+proc test.split_and_join(ref s: Str, ref sep: Str, ghost some: Eq(Bool, 0 < Str.len(sep), true)) -> Bool {
+  let l = text.split(s, sep);
+  let r = text.join(l, sep);
+  let ok = Str.eq(r, s);
+  Str.drop(r);
+  text.drop_list(l);
+  ok
+}
+
+// Two letters only, so that something is found.
+type Two : Own { two(s: Str) } derive (free, show)
+proc Two.gen(ref t: gen.Tape) -> gen.Of(Two) { gen.Of.made(Two, Two.two(gen.str_of(t, "ab"))) }
+
+proc stands_at(ref s: Str, ref what: Str, at: i64) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    if Str.len(what) <= i { break(true) } else if text.byte_at(s, at + i) == text.byte_at(what, i) { continue(i + 1) } else { break(false) }
+  }
+}
+
+proc test.find_is_the_first(ref s: Two, ref what: Two, from: i64, ghost h: Eq(Bool, 0 <= from && from <= Str.len(s.s), true)) -> Bool {
+  let slow = loop (i: i64 = from) -> i64 {
+    if Str.len(s.s) < i + Str.len(what.s) { break(-1) } else if stands_at(s.s, what.s, i) { break(i) } else { continue(i + 1) }
+  };
+  option.or(i64, text.find(s.s, what.s, from), -1) == slow
+}
+
+proc test.compare_is_an_order(ref a: Str, ref b: Str) -> Bool {
+  let c = text.compare(a, b);
+  c == -(text.compare(b, a)) && std.eq_bool(c == 0, Str.eq(a, b))
+}
+
+proc test.whole_numbers_come_back(n: i64) -> Bool {
+  let s = Str.from_i64(n);
+  let ok = match text.parse_i64(s) { none => false, some(m) => m == n };
+  Str.drop(s);
+  ok
+}
+
+proc test.floats_come_back(x: f64) -> Bool {
+  let s = float.to_str(x);
+  let ok = match float.parse(s) { none => false, some(y) => f64.to_bits(x) == f64.to_bits(y) || float.is_nan(x) && float.is_nan(y) };
+  Str.drop(s);
+  ok
+}
+
+// ----- std/json.vow -----
+
+// Values that can be written: a float is finite, a text is UTF-8.
+type Json : Own { json(v: json.Value) }
+
+proc Json.free(j: Json) -> Unit { match j { json(v) => json.free(v) } }
+
+proc copy(ref v: json.Value) -> json.Value {
+  match v {
+    null => json.Value.null,
+    bool(b) => json.Value.bool(b),
+    int(n) => json.Value.int(n),
+    num(x) => json.Value.num(x),
+    text(s) => json.Value.text(Str.clone(s)),
+    list(items) => json.Value.list(vec.clone_with(json.Value, items, copy)),
+    object(names, values) => json.Value.object(vec.clone(Str, names, Str.clone), vec.clone_with(json.Value, values, copy)),
+  }
+}
+
+proc Json.show(ref j: Json) -> Str { match j { json(v) => json.to_str(copy(v)) } }
+
+proc value(ref t: gen.Tape) -> gen.Of(json.Value) {
+  gen.open(t, 1);
+  let v = match gen.variant(t, 5, 7) {
+    0 => json.Value.null,
+    1 => json.Value.int(gen.int(t)),
+    2 => json.Value.bool(gen.bool(t)),
+    3 => json.Value.text(gen.utf8(t)),
+    4 => { let x = gen.float(t); json.Value.num(if float.is_finite(x) { x } else { 0.5 }) },
+    5 => match gen.vec(json.Value, t, value, json.free) { made(v) => json.Value.list(v), refused => json.Value.null },
+    // The names of an object are `a`, `b`, .. and a text.
+    _ => match gen.vec(json.Value, t, value, json.free) {
+      refused => json.Value.null,
+      made(v) => {
+        let names = loop (i: i64 = 0, names: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+          if i < vec.len(json.Value, v) {
+            let rest = gen.utf8(t);
+            let name = Str.concat(std.push_i64("", i), rest);
+            Str.drop(rest);
+            continue(i + 1, vec.push(Str, names, name))
+          } else { break(names) }
+        };
+        json.Value.object(names, v)
+      },
+    },
+  };
+  gen.close(t);
+  gen.Of.made(json.Value, v)
+}
+
+proc Json.gen(ref t: gen.Tape) -> gen.Of(Json) {
+  match value(t) { made(v) => gen.Of.made(Json, Json.json(v)), refused => gen.Of.refused(Json) }
+}
+
+proc test.json_comes_back(ref j: Json) -> Bool {
+  let a = Json.show(j);
+  let ok = match json.parse(a) {
+    error(e) => false,
+    ok(v) => { let b = json.to_str(v); let same = Str.eq(a, b); Str.drop(b); same },
+  };
+  Str.drop(a);
+  ok
+}
+
+// ----- std/csv.vow -----
+
+type Rows : Own { rows(v: vec.Vec(vec.Vec(Str))) } derive (free, show)
+
+proc cell(ref t: gen.Tape) -> gen.Of(Str) { gen.Of.made(Str, if gen.bool(t) { gen.str(t) } else { gen.str_of(t, "a,\"\n\r ;") }) }
+
+// A record has a field at least.
+proc row(ref t: gen.Tape) -> gen.Of(vec.Vec(Str)) {
+  gen.such_that(vec.Vec(Str), t, proc(ref t: gen.Tape) => gen.vec(Str, t, cell, Str.drop),
+    proc(ref v: vec.Vec(Str)) => 0 < vec.len(Str, v), proc(v: vec.Vec(Str)) => vec.free_all(Str, v, Str.drop))
+}
+
+proc Rows.gen(ref t: gen.Tape) -> gen.Of(Rows) {
+  match gen.vec(vec.Vec(Str), t, row, proc(v: vec.Vec(Str)) => vec.free_all(Str, v, Str.drop)) {
+    made(v) => gen.Of.made(Rows, Rows.rows(v)),
+    refused => gen.Of.refused(Rows),
+  }
+}
+
+proc test.csv_comes_back(ref r: Rows, other: Bool) -> Bool {
+  let separator = if other { ';' } else { ',' };
+  let out = loop (i: i64 = 0, out: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(vec.Vec(Str), r.v) { continue(i + 1, csv.push(out, vec.at(vec.Vec(Str), r.v, i), separator)) } else { break(out) }
+  };
+  let parsed = csv.parse(out, separator);
+  Str.drop(out);
+  match parsed {
+    bad(line, why) => { std.print_line(why); false },
+    ok(rows) => {
+      let same = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+        if i < vec.len(vec.Vec(Str), r.v) && i < vec.len(csv.Row, rows) {
+          let f = csv.fields(vec.at(csv.Row, rows, i));
+          let same = vec.eq(Str, f, vec.at(vec.Vec(Str), r.v, i), Str.eq);
+          vec.free_all(Str, f, Str.drop);
+          if same { continue(i + 1) } else { break(false) }
+        } else { break(vec.len(vec.Vec(Str), r.v) == vec.len(csv.Row, rows)) }
+      };
+      csv.free_rows(rows);
+      same
+    },
+  }
+}
+
+// ----- std/gzip.vow -----
+
+// A text with much that comes again.
+type Again : Own { again(s: Str) } derive (free, show)
+
+proc Again.gen(ref t: gen.Tape) -> gen.Of(Again) {
+  let want = gen.length(t);
+  let s = loop (left: i64 = want, out: Str = "") -> Str {
+    if gen.more(t, 0 < left) {
+      let part = if gen.bool(t) { gen.str(t) } else { gen.str_of(t, "ab") };
+      let times = gen.between(t, 1, 300);
+      let out = loop (n: i64 = 0, out: Str = out) -> Str { if n < times { continue(n + 1, Str.concat(out, part)) } else { break(out) } };
+      Str.drop(part);
+      continue(left - 1, out)
+    } else { break(out) }
+  };
+  gen.Of.made(Again, Again.again(s))
+}
+
+type Pack { compressed, zlib, deflated } derive (show, gen)
+type Level { level(n: i64) } derive (show)
+proc Level.gen(ref t: gen.Tape) -> gen.Of(Level) { gen.Of.made(Level, Level.level(gen.below(t, 3))) }
+
+proc test.packed_comes_back(ref a: Again, p: Pack, l: Level) -> Bool {
+  let level = match l { level(n) => match n { 0 => gzip.Level.fast, 1 => gzip.Level.usual, _ => gzip.Level.best } };
+  let most = Str.len(a.s);
+  let packed = match p { compressed => gzip.compress(a.s, level), zlib => gzip.zlib(a.s, level), deflated => gzip.deflate(a.s, level) };
+  let r = match p { compressed => gzip.decompress(packed, most), zlib => gzip.unzlib(packed, most), deflated => gzip.inflate(packed, most) };
+  Str.drop(packed);
+  match r {
+    ok(s) => { let same = Str.eq(s, a.s); Str.drop(s); same },
+    too_long => false,
+    bad(why) => { std.print_line(why); false },
+  }
+}
+
+// Whatever the data is, the answer is one of the three. One changed byte is noticed by the checksum.
+proc test.any_bytes_can_be_unpacked(ref s: Str) -> Bool {
+  match gzip.inflate(s, 1000) { ok(r) => { Str.drop(r); true }, too_long => true, bad(why) => { Str.drop(why); true } }
+}
+
+proc test.a_changed_byte_is_noticed(ref s: Str, at: i64, by: i64, ghost h: Eq(Bool, 0 <= at && 1 <= by && by <= 255, true)) -> Bool {
+  let packed = gzip.zlib(s, gzip.Level.usual);
+  let at = if Str.len(packed) == 0 { 0 } else { i64.rem(at, Str.len(packed)) };
+  let changed = loop (i: i64 = 0, out: Str = "") -> Str {
+    let b = text.byte_at(packed, i);
+    if b < 0 { break(out) } else { continue(i + 1, text.push_byte(out, if i == at { i64.xor(b, by) } else { b })) }
+  };
+  Str.drop(packed);
+  let r = gzip.unzlib(changed, 100000);
+  Str.drop(changed);
+  match r { ok(r) => { let same = Str.eq(r, s); Str.drop(r); same }, too_long => true, bad(why) => { Str.drop(why); true } }
+}
+
+// ----- std/url.vow -----
+
+type Address : Own { address(s: Str) } derive (free, show)
+proc Address.gen(ref t: gen.Tape) -> gen.Of(Address) {
+  let more = if gen.bool(t) { gen.str_of(t, "a/.:?#@%4E1[]=&") } else { "" };
+  let start = match gen.below(t, 6) { 0 => "", 1 => "http://", 2 => "https://a.b:80/", 3 => "x:", 4 => "//u@h", _ => "/a/../" };
+  let rest = gen.str_of(t, "a/.:?#Z%4E1-");
+  let s = Str.concat(Str.concat(start, more), rest);
+  Str.drop(more);
+  Str.drop(rest);
+  gen.Of.made(Address, Address.address(s))
+}
+
+// But for a port that is not there or begins with 0, as in `http://a:`.
+proc test.an_address_is_its_text(ref a: Address) -> Bool {
+  match url.parse(a.s) {
+    bad(at) => 0 <= at && at <= Str.len(a.s),
+    ok(u) => {
+      let s = url.text(u);
+      url.free(u);
+      let again = match url.parse(s) { bad(at) => "", ok(v) => { let r = url.text(v); url.free(v); r } };
+      let same = Str.eq(again, s) && (Str.eq(s, a.s) || Str.len(s) < Str.len(a.s) && text.contains(a.s, ":"));
+      Str.drop(again);
+      Str.drop(s);
+      same
+    },
+  }
+}
+
+// The usual form of an address is one, and its own usual form.
+proc test.normal_is_normal(ref a: Address) -> Bool {
+  match url.parse(a.s) {
+    bad(at) => true,
+    ok(u) => {
+      let u = url.normal(u);
+      let s = url.text(u);
+      url.free(u);
+      let same = match url.parse(s) {
+        bad(at) => false,
+        ok(v) => { let v = url.normal(v); let r = url.text(v); url.free(v); let same = Str.eq(r, s); Str.drop(r); same },
+      };
+      if !same { std.print_line(Str.clone(s)) } else {};
+      Str.drop(s);
+      same
+    },
+  }
+}
+
+type Pair : Own { pair(name: Str, value: Str) } derive (free, show, gen)
+
+proc test.a_query_comes_back(ref v: vec.Vec(Pair)) -> Bool {
+  let fields = loop (i: i64 = 0, out: vec.Vec(url.Field) = vec.new(url.Field), ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(url.Field) {
+    if i < vec.len(Pair, v) {
+      let f = url.Field.field(Str.clone(vec.at(Pair, v, i).name), Str.clone(vec.at(Pair, v, i).value));
+      continue(i + 1, vec.push(url.Field, out, f))
+    } else { break(out) }
+  };
+  let q = url.query_of(fields);
+  url.free_fields(fields);
+  let back = url.fields(q);
+  Str.drop(q);
+  match back {
+    bad(at) => false,
+    ok(f) => {
+      let same = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+        if i < vec.len(Pair, v) && i < vec.len(url.Field, f) {
+          if Str.eq(vec.at(Pair, v, i).name, vec.at(url.Field, f, i).name) && Str.eq(vec.at(Pair, v, i).value, vec.at(url.Field, f, i).value) { continue(i + 1) }
+          else { break(false) }
+        } else { break(vec.len(Pair, v) == vec.len(url.Field, f)) }
+      };
+      url.free_fields(f);
+      same
+    },
+  }
+}
+
+// ----- std/regex.vow -----
+
+// An expression, and a slow way to try it.
+type Re : Own {
+  letter(b: Bool),
+  any,
+  none_of_a,
+  empty,
+  seq(x: Re, y: Re),
+  alt(x: Re, y: Re),
+  star(x: Re),
+  lazy(x: Re),
+  plus(x: Re),
+  opt(x: Re),
+  twice_or_more(x: Re, most: Bool),
+  starts,
+  ends,
+} derive (free, gen)
+
+// Whether it can match nothing. Engines differ in what a repetition without a bound does with a round of nothing, so there
+// what is repeated then has a `.` at its end.
+proc Re.hollow(ref r: Re) -> Bool {
+  match r {
+    letter(b) => false,
+    any => false,
+    none_of_a => false,
+    empty => true,
+    seq(x, y) => Re.hollow(x) && Re.hollow(y),
+    alt(x, y) => Re.hollow(x) || Re.hollow(y),
+    star(x) => true,
+    lazy(x) => true,
+    plus(x) => false,
+    opt(x) => true,
+    twice_or_more(x, most) => most && Re.hollow(x),
+    starts => true,
+    ends => true,
+  }
+}
+
+rec {
+proc after(out: Str, ref x: Re, s: Str) -> Str {
+  let out = Re.push(Str.concat(out, "(?:"), x);
+  let out = Str.concat(out, if Re.hollow(x) && !Str.eq(s, "?") && !Str.eq(s, "{2,3}") { ".)" } else { ")" });
+  let r = Str.concat(out, s);
+  Str.drop(s);
+  r
+}
+
+proc Re.push(out: Str, ref r: Re) -> Str {
+  match r {
+    letter(b) => Str.concat(out, if b { "b" } else { "a" }),
+    any => Str.concat(out, "."),
+    none_of_a => Str.concat(out, "[^a]"),
+    empty => Str.concat(out, "(?:)"),
+    seq(x, y) => Re.push(Re.push(out, x), y),
+    alt(x, y) => Str.concat(Re.push(Str.concat(Re.push(Str.concat(out, "(?:"), x), "|"), y), ")"),
+    star(x) => after(out, x, "*"),
+    lazy(x) => after(out, x, "*?"),
+    plus(x) => after(out, x, "+"),
+    opt(x) => after(out, x, "?"),
+    twice_or_more(x, most) => after(out, x, if most { "{2,3}" } else { "{2,}" }),
+    starts => Str.concat(out, "^"),
+    ends => Str.concat(out, "$"),
+  }
+}
+}
+
+proc Re.show(ref r: Re) -> Str { Re.push("", r) }
+
+proc add_end(v: vec.Vec(i64), x: i64) -> vec.Vec(i64) {
+  let there = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) { if vec.at(i64, v, i) == x { break(true) } else { continue(i + 1) } } else { break(false) }
+  };
+  if there { v } else { vec.push(i64, v, x) }
+}
+
+proc one(i: i64) -> vec.Vec(i64) { vec.push(i64, vec.new(i64), i) }
+
+// Where a match that begins at `i` may end, in the order in which they are tried.
+rec {
+  proc ends(ref r: Re, ref s: Str, i: i64) -> vec.Vec(i64) {
+    match r {
+      letter(b) => if text.byte_at(s, i) == (if b { 'b' } else { 'a' }) { one(i + 1) } else { vec.new(i64) },
+      any => if text.byte_at(s, i) >= 0 && text.byte_at(s, i) != '\n' { one(i + 1) } else { vec.new(i64) },
+      none_of_a => if text.byte_at(s, i) >= 0 && text.byte_at(s, i) != 'a' { one(i + 1) } else { vec.new(i64) },
+      empty => one(i),
+      starts => if i == 0 { one(i) } else { vec.new(i64) },
+      ends => if i == Str.len(s) { one(i) } else { vec.new(i64) },
+      seq(x, y) => {
+        let first = ends(x, s, i);
+        let out = loop (k: i64 = 0, out: vec.Vec(i64) = vec.new(i64), ghost lo: Eq(Bool, 0 <= k, true)) -> vec.Vec(i64) {
+          if k < vec.len(i64, first) { continue(k + 1, add_all(out, ends(y, s, vec.at(i64, first, k)))) } else { break(out) }
+        };
+        vec.drop(i64, first);
+        out
+      },
+      alt(x, y) => add_all(ends(x, s, i), ends(y, s, i)),
+      star(x) => repeated(x, s, i, 0, -1, false),
+      lazy(x) => repeated(x, s, i, 0, -1, true),
+      plus(x) => repeated(x, s, i, 1, -1, false),
+      opt(x) => repeated(x, s, i, 0, 1, false),
+      twice_or_more(x, most) => repeated(x, s, i, 2, if most { 3 } else { -1 }, false),
+    }
+  }
+
+  proc add_all(out: vec.Vec(i64), more: vec.Vec(i64)) -> vec.Vec(i64) {
+    let out = loop (k: i64 = 0, out: vec.Vec(i64) = out, ghost lo: Eq(Bool, 0 <= k, true)) -> vec.Vec(i64) {
+      if k < vec.len(i64, more) { continue(k + 1, add_end(out, vec.at(i64, more, k))) } else { break(out) }
+    };
+    vec.drop(i64, more);
+    out
+  }
+
+  // `x` from `least` to `most` times, where -1 is no bound.
+  proc repeated(ref x: Re, ref s: Str, i: i64, least: i64, most: i64, lazy: Bool) -> vec.Vec(i64) {
+    let out = if least <= 0 && lazy { vec.push(i64, vec.new(i64), i) } else { vec.new(i64) };
+    let out = if most == 0 { out } else {
+      let first = ends(x, s, i);
+      let dot = most < 0 && Re.hollow(x);
+      let out = loop (k: i64 = 0, out: vec.Vec(i64) = out, ghost lo: Eq(Bool, 0 <= k, true)) -> vec.Vec(i64) {
+        if k < vec.len(i64, first) {
+          let e = vec.at(i64, first, k);
+          let c = text.byte_at(s, e);
+          continue(k + 1, if dot && (c < 0 || c == '\n') { out } else {
+            add_all(out, repeated(x, s, if dot { e + 1 } else { e }, least - 1, if most < 0 { -1 } else { most - 1 }, lazy))
+          })
+        } else { break(out) }
+      };
+      vec.drop(i64, first);
+      out
+    };
+    if least <= 0 { add_end(out, i) } else { out }
+  }
+}
+
+type Few : Own { few(s: Str) } derive (free, show)
+proc Few.gen(ref t: gen.Tape) -> gen.Of(Few) {
+  let n = gen.below(t, 7);
+  loop (i: i64 = 0, s: Str = "") -> gen.Of(Few) {
+    if i < n { continue(i + 1, text.push_byte(s, match gen.below(t, 5) { 0 => 'a', 1 => 'b', 2 => 'a', 3 => 'b', _ => '\n' })) }
+    else { break(gen.Of.made(Few, Few.few(s))) }
+  }
+}
+
+proc test.regex_finds_what_the_slow_way_finds(ref r: Re, ref s: Few) -> Bool {
+  let p = Re.show(r);
+  let compiled = regex.compile(p);
+  Str.drop(p);
+  match compiled {
+    bad(at, why) => { let long = text.contains(why, "long") || text.contains(why, "large"); std.print_line(why); long },
+    ok(c) => {
+      let found = match regex.find(c, s.s) { none => gen.Mark.mark(-1, -1, 0), some(from, to) => gen.Mark.mark(from, to, 0) };
+      let matches = regex.is_match(c, s.s);
+      regex.free(c);
+      let slow = loop (i: i64 = 0) -> gen.Mark {
+        if Str.len(s.s) < i { break(gen.Mark.mark(-1, -1, 0)) } else {
+          let v = ends(r, s.s, i);
+          let end = if 0 < vec.len(i64, v) { vec.at(i64, v, 0) } else { -1 };
+          vec.drop(i64, v);
+          if end >= 0 { break(gen.Mark.mark(i, end, 0)) } else { continue(i + 1) }
+        }
+      };
+      let mark(from, to, a) = found;
+      let mark(want_from, want_to, b) = slow;
+      if from != want_from || to != want_to { io.print_i64(from); io.print_i64(to); io.print_i64(want_from); io.print_i64(want_to) } else {};
+      from == want_from && to == want_to && std.eq_bool(matches, from >= 0)
+    },
+  }
+}
+
+// An expression for a text finds that text and nothing else.
+proc test.escaped_is_itself(ref l: Letters) -> Bool {
+  let p = regex.escape(l.s);
+  let compiled = regex.compile(p);
+  Str.drop(p);
+  match compiled {
+    bad(at, why) => { Str.drop(why); 20000 < Str.len(l.s) },
+    ok(c) => { let ok = match regex.find(c, l.s) { none => false, some(from, to) => from == 0 && to == Str.len(l.s) }; regex.free(c); ok },
+  }
+}

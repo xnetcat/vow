@@ -20,6 +20,7 @@ fn kept(cx: &Cx, x: &Name, span: Span, keeper: &str) -> Diag {
     err(E_HOLDER_KEPT, span, format!("this function borrows `{x}`, and {keeper} in `{}` keeps it after the call that it is given to", cx.name))
         .note("nothing says how long it needs what it borrows")
         .note("hint: a function that is kept takes what it needs along as its environment; for what others use too, give it a handle of its own, such as one of a `shared.Cell`")
+        .note("hint: what a `provide` gives can only borrow: call from the branches of a `par let`, which end before it does, or start the thread from a proc that needs no service")
 }
 
 impl Lowerer<'_> {

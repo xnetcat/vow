@@ -36,7 +36,7 @@ use vow_core::Span;
 use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
-pub use derive::WORDS as DERIVE_WORDS;
+pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use lexer::{passes_on, Tok, Token};
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
@@ -60,6 +60,8 @@ pub struct Globals {
     services: HashMap<String, Rc<services::Service>>,
     /// The procs that need some.
     needs: HashMap<String, services::Needs>,
+    /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
+    tested: Option<u32>,
 }
 
 impl Globals {
@@ -79,7 +81,15 @@ impl Globals {
             reserved: Vec::new(),
             services: HashMap::new(),
             needs: HashMap::new(),
+            tested: None,
         }
+    }
+
+    /// From now on, each `proc test.NAME(..) -> Bool` with parameters in `file` is followed by
+    /// declarations with which `vow test` runs it: `test.NAME.Case.serve` ([`PROPERTY`], and
+    /// docs/LANGUAGE.md, `vow test`).
+    pub fn run_tests_of(&mut self, file: u32) {
+        self.tested = Some(file);
     }
 
     /// Reserves the first path segment `segment`: from now on, declaring `segment` or
@@ -256,8 +266,14 @@ pub struct Derived {
     pub text: String,
 }
 
+/// The [`Derived::word`] of what runs a test with parameters.
+pub const TEST_WORD: &str = "test";
+
 /// The note of an error in what `derive` wrote for `word`.
 pub fn derived_note(word: &str) -> String {
+    if word == TEST_WORD {
+        return "this is in what `vow test` writes to make values for the test".into();
+    }
     format!("this is in what `derive` wrote for `{word}`; `vow expand` prints it")
 }
 

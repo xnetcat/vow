@@ -1,0 +1,12 @@
+The first version:
+no step is possible after 6 steps:
+  start: state(false, ready, ready, ready)
+  1. a takes the lock: state(true, inside, ready, ready)
+  2. a leaves: state(false, done, ready, ready)
+  3. b takes the lock: state(true, done, inside, ready)
+  4. c sees that it is held: state(true, done, inside, drowsy)
+  5. b leaves: state(false, done, done, drowsy)
+  6. c falls asleep: state(false, done, done, asleep)
+The repaired one:
+holds in every state (74 states, up to 6 steps from the start)
+main: 0
