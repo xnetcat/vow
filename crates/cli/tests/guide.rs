@@ -43,14 +43,11 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                 if body.contains("proc main()") {
                     let exe = dir.path(&format!("sample{n}"));
                     let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
-                    // Where there are no threads, a sample that needs them builds for where they are.
-                    let runs = !b.stderr.contains("E3050") || threads();
-                    let b = if runs { b } else { vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]) };
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
                     assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
-                    if !runs || body.contains("// not run") {
+                    if body.contains("// not run") {
                         continue;
                     }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));

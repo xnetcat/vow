@@ -93,7 +93,8 @@
 //! making its calls one after the other. A backend may do just that.
 //!
 //! - `Lock(addr)` takes the word at `addr`, which is 0 when the lock is free and in use
-//!   by the backend otherwise. The thread that took it gives it back.
+//!   by the backend otherwise. The thread that took it gives it back. The address of this word, and of the one
+//!   that `Wait` and `Wake` have, is a multiple of 8.
 //! - `Wait(addr, seen)` returns when it finds that the word at `addr` is not `seen`, and when
 //!   a `Wake` at `addr` chose it, and it may return at any other time. No `Wake` is lost: when a thread changes
 //!   the word and then calls `Wake`, every thread that saw the old value is in one of the

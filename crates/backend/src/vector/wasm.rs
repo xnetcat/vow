@@ -383,7 +383,7 @@ impl<'a> Gen<'a> {
                 }
                 self.simd(0x0F + lane as u32);
             }
-            Vop::SoFar(k) => {
+            Vop::SoFar(_, k) => {
                 self.get(self.reduction(k.into()));
                 self.simd(0x12);
             }
@@ -501,6 +501,7 @@ impl<'a> Gen<'a> {
                     ReduceOp::Min => op::I64_LT_S,
                     ReduceOp::Max => op::I64_GT_S,
                     ReduceOp::FMin | ReduceOp::FMax => return self.local(op::LOCAL_SET, to),
+                    ReduceOp::Last => unreachable!("only for ARM64"),
                 };
                 let best = matches!(o.op, ReduceOp::Min | ReduceOp::Max);
                 if best {

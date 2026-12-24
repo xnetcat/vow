@@ -28,7 +28,8 @@ use crate::a64::{self, access, access_at, addsub_imm, load, mov, pair, store, As
 use crate::a64low::MEMORY;
 use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::check::Uses;
-use crate::{a64mac, elf, macho, BackendError};
+use crate::x86par::Records;
+use crate::{a64mac, a64par, elf, macho, BackendError};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +62,7 @@ const BYTES: u64 = 4096;
 const BUFFER: i64 = 1 << 16;
 /// The stack of the signal handler: macOS takes none below 32 KiB, and on Linux what the kernel
 /// saves there takes 9 KiB with the largest vector registers.
-const HANDLER_STACK: i64 = 1 << 16;
+pub(crate) const HANDLER_STACK: i64 = 1 << 16;
 /// The segment for pointers to functions, which is in front of the state on macOS.
 pub(crate) const POINTERS: u64 = 1 << 14;
 
@@ -108,7 +109,14 @@ pub(crate) struct Labels {
     /// Writes out what is held back.
     pub(crate) flush: Label,
     /// Appends `x2 > 0` bytes at `x1` to the output.
-    out: Label,
+    pub(crate) out: Label,
+    /// These two and `grow` without the locks that a program with threads needs; without threads they are the
+    /// same.
+    pub(crate) raw_flush: Label,
+    pub(crate) raw_out: Label,
+    pub(crate) raw_grow: Label,
+    /// In a program that uses threads or what synchronises them.
+    pub(crate) threads: Option<a64par::Threads>,
     /// On macOS: minus the number that Linux has for the error the last function reported.
     pub(crate) error: Label,
     /// The first of the operations, one label per row of the table.
@@ -147,15 +155,31 @@ pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
 }
 
 impl Runtime {
-    pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool) -> Runtime {
+    pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool, records: &Records) -> Runtime {
         let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] = std::array::from_fn(|_| asm.label());
         let sys = asm.labels(SYS_TABLE.len());
         let ends_134 = uses.memory.then_some(no_memory);
-        let labels = Labels { print_i64, print_bytes, grow, fill, abort, no_memory, ends_134, fault, no_divisor, flush, out, error, sys };
+        let threads = (uses.threads() || uses.sync).then(|| a64par::Threads::new(asm, records));
+        let [raw_flush, raw_out, raw_grow] = if threads.is_some() { std::array::from_fn(|_| asm.label()) } else { [flush, out, grow] };
+        let labels =
+            Labels { print_i64, print_bytes, grow, fill, abort, no_memory, ends_134, fault, no_divisor, flush, out, raw_flush, raw_out, raw_grow, threads, error, sys };
         Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), functions: Vec::new() }
     }
 
-    fn linux(&self) -> bool {
+    /// The code for threads.
+    ///
+    /// # Panics
+    ///
+    /// If the program has none.
+    pub(crate) fn threads(&self) -> a64par::Threads {
+        self.labels.threads.expect("a program with threads")
+    }
+
+    pub(crate) fn has_threads(&self) -> bool {
+        self.labels.threads.is_some()
+    }
+
+    pub(crate) fn linux(&self) -> bool {
         self.way.os == Os::Linux
     }
 
@@ -198,7 +222,7 @@ impl Runtime {
     }
 
     /// `svc` with this number.
-    fn svc(&self, asm: &mut Asm, number: i64) {
+    pub(crate) fn svc(&self, asm: &mut Asm, number: i64) {
         asm.mov_imm(8, number);
         asm.put(a64::SVC);
     }
@@ -223,7 +247,7 @@ impl Runtime {
     }
 
     /// Ends the program with the status in `x0`.
-    fn exit(&mut self, asm: &mut Asm) {
+    pub(crate) fn exit(&mut self, asm: &mut Asm) {
         match EXIT {
             Call::Both(number, _) if self.linux() => self.svc(asm, number),
             Call::Both(_, name) => self.function(asm, name),
@@ -232,7 +256,7 @@ impl Runtime {
     }
 
     /// Writes the message to standard error.
-    fn complain(&mut self, asm: &mut Asm, message: &[u8]) {
+    pub(crate) fn complain(&mut self, asm: &mut Asm, message: &[u8]) {
         let (text, after) = (asm.label(), asm.label());
         asm.mov_imm(0, 2);
         asm.address(1, text);
@@ -244,11 +268,32 @@ impl Runtime {
         asm.bind(after);
     }
 
-    /// Writes out what is held back, where the program ends.
-    fn flush(&self, asm: &mut Asm) {
-        if self.uses.prints() {
-            asm.call(self.labels.flush);
+    /// Writes out what is held back, where the program ends. With threads no other one can add to it or end
+    /// the program from here on, the latter `always` or only if there is output.
+    pub(crate) fn flush_last(&self, asm: &mut Asm, always: bool) {
+        if self.has_threads() && (always || self.uses.prints()) {
+            a64par::last_output(self, asm);
         }
+        if self.uses.prints() {
+            asm.call(self.labels.raw_flush);
+        }
+    }
+
+    /// `mmap` of `x1` bytes, private and not accounted for, with this protection. `x0` is the address; for an
+    /// error the flags say "higher or same".
+    pub(crate) fn map(&mut self, asm: &mut Asm, protection: i64) {
+        asm.mov_imm(0, 0);
+        asm.mov_imm(2, protection);
+        asm.mov_imm(3, if self.linux() { 0x4022 } else { 0x1042 });
+        asm.mov_imm(4, -1);
+        asm.mov_imm(5, 0);
+        self.sys(asm, MMAP);
+        asm.put(addsub_imm(false, true, ZR, 0, 4095)); // cmn x0, #4095
+    }
+
+    /// `mprotect`
+    pub(crate) fn protect(&mut self, asm: &mut Asm) {
+        self.sys(asm, MPROTECT);
     }
 
     // -----------------------------------------------------------------------------------
@@ -281,6 +326,12 @@ impl Runtime {
         if self.uses.secret != 0 {
             self.draw_secret(asm);
         }
+        if self.has_threads() {
+            if !self.memory() {
+                asm.put(mov(MEMORY, ZR));
+            }
+            a64par::start(self, asm);
+        }
         asm.call(main);
         asm.jump(self.labels.abort);
 
@@ -288,7 +339,7 @@ impl Runtime {
         self.fault_handler(asm, handler);
         self.output(asm);
         if self.uses.grow {
-            asm.bind(self.labels.grow);
+            asm.bind(self.labels.raw_grow);
             self.grow(asm);
         }
         if self.uses.fill {
@@ -299,6 +350,9 @@ impl Runtime {
         for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
             asm.bind(self.labels.sys(row.op));
             self.operation(asm, row);
+        }
+        if self.has_threads() {
+            a64par::routines(self, asm);
         }
         if !self.linux() {
             a64mac::shared(self, asm);
@@ -343,8 +397,26 @@ impl Runtime {
     /// Has the system call `handler`, on a stack of its own, for the first access to an
     /// address that is not there.
     fn handle_faults(&mut self, asm: &mut Asm, handler: Label) {
-        asm.add_imm(SP, SP, -32);
         self.state(asm, 9, self.handler_stack());
+        self.signal_stack(asm);
+        asm.address(9, handler);
+        // A thread that finds the same while another one is about to end the program must find the handler, too.
+        let once = !self.has_threads();
+        if self.linux() {
+            // SA_SIGINFO | SA_ONSTACK | SA_RESETHAND
+            self.on_signal(asm, SIGSEGV, 0x0800_0004 | i64::from(once) << 31);
+        } else {
+            let flags = 0x41 | i64::from(once) << 2;
+            self.on_signal(asm, SIGSEGV, flags);
+            // A page that is there but may not be touched.
+            asm.address(9, handler);
+            self.on_signal(asm, SIGBUS, flags);
+        }
+    }
+
+    /// Signals of this thread are handled on the [`HANDLER_STACK`] bytes at `x9`.
+    pub(crate) fn signal_stack(&mut self, asm: &mut Asm) {
+        asm.add_imm(SP, SP, -32);
         asm.mov_imm(10, HANDLER_STACK);
         if self.linux() {
             // { start, no flags, size }
@@ -363,55 +435,56 @@ impl Runtime {
             self.function(asm, "_sigaltstack");
         }
         asm.add_imm(SP, SP, 32);
-        asm.address(9, handler);
-        if self.linux() {
-            // SA_SIGINFO | SA_ONSTACK | SA_RESETHAND
-            self.on_signal(asm, SIGSEGV, 0x8800_0004);
-        } else {
-            self.on_signal(asm, SIGSEGV, 0x45);
-            // A page that is there but may not be touched.
-            asm.address(9, handler);
-            self.on_signal(asm, SIGBUS, 0x45);
-        }
     }
 
     /// `handler(x0 = signal, x1 = siginfo_t *, x2 = ucontext_t *)`: writes out what is held
     /// back, and says so if the stack is full. Then the access is tried again, and the signal, no
     /// longer handled, ends the program as it would have at first: on both systems it is `SIGSEGV`.
     fn fault_handler(&mut self, asm: &mut Asm, handler: Label) {
+        let threads = self.has_threads();
         asm.bind(handler);
-        asm.put(pair(false, 19, LR, SP, -32, Step::Before));
-        asm.put(store(Mem::X, 20, SP, 16));
+        asm.put(pair(false, 19, LR, SP, -48, Step::Before));
+        keep(asm, MEMORY, 29, 16);
+        asm.put(store(Mem::X, 20, SP, 32));
         asm.put(mov(20, 0));
         if self.linux() {
             asm.put(load(Mem::X, 9, 1, 16)); // si_addr
             asm.put(load(Mem::X, 10, 2, 432)); // uc_mcontext.sp
+            if threads {
+                asm.put(pair(true, MEMORY, 29, 2, 408, Step::None));
+            }
         } else {
             asm.put(load(Mem::X, 9, 1, 24)); // si_addr
-            asm.put(load(Mem::X, 10, 2, 48)); // uc_mcontext
-            asm.put(load(Mem::X, 10, 10, 264)); // __ss.__sp
+            asm.put(load(Mem::X, 2, 2, 48)); // uc_mcontext
+            asm.put(load(Mem::X, 10, 2, 264)); // __ss.__sp
+            if threads {
+                asm.put(pair(true, MEMORY, 29, 2, 240, Step::None));
+            }
         }
         asm.put(a64::sub(19, 9, 10));
-        self.flush(asm);
+        self.flush_last(asm, true);
         let other = asm.label();
         asm.add_imm(19, 19, NEAR_STACK);
         asm.put(a64::cmp_imm(19, 2 * NEAR_STACK as u64));
         asm.jump_if(Cc::Hi, other);
         self.complain(asm, b"stack overflow: the recursion is too deep\n");
         asm.bind(other);
+        if threads || !self.linux() {
+            asm.mov_imm(9, 0); // SIG_DFL
+            self.on_signal(asm, SIGSEGV, 0);
+        }
         if !self.linux() {
             // SIGBUS would end the program under another name.
             let same = asm.label();
             asm.put(a64::cmp_imm(20, SIGSEGV as u64));
             asm.jump_if(Cc::Eq, same);
-            asm.mov_imm(9, 0); // SIG_DFL
-            self.on_signal(asm, SIGSEGV, 0);
             asm.mov_imm(0, SIGSEGV);
             self.function(asm, "_raise");
             asm.bind(same);
         }
-        asm.put(load(Mem::X, 20, SP, 16));
-        asm.put(pair(true, 19, LR, SP, 32, Step::After));
+        asm.put(load(Mem::X, 20, SP, 32));
+        back(asm, MEMORY, 29, 16);
+        asm.put(pair(true, 19, LR, SP, 48, Step::After));
         asm.put(a64::RET);
     }
 
@@ -422,15 +495,8 @@ impl Runtime {
         let no_memory = self.labels.no_memory;
         let most = self.way.most_memory.map(|m| (m.min(RESERVE as u64) as i64) & -CHUNK);
         let map = |me: &mut Self, asm: &mut Asm| {
-            // mmap(NULL, FRONT + x19, PROT_NONE, private, anonymous and not accounted for, -1, 0)
-            asm.mov_imm(0, 0);
             asm.add_imm(1, 19, FRONT);
-            asm.mov_imm(2, 0);
-            asm.mov_imm(3, if me.linux() { 0x4022 } else { 0x1042 });
-            asm.mov_imm(4, -1);
-            asm.mov_imm(5, 0);
-            me.sys(asm, MMAP);
-            asm.put(addsub_imm(false, true, ZR, 0, 4095)); // cmn x0, #4095: C for an error
+            me.map(asm, 0); // PROT_NONE
         };
         match most {
             Some(most) => asm.mov_imm(19, most),
@@ -556,23 +622,23 @@ impl Runtime {
         asm.bind(self.labels.abort);
         if self.uses.prints() {
             asm.put(mov(19, 0)); // nothing runs after this
-            self.flush(asm);
+            self.flush_last(asm, false);
             asm.put(mov(0, 19));
         }
         self.exit(asm);
         if self.memory() {
             asm.bind(self.labels.no_memory);
-            self.flush(asm);
+            self.flush_last(asm, false);
             self.complain(asm, b"out of memory\n");
             asm.mov_imm(0, 134);
             self.exit(asm);
             asm.bind(self.labels.fault);
-            self.flush(asm);
+            self.flush_last(asm, false);
             asm.put(a64::UDF);
         }
         if self.checks {
             asm.bind(self.labels.no_divisor);
-            self.flush(asm);
+            self.flush_last(asm, false);
             if self.linux() {
                 self.svc(asm, 172); // getpid
                 asm.mov_imm(1, SIGFPE);
@@ -660,7 +726,7 @@ impl Runtime {
 
     /// Checks that the bytes at the address in `reg` lie inside the memory; `x9` says how many.
     /// Destroys `x10`.
-    fn check(&self, asm: &mut Asm, reg: u8) {
+    pub(crate) fn check(&self, asm: &mut Asm, reg: u8) {
         asm.put(load(Mem::X, 10, MEMORY, SIZE));
         asm.put(a64::addsub(true, true, 10, 10, 9, Shift::Lsl, 0));
         asm.jump_if(Cc::Lo, self.labels.fault); // more than there is (unsigned: a negative count, too)
@@ -699,7 +765,7 @@ impl Runtime {
     fn buffer(&mut self, asm: &mut Asm) {
         // write_all(x1 = bytes, x2 = how many > 0)
         let (write_all, again, wait, gone, nothing) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
-        asm.bind(self.labels.flush);
+        asm.bind(self.labels.raw_flush);
         self.state(asm, 9, HELD);
         asm.put(load(Mem::X, 2, 9, 0));
         asm.jump_zero(2, nothing);
@@ -756,7 +822,7 @@ impl Runtime {
         // out(x1 = bytes, x2 = how many > 0)
         let (full, ask, copy, words, small, last, eight, one) =
             (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
-        asm.bind(self.labels.out);
+        asm.bind(self.labels.raw_out);
         self.state(asm, 9, HELD);
         asm.put(load(Mem::X, 10, 9, MODE));
         asm.put(a64::cmp_imm(10, HOLD));
@@ -804,7 +870,7 @@ impl Runtime {
         asm.bind(full);
         asm.put(pair(false, 1, 2, SP, -32, Step::Before));
         asm.put(store(Mem::X, LR, SP, 16));
-        asm.call(self.labels.flush);
+        asm.call(self.labels.raw_flush);
         asm.put(load(Mem::X, LR, SP, 16));
         asm.put(pair(true, 1, 2, SP, 32, Step::After));
         asm.put(a64::cmp_imm(2, BUFFER as u64));
@@ -835,7 +901,7 @@ impl Runtime {
         asm.put(store(Mem::X, 10, 9, MODE));
         asm.put(load(Mem::X, LR, SP, 16));
         asm.put(pair(true, 1, 2, SP, 96, Step::After));
-        asm.jump(self.labels.out);
+        asm.jump(self.labels.raw_out);
     }
 
     /// `print_i64(x0)`: its decimal digits and `\n`.
@@ -878,11 +944,17 @@ impl Runtime {
     fn operation(&mut self, asm: &mut Asm, row: &'static Row) {
         let n = row.args.len();
         asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
+        if self.has_threads() {
+            // The functions of libSystem take locks.
+            a64par::probe(asm);
+        }
         if !row.quiet && self.uses.prints() {
             let nothing = asm.label();
-            self.state(asm, 9, HELD);
-            asm.put(load(Mem::X, 9, 9, 0));
-            asm.jump_zero(9, nothing);
+            if !self.has_threads() {
+                self.state(asm, 9, HELD);
+                asm.put(load(Mem::X, 9, 9, 0));
+                asm.jump_zero(9, nothing);
+            }
             asm.add_imm(SP, SP, -48);
             (0..n.div_ceil(2) as u8).for_each(|k| keep(asm, 2 * k, 2 * k + 1, 16 * i64::from(k)));
             asm.call(self.labels.flush);

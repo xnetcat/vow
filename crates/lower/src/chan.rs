@@ -30,7 +30,6 @@ impl Lowerer<'_> {
         if args.len() != arity || e.params.len() != arity || passed.len() != runtime {
             return Err(unknown());
         }
-        self.needs_threads("a channel", span);
         self.concurrency.channel = true;
         if let ("chan.send" | "chan.recv", Some(f)) = (name, self.lowering) {
             self.waits.push((f, cx.span_or(span), name.to_string()));

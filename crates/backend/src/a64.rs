@@ -28,6 +28,8 @@
 
 use crate::BackendError;
 
+pub(crate) mod neon;
+
 /// The zero register, as the operand of most instructions.
 pub(crate) const ZR: u8 = 31;
 /// The stack pointer, as the operand of the others.
@@ -320,6 +322,11 @@ pub(crate) fn rotate_half(d: u8, n: u8, by: u8) -> u32 {
     0x1380_0000 | x(n) << 16 | u32::from(by) << 10 | x(n) << 5 | x(d)
 }
 
+/// `rbit d, n ; clz d, d`: how many zeros are below the lowest 1.
+pub(crate) fn zeros_below(d: u8, n: u8) -> [u32; 2] {
+    [0xDAC0_0000 | x(n) << 5 | x(d), 0xDAC0_1000 | x(d) << 5 | x(d)]
+}
+
 /// `ubfx`, or with `signed` `sbfx`: the `width` bits of `n` from bit `from` on.
 pub(crate) fn extract(signed: bool, d: u8, n: u8, from: u8, width: u8) -> u32 {
     assert!(width > 0 && from + width <= 64);
@@ -469,6 +476,53 @@ pub(crate) fn pair(load: bool, t: u8, u: u8, n: u8, k: i64, step: Step) -> u32 {
     let regs = if is_float(t) { 0x6C00_0000 | v(t) | v(u) << 10 } else { 0xA800_0000 | x(t) | x(u) << 10 };
     regs | step << 23 | u32::from(load) << 22 | ((k >> 3) as u32 & 0x7F) << 15 | x(n) << 5
 }
+
+// ---------------------------------------------------------------------------------------
+// Memory that several threads use
+
+/// What an access to a word that others access at the same time puts in order: nothing, itself
+/// before what follows (a load that acquires), what came before it before itself (a store that releases),
+/// or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    None,
+    Acquire,
+    Release,
+    Both,
+}
+
+/// The size of these instructions, 64 or 32 bits, and two of their registers.
+fn shared(wide: bool, t: u8, n: u8) -> u32 {
+    0x8000_0000 | u32::from(wide) << 30 | x(n) << 5 | x(t)
+}
+
+/// `ldar t, [n]`
+pub(crate) fn load_acquire(wide: bool, t: u8, n: u8) -> u32 {
+    0x08DF_FC00 | shared(wide, t, n)
+}
+
+/// `stlr t, [n]`
+pub(crate) fn store_release(wide: bool, t: u8, n: u8) -> u32 {
+    0x089F_FC00 | shared(wide, t, n)
+}
+
+/// `ldxr t, [n]`, or `ldaxr`.
+pub(crate) fn load_exclusive(wide: bool, order: Order, t: u8, n: u8) -> u32 {
+    0x085F_7C00 | shared(wide, t, n) | u32::from(matches!(order, Order::Acquire | Order::Both)) << 15
+}
+
+/// `stxr s, t, [n]`, or `stlxr`: `s` is 0 if the word was stored.
+pub(crate) fn store_exclusive(wide: bool, order: Order, s: u8, t: u8, n: u8) -> u32 {
+    0x0800_7C00 | shared(wide, t, n) | u32::from(matches!(order, Order::Release | Order::Both)) << 15 | x(s) << 16
+}
+
+/// `cbnz s`, `words` instructions back.
+pub(crate) fn again(s: u8, words: i64) -> u32 {
+    cbz(true, s, -words)
+}
+
+/// `isb`: a moment without doing anything, for a loop that waits.
+pub(crate) const PAUSE: u32 = 0xD503_3FDF;
 
 // ---------------------------------------------------------------------------------------
 // Floats

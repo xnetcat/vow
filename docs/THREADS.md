@@ -41,7 +41,7 @@ proc main() -> i64 {
 
 1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means
    when `a` and `b` call no proc; if they do, those calls come first, all of them (rule 3).
-   A compiler may produce the code of the second for the first. This one does for ARM64, and for WebAssembly
+   A compiler may produce the code of the second for the first. This one does for WebAssembly
    unless the program has threads anyway or is built with `--threads` (section 5).
 2. **A branch is a call that can run on its own** (`E2530`): of a `fn` or `proc` declared with a body, or
    of a variable of function type, with all arguments. It is not a constructor, a `builtin` or an
@@ -159,9 +159,7 @@ on without waiting. `spawn` has this meaning only in front of a name at the star
 3. The thread runs until its call returns or until the program ends, whichever comes first. The program
    ends when `main` returns, whatever its threads are doing; nothing waits for them. There is no
    handle for a thread and no way to stop one: use a channel to wait for it or to tell it something.
-4. `vow build` rejects a program that can reach a `spawn` (`E3050`) for a target without threads, which ARM64 is for
-   now: running the call to its end first would be another program. In WebAssembly a thread is a worker, and the module
-   needs a host that starts it (section 5).
+4. In WebAssembly a thread is a worker, and the module needs a host that starts it (section 5).
 
 ```vow-error
 // expect: E2533
@@ -249,9 +247,7 @@ proc main() -> i64 {
    the channel is empty. From the first `stop` of the last receiver on, sends are refused, so the
    number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. When the
    program ends while threads still run, what they and their channels hold goes with it.
-5. `vow build` rejects a program that can reach a channel (`E3050`) for a target without threads, because an end of it is
-   of no use without a second thread that could be waited for.
-6. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
+5. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
    `chan.send` or `chan.recv` otherwise than through a `spawn` (`E3060`); `std/work.vow` brings what a
    channel gives to the page as messages ([`WEB.md`](WEB.md), "Work in the background").
 
@@ -472,7 +468,7 @@ const status = await app.main();
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 1008 bytes (large arrays, long strings) are allocated and freed under one lock. A program whose
   threads do little else does not get faster with more of them.
-- Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3`); `bench/RESULTS.md` has two programs,
+- Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3` on Linux); `bench/RESULTS.md` has two programs,
   natively and in WebAssembly.
 - Up to 1024 calls can be on offer in one thread; a `par let` that finds no room makes its calls in order.
 - The number of threads of the pool is that of the processors at the first `par let` (`processors` in the options of

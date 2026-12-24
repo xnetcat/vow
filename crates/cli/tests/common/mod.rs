@@ -20,15 +20,6 @@ pub fn native() -> &'static str {
     vow_cli::Target::host().expect("the tests need a machine that a native target is for").name()
 }
 
-/// Whether programs with threads run here. A test that needs them says so if not.
-pub fn threads() -> bool {
-    let some = vow_cli::Target::host().is_some_and(|t| t.threads());
-    if !some {
-        println!("skipped: programs for {} have no threads yet", native());
-    }
-    some
-}
-
 /// Whether `ulimit -v` limits the memory of a process. Where it does not, a program with a limit
 /// is one that was built with it ([`build_limited`]), and `vow` itself has none.
 pub const ULIMIT: bool = cfg!(target_os = "linux");

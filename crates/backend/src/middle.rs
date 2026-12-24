@@ -49,7 +49,7 @@ pub(crate) fn middle(
         funs.push(Some(f));
     }
     if !records.targets.is_empty() {
-        funs.push(Some(mir::build_run(program, &validated.layout, records)?));
+        funs.push(Some(mir::build_run(program, &validated.layout, records, mir::MAX_INSTS)?));
         roots.push(n as u32);
         n += 1;
     }

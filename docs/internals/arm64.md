@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out. Threads (`E3050`) and vector instructions are not there yet.
+memory runs out.
 
 ## Guide
 
@@ -29,24 +29,30 @@ memory runs out. Threads (`E3050`) and vector instructions are not there yet.
 | lists of directories | `.` and `..` come last; Linux promises no order either |
 | time of a file | up to the year 2262 |
 | `O_PATH`, `O_TMPFILE` | errors 22 and 95; no module of the library uses them |
+| processors | a program cannot be kept to some of them, so the pool of `par let` has a thread for each |
+| the end of listening | wakes an `accept` with a time limit within 20 ms, one without at once |
 | the memory | is limited by that of the machine. There is no `ulimit -v`, so `vow test --memory` builds the limit into the test |
 
 ## How it works
 
-`crates/backend/src/middle.rs` runs the passes of the optimiser as for x86-64, with other `Traits`. Then:
+`crates/backend/src/middle.rs` runs the passes of the optimiser as for x86-64, with other `Traits`, and `vector.rs` puts vector
+loops in front of scalar ones ([below](#vector-loops)). Then:
 
-1. `a64low.rs` gives the graph the forms of the processor. An address of ARM64 is a register and
+1. `a64twins.rs` looks for branches whose two sides are the same but for the values they work on, as in a heap that moves up the
+   smaller of two entries. One side is enough, with `csel` in front for up to four values. That runs nothing that would not have run:
+   one of the sides always did.
+2. `a64low.rs` gives the graph the forms of the processor. An address of ARM64 is a register and
    either a constant or another register, not both, so `memory + base + constant` becomes a pointer that
    all accesses to an object share, and that moves out of the loops in which the base stays the same. Constants
    that no instruction holds go to registers. A shift, a product or a comparison that only one other
    instruction uses becomes a part of that one (`madd`, `add x, y, z, lsl 3`, `ubfx`, `csinc`).
-2. `ra.rs`, the allocator of x86-64, gives values registers. What it has to know of a machine is a `Machine`:
+3. `ra.rs`, the allocator of x86-64, gives values registers. What it has to know of a machine is a `Machine`:
    the registers, which a call destroys, and what each instruction wants where.
-3. `a64opt.rs` writes the instructions, with the assembler in `a64.rs`.
-4. `a64rt.rs` puts the runtime around them: the start, the memory, the output that is held back, the
+4. `a64opt.rs` writes the instructions, with the assembler in `a64.rs`.
+5. `a64rt.rs` puts the runtime around them: the start, the memory, the output that is held back, the
    operations of the system, the ends. For macOS `a64mac.rs` translates each of these into functions
    of `libSystem`.
-5. `elf.rs` or `macho.rs` makes the file.
+6. `elf.rs` or `macho.rs` makes the file.
 
 **Same results.** `fmadd` rounds once where the program rounds twice, so products and sums of floats are
 never joined. A division by zero gives 0 on ARM64 and does not trap, so code with checks (`--no-opt`, and
@@ -85,52 +91,109 @@ Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `saxpy` | 8.90 | 8.57 | NEON: four `float32` in one instruction. Vow computes in `f64` and rounds, three conversions for each operation |
-| `blur` | 6.77 | 8.09 | NEON: sixteen bytes in one instruction |
-| `matmul` | 2.03 | 2.30 | clang does four turns at once and loads pairs with `ldp`; both multiply with `madd` |
-| `wc` | 1.76 | 3.01 | NEON: clang looks at many bytes at once |
-| `path` | 1.52 | 1.01 | the same number of instructions. clang takes the smaller child in the heap with `csel`; the program in Vow branches on it, which the processor guesses wrong half of the time |
-| `sieve` | 1.30 | 1.37 | clang unrolls the loop that strikes numbers out four times |
-| `nbody` | 1.13 | 1.78 | NEON: clang computes two coordinates at once |
-| `wordcount` | 1.08 | 1.21 | |
+| `nbody` | 1.14 | 1.78 | clang computes two coordinates at once with NEON, without a loop; Vow has vectors only in loops |
+| `wordcount` | 1.11 | 1.26 | |
+| `sieve` | 1.11 | 1.37 | clang unrolls the loop that strikes numbers out four times |
+| `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
 | `mandelbrot` | 1.07 | 1.09 | |
-| `queens` | 1.04 | 0.99 | |
-| `editdist` | 1.00 | 1.07 | |
-| `maps` | 0.99 | 1.79 | |
-| `json` | 0.95 | 0.93 | |
-| `sorting` | 0.81 | 1.05 | |
-| `vm` | 0.61 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
-| `life` | 0.56 | 0.97 | |
+| `blur` | 1.07 | 1.10 | NEON in both |
+| `saxpy` | 1.01 | 1.05 | NEON in both |
+| `queens` | 1.00 | 0.99 | |
+| `editdist` | 0.99 | 1.07 | |
+| `maps` | 0.97 | 1.78 | |
+| `path` | 0.94 | 1.09 | both take the smaller child in the heap with `csel` |
+| `json` | 0.91 | 0.92 | |
+| `sorting` | 0.81 | 1.07 | |
+| `vm` | 0.60 | 1.33 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `wc` | 0.40 | 0.38 | NEON in Vow |
 | `trees` | 0.25 | 0.20 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
-| geometric mean | 1.24 | 1.48 | without the four where clang uses NEON: 0.92 and 1.06 |
+| `life` | 0.09 | 0.13 | NEON in Vow |
+| geometric mean | 0.74 | 0.89 | before there were vector loops: 1.24 and 1.48 |
 
 `bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
-Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third.
+Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third (1.11 to 1.30 here).
 
-## Threads, when they come
+Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
+`bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
 
-- `Target::threads()` in the backend and in the command say which targets have them. `par::in_order` rewrites `par let` for the
-  others, and `crates/lower` reports `E3050`.
-- x86-64 keeps the order of loads and of stores, and `x86par.rs` rests on it: a plain store publishes a result, and a plain load
-  sees it. ARM64 keeps neither. Each place in the table of [`threads.md`](threads.md) needs its own instruction: `stlr` for what
-  publishes, `ldar` for what looks, `ldaxr` and `stlxr` (or `casal` and `ldaddal`, which every Mac has and
-  the first servers do not) for locks, and `dmb ish` where a store must be seen before a later load. The words that the allocator
-  and channels read without a lock are `PrimOp::LoadWord` and `StoreWord` in the IR; `mir.rs` makes plain loads and stores of them for ARM64.
-- Linux has `futex` and `clone` there, too. macOS has neither for programs: `pthread_create` and
-  `os_sync_wait_on_address` (14.4) or a mutex with a condition are the documented ways.
-- `disconnectx` wakes an `accept` of another thread on macOS, but not a `poll`.
-- The runtime keeps its state at fixed places of one segment; a thread needs a register or `tpidr_el0` for its own.
+## Threads
 
-## Vector instructions, when they come
+`crates/backend/src/a64par.rs` does what `x86par.rs` does, step by step: the same blocks, records, queues and pool
+([`threads.md`](threads.md)). `x29` holds the address of the thread's block. Different are the order of memory, and
+how a thread starts, sleeps and ends.
 
-- `a64opt::emit` does not call `vector::run`, so there are no vector loops. It needs an `Isa` in `vector.rs` with what
-  the instructions can do, a file next to `vector/x86.rs` that writes a kernel (`Inst::Vector`), and the registers of
-  one in `a64low::clobbers` and `hints`. Every ARM64 has NEON, so nothing has to be detected at the start.
-- A call keeps only the lower halves of `v8`-`v15`. Kernels take and return integers and addresses, so that does not matter until
-  a vector lives longer than one of them.
-- NEON has no product of 64-bit integers, as SSE2, and no `movmskpd`: a search reduces with `umaxv` or `shrn`.
-- `float32` arithmetic is done in `f64` and rounded, which costs three conversions for each operation. Four lanes of
-  `float32` need none: for `+`, `-`, `*`, `/` and the square root both ways round to the same.
+**What the systems are asked for.** On Linux `clone` and `futex`. On macOS only documented functions:
+`pthread_create` on a stack from `mmap`, `pthread_join`, and for sleeping a mutex and condition variables. A word to sleep at
+has no object of its own there, so the runtime keeps 16 lists of sleeping threads, chosen by the address of the word, each behind a
+mutex, and every block has a condition variable. `__ulock_wait` is what the system's own libraries use, but it
+is not documented; `os_sync_wait_on_address` is, and needs macOS 14.4, while programs run from 11 on. Sleeping is the slow path in any
+case: a thread first looks at the word some hundred times.
+
+**Atomic instructions.** All are loops of `ldxr` and `stxr`, with `a` and `l` where the table says so. `ldadd`, `swp` and `cas`
+are missing on the first servers (ARMv8.0), so a program for Linux would have to ask at its start and have both.
+Every Mac has them, but on an Apple M4 they gained nothing: 4 million forks took the same time, and
+a channel with four senders took 0.5 s instead of 0.15 s. So there is one form for both.
+
+**The order of memory.** Two rules of the architecture carry all of it. What was written before a store that *releases*
+(`stlr`, `stlxr`) is seen after a load that *acquires* (`ldar`, `ldaxr`) and finds that store, or what other threads made of it with
+atomic instructions. And a store that releases and a later load that acquires stay in this order. Every word that two threads may
+use at the same time, with who writes it, who reads it, and the order that takes:
+
+| Word | Written | Read | Why |
+|---|---|---|---|
+| `QUEUE`, the records of a block that are in use and taken | its thread adds one: releases. Whoever takes one: acquires | `take`, `look`, `Await`: acquires | the arguments are there for whoever takes the record, also when another thread took one in between |
+| | its thread takes one back (`Pop`): no order | | what it reads then it wrote itself; one word has one order for all |
+| | its thread, when all records are taken: plain | | no one else changes it then |
+| `STATUS` of a record | the thief, with `swp`: releases | the owner: acquires, also the change to "sleeps" that fails | the results are there. And what the owner finds in the queue of the thief before it sees "done" belongs to the call it waits for |
+| `THIEF` of a record | the thief: plain | the owner: plain, then the queue at that address: acquires | 0 or a block; blocks are never given back to the system |
+| `IDLE`, how many of the pool sleep and search | all changes: acquire and release | a push: acquires | a push writes `QUEUE`, then reads `IDLE`; who goes to sleep writes `IDLE`, then reads every `QUEUE`. One of them sees the other |
+| `TOKENS`, what a thread of the pool sleeps at | who wakes one adds: releases | who wakes takes one away: acquires | the record it was woken for is there |
+| `POOL`, whether there is one | the first push: plain | who moves a thread from sleeping to searching: plain | a thread sleeps only after it was started, and the change of `IDLE` acquires |
+| `BLOCKS`, the first block of the list | who adds one: releases | acquires | what is in the block is there |
+| `NEXT` of a block | before it is in the list: plain | plain | the address comes from `BLOCKS` |
+| `BUSY` of a block | the thread that ends: releases. Whoever takes it: acquires | plain, before the attempt to take it | what the last thread wrote there comes before what the next one writes |
+| `THREAD` of a block | the kernel at the end of the thread; on macOS the thread itself, before it gives `BUSY` back | who has taken the block | the stack is not in use any more |
+| the locks: output, growth, files that are made up, `Lock` of the IR | `lock` acquires, `unlock` releases, and does not touch the word afterwards | | what they protect needs no order of its own: the buffer, the end of the memory, the allocator, channels |
+| the size of the memory | under the lock of growth: plain | every check of an address: plain | who has an address got it after the memory grew |
+| the word of an event (`Wait`) | the program, under a lock | `Wait`: plain | it only decides whether to sleep; what follows is read under the lock |
+| the number of files that are made up (macOS) | under their lock | plain | 0 says that this file is not one: who opened it sees at least 1 |
+| what the allocator and channels read without their lock (`LoadWord`, `StoreWord`): the header of a block, the number of full lists, the number of an event | under the lock: plain | plain | each value is whole, as an aligned `ldr` and `str` are; what follows from it is read under the lock, or is the same for all values |
+| `KEY` and `LINK` of a block that sleeps (macOS) | under the mutex of the list | the same | |
+
+A lock taken by `swp` and one taken by `cas` are the same for this. A thread that is made sees what its maker did before, by
+`clone` and `pthread_create`.
+
+**How this was checked.** An order that is missing shows only sometimes, and on some processors never. So there are two tests.
+
+- `crates/backend/tests/par.rs` has four programs that count what arrives too late: 44 words of arguments and of
+  results, eight words behind a lock, a push while others go to sleep, a stack that is used again. In a copy
+  each order was taken away, one at a time. On an M4 the tests failed within a second or two without: the release of a push,
+  the acquire of `IDLE` in a push, the acquire of `QUEUE` in `look`, the change of `IDLE` by a thread that goes to sleep, the release and the acquire
+  of `STATUS`, the release of `unlock`, and (once in six runs) the acquire of `lock`.
+- For the others the processor kept the order by itself. `ci/arm_orders.py` goes through every execution that
+  the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
+  without one, for each that is needed, it can.
+
+## Vector loops
+
+The pass is the one for all targets ([`vectors.md`](vectors.md)). It has two kinds of "vector" here:
+
+- **NEON** (`vector/arm.rs`, encodings in `a64/neon.rs`): 16 bytes, on every ARM64, so nothing is detected at the start. There is no
+  form of 32 bytes. Instead a round has up to four copies of the body where an M4 can work on them at the same time, which is
+  about what clang does. Widening and narrowing become a part of the instruction in front or behind where there is one
+  (`uaddw`, `smlal`, `shrn`), and neighbouring loads and stores `ldp` and `stp`.
+- **Pairs of general registers** (`vector/words.rs`), only for loops in which every lane has 64 bits and that NEON does not make
+  faster. It has no product of such numbers (`matmul`), and a mask of two lanes gains little. What is left of the gain is
+  that of the tests in front: the accesses do not get in each other's way, so `ldp` and `stp` move two numbers, and a
+  round does several turns with one jump.
+
+A kernel is a routine behind the functions. Its operands come in `x0` to `x12`; the turns done go back in `x13`. It
+destroys `v0`-`v7` and `v16`-`v31` and saves whatever else it uses, so a call keeps no vector: the lower halves of
+`v8`-`v15` belong to the caller and hold its floats. Nothing is spilled. A loop that needs more registers than there are gets
+fewer copies of its body, or stays scalar.
+
+NEON has no `movmskpd`: a search reduces its mask with `umaxv` or `shrn`. `fmla` is never used, as in scalar code.
+`float32` arithmetic that is rounded in each step has four lanes and no conversion.
 
 ## Tests
 
@@ -139,7 +202,10 @@ ARM64 Linux that is this backend. Besides:
 
 - `a64/tests.rs` compares every form the encoder has, with the numbers at the edges of each immediate, with what `clang` makes of
   its text, and labels at every distance around each limit with where they should go.
-- `a64low/tests.rs` runs random graphs before and after the passes.
+- `a64low/tests.rs` runs random graphs before and after the passes, and `a64twins/tests.rs` functions with two sides that are alike or
+  nearly so.
+- `tests/vector_shapes.rs` and `tests/vectors.rs` run each loop with NEON and once more with pairs of general registers, also where those would not pay.
+- `tests/par.rs` and `ci/arm_orders.py` check threads; see above.
 - `tests/arm64.rs` looks at the files (every page against the signature, no `svc` in a program for macOS), gives them to `codesign -v`,
   `otool`, `dyld_info` and `llvm-objdump`, changes a byte, and builds a function of more than 1 MiB.
 - `tests/sys.rs` compares the operations of the system with the interpreter's world: thousands of pairs of names, and datagrams

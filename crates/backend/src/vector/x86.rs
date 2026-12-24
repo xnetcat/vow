@@ -672,9 +672,9 @@ impl Gen<'_> {
                 }
             }
             Vop::Splat(lane, k) => self.splat(i, lane, k),
-            Vop::SoFar(k) => {
+            Vop::SoFar(lane, k) => {
                 let from = VECTOR_ARGS[1 + self.k.ptrs.len() + self.k.values.len() + k as usize];
-                self.everywhere(i, Lane::W8, from);
+                self.everywhere(i, lane, from);
             }
             Vop::Load(n) => self.load(i, n, rest),
             Vop::LoadF32 | Vop::LoadExtend { .. } => {

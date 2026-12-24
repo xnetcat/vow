@@ -27,12 +27,14 @@
 //! - `first.rs`: the first turns of a search, which stay scalar.
 //! - `graph.rs`: the loop's body as an expression graph.
 //! - `lower.rs`: from that to vector instructions.
-//! - `x86.rs`, `wasm.rs`: registers and encodings.
+//! - `x86.rs`, `arm.rs` with `words.rs`, `wasm.rs`: registers and encodings.
 
+pub(crate) mod arm;
 mod first;
 mod graph;
 mod lower;
 pub(crate) mod wasm;
+mod words;
 pub(crate) mod x86;
 
 use crate::middle::Module;
@@ -52,6 +54,10 @@ pub(crate) enum Isa {
     Avx2,
     /// `simd128`
     Wasm,
+    /// ARM64
+    Neon,
+    /// Two general registers of ARM64: only for lanes of 64 bits, where NEON is of no use.
+    Words,
 }
 
 impl Isa {
@@ -62,7 +68,7 @@ impl Isa {
     /// Whether there is an instruction for this minimum or maximum.
     fn has(self, op: Vop) -> bool {
         match op {
-            Vop::Best { lane: Lane::W8, .. } => false,
+            Vop::Best { lane: Lane::W8, .. } => self == Isa::Words,
             Vop::Best { lane, signed, .. } if self == Isa::Sse2 => (lane, signed) == (Lane::W1, false) || (lane, signed) == (Lane::W2, true),
             _ => true,
         }
@@ -112,8 +118,10 @@ enum Vop {
     Const(u16),
     /// Value `k` of the kernel in every lane.
     Splat(Lane, u16),
-    /// What reduction `k` of the kernel is so far, in every lane of 64 bits.
-    SoFar(u16),
+    /// What reduction `k` of the kernel is so far, in every lane; of 64 bits except on ARM64.
+    SoFar(Lane, u16),
+    /// The last lane of `a`, then all lanes of `b` but the last (ARM64).
+    Previous(Lane),
     /// This many bytes; the rest of the register is 0.
     Load(u8),
     /// As many binary32 numbers as fit once they are binary64 (x86).
@@ -128,8 +136,10 @@ enum Vop {
     Sub(Lane),
     Mul16,
     Mul32,
-    /// (Wasm)
+    /// (Wasm, `Words`)
     Mul64,
+    /// `a * b + c`, numbers of 64 bits (`Words`, see `words::join`).
+    MulAdd,
     /// The products, of 64 bits, of the even lanes of 32 bits (x86).
     MulU32,
     /// (AVX2)
@@ -181,10 +191,40 @@ enum Vop {
     ShufBytes,
     /// The two lanes of 64 bits the other way round.
     Swap,
-    /// The lanes in the opposite order (Wasm).
+    /// The lanes in the opposite order (Wasm, ARM64).
     Reverse(Lane),
     /// The low halves of the lanes of 64 bits of `a`, then those of `b` (Wasm).
     EvenWords,
+    /// The even lanes of `a`, then those of `b` (ARM64).
+    Even(Lane),
+    /// The products of the lanes in the low or the high halves, twice as wide (ARM64).
+    MulLong { from: Lane, signed: bool, high: bool },
+    /// The upper halves of the products of unsigned lanes of 32 bits (ARM64).
+    MulHigh32,
+    /// The sums of each two lanes, twice as wide (ARM64).
+    Pairs { from: Lane, signed: bool },
+    /// `a` and in addition the same of `b` (ARM64).
+    AddPairs { from: Lane, signed: bool },
+    /// Without a sign (ARM64).
+    GreaterU(Lane),
+    /// (ARM64)
+    FAbs(Lane),
+    FNeg(Lane),
+    /// Signed numbers of 64 bits to binary64 (ARM64).
+    FromI64,
+    /// From the high half: binary32 to binary64 (ARM64).
+    FromF32High,
+    /// The low half of `a`, and in the high half `b` as binary32 (ARM64).
+    ToF32High,
+    /// `a` plus or minus one half of the lanes of `b`, made twice as wide (ARM64, see `arm::join`).
+    AddWide { sub: bool, half: Half },
+    /// The same where that half of `a` is made wider, too.
+    AddLong { sub: bool, half: Half },
+    /// One half of the lanes, twice as wide and moved up.
+    ShlLong(Half, u8),
+    /// The lower halves of the lanes, moved down, in the low half; in the high half with `a` below.
+    ShrNarrow(Lane, u8),
+    ShrNarrowHigh(Lane, u8),
     /// Down by so many bytes, zeros from above.
     ShrBytes(u8),
     /// `b` where `c` is all ones, else `a` (not SSE2).
@@ -214,8 +254,16 @@ enum Vop {
     /// rounds of the loop are.
     Leave { lane: Lane, exact: bool, before: u32 },
     /// Puts the lowest lane of `a` together with what the reduction is so far. For floats, which
-    /// began with that, it is the result.
+    /// began with that, and for `ReduceOp::Last` it is the result.
     Out(Out),
+}
+
+/// The lanes of one half of a register, to be made twice as wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Half {
+    from: Lane,
+    signed: bool,
+    high: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -271,7 +319,7 @@ struct Version {
     /// Behind it.
     finish: Vec<Vi>,
     regs: Reg,
-    /// With SSE2 and in Wasm only the first 16 bytes count.
+    /// Only with AVX2 more than the first 16 bytes count.
     consts: Vec<[u64; 4]>,
     /// Registers set in `setup` and changed in `body`, always in place.
     carried: Vec<Reg>,
@@ -312,7 +360,16 @@ pub(crate) fn x86_isas(v: Vectors) -> &'static [Isa] {
     match v {
         Vectors::Auto => &[Isa::Avx2, Isa::Sse2],
         Vectors::Base => &[Isa::Sse2],
+        Vectors::Off | Vectors::Words => &[],
+    }
+}
+
+/// The kinds of vectors that ARM64 code may use: every processor has them.
+pub(crate) fn arm64_isas(v: Vectors) -> &'static [Isa] {
+    match v {
         Vectors::Off => &[],
+        Vectors::Words => &[Isa::Words],
+        _ => &[Isa::Neon, Isa::Words],
     }
 }
 
@@ -639,15 +696,23 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     let mut values = Vec::new();
     // The best loop for each kind of vector, and the plain one for what that leaves.
     let mut found: Vec<(Option<Version>, Version)> = Vec::new();
-    let reduces = body.updates.iter().any(|u| matches!(u, Update::Reduce(_)));
+    let reduces = body.updates.iter().any(|u| !matches!(u, Update::Step(_)));
+    // Only tests want no other kind, and then every loop that there can be.
+    let always = isas == [Isa::Words];
     let fits = |v: &Version| v.turns <= cap && u128::from(v.turns) <= most;
     for isa in isas {
+        if *isa == Isa::Words && (!found.is_empty() || !widths.whole()) {
+            continue;
+        }
         let Some(one) = lower::lower(&body, &widths, &places, *isa, 1, &mut values) else { continue };
-        if !fits(&one) || !pays(&one, body.cost) {
+        if !fits(&one) || !always && !pays(&one, body.cost) || on_arm(*isa) && !arm::fits(&one) {
             continue;
         }
         let copies: u32 = match weight(&one) {
             _ if search => 1,
+            // Half as wide as the registers of AVX2, and twice as many.
+            0..=10 if *isa == Isa::Neon => 4,
+            0..=20 if on_arm(*isa) => 2,
             0..=6 if reduces => 4,
             7..=12 if reduces => 2,
             0..=5 => 2,
@@ -656,7 +721,8 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
         // The narrower loop of x86 only takes what the wide one leaves.
         let copies = if found.is_empty() { copies } else { 1 };
         let more = [4, 2].into_iter().filter(|c| *c <= copies).find_map(|c| {
-            lower::lower(&body, &widths, &places, *isa, c, &mut values).filter(|v| fits(v) && 2 * u128::from(v.turns) <= most)
+            lower::lower(&body, &widths, &places, *isa, c, &mut values)
+                .filter(|v| fits(v) && 2 * u128::from(v.turns) <= most && (!on_arm(*isa) || arm::fits(v)))
         });
         found.push((more, one));
     }
@@ -776,10 +842,13 @@ fn plan(f: &Fun, cfg: &Cfg, l: u32, (at, tested): &(Vec<Range>, Map<V, Range>), 
     }
     let mut reductions = Vec::new();
     for (u, o) in body.updates.iter().zip(&entry) {
-        if let Update::Reduce(r) = u {
-            args.push(bits(&mut front, *o, matches!(r.op, ReduceOp::FMin | ReduceOp::FMax)));
-            reductions.push(r.op);
-        }
+        let op = match u {
+            Update::Step(_) => continue,
+            Update::Reduce(r) => r.op,
+            Update::Last(_) => ReduceOp::Last,
+        };
+        args.push(bits(&mut front, *o, matches!(op, ReduceOp::FMin | ReduceOp::FMax)));
+        reductions.push(op);
     }
     let kernel = Kernel {
         versions,
@@ -809,12 +878,21 @@ fn only_used(versions: &mut [Version], values: &mut Vec<Value>) {
     *values = kept;
 }
 
+/// Whether `arm.rs` writes the code.
+fn on_arm(isa: Isa) -> bool {
+    matches!(isa, Isa::Neon | Isa::Words)
+}
+
 /// What one round of a version costs, in instructions.
 fn weight(v: &Version) -> u32 {
     let own = |i: &Vi| match i.op {
         Vop::Copy | Vop::Const(_) => 0,
+        op if v.isa == Isa::Words => words::cost(op),
         // `movmskpd`, a test and a jump.
         Vop::Leave { .. } => 3,
+        Vop::MulHigh16 | Vop::MulHigh32 if v.isa == Isa::Neon => 3,
+        // The address is one more.
+        Vop::LoadLane(..) | Vop::Reverse(_) if v.isa == Isa::Neon => 2,
         Vop::FDiv(_) | Vop::FSqrt(_) => DIVISION * v.isa.bytes() / 16,
         _ => 1,
     };
@@ -994,6 +1072,10 @@ impl Made {
                 Update::Step(s) => {
                     let way = with(&mut front, &mut insts, |f| f.bin(BinOp::Mul, Op::V(done), Op::I(*s)));
                     with(&mut front, &mut insts, |f| f.bin(BinOp::Add, *o, way))
+                }
+                Update::Last(_) => {
+                    rets.push(front.fresh());
+                    Op::V(front.nv - 1)
                 }
                 Update::Reduce(r) => {
                     let ret = front.fresh();
