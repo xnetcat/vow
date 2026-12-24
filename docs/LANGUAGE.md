@@ -291,7 +291,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -1398,7 +1398,7 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux; TLS; threads and sockets in WebAssembly.
+- Native targets other than x86-64 Linux; threads and sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

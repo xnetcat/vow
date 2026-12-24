@@ -47,7 +47,9 @@ links. The order within a part is not a schedule.
 ## Targets
 
 - **Only x86-64 Linux natively.** Arm servers and other systems need WebAssembly and a host.
-- **No TLS.** A server needs a proxy in front of it, and a client cannot speak HTTPS.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
+  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
+  of the processor.
 - **No threads and no sockets in WebAssembly.** `par let` runs in order there and `spawn` is refused.
 
 ## Speed
