@@ -875,6 +875,79 @@ A generator of your own decides by these, or by `gen.choose(t, n, wish)`, one of
 `gen.open(t, what)` and `gen.close(t)` go round a part that contains others of its kind, such as a tree with its subtrees; `vow test`
 then tries the part inside in place of the whole. `what` is any number but 0.
 
+### `std/model.vow`
+
+Goes through every state that a system can reach: a protocol, a lock, a game. A state is a value of a type of yours, with `derive (eq, hash, show, free)`,
+and a proc or `fn` gives the steps that are possible from a state, each with its name and the state after it. When something does not hold in a state, a shortest way
+to it is printed:
+
+```vow
+import "std/hash.vow";
+import "std/model.vow";
+
+// Two threads that add 1 to a number: each reads it and then writes what it read, plus 1.
+type Thread {
+  start,
+  has(n: i64),
+  done,
+} derive (eq, hash, show)
+
+type State { state(number: i64, a: Thread, b: Thread) } derive (eq, hash, show, free)
+
+fn next(s: State, out: model.Steps(State)) -> model.Steps(State) {
+  let state(x, a, b) = s;
+  let out = match a {
+    start => model.step(State, out, "a reads", State.state(x, Thread.has(x), b)),
+    has(n) => model.step(State, out, "a writes", State.state(n + 1, Thread.done, b)),
+    done => out,
+  };
+  match b {
+    start => model.step(State, out, "b reads", State.state(x, a, Thread.has(x))),
+    has(n) => model.step(State, out, "b writes", State.state(n + 1, a, Thread.done)),
+    done => out,
+  }
+}
+
+fn right(s: State) -> Bool {
+  match s {
+    state(x, done(), done()) => x == 2,
+    _ => true,
+  }
+}
+
+// prints: does not hold after 4 steps:
+// prints:   start: state(0, start, start)
+// prints:   1. b reads: state(0, start, has(0))
+// prints:   2. a reads: state(0, has(0), has(0))
+// prints:   3. b writes: state(1, has(0), done)
+// prints:   4. a writes: state(1, done, done)
+proc main() -> i64 {
+  let l = model.may_end(model.at_most(1000));
+  let ok = model.check(
+    State, State.eq, State.hash, State.show, State.free, State.state(0, Thread.start, Thread.start),
+    next, right, l
+  );
+  if ok { 1 } else { 0 }
+}
+```
+
+| Name | |
+|---|---|
+| `model.check(S, eq, hash, show, free, start, next, holds, l)` | Whether `holds` holds in every state and each has a next one. Prints how many states there are, or the way to the one that is wrong. |
+| `model.reaches(S, eq, hash, show, free, start, next, wanted, l)` | Whether there is a state for which `wanted` holds. Prints the way. |
+| `model.search(S, eq, hash, free, start, next, wanted, l)` | What both use: a `model.Result(S)` with how it ended (`all`, `found`, `stuck`, `more`), the number of states, the largest distance and the way. Prints nothing. |
+| `model.step(S, out, name, state)`, `model.step_by(S, out, who, name, state)` | One more step, for `next`. Texts for names are only made for the way that is printed, so give parts to `step_by` rather than a text that is built each time. |
+| `model.at_most(n)`, `model.to_depth(l, n)` | How many states there may be, and how many steps from the start. When there are more, that is said, and `check` and `reaches` are `false`: it is not known. |
+| `model.may_end(l)` | A state without a next one (a deadlock) is not an error. When only some may be the last, leave it out and give those a step to themselves. |
+
+A test is `proc test.lock() -> Bool { model.check(..) }`, and `vow test` runs it again only when the model changes. With several states to start from, begin with one whose steps lead
+to them. All that `next` uses is in the state, since a function value cannot hold a borrowed variable; numbers and other values that may be copied can also come from outside,
+as `repaired` in `examples/lock.vow`.
+
+States may own memory, such as a vector of messages; then `next` borrows the state (`ref s: S`) and builds new ones. Small states are fast: on one core of a busy server about three
+million states of three numbers in a second, and 600,000 of eight fields with seven steps from each. A state takes the words of its fields (LANGUAGE.md 9.3) and 20 to 40 bytes. That the search misses nothing is tested against
+another algorithm on random graphs, but not proved.
+
 ## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is

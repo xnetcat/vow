@@ -1,0 +1,376 @@
+// `std/model.vow`: compared with another way to find distances, on random graphs, and what is at the limits.
+import "std/model.vow";
+import "std/hash.vow";
+import "std/random.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+fn at(ref v: vec.Vec(i64), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(i64, v) { vec.at(i64, v, i) } else { -1 }
+}
+
+// ----- Graphs: the states are 0 to 7, and bit `8 * s + t` of a graph is there when there is a step from `s` to `t` -----
+
+fn edge(g: i64, s: i64, t: i64) -> Bool {
+  i64.and(i64.shr_u(g, 8 * s + t), 1) == 1
+}
+
+fn has_no_next(g: i64, s: i64) -> Bool { i64.and(i64.shr_u(g, 8 * s), 255) == 0 }
+
+// The steps have the number of the state in their names, so a name that belongs to another step is seen.
+proc steps(g: i64, s: i64, out: model.Steps(i64)) -> model.Steps(i64) {
+  loop (t: i64 = 0, out: model.Steps(i64) = out) -> model.Steps(i64) {
+    if t < 8 {
+      if edge(g, s, t) {
+        let name = std.push_i64("to ", t);
+        let out = model.step(i64, out, name, t);
+        Str.drop(name);
+        continue(t + 1, out)
+      } else {
+        continue(t + 1, out)
+      }
+    } else {
+      break(out)
+    }
+  }
+}
+
+// How far each state is from state 0, or -1: goes over all edges as often as there are states.
+proc distances(g: i64) -> vec.Vec(i64) {
+  let start = loop (d: vec.Vec(i64) = vec.push(i64, vec.new(i64), 0)) -> vec.Vec(i64) {
+    if vec.len(i64, d) < 8 { continue(vec.push(i64, d, -1)) } else { break(d) }
+  };
+  loop (k: i64 = 0, d: vec.Vec(i64) = start) -> vec.Vec(i64) {
+    if k < 512 {
+      let s = i64.and(k, 7);
+      let t = i64.and(i64.shr_u(k, 3), 7);
+      let far = at(d, s) + 1;
+      if edge(g, s, t) && 0 < far && (at(d, t) == -1 || far < at(d, t)) && 0 <= t && t
+        < vec.len(i64, d) {
+        continue(k + 1, vec.set(i64, d, t, far))
+      } else {
+        continue(k + 1, d)
+      }
+    } else {
+      break(d)
+    }
+  }
+}
+
+// The least distance of a state for which `is` holds, or a large number.
+proc nearest(ref d: vec.Vec(i64), is: proc(s: i64) -> Bool) -> i64 {
+  loop (s: i64 = 0, least: i64 = 1000000) -> i64 {
+    if s < vec.len(i64, d) {
+      let it = is(s);
+      continue(s + 1, if it && 0 <= at(d, s) { std.min(least, at(d, s)) } else { least })
+    } else {
+      break(least)
+    }
+  }
+}
+
+proc furthest(ref d: vec.Vec(i64)) -> i64 {
+  loop (s: i64 = 0, most: i64 = 0) -> i64 {
+    if s < vec.len(i64, d) { continue(s + 1, std.max(most, at(d, s))) } else { break(most) }
+  }
+}
+
+proc reached(ref d: vec.Vec(i64)) -> i64 {
+  loop (s: i64 = 0, n: i64 = 0) -> i64 {
+    if s < vec.len(i64, d) {
+      continue(s + 1, if at(d, s) < 0 { n } else { n + 1 })
+    } else {
+      break(n)
+    }
+  }
+}
+
+// Whether `way` goes along edges from state 0, each with its name, and ends at `last`. Frees it.
+proc right_way(g: i64, way: vec.Vec(model.Step(i64)), last: proc(s: i64) -> Bool) -> Bool {
+  loop (
+    way: vec.Vec(model.Step(i64)) = model.turned(model.Step(i64), way), before: i64 = -1,
+    ok: Bool = true
+  ) -> Bool {
+    if 0 < vec.len(model.Step(i64), way) {
+      let taken(way, x) = vec.pop(model.Step(i64), way);
+      let step(name, s) = x;
+      let want = if before == -1 { "" } else { std.push_i64("to ", s) };
+      let named = Str.eq(name, want);
+      Str.drop(name);
+      Str.drop(want);
+      let there = if before == -1 { s == 0 } else { edge(g, before, s) };
+      continue(way, s, ok && named && there)
+    } else {
+      vec.free(model.Step(i64), way);
+      let end = last(before);
+      break(ok && end)
+    }
+  }
+}
+
+// One search in `g`, for the states whose bit is in `want`.
+proc agrees(g: i64, want: i64, l: model.Limits) -> Bool {
+  let d = distances(g);
+  let wanted = fn(s: i64) => i64.and(i64.shr_u(want, s), 1) == 1;
+  let goal = nearest(d, proc(s: i64) => wanted(s));
+  let no_next = if l.ends { 1000000 } else { nearest(d, proc(s: i64) => has_no_next(g, s)) };
+  let count = reached(d);
+  let far = furthest(d);
+  let result(end, states, depth, way) = model.search(
+    i64, table.same, table.mix, table.done, 0,
+    proc(s: i64, out: model.Steps(i64)) => steps(g, s, out), wanted, l
+  );
+  let steps = vec.len(model.Step(i64), way) - 1;
+  vec.drop(i64, d);
+  match end {
+    // Nothing is left out, and there was nothing to be found.
+    all => {
+      let empty = right_way(g, way, proc(s: i64) => s == -1);
+      empty && states == count && depth == far && goal == 1000000 && no_next == 1000000 && states
+        <= l.states && depth <= l.depth
+    },
+    found => {
+      let ok = right_way(g, way, proc(s: i64) => wanted(s));
+      ok && steps == goal && goal - 1 <= no_next && depth == goal && goal <= l.depth
+    },
+    stuck => {
+      let ok = right_way(g, way, proc(s: i64) => has_no_next(g, s));
+      ok && steps == no_next && no_next < goal
+    },
+    more => {
+      let empty = right_way(g, way, proc(s: i64) => s == -1);
+      empty && (states == l.states && l.states < count || depth == l.depth && l.depth < far)
+    },
+  }
+}
+
+proc test.random_graphs() -> Bool {
+  loop (i: i64 = 0, rng: random.Rng = random.from(7), ok: Bool = true) -> Bool {
+    if i < 5000 && ok {
+      let mk(a, rng) = random.next(rng);
+      let mk(b, rng) = random.next(rng);
+      let mk(c, rng) = random.next(rng);
+      // Each step is there one time in two, four or eight.
+      let g = i64.and(
+        a,
+        i64.and(
+          if i64.and(c, 1) == 0 { b } else { -1 },
+          if i64.and(c, 2) == 0 { i64.shr_u(b, 13) } else { -1 }
+        ),
+      );
+      let some = i64.and(i64.shr_u(c, 9), i64.shr_u(c, 23));
+      let anywhere = model.at_most(1000);
+      let few = 1 + i64.and(i64.shr_u(c, 40), 7);
+      let near = i64.and(i64.shr_u(c, 50), 3);
+      let r1 = agrees(g, some, anywhere);
+      let r2 = agrees(g, 0, model.may_end(anywhere));
+      let r3 = agrees(g, some, model.may_end(model.at_most(few)));
+      let r4 = agrees(g, 0, model.may_end(model.at_most(few)));
+      let r5 = agrees(g, 0, model.may_end(model.to_depth(anywhere, near)));
+      let r6 = agrees(g, some, model.to_depth(anywhere, near));
+      continue(i + 1, rng, r1 && r2 && r3 && r4 && r5 && r6)
+    } else {
+      break(ok)
+    }
+  }
+}
+
+// ----- Hashes -----
+
+type P { p(a: i64, b: Bool) } derive (eq, hash, show, free)
+
+fn next(s: P, out: model.Steps(P)) -> model.Steps(P) {
+  let out = if s.a < 40 { model.step(P, out, "up", P.p(s.a + 1, s.b)) } else { out };
+  model.step(P, out, "turn", P.p(s.a, !s.b))
+}
+
+proc count(ref r: model.Result(P)) -> i64 { r.states }
+
+// States whose hashes are all equal are still different states.
+proc test.equal_hashes() -> Bool {
+  let result(end, states, depth, way) = model.search(
+    P, P.eq, fn(s: P) => 5, P.free, P.p(0, true), next, fn(s: P) => false, model.at_most(1000)
+  );
+  let result(end2, states2, depth2, way2) = model.search(
+    P, P.eq, P.hash, P.free, P.p(0, true), next, fn(s: P) => s.a == 40 && !s.b, model.at_most(1000)
+  );
+  let n = vec.len(model.Step(P), way2);
+  vec.free_all(
+    model.Step(P), way, fn(x: model.Step(P)) => {
+      let step(name, s) = x;
+      Str.drop(name)
+    },
+  );
+  vec.free_all(
+    model.Step(P), way2, fn(x: model.Step(P)) => {
+      let step(name, s) = x;
+      Str.drop(name)
+    },
+  );
+  states == 82 && depth == 41 && depth2 == 41 && n == 42
+}
+
+// ----- Limits -----
+
+// How many states are seen and how the search ends: 0 all, 1 found, 2 stuck, 3 more.
+proc ends(l: model.Limits, want: i64) -> i64 {
+  let one = fn(s: P, out: model.Steps(P)) => if s.a < 9 {
+    model.step(P, out, "up", P.p(s.a + 1, s.b))
+  } else {
+    out
+  };
+  let result(end, states, depth, way) = model.search(
+    P, P.eq, P.hash, P.free, P.p(0, true), one, fn(s: P) => s.a == want, l
+  );
+  let n = vec.len(model.Step(P), way);
+  vec.free_all(
+    model.Step(P), way, fn(x: model.Step(P)) => {
+      let step(name, s) = x;
+      Str.drop(name)
+    },
+  );
+  let how = match end {
+    all => 0,
+    found => 1,
+    stuck => 2,
+    more => 3,
+  };
+  how * 10000 + states * 100 + n
+}
+
+proc test.at_the_limits() -> Bool {
+  let l = model.at_most(10);
+  let some = model.at_most(9);
+  // There are ten states, 0 to 9, in a row, and the last one has no next one.
+  let r1 = ends(model.may_end(l), 99) == 1000;
+  let r2 = ends(model.may_end(some), 99) == 30900;
+  let r3 = ends(l, 99) == 21010;
+  let r4 = ends(l, 9) == 11010;
+  let r5 = ends(some, 8) == 10909;
+  let r6 = ends(some, 9) == 30900;
+  // The first state counts, too.
+  let r7 = ends(l, 0) == 10101;
+  let r8 = ends(model.at_most(0), 0) == 30000;
+  let r9 = ends(model.at_most(-1), 0) == 30000;
+  let r10 = ends(model.may_end(model.to_depth(l, 9)), 99) == 1000;
+  let r11 = ends(model.may_end(model.to_depth(l, 8)), 99) == 30900;
+  let r12 = ends(model.to_depth(l, 0), 0) == 10101;
+  let r13 = ends(model.to_depth(l, 0), 1) == 30100;
+  r1 && r2 && r3 && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13
+}
+
+// Never a success when there are more states.
+proc test.more_states_are_no_success() -> Bool {
+  let first = P.p(0, true);
+  let all = model.check(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a <= 40, model.at_most(82)
+  );
+  let more = model.check(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a <= 40, model.at_most(81)
+  );
+  let near = model.check(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a <= 40,
+    model.to_depth(model.at_most(82), 40)
+  );
+  let far = model.reaches(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a == 40, model.at_most(81)
+  );
+  let none = model.reaches(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a == 41, model.at_most(82)
+  );
+  let unknown = model.reaches(
+    P, P.eq, P.hash, P.show, P.free, first, next, fn(s: P) => s.a == 41, model.at_most(81)
+  );
+  all && !more && !near && far && !none && !unknown
+}
+
+// ----- States that own memory, and steps that are not the same twice -----
+
+type Msg {
+  ping(n: i64),
+  pong,
+} derive (eq, hash, show)
+type Net : Own { net(queue: vec.Vec(Msg), log: Str, sent: i64) } derive (eq, hash, show, free)
+
+proc net_steps(ref s: Net, out: model.Steps(Net)) -> model.Steps(Net) {
+  let same = fn(m: Msg) => m;
+  let out = if s.sent < 3 {
+    model.step(
+      Net, out, "send",
+      Net.net(
+        vec.push(Msg, vec.clone(Msg, s.queue, same), Msg.ping(s.sent)), Str.clone(s.log), s.sent + 1
+      ),
+    )
+  } else {
+    out
+  };
+  let q = vec.clone(Msg, s.queue, same);
+  if 0 < vec.len(Msg, q) {
+    let removed(rest, m) = vec.remove(Msg, q, 0);
+    match m {
+      ping(n) => model.step(
+        Net, out, "answer",
+        Net.net(vec.push(Msg, rest, Msg.pong), Str.push(Str.clone(s.log), 'a'), s.sent)
+      ),
+      pong => model.step(Net, out, "lose", Net.net(rest, Str.clone(s.log), s.sent)),
+    }
+  } else {
+    vec.drop(Msg, q);
+    out
+  }
+}
+
+proc test.states_that_own_memory() -> Bool {
+  let l = model.at_most(1000);
+  let first = fn(u: Unit) => Net.net(vec.new(Msg), "", 0);
+  let good = model.check(
+    Net, Net.eq, Net.hash, Net.show, Net.free, first(Unit.unit), net_steps,
+    fn(ref s: Net) => Str.len(s.log) < 4, model.may_end(l)
+  );
+  let bad = model.check(
+    Net, Net.eq, Net.hash, Net.show, Net.free, first(Unit.unit), net_steps,
+    fn(ref s: Net) => Str.len(s.log) < 3, model.may_end(l)
+  );
+  let end = model.check(
+    Net, Net.eq, Net.hash, Net.show, Net.free, first(Unit.unit), net_steps, fn(ref s: Net) => true,
+    l
+  );
+  let few = model.check(
+    Net, Net.eq, Net.hash, Net.show, Net.free, first(Unit.unit), net_steps, fn(ref s: Net) => true,
+    model.at_most(7)
+  );
+  good && !bad && !end && !few
+}
+
+// `next` gives a step that is not there when the way is shown: that is said, and nothing breaks.
+proc odd(s: P, out: model.Steps(P)) -> model.Steps(P) {
+  let steps(states, names, named) = out;
+  let out = model.Steps.steps(P, states, names, named);
+  if named {
+    model.step(P, out, "other", P.p(-1, false))
+  } else {
+    model.step(P, out, "up", P.p(s.a + 1, s.b))
+  }
+}
+
+proc test.steps_that_change() -> Bool {
+  let result(end, states, depth, way) = model.search(
+    P, P.eq, P.hash, P.free, P.p(0, true), odd, fn(s: P) => s.a == 1, model.at_most(9)
+  );
+  if 0 < vec.len(model.Step(P), way) {
+    let taken(way, x) = vec.pop(model.Step(P), way);
+    let step(name, s) = x;
+    let said = Str.eq(name, "a step that is not there the second time");
+    Str.drop(name);
+    vec.free_all(
+      model.Step(P), way, fn(x: model.Step(P)) => {
+        let step(name, s) = x;
+        Str.drop(name)
+      },
+    );
+    said && s.a == 1
+  } else {
+    vec.free(model.Step(P), way);
+    false
+  }
+}

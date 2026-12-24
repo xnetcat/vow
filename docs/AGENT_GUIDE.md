@@ -802,7 +802,8 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
 `ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
 `decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs);
-`gen` (values for tests, when `derive (gen)` does not make the right ones).
+`gen` (values for tests, when `derive (gen)` does not make the right ones), `model` (goes through every state of a protocol:
+`model.check` says whether something holds in all, `model.reaches` whether one is reached, with a shortest way there).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
 anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,
@@ -838,8 +839,8 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 ## What Vow cannot do
 
 - **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove it), an endless loop or
-  recursion in a `proc`, too deep non-tail recursion (the program stops with `stack overflow`), deadlock. Proofs prove what
-  you state, and every index, divisor and free.
+  recursion in a `proc`, too deep non-tail recursion (the program stops with `stack overflow`), deadlock (`std/model.vow` finds
+  one in a model). Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods, stored pure functions
   (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in `rec { .. }`),
   universe polymorphism.

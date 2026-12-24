@@ -83,5 +83,5 @@ vow-recheck:test:truth	6
 vow-backend:test:conditions	5
 vow-cache:test:corruption	5
 vow-cli:test:net	5
-vow-cli:test:remembered	70
+vow-cli:test:remembered	75
 vow-cli:test:effects	40

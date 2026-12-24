@@ -34,6 +34,8 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `wrap.vow` | wraps text to a width |
 | `queue.vow` | a priority queue as a binary heap in a vector |
 | `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
+| `gate.vow` | a turnstile with every way to use it (`std/model.vow`): what holds in all states, a shortest way to one where it does not, and what is never reached |
+| `lock.vow` | a lock whose threads sleep, in every order in which three threads can use it: the first version loses a wake-up, the second is repaired |
 | `handlers.vow` | functions that are stored (`std/fun.vow`): a table of handlers, middleware that holds the next handler, an event emitter |
 | `machine.vow` | a state machine whose states are functions that give the next one, with comments nested to any depth |
 | `word_index.vow` | every word of a text with the lines it stands on: a map from strings to vectors |

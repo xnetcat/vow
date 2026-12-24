@@ -1,0 +1,15 @@
+Everybody has paid: holds in every state (13 states, up to 6 steps from the start)
+No coin is lost: does not hold after 2 steps:
+  start: gate(false, 0, 0)
+  1. coin: gate(true, 1, 0)
+  2. coin: gate(true, 2, 0)
+Three people inside: reached after 6 steps:
+  start: gate(false, 0, 0)
+  1. coin: gate(true, 1, 0)
+  2. push: gate(false, 1, 1)
+  3. coin: gate(true, 2, 1)
+  4. push: gate(false, 2, 2)
+  5. coin: gate(true, 3, 2)
+  6. push: gate(false, 3, 3)
+Four people inside: never reached (13 states)
+main: 0

@@ -50,6 +50,8 @@ The first version that is meant to be published.
 - `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are
   workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
+- `std/model.vow`, a model checker: it goes through every state of a protocol and prints a shortest way to one that is wrong or
+  has no next one.
 - A page in the browser and its server from one program.
 
 ### Around it

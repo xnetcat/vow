@@ -1,0 +1,414 @@
+// A model checker: goes through every state that a system can reach, and shows a shortest way to one that is
+// wrong. `import "std/model.vow";`
+//
+// A model is a type whose values are the states, the state where it starts, and a proc that gives the steps that
+// are possible from a state, each with a name and the state after it:
+//
+//     type Turn { turn(locked: Bool, coins: i64) } derive (eq, hash, show, free)
+//
+//     proc next(s: Turn, out: model.Steps(Turn)) -> model.Steps(Turn) { .. model.step(Turn, out, "push", ..) .. }
+//
+// `model.check` says whether something holds in every state, and `model.reaches` whether there is a state that is
+// looked for; both print how they know. `model.search` gives that as a value. A test is
+//
+//     proc test.never_open_without_a_coin() -> Bool {
+//       model.check(Turn, Turn.eq, Turn.hash, Turn.show, Turn.free, start(), next, right, model.at_most(100000))
+//     }
+//
+// The states are visited in the order of their distance from the start, so no way is shorter than the one that is
+// shown. Each is kept as it is, and none is taken for another one because their hashes are equal. What a proc gives
+// that starts threads or reads a clock is not one system but many, so `next` should depend on the state alone.
+//
+// Nothing here is trusted: this file has no `builtin` and no axiom. That it visits every state is tested,
+// not proved.
+
+import "std/table.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Steps -----
+
+// The steps from one state: the states after them, and their names if somebody wants to know them.
+type model.Steps(S: Own) : Own {
+  steps(states: vec.Vec(S), names: vec.Vec(Str), named: Bool),
+}
+
+// `out` and the step `name` to `state`.
+fn model.step(ghost S: Own, out: model.Steps(S), ref name: Str, state: S) -> model.Steps(S) {
+  let steps(states, names, named) = out;
+  let names = if named { vec.push(Str, names, Str.clone(name)) } else { names };
+  model.Steps.steps(S, vec.push(S, states, state), names, named)
+}
+
+// The same for one of several that take steps: the step is called `who name`. The text is only made for a way that is shown.
+fn model.step_by(
+  ghost S: Own, out: model.Steps(S), ref who: Str, ref name: Str, state: S
+) -> model.Steps(S) {
+  let steps(states, names, named) = out;
+  let names = if named {
+    vec.push(Str, names, Str.concat(Str.push(Str.clone(who), ' '), name))
+  } else {
+    names
+  };
+  model.Steps.steps(S, vec.push(S, states, state), names, named)
+}
+
+// ----- How far to go -----
+
+// At most `states` states, and none that is more than `depth` steps away. `ends`: a state without a next one is not an
+// error.
+type model.Limits { limits(states: i64, depth: i64, ends: Bool) }
+
+// Up to `states` states, however far away. A state without a next one is an error.
+fn model.at_most(states: i64) -> model.Limits {
+  model.Limits.limits(states, 9223372036854775807, false)
+}
+
+// The same, but no further than `depth` steps from the start.
+fn model.to_depth(l: model.Limits, depth: i64) -> model.Limits {
+  model.Limits.limits(l.states, depth, l.ends)
+}
+
+// The same, and a state may be the last one. When only some may, give those a step to themselves instead.
+fn model.may_end(l: model.Limits) -> model.Limits {
+  model.Limits.limits(l.states, l.depth, true)
+}
+
+// ----- The search -----
+
+// How a search ended: every state was seen, a state was found that was looked for, there is one without a next one,
+// or there are more states than the limits allow.
+type model.End { all, found, stuck, more }
+
+// A state on a way and the name of the step to it, which is empty for the start.
+type model.Step(S: Own) : Own {
+  step(name: Str, state: S),
+}
+
+// `states` were seen, the last ones `depth` steps from the start. `way` leads to the state that was found or that
+// has no next one; it is empty when every state was seen or there are more.
+type model.Result(S: Own) : Own {
+  result(end: model.End, states: i64, depth: i64, way: vec.Vec(model.Step(S))),
+}
+
+// The end of a search: `last` is the number of the state that it ended with, `depth` how far the last states are away.
+type model.Ended(S: Own) : Own {
+  ended(end: model.End, seen: table.Table(S, i64), last: i64, depth: i64),
+}
+
+// The states so far, each with the number of the one before it on the way, and those that are left of the last steps.
+type model.Added(S: Own) : Own {
+  added(end: model.End, seen: table.Table(S, i64), left: vec.Vec(S)),
+}
+
+// Adds those of `states` that are new. `room` is how many states there may be. `all` means that they were added.
+proc model.add(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, hash: (ref s: S) -> i64, free: (s: S) -> Unit,
+  wanted: (ref s: S) -> Bool, seen: table.Table(S, i64), states: vec.Vec(S), from: i64, room: i64
+) -> model.Added(S) {
+  loop (seen: table.Table(S, i64) = seen, states: vec.Vec(S) = states) -> model.Added(S) {
+    if 0 < vec.len(S, states) {
+      let taken(states, s) = vec.pop(S, states);
+      let h = hash(s);
+      match table.slot_of(S, eq, seen.keys, seen.index, s, h) {
+        used(_, _, _, _) => {
+          free(s);
+          continue(seen, states)
+        },
+        empty(pos, phi) => if vec.len(S, seen.keys) < room {
+          let end = wanted(s);
+          let seen = table.add(S, i64, seen, s, h, pos, from, phi);
+          if end {
+            break(model.Added.added(S, model.End.found, seen, states))
+          } else {
+            continue(seen, states)
+          }
+        } else {
+          free(s);
+          break(model.Added.added(S, model.End.more, seen, states))
+        },
+      }
+    } else {
+      break(model.Added.added(S, model.End.all, seen, states))
+    }
+  }
+}
+
+// The number of the state before state `i`, or -1.
+fn model.before(ghost S: Own, ref seen: table.Table(S, i64), i: i64) -> i64 {
+  if 0 <= i && i < vec.len(i64, seen.values) { vec.at(i64, seen.values, i) } else { -1 }
+}
+
+// The name of the first step from state `a` to state `b`.
+proc model.name_of(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, free: (s: S) -> Unit,
+  next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S), ref seen: table.Table(S, i64),
+  a: i64, b: i64
+) -> Str {
+  if 0 <= a && a < vec.len(S, seen.keys) && 0 <= b && b < vec.len(S, seen.keys) {
+    let steps(states, names, _) = next(
+      vec.at(S, seen.keys, a), model.Steps.steps(S, vec.new(S), vec.new(Str), true)
+    );
+    loop (
+      states: vec.Vec(S) = states, names: vec.Vec(Str) = names,
+      name: Str = "a step that is not there the second time"
+    ) -> Str {
+      if 0 < vec.len(S, states) && 0 < vec.len(Str, names) {
+        let taken(states, s) = vec.pop(S, states);
+        let taken(names, n) = vec.pop(Str, names);
+        let same = eq(s, vec.at(S, seen.keys, b));
+        free(s);
+        if same {
+          Str.drop(name);
+          continue(states, names, n)
+        } else {
+          Str.drop(n);
+          continue(states, names, name)
+        }
+      } else {
+        vec.free_all(S, states, free);
+        vec.free_all(Str, names, Str.drop);
+        break(name)
+      }
+    }
+  } else {
+    ""
+  }
+}
+
+// `v` from the last element to the first.
+proc model.turned(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
+  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new(T)) -> vec.Vec(T) {
+    if 0 < vec.len(T, v) {
+      let taken(v, x) = vec.pop(T, v);
+      continue(v, vec.push(T, out, x))
+    } else {
+      vec.free(T, v);
+      break(out)
+    }
+  }
+}
+
+// The way from the start to state `last`. The other states are freed.
+proc model.way(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, free: (s: S) -> Unit,
+  next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S), seen: table.Table(S, i64), last: i64
+) -> vec.Vec(model.Step(S)) {
+  // The numbers of the states on it, the last one first.
+  let numbers = loop (i: i64 = last, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+    if 0 <= i { continue(model.before(S, seen, i), vec.push(i64, v, i)) } else { break(v) }
+  };
+  // The names of the steps, the last one at the end.
+  let names = loop (
+    k: i64 = vec.len(i64, numbers) - 1, v: vec.Vec(Str) = vec.push(Str, vec.new(Str), "")
+  ) -> vec.Vec(Str) {
+    if 0 < k && k < vec.len(i64, numbers) {
+      let name = model.name_of(
+        S, eq, free, next, seen, vec.at(i64, numbers, k), vec.at(i64, numbers, k - 1)
+      );
+      continue(k - 1, vec.push(Str, v, name))
+    } else {
+      break(v)
+    }
+  };
+  let table(keys, values, index) = seen;
+  vec.drop(i64, values);
+  vec.drop(i64, index);
+  // The states have the larger numbers the later they are on the way.
+  let back = loop (
+    keys: vec.Vec(S) = keys, names: vec.Vec(Str) = names, k: i64 = 0,
+    back: vec.Vec(model.Step(S)) = vec.new(model.Step(S)), ghost lo: Eq(Bool, 0 <= k, true)
+  ) -> vec.Vec(model.Step(S)) {
+    if 0 < vec.len(S, keys) {
+      let i = vec.len(S, keys) - 1;
+      let taken(keys, s) = vec.pop(S, keys);
+      if k < vec.len(i64, numbers) && vec.at(i64, numbers, k) == i && 0 < vec.len(Str, names) {
+        let taken(names, n) = vec.pop(Str, names);
+        continue(keys, names, k + 1, vec.push(model.Step(S), back, model.Step.step(S, n, s)))
+      } else {
+        free(s);
+        continue(keys, names, k, back)
+      }
+    } else {
+      vec.free_all(S, keys, free);
+      vec.free_all(Str, names, Str.drop);
+      break(back)
+    }
+  };
+  vec.drop(i64, numbers);
+  model.turned(model.Step(S), back)
+}
+
+// Goes from `start` through the states that `next` gives until there is one for which `wanted` holds.
+proc model.search(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, hash: (ref s: S) -> i64, free: (s: S) -> Unit,
+  start: S, next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S), wanted: (ref s: S) -> Bool,
+  l: model.Limits
+) -> model.Result(S) {
+  let first = model.add(
+    S, eq, hash, free, wanted, table.new(S, i64), vec.push(S, vec.new(S), start), -1, l.states
+  );
+  let added(end, seen, left) = first;
+  // `i` is the state whose steps come next, `far` its distance from the start, and `turn` the first state that
+  // is further away.
+  let ended(end, seen, last, depth) = loop (
+    end: model.End = end, seen: table.Table(S, i64) = seen, left: vec.Vec(S) = left, i: i64 = 0,
+    far: i64 = 0, turn: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> model.Ended(S) {
+    let go = match end {
+      all => i < vec.len(S, seen.keys),
+      _ => false,
+    };
+    if go && i < vec.len(S, seen.keys) {
+      let deeper = turn <= i;
+      let far = if deeper { far + 1 } else { far };
+      let turn = if deeper { vec.len(S, seen.keys) } else { turn };
+      let steps(states, names, _) = next(
+        vec.at(S, seen.keys, i), model.Steps.steps(S, left, vec.new(Str), false)
+      );
+      vec.free_all(Str, names, Str.drop);
+      if vec.len(S, states) <= 0 && !l.ends {
+        vec.free_all(S, states, free);
+        break(model.Ended.ended(S, model.End.stuck, seen, i, far))
+      } else {
+        let added(end, seen, left) = model.add(
+          S, eq, hash, free, wanted, seen, states, i, if far < l.depth { l.states } else { 0 }
+        );
+        continue(end, seen, left, i + 1, far, turn)
+      }
+    } else {
+      vec.free_all(S, left, free);
+      let last = vec.len(S, seen.keys) - 1;
+      // The last state came from the one before `i`, and is further away if that was not the end of its row.
+      break(model.Ended.ended(S, end, seen, last, if turn <= last { far + 1 } else { far }))
+    }
+  };
+  let states = vec.len(S, seen.keys);
+  let show = match end {
+    found => true,
+    stuck => true,
+    _ => false,
+  };
+  let way = if show {
+    model.way(S, eq, free, next, seen, last)
+  } else {
+    table.free(S, i64, seen, free, fn(from: i64) => Unit.unit);
+    vec.new(model.Step(S))
+  };
+  model.Result.result(S, end, states, depth, way)
+}
+
+// ----- What is printed -----
+
+fn model.count(n: i64, one: Str, more: Str) -> Str {
+  let word = if n == 1 {
+    Str.drop(more);
+    one
+  } else {
+    Str.drop(one);
+    more
+  };
+  std.append(Str.push(Str.from_i64(n), ' '), word)
+}
+
+fn model.steps_text(n: i64) -> Str { model.count(n, "step", "steps") }
+
+fn model.states_text(n: i64) -> Str { model.count(n, "state", "states") }
+
+// Prints each state of `way` with the step to it and frees them.
+proc model.print_way(
+  ghost S: Own, show: (ref s: S) -> Str, free: (s: S) -> Unit, way: vec.Vec(model.Step(S))
+) -> Unit {
+  loop (way: vec.Vec(model.Step(S)) = model.turned(model.Step(S), way), i: i64 = 0) -> Unit {
+    if 0 < vec.len(model.Step(S), way) {
+      let taken(way, x) = vec.pop(model.Step(S), way);
+      let step(name, s) = x;
+      let head = if i == 0 {
+        Str.drop(name);
+        "  start: "
+      } else {
+        std.append(std.append(std.append(std.push_i64("  ", i), ". "), name), ": ")
+      };
+      std.print_line(std.append(head, show(s)));
+      free(s);
+      continue(way, i + 1)
+    } else {
+      vec.free(model.Step(S), way);
+      break(Unit.unit)
+    }
+  }
+}
+
+// Whether `holds` holds in every state and, unless `l` says that a state may be the last one, each has a next one. `false`
+// also when there are more states than `l` allows: then it is not known. Prints what was found.
+proc model.check(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, hash: (ref s: S) -> i64, show: (ref s: S) -> Str,
+  free: (s: S) -> Unit, start: S, next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S),
+  holds: (ref s: S) -> Bool, l: model.Limits
+) -> Bool {
+  let result(end, states, depth, way) = model.search(
+    S, eq, hash, free, start, next, fn(ref s: S) => !holds(s), l
+  );
+  let steps = model.steps_text(vec.len(model.Step(S), way) - 1);
+  let states = model.states_text(states);
+  let good = match end {
+    all => {
+      Str.drop(steps);
+      let far = std.append(std.append(", up to ", model.steps_text(depth)), " from the start)");
+      std.print_line(std.append(std.append("holds in every state (", states), far));
+      true
+    },
+    found => {
+      Str.drop(states);
+      std.print_line(std.append(std.append("does not hold after ", steps), ":"));
+      false
+    },
+    stuck => {
+      Str.drop(states);
+      std.print_line(std.append(std.append("no step is possible after ", steps), ":"));
+      false
+    },
+    more => {
+      Str.drop(steps);
+      std.print_line(std.append(std.append("holds so far (", states), "), but there are more"));
+      false
+    },
+  };
+  model.print_way(S, show, free, way);
+  good
+}
+
+// Whether there is a state for which `wanted` holds; a state without a next one is no error. `false` also when there
+// are more states than `l` allows. Prints what was found.
+proc model.reaches(
+  ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, hash: (ref s: S) -> i64, show: (ref s: S) -> Str,
+  free: (s: S) -> Unit, start: S, next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S),
+  wanted: (ref s: S) -> Bool, l: model.Limits
+) -> Bool {
+  let result(end, states, depth, way) = model.search(
+    S, eq, hash, free, start, next, wanted, model.may_end(l)
+  );
+  let steps = model.steps_text(vec.len(model.Step(S), way) - 1);
+  let states = model.states_text(states);
+  let good = match end {
+    found => {
+      Str.drop(states);
+      std.print_line(std.append(std.append("reached after ", steps), ":"));
+      true
+    },
+    more => {
+      Str.drop(steps);
+      std.print_line(
+        std.append(std.append("not reached so far (", states), "), but there are more")
+      );
+      false
+    },
+    _ => {
+      Str.drop(steps);
+      std.print_line(std.append(std.append("never reached (", states), ")"));
+      false
+    },
+  };
+  model.print_way(S, show, free, way);
+  good
+}

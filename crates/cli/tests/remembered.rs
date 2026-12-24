@@ -234,6 +234,50 @@ fn what_depends_on_the_outside_always_runs() {
     assert_eq!(said(&test_in(&dir, &["t.vow"]))[1], "FAIL t.vow: test.stat: returned false");
 }
 
+/// `std/model.vow` keeps the hashes that it asks for to itself, so what it finds does not depend on them, but
+/// only when values that are equal have equal hashes. `derive` sees to that; whoever writes `eq` or `hash` by hand may not.
+const MODELS: &str = r#"import "std/model.vow";
+import "std/hash.vow";
+type Part { part(x: i64, y: i64) } derive (eq, hash, show)
+type P { p(a: i64, b: Part) } derive (eq, hash, show, free)
+type Hand { hand(x: i64, y: i64) } derive (hash, show)
+fn Hand.eq(a: Hand, b: Hand) -> Bool { a.x == b.x }
+type Q { q(a: Hand) } derive (eq, hash, show, free)
+type Coarse { coarse(x: i64) } derive (eq, show, free)
+fn Coarse.hash(c: Coarse) -> i64 { i64.and(table.mix(c.x), 1) }
+fn up(s: P, out: model.Steps(P)) -> model.Steps(P) { model.step(P, out, "up", P.p(i64.and(s.a + 1, 7), s.b)) }
+fn turn(s: Q, out: model.Steps(Q)) -> model.Steps(Q) { model.step(Q, out, "turn", Q.q(Hand.hand(1, i64.and(s.a.y + 1, 7)))) }
+fn go(s: Coarse, out: model.Steps(Coarse)) -> model.Steps(Coarse) { model.step(Coarse, out, "go", s) }
+fn start() -> P { P.p(0, Part.part(1, 2)) }
+proc test.derived() -> Bool { model.check(P, P.eq, P.hash, P.show, P.free, start(), up, fn(s: P) => s.a < 8, model.at_most(100)) }
+proc test.reaches() -> Bool { model.reaches(P, P.eq, P.hash, P.show, P.free, start(), up, fn(s: P) => s.a == 7, model.at_most(100)) }
+proc test.numbers() -> Bool {
+  model.check(i64, table.same, table.mix, Str.from_i64, table.done, 0,
+    fn(s: i64, out: model.Steps(i64)) => model.step(i64, out, "up", i64.and(s + 1, 3)), fn(s: i64) => s < 4, model.at_most(9))
+}
+proc test.eq_in_place() -> Bool { model.check(P, fn(a: P, b: P) => a.a == b.a, P.hash, P.show, P.free, start(), up, fn(s: P) => s.a < 8, model.at_most(100)) }
+proc test.hash_in_place() -> Bool { model.check(P, P.eq, fn(s: P) => P.hash(s), P.show, P.free, start(), up, fn(s: P) => s.a < 8, model.at_most(100)) }
+proc test.eq_by_hand() -> Bool { model.check(Q, Q.eq, Q.hash, Q.show, Q.free, Q.q(Hand.hand(1, 0)), turn, fn(s: Q) => true, model.at_most(100)) }
+proc test.hash_by_hand() -> Bool {
+  model.check(Coarse, Coarse.eq, Coarse.hash, Coarse.show, Coarse.free, Coarse.coarse(1), go, fn(s: Coarse) => true, model.at_most(100))
+}
+proc test.hash_in_next() -> Bool {
+  model.check(P, P.eq, P.hash, P.show, P.free, start(),
+    fn(s: P, out: model.Steps(P)) => model.step(P, out, "odd", P.p(i64.and(P.hash(s), 1), s.b)), fn(s: P) => true, model.at_most(100))
+}
+"#;
+
+#[test]
+fn a_model_is_remembered_when_its_hash_cannot_matter() {
+    let dir = TempDir::new("remembered-models");
+    write(&dir, "t.vow", &MODELS.replace("import \"std/hash.vow\";", "import \"std/hash.vow\";\nimport \"std/table.vow\";"));
+    let first = test_in(&dir, &["t.vow"]);
+    assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
+    let unchanged = |l: &String| l.strip_suffix(" unchanged").map(String::from);
+    let same: Vec<String> = said(&test_in(&dir, &["t.vow"])).iter().filter_map(unchanged).collect();
+    assert_eq!(same, ["derived", "reaches", "numbers"].map(|n| format!("t.vow: test.{n}")));
+}
+
 const DEEP: &str = r#"import "std/gen.vow";
 import "lib.vow";
 // How many there are.
@@ -485,7 +529,8 @@ fn hashes_do_not_leave_the_library_unseen() {
         }
     }
     // The maps and sets look for a slot, compare keys there, and go through the entries in the order in which they came.
-    let maps = ["table.", "map.", "intmap.", "set.", "intset."];
+    // A model is a table of states, and is remembered only with a derived hash.
+    let maps = ["table.", "map.", "intmap.", "set.", "intset.", "model."];
     using.retain(|n| !maps.iter().any(|m| n.starts_with(m)));
     // JSON objects go through the entries of a map. `ui` has a table like those of the maps for keyed children.
     let seen = ["json.of_map", "ui.look_up", "ui.plan"];
