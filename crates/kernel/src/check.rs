@@ -10,7 +10,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::laws::{extended, needed, under_laws, Law, Of, Param, GOAL_FALSE};
+use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
 use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
@@ -1354,8 +1354,10 @@ impl<'g> Checker<'g> {
         let d = ctx.depth();
         let mut out = Vec::new();
         for (l, ty) in ctx.tys.iter().enumerate() {
-            // Only an equation can be a fact; skip everything else without quoting it.
-            if !matches!(**ty, Val::Eq(..)) {
+            // Only an equation of numbers or truth values can be a fact; skip everything else
+            // without quoting it.
+            let arith = |a: &V| matches!(&**a, Val::Neu(Head::Global(n), args) if args.is_empty() && matches!(&**n, I64 | BOOL));
+            if !matches!(&**ty, Val::Eq(a, ..) if arith(a)) {
                 continue;
             }
             let Some(t) = self.ev.quote(d, ty) else { continue };
@@ -1417,7 +1419,7 @@ impl<'g> Checker<'g> {
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), span);
         let known = extended(ctx, &laws);
-        if let Some(laws) = needed(ctx, &laws, |ctx| self.proved_shortly(ctx, goal)) {
+        if let Some(laws) = self.needed(ctx, &laws, goal, true) {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
@@ -1439,7 +1441,7 @@ impl<'g> Checker<'g> {
             return e;
         }
         // A law about `n` may be what decides the tests in the body of a call `f(n)`.
-        if let Some(laws) = needed(ctx, &laws, |ctx| self.proved_computed(ctx, goal)) {
+        if let Some(laws) = self.needed(ctx, &laws, goal, false) {
             return Ok(under_laws(&laws, e, span));
         }
         self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument)

@@ -147,6 +147,11 @@ impl<'g> Atoms<'g> {
     pub(crate) fn terms(&self) -> impl Iterator<Item = &TermRef> {
         self.atom_terms.iter().chain(&self.flag_terms)
     }
+
+    /// The same, each with its type.
+    pub(crate) fn typed_terms(&self) -> impl Iterator<Item = (&'static str, &TermRef)> {
+        self.atom_terms.iter().map(|t| (I64, t)).chain(self.flag_terms.iter().map(|t| (BOOL, t)))
+    }
 }
 
 pub(crate) fn is_global(t: &Term, name: &str) -> bool {

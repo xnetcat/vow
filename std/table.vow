@@ -171,20 +171,14 @@ fn table.push_paired(
 // for it ended, or -1.
 fn table.add(ghost K: Own, ghost V: Own, t: table.Table(K, V), key: K, h: i64, pos: i64, value: V,
   ghost phi: Eq(Bool, pos < vec.len(i64, t.index), true)) -> table.Table(K, V) {
-  match t with is {
-    table(keys, values, index, paired) => {
-      ghost let slots: Eq(i64, vec.len(i64, t.index), vec.len(i64, index)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(i64, x.index), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      let n = vec.len(K, keys);
-      let s = i64.or(table.tag(h), n);
-      // At most three of four slots are in use.
-      let index = if 0 <= pos && (n + 1) * 4 <= vec.len(i64, index) * 3 { vec.set(i64, index, pos, s) }
-                  else { table.put(table.grown(index), s) };
-      ghost let same = table.push_paired(K, V, keys, values, key, value);
-      table.Table.table(K, V, vec.push(K, keys, key), vec.push(V, values, value), index)
-    },
-  }
+  let table(keys, values, index) = t;
+  let n = vec.len(K, keys);
+  let s = i64.or(table.tag(h), n);
+  // At most three of four slots are in use.
+  let index = if 0 <= pos && (n + 1) * 4 <= vec.len(i64, index) * 3 { vec.set(i64, index, pos, s) }
+              else { table.put(table.grown(index), s) };
+  ghost let same = table.push_paired(K, V, keys, values, key, value);
+  table.Table.table(K, V, vec.push(K, keys, key), vec.push(V, values, value), index)
 }
 
 // The table after a change of the value at `i`, and the value that was there.
@@ -194,17 +188,11 @@ fn table.replace_at(
   ghost K: Own, ghost V: Own, t: table.Table(K, V), i: i64, value: V,
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
 ) -> table.Replaced(K, V) {
-  match t with is {
-    table(keys, values, index, paired) => {
-      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      match vec.swap(V, values, i, value, lo) with taken {
-        taken(all, old) => {
-          ghost let len = vec.len_swap(V, values, i, value, lo, auto, all, old, taken);
-          table.Replaced.replaced(K, V, table.Table.table(K, V, keys, all, index), old)
-        },
-      }
+  let table(keys, values, index) = t;
+  match vec.swap(V, values, i, value, lo) with taken {
+    taken(all, old) => {
+      ghost let len = vec.len_swap(V, values, i, value, lo, auto, all, old, taken);
+      table.Replaced.replaced(K, V, table.Table.table(K, V, keys, all, index), old)
     },
   }
 }
@@ -214,15 +202,9 @@ fn table.update_at(
   ghost K: Own, ghost V: Own, t: table.Table(K, V), i: i64, f: (value: V) -> V,
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
 ) -> table.Table(K, V) {
-  match t with is {
-    table(keys, values, index, paired) => {
-      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      let sized(all) = vec.update(V, values, i, f);
-      table.Table.table(K, V, keys, all, index)
-    },
-  }
+  let table(keys, values, index) = t;
+  let sized(all) = vec.update(V, values, i, f);
+  table.Table.table(K, V, keys, all, index)
 }
 
 // `table.replace_at` for values that may be copied: nothing comes back.
@@ -230,15 +212,9 @@ fn table.set_at(
   ghost K: Own, ghost V: Type, t: table.Table(K, V), i: i64, value: V,
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(V, t.values), true),
 ) -> table.Table(K, V) {
-  match t with is {
-    table(keys, values, index, paired) => {
-      ghost let same: Eq(i64, vec.len(V, t.values), vec.len(V, values)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(V, x.values), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      ghost let len = vec.len_set(V, values, i, value, lo);
-      table.Table.table(K, V, keys, vec.set(V, values, i, value, lo), index)
-    },
-  }
+  let table(keys, values, index) = t;
+  ghost let len = vec.len_set(V, values, i, value, lo);
+  table.Table.table(K, V, keys, vec.set(V, values, i, value, lo), index)
 }
 
 // Empties the slot `hole` and moves the slots behind it up to the next empty one closer to
@@ -346,29 +322,20 @@ fn table.take(
   ghost plo: Eq(Bool, 0 <= pos, true), ghost phi: Eq(Bool, pos < vec.len(i64, t.index), true),
   ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(K, t.keys), true),
 ) -> table.Removed(K, V) {
-  match t with is {
-    table(keys, values, index, paired) => {
-      ghost let slots: Eq(i64, vec.len(i64, t.index), vec.len(i64, index)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(i64, x.index), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      ghost let same: Eq(i64, vec.len(K, t.keys), vec.len(K, keys)) =
-        eq.cong(table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(K, x.keys), t,
-          table.Table.table(K, V, keys, values, index, paired), is);
-      let cap = vec.len(i64, index);
-      let last = vec.len(K, keys) - 1;
-      let index = table.close(index, pos, i64.and(pos + 1, cap - 1), cap);
-      let index = if i < last {
-        let tag = table.tag(hash(vec.at(K, keys, last)));
-        let cap = vec.len(i64, index);
-        if 0 < cap { table.renumber(index, i64.or(tag, last), i64.or(tag, i), table.home(tag, cap),
-          cap) } else { index }
-      } else { index };
-      let removed(keys, key) = vec.remove(K, keys, i);
-      let removed(values, value) = vec.remove(V, values, i);
-      table.Removed.removed(K, V,
-        table.Table.table(K, V, keys, values, index), key, value)
-    },
-  }
+  let table(keys, values, index) = t;
+  let cap = vec.len(i64, index);
+  let last = vec.len(K, keys) - 1;
+  let index = table.close(index, pos, i64.and(pos + 1, cap - 1), cap);
+  let index = if i < last {
+    let tag = table.tag(hash(vec.at(K, keys, last)));
+    let cap = vec.len(i64, index);
+    if 0 < cap { table.renumber(index, i64.or(tag, last), i64.or(tag, i), table.home(tag, cap),
+      cap) } else { index }
+  } else { index };
+  let removed(keys, key) = vec.remove(K, keys, i);
+  let removed(values, value) = vec.remove(V, values, i);
+  table.Removed.removed(K, V,
+    table.Table.table(K, V, keys, values, index), key, value)
 }
 
 fn table.remove(

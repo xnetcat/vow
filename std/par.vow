@@ -106,11 +106,7 @@ proc par.pieces(
 fn par.within(
   ghost A: Own, ghost w: vec.Vec(A), ghost v: vec.Vec(A), ghost i: i64, ghost is: Eq(vec.Vec(A), w, v),
   ghost h: Eq(Bool, i < vec.len(A, v), true),
-) -> Eq(Bool, i < vec.len(A, w), true) {
-  ghost let same: Eq(i64, vec.len(A, w), vec.len(A, v)) =
-    eq.cong(vec.Vec(A), i64, fn(x: vec.Vec(A)) => vec.len(A, x), w, v, is);
-  auto
-}
+) -> Eq(Bool, i < vec.len(A, w), true) { auto }
 
 // `join(.. join(join(start, at(0, v[0])), at(1, v[1])) .., at(n - 1, v[n - 1]))` for a vector of
 // `n` elements, under the condition of `par.fold`.

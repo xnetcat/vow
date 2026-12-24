@@ -13,9 +13,19 @@ Order: A1, B2-B6, C7-C9 of the task.
 - B2: the kernel's elaborator binds a copyable temporary with an ordinary `let` before the call
   (`bind_lent` in `crates/kernel/src/place.rs`); no rule of either checker changed. Tests `crates/lower/tests/lent.rs`.
 
+- B3: `\u{..}` in the lexer, the VS Code grammar and the documents; `'\u{e9}'` is `E0116` like `'é'`. `std/` writes U+FFFD so.
+- B4: patterns leave out any trailing proof (`is_proposition` in `crates/kernel/src/rest.rs`): elaboration, no rule.
+
+- B5: no difference between a ghost and a run-time value was found (30 forms, `match` with and without `with`). What was missing
+  for both: `auto` made nothing of `Eq(D, x, C(..))`. Now `rewrites` in `crates/kernel/src/laws.rs` writes the congruence as an
+  ordinary proof, and a match on a variable binds its equation without a name (`crates/syntax/src/resolve.rs`). `std/table.vow`,
+  `deque`, `heap` and `par` lost their proofs by hand. `vow check` of `std/`: +0.09 % instructions.
+- B6: not done. A size function for nested data has to recurse into the elements of a vector itself, which only a new kernel rule
+  could accept, and an `i64` size wraps. `derive (free)` writes a proc. A sentence in LANGUAGE.md 6.5 and in the guide.
+
 ## Next
 
-- B3.
+- C7.
 
 ## Ruled out
 

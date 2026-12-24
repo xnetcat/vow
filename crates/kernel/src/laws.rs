@@ -13,6 +13,11 @@
 //! facts are known: with `type Pos { pos(v: i64, ghost ok: Eq(Bool, 0 < v, true)) }`, a goal
 //! about `x.v` is proved with `x.ok`. They are used like laws.
 //!
+//! **Equations.** With `is: Eq(D, x, b)` in scope, for a variable `x` of any type but `i64` and
+//! `Bool`, whose equations are facts themselves, an unknown `t` that mentions `x` is equal to
+//! `t` with `b` in place of `x`, by `Eq.elim`. In the arm `c(a, b)` of a `match x`, this says
+//! what `x.a` or `f(x)` is.
+//!
 //! The kernel checks each such proof like one that the program contains, and puts it into
 //! the elaborated term: `auto` becomes `{ ghost let _ = Str.len_nonneg(s); auto }`. So this is
 //! nothing that has to be trusted, and the second checker sees an ordinary term.
@@ -20,7 +25,7 @@
 use std::collections::HashSet;
 
 use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
-use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
 use vow_core::{Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
@@ -29,13 +34,15 @@ use crate::codes::*;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
-use crate::term_util::{app, global, mk, shift, spine, walk};
+use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
 use crate::value::{Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
 const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 /// Laws used for one goal.
 const MAX_LAWS: usize = 16;
+/// Uses of equations for one goal.
+const MAX_REWRITES: usize = 16;
 /// Unknowns shown in a counterexample.
 const MAX_SHOWN: usize = 8;
 
@@ -96,25 +103,36 @@ pub(crate) fn extended(ctx: &Ctx, laws: &[Law]) -> Ctx {
     ctx
 }
 
-/// The laws among `laws` that a proof of the goal needs, when they prove it: `proved` says
-/// whether the facts in scope do.
-pub(crate) fn needed(ctx: &Ctx, laws: &[Law], proved: impl Fn(&Ctx) -> bool) -> Option<Vec<Law>> {
-    if laws.is_empty() || !proved(&extended(ctx, laws)) {
-        return None;
-    }
-    let mut laws = laws.to_vec();
-    let mut i = laws.len();
-    while i > 0 && laws.len() > 1 {
-        i -= 1;
-        let l = laws.remove(i);
-        if !proved(&extended(ctx, &laws)) {
-            laws.insert(i, l);
-        }
-    }
-    Some(laws)
-}
-
 impl Checker<'_> {
+    /// The laws among `laws` that a proof of `goal` needs, when they and the facts in scope
+    /// prove it, all written shortly (`folding`) or in normal form.
+    pub(crate) fn needed(&self, ctx: &Ctx, laws: &[Law], goal: &V, shortly: bool) -> Option<Vec<Law>> {
+        if laws.is_empty() {
+            return None;
+        }
+        let known = extended(ctx, laws);
+        let written = || {
+            let mut atoms = Atoms::new(self.ev.g);
+            let goal = auto::fact(&*self.ev.quote(known.depth(), goal)?, &mut atoms)?;
+            Some((self.hypotheses(&known, &mut atoms), goal))
+        };
+        let (facts, goal) = if shortly { self.folding(&known, written) } else { written() }?;
+        let proved = |used: &[bool]| {
+            let of_used = |l: usize| l.checked_sub(ctx.depth()).is_none_or(|i| used.get(i) == Some(&true));
+            let facts: Vec<Fact> = facts.iter().filter(|(_, l)| of_used(*l)).map(|(f, _)| f.clone()).collect();
+            auto::prove(&facts, &goal)
+        };
+        let mut used = vec![true; laws.len()];
+        if !proved(&used) {
+            return None;
+        }
+        for i in (0..laws.len()).rev() {
+            used[i] = false;
+            used[i] = !used.contains(&true) || !proved(&used);
+        }
+        Some(laws.iter().zip(used).filter(|(_, u)| *u).map(|(l, _)| l.clone()).collect())
+    }
+
     /// The laws about the unknowns of `goals`, facts or numbers, and of the facts in scope.
     /// None while a law of a law is being checked.
     pub(crate) fn laws(&mut self, ctx: &Ctx, goals: &[V], span: Span) -> Vec<Law> {
@@ -125,16 +143,21 @@ impl Checker<'_> {
         }
         self.in_laws += 1;
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let (mut calls, mut rewrites) = (0, 0);
         // The second round finds what the first says something about.
         for _ in 0..2 {
             let known: Vec<V> = goals.iter().cloned().chain(laws.iter().map(|l| l.fact.clone())).collect();
             let before = laws.len();
             for call in self.law_calls(ctx, &known, span) {
-                if laws.len() >= MAX_LAWS {
-                    break;
-                }
-                if seen.insert(term_bytes(&call)) {
-                    laws.extend(self.law(ctx, &call, span));
+                let (used, max) = match &*call {
+                    Term::EqElim { .. } => (&mut rewrites, MAX_REWRITES),
+                    _ => (&mut calls, MAX_LAWS),
+                };
+                if *used < max && seen.insert(term_bytes(&call)) {
+                    if let Some(l) = self.law(ctx, &call, span) {
+                        *used += 1;
+                        laws.push(l);
+                    }
                 }
             }
             if laws.len() == before {
@@ -161,6 +184,7 @@ impl Checker<'_> {
             let name = match (spine(call), &**call) {
                 ((Term::Global { name, .. }, _), _) => name.clone(),
                 (_, Term::Field { .. }) => pretty(call, &ctx.names).into(),
+                (_, Term::EqElim { .. }) => Name::from("_"),
                 _ => return Err(()),
             };
             Ok(Law { name, proof, ty, fact })
@@ -205,11 +229,48 @@ impl Checker<'_> {
                 if args.iter().any(|a| atoms.terms().any(|t| term_bytes(t) == term_bytes(a))) {
                     let x = u32::try_from(d - 1 - l).unwrap_or(u32::MAX);
                     let f = args.into_iter().fold(global(&law), app);
-                    out.push(app(f, crate::term_util::var(x)));
+                    out.push(app(f, var(x)));
                 }
             }
+            self.rewrites(ctx, &atoms, span, &mut out);
             out
         })
+    }
+
+    /// For an equation `is: Eq(D, x, b)` in scope and an unknown `t: B` that mentions the
+    /// variable `x`, the proof `Eq.elim(D, x, b, fn(y: D, _: Eq(D, x, y)) => Eq(B, t, t'), is,
+    /// refl(B, t))` of `Eq(B, t, t[x := b])`, where `t'` is `t` with `y` for `x`.
+    fn rewrites(&self, ctx: &Ctx, atoms: &Atoms, span: Span, out: &mut Vec<TermRef>) {
+        let d = ctx.depth();
+        let index = |l: usize| u32::try_from(d - 1 - l).unwrap_or(u32::MAX);
+        for (l, ty) in ctx.tys.iter().enumerate().rev() {
+            let Val::Eq(a, x, b) = &**ty else { continue };
+            let Val::Neu(Head::Var(x), args) = &**x else { continue };
+            if !args.is_empty() || !matches!(&**a, Val::Neu(Head::Global(n), _) if !matches!(&**n, BOOL | I64)) {
+                continue;
+            }
+            let x = index(*x);
+            let mut sides = None;
+            for (of, t) in atoms.typed_terms().filter(|(_, t)| has_var(t, x)) {
+                let sides = sides.get_or_insert_with(|| Some((self.ev.quote(d, a)?, self.ev.quote(d, b)?)));
+                let Some((a, b)) = sides else { break };
+                let eq = |ty: TermRef, lhs: TermRef, rhs: TermRef| mk(Term::Eq { ty, lhs, rhs, span });
+                let lam = |name: &str, ty: TermRef, body: TermRef| {
+                    mk(Term::Lam { mult: Mult::Ghost, name: name.into(), dom: ty, body, span })
+                };
+                let changed = map_free(t, 0, &|j| if j == x { 1 } else { j.saturating_add(2) });
+                let same = eq(shift(a, 1), var(x.saturating_add(1)), var(0));
+                out.push(mk(Term::EqElim {
+                    ty: a.clone(),
+                    lhs: var(x),
+                    rhs: b.clone(),
+                    motive: lam("y", a.clone(), lam("_", same, eq(global(of), shift(t, 2), changed))),
+                    proof: var(index(l)),
+                    base: mk(Term::Refl { ty: global(of), val: t.clone(), span }),
+                    span,
+                }));
+            }
+        }
     }
 
     /// `x.f` for every value `x` of which a field stands in `t`, and every field `f` of `x`

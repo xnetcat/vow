@@ -6,7 +6,8 @@
 //! A field that such an arm would lose must not be linear. (When the match only borrows its
 //! value, nothing is lost.)
 //!
-//! In the same way an arm gets the fields that it leaves out at the end, which must be facts.
+//! In the same way an arm gets the fields that it leaves out at the end, which must be ghost
+//! proofs of propositions.
 
 use std::borrow::Cow;
 
@@ -17,7 +18,7 @@ use crate::auto::is_global;
 use crate::check::{Checker, Ctx, R};
 use crate::codes::*;
 use crate::term_util::{map_free, tree_size};
-use crate::value::{vvar, V};
+use crate::value::{vvar, Val, V};
 
 /// The constructor names of arms that stand for the rest: as a program writes it, and as the
 /// parser writes it where it may be that there is no rest.
@@ -27,16 +28,18 @@ const REST_IF_ANY: &str = "%_";
 /// Nodes that the arms `_` of one declaration may add to it.
 const MAX_COPIED: u64 = 200_000;
 
-/// Whether a field is an equation of numbers or truth values, of which a value has no more
-/// to say than that it holds: `auto` knows it without a name.
+/// How deep the constructors of a proposition may be nested in each other.
+const MAX_PROPOSITION: u32 = 2;
+
+/// Whether a field is an equation of numbers or truth values: `auto` uses it without a name.
 pub(crate) fn is_fact(f: &Param) -> bool {
     f.mult == Mult::Ghost && matches!(&*f.ty, Term::Eq { ty, .. } if is_global(ty, BOOL) || is_global(ty, I64))
 }
 
 impl Checker<'_> {
     /// `arms` of a match on a `data` applied to `args`, with the arms `_` replaced, and with
-    /// all fields where an arm leaves out the last ones, which are facts. `proof` is whether
-    /// an arm also binds the equation of the match.
+    /// all fields where an arm leaves out the last ones, which only prove something. `proof`
+    /// is whether an arm also binds the equation of the match.
     pub(crate) fn all_arms<'a>(
         &mut self,
         ctx: &mut Ctx,
@@ -49,11 +52,15 @@ impl Checker<'_> {
         let mut arms = Cow::Borrowed(arms);
         for i in 0..arms.len() {
             let a = &arms[i];
-            let left_out = data.ctors.iter().find(|c| c.name == a.ctor).and_then(|c| c.fields.get(a.binders.len()..)).unwrap_or(&[]);
-            if !left_out.is_empty() && left_out.iter().all(is_fact) {
+            let fields = data.ctors.iter().find(|c| c.name == a.ctor).map_or(&[][..], |c| &c.fields);
+            let left_out = fields.get(a.binders.len()..).unwrap_or(&[]);
+            if !left_out.is_empty()
+                && left_out.iter().all(|f| f.mult == Mult::Ghost)
+                && self.only_prove(fields, a.binders.len(), args, ctx.depth(), MAX_PROPOSITION)
+            {
                 let n = u32::try_from(left_out.len()).unwrap_or(u32::MAX);
                 let mut a = a.clone();
-                a.binders.extend(left_out.iter().map(|_| Name::from("_")));
+                a.binders.resize(fields.len(), Name::from("_"));
                 a.body = map_free(&a.body, u32::from(proof), &|v| v.saturating_add(n));
                 arms.to_mut()[i] = a;
             }
@@ -94,6 +101,33 @@ impl Checker<'_> {
             return Err(());
         }
         Ok(Cow::Owned(out))
+    }
+
+    /// Whether the fields from `from` on of a constructor, in a value of its data type applied
+    /// to `args`, are propositions. Variables from the level `depth` on are free.
+    fn only_prove(&self, fields: &[Param], from: usize, args: &[V], depth: usize, nested: u32) -> bool {
+        let mut env = args.to_vec();
+        fields.iter().enumerate().all(|(i, f)| {
+            let ok = i < from || self.is_proposition(&self.ev.eval(&env, &f.ty), depth + i, nested);
+            env.push(vvar(depth + i));
+            ok
+        })
+    }
+
+    /// Whether a value of type `ty` says no more than that something holds: an equation, a
+    /// function to such types, or a data type with one constructor that has only such fields.
+    /// Nothing is lost with it but a proof, which a program that needs it gives a name.
+    fn is_proposition(&self, ty: &V, depth: usize, nested: u32) -> bool {
+        match &**ty {
+            Val::Eq(..) => true,
+            Val::Pi(_, _, _, c) => self.is_proposition(&self.ev.inst(c, vvar(depth)), depth + 1, nested),
+            _ => match self.data_type(ty) {
+                Some((_, d, args)) if nested > 0 => {
+                    matches!(d.ctors.as_slice(), [c] if !c.fields.is_empty() && self.only_prove(&c.fields, 0, args, depth, nested - 1))
+                }
+                _ => false,
+            },
+        }
     }
 
     /// Reports a variable `name` of a pattern, unused, for a field of type `ty` that has a

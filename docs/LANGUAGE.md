@@ -164,7 +164,11 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   `auto` knows in it that the value is that number, and in the later arms that it is not; for
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested
   patterns, numbers and strings (`E0114`).
-- A pattern may leave out the last fields of a constructor when they are facts (3.6).
+- A pattern may leave out the last fields of a constructor when they are ghost and each is a
+  proof: its type is an equation `Eq(A, a, b)`, a function whose result is a proof, or a data
+  type with one constructor whose fields are all proofs. The kernel gives such a field the name
+  `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
+  holds, and keeps its place in the pattern.
 - A variable of a pattern that is not used and has the name of a constructor without fields of
   that type is `E2083`: `cons(x, nil)` would match every list.
 - `let C(x, y) = e;` is for a type with one constructor. With more,
@@ -825,7 +829,9 @@ this form, which has exactly one arm per constructor, in any order, each binding
 
 - `s` must have a data type `D(args)` after normalisation.
 - Field binders take the multiplicity of the field. With `with h`, the arm also binds
-  `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields.
+  `ghost h : Eq(D(args), s, D.c(args, x1, .., xk))` after the fields. A match on a variable binds
+  this equation without a name when the program gives none, for `auto` (8.2); so does one on a
+  `Bool`. The exception is `match x { c(a, b) => a }`, which is the place `x.a` (7.3).
 - **Result type.** With `returns T`, the motive is `T` with `z` bound to the scrutinee (`as z` is
   optional and only meaningful with `returns`); arm `c` is checked against
   `T[z := D.c(args, x1, .., xk)]` and the match has type `T[z := s]`. Without `returns`, the match
@@ -898,6 +904,9 @@ proc main() -> i64 {
   arguments; otherwise the declaration is rejected (`E2037`, with both goals and the facts). Such a
   function never unfolds. The kernel declares beside it the lemma
   `f.unfold : (params) -> Eq(R, f(params), body)`, with every parameter ghost.
+- There is no measure for a type that contains itself through a vector (`node(kids: vec.Vec(T))`): a `fn`
+  that counts the nodes would have to end for the same reason. A walk over such a value is a `proc`;
+  `derive (free, clone, ..)` writes one, with `vec.drain` and the like.
 - `proc p(params) -> R { body }` may recurse freely and is never unfolded. Procs of one group may call each
   other (5.9); there is no mutual recursion of `fn`s.
 - **Proc call placement** (core terms, after 3.6): a saturated proc call may appear only as the
@@ -1215,10 +1224,14 @@ When the facts in scope do not prove a goal, `auto` looks at its unknowns and th
   declared before the goal, in the file of the goal or in that of `f` or `D`: what is accepted in a
   file depends on nothing else in a program.
 - For a field `x.f`, or a function that returns one, it uses every field of `x` that is a fact.
+- For a term that mentions a variable `x`, when `Eq(D, x, b)` is in scope and `D` is not `i64` or
+  `Bool`, it uses that the term is equal to the same one with `b` for `x`, by `Eq.elim`. So in the arm
+  `c(a, b)` of `match x`, for an `x` that exists at run time or a ghost, it knows that `x.a` is `a`, and
+  what a function makes of `x`, as far as that computes.
 
 Each is checked like a term of the program and added to it: `auto` becomes
 `{ ghost let _ = Str.len_nonneg(s); auto }`. So nobody has to trust this. At most 16 are used for
-one goal. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
+one goal, and at most 16 equations. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
 laws for it. Other lemmas are brought into scope with `ghost let _ = lemma(..);`.
 
 ```vow

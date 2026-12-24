@@ -76,7 +76,7 @@ fn calls_that_stay() {
 fn hoisting_inside_match_arms() {
     assert_eq!(
         hb("n: Nat", "match n { zero => p(1) + 1, succ(k) => p(2) }"),
-        "(match n@0 | zero => (let t0 = (p 1). (i64.add t0@0 1)) | succ(k) => (p 2))"
+        "(match n@0 with _ | zero => (let t0 = (p 1). (i64.add t0@0 1)) | succ(k) => (p 2))"
     );
     // Not in tail position: even a whole-arm call is hoisted, but only within the arm.
     assert_eq!(
@@ -84,7 +84,7 @@ fn hoisting_inside_match_arms() {
             "n: Nat",
             "let a = match n { zero => p(1), succ(k) => 0 }; a"
         ),
-        "(let a = (match n@0 | zero => (let t0 = (p 1). t0@0) | succ(k) => 0). a@0)"
+        "(let a = (match n@0 with _ | zero => (let t0 = (p 1). t0@0) | succ(k) => 0). a@0)"
     );
     // The scrutinee belongs to the enclosing sequence point; arms keep their own calls.
     assert_eq!(

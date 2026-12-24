@@ -233,7 +233,7 @@ of the call, and the compiler proves each with `auto`. So `Array.get(i64, n, a, 
 
 `auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`),
 `ghost` fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read,
-`let` definitions, value equations of numeric `match` arms, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
+`let` definitions, what `x` is in the arms of `match x`, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
 `f`. It decides all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and
 `max` written as `if`, bit masks and shifts.
 
@@ -299,7 +299,7 @@ A type parameter like `n` is passed to the constructor (`Clamped.c(n, 0)`). A le
 
 A `fn` that calls itself on a smaller part of a data value needs nothing. Otherwise it needs
 `decreases <i64 measure>`: at each recursive call `auto` must prove the measure falls and stays
-`>= 0` (E2037). A `proc` needs none. A `decreases` function does not unfold in proofs; the kernel
+`>= 0` (E2037). A `proc` needs none; only a proc can walk a tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel
 gives the lemma `f.unfold(args) : Eq(R, f(args), body)`. A recursive proof is induction. A lemma
 named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked:
 
@@ -371,7 +371,7 @@ proc main() -> i64 {
 // prints: 3
 ```
 
-Ghost fields left out of a pattern (`at(i)` above) are fine when they are facts and last.
+Ghost fields left out of a pattern (`at(i)` above) are fine when they are proofs and last.
 
 ## Strings
 
