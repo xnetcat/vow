@@ -1,6 +1,6 @@
 # Seconds per test target, for the shares of ci/test.py: measured on a busy twelve-processor
-# machine with four targets at a time. Targets under 5 s are left out. (`straight`, `pressure` and
-# `wasm_threads` of the backend: on an Apple M4 with five at a time.)
+# machine with four targets at a time. Targets under 5 s are left out. (`straight`, `pressure`,
+# `simd` and `wasm_threads` of the backend: on an Apple M4 with five at a time.)
 vow-cli:test:e2e	416
 vow-backend:test:memory	326
 vow-syntax:test:robust	224
@@ -23,6 +23,7 @@ vow-backend:test:par	70
 vow-cli:test:stdlib	65
 vow-backend:test:vector_shapes	64
 vow-cli:test:http	64
+vow-backend:test:simd	61
 vow-cli:test:math	57
 vow-cli:test:lsp	57
 vow-arith:test:explain	55

@@ -35,8 +35,7 @@ links. The order within a part is not a schedule.
 - **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
 - **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
-- **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types
-  cover most of its uses.
+- **An explicit heap cell** is not in the library; recursive data types cover most of its uses.
 
 ## The library
 
@@ -44,7 +43,10 @@ links. The order within a part is not a schedule.
   text of `decimal`, no ranges such as `^1.2` in `semver`.
 - **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
   goes on from where it stopped, as `csv` does.
-- **`regex` does not look for a literal first**, which makes Rust's eleven times faster where one is rare.
+- **`regex` reads the whole text twice** where an expression has no word that every match must contain. The dates in a log take 3.7 times what
+  Rust's take.
+- **`deque` is two vectors back to back**, not a ring, and takes twice what Rust's takes for a queue. `base64` takes 1.6 times what a Rust
+  crate takes.
 
 ## Safety
 

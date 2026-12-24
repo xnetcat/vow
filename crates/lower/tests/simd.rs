@@ -213,6 +213,8 @@ proc main() -> i64 {
     let p = lower_files(&with(src));
     let want = (48 + 490, 196 + 10 * 198, 43);
     let want = format!("{}\n{}\n{}\n", want.0, want.1, want.2);
+    // On threads of the system, too.
+    assert_eq!(run_all_files(&with(src)), (want.clone(), 0));
     let i = interp(&p);
     assert_eq!(String::from_utf8_lossy(&i.output), want);
     for (seed, (end, out, blocks, bytes)) in race_runs(&p, 6).into_iter().enumerate() {

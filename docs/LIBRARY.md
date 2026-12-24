@@ -469,9 +469,9 @@ import "std/search.vow";
 
 // prints: 13
 // prints: 5
-proc main() -> i64 {
+proc main() {
   let s = "a plain hay, needles in hay";
-  let words = vec.push(Str, vec.push(Str, vec.new(Str), "needle"), "pin");
+  let words = vec.push(vec.push(Str, vec.new(), "needle"), "pin");
   let x = search.words(words, true);
   match search.find(x, s, 0) {
     some(at) => io.print_i64(at),
@@ -480,7 +480,6 @@ proc main() -> i64 {
   io.print_i64(search.count(s, ' ', 0, Str.len(s)));
   search.free(x);
   Str.drop(s);
-  0
 }
 ```
 
@@ -1101,13 +1100,13 @@ type Entry : Own { entry(name: Str, text: Str) } derive (free, show)
 type Span { span(from: i64, to: i64) where from <= to } derive (show)
 
 proc Entry.gen(ref t: gen.Tape) -> gen.Of(Entry) {
-  gen.Of.made(Entry, Entry.entry(gen.str_of(t, "abcxyz_"), gen.utf8(t)))
+  gen.Of.made(Entry.entry(gen.str_of(t, "abcxyz_"), gen.utf8(t)))
 }
 
 proc Span.gen(ref t: gen.Tape) -> gen.Of(Span) {
   let a = gen.between(t, 0, 1000);
   let b = gen.between(t, a, 1000);
-  if a <= b { gen.Of.made(Span, Span.span(a, b)) } else { gen.Of.refused(Span) }
+  if a <= b { gen.Of.made(Span.span(a, b)) } else { gen.Of.refused() }
 }
 
 proc test.nothing_is_negative(ref entries: vec.Vec(Entry), s: Span) -> Bool {

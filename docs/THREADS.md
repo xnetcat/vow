@@ -300,13 +300,13 @@ import "std/par.vow";
 
 proc main() -> i64 {
   let n = 100000;
-  match par.tabulate(i64, n, 1000, fn(i: i64, ghost l: 0 <= i, ghost h: i < n) => i * i, auto) {
+  match par.tabulate(n, 1000, fn(i: i64, ghost l: 0 <= i, ghost h: i < n) => i * i) {
     sized(squares, len) => {
       let sum = par.fold_vec(squares, 1000, 0, fn(i, ref x) => x, fn(a, b) => a + b);
       print_line(sum);
       vec.drop(squares);
       0
-    }
+    },
   }
 }
 // prints: 333328333350000
@@ -490,20 +490,19 @@ proc count(ref s: task.Stop, wait: i64) -> i64 {
 }
 
 // prints: 60, 5, 0
-proc main() -> i64 {
+proc main() {
   let s = task.new_for(60 * 1000000000);
   // Four calls, at most two at a time. The results are in the order of the numbers.
-  let v = task.all(i64, 4, 2, proc(i: i64) => 10 * i);
-  let sum = vec.fold(i64, i64, v, 0, proc(sum: i64, ref x: i64) => sum + x);
-  vec.drop(i64, v);
+  let v = task.all(4, 2, proc(i) => 10 * i);
+  let sum = vec.fold(v, 0, proc(sum, ref x) => sum + x);
+  vec.drop(v);
   // The first one that returns stops the other, which waits for an hour each time.
   let wait = fn(i: i64) => if i == 0 { 1000000 } else { 3600000000000 };
-  let first = task.race(i64, 2, s, proc(i: i64, ref s: task.Stop) => count(s, wait(i)), proc(n: i64) => Unit.unit);
+  let first = task.race(2, s, proc(i, ref s) => count(s, wait(i)), proc(n) => Unit.unit);
   // A millisecond for five hours.
-  let late = task.within(i64, 1000000, s, proc(ref s: task.Stop) => count(s, 3600000000000));
+  let late = task.within(1000000, s, proc(ref s) => count(s, 3600000000000));
   task.drop(s);
-  std.print_line(std.push_i64(Str.concat(std.push_i64(Str.concat(std.push_i64("", sum), ", "), first), ", "), late));
-  0
+  std.print_line($"{sum}, {first}, {late}");
 }
 ```
 
@@ -617,24 +616,24 @@ fails step by step. These two transfers take two cells, each the one it takes fr
 ```vow
 import "std/task.vow";
 
-proc add(ref c: shared.Cell(i64), n: i64) -> Unit {
-  shared.use(i64, i64, Unit, c, n, proc(t: i64, n: i64) => shared.Did.did(i64, Unit, t + n, Unit.unit))
+proc add(ref c: shared.Cell(i64), n: i64) {
+  shared.use(c, n, proc(t, n) => shared.Did.did(t + n, Unit.unit))
 }
 
-proc move(ref from: shared.Cell(i64), ref to: shared.Cell(i64), n: i64) -> Unit {
-  shared.use(i64, i64, Unit, from, n, proc(a: i64, n: i64) => { add(to, n); shared.Did.did(i64, Unit, a - n, Unit.unit) })
+proc move(ref from: shared.Cell(i64), ref to: shared.Cell(i64), n: i64) {
+  shared.use(from, n, proc(a, n) => { add(to, n); shared.Did.did(a - n, Unit.unit) })
 }
 
 proc last(c: shared.Cell(i64)) -> i64 {
-  let n = shared.read(i64, Unit, i64, c, Unit.unit, proc(ref t: i64, u: Unit) => t);
-  shared.drop(i64, c, proc(n: i64) => Unit.unit);
+  let n = shared.read(c, Unit.unit, proc(ref t, u) => t);
+  shared.drop(c, proc(n) => Unit.unit);
   n
 }
 
 proc test.transfers() -> Bool {
-  let a = shared.new(i64, 10);
-  let b = shared.new(i64, 20);
-  task.start(2, proc(i: i64) => if i == 0 { move(a, b, 3) } else { move(b, a, 5) });
+  let a = shared.new(10);
+  let b = shared.new(20);
+  task.start(2, proc(i) => if i == 0 { move(a, b, 3) } else { move(b, a, 5) });
   last(a) + last(b) == 30
 }
 ```

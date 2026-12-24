@@ -39,8 +39,8 @@ memory runs out.
 loops in front of scalar ones ([below](#vector-loops)). Then:
 
 1. `a64twins.rs` looks for branches whose two sides are the same but for the values they work on, as in a heap that moves up the
-   smaller of two entries. One side is enough, with `csel` in front for up to four values. That runs nothing that would not have run:
-   one of the sides always did.
+   smaller of two entries. One side is enough, with `csel` in front for up to four values, all of them integers: `csel` takes no
+   others. That runs nothing that would not have run: one of the sides always did.
 2. `a64low.rs` gives the graph the forms of the processor. An address of ARM64 is a register and
    either a constant or another register, not both, so `memory + base + constant` becomes a pointer that
    all accesses to an object share, and that moves out of the loops in which the base stays the same. Constants
@@ -86,31 +86,32 @@ tests of a `vow test` that is killed (`PR_SET_PDEATHSIG`); on macOS a shell at t
 
 ## Speed
 
-CPU cycles of the whole process relative to `clang -O3` (Apple clang 21) on an Apple M4, the least of 25 runs of `bench/run.py`.
+CPU cycles of the whole process relative to `clang -O3` (Apple clang 21) on an Apple M4, the least of 11 runs of `bench/run.py`.
 Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `matmul` | 1.08 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
-| `mandelbrot` | 1.07 | 1.09 | |
+| `sieve` | 1.09 | 1.38 | clang writes the loop that strikes numbers out four times |
 | `blur` | 1.07 | 1.10 | NEON in both |
-| `wordcount` | 1.06 | 1.13 | |
-| `sieve` | 1.03 | 1.37 | clang writes the loop that strikes numbers out four times |
+| `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
+| `wordcount` | 1.07 | 1.13 | |
+| `mandelbrot` | 1.07 | 1.08 | |
 | `saxpy` | 1.03 | 1.05 | NEON in both |
 | `editdist` | 0.99 | 1.07 | |
 | `queens` | 0.99 | 0.99 | |
-| `maps` | 0.98 | 1.66 | |
-| `path` | 0.95 | 1.08 | both take the smaller child in the heap with `csel` |
-| `json` | 0.93 | 0.92 | |
+| `maps` | 0.97 | 1.72 | |
+| `json` | 0.95 | 0.92 | |
+| `path` | 0.94 | 1.10 | both take the smaller child in the heap with `csel` |
 | `nbody` | 0.88 | 0.95 | both compute two coordinates at once |
-| `sorting` | 0.77 | 1.06 | |
-| `vm` | 0.60 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `sorting` | 0.76 | 1.07 | |
+| `vm` | 0.59 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
 | `wc` | 0.39 | 0.38 | NEON in Vow |
-| `trees` | 0.25 | 0.20 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
+| `trees` | 0.27 | 0.18 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
 | `life` | 0.09 | 0.13 | NEON in Vow |
-| geometric mean | 0.72 | 0.84 | before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
+| geometric mean | 0.73 | 0.84 | before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
 
-`bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
+`bench/results/arm64.json` has the numbers, also of the tuned ports and of Rust, and [`bench/RESULTS.md`](../../bench/RESULTS.md#arm64-24-december-2026)
+shows them. They include the kernel's share of each process, unlike those from Linux.
 Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by half: it waits for memory, and
 its cycles change with what else the machine does. Its median was 1.08 of that of C on a quiet machine
 and 1.12 on a busy one, where the least of 12 runs was 1.20.
@@ -244,6 +245,13 @@ so much for it that it executed 25% more instructions and took 5% more cycles.
 Tried and left out: `ldp q, q` and `stp q, q` (no program in `bench/` has a place for one, and four copied words took 1.73 cycles instead of
 1.69); and constants counting as much as other values for a register (`nbody` 2% fewer instructions in the same time).
 
+## Vectors that a program names
+
+The operations of `std/simd.vow` and `std/simd32.vow` ([`vectors.md`](vectors.md#vectors-of-the-program)) become instructions of NEON in
+`a64opt/lanes.rs`. A `V256` is two registers. Two things are missing in NEON: a shift to the right by a number that is not known is one to the left by the
+negative number, and the highest bits of all lanes are put together from several instructions. No register keeps a whole vector across a
+call, as for a pair ([above](#values-around-rare-calls)).
+
 ## Tests
 
 `cargo test -p vow-backend` runs programs for the machine it is on, and compares them with the interpreter: on a Mac or an
@@ -255,6 +263,8 @@ ARM64 Linux that is this backend. Besides:
   nearly so.
 - `a64opt/tests.rs` computes every operation on pairs in all ways in which its registers can be the same, with a small model of the
   instructions, and looks at where pairs are on the stack. `tests/straight.rs` and `tests/pressure.rs` run programs with them.
+- `tests/simd.rs` compares the named vectors: each operation on numbers at the edges, the first and the last place of the memory, more
+  vectors than registers, stack frames of more than 32 KB, and random programs with loops and calls.
 - `tests/vector_shapes.rs` and `tests/vectors.rs` run each loop with NEON and once more with pairs of general registers, also where those would not pay.
 - `tests/par.rs` and `ci/arm_orders.py` check threads; see above.
 - `tests/arm64.rs` looks at the files (every page against the signature, no `svc` in a program for macOS), gives them to `codesign -v`,

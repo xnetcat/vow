@@ -227,12 +227,12 @@ proc ones(x: i64) -> i64 {
 // How many bytes of `a` are `b`.
 proc count(n: i64, ref a: Bytes(n), b: i64) -> i64 {
   let wanted = simd.u8x16.splat(b);
-  loop (i: i64 = 0, found: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+  loop (i: i64 = 0, found: i64 = 0) -> i64 where 0 <= i {
     if i <= n - 16 {
-      let same = simd.u8x16.eq(simd.u8x16.load(n, a, i), wanted);
+      let same = simd.u8x16.eq(simd.u8x16.load(a, i), wanted);
       continue(i + 16, found + ones(simd.u8x16.bits(same)))
     } else if i < n {
-      continue(i + 1, if Bytes.get(n, a, i) == b { found + 1 } else { found })
+      continue(i + 1, if a[i] == b { found + 1 } else { found })
     } else {
       break(found)
     }
@@ -240,13 +240,12 @@ proc count(n: i64, ref a: Bytes(n), b: i64) -> i64 {
 }
 
 // prints: 48
-proc main() -> i64 {
+proc main() {
   let a = Bytes.new(50, 'a');
-  let a = Bytes.set(50, a, 0, 'b');
-  let a = Bytes.set(50, a, 49, 'b');
-  io.print_i64(count(50, a, 'a'));
-  Bytes.drop(50, a);
-  0
+  let a = Bytes.set(a, 0, 'b');
+  let a = Bytes.set(a, 49, 'b');
+  io.print_i64(count(a, 'a'));
+  Bytes.drop(a);
 }
 ```
 

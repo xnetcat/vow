@@ -37,7 +37,8 @@ and Rust, 15 runs), `results/float.json` (`nbody` and `mandelbrot`, every langua
 `results/speed.json` (before and after the work on the library and scalar code),
 `results/vectors.json` (all programs with vector instructions, native and in Wasm) and
 `results/maps.json` (`maps` and `wordcount` before and after the secret in the hashes of the maps) and
-`results/arm64.json` (Vow and clang on an Apple M4, see [`arm64.md`](../docs/internals/arm64.md));
+`results/arm64.json` (Vow, clang and Rust on an Apple M4, see [`arm64.md`](../docs/internals/arm64.md)) and `results/arm64_library.json`
+(the seven programs that `run.py` does not build, there);
 [`RESULTS.md`](RESULTS.md) explains them.
 `--jobs` (at most 3) is how many programs are built or measured at once.
 

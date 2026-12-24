@@ -516,9 +516,23 @@ const others = {
     for (let i = 0; i < 15; i++) {
       const { app, seen } = await load();
       const never = app.call("never").then(() => null, (e) => e);
-      // One thread, or two of which one has to say why, and the other not to keep the lock.
+      // One thread, or two of which the other waits for the lock.
       const call = i % 3 === 0 ? app.call("show", 123456789012) : app.call("repeat", "123456789012\n", 1);
       for (const e of [await call.then(() => null, (e) => e), await never]) assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      assert.throws(() => app.exports.show(1), /has stopped/);
+      await app.stop();
+      assert.deepEqual([seen.out, seen.ended], ["", []]);
+      await gone();
+    }
+  },
+
+  // `vow-worker.js` as if the stack of a thread ended while another one has the lock, whose stack ends after that. The first
+  // one says why, and waits for the lock, which the other one must not keep.
+  async the_stack_ends_in_two_threads() {
+    for (let i = 0; i < 5; i++) {
+      const { app, seen } = await load();
+      const e = await app.call("repeat", "123456789012\n", 1).then(() => null, (e) => e);
+      assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
       assert.throws(() => app.exports.show(1), /has stopped/);
       await app.stop();
       assert.deepEqual([seen.out, seen.ended], ["", []]);
