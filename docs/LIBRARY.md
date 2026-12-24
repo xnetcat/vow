@@ -1,7 +1,8 @@
-# The library of containers
+# The library
 
-Vectors, lists, maps and sorting. `vow check` proves everything in these modules except the laws
-of vectors; none of them adds an `axiom`. The examples are checked by `crates/cli/tests/guide.rs`.
+Containers and sorting (sections 1 to 3), and text formats (section 4). `vow check` proves everything
+in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
+`crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
 
 ## 1. Vectors
@@ -236,7 +237,113 @@ asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for t
 that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
 uses one.
 
-## 3. Limits
+## 3. More containers
+
+| Module | What it is | A step takes |
+|---|---|---|
+| `std/deque.vow` | `deque.Deque(T)`: a sequence with two open ends. | constant time, on average over many |
+| `std/heap.vow` | `heap.Heap(T, le)`: a queue that gives out the first one by an order. | O(log n) |
+| `std/set.vow`, `std/intset.vow` | `set.Set` of strings, `intset.Set` of numbers, on the table of the maps. | constant time, expected |
+| `std/ordmap.vow` | `ordmap.Map(K, V, le)`: a map in the order of its keys, a B-tree. | O(log n) |
+
+**`std/deque.vow`.** `push_back`, `push_front`, `pop_back` and `pop_front` (a `Popped` with the rest, the
+value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
+`deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
+
+**`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
+`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`. `heap.pop_first` also proves
+that what it gives is the value that stood there. That this is the first one by `le` is tested.
+
+**`std/set.vow`, `std/intset.vow`.** `add`, `has`, `len`, `insert` and `remove` (with whether they changed
+something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
+
+**`std/ordmap.vow`.** What `std/map.vow` has, for keys of any type with an order, and `first`, `last`,
+`floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
+`ordmap.read` gives what a function makes of the key and the value there. `fold_range` and `each_from` go through
+a part of the keys, `pop_first` and `pop_last` take out one at an end.
+
+```vow
+import "std/deque.vow";
+import "std/heap.vow";
+import "std/intset.vow";
+import "std/ordmap.vow";
+
+fn le(a: i64, b: i64) -> Bool { a <= b }
+
+// prints: 9
+// prints: 3
+// prints: 2
+// prints: 1500
+proc main() -> i64 {
+  // Both ends of a sequence.
+  let d = deque.push_front(i64, deque.push_back(i64, deque.new(i64), 1), 9);
+  if 0 < deque.len(i64, d) { io.print_i64(deque.get(i64, d, 0)) } else { Unit.unit };
+  deque.free(i64, d, fn(x: i64) => Unit.unit);
+
+  // The smallest first.
+  let h = heap.push(i64, le, heap.push(i64, le, heap.new(i64, le), 7), 3);
+  if 0 < vec.len(i64, h.items) { io.print_i64(vec.at(i64, h.items, 0)) } else { Unit.unit };
+  heap.free(i64, le, h, fn(x: i64) => Unit.unit);
+
+  let s = intset.add(intset.add(intset.add(intset.new(), 5), 6), 5);
+  io.print_i64(intset.len(s));
+  intset.free(s);
+
+  // From which amount on which price: the last step that is not above 70.
+  let m = ordmap.set(i64, i64, le, ordmap.new(i64, i64, le), 1, 2000);
+  let m = ordmap.set(i64, i64, le, ordmap.set(i64, i64, le, m, 50, 1500), 100, 1200);
+  let amount = 70;
+  let price = ordmap.read(i64, i64, i64, le, m, ordmap.floor(i64, i64, le, m, amount), fn(from: i64, price: i64) => price);
+  match price { none => Unit.unit, some(p) => io.print_i64(p) };
+  ordmap.free(i64, i64, le, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit);
+  0
+}
+```
+
+## 4. Text formats
+
+### `std/encoding.vow`
+
+| Function | What it does |
+|---|---|
+| `encoding.hex(s)`, `encoding.unhex(s)` | Bytes as hexadecimal digits, and back. |
+| `encoding.base64(s)`, `encoding.unbase64(s)` | Base64 with `+`, `/` and `=` (RFC 4648, section 4). |
+| `encoding.base64url(s, pad)`, `encoding.unbase64url(s, pad)` | With `-` and `_`, with `=` at the end or without (section 5). |
+| `encoding.percent(s)`, `encoding.percent_but(s, keep)`, `encoding.unpercent(s)` | `%` and two digits for all but letters, digits, `-._~` and the characters of `keep` (RFC 3986). |
+| `encoding.form(s)`, `encoding.unform(s)` | The same for the fields of a form: a space is `+`. |
+| `encoding.char_at(s, i)` | The character at byte `i`: `char(code, size)`, `bad(size)` or `done`, with bounds proved. |
+| `encoding.chars(s)`, `encoding.of_chars(v)`, `encoding.count(s)`, `encoding.fold(A, s, start, f)` | Text as a vector of characters, and back; how many; one after the other. |
+| `encoding.is_utf8(s)`, `encoding.utf8_end(s)`, `encoding.repaired(s)` | Whether all of it is UTF-8, up to where it is, and with U+FFFD for what is not. |
+
+A decoder gives `ok(bytes)` or `bad(at)`, the position of the first character that is wrong. It takes
+nothing but what the encoder writes, and capital hexadecimal digits: no line ends in base64, no needless bits.
+`encoding.hex_sized` and `encoding.base64_sized` also give the length of the result as a fact.
+
+```vow
+import "std/encoding.vow";
+
+proc show(d: encoding.Decoded) -> Unit {
+  match d { ok(s) => std.print_line(s), bad(at) => std.print_line(std.push_i64("wrong at ", at)) }
+}
+
+// prints: SGVsbG8h
+// prints: Hello!
+// prints: wrong at 5
+// prints: caf%C3%A9%20%26%20bar
+// prints: 4
+proc main() -> i64 {
+  let b = encoding.base64("Hello!");
+  std.print_line(Str.clone(b));
+  show(encoding.unbase64(b));
+  Str.drop(b);
+  show(encoding.unbase64("SGVsb*8h"));
+  std.print_line(encoding.percent("café & bar"));
+  io.print_i64(encoding.count("café"));
+  0
+}
+```
+
+## 5. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

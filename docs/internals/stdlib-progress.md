@@ -2,10 +2,13 @@
 
 For whoever goes on with the branch. Deleted when everything is done.
 
-**Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap.
+**Done** (code, tests in `crates/cli/tests/std/`, run by `crates/cli/tests/stdlib.rs`): deque, heap, set, intset, ordmap,
+encoding; each with its part of `docs/LIBRARY.md`.
 
-**Next**, in this order: docs for the containers; encoding, url; args; regex; bigint, decimal; csv, log, path,
+**Next**, in this order: url; args; regex; bigint, decimal; csv, log, path,
 uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`bench/apps/NAME`, Vow and Rust).
+
+`crates/cli/tests/std/peer/NAME.{vow,mjs}` compares a module with Node on random and damaged input (`peers!` in the harness).
 
 **How to work on a module without building the compiler again:** copy it to a directory of its own with
 `import "NAME.vow"` instead of `import "std/NAME.vow"` for the new modules, and run `vow test` there.
@@ -17,7 +20,8 @@ uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`ben
 - base64 and hex are in `std/encoding.vow`. `feat/tls` has only a decoder of base64 for keys in `std/crypto/pem.vow`, whose
   time does not depend on the secret: that one stays there.
 
-**Speed** (cycles of Vow over cycles of Rust 1.100, one run on a busy machine): deque 1.9, heap 0.7, ordmap 1.07.
+**Speed** (cycles of Vow over cycles of Rust 1.100, one run on a busy machine): deque 1.9, heap 0.7, ordmap 1.07, base64 1.96
+(crate `base64` 0.22), hex 0.15 (crate `hex`, which goes digit by digit).
 
 **Problems of the language and the compiler**
 
@@ -33,3 +37,8 @@ uuid, semver; gzip; calendar; examples for args, regex, bigint; benchmarks (`ben
 - A `fn` over a tree whose nodes hold vectors of nodes has no way to free it: recursion through `vec.at` or `vec.pop` is
   not structural, and with fuel the values that are left when it runs out cannot be dropped. `std/ordmap.vow` keeps its
   nodes in one vector for that reason (which is also faster).
+- The length of a string literal is unknown to `auto`: a table in a literal, `Str.byte("..", i)`, needs a test of the
+  bounds at run time. And no law gives the length of `Str.push`, `Str.concat` or `text.push_word`, so that the length of
+  what an encoder writes is asked once at run time (`encoding.sized`), and `decode(encode(x)) = x` can be proved for a
+  digit but not for a text.
+- A string literal has no escape for a character by its number (`\u{fffd}` is E0006), only for a byte.
