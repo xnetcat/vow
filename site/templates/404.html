@@ -2,15 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>No such page | Vow</title>
 <meta name="robots" content="noindex">
 <link rel="stylesheet" href="{{root}}css/vow.css">
 <link rel="stylesheet" href="{{root}}css/docs.css">
-<script>
-  { const saved = (() => { try { return localStorage.lamp } catch { } })();
-    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
-</script>
+<script src="{{root}}js/first.js"></script>
 </head>
 <body class="docs">
 <header class="wide bar">

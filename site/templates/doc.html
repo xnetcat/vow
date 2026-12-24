@@ -2,16 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}} | Vow</title>
 <meta name="description" content="{{description}}">
 <link rel="alternate" type="text/markdown" href="{{markdown}}" title="This page as Markdown">
 <link rel="stylesheet" href="{{root}}css/vow.css">
 <link rel="stylesheet" href="{{root}}css/docs.css">
-<script>
-  { const saved = (() => { try { return localStorage.lamp } catch { } })();
-    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
-</script>
+<script src="{{root}}js/first.js"></script>
 </head>
 <body class="docs"{{live}}>
 <a class="skip" href="#text">Skip to the text</a>

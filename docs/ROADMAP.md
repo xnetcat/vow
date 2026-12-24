@@ -60,6 +60,8 @@ links. The order within a part is not a schedule.
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.
 - **No sockets in WebAssembly.**
+- **A page that never ends stops its tab.** The playground ends a program with a `main` after ten seconds, but one that draws a
+  page runs where the page does.
 - **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
   waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the
   engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine, when a process starts and ends several such

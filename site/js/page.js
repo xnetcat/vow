@@ -1,6 +1,7 @@
 // The page that runs in the start page: a program, and what it draws. SPDX-License-Identifier: 0BSD
 import { compiler, explain, paint, place } from "./checker.js";
 import { Editor } from "./editor.js";
+import { plain } from "./text.js";
 
 const CHECKED = /if taken < 12 \{ (.*?) \} else \{ .*? \}(?=,\n)/;
 
@@ -22,7 +23,7 @@ export async function page(host) {
     // Each page gets an element of its own, so that the old one stays until the new one is there.
     const next = document.createElement("div");
     next.className = "shown";
-    const made = await vow.runPage(text, next, { failed: (e) => say("It stopped.", e.message) });
+    const made = await vow.runPage(text, next, { failed: (e) => say("It stopped.", plain(e.message)) });
     if (mine !== latest) return made.stop();
     editor.mark(made.diagnostics.filter((d) => d.file === "main.vow").map((d) => ({ ...place(text, d), kind: "bad" })));
     if (made.ok) {

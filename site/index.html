@@ -2,14 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vow: programs that keep their word</title>
 <meta name="description" content="Vow is a programming language for coding agents. The compiler proves every index, every free and every promise you write down, then makes native code and WebAssembly by itself.">
 <link rel="stylesheet" href="css/vow.css">
-<script>
-  { const saved = (() => { try { return localStorage.lamp } catch { } })();
-    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
-</script>
+<script src="js/first.js"></script>
 </head>
 <body>
 <header class="first">

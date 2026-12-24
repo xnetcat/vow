@@ -1,9 +1,9 @@
 // A program in the documentation: changed, checked and run where it stands. SPDX-License-Identifier: 0BSD
 import { compiler, explain, paint, place } from "./checker.js";
 import { Editor } from "./editor.js";
+import { plain } from "./text.js";
 
 const $ = (s, el) => el.querySelector(s);
-const plain = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
 // The colours that a painted `pre` has, as the editor takes them.
 function colours(pre) {

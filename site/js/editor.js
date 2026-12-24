@@ -1,6 +1,6 @@
 // A small editor: a text field over a painted copy of itself. SPDX-License-Identifier: 0BSD
+import { plain } from "./text.js";
 
-const plain = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const KINDS = ["", "c", "s", "k", "t", "n", "p"];
 const WORDS = /(\/\/.*)|("(?:[^"\\\n]|\\.)*")|\b(fn|proc|let|if|else|match|loop|continue|break|type|ghost|ref|import|with|where|lemma|rec|derive|decreases|par|spawn|return|service|needs|provide|export|extern|axiom)\b|\b(i64|f64|Bool|Str|Unit|Array|Bytes|Eq|Own|Type)\b|\b(\d[\d_]*(?:\.\d+)?)\b|([a-z_]\w*(?:\.\w+)*)(?=\()/g;
 
