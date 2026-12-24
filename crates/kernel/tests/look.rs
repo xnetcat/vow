@@ -75,6 +75,16 @@ fn what_comes_after_an_error_is_looked_at() {
 }
 
 #[test]
+fn the_arguments_of_a_hole_are_looked_at() {
+    let l = look("fn f(n: i64) -> Bool { let m = ?(true, «n»); let k = 0; k < 3 }");
+    assert_eq!(types(&l), ["i64"]);
+    assert!(l.goal.is_none());
+    let l = look("fn f(n: i64) -> Bool { let m = ?(true, n); let k = 0; «k» < 3 }");
+    assert_eq!(types(&l), ["i64"]);
+    assert_eq!(scope(&l), ["Many n: i64", "Many m: ?", "Many k: i64"]);
+}
+
+#[test]
 fn the_smallest_term_around_the_place_counts() {
     let l = look("fn f(n: i64) -> i64 { n «+» 1 }");
     assert_eq!(types(&l), ["i64"]);
@@ -95,6 +105,15 @@ fn a_law_that_auto_tries_is_not_the_place() {
     );
     assert_eq!(l.goal.map(|g| g.text).as_deref(), Some("Eq(Bool, -1 < size(k), true)"));
     assert_eq!(l.scope.len(), 1);
+}
+
+#[test]
+fn builtins_without_a_declaration_have_types() {
+    let all = Env::primitives();
+    let find = |n: &str| all.iter().find(|p| p.0 == n).map(|p| p.1.as_str());
+    assert_eq!(find("i64.add"), Some("i64 -> i64 -> i64"));
+    assert_eq!(find("io.print_i64"), Some("i64 -> Unit"));
+    assert_eq!((find("Bool"), find("Bool.true"), find("std.max")), (Some("Type"), Some("Bool"), None));
 }
 
 /// Whatever is looked at, the environment and later checks are the same as without looking.

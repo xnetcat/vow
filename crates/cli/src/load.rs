@@ -67,6 +67,8 @@ pub struct LoadedFile {
     pub package: Option<FilePackage>,
     /// The file numbers of the files it imports, in source order, without repeats.
     pub imports: Vec<u32>,
+    /// Whether the text is that of a git package, whatever the disk or an editor has.
+    pub verified: bool,
 }
 
 /// The files of a program.
@@ -107,7 +109,7 @@ impl Loaded {
 }
 
 /// What an import path of a standard library module starts with.
-const LIBRARY: &str = "std/";
+pub const LIBRARY: &str = "std/";
 /// The directory standard library files are shown in and identified by.
 const LIBRARY_DIR: &str = "<std>";
 
@@ -281,7 +283,7 @@ impl Loader<'_> {
         let found = resolve_offline(dir, &mut sources);
         for (path, text) in sources.files {
             let canon = PathBuf::from(&path);
-            self.loaded.files.push(LoadedFile { path, text, canon, library: false, package: None, imports: Vec::new() });
+            self.loaded.files.push(LoadedFile { path, text, canon, library: false, package: None, imports: Vec::new(), verified: false });
             self.on_stack.push(false);
         }
         match found {
@@ -312,7 +314,7 @@ impl Loader<'_> {
             }
         };
         self.by_canon.insert(canon.clone(), file);
-        self.loaded.files.push(LoadedFile { path, text, canon, library, package, imports: Vec::new() });
+        self.loaded.files.push(LoadedFile { path, text, canon, library, package, imports: Vec::new(), verified: false });
         self.on_stack.push(true);
         self.stack.push(Frame { file, imports, next: 0 });
         file
@@ -550,7 +552,12 @@ impl Loader<'_> {
         }
         let package = match source {
             From::Library(text) => return Some(self.enter(display, text.to_string(), canon, true, None)),
-            From::Verified(text, package) => return Some(self.enter(display, text.to_string(), canon, false, Some(package))),
+            From::Verified(text, package) => {
+                let file = self.enter(display, text.to_string(), canon, false, Some(package));
+                let index = self.index(file);
+                self.loaded.files[index].verified = true;
+                return Some(file);
+            }
             From::Disk(package) => package,
         };
         match (self.open)(&canon).map_or_else(|| read_text(&canon), Ok) {

@@ -4,8 +4,17 @@
 //! The command-line driver calls into this crate and gives it, as a [`host::Host`], what only the
 //! driver has: the library's files, the loader and the formatter.
 
+pub mod complete;
+pub mod edits;
 pub mod engine;
 pub mod host;
 pub mod json;
+pub mod names;
 pub mod outline;
+pub mod paint;
+pub mod program;
+pub mod query;
+pub mod rpc;
+pub mod server;
+pub mod session;
 pub mod text;

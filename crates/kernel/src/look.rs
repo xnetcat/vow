@@ -16,9 +16,9 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
 use crate::globals::data_decl;
-use crate::pretty::{render_in, unique_names};
+use crate::pretty::{mult_prefix, render_in, unique_names};
 use crate::stack;
-use crate::term_util::mk;
+use crate::term_util::{mk, spine};
 use crate::value::{Head, Val, V};
 use crate::Env;
 
@@ -33,8 +33,17 @@ pub struct Shown {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
+    /// The name as the program writes it.
+    pub written: String,
     pub mult: Mult,
     pub ty: Shown,
+}
+
+impl std::fmt::Display for Variable {
+    /// As the diagnostic of a hole lists it.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}{}: {}", mult_prefix(self.mult), self.name, self.ty.text)
+    }
 }
 
 /// What the checker knows at a place.
@@ -132,8 +141,17 @@ impl Checker<'_> {
         let Some(watch) = self.ev.budget.watch.clone() else { return Err(()) };
         let new = watch.enter(ctx, t, None);
         let r = self.infer_term(ctx, t, mode, pos);
-        if let Ok((_, ty)) = &r {
-            watch.typed(t, ty);
+        match &r {
+            Ok((_, ty)) => watch.typed(t, ty),
+            // Nothing is known of a hole that is called, but its arguments are looked at.
+            Err(()) if matches!(t, Term::App { .. }) => {
+                if let (Term::Hole { .. }, args) = spine(t) {
+                    for (arg, _) in args {
+                        let _ = self.infer(ctx, arg, mode, Pos::Other);
+                    }
+                }
+            }
+            Err(()) => {}
         }
         if new {
             watch.leave();
@@ -203,6 +221,18 @@ impl Checker<'_> {
 }
 
 impl Env {
+    /// What every environment has before the first declaration (`i64`, `i64.add`, `Bool`,
+    /// `io.print_i64`): the names, in their order, with their types.
+    pub fn primitives() -> Vec<(String, String)> {
+        stack::on_big_stack(|| {
+            let new = Env::new();
+            let ck = Checker::new(&new.globals, false);
+            let mut all: Vec<_> = new.globals.iter().map(|(name, g)| (name.to_string(), ck.show(&Ctx::default(), &g.ty))).collect();
+            all.sort();
+            all
+        })
+    }
+
     /// What the checker knows at `at` in `decl`, a declaration that this environment does not
     /// have yet: about the smallest term whose span contains `at`. `None` when no term does, or
     /// the checker did not get there. The environment stays as it is, and whether the
@@ -216,8 +246,8 @@ impl Env {
             let seen = watch.seen.borrow_mut().take()?;
             let ck = Checker::new(&env.globals, false);
             let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
-            let scope = ck.scope(&seen.ctx).into_iter().zip(types);
-            let scope = scope.map(|((name, mult, text), data)| Variable { name, mult, ty: Shown { text, data } });
+            let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);
+            let scope = scope.map(|(((name, mult, text), data), written)| Variable { name, written: written.to_string(), mult, ty: Shown { text, data } });
             Some(Look {
                 span: seen.span,
                 goal: seen.goal.as_ref().map(|g| ck.shown(&seen.ctx, g)),

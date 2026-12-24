@@ -19,6 +19,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -88,9 +89,8 @@ pub struct LoadedFile {
     pub visible: Vec<u32>,
     /// Its age and size, when the text comes from the disk.
     stamp: Option<(SystemTime, u64)>,
-    /// Whether its text is always the same: that of a library module, or of a package from the
-    /// cache, which counts even if someone has the file open and changed.
-    fixed: bool,
+    /// Whether nobody edits it, see [`crate::host::ProgramFile`].
+    pub fixed: bool,
 }
 
 /// A program with the session's file numbers.
@@ -101,6 +101,11 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// The file that was loaded, the first one.
+    pub fn root(&self) -> Option<&LoadedFile> {
+        self.files.first()
+    }
+
     fn index(&self, number: u32) -> usize {
         (number - self.program.first) as usize
     }
@@ -187,6 +192,14 @@ pub struct Analysis {
     pub diags: Vec<Diag>,
 }
 
+/// What the front end makes of a file.
+pub struct Front {
+    pub file: u32,
+    /// The declarations that it accepts.
+    pub decls: Vec<Decl>,
+    pub diags: Vec<Diag>,
+}
+
 struct Pass {
     loaded: Rc<Loaded>,
     keys: Vec<Hash>,
@@ -227,16 +240,45 @@ pub struct Engine {
     panicked: HashSet<String>,
     /// The state before a declaration that was looked at: the next look is often at the same.
     looked: Option<Looked>,
+    /// The check of a declaration with this name panics. For tests.
+    pub panic_on: Option<String>,
 }
 
 struct Looked {
     base: Hash,
     text: Rc<str>,
+    /// `text`, or that with holes for unknown names, with the errors of the front end in it.
+    used: Rc<str>,
+    front: Vec<Diag>,
     decls: Vec<Rc<Decl>>,
     /// What is known before the first of `decls`, and after the first `done` of them.
     start: CachedEnv,
     checker: CachedEnv,
     done: usize,
+}
+
+impl Looked {
+    /// The declaration around `at`.
+    fn index(&self, at: Span) -> Option<usize> {
+        self.decls.iter().position(|d| d.span().start <= at.start && at.end <= d.span().end)
+    }
+
+    /// The declaration around `at` is not there, because of errors in it. The text with a hole for
+    /// every name in it that is unknown, each as long as the name, if there are such.
+    fn with_holes(&self, at: Span) -> Option<Rc<str>> {
+        let tokens = vow_syntax::tokens(&self.used);
+        let around = |s: &Range<usize>| s.start <= at.start as usize && at.end as usize <= s.end;
+        let item = outline::items(&tokens).into_iter().map(|i| i.span).find(around)?;
+        let mut text = self.used.to_string();
+        for d in &self.front {
+            let name = d.span.start as usize..d.span.end as usize;
+            let unknown = d.code == vow_syntax::codes::UNKNOWN_NAME || d.code == vow_syntax::codes::NOT_VISIBLE;
+            if unknown && !name.is_empty() && item.start <= name.start && name.end <= item.end && text.get(name.clone()).is_some() {
+                text.replace_range(name.clone(), &format!("{:1$}", "?", name.len()));
+            }
+        }
+        (text != *self.used).then(|| text.into())
+    }
 }
 
 /// A copy of `checker`. Both checkers can be copied.
@@ -327,7 +369,17 @@ impl Engine {
             stages: HashMap::new(),
             panicked: HashSet::new(),
             looked: None,
+            panic_on: None,
         }
+    }
+
+    /// Uses the proof cache in `cache` from now on, or none.
+    pub fn set_cache(&mut self, cache: Option<&Path>) {
+        self.cache = cache.and_then(|d| Cache::open(d).ok());
+        self.prelude = None;
+        self.stages.clear();
+        self.looked = None;
+        self.changed(true);
     }
 
     pub fn host(&self) -> &dyn Host {
@@ -478,7 +530,7 @@ impl Engine {
         Step::Worked
     }
 
-    /// The program of the open file `path` with the current texts.
+    /// The program of the open file `path`, loaded again only when that is necessary.
     fn load(&mut self, path: &Path) -> Rc<Loaded> {
         let now = |file: &LoadedFile, paths: &[PathBuf]| -> Option<Option<Rc<str>>> {
             let canon = &paths[file.file as usize];
@@ -505,8 +557,18 @@ impl Engine {
             Some(d) => (d.shown.clone(), d.text.clone()),
             None => (String::new(), Rc::from("")),
         };
-        let open = |p: &Path| self.open.get(p).map(|d| d.text.to_string());
-        let mut program = self.host.load(&shown, &text, &open);
+        let loaded = self.read(&shown, &text, &HashMap::new());
+        if let Some(d) = self.open.get_mut(path) {
+            d.root.loaded = Some(loaded.clone());
+        }
+        loaded
+    }
+
+    /// The program whose root is `shown` with the contents `text`. `others` are the texts of other
+    /// files, by canonical path; for the rest an open file's text counts, then the disk.
+    pub fn read(&mut self, shown: &str, text: &str, others: &HashMap<PathBuf, Rc<str>>) -> Rc<Loaded> {
+        let open = |p: &Path| others.get(p).or_else(|| self.open.get(p).map(|d| &d.text)).map(|t| t.to_string());
+        let mut program = self.host.load(shown, text, &open);
         let numbers: Vec<u32> = program.files.iter().map(|f| self.files.number(&f.canon)).collect();
         let prelude = 0..self.host.prelude().len() as u32;
         let files = program.files.iter().zip(&numbers).map(|(f, n)| {
@@ -521,18 +583,31 @@ impl Engine {
                 library: f.library,
                 hash: sha256(f.text.as_bytes()),
                 visible,
-                stamp: if f.library || open.is_some() { None } else { stamp(&f.canon) },
-                fixed: f.library || (open.is_some() && same.is_none()),
+                stamp: if f.fixed || open.is_some() { None } else { stamp(&f.canon) },
+                fixed: f.fixed,
             }
         });
         let files = files.collect();
         // They are in `files` now.
         program.files.clear();
-        let loaded = Rc::new(Loaded { files, program });
-        if let Some(d) = self.open.get_mut(path) {
-            d.root.loaded = Some(loaded.clone());
-        }
-        loaded
+        Rc::new(Loaded { files, program })
+    }
+
+    /// The program of the open file `path` with the current texts.
+    pub fn program(&mut self, path: &Path) -> Option<Rc<Loaded>> {
+        self.is_open(path).then(|| self.load(path))
+    }
+
+    /// What the front end makes of every file of `loaded`, in order.
+    pub fn front(&mut self, loaded: &Loaded) -> Vec<Front> {
+        let mut globals = self.prelude().globals.clone();
+        let files = loaded.order().map(|file| {
+            let visible: HashSet<u32> = file.visible.iter().copied().collect();
+            let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
+            let (decls, diags) = parse_file_partly(&mut globals, file.file, &file.text, &options, &mut Vec::new());
+            Front { file: file.file, decls, diags }
+        });
+        files.collect()
     }
 
     /// `old` with other texts, which import the same.
@@ -663,7 +738,12 @@ impl Engine {
             let d = Diag::new(vow_kernel::codes::E_INTERNAL, span, message);
             return Ok(Checked { decl, elab: None, diags: vec![d], skipped: true });
         }
-        let Ok(result) = catch_unwind(AssertUnwindSafe(|| checker.check_decl(&decl))) else {
+        let asked = self.panic_on.as_deref() == Some(&**decl.name());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            assert!(!asked, "a test asked for a panic");
+            checker.check_decl(&decl)
+        }));
+        let Ok(result) = result else {
             self.panicked.insert(text.to_string());
             return Err(());
         };
@@ -764,28 +844,35 @@ impl Engine {
         let base = before.checked_sub(1).and_then(|i| stages.get(i)).map_or([0; 32], |s| s.key);
         // The front end was here before, if this is the text of the last analysis.
         let known = stages.get(before).filter(|s| *s.report.text == **text);
-        let known: Option<Vec<Rc<Decl>>> = known.map(|s| s.report.decls.iter().map(|c| c.decl.clone()).collect());
+        let known: Option<(Vec<Rc<Decl>>, Vec<Diag>)> =
+            known.map(|s| (s.report.decls.iter().map(|c| c.decl.clone()).collect(), s.report.front.clone()));
         let stages = stages[..before.min(stages.len())].to_vec();
 
         let mut looked = match self.looked.take().filter(|l| l.base == base && l.text == *text) {
             Some(l) => l,
             None => {
                 let state = self.state_after(&loaded, &stages, before)?;
-                let (decls, start) = match known {
-                    Some(decls) => (decls, state.checker),
-                    None => {
-                        let own = LoadedFile { text: text.clone(), path: String::new(), visible: own.visible.clone(), ..*own };
-                        let current = self.open_file(state, &own);
-                        (current.todo.map(Rc::new).collect(), current.state.checker)
-                    }
+                let (decls, front, mut start) = match known {
+                    Some((decls, front)) => (decls, front, state.checker),
+                    None => self.front_of(state, own, text),
                 };
-                let mut start = start;
                 start.write_results(false);
-                Looked { base, text: text.clone(), decls, checker: copy(&start), start, done: 0 }
+                Looked { base, text: text.clone(), used: text.clone(), front, decls, checker: copy(&start), start, done: 0 }
             }
         };
         let span = Span { file: own.file, start: at.start as u32, end: at.end as u32 };
-        let index = looked.decls.iter().position(|d| d.span().start <= span.start && span.end <= d.span().end);
+        let mut index = looked.index(span);
+        // Behind names that nobody declares there can be others.
+        for _ in 0..3 {
+            if index.is_some() || stop() {
+                break;
+            }
+            let Some(used) = looked.with_holes(span) else { break };
+            let state = self.state_after(&loaded, &stages, before)?;
+            (looked.decls, looked.front, _) = self.front_of(state, own, &used);
+            (looked.used, looked.checker, looked.done) = (used, copy(&looked.start), 0);
+            index = looked.index(span);
+        }
         let mut seen = None;
         if let Some(index) = index {
             if looked.done > index {
@@ -804,6 +891,13 @@ impl Engine {
         }
         self.looked = Some(looked);
         seen
+    }
+
+    /// What the front end makes of `text` in the place of the text of `file`.
+    fn front_of(&self, state: State, file: &LoadedFile, text: &Rc<str>) -> (Vec<Rc<Decl>>, Vec<Diag>, CachedEnv) {
+        let file = LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), ..*file };
+        let current = self.open_file(state, &file);
+        (current.todo.map(Rc::new).collect(), current.report.front, current.state.checker)
     }
 
     /// The state after the first `count` files of `loaded`, for which `stages` were made.

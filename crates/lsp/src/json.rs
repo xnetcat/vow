@@ -7,6 +7,7 @@
 use std::fmt::Write;
 
 /// A JSON value.
+#[derive(Clone)]
 pub enum Json {
     Null,
     Bool(bool),

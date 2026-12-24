@@ -43,10 +43,14 @@ Working notes, deleted when the work is done. The contract is the brief of the b
 - `crates/lsp`: `json`, `text` (positions), `host` (what the CLI gives), `outline` (declarations
   by their first tokens), `engine` (checking, `look`), tested in `tests/engine.rs`.
 - Measured (engine only, tls.vow, load 22 on 12 threads): open 1.6 s, keystroke median 45 ms.
+- `names`, `program`, `session`, `complete`, `edits`, `paint`, `query`, `rpc`, `server`; `vow lsp`
+  and `vow query` in `crates/cli/src/commands/lsp.rs`.
+- `crates/cli/tests/lsp.rs` drives the real process: all requests on all files, random edits in
+  three encodings, broken input at every byte, odd clients, cancellation, panics, memory.
 
 ## Next
 
-1. Names (scopes from tokens) and their differential test; then the requests.
-2. Framing, server loop, `vow lsp`; a client that talks to the process.
-3. `vow query`.
-4. Editors, documents, latency table, attacks. Delete `examples/measure.rs` and this file.
+1. Tests of `vow query`; names that are declared twice, names never panic on random text.
+2. Editors (VS Code extension, `docs/EDITORS.md`), AGENT_GUIDE, LANGUAGE section 10, CONTRIBUTING,
+   CHANGELOG, `ci/test-times.tsv`.
+3. Latency table with the real process, attacks, full suites. Delete this file.

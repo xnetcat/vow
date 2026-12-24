@@ -17,6 +17,9 @@ pub struct ProgramFile {
     pub text: String,
     /// Whether it is a module of the library that is part of the compiler.
     pub library: bool,
+    /// Whether nobody edits it: a file of the library, or of a package that was fetched. Its text
+    /// counts even if an editor has another one.
+    pub fixed: bool,
     /// The files that it imports, directly or not.
     pub imports: Vec<u32>,
 }
@@ -64,6 +67,8 @@ pub trait Host {
     /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its
     /// file.
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>);
+    /// A directory for copies of the library's files, which editors can open.
+    fn library_dir(&self) -> Option<PathBuf>;
     /// Where `vow check` would keep its cache when started in `dir`.
     fn cache_dir(&self, dir: Option<&Path>) -> Option<PathBuf>;
 }
