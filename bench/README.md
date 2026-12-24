@@ -7,6 +7,10 @@ arrays in Vow, as an expert would tune them (`apps/NAME/NAME.tuned.*`). Two, `ma
 on 4-byte floats) are for vector instructions. `run.py` builds them, checks that every language
 prints the same bytes, and measures them.
 
+`apps/` has seven more, for one module of the library each: `base64`, `bigint`, `deque`, `gzip`, `heap`, `ordmap` and `regex`, in
+Vow and in Rust only, against the crates that people use for it or Rust's own library. `run.py` does not build them, because
+the crates have to be there; the first lines of each say what it does and what its arguments are.
+
 ## Running
 
 Needs Linux with `perf` (user-mode counters allowed), GNU time at `/usr/bin/time`, and

@@ -11,7 +11,7 @@ own document:
 
 | Document | What it has |
 |---|---|
-| [`LIBRARY.md`](LIBRARY.md) | vectors, lists, maps, sorting |
+| [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/par.vow`, and why they are sound |
@@ -289,7 +289,8 @@ your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
 may contain `builtin` declarations; its axioms count as library laws.
 
-The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
+The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
+`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).

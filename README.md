@@ -162,7 +162,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 |---|---|
 | [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) | how to write Vow, for an agent |
 | [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
-| [`docs/LIBRARY.md`](docs/LIBRARY.md) | vectors, lists, maps, sorting |
+| [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
