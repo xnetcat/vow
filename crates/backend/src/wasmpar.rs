@@ -44,6 +44,32 @@
 //! without wrapping round, so nothing that the program computes reaches what is below. The
 //! host gets addresses of the program as they are, without `base`.
 //!
+//! ## A size that is out of date
+//!
+//! When one thread makes the memory larger, the others need not know. An engine may keep the size for each
+//! instance, and check accesses against what it was. V8 (Chrome, Node, Deno) does so for atomic instructions and for
+//! `memory.fill`, and for every load and store where it cannot use guard pages. It corrects the size of another
+//! thread only when that gets to a certain place in its code, so a valid access may trap before. `memory.grow` with 0
+//! brings the size of the instance that executes it up to date, but takes too long to do it before
+//! every access. In JavaScriptCore (seen in Bun 1.4) all instances know the new size at once, but one that is made
+//! while another thread makes the memory larger may never learn it, nor by a `memory.grow` with 0, and sometimes
+//! the other thread stands still for ever.
+//!
+//! So the word [`GROWN`] counts how often the memory became larger, and each instance has in a global,
+//! [`Threads::seen`], what it was when its own size was right. They are compared
+//! wherever a thread may learn of an address that another one has got ([`Threads::refresh`]):
+//! when it has taken a lock, before it runs the call in a record, when the record it waited for is done, and
+//! when the host calls an export with an argument that may be an address. An address
+//! that comes in any other way is one that the thread knew already: `LoadWord` and `Wait` promise nothing about
+//! other memory (see `vow-ir`). The memory grows in steps that become larger with it, so few comparisons find a
+//! difference.
+//!
+//! And whatever changes what an engine knows of the memory happens with the lock [`GROW_LOCK`] held, one after the
+//! other: each `memory.grow`, also one with 0, and also what the host does. **A host takes that lock, the 32-bit word at
+//! 64, to make an instance** other than the first, and for a `memory.grow` of its own (`still` in `web/vow-worker.js`,
+//! `refresh` in `web/vow-threads.js`): 0 is free, 1 taken, and 2 taken with someone asleep, whom
+//! the one who gives it back wakes. The start function does not use it.
+//!
 //! The memory starts as zeros. The first instance copies the data of the program in, when it
 //! is made; the others wait until it is done.
 //!
@@ -66,8 +92,8 @@
 //!   For a thread of its own: before the store of [`JOB`], and after the load that saw it;
 //! - locks: what is written under a lock is written before the `rmw.xchg` that releases it, and
 //!   read after the `cmpxchg` or `rmw.xchg` that acquires it;
-//! - the size of the memory is written and read with atomic instructions. A thread that got an
-//!   address got it in one of the ways above, after the memory had grown;
+//! - the size of the memory is written and read with atomic instructions, and so is [`GROWN`]. A thread that got an
+//!   address got it in one of the ways above, after the memory had grown and [`GROWN`] had been changed;
 //! - the data of the program is copied before the store of [`STATE`] that says so, which every
 //!   later instance reads before it runs anything.
 
@@ -89,6 +115,8 @@ const STATE: i32 = 0;
 const BLOCKS: i32 = 4;
 /// The size of the program's memory, 64 bits.
 const SIZE: i32 = 8;
+/// How often the memory became larger.
+const GROWN: i32 = 16;
 const GROW_LOCK: i32 = 64;
 /// 64 bits, as in `x86par.rs`.
 const IDLE: i32 = 128;
@@ -124,6 +152,11 @@ const WAIT_SPINS: i32 = 200;
 /// The first and the longest time to sleep while waiting for a record, in nanoseconds.
 const NAP: i64 = 50_000;
 const LONGEST_NAP: i64 = 2_000_000;
+
+/// The memory grows by a quarter, but by no less and no more pages than these, unless the program needs more at once:
+/// 1 MiB and 64 MiB. What is not used takes addresses only.
+const LEAST_STEP: i32 = 16;
+const MOST_STEP: i32 = 1024;
 
 /// One searches, one less sleeps; and one more searches.
 const TO_SEARCH: i64 = (1 << 32) - 1;
@@ -182,9 +215,11 @@ pub(crate) enum Part {
     Look,
     WakePool,
     Search,
+    /// Brings the size that this instance knows up to date, in a program whose memory grows.
+    Refresh,
 }
 
-const PARTS: [Part; 21] = [
+const PARTS: [Part; 22] = [
     Part::RawLock,
     Part::RawUnlock,
     Part::Lock,
@@ -206,6 +241,7 @@ const PARTS: [Part; 21] = [
     Part::Look,
     Part::WakePool,
     Part::Search,
+    Part::Refresh,
 ];
 
 /// Where everything is in a module with threads.
@@ -221,6 +257,8 @@ pub(crate) struct Threads {
     /// Some thread runs a record.
     runs: bool,
     par: bool,
+    /// The memory may become larger.
+    pub(crate) grows: bool,
     /// The function that runs one, from the program.
     pub(crate) run: u32,
     /// The first of the functions here.
@@ -235,11 +273,13 @@ pub(crate) struct Threads {
     pub(crate) own: u32,
     /// Its block, `i32`; 0 if it has none.
     pub(crate) me: u32,
+    /// If `grows`: the word [`GROWN`] when the size that the instance knows was right, `i32`.
+    pub(crate) seen: u32,
 }
 
 impl Threads {
     /// The layout. The numbers of functions and globals are still to be filled in.
-    pub(crate) fn new(records: &Records, par: bool) -> Threads {
+    pub(crate) fn new(records: &Records, par: bool, grows: bool) -> Threads {
         let size = records.size;
         let count = if par { (RECORD_BYTES / size).clamp(MIN_RECORDS, MAX_RECORDS) } else { 0 };
         // The last record is for the call of a thread of its own.
@@ -256,6 +296,7 @@ impl Threads {
             threads,
             runs: !records.targets.is_empty(),
             par,
+            grows,
             run: none,
             first: none,
             thread_spawn: none,
@@ -266,6 +307,7 @@ impl Threads {
             processors: none,
             own: none,
             me: none,
+            seen: none,
         }
     }
 
@@ -279,6 +321,7 @@ impl Threads {
             Part::RawLock | Part::RawUnlock | Part::Lock | Part::Unlock | Part::Wait | Part::Wake | Part::Init => true,
             Part::New | Part::Claim | Part::Task | Part::Fresh | Part::Start | Part::Thread => self.runs,
             Part::Open | Part::Push | Part::Pop | Part::Await | Part::Take | Part::Look | Part::WakePool | Part::Search => self.runs && self.par,
+            Part::Refresh => self.grows,
         }
     }
 
@@ -340,7 +383,7 @@ impl Threads {
             Part::RawLock | Part::RawUnlock | Part::Task => (&[I32], &[]),
             Part::Lock | Part::Unlock | Part::Start | Part::Push | Part::Await => (&[I64], &[]),
             Part::Wait | Part::Wake => (&[I64, I64], &[]),
-            Part::Init | Part::WakePool | Part::Search => (&[], &[]),
+            Part::Init | Part::WakePool | Part::Search | Part::Refresh => (&[], &[]),
             Part::New | Part::Claim | Part::Take | Part::Look => (&[], &[I32]),
             Part::Fresh | Part::Pop => (&[], &[I64]),
             Part::Thread => (&[I32, I32], &[]),
@@ -353,6 +396,9 @@ impl Threads {
             Part::Lock | Part::Unlock => {
                 self.pointer(&mut a, 0);
                 a.call(self.function(if p == Part::Lock { Part::RawLock } else { Part::RawUnlock }));
+                if p == Part::Lock {
+                    self.refresh(&mut a);
+                }
             }
             Part::Wait => self.wait(&mut a),
             Part::Wake => self.wake(&mut a),
@@ -371,16 +417,19 @@ impl Threads {
             Part::Look => self.take(&mut a, false),
             Part::WakePool => self.wake_pool(&mut a),
             Part::Search => self.search(&mut a),
+            Part::Refresh => self.renew_alone(&mut a),
         }
         (params.to_vec(), results.to_vec(), a.finish())
     }
 
-    /// The `MemGrow` helper, `(n: i64) -> i64`: one thread at a time grows the memory. If it
-    /// cannot grow, the lock is not given back, and the program is over.
+    /// The `MemGrow` helper, `(n: i64) -> i64`: one thread at a time grows the memory.
     pub(crate) fn grow(&self) -> Vec<u8> {
         let mut a = Asm::new(1);
-        let (old, new, pages) = (a.local(op::I64), a.local(op::I64), a.local(op::I32));
+        let (old, new, pages, step) = (a.local(op::I64), a.local(op::I64), a.local(op::I32), a.local(op::I32));
+        // If it cannot, the program is over. Others may still look at the size of the memory.
         let fail = |a: &mut Asm| {
+            a.i32(GROW_LOCK);
+            a.call(self.function(Part::RawUnlock));
             a.i64(134);
             a.call(self.abort);
             a.op(op::UNREACHABLE);
@@ -393,7 +442,9 @@ impl Threads {
         });
         a.i32(GROW_LOCK);
         a.call(self.function(Part::RawLock));
-        // Nobody else writes it now.
+        // For `memory.size` below. Nobody else makes the memory larger now, nor writes `SIZE`.
+        self.outdated(&mut a, true);
+        a.when(|a| self.renew(a));
         a.i32(0);
         a.load(op::I64_LOAD, SIZE);
         a.set(old);
@@ -420,11 +471,40 @@ impl Threads {
         a.i32(0);
         a.op(op::I32_GT_S);
         a.when(|a| {
-            a.get(pages);
-            a.ops(&[op::MEMORY_GROW, 0]);
-            a.i32(-1);
-            a.op(op::I32_EQ);
-            a.when(fail);
+            let grow = |a: &mut Asm, by: u32| {
+                a.get(by);
+                a.ops(&[op::MEMORY_GROW, 0]);
+                a.i32(-1);
+                a.op(op::I32_EQ);
+            };
+            // Makes `step` the smaller one of it and `other`, or the larger one.
+            let choose = |a: &mut Asm, compare: u8, other: &dyn Fn(&mut Asm)| {
+                for _ in 0..2 {
+                    a.get(step);
+                    other(a);
+                }
+                a.ops(&[compare, op::SELECT]);
+                a.set(step);
+            };
+            a.ops(&[op::MEMORY_SIZE, 0]);
+            a.i32(2);
+            a.op(op::I32_SHR_U);
+            a.set(step);
+            choose(a, op::I32_LT_U, &|a| a.i32(MOST_STEP));
+            choose(a, op::I32_GT_S, &|a| a.i32(LEAST_STEP));
+            choose(a, op::I32_GT_S, &|a| a.get(pages));
+            grow(a, step);
+            a.when(|a| {
+                // Perhaps there is room for what the program needs.
+                grow(a, pages);
+                a.when(fail);
+            });
+            a.i32(0);
+            a.i32(1);
+            a.atomic(atomic::I32_ADD, GROWN);
+            a.i32(1);
+            a.op(op::I32_ADD);
+            a.set_global(self.seen);
         });
         a.i32(0);
         a.get(new);
@@ -433,6 +513,51 @@ impl Threads {
         a.call(self.function(Part::RawUnlock));
         a.get(old);
         a.finish()
+    }
+
+    /// Whether the memory may have become larger since this thread looked at its size. `alone`: with the lock
+    /// [`GROW_LOCK`] held, without which nobody changes the word.
+    fn outdated(&self, a: &mut Asm, alone: bool) {
+        a.i32(0);
+        if alone {
+            a.load(op::I32_LOAD, GROWN);
+        } else {
+            a.atomic(atomic::I32_LOAD, GROWN);
+        }
+        a.global(self.seen);
+        a.op(op::I32_NE);
+    }
+
+    /// Where this thread may just have learned of memory that another one asked for: see "A size that is out
+    /// of date".
+    fn refresh(&self, a: &mut Asm) {
+        if self.grows {
+            self.outdated(a, false);
+            a.when(|a| a.call(self.function(Part::Refresh)));
+        }
+    }
+
+    /// Brings the size that this instance knows up to date, with the lock [`GROW_LOCK`] held.
+    fn renew(&self, a: &mut Asm) {
+        a.i32(0);
+        a.ops(&[op::MEMORY_GROW, 0]);
+        a.i32(-1);
+        a.op(op::I32_EQ);
+        a.when(|a| a.op(op::UNREACHABLE)); // nothing was asked for
+        a.i32(0);
+        a.load(op::I32_LOAD, GROWN);
+        a.set_global(self.seen);
+    }
+
+    fn renew_alone(&self, a: &mut Asm) {
+        self.outdated(a, false);
+        a.when(|a| {
+            a.i32(GROW_LOCK);
+            a.call(self.function(Part::RawLock));
+            self.renew(a);
+            a.i32(GROW_LOCK);
+            a.call(self.function(Part::RawUnlock));
+        });
     }
 
     fn memory_size(&self, a: &mut Asm) {
@@ -821,6 +946,7 @@ impl Threads {
                 a.op(op::I32_EQ);
                 a.when(|a| a.call(self.function(Part::Search)));
             }
+            self.refresh(a);
             a.i64(0);
             a.set_global(self.own);
             a.get(BLOCK);
@@ -1039,6 +1165,7 @@ impl Threads {
     }
 
     fn task(&self, a: &mut Asm) {
+        self.refresh(a);
         a.get(0);
         a.load(op::I32_LOAD, CODE);
         a.op(op::I64_EXTEND_I32_U);
@@ -1150,6 +1277,7 @@ impl Threads {
         a.i64(-0x1_0001);
         a.atomic(atomic::I64_ADD, QUEUE);
         a.op(op::DROP);
+        self.refresh(a);
     }
 
     // ----- The pool -----

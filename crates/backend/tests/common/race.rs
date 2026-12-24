@@ -14,12 +14,16 @@
 //! access to memory that another thread asked for without an order after that. Starting a thread and
 //! waking one give no order, since hosts promise none.
 //!
+//! As in some engines, a thread does not hear that another one has made the memory larger: what it knows is the size at the
+//! start until it executes a `memory.grow` itself, and an access beyond that ends the run as a race does. The word by which
+//! the runtime notices orders nothing here, so that no race can hide behind it.
+//!
 //! [`Module::atomics`] and [`Module::weaken`] are for the test of the tests: they make an atomic
 //! instruction an ordinary one, or leave a notification out.
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// An instruction: the opcode, with the prefix as its high byte, and what follows it.
@@ -32,9 +36,12 @@ struct Ins {
 
 const ATOMIC: u16 = 0xFE00;
 /// An atomic instruction that was made an ordinary one.
-const WEAK: u16 = 0xFD00;
+const WEAK: u16 = 0xFB00;
+const SIMD: u16 = 0xFD00;
 const BULK: u16 = 0xFC00;
 const NOP: u16 = 0x01;
+/// The word of `wasmpar.rs` that counts how often the memory became larger.
+const GROWN: usize = 16;
 
 #[derive(Clone)]
 struct Function {
@@ -51,7 +58,7 @@ pub struct Module {
     imports: Vec<(String, usize, usize)>,
     /// Imported globals, then the others with their values.
     imported_globals: Vec<String>,
-    globals: Vec<u64>,
+    globals: Vec<u128>,
     functions: Vec<Function>,
     exports: HashMap<String, u32>,
     start: Option<u32>,
@@ -59,6 +66,8 @@ pub struct Module {
     pub base: usize,
     initial: usize,
     tables: Vec<Vec<u32>>,
+    /// The constants of vector instructions, and the lanes that they choose.
+    vectors: Vec<u128>,
 }
 
 struct Reader<'a> {
@@ -121,6 +130,7 @@ impl Module {
             base: usize::MAX,
             initial: 0,
             tables: vec![],
+            vectors: vec![],
         };
         let mut types = Vec::new();
         let mut r = Reader { b: wasm, i: 8 };
@@ -173,10 +183,13 @@ impl Module {
                         s.byte();
                         s.byte();
                         let value = match s.byte() {
-                            0x41 => s.sleb() as u32 as u64,
-                            0x42 => s.sleb() as u64,
-                            0x43 => (0..4).fold(0, |x, i| x | u64::from(s.byte()) << (8 * i)),
-                            0x44 => (0..8).fold(0, |x, i| x | u64::from(s.byte()) << (8 * i)),
+                            0x41 => s.sleb() as u32 as u128,
+                            0x42 => s.sleb() as u64 as u128,
+                            op @ (0x43 | 0x44) => (0..if op == 0x43 { 4 } else { 8 }).fold(0, |x, i| x | u128::from(s.byte()) << (8 * i)),
+                            0xFD => {
+                                assert_eq!(s.byte(), 0x0C);
+                                (0..16).fold(0, |x, i| x | u128::from(s.byte()) << (8 * i))
+                            }
                             op => panic!("a global with {op:#x}"),
                         };
                         assert_eq!(s.byte(), 0x0B);
@@ -274,6 +287,14 @@ impl Module {
                 0xFC08 => (a, b) = (r.uleb() as u32, r.uleb()),
                 0xFC09 | 0xFC0B => a = r.uleb() as u32,
                 op if op & 0xFF00 == ATOMIC => (a, b) = (r.uleb() as u32, r.uleb()),
+                0xFD0C | 0xFD0D => {
+                    a = self.vectors.len() as u32;
+                    self.vectors.push((0..16).fold(0, |x, i| x | u128::from(r.byte()) << (8 * i)));
+                }
+                // The lane that an instruction says: `a`.
+                0xFD15..=0xFD22 => a = r.byte().into(),
+                0xFD00..=0xFD0B | 0xFD5C | 0xFD5D => (_, b) = (r.uleb(), r.uleb()),
+                0xFD54..=0xFD5B => (_, b, a) = (r.uleb(), r.uleb(), r.byte().into()),
                 _ => {}
             }
             code.push(Ins { op, a, b });
@@ -292,12 +313,18 @@ impl Module {
         self.functions.iter().enumerate().flat_map(of).collect()
     }
 
+    /// Moves an access up by so many bytes.
+    pub fn shift(&mut self, (function, at): (usize, usize), by: u64) {
+        self.functions[function].code[at].b += by;
+    }
+
     /// The first of the functions for threads: the start function is the seventh of them.
     pub fn runtime(&self) -> usize {
         self.start.expect("a start function") as usize - self.imports.len() - 6
     }
 
-    /// How many there are: more in a module that starts threads, and more again with a pool.
+    /// How many there are: more in a module that starts threads, and more again with a pool. One is not counted,
+    /// which `refreshes` is about.
     fn parts(&self) -> usize {
         if !self.imports.iter().any(|i| i.0 == "wasi.thread-spawn") {
             7
@@ -315,16 +342,32 @@ impl Module {
         i.op = WEAK | i.op & 0xFF;
     }
 
-    /// Makes a call to a function that has no result and one parameter nothing: a lock that is not
+    /// Makes a call to a function that has no result and at most one parameter nothing: a lock that is not
     /// taken.
     pub fn leave_out(&mut self, (function, at): (usize, usize)) {
-        let i = &mut self.functions[function].code[at];
+        let i = self.functions[function].code[at];
         assert_eq!(i.op, 0x10);
-        *i = Ins { op: 0x1A, a: 0, b: 0 };
+        let f = &self.functions[i.a as usize - self.imports.len()];
+        assert!(f.params < 2 && f.results == 0);
+        self.functions[function].code[at] = Ins { op: if f.params == 1 { 0x1A } else { NOP }, a: 0, b: 0 };
     }
 
-    /// Lets the runtime look only a few times before it sleeps, which leaves the program what it is.
-    /// So the ways that begin with sleep are reached in short runs, too.
+    /// Whether the program ends right after this call.
+    pub fn ends_after(&self, (function, at): (usize, usize)) -> bool {
+        let code = &self.functions[function].code;
+        code[at + 1].op == 0x42 && code[at + 2].op == 0x10 && self.imports.get(code[at + 2].a as usize).is_some_and(|i| i.0 == "vow.abort")
+    }
+
+    /// Where the size that a thread knows may be brought up to date, in the runtime and in what the host calls: calls
+    /// of the last function of the runtime, which only a program whose memory grows has.
+    pub fn refreshes(&self) -> [Vec<(usize, usize)>; 2] {
+        let last = self.runtime() + self.parts();
+        self.calls(last).into_iter().partition::<Vec<_>, _>(|(f, _)| *f < last).into()
+    }
+
+    /// Lets the runtime look only a few times before it sleeps, and make the memory no larger than the program asks for,
+    /// which leaves the program what it is. So the ways that begin with sleep, or with memory that is new to a thread, are
+    /// reached in short runs, too.
     pub fn hurry(&mut self) {
         let (first, n) = (self.runtime(), self.parts());
         let mut found = 0;
@@ -334,6 +377,12 @@ impl Module {
             }
         }
         assert!(found >= if n == 21 { 4 } else { 3 }, "the numbers of `wasmpar.rs` are others");
+        // The steps are in the function that is the only one to grow the memory by more than nothing.
+        for f in self.functions[..first].iter_mut().filter(|f| f.code.iter().any(|i| i.op == 0x40)) {
+            let steps: Vec<&mut Ins> = f.code.iter_mut().filter(|i| i.op == 0x41 && matches!(i.b, 16 | 1024)).collect();
+            assert_eq!(steps.len(), 4, "the steps of `wasmpar.rs` are others");
+            steps.into_iter().for_each(|i| i.b = 1);
+        }
     }
 
     /// Where a function (not counting imports) is called.
@@ -412,9 +461,10 @@ enum State {
 struct Thread {
     state: State,
     frames: Vec<Frame>,
-    stack: Vec<u64>,
+    /// A number of 64 bits or less is in the low bits, with zeros above.
+    stack: Vec<u128>,
     labels: Vec<Label>,
-    globals: Vec<u64>,
+    globals: Vec<u128>,
     /// How much of each thread happened before what this one does next.
     clock: Vec<u32>,
     /// What to call after the start function.
@@ -424,6 +474,8 @@ struct Thread {
     about: Option<u64>,
     /// The host called it, and gets the result.
     returns: bool,
+    /// The size of the memory that it knows, in pages.
+    sees: usize,
 }
 
 /// What is known of a word of 32 bits that was used atomically.
@@ -465,6 +517,8 @@ pub struct Machine<'m> {
     pub started: usize,
     /// Functions whose ordinary loads need no order: whatever they get does no harm.
     pub careless: Vec<usize>,
+    /// The vector instructions that accessed memory.
+    pub vectors: BTreeSet<(usize, usize)>,
     /// This one runs rarely.
     slow: usize,
     /// One in this many atomic instructions lets another thread run.
@@ -514,6 +568,7 @@ impl<'m> Machine<'m> {
             started: 0,
             careless: vec![],
             slow: 0,
+            vectors: BTreeSet::new(),
             switches: 1,
             host,
         };
@@ -533,6 +588,11 @@ impl<'m> Machine<'m> {
     /// The program's memory.
     pub fn memory(&self) -> &[u8] {
         &self.memory[self.module.base..self.pages * 65536]
+    }
+
+    /// The lock with which the memory is made larger.
+    pub fn grow_lock(&self) -> u64 {
+        self.load(64, 4)
     }
 
     /// The word at an address of the program.
@@ -570,19 +630,34 @@ impl<'m> Machine<'m> {
         self.instance((self.module.exports[name], args.iter().map(|a| *a as u64).collect()), true, true);
     }
 
+    /// Calls an export in a thread of the host's own between two calls in the first one, and tells that one the result.
+    pub fn call_other(&mut self, name: &str, args: &[i64]) -> End {
+        assert!(self.threads[0].state == State::Done);
+        self.instance((self.module.exports[name], args.iter().map(|a| *a as u64).collect()), true, true);
+        let t = self.threads.len() - 1;
+        match self.run() {
+            Err(End::Deadlock) if self.threads[t].state == State::Done => {
+                let clock = self.threads[t].clock.clone();
+                join(&mut self.threads[0].clock, &clock);
+                End::Returned(self.threads[t].stack.pop().unwrap_or(0) as i64)
+            }
+            end => end.unwrap_or_else(|end| end),
+        }
+    }
+
     fn instance(&mut self, entry: (u32, Vec<u64>), sleeps: bool, returns: bool) {
         let imported = self.module.imported_globals.iter().map(|name| match name.as_str() {
-            "vow.sleeps" => sleeps as u64,
+            "vow.sleeps" => sleeps as u128,
             "vow.processors" => self.host.processors.into(),
-            "vow.secret0" => vow_backend::DEFAULT_SECRET[0] as u64,
-            "vow.secret1" => vow_backend::DEFAULT_SECRET[1] as u64,
+            "vow.secret0" => u128::from(vow_backend::DEFAULT_SECRET[0] as u64),
+            "vow.secret1" => u128::from(vow_backend::DEFAULT_SECRET[1] as u64),
             name => panic!("no global {name} here"),
         });
         let globals = imported.chain(self.module.globals.iter().copied()).collect();
         let n = self.threads.len();
         let mut clock = vec![0; n + 1];
         clock[n] = 1;
-        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns };
+        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns, sees: self.module.initial };
         if let Some(f) = self.module.start {
             enter(self.module, &mut t, f as usize - self.module.imports.len());
         }
@@ -627,7 +702,7 @@ impl<'m> Machine<'m> {
                     match self.threads[t].entry.take() {
                         Some((f, args)) => {
                             let x = &mut self.threads[t];
-                            x.stack.extend(args);
+                            x.stack.extend(args.into_iter().map(u128::from));
                             enter(self.module, x, f as usize - self.module.imports.len());
                         }
                         None if t == 0 => {
@@ -664,10 +739,13 @@ impl<'m> Machine<'m> {
 
     // ----- Memory -----
 
-    /// The address of `n` bytes, which must be there.
-    fn range(&self, at: u64, n: u64) -> Step<usize> {
+    /// The address of `n` bytes, which must be there and which thread `t` must know to be there.
+    fn range(&self, t: usize, at: u64, n: u64) -> Step<usize> {
         if at + n > self.pages as u64 * 65536 {
             return trap("out of bounds memory access");
+        }
+        if at + n > self.threads[t].sees as u64 * 65536 {
+            return Err(End::Race(format!("an access at {} beyond the size that is known here", at as i64 - self.module.base as i64)));
         }
         Ok(at as usize)
     }
@@ -782,7 +860,7 @@ impl<'m> Machine<'m> {
             if writes {
                 mark(&mut atom.written);
             }
-            if reads {
+            if reads && at != GROWN {
                 join(clock, &atom.released);
             }
             if writes {
@@ -815,13 +893,13 @@ impl<'m> Machine<'m> {
         let locals = frame.locals;
         macro_rules! pop {
             () => {
-                x.stack.pop().unwrap()
+                x.stack.pop().unwrap() as u64
             };
         }
         macro_rules! push {
             ($e:expr) => {{
-                let e = $e;
-                x.stack.push(e)
+                let e: u64 = $e;
+                x.stack.push(e.into())
             }};
         }
         macro_rules! two {
@@ -890,14 +968,14 @@ impl<'m> Machine<'m> {
                 pop!();
             }
             0x1B => {
-                let (c, b, a) = (pop!(), pop!(), pop!());
-                push!(if c as u32 != 0 { a } else { b })
+                let (c, b, a) = (pop!(), x.stack.pop().unwrap(), x.stack.pop().unwrap());
+                x.stack.push(if c as u32 != 0 { a } else { b })
             }
-            0x20 => push!(x.stack[locals + i.a as usize]),
-            0x21 => x.stack[locals + i.a as usize] = pop!(),
+            0x20 => x.stack.push(x.stack[locals + i.a as usize]),
+            0x21 => x.stack[locals + i.a as usize] = x.stack.pop().unwrap(),
             0x22 => x.stack[locals + i.a as usize] = *x.stack.last().unwrap(),
-            0x23 => push!(x.globals[i.a as usize]),
-            0x24 => x.globals[i.a as usize] = pop!(),
+            0x23 => x.stack.push(x.globals[i.a as usize]),
+            0x24 => x.globals[i.a as usize] = x.stack.pop().unwrap(),
             0x28..=0x35 => {
                 let n = match i.op {
                     0x28 | 0x2A | 0x34 | 0x35 => 4,
@@ -906,7 +984,7 @@ impl<'m> Machine<'m> {
                     _ => 2,
                 };
                 let at = u64::from(pop!() as u32) + i.b;
-                let at = self.range(at, n as u64)?;
+                let at = self.range(t, at, n as u64)?;
                 self.plain(t, at, n, false)?;
                 let v = self.load(at, n);
                 let v = match i.op {
@@ -917,7 +995,7 @@ impl<'m> Machine<'m> {
                     0x34 => v as i32 as u64,
                     _ => v,
                 };
-                self.threads[t].stack.push(v);
+                self.threads[t].stack.push(v.into());
             }
             0x36..=0x3E => {
                 let n = match i.op {
@@ -927,11 +1005,16 @@ impl<'m> Machine<'m> {
                     _ => 2,
                 };
                 let (v, at) = (pop!(), u64::from(pop!() as u32) + i.b);
-                let at = self.range(at, n as u64)?;
+                let at = self.range(t, at, n as u64)?;
                 self.plain(t, at, n, true)?;
                 self.store(at, n, v);
             }
-            0x3F => push!(self.pages as u64),
+            // An engine may know better here than where it checks an access.
+            0x3F => {
+                let sees = x.sees;
+                let n = if self.next(2) == 0 { sees } else { self.pages };
+                self.threads[t].stack.push(n as u128);
+            }
             0x40 => {
                 let n = pop!() as u32 as usize;
                 if self.pages + n > self.grown.len() {
@@ -941,6 +1024,7 @@ impl<'m> Machine<'m> {
                     let now = epoch(t, x.clock[t]);
                     self.grown[self.pages..self.pages + n].fill(now);
                     self.pages += n;
+                    x.sees = self.pages;
                 }
             }
             0x41..=0x44 => push!(i.b),
@@ -1060,18 +1144,19 @@ impl<'m> Machine<'m> {
             op if op == BULK | 6 => push!((f64::from_bits(pop!()) as i64) as u64),
             op if op == BULK | 8 => {
                 let (n, from, to) = (pop!() as u32 as usize, pop!() as u32 as usize, u64::from(pop!() as u32));
-                let to = self.range(to, n as u64)?;
+                let to = self.range(t, to, n as u64)?;
                 self.plain(t, to, n, true)?;
                 self.memory[to..to + n].copy_from_slice(&module.data[i.a as usize][from..from + n]);
             }
             op if op == BULK | 9 => {}
             op if op == BULK | 11 => {
                 let (n, v, to) = (pop!() as u32 as usize, pop!() as u8, u64::from(pop!() as u32));
-                let to = self.range(to, n as u64)?;
+                let to = self.range(t, to, n as u64)?;
                 self.plain(t, to, n, true)?;
                 self.memory[to..to + n].fill(v);
             }
             op if op & 0xFF00 == ATOMIC || op & 0xFF00 == WEAK => return self.atomic_step(t, i),
+            op if op & 0xFF00 == SIMD => self.vector_step(t, i)?,
             op => panic!("no instruction {op:#x} here"),
         }
         Ok(false)
@@ -1080,7 +1165,7 @@ impl<'m> Machine<'m> {
     fn atomic_step(&mut self, t: usize, i: Ins) -> Step<bool> {
         let weak = i.op & 0xFF00 == WEAK;
         let x = &mut self.threads[t];
-        let mut pop = || x.stack.pop().unwrap();
+        let mut pop = || x.stack.pop().unwrap() as u64;
         let op = i.op & 0xFF;
         let n = if matches!(op, 0x02 | 0x11 | 0x18 | 0x1F | 0x42 | 0x49) { 8 } else { 4 };
         let (mut a, mut b, mut time) = (0, 0, 0);
@@ -1094,7 +1179,7 @@ impl<'m> Machine<'m> {
         if !at.is_multiple_of(n) {
             return trap("unaligned atomic");
         }
-        let at = self.range(at, n)?;
+        let at = self.range(t, at, n)?;
         let n = n as usize;
         let old = self.load(at, n);
         let cut = |v: u64| if n == 4 { v as u32 as u64 } else { v };
@@ -1114,7 +1199,7 @@ impl<'m> Machine<'m> {
                     self.threads[u].state = State::Runs;
                     woken += 1;
                 }
-                self.threads[t].stack.push(woken);
+                self.threads[t].stack.push(woken.into());
                 return Ok(true);
             }
             0x01 | 0x02 => {
@@ -1152,15 +1237,205 @@ impl<'m> Machine<'m> {
         if let Some(v) = write {
             self.store(at, n, v);
         }
-        self.threads[t].stack.extend(result);
+        self.threads[t].stack.extend(result.map(u128::from));
         Ok(true)
+    }
+
+    /// An instruction of `simd128`: those that `vector/wasm.rs` and `wasmopt.rs` write.
+    fn vector_step(&mut self, t: usize, i: Ins) -> Step<()> {
+        let op = i.op & 0xFF;
+        // How many bytes it reads or writes.
+        let bytes = match op {
+            0x00 | 0x0B => 16,
+            0x01..=0x06 | 0x5D => 8,
+            0x5C => 4,
+            0x54..=0x5B => 1 << (op & 3),
+            _ => 0,
+        };
+        if bytes > 0 {
+            let stores = matches!(op, 0x0B | 0x58..=0x5B);
+            let x = &mut self.threads[t];
+            let frame = x.frames.last().unwrap();
+            self.vectors.insert((frame.function, frame.pc - 1));
+            // A load of one lane keeps the others.
+            let v = if stores || matches!(op, 0x54..=0x57) { x.stack.pop().unwrap() } else { 0 };
+            let at = u64::from(x.stack.pop().unwrap() as u32) + i.b;
+            let at = self.range(t, at, bytes as u64)?;
+            self.plain(t, at, bytes, stores)?;
+            let lane = 8 * bytes as u32 * i.a;
+            if stores {
+                self.memory[at..at + bytes].copy_from_slice(&(v >> lane).to_le_bytes()[..bytes]);
+                return Ok(());
+            }
+            let loaded = (0..bytes).fold(0, |x, k| x | u128::from(self.memory[at + k]) << (8 * k));
+            self.threads[t].stack.push(match op {
+                0x01..=0x06 => extend(loaded, 8 << ((op - 1) / 2), op & 1 == 1),
+                0x54..=0x57 => v & !(low(8 * bytes as u32) << lane) | loaded << lane,
+                _ => loaded,
+            });
+            return Ok(());
+        }
+        let vectors = &self.module.vectors;
+        let stack = &mut self.threads[t].stack;
+        let mut pop = || stack.pop().unwrap();
+        // The width of the lanes of the instructions that come for each of them: 8, 16, 32 or 64.
+        let w = 8 << (op.wrapping_sub(0x60) / 0x20 % 4);
+        let result = match op {
+            0x0C => vectors[i.a as usize],
+            0x0D => {
+                let (b, a) = (pop(), pop());
+                let from = |k: u8| if k < 16 { a >> (8 * k) } else { b >> (8 * (k - 16)) };
+                lanes(8, |k| from((vectors[i.a as usize] >> (8 * k)) as u8) as u64)
+            }
+            0x0F..=0x12 => {
+                let x = pop() as u64;
+                lanes(8 << (op - 0x0F), |_| x)
+            }
+            0x14 => {
+                let x = pop() as u64;
+                lanes(64, |_| x)
+            }
+            0x1E | 0x22 => {
+                let (x, v) = (pop(), pop());
+                v & !(low(64) << (64 * i.a)) | (x & low(64)) << (64 * i.a)
+            }
+            0x15 | 0x16 | 0x18 | 0x19 | 0x1B | 0x1D | 0x21 => {
+                let w = [8, 8, 0, 16, 16, 0, 32, 0, 64, 0, 0, 0, 64][op as usize - 0x15];
+                let x = lane(pop(), w, i.a);
+                u128::from(if matches!(op, 0x15 | 0x18) { signed(x, w) as u32 as u64 } else { x })
+            }
+            0x23 | 0x2D | 0x37 | 0xD6 => {
+                let (b, a) = (pop(), pop());
+                each(width_of(op, [0x23, 0x2D, 0x37, 0xD6]), a, b, |a, b, _| all_ones(a == b))
+            }
+            0x27 | 0x31 | 0x3B | 0xD9 => {
+                let (b, a) = (pop(), pop());
+                each(width_of(op, [0x27, 0x31, 0x3B, 0xD9]), a, b, |a, b, w| all_ones(signed(a, w) > signed(b, w)))
+            }
+            0x41 | 0x43 | 0x45 | 0x47 | 0x49 | 0x4B => {
+                let (b, a) = (pop(), pop());
+                let is = |a: f64, b: f64| match op % 6 {
+                    5 => a == b,
+                    1 => a < b,
+                    _ => a <= b,
+                };
+                each(if op < 0x47 { 32 } else { 64 }, a, b, |a, b, w| all_ones(is(float(a, w), float(b, w))))
+            }
+            0x4E => pop() & pop(),
+            0x4F => !pop() & pop(),
+            0x50 => pop() | pop(),
+            0x51 => pop() ^ pop(),
+            0x52 => {
+                let (c, b, a) = (pop(), pop(), pop());
+                a & c | b & !c
+            }
+            0x53 => u128::from(pop() != 0),
+            // Between binary32 and binary64, and from integers.
+            0x5E => pair(pop(), 64, 32, |x| u64::from((f64::from_bits(x) as f32).to_bits())),
+            0x5F => pair(pop(), 32, 64, |x| f64::from(f32::from_bits(x as u32)).to_bits()),
+            0xFE => pair(pop(), 32, 64, |x| f64::from(x as i32).to_bits()),
+            0xFA => each(32, pop(), 0, |x, _, _| u64::from((x as i32 as f32).to_bits())),
+            0x67..=0x6A | 0x74 | 0x75 | 0x7A | 0x94 => {
+                let w = if op < 0x6B { 32 } else { 64 };
+                each(w, pop(), 0, |x, _, _| {
+                    let x = float(x, w);
+                    let y = match op {
+                        0x67 | 0x74 => x.ceil(),
+                        0x68 | 0x75 => x.floor(),
+                        0x69 | 0x7A => x.trunc(),
+                        _ => x.round_ties_even(),
+                    };
+                    bits(y, w)
+                })
+            }
+            0xEC => each(64, pop(), 0, |x, _, _| x & !(1 << 63)),
+            0xED => each(64, pop(), 0, |x, _, _| x ^ 1 << 63),
+            0xE3 | 0xEF => {
+                let w = if op == 0xE3 { 32 } else { 64 };
+                each(w, pop(), 0, |x, _, _| if w == 32 { f32::from_bits(x as u32).sqrt().to_bits().into() } else { f64::from_bits(x).sqrt().to_bits() })
+            }
+            0xE4..=0xE9 | 0xF0..=0xF5 => {
+                let (b, a) = (pop(), pop());
+                let (w, what) = if op < 0xF0 { (32, op - 0xE4) } else { (64, op - 0xF0) };
+                each(w, a, b, |a, b, w| {
+                    if what >= 4 {
+                        return best(a, b, w, what == 4);
+                    }
+                    if w == 64 {
+                        let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+                        [a + b, a - b, a * b, a / b][what as usize].to_bits()
+                    } else {
+                        let (a, b) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+                        [a + b, a - b, a * b, a / b][what as usize].to_bits().into()
+                    }
+                })
+            }
+            0x64 | 0x84 | 0xA4 | 0xC4 => {
+                let x = pop();
+                (0..128 / w).fold(0, |bits, k| bits | (x >> (w * (k + 1) - 1) & 1) << k)
+            }
+            0x65 | 0x66 | 0x85 | 0x86 => {
+                let (b, a) = (pop(), pop());
+                let (from, to) = (2 * w, w);
+                let (least, most) = if op & 1 == 1 { (-(1 << (to - 1)), (1 << (to - 1)) - 1) } else { (0, (1 << to) - 1) };
+                let n = 128 / from;
+                lanes(to, |k| signed(if k < n { lane(a, from, k) } else { lane(b, from, k - n) }, from).clamp(least, most) as u64)
+            }
+            // The products of two lanes that are half as wide.
+            0xBE | 0xBF => {
+                let (b, a, high) = (pop(), pop(), u32::from(op == 0xBF) * 4);
+                lanes(32, |k| lane(a, 16, high + k) * lane(b, 16, high + k))
+            }
+            0xBA => {
+                let (b, a) = (pop(), pop());
+                let product = |k| signed(lane(a, 16, k), 16).wrapping_mul(signed(lane(b, 16, k), 16));
+                lanes(32, |k| product(2 * k).wrapping_add(product(2 * k + 1)) as u64)
+            }
+            0x7D | 0x7F => {
+                let (x, from) = (pop(), if op == 0x7D { 8 } else { 16 });
+                lanes(2 * from, |k| lane(x, from, 2 * k) + lane(x, from, 2 * k + 1))
+            }
+            0x95 | 0xB5 | 0xD5 => {
+                let (b, a) = (pop(), pop());
+                each(w, a, b, |a, b, _| a.wrapping_mul(b))
+            }
+            // The rest is the same in each group of 32 codes.
+            _ => match op.wrapping_sub(0x60) % 0x20 {
+                k @ 0x07..=0x0A => {
+                    let x = pop();
+                    extend(if k & 1 == 0 { x >> 64 } else { x }, w / 2, k < 0x09)
+                }
+                k @ 0x0B..=0x0D => {
+                    let (by, x) = (pop() as u32 % w, pop());
+                    each(w, x, 0, |x, _, w| match k {
+                        0x0B => x << by,
+                        0x0C => (signed(x, w) >> by) as u64,
+                        _ => x >> by,
+                    })
+                }
+                k @ (0x0E | 0x11) => {
+                    let (b, a) = (pop(), pop());
+                    each(w, a, b, |a, b, _| if k == 0x0E { a.wrapping_add(b) } else { a.wrapping_sub(b) })
+                }
+                k @ 0x16..=0x19 if w < 64 => {
+                    let (b, a) = (pop(), pop());
+                    each(w, a, b, |a, b, w| {
+                        let less = if k % 2 == 0 { signed(a, w) < signed(b, w) } else { a < b };
+                        if less == (k < 0x18) { a } else { b }
+                    })
+                }
+                _ => panic!("no vector instruction {op:#x} here"),
+            },
+        };
+        self.threads[t].stack.push(result);
+        Ok(())
     }
 
     /// Whether the call synchronises.
     fn host_call(&mut self, t: usize, f: usize) -> Step<bool> {
         let (name, params, _) = &self.module.imports[f];
         let x = &mut self.threads[t];
-        let args = x.stack.split_off(x.stack.len() - params);
+        let args: Vec<u64> = x.stack.split_off(x.stack.len() - params).into_iter().map(|a| a as u64).collect();
         match name.as_str() {
             "vow.print_i64" => {
                 let _ = writeln!(Out(&mut self.output), "{}", args[0] as i64);
@@ -1175,16 +1450,16 @@ impl<'m> Machine<'m> {
             "vow.sleeping" => self.threads[t].about = Some(args[0] as u32 as u64),
             "vow.sys" if args[0] == 1 && args[1] == 1 => {
                 self.print(t, args[2], args[3])?;
-                self.threads[t].stack.push(args[3]);
+                self.threads[t].stack.push(args[3].into());
             }
             "wasi.thread-spawn" => {
                 if self.started == self.host.threads {
-                    self.threads[t].stack.push(u64::from(u32::MAX));
+                    self.threads[t].stack.push(u32::MAX.into());
                 } else {
                     self.started += 1;
                     let id = self.threads.len() as u64;
                     self.instance((self.module.exports["wasi_thread_start"], vec![id, args[0]]), true, false);
-                    self.threads[t].stack.push(id);
+                    self.threads[t].stack.push(id.into());
                 }
                 return Ok(true);
             }
@@ -1194,10 +1469,78 @@ impl<'m> Machine<'m> {
     }
 
     fn print(&mut self, t: usize, at: u64, n: u64) -> Step<()> {
-        let at = self.range(at + self.module.base as u64, n)?;
+        // The host sees to it that it knows the size.
+        self.threads[t].sees = self.pages;
+        let at = self.range(t, at + self.module.base as u64, n)?;
         self.plain(t, at, n as usize, false)?;
         self.output.extend_from_slice(&self.memory[at..at + n as usize]);
         Ok(())
+    }
+}
+
+/// The lowest `w` bits.
+fn low(w: u32) -> u128 {
+    (1 << w) - 1
+}
+
+/// The lane of `w` bits with number `k`.
+fn lane(x: u128, w: u32, k: u32) -> u64 {
+    (x >> (w * k) & low(w)) as u64
+}
+
+/// A vector of what `f` gives for the number of each lane, of which it keeps `w` bits.
+fn lanes(w: u32, f: impl Fn(u32) -> u64) -> u128 {
+    (0..128 / w).fold(0, |x, k| x | (u128::from(f(k)) & low(w)) << (w * k))
+}
+
+/// The same for the lanes of two vectors, and their width.
+fn each(w: u32, a: u128, b: u128, f: impl Fn(u64, u64, u32) -> u64) -> u128 {
+    lanes(w, |k| f(lane(a, w, k), lane(b, w, k), w))
+}
+
+/// What `f` gives for the two lowest lanes of `from` bits, in the two lowest of `to` bits.
+fn pair(x: u128, from: u32, to: u32, f: impl Fn(u64) -> u64) -> u128 {
+    (0..2).fold(0, |y, k| y | u128::from(f(lane(x, from, k))) << (to * k))
+}
+
+/// The lanes of `w` bits in the lower half, twice as wide.
+fn extend(x: u128, w: u32, sign: bool) -> u128 {
+    lanes(2 * w, |k| if sign { signed(lane(x, w, k), w) as u64 } else { lane(x, w, k) })
+}
+
+fn signed(x: u64, w: u32) -> i64 {
+    (x << (64 - w)) as i64 >> (64 - w)
+}
+
+fn all_ones(yes: bool) -> u64 {
+    if yes { u64::MAX } else { 0 }
+}
+
+fn width_of(op: u16, all: [u16; 4]) -> u32 {
+    8 << all.iter().position(|x| *x == op).unwrap()
+}
+
+/// A number of `w` bits, 32 or 64, of which every one of 32 is one of 64.
+fn float(x: u64, w: u32) -> f64 {
+    if w == 64 { f64::from_bits(x) } else { f32::from_bits(x as u32).into() }
+}
+
+fn bits(x: f64, w: u32) -> u64 {
+    if w == 64 { x.to_bits() } else { (x as f32).to_bits().into() }
+}
+
+/// `fNN.min` or `fNN.max`.
+fn best(a: u64, b: u64, w: u32, less: bool) -> u64 {
+    let (x, y) = (float(a, w), float(b, w));
+    if x.is_nan() || y.is_nan() {
+        bits(f64::NAN, w)
+    } else if x == y {
+        // They differ only in the sign of a zero.
+        if less { a | b } else { a & b }
+    } else if (x < y) == less {
+        a
+    } else {
+        b
     }
 }
 

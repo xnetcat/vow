@@ -18,35 +18,91 @@ fn module(d: &TempDir) -> PathBuf {
     module
 }
 
-/// Runs `cases`, or all, in `engine`. The standard input is a pipe that has 200,000 bytes after a while.
-fn cases(engine: &str, module: &PathBuf, web: Option<&PathBuf>, cases: &[&str]) -> Out {
+/// Runs `cases`, or all, in `engine`, which may have options, with the files in `web`. The standard input is a pipe that has
+/// 200,000 bytes after a while. `fails`: a case is expected to fail, often because it does not end. `part`: see
+/// `wasm_threads.mjs`.
+fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &str, fails: bool) -> Out {
     let mut c = Command::new("sh");
-    let limit = if web.is_none() { "280" } else if engine == "node" { "15" } else { "90" };
-    c.args(["-c", "(sleep 0.3; head -c 200000 /dev/zero) | timeout \"$@\"", "sh", limit, engine]);
+    let limit = if !fails { "580" } else if engine == "node" { "15" } else { "60" };
+    c.args(["-c", "(sleep 0.3; head -c 200000 /dev/zero) | timeout \"$@\"", "sh", limit]).args(engine.split(' '));
     if engine == "deno" {
         c.args(["run", "--quiet", "--no-lock", "-A"]);
     }
-    c.arg(root().join("crates/cli/tests/wasm_threads.mjs")).arg(module).args(cases).stdin(Stdio::null());
-    if let Some(web) = web {
-        c.env("VOW_WEB", web).env("VOW_LIMIT", if engine == "node" { "6000" } else { "60000" }).env("VOW_PROGRAMS", "40");
+    c.arg(root().join("crates/cli/tests/wasm_threads.mjs")).arg(module).args(cases).stdin(Stdio::null()).env("VOW_WEB", web).env("VOW_PART", part);
+    if fails {
+        c.env("VOW_LIMIT", if engine == "node" { "6000" } else { "40000" }).env("VOW_PROGRAMS", "40");
     }
-    run_cmd(&mut c, Duration::from_secs(300))
+    run_cmd(&mut c, Duration::from_secs(600))
 }
+
+/// A directory with the files of `web/`, with each `(file, from, to)` of `changes` done.
+fn changed_web(web: &std::path::Path, changes: &[(&str, &str, &str)]) {
+    std::fs::create_dir(web).unwrap();
+    for name in ["vow.js", "vow-threads.js", "vow-worker.js"] {
+        let mut text = std::fs::read_to_string(root().join("web").join(name)).unwrap();
+        for (file, from, to) in changes {
+            if name == format!("vow-{file}.js") || name == format!("{file}.js") {
+                assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
+                text = text.replace(from, to);
+            }
+        }
+        std::fs::write(web.join(name), text).unwrap();
+    }
+}
+
+/// What `print` in `vow-worker.js` does with a text of 13 bytes, while the thread has the lock of the output: it uses up the
+/// stack in the middle of it, or goes no further after it.
+const NO_STACK: (&str, &str, &str) = ("worker", "      put(head + 4, part);\n",
+    "      if (part.length === 13) { const fall = () => 1 + fall(); fall(); }\n      put(head + 4, part);\n");
+const NO_END: (&str, &str, &str) = ("worker", "      from += part.length;\n",
+    "      from += part.length;\n      if (part.length === 13) for (tell();;);\n");
 
 #[test]
 fn threads_from_javascript() {
     let d = TempDir::new("wasm-threads");
-    let module = module(&d);
+    let (module, web) = (module(&d), root().join("web"));
     let failed = Mutex::new(String::new());
     std::thread::scope(|scope| {
-        for engine in engines() {
-            let (module, failed) = (&module, &failed);
+        for (engine, part) in engines().iter().flat_map(|e| [(e, "0/2"), (e, "1/2")]) {
+            let (module, web, failed) = (&module, &web, &failed);
             scope.spawn(move || {
-                let out = cases(engine, module, None, &[]);
+                let out = cases(engine, module, web, &[], part, false);
                 if out.status != Some(0) || out.timed_out || !out.stdout.is_empty() || !out.stderr.is_empty() {
                     *failed.lock().unwrap() += &format!("{engine}: {:?}\n{}{}\n", out.status, out.stdout, out.stderr);
                 }
             });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "{failed}");
+}
+
+/// The stack may end anywhere, also inside `print`, while other threads wait for the lock that the thread has.
+#[test]
+fn where_the_stack_ends() {
+    let d = TempDir::new("wasm-threads-stack");
+    let module = module(&d);
+    let (no_stack, no_end) = (d.path("no-stack"), d.path("no-end"));
+    changed_web(no_stack.as_ref(), &[NO_STACK]);
+    changed_web(no_end.as_ref(), &[NO_END]);
+    let web = root().join("web");
+    let failed = Mutex::new(String::new());
+    std::thread::scope(|scope| {
+        for engine in engines() {
+            let mut runs = vec![(*engine, &no_stack, "the_stack_ends_inside_print")];
+            if *engine == "node" {
+                runs.push(("node", &no_end, "a_thread_that_does_nothing_more")); // the others cannot end a worker in a loop
+                runs.push(("node --no-liftoff", &web, "the_stack_ends_anywhere")); // so that calls take the same room all the time
+            }
+            for (engine, web, case) in runs {
+                let (module, failed) = (&module, &failed);
+                scope.spawn(move || {
+                    let out = cases(engine, module, web, &[case], "0/1", false);
+                    if out.status != Some(0) || out.timed_out || !out.stdout.is_empty() || !out.stderr.is_empty() {
+                        *failed.lock().unwrap() += &format!("{engine}: {:?}\n{}{}\n", out.status, out.stdout, out.stderr);
+                    }
+                });
+            }
         }
     });
     let failed = failed.into_inner().unwrap();
@@ -60,11 +116,11 @@ fn what_the_host_does_is_needed() {
     // themselves, so what is there for Deno is seen in Deno.
     const MUTANTS: &[(&str, &str, &str, &str)] = &[
         ("worker", "    lock();\n    for (let from", "    for (let from", "output_of_threads"),
-        ("worker", "=== 2) Atomics.notify(common, LOCK, 1); };", "=== 3) return; };", "output_of_threads"),
+        ("worker", "    if (before === 2) Atomics.notify(common, LOCK, 1);\n", "", "output_of_threads"),
         ("worker", "while (Atomics.exchange(common, LOCK, 2) !== 0) {", "if (Atomics.exchange(common, LOCK, 2) !== 0) {", "output_of_threads"),
         ("worker", "    unlock();\n    tell();", "    unlock();", "output_of_threads"),
         ("worker", "        tell();\n        stay();", "        stay();", "long_texts"),
-        ("worker", "      lock(); // for ever", "      // for ever", "the_end_cuts_no_text"),
+        ("worker", "    if (!held) lock(); // for ever", "    // for ever", "the_end_cuts_no_text"),
         ("threads", "    Atomics.notify(common, TAIL);\n", "", "long_texts"),
         ("threads", "    Atomics.store(common, TOLD, 0);\n", "", "output_of_threads"),
         ("threads", "      Atomics.notify(to, 0);\n", "", "exports_start_threads_and_wait_for_them"),
@@ -72,10 +128,17 @@ fn what_the_host_does_is_needed() {
         ("threads", "          drain();\n          const { resolve }", "          const { resolve }", "output_of_threads"),
         ("threads", "          idle.push(self);\n", "", "workers_are_used_again"),
         ("threads", "workers.map((w) => w.terminate())", "[]", "a_deadlock_is_a_wait"),
-        ("threads", "      while (!writing && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0) drain();\n", "", "the_end_cuts_no_text"),
+        ("threads", "      while (!held && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0 && waits()) drain();\n", "", "the_end_cuts_no_text"),
         ("threads", "for (const w of workers) w.wake();", "", "a_hundred_programs_leave_no_worker"),
         ("worker", "          stay();\n        },\n        print_i64", "        },\n        print_i64", "a_hundred_programs_leave_no_worker"),
         ("worker", "          stay(); // it may have been woken\n", "", "a_hundred_programs_leave_no_worker"),
+        ("vow", "    if (team?.runs()) ", "    if (false) ", "one_main"),
+        ("threads", "    take();\n    if (pieces", "    drain();\n    if (pieces", "no_code_of_the_page_inside_the_runtime"),
+        ("threads", "      deliver();\n      return f();", "      return f();", "output_calls_the_program_before_the_next_text"),
+        ("worker", "still(() => new WebAssembly.Instance(m.module, env))", "new WebAssembly.Instance(m.module, env)", "a_thread_begins_while_the_memory_stands_still"),
+        ("worker", "        stay();\n        Atomics.wait(words", "        Atomics.wait(words", "a_thread_begins_while_the_memory_stands_still"),
+        ("worker", "      if (held) unlock(); // the first one waits for it\n", "", "the_stack_ends_inside_print"),
+        ("threads", " && waits()) drain();", ") drain();", "a_thread_that_does_nothing_more"),
     ];
     let d = TempDir::new("wasm-threads-mutants");
     let module = module(&d);
@@ -88,20 +151,18 @@ fn what_the_host_does_is_needed() {
                     let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some((file, from, to, case)) = MUTANTS.get(k) else { return };
                     let web = d.path(&format!("web{k}"));
-                    std::fs::create_dir(&web).unwrap();
-                    for name in ["vow.js", "vow-threads.js", "vow-worker.js"] {
-                        let mut text = std::fs::read_to_string(root().join("web").join(name)).unwrap();
-                        if name == format!("vow-{file}.js") {
-                            assert_eq!(text.matches(from).count(), 1, "{name}: {from}");
-                            text = text.replace(from, to);
-                        }
-                        std::fs::write(web.join(name), text).unwrap();
-                    }
-                    let engine = if case.starts_with("a_hundred") { "deno" } else { "node" };
+                    let also = match *case {
+                        "the_stack_ends_inside_print" => NO_STACK,
+                        "a_thread_that_does_nothing_more" => NO_END,
+                        _ => ("", "", ""),
+                    };
+                    changed_web(web.as_ref(), &[also, (file, from, to)]);
+                    // Bun asks a worker to leave, which has to come out of its loop for that.
+                    let engine = if case.starts_with("a_hundred") { "deno" } else if from.contains("Atomics.wait(words") { "bun" } else { "node" };
                     if !engines().contains(&engine) {
                         continue;
                     }
-                    let out = cases(engine, &module, Some(&web), &[case]);
+                    let out = cases(engine, &module, &web, &[case], "0/1", true);
                     if out.status == Some(0) && !out.timed_out {
                         *missed.lock().unwrap() += &format!("{case} does not find that {file} is without {from:?}\n");
                     } else if std::env::var_os("VOW_SHOW").is_some() {

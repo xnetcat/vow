@@ -755,6 +755,7 @@ export async function loadVow(source, options = {}) {
     },
     async main() {
       if (state.over) throw new Error("main: the program has stopped and cannot be called again", { cause: state.over.error });
+      if (team?.runs()) throw new Error("main: it runs already, and a program has only one");
       try {
         const result = await (team ? team.main() : state.run("main", []));
         state.over ??= { error: new Error("`main` has returned") };

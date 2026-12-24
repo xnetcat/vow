@@ -102,7 +102,9 @@
 //!   also under a lock, because a `Wait` looks at it without one.
 //! - Each thread has one word of its own, `Own`, which is 0 when it starts. The calls of a
 //!   `Par` run on threads that ran other calls before, so the word is what those left.
-//! - Growing the memory is safe from any thread. What one `PrintI64` or `PrintBytes` writes
+//! - Growing the memory is safe from any thread. Another one accesses the new part only after something that orders
+//!   the two, as above, or in an export that got the address as an argument, never because of what a `LoadWord` or an
+//!   import gave: an engine for WebAssembly may have to be asked for the new size first. What one `PrintI64` or `PrintBytes` writes
 //!   stays in one piece.
 //! - The program ends when `main` returns or any thread executes `Abort`, whatever the others
 //!   do. When all wait for each other it does not end.
