@@ -329,6 +329,8 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
     let n: usize = programs.iter().flat_map(|(_, p)| &p.funcs).map(|f| pars(&f.body)).sum();
     assert!(n > programs.len(), "only {n} statements in {} programs", programs.len());
     let want = check_all(&programs);
+    // Without threads every run is the same.
+    let times = if threads() { times } else { 0 };
     for ((name, p), want) in programs.iter().zip(&want) {
         for mode in NATIVE_MODES {
             let elf = emit_native(p, mode).expect("emit");

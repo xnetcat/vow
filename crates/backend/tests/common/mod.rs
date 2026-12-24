@@ -900,10 +900,22 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     results.into_iter().map(|r| r.expect("every job ran")).collect()
 }
 
+/// Whether the executables of program `i` of `n` run here. macOS looks at each new executable
+/// before it starts, at twenty a second for the whole machine, so of many programs every fourth
+/// has to do there. `VOW_ALL=1` runs all.
+fn runs_natively(i: usize, n: usize) -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let all = *ALL.get_or_init(|| host() != Target::Arm64Macos || std::env::var_os("VOW_ALL").is_some());
+    all || n < 100 || i.is_multiple_of(4)
+}
+
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
-/// `NATIVE_MODES`. Returns the interpreter's outcomes.
+/// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    if !(0..programs.len()).all(|i| runs_natively(i, programs.len())) {
+        println!("skipped: the executables of three programs in four, which macOS starts slowly; VOW_ALL=1 runs them");
+    }
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
         let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
         Outcome { output: run.output, exit: run.exits[0] }
@@ -929,10 +941,11 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> =
         emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
-    let elfs: Vec<&Vec<u8>> = emitted.iter().flat_map(|e| &e.1).collect();
+    let natively = emitted.iter().enumerate().filter(|(i, _)| runs_natively(*i, programs.len()));
+    let elfs: Vec<&Vec<u8>> = natively.flat_map(|(_, e)| &e.1).collect();
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
     let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
-    for ((name, p), want) in programs.iter().zip(&expected) {
+    for (i, ((name, p), want)) in programs.iter().zip(&expected).enumerate() {
         for mode in NATIVE_MODES {
             let name = format!("{} (optimize, checks {:?})", name, mode);
             let wasm = wasm_runs.next().expect("one Wasm run per module");
@@ -940,6 +953,9 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             assert_eq!(interface, expected_interface(p), "{}: Wasm module interface", name);
             let got = Outcome { output: session.output, exit: session.exits[0] };
             assert!(got == *want, "{}: Wasm disagrees with the interpreter:\n{}", name, diff(&got, want));
+        }
+        if !runs_natively(i, programs.len()) {
+            continue;
         }
         let long = LONG_BRANCHES.iter().filter(|_| host().arm64()).map(|mode| (*mode, ", long branches"));
         for (mode, how) in NATIVE_MODES.map(|mode| (mode, "")).into_iter().chain(long) {

@@ -150,7 +150,9 @@ fn the_tools_accept_the_files() {
             }
             let linux = scratch_path(name, "elf");
             std::fs::write(&linux, emit(&p, Target::Arm64Linux, optimize)).expect("write");
-            if let Some(out) = tool(&["llvm-objdump", "-p"], &linux) {
+            // Among Apple's tools it is not in the path.
+            let objdump: &[&str] = if cfg!(target_os = "macos") { &["xcrun", "llvm-objdump", "-p"] } else { &["llvm-objdump", "-p"] };
+            if let Some(out) = tool(objdump, &linux) {
                 let text = String::from_utf8_lossy(&out.stdout).into_owned();
                 assert!(out.status.success() && text.contains("elf64-littleaarch64") && text.contains("STACK"), "{text}");
             }
