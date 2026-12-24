@@ -9,7 +9,7 @@ compiler you have here, so it fits this version.
 ```sh
 vow check main.vow          # is it right? add --json for diagnostics as data
 vow run main.vow -- ARG     # check, build and run it
-vow test                    # every `proc test.NAME() -> Bool` of the package
+vow test                    # every `proc test.WHAT() -> Bool`; one with parameters gets many values, with `import "std/gen.vow";`
 vow fmt main.vow            # the one layout; write files in it
 vow query main.vow --at 7:3 # type, goal and scope at a place
 vow expand main.vow         # everything that was left out, written in full
@@ -31,6 +31,7 @@ Do not get rid of an error by weakening what is proved: no `axiom`, no test remo
 
 1. There is no assignment and no `return`, `while` or `for`. State goes in the variables of a `loop`, which ends by `break`.
 2. Declare before use. An `import` comes first in the file; names keep their prefix: `vec.push`, `text.trim`.
+   In a file that others import every name starts with that of the package: `fn NAME.parse(..)`, not `fn parse(..)`.
 3. `fn` is pure and ends; it has no loop and calls no `proc`. Whatever loops, prints or reads is a `proc`.
 4. A call leaves out the types that its other arguments say, all or none: `vec.push(v, 1)`, but `vec.new(i64)`.
 5. A `Str`, a vector and every type `: Own` is used up exactly once on every way through the code. Nothing is freed by itself:

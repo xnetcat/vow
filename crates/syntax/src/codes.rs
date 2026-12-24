@@ -183,7 +183,7 @@ pub const ALL: &[(&str, &str)] = &[
     (TOO_MANY_CASES, "patterns whose translation would be too large"),
     (PAR_EARLIER_RESULT, "a branch of a `par let` mentions the result of an earlier branch"),
     (DERIVE_WORD, "a word after `derive` that is none, or that comes twice"),
-    (DERIVE_FUNCTION, "`derive` for a field whose type does not have the function that is needed"),
+    (DERIVE_FUNCTION, "a type does not have the function that is needed: for a field, by a `derive` of the type around it; for a parameter of a test, `gen`, from `import \"std/gen.vow\";` or `derive (gen)`"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),

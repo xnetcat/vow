@@ -227,6 +227,18 @@ proc http.text(status: i64, body: Str) -> http.Response {
   )
 }
 
+// A response with JSON: `http.json(200, json.write(x, T.to_json))`, or text that is JSON already.
+proc http.json(status: i64, body: Str) -> http.Response {
+  http.Response.mk(status, http.add(http.Headers.nil, "content-type", "application/json"), body)
+}
+
+// A response with a page.
+proc http.html(status: i64, body: Str) -> http.Response {
+  http.Response.mk(
+    status, http.add(http.Headers.nil, "content-type", "text/html; charset=utf-8"), body
+  )
+}
+
 // The words the standard gives a status.
 fn http.reason(status: i64) -> Str {
   match status {

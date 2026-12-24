@@ -185,11 +185,11 @@ export async function speed(root) {
   choose($(".pick", root), (b) => {
     const run = RUNS[b.dataset.on];
     const rows = Object.entries(data[b.dataset.on]).sort((p, q) => p[1].vow - q[1].vow);
-    const mean = (key) => `<b>${Math.exp(rows.reduce((n, [, r]) => n + Math.log(r[key]), 0) / rows.length).toFixed(2)}&times;</b>`;
+    const mean = (key) => `${Math.exp(rows.reduce((n, [, r]) => n + Math.log(r[key]), 0) / rows.length).toFixed(2)}&times;`;
     const faster = rows.filter(([, r]) => r.vow < 0.95).length;
     const slower = rows.filter(([, r]) => r.vow > 1.05).length;
     $(".base", root).innerHTML = run.base;
-    $(".mean", root).innerHTML = `${mean("vow")} the processor cycles of ${run.base}, as the geometric mean of ${rows.length} programs. ${faster} need fewer, ${slower} more, ${rows.length - faster - slower} about the same. Tuned by hand, Vow needs ${mean("hand")} and C ${mean("tuned")}.`;
+    $(".mean", root).innerHTML = `<b>${mean("vow")}</b> the processor cycles of ${run.base}, as the geometric mean of ${rows.length} programs. ${faster} need fewer, ${slower} more, ${rows.length - faster - slower} about the same. Tuned by hand, Vow needs ${mean("hand")} and C ${mean("tuned")}.`;
     const W = Math.max(330, Math.round($("figure", root).clientWidth || 700));
     const small = W < 520;
     const [left, right, gap] = [small ? 86 : 104, small ? 22 : 34, 30];

@@ -1525,10 +1525,11 @@ When the facts in scope do not prove a goal, `auto` looks at its unknowns and th
   that is a fact; for a variable of type `D(n, ..)`, `D.len_nonneg(n, .., x)`. A law must be
   declared before the goal, in the file of the goal or in that of `f` or `D`: what is accepted in a
   file depends on nothing else in a program.
-- For a function of a call, `f(.., g(b, ..))` with the call as the last argument, it uses `f_h(b, ..)`, where `h` is the last
-  part of the name of `g`: `Str.len_push` for `Str.len(Str.push(s, c))`, `vec.len_push` for
-  `vec.len(T, vec.push(T, v, x))`. Facts that such a law needs beyond the arguments of `g` have to follow from those
-  in scope. So one says about a function of one's own, `size_insert`, how large an `insert` makes a tree.
+- For a function of a call, `f(.., g(b, ..))` with the call, or a variable that a `let` bound to it, as the last argument, it
+  uses `f_h(b, ..)`, where `h` is the last part of the name of `g`: `Str.len_push` for `Str.len(Str.push(s, c))`. When there
+  is a law `f_h_is`, it uses that instead: `vec.len_push_is` for `vec.len(T, vec.push(T, v, x))`, which says what the length is
+  in every case, so that a chain of pushes has a known length. Facts that such a law needs beyond the arguments of `g` have
+  to follow from those in scope. So one says about a function of one's own, `size_insert`, how large an `insert` makes a tree.
 - For a field `x.f`, or a function that returns one, it uses every field of `x` that is a fact.
 - For a term that mentions a variable `x`, when `Eq(D, x, b)` is in scope and `D` is not `i64` or
   `Bool`, it uses that the term is equal to the same one with `b` for `x`, by `Eq.elim`. So in the arm
@@ -1536,8 +1537,8 @@ When the facts in scope do not prove a goal, `auto` looks at its unknowns and th
   what a function makes of `x`, as far as that computes.
 
 Each is checked like a term of the program and added to it: `auto` becomes
-`{ ghost let _ = Str.len_nonneg(s); auto }`. So nobody has to trust this. At most 16 are used for
-one goal, and at most 16 equations. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
+`{ ghost let _ = Str.len_nonneg(s); auto }`. So nobody has to trust this. At most 32 are used for
+one goal, and at most 16 equations; a message shows the 8 nearest to the goal. A law that needs a proof itself (`Str.byte_lo` needs that the index is in bounds) may use
 laws for it. Other lemmas are brought into scope with `ghost let _ = lemma(..);`.
 
 ```vow
@@ -1729,7 +1730,7 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--loader] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -2045,7 +2046,7 @@ code is missing here):
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
 | `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
-| `E1041` | A function that a derived one would call and that is not there, or has other parameters |
+| `E1041` | A function of a type that is needed and that is not there, or has other parameters: one that a derived one would call, or the `gen` of a parameter of a test, which `import "std/gen.vow";` or `derive (gen)` gives |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
@@ -2180,7 +2181,7 @@ code is missing here):
 | `E2660` | A member of a `rec` group that is not a proc, or that has a measure |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
 | `E2691` | The reduction budget ran out; not verified |
-| `E3001` | The program has no `main` |
+| `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
 | `E3003` | A function used at run time other than by passing it as an argument and calling it |
 | `E3004` | A call at run time with fewer or more arguments than parameters |

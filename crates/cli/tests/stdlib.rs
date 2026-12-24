@@ -66,6 +66,12 @@ macro_rules! modules {
 
 modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search json }
 
+/// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
+#[test]
+fn vec() {
+    passes("vec");
+}
+
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
 fn agrees_with_node(name: &str) {

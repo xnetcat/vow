@@ -123,6 +123,13 @@ impl<'g> Checker<'g> {
         }
     }
 
+    /// The function that `x.f` may have meant for an `x` of type `ty`, as a method: `f` of the type or of its module.
+    fn instead_of_method(&self, ty: &V, f: &Name) -> Option<String> {
+        let Val::Neu(Head::Global(of), _) = &**ty else { return None };
+        let of_module = of.rsplit_once('.').map(|(module, _)| format!("{module}.{f}"));
+        [Some(format!("{of}.{f}")), of_module].into_iter().flatten().find(|n| self.ev.g.get(n.as_str()).is_some_and(|g| g.checked))
+    }
+
     /// `x.f`: elaborated to a match with one arm that returns the field. The match is built
     /// with its motive and then checked like one from the source, so nothing about it is
     /// believed.
@@ -134,6 +141,10 @@ impl<'g> Checker<'g> {
             }
             let d = Diag::new(E_FIELD_ACCESS, span, format!("`.{field}` needs a value of a data type"))
                 .note(format!("actual: {}", self.show(ctx, &sty)));
+            let d = match self.instead_of_method(&sty, field) {
+                Some(f) => d.note(format!("hint: there are no methods; the value is an argument: `{f}(x, ..)`")),
+                None => d,
+            };
             self.diags.push(d);
             return Err(());
         };
@@ -150,6 +161,10 @@ impl<'g> Checker<'g> {
             let names: Vec<&str> = ctor.fields.iter().map(|f| &*f.name).collect();
             let list = if names.is_empty() { "none".to_string() } else { names.join(", ") };
             let d = Diag::new(E_UNKNOWN_FIELD, span, format!("`{dname}` has no field `{field}`")).note(format!("fields: {list}"));
+            let d = match self.instead_of_method(&sty, field) {
+                Some(f) => d.note(format!("hint: there are no methods; the value is an argument: `{f}(x, ..)`")),
+                None => d,
+            };
             self.diags.push(d);
             return Err(());
         };

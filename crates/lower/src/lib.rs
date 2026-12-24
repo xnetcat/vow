@@ -213,6 +213,8 @@ enum Start<'a> {
     Main,
     Test(TestEntry<'a>),
     Page,
+    /// Nowhere: the functions that it exports are called from outside.
+    Exports,
 }
 
 /// What of a target matters here.
@@ -293,10 +295,15 @@ fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) ->
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
     };
+    // A WebAssembly module may be there only for its exports.
+    let start = match start {
+        Start::Main if !exports.is_empty() && env.decl("main").is_none() => Start::Exports,
+        other => other,
+    };
     let first = match start {
         Start::Main => Some("main"),
         Start::Test(t) => Some(t.name),
-        Start::Page => None,
+        Start::Page | Start::Exports => None,
     };
     let built = Rc::new(Built::of(env, first, &exports));
     let sites = || library.map(Sites::new);
@@ -325,7 +332,7 @@ fn lower_with(
     let entry = match start {
         Start::Main => l.main(),
         Start::Test(t) => l.test_main(t),
-        Start::Page => Ok(l.define_main(Expr::Int(0))),
+        Start::Page | Start::Exports => Ok(l.define_main(Expr::Int(0))),
     };
     let main = match entry {
         Ok(m) if threaded => l.settled(m),
@@ -899,7 +906,7 @@ impl<'e> Lowerer<'e> {
 
     fn main(&mut self) -> LResult<FuncId> {
         let Some(Decl::Fn(f)) = self.env.decl("main") else {
-            return Err(err(E_NO_MAIN, Span::NONE, "the program has no `proc main() -> i64`"));
+            return Err(err(E_NO_MAIN, Span::NONE, "the program has no `main`: add `proc main() { .. }`, where it begins"));
         };
         self.main_span = f.span;
         self.main_type(f)?;

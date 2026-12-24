@@ -27,6 +27,11 @@ const OPTIONS: &[(&str, &str)] = &[
               with two headers (docs/WEB.md)",
     ),
     (
+        "--loader",
+        "--loader      with --target wasm: also write vow.js beside the module, which runs it in Node, Bun, Deno or a page
+              (docs/WEB.md)",
+    ),
+    (
         "web",
         "--target web  write a directory for a web server: a page written with std/ui.vow as a module, the
               scripts that run it, and index.html, whose title, language (en), style sheet and
@@ -67,11 +72,11 @@ Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
     },
     Command {
         name: "build",
-        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads]
+        usage: "  vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [--threads] [--loader]
   vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [..]",
         about: "Checks a program and writes an executable, a WebAssembly module or a page.
 Exit status: 0 written, 1 diagnostics, 2 usage or IO error.",
-        options: &["--target", "-o", "web", "--threads", "--no-opt", "--no-simd", "--json", "--no-cache", "--no-recheck"],
+        options: &["--target", "-o", "web", "--loader", "--threads", "--no-opt", "--no-simd", "--json", "--no-cache", "--no-recheck"],
         example: "vow build prog.vow -o prog",
     },
     Command {
@@ -221,7 +226,7 @@ pub fn asked<'a>(args: impl Iterator<Item = &'a str>) -> Option<String> {
     let args: Vec<&str> = args.take_while(|a| *a != "--").collect();
     let help = |a: &str| a == "--help" || a == "-h";
     match args.as_slice() {
-        ["help"] => Some(overview()),
+        ["help"] | ["help", "help"] => Some(overview()),
         [first, ..] if help(first) => Some(overview()),
         ["help", name, ..] => of(name),
         [name, rest @ ..] if rest.iter().any(|a| help(a)) => of(name),

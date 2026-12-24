@@ -170,9 +170,9 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
             "tests.vow".to_string(),
             format!("// Run with `vow test`.\nimport \"{name}.vow\";\n\nproc test.answer() -> Bool {{ {name}.answer() == 42 }}\n"),
         ),
-        (".gitignore".to_string(), ".vow-cache/\n".to_string()),
+        (".gitignore".to_string(), ".vow-cache/\n# What `vow build` writes\n/main\n*.wasm\n".to_string()),
         // For coding agents: most read AGENTS.md, Claude Code reads CLAUDE.md, where this line stands for the other file.
-        ("AGENTS.md".to_string(), include_str!("new/AGENTS.md").to_string()),
+        ("AGENTS.md".to_string(), include_str!("new/AGENTS.md").replace("NAME.", &format!("{name}."))),
         ("CLAUDE.md".to_string(), "@AGENTS.md\n".to_string()),
     ];
     for (file, text) in files {

@@ -873,6 +873,17 @@ impl<'a> Resolver<'a> {
                 self.apply(hole(span), rest, None)
             }
             Head::Local(idx) => self.apply(Rc::new(Term::Var { idx, span }), groups, None),
+            Head::Field(_) if g0.args.is_empty() => {
+                self.diags.push(
+                    Diag::new(
+                        codes::EMPTY_ARGS,
+                        Span::new(span.file, span.start, g0.span.end),
+                        format!("empty argument list: a field of `{}` cannot be called with `()`", path.split('.').next().unwrap_or(path)),
+                    )
+                    .note("hint: there are no methods; the value is an argument, as in `Str.len(s)`, `Array.len(a)` and `vec.len(v)`"),
+                );
+                hole(span)
+            }
             Head::Field(idx) => {
                 let head = self.field_access(idx, path, span);
                 self.apply(head, groups, None)

@@ -1,0 +1,40 @@
+// `vow test crates/cli/tests/std/vec.vow`: what `auto` knows of the length of a vector.
+import "std/vec.vow";
+
+proc third(ref v: vec.Vec(i64)) -> i64 where 3 <= vec.len(v) { v[2] }
+
+proc test.after_pushes() -> Bool {
+  let v = vec.push(vec.push(vec.push(vec.new(i64), 3), 4), 5);
+  let x = third(v);
+  vec.drop(v);
+  x == 5
+}
+
+proc test.through_names() -> Bool {
+  let v = vec.with_capacity(i64, 8);
+  let v = vec.push(v, 3);
+  let w = vec.push(vec.push(v, 4), 5);
+  let x = third(w);
+  let last = w[vec.len(w) - 1];
+  vec.drop(w);
+  x == 5 && last == 5
+}
+
+proc test.many() -> Bool {
+  let v = vec.push(vec.push(vec.push(vec.push(vec.new(i64), 0), 1), 2), 3);
+  let v = vec.push(vec.push(vec.push(vec.push(v, 4), 5), 6), 7);
+  let v = vec.push(vec.push(vec.push(vec.push(v, 8), 9), 10), 11);
+  let x = v[11];
+  vec.drop(v);
+  x == 11
+}
+
+// Of any vector: there is a last element after a push.
+fn put(v: vec.Vec(i64), x: i64) -> i64 {
+  let v = vec.push(v, x);
+  let last = v[vec.len(v) - 1];
+  let _ = vec.drop(v);
+  last
+}
+
+proc test.of_any() -> Bool { put(vec.new(i64), 6) == 6 }

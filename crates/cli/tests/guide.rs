@@ -625,3 +625,15 @@ fn diagnostics_name_the_part_of_the_guide() {
     let (err, json) = last(open, &["check", "--json"]);
     assert!(err.is_empty() && json.trim_end().ends_with('}') && !json.contains("vow guide"), "{err}{json}");
 }
+
+/// From a terminal nobody can follow a link to a file beside the guide.
+#[test]
+fn links_lead_somewhere_without_the_repository() {
+    let text = vow(&["guide"]).stdout;
+    let links: Vec<&str> = text.split("](").skip(1).filter_map(|l| l.split(')').next()).collect();
+    assert!(links.iter().any(|l| l.contains(".md#")), "{links:?}");
+    for link in links {
+        let file = link.strip_prefix("https://github.com/xnetcat/vow/blob/main/").and_then(|l| l.split('#').next());
+        assert!(file.is_some_and(|f| root().join(f).is_file()), "{link}");
+    }
+}

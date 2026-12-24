@@ -861,6 +861,26 @@ export const imports = { "chart.draw": { params: ["str"], result: "unit", fn: (d
 To put a page into one that exists, build with `--target wasm` and call `mount(element, fetch("app.wasm"), options)`
 of `web/vow-ui.js`.
 
+## A module for JavaScript
+
+```sh
+vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
+```
+
+`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
+`vow-threads.js` and `vow-worker.js` as well. Without `--loader` only the module is written. This runs a program with Node:
+
+```text
+import { readFile } from "node:fs/promises";
+import { loadVow } from "./vow.js";
+
+const app = await loadVow(readFile("prog.wasm"), { args: process.argv.slice(2) });
+process.exitCode = await app.main();
+```
+
+What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with
+`export` functions and without `main` is a module too: call them as `app.exports.add(2, 3)`.
+
 ## What JavaScript may pass to a program
 
 This extends the host interface of [`LANGUAGE.md`](LANGUAGE.md) 9.4 and is what `std/ui.vow` is built on. It is of use without it, for a

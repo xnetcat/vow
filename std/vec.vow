@@ -165,6 +165,36 @@ axiom vec.ext: (ghost T: Own) -> (ghost v: vec.Vec(T)) -> (ghost w: vec.Vec(T))
 
 // ----- Functions written in Vow -----
 
+// The length after a push in every case. `auto` uses this for `vec.len(vec.push(..))`, and it has no
+// condition, so a vector made by many pushes has a length that `auto` knows.
+fn vec.len_push_is(ghost T: Own, ghost v: vec.Vec(T), ghost x: T) -> Eq(
+  i64, vec.len(vec.push(v, x)),
+  if vec.len(v) < 9223372036854775807 { vec.len(v) + 1 } else { 9223372036854775807 }
+) {
+  ghost let is: Eq(
+    i64, vec.len(vec.push(v, x)),
+    if vec.len(v) < 9223372036854775807 { vec.len(v) + 1 } else { 9223372036854775807 }
+  ) = if vec.len(v) < 9223372036854775807 {
+    ghost let _ = vec.len_push(v, x);
+    auto
+  } else {
+    ghost let _ = vec.len_push_le(v, x);
+    auto
+  };
+  auto
+}
+
+fn vec.len_with_capacity(ghost T: Own, ghost n: i64) -> Eq(
+  i64, vec.len(T, vec.with_capacity(n)), 0
+) {
+  eq.trans(
+    eq.cong(
+      fn(v: vec.Vec(T)) => vec.len(v), vec.with_capacity(n), vec.new(), vec.with_capacity_new(n)
+    ),
+    vec.len_new(T)
+  )
+}
+
 // A vector that an element was taken out of, with what is known about its length.
 type vec.Removed(T: Own, n: i64) : Own {
   removed(rest: vec.Vec(T), value: T) where len: Eq(i64, vec.len(rest), n),

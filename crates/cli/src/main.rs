@@ -39,6 +39,8 @@ struct Args {
     no_opt: bool,
     no_simd: bool,
     threads: bool,
+    /// For `--target wasm`: also write the scripts that load the module.
+    loader: bool,
     target: Option<Target>,
     out: Option<String>,
     /// For `--target web`: the page's title, language, style sheet, script and base.
@@ -83,6 +85,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_opt: false,
         no_simd: false,
         threads: false,
+        loader: false,
         target: None,
         out: None,
         site: None,
@@ -101,6 +104,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
             "--threads" if cmd == Cmd::Build => args.threads = true,
+            "--loader" if cmd == Cmd::Build => args.loader = true,
             "--target" if cmd == Cmd::Build => {
                 let target = it.next().map(String::as_str);
                 web = target == Some("web");
@@ -142,6 +146,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     }
     if args.threads && args.target != Some(Target::Wasm) {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
+    }
+    if args.loader && (web || args.target != Some(Target::Wasm)) {
+        return Err("--loader is an option of --target wasm; --target web writes what loads the page itself".into());
     }
     if web {
         args.site = Some(site);
@@ -361,9 +368,23 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
         complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
     }
+    let loader = if args.loader { web::loader(&bytes) } else { Vec::new() };
+    for (name, text) in &loader {
+        let path = out.with_file_name(name);
+        // A file of this name that is not one of ours is somebody's work.
+        if std::fs::read_to_string(&path).is_ok_and(|old| old.lines().nth(1) != text.lines().nth(1)) {
+            complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
+            return ExitCode::from(2);
+        }
+        if let Err(e) = write_file(&path, text.as_bytes(), 0o644) {
+            complain!("vow: cannot write {}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
     report(args, c, &[]);
     if !args.json {
-        say!("wrote {} ({} bytes)", out.display(), bytes.len());
+        let beside: String = loader.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
+        say!("wrote {} ({} bytes){beside}", out.display(), bytes.len());
     }
     ExitCode::from(0)
 }

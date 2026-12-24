@@ -91,6 +91,24 @@ fn list() -> String {
     out
 }
 
+/// Where the documents are that the guide links to, by names that are relative to it.
+const DOCS: &str = "https://github.com/xnetcat/vow/blob/main/docs/";
+
+/// `text` with links that also lead somewhere from a terminal.
+fn linked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (before, link) = rest.split_at(at + 2);
+        out += before;
+        if link.starts_with(|c: char| c.is_ascii_uppercase()) && link.split(['#', ')']).next().is_some_and(|f| f.ends_with(".md")) {
+            out += DOCS;
+        }
+        rest = link;
+    }
+    out + rest
+}
+
 /// What `vow guide NAME` prints.
 fn part(name: &str) -> Result<String, Failure> {
     let code = name.to_ascii_uppercase();
@@ -112,14 +130,14 @@ fn part(name: &str) -> Result<String, Failure> {
 /// Prints the guide, or the parts that `argv` names.
 pub fn guide(argv: &[String]) -> Result<u8, Failure> {
     match argv {
-        [] => say!("{}", GUIDE.trim_end()),
+        [] => say!("{}", linked(GUIDE.trim_end())),
         [only] if only == "--list" => say!("{}", list()),
         names => {
             if let Some(o) = names.iter().find(|n| n.starts_with('-')) {
                 return Err(Failure::Usage(format!("unknown option `{o}`")));
             }
             let parts = names.iter().map(|n| part(n)).collect::<Result<Vec<String>, Failure>>()?;
-            say!("{}", parts.join("\n\n"));
+            say!("{}", linked(&parts.join("\n\n")));
         }
     }
     Ok(0)

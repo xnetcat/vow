@@ -43,14 +43,14 @@ fn press.cycles(ref app: json.Value, ref language: Str) -> f64 {
   }
 }
 
-// Adds `name: language / base` in three decimals.
+// Adds `name: language / base` in five decimals: the page takes means of them.
 proc press.put_ratio(
   out: json.Value, ref app: json.Value, ref name: Str, ref language: Str, ref base: Str
 ) -> json.Value {
   let mine = press.cycles(app, language);
   let c = press.cycles(app, base);
   if 0.0 <. mine && 0.0 <. c {
-    json.put_num(out, Str.clone(name), f64.round(mine /. c *. 1000.0) /. 1000.0)
+    json.put_num(out, Str.clone(name), f64.round(mine /. c *. 100000.0) /. 100000.0)
   } else {
     out
   }

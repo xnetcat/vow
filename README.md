@@ -81,7 +81,8 @@ proc main() {
 }
 ```
 
-The check looks right and is wrong, and `vow check` says so:
+The check looks right and is wrong, and `vow check` says so (without the lines that show the place and what to do;
+`a[i]` is short for `Array.get(a, i)`):
 
 ```text
 window.vow:4:44: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`
@@ -101,14 +102,14 @@ and prints `30` and `-1`.
 ## Commands
 
 From a clone, without installing. `vow run`, `vow test` and `vow build` make programs for the machine they run on;
-with `--target` each machine builds for all of them, without an assembler, a linker or `codesign`. Wasm modules are
-run here with Node.
+with `--target` each machine builds for all of them, without an assembler, a linker or `codesign`. With `--loader` the
+WebAssembly module comes with `vow.js`, which runs it in Node or a page ([how](docs/WEB.md#a-module-for-javascript)).
 
 ```sh
 cargo build --release -p vow-cli          # the binary is target/release/vow
 target/release/vow check examples/search.vow
-target/release/vow run examples/strings.vow
-target/release/vow build examples/gcd.vow --target wasm -o gcd.wasm
+target/release/vow run examples/strings.vow   # ends with status 59: what its `main` returns
+target/release/vow build examples/gcd.vow --target wasm --loader -o gcd.wasm
 target/release/vow build examples/ledger/main.vow -o ledger
 target/release/vow check examples/rejected/use_after_move.vow --json
 ```
@@ -116,7 +117,7 @@ target/release/vow check examples/rejected/use_after_move.vow --json
 ```text
 vow check FILE                      type-check, prove, and list what the program assumes
 vow run FILE [-- ARG...]            build a native executable and run it
-vow build FILE [--target TARGET] [-o OUT]
+vow build FILE [--target TARGET] [-o OUT] [--loader]
                                     an executable, a WebAssembly module or a page
 vow test [FILE...]                  run every `proc test.NAME(..) -> Bool`
 vow effects FILE                    what the program and its dependencies reach: files, network, clock, ..
@@ -180,7 +181,7 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 7,421 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 7,475 lines | accept a false proof, if the second checker does too |
 | `crates/recheck`, the second checker | 3,221 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,295 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,285 lines | use after free, double free, leak; not re-checked |

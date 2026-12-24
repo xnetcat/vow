@@ -678,3 +678,50 @@ assert.equal((await load({keyed:?}, ["page"])).page(3), "<p>a &lt; b</p>".length
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `--loader`: the module comes with what runs it, a file with only `export`s is a module too, and nobody's file is overwritten.
+#[test]
+fn a_module_comes_with_what_loads_it() {
+    let dir = TempDir::new("web-loader");
+    let write = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    write("hello.vow", "proc main() -> i64 { print_line($\"hello, {40 + 2}\"); 7 }\n");
+    write("lib.vow", "export fn add(a: i64, b: i64) -> i64 { a + b }\n");
+    write("team.vow", "import \"std/par.vow\";\nproc show(n: i64) { print_line(n); }\nproc main() { spawn show(3); }\n");
+    let build = |name: &str, more: &[&str]| {
+        let file = dir.path(name);
+        let mut args = vec!["build", s(&file), "--target", "wasm"];
+        args.extend(more);
+        vow(&args)
+    };
+    let there = |name: &str| dir.path(name).exists();
+    assert_eq!(build("lib.vow", &[]).status, Some(0));
+    assert!(!there("vow.js"));
+
+    let out = build("hello.vow", &["--loader"]);
+    assert!(out.status == Some(0) && out.stdout.contains(", and vow.js beside it"), "{}{}", out.stdout, out.stderr);
+    assert!(there("vow.js") && !there("vow-threads.js"));
+    // A second time it replaces its own file.
+    assert_eq!(build("lib.vow", &["--loader"]).status, Some(0));
+    let run = "import { readFile } from \"node:fs/promises\";\nimport { loadVow } from \"./vow.js\";\n\
+        const lib = await loadVow(readFile(\"lib.wasm\"));\nconsole.log(lib.exports.add(2, 3), await lib.main());\n\
+        const app = await loadVow(readFile(\"hello.wasm\"));\nprocess.exitCode = await app.main();\n";
+    write("run.mjs", run);
+    let out = run_cmd(std::process::Command::new("node").arg("run.mjs").current_dir(dir.path("")), Duration::from_secs(60));
+    assert_eq!((out.status, &*out.stdout), (Some(7), "5 0\nhello, 42\n"), "{}", out.stderr);
+
+    let out = build("team.vow", &["--loader"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(there("vow-threads.js") && there("vow-worker.js"));
+
+    write("vow.js", "export const mine = 1;\n");
+    let out = build("lib.vow", &["--loader"]);
+    assert!(out.status == Some(2) && out.stderr.contains("is there already"), "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(dir.path("vow.js")).expect("read"), "export const mine = 1;\n");
+
+    // An executable begins somewhere, and it has no use for a loader.
+    let file = dir.path("lib.vow");
+    let out = vow(&["build", s(&file)]);
+    assert!(out.status == Some(1) && out.stderr.contains("E3001") && out.stderr.contains("add `proc main() { .. }`"), "{}", out.stderr);
+    let out = vow(&["build", s(&file), "--loader"]);
+    assert!(out.status == Some(2) && out.stderr.contains("--loader is an option of --target wasm"), "{}", out.stderr);
+}

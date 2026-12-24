@@ -11,7 +11,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
+use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
@@ -292,7 +292,7 @@ impl<'g> Checker<'g> {
         }
     }
 
-    fn conv(&self, ctx: &Ctx, a: &V, b: &V) -> bool {
+    pub(crate) fn conv(&self, ctx: &Ctx, a: &V, b: &V) -> bool {
         self.ev.conv(ctx.depth(), a, b)
     }
 
@@ -1521,7 +1521,7 @@ impl<'g> Checker<'g> {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
-            return self.auto_unproved(ctx, &extended(ctx, &laws), goal, &argument, span);
+            return self.auto_unproved(ctx, &told(ctx, &laws), goal, &argument, span);
         };
         let mut atoms = Atoms::new(self.ev.g);
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
@@ -1546,7 +1546,7 @@ impl<'g> Checker<'g> {
         if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly)) {
             return Ok(under_laws(&laws, e, span));
         }
-        self.auto_unproved(ctx, &extended(ctx, &laws), goal, &argument, span)
+        self.auto_unproved(ctx, &told(ctx, &laws), goal, &argument, span)
     }
 
     /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws
@@ -1629,6 +1629,6 @@ impl<'g> Checker<'g> {
         let d = [(&next, "<", &now), (&Rc::new(Val::Int(0)), "<=", &next)]
             .into_iter()
             .fold(d, |d, (a, op, b)| d.note(format!("goal: {} {op} {}", self.show_fact(ctx, a), self.show_fact(ctx, b))));
-        self.unproved(&known, d, failed, &None)
+        self.unproved(&told(ctx, &laws), d, failed, &None)
     }
 }

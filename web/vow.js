@@ -4,7 +4,8 @@
  *
  *   import { loadVow } from "./vow.js";
  *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response or Promise of one
- *     stdout: (text) => {},                                    // io.print_str / io.print_i64 output (optional)
+ *     stdout: (text) => {},                                    // what it prints; without this, the process's
+ *                                                              // standard output, or the console of a page
  *     output: (stream, bytes) => {},                           // or: every byte written to stream 1 or 2, as it is
  *     stdin: "text",                                           // the standard input: a string or Uint8Array
  *     args: ["a", "b"], env: { NAME: "value" },                // what std/env.vow finds
@@ -364,6 +365,12 @@ function nativeEnd(error) {
   throw error;
 }
 
+// What a program prints, when nobody asked for it.
+const print = (text) => {
+  if (typeof process === "object" && process.getBuiltinModule) process.getBuiltinModule("node:fs").writeSync(1, text);
+  else console.log(text.replace(/\n$/, ""));
+};
+
 // ----- The secret -----
 
 // The secret of an instance (`vow.secret0` to `vow.secret4`, `i64` globals that never change): random numbers for
@@ -646,7 +653,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
 const threads = () => import("./vow-threads.js");
 
 export async function loadVow(source, options = {}) {
-  const { imports = {}, exports: exportSigs = {}, stdout = () => {}, output, stdin, args, env: environment, processors, ended } = options;
+  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended } = options;
   let bytes = await source;
   if (typeof Response !== "undefined" && bytes instanceof Response) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);

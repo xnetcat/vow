@@ -300,6 +300,18 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 i = float_end(bytes, start);
                 float(file, src, start, i, diags)
             }
+            // A range, which other languages have: not two numbers with a point each.
+            b'.' if bytes.get(i + 1) == Some(&b'.') => {
+                while bytes.get(i) == Some(&b'.') {
+                    i += 1;
+                }
+                diags.push(Diag::new(
+                    codes::UNEXPECTED_CHAR,
+                    Span::new(file, pos(start), pos(i)),
+                    format!("there are no ranges: expected a token, found `{}`", &src[start..i]),
+                ));
+                Tok::Error
+            }
             // `.5`: a digit never follows a `.` elsewhere.
             b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => {
                 i = float_end(bytes, start);
@@ -488,7 +500,7 @@ fn float_end(bytes: &[u8], start: usize) -> usize {
     };
     let whole = run(start);
     let mut end = whole;
-    if bytes.get(end) == Some(&b'.') {
+    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1) != Some(&b'.') {
         end = run(end + 1);
     }
     if matches!(bytes.get(end), Some(b'e' | b'E')) {

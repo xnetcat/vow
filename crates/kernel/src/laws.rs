@@ -6,9 +6,10 @@
 //! `f_lo`, `f_hi` and `f_is`, if they exist and `f_nonneg(a, ..)` is a proof; and for a
 //! variable `x` of a type `D(n, ..)` where `n` is one of the unknowns, `D.len_nonneg(n, .., x)`.
 //! So `Str.len(s)` is known not to be negative, because `Str.len_nonneg` says so. For an
-//! unknown `f(.., g(a, ..))` whose last argument is a call, it uses `f_h(a, ..)`, where `h` is
+//! unknown `f(.., g(a, ..))` whose last argument is a call, or a variable that a `let` bound to
+//! one, it uses `f_h_is(a, ..)`, or `f_h(a, ..)` if there is no such law, where `h` is
 //! the last part of the name of `g`, and `auto` for the facts that this needs beyond the
-//! arguments of `g`: `vec.len_push` says how long `vec.push(T, v, x)` is. A law must
+//! arguments of `g`: `vec.len_push_is` says how long `vec.push(T, v, x)` is. A law must
 //! be declared before the goal, in the file of the goal or in the file of the function or type
 //! it is about: so what is proved in a file does not depend on what else a program contains.
 //!
@@ -26,6 +27,7 @@
 //! nothing that has to be trusted, and the second checker sees an ordinary term.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use vow_arith::{explain, Expr, Fact, Rel, Unknown, MAX_STEPS};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64};
@@ -43,7 +45,9 @@ use crate::value::{vvar, Head, Val, V};
 /// What the name of a law adds to that of the function it is about.
 const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 /// Laws used for one goal.
-const MAX_LAWS: usize = 16;
+const MAX_LAWS: usize = 32;
+/// Laws shown when a goal was not proved, those nearest to it.
+const LAWS_SHOWN: usize = 8;
 /// Uses of equations for one goal.
 const MAX_REWRITES: usize = 16;
 /// The most nodes of a term that the use of an equation makes: chains such as `x = c(y, y)`,
@@ -75,6 +79,8 @@ pub(crate) struct Law {
     proof: TermRef,
     ty: TermRef,
     fact: V,
+    /// The same fact about the variable that stands in the goal, for diagnostics.
+    shown: V,
 }
 
 /// What came of the calls that were tried as laws for one goal, by how far inside the check of
@@ -117,6 +123,15 @@ pub(crate) fn extended(ctx: &Ctx, laws: &[Law]) -> Ctx {
     let mut ctx = ctx.clone();
     for l in laws {
         ctx.push_var(l.name.clone(), Mult::Ghost, l.fact.clone());
+    }
+    ctx
+}
+
+/// `ctx` with the facts of `laws` as a reader of the program would write them.
+pub(crate) fn told(ctx: &Ctx, laws: &[Law]) -> Ctx {
+    let mut ctx = ctx.clone();
+    for l in laws {
+        ctx.push_var(l.name.clone(), Mult::Ghost, l.shown.clone());
     }
     ctx
 }
@@ -169,16 +184,22 @@ impl Checker<'_> {
         let (mut calls, mut rewrites) = (0, 0);
         // Each round finds what the laws of the one before say something about.
         loop {
-            let known: Vec<V> = goals.iter().cloned().chain(laws.iter().map(|l| l.fact.clone())).collect();
+            let known: Vec<V> = goals.iter().cloned().chain(laws.iter().map(|l| l.shown.clone())).collect();
             let before = laws.len();
-            for call in self.law_calls(ctx, &known, of_calls, span) {
+            for (call, about) in self.law_calls(ctx, &known, of_calls, span) {
                 let (used, max) = match &*call {
                     Term::EqElim { .. } => (&mut rewrites, MAX_REWRITES),
                     _ => (&mut calls, MAX_LAWS),
                 };
                 if *used < max && seen.insert(term_bytes(&call)) {
-                    if let Some(l) = self.law(ctx, &call, span) {
+                    if let Some(mut l) = self.law(ctx, &call, span) {
                         *used += 1;
+                        if let (Some(t), Val::Eq(a, x, b)) = (about, &*l.fact) {
+                            let t = self.ev.eval(&ctx.env, &t);
+                            if self.conv(ctx, &t, x) {
+                                l.shown = Rc::new(Val::Eq(a.clone(), t, b.clone()));
+                            }
+                        }
                         laws.push(l);
                     }
                 }
@@ -224,15 +245,16 @@ impl Checker<'_> {
                 (_, Term::EqElim { .. }) => Name::from("_"),
                 _ => return Err(()),
             };
-            Ok(Law { name, proof, ty, fact })
+            Ok(Law { name, proof, ty, shown: fact.clone(), fact })
         });
         self.diags.truncate(reported);
         r.ok().filter(|l| matches!(&*l.fact, Val::Eq(..)))
     }
 
     /// The applications that may be laws about the unknowns of `goals` and of the facts in
-    /// scope, those of the goals first and then those of the nearest facts.
-    fn law_calls(&self, ctx: &Ctx, goals: &[V], of_calls: bool, span: Span) -> Vec<TermRef> {
+    /// scope, those of the goals first and then those of the nearest facts. With each the unknown
+    /// that it is about, where the law says something about what a variable in it stands for.
+    fn law_calls(&self, ctx: &Ctx, goals: &[V], of_calls: bool, span: Span) -> Vec<(TermRef, Option<TermRef>)> {
         self.folding(ctx, || {
             let d = ctx.depth();
             let mut atoms = Atoms::new(self.ev.g);
@@ -245,22 +267,26 @@ impl Checker<'_> {
                 }
             }
             let known = |law: &str, about: &str| self.is_law(law, about, span);
-            let mut out = Vec::new();
+            let (mut out, mut proofs) = (Vec::new(), Vec::new());
             for t in atoms.terms() {
-                self.facts_of_fields(t, span, &mut out);
+                self.facts_of_fields(t, span, &mut proofs);
+                out.extend(proofs.drain(..).map(|p| (p, None)));
                 let (Term::Global { name, .. }, args) = spine(t) else { continue };
                 for law in LAWS {
                     let law = format!("{name}_{law}");
                     if !args.is_empty() && known(&law, name) {
-                        out.push(args.iter().fold(global(&law), |f, (a, _)| app(f, (*a).clone())));
+                        out.push((args.iter().fold(global(&law), |f, (a, _)| app(f, (*a).clone())), None));
                     }
                 }
-                let Some((Term::Global { name: made, .. }, given)) = args.last().map(|(a, _)| spine(a)) else { continue };
-                let law = format!("{name}_{}", made.rsplit('.').next().unwrap_or(made));
-                if of_calls && known(&law, name) {
-                    let call = given.iter().fold(global(&law), |f, (a, _)| app(f, (*a).clone()));
-                    let auto = || mk(Term::Auto { span });
-                    out.push((0..self.facts_beyond(&law, given.len())).fold(call, |f, _| app(f, auto())));
+                let Some((made, given)) = args.last().filter(|_| of_calls).and_then(|(a, _)| self.made_by(ctx, a)) else { continue };
+                let law = format!("{name}_{}", made.rsplit('.').next().unwrap_or(&made));
+                // The law that says what the value is in every case has no condition that a chain of calls would have to prove again
+                // for each of them.
+                if let Some(law) = [format!("{law}_is"), law].into_iter().find(|law| known(law, name)) {
+                    let beyond = self.facts_beyond(&law, given.len());
+                    let call = given.into_iter().fold(global(&law), app);
+                    let call = (0..beyond).fold(call, |f, _| app(f, mk(Term::Auto { span })));
+                    out.push((call, args.last().filter(|(a, _)| matches!(&***a, Term::Var { .. })).map(|_| t.clone())));
                 }
             }
             for (l, ty) in ctx.tys.iter().enumerate() {
@@ -273,12 +299,29 @@ impl Checker<'_> {
                 if args.iter().any(|a| atoms.terms().any(|t| term_bytes(t) == term_bytes(a))) {
                     let x = u32::try_from(d - 1 - l).unwrap_or(u32::MAX);
                     let f = args.into_iter().fold(global(&law), app);
-                    out.push(app(f, var(x)));
+                    out.push((app(f, var(x)), None));
                 }
             }
-            self.rewrites(ctx, &atoms, span, &mut out);
+            self.rewrites(ctx, &atoms, span, &mut proofs);
+            out.extend(proofs.into_iter().map(|p| (p, None)));
             out
         })
+    }
+
+    /// The function and the arguments of the call that `t` is, or that the variable `t` stands for because of a `let`.
+    fn made_by(&self, ctx: &Ctx, t: &TermRef) -> Option<(Name, Vec<TermRef>)> {
+        if let (Term::Global { name, .. }, args) = spine(t) {
+            return Some((name.clone(), args.into_iter().map(|(a, _)| a.clone()).collect()));
+        }
+        let Term::Var { idx, .. } = &**t else { return None };
+        let d = ctx.depth();
+        let level = d.checked_sub(1)?.checked_sub(*idx as usize)?;
+        let (name, args, more): (_, &[V], &[V]) = match &**ctx.env.get(level)? {
+            Val::Neu(Head::Global(name), args) => (name, args, &[]),
+            Val::Neu(Head::Match(m), more) => m.call.as_ref().map(|(name, args)| (name, &**args, &**more))?,
+            _ => return None,
+        };
+        Some((name.clone(), args.iter().chain(more).map(|a| self.ev.quote(d, a)).collect::<Option<_>>()?))
     }
 
     /// How many parameters of `law` after the first `given` are facts, up to one that is not.
@@ -365,13 +408,21 @@ impl Checker<'_> {
             (self.hypotheses(ctx, &mut atoms), goal, atoms)
         };
         let (facts, goal, atoms) = self.folding(ctx, problem);
+        let mut laws = 0;
         for (_, l) in &facts {
+            laws += usize::from(is_law(*l));
+            if is_law(*l) && laws > LAWS_SHOWN {
+                continue;
+            }
             let ty = self.show_fact(ctx, &ctx.tys[*l]);
             d = d.note(match &*ctx.names[*l] {
                 "_" => format!("fact: {ty}"),
                 n if is_law(*l) => format!("fact: {n}: {ty}"),
                 _ => format!("fact: {}: {ty}", names[*l]),
             });
+        }
+        if laws > LAWS_SHOWN {
+            d = d.note(format!("and {} more laws", laws - LAWS_SHOWN));
         }
         let Some(goal) = goal else {
             self.diags.push(d.note("the goal is too large for the solver".to_string()));

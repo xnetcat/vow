@@ -615,6 +615,8 @@ proc main() -> i64 {
 `http.Step.go(http.respond(w, r))` or `stop(..)`. State that requests share goes into a cell (see Threads), with a
 handle for each thread: `http.serve_with(C, S, l, threads, limits, c, make, answer, free)` gives each thread the state
 `make(c)`, and `answer(s, w, q)` returns `http.Turn.go(S, s, http.respond(w, r))`, as in `examples/http_server.vow`.
+JSON: `http.json(200, json.write(x, T.to_json))` answers with a value (Data types), `json.read(q.body, T.from_json)` takes one.
+A page: `http.html(200, text)`. `http.add(headers, name, value)` adds a header, it does not replace one.
 Client: `http.fetch(url, http.limits())`.
 
 HTTPS: `http.fetch` takes `https://` addresses and checks the certificate; `tls.message(code)` instead of
@@ -747,8 +749,12 @@ vow effects main.vow               # what it and each package reach: files, netw
 
 `allow output clock` after `version` in `vow.pkg` refuses a program that reaches more; after a `dep` it limits that package.
 `import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
-one flat namespace (write `geom.area`); every name a package declares starts with the package's name. `extern proc p(a: i64,
-ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host can call `export fn`/`export proc`.
+one flat namespace (write `geom.area`), so in a package `app` every name of an imported file starts with `app.` (E4027):
+`fn app.parse(..)`. `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host
+can call `export fn`/`export proc`, and a module of these alone needs no `main`.
+
+`vow build prog.vow --target wasm --loader` writes `prog.wasm` and beside it `vow.js`, which runs it in Node, Bun, Deno or a page:
+`const app = await loadVow(readFile("prog.wasm")); await app.main(); app.exports.f(1);` ([`WEB.md`](WEB.md#a-module-for-javascript)).
 
 ## The library
 

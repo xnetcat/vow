@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (24 December 2026)
 
-The first version that is meant to be published.
+The first published version.
 
 ### The language and its checkers
 
@@ -37,7 +37,8 @@ The first version that is meant to be published.
 ### The compiler and the tools
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
-  browser pages, from every system, with no external toolchain and no runtime library.
+  browser pages, from every system, with no external toolchain and no runtime library. `--loader` writes `vow.js` beside a
+  WebAssembly module, which runs it in Node, Bun, Deno or a page; a module of `export`s alone needs no `main`.
 - Recursion under a constructor, `cons(x, f(rest))`, is a loop on every target, with or without the optimiser.
 - An optimiser for all targets, tested against a reference interpreter, with loops turned into
   vector instructions (SSE2 and AVX2, NEON, `simd128`) and straight-line code computed two numbers at a time.
