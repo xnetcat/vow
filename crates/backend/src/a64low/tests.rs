@@ -2,7 +2,7 @@
 //! before and after them, and every form comes from some operation.
 
 use super::*;
-use crate::mir::Block;
+use crate::mir::{Block, Edge};
 use std::collections::BTreeMap;
 
 struct Rng(u64);
@@ -290,4 +290,39 @@ fn what_is_known_of_a_comparison_is_true() {
             }
         }
     }
+}
+
+/// `loop i { loop j { sum += c[1000 * i + j] } }`, where the address of the row is only computed
+/// at the access: it does not change in the inner loop, so the constant moves out with it and the
+/// access is one instruction.
+#[test]
+fn a_part_that_moves_out_of_a_loop_takes_the_constant_with_it() {
+    let mut f = Fun::default();
+    let (c, i, j, sum) = (f.fresh(), f.fresh(), f.fresh(), f.fresh());
+    let (offset, row, dst, next, total, more) = (f.fresh(), f.fresh(), f.fresh(), f.fresh(), f.fresh(), f.fresh());
+    f.params = vec![c];
+    let v = Op::V;
+    let jump = |to: B, args: &[Op]| Edge { to, args: args.to_vec() };
+    let bin = |op, dst, a, b| Inst::Bin { op, dst, a: v(a), b };
+    let less = |a| Cond { test: false, cc: Cc::L, a: v(a), b: Op::I(1000) };
+    f.add_block(vec![], vec![], Term::Jmp(jump(1, &[Op::I(0), Op::I(0)])));
+    f.add_block(vec![i, total], vec![], Term::Jmp(jump(2, &[Op::I(0), v(total)])));
+    let access = |base: V| Inst::Load { wide: true, dst, addr: Addr { base: v(base), index: v(j), shift: 3, disp: 16 } };
+    let body = vec![
+        bin(BinOp::Mul, offset, i, Op::I(8000)),
+        bin(BinOp::Add, row, c, v(offset)),
+        access(row),
+        bin(BinOp::Add, sum, dst, v(j)),
+        bin(BinOp::Add, next, j, Op::I(1)),
+    ];
+    let done = f.fresh();
+    f.add_block(vec![j, done], body, Term::Br { cond: less(next), t: jump(2, &[v(next), v(sum)]), f: jump(3, &[]) });
+    f.add_block(vec![], vec![bin(BinOp::Add, more, i, Op::I(1))], Term::Br { cond: less(more), t: jump(1, &[v(more), v(sum)]), f: jump(4, &[]) });
+    f.add_block(vec![], vec![], Term::Ret(vec![v(sum)]));
+    pointers(&mut f);
+    let addresses: Vec<Addr> = f.blocks.iter().flat_map(|b| &b.insts).filter_map(Inst::access).map(|(a, _)| *a).collect();
+    let [Addr { base: Op::V(base), index, shift: 3, disp: 0 }] = addresses[..] else { panic!("{addresses:?}") };
+    assert_eq!(index, v(j));
+    let constant = Inst::Arm { op: ArmOp::Pointer, dst: base, args: [Op::V(base - 1), Op::I(16), Op::I(0), Op::I(0)] };
+    assert!(f.blocks[2].insts.contains(&constant), "{:?}", f.blocks[2].insts);
 }

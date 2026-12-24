@@ -23,7 +23,7 @@
 
 use crate::a64::{self, Else, Mem, Shift};
 use crate::float;
-use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, Elem, Fun, Inst, Map, Op, Term, Until, NONE, V};
+use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, Elem, Fun, Inst, Map, Op, Term, Until, B, NONE, V};
 use crate::mopt::count_uses;
 use crate::ra::{Hint, Machine, Place, Set};
 
@@ -148,6 +148,28 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
 /// What is the same in accesses to the parts of one object.
 type Object = (Op, Op, u8);
 
+/// The block that defines each value, or for one that `hoist` will move out of loops, a block that
+/// is outside those.
+fn homes(f: &Fun, cfg: &Cfg) -> Vec<B> {
+    let mut home = mir::def_blocks(f);
+    for &b in &cfg.rpo {
+        for i in f.blocks[b as usize].insts.iter().filter(|i| i.pure()) {
+            let (mut l, mut at) = (cfg.loop_of[b as usize], b);
+            while l != NONE {
+                let mut fixed = true;
+                i.uses(|v| fixed &= !cfg.in_loop(home[v as usize], l));
+                if !fixed {
+                    break;
+                }
+                l = cfg.loops[l as usize].parent;
+                at = if l == NONE { 0 } else { cfg.loops[l as usize].header };
+            }
+            i.defs(|v| home[v as usize] = at);
+        }
+    }
+    home
+}
+
 /// Turns the offsets in the addresses of all loads and stores into pointers. Runs once.
 pub(crate) fn pointers(f: &mut Fun) {
     // The different constants added to each object, up to three.
@@ -162,7 +184,7 @@ pub(crate) fn pointers(f: &mut Fun) {
         return;
     }
     let cfg = Cfg::new(f);
-    let home = mir::def_blocks(f);
+    let home = homes(f, &cfg);
     let memory = f.fresh();
     let mut nv = f.nv;
     let mut out: Vec<Inst> = Vec::new();
