@@ -632,6 +632,46 @@ fn known_turns_are_written_out() {
     compare_all(&[known, unknown].map(|p| ("a loop".to_string(), p)));
 }
 
+/// Loops that never end are walked through for a while only, also if nothing is left of their turns:
+/// all of it is known, or nothing needs it.
+#[test]
+fn loops_that_never_end_are_left_alone() {
+    // f(i, n, a), which goes on for ever once it is called.
+    type Turn = fn(&[Expr]) -> [Expr; 2];
+    let endless = |ends: Expr, turn: Turn| {
+        let mut pb = ProgramBuilder::new();
+        let f = pb.declare("f", &[Ty::I64; 3], Ty::I64);
+        pb.define(f, |fb, p| {
+            let [effect, next] = turn(p);
+            let again = fb.seq(effect, call(f, vec![next, p[1].clone(), p[2].clone()]));
+            if_(ends, p[0].clone(), again, Ty::I64)
+        });
+        // Only if the first word is 7, which it is not.
+        on_arrays(pb, |fb, a, _| {
+            let run = call(f, vec![int(1), int(100), a]);
+            let maybe = if_(eq(load64(int(ARGS)), int(7)), run, int(0), Ty::I64);
+            fb.seq(print(maybe), Expr::Unit)
+        })
+    };
+    let turns: [Turn; 4] = [
+        |p| [Expr::Unit, p[0].clone()],
+        |p| [Expr::Unit, add(p[0].clone(), int(1))],
+        |p| [Expr::Unit, add(p[0].clone(), load64(p[2].clone()))],
+        |p| [prim(PrimOp::Store64, vec![p[2].clone(), p[0].clone()]), add(p[0].clone(), int(1))],
+    ];
+    // The end is not there, or never comes: 1, 3, 5, .. is never 100.
+    let mut programs: Vec<Program> = turns.iter().map(|t| endless(boolean(false), *t)).collect();
+    programs.push(endless(eq(local(0), int(100)), |p| [Expr::Unit, add(p[0].clone(), int(2))]));
+    programs.push(endless(eq(local(0), int(100)), |p| [Expr::Unit, prim(PrimOp::Xor, vec![p[0].clone(), int(2)])]));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let named: Vec<(String, Program)> = programs.into_iter().enumerate().map(|(k, p)| (format!("endless {k}"), p)).collect();
+        compare_all(&named);
+        done.send(()).expect("somebody waits");
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(120)).expect("compiled in time and right");
+}
+
 /// The same word is written again and again, and something reads it before the next time: a store
 /// may only go if nothing does. Stores go where a loop was written out, so there is one in front.
 #[test]

@@ -70,6 +70,11 @@ fn walk(f: &Fun, cfg: &Cfg, l: u32) -> Option<Turns> {
     let mut t = Turns { from, insts: Vec::new(), to: Edge { to: NONE, args: Vec::new() }, now: Map::default(), fresh: Vec::new() };
     let mut steps = 0;
     while cfg.in_loop(to.to, l) {
+        // A loop that never ends may have no instructions at all.
+        steps += 1;
+        if steps > MAX_STEPS {
+            return None;
+        }
         let block = &f.blocks[to.to as usize];
         for (p, a) in block.params.iter().zip(&to.args) {
             t.now.insert(*p, *a);
@@ -98,7 +103,6 @@ fn walk(f: &Fun, cfg: &Cfg, l: u32) -> Option<Turns> {
         }
         let mut term = block.term.clone();
         term.ops_mut(|o| *o = get(&t.now, *o));
-        steps += 1;
         to = match term {
             Term::Jmp(e) => e,
             Term::Br { cond, t, f } => {
