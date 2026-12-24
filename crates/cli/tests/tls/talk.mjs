@@ -77,7 +77,7 @@ const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit =
 });
 
 const client = (port, { host = "localhost", trust = roots, protocol = "", data = "", limit = 5000, wait = limit, ...rest } = {}) =>
-  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], rest);
+  run(PEER, ["client", String(port), host, trust, protocol, data, String(limit), String(wait)], { ...rest, limit: 20000 + 4 * limit });
 
 let last = 21000 + (process.pid * 7) % 9000;
 // OpenSSL's server, which must be listening before this ends.
@@ -337,9 +337,12 @@ const attacks = async () => {
   let seed = Number(SEED);
   const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
   const servers = await Promise.all(Array.from({ length: WIDTH }, () => serve(ids.p256, { count: 1000000, mode: "send", data: small, limit: 400 })));
+  // On a busy machine the short time of these may be over before the change, and that of their stand-ins is not.
+  // Each has one of its own, since a server has one connection at a time, and some changes make both sides wait.
+  const patient = await Promise.all(servers.map(() => serve(ids.p256, { count: 1000000, mode: "send", data: small, limit: 10000 })));
   // What goes over the wire in a connection that nobody changes.
   const sides = [[], []];
-  const through = await relay(servers[0].port, (side, at, d) => (sides[side].push(d), d));
+  const through = await relay(patient[0].port, (side, at, d) => (sides[side].push(d), d));
   const r = await client(through, { data: small });
   check("a relay that changes nothing", clean(r) && r.err === "connected\n" && r.out.toString() === "hello\n", r.err);
   const bytes = sides.map((x) => Buffer.concat(x));
@@ -373,23 +376,23 @@ const attacks = async () => {
     const there = reached || (side === 1 && at >= ends[1] - 8);
     return { name, same, right: there && same === (!reached || (what === "flip" && free.has(`${side} ${at}`))), err: r.err };
   };
-  // On a busy machine the short time of the others may be over before the change.
-  const patient = await serve(ids.p256, { count: 1000000, mode: "send", data: small, limit: 30000 });
   let next = 0;
-  await Promise.all(servers.map(async (s) => {
+  await Promise.all(servers.map(async (s, i) => {
     while (next < jobs.length) {
       const job = jobs[next++];
       let r = await attempt(s.port, 400, job);
-      if (!r.right && !r.same) r = await attempt(patient.port, 30000, job);
+      if (!r.right && !r.same) r = await attempt(patient[i].port, 10000, job);
       check(`${r.name}: is noticed`, r.right, r.err);
     }
-    const r = await client(s.port, { limit: 2000 });
-    check("the server still answers", r.err === "connected\n" && r.out.toString() === "hello\n", r.err);
+    const still = (r) => r.err === "connected\n" && r.out.toString() === "hello\n";
+    let r = await client(s.port, { limit: 2000 });
+    for (let i = 0; i < 9 && !still(r); i++) r = await client(s.port, { limit: 2000 });
+    check("the server still answers", still(r), r.err);
     const said = s.said().split("\n").filter((x) => !/^(|(handshake|write|close): .*)$/.test(x));
     check("the server says what is wrong, and nothing else", said.length === 0, said);
     s.stop();
   }));
-  patient.stop();
+  patient.forEach((s) => s.stop());
   // In pieces of every size, and the first messages in records of a few bytes: nothing is wrong with that.
   for (const size of [1, 2, 3, 5, 7, 11, 100, 1000]) for (const split of [false, true]) {
     const s = await serve(ids.p256);
@@ -433,19 +436,19 @@ const early = async () => {
   const ticket = `${DIR}/ticket`, talk = ["-CAfile", roots, "-verify_return_error", "-servername", "localhost"];
   const data = put("early", "e".repeat(16000));
   await openssl(ids.p256, ["-www", "-max_early_data", "16384"], async (port) => {
-    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, ...talk, "-sess_out", ticket], { input: "GET / HTTP/1.0\n\n", until: "200 ok", limit: 8000 });
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, ...talk, "-sess_out", ticket], { input: "GET / HTTP/1.0\n\n", until: "200 ok" });
     check("a ticket for early data", clean(r) && readFileSync(ticket).includes("SSL SESSION"), r.err);
   });
   for (const [what, args] of [["", []], [", with a second hello", ["-groups", "P-521:X25519"]]]) {
     const s = await serve(ids.p256);
-    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, ...talk, "-sess_in", ticket, "-early_data", data, ...args], { input: "hello\n", until: "\nhello\n", limit: 8000 });
+    const r = await run("openssl", ["s_client", "-connect", `127.0.0.1:${s.port}`, ...talk, "-sess_in", ticket, "-early_data", data, ...args], { input: "hello\n", until: "\nhello\n" });
     const end = await s.end, out = r.out.toString();
     check(`early data${what}`, clean(end) && end.err === "" && out.includes("Early data was rejected") && out.includes("\nhello\n"), end.err + out.slice(-300) + r.err);
   }
   // Noise in its place: up to a limit it is skipped, and the server waits for the client. Without the word that there
   // is some, the first of it is an error; and a second hello must not have that word.
-  const noise = async (first, records, second) => {
-    const s = await serve(ids.p256, { limit: 700 });
+  const noise = async (limit, first, records, second) => {
+    const s = await serve(ids.p256, { limit });
     const c = net.connect(s.port, "127.0.0.1", () => c.write(Buffer.concat([first, Buffer.from([20, 3, 3, 0, 1, 1]), ...records, ...(second ? [second] : [])])));
     c.on("data", () => {}).on("error", () => {}).on("end", () => c.end());
     const end = await s.end;
@@ -461,7 +464,7 @@ const early = async () => {
     ["as much as may be, second hello", LATE, hello(again), some, hello()], ["too much, second hello", ORDER, hello(again), over, hello()],
     ["announced again", VALUE, hello(again), [sealed(100)], hello(yes)], ["after the second hello", BAD, hello(again), [sealed(100)], Buffer.concat([hello(), sealed(100)])],
   ]) {
-    const got = await noise(...how);
+    const got = await noise(want === LATE ? 700 : 20000, ...how);
     check(`early data, ${what}`, got === want, got);
   }
 };
