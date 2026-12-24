@@ -120,5 +120,7 @@ threads, in milliseconds:
 
 A keystroke takes longer than 100 ms when the declaration itself is slow to check (`tls.seal` alone
 takes 90 ms, the slowest in the library, `rsa.secret`, half a second), or when many others compute
-with it. To measure again:
+with it. A name that most programs of the workspace have, such as a constructor `error`, needs the
+types of all of them: the first search takes some seconds for sixty programs, the next ones half a
+second. To measure again:
 `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.
