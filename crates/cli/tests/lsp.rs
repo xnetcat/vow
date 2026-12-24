@@ -91,6 +91,9 @@ fn every_request_on_every_file() {
                 let (whole, own) = (c.bytes(&text, s.get("range")), c.bytes(&text, s.get("selectionRange")));
                 assert!(whole.start <= own.start && own.end <= whole.end);
                 assert_eq!(s.get("name").as_str(), Some(&text[own]));
+                for constructor in s.get("children").items() {
+                    assert_eq!(constructor.get("name").as_str(), Some(&text[c.bytes(&text, constructor.get("selectionRange"))]));
+                }
             }
             let tokens = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");
             assert_eq!(tokens.get("data").items().len() % 5, 0);
@@ -124,6 +127,16 @@ fn every_request_on_every_file() {
                     assert!(!hover.is_null(), "{}: {:?}", what("hover", at), u);
                     let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path));
                     assert_eq!(definition.items().len(), usize::from(!own), "{}: {:?}", what("definition", at), u);
+                    // The file is there, and has the name there.
+                    for place in definition.items() {
+                        let file = vow_lsp::server::path_of(place.get("uri").as_str().expect("a URI")).expect("a path");
+                        let there = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}: {}", file.display(), what("definition", at)));
+                        let found = &there[c.bytes(&there, place.get("range"))];
+                        let last = |n: &str| n.rsplit('.').next().map(str::to_string);
+                        let written = u.map(|u| u.path.trim_end_matches(".unfold").to_string()).unwrap_or_default();
+                        let part = written.split('.').any(|p| Some(p.to_string()) == last(found));
+                        assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
+                    }
                 }
                 for (method, more) in [
                     ("textDocument/completion", ""),
@@ -655,6 +668,43 @@ fn files_that_import_each_other() {
     c.close(&main);
     c.request("workspace/symbol", r#"{"query":""}"#).expect("an answer");
     assert!(c.said[&a].1.is_empty() && c.said[&main].1.is_empty());
+    c.shut_down();
+}
+
+/// The language grows, and a file can be of a newer compiler: what the server does not know, or
+/// has no parser for, does not disturb the rest.
+#[test]
+fn unknown_forms_do_not_disturb_the_rest() {
+    let dir = directory("forms");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), "");
+    for form in [
+        "derive Eq, Show for Shape;",
+        "store fn cached(n: i64) -> i64 { n }",
+        "module a.b { fn c() -> i64 { 1 } }",
+        "@inline\nfn d(n: i64) -> i64 { n }",
+        "type Alias = Shape;",
+        "fn e(n: i64) -> i64 { while n < 1 { n } }",
+        "fn while.x[T](n: i64) -> i64 { n |> f }",
+        "const LIMIT: i64 = 5;",
+        "\"text",
+        "}}}) fn",
+    ] {
+        let text = format!("{SHAPES}{form}\nfn after(s: Shape, p: geo.Point) -> i64 {{ let q = p; q.x + geo.right(p) + true }}\n");
+        c.set(&uri, &text);
+        let of = |c: &mut Client, method: &str, word: &str, step: usize| {
+            let at = text.rfind(word).expect("the word") + step;
+            c.request(method, &c.at(&uri, at, "")).unwrap_or_else(|e| panic!("{form}: {e:?}"))
+        };
+        let hover = of(&mut c, "textDocument/hover", "q.x", 0);
+        assert!(hover.at(&["contents", "value"]).as_str().is_some_and(|h| h.contains("q: geo.Point")), "{form}: {hover:?}");
+        assert_eq!(of(&mut c, "textDocument/definition", "geo.right", 5).items().len(), 1, "{form}");
+        assert_eq!(of(&mut c, "textDocument/completion", "q.x", 2).get("items").items().len(), 2, "{form}");
+        // The error behind the form is still said.
+        let all = c.diagnostics(&uri);
+        let last = all.iter().map(|d| c.bytes(&text, d.get("range")).start).max();
+        assert_eq!(last, text.rfind("true }"), "{form}: {all:?}");
+    }
     c.shut_down();
 }
 

@@ -195,19 +195,27 @@ impl Names {
     /// The declaration `item` without its body, and a type with its constructors.
     pub fn signature(&self, item: usize) -> &str {
         let item = &self.items[item];
+        let body = matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc);
         let mut end = item.span.end;
-        if matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc) {
-            let mut depth = 0usize;
-            for t in &self.tokens[item.rest..item.tokens.end] {
-                match t.tok {
-                    Tok::LParen => depth += 1,
-                    Tok::RParen => depth = depth.saturating_sub(1),
-                    Tok::LBrace if depth == 0 => {
-                        end = range(t).start;
-                        break;
-                    }
-                    _ => {}
+        let mut depth = 0usize;
+        // What follows can be of a form that the server does not know.
+        for t in &self.tokens[item.rest..item.tokens.end] {
+            match t.tok {
+                Tok::LBrace if depth == 0 && body => {
+                    end = range(t).start;
+                    break;
                 }
+                Tok::Semi if depth == 0 => {
+                    end = range(t).start;
+                    break;
+                }
+                Tok::LParen | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if t.tok == Tok::RBrace && depth == 0 {
+                end = range(t).end;
+                break;
             }
         }
         self.text[item.span.start..end].trim_end()

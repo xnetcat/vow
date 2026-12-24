@@ -113,6 +113,8 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     for d in declared.iter().take(20) {
         let (l, c) = place(&d.names.text, d.range.start);
         let file = if d.canon == path { shown.to_string() } else { d.canon.display().to_string() };
+        // As an import calls it, and as `vow query` takes it.
+        let file = file.strip_prefix("<std>/").map_or(file.clone(), |name| format!("std/{name}"));
         out.push_str(&format!("declared: {file}:{l}:{c}\n"));
         places.push(Json::Obj(vec![("file", Json::Str(file)), ("line", num(l)), ("column", num(c))]));
     }

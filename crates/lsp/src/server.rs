@@ -931,8 +931,10 @@ fn completion_kind(k: complete::Kind) -> i64 {
 }
 
 fn nested(s: &Symbol, range: &dyn Fn(&Range<usize>) -> Json) -> Json {
+    // Below its type a constructor needs no more than its own name.
+    let name = if s.kind == SiteKind::Constructor { s.name.rsplit('.').next().unwrap_or(&s.name) } else { &s.name };
     let mut out = vec![
-        ("name", Json::str(s.name.as_str())),
+        ("name", Json::str(name)),
         ("detail", Json::str(s.signature.as_str())),
         ("kind", Json::Num(symbol_kind(s))),
         ("range", range(&s.whole)),

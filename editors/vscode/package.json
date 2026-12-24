@@ -1,14 +1,27 @@
 {
   "name": "vow",
   "displayName": "Vow",
-  "description": "Highlighting, comments and brackets for the Vow programming language",
+  "description": "The Vow programming language: diagnostics, types and goals, completion and renaming with `vow lsp`, and highlighting",
   "version": "0.1.0",
   "publisher": "xnetcat",
   "license": "Apache-2.0 WITH LLVM-exception",
   "repository": { "type": "git", "url": "https://github.com/xnetcat/vow", "directory": "editors/vscode" },
   "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages"],
+  "categories": ["Programming Languages", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:vow"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": "limited", "description": "The workspace cannot say which compiler runs.", "restrictedConfigurations": ["vow.path"] },
+    "virtualWorkspaces": { "supported": "limited", "description": "Only highlighting: the compiler reads files." }
+  },
   "contributes": {
+    "commands": [{ "command": "vow.restart", "title": "Restart the language server", "category": "Vow" }],
+    "configuration": {
+      "title": "Vow",
+      "properties": {
+        "vow.path": { "type": "string", "default": "vow", "scope": "machine-overridable", "description": "The compiler. `vow lsp` of it is the language server." }
+      }
+    },
     "languages": [{ "id": "vow", "aliases": ["Vow"], "extensions": [".vow"], "configuration": "./language-configuration.json" }],
     "grammars": [{ "language": "vow", "scopeName": "source.vow", "path": "./syntaxes/vow.tmLanguage.json" }]
   }

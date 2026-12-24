@@ -106,3 +106,50 @@ fn variables_have_the_scopes_of_the_compiler() {
         }
     });
 }
+
+/// Whatever the text is, there are names, and all places are in it.
+#[test]
+fn places_are_in_the_text_whatever_it_is() {
+    let all = programs();
+    at_once(&[0, 1, 2, 3], |_, part| {
+        let mut r = support::Random::new(*part as u64 + 11);
+        for path in all.iter().skip(*part).step_by(4) {
+            let start = std::fs::read_to_string(path).expect("a file");
+            let mut text = start.clone();
+            for step in 0..12 {
+                // A piece of it, with mistakes.
+                if step % 4 == 0 {
+                    let mut ends = [r.below(start.len() + 1), r.below(start.len() + 1)];
+                    ends.sort();
+                    let ends = ends.map(|e| (0..=e).rev().find(|e| start.is_char_boundary(*e)).unwrap_or(0));
+                    text = start[ends[0]..ends[1]].to_string();
+                }
+                text = support::edit(&text, &mut r).apply(&text);
+                let names = Names::of(text.as_str().into());
+                let inside = |r: &std::ops::Range<usize>| assert!(text.get(r.clone()).is_some(), "{r:?} in {text}");
+                for s in &names.sites {
+                    inside(&s.at);
+                    inside(&s.whole);
+                    names.comment_above(names.items[s.item].span.start);
+                    names.signature(s.item);
+                }
+                for b in &names.binders {
+                    inside(&b.at);
+                    inside(&b.scope);
+                    assert_eq!(text[b.at.clone()], b.name);
+                }
+                for u in &names.uses {
+                    inside(&u.at());
+                    assert!(u.parts.windows(2).all(|w| w[0].end < w[1].start));
+                }
+                for m in &names.matches {
+                    inside(&m.value);
+                    inside(&m.arms);
+                }
+                let at = (0..=r.below(text.len() + 1)).rev().find(|e| text.is_char_boundary(*e)).unwrap_or(0);
+                names.variables_at(at);
+                inside(&(0..vow_lsp::complete::closed(&text, at).len().min(at)));
+            }
+        }
+    });
+}

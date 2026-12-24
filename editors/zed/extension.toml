@@ -1,0 +1,11 @@
+id = "vow"
+name = "Vow"
+version = "0.1.0"
+schema_version = 1
+authors = ["The Vow authors"]
+description = "The Vow programming language, with `vow lsp`"
+repository = "https://github.com/xnetcat/vow"
+
+[language_servers.vow]
+name = "vow lsp"
+languages = ["Vow"]
