@@ -1,0 +1,204 @@
+// Sieve of Eratosthenes: the primes below 20,000,000 (tuned port).
+// Prints how many there are, the largest, and their sum modulo 1,000,000,007.
+//
+// Tuned: the same multiples are crossed out, but one block of 32 KiB (the L1 data cache) at
+// a time, so that the array does not travel through the caches once per prime. A block is
+// counted while it is still there, by a loop that becomes a vector loop.
+
+type Prime {
+  mk(p: i64, ghost lo: Eq(Bool, 0 < p, true), ghost hi: Eq(Bool, p < 5000, true)),
+}
+
+// Where the next multiple of a prime is.
+type At {
+  at(j: i64, ghost lo: Eq(Bool, 0 <= j, true), ghost hi: Eq(Bool, j < 40000000, true)),
+}
+
+type Crossed : Own {
+  mk(
+    c: Bytes(20000000), j: i64, ghost lo: Eq(Bool, 0 <= j, true),
+    ghost hi: Eq(Bool, j < 40000000, true)
+  ),
+}
+
+// Crosses out every p-th number from j on below `end`, and says which is the first from there on.
+proc cross(
+  c: Bytes(20000000), j: i64, p: i64, end: i64, ghost j_lo: Eq(Bool, 0 <= j, true),
+  ghost j_hi: Eq(Bool, j < 40000000, true), ghost p_lo: Eq(Bool, 0 < p, true),
+  ghost p_hi: Eq(Bool, p < 5000, true), ghost end_hi: Eq(Bool, end <= 20000000, true)
+) -> Crossed {
+  let mk(c, j) = loop (
+    j: i64 = j, c: Bytes(20000000) = c, ghost lo: Eq(Bool, 0 <= j, true),
+    ghost hi: Eq(Bool, j < 40000000, true)
+  ) -> Crossed {
+    if j + 3 * p < end {
+      let c = Bytes.set(20000000, c, j, 1);
+      let c = Bytes.set(20000000, c, j + p, 1);
+      let c = Bytes.set(20000000, c, j + 2 * p, 1);
+      let c = Bytes.set(20000000, c, j + 3 * p, 1);
+      continue(j + 4 * p, c)
+    } else {
+      break(Crossed.mk(c, j))
+    }
+  };
+  loop (
+    j: i64 = j, c: Bytes(20000000) = c, ghost lo: Eq(Bool, 0 <= j, true),
+    ghost hi: Eq(Bool, j < 40000000, true)
+  ) -> Crossed {
+    if j < end { continue(j + p, Bytes.set(20000000, c, j, 1)) } else { break(Crossed.mk(c, j)) }
+  }
+}
+
+type Tally { mk(count: i64, sum: i64) }
+
+// How many of the 128 numbers from `at` on are primes, and the sum of their offsets.
+type Part {
+  mk(count: i64, offsets: i64),
+}
+
+proc part(
+  ref c: Bytes(20000000), at: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, at <= 19999872, true)
+) -> Part {
+  loop (j: i64 = 0, count: i64 = 0, offsets: i64 = 0, ghost lo: Eq(Bool, 0 <= j, true)) -> Part {
+    if j < 128 {
+      let prime = Bytes.get(20000000, c, at + j) == 0;
+      continue(
+        j + 1, i64.and(if prime { count + 1 } else { count }, 65535),
+        i64.and(if prime { offsets + j } else { offsets }, 65535)
+      )
+    } else {
+      break(Part.mk(count, offsets))
+    }
+  }
+}
+
+// Adds the primes from `lo` on below `end`.
+proc tally(
+  ref c: Bytes(20000000), lo: i64, end: i64, t: Tally, ghost lo_lo: Eq(Bool, 0 <= lo, true),
+  ghost end_lo: Eq(Bool, 0 <= end, true), ghost end_hi: Eq(Bool, end <= 20000000, true)
+) -> Tally {
+  let mk(count, sum) = t;
+  loop (
+    i: i64 = lo, count: i64 = count, sum: i64 = sum, ghost i_lo: Eq(Bool, 0 <= i, true)
+  ) -> Tally {
+    if i <= end - 128 {
+      let mk(k, offsets) = part(c, i);
+      continue(i + 128, count + k, sum + k * i + offsets)
+    } else if i < end {
+      if Bytes.get(20000000, c, i) == 0 {
+        continue(i + 1, count + 1, sum + i)
+      } else {
+        continue(i + 1, count, sum)
+      }
+    } else {
+      break(Tally.mk(count, sum))
+    }
+  }
+}
+
+// The last prime, or -1.
+proc last_prime(ref c: Bytes(20000000)) -> i64 {
+  loop (i: i64 = 19999999, ghost i_hi: Eq(Bool, i < 20000000, true)) -> i64 {
+    if i < 0 {
+      break(-1)
+    } else if Bytes.get(20000000, c, i) == 0 {
+      break(i)
+    } else {
+      continue(i - 1)
+    }
+  }
+}
+
+// The array with the primes whose square has been reached, and where each goes on.
+type Work : Own {
+  mk(
+    c: Bytes(20000000), primes: Array(Prime, 700), at: Array(At, 700), known: i64,
+    ghost lo: Eq(Bool, 0 <= known, true), ghost hi: Eq(Bool, known <= 700, true)
+  ),
+}
+
+// Crosses out the multiples of the known primes below `end`.
+proc again(w: Work, end: i64, ghost end_hi: Eq(Bool, end <= 20000000, true)) -> Work {
+  let mk(c, primes, at, known) = w;
+  loop (
+    i: i64 = 0, c: Bytes(20000000) = c, primes: Array(Prime, 700) = primes, at: Array(At, 700) = at,
+    ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Work {
+    if i < known {
+      let mk(p) = Array.get(Prime, 700, primes, i);
+      let at(j) = Array.get(At, 700, at, i);
+      let mk(c, j) = cross(c, j, p, end);
+      continue(i + 1, c, primes, Array.set(At, 700, at, i, At.at(j)))
+    } else {
+      break(Work.mk(c, primes, at, known))
+    }
+  }
+}
+
+// The numbers from `p` on whose square is below `end`: crosses out the multiples of the primes among
+// them, and keeps these. Gives the first number that is left.
+type Found : Own {
+  mk(w: Work, p: i64, ghost lo: Eq(Bool, 2 <= p, true), ghost hi: Eq(Bool, p < 5000, true)),
+}
+
+proc more(
+  w: Work, p: i64, end: i64, ghost p_lo: Eq(Bool, 2 <= p, true),
+  ghost p_hi: Eq(Bool, p < 5000, true), ghost end_hi: Eq(Bool, end <= 20000000, true)
+) -> Found {
+  loop (
+    w: Work = w, p: i64 = p, ghost lo: Eq(Bool, 2 <= p, true), ghost hi: Eq(Bool, p < 5000, true)
+  ) -> Found {
+    if p * p < end {
+      let mk(c, primes, at, known) = w;
+      // RUNTIME CHECK: that 605 primes are below 5,000 would be a long proof for a test that
+      // is made 4,472 times.
+      if Bytes.get(20000000, c, p) == 0 && known < 700 {
+        let mk(c, j) = cross(c, p * p, p, end);
+        continue(
+          Work.mk(
+            c, Array.set(Prime, 700, primes, known, Prime.mk(p)),
+            Array.set(At, 700, at, known, At.at(j)), known + 1
+          ),
+          p + 1
+        )
+      } else {
+        continue(Work.mk(c, primes, at, known), p + 1)
+      }
+    } else {
+      break(Found.mk(w, p))
+    }
+  }
+}
+
+proc main() -> i64 {
+  let c = Bytes.set(20000000, Bytes.new(20000000, 0), 0, 1);
+  let w = Work.mk(
+    Bytes.set(20000000, c, 1, 1), Array.new(Prime, 700, Prime.mk(1)), Array.new(At, 700, At.at(0)),
+    0
+  );
+  loop (
+    lo: i64 = 0, w: Work = w, p: i64 = 2, t: Tally = Tally.mk(0, 0),
+    ghost l: Eq(Bool, 0 <= lo, true), ghost p_lo: Eq(Bool, 2 <= p, true),
+    ghost p_hi: Eq(Bool, p < 5000, true)
+  ) -> Unit {
+    if lo < 20000000 {
+      let end = if lo + 32768 < 20000000 { lo + 32768 } else { 20000000 };
+      let mk(w, p) = more(again(w, end), p, end);
+      let mk(c, primes, at, known) = w;
+      let t = tally(c, lo, end, t);
+      continue(lo + 32768, Work.mk(c, primes, at, known), p, t)
+    } else {
+      let mk(c, primes, at, known) = w;
+      let mk(count, sum) = t;
+      io.print_i64(count);
+      io.print_i64(last_prime(c));
+      io.print_i64(i64.rem(sum, 1000000007));
+      Bytes.drop(20000000, c);
+      Array.drop(Prime, 700, primes);
+      Array.drop(At, 700, at);
+      break(Unit.unit)
+    }
+  }
+  0
+}
