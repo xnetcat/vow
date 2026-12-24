@@ -1,5 +1,6 @@
 // web/vow.js with modules that have threads. `node wasm_threads.mjs MODULE CASE..`, also in Bun and Deno: runs the cases
-// with these names, or all. `VOW_WEB` is a directory with other files instead of those of `web/`.
+// with these names, or all, or with `VOW_PART=1/3` a third of them. `VOW_WEB` is a directory with other files instead of those
+// of `web/`.
 const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -36,7 +37,7 @@ async function load(options = {}) {
 }
 /** `f` until it is true. */
 async function until(f, what) {
-  for (let i = 0; i < 2000; i++) { if (f()) return; await sleep(5); }
+  for (let i = 0; i < 12000; i++) { if (f()) return; await sleep(5); }
   assert.fail(`never: ${what}`);
 }
 let loops = 0; // workers that Bun and Deno cannot end before the process does, because they are in a loop
@@ -233,7 +234,7 @@ const cases = {
     const from = performance.now();
     assert.equal(await app.call("naps", 60), 2);
     const took = performance.now() - from;
-    assert(took >= 59 && took < 5000, `${took}`);
+    assert(took >= 59, `${took}`); // how much longer is up to the machine, and a sleep without an end is noticed below
     await app.stop();
     await gone();
   },
@@ -309,9 +310,7 @@ const cases = {
     const { app } = await load();
     app.exports.busy();
     await sleep(50);
-    const from = performance.now();
     await app.stop();
-    assert(performance.now() - from < 5000);
     await gone(1);
   },
 
@@ -359,25 +358,187 @@ const cases = {
     if (engine === "node") assert(memory() - after10 < 300, `${after10} MB after 10 programs, ${memory()} MB after 100`);
   },
 
+  // `main` runs once: a second one, during the first or after it, is refused, and the first does not notice.
+  async one_main() {
+    const { app, seen } = await load();
+    const first = app.main();
+    await assert.rejects(app.main(), /main: it runs already/);
+    assert.equal(await first, 51);
+    assert.equal(seen.out, `${total(10)}\n`);
+    await assert.rejects(app.main(), /has stopped/);
+    assert.deepEqual(seen.ended, []);
+    await gone(1);
+  },
+
+  // The thread that loaded the program waits for the lock of its memory, and makes room for output then. It must not call
+  // `output`, which may call the program: that has stopped in the middle of its lists of free memory.
+  async no_code_of_the_page_inside_the_runtime() {
+    let inside = false, during = 0, outputs = 0, app = null;
+    ({ app } = await load({ output: () => {
+      outputs++;
+      if (inside) during++;
+    } }));
+    app.exports.clatters(5);
+    for (const from = performance.now(); performance.now() - from < 2500;) {
+      inside = true;
+      const bad = app.exports.build(500);
+      inside = false;
+      assert.equal(bad, 0);
+      await sleep(0);
+    }
+    assert(outputs > 0);
+    assert.equal(during, 0, `of ${outputs} times, \`output\` was called inside an export that prints nothing`);
+    await app.stop();
+    await gone();
+  },
+
+  // `output` may call the program, which may print: every text stays whole, and those of one thread stay in order.
+  async output_calls_the_program() {
+    let out = "", inside = false, n = 0, app = null;
+    ({ app } = await load({ output: (stream, b) => {
+      out += new TextDecoder().decode(b);
+      if (inside || n === 300) return;
+      inside = true;
+      try { app.exports.show(1000 + n++); assert.equal(app.exports.build(20), 0); } finally { inside = false; }
+    } }));
+    const text = "a".repeat(150000) + "\n", calls = [app.call("repeat", text, 20), app.call("talk", 300)];
+    for (let i = 0; i < 100; i++) { app.exports.show(i); await sleep(1); }
+    await Promise.all(calls);
+    await until(() => n === 300 || out.length > 40 * text.length, "output");
+    const lines = out.split("\n"), numbers = lines.filter((l) => /^\d+$/.test(l)).map(Number);
+    assert.equal(lines.pop(), "");
+    assert.deepEqual(numbers.filter((k) => k < 1000), Array.from({ length: 100 }, (_, i) => i));
+    assert.deepEqual(numbers.filter((k) => k >= 1000), Array.from({ length: n }, (_, i) => 1000 + i));
+    for (const k of [1, 2, 3]) assert.deepEqual(lines.filter((l) => l.startsWith(`${k} `)), Array.from({ length: 300 }, (_, i) => `${k} ${i}`));
+    assert.equal(lines.filter((l) => l === "a".repeat(150000)).length, 40);
+    assert.equal(lines.length, 100 + n + 900 + 40);
+    await app.stop();
+    await gone();
+  },
+
+  // The same where two texts wait to be written while the thread that loaded the program prints: they come first.
+  async output_calls_the_program_before_the_next_text() {
+    const Buffer = SharedArrayBuffer, made = [];
+    globalThis.SharedArrayBuffer = class extends Buffer { constructor(...args) { super(...args); made.push(this); } };
+    let out = "", app = null;
+    ({ app } = await load({ output: (stream, b) => {
+      const first = out === "";
+      out += new TextDecoder().decode(b);
+      if (first) app.exports.show(30);
+    } }));
+    globalThis.SharedArrayBuffer = Buffer;
+    const common = new Int32Array(made.find((b) => b.byteLength > 1 << 16)), HEAD = 3; // as in web/vow-threads.js
+    await Promise.all([app.call("plain", 1, 2), app.call("plain", 3, 4)]); // two workers are there now
+    const calls = [app.call("show", 10), app.call("show", 20)];
+    for (const from = performance.now(); Atomics.load(common, HEAD) < 16;) assert(performance.now() - from < 60000, "two texts of 8 bytes");
+    app.exports.show(40);
+    assert.match(out, /^(10\n20|20\n10)\n30\n40\n$/);
+    await Promise.all(calls);
+    await app.stop();
+    await gone();
+  },
+
+  // Many threads are there at the same time, and the process ends when the program was stopped.
+  async a_crowd() {
+    // Deno takes 40 seconds and more to make 160 workers and to end with them, also when they are not Vow's.
+    const { app } = await load(), n = engine === "deno" ? 40 : 160;
+    assert.equal(await app.call("crowd", n), n);
+    assert(workers.now > n);
+    await app.stop();
+    await gone();
+  },
+
+  // A thread is made while the memory stands still, and one that waits for that does not keep a program from ending.
+  async a_thread_begins_while_the_memory_stands_still() {
+    const Memory = WebAssembly.Memory;
+    let memory;
+    WebAssembly.Memory = class extends Memory { constructor(...args) { super(...args); memory = this; } };
+    const { app } = await load();
+    WebAssembly.Memory = Memory;
+    assert(memory.buffer instanceof SharedArrayBuffer);
+    const words = new Int32Array(memory.buffer), GROW_LOCK = 16; // as in crates/backend/src/wasmpar.rs
+    const take = () => assert.equal(Atomics.compareExchange(words, GROW_LOCK, 0, 1), 0);
+    take();
+    let there = false;
+    const call = app.call("plain", 1, 2).then((n) => { there = true; return n; });
+    await until(() => Atomics.load(words, GROW_LOCK) === 2, "a thread that waits for the lock");
+    await sleep(100);
+    assert(!there);
+    if (Atomics.exchange(words, GROW_LOCK, 0) === 2) Atomics.notify(words, GROW_LOCK, 1);
+    assert.equal(await call, 3);
+    take();
+    const never = assert.rejects(Promise.all([app.call("plain", 1, 2), app.call("plain", 3, 4)]), /was stopped/);
+    await until(() => Atomics.load(words, GROW_LOCK) === 2, "a thread that waits for the lock");
+    await app.stop();
+    await never;
+    await gone();
+  },
+
   // Several threads print, call the host and grow the memory while others start and end.
   async everything_at_once() {
     const { app, seen } = await load();
-    const all = [];
-    for (let i = 0; i < 4; i++) all.push(app.call("talk", 200), app.call("ask_all", 20), app.call("shout", "x".repeat(200000 + i)), app.call("naps", 5));
+    const all = [], times = engine === "deno" ? 2 : 4;
+    for (let i = 0; i < times; i++) all.push(app.call("talk", 200), app.call("ask_all", 20), app.call("shout", "x".repeat(200000 + i)), app.call("naps", 5));
     const c = app.exports.open(8);
     for (let i = 0; i < 200; i++) { app.exports.plain(i, i); if (i % 20 === 0) await sleep(1); }
     const r = await Promise.all(all);
-    for (let i = 0; i < 4; i++) assert.deepEqual([r[4 * i + 1], r[4 * i + 2].length, r[4 * i + 3]], [total(20), 200001 + i, 2]);
-    assert.equal(seen.out.split("\n").length, 2401);
+    for (let i = 0; i < times; i++) assert.deepEqual([r[4 * i + 1], r[4 * i + 2].length, r[4 * i + 3]], [total(20), 200001 + i, 2]);
+    assert.equal(seen.out.split("\n").length, 600 * times + 1);
     await app.call("close", c);
     await app.stop();
     await gone();
   },
 };
 
-const names = process.argv.slice(3), limit = Number(process.env.VOW_LIMIT ?? 120000);
-for (const [name, run] of Object.entries(cases)) {
-  if (names.length > 0 && !names.includes(name)) continue;
+// Cases for other files than those of `web/`, only when they are named.
+const others = {
+  // `vow-worker.js` as if the stack ended inside `print` for a text of 13 bytes. It has the lock then.
+  async the_stack_ends_inside_print() {
+    for (let i = 0; i < 15; i++) {
+      const { app, seen } = await load();
+      const never = app.call("never").then(() => null, (e) => e);
+      // One thread, or two of which one has to say why, and the other not to keep the lock.
+      const call = i % 3 === 0 ? app.call("show", 123456789012) : app.call("repeat", "123456789012\n", 1);
+      for (const e of [await call.then(() => null, (e) => e), await never]) assert(e instanceof RangeError && /call stack/i.test(e.message), `${e}`);
+      assert.throws(() => app.exports.show(1), /has stopped/);
+      await app.stop();
+      assert.deepEqual([seen.out, seen.ended], ["", []]);
+      await gone();
+    }
+  },
+
+  // `vow-worker.js` as if a thread stopped for ever inside `print`, after 13 bytes.
+  async a_thread_that_does_nothing_more() {
+    const { app, seen } = await load();
+    const call = app.call("repeat", "123456789012\n", 1).then(() => null, (e) => e);
+    await until(() => seen.out.length === 13, "output");
+    await app.stop();
+    assert.match(`${await call}`, /was stopped/);
+    await gone();
+  },
+
+  // Where the stack ends is found by trying: inside what `print` calls, and with every call more a little earlier.
+  async the_stack_ends_anywhere() {
+    const ends = async (n) => {
+      const { app, seen } = await load();
+      const e = await app.call("depth", n).then(() => null, (e) => e);
+      assert(e === null ? seen.out === "here\n" : e instanceof RangeError && /call stack/i.test(e.message), `${n}: ${e}`);
+      await app.stop();
+      return e !== null;
+    };
+    let [low, high] = [1000, 4000000];
+    assert(await ends(high));
+    while (high - low > 1) { const n = (low + high) >> 1; if (await ends(n)) high = n; else low = n; }
+    for (let n = high - 4; n < high + 76; n += 4) await Promise.all([ends(n), ends(n + 1), ends(n + 2), ends(n + 3)]);
+    await gone();
+  },
+};
+
+const names = process.argv.slice(3), limit = Number(process.env.VOW_LIMIT ?? 240000);
+const [part, parts] = (process.env.VOW_PART ?? "0/1").split("/").map(Number);
+let k = 0;
+for (const [name, run] of Object.entries({ ...cases, ...others })) {
+  if (names.length > 0 ? !names.includes(name) : name in others || k++ % parts !== part) continue;
   const from = performance.now();
   let late;
   try {

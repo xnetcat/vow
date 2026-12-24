@@ -5,7 +5,9 @@
  * Every thread is an instance of the module in a worker (vow-worker.js); all share one memory. The thread that
  * loaded the module, called the keeper here, has an instance too, for `app.exports`, and must not sleep, because the others
  * need it: it starts workers, calls the functions that the program imports, and is the only one that writes output.
- * Its event loop does all that; while the program runs on this thread and waits for a lock, `cannot` does.
+ * Its event loop does all that. While the program runs on this thread and waits for a lock, `cannot` makes room in the
+ * ring; but the program has then stopped somewhere inside its own memory management, so `cannot` runs no code of
+ * the page, which could call the program: what it took out of the ring is written later.
  *
  * What they share besides the memory of the program is `common`, 32-bit words for atomic instructions:
  *   OVER    1 when a worker has ended the program, and 2 when it has written why: LENGTH bytes of JSON at WHY
@@ -18,6 +20,8 @@
  * The ring has pieces of output: a word with the length * 4 + the stream, and the bytes up to a multiple of 4.
  *
  * Who ends the program takes LOCK for ever, so that nothing is written after that, and what was being written is whole.
+ * A thread that is thrown out of the middle of a text still has LOCK, and it knows that: the program is over then. An engine can also end
+ * a worker without a word. So the keeper does not wait for a thread that does nothing for PATIENCE milliseconds.
  * Deno cannot end a worker that sleeps, and a program may start and end many times. So the threads that sleep then are woken
  * and leave the program: `answer`, 32-bit words that only a worker and the keeper use, has at 1 the address in the memory
  * of what it sleeps for there. All else for which it sleeps is in `common`, and the first word of `answer`.
@@ -34,7 +38,7 @@
 
 export function gather({ module, layout, put, processors, state, ended, VowAbort }) {
   const { base, initial, maximum } = layout;
-  const [OVER, THREADS, LOCK, HEAD, TAIL, TOLD, CLOSED, LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7], WHY = 64, RING = 1 << 16, FIRST = WHY + (1 << 14);
+  const [OVER, THREADS, LOCK, HEAD, TAIL, TOLD, CLOSED, LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7], GROW_LOCK = 16, WHY = 64, RING = 1 << 16, FIRST = WHY + (1 << 14);
   const fail = (msg) => { throw new Error(`vow.js: ${msg}`); };
   if (globalThis.crossOriginIsolated === false || typeof SharedArrayBuffer === "undefined") {
     fail("this program uses threads, and they share memory, which the browser does not allow on this page. The server has to send the page "
@@ -51,27 +55,52 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
   }
   /** The memory, at least up to `end`, an address of the program, if it is that large. */
   const buffer = (end) => {
-    // After another thread made the memory larger, this one may still see the old size.
-    if (base + end > memory.buffer.byteLength) memory.grow(0);
+    if (base + end > memory.buffer.byteLength) refresh();
     return memory.buffer;
   };
+  /**
+   * After another thread made the memory larger, this one may still see the old size. The lock is the one with which
+   * the program makes it larger, and is held only while one `memory.grow` runs: see crates/backend/src/wasmpar.rs. When
+   * the program is over, the thread that has it may be gone.
+   */
+  function refresh() {
+    const words = new Int32Array(memory.buffer), waits = patience(() => 0);
+    while (Atomics.compareExchange(words, GROW_LOCK, 0, 1) !== 0) {
+      if ((state.over || Atomics.load(common, OVER) !== 0) && !waits()) return;
+    }
+    try { memory.grow(0); } finally { if (Atomics.exchange(words, GROW_LOCK, 0) === 2) Atomics.notify(words, GROW_LOCK, 1); }
+  }
 
   let given; // what vow.js has only when there is an instance
   const all = new Set(), idle = []; // workers
   const calls = new Set(); // workers with a call that has not returned
   let running = null; // resolve and reject of `main`
-  let writing = false; // this thread holds LOCK
+  let held = false; // this thread holds LOCK
+  const PATIENCE = 2000;
+  /** A function that says whether to go on waiting: until `seen` has given the same for too long. */
+  const patience = (seen) => {
+    let last = seen(), from = performance.now();
+    return () => {
+      const now = seen();
+      if (now !== last) { last = now; from = performance.now(); }
+      return performance.now() - from < PATIENCE;
+    };
+  };
   let closing = Promise.resolve();
 
   // ----- Output -----
 
-  /** Writes what is in the ring. */
-  function drain() {
+  const pieces = []; // [stream, bytes] that were taken out of the ring and not written yet
+  let later = false; // `deliver` will be called
+
+  /** Takes what is in the ring out of it. No code of the page runs. */
+  function take() {
     Atomics.store(common, TOLD, 0);
-    const head = Atomics.load(common, HEAD), pieces = [];
+    const head = Atomics.load(common, HEAD);
     let tail = common[TAIL];
     if (tail === head) return;
-    const take = (n) => {
+    const found = [];
+    const cut = (n) => {
       const from = tail & (RING - 1), out = new Uint8Array(n), first = Math.min(n, RING - from);
       out.set(ring.subarray(from, from + first));
       out.set(ring.subarray(0, n - first), first);
@@ -79,33 +108,61 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
       return out;
     };
     while (tail !== head) {
-      const word = new DataView(take(4).buffer).getUint32(0, true);
-      pieces.push([word & 3, take(word >>> 2)]);
+      const word = new DataView(cut(4).buffer).getUint32(0, true);
+      found.push([word & 3, cut(word >>> 2)]);
     }
+    // All or nothing: this thread, too, may have run out of stack.
+    pieces.push(...found);
     Atomics.store(common, TAIL, tail);
     Atomics.notify(common, TAIL);
-    for (const [stream, bytes] of pieces) put(stream, bytes);
+  }
+
+  /** Writes the pieces. `output` may call the program, which may write and so come here again: the order stays. */
+  function deliver() {
+    while (pieces.length > 0) put(...pieces.shift());
+  }
+
+  /** Writes what is in the ring. */
+  function drain() {
+    take();
+    deliver();
   }
 
   /** Calls `f`, which writes, while nobody else does. */
   function write(f) {
-    if (writing) return f(); // `output` called the program
+    if (held) { // `output` called the program
+      deliver();
+      return f();
+    }
     while (Atomics.compareExchange(common, LOCK, 0, 1) !== 0) go();
-    writing = true;
+    held = true;
     try {
       drain();
       return f();
     } finally {
-      writing = false;
-      if (!state.over && Atomics.exchange(common, LOCK, 0) === 2) Atomics.notify(common, LOCK, 1);
+      if (!state.over) {
+        const before = Atomics.exchange(common, LOCK, 0);
+        held = false;
+        if (before === 2) Atomics.notify(common, LOCK, 1);
+      }
     }
   }
 
-  /** What to do while this thread waits for a lock: who has it may be waiting for room in the ring, or may have ended the program. */
+  /**
+   * What to do while this thread waits for a lock: who has it may be waiting for room in the ring, or may have ended
+   * the program. The program is on the stack, so nothing of the page may run before the wait is over.
+   */
   function go() {
     if (state.over) throw state.over.error;
     if (Atomics.load(common, OVER) !== 0) throw end(...why());
-    drain();
+    take();
+    if (pieces.length > 0 && !later) {
+      later = true;
+      queueMicrotask(() => {
+        later = false;
+        try { deliver(); } catch (error) { fault(error); }
+      });
+    }
   }
 
   // ----- The end -----
@@ -116,7 +173,8 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     state.over = { error };
     try {
       // No other text begins, and one that has begun is written to its end.
-      while (!writing && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0) drain();
+      const waits = patience(() => Atomics.load(common, HEAD));
+      while (!held && Atomics.load(common, CLOSED) === 0 && Atomics.compareExchange(common, LOCK, 0, 1) !== 0 && waits()) drain();
       drain();
     } catch (e) {
       result = undefined;
@@ -153,7 +211,10 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
 
   /** Why a worker has ended the program: an error, and the result of `main` if it has returned. */
   function why() {
-    while (Atomics.load(common, OVER) === 1); // it is writing that
+    const waits = patience(() => 0);
+    while (Atomics.load(common, OVER) === 1) { // it is writing that
+      if (!waits()) return [new Error("vow.js: a thread has ended the program and was ended itself before it could say why")];
+    }
     const text = new TextDecoder().decode(new Uint8Array(common.buffer, WHY, common[LENGTH]).slice());
     const { main, abort, noThread: none, name, message, stack } = JSON.parse(text);
     if (main !== undefined) return [new Error("`main` has returned"), BigInt(main)];
@@ -207,8 +268,8 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
         return new Promise((resolve) => { w.on("exit", resolve); });
       },
       wake: () => {
-        const at = Atomics.load(self.answer, 1) >>> 0;
-        Atomics.notify(new Int32Array(buffer(at + 4 - base)), at >>> 2);
+        const at = Atomics.load(self.answer, 1) >>> 0, words = new Int32Array(buffer(at + 4 - base));
+        if (at >>> 2 < words.length) Atomics.notify(words, at >>> 2);
         Atomics.notify(self.answer, 0);
         for (const word of [LOCK, TAIL, CLOSED]) Atomics.notify(common, word);
       },
@@ -270,6 +331,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     at: (addr, len) => new Uint8Array(buffer(addr + len), base + addr, len),
     ready: (more) => { given = more; },
     main: () => run("main", [], true),
+    runs: () => running !== null,
     stop: () => { end(new Error("the program was stopped")); return closing; },
     spawn: (argument) => {
       const number = Atomics.add(common, THREADS, 1) + 1;

@@ -267,3 +267,61 @@ proc main() -> i64 {
   host.note(2);
   300 + 7
 }
+
+// ----- Memory -----
+
+// Makes and frees long texts, and prints a line now and then, for ever.
+proc clatter(k: i64) -> Unit {
+  loop (i: i64 = 0) -> Unit {
+    let s = loop (j: i64 = 0, s: Str = std.push_i64("0123456789012345678901234567890123456789 ", k)) -> Str {
+      if j < 5 { let t = Str.clone(s); let s = Str.concat(s, t); Str.drop(t); continue(j + 1, s) } else { break(s) }
+    };
+    if i64.and(i, 15) == 0 { io.print_i64(Str.len(s)) } else { Unit.unit }
+    Str.drop(s);
+    continue(i64.and(i + 1, 1023))
+  }
+}
+
+export proc clatters(n: i64) -> i64 {
+  loop (k: i64 = 0) -> i64 { if k < n { spawn clatter(k); continue(k + 1) } else { break(n) } }
+}
+
+proc text_of(i: i64) -> Str { let s = std.push_i64("value ", i * 7919); if i64.and(i, 1) == 0 { std.push_i64(s, i) } else { s } }
+
+// Makes `n` texts and then frees them: how many were not as they should be. Prints nothing.
+export proc build(n: i64) -> i64 {
+  let v = loop (i: i64 = 0, v: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) { if i < n { continue(i + 1, vec.push(Str, v, text_of(i))) } else { break(v) } };
+  let bad = loop (i: i64 = 0, bad: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(Str, v) {
+      let t = text_of(i);
+      let same = Str.eq(vec.at(Str, v, i), t);
+      Str.drop(t);
+      continue(i + 1, if same { bad } else { bad + 1 })
+    } else { break(bad) }
+  };
+  vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  bad
+}
+
+export proc show(n: i64) -> Unit { io.print_i64(n) }
+
+// Prints `n` calls deep.
+proc down(n: i64, m: i64) -> i64 {
+  if n < 1 { io.print_str("here\n"); m } else {
+    let r = down(n - 1, m + 1);
+    let q = if r == 7 { down(n - 2, r) } else { r };
+    r * q + n
+  }
+}
+export proc depth(n: i64) -> i64 { let r = down(n, 0); n }
+
+proc here(s: chan.Sender(i64)) -> Unit { let sent = chan.put(i64, s, 1); chan.close(i64, s); let n = never(); Unit.unit }
+
+// Starts `n` threads that wait for ever, and returns when all of them are there.
+export proc crowd(n: i64) -> i64 {
+  match chan.new(i64, 8, auto) { ends(s, r) => {
+    loop (k: i64 = 0) -> Unit { if k < n { spawn here(chan.clone_sender(i64, s)); continue(k + 1) } else { break(Unit.unit) } };
+    chan.close(i64, s);
+    total(r)
+  } }
+}
