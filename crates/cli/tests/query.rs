@@ -173,7 +173,7 @@ fn groups_and_derived_functions() {
     let (_, out, _) = query(&["forms.vow", "--at", "6:49"]);
     assert_eq!(out, "forms.vow:6:49: `r.x`\ntype: i64\ngoal: i64\ndeclared: forms.vow:1:12\nscope:\n  k: i64\n  r: P\n");
     let (_, out, _) = query(&["forms.vow", "--at", "9:25"]);
-    assert_eq!(out, "forms.vow:9:22: `P.eq(v, v)`\ntype: Bool\nname: fn P.eq(a: P, b: P) -> Bool\ndeclared: forms.vow:1:30\nscope:\n  v: P\n");
+    assert_eq!(out, "forms.vow:9:25: `P.eq(v, v)`\ntype: Bool\ngoal: Bool\nname: fn P.eq(a: P, b: P) -> Bool\ncomment: Written by `derive (eq)` of `P`.\ndeclared: forms.vow:1:30\nscope:\n  v: P\n");
 }
 
 /// The language reference shows what is really printed.
