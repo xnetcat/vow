@@ -103,13 +103,13 @@ const openssl = async (id, args, use) => {
 
 // Types text, and `k` and `K` to change keys, into a program of OpenSSL's, and `Q` at the end. It knows a command only
 // at the beginning of what it reads at once, and leaves out the rest. So each line waits for what the one before it does:
-// `text()` has the lines that arrived, and `said()` has the word `changed` for every change.
+// `text()` has the lines that arrived, and in `said()` the expression `changed` stands for every change.
 const type = async (p, lines, text, said, changed) => {
   let changes = 0;
   for (const x of lines) {
     const command = x === "k" || x === "K";
     if (command) changes++;
-    const done = () => command ? said().split(changed).length - 1 >= changes : text().includes(`${x}\n`);
+    const done = () => command ? (said().match(changed) ?? []).length >= changes : text().includes(`${x}\n`);
     p.stdin.write(`${x}\n`);
     for (let i = 0; i < 400 && !done(); i++) await sleep(10);
   }
@@ -151,11 +151,12 @@ const withServers = async () => {
   }
   // Nothing goes missing without a word: this server ends without the goodbye that TLS asks for.
   // `k` and `K` change the server's key; with `K` it wants a new one of ours.
-  await openssl(ids.p256, [], async (port, p, said) => {
+  // `-msg` says when it has sent the message about that; what it prints otherwise stays in its buffer.
+  await openssl(ids.p256, ["-msg"], async (port, p, said) => {
     let text = "";
     const answer = client(port, { data: small, heard: (d) => (text += d) });
     for (let i = 0; i < 200 && !said().includes("hello"); i++) await sleep(10);
-    await type(p, typed, () => text, said, "SSL_do_handshake -> 1");
+    await type(p, typed, () => text, said, /^>>> .*KeyUpdate/gm);
     const r = await answer;
     check("client, the server's keys change", clean(r) && r.err === "connected\nread: the connection was cut off\n" && r.out.toString() === "one\ntwo\nthree\nfour\n", `${r.code} ${r.signal} ${r.err}${r.out} ${said().slice(-150)}`);
   });
@@ -255,7 +256,7 @@ const withClients = async () => {
   p.stdout.on("data", (d) => (text += d));
   p.stderr.on("data", (d) => (said += d));
   for (let i = 0; i < 300 && !text.includes("Verify return code"); i++) await sleep(10);
-  await type(p, typed, () => text, () => said, "KEYUPDATE\n");
+  await type(p, typed, () => text, () => said, /^KEYUPDATE$/gm);
   const end = await s.end;
   p.kill();
   check("server, the client's keys change", clean(end) && end.err === "" && ["one", "two", "three", "four"].every((x) => text.includes(`\n${x}\n`)), end.err + text.slice(-200));
