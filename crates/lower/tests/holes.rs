@@ -281,6 +281,36 @@ proc main() -> i64 { io.print_i64(total(5, never(3, 5))); 0 }
     assert_eq!(filled(&lower(&src)), ["never"]);
 }
 
+/// The same with the fields the other way round: what is behind the hole would have to move in front of it.
+#[test]
+fn a_field_behind_the_hole_stays_there() {
+    let src = r#"
+type R(d: i64) : Own { end(ghost h: Eq(Bool, d == 0, false)), more(rest: R(d), q: i64) }
+fn fact(d: i64, ref r: R(d)) -> Eq(Bool, d == 0, false) { match r { end(h) => auto, more(r, _) => fact(d, r) } }
+proc never(n: i64, d: i64) -> R(d) {
+  if n == 0 {
+    // Without an end for 0, but never short of memory in silence: this array is too large.
+    if d == 0 with h {
+      io.print_i64(77);
+      let a = Array.new(i64, 1000000000000, 0);
+      Array.drop(i64, 1000000000000, a);
+      never(0, d)
+    } else { R.end(d, h) }
+  } else {
+    let r = never(n - 1, d);
+    ghost let h = fact(d, r);
+    R.more(d, r, i64.div(100, d, h))
+  }
+}
+fn total(d: i64, r: R(d)) -> i64 { match r { end(_) => 0, more(r, q) => q + total(d, r) } }
+proc main() -> i64 { io.print_i64(total(5, never(3, 5))); io.print_i64(total(0, never(3, 0))); 0 }
+"#;
+    let p = lower(src);
+    assert!(filled(&p).is_empty());
+    let end = interp(&p);
+    assert_eq!((lines(&end), end.exit), (vec![60, 77], Exit::Abort(134)));
+}
+
 /// Generic functions, functions as arguments, and a borrowed list.
 #[test]
 fn generic_functions_have_holes_too() {
@@ -350,6 +380,39 @@ fn limits_are_kept() {
         let p = lower(&src);
         assert_eq!(filled(&p).iter().filter(|f| **f == "f").count(), holes, "{n} more parameters");
         assert_eq!(interp(&p).exit, Exit::Return(31 * 31 + 31 + 1));
+    }
+}
+
+/// Each computed field becomes a local. A function that would need too large a frame for that stays as it is,
+/// and so does every program that compiled before; the others in it still have their second version.
+#[test]
+fn a_function_of_many_large_values_still_compiles() {
+    let list = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join(", ");
+    for (arms, fields) in [(9, 900), (700, 10)] {
+        let src = format!(
+            "{LIST}
+type Rec {{ rec({}) }}
+type Op {{ {} }}
+type Ops : Own {{ end, op(o: Op, rest: Ops) }}
+type Table : Own {{ none, row(r: Rec, rest: Table) }}
+fn made(x: i64) -> Rec {{ Rec.rec({}) }}
+fn table(l: Ops) -> Table {{ match l {{ end => Table.none, op(o, rest) => match o {{ {} }} }} }}
+fn total(t: Table, acc: i64) -> i64 {{ match t {{ none => acc, row(r, t) => total(t, acc * 7 + r.a0 + r.a{}) }} }}
+proc main() -> i64 {{
+  io.print_i64(total(table(Ops.op(Op.o1, Ops.op(Op.o3, Ops.end))), 0));
+  io.print_i64(sum(upto(0, 3), 0));
+  0
+}}",
+            list(fields, &|i| format!("a{i}: i64")),
+            list(arms, &|k| format!("o{k}")),
+            list(fields, &|i| format!("x + {i}")),
+            list(arms, &|k| format!("o{k} => Table.row(made({k}), table(rest))")),
+            fields - 1,
+        );
+        let p = lower(&src);
+        assert_eq!(filled(&p), ["upto"], "{arms} arms");
+        let last = fields as i64 - 1;
+        assert_eq!(lines(&interp(&p)), [(2 + last) * 7 + 6 + last, 31 + 2], "{arms} arms");
     }
 }
 

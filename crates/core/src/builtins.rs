@@ -41,6 +41,8 @@ pub const I64_SHR_S: &str = "i64.shr_s";
 pub const I64_EQ: &str = "i64.eq";
 pub const I64_LT: &str = "i64.lt";
 pub const I64_LE: &str = "i64.le";
+/// How many zeros are below the lowest bit that is set; 64 for 0.
+pub const I64_CTZ: &str = "i64.ctz";
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
 
@@ -187,6 +189,7 @@ pub const BUILTINS: &[(&str, GlobalKind)] = &[
     (I64_EQ, GlobalKind::Fn { params: 2 }),
     (I64_LT, GlobalKind::Fn { params: 2 }),
     (I64_LE, GlobalKind::Fn { params: 2 }),
+    (I64_CTZ, GlobalKind::Fn { params: 1 }),
     (IO_PRINT_I64, GlobalKind::Proc { params: 1 }),
     (PROC, GlobalKind::TypeConst { params: 1 }),
 ];

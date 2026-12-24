@@ -46,6 +46,9 @@ const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 const MAX_LAWS: usize = 16;
 /// Uses of equations for one goal.
 const MAX_REWRITES: usize = 16;
+/// The most nodes of a term that the use of an equation makes: chains such as `x = c(y, y)`,
+/// `y = c(z, z)`, .. double it with each.
+const MAX_REWRITTEN: usize = 4096;
 /// Unknowns shown in a counterexample.
 const MAX_SHOWN: usize = 8;
 
@@ -54,6 +57,16 @@ pub(crate) const GOAL_FALSE: &str = "the goal is false";
 /// Where a fact comes from that nothing in scope implies.
 const HOW_TO_KNOW: &str =
     "hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing";
+
+/// The nodes of `t`, and how often the variable `x` stands in it.
+fn size(t: &Term, x: u32) -> (usize, usize) {
+    let mut n = (0, 0);
+    walk(t, 0, &mut |c, under| {
+        n.0 += 1;
+        n.1 += usize::from(matches!(c, Term::Var { idx, .. } if u64::from(*idx) == u64::from(x) + u64::from(under)));
+    });
+    n
+}
 
 /// A proof that `auto` found by its name, in scope of the context of the goal.
 #[derive(Clone)]
@@ -308,6 +321,10 @@ impl Checker<'_> {
             for (of, t) in atoms.typed_terms().filter(|(_, t)| has_var(t, x)) {
                 let sides = sides.get_or_insert_with(|| Some((self.ev.quote(d, a)?, self.ev.quote(d, b)?)));
                 let Some((a, b)) = sides else { break };
+                let ((own, uses), (new, _)) = (size(t, x), size(b, x));
+                if uses.saturating_mul(new).saturating_add(own) > MAX_REWRITTEN {
+                    continue;
+                }
                 let eq = |ty: TermRef, lhs: TermRef, rhs: TermRef| mk(Term::Eq { ty, lhs, rhs, span });
                 let lam = |name: &str, ty: TermRef, body: TermRef| {
                     mk(Term::Lam { mult: Mult::Ghost, name: name.into(), dom: ty, body, span })

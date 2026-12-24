@@ -231,6 +231,13 @@ fn shapes() -> Vec<(String, Program)> {
             let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
             turn(vec![], vec![if_(lt(x, y.clone()), add(p[4].clone(), y), p[4].clone(), Ty::I64)])
         }));
+        // The sum is cut in every turn, also in one that adds nothing: the start does not fit.
+        let start = [i64s((1 << 40) + 65530), i64s((1 << 40) + 7)];
+        all.push(shape(&format!("how many are below, cut {e:?}"), z, (A, B), &start, |_, p| {
+            let c = lt(load(e, &p[2], p[0].clone()), int(100));
+            let more = |a: &Expr| if_(c.clone(), add(a.clone(), int(1)), a.clone(), Ty::I64);
+            turn(vec![], vec![prim(PrimOp::And, vec![more(&p[4]), int(65535)]), wrapped(Elem::I32, more(&p[5]))])
+        }));
         all.push(shape(&format!("update of some {e:?}"), z, (A, B), &[], |_, p| {
             let (x, i) = (load(e, &p[2], p[0].clone()), p[0].clone());
             turn(vec![if_(lt(x.clone(), load(e, &p[3], i.clone())), store(e, &p[2], i, sub(x, int(1))), Expr::Unit, Ty::Unit)], vec![])
@@ -413,6 +420,7 @@ fn the_loops_that_are_promised() {
             "least and greatest F",
             "roots, rounded",
             "how many are below I64",
+            "how many are below, cut I64",
             "how many are between 97 and 122 I64",
             "how many are between -3 and 70 I64",
             "sum of some I64",

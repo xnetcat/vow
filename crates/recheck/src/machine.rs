@@ -618,6 +618,12 @@ impl<'g> Machine<'g> {
                 };
                 Ok(n.map(|value| mk(Term::Int { value, span: Span::NONE })))
             }
+            Kind::Prim(op @ Prim::TrailingZeros) if args.len() >= op.arity() => {
+                let Some(a) = self.int_of(ctx, &args[0])? else { return Ok(None) };
+                // A number without bits has 64 zeros.
+                let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
+                Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
+            }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
                     return Ok(None);
@@ -641,6 +647,7 @@ impl<'g> Machine<'g> {
                     Prim::Eq => boolean(a == b),
                     Prim::Lt => boolean(a < b),
                     Prim::Le => boolean(a <= b),
+                    Prim::TrailingZeros => None,
                 };
                 Ok(r.map(|r| apps(r, &args[op.arity()..])))
             }

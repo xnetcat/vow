@@ -272,6 +272,7 @@ impl Env {
             (I64_EQ, Op::Eq, binop(BOOL)),
             (I64_LT, Op::Lt, binop(BOOL)),
             (I64_LE, Op::Le, binop(BOOL)),
+            (I64_CTZ, Op::Ctz, pi(Mult::Many, "a", i64t(), i64t())),
         ];
         for (name, op, ty) in ops {
             let ty = Ev::new(&env.globals).eval(&[], &ty);

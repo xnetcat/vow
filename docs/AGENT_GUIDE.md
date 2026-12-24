@@ -802,7 +802,7 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
-`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
 `decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
@@ -839,11 +839,11 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 ## What Vow cannot do
 
 - **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove
-  it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
-  with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
-- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
-  stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in
-  `rec { .. }`), universe polymorphism.
+  it), an endless loop or recursion in a `proc`, deadlock, too deep non-tail recursion (`stack
+  overflow`; memory instead under a constructor). Proofs prove what you state and all indexes.
+- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods, stored
+  pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), universe polymorphism,
+  `fn`s that call each other (procs can, in `rec { .. }`).
 - Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
   strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
 - Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;

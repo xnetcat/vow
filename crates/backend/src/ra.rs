@@ -488,7 +488,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
             i.defs(|v| {
                 def_pos[v as usize] = 4 * number + 2;
                 def_block[v as usize] = b;
-                def_moved[v as usize] = moved;
+                def_moved[v as usize] = moved || !m.arm64 && matches!(i, Inst::Copy { .. });
                 cost[v as usize] += w;
             });
             match i {

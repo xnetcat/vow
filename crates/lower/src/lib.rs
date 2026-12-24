@@ -312,17 +312,27 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
-    if view.holes {
-        holes::fill(&mut l.fns, &l.types, &l.imports);
-    }
+    let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
-    let program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
+    let mut program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has) = (l.main_span, l.concurrency);
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    match vow_backend::validate(&program) {
+    let mut checked = vow_backend::validate(&program);
+    let over = |r: &Result<(), vow_backend::BackendError>| matches!(r, Err(e) if e.kind == vow_backend::ErrorKind::Limit);
+    if over(&checked) && !filled.is_empty() {
+        // A program must not stop compiling for a second version of a function.
+        let too_large = vow_backend::over_limit(&program);
+        holes::undo(&mut program, &mut filled, Some(&too_large));
+        checked = vow_backend::validate(&program);
+        if over(&checked) {
+            holes::undo(&mut program, &mut filled, None);
+            checked = vow_backend::validate(&program);
+        }
+    }
+    match checked {
         Ok(()) => Ok((program, has)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
             E_LIMIT,
@@ -659,6 +669,7 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         F64_TO_BITS => (PrimOp::FToBits, 1),
         F32S_ROUND => (PrimOp::FRound32, 1),
         I64_MUL_HIGH => (PrimOp::MulHigh, 2),
+        I64_CTZ => (PrimOp::Ctz, 1),
         _ => return None,
     })
 }

@@ -85,11 +85,12 @@ use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
 use crate::middle::{in_func, middle};
 use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
+use crate::near;
 use crate::ra::*;
 use crate::x86::{self, Asm, Label};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{vector, BackendError, Options, Vectors};
+use crate::{split, vector, BackendError, Options, Vectors};
 use vow_ir::Program;
 
 const CC_AE: u8 = 0x3;
@@ -1226,6 +1227,14 @@ impl Gen<'_> {
                 enc(&mut self.a, true, false, &[0xF7], 4, rm); // mul rm (rdx:rax)
                 mov_r_rm(&mut self.a, d, Rm::R(RDX));
             }
+            Inst::Ctz { dst, a, zero } => {
+                debug_assert!(!zero, "`mopt::lower` takes the zero apart");
+                let Some(d) = self.dst(*dst) else { return };
+                let rm = self.src(*a).rm();
+                // `tzcnt`, or on processors without it `bsf`: they differ for 0 only.
+                self.a.put(&[0xF3]);
+                enc(&mut self.a, true, false, &[0x0F, 0xBC], d, rm);
+            }
             Inst::Lea { dst, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.rm(*addr);
@@ -1281,9 +1290,9 @@ impl Gen<'_> {
                 }
             }
             Inst::Copy { dst, src } => {
-                if let Some(d) = self.dst(*dst) {
-                    let s = self.src(*src);
-                    self.load(d, s, false);
+                if self.alloc.loc[*dst as usize] != Loc::None {
+                    let free = self.alloc.free_at(4 * number + 2) & self.scratch;
+                    self.mov(self.home(Op::V(*dst)), self.src(*src), free);
                 }
             }
             Inst::Load { wide, dst, addr } => {
@@ -1972,7 +1981,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         let here = origin + asm.code.len() as u64;
         pad(&mut asm, padding(here, 0) as usize);
         asm.bind(func_labels[i]);
-        function(&f, frame, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
+        function(f, frame, options.bounds_checks, &mut asks, &mut destroys, i, &func_labels, &kernels, rt, &mut asm, origin)
             .map_err(|e| in_func(program, i, e))?;
         if asm.code.len() as u64 > MAX_PROGRAM_BYTES {
             return Err(BackendError::limit("the optimised program exceeds the code size limit"));
@@ -2039,8 +2048,9 @@ pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
 
 #[allow(clippy::too_many_arguments)]
 fn function(
-    f: &Fun,
+    mut f: Fun,
     frame: Option<B>,
+    bounds_checks: bool,
     asks: &mut [Asks],
     destroys: &mut [Set],
     index: usize,
@@ -2050,10 +2060,14 @@ fn function(
     asm: &mut Asm,
     origin: u64,
 ) -> Result<(), BackendError> {
-    let cfg = Cfg::new(f);
-    let order = layout(f, &cfg);
-    let freq = freq::frequencies(f, &cfg, asks);
-    asks[index] = freq::of_function(f, &cfg, &freq, asks);
+    let cfg = Cfg::new(&f);
+    let order = layout(&f, &cfg);
+    let freq = freq::frequencies(&f, &cfg, asks);
+    asks[index] = freq::of_function(&f, &cfg, &freq, asks);
+    if !bounds_checks {
+        near::run(&mut f, &cfg, &freq);
+    }
+    let f = &f;
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
@@ -2062,7 +2076,8 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let alloc = allocate(f, &cfg, &order, &freq, &X86, &destroyed);
+    let (named, alloc) = split::allocate(f, &cfg, &order, &freq, frame, &destroyed);
+    let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.

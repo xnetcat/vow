@@ -1,0 +1,312 @@
+// `std/md.vow`: blocks, lines, what GitHub adds, what is refused, the caller's own nodes, and long hostile input.
+// `ci/md_spec.py` runs the examples of the specifications, which are under another licence, over `peer/md.vow`.
+import "std/md.vow";
+
+fn same(got: Str, ref want: Str) -> Bool {
+  let r = Str.eq(got, want);
+  Str.drop(got);
+  r
+}
+
+proc html_of(ref s: Str) -> Str {
+  let d = md.parse(s);
+  let h = md.to_html(d);
+  md.free(d);
+  h
+}
+
+proc gives(ref s: Str, ref want: Str) -> Bool { same(html_of(s), want) }
+
+proc open_html(ref s: Str) -> Str {
+  let d = md.parse_as(s, md.plain());
+  let h = md.render(
+    d, md.Allow.allow(true, true), proc(out: Str, ref n: md.Node) => md.Took.usual(out)
+  );
+  md.free(d);
+  h
+}
+
+proc gives_open(ref s: Str, ref want: Str) -> Bool { same(open_html(s), want) }
+
+proc reads(ref s: Str, ref want: Str) -> Bool {
+  let d = md.parse(s);
+  let t = md.to_text(d);
+  md.free(d);
+  same(t, want)
+}
+
+proc test.blocks() -> Bool {
+  gives("", "") && gives("\n \n", "") && gives("a\nb\n\nc", "<p>a\nb</p>\n<p>c</p>\n")
+    && gives(
+      "# A b\n## A b ##\n#c", "<h1 id=\"a-b\">A b</h1>\n<h2 id=\"a-b-1\">A b</h2>\n<p>#c</p>\n"
+    ) && gives("a\n=\nb\nc\n---", "<h1 id=\"a\">a</h1>\n<h2 id=\"b-c\">b\nc</h2>\n")
+    && gives(
+      "> a\nb\n> > c\n\nd",
+      "<blockquote>\n<p>a\nb</p>\n<blockquote>\n<p>c</p>\n</blockquote>\n</blockquote>\n<p>d</p>\n"
+    )
+    && gives(
+      "```vow run\nlet x < 1;\n\n```\n~~~\n```",
+      "<pre><code class=\"language-vow\">let x &lt; 1;\n\n</code></pre>\n<pre><code>```\n</code></pre>\n",
+    ) && gives("    a\n\n\t b\n\nc", "<pre><code>a\n\n b\n</code></pre>\n<p>c</p>\n")
+    && gives("***\n- - -\n__", "<hr />\n<hr />\n<p>__</p>\n")
+}
+
+proc test.lists() -> Bool {
+  gives(
+    "- a\n- b\n  - c\n\nd",
+    "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n<p>d</p>\n"
+  ) && gives("- a\n\n- b", "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n")
+    && gives(
+      "3. a\n4) b", "<ol start=\"3\">\n<li>a</li>\n</ol>\n<ol start=\"4\">\n<li>b</li>\n</ol>\n"
+    ) && gives("a\n2. b\n1. c", "<p>a\n2. b</p>\n<ol>\n<li>c</li>\n</ol>\n")
+    && gives(
+      "-\n\n  a\n- ```\n  b\n\n  ```",
+      "<ul>\n<li></li>\n</ul>\n<p>a</p>\n<ul>\n<li>\n<pre><code>b\n\n</code></pre>\n</li>\n</ul>\n"
+    )
+    && gives(
+      "- [ ] a\n- [x] *b*\n- [x]c\n- [ ]",
+      "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> a</li>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> <em>b</em></li>\n<li>[x]c</li>\n<li>[ ]</li>\n</ul>\n",
+    )
+}
+
+proc test.lines() -> Bool {
+  gives(
+    "*a* **b** ***c*** _d_ __e__ a_b_c",
+    "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <em>d</em> <strong>e</strong> a_b_c</p>\n",
+  ) && gives("*a **b* c** * d", "<p><em>a <em><em>b</em> c</em></em> * d</p>\n")
+    && gives("*a `*` b* ``c`d`` `e", "<p><em>a <code>*</code> b</em> <code>c`d</code> `e</p>\n")
+    && gives("\\*a\\* \\q &copy;&#8364;&#x41;&nope; &lt;", "<p>*a* \\q ©€A&amp;nope; &lt;</p>\n")
+    && gives("a  \nb\\\nc\nd", "<p>a<br />\nb<br />\nc\nd</p>\n")
+    && gives(
+      "[a](/b \"c\") [d][E] [e] [f] ![*g*](h.png)\n\n[e]: <i j> 'k'",
+      "<p><a href=\"/b\" title=\"c\">a</a> <a href=\"i%20j\" title=\"k\">d</a> <a href=\"i%20j\" title=\"k\">e</a> [f] <img src=\"h.png\" alt=\"g\" /></p>\n",
+    ) && gives("[a [b](c) d](e)", "<p>[a <a href=\"c\">b</a> d](e)</p>\n")
+    && gives("[ẞ]\n\n[SS]: /s", "<p><a href=\"/s\">ẞ</a></p>\n")
+    && gives(
+      "<https://a.b?c&d> <e@f.g>",
+      "<p><a href=\"https://a.b?c&amp;d\">https://a.b?c&amp;d</a> <a href=\"mailto:e@f.g\">e@f.g</a></p>\n",
+    )
+}
+
+proc test.what_github_adds() -> Bool {
+  gives(
+    "| a | b | c |\n|:-|:-:|--:|\n| 1 | `x\\|y` |\n| 1 | 2 | 3 | 4\nend\n\nz",
+    "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"center\">b</th>\n<th align=\"right\">c</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">1</td>\n<td align=\"center\"><code>x|y</code></td>\n<td align=\"right\"></td>\n</tr>\n<tr>\n<td align=\"left\">1</td>\n<td align=\"center\">2</td>\n<td align=\"right\">3</td>\n</tr>\n<tr>\n<td align=\"left\">end</td>\n<td align=\"center\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n<p>z</p>\n",
+  )
+    && gives(
+      "text\na|b\n-|-",
+      "<p>text</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n"
+    ) && gives("a|b\n-|-|-", "<p>a|b\n-|-|-</p>\n")
+    && gives("~~a~~ ~b~ ~~~c~~~ ~~d~", "<p><del>a</del> <del>b</del> ~~~c~~~ ~~d~</p>\n")
+    && gives(
+      "see (https://a.b/c_(d)), www.e.f. mailto:x@y.zz x@y.zz http://",
+      "<p>see (<a href=\"https://a.b/c_(d)\">https://a.b/c_(d)</a>), <a href=\"http://www.e.f\">www.e.f</a>. <a href=\"mailto:x@y.zz\">mailto:x@y.zz</a> <a href=\"mailto:x@y.zz\">x@y.zz</a> http://</p>\n",
+    ) && gives("[http://a.b](c)", "<p><a href=\"c\">http://a.b</a></p>\n")
+    && gives_open(
+      "a | b\n- | -\nwww.a.b ~~c~~", "<p>a | b</p>\n<ul>\n<li>| -\nwww.a.b ~~c~~</li>\n</ul>\n"
+    )
+}
+
+// The anchors that GitHub gives.
+proc test.names_of_headings() -> Bool {
+  gives(
+    "# `vow lsp` and `vow query`",
+    "<h1 id=\"vow-lsp-and-vow-query\"><code>vow lsp</code> and <code>vow query</code></h1>\n"
+  ) && gives("# 5.8 A, *b* & c_d!", "<h1 id=\"58-a-b--c_d\">5.8 A, <em>b</em> &amp; c_d!</h1>\n")
+    && gives("# ÄÖ «ß»", "<h1 id=\"äö-ß\">ÄÖ «ß»</h1>\n") && gives("# ?", "<h1>?</h1>\n")
+    && gives(
+      "# a-1\n# a\n# a\n# a",
+      "<h1 id=\"a-1\">a-1</h1>\n<h1 id=\"a\">a</h1>\n<h1 id=\"a-2\">a</h1>\n<h1 id=\"a-3\">a</h1>\n"
+    )
+}
+
+proc test.nothing_dangerous_comes_through() -> Bool {
+  gives(
+    "<script>alert(1)</script>\n\na <img src=x onerror=y> b",
+    "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n<p>a &lt;img src=x onerror=y&gt; b</p>\n"
+  )
+    && gives(
+      "[a](javascript:b) [a](JaVaScRiPt:b) [a](&#106;avascript:b) [a](<java&#10;script:b>) [a](<&#1; javascript:b>)",
+      "<p><a href=\"\">a</a> <a href=\"\">a</a> <a href=\"\">a</a> <a href=\"\">a</a> <a href=\"\">a</a></p>\n",
+    )
+    && gives(
+      "<vbscript:a> ![a](data:text/html,b) ![a](data:image/png;base64,b)",
+      "<p><a href=\"\">vbscript:a</a> <img src=\"\" alt=\"a\" /> <img src=\"data:image/png;base64,b\" alt=\"a\" /></p>\n",
+    ) && gives("[a]\n\n[a]: data:b", "<p><a href=\"\">a</a></p>\n")
+    && gives("[a](b\"c 'd\"e<')", "<p><a href=\"b%22c\" title=\"d&quot;e&lt;\">a</a></p>\n")
+    && gives("```\"><b>\n```", "<pre><code class=\"language-&quot;&gt;&lt;b&gt;\"></code></pre>\n")
+    && gives("# \"<b>", "<h1>&quot;&lt;b&gt;</h1>\n")
+    && gives_open(
+      "[a](javascript:b) <b>\n\n<div>\n*c*\n\n*d*",
+      "<p><a href=\"javascript:b\">a</a> <b></p>\n<div>\n*c*\n<p><em>d</em></p>\n"
+    )
+}
+
+proc test.bytes_that_are_no_text() -> Bool {
+  gives(
+    "\xef\xbb\xbf# a\r\nb\rc\0d\xff\xe2\x82e",
+    "<h1 id=\"a\">a</h1>\n<p>b\nc\u{fffd}d\u{fffd}\u{fffd}e</p>\n"
+  ) && gives("&#0; &#xd800; &#x110000;", "<p>\u{fffd} \u{fffd} \u{fffd}</p>\n")
+}
+
+type Site : Own { site(from: Str, to: Str) }
+
+// Links to other files, code with a frame, and headings that link to themselves.
+proc taken(ref c: Site, out: Str, ref n: md.Node) -> md.Took {
+  match n {
+    link(to, _, _) => if text.ends_with(to, c.from) {
+      let name = text.slice(to, 0, Str.len(to) - Str.len(c.from));
+      let out = Str.push(md.push_address(Str.concat(out, "<a href=\""), name), '.');
+      Str.drop(name);
+      md.Took.around(Str.concat(Str.concat(out, c.to), "\">"), "</a>")
+    } else {
+      md.Took.usual(out)
+    },
+    code_block(info, t) => if Str.eq(info, "vow") {
+      md.Took.mine(Str.concat(md.push_escaped(Str.concat(out, "<figure>"), t), "</figure>\n"))
+    } else {
+      md.Took.usual(out)
+    },
+    heading(_, id, _) => md.Took.around(
+      Str.concat(Str.concat(Str.concat(out, "<h1><a href=\"#"), id), "\">"), "</a></h1>\n"
+    ),
+    _ => md.Took.usual(out),
+  }
+}
+
+proc test.nodes_of_the_caller() -> Bool {
+  let d = md.parse(
+    "# A [b](x.md)\n\n- *[c](y&z.md)* [d](e)\n\n```vow\n<\n```\n```\n>\n```\n\n|[f](g.md)|\n|-|"
+  );
+  let c = Site.site(".md", "html");
+  let h = md.render_with(Site, d, md.safe(), c, taken);
+  let site(from, to) = c;
+  Str.drop(from);
+  Str.drop(to);
+  md.free(d);
+  same(
+    h,
+    "<h1><a href=\"#a-b\">A <a href=\"x.html\">b</a></a></h1>\n<ul>\n<li><em><a href=\"y&amp;z.html\">c</a></em> <a href=\"e\">d</a></li>\n</ul>\n<figure>&lt;\n</figure>\n<pre><code>&gt;\n</code></pre>\n<table>\n<thead>\n<tr>\n<th><a href=\"g.html\">f</a></th>\n</tr>\n</thead>\n</table>\n",
+  )
+}
+
+proc test.plain_text() -> Bool {
+  reads(
+    "# A *b*\n\nc `d`\ne\\\nf <i>g</i>\n\n- h\n  1. i\n- ![j](k)\n\n***\n\n> l\n\nm|n|o\n-|-|-\n|p||q|",
+    "A b\n\nc d\ne\nf g\n\nh\ni\nj\n\nl\n\nm\tn\to\np\t\tq"
+  )
+}
+
+proc test.a_table_of_contents() -> Bool {
+  let d = md.parse("# A\n\n> ## B `c`\n\n- d\n  ===");
+  let v = md.headings(d);
+  md.free(d);
+  let s = vec.show(md.Heading, v, md.Heading.show);
+  vec.free_all(md.Heading, v, md.Heading.free);
+  same(s, "[heading(1, \"a\", \"A\"), heading(2, \"b-c\", \"B c\"), heading(1, \"d\", \"d\")]")
+}
+
+proc test.trees_are_values() -> Bool {
+  let d = md.parse("- *a* [b](c \"d\")\n- [x] e");
+  let e = md.Doc.clone(d);
+  let equal = md.Doc.eq(d, e);
+  md.free(e);
+  let e = md.parse("- *a* [b](c \"D\")\n- [x] e");
+  let other = md.Doc.eq(d, e);
+  md.free(e);
+  let s = md.Doc.show(d);
+  md.free(d);
+  let shown = same(
+    s,
+    "doc([list(false, 0, true, [item(none, [paragraph([emphasis([text(\"a\")]), text(\" \"), link(\"c\", \"d\", [text(\"b\")])])]), item(done, [paragraph([text(\"e\")])])])])",
+  );
+  equal && !other && shown
+}
+
+// ----- Limits and time -----
+
+proc many(ref unit: Str, n: i64) -> Str {
+  loop (s: Str = "", n: i64 = n) -> Str {
+    if 0 < n { continue(Str.concat(s, unit), n - 1) } else { break(s) }
+  }
+}
+
+fn joined(a: Str, b: Str) -> Str { std.append(a, b) }
+
+// How often `what` is in the HTML of `s`, which this frees.
+proc count(s: Str, ref what: Str) -> i64 {
+  let h = html_of(s);
+  Str.drop(s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    match text.find(h, what, i) {
+      some(j) => continue(j + 1, n + 1),
+      none => break(n),
+    }
+  };
+  Str.drop(h);
+  n
+}
+
+proc test.limits() -> Bool {
+  count(many(">", 5000), "<blockquote>") == 100 && count(many("+ ", 5000), "<li>") == 50
+    && count(joined(joined(many("*a ", 5000), "b"), many(" a*", 5000)), "<em>") == 100
+    && count(joined(many("![", 3000), many("](a)", 3000)), "<img") == 1
+    && count(joined("[a]: /", joined(many("x", 30000), joined("\n\n", many("[a]\n", 100)))), "<a ")
+    == 3
+    && count(
+      joined(many("a|", 2000), joined("\n", joined(many("-|", 2000), many("\na", 1000)))), "<td>"
+    ) == 2000 * 250
+    && gives(
+      "[a]((((((((((((((((((((((((((((((((((b))))))))))))))))))))))))))))))))))",
+      "<p>[a]((((((((((((((((((((((((((((((((((b))))))))))))))))))))))))))))))))))</p>\n"
+    )
+}
+
+// Whatever takes more than linear time would take minutes on one of these.
+proc ends(ref a: Str, ref b: Str) -> Bool {
+  let s = joined(many(a, 100000), many(b, 100000));
+  let n = Str.len(s);
+  let h = html_of(s);
+  Str.drop(s);
+  let r = n <= Str.len(h) * 12;
+  Str.drop(h);
+  r
+}
+
+proc test.brackets_in_linear_time() -> Bool {
+  ends("[", "") && ends("[", "]") && ends("[", "[a](b)") && ends("![", "[a](b)")
+    && ends("[a](b", "") && ends("[a][b", "") && ends("](<b", "") && ends("[a](", ")")
+}
+
+proc test.marks_in_linear_time() -> Bool {
+  ends("*a ", "") && ends("a* ", "") && ends("*a_ ", "") && ends("a***b**c*_", "") && ends("*", "a")
+    && ends("~~a~", "") && ends("`a", "") && ends("`a``", "")
+}
+
+proc test.ticks_in_linear_time() -> Bool {
+  let s = loop (s: Str = "", i: i64 = 1) -> Str {
+    if i < 800 { continue(joined(s, joined(many("`", i), " ")), i + 1) } else { break(s) }
+  };
+  let h = html_of(s);
+  let r = Str.len(h) == Str.len(s) - 1 + 8;
+  Str.drop(s);
+  Str.drop(h);
+  r
+}
+
+proc test.html_in_linear_time() -> Bool {
+  ends("<", "") && ends("<a b=\"", "") && ends("a <!-- ", "") && ends("a <![CDATA[", "")
+    && ends("a <?", "") && ends("a <!b", "") && ends("<a ", ">") && ends("<ab:", "")
+    && ends("<a@b.", "")
+}
+
+proc test.blocks_in_linear_time() -> Bool {
+  ends(">", "a\n") && ends("- - - - a\n", "\n\n\nb") && ends("* ", "a") && ends("[a\n", "=\n")
+    && ends("[a]: b\n", "b") && ends("a\n-|-\n", "") && ends("\\|", "|") && ends("# a\n", "")
+    && ends("```\n", "")
+}
+
+proc test.addresses_in_linear_time() -> Bool {
+  ends("www.a_", "") && ends("http://", "") && ends("a@", "") && ends("http://a.b(", ")")
+    && ends("a", "@") && ends("www.a.b&c;", "") && ends("&", "") && ends(" ", "a  ")
+}

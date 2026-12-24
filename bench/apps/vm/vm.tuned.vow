@@ -1,0 +1,176 @@
+// An interpreter for a small register bytecode, running about 100 million instructions.
+// The machine has 16 registers and stops when it runs off the end of the program (tuned port).
+// Every instruction carries the proofs that its registers and its jump target exist, so the
+// interpreter checks nothing.
+//
+// Tuned: a `halt` at the end replaces the test of the program counter. That the place after any
+// other instruction is inside the program follows from the last one being a `halt` (`goes_on`).
+
+type Insn {
+  ldi(a: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true)),
+  add(
+    a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true),
+    ghost b1: Eq(Bool, 0 <= b && b < 16, true), ghost c1: Eq(Bool, 0 <= c && c < 16, true)
+  ),
+  sub(
+    a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true),
+    ghost b1: Eq(Bool, 0 <= b && b < 16, true), ghost c1: Eq(Bool, 0 <= c && c < 16, true)
+  ),
+  addi(
+    a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true),
+    ghost b1: Eq(Bool, 0 <= b && b < 16, true)
+  ),
+  modi(
+    a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true),
+    ghost b1: Eq(Bool, 0 <= b && b < 16, true), ghost nz: Eq(Bool, imm == 0, false)
+  ),
+  jlt(
+    a: i64, b: i64, to: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true),
+    ghost b1: Eq(Bool, 0 <= b && b < 16, true), ghost t1: Eq(Bool, 0 <= to && to < 25, true)
+  ),
+  out(a: i64, ghost a1: Eq(Bool, 0 <= a && a < 16, true)),
+  halt,
+}
+
+fn runs(i: Insn) -> Bool {
+  match i {
+    halt => false,
+    _ => true,
+  }
+}
+
+// An instruction that is not a `halt` is not the last one.
+fn goes_on(
+  ghost code: Array(Insn, 25), pc: i64, ghost i: Insn, ghost lo: Eq(Bool, 0 <= pc, true),
+  ghost hi: Eq(Bool, pc < 25, true), ghost is: Eq(Insn, Array.get(Insn, 25, code, pc), i),
+  ghost last: Eq(Insn, Array.get(Insn, 25, code, 24), Insn.halt), ghost r: Eq(Bool, runs(i), true)
+) -> Eq(Bool, pc < 24, true) {
+  if pc < 24 {
+    auto
+  } else {
+    // So `pc` is 24. What the last instruction is holds for the one at `pc`, whatever proves that
+    // there is one.
+    ghost let at: Eq(i64, 24, pc) = auto;
+    ghost let same = std.subst(
+      i64,
+      fn(j: i64) => (ghost l: Eq(Bool, 0 <= j, true)) -> (ghost h: Eq(Bool, j < 25, true))
+        -> Eq(Insn, Array.get(Insn, 25, code, j, l, h), Array.get(Insn, 25, code, 24)),
+      24, pc, at,
+      fn(ghost l: Eq(Bool, 0 <= 24, true), ghost h: Eq(Bool, 24 < 25, true)) => Array.get_irrel(
+        Insn, 25, code, 24, l, h
+      ),
+    );
+    ghost let here = std.cong(Insn, Bool, runs, Array.get(Insn, 25, code, pc), i, is);
+    ghost let there = std.cong(
+      Insn, Bool, runs, Array.get(Insn, 25, code, pc), Array.get(Insn, 25, code, 24),
+      same(auto, auto)
+    );
+    ghost let end = std.cong(Insn, Bool, runs, Array.get(Insn, 25, code, 24), Insn.halt, last);
+    auto
+  }
+}
+
+proc put(
+  p: Array(Insn, 25), i: i64, insn: Insn, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i < 25, true)
+) -> Array(Insn, 25) {
+  Array.set(Insn, 25, p, i, insn)
+}
+
+// The program:
+//   for i in 0..1000 {
+//     for j in 0..10000 {
+//       x = x + 7919; if x >= 65521 { x = x - 65521 }
+//       sum = sum + x; if x - j >= 10000 { count = count + 1 }; sum = sum + j
+//     }
+//     sum = sum mod 1000003
+//   }
+//   print sum, count, x
+type Program : Own {
+  mk(code: Array(Insn, 25), ghost last: Eq(Insn, Array.get(Insn, 25, code, 24), Insn.halt)),
+}
+
+proc program() -> Program {
+  let p = Array.new(Insn, 25, Insn.ldi(0, 0));
+  let p = put(p, 1, Insn.ldi(1, 1000));
+  let p = put(p, 2, Insn.ldi(3, 10000));
+  let p = put(p, 3, Insn.ldi(4, 1));
+  let p = put(p, 4, Insn.ldi(5, 0));
+  let p = put(p, 5, Insn.ldi(7, 0));
+  let p = put(p, 6, Insn.ldi(6, 65521));
+  let p = put(p, 7, Insn.ldi(2, 0));
+  let p = put(p, 8, Insn.addi(4, 4, 7919));
+  let p = put(p, 9, Insn.jlt(4, 6, 11));
+  let p = put(p, 10, Insn.sub(4, 4, 6));
+  let p = put(p, 11, Insn.add(5, 5, 4));
+  let p = put(p, 12, Insn.sub(8, 4, 2));
+  let p = put(p, 13, Insn.jlt(8, 3, 15));
+  let p = put(p, 14, Insn.addi(7, 7, 1));
+  let p = put(p, 15, Insn.add(5, 5, 2));
+  let p = put(p, 16, Insn.addi(2, 2, 1));
+  let p = put(p, 17, Insn.jlt(2, 3, 8));
+  let p = put(p, 18, Insn.modi(5, 5, 1000003));
+  let p = put(p, 19, Insn.addi(0, 0, 1));
+  let p = put(p, 20, Insn.jlt(0, 1, 7));
+  let p = put(p, 21, Insn.out(5));
+  let p = put(p, 22, Insn.out(7));
+  let p = put(p, 23, Insn.out(4));
+  Program.mk(Array.set(Insn, 25, p, 24, Insn.halt), Array.get_set_same(Insn, 25, p, 24, Insn.halt))
+}
+
+proc run(
+  ref code: Array(Insn, 25), ghost last: Eq(Insn, Array.get(Insn, 25, code, 24), Insn.halt)
+) -> Unit {
+  loop (
+    pc: i64 = 0, r: Array(i64, 16) = Array.new(i64, 16, 0), ghost lo: Eq(Bool, 0 <= pc, true),
+    ghost hi: Eq(Bool, pc < 25, true)
+  ) -> Unit {
+    match Array.get(Insn, 25, code, pc) with is {
+      ldi(a, imm, a1) => {
+        ghost let on = goes_on(code, pc, Insn.ldi(a, imm, a1), lo, hi, is, last);
+        continue(pc + 1, Array.set(i64, 16, r, a, imm))
+      },
+      add(a, b, c, a1, b1, c1) => {
+        ghost let on = goes_on(code, pc, Insn.add(a, b, c, a1, b1, c1), lo, hi, is, last);
+        let v = Array.get(i64, 16, r, b) + Array.get(i64, 16, r, c);
+        continue(pc + 1, Array.set(i64, 16, r, a, v))
+      },
+      sub(a, b, c, a1, b1, c1) => {
+        ghost let on = goes_on(code, pc, Insn.sub(a, b, c, a1, b1, c1), lo, hi, is, last);
+        let v = Array.get(i64, 16, r, b) - Array.get(i64, 16, r, c);
+        continue(pc + 1, Array.set(i64, 16, r, a, v))
+      },
+      addi(a, b, imm, a1, b1) => {
+        ghost let on = goes_on(code, pc, Insn.addi(a, b, imm, a1, b1), lo, hi, is, last);
+        let v = Array.get(i64, 16, r, b) + imm;
+        continue(pc + 1, Array.set(i64, 16, r, a, v))
+      },
+      modi(a, b, imm, a1, b1, nz) => {
+        ghost let on = goes_on(code, pc, Insn.modi(a, b, imm, a1, b1, nz), lo, hi, is, last);
+        let v = i64.rem(Array.get(i64, 16, r, b), imm);
+        continue(pc + 1, Array.set(i64, 16, r, a, v))
+      },
+      jlt(a, b, to, a1, b1, t1) => {
+        ghost let on = goes_on(code, pc, Insn.jlt(a, b, to, a1, b1, t1), lo, hi, is, last);
+        if Array.get(i64, 16, r, a) < Array.get(i64, 16, r, b) {
+          continue(to, r)
+        } else {
+          continue(pc + 1, r)
+        }
+      },
+      out(a, a1) => {
+        ghost let on = goes_on(code, pc, Insn.out(a, a1), lo, hi, is, last);
+        io.print_i64(Array.get(i64, 16, r, a));
+        continue(pc + 1, r)
+      },
+      halt => break(Array.drop(i64, 16, r)),
+    }
+  }
+}
+
+proc main() -> i64 {
+  let mk(code, last) = program();
+  run(code, last);
+  Array.drop(Insn, 25, code);
+  0
+}

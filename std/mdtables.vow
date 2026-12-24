@@ -1,0 +1,321 @@
+// The tables of `std/md.vow`: names of characters in HTML, punctuation and small letters in Unicode 15.0.0.
+// Written by `ci/md_tables.py`; do not change it by hand.
+
+import "std/text.vow";
+
+// The number in the `n` hexadecimal digits of `s` from `i` on.
+fn mdtables.hex(ref s: Str, i: i64, n: i64) -> i64
+  decreases n {
+  if 0 < n {
+    mdtables.hex(s, i, n - 1) * 16 + text.hex_value(text.byte_at(s, i + n - 1))
+  } else {
+    0
+  }
+}
+
+// The last of the records `lo` up to and without `hi`, each of `size` digits, that begins with a number of five digits not above
+// `c`; or `lo`. The records are in the order of these numbers.
+fn mdtables.last(
+  ref s: Str, size: i64, c: i64, lo: i64, hi: i64,
+  ghost ok: Eq(Bool, 0 <= lo && 0 <= hi && hi <= 100000, true)
+) -> i64
+  decreases hi - lo {
+  if 1 < hi - lo {
+    let mid = lo + i64.div(hi - lo, 2);
+    if c < mdtables.hex(s, mid * size, 5) {
+      mdtables.last(s, size, c, lo, mid)
+    } else {
+      mdtables.last(s, size, c, mid, hi)
+    }
+  } else {
+    lo
+  }
+}
+
+// What `s` has for `name`: the text between ` name=` and the next space.
+fn mdtables.value(ref s: Str, ref name: Str) -> option.Owned(Str) {
+  let what = Str.push(Str.concat(" ", name), '=');
+  let at = text.find(s, what, 0);
+  let n = Str.len(what);
+  Str.drop(what);
+  match at {
+    none => option.Owned.none(Str),
+    some(i) => match text.find_byte(s, ' ', i + n) {
+      none => option.Owned.none(Str),
+      some(end) => option.Owned.some(Str, text.slice(s, i + n, end)),
+    },
+  }
+}
+
+// The characters that `&name;` stands for, if there are any.
+fn mdtables.entity(ref name: Str) -> option.Owned(Str) {
+  let b = text.byte_at(name, 0);
+  if b == 'A' {
+    mdtables.value(
+      " AElig=Æ AMP=& Aacute=Á Abreve=Ă Acirc=Â Acy=А Afr=𝔄 Agrave=À Alpha=Α Amacr=Ā And=⩓ Aogon=Ą Aopf=𝔸 ApplyFunction=\u{2061} Aring=Å Ascr=𝒜 Assign=≔ Atilde=Ã Auml=Ä ",
+      name
+    )
+  } else if b == 'B' {
+    mdtables.value(
+      " Backslash=∖ Barv=⫧ Barwed=⌆ Bcy=Б Because=∵ Bernoullis=ℬ Beta=Β Bfr=𝔅 Bopf=𝔹 Breve=˘ Bscr=ℬ Bumpeq=≎ ",
+      name
+    )
+  } else if b == 'C' {
+    mdtables.value(
+      " CHcy=Ч COPY=© Cacute=Ć Cap=⋒ CapitalDifferentialD=ⅅ Cayleys=ℭ Ccaron=Č Ccedil=Ç Ccirc=Ĉ Cconint=∰ Cdot=Ċ Cedilla=¸ CenterDot=· Cfr=ℭ Chi=Χ CircleDot=⊙ CircleMinus=⊖ CirclePlus=⊕ CircleTimes=⊗ ClockwiseContourIntegral=∲ CloseCurlyDoubleQuote=” CloseCurlyQuote=’ Colon=∷ Colone=⩴ Congruent=≡ Conint=∯ ContourIntegral=∮ Copf=ℂ Coproduct=∐ CounterClockwiseContourIntegral=∳ Cross=⨯ Cscr=𝒞 Cup=⋓ CupCap=≍ ",
+      name
+    )
+  } else if b == 'D' {
+    mdtables.value(
+      " DD=ⅅ DDotrahd=⤑ DJcy=Ђ DScy=Ѕ DZcy=Џ Dagger=‡ Darr=↡ Dashv=⫤ Dcaron=Ď Dcy=Д Del=∇ Delta=Δ Dfr=𝔇 DiacriticalAcute=´ DiacriticalDot=˙ DiacriticalDoubleAcute=˝ DiacriticalGrave=` DiacriticalTilde=˜ Diamond=⋄ DifferentialD=ⅆ Dopf=𝔻 Dot=¨ DotDot=\u{20dc} DotEqual=≐ DoubleContourIntegral=∯ DoubleDot=¨ DoubleDownArrow=⇓ DoubleLeftArrow=⇐ DoubleLeftRightArrow=⇔ DoubleLeftTee=⫤ DoubleLongLeftArrow=⟸ DoubleLongLeftRightArrow=⟺ DoubleLongRightArrow=⟹ DoubleRightArrow=⇒ DoubleRightTee=⊨ DoubleUpArrow=⇑ DoubleUpDownArrow=⇕ DoubleVerticalBar=∥ DownArrow=↓ DownArrowBar=⤓ DownArrowUpArrow=⇵ DownBreve=\u{311} DownLeftRightVector=⥐ DownLeftTeeVector=⥞ DownLeftVector=↽ DownLeftVectorBar=⥖ DownRightTeeVector=⥟ DownRightVector=⇁ DownRightVectorBar=⥗ DownTee=⊤ DownTeeArrow=↧ Downarrow=⇓ Dscr=𝒟 Dstrok=Đ ",
+      name
+    )
+  } else if b == 'E' {
+    mdtables.value(
+      " ENG=Ŋ ETH=Ð Eacute=É Ecaron=Ě Ecirc=Ê Ecy=Э Edot=Ė Efr=𝔈 Egrave=È Element=∈ Emacr=Ē EmptySmallSquare=◻ EmptyVerySmallSquare=▫ Eogon=Ę Eopf=𝔼 Epsilon=Ε Equal=⩵ EqualTilde=≂ Equilibrium=⇌ Escr=ℰ Esim=⩳ Eta=Η Euml=Ë Exists=∃ ExponentialE=ⅇ ",
+      name
+    )
+  } else if b == 'F' {
+    mdtables.value(
+      " Fcy=Ф Ffr=𝔉 FilledSmallSquare=◼ FilledVerySmallSquare=▪ Fopf=𝔽 ForAll=∀ Fouriertrf=ℱ Fscr=ℱ ",
+      name
+    )
+  } else if b == 'G' {
+    mdtables.value(
+      " GJcy=Ѓ GT=> Gamma=Γ Gammad=Ϝ Gbreve=Ğ Gcedil=Ģ Gcirc=Ĝ Gcy=Г Gdot=Ġ Gfr=𝔊 Gg=⋙ Gopf=𝔾 GreaterEqual=≥ GreaterEqualLess=⋛ GreaterFullEqual=≧ GreaterGreater=⪢ GreaterLess=≷ GreaterSlantEqual=⩾ GreaterTilde=≳ Gscr=𝒢 Gt=≫ ",
+      name
+    )
+  } else if b == 'H' {
+    mdtables.value(
+      " HARDcy=Ъ Hacek=ˇ Hat=^ Hcirc=Ĥ Hfr=ℌ HilbertSpace=ℋ Hopf=ℍ HorizontalLine=─ Hscr=ℋ Hstrok=Ħ HumpDownHump=≎ HumpEqual=≏ ",
+      name
+    )
+  } else if b == 'I' {
+    mdtables.value(
+      " IEcy=Е IJlig=Ĳ IOcy=Ё Iacute=Í Icirc=Î Icy=И Idot=İ Ifr=ℑ Igrave=Ì Im=ℑ Imacr=Ī ImaginaryI=ⅈ Implies=⇒ Int=∬ Integral=∫ Intersection=⋂ InvisibleComma=\u{2063} InvisibleTimes=\u{2062} Iogon=Į Iopf=𝕀 Iota=Ι Iscr=ℐ Itilde=Ĩ Iukcy=І Iuml=Ï ",
+      name
+    )
+  } else if b == 'J' {
+    mdtables.value(" Jcirc=Ĵ Jcy=Й Jfr=𝔍 Jopf=𝕁 Jscr=𝒥 Jsercy=Ј Jukcy=Є ", name)
+  } else if b == 'K' {
+    mdtables.value(" KHcy=Х KJcy=Ќ Kappa=Κ Kcedil=Ķ Kcy=К Kfr=𝔎 Kopf=𝕂 Kscr=𝒦 ", name)
+  } else if b == 'L' {
+    mdtables.value(
+      " LJcy=Љ LT=< Lacute=Ĺ Lambda=Λ Lang=⟪ Laplacetrf=ℒ Larr=↞ Lcaron=Ľ Lcedil=Ļ Lcy=Л LeftAngleBracket=⟨ LeftArrow=← LeftArrowBar=⇤ LeftArrowRightArrow=⇆ LeftCeiling=⌈ LeftDoubleBracket=⟦ LeftDownTeeVector=⥡ LeftDownVector=⇃ LeftDownVectorBar=⥙ LeftFloor=⌊ LeftRightArrow=↔ LeftRightVector=⥎ LeftTee=⊣ LeftTeeArrow=↤ LeftTeeVector=⥚ LeftTriangle=⊲ LeftTriangleBar=⧏ LeftTriangleEqual=⊴ LeftUpDownVector=⥑ LeftUpTeeVector=⥠ LeftUpVector=↿ LeftUpVectorBar=⥘ LeftVector=↼ LeftVectorBar=⥒ Leftarrow=⇐ Leftrightarrow=⇔ LessEqualGreater=⋚ LessFullEqual=≦ LessGreater=≶ LessLess=⪡ LessSlantEqual=⩽ LessTilde=≲ Lfr=𝔏 Ll=⋘ Lleftarrow=⇚ Lmidot=Ŀ LongLeftArrow=⟵ LongLeftRightArrow=⟷ LongRightArrow=⟶ Longleftarrow=⟸ Longleftrightarrow=⟺ Longrightarrow=⟹ Lopf=𝕃 LowerLeftArrow=↙ LowerRightArrow=↘ Lscr=ℒ Lsh=↰ Lstrok=Ł Lt=≪ ",
+      name
+    )
+  } else if b == 'M' {
+    mdtables.value(
+      " Map=⤅ Mcy=М MediumSpace=\u{205f} Mellintrf=ℳ Mfr=𝔐 MinusPlus=∓ Mopf=𝕄 Mscr=ℳ Mu=Μ ", name
+    )
+  } else if b == 'N' {
+    mdtables.value(
+      " NJcy=Њ Nacute=Ń Ncaron=Ň Ncedil=Ņ Ncy=Н NegativeMediumSpace=\u{200b} NegativeThickSpace=\u{200b} NegativeThinSpace=\u{200b} NegativeVeryThinSpace=\u{200b} NestedGreaterGreater=≫ NestedLessLess=≪ NewLine=\n Nfr=𝔑 NoBreak=\u{2060} NonBreakingSpace=\u{a0} Nopf=ℕ Not=⫬ NotCongruent=≢ NotCupCap=≭ NotDoubleVerticalBar=∦ NotElement=∉ NotEqual=≠ NotEqualTilde=≂\u{338} NotExists=∄ NotGreater=≯ NotGreaterEqual=≱ NotGreaterFullEqual=≧\u{338} NotGreaterGreater=≫\u{338} NotGreaterLess=≹ NotGreaterSlantEqual=⩾\u{338} NotGreaterTilde=≵ NotHumpDownHump=≎\u{338} NotHumpEqual=≏\u{338} NotLeftTriangle=⋪ NotLeftTriangleBar=⧏\u{338} NotLeftTriangleEqual=⋬ NotLess=≮ NotLessEqual=≰ NotLessGreater=≸ NotLessLess=≪\u{338} NotLessSlantEqual=⩽\u{338} NotLessTilde=≴ NotNestedGreaterGreater=⪢\u{338} NotNestedLessLess=⪡\u{338} NotPrecedes=⊀ NotPrecedesEqual=⪯\u{338} NotPrecedesSlantEqual=⋠ NotReverseElement=∌ NotRightTriangle=⋫ NotRightTriangleBar=⧐\u{338} NotRightTriangleEqual=⋭ NotSquareSubset=⊏\u{338} NotSquareSubsetEqual=⋢ NotSquareSuperset=⊐\u{338} NotSquareSupersetEqual=⋣ NotSubset=⊂\u{20d2} NotSubsetEqual=⊈ NotSucceeds=⊁ NotSucceedsEqual=⪰\u{338} NotSucceedsSlantEqual=⋡ NotSucceedsTilde=≿\u{338} NotSuperset=⊃\u{20d2} NotSupersetEqual=⊉ NotTilde=≁ NotTildeEqual=≄ NotTildeFullEqual=≇ NotTildeTilde=≉ NotVerticalBar=∤ Nscr=𝒩 Ntilde=Ñ Nu=Ν ",
+      name
+    )
+  } else if b == 'O' {
+    mdtables.value(
+      " OElig=Œ Oacute=Ó Ocirc=Ô Ocy=О Odblac=Ő Ofr=𝔒 Ograve=Ò Omacr=Ō Omega=Ω Omicron=Ο Oopf=𝕆 OpenCurlyDoubleQuote=“ OpenCurlyQuote=‘ Or=⩔ Oscr=𝒪 Oslash=Ø Otilde=Õ Otimes=⨷ Ouml=Ö OverBar=‾ OverBrace=⏞ OverBracket=⎴ OverParenthesis=⏜ ",
+      name
+    )
+  } else if b == 'P' {
+    mdtables.value(
+      " PartialD=∂ Pcy=П Pfr=𝔓 Phi=Φ Pi=Π PlusMinus=± Poincareplane=ℌ Popf=ℙ Pr=⪻ Precedes=≺ PrecedesEqual=⪯ PrecedesSlantEqual=≼ PrecedesTilde=≾ Prime=″ Product=∏ Proportion=∷ Proportional=∝ Pscr=𝒫 Psi=Ψ ",
+      name
+    )
+  } else if b == 'Q' {
+    mdtables.value(" QUOT=\" Qfr=𝔔 Qopf=ℚ Qscr=𝒬 ", name)
+  } else if b == 'R' {
+    mdtables.value(
+      " RBarr=⤐ REG=® Racute=Ŕ Rang=⟫ Rarr=↠ Rarrtl=⤖ Rcaron=Ř Rcedil=Ŗ Rcy=Р Re=ℜ ReverseElement=∋ ReverseEquilibrium=⇋ ReverseUpEquilibrium=⥯ Rfr=ℜ Rho=Ρ RightAngleBracket=⟩ RightArrow=→ RightArrowBar=⇥ RightArrowLeftArrow=⇄ RightCeiling=⌉ RightDoubleBracket=⟧ RightDownTeeVector=⥝ RightDownVector=⇂ RightDownVectorBar=⥕ RightFloor=⌋ RightTee=⊢ RightTeeArrow=↦ RightTeeVector=⥛ RightTriangle=⊳ RightTriangleBar=⧐ RightTriangleEqual=⊵ RightUpDownVector=⥏ RightUpTeeVector=⥜ RightUpVector=↾ RightUpVectorBar=⥔ RightVector=⇀ RightVectorBar=⥓ Rightarrow=⇒ Ropf=ℝ RoundImplies=⥰ Rrightarrow=⇛ Rscr=ℛ Rsh=↱ RuleDelayed=⧴ ",
+      name
+    )
+  } else if b == 'S' {
+    mdtables.value(
+      " SHCHcy=Щ SHcy=Ш SOFTcy=Ь Sacute=Ś Sc=⪼ Scaron=Š Scedil=Ş Scirc=Ŝ Scy=С Sfr=𝔖 ShortDownArrow=↓ ShortLeftArrow=← ShortRightArrow=→ ShortUpArrow=↑ Sigma=Σ SmallCircle=∘ Sopf=𝕊 Sqrt=√ Square=□ SquareIntersection=⊓ SquareSubset=⊏ SquareSubsetEqual=⊑ SquareSuperset=⊐ SquareSupersetEqual=⊒ SquareUnion=⊔ Sscr=𝒮 Star=⋆ Sub=⋐ Subset=⋐ SubsetEqual=⊆ Succeeds=≻ SucceedsEqual=⪰ SucceedsSlantEqual=≽ SucceedsTilde=≿ SuchThat=∋ Sum=∑ Sup=⋑ Superset=⊃ SupersetEqual=⊇ Supset=⋑ ",
+      name
+    )
+  } else if b == 'T' {
+    mdtables.value(
+      " THORN=Þ TRADE=™ TSHcy=Ћ TScy=Ц Tab=\t Tau=Τ Tcaron=Ť Tcedil=Ţ Tcy=Т Tfr=𝔗 Therefore=∴ Theta=Θ ThickSpace=\u{205f}\u{200a} ThinSpace=\u{2009} Tilde=∼ TildeEqual=≃ TildeFullEqual=≅ TildeTilde=≈ Topf=𝕋 TripleDot=\u{20db} Tscr=𝒯 Tstrok=Ŧ ",
+      name
+    )
+  } else if b == 'U' {
+    mdtables.value(
+      " Uacute=Ú Uarr=↟ Uarrocir=⥉ Ubrcy=Ў Ubreve=Ŭ Ucirc=Û Ucy=У Udblac=Ű Ufr=𝔘 Ugrave=Ù Umacr=Ū UnderBar=_ UnderBrace=⏟ UnderBracket=⎵ UnderParenthesis=⏝ Union=⋃ UnionPlus=⊎ Uogon=Ų Uopf=𝕌 UpArrow=↑ UpArrowBar=⤒ UpArrowDownArrow=⇅ UpDownArrow=↕ UpEquilibrium=⥮ UpTee=⊥ UpTeeArrow=↥ Uparrow=⇑ Updownarrow=⇕ UpperLeftArrow=↖ UpperRightArrow=↗ Upsi=ϒ Upsilon=Υ Uring=Ů Uscr=𝒰 Utilde=Ũ Uuml=Ü ",
+      name
+    )
+  } else if b == 'V' {
+    mdtables.value(
+      " VDash=⊫ Vbar=⫫ Vcy=В Vdash=⊩ Vdashl=⫦ Vee=⋁ Verbar=‖ Vert=‖ VerticalBar=∣ VerticalLine=| VerticalSeparator=❘ VerticalTilde=≀ VeryThinSpace=\u{200a} Vfr=𝔙 Vopf=𝕍 Vscr=𝒱 Vvdash=⊪ ",
+      name
+    )
+  } else if b == 'W' {
+    mdtables.value(" Wcirc=Ŵ Wedge=⋀ Wfr=𝔚 Wopf=𝕎 Wscr=𝒲 ", name)
+  } else if b == 'X' {
+    mdtables.value(" Xfr=𝔛 Xi=Ξ Xopf=𝕏 Xscr=𝒳 ", name)
+  } else if b == 'Y' {
+    mdtables.value(" YAcy=Я YIcy=Ї YUcy=Ю Yacute=Ý Ycirc=Ŷ Ycy=Ы Yfr=𝔜 Yopf=𝕐 Yscr=𝒴 Yuml=Ÿ ", name)
+  } else if b == 'Z' {
+    mdtables.value(
+      " ZHcy=Ж Zacute=Ź Zcaron=Ž Zcy=З Zdot=Ż ZeroWidthSpace=\u{200b} Zeta=Ζ Zfr=ℨ Zopf=ℤ Zscr=𝒵 ",
+      name
+    )
+  } else if b == 'a' {
+    mdtables.value(
+      " aacute=á abreve=ă ac=∾ acE=∾\u{333} acd=∿ acirc=â acute=´ acy=а aelig=æ af=\u{2061} afr=𝔞 agrave=à alefsym=ℵ aleph=ℵ alpha=α amacr=ā amalg=⨿ amp=& and=∧ andand=⩕ andd=⩜ andslope=⩘ andv=⩚ ang=∠ ange=⦤ angle=∠ angmsd=∡ angmsdaa=⦨ angmsdab=⦩ angmsdac=⦪ angmsdad=⦫ angmsdae=⦬ angmsdaf=⦭ angmsdag=⦮ angmsdah=⦯ angrt=∟ angrtvb=⊾ angrtvbd=⦝ angsph=∢ angst=Å angzarr=⍼ aogon=ą aopf=𝕒 ap=≈ apE=⩰ apacir=⩯ ape=≊ apid=≋ apos=' approx=≈ approxeq=≊ aring=å ascr=𝒶 ast=* asymp=≈ asympeq=≍ atilde=ã auml=ä awconint=∳ awint=⨑ ",
+      name
+    )
+  } else if b == 'b' {
+    mdtables.value(
+      " bNot=⫭ backcong=≌ backepsilon=϶ backprime=‵ backsim=∽ backsimeq=⋍ barvee=⊽ barwed=⌅ barwedge=⌅ bbrk=⎵ bbrktbrk=⎶ bcong=≌ bcy=б bdquo=„ becaus=∵ because=∵ bemptyv=⦰ bepsi=϶ bernou=ℬ beta=β beth=ℶ between=≬ bfr=𝔟 bigcap=⋂ bigcirc=◯ bigcup=⋃ bigodot=⨀ bigoplus=⨁ bigotimes=⨂ bigsqcup=⨆ bigstar=★ bigtriangledown=▽ bigtriangleup=△ biguplus=⨄ bigvee=⋁ bigwedge=⋀ bkarow=⤍ blacklozenge=⧫ blacksquare=▪ blacktriangle=▴ blacktriangledown=▾ blacktriangleleft=◂ blacktriangleright=▸ blank=␣ blk12=▒ blk14=░ blk34=▓ block=█ bne==\u{20e5} bnequiv=≡\u{20e5} bnot=⌐ bopf=𝕓 bot=⊥ bottom=⊥ bowtie=⋈ boxDL=╗ boxDR=╔ boxDl=╖ boxDr=╓ boxH=═ boxHD=╦ boxHU=╩ boxHd=╤ boxHu=╧ boxUL=╝ boxUR=╚ boxUl=╜ boxUr=╙ boxV=║ boxVH=╬ boxVL=╣ boxVR=╠ boxVh=╫ boxVl=╢ boxVr=╟ boxbox=⧉ boxdL=╕ boxdR=╒ boxdl=┐ boxdr=┌ boxh=─ boxhD=╥ boxhU=╨ boxhd=┬ boxhu=┴ boxminus=⊟ boxplus=⊞ boxtimes=⊠ boxuL=╛ boxuR=╘ boxul=┘ boxur=└ boxv=│ boxvH=╪ boxvL=╡ boxvR=╞ boxvh=┼ boxvl=┤ boxvr=├ bprime=‵ breve=˘ brvbar=¦ bscr=𝒷 bsemi=⁏ bsim=∽ bsime=⋍ bsol=\\ bsolb=⧅ bsolhsub=⟈ bull=• bullet=• bump=≎ bumpE=⪮ bumpe=≏ bumpeq=≏ ",
+      name
+    )
+  } else if b == 'c' {
+    mdtables.value(
+      " cacute=ć cap=∩ capand=⩄ capbrcup=⩉ capcap=⩋ capcup=⩇ capdot=⩀ caps=∩\u{fe00} caret=⁁ caron=ˇ ccaps=⩍ ccaron=č ccedil=ç ccirc=ĉ ccups=⩌ ccupssm=⩐ cdot=ċ cedil=¸ cemptyv=⦲ cent=¢ centerdot=· cfr=𝔠 chcy=ч check=✓ checkmark=✓ chi=χ cir=○ cirE=⧃ circ=ˆ circeq=≗ circlearrowleft=↺ circlearrowright=↻ circledR=® circledS=Ⓢ circledast=⊛ circledcirc=⊚ circleddash=⊝ cire=≗ cirfnint=⨐ cirmid=⫯ cirscir=⧂ clubs=♣ clubsuit=♣ colon=: colone=≔ coloneq=≔ comma=, commat=@ comp=∁ compfn=∘ complement=∁ complexes=ℂ cong=≅ congdot=⩭ conint=∮ copf=𝕔 coprod=∐ copy=© copysr=℗ crarr=↵ cross=✗ cscr=𝒸 csub=⫏ csube=⫑ csup=⫐ csupe=⫒ ctdot=⋯ cudarrl=⤸ cudarrr=⤵ cuepr=⋞ cuesc=⋟ cularr=↶ cularrp=⤽ cup=∪ cupbrcap=⩈ cupcap=⩆ cupcup=⩊ cupdot=⊍ cupor=⩅ cups=∪\u{fe00} curarr=↷ curarrm=⤼ curlyeqprec=⋞ curlyeqsucc=⋟ curlyvee=⋎ curlywedge=⋏ curren=¤ curvearrowleft=↶ curvearrowright=↷ cuvee=⋎ cuwed=⋏ cwconint=∲ cwint=∱ cylcty=⌭ ",
+      name
+    )
+  } else if b == 'd' {
+    mdtables.value(
+      " dArr=⇓ dHar=⥥ dagger=† daleth=ℸ darr=↓ dash=‐ dashv=⊣ dbkarow=⤏ dblac=˝ dcaron=ď dcy=д dd=ⅆ ddagger=‡ ddarr=⇊ ddotseq=⩷ deg=° delta=δ demptyv=⦱ dfisht=⥿ dfr=𝔡 dharl=⇃ dharr=⇂ diam=⋄ diamond=⋄ diamondsuit=♦ diams=♦ die=¨ digamma=ϝ disin=⋲ div=÷ divide=÷ divideontimes=⋇ divonx=⋇ djcy=ђ dlcorn=⌞ dlcrop=⌍ dollar=$ dopf=𝕕 dot=˙ doteq=≐ doteqdot=≑ dotminus=∸ dotplus=∔ dotsquare=⊡ doublebarwedge=⌆ downarrow=↓ downdownarrows=⇊ downharpoonleft=⇃ downharpoonright=⇂ drbkarow=⤐ drcorn=⌟ drcrop=⌌ dscr=𝒹 dscy=ѕ dsol=⧶ dstrok=đ dtdot=⋱ dtri=▿ dtrif=▾ duarr=⇵ duhar=⥯ dwangle=⦦ dzcy=џ dzigrarr=⟿ ",
+      name
+    )
+  } else if b == 'e' {
+    mdtables.value(
+      " eDDot=⩷ eDot=≑ eacute=é easter=⩮ ecaron=ě ecir=≖ ecirc=ê ecolon=≕ ecy=э edot=ė ee=ⅇ efDot=≒ efr=𝔢 eg=⪚ egrave=è egs=⪖ egsdot=⪘ el=⪙ elinters=⏧ ell=ℓ els=⪕ elsdot=⪗ emacr=ē empty=∅ emptyset=∅ emptyv=∅ emsp=\u{2003} emsp13=\u{2004} emsp14=\u{2005} eng=ŋ ensp=\u{2002} eogon=ę eopf=𝕖 epar=⋕ eparsl=⧣ eplus=⩱ epsi=ε epsilon=ε epsiv=ϵ eqcirc=≖ eqcolon=≕ eqsim=≂ eqslantgtr=⪖ eqslantless=⪕ equals== equest=≟ equiv=≡ equivDD=⩸ eqvparsl=⧥ erDot=≓ erarr=⥱ escr=ℯ esdot=≐ esim=≂ eta=η eth=ð euml=ë euro=€ excl=! exist=∃ expectation=ℰ exponentiale=ⅇ ",
+      name
+    )
+  } else if b == 'f' {
+    mdtables.value(
+      " fallingdotseq=≒ fcy=ф female=♀ ffilig=ﬃ fflig=ﬀ ffllig=ﬄ ffr=𝔣 filig=ﬁ fjlig=fj flat=♭ fllig=ﬂ fltns=▱ fnof=ƒ fopf=𝕗 forall=∀ fork=⋔ forkv=⫙ fpartint=⨍ frac12=½ frac13=⅓ frac14=¼ frac15=⅕ frac16=⅙ frac18=⅛ frac23=⅔ frac25=⅖ frac34=¾ frac35=⅗ frac38=⅜ frac45=⅘ frac56=⅚ frac58=⅝ frac78=⅞ frasl=⁄ frown=⌢ fscr=𝒻 ",
+      name
+    )
+  } else if b == 'g' {
+    mdtables.value(
+      " gE=≧ gEl=⪌ gacute=ǵ gamma=γ gammad=ϝ gap=⪆ gbreve=ğ gcirc=ĝ gcy=г gdot=ġ ge=≥ gel=⋛ geq=≥ geqq=≧ geqslant=⩾ ges=⩾ gescc=⪩ gesdot=⪀ gesdoto=⪂ gesdotol=⪄ gesl=⋛\u{fe00} gesles=⪔ gfr=𝔤 gg=≫ ggg=⋙ gimel=ℷ gjcy=ѓ gl=≷ glE=⪒ gla=⪥ glj=⪤ gnE=≩ gnap=⪊ gnapprox=⪊ gne=⪈ gneq=⪈ gneqq=≩ gnsim=⋧ gopf=𝕘 grave=` gscr=ℊ gsim=≳ gsime=⪎ gsiml=⪐ gt=> gtcc=⪧ gtcir=⩺ gtdot=⋗ gtlPar=⦕ gtquest=⩼ gtrapprox=⪆ gtrarr=⥸ gtrdot=⋗ gtreqless=⋛ gtreqqless=⪌ gtrless=≷ gtrsim=≳ gvertneqq=≩\u{fe00} gvnE=≩\u{fe00} ",
+      name
+    )
+  } else if b == 'h' {
+    mdtables.value(
+      " hArr=⇔ hairsp=\u{200a} half=½ hamilt=ℋ hardcy=ъ harr=↔ harrcir=⥈ harrw=↭ hbar=ℏ hcirc=ĥ hearts=♥ heartsuit=♥ hellip=… hercon=⊹ hfr=𝔥 hksearow=⤥ hkswarow=⤦ hoarr=⇿ homtht=∻ hookleftarrow=↩ hookrightarrow=↪ hopf=𝕙 horbar=― hscr=𝒽 hslash=ℏ hstrok=ħ hybull=⁃ hyphen=‐ ",
+      name
+    )
+  } else if b == 'i' {
+    mdtables.value(
+      " iacute=í ic=\u{2063} icirc=î icy=и iecy=е iexcl=¡ iff=⇔ ifr=𝔦 igrave=ì ii=ⅈ iiiint=⨌ iiint=∭ iinfin=⧜ iiota=℩ ijlig=ĳ imacr=ī image=ℑ imagline=ℐ imagpart=ℑ imath=ı imof=⊷ imped=Ƶ in=∈ incare=℅ infin=∞ infintie=⧝ inodot=ı int=∫ intcal=⊺ integers=ℤ intercal=⊺ intlarhk=⨗ intprod=⨼ iocy=ё iogon=į iopf=𝕚 iota=ι iprod=⨼ iquest=¿ iscr=𝒾 isin=∈ isinE=⋹ isindot=⋵ isins=⋴ isinsv=⋳ isinv=∈ it=\u{2062} itilde=ĩ iukcy=і iuml=ï ",
+      name
+    )
+  } else if b == 'j' {
+    mdtables.value(" jcirc=ĵ jcy=й jfr=𝔧 jmath=ȷ jopf=𝕛 jscr=𝒿 jsercy=ј jukcy=є ", name)
+  } else if b == 'k' {
+    mdtables.value(
+      " kappa=κ kappav=ϰ kcedil=ķ kcy=к kfr=𝔨 kgreen=ĸ khcy=х kjcy=ќ kopf=𝕜 kscr=𝓀 ", name
+    )
+  } else if b == 'l' {
+    mdtables.value(
+      " lAarr=⇚ lArr=⇐ lAtail=⤛ lBarr=⤎ lE=≦ lEg=⪋ lHar=⥢ lacute=ĺ laemptyv=⦴ lagran=ℒ lambda=λ lang=⟨ langd=⦑ langle=⟨ lap=⪅ laquo=« larr=← larrb=⇤ larrbfs=⤟ larrfs=⤝ larrhk=↩ larrlp=↫ larrpl=⤹ larrsim=⥳ larrtl=↢ lat=⪫ latail=⤙ late=⪭ lates=⪭\u{fe00} lbarr=⤌ lbbrk=❲ lbrace={ lbrack=[ lbrke=⦋ lbrksld=⦏ lbrkslu=⦍ lcaron=ľ lcedil=ļ lceil=⌈ lcub={ lcy=л ldca=⤶ ldquo=“ ldquor=„ ldrdhar=⥧ ldrushar=⥋ ldsh=↲ le=≤ leftarrow=← leftarrowtail=↢ leftharpoondown=↽ leftharpoonup=↼ leftleftarrows=⇇ leftrightarrow=↔ leftrightarrows=⇆ leftrightharpoons=⇋ leftrightsquigarrow=↭ leftthreetimes=⋋ leg=⋚ leq=≤ leqq=≦ leqslant=⩽ les=⩽ lescc=⪨ lesdot=⩿ lesdoto=⪁ lesdotor=⪃ lesg=⋚\u{fe00} lesges=⪓ lessapprox=⪅ lessdot=⋖ lesseqgtr=⋚ lesseqqgtr=⪋ lessgtr=≶ lesssim=≲ lfisht=⥼ lfloor=⌊ lfr=𝔩 lg=≶ lgE=⪑ lhard=↽ lharu=↼ lharul=⥪ lhblk=▄ ljcy=љ ll=≪ llarr=⇇ llcorner=⌞ llhard=⥫ lltri=◺ lmidot=ŀ lmoust=⎰ lmoustache=⎰ lnE=≨ lnap=⪉ lnapprox=⪉ lne=⪇ lneq=⪇ lneqq=≨ lnsim=⋦ loang=⟬ loarr=⇽ lobrk=⟦ longleftarrow=⟵ longleftrightarrow=⟷ longmapsto=⟼ longrightarrow=⟶ looparrowleft=↫ looparrowright=↬ lopar=⦅ lopf=𝕝 loplus=⨭ lotimes=⨴ lowast=∗ lowbar=_ loz=◊ lozenge=◊ lozf=⧫ lpar=( lparlt=⦓ lrarr=⇆ lrcorner=⌟ lrhar=⇋ lrhard=⥭ lrm=\u{200e} lrtri=⊿ lsaquo=‹ lscr=𝓁 lsh=↰ lsim=≲ lsime=⪍ lsimg=⪏ lsqb=[ lsquo=‘ lsquor=‚ lstrok=ł lt=< ltcc=⪦ ltcir=⩹ ltdot=⋖ lthree=⋋ ltimes=⋉ ltlarr=⥶ ltquest=⩻ ltrPar=⦖ ltri=◃ ltrie=⊴ ltrif=◂ lurdshar=⥊ luruhar=⥦ lvertneqq=≨\u{fe00} lvnE=≨\u{fe00} ",
+      name
+    )
+  } else if b == 'm' {
+    mdtables.value(
+      " mDDot=∺ macr=¯ male=♂ malt=✠ maltese=✠ map=↦ mapsto=↦ mapstodown=↧ mapstoleft=↤ mapstoup=↥ marker=▮ mcomma=⨩ mcy=м mdash=— measuredangle=∡ mfr=𝔪 mho=℧ micro=µ mid=∣ midast=* midcir=⫰ middot=· minus=− minusb=⊟ minusd=∸ minusdu=⨪ mlcp=⫛ mldr=… mnplus=∓ models=⊧ mopf=𝕞 mp=∓ mscr=𝓂 mstpos=∾ mu=μ multimap=⊸ mumap=⊸ ",
+      name
+    )
+  } else if b == 'n' {
+    mdtables.value(
+      " nGg=⋙\u{338} nGt=≫\u{20d2} nGtv=≫\u{338} nLeftarrow=⇍ nLeftrightarrow=⇎ nLl=⋘\u{338} nLt=≪\u{20d2} nLtv=≪\u{338} nRightarrow=⇏ nVDash=⊯ nVdash=⊮ nabla=∇ nacute=ń nang=∠\u{20d2} nap=≉ napE=⩰\u{338} napid=≋\u{338} napos=ŉ napprox=≉ natur=♮ natural=♮ naturals=ℕ nbsp=\u{a0} nbump=≎\u{338} nbumpe=≏\u{338} ncap=⩃ ncaron=ň ncedil=ņ ncong=≇ ncongdot=⩭\u{338} ncup=⩂ ncy=н ndash=– ne=≠ neArr=⇗ nearhk=⤤ nearr=↗ nearrow=↗ nedot=≐\u{338} nequiv=≢ nesear=⤨ nesim=≂\u{338} nexist=∄ nexists=∄ nfr=𝔫 ngE=≧\u{338} nge=≱ ngeq=≱ ngeqq=≧\u{338} ngeqslant=⩾\u{338} nges=⩾\u{338} ngsim=≵ ngt=≯ ngtr=≯ nhArr=⇎ nharr=↮ nhpar=⫲ ni=∋ nis=⋼ nisd=⋺ niv=∋ njcy=њ nlArr=⇍ nlE=≦\u{338} nlarr=↚ nldr=‥ nle=≰ nleftarrow=↚ nleftrightarrow=↮ nleq=≰ nleqq=≦\u{338} nleqslant=⩽\u{338} nles=⩽\u{338} nless=≮ nlsim=≴ nlt=≮ nltri=⋪ nltrie=⋬ nmid=∤ nopf=𝕟 not=¬ notin=∉ notinE=⋹\u{338} notindot=⋵\u{338} notinva=∉ notinvb=⋷ notinvc=⋶ notni=∌ notniva=∌ notnivb=⋾ notnivc=⋽ npar=∦ nparallel=∦ nparsl=⫽\u{20e5} npart=∂\u{338} npolint=⨔ npr=⊀ nprcue=⋠ npre=⪯\u{338} nprec=⊀ npreceq=⪯\u{338} nrArr=⇏ nrarr=↛ nrarrc=⤳\u{338} nrarrw=↝\u{338} nrightarrow=↛ nrtri=⋫ nrtrie=⋭ nsc=⊁ nsccue=⋡ nsce=⪰\u{338} nscr=𝓃 nshortmid=∤ nshortparallel=∦ nsim=≁ nsime=≄ nsimeq=≄ nsmid=∤ nspar=∦ nsqsube=⋢ nsqsupe=⋣ nsub=⊄ nsubE=⫅\u{338} nsube=⊈ nsubset=⊂\u{20d2} nsubseteq=⊈ nsubseteqq=⫅\u{338} nsucc=⊁ nsucceq=⪰\u{338} nsup=⊅ nsupE=⫆\u{338} nsupe=⊉ nsupset=⊃\u{20d2} nsupseteq=⊉ nsupseteqq=⫆\u{338} ntgl=≹ ntilde=ñ ntlg=≸ ntriangleleft=⋪ ntrianglelefteq=⋬ ntriangleright=⋫ ntrianglerighteq=⋭ nu=ν num=# numero=№ numsp=\u{2007} nvDash=⊭ nvHarr=⤄ nvap=≍\u{20d2} nvdash=⊬ nvge=≥\u{20d2} nvgt=>\u{20d2} nvinfin=⧞ nvlArr=⤂ nvle=≤\u{20d2} nvlt=<\u{20d2} nvltrie=⊴\u{20d2} nvrArr=⤃ nvrtrie=⊵\u{20d2} nvsim=∼\u{20d2} nwArr=⇖ nwarhk=⤣ nwarr=↖ nwarrow=↖ nwnear=⤧ ",
+      name
+    )
+  } else if b == 'o' {
+    mdtables.value(
+      " oS=Ⓢ oacute=ó oast=⊛ ocir=⊚ ocirc=ô ocy=о odash=⊝ odblac=ő odiv=⨸ odot=⊙ odsold=⦼ oelig=œ ofcir=⦿ ofr=𝔬 ogon=˛ ograve=ò ogt=⧁ ohbar=⦵ ohm=Ω oint=∮ olarr=↺ olcir=⦾ olcross=⦻ oline=‾ olt=⧀ omacr=ō omega=ω omicron=ο omid=⦶ ominus=⊖ oopf=𝕠 opar=⦷ operp=⦹ oplus=⊕ or=∨ orarr=↻ ord=⩝ order=ℴ orderof=ℴ ordf=ª ordm=º origof=⊶ oror=⩖ orslope=⩗ orv=⩛ oscr=ℴ oslash=ø osol=⊘ otilde=õ otimes=⊗ otimesas=⨶ ouml=ö ovbar=⌽ ",
+      name
+    )
+  } else if b == 'p' {
+    mdtables.value(
+      " par=∥ para=¶ parallel=∥ parsim=⫳ parsl=⫽ part=∂ pcy=п percnt=% period=. permil=‰ perp=⊥ pertenk=‱ pfr=𝔭 phi=φ phiv=ϕ phmmat=ℳ phone=☎ pi=π pitchfork=⋔ piv=ϖ planck=ℏ planckh=ℎ plankv=ℏ plus=+ plusacir=⨣ plusb=⊞ pluscir=⨢ plusdo=∔ plusdu=⨥ pluse=⩲ plusmn=± plussim=⨦ plustwo=⨧ pm=± pointint=⨕ popf=𝕡 pound=£ pr=≺ prE=⪳ prap=⪷ prcue=≼ pre=⪯ prec=≺ precapprox=⪷ preccurlyeq=≼ preceq=⪯ precnapprox=⪹ precneqq=⪵ precnsim=⋨ precsim=≾ prime=′ primes=ℙ prnE=⪵ prnap=⪹ prnsim=⋨ prod=∏ profalar=⌮ profline=⌒ profsurf=⌓ prop=∝ propto=∝ prsim=≾ prurel=⊰ pscr=𝓅 psi=ψ puncsp=\u{2008} ",
+      name
+    )
+  } else if b == 'q' {
+    mdtables.value(
+      " qfr=𝔮 qint=⨌ qopf=𝕢 qprime=⁗ qscr=𝓆 quaternions=ℍ quatint=⨖ quest=? questeq=≟ quot=\" ",
+      name
+    )
+  } else if b == 'r' {
+    mdtables.value(
+      " rAarr=⇛ rArr=⇒ rAtail=⤜ rBarr=⤏ rHar=⥤ race=∽\u{331} racute=ŕ radic=√ raemptyv=⦳ rang=⟩ rangd=⦒ range=⦥ rangle=⟩ raquo=» rarr=→ rarrap=⥵ rarrb=⇥ rarrbfs=⤠ rarrc=⤳ rarrfs=⤞ rarrhk=↪ rarrlp=↬ rarrpl=⥅ rarrsim=⥴ rarrtl=↣ rarrw=↝ ratail=⤚ ratio=∶ rationals=ℚ rbarr=⤍ rbbrk=❳ rbrace=} rbrack=] rbrke=⦌ rbrksld=⦎ rbrkslu=⦐ rcaron=ř rcedil=ŗ rceil=⌉ rcub=} rcy=р rdca=⤷ rdldhar=⥩ rdquo=” rdquor=” rdsh=↳ real=ℜ realine=ℛ realpart=ℜ reals=ℝ rect=▭ reg=® rfisht=⥽ rfloor=⌋ rfr=𝔯 rhard=⇁ rharu=⇀ rharul=⥬ rho=ρ rhov=ϱ rightarrow=→ rightarrowtail=↣ rightharpoondown=⇁ rightharpoonup=⇀ rightleftarrows=⇄ rightleftharpoons=⇌ rightrightarrows=⇉ rightsquigarrow=↝ rightthreetimes=⋌ ring=˚ risingdotseq=≓ rlarr=⇄ rlhar=⇌ rlm=\u{200f} rmoust=⎱ rmoustache=⎱ rnmid=⫮ roang=⟭ roarr=⇾ robrk=⟧ ropar=⦆ ropf=𝕣 roplus=⨮ rotimes=⨵ rpar=) rpargt=⦔ rppolint=⨒ rrarr=⇉ rsaquo=› rscr=𝓇 rsh=↱ rsqb=] rsquo=’ rsquor=’ rthree=⋌ rtimes=⋊ rtri=▹ rtrie=⊵ rtrif=▸ rtriltri=⧎ ruluhar=⥨ rx=℞ ",
+      name
+    )
+  } else if b == 's' {
+    mdtables.value(
+      " sacute=ś sbquo=‚ sc=≻ scE=⪴ scap=⪸ scaron=š sccue=≽ sce=⪰ scedil=ş scirc=ŝ scnE=⪶ scnap=⪺ scnsim=⋩ scpolint=⨓ scsim=≿ scy=с sdot=⋅ sdotb=⊡ sdote=⩦ seArr=⇘ searhk=⤥ searr=↘ searrow=↘ sect=§ semi=; seswar=⤩ setminus=∖ setmn=∖ sext=✶ sfr=𝔰 sfrown=⌢ sharp=♯ shchcy=щ shcy=ш shortmid=∣ shortparallel=∥ shy=\u{ad} sigma=σ sigmaf=ς sigmav=ς sim=∼ simdot=⩪ sime=≃ simeq=≃ simg=⪞ simgE=⪠ siml=⪝ simlE=⪟ simne=≆ simplus=⨤ simrarr=⥲ slarr=← smallsetminus=∖ smashp=⨳ smeparsl=⧤ smid=∣ smile=⌣ smt=⪪ smte=⪬ smtes=⪬\u{fe00} softcy=ь sol=/ solb=⧄ solbar=⌿ sopf=𝕤 spades=♠ spadesuit=♠ spar=∥ sqcap=⊓ sqcaps=⊓\u{fe00} sqcup=⊔ sqcups=⊔\u{fe00} sqsub=⊏ sqsube=⊑ sqsubset=⊏ sqsubseteq=⊑ sqsup=⊐ sqsupe=⊒ sqsupset=⊐ sqsupseteq=⊒ squ=□ square=□ squarf=▪ squf=▪ srarr=→ sscr=𝓈 ssetmn=∖ ssmile=⌣ sstarf=⋆ star=☆ starf=★ straightepsilon=ϵ straightphi=ϕ strns=¯ sub=⊂ subE=⫅ subdot=⪽ sube=⊆ subedot=⫃ submult=⫁ subnE=⫋ subne=⊊ subplus=⪿ subrarr=⥹ subset=⊂ subseteq=⊆ subseteqq=⫅ subsetneq=⊊ subsetneqq=⫋ subsim=⫇ subsub=⫕ subsup=⫓ succ=≻ succapprox=⪸ succcurlyeq=≽ succeq=⪰ succnapprox=⪺ succneqq=⪶ succnsim=⋩ succsim=≿ sum=∑ sung=♪ sup=⊃ sup1=¹ sup2=² sup3=³ supE=⫆ supdot=⪾ supdsub=⫘ supe=⊇ supedot=⫄ suphsol=⟉ suphsub=⫗ suplarr=⥻ supmult=⫂ supnE=⫌ supne=⊋ supplus=⫀ supset=⊃ supseteq=⊇ supseteqq=⫆ supsetneq=⊋ supsetneqq=⫌ supsim=⫈ supsub=⫔ supsup=⫖ swArr=⇙ swarhk=⤦ swarr=↙ swarrow=↙ swnwar=⤪ szlig=ß ",
+      name
+    )
+  } else if b == 't' {
+    mdtables.value(
+      " target=⌖ tau=τ tbrk=⎴ tcaron=ť tcedil=ţ tcy=т tdot=\u{20db} telrec=⌕ tfr=𝔱 there4=∴ therefore=∴ theta=θ thetasym=ϑ thetav=ϑ thickapprox=≈ thicksim=∼ thinsp=\u{2009} thkap=≈ thksim=∼ thorn=þ tilde=˜ times=× timesb=⊠ timesbar=⨱ timesd=⨰ tint=∭ toea=⤨ top=⊤ topbot=⌶ topcir=⫱ topf=𝕥 topfork=⫚ tosa=⤩ tprime=‴ trade=™ triangle=▵ triangledown=▿ triangleleft=◃ trianglelefteq=⊴ triangleq=≜ triangleright=▹ trianglerighteq=⊵ tridot=◬ trie=≜ triminus=⨺ triplus=⨹ trisb=⧍ tritime=⨻ trpezium=⏢ tscr=𝓉 tscy=ц tshcy=ћ tstrok=ŧ twixt=≬ twoheadleftarrow=↞ twoheadrightarrow=↠ ",
+      name
+    )
+  } else if b == 'u' {
+    mdtables.value(
+      " uArr=⇑ uHar=⥣ uacute=ú uarr=↑ ubrcy=ў ubreve=ŭ ucirc=û ucy=у udarr=⇅ udblac=ű udhar=⥮ ufisht=⥾ ufr=𝔲 ugrave=ù uharl=↿ uharr=↾ uhblk=▀ ulcorn=⌜ ulcorner=⌜ ulcrop=⌏ ultri=◸ umacr=ū uml=¨ uogon=ų uopf=𝕦 uparrow=↑ updownarrow=↕ upharpoonleft=↿ upharpoonright=↾ uplus=⊎ upsi=υ upsih=ϒ upsilon=υ upuparrows=⇈ urcorn=⌝ urcorner=⌝ urcrop=⌎ uring=ů urtri=◹ uscr=𝓊 utdot=⋰ utilde=ũ utri=▵ utrif=▴ uuarr=⇈ uuml=ü uwangle=⦧ ",
+      name
+    )
+  } else if b == 'v' {
+    mdtables.value(
+      " vArr=⇕ vBar=⫨ vBarv=⫩ vDash=⊨ vangrt=⦜ varepsilon=ϵ varkappa=ϰ varnothing=∅ varphi=ϕ varpi=ϖ varpropto=∝ varr=↕ varrho=ϱ varsigma=ς varsubsetneq=⊊\u{fe00} varsubsetneqq=⫋\u{fe00} varsupsetneq=⊋\u{fe00} varsupsetneqq=⫌\u{fe00} vartheta=ϑ vartriangleleft=⊲ vartriangleright=⊳ vcy=в vdash=⊢ vee=∨ veebar=⊻ veeeq=≚ vellip=⋮ verbar=| vert=| vfr=𝔳 vltri=⊲ vnsub=⊂\u{20d2} vnsup=⊃\u{20d2} vopf=𝕧 vprop=∝ vrtri=⊳ vscr=𝓋 vsubnE=⫋\u{fe00} vsubne=⊊\u{fe00} vsupnE=⫌\u{fe00} vsupne=⊋\u{fe00} vzigzag=⦚ ",
+      name
+    )
+  } else if b == 'w' {
+    mdtables.value(
+      " wcirc=ŵ wedbar=⩟ wedge=∧ wedgeq=≙ weierp=℘ wfr=𝔴 wopf=𝕨 wp=℘ wr=≀ wreath=≀ wscr=𝓌 ", name
+    )
+  } else if b == 'x' {
+    mdtables.value(
+      " xcap=⋂ xcirc=◯ xcup=⋃ xdtri=▽ xfr=𝔵 xhArr=⟺ xharr=⟷ xi=ξ xlArr=⟸ xlarr=⟵ xmap=⟼ xnis=⋻ xodot=⨀ xopf=𝕩 xoplus=⨁ xotime=⨂ xrArr=⟹ xrarr=⟶ xscr=𝓍 xsqcup=⨆ xuplus=⨄ xutri=△ xvee=⋁ xwedge=⋀ ",
+      name
+    )
+  } else if b == 'y' {
+    mdtables.value(
+      " yacute=ý yacy=я ycirc=ŷ ycy=ы yen=¥ yfr=𝔶 yicy=ї yopf=𝕪 yscr=𝓎 yucy=ю yuml=ÿ ", name
+    )
+  } else if b == 'z' {
+    mdtables.value(
+      " zacute=ź zcaron=ž zcy=з zdot=ż zeetrf=ℨ zeta=ζ zfr=𝔷 zhcy=ж zigrarr=⇝ zopf=𝕫 zscr=𝓏 zwj=\u{200d} zwnj=\u{200c} ",
+      name
+    )
+  } else {
+    option.Owned.none(Str)
+  }
+}
+
+// Whether the character `c`, from 128 on, is punctuation or a symbol (the categories P and S).
+fn mdtables.is_punctuation(c: i64) -> Bool {
+  let s = "000a1000a9000ab000ac000ae000b1000b4000b4000b6000b8000bb000bb000bf000bf000d7000d7000f7000f7002c2002c5002d2002df002e5002eb002ed002ed002ef002ff00375003750037e0037e00384003850038700387003f6003f600482004820055a0055f005890058a0058d0058f005be005be005c0005c0005c3005c3005c6005c6005f3005f4006060060f0061b0061b0061d0061f0066a0066d006d4006d4006de006de006e9006e9006fd006fe007000070d007f6007f9007fe007ff008300083e0085e0085e008880088800964009650097000970009f2009f3009fa009fb009fd009fd00a7600a7600af000af100b7000b7000bf300bfa00c7700c7700c7f00c7f00c8400c8400d4f00d4f00d7900d7900df400df400e3f00e3f00e4f00e4f00e5a00e5b00f0100f1700f1a00f1f00f3400f3400f3600f3600f3800f3800f3a00f3d00f8500f8500fbe00fc500fc700fcc00fce00fda0104a0104f0109e0109f010fb010fb0136001368013900139901400014000166d0166e0169b0169c016eb016ed0173501736017d4017d6017d8017db018000180a01940019400194401945019de019ff01a1e01a1f01aa001aa601aa801aad01b5a01b6a01b7401b7e01bfc01bff01c3b01c3f01c7e01c7f01cc001cc701cd301cd301fbd01fbd01fbf01fc101fcd01fcf01fdd01fdf01fed01fef01ffd01ffe0201002027020300205e0207a0207e0208a0208e020a0020c0021000210102103021060210802109021140211402116021180211e021230212502125021270212702129021290212e0212e0213a0213b02140021440214a0214d0214f0214f0218a0218b0219002426024400244a0249c024e902500027750279402b7302b7602b9502b9702bff02ce502cea02cf902cfc02cfe02cff02d7002d7002e0002e2e02e3002e5d02e8002e9902e9b02ef302f0002fd502ff002ffb03001030040300803020030300303003036030370303d0303f0309b0309c030a0030a0030fb030fb0319003191031960319f031c0031e3032000321e0322a032470325003250032600327f0328a032b0032c0033ff04dc004dff0a4900a4c60a4fe0a4ff0a60d0a60f0a6730a6730a67e0a67e0a6f20a6f70a7000a7160a7200a7210a7890a78a0a8280a82b0a8360a8390a8740a8770a8ce0a8cf0a8f80a8fa0a8fc0a8fc0a92e0a92f0a95f0a95f0a9c10a9cd0a9de0a9df0aa5c0aa5f0aa770aa790aade0aadf0aaf00aaf10ab5b0ab5b0ab6a0ab6b0abeb0abeb0fb290fb290fbb20fbc20fd3e0fd4f0fdcf0fdcf0fdfc0fdff0fe100fe190fe300fe520fe540fe660fe680fe6b0ff010ff0f0ff1a0ff200ff3b0ff400ff5b0ff650ffe00ffe60ffe80ffee0fffc0fffd1010010102101371013f10179101891018c1018e101901019c101a0101a0101d0101fc1039f1039f103d0103d01056f1056f108571085710877108781091f1091f1093f1093f10a5010a5810a7f10a7f10ac810ac810af010af610b3910b3f10b9910b9c10ead10ead10f5510f5910f8610f89110471104d110bb110bc110be110c111140111431117411175111c5111c8111cd111cd111db111db111dd111df112381123d112a9112a91144b1144f1145a1145b1145d1145d114c6114c6115c1115d71164111643116601166c116b9116b91173c1173f1183b1183b1194411946119e2119e211a3f11a4611a9a11a9c11a9e11aa211b0011b0911c4111c4511c7011c7111ef711ef811f4311f4f11fd511ff111fff11fff124701247412ff112ff216a6e16a6f16af516af516b3716b3f16b4416b4516e9716e9a16fe216fe21bc9c1bc9c1bc9f1bc9f1cf501cfc31d0001d0f51d1001d1261d1291d1641d16a1d16c1d1831d1841d18c1d1a91d1ae1d1ea1d2001d2411d2451d2451d3001d3561d6c11d6c11d6db1d6db1d6fb1d6fb1d7151d7151d7351d7351d74f1d74f1d76f1d76f1d7891d7891d7a91d7a91d7c31d7c31d8001d9ff1da371da3a1da6d1da741da761da831da851da8b1e14f1e14f1e2ff1e2ff1e95e1e95f1ecac1ecac1ecb01ecb01ed2e1ed2e1eef01eef11f0001f02b1f0301f0931f0a01f0ae1f0b11f0bf1f0c11f0cf1f0d11f0f51f10d1f1ad1f1e61f2021f2101f23b1f2401f2481f2501f2511f2601f2651f3001f6d71f6dc1f6ec1f6f01f6fc1f7001f7761f77b1f7d91f7e01f7eb1f7f01f7f01f8001f80b1f8101f8471f8501f8591f8601f8871f8901f8ad1f8b01f8b11f9001fa531fa601fa6d1fa701fa7c1fa801fa881fa901fabd1fabf1fac51face1fadb1fae01fae81faf01faf81fb001fb921fb941fbca";
+  let i = mdtables.last(s, 10, c, 0, 334) * 10;
+  let r = mdtables.hex(s, i, 5) <= c && c <= mdtables.hex(s, i + 5, 5);
+  Str.drop(s);
+  r
+}
+
+// The small letter for the character `c`, from 128 on, or `c`.
+fn mdtables.lower(c: i64) -> i64 {
+  let s = "000c0000d61000e0000d8000de1000f8001000012e2001010013200136200133001390014720013a0014a0017620014b00178001781000ff001790017d20017a0018100181100253001820018420018300186001861002540018700187100188001890018a1002560018b0018b10018c0018e0018e1001dd0018f0018f100259001900019010025b0019100191100192001930019310026000194001941002630019600196100269001970019710026800198001981001990019c0019c10026f0019d0019d1002720019f0019f100275001a0001a42001a1001a6001a6100280001a7001a71001a8001a9001a9100283001ac001ac1001ad001ae001ae100288001af001af1001b0001b1001b210028a001b3001b52001b4001b7001b7100292001b8001b81001b9001bc001bc1001bd001c4001c41001c6001c5001c51001c6001c7001c71001c9001c8001c81001c9001ca001ca1001cc001cb001db2001cc001de001ee2001df001f1001f11001f3001f2001f42001f3001f6001f6100195001f7001f71001bf001f80021e2001f9002200022010019e00222002322002230023a0023a102c650023b0023b10023c0023d0023d10019a0023e0023e102c66002410024110024200243002431001800024400244100289002450024510028c002460024e200247003700037220037100376003761003770037f0037f1003f300386003861003ac003880038a1003ad0038c0038c1003cc0038e0038f1003cd00391003a11003b1003a3003ab1003c3003cf003cf1003d7003d8003ee2003d9003f4003f41003b8003f7003f71003f8003f9003f91003f2003fa003fa1003fb003fd003ff10037b004000040f100450004100042f10043000460004802004610048a004be20048b004c0004c01004cf004c1004cd2004c2004d00052e2004d10053100556100561010a0010c5102d00010c7010c7102d27010cd010cd102d2d013a0013ef10ab70013f0013f51013f801c9001cba1010d001cbd01cbf1010fd01e0001e94201e0101e9e01e9e1000df01ea001efe201ea101f0801f0f101f0001f1801f1d101f1001f2801f2f101f2001f3801f3f101f3001f4801f4d101f4001f5901f5f201f5101f6801f6f101f6001f8801f8f101f8001f9801f9f101f9001fa801faf101fa001fb801fb9101fb001fba01fbb101f7001fbc01fbc101fb301fc801fcb101f7201fcc01fcc101fc301fd801fd9101fd001fda01fdb101f7601fe801fe9101fe001fea01feb101f7a01fec01fec101fe501ff801ff9101f7801ffa01ffb101f7c01ffc01ffc101ff302126021261003c90212a0212a10006b0212b0212b1000e5021320213210214e021600216f1021700218302183102184024b6024cf1024d002c0002c2f102c3002c6002c60102c6102c6202c6210026b02c6302c63101d7d02c6402c6410027d02c6702c6b202c6802c6d02c6d10025102c6e02c6e10027102c6f02c6f10025002c7002c7010025202c7202c72102c7302c7502c75102c7602c7e02c7f10023f02c8002ce2202c8102ceb02ced202cec02cf202cf2102cf30a6400a66c20a6410a6800a69a20a6810a7220a72e20a7230a7320a76e20a7330a7790a77b20a77a0a77d0a77d101d790a77e0a78620a77f0a78b0a78b10a78c0a78d0a78d1002650a7900a79220a7910a7960a7a820a7970a7aa0a7aa1002660a7ab0a7ab10025c0a7ac0a7ac1002610a7ad0a7ad10026c0a7ae0a7ae10026a0a7b00a7b010029e0a7b10a7b11002870a7b20a7b210029d0a7b30a7b310ab530a7b40a7c220a7b50a7c40a7c410a7940a7c50a7c51002820a7c60a7c6101d8e0a7c70a7c920a7c80a7d00a7d010a7d10a7d60a7d820a7d70a7f50a7f510a7f60ff210ff3a10ff411040010427110428104b0104d31104d8105701057a1105971057c1058a1105a31058c105921105b310594105951105bb10c8010cb2110cc0118a0118bf1118c016e4016e5f116e601e9001e92111e922";
+  let i = mdtables.last(s, 16, c, 0, 180) * 16;
+  let lo = mdtables.hex(s, i, 5);
+  let inside = lo <= c && c <= mdtables.hex(s, i + 5, 5)
+    && (text.byte_at(s, i + 10) == '1' || i64.and(c - lo, 1) == 0);
+  let to = mdtables.hex(s, i + 11, 5);
+  Str.drop(s);
+  if inside { to + (c - lo) } else { c }
+}
+
+// The characters, if any, for the character `c`, given as a text, when capital and small letters are the same and
+// its small letter is not the answer: `ß` is `ss`.
+fn mdtables.fold(ref c: Str) -> option.Owned(Str) {
+  mdtables.value(
+    " µ=μ ß=ss ŉ=ʼn ſ=s ǰ=j\u{30c} \u{345}=ι ΐ=ι\u{308}\u{301} ΰ=υ\u{308}\u{301} ς=σ ϐ=β ϑ=θ ϕ=φ ϖ=π ϰ=κ ϱ=ρ ϵ=ε և=եւ Ꭰ=Ꭰ Ꭱ=Ꭱ Ꭲ=Ꭲ Ꭳ=Ꭳ Ꭴ=Ꭴ Ꭵ=Ꭵ Ꭶ=Ꭶ Ꭷ=Ꭷ Ꭸ=Ꭸ Ꭹ=Ꭹ Ꭺ=Ꭺ Ꭻ=Ꭻ Ꭼ=Ꭼ Ꭽ=Ꭽ Ꭾ=Ꭾ Ꭿ=Ꭿ Ꮀ=Ꮀ Ꮁ=Ꮁ Ꮂ=Ꮂ Ꮃ=Ꮃ Ꮄ=Ꮄ Ꮅ=Ꮅ Ꮆ=Ꮆ Ꮇ=Ꮇ Ꮈ=Ꮈ Ꮉ=Ꮉ Ꮊ=Ꮊ Ꮋ=Ꮋ Ꮌ=Ꮌ Ꮍ=Ꮍ Ꮎ=Ꮎ Ꮏ=Ꮏ Ꮐ=Ꮐ Ꮑ=Ꮑ Ꮒ=Ꮒ Ꮓ=Ꮓ Ꮔ=Ꮔ Ꮕ=Ꮕ Ꮖ=Ꮖ Ꮗ=Ꮗ Ꮘ=Ꮘ Ꮙ=Ꮙ Ꮚ=Ꮚ Ꮛ=Ꮛ Ꮜ=Ꮜ Ꮝ=Ꮝ Ꮞ=Ꮞ Ꮟ=Ꮟ Ꮠ=Ꮠ Ꮡ=Ꮡ Ꮢ=Ꮢ Ꮣ=Ꮣ Ꮤ=Ꮤ Ꮥ=Ꮥ Ꮦ=Ꮦ Ꮧ=Ꮧ Ꮨ=Ꮨ Ꮩ=Ꮩ Ꮪ=Ꮪ Ꮫ=Ꮫ Ꮬ=Ꮬ Ꮭ=Ꮭ Ꮮ=Ꮮ Ꮯ=Ꮯ Ꮰ=Ꮰ Ꮱ=Ꮱ Ꮲ=Ꮲ Ꮳ=Ꮳ Ꮴ=Ꮴ Ꮵ=Ꮵ Ꮶ=Ꮶ Ꮷ=Ꮷ Ꮸ=Ꮸ Ꮹ=Ꮹ Ꮺ=Ꮺ Ꮻ=Ꮻ Ꮼ=Ꮼ Ꮽ=Ꮽ Ꮾ=Ꮾ Ꮿ=Ꮿ Ᏸ=Ᏸ Ᏹ=Ᏹ Ᏺ=Ᏺ Ᏻ=Ᏻ Ᏼ=Ᏼ Ᏽ=Ᏽ ᏸ=Ᏸ ᏹ=Ᏹ ᏺ=Ᏺ ᏻ=Ᏻ ᏼ=Ᏼ ᏽ=Ᏽ ᲀ=в ᲁ=д ᲂ=о ᲃ=с ᲄ=т ᲅ=т ᲆ=ъ ᲇ=ѣ ᲈ=ꙋ ẖ=h\u{331} ẗ=t\u{308} ẘ=w\u{30a} ẙ=y\u{30a} ẚ=aʾ ẛ=ṡ ẞ=ss ὐ=υ\u{313} ὒ=υ\u{313}\u{300} ὔ=υ\u{313}\u{301} ὖ=υ\u{313}\u{342} ᾀ=ἀι ᾁ=ἁι ᾂ=ἂι ᾃ=ἃι ᾄ=ἄι ᾅ=ἅι ᾆ=ἆι ᾇ=ἇι ᾈ=ἀι ᾉ=ἁι ᾊ=ἂι ᾋ=ἃι ᾌ=ἄι ᾍ=ἅι ᾎ=ἆι ᾏ=ἇι ᾐ=ἠι ᾑ=ἡι ᾒ=ἢι ᾓ=ἣι ᾔ=ἤι ᾕ=ἥι ᾖ=ἦι ᾗ=ἧι ᾘ=ἠι ᾙ=ἡι ᾚ=ἢι ᾛ=ἣι ᾜ=ἤι ᾝ=ἥι ᾞ=ἦι ᾟ=ἧι ᾠ=ὠι ᾡ=ὡι ᾢ=ὢι ᾣ=ὣι ᾤ=ὤι ᾥ=ὥι ᾦ=ὦι ᾧ=ὧι ᾨ=ὠι ᾩ=ὡι ᾪ=ὢι ᾫ=ὣι ᾬ=ὤι ᾭ=ὥι ᾮ=ὦι ᾯ=ὧι ᾲ=ὰι ᾳ=αι ᾴ=άι ᾶ=α\u{342} ᾷ=α\u{342}ι ᾼ=αι ι=ι ῂ=ὴι ῃ=ηι ῄ=ήι ῆ=η\u{342} ῇ=η\u{342}ι ῌ=ηι ῒ=ι\u{308}\u{300} ΐ=ι\u{308}\u{301} ῖ=ι\u{342} ῗ=ι\u{308}\u{342} ῢ=υ\u{308}\u{300} ΰ=υ\u{308}\u{301} ῤ=ρ\u{313} ῦ=υ\u{342} ῧ=υ\u{308}\u{342} ῲ=ὼι ῳ=ωι ῴ=ώι ῶ=ω\u{342} ῷ=ω\u{342}ι ῼ=ωι ꭰ=Ꭰ ꭱ=Ꭱ ꭲ=Ꭲ ꭳ=Ꭳ ꭴ=Ꭴ ꭵ=Ꭵ ꭶ=Ꭶ ꭷ=Ꭷ ꭸ=Ꭸ ꭹ=Ꭹ ꭺ=Ꭺ ꭻ=Ꭻ ꭼ=Ꭼ ꭽ=Ꭽ ꭾ=Ꭾ ꭿ=Ꭿ ꮀ=Ꮀ ꮁ=Ꮁ ꮂ=Ꮂ ꮃ=Ꮃ ꮄ=Ꮄ ꮅ=Ꮅ ꮆ=Ꮆ ꮇ=Ꮇ ꮈ=Ꮈ ꮉ=Ꮉ ꮊ=Ꮊ ꮋ=Ꮋ ꮌ=Ꮌ ꮍ=Ꮍ ꮎ=Ꮎ ꮏ=Ꮏ ꮐ=Ꮐ ꮑ=Ꮑ ꮒ=Ꮒ ꮓ=Ꮓ ꮔ=Ꮔ ꮕ=Ꮕ ꮖ=Ꮖ ꮗ=Ꮗ ꮘ=Ꮘ ꮙ=Ꮙ ꮚ=Ꮚ ꮛ=Ꮛ ꮜ=Ꮜ ꮝ=Ꮝ ꮞ=Ꮞ ꮟ=Ꮟ ꮠ=Ꮠ ꮡ=Ꮡ ꮢ=Ꮢ ꮣ=Ꮣ ꮤ=Ꮤ ꮥ=Ꮥ ꮦ=Ꮦ ꮧ=Ꮧ ꮨ=Ꮨ ꮩ=Ꮩ ꮪ=Ꮪ ꮫ=Ꮫ ꮬ=Ꮬ ꮭ=Ꮭ ꮮ=Ꮮ ꮯ=Ꮯ ꮰ=Ꮰ ꮱ=Ꮱ ꮲ=Ꮲ ꮳ=Ꮳ ꮴ=Ꮴ ꮵ=Ꮵ ꮶ=Ꮶ ꮷ=Ꮷ ꮸ=Ꮸ ꮹ=Ꮹ ꮺ=Ꮺ ꮻ=Ꮻ ꮼ=Ꮼ ꮽ=Ꮽ ꮾ=Ꮾ ꮿ=Ꮿ ﬀ=ff ﬁ=fi ﬂ=fl ﬃ=ffi ﬄ=ffl ﬅ=st ﬆ=st ﬓ=մն ﬔ=մե ﬕ=մի ﬖ=վն ﬗ=մխ ",
+    c
+  )
+}
