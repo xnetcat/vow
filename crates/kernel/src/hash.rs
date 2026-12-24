@@ -265,6 +265,10 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
     }
 }
 
+/// The first byte of a call that is written without its proofs. Every kind of term has its own, which
+/// makes two terms with the same bytes the same term.
+const WITHOUT_PROOFS: u8 = 21;
+
 fn ser_term(t: &Term, b: &mut Out) {
     match t {
         Term::Var { idx, .. } => {
@@ -295,7 +299,7 @@ fn ser_term(t: &Term, b: &mut Out) {
             if let (Some(proofs), (head @ Term::Global { name, .. }, args)) = (b.proofs, spine(t)) {
                 let proofs = proofs(name);
                 if proofs.contains(&true) {
-                    b.push(21);
+                    b.push(WITHOUT_PROOFS);
                     ser_term(head, b);
                     put_len(b, args.len());
                     for (i, (a, _)) in args.iter().enumerate() {
@@ -408,11 +412,12 @@ fn ser_term(t: &Term, b: &mut Out) {
             ser_term(scrut, b);
             put_str(b, field);
         }
-        Term::LeftOut { .. } => b.push(21),
+        Term::LeftOut { .. } => b.push(25),
         Term::ByType { form, args, .. } => {
             b.push(match form {
                 Form::At => 22,
                 Form::Show => 23,
+                Form::Take => 24,
             });
             args.iter().for_each(|a| ser_term(a, b));
         }
@@ -476,7 +481,49 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256;
+    use super::{sha256, term_bytes, term_bytes_without};
+    use crate::term_util::mk;
+    use vow_core::{Form, LoopVar, Mult, Name, Run, Span, Term};
+
+    /// One of each kind of term: no two of them start with the same byte.
+    #[test]
+    fn every_kind_of_term_has_its_own_tag() {
+        let span = Span::NONE;
+        let x = || mk(Term::Var { idx: 0, span });
+        let n = || Name::from("x");
+        let global = || mk(Term::Global { name: n(), span });
+        let mut all = vec![
+            Term::Var { idx: 0, span },
+            Term::Global { name: n(), span },
+            Term::Type { level: 0, span },
+            Term::Pi { mult: Mult::Many, name: n(), dom: x(), cod: x(), span },
+            Term::Lam { mult: Mult::Many, name: n(), dom: x(), body: x(), span },
+            Term::App { fun: global(), arg: x(), span },
+            Term::Let { mult: Mult::Many, name: n(), ty: None, val: x(), body: x(), span, run: Run::Here },
+            Term::Int { value: 0, span },
+            Term::Eq { ty: x(), lhs: x(), rhs: x(), span },
+            Term::Refl { ty: x(), val: x(), span },
+            Term::EqElim { ty: x(), lhs: x(), rhs: x(), motive: x(), proof: x(), base: x(), span },
+            Term::Match { scrut: x(), scrut_ty: None, eq_name: None, motive: None, arms: vec![], borrow: false, span },
+            Term::Hole { span },
+            Term::Own { span },
+            Term::Str { bytes: std::rc::Rc::from([]), span },
+            Term::Auto { span },
+            Term::Loop { vars: vec![LoopVar { mult: Mult::Many, name: n(), ty: x(), init: x(), span }], ret: x(), body: x(), span },
+            Term::Continue { args: vec![], span },
+            Term::Break { value: x(), span },
+            Term::Float { bits: 0, span },
+            Term::Field { scrut: x(), field: n(), span },
+            Term::LeftOut { span },
+        ];
+        all.extend([Form::At, Form::Show, Form::Take].map(|form| Term::ByType { form, args: [x(), x()], span }));
+        let mut tags: Vec<u8> = all.iter().map(|t| term_bytes(t)[0]).collect();
+        tags.push(term_bytes_without(&Term::App { fun: global(), arg: x(), span }, &|_| [true].into())[0]);
+        let count = tags.len();
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!((tags.len(), tags.last()), (count, Some(&(count as u8 - 1))), "{tags:?}");
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()

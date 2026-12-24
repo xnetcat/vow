@@ -1098,8 +1098,9 @@ impl<'a> Resolver<'a> {
                 let mut acc: Option<TermRef> = None;
                 for p in parts {
                     let x = self.expr(p);
+                    let form = if matches!(&p.kind, ExprKind::Name(n) if hoist::is_fresh(n)) { Form::Take } else { Form::Show };
                     acc = Some(match acc {
-                        Some(text) => Rc::new(Term::ByType { form: Form::Show, args: [text, x], span: Span::new(span.file, span.start, p.span.end) }),
+                        Some(text) => Rc::new(Term::ByType { form, args: [text, x], span: Span::new(span.file, span.start, p.span.end) }),
                         None => x,
                     });
                 }

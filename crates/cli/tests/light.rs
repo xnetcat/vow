@@ -643,3 +643,216 @@ main // x
     let short = both_ways("comments", &before, src, &mut hidden);
     assert_eq!((short.matches("//").count(), hidden.len()), (src.matches("//").count(), 0), "{short}");
 }
+
+// ----- next to `?`, services and functions that borrow --------------------------------------
+
+/// Results with failures, functions that give them, and services.
+const FAILING: &str = "import \"std/vec.vow\";
+type R { ok(n: i64), error(code: i64) }
+type S : Own { ok(s: Str), error(code: i64) } derive (free)
+fn half(n: i64) -> R where 0 <= n { if i64.rem(n, 2) == 0 { R.ok(i64.div(n, 2)) } else { R.error(n) } }
+fn at(n: i64, ref a: Array(i64, n), i: i64) -> R { if 0 <= i && i < n { R.ok(a[i]) } else { R.error(i) } }
+proc read(i: i64) -> i64 where 0 <= i { i * 2 }
+proc put(ghost n: i64, ref a: Array(i64, n), i: i64) where 0 <= i && i < n { print_line(a[i]); }
+service Disk { read(i: i64) -> i64 where 0 <= i = read, log(n: i64) = shout }
+service Shelf(T: Type) { load(i: i64) -> T where 0 <= i, all(ghost n: i64, ref a: Array(T, n)) -> i64, last() -> T }
+proc fake.read(i: i64) -> i64 where 0 <= i { i + 100 }
+proc fake.log(n: i64) { print_line(n); }
+proc sum(ghost n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i && i < n needs Disk {
+  Disk.log(i);
+  a[i] + Disk.read(i)
+}
+";
+
+fn failing() -> String {
+    // Declared before the service.
+    FAILING.replace("proc read(", "proc shout(n: i64) { print_line(n); }\nproc read(")
+}
+
+/// The long form of each short one around a `?`, a `provide`, an operation and a lambda that borrows.
+#[test]
+fn short_forms_next_to_failures_and_services() {
+    let lib = failing();
+    for (short, long) in [
+        // A call that leaves out arguments, an element and a text under `?`.
+        ("fn t(ref a: Array(i64, 3)) -> R { R.ok(at(a, 1)? + half(6)?) }", "fn t(ref a: Array(i64, 3)) -> R { let x = at(3, a, 1)?; let y = half(6, auto)?; R.ok(x + y) }"),
+        ("fn t(ref a: Array(R, 3)) -> R { R.ok(a[1]? + 1) }", "fn t(ref a: Array(R, 3)) -> R { let x = Array.get(R, 3, a, 1, auto, auto)?; R.ok(x + 1) }"),
+        (
+            "fn t(n: i64) -> S where 0 <= n { S.ok($\"n {half(n)?}, {half(n)? + 1}\") }",
+            "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> S { let x = half(n, auto)?; let y = half(n, auto)?; S.ok(std.push_i64(Str.concat(std.push_i64(\"n \", x), \", \"), y + 1)) }",
+        ),
+        ("proc t() -> R { print_line($\"{half(6)?} is it\"); R.ok(0) }", "proc t() -> R { let x = half(6, auto)?; let _ = std.print(Str.concat(std.push_i64(\"\", x), \" is it\\n\")); R.ok(0) }"),
+        // What is alive is freed, also when it is lent to the text or to the call.
+        ("fn t(s: Str) -> S { let r = $\"{s} {half(3)?}\"; Str.drop(s); S.ok(r) }", "fn t(s: Str) -> S { let x = half(3, auto)?; let r = std.push_i64(Str.concat(Str.concat(\"\", s), \" \"), x); Str.drop(s); S.ok(r) }"),
+        // In a loop, whose conditions hold at the `?`, and in a lambda without types.
+        (
+            "proc t(n: i64) -> R { loop (i: i64 = 0) -> R where 0 <= i { let k = half(i)?; if i < n { continue(i + 1) } else { break(R.ok(k)) } } }",
+            "proc t(n: i64) -> R { loop (i: i64 = 0, ghost h: Eq(Bool, 0 <= i, true) = auto) -> R { let k = half(i, auto)?; if i < n { continue(i + 1, auto) } else { break(R.ok(k)) } } }",
+        ),
+        (
+            "fn t(ref v: vec.Vec(i64)) -> R { vec.fold(v, R.ok(0), fn(acc, ref x) => R.ok(acc? + half(4)? + x)) }",
+            "fn t(ref v: vec.Vec(i64)) -> R { vec.fold(i64, R, v, R.ok(0), fn(acc: R, ref x: i64) => { let a = acc?; let b = half(4, auto)?; R.ok(a + b + x) }) }",
+        ),
+        // A function that needs a service: its conditions come before the operations.
+        ("proc t(ref a: Array(i64, 3)) -> i64 needs Disk { sum(a, 1) }", "proc t(ref a: Array(i64, 3)) -> i64 needs Disk { sum(3, a, 1, auto) }"),
+        ("proc t(ref a: Array(R, 3)) -> R needs Disk { R.ok(Disk.read(a[1]? * 0) + Disk.read(2)) }", "proc t(ref a: Array(R, 3)) -> R needs Disk { let x = Array.get(R, 3, a, 1, auto, auto)?; R.ok(Disk.read(x * 0, auto) + Disk.read(2, auto)) }"),
+        ("proc main() needs Disk { Disk.log(Disk.read(3)); }", "proc main() -> i64 needs Disk { let _ = Disk.log(Disk.read(3, auto)); 0 }"),
+        // An operation: its condition, what follows from another argument, and the type of the service.
+        (
+            "proc t(ref a: Array(i64, 3)) -> i64 needs Shelf(i64) { Shelf.load(1) + Shelf.all(a) + Shelf.last() }",
+            "proc t(ref a: Array(i64, 3)) -> i64 needs Shelf(i64) { Shelf.load(1, auto) + Shelf.all(3, a) + Shelf.last() }",
+        ),
+        // `provide`: the condition of an operation holds in what it does, with a name or without.
+        (
+            "proc t(k: i64) -> i64 { let a = Array.new(3, 5); let n = provide Disk { read(i) => fake.read(i) + k, log(n) => print($\"<{n}>\") } { sum(a, 1) }; Array.drop(a); n }",
+            "proc t(k: i64) -> i64 { let a = Array.new(i64, 3, 5, auto); let n = provide Disk { read(i, h) => fake.read(i, auto) + k, log(n) => std.print(Str.concat(std.push_i64(\"<\", n), \">\")) } { sum(3, a, 1, auto) }; let _ = Array.drop(i64, 3, a); n }",
+        ),
+        ("proc t() -> i64 { provide Disk = fake { Disk.read(3) } }", "proc t() -> i64 { provide Disk { read(i, h) => fake.read(i, h), log(n) => fake.log(n) } { Disk.read(3, auto) } }"),
+        // A lambda without types that borrows what is around it.
+        (
+            "proc t(ref v: vec.Vec(i64), s: Str) { vec.each(v, proc(i, ref x) => print($\"{s} {x}\")); Str.drop(s); }",
+            "proc t(ref v: vec.Vec(i64), s: Str) -> Unit { let _ = vec.each(i64, v, proc(i: i64, ref x: i64) => std.print(std.push_i64(Str.concat(Str.concat(\"\", s), \" \"), x))); let _ = Str.drop(s); Unit.unit }",
+        ),
+    ] {
+        same(&format!("{lib}{short}"), &format!("{lib}{long}"));
+    }
+    // The declaration of a service. A condition has no name, so the real proc gets a proof that is found.
+    let short = "proc r(i: i64) -> i64 where 0 <= i { i }\nproc l(n: i64) {}\nservice A { read(i: i64) -> i64 where 0 <= i = r, log(n: i64) = l, put(s: Str) where small: Str.len(s) < 9 }";
+    let long = "proc r(i: i64, ghost h: Eq(Bool, 0 <= i, true)) -> i64 { i }\nproc l(n: i64) -> Unit { Unit.unit }\n\
+                service A { read(i: i64, ghost _: Eq(Bool, 0 <= i, true)) -> i64 = r, log(n: i64) -> Unit = l, put(s: Str, ghost small: Eq(Bool, Str.len(s) < 9, true)) -> Unit }";
+    same(short, long);
+}
+
+/// What such programs do, and that a failure frees what a text or a call has so far.
+#[test]
+fn failures_and_services_run() {
+    let lib = failing();
+    let src = format!(
+        "{lib}fn even(n: i64) -> R {{ if i64.rem(n, 2) == 0 {{ R.ok(n) }} else {{ R.error(n) }} }}
+proc made(n: i64) -> Str {{ $\"made {{n}}\" }}
+proc says(n: i64) -> S needs Disk {{
+  let own = $\"own {{n}}\";
+  let text = $\"{{made(n)}} {{own}} {{even(Disk.read(3) - 6 + n)?}} {{made(n + 1)}}\";
+  Str.drop(own);
+  S.ok(text)
+}}
+proc show(r: S) {{ match r {{ ok(s) => {{ print_line(s); Str.drop(s); }}, error(code) => print_line($\"error {{code}}\") }} }}
+proc main() needs Disk {{
+  let a = Array.new(3, 7);
+  print_line(sum(a, 2));
+  provide Disk {{ read(i) => i + a[2], log(n) => print_line($\"log {{n}}\") }} {{ print_line(sum(a, 1)); }}
+  provide Disk = fake {{ print_line(sum(a, 0)); }}
+  show(says(4));
+  show(says(5));
+  Array.drop(a);
+}}
+"
+    );
+    assert_eq!(prints(&src), "2\n11\nlog 1\n15\n0\n107\nmade 4 own 4 4 made 5\nerror 5\n");
+}
+
+#[test]
+fn failures_in_texts_leak_nothing() {
+    let src = "type S : Own { ok(s: Str), error(code: i64) } derive (free)
+proc made(i: i64) -> Str { $\"0123456789012345678901234567890123456789 {i}\" }
+fn odd(i: i64) -> S { if i64.rem(i, 2) == 0 { S.error(i) } else { S.ok($\"0123456789012345678901234567890123456789 {i}\") } }
+proc one(i: i64) -> S {
+  let own = made(i);
+  let s = $\"{made(i)} {own} {odd(i)?} {odd(i + 2)?}\";
+  Str.drop(own);
+  S.ok(s)
+}
+proc main() {
+  loop (i: i64 = 0) -> Unit {
+    if i < 300000 { S.free(one(i)); continue(i + 1) } else { break(Unit.unit) }
+  }
+}";
+    in_32_mib(src);
+}
+
+/// Conditions of an operation are asked for and may be left out nowhere else; what `needs` adds is not
+/// counted as an argument.
+#[test]
+fn wrong_calls_next_to_services() {
+    let lib = failing();
+    let refused = |code: &str, src: &str| one(code, &format!("{lib}{src}"));
+    let said = refused("E2035", "proc t() -> i64 needs Disk { Disk.read(0 - 1) }");
+    assert!(said.contains("0 <="), "{said}");
+    refused("E2035", "proc t(ref a: Array(i64, 3)) -> i64 needs Disk { sum(a, 3) }");
+    // An operation given without what its condition says.
+    let said = refused("E2035", "proc t() -> i64 { provide Disk { read(i) => fake.read(i - 1), log(n) => Unit.unit } { 1 } }");
+    assert!(said.contains("0 <= i"), "{said}");
+    // The number of arguments is that of the declaration.
+    let said = refused("E1008", "proc t(ref a: Array(i64, 3)) -> i64 needs Disk { sum(3, a, 1, auto, 1) }");
+    assert!(said.contains("expected exactly 4, found 5"), "{said}");
+    let said = refused("E1008", "proc t() -> i64 needs Disk { Disk.read() }");
+    assert!(said.contains("`Disk.read` must be called with all its arguments: expected exactly 2, found 0"), "{said}");
+    let said = refused("E1053", "proc t() -> i64 { provide Disk { read() => 1, log(n) => Unit.unit } { 1 } }");
+    assert!(said.contains("expected `read(i)`, found 0"), "{said}");
+    // A type calls nothing, whatever the proc needs.
+    let said = refused("E1055", "proc t(n: i64) -> i64 where n < Disk.read(1) needs Disk { n }");
+    assert!(said.contains("found a `fn` or a type"), "{said}");
+    refused("E1058", "proc t(n: i64) -> R where half(n)? < 3 { R.ok(n) }");
+    // `where` is before `needs`, and an operation has one condition.
+    let said = refused("E0100", "proc t(n: i64) -> i64 needs Disk where 0 <= n { n }");
+    assert!(said.contains("`where` comes before `needs`"), "{said}");
+    for src in ["service A { read(i: i64) -> i64 where 0 <= i, i < 9 }", "service A { read(i: i64) -> i64 where 0 <= i, 3 < i }"] {
+        let said = refused("E0100", src);
+        assert!(said.contains("an operation has one condition after `where`"), "{said}");
+    }
+    // A lambda with a parameter too few: the call in it is not where it is wrong.
+    let said = refused("E2015", "proc t(ref v: vec.Vec(i64)) { vec.each(v, proc(i) => print_line(i)); }");
+    assert!(said.contains("expected: one more parameter, `ref x`"), "{said}");
+    // Nothing says what the text is, and the failure is not lost.
+    refused("E2061", "fn t(n: i64) -> i64 where 0 <= n { half(n)? }");
+    refused("E2073", "fn t(n: i64) -> S where 0 <= n { S.ok($\"{half(n)}\") }");
+}
+
+/// `vow expand` and `vow fmt --light` over such a program.
+#[test]
+fn both_ways_next_to_failures_and_services() {
+    let lib = failing();
+    let long = "proc a(n: i64, ref a: Array(i64, n), ref b: Array(i64, 3), i: i64, ghost h: Eq(Bool, 0 <= i && i < n, true)) -> R needs Disk {
+  let x = at(n, a, i)?;
+  let _ = Disk.log(Disk.read(x * 0, auto));
+  let _ = provide Disk { read(i) => { let k = Array.get(i64, 3, b, 0, auto, auto); k + i }, log(n) => std.print_i64(n) } { std.print_i64(sum(n, a, i, auto)) };
+  R.ok(x)
+}
+service Put(T: Type) { put(x: T, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Unit, get(ghost n: i64, ref a: Array(T, n)) -> T }
+proc b(ref a: Array(i64, 3), s: Str) -> S needs Put(i64) {
+  let _ = Put.put(4, 1, auto);
+  let t = Str.concat(std.push_i64(\"got \", Put.get(3, a)), \"!\");
+  let k = half(6, auto)?;
+  let _ = Str.drop(s);
+  S.ok(std.push_i64(t, k))
+}
+"
+    .replace("std.print_i64(n)", "std.print(std.push_i64(\"\", n))")
+    .replace("std.print_i64(sum(n, a, i, auto))", "std.print(std.push_i64(\"\", sum(n, a, i, auto)))");
+    // `vow fmt` takes a final `auto` out of a call before `--light` looks at it.
+    let src = vow_cli::fmt::format_file("p.vow", &format!("{lib}{long}")).unwrap_or_else(|_| panic!("{long}"));
+    let before = Before::new("p.vow", &src, &|_| None).expect("the library");
+    let mut hidden = Vec::new();
+    let short = vow_cli::fmt::format_file("p.vow", &both_ways("services", &before, &src, &mut hidden)).unwrap_or_else(|_| panic!("the layout"));
+    for part in [
+        ") -> R\n  where 0 <= i && i < n needs Disk {",
+        "at(a, i)?",
+        "Disk.log(Disk.read(x * 0))",
+        "print($\"{sum(a, i)}\")",
+        "put(x: T, i: i64) where ok: 0 <= i,\n  get(",
+        "Put.put(4, 1)",
+        "$\"got {Put.get(a)}!\"",
+        "half(6)?",
+    ] {
+        assert!(short.contains(part), "no `{part}` in\n{short}");
+    }
+    assert!(hidden.is_empty(), "{hidden:?}");
+    // The command: every declaration in full, and what `needs` and each `?` add.
+    let dir = TempDir::new("light");
+    std::fs::write(dir.path("p.vow"), &short).expect("write");
+    let out = vow(&["expand", s(&dir.path("p.vow"))]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for part in ["// `sum` takes what it `needs` after its other arguments\n", "\n// `sum` in full\n", "at(n, a, i)?", "Disk.read(x * 0, auto)", "\n// `Put` in full\nservice Put(", "Put.put(4, 1, auto)", "Put.get(3, a)", "// `?` at "] {
+        assert!(out.stdout.contains(part), "no `{part}` in\n{}", out.stdout);
+    }
+}

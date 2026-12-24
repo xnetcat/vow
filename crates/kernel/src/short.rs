@@ -436,7 +436,8 @@ impl Checker<'_> {
     pub(crate) fn by_type(&mut self, ctx: &mut Ctx, form: Form, args: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         match form {
             Form::At => self.element(ctx, args, span, mode, pos),
-            Form::Show => self.shown_value(ctx, args, span, mode, pos),
+            Form::Show => self.shown_value(ctx, args, false, span, mode, pos),
+            Form::Take => self.shown_value(ctx, args, true, span, mode, pos),
         }
     }
 
@@ -474,8 +475,9 @@ impl Checker<'_> {
         Ok(r)
     }
 
-    /// `buf` with the text of the value `x` after it.
-    fn shown_value(&mut self, ctx: &mut Ctx, [buf, x]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    /// `buf` with the text of the value `x` after it. With `take`, `x` is a variable that is used only
+    /// here: what it owns is used up.
+    fn shown_value(&mut self, ctx: &mut Ctx, [buf, x]: &[TermRef; 2], take: bool, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let be = self.check(ctx, buf, &vglobal(STR), mode, Pos::Other)?;
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
@@ -490,7 +492,7 @@ impl Checker<'_> {
         let f = match head.as_deref() {
             Some(I64) => STD_PUSH_I64,
             Some(F64) if self.ev.g.contains_key(FLOAT_PUSH) => FLOAT_PUSH,
-            Some(STR) if mode == Mode::Ghost || self.may_lend(ctx, &xe) => STR_CONCAT,
+            Some(STR) if mode == Mode::Ghost || if take { self.borrows(ctx, &xe) } else { self.may_lend(ctx, &xe) } => STR_CONCAT,
             // A text that nothing owns is freed after it was added.
             Some(STR) => STD_APPEND,
             _ => {

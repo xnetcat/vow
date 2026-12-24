@@ -111,6 +111,9 @@ pub enum Form {
     At,
     /// `buf` with the text of a value after it, by the type of the value: a part of `$"..{x}.."`.
     Show,
+    /// [`Form::Show`] for a value that was computed for this and that nothing else has: a call of a
+    /// proc, which the parser moved before the text. It is used up, not lent.
+    Take,
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).

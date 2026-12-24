@@ -101,7 +101,12 @@ fn variables_have_the_scopes_of_the_compiler() {
             // What is no variable is a global.
             for u in names.uses.iter().filter(|u| matches!(u.kind, UseKind::Path { variable: None })) {
                 let special = ["Eq", "refl", "Eq.elim", "print", "print_line"].contains(&&*u.path);
-                assert!(special || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
+                // In `provide S = m(a)`, `m` is what the names of several procs begin with. There is one for
+                // each operation of `S`, or the program would not parse.
+                let from = u.at().start;
+                let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
+                let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
+                assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
             }
         }
     });

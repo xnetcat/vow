@@ -397,6 +397,7 @@ impl<'b> W<'b> {
                 self.u8(match form {
                     Form::At => 22,
                     Form::Show => 23,
+                    Form::Take => 24,
                 });
                 args.iter().for_each(|a| self.term(a));
                 self.span(*span);
@@ -821,8 +822,8 @@ impl<'a> Reader<'a> {
                 Term::Field { scrut, field, span: self.span()? }
             }
             21 => Term::LeftOut { span: self.span()? },
-            tag @ (22 | 23) => {
-                let form = if tag == 22 { Form::At } else { Form::Show };
+            tag @ (22..=24) => {
+                let form = [Form::At, Form::Show, Form::Take][usize::from(tag - 22)];
                 Term::ByType { form, args: [self.term()?, self.term()?], span: self.span()? }
             }
             _ => return Err(Bad::Malformed),

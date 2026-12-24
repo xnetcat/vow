@@ -674,8 +674,16 @@ impl<'g> Checker<'g> {
                     self.proc_body(ctx, body, b, mode, *span)
                 } else {
                     self.lam_depth += 1;
+                    let before = self.diags.len();
                     let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
                     self.lam_depth -= 1;
+                    // A proc called in what is not yet a body: most often a parameter is missing.
+                    if let (Err(()), Val::Pi(m, next, ..), Some(d)) = (&r, &*bgoal, self.diags.get(before)) {
+                        if d.code == E_PROC_PLACEMENT {
+                            let note = format!("expected: one more parameter, `{}{next}`", mult_prefix(*m));
+                            self.diags[before].notes.push(note);
+                        }
+                    }
                     r
                 };
                 ctx.pop(1);

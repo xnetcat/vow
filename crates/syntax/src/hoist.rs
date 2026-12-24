@@ -959,6 +959,7 @@ impl<'a> Hoister<'a> {
         }
     }
 
+    /// A name that [`is_fresh`].
     fn fresh(&mut self) -> String {
         self.next += 1;
         format!("%t{}", self.next - 1)
@@ -1116,6 +1117,11 @@ impl<'a> Hoister<'a> {
             }
         }
     }
+}
+
+/// Whether `name` is that of a value which was moved to its sequence point. It is used in one place.
+pub fn is_fresh(name: &str) -> bool {
+    name.strip_prefix("%t").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The block `{ stmts; tail }`, where each `let x = e?;` is a match with what follows in its first

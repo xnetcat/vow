@@ -67,13 +67,15 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
 }
 
 /// The places of the tokens of `src`. A text with values is one: it is on one line, with no comment.
+/// So is a value and the `?` that passes its failure on: nothing stands between them.
 fn pieces(src: &str) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     let mut open = 0;
-    for t in vow_syntax::tokens(src) {
+    let tokens = vow_syntax::tokens(src);
+    for (i, t) in tokens.iter().enumerate() {
         let (start, end) = (t.span.start as usize, t.span.end as usize);
         match out.last_mut() {
-            Some(text) if open > 0 => text.end = end,
+            Some(piece) if open > 0 || vow_syntax::passes_on(&tokens, i) => piece.end = end,
             _ => out.push(start..end),
         }
         match t.tok {
@@ -85,8 +87,9 @@ fn pieces(src: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Where a comment may stand: everywhere a line may end. One file at a time gets a
-/// comment after each token in turn, and one gets comments between all of them.
+/// Where a comment may stand: everywhere a line may end, which is not before a `?` that passes a
+/// failure on. One file at a time gets a comment after each token in turn, and one gets comments
+/// between all of them.
 #[test]
 fn comments_anywhere_are_kept() {
     for p in repository_files() {
@@ -122,7 +125,8 @@ fn comments_anywhere_are_kept() {
     }
 }
 
-/// One canonical layout: how the input was spaced and broken does not matter.
+/// One canonical layout: how the input was spaced and broken does not matter. Only a `?` that passes a
+/// failure on stays directly behind its value.
 #[test]
 fn the_input_s_spacing_does_not_matter() {
     for p in repository_files() {
@@ -229,6 +233,22 @@ fn the_layout_of_short_forms() {
         ("fn f(n:i64)->i64 where 0<=n,hi:n<9,{n}", "fn f(n: i64) -> i64 where 0 <= n, hi: n < 9 { n }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n {\n  n\n}\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n decreases n{n}", "fn f(n: i64) -> i64 where 0 <= n decreases n { n }\n".to_string()),
+        // The services come after the conditions, below them when both do not fit on a line.
+        ("proc f(n:i64)where 0<=n,n<9 needs A,b.C(Str){}", "proc f(n: i64) where 0 <= n, n < 9 needs A, b.C(Str) {}\n".to_string()),
+        (
+            "proc a_proc_with_long_names(first_number:i64,second_number:i64,ref a:Array(i64,h*k))->i64 where 0<=first_number needs Clock,Files{x}",
+            "proc a_proc_with_long_names(first_number: i64, second_number: i64, ref a: Array(i64, h * k)) -> i64\n  where 0 <= first_number needs Clock, Files {\n  x\n}\n".to_string(),
+        ),
+        (
+            "proc a_proc_with_long_names(first_number:i64,second_number:i64)->i64 where 0<=first_number&&first_number<=1000000,0<=second_number needs a.long.name.of.a.Clock{x}",
+            "proc a_proc_with_long_names(first_number: i64, second_number: i64) -> i64\n  where 0 <= first_number && first_number <= 1000000, 0 <= second_number\n  needs a.long.name.of.a.Clock {\n  x\n}\n".to_string(),
+        ),
+        (
+            "service S{a(i:i64)->i64 where 0<=i=f,b(s:Str)where ok:Str.len(s)<9,c()}",
+            "service S {\n  a(i: i64) -> i64 where 0 <= i = f,\n  b(s: Str) where ok: Str.len(s) < 9,\n  c(),\n}\n".to_string(),
+        ),
+        // A `?` stands behind its value; what is in a text is not changed.
+        ("fn f(ref a:Array(R,3))->R{g(a [1]?+1,$\"{ h(1)? }\")}", "fn f(ref a: Array(R, 3)) -> R { g(a[1]? + 1, $\"{ h(1)? }\") }\n".to_string()),
         ("type T{a(n:i64)where 0<=n,b where ok:1<2,c}", "type T { a(n: i64) where 0 <= n, b where ok: 1 < 2, c }\n".to_string()),
         ("proc p(f:proc(i:i64)where 0<=i){f(1,auto)}", "proc p(f: proc(i: i64) where 0 <= i) { f(1, auto) }\n".to_string()),
         ("proc main(){}", "proc main() {}\n".to_string()),

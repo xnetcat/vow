@@ -336,8 +336,14 @@ impl Formatter<'_> {
         let mut starts = 1..head;
         if let Some(w) = starts.find(|&i| matches!(nodes[i], Node::Tok(t) if self.is_where(nodes[i - 1].last(), t))) {
             let (head, conditions) = nodes.split_at(w);
-            let conditions = nest(Doc::Concat(vec![Doc::Line, self.conditions(conditions, header)]));
-            return group(Doc::Concat(vec![filled(self.sequence(head, header, true)), conditions]));
+            // The services after them stay on their line or are below them.
+            let services = (1..conditions.len()).find(|&i| self.is_needs(&conditions[i - 1..])).unwrap_or(conditions.len());
+            let (conditions, services) = conditions.split_at(services);
+            let mut after = vec![Doc::Line, self.conditions(conditions, header)];
+            if !services.is_empty() {
+                after.push(group(Doc::Concat(vec![Doc::Line, filled(self.sequence(services, header, false))])));
+            }
+            return group(Doc::Concat(vec![filled(self.sequence(head, header, true)), nest(Doc::Concat(after))]));
         }
         filled(self.sequence(nodes, header, false))
     }
