@@ -101,6 +101,7 @@ dependencies = [
  "vow-kernel",
  "vow-lower",
  "vow-lsp",
+ "vow-recheck",
 ]
 
 [[package]]

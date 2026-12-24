@@ -14,7 +14,7 @@ pub const CASE: &str = "Case";
 
 /// The text for the test `d`, when it is one with parameters.
 pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) -> Option<Result<(String, String), Vec<Diag>>> {
-    let ast::Decl::Fn { kind: FnKind::Proc, name, params, ret, .. } = d else { return None };
+    let ast::Decl::Fn { kind: FnKind::Proc, name, params, ret, needs, .. } = d else { return None };
     if params.is_empty() || !name.name.starts_with("test.") || !matches!(&ret.kind, ExprKind::Name(n) if n == "Bool") {
         return None;
     }
@@ -69,7 +69,8 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
         test: Some(&name.name),
         diags: Vec::new(),
     };
-    let text = g.program(ctors, params);
+    let needs: Vec<&str> = needs.iter().filter_map(|n| src.get(n.span.start as usize..n.span.end as usize)).collect();
+    let text = g.program(ctors, params, &needs);
     if !g.diags.is_empty() {
         return Some(Err(g.diags));
     }
@@ -77,7 +78,8 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
 }
 
 impl Gen<'_> {
-    fn program(&mut self, ctors: Vec<Ctor>, params: &[Param]) -> String {
+    /// `needs`: the services of the test. `serve` is started from outside, so it has the real ones, as a test without parameters does.
+    fn program(&mut self, ctors: Vec<Ctor>, params: &[Param], needs: &[&str]) -> String {
         let (case, x) = (self.data.to_string(), self.var("x"));
         let [c] = ctors.as_slice() else { return String::new() };
         let field = |f: &Field| format!("{}{}: {}", if f.ghost { "ghost " } else { "" }, f.name, self.ty(f.ty, &Names::new()));
@@ -98,7 +100,12 @@ impl Gen<'_> {
             true => call,
             false => format!("{{ let {x} = {call}; {}; {x} }}", lent.join("; ")),
         };
-        out += &format!("proc {case}.run({x}: {case}) -> Bool {{ match {x} {{ {all} => {run} }} }}\n");
+        let (needs, running) = match needs.is_empty() {
+            true => (String::new(), format!("{case}.run")),
+            // A proc that needs something is no value by itself.
+            false => (format!(" needs {}", needs.join(", ")), format!("proc({x}: {case}) => {case}.run({x})")),
+        };
+        out += &format!("proc {case}.run({x}: {case}) -> Bool{needs} {{ match {x} {{ {all} => {run} }} }}\n");
         let out_var = self.var("out");
         let mut show = String::new();
         let mut free = Vec::new();
@@ -120,6 +127,6 @@ impl Gen<'_> {
             "proc {case}.show({x}: {case}) -> vec.Vec(Str) {{ match {x} {{ {there} => {{ let {out_var} = vec.new(Str); {show}{drops}{out_var} }} }} }}\n"
         );
         out += &format!("proc {case}.free({x}: {case}) -> Unit {{ match {x} {{ {there} => {{ {drops}Unit.unit }} }} }}\n");
-        out + &format!("proc {case}.serve() -> Bool {{ gen.serve({case}, {case}.gen, {case}.run, {case}.show, {case}.free) }}\n")
+        out + &format!("proc {case}.serve() -> Bool{needs} {{ gen.serve({case}, {case}.gen, {running}, {case}.show, {case}.free) }}\n")
     }
 }

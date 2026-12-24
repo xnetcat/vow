@@ -260,8 +260,13 @@ impl Play {
         #[cfg(target_arch = "wasm32")]
         vow_cli::disk::put(files.texts.iter().map(|(n, t)| (n.clone(), t.clone())));
         let loaded = vow_cli::load::load(&files.root, Some(text.clone()), vow_cli::FIRST_USER_FILE);
+        // The library comes from the proofs, as in a check: what a `?` stands for depends on types.
+        let proofs = self.proofs.clone();
+        let checker = || -> Box<dyn vow_cli::DeclChecker> {
+            Box::new(vow_cache::CachedEnv::with_second_checker(Some(proofs), Some(Box::new(vow_recheck::Rechecker::new()))))
+        };
         let out = match loaded {
-            Ok(loaded) => vow_cli::commands::expand::written(&loaded, &files.root),
+            Ok(loaded) => vow_cli::commands::expand::written(&loaded, &files.root, checker),
             Err(e) => Err(Refused::Layout(e.to_string())),
         };
         #[cfg(target_arch = "wasm32")]

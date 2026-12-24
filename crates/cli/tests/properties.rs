@@ -280,3 +280,20 @@ fn what_must_hold_for_the_library() {
         assert!(out.stdout.ends_with(&format!("{count} passed, 0 failed\n")), "{}", out.stdout);
     }
 }
+
+/// What makes the values passes the services on: a test with parameters gets the real ones, like one without, or gives them itself.
+#[test]
+fn a_test_with_values_may_need_a_service() {
+    let dir = TempDir::new("properties-needs");
+    let text = "import \"std/fake.vow\";\nimport \"std/fs.vow\";\nimport \"std/gen.vow\";\n\
+                proc double(n: i64) -> i64 { n * 2 }\nservice Bank { rate(n: i64) -> i64 = double }\n\
+                proc total(n: i64) -> i64 needs Bank { Bank.rate(n) + 1 }\n\
+                proc test.real(n: i64) -> Bool needs Bank { total(n) == n * 2 + 1 }\n\
+                proc test.real_text(ref s: Str, n: i64) -> Bool needs Bank { 0 <= Str.len(s) && total(n) == n * 2 + 1 }\n\
+                proc test.given(n: i64, k: i64) -> Bool { provide Bank { rate(x) => x + k } { total(n) } == n + k + 1 }\n\
+                proc test.wrong(n: i64) -> Bool needs Bank, fs.Files { total(n) != 21 }\n";
+    std::fs::write(dir.path("t.vow"), text).expect("write");
+    let out = run_in(&dir.0, &["t.vow", "--no-cache"]);
+    assert!(out.stdout.contains("FAIL t.vow: test.wrong: returned false\n  n = 10\n"), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.ends_with("3 passed, 1 failed\n"), "{}{}", out.stdout, out.stderr);
+}
