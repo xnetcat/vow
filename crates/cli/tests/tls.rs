@@ -35,6 +35,10 @@ fn talk(parts: &str, seed: u64, step: usize, size: usize) {
     let dir = Dir::new("talk");
     let exe = program("crates/cli/tests/tls/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
+    if parts == "web" {
+        cmd.env("SERVER", program("examples/https_server.vow").build(Target::Native));
+        cmd.env("FETCH", program("examples/fetch.vow").build(Target::Native));
+    }
     cmd.arg(root().join("crates/cli/tests/tls/talk.mjs")).arg(exe).arg(&dir.0).args([seed.to_string(), step.to_string()]);
     cmd.env("PARTS", parts).env("SIZE", size.to_string());
     // The script has a time limit for all that it starts.
@@ -61,6 +65,11 @@ fn changed_messages_and_bytes() {
 #[test]
 fn time_limits_and_noise() {
     talk("waits", 1, 1, 1);
+}
+
+#[test]
+fn https_with_curl_and_node() {
+    talk("web", 1, 1, 1);
 }
 
 #[test]

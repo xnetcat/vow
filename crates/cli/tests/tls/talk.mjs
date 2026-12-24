@@ -1,10 +1,13 @@
 // `std/tls.vow` against other implementations: OpenSSL's programs and Node. `node talk.mjs PEER DIR SEED STEP`:
 // `PEER` is the program made from `peer.vow`, `DIR` a directory for files, and of the attacks on the bytes of
-// a connection every `STEP`th is made. Everything is on this machine. Prints one line per check that fails,
+// a connection every `STEP`th is made. `PARTS` in the environment names the parts to run; `web` needs two
+// programs in `SERVER` and `FETCH`. Everything is on this machine. Prints one line per check that fails,
 // and at the end how many there were.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import { ca, certificate, file, names, pair, pem, purposes, usage, CLIENT, SERVER } from "../crypto/certs.mjs";
@@ -429,7 +432,174 @@ const waits = async () => {
   }
 };
 
-const all = { withServers, refusals, withClients, big, memory, attacks, waits };
-for (const part of (process.env.PARTS ?? Object.keys(all).join(",")).split(",")) await all[part]();
+// ----- `std/http.vow` over TLS: the examples `https_server.vow` (`SERVER`) and `fetch.vow` (`FETCH`) -----
+
+const web = async () => {
+  const { SERVER: OURS, FETCH } = process.env;
+  const site = async (id, use) => {
+    const p = spawn(OURS, [id.chain, id.key]);
+    running.add(p);
+    let out = "", err = "";
+    p.stderr.on("data", (d) => (err += d));
+    const end = new Promise((ended) => p.on("close", (code, signal) => { running.delete(p); ended({ code, signal, err }); }));
+    await new Promise((up) => p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) up(); }));
+    await use(Number(out.match(/:(\d+)\n/)[1]));
+    if (id !== ids.p256) p.kill();
+    return end;
+  };
+  const trust = readFileSync(roots);
+  const ask = (port, path, { method = "GET", body, headers = {}, agent, pieces = [body], ...rest } = {}) => new Promise((done) => {
+    const q = https.request({ host: "127.0.0.1", port, path, method, headers, agent, ca: trust, servername: "localhost", ...rest }, (r) => {
+      const parts = [];
+      r.on("data", (d) => parts.push(d)).on("end", () => done({ status: r.statusCode, body: Buffer.concat(parts), from: q.socket.localPort }));
+    });
+    q.on("error", (e) => done({ status: 0, body: Buffer.from(String(e.code)) }));
+    (async () => { for (const p of pieces) if (p !== undefined) { q.write(p); await sleep(5); } q.end(); })();
+  });
+  const noise = (n) => crypto.createHash("shake256", { outputLength: n }).update(`${SEED} ${n}`).digest();
+  const million = noise(1 << 20), much = put("much", million);
+
+  // Our server; one kind of key after the other.
+  for (const id of Object.values(ids)) {
+    const end = await site(id, async (port) => {
+      const url = `https://localhost:${port}`;
+      const curl = (...args) => run("curl", ["-sS", "--cacert", roots, ...args]);
+      const hello = await curl("-w", "%{ssl_verify_result} %{http_version} %{num_connects}\n", `${url}/`, `${url}/`);
+      check(`https, ${id.name}: curl`, clean(hello) && hello.out.toString() === "Hello from Vow, over TLS.\n0 1.1 1\nHello from Vow, over TLS.\n0 1.1 0\n", hello.out + hello.err);
+      if (id !== ids.p256) return;
+      const echo = await curl("--data-binary", `@${much}`, `${url}/echo`);
+      check("https: curl sends and gets 1 MiB", clean(echo) && echo.out.equals(million), echo.err);
+      const large = await curl("-w", "%{http_code}", "--data-binary", `@${put("more", Buffer.concat([million, million]))}`, `${url}/echo`);
+      check("https: too much", large.out.toString().endsWith("413"), large.out.subarray(0, 100) + large.err);
+      const fetched = `${DIR}/fetched`;
+      const own = await run(FETCH, [`${url}/`, fetched, roots]);
+      check("https: our client and our server", clean(own) && own.out.toString() === "26 bytes\n" && readFileSync(fetched).toString() === "Hello from Vow, over TLS.\n", own.err);
+      const none = await run(FETCH, [`${url}/none`, fetched, roots]);
+      check("https: a page that is not there", none.code === 1 && none.err === "the server says 404 Not Found\n", none.err);
+
+      const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
+      const from = new Set();
+      let well = 0;
+      for (let i = 0; i < 40; i++) {
+        const body = noise(i * 977);
+        const r = await ask(port, "/echo", { method: "POST", agent, body, headers: { "content-length": body.length } });
+        from.add(r.from); well += r.status === 200 && r.body.equals(body);
+      }
+      agent.destroy();
+      check("https: many requests on one connection", from.size === 1 && well === 40, `${from.size} ${well}`);
+      const several = await Promise.all(Array.from({ length: 24 }, (_, i) => ask(port, "/echo", { method: "POST", agent: false, body: noise(40000 + i) })));
+      check("https: many connections", several.every((r, i) => r.status === 200 && r.body.equals(noise(40000 + i))), several.map((r) => r.status));
+      const pieces = Array.from({ length: 12 }, (_, i) => noise(1 + i * 1500));
+      const cut = await ask(port, "/echo", { method: "POST", pieces, agent: false });
+      check("https: a body in pieces", cut.status === 200 && cut.body.equals(Buffer.concat(pieces)), cut.status);
+
+      // The goodbye of TLS comes at the end, and others who do not know how to talk harm nobody.
+      const talkTo = (bytes, trusted = true) => new Promise((done) => {
+        const c = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: trusted ? trust : undefined }, () => c.write(bytes));
+        const parts = [];
+        let ended = false;
+        c.on("data", (d) => parts.push(d)).on("end", () => (ended = true)).on("error", (e) => parts.push(Buffer.from(`error ${e.code}`)));
+        c.on("close", () => done({ text: Buffer.concat(parts).toString(), ended }));
+      });
+      const last = await talkTo("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+      check("https: the end of a connection", last.ended && last.text.startsWith("HTTP/1.1 200 OK\r\n") && last.text.endsWith("Hello from Vow, over TLS.\n"), JSON.stringify(last));
+      const wild = await talkTo("something else\r\n\r\n");
+      check("https: no request", wild.ended && wild.text.startsWith("HTTP/1.1 400 "), JSON.stringify(wild));
+      const doubt = await talkTo("GET / HTTP/1.1\r\nhost: localhost\r\n\r\n", false);
+      check("https: a client that does not trust us", doubt.text.startsWith("error "), doubt.text);
+      for (const text of ["", "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n", "\x16\x03\x01", "\x16\x03\x01\x00\x04\x01\xff\xff\xff"]) await new Promise((done) => {
+        const c = net.connect(port, "127.0.0.1", () => c.end(Buffer.from(text, "latin1")));
+        c.on("data", () => {}).on("error", () => {}).on("close", done);
+      });
+      const after = await ask(port, "/", { agent: false });
+      check("https: the server goes on", after.status === 200, after.body);
+      const stop = await ask(port, "/stop", { method: "POST", agent: false });
+      check("https: the end of the server", stop.status === 200 && stop.body.toString() === "Good bye.\n", stop.body);
+    });
+    check(`https, ${id.name}: the server`, id === ids.p256 ? clean(end) && end.err === "" : end.err === "", end.err + end.code);
+  }
+
+  // Our client, and servers of Node's.
+  const seen = [];
+  let cutting;
+  const pages = {
+    "/": (r) => r.end("hello\n"),
+    "/length": (r) => { r.setHeader("content-length", million.length); r.end(million); },
+    "/chunks": (r) => { for (let i = 0; i < million.length; i += 50000) r.write(million.subarray(i, i + 50000)); r.end(); },
+    "/moved": (r) => { r.writeHead(302, { location: "http://localhost/other" }); r.end(); },
+    // No length: the document ends where the connection ends, so the end must be the server's word.
+    "/end": (r) => { const c = r.socket; c.write("HTTP/1.1 200 OK\r\n\r\nall of it\n"); c.end(); },
+    "/cut": (r) => r.socket.write("HTTP/1.1 200 OK\r\n\r\npart of", () => setTimeout(() => cutting.raw.destroy(), 50)),
+    "/short": (r) => { const c = r.socket; c.write("HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\npart of"); c.end(); },
+  };
+  const node = async (id, use) => {
+    const sockets = new Set();
+    const server = https.createServer({ cert: readFileSync(id.chain), key: readFileSync(id.key), ALPNProtocols: ["h2", "http/1.1"] }, (q, r) => {
+      seen.push({ url: q.url, host: q.headers.host, name: q.socket.servername, protocol: q.socket.alpnProtocol, version: q.socket.getProtocol() });
+      (pages[q.url] ?? pages["/"])(r);
+    });
+    server.on("connection", (c) => { sockets.add(c); c.on("error", () => {}); server.raw = c; }).on("tlsClientError", () => {});
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    await use(server.address().port, server);
+    sockets.forEach((c) => c.destroy());
+    server.close();
+  };
+  const target = `${DIR}/target`;
+  for (const id of Object.values(ids)) await node(id, async (port, server) => {
+    cutting = server;
+    const get = (path, host = "localhost", trusted = roots) => run(FETCH, [`https://${host}:${port}${path}`, target, ...(trusted ? [trusted] : [])]);
+    const r = await get("/");
+    check(`fetch, ${id.name}`, clean(r) && readFileSync(target).toString() === "hello\n", r.err);
+    const s = seen.at(-1);
+    check(`fetch, ${id.name}: what the server saw`, s.url === "/" && s.host === `localhost:${port}` && s.name === "localhost" && s.protocol === "http/1.1" && s.version === "TLSv1.3", JSON.stringify(s));
+    if (id !== ids.p256) return;
+    for (const path of ["/length", "/chunks"]) {
+      const r = await get(path);
+      check(`fetch ${path}`, clean(r) && readFileSync(target).equals(million), r.err);
+    }
+    const byAddress = await get("/", "127.0.0.1");
+    check("fetch by address", clean(byAddress) && !seen.at(-1).name, byAddress.err + seen.at(-1).name);
+    const all = await get("/end");
+    check("fetch, ends with the connection", clean(all) && readFileSync(target).toString() === "all of it\n", all.err);
+    writeFileSync(target, "as before");
+    const cases = {
+      "cut off": ["/cut", "fetching: the connection was cut off\n"], "shorter than it says": ["/short", "fetching: "], "moved": ["/moved", "the server says 302 Found: http://localhost/other\n"],
+    };
+    for (const [what, [path, says]] of Object.entries(cases)) {
+      const r = await get(path);
+      check(`fetch, ${what}`, r.code === 1 && r.signal === null && r.err.startsWith(says) && readFileSync(target).toString() === "as before", r.err);
+    }
+    // Nothing is asked of a server that is not the right one.
+    const before = seen.length;
+    const name = await get("/", "localhost.");
+    const nobody = await get("/", "localhost", null);
+    const another = await get("/", "localhost", put("another.pem", file(self("Another", other))));
+    check("fetch, the machine does not trust it", nobody.code === 1 && nobody.err.includes("nobody who is trusted"), nobody.err);
+    check("fetch, others are trusted", another.code === 1 && another.err.includes("nobody who is trusted"), another.err);
+    check("fetch, nothing was asked", seen.length === before + (name.code === 0), `${seen.length - before} ${name.err}`);
+  });
+  for (const [what, o, says] of [["expired", { from: now - 2 * day, to: now - day }, "expired"], ["another name", { exts: [names("other.test"), usage(128), purposes(SERVER)] }, "for another name"]]) {
+    await node(keep("web", pair("P-256", 3), leaf(o), between), async (port) => {
+      const before = seen.length;
+      const r = await run(FETCH, [`https://localhost:${port}/`, target, roots]);
+      check(`fetch, ${what}`, r.code === 1 && r.err.includes(says) && seen.length === before, r.err);
+    });
+  }
+  // A server without TLS, and nobody.
+  const plain = http.createServer((q, r) => r.end("plain\n"));
+  await new Promise((done) => plain.listen(0, "127.0.0.1", done));
+  const port = plain.address().port;
+  const r = await run(FETCH, [`https://localhost:${port}/`, target, roots]);
+  check("fetch, no TLS there", r.code === 1 && r.err.startsWith("fetching: TLS: "), r.err);
+  const bare = await run(FETCH, [`http://localhost:${port}/`, target]);
+  check("fetch without TLS", clean(bare) && readFileSync(target).toString() === "plain\n", bare.err);
+  plain.closeAllConnections();
+  plain.close();
+  const nobody = await run(FETCH, [`https://localhost:${port}/`, target, roots]);
+  check("fetch, nobody is there", nobody.code === 1 && nobody.err === "fetching: connection refused\n", nobody.err);
+};
+
+const all = { withServers, refusals, withClients, big, memory, attacks, waits, web };
+for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "web" || process.env.SERVER).join(",")).split(",")) await all[part]();
 console.log(`${checks} checks, ${wrong} wrong`);
 process.exit(wrong ? 1 : 0);

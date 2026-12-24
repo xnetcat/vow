@@ -1,0 +1,78 @@
+// Fetches a document from the web and writes it to a file:
+//
+//     vow run examples/fetch.vow -- https://example.com/ page.html
+//
+// The certificate of an `https://` server is checked against those that this machine trusts, or
+// against those in a file that is given as well:
+//
+//     vow run examples/fetch.vow -- https://localhost:8443/ page.html cert.pem
+//
+// Redirections are not followed: the place that the server names is shown instead.
+
+import "std/http.vow";
+import "std/env.vow";
+
+proc fetch.fail(what: Str, code: i64) -> i64 {
+  io.eprint_line(http.put(what, tls.message(code)));
+  1
+}
+
+// One request to a server that shows a certificate from `path`.
+proc fetch.trusting(ref url: Str, ref path: Str, l: http.Limits) -> http.Reply {
+  let ok(secure, host, port, target) = http.parse_url(url) else { error(code) => http.Reply.error(code) };
+  let ok(roots) = tls.roots(path) else {
+    error(code) => { Str.drop(host); Str.drop(target); http.Reply.error(code) }
+  };
+  let connected = http.connect_secure(host, port, roots, l);
+  Str.drop(host);
+  x509.drop(roots);
+  match connected {
+    error(code) => { Str.drop(target); http.Reply.error(code) }
+    ok(c) => match http.ask(c, "GET", target, http.add(http.Headers.nil, "connection", "close"), "") {
+      error(code) => http.Reply.error(code),
+      ok(c, r) => { http.close_client(c); http.Reply.ok(r) }
+    },
+  }
+}
+
+// Writes the document, if it is one. The result is the status of the program.
+proc fetch.keep(r: http.Response, ref path: Str) -> i64 {
+  let mk(status, headers, body) = r;
+  let result = if status == 200 {
+    match fs.write(path, body) {
+      ok => { std.print_line(http.put(Str.from_i64(Str.len(body)), " bytes")); 0 }
+      error(code) => fetch.fail("writing: ", code),
+    }
+  } else {
+    let place = http.get(headers, "location", "");
+    let s = http.put(Str.push(std.push_i64("the server says ", status), ' '), http.reason(status));
+    let s = if Str.len(place) == 0 { s } else { Str.concat(http.put(s, ": "), place) };
+    Str.drop(place);
+    io.eprint_line(s);
+    1
+  };
+  http.drop_headers(headers);
+  Str.drop(body);
+  result
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => fetch.fail("the arguments: ", code) };
+  let url = text.nth(args, 0, "");
+  let path = text.nth(args, 1, "");
+  let roots = text.nth(args, 2, "");
+  text.drop_list(args);
+  // Up to 100 MB.
+  let l = http.with_body(http.limits(), 100000000);
+  let result = if Str.len(path) == 0 { io.eprint_line("fetch URL FILE [CERTIFICATES]"); 2 } else {
+    let secure = text.starts_with(url, "https://");
+    match if Str.len(roots) == 0 || !secure { http.fetch(url, l) } else { fetch.trusting(url, roots, l) } {
+      error(code) => fetch.fail("fetching: ", code),
+      ok(r) => fetch.keep(r, path),
+    }
+  };
+  Str.drop(url);
+  Str.drop(path);
+  Str.drop(roots);
+  result
+}

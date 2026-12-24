@@ -1714,7 +1714,7 @@ proc tls.opened(r: io.Reader, t: tls.State) -> tls.Opened {
 // Opens a connection to the server `host` over `h`, as `net.dial` gives it. It is an error unless the server
 // shows a certificate for this name or address that one of `roots` has signed, directly or through others.
 // `protocol`: what is to be spoken, such as "http/1.1", or empty to say nothing about it. All that may
-// take `wait` nanoseconds (0: any time); after it reads and writes wait for ever, until `net.set_timeouts`
+// take `wait` nanoseconds (0: any time); after it reads and writes wait for ever, until `tls.set_timeouts`
 // says otherwise. After an error the connection is closed.
 proc tls.connect(
   h: io.Handle, ref host: Str, ref protocol: Str, ref roots: x509.Pool, wait: i64
@@ -1786,6 +1786,13 @@ proc tls.connect(
       },
     }
   }
+}
+
+// How long one read and one write of the connection may wait from now on, in nanoseconds; 0: for ever.
+proc tls.set_timeouts(ref c: tls.Conn, reading: i64, writing: i64) -> io.Done {
+  let mk(r, t) = c;
+  let mk(h, b, at, end, ended) = r;
+  net.set_timeouts(h, reading, writing)
 }
 
 // ----- Data -----
@@ -2063,6 +2070,12 @@ proc tls.drop_identity(i: tls.Identity) -> Unit {
   let mk(list, key) = i;
   Str.drop(list);
   keys.drop(key)
+}
+
+// Another one for another thread.
+fn tls.clone_identity(ref i: tls.Identity) -> tls.Identity {
+  let mk(list, key) = i;
+  tls.Identity.mk(Str.clone(list), keys.clone(key))
 }
 
 type tls.Listed : Own { ok(list: Str, fits: Bool), bad }

@@ -181,6 +181,13 @@ type rsa.Key : Own {
   mk(n: Str, e: Str, p: Str, q: Str, dp: Str, dq: Str, qinv: Str),
 }
 
+fn rsa.clone_key(ref k: rsa.Key) -> rsa.Key {
+  rsa.Key.mk(
+    Str.clone(k.n), Str.clone(k.e), Str.clone(k.p), Str.clone(k.q), Str.clone(k.dp), Str.clone(k.dq),
+    Str.clone(k.qinv)
+  )
+}
+
 proc rsa.drop_key(k: rsa.Key) -> Unit {
   let mk(n, e, p, q, dp, dq, qinv) = k;
   Str.drop(n);

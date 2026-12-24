@@ -14,6 +14,13 @@ type keys.Key : Own {
   rsa(k: rsa.Key),
 }
 
+fn keys.clone(ref k: keys.Key) -> keys.Key {
+  match k {
+    ec(bits, d) => keys.Key.ec(bits, Str.clone(d)),
+    rsa(k) => keys.Key.rsa(rsa.clone_key(k)),
+  }
+}
+
 proc keys.drop(k: keys.Key) -> Unit {
   match k {
     ec(bits, d) => ct.wipe_text(d),
