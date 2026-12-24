@@ -344,7 +344,7 @@ fn capacities() {
         let p = vow_lower::lower(&env).unwrap();
         assert_eq!(interp_counted(&p).0.exit, vow_backend::Exit::Abort(134), "{n}");
         assert_eq!(wasm_session(&p, &[("main", vec![])]).exits, [vow_backend::Exit::Abort(134)], "{n}");
-        let p = vow_lower::lower_for(&env, vow_backend::Target::X86_64Linux).unwrap();
+        let p = vow_lower::lower_for(&env, host()).unwrap();
         assert_eq!(native(&p).exit, vow_backend::Exit::Return(134), "{n}");
     }
 }

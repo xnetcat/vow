@@ -3,7 +3,7 @@
 //! its output captured.
 
 use std::io::{Read, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +15,8 @@ use vow_core::{Decl, Diag, FnKind, Term};
 use super::Failure;
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
-use crate::{build_test, check_loaded, codes, new_checker, render, Checked, FIRST_USER_FILE};
+use crate::host::{self, Watch};
+use crate::{build_test, check_loaded, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
 /// so that a program that stops in some other way never counts as a verdict.
@@ -191,8 +192,10 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
             }
         }
     }
+    let target = Target::host().ok_or_else(|| Failure::Io(NO_HOST.into()))?;
     let scratch = Scratch::new()?;
-    let options = vow_backend::Options { optimize: !args.no_opt, ..Default::default() };
+    let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
+    let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
     let mut jobs = Vec::new();
     let mut broken: Vec<(String, Checked, Vec<Diag>)> = Vec::new();
     let mut filtered = 0;
@@ -211,7 +214,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
                 filtered += 1;
                 continue;
             }
-            match build_test(&checked, &name, PASS, FAIL, &options) {
+            match build_test(&checked, target, &name, (PASS, FAIL), &options) {
                 Ok(bytes) => {
                     let exe = scratch.0.join(format!("t{}", jobs.len()));
                     crate::files::write_file(&exe, &bytes, 0o700)
@@ -235,12 +238,13 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
 fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
+    let watch = Watch::new();
     std::thread::scope(|scope| {
         for _ in 0..args.jobs.min(jobs.len()) {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(job) = jobs.get(i) else { break };
-                let outcome = run_one(job, args);
+                let outcome = run_one(job, args, &watch);
                 if let Ok(mut d) = done.lock() {
                     d.push((i, outcome));
                 }
@@ -250,42 +254,6 @@ fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
     let mut done = done.into_inner().unwrap_or_default();
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, o)| o).collect()
-}
-
-/// The limits of a test process. `std` links the C library, which has both calls.
-fn limit(command: &mut Command, memory: u64, seconds: u64) {
-    #[repr(C)]
-    struct RLimit {
-        current: u64,
-        maximum: u64,
-    }
-    extern "C" {
-        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
-        fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32;
-    }
-    const RLIMIT_CPU: i32 = 0;
-    const RLIMIT_CORE: i32 = 4;
-    const RLIMIT_AS: i32 = 9;
-    const PR_SET_PDEATHSIG: i32 = 1;
-    let limits = [
-        (RLIMIT_AS, memory),
-        (RLIMIT_CORE, 0),
-        // A backstop, should this process be unable to kill the test.
-        (RLIMIT_CPU, seconds.saturating_add(5)),
-    ];
-    // SAFETY: the closure runs between `fork` and `exec` and only makes system calls, on
-    // values it owns.
-    unsafe {
-        command.pre_exec(move || {
-            // The test dies with `vow test`, however that ends.
-            prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0);
-            for (resource, value) in limits {
-                // A limit the user already set lower stays: raising it fails, harmlessly.
-                setrlimit(resource, &RLimit { current: value, maximum: value });
-            }
-            Ok(())
-        });
-    }
 }
 
 /// Reads a stream to its end, keeping the first [`MAX_OUTPUT`] bytes.
@@ -312,11 +280,11 @@ fn capture(mut stream: impl Read) -> String {
     text
 }
 
-fn run_one(job: &Job, args: &Args) -> Outcome {
+fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
     let start = Instant::now();
     let mut command = Command::new(&job.exe);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    limit(&mut command, args.memory.saturating_mul(1 << 20), args.seconds);
+    host::limit(&mut command, args.memory.saturating_mul(1 << 20), args.seconds);
     let outcome = |failure: Option<String>, stdout, stderr| Outcome {
         file: job.file,
         name: job.name.clone(),
@@ -337,6 +305,7 @@ fn run_one(job: &Job, args: &Args) -> Outcome {
             Err(e) => return outcome(Some(format!("cannot be started: {e}")), String::new(), String::new()),
         }
     };
+    watch.started(child.id());
     let (out, err) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         let out = scope.spawn(move || out.map(capture).unwrap_or_default());
@@ -358,6 +327,7 @@ fn run_one(job: &Job, args: &Args) -> Outcome {
                 Err(e) => break Err(format!("cannot be waited for: {e}")),
             }
         };
+        watch.ended(child.id());
         let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         let failure = match status {
             Err(e) => Some(e),

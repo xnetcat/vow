@@ -128,7 +128,7 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
-        (E_NO_THREADS, "`spawn` or a channel in a program built for WebAssembly, which has one thread"),
+        (E_NO_THREADS, "`spawn` or a channel in a program for a target without threads: WebAssembly, and ARM64 for now"),
     ];
 }
 
@@ -143,13 +143,12 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, one_thread: false }, Start::Main))
 }
 
-/// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.4), so
-/// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
-/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux. On
-/// [`Target::Wasm`] a `spawn` and the operations of channels are errors where they stand.
+/// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
+/// reaches is compiled; an `extern proc` that `main` reaches is still lowered to an import,
+/// which `vow_backend::validate_for` then rejects. On a target without threads
+/// ([`Target::threads`]) a `spawn` and the operations of channels are errors where they stand.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    let wasm = target == Target::Wasm;
-    on_big_stack(|| lower_here(env, View { exports: wasm, one_thread: wasm }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: target == Target::Wasm, one_thread: !target.threads() }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
@@ -159,12 +158,12 @@ pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, one_thread: true }, Start::Page))
 }
 
-/// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
-/// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
-/// program's own `main`, if it has one, is not part of it.
-pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+/// Lowers the program that runs one test (`vow test`) on `target`, a native one: its `main`
+/// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
+/// `fail`. The program's own `main`, if it has one, is not part of it.
+pub fn lower_test(env: &Env, target: Target, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, one_thread: false }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, one_thread: !target.threads() }, start))
 }
 
 /// Where a program starts.

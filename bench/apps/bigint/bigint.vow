@@ -1,0 +1,159 @@
+// Large numbers: products of 3200 and of 300000 bits, quotients, decimal text, a modular power of 2048 bits, greatest common
+// divisors. An argument picks some of: mul long div text parse powmod gcd.
+import "std/bigint.vow";
+import "std/env.vow";
+import "std/io.vow";
+
+fn power(x: i64, n: i64, more: i64) -> bigint.Int {
+  let a = bigint.of(x);
+  let p = if 0 <= n { bigint.pow(a, n) } else { bigint.of(1) };
+  let b = bigint.of(more);
+  let r = bigint.add(p, b);
+  let _ = bigint.free(a);
+  let _ = bigint.free(p);
+  let _ = bigint.free(b);
+  r
+}
+
+proc show(a: bigint.Int, sum: i64) -> Unit {
+  let s = bigint.text(a);
+  std.print_line(std.push_i64(Str.push(text.slice(s, 0, 40), ' '), sum));
+  Str.drop(s);
+  bigint.free(a)
+}
+
+// Does `f` with `x` and `y` `times` times.
+proc repeat(
+  times: i64, ref x: bigint.Int, ref y: bigint.Int,
+  f: (ref x: bigint.Int, ref y: bigint.Int) -> bigint.Int
+) -> Unit {
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < times {
+      let r = f(x, y);
+      let sum = sum + bigint.bits(r);
+      bigint.free(r);
+      continue(i + 1, sum)
+    } else {
+      break(sum)
+    }
+  };
+  show(f(x, y), sum)
+}
+
+proc main() -> i64 {
+  let all = "mul long div text parse powmod gcd";
+  let which = match env.args() {
+    ok(l) => {
+      let w = text.nth(l, 0, Str.clone(all));
+      text.drop_list(l);
+      w
+    },
+    error(_) => Str.clone(all),
+  };
+  Str.drop(all);
+  let x = power(3, 2000, 1);
+  let y = power(7, 1100, 2);
+  if text.contains(which, "mul") { repeat(20000, x, y, bigint.mul) } else { Unit.unit }
+  if text.contains(which, "long") {
+    let a = power(3, 200000, 1);
+    let b = power(7, 100000, 2);
+    repeat(4, a, b, bigint.mul);
+    bigint.free(a);
+    bigint.free(b)
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "div") {
+    let a = bigint.mul(x, y);
+    repeat(20000, a, y, bigint.div);
+    bigint.free(a)
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "text") {
+    let a = power(3, 20000, 1);
+    let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+      if i < 100 {
+        let s = bigint.text(a);
+        let n = text.byte_at(s, 50 * i);
+        Str.drop(s);
+        continue(i + 1, sum + n)
+      } else {
+        break(sum)
+      }
+    };
+    show(a, sum)
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "parse") {
+    let a = power(3, 20000, 1);
+    let s = bigint.text(a);
+    bigint.free(a);
+    let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+      if i < 100 {
+        let n = (
+          match bigint.parse(s) {
+            none => 0,
+            some(a) => {
+              let n = bigint.bits(a);
+              bigint.free(a);
+              n
+            },
+          }
+        );
+        continue(i + 1, sum + n)
+      } else {
+        break(sum)
+      }
+    };
+    Str.drop(s);
+    show(bigint.of(sum), sum)
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "powmod") {
+    let m = power(3, 1291, 2);
+    let e = power(5, 880, 0);
+    let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+      if i < 10 {
+        let n = (
+          match bigint.pow_mod(y, e, m) {
+            none => 0,
+            some(a) => {
+              let n = bigint.bits(a);
+              bigint.free(a);
+              n
+            },
+          }
+        );
+        continue(i + 1, sum + n)
+      } else {
+        break(sum)
+      }
+    };
+    match bigint.pow_mod(y, e, m) {
+      none => Unit.unit,
+      some(a) => show(a, sum),
+    }
+    bigint.free(m);
+    bigint.free(e)
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "gcd") {
+    let z = power(5, 300, 4);
+    let a = bigint.mul(x, z);
+    let b = bigint.mul(y, z);
+    repeat(1000, a, b, bigint.gcd);
+    bigint.free(a);
+    bigint.free(b);
+    bigint.free(z)
+  } else {
+    Unit.unit
+  }
+  bigint.free(x);
+  bigint.free(y);
+  Str.drop(which);
+  0
+}

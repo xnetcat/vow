@@ -11,7 +11,7 @@ use vow_lower::{HostType, Interface};
 use crate::codes;
 use crate::files::write_file;
 use crate::json::Json;
-use crate::pkg::sha256::{hex, Sha256};
+use vow_core::sha256::{hex, Sha256};
 use crate::{Checked, Target};
 
 /// The custom section that describes the exports of a module to `web/vow.js`.

@@ -1,0 +1,101 @@
+// `std/intset.vow` against the numbers that it should hold: a set of numbers is made from a set of bits.
+import "std/intset.vow";
+import "std/random.vow";
+
+fn key(n: i64) -> i64 { n * 1000003 }
+
+// The set of those of the first 62 numbers whose bit is set.
+proc of_bits(bits: i64) -> intset.Set {
+  loop (i: i64 = 0, s: intset.Set = intset.new()) -> intset.Set {
+    if i < 62 {
+      if i64.and(i64.shr_u(bits, i), 1) == 1 {
+        let k = key(i);
+        let s = intset.add(s, k);
+        continue(i + 1, s)
+      } else {
+        continue(i + 1, s)
+      }
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc bits(ref s: intset.Set) -> i64 {
+  loop (i: i64 = 0, r: i64 = 0) -> i64 {
+    if i < 62 {
+      let k = key(i);
+      let r = if intset.has(s, k) { i64.or(r, i64.shl(1, i)) } else { r };
+      continue(i + 1, r)
+    } else {
+      break(r)
+    }
+  }
+}
+
+fn count(x: i64, i: i64) -> i64 decreases i {
+  if 0 < i { i64.and(x, 1) + count(i64.shr_u(x, 1), i - 1) } else { 0 }
+}
+
+// Whether `s` holds exactly these, and frees it.
+proc is(s: intset.Set, want: i64) -> Bool {
+  let r = bits(s) == want && intset.len(s) == count(want, 62);
+  intset.free(s);
+  r
+}
+
+proc test.algebra() -> Bool {
+  loop (i: i64 = 0, rng: random.Rng = random.from(5), ok: Bool = true) -> Bool {
+    if i < 200 {
+      let mk(x, rng) = random.next(rng);
+      let mk(y, rng) = random.next(rng);
+      let x = i64.shr_u(x, 2);
+      let y = i64.shr_u(i64.and(y, if i64.rem(i, 3) == 0 { i64.shl(x, 2) } else { -1 }), 2);
+      let a = of_bits(x);
+      let b = of_bits(y);
+      let sub = intset.subset(b, a);
+      let same = intset.same(a, b);
+      let both = intset.intersection(a, b);
+      let less = intset.difference(a, b);
+      let all = intset.union(a, b);
+      intset.free(b);
+      let r1 = is(both, i64.and(x, y));
+      let r2 = is(less, i64.and(x, i64.xor(y, -1)));
+      let r3 = is(all, i64.or(x, y));
+      let r4 = if i64.and(x, y) == y { sub } else { !sub };
+      let r5 = if x == y { same } else { !same };
+      continue(i + 1, rng, ok && r1 && r2 && r3 && r4 && r5)
+    } else {
+      break(ok)
+    }
+  }
+}
+
+proc test.insert_and_remove_say_what_they_did() -> Bool {
+  let s = of_bits(21);
+  let changed(s, a) = intset.insert(s, key(0));
+  let changed(s, b) = intset.insert(s, key(1));
+  let k = key(2);
+  let changed(s, c) = intset.remove(s, k);
+  let changed(s, d) = intset.remove(s, k);
+  let ok = !a && b && c && !d;
+  let right = is(s, 19);
+  ok && right
+}
+
+proc test.vectors() -> Bool {
+  let v = intset.to_vec(of_bits(1023));
+  let n = vec.len(i64, v);
+  let v = vec.push(i64, v, key(3));
+  let s = intset.of_vec(v);
+  let right = is(s, 1023);
+  n == 10 && right
+}
+
+proc test.fold_and_each_visit_all() -> Bool {
+  let s = of_bits(4095);
+  let n = intset.fold(i64, s, 0, fn(a: i64, k: i64) => a + 1);
+  intset.each(s, proc(k: i64) => { io.print_i64(1) });
+  intset.free(s);
+  n == 12
+}

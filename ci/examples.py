@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks every program under examples/ with the `vow` command, and runs those with an
 expected output: as WebAssembly under Node, and as a native executable where the system
-can run one (x86-64 Linux). The rejected programs must fail with the code they name.
+can run one. The rejected programs must fail with the code they name.
 
     cargo build --release -p vow-cli && python3 ci/examples.py
     VOW=/path/to/vow python3 ci/examples.py
@@ -16,14 +16,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
-NATIVE = platform.system() == "Linux" and platform.machine() == "x86_64"
-# Threads do not exist in WebAssembly.
-NO_WASM = {"http_server.vow", "workers.vow"}
+TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64"}
+NATIVE = TARGETS.get((platform.system(), platform.machine()))
+# They need threads, which only x86-64 Linux has.
+THREADS = {"http_server.vow", "https_server.vow", "workers.vow", "webapp/main.vow"}
 
 failures = []
 
@@ -55,42 +57,53 @@ def programs():
     return found
 
 
+def try_program(path, env):
+    """Checks, builds and runs one program. Whether it checks and whether it has an expected output."""
+    name = os.path.relpath(path, EXAMPLES)
+    done = command([VOW, "check", path], env)
+    if not expect(done.returncode == 0, f"{name}: check", done):
+        return False, False
+    expected = path[: -len(".vow")] + ".expected"
+    want = None
+    if os.path.exists(expected):
+        with open(expected, "rb") as f:
+            want = f.read()
+    with tempfile.TemporaryDirectory() as tmp:
+        if name not in THREADS:
+            wasm = os.path.join(tmp, "program.wasm")
+            done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env)
+            if expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
+                done = command(["node", RUNNER, wasm], env)
+                expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
+        # The other native targets build here too; the last one is the one that runs here.
+        exe = os.path.join(tmp, "program")
+        here = NATIVE or "linux-x86_64"
+        targets = ["linux-x86_64"] if name in THREADS else [t for t in TARGETS.values() if t != here] + [here]
+        built = True
+        for target in targets:
+            done = command([VOW, "build", path, "--target", target, "-o", exe], env)
+            built = expect(done.returncode == 0, f"{name}: build {target}", done) and built
+        if built and want is not None and NATIVE and targets[-1] == NATIVE:
+            *printed, last = want.splitlines(keepends=True)
+            status = int(re.fullmatch(rb"main: (-?\d+)\n?", last)[1]) % 256
+            done = command([exe], env)
+            expect(done.returncode == status and done.stdout == b"".join(printed), f"{name}: native output", done)
+    print(f"done {name}", flush=True)
+    return True, want is not None
+
+
 def main():
     if not os.path.isfile(VOW):
         sys.exit(f"no compiler at {VOW}: cargo build --release -p vow-cli, or set VOW")
     if not shutil.which("node"):
         sys.exit("node is needed to run the WebAssembly builds")
     if not NATIVE:
-        print("SKIPPED native executables: vow builds them for x86-64 Linux, and this system cannot run them")
+        print("SKIPPED native executables: there is no native target for this system")
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, VOW_CACHE_DIR=os.path.join(tmp, "cache"))
-        checked = run = 0
-        for path in programs():
-            name = os.path.relpath(path, EXAMPLES)
-            done = command([VOW, "check", path], env)
-            if not expect(done.returncode == 0, f"{name}: check", done):
-                continue
-            checked += 1
-            expected = path[: -len(".vow")] + ".expected"
-            want = None
-            if os.path.exists(expected):
-                with open(expected, "rb") as f:
-                    want = f.read()
-            if name not in NO_WASM and not name.startswith("webapp"):
-                wasm = os.path.join(tmp, "program.wasm")
-                done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env)
-                if expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
-                    done = command(["node", RUNNER, wasm], env)
-                    expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
-            exe = os.path.join(tmp, "program")
-            done = command([VOW, "build", path, "--target", "linux-x86_64", "-o", exe], env)
-            if expect(done.returncode == 0, f"{name}: build linux-x86_64", done) and want is not None and NATIVE:
-                *printed, last = want.splitlines(keepends=True)
-                status = int(re.fullmatch(rb"main: (-?\d+)\n?", last)[1]) % 256
-                done = command([exe], env)
-                expect(done.returncode == status and done.stdout == b"".join(printed), f"{name}: native output", done)
-            run += want is not None
-            print(f"ok   {name}", flush=True)
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            tried = list(pool.map(lambda path: try_program(path, env), programs()))
+        checked, run = (sum(column) for column in zip(*tried))
 
         rejected = os.path.join(EXAMPLES, "rejected")
         for entry in sorted(os.listdir(rejected)):

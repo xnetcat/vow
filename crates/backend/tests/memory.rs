@@ -446,8 +446,7 @@ fn grow_statement(step: i64) -> Expr {
 fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
     in_both_modes(|| {
         // Interpreter: a 64 MiB maximum. Wasm: the module's 65,535-page maximum (Node grants
-        // it; reserving is lazy). Native: `ulimit -v 256 MiB` for the child, so the reservation
-        // is at most 64 MiB. Each ends as Abort(134) after a different number of steps; the
+        // it; reserving is lazy). Native: a reservation of 64 MiB (`run_with_memory`). Each ends as Abort(134) after a different number of steps; the
         // program prints nothing, so the outcomes are identical.
         let p = grow_forever(16 * MIB);
         let want = Session { output: vec![], exits: vec![Exit::Abort(134)] };
@@ -455,10 +454,9 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
         assert_eq!(interp, want);
         let wasm = run_wasm_sessions(&[(emit_wasm(&p).unwrap(), vec![("main", vec![])])]).remove(0).unwrap();
         assert_eq!(wasm.1, want);
-        let elf = emit_elf_x86_64(&p).unwrap();
-        assert_eq!(run_elf_limited(&elf, Some(256 * 1024)).unwrap(), (vec![], 134));
+        assert_eq!(run_with_memory(&p, 64 * MIB), (vec![], 134));
         // A much lower limit still leaves room for the initial memory.
-        assert_eq!(run_elf_limited(&elf, Some(4 * 1024)).unwrap(), (vec![], 134));
+        assert_eq!(run_with_memory(&p, MIB), (vec![], 134));
 
         // Under the limit the memory works and grows until the reservation is used up: print
         // the step before each 4 MiB growth, touching the last byte after it.
@@ -473,7 +471,7 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
             block(fb, stmts, call(lp, vec![add(p[0].clone(), int(1))]))
         });
         let m = pb.func("main", &[], Ty::I64, |_, _| call(lp, vec![int(0)]));
-        let (output, status) = run_elf_limited(&emit_elf_x86_64(&pb.finish(m)).unwrap(), Some(256 * 1024)).unwrap();
+        let (output, status) = run_with_memory(&pb.finish(m), 64 * MIB);
         let steps = output.iter().filter(|b| **b == b'\n').count() as i64;
         assert_eq!((output, status), (lines(&(0..steps).collect::<Vec<_>>()), 134));
         // 256 MiB of address space gives a 128 MiB reservation, halved to 64 MiB: the initial
@@ -536,7 +534,7 @@ fn native_memory_grows_beyond_four_gibibytes() {
             ];
             block(fb, stmts, mem_size())
         });
-        let (output, status) = run_elf(&emit_elf_x86_64(&p).unwrap()).unwrap();
+        let (output, status) = run_with_memory(&p, 16 * g);
         assert_eq!(output, lines(&[INITIAL_MEMORY, 123, 9, 5, 0]));
         assert_eq!(status, ((INITIAL_MEMORY + 8 * g) & 0xFF) as i32);
     });
@@ -554,13 +552,13 @@ fn out_of_range_addresses_fail_instead_of_wrapping() {
             assert!(err.message.contains("outside the memory"), "{}: {}", name, err.message);
             let wasm = run_wasm_batch(&[emit_wasm(&p).unwrap()]).remove(0);
             assert!(wasm.as_ref().is_err_and(|e| outside_the_memory(e)), "{}: {:?}", name, wasm);
-            let elf = run_elf(&emit_elf_x86_64(&p).unwrap());
+            let elf = run_elf(&emit_executable(&p).unwrap());
             assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{}: {:?}", name, elf);
         }
         // An 8-byte access that starts in bounds but ends outside.
         let p = main_only(|_| load64(sub(mem_size(), int(7))));
         assert!(vow_backend::interpret(&p, FUEL).is_err());
-        assert!(run_elf(&emit_elf_x86_64(&p).unwrap()).is_err());
+        assert!(run_elf(&emit_executable(&p).unwrap()).is_err());
         assert!(run_wasm_batch(&[emit_wasm(&p).unwrap()]).remove(0).is_err());
     });
 }
@@ -570,12 +568,16 @@ fn programs_without_memory_pay_nothing_for_it() {
     in_both_modes(|| {
         // No memory, global or memory export in Wasm (checked by `expected_interface` in every
         // differential test), and no mmap in the native start-up code.
-        let mmap = [0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05];
+        let mmap: &[u8] = match host() {
+            Target::Arm64Macos => b"_mmap\0",
+            Target::Arm64Linux => &[0xC8, 0x1B, 0x80, 0xD2], // mov x8, #222
+            _ => &[0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05],
+        };
         let contains = |hay: &[u8]| hay.windows(mmap.len()).any(|w| w == mmap);
         let plain = main_only(|fb| fb.seq(print(int(1)), int(0)));
-        assert!(!contains(&emit_elf_x86_64(&plain).unwrap()));
+        assert!(!contains(&emit_executable(&plain).unwrap()));
         let with_memory = main_only(|_| mem_size());
-        assert!(contains(&emit_elf_x86_64(&with_memory).unwrap()));
+        assert!(contains(&emit_executable(&with_memory).unwrap()));
         expect("memory size only", with_memory, &[], INITIAL_MEMORY);
     });
 }
@@ -663,7 +665,7 @@ fn narrow_accesses_outside_the_memory_fail() {
         for ((name, p), wasm) in programs.iter().zip(run_wasm_batch(&modules)) {
             assert!(vow_backend::interpret(p, FUEL).is_err(), "{name}");
             assert!(wasm.as_ref().is_err_and(|e| outside_the_memory(e)), "{name}: {wasm:?}");
-            let elf = run_elf(&emit_elf_x86_64(p).unwrap());
+            let elf = run_elf(&emit_executable(p).unwrap());
             assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{name}: {elf:?}");
         }
     });
@@ -835,7 +837,7 @@ fn fills_outside_the_memory_fail() {
                 let err = vow_backend::interpret(&p, FUEL).unwrap_err();
                 assert!(err.message.contains("outside the memory"), "{name}: {}", err.message);
                 assert!(run_wasm_batch(&[emit_wasm(&p).unwrap()]).remove(0).is_err(), "{name}");
-                let elf = run_elf(&emit_elf_x86_64(&p).unwrap());
+                let elf = run_elf(&emit_executable(&p).unwrap());
                 assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{name}: {elf:?}");
             }
         }

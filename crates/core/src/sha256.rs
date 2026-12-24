@@ -1,5 +1,6 @@
-//! SHA-256 (FIPS 180-4). The workspace has no outside dependencies, so package contents are
-//! hashed here; the tests compare against the published vectors.
+//! SHA-256 (FIPS 180-4). The workspace has no outside dependencies, so package contents and the
+//! pages of macOS executables are hashed here; the tests compare against the published vectors.
+//! (The kernel has its own, since it depends on nothing it does not check.)
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -90,6 +91,13 @@ impl Default for Sha256 {
     }
 }
 
+/// The hash of `data`.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(data);
+    hash.finish()
+}
+
 /// Lower-case hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -100,9 +108,7 @@ mod tests {
     use super::*;
 
     fn sha(data: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(data);
-        hex(&h.finish())
+        hex(&sha256(data))
     }
 
     /// The vectors of FIPS 180-2 appendix B and lengths around the padding boundary, as

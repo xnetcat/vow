@@ -169,7 +169,8 @@ To replace a file so that nobody ever sees half of it, write a new file beside i
 `time.now()` is the time in nanoseconds since 1970, `time.monotonic()` a clock for measuring that is
 never set back. `time.sleep(ns)`; `time.after(at, ns)` is the end of a wait that begins at `at`, and
 the largest number instead of one that wraps. `time.rfc3339(ns)` and `time.http_date(ns)` format,
-`time.civil(ns)` gives the parts. All dates are in UTC.
+`time.civil(ns)` gives the parts. All dates are in UTC; `std/calendar.vow` reads dates, counts with them and knows distances from
+UTC ([`LIBRARY.md`](LIBRARY.md), section 5).
 
 `random.fill` and `random.seed` get bytes from the system that are fit for keys. The generator
 (`random.from`, `random.next`, `random.below`) is a pure function of its seed, not fit for secrets:
@@ -348,7 +349,7 @@ proc main() -> i64 {
 
 ## Targets
 
-| | Linux | WebAssembly in Node | WebAssembly in a browser |
+| | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
 | Streams, arguments, environment | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | `io.unsupported()` |
@@ -361,6 +362,11 @@ it (`loadVow`, and `systemCalls` for other loaders). Sockets are missing in Node
 that a program can wait on.
 
 A program that does not use an operation has none of this in it.
+
+A program for macOS gives the same error numbers as on Linux, also where macOS has others or none, and the same
+one of several. What the systems themselves do differently stays: the usual file system of macOS takes
+`a` and `A` for the same name, takes only names that are UTF-8 (error 84), and has no `/proc`; a path has at most
+1023 bytes there (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted
 

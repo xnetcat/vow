@@ -122,12 +122,12 @@ jobs:
         run: python3 ci/platforms.py ci >> "$GITHUB_OUTPUT"
 
   platform:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} (${{ matrix.shard }}/${{ matrix.shards }})
     needs: platforms
     # A matrix may not be empty.
     if: needs.platforms.outputs.matrix != '[]'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -138,12 +138,19 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: ${{ matrix.name }}
+          cache: ${{ matrix.name }}-${{ matrix.shard }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
+      # The encoder of ARM64 is compared with clang, the files are read by llvm-objdump and
+      # readelf, and strace counts system calls.
+      - name: Tools for the tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm strace
       - run: cargo build --release -p vow-cli
+        if: matrix.shard == 1
       - run: python3 ci/examples.py
-      # What needs x86-64 Linux is left out and listed: ci/macos-skip.txt.
-      - run: python3 ci/test.py --require node,git
+        if: matrix.shard == 1
+      # What a system cannot run prints a line that begins with `skipped:`.
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/${{ matrix.shards }} --require node,git

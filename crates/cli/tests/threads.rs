@@ -189,18 +189,24 @@ fn the_new_words_are_not_reserved() {
     assert_eq!(codes("proc par(n: i64) -> i64 { n } proc spawn() -> i64 { par(1) } proc t() -> i64 { spawn() }"), OK);
 }
 
-/// `spawn` has no meaning in a WebAssembly module, unless nothing reaches it.
+/// `spawn` has no meaning for a target without threads, unless nothing reaches it.
 #[test]
 fn a_target_without_threads() {
-    let build = |src: &str| {
-        let c = check(src);
-        assert!(c.ok(), "{:?}", c.diags);
-        vow_cli::build(&c, vow_cli::Target::Wasm, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
-    };
-    assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()));
-    assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()));
-    assert_eq!(build("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }"), Err("E3050".into()));
-    assert_eq!(build("proc main() -> i64 { par let a = one(), b = one(); a - b }"), Ok(()));
+    let without: Vec<vow_cli::Target> = vow_cli::Target::ALL.into_iter().map(|(_, t)| t).filter(|t| !t.threads()).collect();
+    assert!(without.contains(&vow_cli::Target::Wasm));
+    for target in without {
+        let build = |src: &str| {
+            let c = check(src);
+            assert!(c.ok(), "{:?}", c.diags);
+            vow_cli::build(&c, target, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
+        };
+        assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()), "{target:?}");
+        assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()), "{target:?}");
+        // What an `export` reaches is only built where there are exports.
+        let exported = if target == vow_cli::Target::Wasm { Err("E3050".into()) } else { Ok(()) };
+        assert_eq!(build("export proc f() -> i64 { spawn say(1); 0 } proc main() -> i64 { 0 }"), exported, "{target:?}");
+        assert_eq!(build("proc main() -> i64 { par let a = one(), b = one(); a - b }"), Ok(()), "{target:?}");
+    }
 }
 
 /// Builds and runs `src` in both modes, and compares with what is expected.
@@ -210,7 +216,7 @@ fn runs(name: &str, src: &str, status: i32, stdout: &str) {
     std::fs::write(&file, src).expect("write");
     for mode in [&[][..], &["--no-opt"]] {
         let exe = dir.path("p");
-        let out = vow(&[&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)], mode].concat());
+        let out = vow(&[&["build", s(&file), "--target", native(), "-o", s(&exe)], mode].concat());
         assert_eq!(out.status, Some(0), "{name}: {}", out.stderr);
         let out = run_cmd(&mut std::process::Command::new(&exe), Duration::from_secs(60));
         assert!(!out.timed_out, "{name} {mode:?} hangs");
@@ -240,6 +246,9 @@ proc main() -> i64 {{
 /// Threads that start threads, with arguments that are functions.
 #[test]
 fn threads_that_start_threads() {
+    if !threads() {
+        return;
+    }
     let src = format!(
         "import \"std/chan.vow\";
 {PRELUDE}

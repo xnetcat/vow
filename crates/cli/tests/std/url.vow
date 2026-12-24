@@ -1,0 +1,172 @@
+// `std/url.vow`: the parts of an address, what is refused and where, and long hostile input.
+// `peer/url.mjs` compares it with the grammar of RFC 3986 and with Node.
+import "std/url.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+fn part_is(ref p: option.Owned(Str), ref want: Str) -> Bool {
+  match p {
+    none => false,
+    some(s) => Str.eq(s, want),
+  }
+}
+
+fn bad_at(d: url.Parsed, i: i64) -> Bool {
+  match d {
+    ok(u) => {
+      let u = url.free(u);
+      false
+    },
+    bad(at) => at == i,
+  }
+}
+
+fn printed(d: url.Parsed) -> Str {
+  match d {
+    ok(u) => {
+      let r = url.text(u);
+      let u = url.free(u);
+      r
+    },
+    bad(at) => std.push_i64("bad ", at),
+  }
+}
+
+// `to` in a document at `base`, in its normal form.
+fn resolved(ref base: Str, ref to: Str) -> Str {
+  match url.parse(base) {
+    bad(_) => "bad base",
+    ok(b) => {
+      let r = match url.parse(to) {
+        bad(_) => "bad reference",
+        ok(u) => printed(url.Parsed.ok(url.normal(url.resolve(b, u)))),
+      };
+      let u = url.free(b);
+      r
+    },
+  }
+}
+
+proc test.the_parts() -> Bool {
+  match url.parse("https://me:pw@[2001:db8::7]:8443/a%2Fb/c?x=1&y#top") {
+    bad(_) => false,
+    ok(u) => {
+      let good = part_is(u.scheme, "https") && part_is(u.user, "me:pw")
+        && part_is(u.host, "[2001:db8::7]") && option.or(i64, u.port, 0) == 8443
+        && Str.eq(u.path, "/a%2Fb/c") && part_is(u.query, "x=1&y") && part_is(u.fragment, "top");
+      let v = url.segments(u.path);
+      let good = good
+        && (
+          if vec.len(Str, v) == 2 {
+            Str.eq(vec.at(Str, v, 0), "a/b") && Str.eq(vec.at(Str, v, 1), "c")
+          } else {
+            false
+          }
+        );
+      vec.free_all(Str, v, Str.drop);
+      url.free(u);
+      good
+    },
+  }
+}
+
+proc test.where_it_is_wrong() -> Bool {
+  bad_at(url.parse("http://a b/"), 8) && bad_at(url.parse("http://a/b\\c"), 10)
+    && bad_at(url.parse("http://a/%zz"), 9) && bad_at(url.parse("http://a:80x/"), 11)
+    && bad_at(url.parse("http://a:65536/"), 13) && bad_at(url.parse("1a:b"), 0)
+    && bad_at(url.parse("a?b\x00"), 3) && bad_at(url.parse("a#b#c"), 3)
+    && bad_at(url.parse("http://[::1/"), 8) && bad_at(url.parse("http://[::1]x/"), 12)
+    && bad_at(url.parse("http://a@b@c/"), 10) && bad_at(url.parse("ü"), 0)
+    && bad_at(url.parse("a%4"), 1)
+}
+
+// What is printed means what was meant, also where the parts alone would read as something else.
+proc test.no_path_becomes_a_host() -> Bool {
+  is(resolved("a:/b", ".//evil.org/x"), "a:/.//evil.org/x")
+    && is(resolved("http://a/b", "/.//c"), "http://a//c")
+    && is(
+      printed(
+        url.Parsed.ok(
+          url.Url.url(
+            option.Owned.none(Str), option.Owned.none(Str), option.Owned.none(Str),
+            option.Option.none(i64), "a:b", option.Owned.none(Str), option.Owned.none(Str)
+          ),
+        ),
+      ),
+      "./a:b"
+    )
+    && is(
+      printed(
+        url.Parsed.ok(
+          url.Url.url(
+            option.Owned.none(Str), option.Owned.none(Str), option.Owned.some(Str, "h"),
+            option.Option.some(i64, 1), "a", option.Owned.none(Str), option.Owned.none(Str)
+          ),
+        ),
+      ),
+      "//h:1/a"
+    )
+}
+
+proc test.one_form() -> Bool {
+  is(
+    resolved("HTTP://Example.ORG:80", "%7euser/%c3%a9/./x/../?q=%2f"),
+    "http://example.org/~user/%C3%A9/?q=%2F"
+  ) && is(resolved("https://a:80/%2e%2E/b", ""), "https://a:80/b")
+}
+
+proc test.fields_of_a_query() -> Bool {
+  let good = match url.fields("name=J%C3%BCrgen+K&empty=&&flag&name=2") {
+    bad(_) => false,
+    ok(v) => {
+      let first = url.field(v, "name");
+      let flag = url.field(v, "flag");
+      let none = url.field(v, "other");
+      let good = part_is(first, "Jürgen K") && part_is(flag, "") && !option.has(Str, none)
+        && vec.len(url.Field, v) == 4
+        && is(url.query_of(v), "name=J%C3%BCrgen+K&empty=&flag=&name=2");
+      url.free_part(first);
+      url.free_part(flag);
+      url.free_part(none);
+      url.free_fields(v);
+      good
+    },
+  };
+  good && (
+    match url.fields("a=1&b=%4") {
+      bad(at) => at == 6,
+      ok(v) => {
+        let u = url.free_fields(v);
+        false
+      },
+    }
+  )
+}
+
+fn times(ref s: Str, n: i64, r: Str) -> Str decreases n {
+  if 0 < n { times(s, n - 1, Str.concat(r, s)) } else { r }
+}
+
+// The normal form of `front` and `n` times `s`, and how long it is.
+fn long(ref front: Str, ref s: Str, n: i64) -> i64 {
+  let whole = times(s, n, Str.clone(front));
+  let r = resolved("http://h/", whole);
+  let k = Str.len(r);
+  let u = Str.drop(whole);
+  let u = Str.drop(r);
+  k
+}
+
+// A step for each byte, whatever the bytes are: with a step for each pair of them this takes hours.
+proc test.long_addresses() -> Bool {
+  long("/", "a/../", 300000) == 9 && long("/", "../", 300000) == 9 && long("/", "a/", 300000)
+    == 600009 && long("", "/..", 300000) == 9 && long("//", "[", 300000) == 13
+    && long("//[", "1:", 300000) == 13 && long("//[v", "1", 600000) == 13
+    && long("//", "1.", 300000) == 600008 && long("", "@", 300000) == 300009
+    && long("//", "@", 300000) == 13 && long("a", ":", 300000) == 300001 && long("?", "%41", 300000)
+    == 300010
+}

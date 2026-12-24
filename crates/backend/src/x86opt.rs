@@ -23,7 +23,7 @@
 //!
 //! The first six argument slots that are integers are passed in `rdi rsi rcx r8 r9 r10`
 //! (`ARG_REGS`), the first eight that are floats in `xmm0`-`xmm7`, and results are returned
-//! in the same registers ([`places`]). The others use the stack: the caller
+//! in the same registers ([`crate::ra::Machine::places`]). The others use the stack: the caller
 //! reserves, at `rsp` when it calls, the argument slots that are left, 8 bytes each, and after
 //! them the result slots; the callee reads and writes them above its return address.
 //! Callee-saved registers (`rbx rbp r12`-`r15`) a function uses are pushed in its prologue
@@ -675,7 +675,7 @@ struct Gen<'a> {
     /// Blocks before the prologue: they return without an epilogue.
     bare: Vec<bool>,
     /// Registers moves may borrow when they hold nothing.
-    scratch: u32,
+    scratch: Set,
     /// The comparison (`test` and the operands of a [`Cond`]) the flags come from.
     flags: Option<(bool, Op, Op)>,
     /// What goes behind the last block.
@@ -795,7 +795,7 @@ impl Gen<'_> {
     }
 
     /// `mov dst, src` for any two places; `free` are registers it may overwrite.
-    fn mov(&mut self, dst: Src, src: Src, free: u32) {
+    fn mov(&mut self, dst: Src, src: Src, free: Set) {
         match (dst, src) {
             _ if dst == src => {}
             (Src::R(r), s) => self.load(r, s, false),
@@ -893,7 +893,7 @@ impl Gen<'_> {
 
     /// Does all of `moves` (destination, source) at once. `free` are registers that hold
     /// nothing before or after (those among the moves are left out here).
-    fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: u32) {
+    fn moves(&mut self, moves: impl IntoIterator<Item = Move>, mut free: Set) {
         let mut pending: Vec<Move> = moves.into_iter().filter(|(d, s)| d != s).collect();
         free &= self.scratch;
         for (d, s) in &pending {
@@ -1386,6 +1386,7 @@ impl Gen<'_> {
                     self.load(d, Src::Secret(*word), true);
                 }
             }
+            Inst::Arm { .. } => unreachable!("only made for ARM64"),
             Inst::Own { dst } => {
                 if let Some(d) = self.dst(*dst) {
                     x86par::load_block(&mut self.a, d, x86par::OWN);
@@ -2006,7 +2007,7 @@ pub(crate) fn unlikely(t: &Term) -> Option<usize> {
 /// The order of the code: reverse postorder where, of two successors, the one that leaves
 /// more loops comes later, and then the one that is [`unlikely`]. The blocks marked `rare` are
 /// at the end.
-fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
+pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::with_capacity(f.blocks.len());
     let succ = |b: B| -> Vec<B> {
@@ -2047,7 +2048,7 @@ fn function(
     f: &Fun,
     frame: Option<B>,
     asks: &mut [Asks],
-    destroys: &mut [u32],
+    destroys: &mut [Set],
     index: usize,
     func_labels: &[Label],
     kernels: &vector::x86::Kernels,
@@ -2067,7 +2068,7 @@ fn function(
         Inst::Vector { args, .. } => VECTOR_ARGS[..args.len()].iter().fold(vector::x86::CLOBBERS, |m, r| m | 1 << r),
         _ => CALLER_SAVED,
     };
-    let alloc = allocate(f, &cfg, &order, &freq, &destroyed);
+    let alloc = allocate(f, &cfg, &order, &freq, &X86, &destroyed);
 
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.
@@ -2111,7 +2112,7 @@ fn function(
     // register.
     let mut bare = vec![false; f.blocks.len()];
     if let Some(at) = frame.filter(|_| !stack_params) {
-        let saved_mask = saved.iter().fold(0u32, |m, r| m | 1 << r);
+        let saved_mask = saved.iter().fold(0, |m: Set, r| m | 1 << r);
         let plain = |v: V| match alloc.loc[v as usize] {
             Loc::R(r) => saved_mask & (1 << r) == 0,
             Loc::S(_) => false,

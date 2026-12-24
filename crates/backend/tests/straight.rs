@@ -607,6 +607,25 @@ fn what_is_done_twice_is_done_at_once() {
     compare_all(&programs.map(|p| ("a pair".to_string(), p)));
 }
 
+/// The emitter of ARM64 has no pairs, and stores no registers around calls: it would panic if it met one
+/// (`docs/internals/vectors.md` says what it would need).
+#[test]
+fn pairs_and_saves_are_not_made_for_arm64() {
+    let mut pairs = 0;
+    for seed in 0..60 {
+        let p = random_program(seed);
+        pairs += usize::from(native(&p, Vectors::Auto) != native(&p, Vectors::Off));
+        for target in [Target::Arm64Linux, Target::Arm64Macos] {
+            let made = [Vectors::Auto, Vectors::Off].map(|vectors| {
+                let options = Options { vectors, ..Options::default() };
+                vow_backend::emit_native(&p, &options, target).expect("emit")
+            });
+            assert!(made[0] == made[1], "seed {seed}, {target:?}");
+        }
+    }
+    assert!(pairs > 30, "{pairs}");
+}
+
 /// The square roots of four words in a loop that is none of vectors, as each sum needs the one before.
 /// If it is known that there are four turns they are written out, and then they are pairs.
 #[test]
@@ -650,10 +669,14 @@ fn known_turns_after_known_turns() {
         });
         on_arrays(pb, |fb, a, _| {
             let from = if unknown { if_(lt(load64(int(ARGS)), int(3)), int(0), int(2), Ty::I64) } else { int(0) };
-            let mut turns = |from: Expr, n: i64| call(f, vec![from, int(n), int(wanted), a.clone()]);
+            let turns = |from: Expr, n: i64| call(f, vec![from, int(n), int(wanted), a.clone()]);
             let (first, other) = (turns(from, n), turns(int(1), 5));
             let last = turns(turns(first, n + 3), n + 5);
-            fb.seq(print(last), fb.let_(Ty::I64, other, |fb, x| fb.seq(print(x.clone()), print(turns(x, 9)))))
+            let rest = fb.let_(Ty::I64, other, |fb, x| {
+                let again = turns(x.clone(), 9);
+                fb.seq(print(x), print(again))
+            });
+            fb.seq(print(last), rest)
         })
     };
     let all = [(4, 9), (4, 2), (4, 1), (3, 0), (0, 5), (1, 1)];

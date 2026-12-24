@@ -309,11 +309,15 @@ fn random_program(seed: u64) -> Program {
 
 fn run(seeds: std::ops::Range<u64>) {
     let seeds: Vec<u64> = seeds.collect();
-    let output = parallel(&seeds, |seed| {
+    let output = parallel(&(0..seeds.len()).collect::<Vec<_>>(), |k| {
+        let seed = &seeds[*k];
         let p = random_program(*seed);
         let run = interp_session(&p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("seed {seed}: interpret: {e}"));
         for checks in [false, true] {
             let elf = emit_native(&p, (true, checks)).unwrap_or_else(|e| panic!("seed {seed}: emit: {e}"));
+            if !runs_natively(*k, seeds.len()) {
+                continue;
+            }
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             assert!(output == run.output && status == run.exits[0].status(), "seed {seed}, checks {checks}: differs from the interpreter");
         }

@@ -1,0 +1,1038 @@
+//! What the ARM64 emitter puts around a program: the start, the linear memory, standard output,
+//! which is held back in a buffer, the operations of the IR's `SYS_TABLE`, and the ends of
+//! a program. It does what `x86rt.rs` and `x86opt.rs` do on x86-64, whose documentation says
+//! why; only how differs.
+//!
+//! # Two systems
+//!
+//! On Linux the runtime makes system calls. ARM64 has fewer of them than x86-64 (`openat` and no
+//! `open`), a shorter `struct stat`, and four flags of `open` with other values. On macOS only
+//! the functions of libSystem are a stable interface, so there the runtime calls these
+//! ([`Runtime::sys`] gives both the same form), and `a64mac.rs` turns what they take and give into what
+//! the table describes: numbers, flags and layouts of x86-64 Linux, which the standard
+//! library knows on every target.
+//!
+//! # State
+//!
+//! A segment of zeros has the state of the runtime ([`HELD`] and what follows), the
+//! output buffer and the stack of the signal handler. On macOS the pointers to the functions of
+//! libSystem are in a segment in front of it, which nobody can write once the program runs.
+//!
+//! # Registers
+//!
+//! The routines take operands in `x0`-`x5`, return in `x0`, and destroy only what a call may
+//! destroy (`a64low::CALLER_SAVED`) and the emitter's registers. `sp` is a multiple of 16
+//! wherever something is called.
+
+use crate::a64::{self, access, access_at, addsub_imm, load, mov, pair, store, Asm, Cc, Else, Label, Logic, Mem, Shift, Step, LR, SP, V0, ZR};
+use crate::a64low::MEMORY;
+use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
+use crate::check::Uses;
+use crate::{a64mac, elf, macho, BackendError};
+use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Os {
+    Linux,
+    Mac,
+}
+
+/// How much is reserved in front of the memory for [`SIZE`] and its neighbours: a page of the
+/// largest size there is.
+const FRONT: i64 = 1 << 16;
+/// The memory grows by multiples of this, which is a multiple of the size of a page.
+const CHUNK: i64 = 1 << 16;
+/// The most bytes reserved for it.
+const RESERVE: i64 = 1 << 40;
+
+/// The state, by its place in the segment. How many bytes are held back:
+pub(crate) const HELD: u64 = 0;
+/// 0: not known yet; [`HOLD`] or [`DIRECT`].
+const MODE: i64 = 8;
+const HOLD: u64 = 1;
+const DIRECT: u64 = 2;
+/// The arguments and the environment of `main` on macOS.
+pub(crate) const ARGUMENTS: u64 = 16;
+pub(crate) const ENVIRONMENT: u64 = 24;
+/// The files that `a64mac.rs` makes up.
+pub(crate) const MADE_UP: u64 = 256;
+/// Where the buffer starts, and its size.
+const BYTES: u64 = 4096;
+const BUFFER: i64 = 1 << 16;
+/// The stack of the signal handler: macOS takes none below 32 KiB, and on Linux what the kernel
+/// saves there takes 9 KiB with the largest vector registers.
+const HANDLER_STACK: i64 = 1 << 16;
+/// The segment for pointers to functions, which is in front of the state on macOS.
+pub(crate) const POINTERS: u64 = 1 << 14;
+
+/// How far from the stack pointer an access is taken to be one to the stack.
+const NEAR_STACK: i64 = 64 << 10;
+
+pub(crate) const EINTR: u64 = 4;
+const EAGAIN: u64 = 11;
+const EPIPE: u64 = 32;
+
+const SIGFPE: i64 = 8;
+const SIGBUS: i64 = 10;
+const SIGSEGV: i64 = 11;
+const SIGPIPE: i64 = 13;
+
+/// A system call on Linux, by its number, and a function of libSystem.
+#[derive(Clone, Copy)]
+pub(crate) enum Call {
+    Both(i64, &'static str),
+}
+
+const WRITE: Call = Call::Both(64, "_write");
+const EXIT: Call = Call::Both(94, "__exit");
+const MMAP: Call = Call::Both(222, "_mmap");
+const MUNMAP: Call = Call::Both(215, "_munmap");
+const MPROTECT: Call = Call::Both(226, "_mprotect");
+
+/// Labels of the routines here.
+#[derive(Clone, Copy)]
+pub(crate) struct Labels {
+    pub(crate) print_i64: Label,
+    pub(crate) print_bytes: Label,
+    pub(crate) grow: Label,
+    pub(crate) fill: Label,
+    /// Ends the program with the status in `x0`, after it wrote out what is held back.
+    pub(crate) abort: Label,
+    /// Ends it for lack of memory.
+    no_memory: Label,
+    /// The same, for the program's own end with status 134, if it has the linear memory.
+    pub(crate) ends_134: Option<Label>,
+    /// Ends it after an access outside of the memory, and after a division by zero.
+    pub(crate) fault: Label,
+    pub(crate) no_divisor: Label,
+    /// Writes out what is held back.
+    pub(crate) flush: Label,
+    /// Appends `x2 > 0` bytes at `x1` to the output.
+    out: Label,
+    /// On macOS: minus the number that Linux has for the error the last function reported.
+    pub(crate) error: Label,
+    /// The first of the operations, one label per row of the table.
+    sys: Label,
+}
+
+impl Labels {
+    pub(crate) fn sys(&self, op: SysOp) -> Label {
+        self.sys.after(op as usize)
+    }
+}
+
+pub(crate) struct Runtime {
+    pub(crate) way: Way,
+    pub(crate) uses: Uses,
+    checks: bool,
+    pub(crate) labels: Labels,
+    pub(crate) shared: a64mac::Shared,
+    /// The functions of libSystem used so far, in the order of their pointers.
+    functions: Vec<&'static str>,
+}
+
+/// `x` rounded up to a multiple of `to`, a power of two.
+pub(crate) fn round_up(x: u64, to: u64) -> u64 {
+    (x + to - 1) & !(to - 1)
+}
+
+/// Puts `r` and `s` at `sp + at`.
+pub(crate) fn keep(asm: &mut Asm, r: u8, s: u8, at: i64) {
+    asm.put(pair(false, r, s, SP, at, Step::None));
+}
+
+/// Takes them back.
+pub(crate) fn back(asm: &mut Asm, r: u8, s: u8, at: i64) {
+    asm.put(pair(true, r, s, SP, at, Step::None));
+}
+
+impl Runtime {
+    pub(crate) fn new(asm: &mut Asm, way: Way, uses: &Uses, checks: bool) -> Runtime {
+        let [print_i64, print_bytes, grow, fill, abort, no_memory, fault, no_divisor, flush, out, error] = std::array::from_fn(|_| asm.label());
+        let sys = asm.labels(SYS_TABLE.len());
+        let ends_134 = uses.memory.then_some(no_memory);
+        let labels = Labels { print_i64, print_bytes, grow, fill, abort, no_memory, ends_134, fault, no_divisor, flush, out, error, sys };
+        Runtime { way, uses: *uses, checks, labels, shared: a64mac::Shared::new(asm), functions: Vec::new() }
+    }
+
+    fn linux(&self) -> bool {
+        self.way.os == Os::Linux
+    }
+
+    /// Whether the program has the linear memory; the secret is in front of it.
+    fn memory(&self) -> bool {
+        self.uses.memory || self.uses.secret != 0
+    }
+
+    /// `d` = the address of this place of the state.
+    pub(crate) fn state(&self, asm: &mut Asm, d: u8, at: u64) {
+        asm.data(d, at + if self.linux() { 0 } else { POINTERS });
+    }
+
+    /// Calls a function of libSystem. What it returns is in `x0`; `x0`-`x17` are destroyed, and
+    /// `v0`-`v7` and `v16`-`v31`.
+    pub(crate) fn function(&mut self, asm: &mut Asm, name: &'static str) {
+        let k = self.functions.iter().position(|f| *f == name).unwrap_or_else(|| {
+            self.functions.push(name);
+            self.functions.len() - 1
+        });
+        asm.data(a64::X16, 8 * k as u64);
+        asm.put(load(Mem::X, a64::X16, a64::X16, 0));
+        asm.put(a64::blr(a64::X16));
+    }
+
+    /// The same for one that returns an `int`, and -1 for an error: `x0` is minus the number of
+    /// the error then.
+    pub(crate) fn checked(&mut self, asm: &mut Asm, name: &'static str) {
+        self.function(asm, name);
+        asm.put(a64::extract(true, 0, 0, 0, 32)); // sxtw x0, w0
+        self.or_error(asm);
+    }
+
+    /// Turns -1 in `x0` into minus the number of the error.
+    pub(crate) fn or_error(&mut self, asm: &mut Asm) {
+        let fine = asm.label();
+        asm.jump_bit(false, 0, 63, fine);
+        asm.call(self.labels.error);
+        asm.bind(fine);
+    }
+
+    /// `svc` with this number.
+    fn svc(&self, asm: &mut Asm, number: i64) {
+        asm.mov_imm(8, number);
+        asm.put(a64::SVC);
+    }
+
+    /// One operation with the operands in `x0`-`x5`. `x0` is its result, or minus the number
+    /// of the error. Treat it as a call: `x0`-`x17` are destroyed.
+    fn sys(&mut self, asm: &mut Asm, call: Call) {
+        let Call::Both(number, name) = call;
+        if self.linux() {
+            return self.svc(asm, number);
+        }
+        self.function(asm, name);
+        // `mprotect` and `munmap` return an `int`, the others 64 bits; each is -1 for an error.
+        if matches!(name, "_mprotect" | "_munmap") {
+            asm.put(a64::extract(true, 0, 0, 0, 32));
+        }
+        asm.put(addsub_imm(false, true, ZR, 0, 1)); // cmn x0, #1
+        let fine = asm.label();
+        asm.jump_if(Cc::Ne, fine);
+        asm.call(self.labels.error);
+        asm.bind(fine);
+    }
+
+    /// Ends the program with the status in `x0`.
+    fn exit(&mut self, asm: &mut Asm) {
+        match EXIT {
+            Call::Both(number, _) if self.linux() => self.svc(asm, number),
+            Call::Both(_, name) => self.function(asm, name),
+        }
+        asm.put(a64::UDF);
+    }
+
+    /// Writes the message to standard error.
+    fn complain(&mut self, asm: &mut Asm, message: &[u8]) {
+        let (text, after) = (asm.label(), asm.label());
+        asm.mov_imm(0, 2);
+        asm.address(1, text);
+        asm.mov_imm(2, message.len() as i64);
+        self.sys(asm, WRITE);
+        asm.jump(after);
+        asm.bind(text);
+        asm.bytes(message);
+        asm.bind(after);
+    }
+
+    /// Writes out what is held back, where the program ends.
+    fn flush(&self, asm: &mut Asm) {
+        if self.uses.prints() {
+            asm.call(self.labels.flush);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The start
+
+    /// The entry point: sets everything up, calls `main` and ends with its result.
+    pub(crate) fn start(&mut self, asm: &mut Asm, program: &Program, main: Label) {
+        let (handler, data) = (asm.label(), asm.label());
+        if !self.linux() {
+            // main(argc, argv, envp, apple)
+            self.state(asm, 9, ARGUMENTS);
+            asm.put(pair(false, 1, 2, 9, 0, Step::None));
+            if self.way.deletes_itself {
+                a64mac::delete_itself(self, asm);
+            }
+        }
+        asm.put(mov(29, ZR));
+        self.handle_faults(asm, handler);
+        if self.uses.prints() || [SysOp::Write, SysOp::Sendto].iter().any(|op| self.uses.has_sys(*op)) {
+            // A write to a closed pipe or connection is an error, not the end.
+            asm.mov_imm(9, 1); // SIG_IGN
+            self.on_signal(asm, SIGPIPE, 0);
+        }
+        if self.memory() {
+            self.reserve(asm, program.initial_memory());
+        }
+        if !program.data.is_empty() {
+            self.copy_data(asm, data, program.data.len());
+        }
+        if self.uses.secret != 0 {
+            self.draw_secret(asm);
+        }
+        asm.call(main);
+        asm.jump(self.labels.abort);
+
+        self.end(asm);
+        self.fault_handler(asm, handler);
+        self.output(asm);
+        if self.uses.grow {
+            asm.bind(self.labels.grow);
+            self.grow(asm);
+        }
+        if self.uses.fill {
+            asm.bind(self.labels.fill);
+            self.fill(asm);
+        }
+        let uses = self.uses;
+        for row in SYS_TABLE.iter().filter(|r| uses.has_sys(r.op)) {
+            asm.bind(self.labels.sys(row.op));
+            self.operation(asm, row);
+        }
+        if !self.linux() {
+            a64mac::shared(self, asm);
+        }
+        if !program.data.is_empty() {
+            asm.bind(data);
+            for (at, bytes) in &program.data {
+                asm.bytes(&at.to_le_bytes());
+                asm.bytes(&(bytes.len() as u64).to_le_bytes());
+                asm.bytes(bytes);
+                asm.bytes(&vec![0; bytes.len().wrapping_neg() / 4 % 2 * 4]);
+            }
+        }
+    }
+
+    /// Has the system call the function in `x9` on a signal, with the flags in the table of
+    /// its own. `x9` may be `SIG_IGN`.
+    fn on_signal(&mut self, asm: &mut Asm, signal: i64, flags: i64) {
+        asm.add_imm(SP, SP, -32);
+        if self.linux() {
+            // { handler, flags, restorer, no signals }: without a restorer the kernel has its own.
+            asm.mov_imm(10, flags);
+            keep(asm, 9, 10, 0);
+            keep(asm, ZR, ZR, 16);
+        } else {
+            // { handler, no signals (32 bits), flags (32 bits) }
+            asm.mov_imm(10, flags << 32);
+            keep(asm, 9, 10, 0);
+        }
+        asm.mov_imm(0, signal);
+        asm.put(addsub_imm(false, false, 1, SP, 0));
+        asm.mov_imm(2, 0);
+        if self.linux() {
+            asm.mov_imm(3, 8);
+            self.svc(asm, 134); // rt_sigaction
+        } else {
+            self.function(asm, "_sigaction");
+        }
+        asm.add_imm(SP, SP, 32);
+    }
+
+    /// Has the system call `handler`, on a stack of its own, for the first access to an
+    /// address that is not there.
+    fn handle_faults(&mut self, asm: &mut Asm, handler: Label) {
+        asm.add_imm(SP, SP, -32);
+        self.state(asm, 9, self.handler_stack());
+        asm.mov_imm(10, HANDLER_STACK);
+        if self.linux() {
+            // { start, no flags, size }
+            keep(asm, 9, ZR, 0);
+            keep(asm, 10, ZR, 16);
+        } else {
+            // { start, size, no flags }
+            keep(asm, 9, 10, 0);
+            keep(asm, ZR, ZR, 16);
+        }
+        asm.put(addsub_imm(false, false, 0, SP, 0));
+        asm.mov_imm(1, 0);
+        if self.linux() {
+            self.svc(asm, 132); // sigaltstack
+        } else {
+            self.function(asm, "_sigaltstack");
+        }
+        asm.add_imm(SP, SP, 32);
+        asm.address(9, handler);
+        if self.linux() {
+            // SA_SIGINFO | SA_ONSTACK | SA_RESETHAND
+            self.on_signal(asm, SIGSEGV, 0x8800_0004);
+        } else {
+            self.on_signal(asm, SIGSEGV, 0x45);
+            // A page that is there but may not be touched.
+            asm.address(9, handler);
+            self.on_signal(asm, SIGBUS, 0x45);
+        }
+    }
+
+    /// `handler(x0 = signal, x1 = siginfo_t *, x2 = ucontext_t *)`: writes out what is held
+    /// back, and says so if the stack is full. Then the access is tried again, and the signal, no
+    /// longer handled, ends the program as it would have at first: on both systems it is `SIGSEGV`.
+    fn fault_handler(&mut self, asm: &mut Asm, handler: Label) {
+        asm.bind(handler);
+        asm.put(pair(false, 19, LR, SP, -32, Step::Before));
+        asm.put(store(Mem::X, 20, SP, 16));
+        asm.put(mov(20, 0));
+        if self.linux() {
+            asm.put(load(Mem::X, 9, 1, 16)); // si_addr
+            asm.put(load(Mem::X, 10, 2, 432)); // uc_mcontext.sp
+        } else {
+            asm.put(load(Mem::X, 9, 1, 24)); // si_addr
+            asm.put(load(Mem::X, 10, 2, 48)); // uc_mcontext
+            asm.put(load(Mem::X, 10, 10, 264)); // __ss.__sp
+        }
+        asm.put(a64::sub(19, 9, 10));
+        self.flush(asm);
+        let other = asm.label();
+        asm.add_imm(19, 19, NEAR_STACK);
+        asm.put(a64::cmp_imm(19, 2 * NEAR_STACK as u64));
+        asm.jump_if(Cc::Hi, other);
+        self.complain(asm, b"stack overflow: the recursion is too deep\n");
+        asm.bind(other);
+        if !self.linux() {
+            // SIGBUS would end the program under another name.
+            let same = asm.label();
+            asm.put(a64::cmp_imm(20, SIGSEGV as u64));
+            asm.jump_if(Cc::Eq, same);
+            asm.mov_imm(9, 0); // SIG_DFL
+            self.on_signal(asm, SIGSEGV, 0);
+            asm.mov_imm(0, SIGSEGV);
+            self.function(asm, "_raise");
+            asm.bind(same);
+        }
+        asm.put(load(Mem::X, 20, SP, 16));
+        asm.put(pair(true, 19, LR, SP, 32, Step::After));
+        asm.put(a64::RET);
+    }
+
+    /// Reserves the memory, makes the first `initial` bytes usable and fills in what is in
+    /// front of it. `x28` is its address from here on.
+    fn reserve(&mut self, asm: &mut Asm, initial: i64) {
+        let (attempt, got) = (asm.label(), asm.label());
+        let no_memory = self.labels.no_memory;
+        let most = self.way.most_memory.map(|m| (m.min(RESERVE as u64) as i64) & -CHUNK);
+        let map = |me: &mut Self, asm: &mut Asm| {
+            // mmap(NULL, FRONT + x19, PROT_NONE, private, anonymous and not accounted for, -1, 0)
+            asm.mov_imm(0, 0);
+            asm.add_imm(1, 19, FRONT);
+            asm.mov_imm(2, 0);
+            asm.mov_imm(3, if me.linux() { 0x4022 } else { 0x1042 });
+            asm.mov_imm(4, -1);
+            asm.mov_imm(5, 0);
+            me.sys(asm, MMAP);
+            asm.put(addsub_imm(false, true, ZR, 0, 4095)); // cmn x0, #4095: C for an error
+        };
+        match most {
+            Some(most) => asm.mov_imm(19, most),
+            None if self.linux() => asm.mov_imm(19, RESERVE),
+            None => a64mac::physical_memory(self, asm, 19, CHUNK),
+        }
+        asm.mov_imm(20, initial);
+        asm.put(a64::cmp(19, 20));
+        asm.jump_if(Cc::Lo, no_memory);
+        asm.bind(attempt);
+        map(self, asm);
+        asm.jump_if(Cc::Lo, got);
+        asm.put(a64::shift_imm(Shift::Lsr, 19, 19, 1));
+        asm.put(a64::cmp(19, 20));
+        asm.jump_if(Cc::Lo, no_memory);
+        asm.jump(attempt);
+        asm.bind(got);
+        if self.linux() && most.is_none() {
+            // Limited: give half back, so the stack and the kernel keep room.
+            let done = asm.label();
+            asm.mov_imm(9, RESERVE);
+            asm.put(a64::cmp(19, 9));
+            asm.jump_if(Cc::Eq, done);
+            asm.put(a64::addsub(true, true, ZR, 19, 20, Shift::Lsl, 1));
+            asm.jump_if(Cc::Lo, done);
+            asm.add_imm(1, 19, FRONT);
+            self.sys(asm, MUNMAP);
+            asm.put(a64::shift_imm(Shift::Lsr, 19, 19, 1));
+            map(self, asm);
+            asm.jump_if(Cc::Hs, no_memory);
+            asm.bind(done);
+        }
+        asm.add_imm(MEMORY, 0, FRONT);
+        if self.linux() {
+            // A wish the kernel may ignore: huge pages for the parts that are large enough.
+            asm.put(mov(0, MEMORY));
+            asm.put(mov(1, 19));
+            asm.mov_imm(2, 14); // MADV_HUGEPAGE
+            self.svc(asm, 233); // madvise
+        }
+        asm.add_imm(0, MEMORY, -FRONT);
+        asm.add_imm(1, 20, FRONT);
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        self.sys(asm, MPROTECT);
+        asm.jump_not_zero(0, no_memory);
+        asm.put(store(Mem::X, 19, MEMORY, RESERVED));
+        asm.put(store(Mem::X, 20, MEMORY, COMMITTED));
+        self.set_size(asm, 20);
+    }
+
+    /// The size of the memory is `size` from here on. Destroys `x10`.
+    fn set_size(&self, asm: &mut Asm, size: u8) {
+        asm.put(store(Mem::X, size, MEMORY, SIZE));
+        asm.add_imm(10, size, -7);
+        asm.put(store(Mem::X, 10, MEMORY, SIZE_7));
+    }
+
+    /// Copies the `pieces` at `data` into the memory: for each its address there, its length, and
+    /// its bytes, with zeros up to a multiple of 8.
+    fn copy_data(&self, asm: &mut Asm, data: Label, pieces: usize) {
+        let (piece, word, next) = (asm.label(), asm.label(), asm.label());
+        asm.address(9, data);
+        asm.mov_imm(10, pieces as i64);
+        asm.bind(piece);
+        asm.put(pair(true, 11, 12, 9, 16, Step::After));
+        asm.put(a64::add(11, 11, MEMORY));
+        // x12 bytes are left. Whole words, then single bytes: nothing behind the piece changes.
+        let (bytes, byte) = (asm.label(), asm.label());
+        asm.bind(word);
+        asm.put(a64::cmp_imm(12, 8));
+        asm.jump_if(Cc::Lo, bytes);
+        asm.put(load(Mem::X, 13, 9, 0));
+        asm.put(store(Mem::X, 13, 11, 0));
+        asm.add_imm(9, 9, 8);
+        asm.add_imm(11, 11, 8);
+        asm.add_imm(12, 12, -8);
+        asm.jump(word);
+        asm.bind(bytes);
+        asm.jump_zero(12, next);
+        asm.put(load(Mem::X, 13, 9, 0));
+        asm.add_imm(9, 9, 8);
+        asm.bind(byte);
+        asm.put(store(Mem::B, 13, 11, 0));
+        asm.put(a64::shift_imm(Shift::Lsr, 13, 13, 8));
+        asm.add_imm(11, 11, 1);
+        asm.add_imm(12, 12, -1);
+        asm.jump_not_zero(12, byte);
+        asm.bind(next);
+        asm.add_imm(10, 10, -1);
+        asm.jump_not_zero(10, piece);
+    }
+
+    /// Draws the secret. It is not written again.
+    fn draw_secret(&mut self, asm: &mut Asm) {
+        let bytes = 8 * i64::from(SECRET_WORDS);
+        let (again, drawn) = (asm.label(), asm.label());
+        asm.bind(again);
+        asm.add_imm(0, MEMORY, SECRET);
+        asm.mov_imm(1, bytes);
+        if self.linux() {
+            // getrandom(.., .., 0): all of so few bytes, or an error.
+            asm.mov_imm(2, 0);
+            self.svc(asm, 278);
+            asm.put(a64::cmp_imm(0, bytes as u64));
+        } else {
+            self.checked(asm, "_getentropy");
+            asm.put(a64::cmp_imm(0, 0));
+        }
+        asm.jump_if(Cc::Eq, drawn);
+        asm.put(addsub_imm(false, true, ZR, 0, EINTR));
+        asm.jump_if(Cc::Eq, again);
+        // Going on with numbers that others know would be a silent loss of what they are for.
+        self.complain(asm, b"the system gives no random numbers\n");
+        asm.mov_imm(0, 134);
+        self.exit(asm);
+        asm.bind(drawn);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The ends
+
+    fn end(&mut self, asm: &mut Asm) {
+        asm.bind(self.labels.abort);
+        if self.uses.prints() {
+            asm.put(mov(19, 0)); // nothing runs after this
+            self.flush(asm);
+            asm.put(mov(0, 19));
+        }
+        self.exit(asm);
+        if self.memory() {
+            asm.bind(self.labels.no_memory);
+            self.flush(asm);
+            self.complain(asm, b"out of memory\n");
+            asm.mov_imm(0, 134);
+            self.exit(asm);
+            asm.bind(self.labels.fault);
+            self.flush(asm);
+            asm.put(a64::UDF);
+        }
+        if self.checks {
+            asm.bind(self.labels.no_divisor);
+            self.flush(asm);
+            if self.linux() {
+                self.svc(asm, 172); // getpid
+                asm.mov_imm(1, SIGFPE);
+                self.svc(asm, 129); // kill
+            } else {
+                asm.mov_imm(0, SIGFPE);
+                self.function(asm, "_raise");
+            }
+            asm.put(a64::UDF);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Memory
+
+    /// `grow(x0 = n) -> x0`: the old size.
+    fn grow(&mut self, asm: &mut Asm) {
+        let (done, set_size) = (asm.label(), asm.label());
+        let no_memory = self.labels.no_memory;
+        asm.put(load(Mem::X, 9, MEMORY, SIZE));
+        asm.jump_zero(0, done);
+        asm.jump_bit(true, 0, 63, no_memory);
+        asm.put(load(Mem::X, 10, MEMORY, RESERVED));
+        asm.put(a64::sub(10, 10, 9)); // room left
+        asm.put(a64::cmp(0, 10));
+        asm.jump_if(Cc::Hi, no_memory);
+        asm.put(a64::add(11, 9, 0)); // new size
+        asm.put(load(Mem::X, 12, MEMORY, COMMITTED));
+        asm.put(a64::cmp(11, 12));
+        asm.jump_if(Cc::Ls, set_size);
+        // A quarter more than needed, so that this happens seldom. Pages nobody touches cost nothing.
+        asm.put(a64::addsub(false, false, 13, 11, 11, Shift::Lsr, 2));
+        asm.add_imm(13, 13, CHUNK - 1);
+        asm.put(a64::logic_imm(Logic::And, 13, 13, -CHUNK as u64));
+        asm.put(load(Mem::X, 10, MEMORY, RESERVED));
+        asm.put(a64::cmp(13, 10));
+        asm.put(a64::select(Else::Same, 13, 13, 10, Cc::Lo));
+        asm.put(pair(false, 9, 11, SP, -32, Step::Before));
+        keep(asm, 13, LR, 16);
+        asm.put(a64::add(0, MEMORY, 12));
+        asm.put(a64::sub(1, 13, 12));
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        self.sys(asm, MPROTECT);
+        asm.jump_not_zero(0, no_memory);
+        back(asm, 13, LR, 16);
+        asm.put(pair(true, 9, 11, SP, 32, Step::After));
+        asm.put(store(Mem::X, 13, MEMORY, COMMITTED));
+        asm.bind(set_size);
+        self.set_size(asm, 11);
+        asm.bind(done);
+        asm.put(mov(0, 9));
+        asm.put(a64::RET);
+    }
+
+    /// `fill(x0 = address, x1 = words, x2 = value)`
+    fn fill(&self, asm: &mut Asm) {
+        let (four, rest, one, done) = (asm.label(), asm.label(), asm.label(), asm.label());
+        asm.put(a64::cmp_imm(1, 0));
+        asm.jump_if(Cc::Le, done);
+        asm.put(load(Mem::X, 9, MEMORY, SIZE));
+        asm.put(a64::addsub(true, true, 9, 9, 0, Shift::Lsl, 0));
+        asm.jump_if(Cc::Lo, self.labels.fault); // the address is over the size (or negative)
+        asm.put(a64::addsub(true, true, ZR, 1, 9, Shift::Lsr, 3)); // against the whole words from there on
+        asm.jump_if(Cc::Hi, self.labels.fault);
+        asm.put(a64::add(0, 0, MEMORY));
+        asm.put(addsub_imm(true, true, 1, 1, 4));
+        asm.jump_if(Cc::Lo, rest);
+        asm.align(16);
+        asm.bind(four);
+        asm.put(pair(false, 2, 2, 0, 0, Step::None));
+        asm.put(pair(false, 2, 2, 0, 16, Step::None));
+        asm.add_imm(0, 0, 32);
+        asm.put(addsub_imm(true, true, 1, 1, 4));
+        asm.jump_if(Cc::Hs, four);
+        asm.bind(rest);
+        asm.put(addsub_imm(false, true, 1, 1, 4)); // the 0 to 3 words left
+        asm.jump_if(Cc::Eq, done);
+        asm.bind(one);
+        asm.add_imm(1, 1, -1);
+        asm.put(access_at(false, Mem::X, 2, 0, 1, true));
+        asm.jump_not_zero(1, one);
+        asm.bind(done);
+        asm.put(a64::RET);
+    }
+
+    /// Checks that the bytes at the address in `reg` lie inside the memory; `x9` says how many.
+    /// Destroys `x10`.
+    fn check(&self, asm: &mut Asm, reg: u8) {
+        asm.put(load(Mem::X, 10, MEMORY, SIZE));
+        asm.put(a64::addsub(true, true, 10, 10, 9, Shift::Lsl, 0));
+        asm.jump_if(Cc::Lo, self.labels.fault); // more than there is (unsigned: a negative count, too)
+        asm.put(a64::cmp(reg, 10));
+        asm.jump_if(Cc::Hi, self.labels.fault);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Standard output
+
+    fn output(&mut self, asm: &mut Asm) {
+        if !self.uses.prints() {
+            return;
+        }
+        self.buffer(asm);
+        if self.uses.print_i64 {
+            asm.bind(self.labels.print_i64);
+            self.print_i64(asm);
+        }
+        if self.uses.print_bytes {
+            asm.bind(self.labels.print_bytes);
+            // print_bytes(x0 = address, x1 = length)
+            let empty = asm.label();
+            asm.put(mov(9, 1));
+            self.check(asm, 0);
+            asm.jump_zero(1, empty);
+            asm.put(mov(2, 1));
+            asm.put(a64::add(1, 0, MEMORY));
+            asm.jump(self.labels.out);
+            asm.bind(empty);
+            asm.put(a64::RET);
+        }
+    }
+
+    /// `flush` and `out`.
+    fn buffer(&mut self, asm: &mut Asm) {
+        // write_all(x1 = bytes, x2 = how many > 0)
+        let (write_all, again, wait, gone, nothing) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
+        asm.bind(self.labels.flush);
+        self.state(asm, 9, HELD);
+        asm.put(load(Mem::X, 2, 9, 0));
+        asm.jump_zero(2, nothing);
+        asm.put(store(Mem::X, ZR, 9, 0));
+        asm.add_imm(1, 9, BYTES as i64);
+
+        asm.bind(write_all);
+        asm.put(pair(false, 19, 20, SP, -32, Step::Before));
+        asm.put(store(Mem::X, LR, SP, 16));
+        asm.put(mov(19, 1));
+        asm.put(mov(20, 2));
+        asm.bind(again);
+        asm.mov_imm(0, 1);
+        asm.put(mov(1, 19));
+        asm.put(mov(2, 20));
+        self.sys(asm, WRITE);
+        let error = asm.label();
+        asm.put(a64::cmp_imm(0, 0));
+        asm.jump_if(Cc::Le, error); // an error, or no progress
+        asm.put(a64::add(19, 19, 0));
+        asm.put(a64::addsub(true, true, 20, 20, 0, Shift::Lsl, 0));
+        asm.jump_if(Cc::Ne, again); // the rest of a short write
+        asm.put(load(Mem::X, LR, SP, 16));
+        asm.put(pair(true, 19, 20, SP, 32, Step::After));
+        asm.bind(nothing);
+        asm.put(a64::RET);
+
+        asm.bind(error);
+        for (number, to) in [(EINTR, again), (EAGAIN, wait), (EPIPE, gone)] {
+            asm.put(addsub_imm(false, true, ZR, 0, number)); // cmn x0, #number
+            asm.jump_if(Cc::Eq, to);
+        }
+        self.complain(asm, b"cannot write to standard output\n");
+        asm.bind(gone);
+        asm.mov_imm(0, 1);
+        self.exit(asm);
+
+        // poll(&{ fd 1, POLLOUT }, 1, for ever)
+        asm.bind(wait);
+        asm.mov_imm(9, 0x4_0000_0001);
+        asm.put(store(Mem::X, 9, SP, 24));
+        asm.add_imm(0, SP, 24);
+        asm.mov_imm(1, 1);
+        if self.linux() {
+            asm.mov_imm(2, 0);
+            asm.mov_imm(3, 0);
+            self.svc(asm, 73); // ppoll
+        } else {
+            asm.mov_imm(2, -1);
+            self.function(asm, "_poll");
+        }
+        asm.jump(again);
+
+        // out(x1 = bytes, x2 = how many > 0)
+        let (full, ask, copy, words, small, last, eight, one) =
+            (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
+        asm.bind(self.labels.out);
+        self.state(asm, 9, HELD);
+        asm.put(load(Mem::X, 10, 9, MODE));
+        asm.put(a64::cmp_imm(10, HOLD));
+        asm.jump_if(Cc::Ne, ask);
+        asm.bind(copy);
+        asm.put(load(Mem::X, 3, 9, 0));
+        asm.put(a64::add(4, 3, 2)); // the new number held back
+        asm.put(a64::cmp_imm(4, BUFFER as u64));
+        asm.jump_if(Cc::Hi, full);
+        asm.add_imm(5, 9, BYTES as i64);
+        asm.put(a64::add(5, 5, 3));
+        // From x1 to x5. No byte outside the source is read: the end of the memory may be the end
+        // of what is there.
+        asm.put(addsub_imm(true, true, 6, 2, 16));
+        asm.jump_if(Cc::Lo, small);
+        asm.put(access_at(true, Mem::Q, V0 + 1, 1, 6, false)); // the last 16 bytes
+        asm.put(a64::add(7, 5, 6));
+        asm.bind(words);
+        asm.put(load(Mem::Q, V0, 1, 0));
+        asm.put(store(Mem::Q, V0, 5, 0));
+        asm.add_imm(1, 1, 16);
+        asm.add_imm(5, 5, 16);
+        asm.put(a64::cmp(5, 7));
+        asm.jump_if(Cc::Lo, words);
+        asm.put(store(Mem::Q, V0 + 1, 7, 0)); // some of them again
+        asm.bind(last);
+        asm.put(store(Mem::X, 4, 9, 0));
+        asm.put(a64::RET);
+        asm.bind(small);
+        asm.put(addsub_imm(true, true, 6, 2, 8));
+        asm.jump_if(Cc::Hs, eight);
+        asm.bind(one);
+        asm.add_imm(2, 2, -1);
+        asm.put(access_at(true, Mem::B, 6, 1, 2, false));
+        asm.put(access_at(false, Mem::B, 6, 5, 2, false));
+        asm.jump_not_zero(2, one);
+        asm.jump(last);
+        asm.bind(eight);
+        asm.put(load(Mem::X, 7, 1, 0));
+        asm.put(access_at(true, Mem::X, 8, 1, 6, false)); // the last 8 bytes
+        asm.put(store(Mem::X, 7, 5, 0));
+        asm.put(access_at(false, Mem::X, 8, 5, 6, false));
+        asm.jump(last);
+
+        asm.bind(full);
+        asm.put(pair(false, 1, 2, SP, -32, Step::Before));
+        asm.put(store(Mem::X, LR, SP, 16));
+        asm.call(self.labels.flush);
+        asm.put(load(Mem::X, LR, SP, 16));
+        asm.put(pair(true, 1, 2, SP, 32, Step::After));
+        asm.put(a64::cmp_imm(2, BUFFER as u64));
+        asm.jump_if(Cc::Hs, write_all);
+        self.state(asm, 9, HELD);
+        asm.jump(copy);
+
+        asm.bind(ask);
+        asm.put(a64::cmp_imm(10, DIRECT));
+        asm.jump_if(Cc::Eq, write_all);
+        asm.put(pair(false, 1, 2, SP, -96, Step::Before));
+        asm.put(store(Mem::X, LR, SP, 16));
+        asm.mov_imm(0, 1);
+        if self.linux() {
+            // ioctl(1, TCGETS, a struct termios of 36 bytes) works on terminals only.
+            asm.mov_imm(1, 0x5401);
+            asm.add_imm(2, SP, 32);
+            self.svc(asm, 29);
+            asm.put(a64::cmp_imm(0, 0));
+        } else {
+            self.function(asm, "_isatty");
+            asm.put(a64::extract(false, 0, 0, 0, 32));
+            asm.put(a64::cmp_imm(0, 1));
+        }
+        asm.put(a64::cset(10, Cc::Eq));
+        asm.add_imm(10, 10, HOLD as i64); // `HOLD`, or `DIRECT` for a terminal
+        self.state(asm, 9, HELD);
+        asm.put(store(Mem::X, 10, 9, MODE));
+        asm.put(load(Mem::X, LR, SP, 16));
+        asm.put(pair(true, 1, 2, SP, 96, Step::After));
+        asm.jump(self.labels.out);
+    }
+
+    /// `print_i64(x0)`: its decimal digits and `\n`.
+    fn print_i64(&self, asm: &mut Asm) {
+        let (digits, positive) = (asm.label(), asm.label());
+        asm.add_imm(SP, SP, -48);
+        asm.put(store(Mem::X, LR, SP, 32));
+        asm.add_imm(1, SP, 31);
+        asm.mov_imm(9, i64::from(b'\n'));
+        asm.put(store(Mem::B, 9, 1, 0));
+        // The magnitude as a number without a sign; the smallest number is its own.
+        asm.put(a64::cmp_imm(0, 0));
+        asm.put(a64::select(Else::Neg, 9, 0, 0, Cc::Ge));
+        asm.mov_imm(10, 10);
+        asm.bind(digits);
+        asm.put(a64::udiv(11, 9, 10));
+        asm.put(a64::madd(true, 12, 11, 10, 9));
+        asm.add_imm(12, 12, i64::from(b'0'));
+        asm.add_imm(1, 1, -1);
+        asm.put(store(Mem::B, 12, 1, 0));
+        asm.put(mov(9, 11));
+        asm.jump_not_zero(9, digits);
+        asm.jump_bit(false, 0, 63, positive);
+        asm.mov_imm(12, i64::from(b'-'));
+        asm.add_imm(1, 1, -1);
+        asm.put(store(Mem::B, 12, 1, 0));
+        asm.bind(positive);
+        asm.add_imm(2, SP, 32);
+        asm.put(a64::sub(2, 2, 1));
+        asm.call(self.labels.out);
+        asm.put(load(Mem::X, LR, SP, 32));
+        asm.add_imm(SP, SP, 48);
+        asm.put(a64::RET);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The outside world
+
+    /// One operation: operands in `x0`-`x5`, result in `x0`.
+    fn operation(&mut self, asm: &mut Asm, row: &'static Row) {
+        let n = row.args.len();
+        asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
+        if !row.quiet && self.uses.prints() {
+            let nothing = asm.label();
+            self.state(asm, 9, HELD);
+            asm.put(load(Mem::X, 9, 9, 0));
+            asm.jump_zero(9, nothing);
+            asm.add_imm(SP, SP, -48);
+            (0..n.div_ceil(2) as u8).for_each(|k| keep(asm, 2 * k, 2 * k + 1, 16 * i64::from(k)));
+            asm.call(self.labels.flush);
+            (0..n.div_ceil(2) as u8).for_each(|k| back(asm, 2 * k, 2 * k + 1, 16 * i64::from(k)));
+            asm.add_imm(SP, SP, 48);
+            asm.bind(nothing);
+        }
+        let extent = |a: &SysArg| match a {
+            SysArg::Reads(e) | SysArg::Writes(e) | SysArg::Updates(e) => Some(*e),
+            // At least the first byte. The zero byte at the end is the caller's promise; the
+            // system stops at the end of what is there, and only reads.
+            SysArg::Text => Some(Extent::Bytes(1)),
+            SysArg::Int | SysArg::Is(_) => None,
+        };
+        // A count that lies in memory is read once its own four bytes are known to be there.
+        for in_memory in [false, true] {
+            for (i, a) in row.args.iter().enumerate() {
+                match extent(a) {
+                    Some(Extent::Bytes(k)) if !in_memory => asm.mov_imm(9, k),
+                    Some(Extent::Operand(j)) if !in_memory => asm.put(mov(9, j)),
+                    Some(Extent::At(j)) if in_memory => asm.put(access_at(true, Mem::W, 9, MEMORY, j, false)),
+                    _ => continue,
+                }
+                self.check(asm, i as u8);
+            }
+        }
+        for (i, _) in row.args.iter().enumerate().filter(|(_, a)| extent(a).is_some()) {
+            asm.put(a64::add(i as u8, i as u8, MEMORY));
+        }
+        if self.linux() {
+            self.linux_operation(asm, row.op);
+        } else {
+            a64mac::operation(self, asm, row.op);
+        }
+        asm.put(pair(true, LR, ZR, SP, 16, Step::After));
+        asm.put(a64::RET);
+    }
+
+    fn linux_operation(&mut self, asm: &mut Asm, op: SysOp) {
+        /// The directory that relative paths start from: the current one.
+        const AT_FDCWD: i64 = -100;
+        // Moves the operands up behind that.
+        let at_current = |asm: &mut Asm, operands: u8| {
+            (0..operands).rev().for_each(|r| asm.put(mov(r + 1, r)));
+            asm.mov_imm(0, AT_FDCWD);
+        };
+        match op {
+            SysOp::Read => self.svc(asm, 63),
+            SysOp::Write => self.svc(asm, 64),
+            SysOp::Open => {
+                at_current(asm, 3);
+                // O_DIRECT, O_LARGEFILE | O_DIRECTORY, O_NOFOLLOW: bits 14, 15 | 16, 17 on
+                // x86-64, and the other way round here.
+                asm.put(a64::logic(Logic::Eor, false, 9, 2, 2, Shift::Lsr, 2));
+                asm.put(a64::logic_imm(Logic::And, 9, 9, 0xC000));
+                asm.put(a64::logic(Logic::Eor, false, 2, 2, 9, Shift::Lsl, 0));
+                asm.put(a64::logic(Logic::Eor, false, 2, 2, 9, Shift::Lsl, 2));
+                self.svc(asm, 56); // openat
+            }
+            SysOp::Close => self.svc(asm, 57),
+            SysOp::Stat | SysOp::Lstat => {
+                asm.put(store(Mem::X, 1, SP, 8));
+                at_current(asm, 2);
+                asm.mov_imm(3, if op == SysOp::Lstat { 0x100 } else { 0 }); // AT_SYMLINK_NOFOLLOW
+                self.svc(asm, 79); // newfstatat
+                self.linux_stat(asm);
+            }
+            SysOp::Fstat => {
+                asm.put(store(Mem::X, 1, SP, 8));
+                self.svc(asm, 80);
+                self.linux_stat(asm);
+            }
+            SysOp::Lseek => self.svc(asm, 62),
+            SysOp::Dup => self.svc(asm, 25),
+            SysOp::Fsync => self.svc(asm, 82),
+            SysOp::Rename => {
+                asm.put(mov(3, 1));
+                asm.put(mov(1, 0));
+                asm.mov_imm(0, AT_FDCWD);
+                asm.mov_imm(2, AT_FDCWD);
+                self.svc(asm, 38); // renameat
+            }
+            SysOp::Mkdir => {
+                at_current(asm, 2);
+                self.svc(asm, 34); // mkdirat
+            }
+            SysOp::Rmdir | SysOp::Unlink => {
+                at_current(asm, 1);
+                asm.mov_imm(2, if op == SysOp::Rmdir { 0x200 } else { 0 }); // AT_REMOVEDIR
+                self.svc(asm, 35); // unlinkat
+            }
+            SysOp::Getdents => self.svc(asm, 61),
+            SysOp::ClockGettime => self.svc(asm, 113),
+            SysOp::Sleep => self.svc(asm, 115),
+            SysOp::Getrandom => self.svc(asm, 278),
+            SysOp::Socket => self.svc(asm, 198),
+            SysOp::Connect => self.svc(asm, 203),
+            SysOp::Accept => self.svc(asm, 242),
+            SysOp::Sendto => self.svc(asm, 206),
+            SysOp::Recvfrom => self.svc(asm, 207),
+            SysOp::Shutdown => self.svc(asm, 210),
+            SysOp::Bind => self.svc(asm, 200),
+            SysOp::Listen => self.svc(asm, 201),
+            SysOp::Getsockname => self.svc(asm, 204),
+            SysOp::Getpeername => self.svc(asm, 205),
+            SysOp::Setsockopt => self.svc(asm, 208),
+        }
+    }
+
+    /// Turns the `struct stat` of ARM64, whose address is at `sp + 8`, into that of x86-64, unless
+    /// `x0` is an error. Only bytes 16 to 64 and what is behind byte 120 differ.
+    fn linux_stat(&self, asm: &mut Asm) {
+        let failed = asm.label();
+        asm.jump_not_zero(0, failed);
+        asm.put(load(Mem::X, 1, SP, 8));
+        asm.put(load(Mem::W, 9, 1, 16)); // mode
+        asm.put(load(Mem::W, 10, 1, 20)); // nlink
+        asm.put(load(Mem::X, 11, 1, 24)); // uid, gid
+        asm.put(load(Mem::X, 12, 1, 32)); // rdev
+        asm.put(load(Mem::W, 13, 1, 56)); // blksize
+        asm.put(store(Mem::X, 10, 1, 16));
+        asm.put(store(Mem::W, 9, 1, 24));
+        asm.put(access(false, Mem::X, 11, 1, 28));
+        asm.put(store(Mem::W, ZR, 1, 36));
+        asm.put(store(Mem::X, 12, 1, 40));
+        asm.put(store(Mem::X, 13, 1, 56));
+        asm.put(pair(false, ZR, ZR, 1, 120, Step::None));
+        asm.put(store(Mem::X, ZR, 1, 136));
+        asm.bind(failed);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The file
+
+    fn handler_stack(&self) -> u64 {
+        BYTES + if self.uses.prints() { BUFFER as u64 } else { 0 }
+    }
+
+    /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
+    pub(crate) fn finish(self, asm: Asm, most: u64) -> Result<Vec<u8>, BackendError> {
+        let state = self.handler_stack() + HANDLER_STACK as u64;
+        match self.way.os {
+            Os::Linux => {
+                let code = asm.finish(elf::CODE, most, elf::state_address)?;
+                Ok(elf::executable(&code, state))
+            }
+            Os::Mac => {
+                let code = asm.finish(macho::CODE_ADDRESS, most, macho::data_address)?;
+                Ok(macho::executable(&code, &self.functions, state))
+            }
+        }
+    }
+}

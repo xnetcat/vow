@@ -15,6 +15,7 @@ vow-cli:test:ui	84
 vow-recheck:test:agreement	84
 vow-recheck:test:fuzz	76
 vow-backend:test:par	70
+vow-cli:test:stdlib	65
 vow-backend:test:vector_shapes	64
 vow-cli:test:http	64
 vow-cli:test:parallel	58

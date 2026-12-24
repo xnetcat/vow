@@ -265,8 +265,21 @@ fn deep_error(src: &str) {
     );
 }
 
+/// Runs `f` with a sixteenth of the smallest stack that the compiler gives itself
+/// (`vow_core::stack`, 64 MiB), to show that the limits leave headroom. How much a level takes is up
+/// to rustc; the most is on ARM64 Linux, 2.3 MiB for all of them in a build for tests, more than the
+/// thread of a test has.
+fn on_a_small_stack(f: fn()) {
+    let small = std::thread::Builder::new().stack_size(4 << 20);
+    small.spawn(f).unwrap().join().unwrap();
+}
+
 #[test]
 fn pathological_depth_is_an_error_not_a_crash() {
+    on_a_small_stack(pathological_depth);
+}
+
+fn pathological_depth() {
     let n = 100_000;
     deep_error(&format!(
         "fn t() -> i64 {{ {}1{} }}",
@@ -356,7 +369,10 @@ fn pathological_depth_is_an_error_not_a_crash() {
 
 #[test]
 fn depth_just_under_the_limit_works() {
-    // Run on a thread with the default test stack to show the limits leave headroom.
+    on_a_small_stack(depth_just_under_the_limit);
+}
+
+fn depth_just_under_the_limit() {
     let k = MAX_NESTING as usize - 10;
     let src = format!("fn t() -> i64 {{ {}1{} }}", "(".repeat(k), ")".repeat(k));
     common::ok(&src);

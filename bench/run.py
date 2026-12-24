@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Builds the benchmark apps in every language, checks that they print the same bytes,
-and measures them. Standard library only; Linux with `perf` and GNU time."""
+and measures them. Standard library only; Linux with `perf` and GNU time, or macOS."""
 
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -27,6 +28,9 @@ TUNED = {"vow-tuned": "tuned.vow", "vow-tuned-wasm": "tuned.vow", "rust-tuned": 
          "c-native": "tuned.c", "c-tuned-wasm": "tuned.c"}
 QUICK_LANGS = ["vow", "vow-wasm", "c-O2", "rust", "node"]
 REFERENCE = "c-O2"
+MACOS = sys.platform == "darwin"
+# The native target of this machine.
+NATIVE = "macos-arm64" if MACOS else "linux-arm64" if platform.machine() == "aarch64" else "linux-x86_64"
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow")))
 WASM_LOADER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 
@@ -71,7 +75,7 @@ def words_file(path):
 INPUTS = {"wc": words_file}
 
 FLAGS = {
-    "vow": "vow build --target linux-x86_64 --no-cache",
+    "vow": f"vow build --target {NATIVE} --no-cache",
     "vow-wasm": "vow build --target wasm --no-cache; node run_wasm.mjs",
     "c-O2": "clang -O2",
     "c-O3": "clang -O3",
@@ -86,7 +90,7 @@ FLAGS = {
     "deno": "deno run",
     "python": "python3 -I",
     "c-wasm": "clang -O2 --target=wasm32 -mbulk-memory, wasm/libc.c; node run_wasm.mjs",
-    "vow-tuned": "vow build --target linux-x86_64 --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
+    "vow-tuned": f"vow build --target {NATIVE} --no-cache, NAME.tuned.vow (NAME.vow where there is none)",
     "c-O3-native": "clang -O3 -march=native",
     "vow-tuned-wasm": "vow build --target wasm --no-cache, NAME.tuned.vow (NAME.vow where there is none); node run_wasm.mjs",
     "c-wasm-simd": "clang -O3 --target=wasm32 -mbulk-memory -msimd128, wasm/libc.c; node run_wasm.mjs",
@@ -174,7 +178,7 @@ def build(app, lang, out, arguments):
     command = None
     size = None
     if lang in ("vow", "vow-tuned"):
-        command = [VOW, "build", port(app, lang, "vow"), "--target", "linux-x86_64", "--no-cache", "-o", binary]
+        command = [VOW, "build", port(app, lang, "vow"), "--target", NATIVE, "--no-cache", "-o", binary]
         run = [binary]
     elif lang in ("vow-wasm", "vow-tuned-wasm"):
         binary += ".wasm"
@@ -246,9 +250,37 @@ def program_output(lang, stdout):
     return stdout
 
 
+# What `time -l` of macOS counts: the name there, the name here, and the factor.
+MACOS_EVENTS = {"cycles elapsed": ("cycles", 1), "instructions retired": ("instructions", 1),
+                "maximum resident set size": ("rss_kb", 1 / 1024)}
+
+
+def measure_macos(lang, command, scratch):
+    """The same, with cycles and instructions of the kernel for the process, too."""
+    log = os.path.join(scratch, "time.txt")
+    done = subprocess.run(["/usr/bin/time", "-l", "-o", log] + command, cwd=scratch, env=ENV, capture_output=True, timeout=RUN_TIMEOUT)
+    if done.returncode != 0:
+        raise RuntimeError(f"{' '.join(command)} exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
+    sample = {}
+    with open(log) as f:
+        for line in f:
+            number, _, name = line.strip().partition(" ")
+            if name.strip() in MACOS_EVENTS:
+                key, scale = MACOS_EVENTS[name.strip()]
+                sample[key] = int(number) * scale
+            user = re.search(r"([0-9.]+) user", line)
+            if user:
+                sample["user_s"] = float(user.group(1))
+    if set(sample) != {"cycles", "instructions", "user_s", "rss_kb"}:
+        raise RuntimeError(f"time did not count every event: {open(log).read()}")
+    return sample, program_output(lang, done.stdout)
+
+
 def measure(lang, command, scratch):
     """One run: user-mode cycles and instructions, user seconds, peak RSS, output."""
     os.makedirs(scratch, exist_ok=True)
+    if MACOS:
+        return measure_macos(lang, command, scratch)
     stats = os.path.join(scratch, "perf.csv")
     memory = os.path.join(scratch, "rss.txt")
     full = ["perf", "stat", "-x", ",", "-o", stats, "-e", "cycles:u,instructions:u,user_time", "--",
@@ -373,7 +405,8 @@ def machine():
         with open("/proc/cpuinfo") as f:
             cpu = next(line.split(":", 1)[1].strip() for line in f if line.startswith("model name"))
     except (OSError, StopIteration):
-        pass
+        if MACOS:
+            cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
     return {"cpu": cpu, "logical_cpus": os.cpu_count(), "kernel": platform.release(),
             "load_average": os.getloadavg()}
 
@@ -385,10 +418,11 @@ def versions(langs):
             done = subprocess.run(command, capture_output=True, text=True, env=ENV)
             found[name] = (done.stdout or done.stderr).strip().split("\n")[0]
     if any(lang.startswith("vow") for lang in langs):
-        digest = subprocess.run(["sha256sum", VOW], capture_output=True, text=True)
+        with open(VOW, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
         # Results are kept in the repository: no directory of this machine in them.
         inside = VOW.startswith(ROOT + os.sep)
-        found["vow"] = {"path": os.path.relpath(VOW, ROOT) if inside else os.path.basename(VOW), "sha256": digest.stdout.split()[0] if digest.stdout else None}
+        found["vow"] = {"path": os.path.relpath(VOW, ROOT) if inside else os.path.basename(VOW), "sha256": digest}
     return found
 
 
@@ -423,7 +457,7 @@ def main():
     if missing:
         print(f"skipped, not installed: {', '.join(missing)}", file=sys.stderr)
         langs = [l for l in langs if l not in missing]
-    for tool in ("perf", "/usr/bin/time"):
+    for tool in ("/usr/bin/time",) if MACOS else ("perf", "/usr/bin/time"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is needed")
     if any(l.startswith("vow") for l in langs) and not os.access(VOW, os.X_OK):

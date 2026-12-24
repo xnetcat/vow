@@ -10,7 +10,7 @@ its first line. `crates/cli/tests/guide.rs` checks all of it.
 ```sh
 vow run prog.vow -- ARG...     # check, build natively, run; exit status is main's result mod 256
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
-vow build prog.vow --target linux-x86_64 -o prog   # or wasm, or web (a page, below)
+vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
 vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
 ```
@@ -370,6 +370,8 @@ A byte is `Str.byte(s, i)` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals co
 | `Bytes(n)` | byte buffers | like `Array`, one byte each; `I32s`, `I16s`, `F32s` are narrower number arrays |
 | `vec.Vec(T)` | growable, any `T` | `std/vec.vow`; `push`, `pop`, `at`, `swap`, `set` (copyable `T`) |
 | `map.Map(V)` | keys `Str` | `std/map.vow`; `intmap.Map(V)` (`std/intmap.vow`) for `i64` keys |
+| `ordmap.Map(K, V, le)` | any keys, in order | `std/ordmap.vow`; the comparison `le` is part of the type, as in `heap.Heap(T, le)` |
+| `set.Set`, `deque.Deque(T)` | words seen; queues | `std/set.vow`, `std/intset.vow`, `std/deque.vow` |
 | `list.List(T)` | induction, proofs | linked list; a vector is better otherwise |
 
 ```vow
@@ -603,8 +605,8 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 `let`s in order (proc calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
 other consumes.
 `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait; threads talk over
-channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly `par let`
-runs in order; `spawn` and channels do not build (E3050). Deadlock with channels is possible.
+channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly and on ARM64
+`par let` runs in order; `spawn` and channels do not build (E3050). Deadlock with channels is possible.
 
 ```vow
 // native only
@@ -706,6 +708,10 @@ par        fold(C, T, ref c, lo, hi, grain, start, fn(ref c: C, i: i64) => .., f
 float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
+These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+
 Every module has a comment on each declaration: its source is `std/NAME.vow`.
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none,
@@ -737,7 +743,7 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 | E2509 | lambda holds a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
-| E3050 | threads in a Wasm build | build natively |
+| E3050 | threads in a build for Wasm or ARM64 | build for x86-64 Linux |
 
 ## What Vow cannot do
 
@@ -746,7 +752,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
   with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
   closures that are stored or returned, mutual recursion, universe polymorphism.
-- Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
-  `Str` or `i64`.
-- Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads
-  only natively; TLS is 1.3 only, and its cryptography has had no outside audit.
+- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
+  strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
+- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
+  sockets only natively; threads only on x86-64 Linux; TLS is 1.3 only, and its cryptography has
+  had no outside audit.

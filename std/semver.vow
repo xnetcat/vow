@@ -1,0 +1,201 @@
+// Version numbers by the rules of Semantic Versioning 2.0.0: reading, writing and their order.
+// `import "std/semver.vow";`
+//
+// Ranges such as `^1.2` are not here: each package manager has its own rules for them. The three numbers have to fit into an
+// `i64`; a number within a pre-release may have any length.
+
+import "std/text.vow";
+
+// `major.minor.patch-pre+build`; `pre` and `build` are empty if they are missing.
+type semver.Version : Own {
+  version(major: i64, minor: i64, patch: i64, pre: Str, build: Str),
+}
+
+fn semver.free(v: semver.Version) -> Unit {
+  let version(major, minor, patch, pre, build) = v;
+  let _ = Str.drop(pre);
+  Str.drop(build)
+}
+
+fn semver.push(out: Str, ref v: semver.Version) -> Str {
+  let out = Str.push(std.push_i64(out, v.major), '.');
+  let out = Str.push(std.push_i64(out, v.minor), '.');
+  let out = std.push_i64(out, v.patch);
+  let out = if 0 < Str.len(v.pre) { Str.concat(Str.push(out, '-'), v.pre) } else { out };
+  if 0 < Str.len(v.build) { Str.concat(Str.push(out, '+'), v.build) } else { out }
+}
+
+fn semver.text(ref v: semver.Version) -> Str { semver.push("", v) }
+
+// ----- Reading -----
+
+// The end of the digits from `i` on.
+fn semver.digits_end(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if text.is_digit(Str.byte(s, i)) { semver.digits_end(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// The number `s[from .. to]`, or -1: no digits, a zero in front, or too large.
+fn semver.number(ref s: Str, from: i64, to: i64) -> i64 {
+  if to <= from || (text.byte_at(s, from) == '0' && 1 < to - from) {
+    -1
+  } else {
+    let d = text.slice(s, from, to);
+    let r = match text.parse_i64(d) {
+      none => -1,
+      some(n) => n,
+    };
+    let _ = Str.drop(d);
+    r
+  }
+}
+
+fn semver.is_letter(b: i64) -> Bool {
+  let l = text.lower_byte(b);
+  (97 <= l && l < 123) || b == '-'
+}
+
+// Whether `s[i .. end]` is a list of words of letters, digits and `-` with a `.` between them. `begin`: where the word that
+// `i` is in begins. `digits`: whether it has had only digits. `strict`: whether such a word is a number, without a zero in
+// front.
+fn semver.words(
+  ref s: Str, i: i64, end: i64, strict: Bool, begin: i64, digits: Bool,
+  ghost ok: Eq(Bool, 0 <= i && end <= Str.len(s), true)
+) -> Bool
+  decreases end - i {
+  let good = begin < i
+    && (if strict && digits { i - begin == 1 || text.byte_at(s, begin) != '0' } else { true });
+  if i < end {
+    let b = Str.byte(s, i);
+    if b == '.' {
+      if good { semver.words(s, i + 1, end, strict, i + 1, true) } else { false }
+    } else {
+      if text.is_digit(b) {
+        semver.words(s, i + 1, end, strict, begin, digits)
+      } else {
+        if semver.is_letter(b) { semver.words(s, i + 1, end, strict, begin, false) } else { false }
+      }
+    }
+  } else {
+    good
+  }
+}
+
+fn semver.are_words(ref s: Str, from: i64, to: i64, strict: Bool) -> Bool {
+  if 0 <= from && to <= Str.len(s) { semver.words(s, from, to, strict, from, true) } else { false }
+}
+
+// The version that is all of `s`; no `v` in front, and no part missing.
+fn semver.parse(ref s: Str) -> option.Owned(semver.Version) {
+  let n = Str.len(s);
+  let a = semver.digits_end(s, 0);
+  let b = if 0 <= a && a < n { semver.digits_end(s, a + 1) } else { n };
+  let c = if 0 <= b && b < n { semver.digits_end(s, b + 1) } else { n };
+  let major = semver.number(s, 0, a);
+  let minor = semver.number(s, a + 1, b);
+  let patch = semver.number(s, b + 1, c);
+  let plus = match text.find_byte(s, '+', c) {
+    none => n,
+    some(i) => i,
+  };
+  let numbers = 0 <= major && 0 <= minor && 0 <= patch && text.byte_at(s, a) == '.'
+    && text.byte_at(s, b) == '.';
+  let pre = if c < plus {
+    text.byte_at(s, c) == '-' && semver.are_words(s, c + 1, plus, true)
+  } else {
+    true
+  };
+  let build = if plus < n { semver.are_words(s, plus + 1, n, false) } else { true };
+  if numbers && pre && build {
+    option.Owned.some(
+      semver.Version,
+      semver.Version.version(
+        major, minor, patch, text.slice(s, c + 1, plus), text.slice(s, plus + 1, n)
+      ),
+    )
+  } else {
+    option.Owned.none(semver.Version)
+  }
+}
+
+// ----- Order -----
+
+fn semver.order(a: i64, b: i64) -> i64 {
+  if a < b { -1 } else { if a == b { 0 } else { 1 } }
+}
+
+fn semver.word_end(ref s: Str, i: i64) -> i64 {
+  match text.find_byte(s, '.', i) {
+    none => Str.len(s),
+    some(j) => j,
+  }
+}
+
+// Two words: numbers by their value and before all others, the others by their bytes.
+fn semver.compare_words(ref a: Str, ref b: Str) -> i64 {
+  let x = Str.len(a);
+  let y = Str.len(b);
+  let first = semver.digits_end(a, 0) == x;
+  let second = semver.digits_end(b, 0) == y;
+  if first && second && x != y {
+    semver.order(x, y)
+  } else {
+    if first && second {
+      semver.order(text.compare(a, b), 0)
+    } else {
+      if first { -1 } else { if second { 1 } else { semver.order(text.compare(a, b), 0) } }
+    }
+  }
+}
+
+// The words of `a` from `i` on and those of `b` from `j` on; if all are the same, more of them come later.
+fn semver.compare_from(
+  ref a: Str, i: i64, ref b: Str, j: i64, ghost ok: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases Str.len(a) - i {
+  let x = semver.word_end(a, i);
+  let y = semver.word_end(b, j);
+  let first = text.slice(a, i, x);
+  let second = text.slice(b, j, y);
+  let r = semver.compare_words(first, second);
+  let _ = Str.drop(first);
+  let _ = Str.drop(second);
+  if r == 0 {
+    if i <= x && x < Str.len(a) && y < Str.len(b) {
+      semver.compare_from(a, x + 1, b, y + 1)
+    } else {
+      semver.order(Str.len(a) - x, Str.len(b) - y)
+    }
+  } else {
+    r
+  }
+}
+
+fn semver.compare_pre(ref a: Str, ref b: Str) -> i64 {
+  if Str.len(a) == 0 || Str.len(b) == 0 {
+    semver.order(Str.len(b), Str.len(a))
+  } else {
+    semver.compare_from(a, 0, b, 0)
+  }
+}
+
+// -1, 0 or 1: which one comes first. A pre-release comes before its version; `build` does not count.
+fn semver.compare(ref a: semver.Version, ref b: semver.Version) -> i64 {
+  if a.major == b.major {
+    if a.minor == b.minor {
+      if a.patch == b.patch {
+        semver.compare_pre(a.pre, b.pre)
+      } else {
+        semver.order(a.patch, b.patch)
+      }
+    } else {
+      semver.order(a.minor, b.minor)
+    }
+  } else {
+    semver.order(a.major, b.major)
+  }
+}

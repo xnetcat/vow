@@ -1,0 +1,1977 @@
+// Packed data: gzip (RFC 1952), zlib (RFC 1950) and the deflate format in both of them (RFC 1951), with their checksums.
+// `import "std/gzip.vow";`
+//
+// Whoever unpacks says how many bytes may come out, because a kilobyte can hold a megabyte. The result is a text with a proof
+// that it is no longer than that, `too_long`, or the reason why the data is not right. The memory used on the way is the
+// limit and 560 bytes, a second copy while the buffer grows, a copy of the input, and about 20 kB of tables.
+// All of the input has to belong to the packed data; only a gzip file may have zeros behind it, and several members.
+//
+// Proved: that all places are in bounds, that every call ends, and that the limit is kept. Tested, against the zlib of Node on
+// what it packs in all its ways and on damaged data: what comes out, and what is refused. Time grows with the lengths
+// of input and output only, whatever is in them.
+
+import "std/io.vow";
+import "std/text.vow";
+
+// ----- Checksums -----
+
+// The entries that have the bit `i`, from those without it: every multiple of `2 i`.
+fn gzip.crc_sums(t: Array(i64, 256), i: i64, j: i64, crc: i64) -> Array(i64, 256) decreases 512
+  - j {
+  if 0 < i && i < 256 && 0 <= j && j < 256 - i {
+    let x = Array.get(i64, 256, t, j);
+    gzip.crc_sums(Array.set(i64, 256, t, j + i, i64.xor(x, crc)), i, j + 2 * i, crc)
+  } else {
+    t
+  }
+}
+
+// The table of CRC-32: entry `i` is the remainder of the byte `i`. Built from the powers of two.
+fn gzip.crc_powers(t: Array(i64, 256), i: i64, crc: i64) -> Array(i64, 256) decreases i {
+  if 0 < i && i < 256 {
+    let crc = if i64.and(crc, 1) == 1 {
+      i64.xor(i64.shr_u(crc, 1), 3988292384)
+    } else {
+      i64.shr_u(crc, 1)
+    };
+    gzip.crc_powers(gzip.crc_sums(t, i, 0, crc), i64.shr_u(i, 1), crc)
+  } else {
+    t
+  }
+}
+
+fn gzip.crc_bytes(
+  ref s: Str, ref t: Array(i64, 256), i: i64, end: i64, crc: i64,
+  ghost ok: Eq(Bool, 0 <= i && 0 <= end && end <= Str.len(s), true)
+) -> i64
+  decreases end - i {
+  if i < end {
+    let x = Array.get(i64, 256, t, i64.and(i64.xor(crc, Str.byte(s, i)), 255));
+    gzip.crc_bytes(s, t, i + 1, end, i64.xor(i64.shr_u(crc, 8), x))
+  } else {
+    crc
+  }
+}
+
+// The remainder after the `n` lowest bytes of `x`.
+fn gzip.crc_word(ref t: Array(i64, 256), x: i64, n: i64, crc: i64) -> i64
+  decreases n {
+  if 0 < n {
+    let e = Array.get(i64, 256, t, i64.and(i64.xor(crc, x), 255));
+    gzip.crc_word(t, i64.shr_u(x, 8), n - 1, i64.xor(i64.shr_u(crc, 8), e))
+  } else {
+    crc
+  }
+}
+
+// The remainder of `s[i .. end]`, when `a` to `e` are to be added to its first five words.
+//
+// The polynomial of CRC-32 divides x^300 + x^155 + x^117 + x^89 + 1, so a bit can be replaced by four others 145, 183, 211 and
+// 300 places behind it. Four words at a time are replaced like that by additions to the words behind them, with
+// shifts and nothing else; the table is for the last 104 bytes at most. (K. Russell, "Chorba: A novel CRC32
+// implementation", 2024.)
+fn gzip.crc_words(
+  ref s: Str, ref t: Array(i64, 256), i: i64, end: i64, a: i64, b: i64, c: i64, d: i64, e: i64,
+  ghost ok: Eq(
+    Bool, 0 <= i && 40 <= end && i <= end - 40 && end <= Str.len(s) && end <= 1152921504606846976,
+    true
+  ),
+) -> i64
+  decreases end - i {
+  if i <= end - 72 {
+    let v = i64.xor(text.word(s, i), a);
+    let w = i64.xor(text.word(s, i + 8), b);
+    let v1 = i64.xor(i64.shl(v, 17), i64.shl(v, 55));
+    let v2 = i64.xor(i64.xor(i64.shr_u(v, 47), i64.shr_u(v, 9)), i64.shl(v, 19));
+    let v3 = i64.xor(i64.shr_u(v, 45), i64.shl(v, 44));
+    let v4 = i64.shr_u(v, 20);
+    let w1 = i64.xor(i64.shl(w, 17), i64.shl(w, 55));
+    let w2 = i64.xor(i64.xor(i64.shr_u(w, 47), i64.shr_u(w, 9)), i64.shl(w, 19));
+    let w3 = i64.xor(i64.shr_u(w, 45), i64.shl(w, 44));
+    let w4 = i64.shr_u(w, 20);
+    let x = i64.xor(i64.xor(text.word(s, i + 16), c), v1);
+    let y = i64.xor(i64.xor(text.word(s, i + 24), d), i64.xor(v2, w1));
+    let x1 = i64.xor(i64.shl(x, 17), i64.shl(x, 55));
+    let x2 = i64.xor(i64.xor(i64.shr_u(x, 47), i64.shr_u(x, 9)), i64.shl(x, 19));
+    let x3 = i64.xor(i64.shr_u(x, 45), i64.shl(x, 44));
+    let x4 = i64.shr_u(x, 20);
+    let y1 = i64.xor(i64.shl(y, 17), i64.shl(y, 55));
+    let y2 = i64.xor(i64.xor(i64.shr_u(y, 47), i64.shr_u(y, 9)), i64.shl(y, 19));
+    let y3 = i64.xor(i64.shr_u(y, 45), i64.shl(y, 44));
+    let y4 = i64.shr_u(y, 20);
+    gzip.crc_words(
+      s, t, i + 32, end, i64.xor(i64.xor(e, v3), i64.xor(w2, x1)),
+      i64.xor(i64.xor(v4, w3), i64.xor(x2, y1)), i64.xor(i64.xor(w4, x3), y2), i64.xor(x4, y3), y4
+    )
+  } else {
+    let crc = gzip.crc_word(t, i64.xor(text.word(s, i), a), 8, 0);
+    let crc = gzip.crc_word(t, i64.xor(text.word(s, i + 8), b), 8, crc);
+    let crc = gzip.crc_word(t, i64.xor(text.word(s, i + 16), c), 8, crc);
+    let crc = gzip.crc_word(t, i64.xor(text.word(s, i + 24), d), 8, crc);
+    let crc = gzip.crc_word(t, i64.xor(text.word(s, i + 32), e), 8, crc);
+    gzip.crc_bytes(s, t, i + 40, end, crc)
+  }
+}
+
+// The CRC-32 of `s[from .. to]`.
+fn gzip.crc_of(ref s: Str, from: i64, to: i64) -> i64 {
+  if 0 <= from && from <= to && to <= Str.len(s) && to <= 1152921504606846976 {
+    let t = gzip.crc_powers(Array.new(i64, 256, 0), 128, 1);
+    let crc = if 40 <= to - from {
+      gzip.crc_words(s, t, from, to, 4294967295, 0, 0, 0, 0)
+    } else {
+      gzip.crc_bytes(s, t, from, to, 4294967295)
+    };
+    let _ = Array.drop(i64, 256, t);
+    i64.xor(crc, 4294967295)
+  } else {
+    0
+  }
+}
+
+// The CRC-32 of gzip, zip and PNG, from 0 to 4294967295.
+fn gzip.crc32(ref s: Str) -> i64 {
+  gzip.crc_of(s, 0, Str.len(s))
+}
+
+type gzip.Sums { sums(a: i64, b: i64) }
+
+// The sum of the bytes from `i` to `end`, and the sum of all sums on the way there.
+fn gzip.add_up(
+  ref s: Str, i: i64, end: i64, a: i64, b: i64,
+  ghost ok: Eq(Bool, 0 <= i && 0 <= end && end <= Str.len(s), true)
+) -> gzip.Sums
+  decreases end - i {
+  if i < end {
+    let x = Str.byte(s, i);
+    gzip.add_up(s, i + 1, end, a + x, b + x * (end - i))
+  } else {
+    gzip.Sums.sums(a, b)
+  }
+}
+
+fn gzip.adler_from(
+  ref s: Str, i: i64, end: i64, a: i64, b: i64,
+  ghost ok: Eq(Bool, 0 <= i && 0 <= end && end <= Str.len(s), true)
+) -> i64
+  decreases end - i {
+  if i < end {
+    let stop = if 65536 < end - i { i + 65536 } else { end };
+    let sums(x, y) = gzip.add_up(s, i, stop, 0, 0);
+    gzip.adler_from(s, stop, end, i64.rem(a + x, 65521), i64.rem(b + a * (stop - i) + y, 65521))
+  } else {
+    i64.or(i64.shl(b, 16), a)
+  }
+}
+
+fn gzip.adler_of(ref s: Str, from: i64, to: i64) -> i64 {
+  if 0 <= from && 0 <= to && to <= Str.len(s) { gzip.adler_from(s, from, to, 1, 0) } else { 0 }
+}
+
+// The Adler-32 of zlib, from 0 to 4294967295.
+fn gzip.adler32(ref s: Str) -> i64 {
+  gzip.adler_of(s, 0, Str.len(s))
+}
+
+// ----- Codes -----
+//
+// A code gives each symbol a word of 1 to 15 bits. The words of up to 11 bits (9 for distances) are looked up in a table with
+// an entry for each value of the next 11 bits, and longer ones, which are rare, are read bit by bit. An entry says
+// what to do in 32 bits:
+//
+//   negative            a literal: its byte in bits 16 to 23, the length of the word in bits 0 to 3
+//   below 2^28          a match: its length without the extra bits, less 1, from bit 16 on, the length of the word in bits 8 to 11,
+//                       and that with the extra bits in bits 0 to 4. The same for a distance.
+//   2^28 + n            the end of the block, after a word of `n` bits
+//   2^29                no short word begins like this
+//
+// Distances have only entries of the second kind, up to 2^31, and -1 for a word that is not short.
+
+fn gzip.no_entry(distances: Bool) -> i64 {
+  if distances { -1 } else { 536870912 }
+}
+
+fn gzip.entry(base: i64, extra: i64, length: i64) -> i64 {
+  let word = i64.and(length, 15);
+  i64.or(i64.shl(i64.and(base - 1, 32767), 16), i64.or(i64.shl(word, 8), i64.and(word + extra, 31)))
+}
+
+// What the symbol `symbol` for a literal or a length stands for, with a word of `length` bits.
+fn gzip.entry_of(symbol: i64, length: i64) -> i64 {
+  if symbol < 256 {
+    i64.shl(i64.and(symbol, 255), 16) + i64.and(length, 15) - 2147483648
+  } else {
+    if symbol == 256 {
+      268435456 + i64.and(length, 15)
+    } else {
+      let i = symbol - 257;
+      if i < 8 {
+        gzip.entry(i + 3, 0, length)
+      } else {
+        if i < 28 {
+          let extra = i64.shr_u(i, 2) - 1;
+          gzip.entry(3 + i64.shl(4 + i64.and(i, 3), extra), extra, length)
+        } else {
+          if i == 28 { gzip.entry(258, 0, length) } else { gzip.no_entry(false) }
+        }
+      }
+    }
+  }
+}
+
+// The same for a distance.
+fn gzip.distance_of(symbol: i64, length: i64) -> i64 {
+  if symbol < 4 {
+    gzip.entry(symbol + 1, 0, length)
+  } else {
+    if symbol < 30 {
+      let extra = i64.shr_u(symbol, 1) - 1;
+      gzip.entry(1 + i64.shl(2 + i64.and(symbol, 1), extra), extra, length)
+    } else {
+      gzip.no_entry(true)
+    }
+  }
+}
+
+// A code. `words`: how many words there are of each length, in 0 to 15, from 16 on the symbols in the order of their words,
+// and from 336 on what is needed to put them there. `table`: the entries for the next bits, `n` of them.
+type gzip.Code(n: i64) : Own {
+  code(table: I32s(n), words: I16s(352)),
+}
+
+fn gzip.free_code(ghost n: i64, c: gzip.Code(n)) -> Unit {
+  let code(table, words) = c;
+  let _ = I32s.drop(n, table);
+  I16s.drop(352, words)
+}
+
+fn gzip.clear(w: I16s(352), i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> I16s(352) decreases 16
+  - i {
+  if i < 16 { gzip.clear(I16s.set(352, w, i, 0), i + 1) } else { w }
+}
+
+fn gzip.reset(
+  n: i64, t: I32s(n), i: i64, e: i64,
+  ghost ok: Eq(Bool, 0 <= i && 0 - 2147483648 <= e && e < 2147483648, true)
+) -> I32s(n) decreases n - i {
+  if i < n { gzip.reset(n, I32s.set(n, t, i, e), i + 1, e) } else { t }
+}
+
+// Counts the lengths `l[i .. end]`.
+fn gzip.count(
+  w: I16s(352), ref l: Bytes(320), i: i64, end: i64, ghost ok: Eq(Bool, 0 <= i && end <= 320, true)
+) -> I16s(352) decreases end - i {
+  if i < end {
+    let k = i64.and(Bytes.get(320, l, i), 15);
+    let x = I16s.get(352, w, k);
+    gzip.count(if x < 1000 { I16s.set(352, w, k, x + 1) } else { w }, l, i + 1, end)
+  } else {
+    w
+  }
+}
+
+// How much of the space of all words is left after the lengths up to 15, as a part of 2^15; negative if there are
+// more words than fit.
+fn gzip.room_left(ref w: I16s(352), k: i64, left: i64, ghost ok: Eq(Bool, 1 <= k, true)) -> i64
+  decreases 16 - k {
+  if k < 16 {
+    let left = left * 2 - I16s.get(352, w, k);
+    if left < 0 { left } else { gzip.room_left(w, k + 1, left) }
+  } else {
+    left
+  }
+}
+
+// Where the symbols with words of each length begin.
+fn gzip.starts(w: I16s(352), k: i64, at: i64, ghost ok: Eq(Bool, 1 <= k && 0 <= at, true)) -> I16s(
+  352
+) decreases 16 - k {
+  if k < 16 && at < 336 {
+    let n = I16s.get(352, w, k);
+    gzip.starts(I16s.set(352, w, 336 + k, at), k + 1, if 0 <= n { at + n } else { 336 })
+  } else {
+    w
+  }
+}
+
+// Puts the symbols in their places. `l[from ..]` has the length of the word of each.
+fn gzip.place(
+  w: I16s(352), ref l: Bytes(320), from: i64, i: i64, end: i64,
+  ghost ok: Eq(Bool, 0 <= from && from <= i && end <= 320, true)
+) -> I16s(352) decreases end - i {
+  if i < end {
+    let k = i64.and(Bytes.get(320, l, i), 15);
+    let at = I16s.get(352, w, 336 + k);
+    if 0 < k && 16 <= at && at < 336 {
+      gzip.place(
+        I16s.set(352, I16s.set(352, w, at, i - from), 336 + k, at + 1), l, from, i + 1, end
+      )
+    } else {
+      gzip.place(w, l, from, i + 1, end)
+    }
+  } else {
+    w
+  }
+}
+
+// The word after `word`, both with their `k` bits in the opposite order: adds 1 at the bit `bit`, which carries downwards.
+fn gzip.after(word: i64, bit: i64) -> i64
+  decreases bit {
+  if 0 < bit && i64.and(word, bit) != 0 {
+    gzip.after(word - bit, i64.shr_u(bit, 1))
+  } else {
+    word + bit
+  }
+}
+
+// Writes `e` to every `step`-th place.
+fn gzip.spread(
+  n: i64, t: I32s(n), i: i64, step: i64, e: i64,
+  ghost ok: Eq(
+    Bool,
+    0 <= i && 0 < step && step <= 32768 && n <= 32768 && 0 - 2147483648 <= e && e < 2147483648, true
+  ),
+) -> I32s(n) decreases 65536 - i {
+  if i < n { gzip.spread(n, I32s.set(n, t, i, e), i + step, step, e) } else { t }
+}
+
+// The entries of all words that are not longer than the table can tell. `k` and `left`: the length of the words now, and how
+// many of them are to come; `word`: the next one, its first bit lowest; `at`: where its symbol is.
+fn gzip.fill(
+  n: i64, t: I32s(n), ref w: I16s(352), distances: Bool, k: i64, left: i64, word: i64, at: i64,
+  ghost ok: Eq(Bool, 1 <= k && n <= 32768 && 16 <= at && 0 <= left && left < 65536, true)
+) -> I32s(n) decreases (16 - k) * 65536 + left {
+  if k < 16 && i64.shl(1, k) <= n {
+    if 0 < left && at < 336 && 0 <= word {
+      let symbol = I16s.get(352, w, at);
+      let e = if distances { gzip.distance_of(symbol, k) } else { gzip.entry_of(symbol, k) };
+      let step = i64.shl(1, k);
+      let t = if 0 < step && step <= 32768 && 0 - 2147483648 <= e && e < 2147483648 {
+        gzip.spread(n, t, word, step, e)
+      } else {
+        t
+      };
+      gzip.fill(n, t, w, distances, k, left - 1, gzip.after(word, i64.shl(1, k - 1)), at + 1)
+    } else {
+      gzip.fill(
+        n, t, w, distances, k + 1, i64.and(I16s.get(352, w, i64.and(k + 1, 15)), 511), word, at
+      )
+    }
+  } else {
+    t
+  }
+}
+
+// Makes the code whose words have the lengths `l[from .. end]`, 0 for a symbol that does not occur. `-1` in the first of
+// `words` says that there is no such code: too many words, or too few, but for a code with one word of one bit
+// or none at all, which `few` allows.
+fn gzip.build(
+  n: i64, c: gzip.Code(n), ref l: Bytes(320), from: i64, end: i64, distances: Bool, few: Bool,
+  ghost ok: Eq(Bool, 0 <= from && from <= end && end <= 320 && n <= 32768, true)
+) -> gzip.Code(n) {
+  let code(t, w) = c;
+  let w = gzip.count(gzip.clear(w, 0), l, from, end);
+  let left = gzip.room_left(w, 1, 1);
+  let single = I16s.get(352, w, 1) == 1 && left == 16384;
+  if left == 0 || (few && (left == 32768 || single)) {
+    let w = I16s.set(352, gzip.place(gzip.starts(w, 1, 16), l, from, from, end), 0, 0);
+    let first = I16s.get(352, w, 1);
+    let t = gzip.fill(
+      n, gzip.reset(n, t, 0, if distances { -1 } else { 536870912 }), w, distances, 1,
+      i64.and(first, 511), 0, 16
+    );
+    gzip.Code.code(n, t, w)
+  } else {
+    gzip.Code.code(n, t, I16s.set(352, w, 0, -1))
+  }
+}
+
+fn gzip.is_code(ghost n: i64, ref c: gzip.Code(n)) -> Bool { I16s.get(352, c.words, 0) == 0 }
+
+// The entry for the next bits when the table has none, bit by bit. `word`: the bits so far, the first one highest, less
+// the first word of the length `k`; `at`: where the symbols of that length begin.
+fn gzip.long_entry(
+  ref w: I16s(352), bits: i64, distances: Bool, k: i64, word: i64, at: i64,
+  ghost ok: Eq(Bool, 1 <= k, true)
+) -> i64
+  decreases 16 - k {
+  if k < 16 {
+    let word = word * 2 + i64.and(bits, 1);
+    let n = I16s.get(352, w, k);
+    if word < n {
+      let i = at + word;
+      if 16 <= i && i < 336 {
+        let symbol = I16s.get(352, w, i);
+        if distances { gzip.distance_of(symbol, k) } else { gzip.entry_of(symbol, k) }
+      } else {
+        gzip.no_entry(distances)
+      }
+    } else {
+      gzip.long_entry(w, i64.shr_u(bits, 1), distances, k + 1, word - n, at + n)
+    }
+  } else {
+    gzip.no_entry(distances)
+  }
+}
+
+// ----- Unpacking -----
+
+// Where unpacking is: `at` bytes are in `b`; `pos`, `bits` and `have`: the next byte of the input, and the `have` bits before it
+// that were read and not used. `why`: 0 at the end of a block, 1 if there is no room in `b`, 2 if the input has ended, 3 for a
+// word that the code does not have, and 4 for a distance to before the beginning.
+type gzip.Run(cap: i64) : Own {
+  run(b: Bytes(cap), at: i64, pos: i64, bits: i64, have: i64, why: i64),
+}
+
+// Copies `b[from ..]` to `b[at .. end]`, one byte after the other, so that a copy can go on with what it has written.
+fn gzip.repeat(
+  ghost cap: i64, b: Bytes(cap), from: i64, at: i64, end: i64,
+  ghost ok: Eq(Bool, 0 <= from && from <= at && end <= cap, true)
+) -> Bytes(cap) decreases end - at {
+  if at < end {
+    let x = Bytes.get(cap, b, from);
+    gzip.repeat(cap, Bytes.set(cap, b, at, x), from + 1, at + 1, end)
+  } else {
+    b
+  }
+}
+
+fn gzip.one(
+  ghost cap: i64, b: Bytes(cap), from: i64, at: i64,
+  ghost ok: Eq(Bool, 0 <= from && from <= at && at < cap, true)
+) -> Bytes(cap) {
+  let x = Bytes.get(cap, b, from);
+  Bytes.set(cap, b, at, x)
+}
+
+// `x` in `b[i .. end]`.
+fn gzip.same_bytes(
+  ghost cap: i64, b: Bytes(cap), i: i64, end: i64, x: i64,
+  ghost ok: Eq(Bool, 0 <= i && end <= cap && 0 <= x && x < 256, true)
+) -> Bytes(cap) decreases end - i {
+  if i < end { gzip.same_bytes(cap, Bytes.set(cap, b, i, x), i + 1, end, x) } else { b }
+}
+
+// The match of `length` bytes that begins `distance` bytes before `at`. Most are short: eight bytes are copied without asking,
+// and the next symbols overwrite those that are too many. A copy becomes a vector loop only over a distance of 64 bytes, so a
+// long one over less first goes on until the same bytes stand that far back, too.
+fn gzip.copy(
+  ghost cap: i64, b: Bytes(cap), distance: i64, at: i64, length: i64,
+  ghost ok: Eq(
+    Bool, 0 < distance && distance <= at && 0 < length && length < 560 && at <= cap - 560, true
+  ),
+) -> Bytes(cap) {
+  let from = at - distance;
+  let b = gzip.one(cap, gzip.one(cap, b, from, at), from + 1, at + 1);
+  let b = gzip.one(cap, gzip.one(cap, b, from + 2, at + 2), from + 3, at + 3);
+  let b = gzip.one(cap, gzip.one(cap, b, from + 4, at + 4), from + 5, at + 5);
+  let b = gzip.one(cap, gzip.one(cap, b, from + 6, at + 6), from + 7, at + 7);
+  if length <= 8 {
+    b
+  } else {
+    if distance == 1 {
+      let x = Bytes.get(cap, b, from);
+      gzip.same_bytes(cap, b, at + 8, at + length, x)
+    } else {
+      if distance < 64 && 128 < length {
+        let b = gzip.repeat(cap, b, from + 8, at + 8, at + 64);
+        let back = distance * i64.div(63 + distance, distance);
+        if distance <= back && back <= 64 + distance {
+          gzip.repeat(cap, b, at + 64 - back, at + 64, at + length)
+        } else {
+          gzip.repeat(cap, b, at + 64 - distance, at + 64, at + length)
+        }
+      } else {
+        gzip.repeat(cap, b, from + 8, at + 8, at + length)
+      }
+    }
+  }
+}
+
+// The symbols of a block, as long as 560 bytes of room and 8 bytes of input are left. `base`: where the member began.
+fn gzip.run(
+  ref s: Str, ref lit: I32s(2048), ref lit_words: I16s(352), ref dist: I32s(512),
+  ref dist_words: I16s(352), cap: i64, b: Bytes(cap), base: i64, at: i64, pos: i64, bits: i64,
+  have: i64, ghost ok: Eq(Bool, 0 <= base && base <= at && 0 <= pos && 0 <= have && have < 64, true)
+) -> gzip.Run(cap) decreases cap - at {
+  if at <= cap - 560 {
+    if pos <= Str.len(s) - 8 {
+      let bits = i64.or(bits, i64.shl(text.word(s, pos), have));
+      let k = i64.shr_u(63 - have, 3);
+      let pos = pos + k;
+      let have = have + 8 * k;
+      let e = I32s.get(2048, lit, i64.and(bits, 2047));
+      if e < 0 {
+        let b = Bytes.set(cap, b, at, i64.and(i64.shr_u(e, 16), 255));
+        let bits = i64.shr_u(bits, i64.and(e, 15));
+        let have = have - i64.and(e, 15);
+        let e = I32s.get(2048, lit, i64.and(bits, 2047));
+        if e < 0 {
+          let b = Bytes.set(cap, b, at + 1, i64.and(i64.shr_u(e, 16), 255));
+          let bits = i64.shr_u(bits, i64.and(e, 15));
+          let have = have - i64.and(e, 15);
+          gzip.run(s, lit, lit_words, dist, dist_words, cap, b, base, at + 2, pos, bits, have)
+        } else {
+          gzip.run(s, lit, lit_words, dist, dist_words, cap, b, base, at + 1, pos, bits, have)
+        }
+      } else {
+        let e = if e < 536870912 { e } else { gzip.long_entry(lit_words, bits, false, 1, 0, 16) };
+        if e < 0 {
+          let b = Bytes.set(cap, b, at, i64.and(i64.shr_u(e, 16), 255));
+          let n = i64.and(e, 15);
+          gzip.run(
+            s, lit, lit_words, dist, dist_words, cap, b, base, at + 1, pos, i64.shr_u(bits, n),
+            have - n
+          )
+        } else {
+          if e < 268435456 {
+            let n = i64.and(e, 31);
+            let more = i64.shr_u(i64.and(bits, i64.shl(1, n) - 1), i64.and(i64.shr_u(e, 8), 15));
+            let length = 1 + i64.and(i64.shr_u(e, 16), 511) + i64.and(more, 31);
+            let bits = i64.shr_u(bits, n);
+            let have = have - n;
+            let e = I32s.get(512, dist, i64.and(bits, 511));
+            let e = if 0 <= e { e } else { gzip.long_entry(dist_words, bits, true, 1, 0, 16) };
+            if 0 <= e {
+              let n = i64.and(e, 31);
+              let more = i64.shr_u(i64.and(bits, i64.shl(1, n) - 1), i64.and(i64.shr_u(e, 8), 15));
+              let distance = 1 + i64.and(i64.shr_u(e, 16), 32767) + i64.and(more, 8191);
+              if distance <= at - base && n <= have {
+                let b = gzip.copy(cap, b, distance, at, length);
+                gzip.run(
+                  s, lit, lit_words, dist, dist_words, cap, b, base, at + length, pos,
+                  i64.shr_u(bits, n), have - n
+                )
+              } else {
+                gzip.Run.run(cap, b, at, pos, bits, have, 4)
+              }
+            } else {
+              gzip.Run.run(cap, b, at, pos, bits, have, 3)
+            }
+          } else {
+            if e < 536870912 {
+              let n = i64.and(e, 15);
+              gzip.Run.run(cap, b, at, pos, i64.shr_u(bits, n), have - n, 0)
+            } else {
+              gzip.Run.run(cap, b, at, pos, bits, have, 3)
+            }
+          }
+        }
+      }
+    } else {
+      gzip.Run.run(cap, b, at, pos, bits, have, 2)
+    }
+  } else {
+    gzip.Run.run(cap, b, at, pos, bits, have, 1)
+  }
+}
+
+// The bits from bit `p` on, at least 57 of them; zeros behind the end.
+fn gzip.peek(ref s: Str, p: i64) -> i64 {
+  let i = i64.shr_u(p, 3);
+  if 0 <= i && i <= Str.len(s) - 8 { i64.shr_u(text.word(s, i), i64.and(p, 7)) } else { 0 }
+}
+
+type gzip.Buffer : Own { buffer(cap: i64, b: Bytes(cap)) }
+
+fn gzip.move(
+  ghost n: i64, ref a: Bytes(n), ghost m: i64, b: Bytes(m), i: i64, end: i64,
+  ghost ok: Eq(Bool, 0 <= i && end <= n && end <= m, true)
+) -> Bytes(m) decreases end - i {
+  if i < end { gzip.move(n, a, m, Bytes.set(m, b, i, Bytes.get(n, a, i)), i + 1, end) } else { b }
+}
+
+// A buffer of `size` bytes that begins with the first `at` of `b`.
+fn gzip.grow(cap: i64, b: Bytes(cap), at: i64, size: i64) -> gzip.Buffer {
+  if 0 <= size && at <= cap && at <= size {
+    let more = gzip.move(cap, b, size, Bytes.new(size, 0), 0, at);
+    let _ = Bytes.drop(cap, b);
+    gzip.Buffer.buffer(size, more)
+  } else {
+    gzip.Buffer.buffer(cap, b)
+  }
+}
+
+// Between two blocks: `at` bytes are in `b`, and the next bit is `p`. `why`: 0, or what is wrong (`gzip.reason`).
+type gzip.State : Own {
+  state(cap: i64, b: Bytes(cap), at: i64, p: i64, why: i64),
+}
+
+fn gzip.least(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+// The rest of a block. The buffer grows when it is full, up to `most` bytes and the room that `run` wants.
+fn gzip.body(
+  ref s: Str, ref lit: gzip.Code(2048), ref dist: gzip.Code(512), most: i64, cap: i64,
+  b: Bytes(cap), base: i64, at: i64, pos: i64, bits: i64, have: i64,
+  ghost ok: Eq(Bool, 0 <= base && base <= at && 0 <= pos && 0 <= have && have < 64, true),
+  ghost some: Eq(Bool, 0 <= most && most <= 1099511627776 && 0 <= cap && cap <= most + 560, true)
+) -> gzip.State
+  decreases most + 560 - cap {
+  let run(b, at, pos, bits, have, why) = gzip.run(
+    s, lit.table, lit.words, dist.table, dist.words, cap, b, base, at, pos, bits, have
+  );
+  if why == 1 {
+    let buffer(size, b) = gzip.grow(cap, b, at, gzip.least(2 * cap + 4096, most + 560));
+    if cap < size && size <= most + 560 && base <= at && 0 <= pos && 0 <= have && have < 64 {
+      gzip.body(s, lit, dist, most, size, b, base, at, pos, bits, have)
+    } else {
+      gzip.State.state(size, b, at, 8 * pos - have, 5)
+    }
+  } else {
+    gzip.State.state(cap, b, at, 8 * pos - have, why)
+  }
+}
+
+// The memory of an unpacking besides its output. `small`: the code of the lengths of words; `fixed`: whether `lit` and `dist`
+// have the fixed codes now, so that many short blocks with them do not build them again.
+type gzip.Tools : Own {
+  tools(
+    lit: gzip.Code(2048), dist: gzip.Code(512), small: gzip.Code(128), lengths: Bytes(320),
+    fixed: Bool
+  ),
+}
+
+fn gzip.new_code(n: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> gzip.Code(n) {
+  gzip.Code.code(n, I32s.new(n, 536870912), I16s.new(352, 0))
+}
+
+fn gzip.new_tools() -> gzip.Tools {
+  gzip.Tools.tools(
+    gzip.new_code(2048), gzip.new_code(512), gzip.new_code(128), Bytes.new(320, 0), false
+  )
+}
+
+fn gzip.free_tools(t: gzip.Tools) -> Unit {
+  let tools(lit, dist, small, lengths, fixed) = t;
+  let _ = gzip.free_code(2048, lit);
+  let _ = gzip.free_code(512, dist);
+  let _ = gzip.free_code(128, small);
+  Bytes.drop(320, lengths)
+}
+
+// `x` in the places from `i` to `end`.
+fn gzip.same_lengths(
+  l: Bytes(320), i: i64, end: i64, x: i64,
+  ghost ok: Eq(Bool, 0 <= i && end <= 320 && 0 <= x && x < 16, true)
+) -> Bytes(320) decreases end - i {
+  if i < end { gzip.same_lengths(Bytes.set(320, l, i, x), i + 1, end, x) } else { l }
+}
+
+fn gzip.fixed_tools(t: gzip.Tools) -> gzip.Tools {
+  let tools(lit, dist, small, l, fixed) = t;
+  if fixed {
+    gzip.Tools.tools(lit, dist, small, l, true)
+  } else {
+    let l = gzip.same_lengths(gzip.same_lengths(l, 0, 144, 8), 144, 256, 9);
+    let l = gzip.same_lengths(gzip.same_lengths(l, 256, 280, 7), 280, 288, 8);
+    let l = gzip.same_lengths(l, 288, 320, 5);
+    let lit = gzip.build(2048, lit, l, 0, 288, false, false);
+    let dist = gzip.build(512, dist, l, 288, 320, true, false);
+    gzip.Tools.tools(lit, dist, small, l, true)
+  }
+}
+
+// The lengths of the words of the code for lengths: three bits each, in an order that has the rare ones last.
+fn gzip.small_lengths(
+  l: Bytes(320), x: i64, i: i64, n: i64, ghost ok: Eq(Bool, 0 <= i, true)
+) -> Bytes(320) decreases 19 - i {
+  if i < 19 {
+    let symbol = text.byte_at(
+      "\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f", i
+    );
+    let l = if 0 <= symbol && symbol < 19 {
+      Bytes.set(320, l, symbol, if i < n { i64.and(i64.shr_u(x, 3 * i), 7) } else { 0 })
+    } else {
+      l
+    };
+    gzip.small_lengths(l, x, i + 1, n)
+  } else {
+    l
+  }
+}
+
+// `p`: the bit after the lengths, or -1.
+type gzip.Lengths : Own { lengths(l: Bytes(320), p: i64) }
+
+// The lengths of the words of both codes, `n` together; `last` is the one before `i`.
+fn gzip.read_lengths(
+  ref s: Str, ref small: gzip.Code(128), l: Bytes(320), p: i64, i: i64, n: i64, last: i64,
+  ghost ok: Eq(Bool, 0 <= i && n <= 320 && 0 <= last && last < 16, true)
+) -> gzip.Lengths
+  decreases n - i {
+  if i < n {
+    let x = gzip.peek(s, p);
+    let e = I32s.get(128, small.table, i64.and(x, 127));
+    if e < 0 {
+      let symbol = i64.and(i64.shr_u(e, 16), 31);
+      let k = i64.and(e, 15);
+      let x = i64.shr_u(x, k);
+      if symbol < 16 {
+        gzip.read_lengths(s, small, Bytes.set(320, l, i, symbol), p + k, i + 1, n, symbol)
+      } else {
+        // 16: the last one 3 to 6 times; 17 and 18: 3 to 10 and 11 to 138 zeros.
+        let bits = if symbol == 16 { 2 } else { if symbol == 17 { 3 } else { 7 } };
+        let times = if symbol == 16 {
+          3 + i64.and(x, 3)
+        } else {
+          if symbol == 17 { 3 + i64.and(x, 7) } else { 11 + i64.and(x, 127) }
+        };
+        let value = if symbol == 16 { last } else { 0 };
+        if times <= n - i && (symbol != 16 || 0 < i) {
+          gzip.read_lengths(
+            s, small, gzip.same_lengths(l, i, i + times, value), p + k + bits, i + times, n, value
+          )
+        } else {
+          gzip.Lengths.lengths(l, -1)
+        }
+      }
+    } else {
+      gzip.Lengths.lengths(l, -1)
+    }
+  } else {
+    gzip.Lengths.lengths(l, p)
+  }
+}
+
+type gzip.Ready : Own { ready(t: gzip.Tools, p: i64, why: i64) }
+
+// Reads the codes that a block brings along, from bit `p` on.
+fn gzip.read_codes(ref s: Str, t: gzip.Tools, p: i64) -> gzip.Ready {
+  let tools(lit, dist, small, l, fixed) = t;
+  let x = gzip.peek(s, p);
+  let lits = i64.and(x, 31) + 257;
+  let dists = i64.and(i64.shr_u(x, 5), 31) + 1;
+  let n = i64.and(i64.shr_u(x, 10), 15) + 4;
+  if 286 < lits || 30 < dists {
+    gzip.Ready.ready(gzip.Tools.tools(lit, dist, small, l, fixed), p, 8)
+  } else {
+    let l = gzip.small_lengths(l, gzip.peek(s, p + 14), 0, n);
+    let small = gzip.build(128, small, l, 0, 19, false, false);
+    if gzip.is_code(128, small) {
+      let lengths(l, q) = gzip.read_lengths(s, small, l, p + 14 + 3 * n, 0, lits + dists, 0);
+      if q < 0 || Bytes.get(320, l, 256) == 0 {
+        gzip.Ready.ready(
+          gzip.Tools.tools(lit, dist, small, l, false), p, if q < 0 { 9 } else { 10 }
+        )
+      } else {
+        let lit = gzip.build(2048, lit, l, 0, lits, false, true);
+        let dist = gzip.build(512, dist, l, lits, lits + dists, true, true);
+        let good = gzip.is_code(2048, lit) && gzip.is_code(512, dist);
+        gzip.Ready.ready(gzip.Tools.tools(lit, dist, small, l, false), q, if good { 0 } else { 9 })
+      }
+    } else {
+      gzip.Ready.ready(gzip.Tools.tools(lit, dist, small, l, fixed), p, 9)
+    }
+  }
+}
+
+fn gzip.bring(
+  ref s: Str, ghost cap: i64, b: Bytes(cap), from: i64, at: i64, end: i64,
+  ghost ok: Eq(Bool, 0 <= from && 0 <= at && end <= cap && end - at <= Str.len(s) - from, true)
+) -> Bytes(cap) decreases end - at {
+  if at < end {
+    gzip.bring(s, cap, Bytes.set(cap, b, at, Str.byte(s, from)), from + 1, at + 1, end)
+  } else {
+    b
+  }
+}
+
+// A block of bytes as they are, whose two lengths begin at bit `p`. `total`: the bits of the input.
+fn gzip.stored(
+  ref s: Str, most: i64, cap: i64, b: Bytes(cap), at: i64, p: i64, total: i64
+) -> gzip.State {
+  let x = gzip.peek(s, p);
+  let n = i64.and(x, 65535);
+  let from = i64.shr_u(p, 3) + 4;
+  if total < p + 32 {
+    gzip.State.state(cap, b, at, p, 2)
+  } else {
+    if i64.xor(n, 65535) != i64.and(i64.shr_u(x, 16), 65535) {
+      gzip.State.state(cap, b, at, p, 6)
+    } else {
+      if total < p + 32 + 8 * n {
+        gzip.State.state(cap, b, at, p, 2)
+      } else {
+        if most - at < n {
+          gzip.State.state(cap, b, at, p, 5)
+        } else {
+          let buffer(cap, b) = if cap < at + n {
+            gzip.grow(cap, b, at, gzip.least(2 * cap + n + 560, most + 560))
+          } else {
+            gzip.Buffer.buffer(cap, b)
+          };
+          if 0 <= at && at <= cap - n && 0 <= from && from <= Str.len(s) - n {
+            gzip.State.state(
+              cap, gzip.bring(s, cap, b, from, at, at + n), at + n, p + 32 + 8 * n, 0
+            )
+          } else {
+            gzip.State.state(cap, b, at, p, 2)
+          }
+        }
+      }
+    }
+  }
+}
+
+type gzip.Both : Own { both(t: gzip.Tools, st: gzip.State) }
+
+// A block with codes, from bit `p` on.
+fn gzip.coded(
+  ref s: Str, t: gzip.Tools, most: i64, cap: i64, b: Bytes(cap), base: i64, at: i64, p: i64,
+  ghost some: Eq(Bool, 0 <= most && most <= 1099511627776, true)
+) -> gzip.Both {
+  let i = i64.shr_u(p, 3);
+  if 0 <= i && i <= Str.len(s) - 8 && 0 <= base && base <= at && 0 <= cap && cap <= most + 560 {
+    let have = 56 - i64.and(p, 7);
+    let st = gzip.body(
+      s, t.lit, t.dist, most, cap, b, base, at, i + 7, i64.shr_u(text.word(s, i), i64.and(p, 7)),
+      have
+    );
+    gzip.Both.both(t, st)
+  } else {
+    gzip.Both.both(t, gzip.State.state(cap, b, at, p, 2))
+  }
+}
+
+// All blocks from bit `p` on. Every block takes at least three bits.
+fn gzip.blocks(
+  ref s: Str, t: gzip.Tools, most: i64, cap: i64, b: Bytes(cap), base: i64, at: i64, p: i64,
+  total: i64, ghost some: Eq(Bool, 0 <= most && most <= 1099511627776, true)
+) -> gzip.Both
+  decreases total - p {
+  if total - p < 3 {
+    gzip.Both.both(t, gzip.State.state(cap, b, at, p, 2))
+  } else {
+    let x = gzip.peek(s, p);
+    let kind = i64.and(i64.shr_u(x, 1), 3);
+    let both(t, st) = if kind == 0 {
+      gzip.Both.both(t, gzip.stored(s, most, cap, b, at, i64.and(p + 10, -8), total))
+    } else {
+      let ready(t, q, why) = if kind == 1 {
+        gzip.Ready.ready(gzip.fixed_tools(t), p + 3, 0)
+      } else {
+        if kind == 2 { gzip.read_codes(s, t, p + 3) } else { gzip.Ready.ready(t, p, 7) }
+      };
+      if why == 0 {
+        gzip.coded(s, t, most, cap, b, base, at, q)
+      } else {
+        gzip.Both.both(t, gzip.State.state(cap, b, at, q, why))
+      }
+    };
+    let state(cap, b, at, q, why) = st;
+    // Zeros stand behind the end: what was read there does not count.
+    let why = if total < q { 2 } else { if why == 0 && most < at { 5 } else { why } };
+    if why == 0 && i64.and(x, 1) == 0 && p < q && q <= total {
+      gzip.blocks(s, t, most, cap, b, base, at, q, total)
+    } else {
+      gzip.Both.both(t, gzip.State.state(cap, b, at, q, why))
+    }
+  }
+}
+
+fn gzip.reason(why: i64) -> Str {
+  if why == 2 {
+    "the data ends too early"
+  } else {
+    if why == 3 {
+      "a word that no code has"
+    } else {
+      if why == 4 {
+        "a copy from before the beginning"
+      } else {
+        if why == 6 {
+          "the two lengths of a stored block do not match"
+        } else {
+          if why == 7 {
+            "a block of an unknown kind"
+          } else {
+            if why == 8 {
+              "too many symbols"
+            } else {
+              if why == 9 {
+                "lengths of words that make no code"
+              } else {
+                if why == 10 {
+                  "a block without an end"
+                } else {
+                  if why == 11 {
+                    "the checksum is wrong"
+                  } else {
+                    if why == 12 {
+                      "the length is wrong"
+                    } else {
+                      if why == 13 {
+                        "something after the end"
+                      } else {
+                        if why == 14 { "no such format" } else { "it needs a dictionary" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// What was packed. `too_long`: it would have more than `most` bytes.
+type gzip.Unpacked(most: i64) : Own {
+  ok(text: Str, ghost fits: Eq(Bool, Str.len(text) <= most, true)),
+  too_long,
+  bad(why: Str),
+}
+
+fn gzip.result(most: i64, s: Str, why: i64) -> gzip.Unpacked(most) {
+  if why == 0 && Str.len(s) <= most with fits {
+    gzip.Unpacked.ok(most, s)
+  } else {
+    let _ = Str.drop(s);
+    if why == 0 || why == 5 {
+      gzip.Unpacked.too_long(most)
+    } else {
+      gzip.Unpacked.bad(most, gzip.reason(why))
+    }
+  }
+}
+
+fn gzip.finish(most: i64, st: gzip.State) -> gzip.Unpacked(most) {
+  let state(cap, b, at, p, why) = st;
+  gzip.result(most, text.truncate(Bytes.to_str(cap, b), at), why)
+}
+
+// `s` with zeros behind it, so that eight bytes can be read at once up to the end.
+fn gzip.padded(ref s: Str) -> Str {
+  let n = Str.len(s);
+  let r = text.append_range(
+    text.with_capacity(if n < 1099511627776 { n + 16 } else { n }), s, 0, n
+  );
+  text.push_word(text.push_word(r, 0), 0)
+}
+
+// The number in the four bytes from `i` on, the lowest first.
+fn gzip.number(ref s: Str, i: i64) -> i64 {
+  if 0 <= i && i <= Str.len(s) - 8 { i64.and(text.word(s, i), 4294967295) } else { 0 }
+}
+
+// Unpacks deflate data from the byte `from` on.
+fn gzip.start(
+  ref s: Str, t: gzip.Tools, most: i64, size: i64, from: i64, total: i64,
+  ghost some: Eq(Bool, 0 <= most && most <= 1099511627776, true)
+) -> gzip.Both {
+  let cap = if 0 <= size && size < most { size + 560 } else { most + 560 };
+  gzip.blocks(s, t, most, cap, Bytes.new(cap, 0), 0, 0, 8 * from, total)
+}
+
+fn gzip.limit(most: i64) -> i64 {
+  if most < 0 { 0 } else { if 1099511627776 < most { 1099511627776 } else { most } }
+}
+
+// ----- The formats -----
+
+// Unpacks deflate data without a header or a checksum, as in zip files. All of `s` has to belong to it.
+fn gzip.inflate(ref s: Str, most: i64) -> gzip.Unpacked(most) {
+  let n = Str.len(s);
+  let z = gzip.padded(s);
+  let both(t, st) = gzip.start(z, gzip.new_tools(), gzip.limit(most), 4 * n, 0, 8 * n);
+  let _ = gzip.free_tools(t);
+  let _ = Str.drop(z);
+  let state(cap, b, at, p, why) = st;
+  gzip.finish(
+    most, gzip.State.state(cap, b, at, p, if why == 0 && p <= 8 * n - 8 { 13 } else { why })
+  )
+}
+
+// What unpacking of the zlib format came to, whose data begins at bit 16 of `z`. `n`: the length without the zeros.
+fn gzip.checked(most: i64, z: Str, st: gzip.State, n: i64) -> gzip.Unpacked(most) {
+  let state(cap, b, at, p, why) = st;
+  let end = i64.shr_u(p + 7, 3);
+  let sum = i64.shr_u(text.swapped(gzip.number(z, end)), 32);
+  let _ = Str.drop(z);
+  let r = text.truncate(Bytes.to_str(cap, b), at);
+  let why = if why == 0 {
+    if n < end + 4 {
+      2
+    } else {
+      if n != end + 4 { 13 } else { if gzip.adler32(r) == sum { 0 } else { 11 } }
+    }
+  } else {
+    why
+  };
+  gzip.result(most, r, why)
+}
+
+// Unpacks the zlib format: a header of two bytes, deflate data and the Adler-32 of what was packed.
+fn gzip.unzlib(ref s: Str, most: i64) -> gzip.Unpacked(most) {
+  let n = Str.len(s);
+  let head = text.byte_at(s, 0) * 256 + text.byte_at(s, 1);
+  if 2 <= n && i64.rem(head, 31) == 0 && i64.and(head, 3840) == 2048 && head < 32768 {
+    if i64.and(head, 32) != 0 {
+      gzip.result(most, "", 15)
+    } else {
+      let z = gzip.padded(s);
+      let both(t, st) = gzip.start(z, gzip.new_tools(), gzip.limit(most), 4 * n, 2, 8 * n);
+      let _ = gzip.free_tools(t);
+      gzip.checked(most, z, st, n)
+    }
+  } else {
+    gzip.result(most, "", if n < 2 { 2 } else { 14 })
+  }
+}
+
+// The byte after the name that begins at `i` and ends with a zero; behind the end if there is none.
+fn gzip.after_name(ref s: Str, i: i64) -> i64 {
+  match text.find_byte(s, 0, i) {
+    none => Str.len(s) + 1,
+    some(j) => j + 1,
+  }
+}
+
+// Where the data of the member begins whose header is at `from`, or minus the reason why it is none. `n`: the length of the
+// input.
+fn gzip.header(ref s: Str, from: i64, n: i64) -> i64 {
+  if n - from < 10 {
+    -2
+  } else {
+    let flags = text.byte_at(s, from + 3);
+    if text.byte_at(s, from) != 31 || text.byte_at(s, from + 1) != 139 || text.byte_at(
+      s, from + 2
+    ) != 8 || 31 < flags {
+      -14
+    } else {
+      let i = from + 10;
+      let i = if i64.and(flags, 4) != 0 { i + 2 + i64.and(gzip.number(s, i), 65535) } else { i };
+      let i = if i64.and(flags, 8) != 0 { gzip.after_name(s, i) } else { i };
+      let i = if i64.and(flags, 16) != 0 { gzip.after_name(s, i) } else { i };
+      let sum = i64.and(gzip.number(s, i), 65535);
+      let good = i64.and(flags, 2) == 0 || i64.and(gzip.crc_of(s, from, i), 65535) == sum;
+      let i = if i64.and(flags, 2) != 0 { i + 2 } else { i };
+      if n < i { -2 } else { if good { i } else { -11 } }
+    }
+  }
+}
+
+// Whether only zeros are left: tapes and some disks fill up their last block with them.
+fn gzip.only_zeros(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Bool
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if Str.byte(s, i) == 0 { gzip.only_zeros(s, i + 1) } else { false }
+  } else {
+    true
+  }
+}
+
+// The members from the byte `from` on. `base`: how much came out of those before.
+fn gzip.members(
+  ref s: Str, t: gzip.Tools, most: i64, cap: i64, b: Bytes(cap), base: i64, from: i64, n: i64,
+  ghost some: Eq(Bool, 0 <= most && most <= 1099511627776, true)
+) -> gzip.Both
+  decreases n - from {
+  let head = gzip.header(s, from, n);
+  if head < 0 {
+    gzip.Both.both(t, gzip.State.state(cap, b, base, 8 * from, -head))
+  } else {
+    let both(t, st) = gzip.blocks(s, t, most, cap, b, base, base, 8 * head, 8 * n);
+    let state(cap, b, at, p, why) = st;
+    let end = i64.shr_u(p + 7, 3);
+    if why == 0 {
+      if n < end + 8 {
+        gzip.Both.both(t, gzip.State.state(cap, b, at, p, 2))
+      } else {
+        // The checksum reads eight bytes at a time, which only a `Str` can.
+        let r = Bytes.to_str(cap, b);
+        let crc = gzip.crc_of(r, base, at);
+        let cap = Str.len(r);
+        let b = Str.to_bytes(r);
+        let why = if crc != gzip.number(s, end) {
+          11
+        } else {
+          if i64.and(at - base, 4294967295) != gzip.number(s, end + 4) { 12 } else { 0 }
+        };
+        let next = end + 8;
+        if why == 0 && 0 <= next && from < next && next <= n {
+          if gzip.only_zeros(s, next) {
+            gzip.Both.both(t, gzip.State.state(cap, b, at, 8 * n, 0))
+          } else {
+            gzip.members(s, t, most, cap, b, at, next, n)
+          }
+        } else {
+          gzip.Both.both(t, gzip.State.state(cap, b, at, p, why))
+        }
+      }
+    } else {
+      gzip.Both.both(t, gzip.State.state(cap, b, at, p, why))
+    }
+  }
+}
+
+// Unpacks a gzip file: one or more members, whose contents are put together.
+fn gzip.decompress(ref s: Str, most: i64) -> gzip.Unpacked(most) {
+  let n = Str.len(s);
+  let z = gzip.padded(s);
+  // The last four bytes say how long the last member is. Deflate makes nothing more than 1032 times shorter.
+  let says = gzip.number(z, n - 4);
+  let size = if says <= 1032 * n { says } else { 4 * n };
+  let limit = gzip.limit(most);
+  let cap = if 0 <= size && size < limit { size + 560 } else { limit + 560 };
+  let both(t, st) = gzip.members(z, gzip.new_tools(), limit, cap, Bytes.new(cap, 0), 0, 0, n);
+  let _ = gzip.free_tools(t);
+  let _ = Str.drop(z);
+  gzip.finish(most, st)
+}
+
+// ----- Packing: finding matches -----
+
+// How much work packing is: `usual` is what a server wants, `best` for what is packed once and read often.
+type gzip.Level {
+  fast,
+  usual,
+  best,
+}
+
+// Where the last place with each hash is, and for each of the last 32768 places the one before it with the same hash.
+// Places are kept modulo 2^31. An entry may say anything: what it leads to is compared before it is used.
+type gzip.Places : Own {
+  places(head: I32s(32768), before: I32s(32768), last: i64),
+}
+
+// The hash of the lowest bytes of `x`: three of them if `skip` is 40, four if it is 32.
+fn gzip.hash(x: i64, skip: i64) -> i64 {
+  i64.and(i64.shr_u(i64.shl(x, skip) * (0 - 7046029254386353131), 49), 32767)
+}
+
+// Enters the place `i`. `last`: the place with the same hash before it.
+fn gzip.enter(
+  ref s: Str, skip: i64, head: I32s(32768), before: I32s(32768), i: i64,
+  ghost ok: Eq(Bool, 0 <= i && i <= Str.len(s) - 8, true)
+) -> gzip.Places {
+  let h = gzip.hash(text.word(s, i), skip);
+  let last = I32s.get(32768, head, h);
+  gzip.Places.places(
+    I32s.set(32768, head, h, i64.and(i, 2147483647)),
+    I32s.set(32768, before, i64.and(i, 32767), last), last
+  )
+}
+
+fn gzip.enter_all(
+  ref s: Str, skip: i64, head: I32s(32768), before: I32s(32768), i: i64, end: i64,
+  ghost ok: Eq(Bool, 0 <= i && end <= Str.len(s) - 7, true)
+) -> gzip.Places
+  decreases end - i {
+  if i < end {
+    let places(head, before, last) = gzip.enter(s, skip, head, before, i);
+    gzip.enter_all(s, skip, head, before, i + 1, end)
+  } else {
+    gzip.Places.places(head, before, 0)
+  }
+}
+
+// The longest match for the place `i` that is longer than `best`: its length times 65536 plus its distance. `chain`: how many
+// places to try; `nice`: a length that is good enough; `far`: the distance of the last place that was tried.
+fn gzip.find(
+  ref s: Str, ref before: I32s(32768), i: i64, place: i64, best: i64, distance: i64, chain: i64,
+  nice: i64, most: i64, far: i64,
+  ghost ok: Eq(Bool, 0 <= i && 0 <= best && 0 <= most && most <= Str.len(s) - i, true)
+) -> i64
+  decreases chain {
+  let d = i64.and(i - place, 2147483647);
+  if 0 < chain && far < d && d <= 32768 && d <= i && best < most {
+    let j = i - d;
+    let next = I32s.get(32768, before, i64.and(j, 32767));
+    if Str.byte(s, j + best) == Str.byte(s, i + best) {
+      let n = text.common(s, j, s, i, most);
+      if best < n {
+        if nice <= n {
+          n * 65536 + d
+        } else {
+          gzip.find(s, before, i, next, n, d, chain - 1, nice, most, d)
+        }
+      } else {
+        gzip.find(s, before, i, next, best, distance, chain - 1, nice, most, d)
+      }
+    } else {
+      gzip.find(s, before, i, next, best, distance, chain - 1, nice, most, d)
+    }
+  } else {
+    best * 65536 + distance
+  }
+}
+
+// The symbols of a block: `count` of `tokens`, a byte or 2^23 + (length - 3) * 2^15 + distance - 1. They say what is in the input
+// up to `i`. `m`: the match for `i` if it was looked for, or -1.
+type gzip.Scan : Own {
+  scan(head: I32s(32768), before: I32s(32768), tokens: I32s(16384), count: i64, i: i64, m: i64),
+}
+
+// Goes on until there are 16384 symbols or the input ends. A match is only taken if the next place has no longer one, unless it
+// has `lazy` bytes already. One of three bytes from far away would take more bits than the bytes.
+fn gzip.scan(
+  ref s: Str, skip: i64, chain: i64, nice: i64, lazy: i64, head: I32s(32768), before: I32s(32768),
+  tokens: I32s(16384), count: i64, i: i64, m: i64, ghost ok: Eq(Bool, 0 <= i && 0 <= count, true)
+) -> gzip.Scan
+  decreases Str.len(s) - i {
+  let n = Str.len(s);
+  if i < n && count < 16384 {
+    let places(head, before, m) = if m < 0 {
+      if i <= n - 8 {
+        let places(head, before, last) = gzip.enter(s, skip, head, before, i);
+        let m = gzip.find(
+          s, before, i, last, if skip == 40 { 2 } else { 3 }, 0, chain, nice,
+          if n - i < 258 { n - i } else { 258 }, 0
+        );
+        gzip.Places.places(head, before, m)
+      } else {
+        gzip.Places.places(head, before, 0)
+      }
+    } else {
+      gzip.Places.places(head, before, m)
+    };
+    let length = i64.and(i64.shr_u(m, 16), 511);
+    if length < 3 || n - i < length || i64.and(m, 65535) == 0
+      || (length == 3 && 4096 < i64.and(m, 65535)) {
+      gzip.scan(
+        s, skip, chain, nice, lazy, head, before, I32s.set(16384, tokens, count, Str.byte(s, i)),
+        count + 1, i + 1, -1
+      )
+    } else {
+      let look = length < lazy && i < n - 8;
+      let places(head, before, next) = if look {
+        let places(head, before, last) = gzip.enter(s, skip, head, before, i + 1);
+        let next = gzip.find(
+          s, before, i + 1, last, length, 0, chain, nice,
+          if n - i <= 258 { n - i - 1 } else { 258 }, 0
+        );
+        gzip.Places.places(head, before, next)
+      } else {
+        gzip.Places.places(head, before, 0)
+      };
+      if length < i64.shr_u(next, 16) {
+        gzip.scan(
+          s, skip, chain, nice, lazy, head, before, I32s.set(16384, tokens, count, Str.byte(s, i)),
+          count + 1, i + 1, next
+        )
+      } else {
+        let token = 8388608 + i64.and(length - 3, 255) * 32768
+          + i64.and(i64.and(m, 65535) - 1, 32767);
+        let end = if i + length <= n - 7 { i + length } else { n - 7 };
+        let places(head, before, _) = gzip.enter_all(
+          s, skip, head, before, if look { i + 2 } else { i + 1 }, end
+        );
+        gzip.scan(
+          s, skip, chain, nice, lazy, head, before, I32s.set(16384, tokens, count, token),
+          count + 1, i + length, -1
+        )
+      }
+    }
+  } else {
+    gzip.Scan.scan(head, before, tokens, count, i, m)
+  }
+}
+
+// ----- Packing: codes -----
+
+fn gzip.at(ref a: Array(i64, 320), i: i64) -> i64 {
+  if 0 <= i && i < 320 { Array.get(i64, 320, a, i) } else { 0 }
+}
+
+fn gzip.put(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) {
+  if 0 <= i && i < 320 { Array.set(i64, 320, a, i, x) } else { a }
+}
+
+fn gzip.add(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) {
+  if 0 <= i && i < 320 {
+    let y = Array.get(i64, 320, a, i);
+    Array.set(i64, 320, a, i, x + y)
+  } else {
+    a
+  }
+}
+
+// Moves `x` down to its place among the sorted `a[0 .. i]`.
+fn gzip.sink(a: Array(i64, 320), i: i64, x: i64) -> Array(i64, 320) decreases i {
+  if 0 < i {
+    let y = gzip.at(a, i - 1);
+    if x < y { gzip.sink(gzip.put(a, i, y), i - 1, x) } else { gzip.put(a, i, x) }
+  } else {
+    gzip.put(a, 0, x)
+  }
+}
+
+type gzip.Sorted : Own { sorted(a: Array(i64, 320), n: i64) }
+
+// The symbols that occur, the rarest first: how often times 512 plus the symbol. `n` of them are in `a`.
+fn gzip.sorted(
+  ref counts: I32s(320), from: i64, i: i64, size: i64, a: Array(i64, 320), n: i64,
+  ghost ok: Eq(Bool, 0 <= from && from <= 320 && 0 <= i && size <= 320 - from, true)
+) -> gzip.Sorted
+  decreases size - i {
+  if i < size {
+    let x = I32s.get(320, counts, from + i);
+    if 0 < x {
+      gzip.sorted(counts, from, i + 1, size, gzip.sink(a, n, x * 512 + i), n + 1)
+    } else {
+      gzip.sorted(counts, from, i + 1, size, a, n)
+    }
+  } else {
+    gzip.Sorted.sorted(a, n)
+  }
+}
+
+// The lengths of the words of the best code, after A. Moffat and J. Katajainen, "In-place calculation of minimum-redundancy
+// codes", 1995. In the first pass `a[next]` becomes the sum of the two smallest of the leaves from `leaf` on and the nodes from
+// `root` on, and each of these nodes the number of its parent.
+fn gzip.join(a: Array(i64, 320), n: i64, next: i64, root: i64, leaf: i64) -> Array(i64, 320)
+  decreases n - next {
+  if 0 <= next && 0 < n && n <= 320 && next < n - 1 {
+    let first = n <= leaf || gzip.at(a, root) < gzip.at(a, leaf);
+    let x = gzip.at(a, if first { root } else { leaf });
+    let a = if first { gzip.put(a, root, next) } else { a };
+    let root = if first { root + 1 } else { root };
+    let leaf = if first { leaf } else { leaf + 1 };
+    let second = n <= leaf || (root < next && gzip.at(a, root) < gzip.at(a, leaf));
+    let y = gzip.at(a, if second { root } else { leaf });
+    let a = if second { gzip.put(a, root, next) } else { a };
+    gzip.join(
+      gzip.put(a, next, x + y), n, next + 1, if second { root + 1 } else { root },
+      if second { leaf } else { leaf + 1 }
+    )
+  } else {
+    a
+  }
+}
+
+// The depth of each node from that of its parent.
+fn gzip.depths(a: Array(i64, 320), i: i64) -> Array(i64, 320) decreases i + 1 {
+  if 0 <= i && i < 320 {
+    let above = gzip.at(a, gzip.at(a, i));
+    gzip.depths(gzip.put(a, i, above + 1), i - 1)
+  } else {
+    a
+  }
+}
+
+// The last node before `root` that has another depth.
+fn gzip.not_deeper(ref a: Array(i64, 320), root: i64, depth: i64) -> i64
+  decreases root + 1 {
+  if 0 <= root && root < 320 {
+    if gzip.at(a, root) == depth { gzip.not_deeper(a, root - 1, depth) } else { root }
+  } else {
+    root
+  }
+}
+
+// How many leaves each depth has, in `c`; those deeper than `limit` count there. `free`: how many nodes there can be
+// at this depth, `root`: the last node that is not deeper.
+fn gzip.leaves(
+  ref a: Array(i64, 320), c: Array(i64, 320), root: i64, free: i64, depth: i64, limit: i64
+) -> Array(i64, 320) decreases 320 - depth {
+  if 0 < free && 0 <= depth && depth < 320 {
+    let below = gzip.not_deeper(a, root, depth);
+    let inner = root - below;
+    let k = if depth < limit { depth } else { limit };
+    gzip.leaves(a, gzip.add(c, k, free - inner), below, 2 * inner, depth + 1, limit)
+  } else {
+    c
+  }
+}
+
+// How much of the space of all words the lengths up to `limit` take, as a part of 2^limit.
+fn gzip.taken(ref c: Array(i64, 320), k: i64, limit: i64) -> i64
+  decreases k {
+  if 0 < k { i64.shl(gzip.at(c, k), limit - k) + gzip.taken(c, k - 1, limit) } else { 0 }
+}
+
+// The greatest length below `k` that a word has.
+fn gzip.used_below(ref c: Array(i64, 320), k: i64) -> i64
+  decreases k {
+  if 1 < k { if 0 < gzip.at(c, k - 1) { k - 1 } else { gzip.used_below(c, k - 1) } } else { 0 }
+}
+
+// Makes room for the words that were cut to `limit`: `over` times a word of that length goes away, because
+// a shorter one becomes two of the next length.
+fn gzip.fit(c: Array(i64, 320), over: i64, limit: i64) -> Array(i64, 320) decreases over {
+  if 0 < over {
+    let k = gzip.used_below(c, limit);
+    if 0 < k {
+      let c = gzip.add(c, limit, -1);
+      let c = gzip.add(c, k, -1);
+      gzip.fit(gzip.add(c, k + 1, 2), over - 1, limit)
+    } else {
+      c
+    }
+  } else {
+    c
+  }
+}
+
+// Gives the symbols in `a` their lengths: the last ones, which are the most frequent, the shortest. `left`: how many symbols are
+// still to have the length `k`.
+fn gzip.give(
+  ref a: Array(i64, 320), ref c: Array(i64, 320), l: Bytes(320), from: i64, i: i64, k: i64,
+  left: i64, limit: i64
+) -> Bytes(320) decreases (limit - k + 1) * 1024 + i + 1 {
+  if 0 <= i && i < 320 && 0 < k && k <= limit && limit < 16 {
+    if 0 < left {
+      let at = from + i64.and(gzip.at(a, i), 511);
+      gzip.give(
+        a, c, if 0 <= at && at < 320 { Bytes.set(320, l, at, k) } else { l }, from, i - 1, k,
+        left - 1, limit
+      )
+    } else {
+      gzip.give(a, c, l, from, i, k + 1, gzip.at(c, k + 1), limit)
+    }
+  } else {
+    l
+  }
+}
+
+// How often the symbols in `a` occur.
+fn gzip.plain_counts(ref a: Array(i64, 320), w: Array(i64, 320), i: i64, n: i64) -> Array(
+  i64, 320
+) decreases n - i {
+  if 0 <= i && i < n && n <= 320 {
+    gzip.plain_counts(a, gzip.put(w, i, i64.shr_u(gzip.at(a, i), 9)), i + 1, n)
+  } else {
+    w
+  }
+}
+
+// The lengths of the words of a code for the `size` symbols that `counts` has from `from` on, at most `limit`. Two symbols at
+// least have to occur.
+fn gzip.lengths_for(
+  ref counts: I32s(320), l: Bytes(320), from: i64, size: i64, limit: i64,
+  ghost ok: Eq(Bool, 0 <= from && from <= 320 && 0 <= size && size <= 320 - from, true)
+) -> Bytes(320) {
+  let sorted(a, n) = gzip.sorted(counts, from, 0, size, Array.new(i64, 320, 0), 0);
+  let w = gzip.plain_counts(a, Array.new(i64, 320, 0), 0, n);
+  let second = gzip.at(w, 1);
+  let w = gzip.add(w, 0, second);
+  let w = gzip.join(w, n, 1, 0, 2);
+  let w = gzip.depths(gzip.put(w, n - 2, 0), n - 3);
+  let c = gzip.leaves(w, Array.new(i64, 320, 0), n - 2, 1, 0, limit);
+  let over = gzip.taken(c, limit, limit) - i64.shl(1, limit);
+  let c = gzip.fit(c, over, limit);
+  let l = gzip.same_lengths(l, from, from + size, 0);
+  let l = gzip.give(a, c, l, from, n - 1, 1, gzip.at(c, 1), limit);
+  let _ = Array.drop(i64, 320, a);
+  let _ = Array.drop(i64, 320, w);
+  let _ = Array.drop(i64, 320, c);
+  l
+}
+
+// The `k` lowest bits of `x` in the opposite order.
+fn gzip.reversed(x: i64, k: i64) -> i64 {
+  let x = i64.or(i64.shl(i64.and(x, 21845), 1), i64.and(i64.shr_u(x, 1), 21845));
+  let x = i64.or(i64.shl(i64.and(x, 13107), 2), i64.and(i64.shr_u(x, 2), 13107));
+  let x = i64.or(i64.shl(i64.and(x, 3855), 4), i64.and(i64.shr_u(x, 4), 3855));
+  let x = i64.or(i64.shl(i64.and(x, 255), 8), i64.and(i64.shr_u(x, 8), 255));
+  i64.shr_u(x, 16 - k)
+}
+
+// The first word of each length, in `c[k]`, from how many words have it.
+fn gzip.first_words(c: Array(i64, 320), k: i64, word: i64) -> Array(i64, 320) decreases 16 - k {
+  if 0 < k && k < 16 {
+    let next = (word + gzip.at(c, k)) * 2;
+    gzip.first_words(gzip.put(c, k, word), k + 1, next)
+  } else {
+    c
+  }
+}
+
+fn gzip.count_lengths(
+  ref l: Bytes(320), i: i64, end: i64, c: Array(i64, 320),
+  ghost ok: Eq(Bool, 0 <= i && end <= 320, true)
+) -> Array(i64, 320) decreases end - i {
+  if i < end {
+    let k = Bytes.get(320, l, i);
+    gzip.count_lengths(l, i + 1, end, gzip.add(c, k, 1))
+  } else {
+    c
+  }
+}
+
+// How many bits come after the word of a symbol: `i` is its number, or 288 more than that of a distance.
+fn gzip.extra_bits(i: i64) -> i64 {
+  if i < 265 || i == 285 {
+    0
+  } else {
+    if i < 285 {
+      i64.shr_u(i - 257, 2) - 1
+    } else {
+      if i < 292 { 0 } else { i64.shr_u(i - 288, 1) - 1 }
+    }
+  }
+}
+
+// The words, their first bit lowest, times 256, plus their lengths, plus 16 times the bits that come after them.
+fn gzip.words_from(
+  ref l: Bytes(320), i: i64, end: i64, c: Array(i64, 320), w: I32s(320),
+  ghost ok: Eq(Bool, 0 <= i && end <= 320, true)
+) -> I32s(320) decreases end - i {
+  if i < end {
+    let k = i64.and(Bytes.get(320, l, i), 15);
+    let word = gzip.at(c, k);
+    let x = if k == 0 {
+      0
+    } else {
+      i64.and(gzip.reversed(word, k), 32767) * 256 + i64.and(gzip.extra_bits(i), 15) * 16 + k
+    };
+    gzip.words_from(l, i + 1, end, gzip.put(c, k, word + 1), I32s.set(320, w, i, x))
+  } else {
+    let _ = Array.drop(i64, 320, c);
+    w
+  }
+}
+
+fn gzip.words_for(
+  ref l: Bytes(320), from: i64, end: i64, w: I32s(320),
+  ghost ok: Eq(Bool, 0 <= from && end <= 320, true)
+) -> I32s(320) {
+  let c = gzip.count_lengths(l, from, end, Array.new(i64, 320, 0));
+  gzip.words_from(l, from, end, gzip.first_words(gzip.put(c, 0, 0), 1, 0), w)
+}
+
+// ----- Packing: blocks -----
+
+// The number of the symbol for each length less 3; from 256 on that for each distance less 1 below 256; and from 512 on that
+// for each distance less 1 divided by 128. `k`: the place of the highest bit of `i`.
+fn gzip.symbols(t: Bytes(768), i: i64, k: i64, ghost ok: Eq(Bool, 0 <= i && 0 <= k, true)) -> Bytes(
+  768
+) decreases 256 - i {
+  if i < 256 && k < 9 {
+    let k = if i64.shl(2, k) <= i { k + 1 } else { k };
+    let length = if i < 8 {
+      i
+    } else {
+      if i == 255 { 28 } else { i64.and(4 * (k - 1) + i64.and(i64.shr_u(i, k - 2), 3), 31) }
+    };
+    let near = if i < 4 { i } else { i64.and(2 * k + i64.and(i64.shr_u(i, k - 1), 1), 31) };
+    let far = if i < 1 {
+      0
+    } else {
+      if i == 1 { 14 } else { i64.and(2 * (k + 7) + i64.and(i64.shr_u(i, k - 1), 1), 31) }
+    };
+    let t = Bytes.set(
+      768, Bytes.set(768, Bytes.set(768, t, i, length), 256 + i, near), 512 + i, far
+    );
+    gzip.symbols(t, i + 1, k)
+  } else {
+    t
+  }
+}
+
+fn gzip.distance_symbol(ref t: Bytes(768), d: i64) -> i64 {
+  let d = i64.and(d, 32767);
+  Bytes.get(768, t, if d < 256 { 256 + d } else { 512 + i64.shr_u(d, 7) })
+}
+
+fn gzip.count_one(c: I32s(320), i: i64) -> I32s(320) {
+  if 0 <= i && i < 320 {
+    let x = I32s.get(320, c, i);
+    if x < 1000000 { I32s.set(320, c, i, x + 1) } else { c }
+  } else {
+    c
+  }
+}
+
+fn gzip.count_symbols(
+  ref tokens: I32s(16384), ref t: Bytes(768), i: i64, count: i64, c: I32s(320),
+  ghost ok: Eq(Bool, 0 <= i && count <= 16384, true)
+) -> I32s(320) decreases count - i {
+  if i < count {
+    let x = I32s.get(16384, tokens, i);
+    if x < 8388608 {
+      gzip.count_symbols(tokens, t, i + 1, count, gzip.count_one(c, x))
+    } else {
+      let length = Bytes.get(768, t, i64.and(i64.shr_u(x, 15), 255));
+      let c = gzip.count_one(gzip.count_one(c, 257 + length), 288 + gzip.distance_symbol(t, x));
+      gzip.count_symbols(tokens, t, i + 1, count, c)
+    }
+  } else {
+    c
+  }
+}
+
+// The bits that the symbols take with words of these lengths.
+fn gzip.cost(ref c: I32s(320), ref l: Bytes(320), i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
+  decreases 320 - i {
+  if i < 320 {
+    I32s.get(320, c, i) * (Bytes.get(320, l, i) + gzip.extra_bits(i)) + gzip.cost(c, l, i + 1)
+  } else {
+    0
+  }
+}
+
+// What was written: `have` bits, less than 64, are still to come after `out`.
+type gzip.Writer : Own {
+  writer(out: Str, bits: i64, have: i64),
+}
+
+// Appends the `k` lowest bits of `x`, which has no others; `k` is below 64, so when the word is full, `have` is not 0.
+fn gzip.write(w: gzip.Writer, x: i64, k: i64) -> gzip.Writer {
+  let writer(out, bits, have) = w;
+  let all = i64.or(bits, i64.shl(x, have));
+  if have + k < 64 {
+    gzip.Writer.writer(out, all, have + k)
+  } else {
+    gzip.Writer.writer(text.push_word(out, all), i64.shr_u(x, 64 - have), have + k - 64)
+  }
+}
+
+fn gzip.push_bytes(out: Str, x: i64, k: i64) -> Str decreases k {
+  if 0 < k { gzip.push_bytes(text.push_byte(out, x), i64.shr_u(x, 8), k - 1) } else { out }
+}
+
+// The bytes begun, filled up with zeros.
+fn gzip.flush(w: gzip.Writer) -> Str {
+  let writer(out, bits, have) = w;
+  gzip.push_bytes(out, bits, i64.shr_u(have + 7, 3))
+}
+
+fn gzip.write_symbols(
+  ref tokens: I32s(16384), ref t: Bytes(768), ref words: I32s(320), i: i64, count: i64, out: Str,
+  bits: i64, have: i64, ghost ok: Eq(Bool, 0 <= i && count <= 16384, true)
+) -> gzip.Writer
+  decreases count - i {
+  if i < count {
+    let x = I32s.get(16384, tokens, i);
+    if x < 8388608 {
+      let w = I32s.get(320, words, i64.and(x, 255));
+      let k = i64.and(w, 15);
+      let w = i64.shr_u(w, 8);
+      let all = i64.or(bits, i64.shl(w, have));
+      if have + k < 64 {
+        gzip.write_symbols(tokens, t, words, i + 1, count, out, all, have + k)
+      } else {
+        gzip.write_symbols(
+          tokens, t, words, i + 1, count, text.push_word(out, all), i64.shr_u(w, 64 - have),
+          have + k - 64
+        )
+      }
+    } else {
+      let length = i64.and(i64.shr_u(x, 15), 255);
+      let a = I32s.get(320, words, 257 + i64.and(Bytes.get(768, t, length), 31));
+      let b = I32s.get(320, words, 288 + i64.and(gzip.distance_symbol(t, x), 31));
+      let ka = i64.and(a, 15);
+      let ea = i64.and(i64.shr_u(a, 4), 15);
+      let kb = i64.and(b, 15);
+      let eb = i64.and(i64.shr_u(b, 4), 15);
+      let first = i64.or(i64.shr_u(a, 8), i64.shl(i64.and(length, i64.shl(1, ea) - 1), ka));
+      let second = i64.or(
+        i64.shr_u(b, 8), i64.shl(i64.and(i64.and(x, 32767), i64.shl(1, eb) - 1), kb)
+      );
+      let w = i64.or(first, i64.shl(second, ka + ea));
+      let k = ka + ea + kb + eb;
+      let all = i64.or(bits, i64.shl(w, have));
+      if have + k < 64 {
+        gzip.write_symbols(tokens, t, words, i + 1, count, out, all, have + k)
+      } else {
+        gzip.write_symbols(
+          tokens, t, words, i + 1, count, text.push_word(out, all), i64.shr_u(w, 64 - have),
+          have + k - 64
+        )
+      }
+    }
+  } else {
+    gzip.Writer.writer(out, bits, have)
+  }
+}
+
+// The lengths of the words of both codes in a row, packed: `n` items, a symbol of the code for lengths plus 32 times its
+// extra bits. `c`: how often each of these symbols occurs.
+type gzip.Items : Own {
+  items(a: Array(i64, 320), n: i64, c: I32s(320)),
+}
+
+// The length of the word of symbol `i` in the row; `lits` of them are for literals and lengths.
+fn gzip.length_at(ref l: Bytes(320), lits: i64, i: i64) -> i64 {
+  let j = if i < lits { i } else { 288 + i - lits };
+  if 0 <= j && j < 320 { Bytes.get(320, l, j) } else { 0 }
+}
+
+// How many from `i` on are `x`, up to `most`.
+fn gzip.alike(ref l: Bytes(320), lits: i64, i: i64, x: i64, most: i64) -> i64
+  decreases most {
+  if 0 < most && gzip.length_at(l, lits, i) == x {
+    1 + gzip.alike(l, lits, i + 1, x, most - 1)
+  } else {
+    0
+  }
+}
+
+// `again`: whether the one before `i` is the same.
+fn gzip.items(
+  ref l: Bytes(320), lits: i64, i: i64, all: i64, a: Array(i64, 320), n: i64, c: I32s(320),
+  again: Bool
+) -> gzip.Items
+  decreases all - i {
+  if i < all && 0 <= i {
+    let x = gzip.length_at(l, lits, i);
+    let left = all - i;
+    if x == 0 {
+      let k = gzip.alike(l, lits, i, 0, if left < 138 { left } else { 138 });
+      if 3 <= k && k <= left {
+        let item = if k < 11 { 17 + 32 * (k - 3) } else { 18 + 32 * (k - 11) };
+        gzip.items(
+          l, lits, i + k, all, gzip.put(a, n, item), n + 1, gzip.count_one(c, i64.and(item, 31)),
+          false
+        )
+      } else {
+        gzip.items(l, lits, i + 1, all, gzip.put(a, n, 0), n + 1, gzip.count_one(c, 0), false)
+      }
+    } else {
+      let k = if again { gzip.alike(l, lits, i, x, if left < 6 { left } else { 6 }) } else { 0 };
+      if 3 <= k && k <= left {
+        gzip.items(
+          l, lits, i + k, all, gzip.put(a, n, 16 + 32 * (k - 3)), n + 1, gzip.count_one(c, 16),
+          gzip.length_at(l, lits, i + k) == x
+        )
+      } else {
+        gzip.items(
+          l, lits, i + 1, all, gzip.put(a, n, x), n + 1, gzip.count_one(c, x),
+          gzip.length_at(l, lits, i + 1) == x
+        )
+      }
+    }
+  } else {
+    gzip.Items.items(a, n, c)
+  }
+}
+
+fn gzip.item_bits(symbol: i64) -> i64 {
+  if symbol < 16 { 0 } else { if symbol == 16 { 2 } else { if symbol == 17 { 3 } else { 7 } } }
+}
+
+fn gzip.write_items(
+  ref a: Array(i64, 320), ref words: I32s(320), i: i64, n: i64, w: gzip.Writer
+) -> gzip.Writer
+  decreases n - i {
+  if 0 <= i && i < n && n <= 320 {
+    let item = gzip.at(a, i);
+    let symbol = i64.and(item, 31);
+    let word = I32s.get(320, words, symbol);
+    let w = gzip.write(w, i64.shr_u(word, 8), i64.and(word, 15));
+    gzip.write_items(a, words, i + 1, n, gzip.write(w, i64.shr_u(item, 5), gzip.item_bits(symbol)))
+  } else {
+    w
+  }
+}
+
+fn gzip.items_cost(ref a: Array(i64, 320), ref l: Bytes(320), i: i64, n: i64) -> i64 decreases n
+  - i {
+  if 0 <= i && i < n && n <= 320 {
+    let symbol = i64.and(gzip.at(a, i), 31);
+    Bytes.get(320, l, symbol) + gzip.item_bits(symbol) + gzip.items_cost(a, l, i + 1, n)
+  } else {
+    0
+  }
+}
+
+// The symbol of the code for lengths that is `i`-th in the header.
+fn gzip.small_symbol(i: i64) -> i64 {
+  text.byte_at("\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f", i)
+}
+
+// How many of the lengths of that code have to be written, at least 4.
+fn gzip.small_count(ref l: Bytes(320), i: i64) -> i64
+  decreases i {
+  if 4 < i && i < 20 {
+    let symbol = gzip.small_symbol(i - 1);
+    if 0 <= symbol && symbol < 19 {
+      if Bytes.get(320, l, symbol) == 0 { gzip.small_count(l, i - 1) } else { i }
+    } else {
+      i
+    }
+  } else {
+    4
+  }
+}
+
+fn gzip.write_small(ref l: Bytes(320), i: i64, n: i64, w: gzip.Writer) -> gzip.Writer decreases n
+  - i {
+  if 0 <= i && i < n && n < 20 {
+    let symbol = gzip.small_symbol(i);
+    let x = if 0 <= symbol && symbol < 19 { Bytes.get(320, l, symbol) } else { 0 };
+    gzip.write_small(l, i + 1, n, gzip.write(w, x, 3))
+  } else {
+    w
+  }
+}
+
+// The number of symbols of `l[from .. i]` without those at the end that have no word, at least `least`.
+fn gzip.used(
+  ref l: Bytes(320), from: i64, i: i64, least: i64, ghost ok: Eq(Bool, 0 <= from && i <= 320, true)
+) -> i64
+  decreases i - from {
+  if from + least < i && from < i {
+    if Bytes.get(320, l, i - 1) == 0 { gzip.used(l, from, i - 1, least) } else { i - from }
+  } else {
+    least
+  }
+}
+
+// The input from `from` to `to` in blocks as it is. `last`: 1 if nothing comes after it.
+fn gzip.store(ref s: Str, from: i64, to: i64, last: i64, w: gzip.Writer) -> gzip.Writer
+  decreases to - from {
+  let n = if to - from < 65535 { to - from } else { 65535 };
+  let writer(out, bits, have) = gzip.write(w, if n == to - from { last } else { 0 }, 3);
+  let out = gzip.push_bytes(
+    gzip.flush(gzip.Writer.writer(out, bits, have)), i64.or(n, i64.shl(65535 - n, 16)), 4
+  );
+  let w = gzip.Writer.writer(text.append_range(out, s, from, from + n), 0, 0);
+  if 0 < n && n < to - from { gzip.store(s, from + n, to, last, w) } else { w }
+}
+
+fn gzip.fixed_lengths() -> Bytes(320) {
+  let l = gzip.same_lengths(gzip.same_lengths(Bytes.new(320, 0), 0, 144, 8), 144, 256, 9);
+  gzip.same_lengths(gzip.same_lengths(gzip.same_lengths(l, 256, 280, 7), 280, 288, 8), 288, 320, 5)
+}
+
+// The symbols with the words of the code `l`, and the end of the block.
+fn gzip.write_coded(
+  ref tokens: I32s(16384), ref t: Bytes(768), ref l: Bytes(320), count: i64, w: gzip.Writer
+) -> gzip.Writer {
+  let words = gzip.words_for(l, 288, 320, gzip.words_for(l, 0, 288, I32s.new(320, 0)));
+  let writer(out, bits, have) = w;
+  let w = if count <= 16384 {
+    gzip.write_symbols(tokens, t, words, 0, count, out, bits, have)
+  } else {
+    gzip.Writer.writer(out, bits, have)
+  };
+  let end = I32s.get(320, words, 256);
+  let w = gzip.write(w, i64.shr_u(end, 8), i64.and(end, 15));
+  let _ = I32s.drop(320, words);
+  w
+}
+
+// Two symbols at least get a word: not every program that unpacks can do with one.
+fn gzip.two(c: I32s(320), from: i64) -> I32s(320) {
+  if 0 <= from && from < 319 {
+    let a = I32s.get(320, c, from);
+    let c = if a == 0 { I32s.set(320, c, from, 1) } else { c };
+    let b = I32s.get(320, c, from + 1);
+    if b == 0 { I32s.set(320, c, from + 1, 1) } else { c }
+  } else {
+    c
+  }
+}
+
+// A block with the `count` symbols in `tokens`, which stand for the input from `from` to `to`: with codes of its own, with the
+// fixed ones or as it is, whichever is shortest.
+fn gzip.write_block(
+  ref s: Str, from: i64, to: i64, last: i64, ref tokens: I32s(16384), ref t: Bytes(768), count: i64,
+  w: gzip.Writer
+) -> gzip.Writer {
+  let c = if count <= 16384 {
+    gzip.count_symbols(tokens, t, 0, count, I32s.new(320, 0))
+  } else {
+    I32s.new(320, 0)
+  };
+  let c = gzip.two(gzip.count_one(c, 256), 288);
+  let l = gzip.lengths_for(c, gzip.lengths_for(c, Bytes.new(320, 0), 0, 286, 15), 288, 30, 15);
+  let lits = gzip.used(l, 0, 286, 257);
+  let dists = gzip.used(l, 288, 318, 1);
+  let items(items, n, small) = gzip.items(
+    l, lits, 0, lits + dists, Array.new(i64, 320, 0), 0, I32s.new(320, 0), false
+  );
+  let small = gzip.two(small, 0);
+  let sl = gzip.lengths_for(small, Bytes.new(320, 0), 0, 19, 7);
+  let _ = I32s.drop(320, small);
+  let k = gzip.small_count(sl, 19);
+  let fixed = gzip.fixed_lengths();
+  let own_cost = 17 + 3 * k + gzip.items_cost(items, sl, 0, n) + gzip.cost(c, l, 0);
+  let fixed_cost = 3 + gzip.cost(c, fixed, 0);
+  let plain_cost = 8 * (to - from) + 42 * (1 + i64.div(to - from, 65535));
+  let w = if plain_cost <= own_cost && plain_cost <= fixed_cost {
+    gzip.store(s, from, to, last, w)
+  } else {
+    if fixed_cost <= own_cost {
+      gzip.write_coded(tokens, t, fixed, count, gzip.write(w, last + 2, 3))
+    } else {
+      let w = gzip.write(w, last + 4, 3);
+      let w = gzip.write(w, lits - 257 + 32 * (dists - 1) + 1024 * (k - 4), 14);
+      let words = gzip.words_for(sl, 0, 19, I32s.new(320, 0));
+      let w = gzip.write_items(items, words, 0, n, gzip.write_small(sl, 0, k, w));
+      let _ = I32s.drop(320, words);
+      gzip.write_coded(tokens, t, l, count, w)
+    }
+  };
+  let _ = I32s.drop(320, c);
+  let _ = Bytes.drop(320, l);
+  let _ = Bytes.drop(320, sl);
+  let _ = Bytes.drop(320, fixed);
+  let _ = Array.drop(i64, 320, items);
+  w
+}
+
+// All blocks from the place `i` on.
+fn gzip.pack(
+  ref s: Str, skip: i64, chain: i64, nice: i64, lazy: i64, head: I32s(32768), before: I32s(32768),
+  tokens: I32s(16384), ref t: Bytes(768), i: i64, m: i64, w: gzip.Writer,
+  ghost ok: Eq(Bool, 0 <= i, true)
+) -> gzip.Writer
+  decreases Str.len(s) - i {
+  let scan(head, before, tokens, count, j, m) = gzip.scan(
+    s, skip, chain, nice, lazy, head, before, tokens, 0, i, m
+  );
+  let last = if j < Str.len(s) { 0 } else { 1 };
+  let w = gzip.write_block(s, i, j, last, tokens, t, count, w);
+  if i < j && j < Str.len(s) {
+    gzip.pack(s, skip, chain, nice, lazy, head, before, tokens, t, j, m, w)
+  } else {
+    let _ = I32s.drop(32768, head);
+    let _ = I32s.drop(32768, before);
+    let _ = I32s.drop(16384, tokens);
+    w
+  }
+}
+
+// Appends `s` as deflate data.
+fn gzip.push(out: Str, ref s: Str, level: gzip.Level) -> Str {
+  let chain = match level {
+    fast => 4,
+    usual => 32,
+    best => 512,
+  };
+  let nice = match level {
+    fast => 32,
+    usual => 128,
+    best => 258,
+  };
+  let lazy = match level {
+    fast => 0,
+    usual => 32,
+    best => 258,
+  };
+  let skip = match level {
+    fast => 32,
+    usual => 40,
+    best => 40,
+  };
+  let t = gzip.symbols(Bytes.new(768, 0), 0, 0);
+  let w = gzip.pack(
+    s, skip, chain, nice, lazy, I32s.new(32768, 0), I32s.new(32768, 0), I32s.new(16384, 0), t, 0,
+    -1, gzip.Writer.writer(out, 0, 0)
+  );
+  let _ = Bytes.drop(768, t);
+  gzip.flush(w)
+}
+
+// `s` as deflate data without a header.
+fn gzip.deflate(ref s: Str, level: gzip.Level) -> Str {
+  gzip.push("", s, level)
+}
+
+// `s` in the zlib format.
+fn gzip.zlib(ref s: Str, level: gzip.Level) -> Str {
+  let out = gzip.push("\x78\x9c", s, level);
+  gzip.push_bytes(out, i64.shr_u(text.swapped(gzip.adler32(s)), 32), 4)
+}
+
+// `s` as a gzip file, without a name and a time.
+fn gzip.compress(ref s: Str, level: gzip.Level) -> Str {
+  let out = gzip.push("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff", s, level);
+  gzip.push_bytes(gzip.push_bytes(out, gzip.crc32(s), 4), Str.len(s), 4)
+}

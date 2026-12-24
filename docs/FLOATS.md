@@ -201,7 +201,8 @@ uses only rules that hold for every value: `x *. 1.0` is `x`, but `x +. 0.0` is 
 and neither is `x -. x` zero. In MIR floats are values of a class of their own. The x86-64
 backend gives that class `xmm0`..`xmm15` and uses SSE2, which every x86-64 has; rounding to an
 integral value is a few instructions, since SSE4.1 is not assumed. A float that is live across
-a call to a function that is not inlined is kept in the frame. In the optimised Wasm and the plain
+a call to a function that is not inlined is kept in the frame. The ARM64 backend gives it `d0`..`d30`, of
+which a call keeps eight, and has one instruction for each rounding. In the optimised Wasm and the plain
 emitters a float is an `f64` local or a stack slot.
 
 A NaN may have any bits in a register. They are made canonical where they can be seen: by

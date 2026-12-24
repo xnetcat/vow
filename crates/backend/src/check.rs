@@ -234,21 +234,23 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
 
 pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validated, BackendError> {
     let validated = validate(program)?;
-    if target == Target::X86_64Linux {
+    if target != Target::Wasm {
         if let Some(import) = program.imports.first() {
             return Err(BackendError::unsupported(format!(
-                "the program imports host functions ({}.{} and {} more), which x86-64 Linux \
+                "the program imports host functions ({}.{} and {} more), which {} \
                  does not provide",
                 import.module,
                 import.name,
-                program.imports.len() - 1
+                program.imports.len() - 1,
+                target.name()
             )));
         }
     }
-    if target == Target::Wasm && (validated.uses.spawn || validated.uses.sync) {
-        return Err(BackendError::unsupported(
-            "the program starts a thread or shares memory between threads, which WebAssembly does not provide here",
-        ));
+    if !target.threads() && (validated.uses.spawn || validated.uses.sync) {
+        return Err(BackendError::unsupported(format!(
+            "the program starts a thread or shares memory between threads, which {} does not provide here",
+            target.name()
+        )));
     }
     Ok(validated)
 }

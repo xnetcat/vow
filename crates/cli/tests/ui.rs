@@ -217,7 +217,10 @@ fn the_example_application_works_on_both_sides() {
     let (site, server) = (dir.join("site"), dir.join("server"));
     let res = build_site(&app.join("browser.vow"), &site, &["--base", "/", "--title", "Before we launch", "--style", app.join("style.css").to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
-    let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    if !threads() {
+        return;
+    }
+    let res = vow(&["build", app.join("main.vow").to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("webapp", &[&server, &site], 600);
     let _ = std::fs::remove_dir_all(&dir);
@@ -234,7 +237,10 @@ fn the_application_in_the_guide_works() {
     std::fs::write(&file, source).unwrap();
     let res = build_site(&file, &site, &["--base", "/", "--title", "Guest book"]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
-    let res = vow(&["build", file.to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    if !threads() {
+        return;
+    }
+    let res = vow(&["build", file.to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("guide", &[&server, &site], 200);
     let _ = std::fs::remove_dir_all(&dir);

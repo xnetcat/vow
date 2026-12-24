@@ -1,0 +1,73 @@
+// Packs 6 MB of text with gzip on the usual level and unpacks it ten times; prints the length and the checksum of what came out.
+// With `pack` or `unpack` as its argument the other part is done once only, and with `none` both.
+import "std/env.vow";
+import "std/gzip.vow";
+
+// Lines of words that follow each other as if by chance, some more often than others.
+fn words(n: i64, x: i64, ref v: vec.Vec(Str), out: Str) -> Str
+  decreases n {
+  if 0 < n {
+    let x = i64.and(x * 1103515245 + 12345, 2147483647);
+    let y = i64.shr_u(x, 8);
+    let i = i64.rem(i64.and(y, 1023) * i64.and(i64.shr_u(y, 10), 1023), 97);
+    let out = if 0 <= i && i < vec.len(Str, v) {
+      Str.concat(out, vec.at(Str, v, i))
+    } else {
+      std.push_i64(out, y)
+    };
+    words(n - 1, x, v, Str.push(out, if i64.and(y, 15) == 0 { '\n' } else { ' ' }))
+  } else {
+    out
+  }
+}
+
+proc list() -> vec.Vec(Str) {
+  text.to_vec(
+    text.words(
+      "the of and a to in is you that it he was for on are as with his they I at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part",
+    ),
+  )
+}
+
+proc main() -> i64 {
+  let ok(names) = env.args() else { error(code) => code };
+  let part = text.nth(names, 0, "all");
+  text.drop_list(names);
+  let v = list();
+  let s = words(1200000, 7, v, "");
+  vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  let packs = if Str.eq(part, "all") || Str.eq(part, "pack") { 3 } else { 1 };
+  let unpacks = if Str.eq(part, "all") || Str.eq(part, "unpack") { 10 } else { 1 };
+  Str.drop(part);
+  let g = loop (i: i64 = 1, g: Str = gzip.compress(s, gzip.Level.usual)) -> Str {
+    if i < packs {
+      Str.drop(g);
+      continue(i + 1, gzip.compress(s, gzip.Level.usual))
+    } else {
+      break(g)
+    }
+  };
+  Str.drop(s);
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < unpacks {
+      match gzip.decompress(g, 100000000) {
+        ok(t) => {
+          let sum = sum + Str.len(t);
+          let sum = if i == 0 { sum + gzip.crc32(t) } else { sum };
+          Str.drop(t);
+          continue(i + 1, sum)
+        },
+        too_long => break(-1),
+        bad(why) => {
+          Str.drop(why);
+          break(-2)
+        },
+      }
+    } else {
+      break(sum)
+    }
+  };
+  Str.drop(g);
+  io.print_i64(sum);
+  0
+}

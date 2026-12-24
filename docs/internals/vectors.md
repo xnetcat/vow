@@ -113,8 +113,8 @@ function of its own in the module, which engines compile to fast code after a fe
 
 `crates/backend/src/slp.rs` puts two values of 64 bits into one register. A pair is a value of the
 graph with a class of its own (`Class::Pair`), and `Inst::Wide` computes one: two operations at once,
-or two numbers put together or taken apart. The passes after it, the register allocator and both
-emitters treat it as any other value; it is spilled to two slots of the stack.
+or two numbers put together or taken apart. The passes after it, the register allocator and the emitters of
+x86-64 and WebAssembly treat it as any other value; it is spilled to two slots of the stack.
 
 The rules that keep the results the same are at the top of the file. In short: both members of a
 group are in one block, so nothing is computed that was not before; each lane does what the scalar
@@ -137,7 +137,27 @@ the end. In `nbody` this is worth 12%.
 `unroll.rs` writes out loops with a known number of turns before that. It walks through the
 loop as it will run, with the numbers that are known: if every branch on the way is decided and
 at most 512 instructions remain, their list takes the place of the loop. Stores that a later turn
-writes again go away.
+writes again go away. This makes no new kind of instruction, so ARM64 has it as well.
+
+### What another machine has to provide
+
+ARM64 has no pairs yet: `Traits::arm64` leaves `pairs` off, and `slp.rs` does not run. (For loops see
+[`arm64.md`](arm64.md#vector-instructions-when-they-come).) An emitter that turns it on needs
+
+- **every `WideOp`** of `mir.rs`, with the bits that `Inst::FBin` and `Inst::FUn` give in each lane: `Min` and `Max` treat a NaN
+  and the two zeros as the scalar ones do, and a product and a sum are never joined into one that rounds once;
+- `Inst::Copy` of a pair, and `LoadAs` and `StoreAs` of 16 bytes (`Elem::Pair`) at any address, a multiple of 16 or not;
+- **moves between blocks** of pairs in registers and on the stack, also in a circle. A pair on the stack has the places
+  `Loc::S(n)` and `n + 1`; `Loc::P` is a pair of constants, which is made again at each use;
+- registers: pairs share those of floats (`Machine::floats`). `ra.rs` thinks that a register that a call keeps is kept
+  as a whole. On ARM64 only the lower half of `v8`-`v15` is, so there every one of them has to count as destroyed for a
+  pair: neither `Assigner::assign` nor `Fixed` tells the two kinds apart yet;
+- costs: `cost`, `join_cost`, `splat_cost` and `lane_cost` in `slp.rs` are those of x86-64 and are used for WebAssembly,
+  too. They decide whether an integer in a general register is worth moving. The order in which square roots and
+  divisions go first counts on a processor that starts one while others are under way.
+
+The tests run programs with pairs on the machine they are on (`compare_all` in `tests/common/vectors.rs`); for ARM64 that is one
+way today, and would be two. `pairs_and_saves_are_not_made_for_arm64` in `tests/straight.rs` then has to go.
 
 ### Tests
 

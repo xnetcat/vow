@@ -1,0 +1,166 @@
+// `std/args.vow`: what is read, what is refused with which words, and the help text.
+// `peer/args.mjs` compares it with `util.parseArgs` of Node.
+import "std/args.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+type Demo : Own {
+  demo(
+    p: args.Program, verbose: args.Flag, width: args.Number, output: args.Text, define: args.Text,
+    input: args.Text, more: args.Text
+  ),
+}
+
+fn demo() -> Demo {
+  let p = args.program(
+    "resize",
+    "Makes pictures smaller, or larger, and writes them next to where they were or to one file."
+  );
+  let added(p, verbose) = args.flag(p, "verbose", "v", "Says what it does. Twice: says more.");
+  let added(p, width) = args.number(p, "width", "w", "PIXELS", 1, 10000, "The new width.");
+  let p = args.preset(p, "640");
+  let added(p, output) = args.option(p, "output", "o", "FILE", "Where to write the picture.");
+  let added(p, define) = args.option(p, "a-long-name-of-an-option", "", "NAME=VALUE", "A setting.");
+  let p = args.many(p);
+  let added(p, input) = args.positional(p, "INPUT", "The picture.");
+  let added(p, more) = args.positional(p, "MORE", "More pictures.");
+  let p = args.many(p);
+  Demo.demo(p, verbose, width, output, define, input, more)
+}
+
+proc joined(v: vec.Vec(Str)) -> Str {
+  let s = vec.fold(Str, Str, v, "", fn(r: Str, ref s: Str) => Str.push(Str.concat(r, s), ','));
+  vec.free_all(Str, v, Str.drop);
+  s
+}
+
+// What the arguments, with spaces between them, come to.
+proc run(line: Str) -> Str {
+  let demo(p, verbose, width, output, define, input, more) = demo();
+  let words = if Str.len(line) == 0 { text.List.nil } else { text.split(line, " ") };
+  Str.drop(line);
+  let parsed = args.parse(p, words);
+  args.free(p);
+  match parsed {
+    error(s) => s,
+    help(s) => s,
+    ok(r) => {
+      let s = std.push_i64(
+        Str.push(std.push_i64("v", args.count(r, verbose)), ' '), args.int(r, width, 0)
+      );
+      let o = args.or(r, output, "-none-");
+      let d = joined(args.texts(r, define));
+      let i = args.or(r, input, "");
+      let m = joined(args.texts(r, more));
+      args.free_result(r);
+      let s = Str.concat(Str.push(s, ' '), o);
+      let s = Str.concat(Str.push(s, ' '), d);
+      let s = Str.concat(Str.push(s, ' '), i);
+      let s = Str.concat(Str.push(s, ' '), m);
+      Str.drop(o);
+      Str.drop(d);
+      Str.drop(i);
+      Str.drop(m);
+      s
+    },
+  }
+}
+
+proc test.what_is_read() -> Bool {
+  is(run("a.png"), "v0 640 -none-  a.png ")
+    && is(run("-vv a -w 5 b --output=x=y c --verbose"), "v3 5 x=y  a b,c,")
+    && is(
+      run("-vw7 -oout a --a-long-name-of-an-option k=1 --a-long-name-of-an-option=k=2"),
+      "v1 7 out k=1,k=2, a "
+    ) && is(run("-o -v -- -a -- --help"), "v0 640 -v  -a --,--help,")
+    && is(run("- --output="), "v0 640   - ")
+}
+
+proc test.what_is_wrong() -> Bool {
+  is(run(""), "INPUT is missing") && is(run("a --widht 5"), "unknown option \"--widht\"")
+    && is(run("a -vz"), "unknown option \"-z\" in \"-vz\"")
+    && is(run("a -z"), "unknown option \"-z\"") && is(run("a --width"), "--width needs a value")
+    && is(run("a -vw"), "-w needs a value")
+    && is(run("a -w 0"), "-w: \"0\" is not a whole number from 1 to 10000")
+    && is(run("a --width=5x"), "--width: \"5x\" is not a whole number from 1 to 10000")
+    && is(run("a -w 5 --width 6"), "--width is there twice")
+    && is(run("a --verbose=1"), "--verbose takes no value")
+    && is(run("a -w \x1b[2J"), "-w: \"?[2J\" is not a whole number from 1 to 10000")
+    && is(run("a --help=1"), "unknown option \"--help\"")
+}
+
+proc test.help() -> Bool {
+  let want = "Usage: resize [OPTIONS] INPUT [MORE]...\n\nMakes pictures smaller, or larger, and writes them next to where they were or to\none file.\n\nArguments:\n  INPUT               The picture.\n  MORE                More pictures.\n\nOptions:\n  -v, --verbose       Says what it does. Twice: says more.\n  -w, --width PIXELS  The new width. From 1 to 10000. Default: 640.\n  -o, --output FILE   Where to write the picture.\n      --a-long-name-of-an-option NAME=VALUE\n                      A setting.\n  -h, --help          Shows this text.\n";
+  let good = is(run("--width x --help"), "--width: \"x\" is not a whole number from 1 to 10000");
+  let good = good && is(run("a --help b"), want) && is(run("-vh"), want);
+  Str.drop(want);
+  good
+}
+
+// What `p` says to no arguments at all.
+fn verdict(p: args.Program) -> Str {
+  let r = match args.parse(p, text.List.nil) {
+    ok(r) => {
+      let u = args.free_result(r);
+      "ok"
+    },
+    help(s) => s,
+    error(s) => s,
+  };
+  let u = args.free(p);
+  r
+}
+
+// A mistake in the declarations shows whatever the arguments are.
+proc test.wrong_declarations() -> Bool {
+  let added(p, a) = args.flag(args.program("p", ""), "all", "a", "");
+  let added(p, b) = args.flag(p, "any", "a", "");
+  let good = is(verdict(p), "wrong declaration: --any is declared twice");
+  let added(p, a) = args.positional(args.program("p", ""), "A", "");
+  let added(p, b) = args.positional(args.many(p), "B", "");
+  let good = is(
+    verdict(args.optional(p)),
+    "wrong declaration: A takes all that is left, and another one follows"
+  ) && good;
+  let added(p, a) = args.positional(args.program("p", ""), "A", "");
+  let added(p, b) = args.positional(args.optional(p), "B", "");
+  let good = is(verdict(p), "wrong declaration: A may be missing, and one that may not follows")
+    && good;
+  let added(p, a) = args.number(args.program("p", ""), "size", "", "N", 1, 5, "");
+  let good = is(
+    verdict(args.preset(p, "6")), "wrong declaration: --size has a preset value that it cannot have"
+  ) && good;
+  let added(p, a) = args.number(args.program("p", ""), "size", "", "N", 1, 5, "");
+  is(verdict(args.required(p)), "--size is missing") && good
+}
+
+// Two hundred thousand arguments: a step for each.
+proc test.many_arguments() -> Bool {
+  let l = loop (i: i64 = 0, l: text.List = text.List.nil) -> text.List {
+    if i < 200000 { continue(i + 1, text.List.cons("a", l)) } else { break(l) }
+  };
+  let demo(p, verbose, width, output, define, input, more) = demo();
+  let parsed = args.parse(p, l);
+  args.free(p);
+  match parsed {
+    ok(r) => {
+      let v = args.texts(r, more);
+      let n = vec.len(Str, v);
+      vec.free_all(Str, v, Str.drop);
+      args.free_result(r);
+      n == 199999
+    },
+    help(s) => {
+      Str.drop(s);
+      false
+    },
+    error(s) => {
+      Str.drop(s);
+      false
+    },
+  }
+}
