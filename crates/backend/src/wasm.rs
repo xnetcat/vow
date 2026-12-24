@@ -755,6 +755,21 @@ fn fill_helper(base: u32) -> Vec<u8> {
     c.push(op::I64_AND);
     konst(&mut c, 0x0101_0101_0101_0101);
     c.extend_from_slice(&[op::I64_MUL, op::I64_EQ, op::IF, op::BLOCK_EMPTY]);
+    // With threads: if (base + addr + 8 * words + 65535) >> 16 >u memory.size { memory.grow(0) }
+    // V8 compares the end of a `memory.fill` with the size that the instance knew last, which can be the one from before
+    // another thread made the memory larger: it hears of that when it next begins a function or a round of a loop. Its `memory.size` gives that one, too, and growing by nothing is what makes
+    // it look again. In an engine that has the size right, only a fill that traps comes here.
+    if base != 0 {
+        get(&mut c, 0);
+        konst(&mut c, i64::from(base) + PAGE - 1);
+        c.push(op::I64_ADD);
+        get(&mut c, 1);
+        konst(&mut c, 3);
+        c.extend_from_slice(&[op::I64_SHL, op::I64_ADD]);
+        konst(&mut c, 16);
+        c.extend_from_slice(&[op::I64_SHR_U, op::MEMORY_SIZE, 0, op::I64_EXTEND_I32_U, op::I64_GT_U]);
+        c.extend_from_slice(&[op::IF, op::BLOCK_EMPTY, op::I32_CONST, 0, op::MEMORY_GROW, 0, op::DROP, op::END]);
+    }
     // memory.fill(addr, value, 8 * words), which looks at the low byte of the value
     get(&mut c, 0);
     c.push(op::I32_WRAP_I64);
@@ -1456,5 +1471,81 @@ impl<'a> FuncGen<'a> {
                 self.prim(PrimOp::Store64, sd);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One thread makes the memory larger, and another waits for the address and fills what is new, 900 times. The helper is
+    /// part of the function that waits, as an engine may make it, so between the two there is no beginning of a function or of
+    /// a round of a loop, which is where V8 hears of a new size. Without the look at `memory.size` it traps some 400 times.
+    #[test]
+    fn a_fill_sees_memory_that_another_thread_made() {
+        const BASE: u32 = 65536;
+        // `fill(addr, words, value)` with `addr` from the word at 0, for which it looks 200 times in a row.
+        let mut fill = vec![0, op::LOOP, op::BLOCK_EMPTY, op::BLOCK, op::BLOCK_EMPTY];
+        for _ in 0..200 {
+            // i64.atomic.load
+            fill.extend_from_slice(&[op::I32_CONST, 0, 0xFE, 0x11, 3, 0, op::LOCAL_TEE, 0, op::I64_CONST, 0, op::I64_NE, 0x0D, 0]);
+        }
+        fill.extend_from_slice(&[op::BR, 1, op::END, op::END]);
+        let helper = fill_helper(BASE);
+        assert_eq!(helper[0], 0, "no locals");
+        fill.extend_from_slice(&helper[1..]);
+        let grow = vec![0, op::I32_CONST, 1, op::MEMORY_GROW, 0, op::END];
+        let section = |id: u8, content: &[u8]| {
+            let mut s = vec![id];
+            uleb(&mut s, content.len() as u64);
+            s.extend_from_slice(content);
+            s
+        };
+        let mut code = vec![2];
+        for body in [grow, fill] {
+            uleb(&mut code, body.len() as u64);
+            code.extend(body);
+        }
+        let module = [
+            b"\0asm\x01\0\0\0".to_vec(),
+            section(1, &[2, 0x60, 0, 1, op::I32, 0x60, 3, op::I64, op::I64, op::I64, 0]),
+            section(2, &[1, 0, 1, b'm', 2, 3, 2, 0xE8, 0x07]), // a shared memory of 2 to 1000 pages
+            section(3, &[2, 0, 1]),
+            section(7, &[2, 4, b'g', b'r', b'o', b'w', 0, 0, 4, b'f', b'i', b'l', b'l', 0, 1]),
+            section(10, &code),
+        ]
+        .concat();
+        let script = "
+            const { Worker, isMainThread, workerData, parentPort } = require('node:worker_threads');
+            const start = ({ bytes, memory }) => ({ x: new WebAssembly.Instance(new WebAssembly.Module(bytes), { '': { m: memory } }).exports, at: new BigInt64Array(memory.buffer) });
+            if (isMainThread) {
+              const data = { bytes: Buffer.from(process.argv[1], 'hex'), memory: new WebAssembly.Memory({ initial: 2, maximum: 1000, shared: true }) };
+              const { x, at } = start(data), worker = new Worker(process.argv[2], { eval: true, workerData: data });
+              worker.on('error', (e) => { console.log(String(e)); process.exit(1); });
+              worker.on('message', (traps) => {
+                if (traps !== 'ready') { console.log(`${traps} traps`); process.exit(0); }
+                for (let i = 0; i < 900; i++) {
+                  const page = x.grow();
+                  for (let wait = 0; wait < 3000; wait++);
+                  Atomics.store(at, 0, BigInt((page - 1) * 65536 + 100));
+                  while (Atomics.load(at, 0) !== 0n);
+                }
+              });
+            } else {
+              const { x, at } = start(workerData);
+              let traps = 0;
+              parentPort.postMessage('ready');
+              for (let i = 0; i < 900; i++) {
+                try { x.fill(0n, 8n, 0n); } catch { traps++; }
+                Atomics.store(at, 0, 0n);
+              }
+              parentPort.postMessage(traps);
+            }";
+        let hex: String = module.iter().map(|b| format!("{b:02x}")).collect();
+        let Ok(out) = std::process::Command::new("node").args(["-e", script, &hex, script]).output() else {
+            println!("skipped: node is not installed");
+            return;
+        };
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "0 traps\n", "{}", String::from_utf8_lossy(&out.stderr));
     }
 }

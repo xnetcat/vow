@@ -299,6 +299,43 @@ fn a_deadlock_waits() {
     assert!(from.elapsed() >= Duration::from_secs(3));
 }
 
+/// Threads start while the memory grows, and the first thing that each does is to fill what is new. V8 does not tell an instance
+/// that is being made of a new size: when `wasi_thread_start` does not ask for it, one in ten of these programs ends in a trap.
+#[test]
+fn a_new_thread_fills_new_memory() {
+    const PLACE: i64 = 1200;
+    const THREADS: i64 = 24;
+    let mut pb = ProgramBuilder::new();
+    let (finish, join) = finish_and_join(&mut pb);
+    let fill = pb.func("fill", &[], Ty::Unit, |fb, _| {
+        let steps = vec![fill64(prim(PrimOp::LoadWord, vec![int(PLACE)]), int(8), int(0)), call(finish, vec![])];
+        seqs(fb, steps, Expr::Unit)
+    });
+    let start = pb.declare("start", &[Ty::I64], Ty::Unit);
+    pb.define(start, |fb, p| {
+        let more = fb.seq(Expr::Spawn { func: fill, args: vec![] }, call(start, vec![sub(p[0].clone(), int(1))]));
+        if_(eq(p[0].clone(), int(0)), Expr::Unit, more, Ty::Unit)
+    });
+    // A page at a time until all threads are done, or there are 2 GiB.
+    let grow = pb.declare("grow", &[Ty::I64], Ty::Unit);
+    pb.define(grow, |fb, p| {
+        let end = add(mem_grow(int(1 << 16)), int((1 << 16) - 64));
+        let more = fb.seq(prim(PrimOp::StoreWord, vec![int(PLACE), end]), call(grow, vec![sub(p[0].clone(), int(1))]));
+        let done = if_(eq(prim(PrimOp::LoadWord, vec![int(DONE)]), int(THREADS)), boolean(true), eq(p[0].clone(), int(0)), Ty::Bool);
+        if_(done, Expr::Unit, more, Ty::Unit)
+    });
+    let p = main_of(pb, |_| {
+        let first = prim(PrimOp::StoreWord, vec![int(PLACE), int(2048)]);
+        vec![first, call(start, vec![int(THREADS)]), call(grow, vec![int(1 << 15)]), call(join, vec![int(THREADS)]), print(int(7))]
+    });
+    let modules: Vec<Vec<u8>> = NATIVE_MODES.iter().flat_map(|mode| vec![emit_wasm_threads(&p, *mode); 4]).collect();
+    for engine in engines() {
+        for run in run_wasm_limited(engine, &modules, "\"processors\":4") {
+            assert_eq!(run, Ok(Outcome::returned(&[7], 0)), "{engine}");
+        }
+    }
+}
+
 /// A thread that ends is used again: a thousand of them, one after the other, are one worker.
 #[test]
 fn threads_are_used_again() {

@@ -799,6 +799,10 @@ impl Threads {
         let job = a.local(op::I32);
         a.get(BLOCK);
         a.set_global(self.me);
+        // V8 tells an instance when another thread has made the memory larger, but one that is being made then misses it, and
+        // traps at addresses that are there. Growing by nothing makes it look. (`Fill64` has more to look for, see there.)
+        a.i32(0);
+        a.ops(&[op::MEMORY_GROW, 0, op::DROP]);
         a.repeat(|a| {
             a.repeat(|a| {
                 a.get(BLOCK);
