@@ -1,6 +1,6 @@
 # Input and output: a command line tool
 
-`io.print_i64`, `io.print_str` and `std.print_line` are built in; every other `io.*` needs
+Printing is built in; every `io.*` that is not printing needs
 `import "std/io.vow";` (`std/fs.vow` brings it). Everything outside is a `proc`; every failure is a value: `io.Text` (`ok(s)`/`error(code)`),
 `io.Done` (`ok`/`error(code)`), `io.Open` (`ok(h)`/`error(code)`). A handle is linear: close it
 with `io.close` (E2503 if forgotten). `io.message(code)` gives the text of an error.
@@ -39,7 +39,7 @@ proc main() -> i64 {
     Str.drop(path);
     Str.drop(word);
     match r {
-      ok(n) => { io.print_i64(n); 0 }
+      ok(n) => { print_line(n); 0 }
       error(code) => { io.eprint_line(io.message(code)); 1 }
     }
   }

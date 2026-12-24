@@ -113,6 +113,13 @@ pub const GROUP_MEMBER: &str = "E1044";
 pub const GEN_ENDLESS: &str = "E1060";
 /// A parameter of a test for which no value can be made.
 pub const PROPERTY_PARAM: &str = "E1061";
+/// A `}` in a text with values that ends no value.
+pub const TEXT_BRACE: &str = "E1070";
+/// A `where` with something that is not a condition.
+pub const WHERE_CONDITION: &str = "E1071";
+/// What follows the condition of a constructor looks like another condition, and would be a
+/// constructor.
+pub const WHERE_LIST: &str = "E1072";
 
 /// A proc that needs a service, or an operation of one, where nothing gives it.
 pub const SERVICE_MISSING: &str = "E1050";
@@ -249,6 +256,9 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` or `derive (gen)` for a ghost field that is not an equation"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
+    (WHERE_CONDITION, "a `where` with something that is not a condition"),
+    (WHERE_LIST, "a second condition after the `where` of a constructor, which would be a constructor"),
     (SERVICE_MISSING, "a proc that needs a service, or an operation of one, where nothing gives it"),
     (NOT_A_SERVICE, "something that is no service after `needs` or `provide`, or a service anywhere else"),
     (SERVICE_ARGUMENTS, "a service with the wrong number of arguments, or twice in one `needs` or `provide`"),

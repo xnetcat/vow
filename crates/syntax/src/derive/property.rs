@@ -22,15 +22,17 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     let mut taken = HashSet::from(["test".to_string()]);
     let mut diags = Vec::new();
     for (i, p) in params.iter().enumerate() {
+        // A condition after `where` needs none.
+        let nameless = p.name.name == "_" && !(p.mult == Mult::Ghost && is_proof(&p.ty));
         let not = |what: &str| Diag::new(codes::PROPERTY_PARAM, p.span, format!("`{}` cannot be tested: {what}", name.name));
-        if p.name.name == "_" || params[..i].iter().any(|q| q.name.name == p.name.name) {
+        if nameless || p.name.name != "_" && params[..i].iter().any(|q| q.name.name == p.name.name) {
             diags.push(not("each parameter needs a name of its own").note("a failure is shown with the names"));
         } else if matches!(p.ty.kind, ExprKind::Own | ExprKind::Type(_)) {
             diags.push(not(&format!("`{}` is a type, and none is made at random", p.name.name)).note("test it with a type such as i64"));
         } else if is_function(&p.ty) {
             diags.push(not(&format!("`{}` is a function, and none is made at random", p.name.name)).note("make a number, and let it choose between functions"));
         } else if p.mult == Mult::Ghost && !is_proof(&p.ty) {
-            diags.push(not(&format!("the ghost parameter `{}` is no equation", p.name.name)).note("a ghost parameter is a condition on the values, such as `ghost h: Eq(Bool, 0 <= n, true)`"));
+            diags.push(not(&format!("the ghost parameter `{}` is no equation", p.name.name)).note("a ghost parameter is a condition on the values, such as `where 0 <= n`"));
         }
         for t in lexer::lex(0, src.get(p.ty.span.start as usize..p.ty.span.end as usize).unwrap_or(""), &mut Vec::new()) {
             if let Tok::Ident(n) = &t.tok {
@@ -41,7 +43,12 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     if !diags.is_empty() {
         return Some(Err(diags));
     }
-    let fields = params.iter().map(|p| Field { name: &p.name.name, ghost: p.mult == Mult::Ghost, ty: &p.ty, span: p.span });
+    // The conditions without a name get one here, which no parameter and no type has.
+    taken.extend(params.iter().map(|p| p.name.name.clone()));
+    let mut free = (0..).map(|i| format!("h{i}")).filter(|n| !taken.contains(n));
+    let names: Vec<String> = params.iter().map(|p| if p.name.name == "_" { free.next().unwrap_or_default() } else { p.name.name.clone() }).collect();
+    drop(free);
+    let fields = params.iter().zip(&names).map(|(p, name)| Field { name, ghost: p.mult == Mult::Ghost, ty: &p.ty, span: p.span });
     let ctors = vec![Ctor { name: "case", fields: fields.collect() }];
     if globals.kind(&data).is_some() {
         let message = format!("`{}` cannot be tested: `{data}` is what `vow test` declares for its parameters", name.name);

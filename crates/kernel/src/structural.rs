@@ -33,6 +33,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -45,6 +46,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
         Term::Continue { args, .. } => args.iter().all(|a| go(a, depth, smaller)),
         Term::Break { value, .. } => go(value, depth, smaller),
         Term::Field { scrut, .. } => go(scrut, depth, smaller),
+        Term::ByType { args, .. } => args.iter().all(|a| go(a, depth, smaller)),
         Term::Global { name, .. } => &**name != f,
         Term::App { .. } => {
             let (head, args) = spine(t);

@@ -4,23 +4,15 @@ import "money.vow";
 
 // The largest balance, one trillion cents. Every amount is at most this, so a sum of two
 // amounts cannot overflow, and `auto` can prove the new balance stays in range.
-fn Account.limit() -> i64 { 1000000000000 }
-
-type Account {
-  mk(
-    cents: i64,
-    ghost lo: Eq(Bool, 0 <= cents, true),
-    ghost hi: Eq(Bool, cents <= Account.limit(), true),
-  ),
+fn Account.limit() -> i64 {
+  1000000000000
 }
 
-fn Account.empty() -> Account {
-  Account.mk(0)
-}
+type Account { mk(cents: i64, ghost lo: 0 <= cents, ghost hi: cents <= Account.limit()) }
 
-fn Account.cents(a: Account) -> i64 {
-  a.cents
-}
+fn Account.empty() -> Account { Account.mk(0) }
+
+fn Account.cents(a: Account) -> i64 { a.cents }
 
 // The result of an operation that can be refused: the account either way.
 type Outcome {
@@ -28,13 +20,16 @@ type Outcome {
   refused(a: Account),
 }
 
-fn Account.deposit(
-  a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, true), ghost a_hi: Eq(Bool, amount <= Account.limit(), true),
-) -> Outcome {
-  if a.cents + amount <= Account.limit() { Outcome.done(Account.mk(a.cents + amount)) } else { Outcome.refused(a) }
+fn Account.deposit(a: Account, amount: i64) -> Outcome
+  where 0 <= amount, amount <= Account.limit() {
+  if a.cents + amount <= Account.limit() {
+    Outcome.done(Account.mk(a.cents + amount))
+  } else {
+    Outcome.refused(a)
+  }
 }
 
-fn Account.withdraw(a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, true)) -> Outcome {
+fn Account.withdraw(a: Account, amount: i64) -> Outcome where 0 <= amount {
   if amount <= a.cents { Outcome.done(Account.mk(a.cents - amount)) } else { Outcome.refused(a) }
 }
 
@@ -42,7 +37,13 @@ fn Account.withdraw(a: Account, amount: i64, ghost a_lo: Eq(Bool, 0 <= amount, t
 // returns the account.
 proc Outcome.report(o: Outcome) -> Account {
   match o {
-    done(a) => { std.print_line(Money.append("ok ", a.cents)); a }
-    refused(a) => { std.print_line(Money.append("refused ", a.cents)); a }
+    done(a) => {
+      std.print_line(Money.append("ok ", a.cents));
+      a
+    },
+    refused(a) => {
+      std.print_line(Money.append("refused ", a.cents));
+      a
+    },
   }
 }

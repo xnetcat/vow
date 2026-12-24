@@ -1,9 +1,8 @@
 import "report.vow";
 
-proc main() -> i64 {
+proc main() {
   io.print_i64(app.shown(3, 4, 100));
   io.print_i64(app.shown(20, 30, 100));
   io.print_i64(app.shown(-1, 30, 100));
   io.print_i64(shapes.area(shapes.Shape.square(12)));
-  0
 }

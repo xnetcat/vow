@@ -2,6 +2,7 @@
 
 use vow_cli::json::Json;
 use vow_cli::{render, Checked, Source};
+use vow_core::shown::conditions;
 use vow_core::{Diag, Span};
 use vow_kernel::Proofs;
 use vow_lsp::complete::{Completions, Kind};
@@ -34,7 +35,7 @@ fn fact(note: &str) -> Json {
 }
 
 /// A diagnostic: what `vow check --json` has, the place in units of UTF-16, and what the notes say
-/// about a goal as data.
+/// about a goal as data. A page shows the message to people, so conditions are short in it.
 fn diagnostic(d: &Diag, sources: &[Source], root: &str) -> Json {
     let (path, pos) = render::locate(d, sources, root);
     let start = pos.map_or(render::Pos { line: 1, col: 1 }, |p| p.0);
@@ -50,7 +51,7 @@ fn diagnostic(d: &Diag, sources: &[Source], root: &str) -> Json {
     let values = d.values.iter().map(|(name, value)| Json::Obj(vec![("name", Json::str(name.as_str())), ("value", Json::str(value.as_str()))]));
     Json::Obj(vec![
         ("code", Json::str(d.code)),
-        ("message", Json::Str(render::bounded(d.message.clone()))),
+        ("message", Json::Str(render::bounded(conditions(&d.message)))),
         ("file", Json::str(path)),
         ("from", num(from)),
         ("to", num(to)),
@@ -100,7 +101,7 @@ pub fn proved(proofs: &[Proofs], analysis: &Analysis) -> Json {
                 ("from", num(from)),
                 ("to", num(to)),
                 ("goal", Json::Str(goal)),
-                ("by", by.as_deref().map_or(Json::Null, Json::str)),
+                ("by", by.as_deref().map_or(Json::Null, |by| Json::Str(conditions(by)))),
             ]);
             all.push(((f.file, from, to), entry));
         };

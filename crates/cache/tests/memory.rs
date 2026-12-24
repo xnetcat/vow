@@ -1,6 +1,8 @@
 //! Results kept in memory: whatever order the versions of a program come in, every
 //! declaration gets the result that checking the program afresh gives.
 
+mod common;
+
 use vow_cache::{CachedEnv, Memory};
 use vow_core::{Decl, Diag};
 use vow_recheck::Rechecker;
@@ -215,6 +217,36 @@ fn a_law_counts_only_in_the_files_where_auto_finds_it() {
             }
             assert_eq!(last.is_some_and(|r| r.is_ok()), accepted, "{files:?}");
         }
+    });
+}
+
+/// The functions that a text with values and `a[i]` find by a type are not named in the declaration.
+#[test]
+fn a_text_follows_the_functions_that_there_are() {
+    vow_kernel::with_big_stack(|| {
+        const SEAT: &str = "type Seat { seat(n: i64) }\n";
+        const TEXT: &str = "fn text(x: Seat) -> Str { $\"{x}\" }\nfn first(ref a: Array(i64, 2)) -> i64 { a[0] }\nproc main() { print(1) }\n";
+        let show = |body: &str| format!("{SEAT}fn Seat.show(x: Seat) -> {body}\n");
+        let memory = Memory::new(1 << 24);
+        let versions = [
+            [show("Str { \"a\" }"), String::new()],
+            [show("i64 { 1 }"), String::new()],
+            [SEAT.to_string(), String::new()],
+            [show("Str { \"b\" }"), String::new()],
+            [SEAT.to_string(), "fn Seat.show(x: Seat) -> Str { \"a\" }\n".to_string()],
+            [show("Str { x }"), String::new()],
+        ];
+        let mut accepted = Vec::new();
+        for [near, far] in versions.iter().chain(&versions).chain(versions.iter().rev()) {
+            let decls = common::parse_with_std(&[near, far, TEXT]);
+            let (want, _) = run(fresh(true), &decls);
+            let (got, _) = run(fresh(true).with_memory(&memory), &decls);
+            for ((n, w), (_, g)) in want.iter().zip(&got) {
+                assert!(format!("{w:?}") == format!("{g:?}"), "{n}: {g:?} instead of {w:?} with\n{near}{far}");
+            }
+            accepted.push(got.iter().find(|r| r.0 == "text").is_some_and(|r| r.1.is_ok()));
+        }
+        assert_eq!(accepted[..6], [true, false, false, true, false, true]);
     });
 }
 

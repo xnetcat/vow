@@ -1,21 +1,23 @@
-//! `vow fmt FILE... [--check]`.
+//! `vow fmt FILE... [--light] [--check]`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::Failure;
 use crate::files::write_file;
-use crate::fmt::{format_file, FormatError};
+use crate::fmt::{format_file, format_light, FormatError};
 use crate::{complain, render, say, Source};
 
 /// Formats each file, or with `--check` only says which would change. Status 1 when a
-/// file does not parse, or with `--check` is not in the canonical layout.
+/// file does not parse, or with `--check` is not in the canonical layout. `--light` also puts
+/// short forms for long ones, and then the file has to check.
 pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
-    let mut check = false;
+    let (mut check, mut light) = (false, false);
     let mut files = Vec::new();
     for a in argv {
         match a.as_str() {
             "--check" => check = true,
+            "--light" => light = true,
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             _ => files.push(a),
         }
@@ -29,7 +31,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
         let io = |e: std::io::Error| Failure::Io(format!("cannot read {file}: {e}"));
         let bytes = std::fs::read(path).map_err(io)?;
         let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{file} is not valid UTF-8")))?;
-        let out = match format_file(file, &text) {
+        let out = match if light { format_light(file, &text) } else { format_file(file, &text) } {
             Ok(out) => out,
             Err(FormatError::Syntax(diags)) => {
                 let sources = [Source { path: file.clone(), text }];

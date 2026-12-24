@@ -17,13 +17,13 @@ fn After() -> Own {
   fun.Once(Counts, State)
 }
 
-proc forget(a: After()) -> Unit { fun.drop_once(Counts, State, a) }
+proc forget(a: After()) { fun.drop_once(a) }
 
 proc comment(c: Counts, after: After()) -> State {
   State.state(
     c, fun.once(
       After(), i64, State, after, proc(after: After(), b: i64) => if b == ')' {
-        fun.run(Counts, State, after, c)
+        fun.run(after, c)
       } else if b == '(' {
         let back = fun.once(
           After(), Counts, State, after, proc(after: After(), c: Counts) => comment(c, after),
@@ -42,13 +42,11 @@ proc text(c: Counts, in_word: Bool) -> State {
   State.state(
     c,
     fun.once(
-      Unit, i64, State, Unit.unit,
+      Unit.unit,
       proc(e: Unit, b: i64) => if b == '(' {
         comment(
           Counts.counts(c.words, c.comments + 1),
-          fun.once(
-            Unit, Counts, State, Unit.unit, proc(e: Unit, c: Counts) => text(c, false), nothing
-          ),
+          fun.once(Unit.unit, proc(e: Unit, c: Counts) => text(c, false), nothing)
         )
       } else if b == ' ' || b == '\n' {
         text(c, false)
@@ -64,14 +62,12 @@ proc text(c: Counts, in_word: Bool) -> State {
 
 proc count(ref s: Str) -> Counts {
   let n = Str.len(s);
-  loop (
-    i: i64 = 0, at: State = text(Counts.counts(0, 0), false), ghost lo: Eq(Bool, 0 <= i, true)
-  ) -> Counts {
+  loop (i: i64 = 0, at: State = text(Counts.counts(0, 0), false)) -> Counts where 0 <= i {
     let state(c, next) = at;
     if i < n {
-      continue(i + 1, fun.run(i64, State, next, Str.byte(s, i)))
+      continue(i + 1, fun.run(next, s[i]))
     } else {
-      fun.drop_once(i64, State, next);
+      fun.drop_once(next);
       break(c)
     }
   }
@@ -79,9 +75,8 @@ proc count(ref s: Str) -> Counts {
 
 // prints: 5
 // prints: 3
-proc main() -> i64 {
+proc main() {
   let c = count("one two (a comment (in a comment)) three\nfour (last) five");
   io.print_i64(c.words);
   io.print_i64(c.comments);
-  0
 }

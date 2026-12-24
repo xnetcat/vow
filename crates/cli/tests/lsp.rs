@@ -140,6 +140,8 @@ fn every_request_on_every_file() {
                         let last = |n: &str| n.rsplit('.').next().map(str::to_string);
                         let written = u.map(|u| u.path.trim_end_matches(".unfold").to_string()).unwrap_or_default();
                         let part = written.split('.').any(|p| Some(p.to_string()) == last(found) || derived(found).iter().any(|f| f.0 == p));
+                        // `print(x)` goes to the function that writes the text of `x`.
+                        let part = part || (["print", "print_line"].contains(&&*written) && found.contains(".print"));
                         assert!(part, "`{found}` in {}: {}: {u:?}", file.display(), what("definition", at));
                     }
                 }
@@ -615,10 +617,10 @@ fn hover_and_signatures() {
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let |q = p; let q = q.x; q }"), "q: geo.Point");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let q = p; let |q = q.x; q }"), "q: i64");
     assert_eq!(hover("fn f(s: Shape) -> i64 { match s { dot(|a) => a.x, _ => 0 } }"), "a: geo.Point");
-    assert_eq!(hover("fn f(n: i64) -> i64 { if n < 1 with |h { n } else { 1 } }"), "ghost h: Eq(Bool, n < 1, true)");
+    assert_eq!(hover("fn f(n: i64) -> i64 { if n < 1 with |h { n } else { 1 } }"), "ghost h: n < 1");
     assert_eq!(
         hover("fn f(n: i64, h: i64) -> i64 { match n < h with |h { true => n, false => 1 } }"),
-        "ghost h: Eq(Bool, n < h, true)"
+        "ghost h: n < h"
     );
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { geo.rig|ht(p) }"), "fn geo.right(p: geo.Point) -> i64\n\nHow far to the right, for a dot.");
     assert_eq!(hover("fn f(s: Shape) -> i64 { match s { do|t(a) => a.x, _ => 0 } }"), "type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }");
@@ -627,8 +629,8 @@ fn hover_and_signatures() {
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.|x, other.gone); let b = p; gone.f(a) }"), "x: i64");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.x, other.gone); let |b = p; gone.f(a) }"), "b: geo.Point");
     // A hole, and an `auto` that proves nothing.
-    assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: Eq(Bool, 0 < n, true)\nm: i64");
-    assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: Eq(Bool, n < 3, true)\nn: i64");
+    assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: 0 < n\nm: i64");
+    assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: n < 3\nn: i64");
     // What a `?` that passes a failure on does.
     let passes = |body: &str| format!("type R {{ ok(n: i64), error(code: i64) }}\nfn r(n: i64) -> R {{ R.ok(n) }}\nfn f(s: Str) -> R {{ {body} }}");
     assert_eq!(hover(&passes("let a = r(1)|?; Str.drop(s); R.ok(a)")), "error(code) => { Str.drop(s); R.error(code) }");
@@ -657,6 +659,58 @@ fn hover_and_signatures() {
     assert_eq!(help("fn f(g: (a: i64) -> i64) -> i64 { g(|").0, "g: i64 -> i64");
     assert_eq!(help("fn f() -> i64 { len(1)| }").0, "");
     assert_eq!(help("proc f() -> Unit { io.print_i64(| }").0, "io.print_i64: i64 -> Unit");
+    c.shut_down();
+}
+
+/// The server knows the names in conditions, in texts and those of a lambda without types, and what a
+/// call leaves out (LANGUAGE.md 3.7).
+#[test]
+fn short_forms() {
+    const LIB: &str = "import \"std/list.vow\";\ntype P { p(x: i64, y: i64) where 0 <= x }\nfn len(ghost n: i64, ref a: Array(i64, n), k: i64) -> i64 where lo: 0 <= k, k < n { k }\n";
+    let dir = directory("short");
+    let mut c = Client::start(&dir, r#"{"textDocument":{"hover":{"contentFormat":["plaintext"]}}}"#, &[]);
+    let uri = c.open(&dir.join("a.vow"), LIB);
+    let mut ask = |method: &str, more: &str| {
+        let (text, at) = cursor(&format!("{LIB}{more}"));
+        c.set(&uri, &text);
+        c.request(method, &c.at(&uri, at, "")).expect("an answer")
+    };
+    let mut hover = |more: &str| ask("textDocument/hover", more).at(&["contents", "value"]).as_str().unwrap_or_default().to_string();
+    assert_eq!(hover("fn f(n: i64) -> i64 where 0 <= |n { n }"), "n: i64");
+    assert_eq!(hover("fn f(n: i64) -> i64 where |lo: 0 <= n { n }"), "ghost lo: 0 <= n");
+    assert_eq!(hover("fn f(n: i64) -> Eq(Bool, 0 <= n, true) where lo: 0 <= n { l|o }"), "ghost lo: 0 <= n");
+    assert_eq!(hover("fn f(n: i64) -> i64 { le|n(1, 2) }"), "fn len(ghost n: i64, ref a: Array(i64, n), k: i64) -> i64 where lo: 0 <= k, k < n");
+    assert_eq!(hover("proc f(n: i64) { print($\"a {|n} b\"); }"), "n: i64");
+    assert_eq!(hover("proc f(ref a: Array(i64, 3)) { print_line(a[1] + |a[0]); }"), "a: Array(i64, 3)");
+    assert_eq!(hover("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }"), "x: i64");
+    assert_eq!(hover("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(x) => |x + 1) }"), "x: i64");
+    assert!(hover("proc f(n: i64) { pr|int(n); }").starts_with("proc std.print(s: Str) -> Unit"));
+    assert_eq!(hover("proc print(n: i64) {}\nproc f(n: i64) { pr|int(n); }"), "proc print(n: i64)");
+    assert_eq!(hover("proc f() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= |i { break(i) } }"), "i: i64");
+    let mut labels = |more: &str| {
+        let found = ask("textDocument/completion", more);
+        let found = found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string());
+        found.collect::<Vec<String>>()
+    };
+    assert_eq!(labels("fn f(q: P) -> Str { $\"a {q.|} b\" }"), ["x", "y"]);
+    assert_eq!(labels("fn f(q: P) -> Str { $\"a {q.|"), ["x", "y"]);
+    assert_eq!(labels("fn f(alpha: i64, ref a: Array(i64, 3)) -> i64 { a[al|"), ["alpha"]);
+    assert_eq!(labels("fn f(alpha: i64) -> i64 where 0 <= al| { 1 }"), ["alpha"]);
+    assert_eq!(labels("fn f(alpha: i64) -> Str { $\"al|\" }"), [""; 0]);
+    assert_eq!(labels("proc f(alpha: i64) { print_l| }"), ["print_line"]);
+    // A name in conditions and in texts, and one that `print` could be taken for.
+    let mut rename = |more: &str, new: &str| {
+        let (text, at) = cursor(&format!("{LIB}{more}"));
+        c.set(&uri, &text);
+        let edit = c.request("textDocument/rename", &c.at(&uri, at, &format!(r#","newName":{}"#, string(new)))).expect("an answer");
+        c.edited(&edit)[&uri].strip_prefix(LIB).expect("the rest").to_string()
+    };
+    assert_eq!(
+        rename("fn f(|n: i64) -> Str where lo: 0 <= n, n < 9 { $\"n {n} {n + 1}\" }", "m"),
+        "fn f(m: i64) -> Str where lo: 0 <= m, m < 9 { $\"n {m} {m + 1}\" }"
+    );
+    assert_eq!(rename("fn f(n: i64) -> Eq(Bool, 0 <= n, true) where |lo: 0 <= n { lo }", "low"), "fn f(n: i64) -> Eq(Bool, 0 <= n, true) where low: 0 <= n { low }");
+    assert_eq!(rename("fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(|x) => x + 1) }", "e"), "fn f(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(e) => e + 1) }");
     c.shut_down();
 }
 
@@ -1324,10 +1378,40 @@ fn a_long_session_has_bounded_memory() {
 /// The words of the text and what they are.
 #[test]
 fn semantic_tokens() {
-    let dir = directory("tokens");
+    tokens_are(
+        "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n\
+         service S { op(n: i64) -> T = r }\nproc s(needs: i64) -> i64 needs S { provide S { op(n) => S.op(needs) } { 1 } }\nfn q() -> T { op(1)? + ? }\n",
+        "// é:comment type:keyword T:type! t:enumMember! x:property! derive:keyword eq:function! proc:keyword f:function! a:parameter! T:type ->:operator \
+         let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number \
+         rec:keyword proc:keyword r:function! ->:operator r:function \
+         service:keyword S:namespace! op:function! n:parameter! ->:operator T:type =:operator r:function \
+         proc:keyword s:function! needs:parameter! ->:operator needs:keyword S:namespace \
+         provide:keyword S:namespace op:function n:parameter! =>:operator S:namespace op:function needs:parameter 1:number \
+         fn:keyword q:function! ->:operator T:type 1:number ?:operator +:operator ?:macro",
+    );
+}
+
+#[test]
+fn semantic_tokens_of_short_forms() {
+    tokens_are(
+        "proc f(ref a: Array(i64, 3), n: i64) where lo: 0 <= n, n < 3 {\nprint_line($\"n {n + 0x1f} {{ {a[n]}\");\n}\nfn where(where: i64) -> i64 { where }\n",
+        "proc:keyword f:function! ref:keyword a:parameter! Array:type 3:number n:parameter! where:keyword lo:parameter! 0:number <=:operator n:parameter n:parameter <:operator 3:number \
+         print_line:function $\"n {:string n:parameter +:operator 0x1f:number } {{ {:string a:parameter n:parameter }\":string \
+         fn:keyword where:function! where:parameter! ->:operator where:parameter",
+    );
+    // Next to services and `?`.
+    tokens_are(
+        "service S { op(n: i64) -> R where 0 <= n = r }\nproc s(ref a: Array(i64, 3)) where a[0] < 3, needs S { print($\"{S.op(a[0])?}\"); }\n",
+        "service:keyword S:namespace! op:function! n:parameter! ->:operator where:keyword 0:number <=:operator n:parameter =:operator \
+         proc:keyword s:function! ref:keyword a:parameter! Array:type 3:number where:keyword a:parameter 0:number <:operator 3:number needs:keyword S:namespace \
+         print:function $\"{:string S:namespace op:function a:parameter 0:number ?:operator }\":string",
+    );
+}
+
+fn tokens_are(text: &str, expected: &str) {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = directory(&format!("tokens{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     let mut c = Client::start(&dir, "{}", &[]);
-    let text = "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n\
-                service S { op(n: i64) -> T = r }\nproc s(needs: i64) -> i64 needs S { provide S { op(n) => S.op(needs) } { 1 } }\nfn q() -> T { op(1)? + ? }\n";
     let uri = c.open(&dir.join("a.vow"), text);
     let found = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("an answer");
     let lines: Vec<&str> = text.lines().collect();
@@ -1339,13 +1423,6 @@ fn semantic_tokens() {
         let word: String = lines[line].chars().skip(unit).take(n[2]).collect();
         words.push(format!("{word}:{}{}", vow_lsp::paint::KINDS[n[3]].1, if n[4] == 1 { "!" } else { "" }));
     }
-    let expected = "// é:comment type:keyword T:type! t:enumMember! x:property! derive:keyword eq:function! proc:keyword f:function! a:parameter! T:type ->:operator \
-                    let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number \
-                    rec:keyword proc:keyword r:function! ->:operator r:function \
-                    service:keyword S:namespace! op:function! n:parameter! ->:operator T:type =:operator r:function \
-                    proc:keyword s:function! needs:parameter! ->:operator needs:keyword S:namespace \
-                    provide:keyword S:namespace op:function n:parameter! =>:operator S:namespace op:function needs:parameter 1:number \
-                    fn:keyword q:function! ->:operator T:type 1:number ?:operator +:operator ?:macro";
     assert_eq!(words.join(" "), expected);
     assert_eq!(c.encoding, Encoding::Utf16);
     c.shut_down();

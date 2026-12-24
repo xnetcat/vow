@@ -6,7 +6,8 @@ use vow_lsp::json::Json;
 
 use super::Failure;
 use crate::effects::{Effects, Kinds, Step, Ways};
-use crate::{check_without_limits, load, new_checker, render, say, Checked, FIRST_USER_FILE};
+use super::test::{driver, tests_of};
+use crate::{check_tests, load, new_checker, render, say, Checked, FIRST_USER_FILE};
 
 /// `dir/file.vow:3:7`, or nothing for a place that is unknown.
 fn place(checked: &Checked, step: &Step) -> Option<(String, usize, usize)> {
@@ -50,7 +51,9 @@ pub fn effects(argv: &[String]) -> Result<u8, Failure> {
     }
     let file = file.ok_or_else(|| Failure::Usage("missing FILE".into()))?;
     let loaded = load::load(file, None, FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
-    let checked = check_without_limits(new_checker(false, true), &loaded);
+    // With the declarations that run a test with parameters: they give it the services it needs, and
+    // make its values.
+    let checked = check_tests(new_checker(false, true), &loaded);
     if !checked.ok() {
         if json {
             let diags = checked.diags.iter().map(|d| render::json(d, &checked.sources, file)).collect();
@@ -61,11 +64,30 @@ pub fn effects(argv: &[String]) -> Result<u8, Failure> {
     }
     let effects = Effects::new(&checked, &loaded);
     let first = checked.user_decls.iter().flat_map(Decl::fns).filter(|f| f.span.file == FIRST_USER_FILE);
-    let tests: Vec<Name> = first.filter(|f| f.name.starts_with("test.")).map(|f| f.name.clone()).collect();
+    let (found, _) = tests_of(&checked);
+    let drivers: Vec<(&str, String)> = found.iter().filter(|t| t.property).map(|t| (t.name.as_str(), driver(&t.name))).collect();
+    let written = |n: &str| drivers.iter().any(|(_, d)| n.rsplit_once('.').is_some_and(|(case, _)| d.strip_suffix(".serve") == Some(case)));
+    let tests: Vec<Name> = first.filter(|f| f.name.starts_with("test.") && !written(&f.name)).map(|f| f.name.clone()).collect();
     // The other procs of a file say something only when nothing starts there.
     let all: Vec<Name> = effects.starts(&|_| tests.is_empty()).into_iter().chain(tests.iter().cloned()).collect();
-    let each: Vec<(&str, Ways)> = all.iter().map(|n| (&**n, effects.reach(std::slice::from_ref(n), &|_| false).ways())).collect();
-    let packages = effects.by_package(&effects.reach(&all, &|_| false));
+    // `gen.serve` talks to `vow test`, which is no doing of the test.
+    let skip = |by: &str, n: &str| n == "gen.serve" && drivers.iter().any(|(_, d)| d == by);
+    let with_driver = |n: &Name| {
+        let its = drivers.iter().filter(|(test, _)| **test == **n).map(|(_, d)| Name::from(d.as_str()));
+        std::iter::once(n.clone()).chain(its).collect::<Vec<_>>()
+    };
+    // What runs the test has the name of the test here.
+    let named = |mut ways: Ways| {
+        for first in ways.values_mut().filter_map(|way| way.first_mut()) {
+            if let Some((test, _)) = drivers.iter().find(|(_, d)| *d == first.name) {
+                first.name = test.to_string();
+            }
+        }
+        ways
+    };
+    let each: Vec<(&str, Ways)> = all.iter().map(|n| (&**n, named(effects.reach(&with_driver(n), &skip).ways()))).collect();
+    let program = effects.reach(&all.iter().flat_map(with_driver).collect::<Vec<_>>(), &skip);
+    let packages: Vec<(String, Ways)> = effects.by_package(&program, &skip).into_iter().map(|(p, ways)| (p, named(ways))).collect();
     if json {
         let list = |of: Vec<(&str, &Ways)>| Json::Arr(of.into_iter().map(|(n, w)| ways_json(&checked, n, w)).collect());
         say!(

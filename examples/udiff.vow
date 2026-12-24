@@ -57,15 +57,15 @@ proc both(ref a_file: Str, ref b_file: Str, apply: Bool) -> i64 {
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let v = text.to_vec(args);
-  let n = vec.len(Str, v);
-  let status = if n == 3 && Str.eq(vec.at(Str, v, 0), "--apply") {
-    both(vec.at(Str, v, 1), vec.at(Str, v, 2), true)
+  let n = vec.len(v);
+  let status = if n == 3 && Str.eq(v[0], "--apply") {
+    both(v[1], v[2], true)
   } else if n == 2 {
-    both(vec.at(Str, v, 0), vec.at(Str, v, 1), false)
+    both(v[0], v[1], false)
   } else {
     io.eprint_line("usage: udiff OLD NEW, or udiff --apply OLD PATCH");
     2
   };
-  vec.free_all(Str, v, Str.drop);
+  vec.free_all(v, Str.drop);
   status
 }

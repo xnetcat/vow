@@ -53,7 +53,13 @@ fn the_smallest_values_are_found_from_everywhere() {
 /// end the search.
 #[test]
 fn mistakes_are_shown_with_small_values() {
-    let found = failures("wrong.vow", &["--timeout", "5", "--memory", "128"]);
+    // To fill a stack takes seconds when the machine is busy, so that test has more time, in a run of its own.
+    let (mut found, deep) = std::thread::scope(|scope| {
+        let deep = scope.spawn(|| failures("wrong.vow", &["--timeout", "60", "--filter", "test.too_deep"]));
+        (failures("wrong.vow", &["--timeout", "5", "--memory", "128"]), deep.join().expect("a run"))
+    });
+    found.retain(|f| !f.starts_with("too_deep "));
+    assert_eq!(deep, ["too_deep stack overflow: 1001"]);
     let expected = [
         "sort_keeps_all returned false: [0, 0]",
         "a_field_more_than_commas returned false: \",\"",
@@ -63,7 +69,6 @@ fn mistakes_are_shown_with_small_values() {
         "cut_is_text returned false: text(\"é\") | 1",
         "runs_come_back returned false: [false, false, false, false]",
         "leap_years returned false: year(100)",
-        "too_deep stack overflow: 1001",
         "never_ends timed out after 5 s: [7]",
         "takes_all_memory out of memory (status 134): -1001",
     ];
@@ -176,6 +181,7 @@ fn a_test_that_cannot_be_made_is_an_error() {
         (&format!("{gen}proc test.a(ghost T: Type, n: i64) -> Bool {{ true }}"), "E1061", &["`T` is a type"]),
         (&format!("{gen}proc test.a(ghost n: i64) -> Bool {{ true }}"), "E1061", &["the ghost parameter `n` is no equation"]),
         (&format!("{gen}proc test.a(_: i64) -> Bool {{ true }}"), "E1061", &["a name of its own"]),
+        (&format!("{gen}proc test.a(ghost _: i64) -> Bool {{ true }}"), "E1061", &["a name of its own"]),
         (&format!("{gen}type P : Own {{ p(x: P) }} derive (free, show, gen)"), "E1060", &["no value of `P` ever ends"]),
         (&format!("{gen}fn flag() -> Type {{ Bool }}\nproc test.a(n: i64) -> flag() {{ true }}"), "E4028", &["in this very word"]),
         (&format!("{gen}type test.a.Case {{ c }}\nproc test.a(n: i64) -> Bool {{ true }}"), "E1061", &["`test.a.Case` is what `vow test` declares"]),
@@ -296,4 +302,40 @@ fn a_test_with_values_may_need_a_service() {
     let out = run_in(&dir.0, &["t.vow", "--no-cache"]);
     assert!(out.stdout.contains("FAIL t.vow: test.wrong: returned false\n  n = 10\n"), "{}{}", out.stdout, out.stderr);
     assert!(out.stdout.ends_with("3 passed, 1 failed\n"), "{}{}", out.stdout, out.stderr);
+}
+
+/// The short forms in tests with parameters: a condition needs no name, in a test or in a type that `derive (gen)` makes,
+/// and a name that is made for it is none that the test has.
+#[test]
+fn conditions_in_short_form() {
+    let dir = TempDir::new("properties-short");
+    let text = r#"import "std/gen.vow";
+import "std/vec.vow";
+
+type Even { even(n: i64) where even: i64.rem(n, 2) == 0 } derive (show, gen)
+type Span : Own { span(from: i64, to: i64, name: Str) where from <= to && 0 <= from } derive (show, gen, free)
+type R { ok(x: i64), error(x: i64) }
+
+proc double(n: i64) -> i64 { n * 2 }
+service Bank { rate(n: i64) -> i64 = double }
+proc total(n: i64) -> i64 where 0 <= n needs Bank { Bank.rate(n) }
+proc checked(n: i64) -> R { if n < 0 { R.error(n) } else { R.ok(n) } }
+proc twice(n: i64) -> R { let a = checked(n)?; R.ok(a) }
+
+proc test.half(e: Even) -> Bool where 0 <= e.n { i64.div(e.n, 2) * 2 == e.n }
+proc test.span(ref s: Span, h0: i64, h1: i64) -> Bool where small: 0 <= h0 && h0 <= 9, h1 < h0, 0 <= h1 {
+  s.from <= s.to && h1 < 9
+}
+proc test.element(ref v: vec.Vec(i64), i: i64) -> Bool where 0 <= i && i < 9 {
+  if i < vec.len(v) { v[i] == vec.at(v, i) } else { true }
+}
+proc test.text(n: i64, b: Bool) -> Bool { let s = $"{n} {b}"; let l = Str.len(s); Str.drop(s); 5 < l }
+proc test.needs(n: i64) -> Bool where 0 <= n && n < 1000 needs Bank { total(n) == n + n }
+proc test.fails(n: i64) -> Bool where 0 <= n { match twice(n) { ok(x) => x == n, error(_) => false } }
+proc test.wrong(e: Even, x: i64) -> Bool where e.n < x { e.n < 20 }
+"#;
+    std::fs::write(dir.path("t.vow"), text).expect("write");
+    let out = run_in(&dir.0, &["t.vow", "--no-cache"]);
+    assert!(out.stdout.ends_with("6 passed, 1 failed\n"), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("FAIL t.vow: test.wrong: returned false\n  e = even(20)\n  x = 21\n"), "{}", out.stdout);
 }

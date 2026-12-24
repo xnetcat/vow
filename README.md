@@ -42,14 +42,13 @@ not work: there is no native target for it.
 
 ```sh
 cat > hello.vow <<'EOF'
-proc main() -> i64 {
-  let primes = Array.new(i64, 3, 7);
-  io.print_i64(Array.get(i64, 3, primes, 2));
-  Array.drop(i64, 3, primes);
-  0
+proc main() {
+  let primes = Array.new(3, 7);
+  print_line($"the last one: {primes[2]}");
+  Array.drop(primes);
 }
 EOF
-vow run hello.vow      # prints 7
+vow run hello.vow      # prints: the last one: 7
 ```
 
 The index is proved to be in bounds, not tested at run time: write `3` instead of `2` and the program does not
@@ -63,40 +62,33 @@ A function that adds up `len` numbers of an array from position `from` on, where
 request from the network, chooses `from` and `len`. It checks its arguments before the loop:
 
 ```vow
-import "std/io.vow";
-
 proc window(n: i64, ref a: Array(i64, n), from: i64, len: i64) -> i64 {
-  if 0 <= from && from < n && 0 <= len && from + len <= n with ok {
-    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true), sum: i64 = 0) -> i64 {
-      if i < len with more {
-        continue(i + 1, auto, sum + Array.get(i64, n, a, from + i))
-      } else {
-        break(sum)
-      }
+  if 0 <= from && from < n && 0 <= len && from + len <= n {
+    loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+      if i < len { continue(i + 1, sum + a[from + i]) } else { break(sum) }
     }
   } else {
     -1
   }
 }
 
-proc main() -> i64 {
-  let a = Array.new(i64, 8, 10);
-  io.print_i64(window(8, a, 2, 3)); // 30
-  io.print_i64(window(8, a, 2, 9223372036854775807)); // -1
-  Array.drop(i64, 8, a);
-  0
+proc main() {
+  let a = Array.new(8, 10);
+  print_line(window(a, 2, 3)); // 30
+  print_line(window(a, 2, 9223372036854775807)); // -1
+  Array.drop(a);
 }
 ```
 
 The check looks right and is wrong, and `vow check` says so:
 
 ```text
-window.vow:7:66: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`, which was left out
-  = goal: Eq(Bool, 0 <= from + i, true)
-  = fact: ok: Eq(Bool, 0 <= from && from < n && 0 <= len && from + len <= n, true)
-  = fact: lo: Eq(Bool, 0 <= i, true)
-  = fact: more: Eq(Bool, i < len, true)
-  = fact: Array.len_nonneg: Eq(Bool, 0 <= n, true)
+window.vow:4:44: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`
+  = goal: 0 <= from + i
+  = fact: 0 <= from && from < n && 0 <= len && from + len <= n
+  = fact: 0 <= i
+  = fact: i < len
+  = fact: Array.len_nonneg: 0 <= n
   = the goal is false, and the facts hold, when from = 3, i = 9223372036854775805, len = 9223372036854775807, n = 4
   = `from + i` does not fit into an `i64` then: it wraps around to -9223372036854775808
 ```
@@ -127,8 +119,8 @@ vow build FILE [--target TARGET] [-o OUT]
                                     an executable, a WebAssembly module or a page
 vow test [FILE...]                  run every `proc test.NAME(..) -> Bool`
 vow effects FILE                    what the program and its dependencies reach: files, network, clock, ..
-vow fmt FILE... [--check]           the one canonical layout
-vow expand FILE                     what each `derive` of the file wrote
+vow fmt FILE... [--light] [--check] the one canonical layout; `--light`: with the short forms
+vow expand FILE                     the file in full: what each `derive` and each short form stands for
 vow new NAME, vow add NAME .., vow fetch
                                     packages, from paths or git commits, locked by SHA-256
 vow guide [TOPIC | CODE]            the guide for agents, one part of it, or an error explained
@@ -187,10 +179,10 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 6,722 lines | accept a false proof, if the second checker does too |
-| `crates/recheck`, the second checker | 3,223 lines | written separately; re-checks every declaration the kernel accepts |
+| `crates/kernel`, the type checker | 7,354 lines | accept a false proof, if the second checker does too |
+| `crates/recheck`, the second checker | 3,239 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
-| `crates/linear`, ownership | 1,307 lines | use after free, double free, leak; not re-checked |
+| `crates/linear`, ownership | 1,308 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 133 functions, 13 types | a signature that promises more than the code does |
 

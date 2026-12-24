@@ -160,11 +160,12 @@ impl Scan<'_> {
             Term::Continue { args, .. } => args.iter().for_each(|a| self.visit(a)),
             Term::Break { value, .. } => self.visit(value),
             Term::Field { scrut, .. } => self.visit(scrut),
+            Term::ByType { args, .. } => args.iter().for_each(|a| self.visit(a)),
             Term::EqElim { base, .. } => self.visit(base),
             Term::Global { name, .. } => self.global(name),
             // Types, proofs and constants: nothing of them is left at run time.
             Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } => {}
-            Term::Var { .. } | Term::Type { .. } | Term::Int { .. } | Term::Hole { .. } | Term::Own { .. } => {}
+            Term::Var { .. } | Term::Type { .. } | Term::Int { .. } | Term::Hole { .. } | Term::LeftOut { .. } | Term::Own { .. } => {}
             Term::Str { .. } | Term::Auto { .. } | Term::Float { .. } => {}
         }
     }

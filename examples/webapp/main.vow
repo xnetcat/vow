@@ -31,12 +31,12 @@ type Server : Own {
 proc board.load(ref file: Str) -> json.As(Board) {
   let ok(s) = fs.read(file) else {
     error(code) => if code == io.not_found() {
-      json.As.ok(Board, board.empty())
+      json.As.ok(board.empty())
     } else {
-      json.As.error(Board, io.message(code))
+      json.As.error(io.message(code))
     },
   };
-  let r = json.read(Board, s, Board.from_json);
+  let r = json.read(s, Board.from_json);
   Str.drop(s);
   r
 }
@@ -66,7 +66,7 @@ proc board.save(ref b: Board, ref file: Str) -> io.Done {
 // A copy of the board, by way of JSON: what is proved of a title is not known of a copy of it, and `Board.from_json` tests that.
 proc board.copy(ref b: Board) -> json.As(Board) {
   let s = json.to_str(Board.to_json(b));
-  let r = json.read(Board, s, Board.from_json);
+  let r = json.read(s, Board.from_json);
   Str.drop(s);
   r
 }
@@ -105,7 +105,7 @@ fn Answer() -> Own {
   shared.Did(Server, http.Response)
 }
 
-fn answer(s: Server, r: http.Response) -> Answer() { shared.Did.did(Server, http.Response, s, r) }
+fn answer(s: Server, r: http.Response) -> Answer() { shared.Did.did(s, r) }
 
 fn plain(status: i64, s: Str) -> http.Response {
   http.Response.mk(
@@ -132,7 +132,7 @@ proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer(
   let server(site, board, file, port, seat) = s;
   let seat = seat_after(seat);
   let m = model.first(board, seat, filter.of(target), entry);
-  let mk(was, headers, body) = site.page(Msg, site, "", view(m), model.data(m));
+  let mk(was, headers, body) = site.page(site, "", view(m), model.data(m));
   let model(board, entry, editing, edit, filter, net, note, drag) = m;
   Entry.free(entry);
   Entry.free(edit);
@@ -198,8 +198,8 @@ proc header_is(ref q: http.Request, ref name: Str, what: Str) -> Bool {
 // Whether the request is for this server by the name that only this machine has for it, and does not come from a page of
 // another site: a page anywhere can make a browser on this machine send requests here.
 proc is_ours(ref q: http.Request, port: i64) -> Bool {
-  let known = header_is(q, "host", std.push_i64("127.0.0.1:", port))
-    || header_is(q, "host", std.push_i64("localhost:", port));
+  let known = header_is(q, "host", $"127.0.0.1:{port}")
+    || header_is(q, "host", $"localhost:{port}");
   known && site.is_own(q)
 }
 
@@ -208,7 +208,7 @@ proc jobs_since(s: Server, ref target: Str) -> Answer() {
   let version = match http.query(target, "version") {
     none => -1,
     some(v) => {
-      let n = option.or(i64, text.parse_i64(v), -1);
+      let n = option.or(text.parse_i64(v), -1);
       Str.drop(v);
       n
     },
@@ -273,9 +273,7 @@ fn Jobs() -> Own { shared.Cell(Server) }
 
 // Answers with the jobs to itself. The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(jobs: Jobs(), w: http.Waiting, q: http.Request) -> http.Turn(Jobs()) {
-  let mk(status, headers, body) = shared.use(
-    Server, http.Request, http.Response, jobs, q, answer_to
-  );
+  let mk(status, headers, body) = shared.use(jobs, q, answer_to);
   http.Turn.go(
     Jobs(), jobs,
     http.respond(
@@ -284,7 +282,7 @@ proc turn(jobs: Jobs(), w: http.Waiting, q: http.Request) -> http.Turn(Jobs()) {
   )
 }
 
-proc leave(jobs: Jobs()) -> Unit { shared.drop(Server, jobs, Server.free) }
+proc leave(jobs: Jobs()) { shared.drop(jobs, Server.free) }
 
 proc fail(what: Str, why: Str) -> i64 {
   io.eprint_line(http.put(what, why));
@@ -300,11 +298,11 @@ proc run(site: site.Site, file: Str, board: Board, l: net.Listener) -> i64 {
     },
   };
   std.print_line(http.put(http.put("http://", net.show(a)), "/"));
-  let jobs = shared.new(Server, Server.server(site, board, file, net.port(a), 0));
+  let jobs = shared.new(Server.server(site, board, file, net.port(a), 0));
   // As many connections at the same time: a browser opens up to six, some before it needs them.
   let r = http.serve_with(
-    Jobs(), Jobs(), l, 24, http.limits(), jobs,
-    proc(ref jobs: Jobs()) => shared.clone(Server, jobs), turn, leave
+    Jobs(), Jobs(), l, 24, http.limits(), jobs, proc(ref jobs: Jobs()) => shared.clone(jobs), turn,
+    leave
   );
   leave(jobs);
   match r {
@@ -335,7 +333,7 @@ proc main() -> i64 {
   let file = text.nth(args, 1, "");
   let last = text.nth(args, 2, "0");
   text.drop_list(args);
-  let port = option.or(i64, text.parse_i64(last), -1);
+  let port = option.or(text.parse_i64(last), -1);
   Str.drop(last);
   if Str.len(file) == 0 || port < 0 || 65535 < port {
     Str.drop(dir);

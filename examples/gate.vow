@@ -8,11 +8,11 @@ type Gate { gate(open: Bool, coins: i64, people: i64) } derive (eq, hash, show, 
 
 fn next(g: Gate, out: model.Steps(Gate)) -> model.Steps(Gate) {
   let out = if g.coins < 3 {
-    model.step(Gate, out, "coin", Gate.gate(true, g.coins + 1, g.people))
+    model.step(out, "coin", Gate.gate(true, g.coins + 1, g.people))
   } else {
     out
   };
-  if g.open { model.step(Gate, out, "push", Gate.gate(false, g.coins, g.people + 1)) } else { out }
+  if g.open { model.step(out, "push", Gate.gate(false, g.coins, g.people + 1)) } else { out }
 }
 
 fn paid(g: Gate) -> Bool { g.people <= g.coins }
@@ -23,17 +23,17 @@ proc main() -> i64 {
   let start = Gate.gate(false, 0, 0);
   // Three coins are all there are, so there is an end.
   let l = model.may_end(model.at_most(1000));
-  io.print_str("Everybody has paid: ");
-  let a = model.check(Gate, Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, paid, l);
-  io.print_str("No coin is lost: ");
-  let b = model.check(Gate, Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, no_coin_lost, l);
-  io.print_str("Three people inside: ");
+  print("Everybody has paid: ");
+  let a = model.check(Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, paid, l);
+  print("No coin is lost: ");
+  let b = model.check(Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, no_coin_lost, l);
+  print("Three people inside: ");
   let c = model.reaches(
-    Gate, Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, fn(g: Gate) => g.people == 3, l
+    Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, fn(g) => g.people == 3, l
   );
-  io.print_str("Four people inside: ");
+  print("Four people inside: ");
   let d = model.reaches(
-    Gate, Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, fn(g: Gate) => g.people == 4, l
+    Gate.eq, Gate.hash, Gate.show, Gate.free, start, next, fn(g) => g.people == 4, l
   );
   if a && !b && c && !d { 0 } else { 1 }
 }

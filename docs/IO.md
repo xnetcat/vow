@@ -56,12 +56,11 @@ proc size_of(ref path: Str) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let path = "/no/such/file";
-  io.print_i64(size_of(path));
+  print_line(size_of(path));
   Str.drop(path);
-  std.print_line(io.message(io.not_found()));
-  0
+  print_line(io.message(io.not_found()));
 }
 // prints: -2
 // prints: no such file or directory
@@ -113,7 +112,7 @@ proc main() -> i64 {
       let r = match io.stdin() { ok(h) => matching(h, wanted), error(code) => io.Value.error(code) };
       Str.drop(wanted);
       match r {
-        ok(n) => { io.print_i64(n); 0 },
+        ok(n) => { print_line(n); 0 },
         error(code) => { io.eprint_line(io.message(code)); 1 },
       }
     },
@@ -183,8 +182,8 @@ import "std/random.vow";
 proc main() -> i64 {
   loop (i: i64 = 0, rng: random.Rng = random.from(42)) -> i64 {
     if i == 3 { break(0) } else {
-      match random.below(6, rng, auto) {
-        mk(value, rng, lo, hi) => { io.print_i64(value + 1); continue(i + 1, rng) },
+      match random.below(6, rng) {
+        mk(value, rng, lo, hi) => { print_line(value + 1); continue(i + 1, rng) },
       }
     }
   }
@@ -221,11 +220,10 @@ proc ask(ref host: Str, port: i64, line: Str) -> io.Text {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let s = "::1";
-  match net.parse_ip(s, 80) { some(a) => std.print_line(net.show(a)), none => Unit.unit };
+  match net.parse_ip(s, 80) { some(a) => print_line(net.show(a)), none => Unit.unit };
   Str.drop(s);
-  0
 }
 // prints: [::1]:80
 ```
@@ -279,7 +277,7 @@ proc answer(w: http.Waiting, q: http.Request) -> http.Conn {
   }
 }
 
-proc serve(h: io.Handle) -> Unit {
+proc serve(h: io.Handle) {
   loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
     match http.next(c) {
       closed(why) => break(Unit.unit),
@@ -334,7 +332,7 @@ proc main() -> i64 {
   let url = "ftp://localhost/";
   let r = match http.fetch(url, http.with_body(http.limits(), 10000000)) {
     // `io.message` too, but it does not know the errors of TLS.
-    error(code) => { std.print_line(tls.message(code)); 1 },
+    error(code) => { print_line(tls.message(code)); 1 },
     ok(r) => match r {
       mk(status, headers, body) => {
         http.drop_headers(headers);

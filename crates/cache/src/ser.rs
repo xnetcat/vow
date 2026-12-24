@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
     Span, Term, TermRef, TypeConstDecl,
 };
 
@@ -387,6 +387,19 @@ impl<'b> W<'b> {
             Term::Float { bits, span } => {
                 self.u8(19);
                 self.out.extend_from_slice(&bits.to_le_bytes());
+                self.span(*span);
+            }
+            Term::LeftOut { span } => {
+                self.u8(21);
+                self.span(*span);
+            }
+            Term::ByType { form, args, span } => {
+                self.u8(match form {
+                    Form::At => 22,
+                    Form::Show => 23,
+                    Form::Take => 24,
+                });
+                args.iter().for_each(|a| self.term(a));
                 self.span(*span);
             }
             Term::Field { scrut, field, span } => {
@@ -808,6 +821,11 @@ impl<'a> Reader<'a> {
                 let field = self.name()?;
                 Term::Field { scrut, field, span: self.span()? }
             }
+            21 => Term::LeftOut { span: self.span()? },
+            tag @ (22..=24) => {
+                let form = [Form::At, Form::Show, Form::Take][usize::from(tag - 22)];
+                Term::ByType { form, args: [self.term()?, self.term()?], span: self.span()? }
+            }
             _ => return Err(Bad::Malformed),
         })
     }
@@ -827,6 +845,7 @@ fn children(t: &Term) -> Vec<&Term> {
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -844,6 +863,7 @@ fn children(t: &Term) -> Vec<&Term> {
         Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
         Term::Break { value, .. } => vec![&**value],
         Term::Field { scrut, .. } => vec![&**scrut],
+        Term::ByType { args: [a, b], .. } => vec![&**a, &**b],
         Term::Pi { dom, cod: b, .. } | Term::Lam { dom, body: b, .. } => vec![&**dom, &**b],
         Term::App { fun, arg, .. } => vec![&**fun, &**arg],
         Term::Let { ty, val, body, .. } => ty.iter().chain([val, body]).map(|x| &**x).collect(),

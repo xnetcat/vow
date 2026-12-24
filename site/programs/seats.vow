@@ -1,36 +1,42 @@
 import "std/ui.vow";
 
 // The state of the page. No state exists with 13 seats taken, or with -1.
-type Hall : Own { hall(taken: i64, ghost ok: Eq(Bool, 0 <= taken && taken <= 12, true)) }
+type Hall : Own { hall(taken: i64) where ok: 0 <= taken && taken <= 12 } derive (free)
 type Msg { book, cancel }
 
 proc update(s: Hall, m: Msg, ref input: ui.Input) -> ui.Step(Hall, Msg) {
   let hall(taken, ok) = s;
   match m {
-    book => if taken < 12 { ui.done(Hall, Msg, Hall.hall(taken + 1)) } else { ui.done(Hall, Msg, Hall.hall(taken)) },
-    cancel => if 0 < taken { ui.done(Hall, Msg, Hall.hall(taken - 1)) } else { ui.done(Hall, Msg, Hall.hall(taken)) },
+    book => if taken < 12 { ui.done(Hall.hall(taken + 1)) } else { ui.done(Hall.hall(taken)) },
+    cancel => if 0 < taken { ui.done(Hall.hall(taken - 1)) } else { ui.done(Hall.hall(taken)) },
   }
 }
 
 proc row(taken: i64) -> html.Node(Msg) {
-  loop (i: i64 = 0, e: html.Node(Msg) = html.class(Msg, html.el(Msg, "p"), "seats")) -> html.Node(Msg) {
-    if i == 12 { break(e) } else {
-      continue(i + 1, html.add(Msg, e, html.class(Msg, html.el(Msg, "i"), if i < taken { "taken" } else { "free" })))
+  loop (i: i64 = 0, e: html.Node(Msg) = html.class(Msg, html.el("p"), "seats")) -> html.Node(Msg) {
+    if i < 12 {
+      let seat = html.class(Msg, html.el("i"), if i < taken { "taken" } else { "free" });
+      continue(i + 1, html.add(e, seat))
+    } else {
+      break(e)
     }
   }
 }
 
-fn button(label: Str, m: Msg) -> html.Node(Msg) { html.on(Msg, html.label(Msg, "button", label), "click", m) }
-
-proc view(ref s: Hall) -> html.Node(Msg) {
-  let e = html.add(Msg, html.el(Msg, "div"), row(s.taken));
-  let e = html.add(Msg, e, button("Book a seat", Msg.book));
-  html.add(Msg, e, button("Cancel one", Msg.cancel))
+fn button(label: Str, m: Msg) -> html.Node(Msg) {
+  html.on(Msg, html.label("button", label), "click", m)
 }
 
-proc init(ref data: Str, ref url: Str) -> ui.Step(Hall, Msg) { ui.done(Hall, Msg, Hall.hall(3)) }
-proc free(s: Hall) -> Unit { let hall(taken, ok) = s; Unit.unit }
+proc view(ref s: Hall) -> html.Node(Msg) {
+  let e = html.add(Msg, html.el("div"), row(s.taken));
+  let e = html.add(e, button("Book a seat", Msg.book));
+  html.add(e, button("Cancel one", Msg.cancel))
+}
 
-export proc page.start(data: Str, url: Str) -> ui.Page(Hall, Msg) { ui.start(Hall, Msg, data, url, init) }
-export proc page.step(p: ui.Page(Hall, Msg), event: Str) -> ui.Page(Hall, Msg) { ui.step(Hall, Msg, p, event, update, view) }
-export proc page.stop(p: ui.Page(Hall, Msg)) -> Unit { ui.stop(Hall, Msg, p, free) }
+proc init(ref data: Str, ref url: Str) -> ui.Step(Hall, Msg) { ui.done(Hall.hall(3)) }
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Hall, Msg) { ui.start(data, url, init) }
+export proc page.step(p: ui.Page(Hall, Msg), event: Str) -> ui.Page(Hall, Msg) {
+  ui.step(p, event, update, view)
+}
+export proc page.stop(p: ui.Page(Hall, Msg)) { ui.stop(p, Hall.free) }

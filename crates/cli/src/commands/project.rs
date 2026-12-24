@@ -167,7 +167,7 @@ pub fn new(args: &[String]) -> Result<u8, Failure> {
         ),
         (
             "main.vow".to_string(),
-            format!("import \"{name}.vow\";\n\nproc main() -> i64 {{\n  io.print_i64({name}.answer());\n  0\n}}\n"),
+            format!("import \"{name}.vow\";\n\nproc main() {{\n  print_line({name}.answer());\n}}\n"),
         ),
         (
             "tests.vow".to_string(),

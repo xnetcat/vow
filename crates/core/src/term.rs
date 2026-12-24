@@ -95,6 +95,25 @@ pub enum Term {
     /// `scrut.field`, field access. Only the parser writes it; the kernel replaces it with
     /// a `Match` that has one arm (docs/LANGUAGE.md 6.4).
     Field { scrut: TermRef, field: Name, span: Span },
+    /// An argument of a call, or the type of a parameter of a lambda, that the program leaves out
+    /// because it follows from the rest (docs/LANGUAGE.md 3.7). Only the parser writes it, in front
+    /// of the arguments that are there; the kernel replaces it with the term it stands for.
+    LeftOut { span: Span },
+    /// A call whose function follows from the type of an argument. Only the parser writes it;
+    /// the kernel replaces it with the call.
+    ByType { form: Form, args: [TermRef; 2], span: Span },
+}
+
+/// What a [`Term::ByType`] stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Form {
+    /// `a[i]`, the element `i` of `a`: `Array.get`, `vec.at`, `Str.byte` and so on, by the type of `a`.
+    At,
+    /// `buf` with the text of a value after it, by the type of the value: a part of `$"..{x}.."`.
+    Show,
+    /// [`Form::Show`] for a value that was computed for this and that nothing else has: a call of a
+    /// proc, which the parser moved before the text. It is used up, not lent.
+    Take,
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).
@@ -184,6 +203,8 @@ impl Term {
             | Term::Str { span, .. }
             | Term::Float { span, .. }
             | Term::Field { span, .. }
+            | Term::ByType { span, .. }
+            | Term::LeftOut { span }
             | Term::Hole { span }
             | Term::Own { span }
             | Term::Auto { span } => *span,

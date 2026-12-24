@@ -55,6 +55,9 @@ pub struct Call {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
+    Bracket,
+    /// The value in a `$"..{x}.."`.
+    Value,
     Paren,
     /// After `match`, before its arms.
     Match,
@@ -117,6 +120,18 @@ pub fn closed(text: &str, cut: usize) -> String {
             Tok::Match => open.push((Open::Match, false)),
             Tok::If => open.push((Open::If, false)),
             Tok::Loop => open.push((Open::Loop, false)),
+            Tok::LBracket => open.push((Open::Bracket, false)),
+            Tok::RBracket => {
+                if let Some(i) = open.iter().rposition(|o| o.0 == Open::Bracket) {
+                    open.truncate(i);
+                }
+            }
+            Tok::TextOpen(_) => open.push((Open::Value, false)),
+            Tok::TextClose(_) => {
+                if let Some(i) = open.iter().rposition(|o| o.0 == Open::Value) {
+                    open.truncate(i);
+                }
+            }
             Tok::Ident(ref w) if w == "provide" && matches!(tokens[i + 1].tok, Tok::Ident(_)) => open.push((Open::Provide, false)),
             Tok::Assign | Tok::Comma if top.as_ref().is_some_and(|o| o.0 == Open::Provide) => {
                 top.into_iter().for_each(|o| o.1 = t.tok == Tok::Assign);
@@ -153,6 +168,8 @@ pub fn closed(text: &str, cut: usize) -> String {
     for (o, started) in open.into_iter().rev() {
         out.push_str(match (o, started) {
             (Open::Paren, _) => ")",
+            (Open::Bracket, _) => "]",
+            (Open::Value, _) => "}\"",
             (Open::Match, _) => " { _ => ? }",
             (Open::If, _) => " { ? } else { ? }",
             (Open::Loop, false) => " -> Unit { ? }",
@@ -409,6 +426,13 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
             out.push(Completion { label: rest.to_string(), kind, detail: format!("{name}: {ty}"), comment: String::new() });
         }
     }
+    let printing = ["print", "print_line"].into_iter().filter(|n| prefix.is_empty() && view.printing(view.root, n).is_some());
+    out.extend(printing.map(|n| Completion {
+        label: n.to_string(),
+        kind: Kind::Site(SiteKind::Proc),
+        detail: format!("proc {n}(x) -> Unit"),
+        comment: "Prints the text of `x`: a string, a number, a `Bool`, or a `T` with a `T.show`.".to_string(),
+    }));
     // `f.` leads to `f.unfold`, the equation of a function with `decreases`.
     let unfolds = view.global(view.root, &format!("{}{UNFOLD_SUFFIX}", prefix.trim_end_matches('.')));
     if let Some(site) = unfolds.and_then(|t| view.site(t)).filter(|s| prefix.strip_suffix('.') == Some(&s.name)) {

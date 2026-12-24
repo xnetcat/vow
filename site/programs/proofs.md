@@ -3,8 +3,11 @@
 A proof here is not mathematics on paper. It is the answer to a question that the compiler asks: *how do you know that this place exists?*
 Most answers it finds itself. This page is about the other times.
 
-A fact is written `Eq(Bool, 0 <= i, true)`: the test `0 <= i` comes out as true. Where a function wants facts, they are its last
-arguments, you leave them out, and the compiler looks for them. That search is called `auto`.
+A fact is a test that comes out as true, such as `0 <= i`. A function says after `where` which facts it wants, and the compiler looks
+for a proof of each at every call. That search is called `auto`.
+
+In full, `where 0 <= i` is one more parameter, `ghost h: Eq(Bool, 0 <= i, true)`: a proof that `0 <= i` and `true` are equal. You leave
+it out in calls. Messages may show it, and `vow expand` writes all of them out.
 
 ## Look first
 
@@ -26,7 +29,7 @@ calls it has to have it:
 
 [2-demand.vow](proofs/2-demand.vow)
 
-A `ghost` parameter costs nothing. It is checked and then left out of the program.
+A condition costs nothing. It is checked and then left out of the program.
 
 ## Numbers end somewhere
 
@@ -58,7 +61,7 @@ A test is soon forgotten: the next function sees a number and has to test it aga
 
 [5-result.vow](proofs/5-result.vow)
 
-`Place.place(n, wish)` is accepted only where the fact is known. Everybody who has a place of this type has the proof, too.
+`Place.place(wish)` is accepted only where the fact is known. Everybody who has a place of this type has the proof, too.
 
 The same way a rule can hold for all values of a type. This account could fall below zero:
 
@@ -91,7 +94,7 @@ called induction:
 
 - Write `?` in the place of the proof. The message has the goal and all that is known there.
 - If the case in the message cannot happen, ask how *you* know that, and put this into an `if`, a parameter, an invariant or a type.
-- Give a part of it a name: `ghost let small: Eq(Bool, i <= n, true) = auto;`. Then you see which part is missing.
+- Give a part of it a name: `ghost let small: i <= n = auto;`. Then you see which part is missing.
 - A test at run time is a proof as well. It is better than a proof that takes a day.
 
 The same patterns, shorter, are in the [guide for agents](../../docs/AGENT_GUIDE.md); all of the rules are in the

@@ -26,16 +26,15 @@ proc sum(lo: i64, hi: i64) -> i64 {
       if i < hi { continue(i + 1, s + i) } else { break(s) }
     }
   } else {
-    let mid = lo + i64.div(hi - lo, 2, auto);
+    let mid = lo + i64.div(hi - lo, 2);
     par let a = sum(lo, mid), b = sum(mid, hi);
     a + b
   }
 }
 
 // prints: 499999500000
-proc main() -> i64 {
-  io.print_i64(sum(0, 1000000));
-  0
+proc main() {
+  print_line(sum(0, 1000000));
 }
 ```
 
@@ -75,8 +74,8 @@ proc main() -> i64 {
 
 ```vow-error
 // expect: E2035
-proc below_ten(n: i64) -> Eq(Bool, n < 10, true) { if n < 10 { auto } else { below_ten(n) } }
-proc digit(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }
+proc below_ten(n: i64) -> n < 10 { if n < 10 { auto } else { below_ten(n) } }
+proc digit(n: i64, ghost h: n < 10) -> i64 { n }
 proc main() -> i64 {
   let n = 40;
   par let h = below_ten(n), d = digit(n);
@@ -203,31 +202,31 @@ thread that was spawned to reach the rest of the program; the cells of section 4
 ```vow
 import "std/chan.vow";
 
-proc free(s: Str) -> Unit { Str.drop(s) }
+proc free(s: Str) { Str.drop(s) }
 
-proc produce(s: chan.Sender(Str), from: i64, to: i64) -> Unit {
+proc produce(s: chan.Sender(Str), from: i64, to: i64) {
   loop (i: i64 = from) -> Unit {
     if i < to {
-      match chan.send(Str, s, Str.from_i64(i)) { sent => continue(i + 1), refused(v) => { Str.drop(v); break(Unit.unit) } }
+      match chan.send(s, $"{i}") { sent => continue(i + 1), refused(v) => { Str.drop(v); break(Unit.unit) } }
     } else { break(Unit.unit) }
   };
-  chan.close(Str, s)
+  chan.close(s)
 }
 
 // prints: 340
 proc main() -> i64 {
-  match chan.new(Str, 8, auto) {
+  match chan.new(Str, 8) {
     ends(s, r) => {
-      spawn produce(chan.clone_sender(Str, s), 0, 50);
+      spawn produce(chan.clone_sender(s), 0, 50);
       spawn produce(s, 50, 150);
       let n = loop (n: i64 = 0) -> i64 {
-        match chan.recv(Str, r) {
+        match chan.recv(r) {
           closed => break(n),
           got(x) => { let k = Str.len(x); Str.drop(x); continue(n + k) },
         }
       };
-      chan.finish(Str, r, free);
-      io.print_i64(n);
+      chan.finish(r, free);
+      print_line(n);
       0
     }
   }
@@ -300,11 +299,11 @@ import "std/par.vow";
 
 proc main() -> i64 {
   let n = 100000;
-  match par.tabulate(i64, n, 1000, fn(i: i64, ghost l: Eq(Bool, 0 <= i, true), ghost h: Eq(Bool, i < n, true)) => i * i, auto) {
+  match par.tabulate(i64, n, 1000, fn(i: i64, ghost l: 0 <= i, ghost h: i < n) => i * i, auto) {
     sized(squares, len) => {
-      let sum = par.fold_vec(i64, i64, squares, 1000, 0, fn(i: i64, ref x: i64) => x, fn(a: i64, b: i64) => a + b);
-      io.print_i64(sum);
-      vec.drop(i64, squares);
+      let sum = par.fold_vec(squares, 1000, 0, fn(i, ref x) => x, fn(a, b) => a + b);
+      print_line(sum);
+      vec.drop(squares);
       0
     }
   }
@@ -348,26 +347,25 @@ import "std/vec.vow";
 
 type Log : Own { log(lines: vec.Vec(Str), bytes: i64) } derive (free)
 
-proc write(c: shared.Cell(Log), name: Str, done: chan.Sender(Unit)) -> Unit {
-  let bytes = shared.use(Log, Str, i64, c, name, proc(l: Log, line: Str) => {
+proc write(c: shared.Cell(Log), name: Str, done: chan.Sender(Unit)) {
+  let bytes = shared.use(c, name, proc(l, line) => {
     let log(lines, bytes) = l;
     let bytes = bytes + Str.len(line);
-    shared.Did.did(Log, i64, Log.log(vec.push(Str, lines, line), bytes), bytes)
+    shared.Did.did(Log.log(vec.push(lines, line), bytes), bytes)
   });
-  shared.drop(Log, c, Log.free);
-  chan.close(Unit, done)
+  shared.drop(c, Log.free);
+  chan.close(done)
 }
 
-proc main() -> i64 {
-  let c = shared.new(Log, Log.log(vec.new(Str), 0));
+proc main() {
+  let c = shared.new(Log.log(vec.new(), 0));
   let ends(done, all) = chan.new(Unit, 1);
-  spawn write(shared.clone(Log, c), "one", chan.clone_sender(Unit, done));
-  spawn write(shared.clone(Log, c), "three", done);
-  match chan.recv(Unit, all) { closed => Unit.unit, got(u) => u }      // when both are done
-  chan.drop(Unit, all);
-  io.print_i64(shared.read(Log, i64, i64, c, 100, proc(ref l: Log, k: i64) => vec.len(Str, l.lines) * k + l.bytes));
-  shared.drop(Log, c, Log.free);
-  0
+  spawn write(shared.clone(c), "one", chan.clone_sender(done));
+  spawn write(shared.clone(c), "three", done);
+  match chan.recv(all) { closed => Unit.unit, got(u) => u }      // when both are done
+  chan.drop(all);
+  print_line(shared.read(c, 100, proc(ref l, k) => vec.len(l.lines) * k + l.bytes));
+  shared.drop(c, Log.free);
 }
 // prints: 208
 ```
@@ -402,16 +400,16 @@ fn Count() -> Own { shared.Cell(i64) }
 
 proc answer(count: Count(), w: http.Waiting, q: http.Request) -> http.Turn(Count()) {
   http.drop_request(q);
-  let n = shared.use(i64, Unit, i64, count, Unit.unit, proc(n: i64, u: Unit) => shared.Did.did(i64, i64, n + 1, n + 1));
-  http.Turn.go(Count(), count, http.respond(w, http.text(200, std.push_i64("request ", n))))
+  let n = shared.use(count, Unit.unit, proc(n, u) => shared.Did.did(n + 1, n + 1));
+  http.Turn.go(Count(), count, http.respond(w, http.text(200, $"request {n}")))
 }
 
-proc leave(count: Count()) -> Unit { shared.drop(i64, count, proc(n: i64) => Unit.unit) }
+proc leave(count: Count()) { shared.drop(count, proc(n) => Unit.unit) }
 
 proc run(l: net.Listener) -> i64 {
-  let count = shared.new(i64, 0);
+  let count = shared.new(0);
   let r = http.serve_with(Count(), Count(), l, 16, http.limits(), count,
-    proc(ref c: Count()) => shared.clone(i64, c), answer, leave);
+    proc(ref c: Count()) => shared.clone(c), answer, leave);
   leave(count);
   match r { ok => 0, error(code) => code }
 }

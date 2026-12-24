@@ -1,22 +1,18 @@
 // Polymorphic data types and functions, instantiated at closed types.
 //
-// Type parameters are ghost: `Pair.swap(i64, Bool, p)` passes the types explicitly and
-// they are erased. The compiler makes one copy of a data type per list of type
-// arguments (Pair(i64, Bool) and Pair(Bool, i64) are different layouts) and one copy of
-// a polymorphic function per list of ghost type arguments it is called with.
+// Type parameters are ghost. `Pair.swap(p)` leaves them out, because the type of `p` says
+// them; `Pair.swap(i64, Bool, p)` is the same call in full. They are erased: the compiler
+// makes one copy of a data type per list of type arguments (Pair(i64, Bool) and
+// Pair(Bool, i64) are different layouts) and one copy of a polymorphic function per list
+// of ghost type arguments it is called with.
 
-type Pair(A: Type, B: Type) {
-  mk(fst: A, snd: B),
-}
+type Pair(A: Type, B: Type) { mk(fst: A, snd: B) }
 
-type Option(A: Type) {
-  none,
-  some(value: A),
-}
+type Option(A: Type) { none, some(value: A) }
 
 fn Pair.swap(ghost A: Type, ghost B: Type, p: Pair(A, B)) -> Pair(B, A) {
   let mk(a, b) = p;
-  Pair.mk(B, A, b, a)
+  Pair.mk(b, a)
 }
 
 fn Option.get_or(ghost A: Type, o: Option(A), d: A) -> A {
@@ -28,24 +24,22 @@ fn Option.get_or(ghost A: Type, o: Option(A), d: A) -> A {
 
 fn Option.map_inc(o: Option(i64)) -> Option(i64) {
   match o {
-    none => Option.none(i64),
-    some(v) => Option.some(i64, v + 1),
+    none => Option.none(),
+    some(v) => Option.some(v + 1),
   }
 }
 
 // Unit is a value too; a proc that only prints returns it.
-proc show(x: i64) -> Unit {
-  io.print_i64(x)
-}
+proc show(x: i64) { io.print_i64(x) }
 
 proc main() -> i64 {
-  let p = Pair.mk(i64, Bool, 7, true);
-  let q = Pair.swap(i64, Bool, p);
-  let r = Pair.swap(Bool, i64, q);
+  let p = Pair.mk(7, true);
+  let q = Pair.swap(p);
+  let r = Pair.swap(q);
   show(if r.snd { r.fst } else { 0 });
-  let nested = Option.some(Option(i64), Option.some(i64, 41));
-  let inner = Option.get_or(Option(i64), nested, Option.none(i64));
-  show(Option.get_or(i64, Option.map_inc(inner), 0));
-  let flag = Option.get_or(Bool, Option.none(Bool), true);
-  if flag { Option.get_or(i64, Option.none(i64), 5) } else { 0 }
+  let nested = Option.some(Option.some(41));
+  let inner = Option.get_or(nested, Option.none());
+  show(Option.get_or(Option.map_inc(inner), 0));
+  let flag = Option.get_or(Bool, Option.none(), true);
+  if flag { Option.get_or(i64, Option.none(), 5) } else { 0 }
 }

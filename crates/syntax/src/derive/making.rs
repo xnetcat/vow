@@ -84,13 +84,17 @@ impl Gen<'_> {
         self.header("gen", &self.first(), &Op::Gen.result(&whole)) + &format!("{text}\n}}\n")
     }
 
-    /// `if CONDITION`, for a ghost field, and what to do when it does not hold: `None` when it is
-    /// left to `auto`.
-    pub(super) fn tested(&self, args: &[&Expr], names: &Names) -> Option<(String, bool)> {
-        if let Some((cond, value)) = condition(args) {
+    /// `if CONDITION`, for a ghost field of the type `ty`, and what to do when it does not hold: `None`
+    /// when it is left to `auto`.
+    pub(super) fn tested(&self, ty: &Expr, names: &Names) -> Option<(String, bool)> {
+        if let ExprKind::Holds(cond) = &ty.kind {
+            return Some((self.ty(cond, names), true));
+        }
+        let (_, args) = head(ty).filter(|(h, _)| *h == SPECIAL_EQ)?;
+        if let Some((cond, value)) = condition(&args) {
             return Some((self.ty(cond, names), value));
         }
-        match args {
+        match args.as_slice() {
             [ty, a, b] if self.op == Op::Gen && head(ty).is_some_and(|(h, _)| h == "i64") => {
                 Some((format!("({}) == ({})", self.ty(a, names), self.ty(b, names)), true))
             }

@@ -3,12 +3,13 @@
 //! what has to change.
 
 use vow_core::builtins::UNIT_UNIT;
-use vow_core::{Decl, Diag, Param, Span, Term};
+use vow_core::{Decl, Diag, Name, Param, Span, Term};
 
 use crate::check::Checker;
 use crate::codes::*;
 use crate::pretty::{mult_prefix, render_in};
 use crate::term_util::spine;
+use crate::value::{vbad, Val};
 
 /// The longest signature that a note shows in full.
 const SHOWN: usize = 400;
@@ -77,16 +78,39 @@ impl Checker<'_> {
         Some(Signature { name: name.to_string(), params, ret: ret.map(|r| render_in(r, &mut scope)) })
     }
 
+    /// The name of the function `head` and the names of its parameters.
+    pub(crate) fn parameter_names(&self, head: &Term) -> Option<(Name, Vec<Name>)> {
+        let Term::Global { name, .. } = head else { return None };
+        let (mut names, mut ty) = (Vec::new(), self.ev.g.get(name)?.ty.clone());
+        while let Val::Pi(_, n, _, c) = &*ty.clone() {
+            names.push(n.clone());
+            ty = self.ev.inst(c, vbad());
+        }
+        Some((name.clone(), names))
+    }
+
+    /// The type of parameter `i` of `head`, as it is declared.
+    pub(crate) fn condition(&self, head: &Term, i: usize) -> Option<String> {
+        self.signature(head)?.params.get(i)?.split_once(": ").map(|(_, ty)| ty.to_string())
+    }
+
     /// Adds to the last diagnostic, a type that does not fit at `at`, which parameter of
-    /// `head` the argument number `i` is for.
-    pub(crate) fn note_parameter(&mut self, head: &Term, i: usize, at: Span) {
+    /// `head` the argument number `i` of `n` is for.
+    pub(crate) fn note_parameter(&mut self, head: &Term, (i, n): (usize, usize), at: Span) {
         if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
             return;
         }
         let note = match self.signature(head) {
             Some(s) => {
                 let Some(p) = s.params.get(i) else { return };
-                format!("argument {} is for the parameter `{p}` of `{}`", i + 1, s.text())
+                let note = format!("argument {} is for the parameter `{p}` of `{}`", i + 1, s.text());
+                let of = s.params.len();
+                if n < of && [": Type", ": Own"].iter().any(|t| p.ends_with(t)) {
+                    self.note_last(note);
+                    format!("hint: the call gives {n} of {of} arguments: give all of them, or leave out all of those at the start that the others say")
+                } else {
+                    note
+                }
             }
             None => {
                 let actual = self.diags.last().and_then(|d| d.notes.iter().find_map(|n| n.strip_prefix("actual: ")));
@@ -95,6 +119,20 @@ impl Checker<'_> {
             }
         };
         self.note_last(note);
+    }
+
+    /// The same for an argument of a call that leaves out its first `left` of `n`: when those exist at
+    /// run time, the others may have been meant for them, in a function that waits for the rest.
+    pub(crate) fn note_waiting(&mut self, head: &Term, (i, n, left): (usize, usize, usize), at: Span) {
+        self.note_parameter(head, (i, n), at);
+        let Some(s) = self.signature(head).filter(|s| s.params.first().is_some_and(|p| !p.starts_with("ghost "))) else { return };
+        let Some((name, names)) = self.parameter_names(head) else { return };
+        let names: Vec<&str> = names.iter().map(|n| &**n).collect();
+        let waits = names.get(n - left..).unwrap_or_default();
+        if s.params.len() == n && !waits.contains(&"_") && self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
+            let (out, waits, all) = (names[..left].join("`, `"), waits.join(", "), names.join(", "));
+            self.note_last(format!("hint: this call leaves out `{out}`, which the others say; a function that waits for the rest is `fn({waits}) => {name}({all})`"));
+        }
     }
 
     /// Adds to the last diagnostic, a function where a value of another type is expected,

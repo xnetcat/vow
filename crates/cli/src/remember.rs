@@ -254,7 +254,7 @@ impl<'a> Contents<'a> {
     /// that the result depends on.
     pub fn key(&self, entry: &str, serves: bool, conditions: &str) -> Option<Key> {
         let start = Name::from(entry);
-        let serve = |n: &str| serves && n == "gen.serve";
+        let serve = |by: &str, n: &str| serves && by == entry && n == "gen.serve";
         let r = self.effects.reach(&[start], &serve);
         let harmless = Kinds::of(&[Kind::Output, Kind::Wait]);
         if r.kinds().with(harmless) != harmless {

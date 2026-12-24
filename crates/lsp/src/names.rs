@@ -17,6 +17,9 @@ use crate::outline::{self, items, range, Item};
 /// How deep brackets nest until their insides count as flat.
 const MAX_DEPTH: usize = 2000;
 
+/// The word before conditions (LANGUAGE.md 3.7). No keyword: it stands only where no name can.
+const WHERE: &str = "where";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
     Type,
@@ -154,6 +157,8 @@ pub struct Names {
     pub uses: Vec<Use>,
     pub matches: Vec<Match>,
     pub clauses: Vec<Clause>,
+    /// The bytes of each `where`.
+    pub wheres: Vec<Range<usize>>,
     /// The bytes of `needs` and `provide`, where these are no names.
     pub words: Vec<Range<usize>>,
     /// The bytes of the names of services after these.
@@ -169,7 +174,22 @@ impl Names {
     pub fn of(text: Rc<str>) -> Names {
         let tokens = tokens(&text);
         let items = items(&tokens);
-        let mut out = Names { text, items: items.clone(), sites: Vec::new(), binders: Vec::new(), uses: Vec::new(), matches: Vec::new(), clauses: Vec::new(), words: Vec::new(), services: Vec::new(), given: Vec::new(), imports: Vec::new(), declared: HashMap::new(), tokens: Vec::new() };
+        let mut out = Names {
+            text,
+            items: items.clone(),
+            sites: Vec::new(),
+            binders: Vec::new(),
+            uses: Vec::new(),
+            matches: Vec::new(),
+            clauses: Vec::new(),
+            wheres: Vec::new(),
+            words: Vec::new(),
+            services: Vec::new(),
+            given: Vec::new(),
+            imports: Vec::new(),
+            declared: HashMap::new(),
+            tokens: Vec::new(),
+        };
         for (i, item) in items.iter().enumerate() {
             let kind = match item.kind {
                 outline::Kind::Type => SiteKind::Type,
@@ -356,7 +376,7 @@ impl Scan<'_> {
 
     fn item(&mut self, item: &Item) {
         if self.tok() == &Tok::LParen {
-            self.params(Role::Parameter);
+            self.params(Role::Parameter, false);
         }
         if item.kind == outline::Kind::Service && self.tok() == &Tok::LBrace {
             self.operations();
@@ -373,12 +393,35 @@ impl Scan<'_> {
                     }
                 }
                 Tok::LBrace => self.block(),
-                Tok::Ident(_) if item.kind == outline::Kind::Proc && self.word(0, "needs") && matches!(self.ahead(1), Tok::Ident(_)) => self.needs(),
+                _ if self.word(0, WHERE) => self.conditions(Role::Parameter, true),
+                Tok::Ident(_) if item.kind == outline::Kind::Proc && self.at_needs() => self.needs(),
                 _ => self.expr(true),
             }
             self.i += usize::from(self.i == start);
         }
         self.leave(0);
+    }
+
+    /// `where c, name: c`, at the word. Without `list` there is one condition.
+    fn conditions(&mut self, role: Role, list: bool) {
+        self.out.wheres.push(range(&self.tokens[self.i]));
+        self.i += 1;
+        loop {
+            let name = self.i;
+            let named = matches!(self.tok(), Tok::Ident(_)) && self.ahead(1) == &Tok::Colon;
+            self.i += if named { 2 } else { 0 };
+            self.expr(true);
+            if named {
+                self.bind(name, role);
+            }
+            if !list || !self.eat(&Tok::Comma) || self.at_needs() {
+                return;
+            }
+        }
+    }
+
+    fn at_needs(&self) -> bool {
+        self.word(0, "needs") && matches!(self.ahead(1), Tok::Ident(_))
     }
 
     /// `needs S, T(A)`.
@@ -436,10 +479,13 @@ impl Scan<'_> {
             self.out.site(Site { name, kind: SiteKind::Operation, at: at.clone(), item: self.item, whole: at });
             let mark = self.visible.len();
             if self.tok() == &Tok::LParen {
-                self.params(Role::Parameter);
+                self.params(Role::Parameter, false);
             }
             if self.eat(&Tok::Arrow) {
                 self.expr(false);
+            }
+            if self.word(0, WHERE) {
+                self.conditions(Role::Parameter, false);
             }
             self.leave(mark);
             if self.eat(&Tok::Assign) && matches!(self.tok(), Tok::Ident(_)) {
@@ -508,9 +554,9 @@ impl Scan<'_> {
         self.depth -= 1;
     }
 
-    /// `(mult x: T, ..)`, whose variables stay in scope. Something else in the brackets is an
-    /// expression.
-    fn params(&mut self, role: Role) {
+    /// `(mult x: T, ..)`, whose variables stay in scope; in a lambda, `x` alone. Something else in
+    /// the brackets is an expression.
+    fn params(&mut self, role: Role, lambda: bool) {
         self.i += 1;
         loop {
             match self.tok() {
@@ -525,6 +571,10 @@ impl Scan<'_> {
                     self.i += 2;
                     self.expr(false);
                     self.bind(name, role);
+                }
+                Tok::Ident(_) if lambda && matches!(self.ahead(1), Tok::Comma | Tok::RParen) => {
+                    self.i += 1;
+                    self.bind(self.i - 1, role);
                 }
                 _ => {
                     let start = self.i;
@@ -551,11 +601,14 @@ impl Scan<'_> {
                     self.i += 1;
                     let index = self.out.sites.len();
                     self.out.site(Site { name, kind: SiteKind::Constructor, at: at.clone(), item: self.item, whole: at.clone() });
+                    let mark = self.visible.len();
                     if self.tok() == &Tok::LParen {
-                        let mark = self.visible.len();
-                        self.params(Role::Field(index));
-                        self.leave(mark);
+                        self.params(Role::Field(index), false);
                     }
+                    if self.word(0, WHERE) {
+                        self.conditions(Role::Field(index), false);
+                    }
+                    self.leave(mark);
                     self.out.sites[index].whole.end = self.before();
                 }
                 _ => self.i += 1,
@@ -590,11 +643,17 @@ impl Scan<'_> {
     fn expr(&mut self, head: bool) {
         self.depth += 1;
         let mark = self.visible.len();
-        // Whether an operand comes next.
-        let mut expect = true;
+        // Whether an operand comes next, and whether it is a `proc(..) -> T`, which can have a
+        // condition.
+        let (mut expect, mut proc_type) = (true, false);
         while self.depth < MAX_DEPTH {
             match self.tok() {
                 Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
+                Tok::RBracket | Tok::TextNext(_) | Tok::TextClose(_) => break,
+                _ if proc_type && self.word(0, WHERE) => {
+                    self.conditions(Role::Parameter, false);
+                    (expect, proc_type) = (false, false);
+                }
                 Tok::With | Tok::As | Tok::Returns | Tok::Else | Tok::Let | Tok::Colon => break,
                 Tok::LBrace if head && !expect => break,
                 Tok::Question if !expect && vow_syntax::passes_on(self.tokens, self.i) => self.i += 1,
@@ -610,7 +669,7 @@ impl Scan<'_> {
                     let marked = usize::from(matches!(self.ahead(1), Tok::Ghost | Tok::Ref));
                     if expect && matches!(self.ahead(1 + marked), Tok::Ident(_)) && self.ahead(2 + marked) == &Tok::Colon {
                         // A function type; the variable is in scope in all that follows.
-                        self.params(Role::Parameter);
+                        self.params(Role::Parameter, false);
                     } else {
                         self.i += 1;
                         self.list();
@@ -618,8 +677,10 @@ impl Scan<'_> {
                     expect = false;
                 }
                 Tok::Fn | Tok::Proc if self.ahead(1) == &Tok::LParen => {
+                    let proc = self.tok() == &Tok::Proc;
                     self.i += 1;
-                    self.params(Role::Parameter);
+                    self.params(Role::Parameter, true);
+                    proc_type = proc && self.tok() != &Tok::FatArrow;
                     self.i += usize::from(matches!(self.tok(), Tok::FatArrow | Tok::Arrow));
                     expect = true;
                 }
@@ -650,6 +711,16 @@ impl Scan<'_> {
                     }
                     expect = false;
                 }
+                Tok::TextOpen(_) if !expect => break,
+                Tok::TextOpen(_) => {
+                    self.text();
+                    expect = false;
+                }
+                Tok::LBracket => {
+                    self.i += 1;
+                    self.list();
+                    expect = false;
+                }
                 Tok::Int(_) | Tok::Str(_) | Tok::Float(_) | Tok::True | Tok::False | Tok::Universe | Tok::Own | Tok::Auto | Tok::Question => {
                     self.i += 1;
                     expect = false;
@@ -665,13 +736,22 @@ impl Scan<'_> {
         self.depth -= 1;
     }
 
-    /// What is left of a list of expressions, with its `)`.
+    /// `$"a {x} b"`, at its first part.
+    fn text(&mut self) {
+        while let Tok::TextOpen(_) | Tok::TextNext(_) = self.tok() {
+            self.i += 1;
+            self.expr(false);
+        }
+        self.i += usize::from(matches!(self.tok(), Tok::TextClose(_)));
+    }
+
+    /// What is left of a list of expressions, with its `)` or `]`.
     fn list(&mut self) {
         loop {
             let start = self.i;
             self.expr(false);
             match self.tok() {
-                Tok::RParen => {
+                Tok::RParen | Tok::RBracket => {
                     self.i += 1;
                     return;
                 }
@@ -947,6 +1027,9 @@ impl Scan<'_> {
             self.expr(true);
         }
         self.visible.extend(own);
+        if self.word(0, WHERE) {
+            self.conditions(Role::Variable, true);
+        }
         if self.tok() == &Tok::LBrace {
             self.block();
         }

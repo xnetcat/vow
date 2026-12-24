@@ -1,7 +1,7 @@
 # The library
 
 `std/builtins.vow` and `std/std.vow` are always there; import the rest as `std/NAME.vow`.
-`ghost` proofs left out below as `..`; `T`/`V` are type arguments.
+`..` are proofs; `T`, `V`, `A`, `n` are types and sizes, which a call leaves out when its other arguments say them.
 
 ```text
 always     Str.len(ref s) -> i64  Str.byte(ref s, i, ..) -> i64  Str.eq(ref a, ref b) -> Bool  Str.concat(a, ref b) -> Str

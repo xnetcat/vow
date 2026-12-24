@@ -106,6 +106,13 @@ impl View {
         })
     }
 
+    /// The proc of the library behind `print` and `print_line`, where nothing has that name
+    /// (LANGUAGE.md 3.7).
+    pub fn printing(&self, from: usize, name: &str) -> Option<Target> {
+        let unknown = matches!(name, "print" | "print_line") && self.global(from, name).is_none();
+        self.global(from, vow_core::builtins::STD_PRINT).filter(|_| unknown)
+    }
+
     /// The fields or constructors named `name` that `types` say a place in file `from` can mean;
     /// without types, those of every type that can be used there.
     fn members(&self, from: usize, name: &str, types: &[Name], kind: &UseKind) -> Vec<Target> {
@@ -168,6 +175,8 @@ impl View {
                         let types = types.map(|t| t.of_field(&u.at(), last - part)).unwrap_or_default();
                         out.push(Reference { at: u.parts[part].clone(), targets: self.members(from, text(part), &types, &UseKind::Field) });
                     }
+                } else if let Some(p) = self.printing(from, &u.path) {
+                    out.push(one(u.at(), p));
                 }
             }
             UseKind::Field => {
@@ -282,6 +291,7 @@ fn children(t: &Term) -> Vec<TermRef> {
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -300,6 +310,7 @@ fn children(t: &Term) -> Vec<TermRef> {
         }
         Term::Continue { args, .. } => args.clone(),
         Term::Break { value: x, .. } | Term::Field { scrut: x, .. } => vec![x.clone()],
+        Term::ByType { args, .. } => args.to_vec(),
     }
 }
 
@@ -386,11 +397,13 @@ impl Renaming {
             }
             (Term::Loop { vars: a, .. }, Term::Loop { vars: b, .. }) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.mult == b.mult),
             (Term::Field { field: a, .. }, Term::Field { field: b, .. }) => renamed(&self.field, a, b),
+            (Term::ByType { form: a, .. }, Term::ByType { form: b, .. }) => a == b,
             (Term::App { .. }, Term::App { .. })
             | (Term::Eq { .. }, Term::Eq { .. })
             | (Term::Refl { .. }, Term::Refl { .. })
             | (Term::EqElim { .. }, Term::EqElim { .. })
             | (Term::Hole { .. }, Term::Hole { .. })
+            | (Term::LeftOut { .. }, Term::LeftOut { .. })
             | (Term::Own { .. }, Term::Own { .. })
             | (Term::Auto { .. }, Term::Auto { .. })
             | (Term::Continue { .. }, Term::Continue { .. })

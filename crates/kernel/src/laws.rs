@@ -485,6 +485,14 @@ impl Checker<'_> {
         }
     }
 
+    /// How a message calls the parameter `p`: a condition without a name is what it says.
+    pub(crate) fn called(&self, p: &Param) -> String {
+        match (&*p.name, &p.of) {
+            ("_", Of::Call(f)) => self.condition(f, p.position - 1).map_or_else(|| "a condition".to_string(), |c| format!("`{c}`")),
+            (name, _) => format!("`{name}`"),
+        }
+    }
+
     /// The first line of the diagnostic for an `auto` at `span` that is for `argument`.
     pub(crate) fn auto_failed(&self, ctx: &Ctx, argument: &Option<Param>, goal: &V, span: Span) -> Diag {
         // An `auto` that the program does not write has no text.
@@ -497,7 +505,7 @@ impl Checker<'_> {
                     Of::Next => format!("argument {} of `continue`{end}", p.position),
                     Of::Start => "which has to hold when the loop starts".to_string(),
                 };
-                format!("the arithmetic solver could not prove `{}`, {place}", p.name)
+                format!("the arithmetic solver could not prove {}, {place}", self.called(p))
             }
             None => "the arithmetic solver could not prove the goal of `auto`".to_string(),
         };

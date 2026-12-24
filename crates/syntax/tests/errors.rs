@@ -651,6 +651,24 @@ fn a_call_of_a_later_proc_says_what_to_do() {
     assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
 }
 
+/// The codes of the short forms (LANGUAGE.md 3.7); `light.rs` says more about them.
+#[test]
+fn short_form_errors() {
+    only("E1070", "fn t() -> Str { $\"a } b\" }");
+    only("E1071", "fn t(n: i64) -> i64 where i64 { n }");
+    only("E1072", "type T { a(n: i64, ok: Bool) where 0 <= n, ok }");
+    only("E0003", "fn t() -> i64 { 0x }");
+    only("E0003", "fn t() -> i64 { 0x1__0 }");
+    only("E0003", "fn t() -> i64 { 0xfg }");
+    only("E0002", "fn t() -> i64 { 0x8000000000000000 }");
+    only("E0005", "fn t() -> Str { $\"a {1\n}");
+    only("E0100", "fn t() -> Str { $\"a {} b\" }");
+    only("E0100", "fn t() -> Str { $\"a {1 2} b\" }");
+    only("E0100", "fn t(a: i64) -> i64 { a[1 }");
+    only("E0100", "proc t(x) { 1 }");
+    only("E0100", "fn t(f: proc(x)) -> i64 { 1 }");
+}
+
 const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
 
 #[test]
@@ -704,7 +722,7 @@ fn service_syntax_and_name_errors() {
     let e = |code, src: &str| only(code, &format!("{CLOCK} {src}"));
     e("E0100", "service { now() -> i64 }");
     e("E0100", "service S { now -> i64 }");
-    e("E0100", "service S { now() }");
+    e("E0100", "service S { now() -> }");
     e("E0100", "service S { now() -> i64 = }");
     e("E0100", "service S { 1() -> i64 }");
     e("E0100", "proc t() -> i64 needs { 1 }");
@@ -769,6 +787,7 @@ fn every_code_is_exercised() {
     derive_errors();
     property_errors();
     group_errors();
+    short_form_errors();
     service_errors();
     service_syntax_and_name_errors();
     // Its places are tested in `tests/hoist.rs`.

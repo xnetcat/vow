@@ -40,23 +40,54 @@ proc copy.compare_piece(a: io.Reader, b: io.Reader) -> copy.Same {
 proc copy.compare(a: io.Handle, b: io.Handle) -> io.Value {
   loop (a: io.Reader = io.reader(a), b: io.Reader = io.reader(b), count: i64 = 0) -> io.Value {
     match io.fill(a) {
-      error(a, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) },
+      error(a, code) => {
+        io.close_reader(a);
+        io.close_reader(b);
+        break(io.Value.error(code))
+      },
       end(a) => match io.fill(b) {
-        error(b, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) },
-        end(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(count)) },
-        some(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(-1)) },
+        error(b, code) => {
+          io.close_reader(a);
+          io.close_reader(b);
+          break(io.Value.error(code))
+        },
+        end(b) => {
+          io.close_reader(a);
+          io.close_reader(b);
+          break(io.Value.ok(count))
+        },
+        some(b) => {
+          io.close_reader(a);
+          io.close_reader(b);
+          break(io.Value.ok(-1))
+        },
       },
       some(a) => {
         let had = io.buffered(a);
         let some(b) = io.fill(b) else {
-          error(b, code) => { io.close_reader(a); io.close_reader(b); break(io.Value.error(code)) }
-          end(b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(-1)) }
+          error(b, code) => {
+            io.close_reader(a);
+            io.close_reader(b);
+            break(io.Value.error(code))
+          },
+          end(b) => {
+            io.close_reader(a);
+            io.close_reader(b);
+            break(io.Value.ok(-1))
+          },
         };
         match copy.compare_piece(a, b) {
-          same(a, b) => { let taken = had - io.buffered(a); continue(a, b, count + taken) },
-          different(a, b) => { io.close_reader(a); io.close_reader(b); break(io.Value.ok(-1)) },
+          same(a, b) => {
+            let taken = had - io.buffered(a);
+            continue(a, b, count + taken)
+          },
+          different(a, b) => {
+            io.close_reader(a);
+            io.close_reader(b);
+            break(io.Value.ok(-1))
+          },
         }
-      }
+      },
     }
   }
 }
@@ -64,28 +95,60 @@ proc copy.compare(a: io.Handle, b: io.Handle) -> io.Value {
 // Writes the copy, and has the system put it on the disk. After an error there is no copy.
 proc copy.write(ref from: Str, ref to: Str) -> io.Done {
   let source = fs.open(from)?;
-  let ok(target) = fs.create_new(to) else { error(code) => { io.close(source); io.Done.error(code) } };
-  let copied = match fs.copy_all(source, target) { ok(count) => fs.sync(target), error(code) => io.Done.error(code) };
+  let ok(target) = fs.create_new(to) else {
+    error(code) => {
+      io.close(source);
+      io.Done.error(code)
+    },
+  };
+  let copied = match fs.copy_all(source, target) {
+    ok(count) => fs.sync(target),
+    error(code) => io.Done.error(code),
+  };
   io.close(source);
   let closed = io.close(target);
-  let r = match copied { ok => closed, error(code) => copied };
-  match r { ok => r, error(code) => { fs.remove(to); r } }
+  let r = match copied {
+    ok => closed,
+    error(code) => copied,
+  };
+  match r {
+    ok => r,
+    error(code) => {
+      fs.remove(to);
+      r
+    },
+  }
 }
 
 proc copy.verify(ref from: Str, ref to: Str) -> io.Value {
   let a = fs.open(from)?;
-  let ok(b) = fs.open(to) else { error(code) => { io.close(a); io.Value.error(code) } };
+  let ok(b) = fs.open(to) else {
+    error(code) => {
+      io.close(a);
+      io.Value.error(code)
+    },
+  };
   copy.compare(a, b)
 }
 
 proc copy.run(ref from: Str, ref to: Str) -> i64 {
-  if fs.exists(to) { copy.complain("cannot copy to ", to, io.exists()) } else {
-    let ok() = copy.write(from, to) else { error(code) => copy.complain("cannot copy ", from, code) };
-    let ok(count) = copy.verify(from, to) else {
-      error(code) => { fs.remove(to); copy.complain("cannot check ", to, code) }
+  if fs.exists(to) {
+    copy.complain("cannot copy to ", to, io.exists())
+  } else {
+    let ok() = copy.write(from, to) else {
+      error(code) => copy.complain("cannot copy ", from, code),
     };
-    if count < 0 { fs.remove(to); copy.complain("the copy is not the same: ", to, io.failed()) } else {
-      std.print_line(Str.concat(std.push_i64("copied and checked ", count), " bytes"));
+    let ok(count) = copy.verify(from, to) else {
+      error(code) => {
+        fs.remove(to);
+        copy.complain("cannot check ", to, code)
+      },
+    };
+    if count < 0 {
+      fs.remove(to);
+      copy.complain("the copy is not the same: ", to, io.failed())
+    } else {
+      std.print_line($"copied and checked {count} bytes");
       0
     }
   }
@@ -97,7 +160,12 @@ proc main() -> i64 {
   let from = text.nth(args, 0, "");
   let to = text.nth(args, 1, "");
   text.drop_list(args);
-  let status = if n == 2 { copy.run(from, to) } else { io.eprint_line("usage: copy FROM TO"); 2 };
+  let status = if n == 2 {
+    copy.run(from, to)
+  } else {
+    io.eprint_line("usage: copy FROM TO");
+    2
+  };
   Str.drop(from);
   Str.drop(to);
   status

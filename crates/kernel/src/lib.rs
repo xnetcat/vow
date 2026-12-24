@@ -29,6 +29,7 @@ mod pretty;
 mod procs;
 mod proofs;
 mod rest;
+mod short;
 mod signature;
 mod stack;
 mod structural;
@@ -71,6 +72,8 @@ pub struct Env {
     budget: Rc<Budget>,
     /// What [`Env::look`] and [`Env::proofs`] take notes of; `None` in every other environment.
     watch: Option<Rc<look::Watch>>,
+    /// Set only in the copy that `found` checks in.
+    finds: Option<look::Finds>,
 }
 
 impl Default for Env {
@@ -238,7 +241,7 @@ pub struct Binding {
 impl Env {
     /// An environment containing the builtins of LANGUAGE.md section 5.2.
     pub fn new() -> Env {
-        let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT), watch: None };
+        let mut env = Env { globals: HashMap::new(), axioms: Vec::new(), derived: HashSet::new(), tainted: false, budget: Budget::new(STEP_LIMIT), watch: None, finds: None };
         let i64g = Global { ty: Rc::new(Val::Type(0)), kind: Kind::Opaque, decl: None, checked: true };
         env.globals.insert(I64.into(), i64g);
         // `proc : (T: Own) -> Type(0)`, about which nothing else is known.
@@ -311,7 +314,7 @@ impl Env {
     }
 
     fn check_decl_here(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        self.budget = Budget::watching(STEP_LIMIT, self.watch.clone());
+        self.budget = Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone());
         let deepest = hash::decl_terms(decl).into_iter().map(stack::nesting).max().unwrap_or(0);
         let r = if deepest > stack::MAX_NESTING {
             let msg = format!("terms nested {deepest} deep; the kernel supports {}", stack::MAX_NESTING);
@@ -506,7 +509,7 @@ impl Env {
     /// `check` with the budget of a declaration of its own, for a member of a group: being in one
     /// rejects no proc for its size. As in `check_decl`, running out is a rejection.
     fn on_own_budget<T>(&mut self, span: Span, check: impl FnOnce(&Env) -> Result<T, Vec<Diag>>) -> Result<T, Vec<Diag>> {
-        let whole = std::mem::replace(&mut self.budget, Budget::watching(STEP_LIMIT, self.watch.clone()));
+        let whole = std::mem::replace(&mut self.budget, Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone()));
         let r = check(self);
         let r = self.within_budget(span).and(r);
         self.budget = whole;
@@ -597,7 +600,8 @@ impl Env {
         if let (Some(w), Some(n)) = (&self.watch, shown) {
             w.passed.borrow_mut().truncate(n);
         }
-        let budget = Budget::watching(STEP_LIMIT, None);
+        // What was left out is the same as before and noted already.
+        let budget = Budget::watching(STEP_LIMIT, None, None);
         let checked = self.check_body_with(&f, ctx, &ret, Some(alive), budget.clone());
         if budget.spent() {
             return Err(gave_up(&budget, f.span));

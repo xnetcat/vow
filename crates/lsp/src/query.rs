@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use vow_core::shown::conditions;
 use vow_core::{Mult, Span};
 use vow_kernel::{Look, Variable};
 use vow_syntax::{Derived, Tok};
@@ -96,12 +97,12 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     let mut json = vec![("file", Json::str(shown)), ("line", num(l)), ("column", num(c)), ("term", Json::str(short.as_str()))];
     let mut out = format!("{shown}:{l}:{c}: `{short}`\n");
     if let Some(ty) = &ty {
-        out.push_str(&format!("type: {ty}\n"));
+        out.push_str(&format!("type: {}\n", conditions(ty)));
     }
     json.push(("type", or_null(ty.as_ref())));
     let goal = look.as_ref().filter(|_| part.is_none()).and_then(|l| l.goal.as_ref()).map(|g| g.text.clone());
     if let Some(goal) = &goal {
-        out.push_str(&format!("goal: {goal}\n"));
+        out.push_str(&format!("goal: {}\n", conditions(goal)));
     }
     json.push(("goal", or_null(goal.as_ref())));
     let failure = look.as_ref().map(|l| &l.passed[..]).unwrap_or_default();
@@ -131,7 +132,7 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
     if !scope.is_empty() {
         out.push_str("scope:\n");
         for v in &scope {
-            out.push_str(&format!("  {v}\n"));
+            out.push_str(&format!("  {}\n", conditions(&v.to_string())));
         }
     }
     json.push(("scope", Json::Arr(scope.iter().map(variable).collect())));

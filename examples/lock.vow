@@ -43,21 +43,21 @@ fn leave(s: State, i: i64, ref who: Str, out: model.Steps(State)) -> model.Steps
   let b = is_asleep(s, 1);
   let c = is_asleep(s, 2);
   let out = if a {
-    model.step_by(State, out, who, "leaves and wakes a", put(s, 0, Thread.ready))
+    model.step_by(out, who, "leaves and wakes a", put(s, 0, Thread.ready))
   } else {
     out
   };
   let out = if b {
-    model.step_by(State, out, who, "leaves and wakes b", put(s, 1, Thread.ready))
+    model.step_by(out, who, "leaves and wakes b", put(s, 1, Thread.ready))
   } else {
     out
   };
   let out = if c {
-    model.step_by(State, out, who, "leaves and wakes c", put(s, 2, Thread.ready))
+    model.step_by(out, who, "leaves and wakes c", put(s, 2, Thread.ready))
   } else {
     out
   };
-  if a || b || c { out } else { model.step_by(State, out, who, "leaves", s) }
+  if a || b || c { out } else { model.step_by(out, who, "leaves", s) }
 }
 
 // What thread `i`, called `who`, can do next.
@@ -66,14 +66,14 @@ fn move(repaired: Bool, s: State, i: i64, ref who: Str, out: model.Steps(State))
 ) {
   match thread(s, i) {
     ready => if s.held {
-      model.step_by(State, out, who, "sees that it is held", put(s, i, Thread.drowsy))
+      model.step_by(out, who, "sees that it is held", put(s, i, Thread.drowsy))
     } else {
-      model.step_by(State, out, who, "takes the lock", hold(put(s, i, Thread.inside), true))
+      model.step_by(out, who, "takes the lock", hold(put(s, i, Thread.inside), true))
     },
     drowsy => if repaired && !s.held {
-      model.step_by(State, out, who, "looks again", put(s, i, Thread.ready))
+      model.step_by(out, who, "looks again", put(s, i, Thread.ready))
     } else {
-      model.step_by(State, out, who, "falls asleep", put(s, i, Thread.asleep))
+      model.step_by(out, who, "falls asleep", put(s, i, Thread.asleep))
     },
     inside => leave(s, i, who, out),
     _ => out,
@@ -84,7 +84,7 @@ fn move(repaired: Bool, s: State, i: i64, ref who: Str, out: model.Steps(State))
 fn next(repaired: Bool, s: State, out: model.Steps(State)) -> model.Steps(State) {
   let out = move(repaired, s, 0, "a", move(repaired, s, 1, "b", move(repaired, s, 2, "c", out)));
   match s {
-    state(_, done(), done(), done()) => model.step(State, out, "all rest", s),
+    state(_, done(), done(), done()) => model.step(out, "all rest", s),
     _ => out,
   }
 }
@@ -101,15 +101,15 @@ fn alone(s: State) -> Bool { one(s.a) + one(s.b) + one(s.c) <= 1 }
 proc look(repaired: Bool) -> Bool {
   let start = State.state(false, Thread.ready, Thread.ready, Thread.ready);
   model.check(
-    State, State.eq, State.hash, State.show, State.free, start,
-    fn(s: State, out: model.Steps(State)) => next(repaired, s, out), alone, model.at_most(10000)
+    State.eq, State.hash, State.show, State.free, start, fn(s, out) => next(repaired, s, out),
+    alone, model.at_most(10000)
   )
 }
 
 proc main() -> i64 {
-  io.print_str("The first version:\n");
+  print_line("The first version:");
   let first = look(false);
-  io.print_str("The repaired one:\n");
+  print_line("The repaired one:");
   let second = look(true);
   if !first && second { 0 } else { 1 }
 }

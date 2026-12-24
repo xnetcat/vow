@@ -14,7 +14,7 @@ proc answer(w: http.Waiting, q: http.Request, hits: i64) -> Step {
   let path = http.path(q.target);                            // and `q.method`, `q.headers`, `q.body`
   let n = if Str.eq(path, "/hit") { hits + 1 } else { hits };
   let r = match path {
-    "/hit" => http.text(200, std.push_newline(Str.from_i64(n))),
+    "/hit" => http.text(200, $"{n}\n"),
     "/hello" => match http.query(q.target, "name") {
       some(name) => http.text(200, http.put("hello ", name)),   // `Str.concat` that frees `name`
       none => http.text(400, "no name\n"),
@@ -48,7 +48,7 @@ proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let port = text.nth(args, 0, "");
   text.drop_list(args);
-  let n = option.or(i64, text.parse_i64(port), 0);
+  let n = option.or(text.parse_i64(port), 0);
   Str.drop(port);
   if n <= 0 { io.eprint_line("usage: server PORT"); 2 } else {
     match net.listen(net.local(n)) {                 // 127.0.0.1; `net.any(n)`: every address

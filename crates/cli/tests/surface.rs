@@ -197,13 +197,13 @@ fn facts_at_the_end_may_be_left_out() {
 #[test]
 fn a_fact_that_is_left_out_is_proved() {
     let e = rejected("fn f(n: i64, ref a: Array(i64, n), i: i64) -> i64 { if 0 <= i { Array.get(i64, n, a, i) } else { 0 } }", "E2035");
-    for part in ["could not prove `hi`, argument 6 of `Array.get`, which was left out", "goal: Eq(Bool, i < n, true)", "write a proof as argument 6"] {
+    for part in ["could not prove `hi`, argument 6 of `Array.get`, which was left out", "goal: i < n", "write a proof as argument 6"] {
         assert!(e.contains(part), "{e}");
     }
     let e = rejected("fn f(n: i64) -> i64 { i64.div(1, n) }", "E2035");
     assert!(e.contains("`nz`, argument 3 of `i64.div`"), "{e}");
     let e = rejected("proc f() -> i64 { loop (i: i64 = 3, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i - 1) } }", "E2035");
-    assert!(e.contains("goal: Eq(Bool, 0 <= i - 1, true)"), "{e}");
+    assert!(e.contains("goal: 0 <= i - 1"), "{e}");
 }
 
 /// What leaves nothing out: fewer arguments than that, a second argument list, a local
@@ -668,7 +668,7 @@ fn the_facts_that_a_value_holds() {
         rejected(&format!("{types}{src}"), "E2035");
     }
     let e = rejected(&format!("{types}fn f(a: Some) -> Eq(Bool, a.v < 0, true) {{ auto }}"), "E2035");
-    assert!(e.contains("= fact: a.ok: Eq(Bool, a.v < a.w, true)"), "{e}");
+    assert!(e.contains("= fact: a.ok: a.v < a.w"), "{e}");
 }
 
 /// A fact that a loop carries needs no initial value when `auto` proves it, and one that does

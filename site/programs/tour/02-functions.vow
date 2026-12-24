@@ -5,16 +5,13 @@ fn square(n: i64) -> i64 { n * n }
 fn larger(a: i64, b: i64) -> i64 { if a < b { b } else { a } }
 
 // A `proc` may do things: print, read a file, wait.
-proc report(ref name: Str, n: i64) -> Unit {
-  io.print_str(name);
-  io.print_str(" is ");
-  io.print_i64(n);
+proc report(ref name: Str, n: i64) {
+  print_line($"{name} is {n}");
 }
 
-proc main() -> i64 {
+proc main() {
   report("the square of 7", square(7));
   report("the larger one", larger(square(3), 10));
-  0
 }
 // prints: the square of 7 is 49
 // prints: the larger one is 10

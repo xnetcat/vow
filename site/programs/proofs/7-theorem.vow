@@ -5,12 +5,11 @@ fn largest(a: i64, b: i64, c: i64) -> i64 {
 
 // Not a test of some numbers: this holds for all of them, or the program is not accepted.
 fn largest_is(a: i64, b: i64, c: i64)
-    -> Eq(Bool, a <= largest(a, b, c) && b <= largest(a, b, c) && c <= largest(a, b, c), true) {
+    -> a <= largest(a, b, c) && b <= largest(a, b, c) && c <= largest(a, b, c) {
   auto
 }
 
-proc main() -> i64 {
-  io.print_i64(largest(3, 9, 4));
-  0
+proc main() {
+  print_line(largest(3, 9, 4));
 }
 // prints: 9

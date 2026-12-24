@@ -20,18 +20,17 @@ type Run { run(points: i64, name: i64) }
 
 fn more_points(a: Run, b: Run) -> Bool { b.points <= a.points }
 
-proc main() -> i64 {
+proc main() {
   // Runs with as many points stay in the order in which they came.
-  let v = vec.push(Run, vec.push(Run, vec.push(Run, vec.new(Run), Run.run(3, 1)), Run.run(5, 2)), Run.run(3, 3));
-  let v = sort.stable(Run, v, more_points);
-  io.print_i64(vec.fold(Run, i64, v, 0, fn(n: i64, r: Run) => n * 10 + r.name));
-  vec.drop(Run, v);
+  let v = vec.push(vec.push(vec.push(Run, vec.new(), Run.run(3, 1)), Run.run(5, 2)), Run.run(3, 3));
+  let v = sort.stable(v, more_points);
+  io.print_i64(vec.fold(v, 0, fn(n, r) => n * 10 + r.name));
+  vec.drop(v);
   let words = text.words("pear apple fig apple");
   let words = text.sort(words);
   let line = text.join(words, " ");
   text.drop_list(words);
   std.print_line(line);
-  0
 }
 // prints: 213
 // prints: apple apple fig pear

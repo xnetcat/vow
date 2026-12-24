@@ -9,6 +9,7 @@ vow-cli:test:parallel	190
 vow-backend:test:random	154
 vow-lower:test:strangers	133
 vow-cli:test:wasm_threads	130
+vow-cli:test:light	120
 vow-arith:test:sound	115
 vow-backend:test:straight	110
 vow-arith:test:fuzz	89

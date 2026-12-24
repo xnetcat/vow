@@ -18,12 +18,11 @@ proc wrap(ref s: Str, width: i64) -> Str {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   std.print_line(
     wrap(
       "The quick brown fox jumps over the lazy dog, and then it sleeps until the extraordinarily late evening.",
       20
     ),
   );
-  0
 }

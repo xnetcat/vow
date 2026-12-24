@@ -78,9 +78,9 @@ impl Checker<'_> {
             return None;
         }
         let by = argument.as_ref().map(|p| match &p.of {
-            Of::Call(f) => format!("`{}` of `{}`", p.name, pretty(f, &ctx.names)),
-            Of::Start => format!("`{}` when the loop starts", p.name),
-            Of::Next => format!("`{}` of `continue`", p.name),
+            Of::Call(f) => format!("{} of `{}`", self.called(p), pretty(f, &ctx.names)),
+            Of::Start => format!("{} when the loop starts", self.called(p)),
+            Of::Next => format!("{} of `continue`", self.called(p)),
         });
         let span = argument.as_ref().filter(|_| left_out).map_or(span, |p| p.whole);
         Some(Proof { span, goal: self.show_fact(ctx, goal), by })

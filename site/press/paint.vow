@@ -90,33 +90,85 @@ fn press.is_keyword(ref w: Str) -> Bool {
   }
 }
 
+// The texts with values, `$"..{e}.."`, around a place: how many `{` are open in the value of each, inner ones first.
+type press.Values : Own {
+  none,
+  some(open: i64, around: press.Values),
+} derive (free)
+
+// The end of a part of such a text that begins at `i`: behind the `{` of the next value or the last quote.
+proc press.part_end(ref s: Str, i: i64) -> i64 {
+  loop (j: i64 = i) -> i64 {
+    let b = text.byte_at(s, j);
+    if b < 0 || b == '\n' {
+      break(j)
+    } else if b == '\\' || ((b == '{' || b == '}') && text.byte_at(s, j + 1) == b) {
+      continue(std.min(j + 2, Str.len(s)))
+    } else if b == '"' || b == '{' {
+      break(j + 1)
+    } else {
+      continue(j + 1)
+    }
+  }
+}
+
+// What is around the place behind a part that ends at `end`.
+fn press.behind_part(ref s: Str, end: i64, around: press.Values) -> press.Values {
+  if text.byte_at(s, end - 1) == '{' { press.Values.some(0, around) } else { around }
+}
+
 proc press.tokens(ref s: Str) -> vec.Vec(press.Token) {
-  loop (v: vec.Vec(press.Token) = vec.new(press.Token), i: i64 = 0) -> vec.Vec(press.Token) {
+  loop (
+    v: vec.Vec(press.Token) = vec.new(press.Token), i: i64 = 0,
+    around: press.Values = press.Values.none
+  ) -> vec.Vec(press.Token) {
     let b = text.byte_at(s, i);
     if b < 0 {
+      press.Values.free(around);
       break(v)
+    } else if b == '\n' {
+      // A text ends on its line.
+      press.Values.free(around);
+      continue(v, i + 1, press.Values.none)
+    } else if b == '$' && text.byte_at(s, i + 1) == '"' {
+      let end = press.part_end(s, i + 2);
+      continue(vec.push(v, press.Token.token('s', i, end)), end, press.behind_part(s, end, around))
+    } else if b == '{' || b == '}' {
+      let one = press.Token.token(b, i, i + 1);
+      match around {
+        none => continue(vec.push(v, one), i + 1, press.Values.none),
+        some(open, around) => if b == '}' && open == 0 {
+          let end = press.part_end(s, i + 1);
+          continue(
+            vec.push(v, press.Token.token('s', i, end)), end, press.behind_part(s, end, around)
+          )
+        } else {
+          let open = if b == '{' { open + 1 } else { open - 1 };
+          continue(vec.push(v, one), i + 1, press.Values.some(open, around))
+        },
+      }
     } else if md.is_gap(b) {
-      continue(v, i + 1)
+      continue(v, i + 1, around)
     } else if b == '/' && text.byte_at(s, i + 1) == '/' {
       let end = option.or(i64, text.find_byte(s, '\n', i), Str.len(s));
-      continue(vec.push(press.Token, v, press.Token.token('c', i, end)), end)
+      continue(vec.push(v, press.Token.token('c', i, end)), end, around)
     } else if b == '"' || b == '\'' {
       let end = press.literal_end(s, i);
       let kind = if b == '"' { 's' } else { 'n' };
-      continue(vec.push(press.Token, v, press.Token.token(kind, i, end)), end)
+      continue(vec.push(v, press.Token.token(kind, i, end)), end, around)
     } else if text.is_digit(b) {
       let end = press.number_end(s, i);
-      continue(vec.push(press.Token, v, press.Token.token('n', i, end)), end)
+      continue(vec.push(v, press.Token.token('n', i, end)), end, around)
     } else if press.is_name_byte(b) {
       let end = press.name_end(s, i);
       let word = text.slice(s, i, end);
       let kind = if press.is_keyword(word) { 'k' } else { 'i' };
       Str.drop(word);
-      continue(vec.push(press.Token, v, press.Token.token(kind, i, end)), end)
+      continue(vec.push(v, press.Token.token(kind, i, end)), end, around)
     } else if b == '=' && text.byte_at(s, i + 1) == '>' {
-      continue(vec.push(press.Token, v, press.Token.token('a', i, i + 2)), i + 2)
+      continue(vec.push(v, press.Token.token('a', i, i + 2)), i + 2, around)
     } else {
-      continue(vec.push(press.Token, v, press.Token.token(b, i, i + 1)), i + 1)
+      continue(vec.push(v, press.Token.token(b, i, i + 1)), i + 1, around)
     }
   }
 }
@@ -163,30 +215,6 @@ fn press.module_of(ref s: Str, t: press.Token) -> Str {
   }
 }
 
-// The functions that the program declares, by their whole names, and the modules that it imports.
-proc press.declared(ref s: Str, ref v: vec.Vec(press.Token)) -> set.Set {
-  loop (names: set.Set = set.add(set.new(), "std."), i: i64 = 0) -> set.Set {
-    let t = press.token_at(v, i);
-    if t.kind == 0 {
-      break(names)
-    } else if t.kind == 'k' && (press.is_text(s, t, "fn") || press.is_text(s, t, "proc"))
-      && press.token_at(v, i + 1).kind == 'i' {
-      let end = press.path_end(v, i + 1);
-      let name = text.slice(s, press.token_at(v, i + 1).from, press.token_at(v, end).to);
-      let names = set.add(names, name);
-      Str.drop(name);
-      continue(names, end + 1)
-    } else if t.kind == 's' {
-      let name = press.module_of(s, t);
-      let names = set.add(names, name);
-      Str.drop(name);
-      continue(names, i + 1)
-    } else {
-      continue(names, i + 1)
-    }
-  }
-}
-
 fn press.is_upper(b: i64) -> Bool { 65 <= b && b <= 90 }
 
 // What `derive` writes for a type `T`, as `T.show`.
@@ -199,6 +227,7 @@ fn press.is_derived(ref w: Str) -> Bool {
     "cmp" => true,
     "hash" => true,
     "show" => true,
+    "gen" => true,
     "to_json" => true,
     "from_json" => true,
     _ => false,
@@ -249,17 +278,19 @@ fn press.look_of(
     press.Look.look(0, if Str.len(last) == 1 { 0 } else { 't' })
   } else if alone {
     press.Look.look(0, if press.is_scalar(last) { 't' } else { 0 })
-  } else if press.is_upper(text.byte_at(owner, 0)) {
-    if press.is_builtin(owner) || press.is_derived(last) {
-      press.Look.look(0, 'p')
-    } else {
-      press.Look.look('t', 't')
-    }
   } else {
-    let module = Str.push(Str.clone(owner), '.');
+    let module = $"{owner}.";
     let known = set.has(names, module);
     Str.drop(module);
-    press.Look.look(0, if called || known || press.is_scalar(owner) { 'p' } else { 0 })
+    if press.is_upper(text.byte_at(owner, 0)) && !known {
+      if press.is_builtin(owner) || press.is_derived(last) {
+        press.Look.look(0, 'p')
+      } else {
+        press.Look.look('t', 't')
+      }
+    } else {
+      press.Look.look(0, if called || known || press.is_scalar(owner) { 'p' } else { 0 })
+    }
   }
 }
 
@@ -315,8 +346,74 @@ proc press.is_small_word(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Boo
     next.kind == '{'
   } else if press.is_text(s, t, "par") {
     press.is_text(s, next, "let")
+  } else if press.is_text(s, t, "where") {
+    // Behind a type, a parameter or a constructor, and before a condition.
+    (
+      before == ')' || before == 'i' || before == 'k'
+    )
+      && (
+        next.kind == 'i' || next.kind == 'n' || next.kind == 'k' || next.kind == '(' || next.kind
+          == '!' || next.kind == '-'
+      )
   } else {
-    press.is_text(s, t, "spawn") && next.kind == 'i'
+    next.kind == 'i'
+      && (
+        press.is_text(s, t, "spawn") || press.is_text(s, t, "service")
+          || press.is_text(s, t, "needs") || press.is_text(s, t, "provide")
+      )
+  }
+}
+
+fn press.always() -> set.Set { set.add(set.add(set.add(set.new(), "std."), "print"), "print_line") }
+
+// The functions that the program declares, by their whole names, the modules that it imports, and what is always there.
+proc press.declared(ref s: Str, ref v: vec.Vec(press.Token)) -> set.Set {
+  loop (names: set.Set = press.always(), i: i64 = 0) -> set.Set {
+    let t = press.token_at(v, i);
+    if t.kind == 0 {
+      break(names)
+    } else if t.kind == 'k' && (press.is_text(s, t, "fn") || press.is_text(s, t, "proc"))
+      && press.token_at(v, i + 1).kind == 'i' {
+      let end = press.path_end(v, i + 1);
+      let name = text.slice(s, press.token_at(v, i + 1).from, press.token_at(v, end).to);
+      let names = set.add(names, name);
+      Str.drop(name);
+      continue(names, end + 1)
+    } else if t.kind == 'i' && press.is_text(s, t, "service") && press.is_small_word(s, v, i) {
+      // It is to its operations what a module is to its functions.
+      let next = press.token_at(v, i + 1);
+      let name = Str.push(text.slice(s, next.from, next.to), '.');
+      let names = set.add(names, name);
+      Str.drop(name);
+      continue(names, i + 2)
+    } else if t.kind == 's' {
+      let name = press.module_of(s, t);
+      let names = set.add(names, name);
+      Str.drop(name);
+      continue(names, i + 1)
+    } else {
+      continue(names, i + 1)
+    }
+  }
+}
+
+// Whether token `i` is the first one of a member of the list in `{ .. }` around it: behind the bracket or a comma.
+proc press.begins_member(ref v: vec.Vec(press.Token), i: i64) -> Bool {
+  loop (i: i64 = i - 1) -> Bool {
+    let k = press.token_at(v, i).kind;
+    if k == 'c' { continue(i - 1) } else { break(k == '{' || k == ',') }
+  }
+}
+
+// Whether a list of members with names of their own comes behind the word at `i`.
+proc press.is_list(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Bool {
+  let t = press.token_at(v, i);
+  if t.kind == 'k' {
+    press.is_text(s, t, "type") && press.token_at(v, i + 1).kind == 'i'
+  } else if t.kind == 'i' && (press.is_text(s, t, "service") || press.is_text(s, t, "provide")) {
+    press.is_small_word(s, v, i)
+  } else {
+    false
   }
 }
 
@@ -325,14 +422,33 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
   let v = press.tokens(s);
   let names = press.declared(s, v);
   // `at`: how far `s` is written. `inside`: up to which token a pattern goes. `body`: the token that ends the
-  // constructors of a type, and `deep` the brackets that are open in it.
+  // constructors of a type or the operations of a service, `deep` the brackets that are open in it, and `member` the
+  // colour of their names.
   let out = loop (
-    out: Str = out, i: i64 = 0, at: i64 = 0, inside: i64 = 0, body: i64 = 0, deep: i64 = 0
+    out: Str = out, i: i64 = 0, at: i64 = 0, inside: i64 = 0, body: i64 = 0, deep: i64 = 0,
+    member: i64 = 0
   ) -> Str {
     let t = press.token_at(v, i);
     let before = press.token_at(v, i - 1);
     if t.kind == 0 {
       break(press.push_text(out, s, at, Str.len(s)))
+    } else if press.is_list(s, v, i) {
+      // `type NAME (..): Own { .. }`, `service NAME (..) { .. }`, `provide NAME { .. }`: the members are up to the last
+      // bracket. `provide NAME = module { .. }` has none.
+      let open = loop (j: i64 = i + 1) -> i64 {
+        let k = press.token_at(v, j).kind;
+        if k == '(' {
+          continue(press.after_group(v, j))
+        } else if k == '{' || k == ';' || k == '=' || k == 0 {
+          break(j)
+        } else {
+          continue(j + 1)
+        }
+      };
+      let end = if press.token_at(v, open).kind == '{' { press.after_group(v, open) } else { i };
+      let out = press.push_span(press.push_span(out, s, 0, at, t.from), s, 'k', t.from, t.to);
+      // The name and its parameters are no members: count from the bracket.
+      continue(out, i + 1, t.to, inside, end, -1, if t.kind == 'k' { 't' } else { 'p' })
     } else if t.kind == 'i' && press.is_small_word(s, v, i) {
       let out = press.push_span(press.push_span(out, s, 0, at, t.from), s, 'k', t.from, t.to);
       if press.is_text(s, t, "derive") {
@@ -350,9 +466,9 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
             break(out)
           }
         };
-        continue(out, end, press.token_at(v, end - 1).to, inside, body, deep)
+        continue(out, end, press.token_at(v, end - 1).to, inside, body, deep, member)
       } else {
-        continue(out, i + 1, t.to, inside, body, deep)
+        continue(out, i + 1, t.to, inside, body, deep, member)
       }
     } else if t.kind == 'i' {
       let end = press.path_end(v, i);
@@ -361,7 +477,8 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
       // `x: T` names something new; after a point there is a field, as in `f(x).name`.
       let field = (press.token_at(v, end + 1).kind == ':' && !press.is_text(s, before, "type"))
         || (before.kind == '.' && before.to == t.from);
-      let pattern = !field && (press.is_pattern(s, v, i, end, inside) || (i < body && deep == 0));
+      let listed = i < body && deep == 0 && press.begins_member(v, i);
+      let pattern = !field && !listed && press.is_pattern(s, v, i, end, inside);
       let whole = text.slice(s, t.from, last.to);
       let owner = if i < end {
         text.slice(s, press.token_at(v, end - 2).from, press.token_at(v, end - 2).to)
@@ -371,6 +488,8 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
       let word = text.slice(s, last.from, last.to);
       let look = if field {
         press.Look.look(0, 0)
+      } else if listed {
+        press.Look.look(0, member)
       } else {
         press.look_of(names, whole, owner, word, called, pattern)
       };
@@ -387,35 +506,21 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
           break(press.push_span(out, s, look.last, part.from, part.to))
         }
       };
-      let inside = if pattern && called && !(i < body) {
+      let inside = if pattern && called {
         std.max(inside, press.after_group(v, end + 1))
       } else {
         inside
       };
-      continue(out, end + 1, last.to, inside, body, deep)
-    } else if t.kind == 'k' && press.is_text(s, t, "type") && press.token_at(v, i + 1).kind == 'i' {
-      // `type NAME (..): Own { .. }`: the constructors are up to the last bracket.
-      let open = loop (j: i64 = i + 1) -> i64 {
-        let k = press.token_at(v, j).kind;
-        if k == '(' {
-          continue(press.after_group(v, j))
-        } else if k == '{' || k == ';' || k == 0 {
-          break(j)
-        } else {
-          continue(j + 1)
-        }
-      };
-      let end = if press.token_at(v, open).kind == '{' { press.after_group(v, open) } else { i };
-      let out = press.push_span(press.push_span(out, s, 0, at, t.from), s, 'k', t.from, t.to);
-      // The name of the type and its parameters are no constructors: count from the bracket.
-      continue(out, i + 1, t.to, inside, end, -1)
+      continue(out, end + 1, last.to, inside, body, deep, member)
     } else if t.kind == 'c' || t.kind == 's' || t.kind == 'n' || t.kind == 'k' {
       let out = press.push_span(press.push_span(out, s, 0, at, t.from), s, t.kind, t.from, t.to);
-      continue(out, i + 1, t.to, inside, body, deep)
+      continue(out, i + 1, t.to, inside, body, deep, member)
     } else {
       let deep = if i < body {
         if t.kind == '{' {
-          0
+          deep + 1
+        } else if t.kind == '}' {
+          deep - 1
         } else if deep < 0 {
           deep
         } else if t.kind == '(' {
@@ -428,7 +533,7 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
       } else {
         0
       };
-      continue(out, i + 1, at, inside, body, deep)
+      continue(out, i + 1, at, inside, body, deep, member)
     }
   };
   vec.drop(press.Token, v);

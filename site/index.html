@@ -120,23 +120,23 @@
     <p>An agent does not need a friendly language. It needs one way to write each thing, an answer in milliseconds, and an error that says which numbers break the program.</p>
   </header>
   <ol class="turns">
-    <li><h3>The agent writes a loop over a part of an array.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n with ok {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 &lt;= i, true), sum: i64 = 0) -&gt; i64 {
-    if i &lt; len with more {
-      continue(i + 1, auto, sum + Array.get(i64, n, a, from + i))
+    <li><h3>The agent writes a loop over a part of an array.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n {
+  loop (i: i64 = 0, sum: i64 = 0) -&gt; i64 where 0 &lt;= i {
+    if i &lt; len {
+      continue(i + 1, sum + a[from + i])
     } else { break(sum) }
   }
 }</pre></li>
-    <li><h3><code>vow check --json</code> answers with the goal, what it knew, and numbers.</h3><pre class="json">{ "code": "E2035", "line": 7, "col": 66,
+    <li><h3><code>vow check --json</code> answers with the goal, what it knew, and numbers.</h3><pre class="json">{ "code": "E2035", "line": 5, "col": 33,
   "message": "the arithmetic solver could not prove `lo`,
-              argument 5 of `Array.get`, which was left out",
+              argument 5 of `Array.get`",
   "notes": [
     "goal: Eq(Bool, 0 &lt;= from + i, true)",
-    "fact: ok: Eq(Bool, 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n, true)",
+    "fact: Eq(Bool, 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n, true)",
     "the goal is false, and the facts hold, when from = 3,
      <b>i = 9223372036854775805, len = 9223372036854775807</b>, n = 4",
     "`from + i` does not fit into an `i64` then: it wraps around" ] }</pre></li>
-    <li><h3>The agent changes one condition, and every proof holds.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; <mark>len &lt;= n - from</mark> with ok {</pre></li>
+    <li><h3>The agent changes one condition, and every proof holds.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; <mark>len &lt;= n - from</mark> {</pre></li>
   </ol>
   <div class="reads">
     <h3>What to give your agent</h3>
@@ -159,10 +159,10 @@
   <table>
     <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">The checker</th><td>6,722 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
-      <tr><th scope="row">The second checker</th><td>3,223 lines</td><td>Nothing alone: both have to agree</td></tr>
+      <tr><th scope="row">The checker</th><td>7,354 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The second checker</th><td>3,239 lines</td><td>Nothing alone: both have to agree</td></tr>
       <tr><th scope="row">The arithmetic solver</th><td>3,301 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
-      <tr><th scope="row">The ownership checker</th><td>1,307 lines</td><td>Let memory be freed twice, or used after that</td></tr>
+      <tr><th scope="row">The ownership checker</th><td>1,308 lines</td><td>Let memory be freed twice, or used after that</td></tr>
       <tr><th scope="row">Laws of arrays, text and vectors</th><td>69 axioms</td><td>State something about memory that is not so</td></tr>
     </tbody>
   </table>

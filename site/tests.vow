@@ -102,6 +102,58 @@ proc test.painting_tells_words_apart() -> Bool {
   )
 }
 
+// `s` painted, with `[k:word]` for a word of the kind `k`.
+proc press.bracketed(ref s: Str) -> Str {
+  let painted = press.push_painted("", s);
+  let out = loop (out: Str = "", i: i64 = 0) -> Str {
+    if text.matches_at(painted, "<span class=\"t-", i) {
+      continue(
+        Str.push(text.push_byte(Str.push(out, '['), text.byte_at(painted, i + 15)), ':'), i + 18
+      )
+    } else if text.matches_at(painted, "</span>", i) {
+      continue(Str.push(out, ']'), i + 7)
+    } else if i < Str.len(painted) {
+      continue(text.push_byte(out, text.byte_at(painted, i)), i + 1)
+    } else {
+      break(out)
+    }
+  };
+  Str.drop(painted);
+  out
+}
+
+proc press.paints(ref program: Str, ref want: Str) -> Bool {
+  press.is(press.bracketed(program), Str.clone(want))
+}
+
+// Conditions behind a type, a constructor and an operation; `where` is also a name.
+proc test.painting_conditions() -> Bool {
+  press.paints(
+    "fn f(n: i64) -> R where 0 <= n, n < f(n) { print(where, a[1]?) }",
+    "[k:fn] [p:f](n: [t:i64]) -> R [k:where] [n:0] &lt;= n, n &lt; [p:f](n) { [p:print](where, a[[n:1]]?) }",
+  )
+    && press.paints(
+      "type Tree { a(n: i64) where ok: 0 <= n, b }",
+      "[k:type] [t:Tree] { [t:a](n: [t:i64]) [k:where] ok: [n:0] &lt;= n, [t:b] }"
+    )
+}
+
+// What is between two values of a text is a string, also in a text inside a value.
+proc test.painting_values_in_texts() -> Bool {
+  press.paints(
+    "$\"a {{ {b(\"}\")} c {$\"{1} d\"} e\" f }",
+    "[s:$\"a {{ {]b([s:\"}\"])[s:} c {][s:$\"{][n:1][s:} d\"][s:} e\"] f }"
+  ) && press.paints("$\"{ { a } }\"", "[s:$\"{] { a } [s:}\"]")
+    && press.paints("$\"{a\nfn", "[s:$\"{]a\n[k:fn]")
+}
+
+proc test.painting_services() -> Bool {
+  press.paints(
+    "service S(T: Type) { a(x: T) -> T, b() = c } proc f() needs S(i64) { provide S { a(x) => { S.a(x) }, b() => x } { S.b() } }",
+    "[k:service] S(T: [k:Type]) { [p:a](x: T) -> T, [p:b]() = c } [k:proc] [p:f]() [k:needs] S([t:i64]) { [k:provide] S { [p:a](x) => { S.[p:a](x) }, [p:b]() => x } { S.[p:b]() } }",
+  )
+}
+
 // ----- Headings -----
 
 proc press.show_sections(ref s: Str) -> Str {

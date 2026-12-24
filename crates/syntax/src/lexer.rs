@@ -79,6 +79,15 @@ pub enum Tok {
     Bang,
     NotEq,
     NotEqDot,
+    // `a[i]`.
+    LBracket,
+    RBracket,
+    /// The parts of a text with values, `$"a {x} b {y} c"`: up to its first `{`, from a `}` to
+    /// the next `{` and from the last `}`, with the escapes decoded. The tokens of the values
+    /// are between them. A text without values is a `Str`.
+    TextOpen(Vec<u8>),
+    TextNext(Vec<u8>),
+    TextClose(Vec<u8>),
     /// A lexing error that has already been reported.
     Error,
     Eof,
@@ -153,6 +162,10 @@ impl Tok {
             Tok::Bang => p("!"),
             Tok::NotEq => p("!="),
             Tok::NotEqDot => p("!=."),
+            Tok::LBracket => p("["),
+            Tok::RBracket => p("]"),
+            Tok::TextOpen(_) => "a text with values `$\"..`".to_string(),
+            Tok::TextNext(_) | Tok::TextClose(_) => "`}`, the end of the value".to_string(),
             Tok::Error => "an invalid token".to_string(),
             Tok::Eof => "end of file".to_string(),
         }
@@ -206,7 +219,7 @@ fn keyword(s: &str) -> Option<Tok> {
 pub fn passes_on(toks: &[Token], i: usize) -> bool {
     use Tok::*;
     let (Some(t), Some(before)) = (toks.get(i), i.checked_sub(1).map(|i| &toks[i])) else { return false };
-    let value = matches!(before.tok, Ident(_) | Int(_) | Float(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace);
+    let value = matches!(before.tok, Ident(_) | Int(_) | Float(_) | Str(_) | TextClose(_) | True | False | Auto | Question | Own | Universe | RParen | RBracket | RBrace);
     t.tok == Question && value && before.span.end == t.span.start
 }
 
@@ -216,10 +229,25 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
+    // The values of texts around the place, outermost first: where the text starts and how
+    // many `{` are open in the value.
+    let mut values: Vec<(usize, usize)> = Vec::new();
     while i < bytes.len() {
         let start = i;
         let b = bytes[i];
         let tok = match b {
+            b'\n' if !values.is_empty() => {
+                // Only once: without its end nothing after it means what it seems to.
+                let text = values.first().map_or(start, |(text, _)| *text);
+                values.clear();
+                diags.push(Diag::new(
+                    codes::NEWLINE_IN_STRING,
+                    Span::new(file, pos(text), pos(i)),
+                    "line break in a value of a text: expected its `}` and the closing `\"` on the same line, found a line break",
+                ));
+                i += 1;
+                Tok::Error
+            }
             b' ' | b'\t' | b'\n' | b'\r' => {
                 i += 1;
                 continue;
@@ -238,9 +266,32 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 keyword(text).unwrap_or_else(|| Tok::Ident(text.to_string()))
             }
             quote @ (b'"' | b'\'') => {
-                let (tok, end) = quoted(file, src, start, quote, diags);
+                let what = if quote == b'"' { Literal::Str } else { Literal::Byte };
+                let (tok, end, _) = quoted(file, src, start, what, diags);
                 i = end;
                 tok
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'"') => {
+                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: true }, diags);
+                i = end;
+                if value {
+                    values.push((start, 0));
+                }
+                tok
+            }
+            b'}' if matches!(values.last(), Some((_, 0))) => {
+                let (tok, end, value) = quoted(file, src, start, Literal::Text { first: false }, diags);
+                i = end;
+                if !value {
+                    values.pop();
+                }
+                tok
+            }
+            b'0' if bytes.get(i + 1) == Some(&b'x') => {
+                while bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                    i += 1;
+                }
+                hexadecimal(file, src, start, i, diags)
             }
             b'0'..=b'9' if float_end(bytes, start) > start => {
                 i = float_end(bytes, start);
@@ -302,11 +353,25 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                     }
                     b'{' => {
                         i += 1;
+                        if let Some((_, open)) = values.last_mut() {
+                            *open += 1;
+                        }
                         Tok::LBrace
                     }
                     b'}' => {
                         i += 1;
+                        if let Some((_, open)) = values.last_mut() {
+                            *open -= 1;
+                        }
                         Tok::RBrace
+                    }
+                    b'[' => {
+                        i += 1;
+                        Tok::LBracket
+                    }
+                    b']' => {
+                        i += 1;
+                        Tok::RBracket
                     }
                     b',' => {
                         i += 1;
@@ -385,6 +450,23 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
         span: Span::new(file, pos(bytes.len()), pos(bytes.len())),
     });
     out
+}
+
+/// The number `src[start..end]`, which starts with `0x`.
+fn hexadecimal(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<Diag>) -> Tok {
+    let text = &src[start..end];
+    let digits = text.get(2..).unwrap_or("");
+    let hex = |c: char| c.is_ascii_hexdigit();
+    if !digits.starts_with(hex) || !digits.ends_with(hex) || digits.contains("__") || !digits.chars().all(|c| hex(c) || c == '_') {
+        diags.push(Diag::new(
+            codes::MALFORMED_INT,
+            Span::new(file, pos(start), pos(end)),
+            format!("malformed integer literal: expected hexadecimal digits after `0x`, and `_` only between two digits, found `{text}`"),
+        ));
+        return Tok::Error;
+    }
+    let digits: String = digits.chars().filter(|c| *c != '_').collect();
+    Tok::Int(u64::from_str_radix(&digits, 16).ok())
 }
 
 /// The operator on `f64` that `rest` starts with, and its length. No valid program has a
@@ -493,16 +575,27 @@ fn character(bytes: &[u8], at: usize) -> (Option<u32>, usize) {
     (text.and_then(|d| u32::from_str_radix(d, 16).ok()), end + 1)
 }
 
-/// Lexes the literal whose opening `quote` is at `start`: a string in `"`, or in `'` one byte,
-/// which is a number. Returns the token and the position just after the literal: after its
-/// closing `quote`, or at the line break or end of file that cut it short. Every problem is
-/// reported; a literal with any problem becomes `Tok::Error`.
-fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) -> (Tok, usize) {
-    let (what, q) = if quote == b'"' { ("string", '"') } else { ("byte", '\'') };
+/// What stands in quotes: a string in `"`, in `'` one byte, which is a number, or a part of a
+/// text with values: the first one starts with `$"` and each other one with the `}` before it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Literal {
+    Str,
+    Byte,
+    Text { first: bool },
+}
+
+/// Lexes the literal at `start`. Returns the token, the position just after it and whether a
+/// value of a text follows: it ends after its closing quote, after the `{` of the value, or at
+/// the line break or end of file that cut it short. Every problem is reported; a literal with
+/// any problem becomes `Tok::Error`.
+fn quoted(file: u32, src: &str, start: usize, literal: Literal, diags: &mut Vec<Diag>) -> (Tok, usize, bool) {
+    let (what, q) = if literal == Literal::Byte { ("byte", '\'') } else { ("string", '"') };
+    let quote = q as u8;
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     let mut ok = true;
-    let mut i = start + 1;
+    let mut value = false;
+    let mut i = start + if literal == (Literal::Text { first: true }) { 2 } else { 1 };
     loop {
         let Some(&b) = bytes.get(i) else {
             diags.push(Diag::new(
@@ -510,7 +603,7 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
                 Span::new(file, pos(start), pos(i)),
                 format!("unterminated {what} literal: expected a closing `{q}`, found end of file"),
             ));
-            return (Tok::Error, i);
+            return (Tok::Error, i, false);
         };
         match b {
             b if b == quote => {
@@ -526,7 +619,28 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
                          found a line break (write `\\n` for a newline byte)"
                     ),
                 ));
-                return (Tok::Error, i);
+                return (Tok::Error, i, false);
+            }
+            b'{' | b'}' if matches!(literal, Literal::Text { .. }) => {
+                if bytes.get(i + 1) == Some(&b) {
+                    out.push(b);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if b == b'{' {
+                    value = true;
+                    break;
+                }
+                ok = false;
+                diags.push(
+                    Diag::new(
+                        codes::TEXT_BRACE,
+                        Span::new(file, pos(i - 1), pos(i)),
+                        "a `}` in a text with values that ends no value: expected `}}`, found `}`",
+                    )
+                    .note("hint: in `$\"..\"` the value of `x` is `{x}`, and `{{` and `}}` are a brace"),
+                );
             }
             b'\\' => {
                 let esc = i;
@@ -635,7 +749,7 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
     }
     if ok && quote == b'\'' {
         if let [b] = out.as_slice() {
-            return (Tok::Int(Some(u64::from(*b))), i);
+            return (Tok::Int(Some(u64::from(*b))), i, false);
         }
         ok = false;
         diags.push(Diag::new(
@@ -644,5 +758,12 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
             format!("a literal in single quotes is the number of one byte: expected one byte, found {}; a string stands in double quotes", out.len()),
         ));
     }
-    (if ok { Tok::Str(out) } else { Tok::Error }, i)
+    let tok = match (literal, value) {
+        _ if !ok => Tok::Error,
+        (Literal::Text { first: true }, true) => Tok::TextOpen(out),
+        (Literal::Text { .. }, true) => Tok::TextNext(out),
+        (Literal::Text { first: false }, false) => Tok::TextClose(out),
+        _ => Tok::Str(out),
+    };
+    (tok, i, value)
 }

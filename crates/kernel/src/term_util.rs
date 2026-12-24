@@ -64,6 +64,7 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -83,6 +84,7 @@ pub(crate) fn walk(t: &Term, k: u32, f: &mut dyn FnMut(&Term, u32)) {
         }
         Term::Break { value, .. } => walk(value, k, f),
         Term::Field { scrut, .. } => walk(scrut, k, f),
+        Term::ByType { args, .. } => args.iter().for_each(|a| walk(a, k, f)),
         Term::Pi { dom, cod: body, .. } | Term::Lam { dom, body, .. } => {
             walk(dom, k, f);
             walk(body, bump(k, 1), f);
@@ -135,6 +137,7 @@ pub(crate) fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -149,6 +152,7 @@ pub(crate) fn for_children<'t>(t: &'t Term, f: &mut dyn FnMut(&'t Term)) {
         }
         Term::Continue { args, .. } => args.iter().for_each(|a| f(a)),
         Term::Break { value: x, .. } | Term::Field { scrut: x, .. } => f(x),
+        Term::ByType { args, .. } => args.iter().for_each(|a| f(a)),
         Term::Pi { dom: a, cod: b, .. }
         | Term::Lam { dom: a, body: b, .. }
         | Term::App { fun: a, arg: b, .. }
@@ -242,6 +246,7 @@ pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRe
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -261,6 +266,7 @@ pub(crate) fn map_vars(t: &TermRef, k: u32, f: &dyn Fn(u32, u32, Span) -> TermRe
         Term::Field { scrut, field, span } => {
             mk(Term::Field { scrut: go(scrut), field: field.clone(), span: *span })
         }
+        Term::ByType { form, args: [a, b], span } => mk(Term::ByType { form: *form, args: [go(a), go(b)], span: *span }),
         Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
             mult: *mult,
             name: name.clone(),

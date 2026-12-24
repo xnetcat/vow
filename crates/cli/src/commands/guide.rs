@@ -17,6 +17,7 @@ const REFERENCE: &str = "https://xnetcat.github.io/vow/docs/errors.html";
 pub const TOPICS: &[(&str, &str, &str)] = &[
     ("loop", "The loop", "the commands, and how to ask the compiler instead of reading"),
     ("program", "A program", "a whole program, and the rules that differ from other languages"),
+    ("short", "What need not be written", "you want the usual, short way to write something, or a message shows a call in full"),
     ("types", "Types and operators", "numbers, strings, comparisons, and what is linear"),
     ("data", "Data types, match, errors as values", "you declare a type, match on it, or return an error"),
     ("ownership", "Ownership in one page", "an E25xx, or a value that is used twice or not at all"),

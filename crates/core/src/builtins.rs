@@ -129,6 +129,29 @@ pub const VEC_DROP: &str = "vec.drop";
 /// place, a part of the value that its one `ref` parameter borrows.
 pub const PROJECTIONS: &[&str] = &[VEC_AT];
 
+/// The builtin types with elements by number, each with the function that `a[i]` is for a value
+/// of the type. The parameters of the function are those of the type, the value, the number and
+/// the proofs that it is in bounds.
+pub const INDEXED: &[(&str, &str)] = &[
+    (ARRAY, ARRAY_GET),
+    (VEC, VEC_AT),
+    (STR, STR_BYTE),
+    (BYTES, BYTES_GET),
+    (I32S, "I32s.get"),
+    (I16S, "I16s.get"),
+    (F32S, "F32s.get"),
+];
+
+/// The functions of the standard library that the parts of `$"..{x}.."` are, together with
+/// `Str.concat`: each adds something to a text, and `std.append` frees what it added.
+pub const STD_PUSH_I64: &str = "std.push_i64";
+pub const STD_APPEND: &str = "std.append";
+pub const STD_SHOW_BOOL: &str = "std.show_bool";
+/// Declared by `std/float.vow`, which a program imports.
+pub const FLOAT_PUSH: &str = "float.push";
+/// What `print(x)` calls: it prints a text and frees it.
+pub const STD_PRINT: &str = "std.print";
+
 /// The builtin types whose values stand for something outside the program's values: an end of
 /// a channel (`std/chan.vow`), a stored function (`std/fun.vow`). Their only operations are
 /// procs, and no law speaks of them, so for the logic each is one fixed set, whatever its

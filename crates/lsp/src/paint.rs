@@ -74,15 +74,17 @@ pub fn words(view: &View) -> Vec<Word> {
         let kind = match &t.tok {
             // Names come below; these are words of the language only at one place.
             Tok::Ident(w) if w == "derive" && names.clauses.iter().any(|c| c.keyword == at) => Kind::Keyword,
+            Tok::Ident(_) if names.wheres.binary_search_by_key(&at.start, |w| w.start).is_ok() => Kind::Keyword,
             Tok::Ident(w) if w == "rec" && names.items.iter().any(|i| i.group.as_ref().is_some_and(|g| g.start == at.start)) => Kind::Keyword,
             Tok::Ident(w) if w == "service" && names.items.iter().any(|i| i.kind == crate::outline::Kind::Service && i.span.start == at.start) => Kind::Keyword,
             Tok::Ident(w) if (w == "needs" || w == "provide") && names.words.contains(&at) => Kind::Keyword,
             Tok::Ident(w) if w == "par" && next(&Tok::Let) => Kind::Keyword,
             Tok::Ident(w) if w == "spawn" && matches!(names.tokens.get(i + 1).map(|n| &n.tok), Some(Tok::Ident(_))) => Kind::Keyword,
             Tok::Ident(_) | Tok::Error | Tok::Eof => continue,
-            Tok::LParen | Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot => continue,
+            Tok::LParen | Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::LBracket | Tok::RBracket => continue,
+            Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot => continue,
             Tok::Int(_) | Tok::Float(_) => Kind::Number,
-            Tok::Str(_) => Kind::Str,
+            Tok::Str(_) | Tok::TextOpen(_) | Tok::TextNext(_) | Tok::TextClose(_) => Kind::Str,
             Tok::Question if vow_syntax::passes_on(&names.tokens, i) => Kind::Operator,
             Tok::Question => Kind::Hole,
             _ if names.text[at.clone()].starts_with(|c: char| c.is_ascii_alphabetic()) => Kind::Keyword,
@@ -126,7 +128,11 @@ pub fn words(view: &View) -> Vec<Word> {
                         out.extend(u.parts[1..].iter().map(|p| (p.clone(), Kind::Field, false)));
                     }
                     // `Eq`, `i64` and such, which nothing declares; or a mistake.
-                    (None, None) => {}
+                    (None, None) => {
+                        if view.printing(view.root, &u.path).is_some() {
+                            out.push((u.at(), Kind::Function, false));
+                        }
+                    }
                 }
             }
         }

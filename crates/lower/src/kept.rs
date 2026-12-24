@@ -123,6 +123,9 @@ impl Lowerer<'_> {
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
+            // Nothing that was checked has one.
+            | Term::LeftOut { .. }
+            | Term::ByType { .. }
             | Term::Float { .. } => None,
         }
     }

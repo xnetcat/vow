@@ -39,11 +39,7 @@ fn Light.cycle(l: Light) -> Eq(Light, Light.next(Light.next(Light.next(l))), l) 
 // Prints the code of each state visited and returns the final one.
 proc run(l: Light, steps: i64) -> i64 {
   io.print_i64(Light.code(l));
-  if steps == 0 {
-    Light.code(l)
-  } else {
-    run(Light.next(l), steps - 1)
-  }
+  if steps == 0 { Light.code(l) } else { run(Light.next(l), steps - 1) }
 }
 
 proc main() -> i64 {

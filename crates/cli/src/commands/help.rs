@@ -118,15 +118,18 @@ One that passed and cannot end otherwise is not run again. Exit status: 0 all pa
     },
     Command {
         name: "fmt",
-        usage: "  vow fmt FILE... [--check]",
-        about: "Writes the files in the one layout. Exit status: 0 done, 1 a file cannot be parsed, or with --check is not in the layout.",
-        options: &["--check"],
+        usage: "  vow fmt FILE... [--light] [--check]",
+        about: "Writes the files in the one layout. With --light also in the short forms of the language, wherever a declaration keeps its
+meaning; `vow expand` shows the way back. Exit status: 0 done, 1 a file cannot be parsed (with --light: does not check), or with
+--check is not in the layout.",
+        options: &["--light", "--check"],
         example: "vow fmt prog.vow",
     },
     Command {
         name: "expand",
         usage: "  vow expand FILE",
-        about: "Prints the functions that each `derive` of the file stands for.",
+        about: "Prints what the file does not say itself: the functions of each `derive`, each declaration without its short forms, what
+`needs` adds to a proc, and what each `?` does with a failure.",
         options: &[],
         example: "vow expand prog.vow",
     },

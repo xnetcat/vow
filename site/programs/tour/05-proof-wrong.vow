@@ -1,8 +1,7 @@
 // expect: E2035
 // The first byte of a text.
-fn first(ref s: Str) -> i64 { Str.byte(s, 0) }
+fn first(ref s: Str) -> i64 { s[0] }
 
-proc main() -> i64 {
-  io.print_i64(first("abc"));
-  0
+proc main() {
+  print_line(first("abc"));
 }

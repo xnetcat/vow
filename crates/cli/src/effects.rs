@@ -253,6 +253,7 @@ pub fn mentions<'t>(f: &'t FnDecl, found: &mut dyn FnMut(Mention<'t, '_>, Span))
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
+            | Term::LeftOut { .. }
             | Term::Float { .. } => {}
             Term::App { .. } => {
                 args.clear();
@@ -300,7 +301,10 @@ pub fn mentions<'t>(f: &'t FnDecl, found: &mut dyn FnMut(Mention<'t, '_>, Span))
             }
             Term::Continue { args, .. } => todo.extend(args.iter().rev().map(|a| &**a)),
             Term::Break { value, .. } => todo.push(value),
+            // These two and `LeftOut` are gone in a checked declaration: the kernel replaces them, and
+            // `vow_recheck` refuses one that is left. So no call stays unseen here.
             Term::Field { scrut, .. } => todo.push(scrut),
+            Term::ByType { args, .. } => todo.extend(args.iter().rev().map(|a| &**a)),
         }
     }
 }
@@ -421,8 +425,8 @@ impl<'a> Effects<'a> {
         uses
     }
 
-    /// What `roots` reach, without what they reach through a proc for which `skip` holds.
-    pub fn reach(&self, roots: &[Name], skip: &dyn Fn(&str) -> bool) -> Reached {
+    /// What `roots` reach, without what a proc reaches through another one, for which `skip` of the two holds.
+    pub fn reach(&self, roots: &[Name], skip: &dyn Fn(&str, &str) -> bool) -> Reached {
         let mut r = Reached { procs: Vec::new(), from: HashMap::new(), last: BTreeMap::new() };
         let mut todo: VecDeque<Name> = VecDeque::new();
         for n in roots {
@@ -432,7 +436,7 @@ impl<'a> Effects<'a> {
             }
         }
         while let Some(at) = todo.pop_front() {
-            for u in self.uses_of(&at).iter().filter(|u| !skip(&u.name)) {
+            for u in self.uses_of(&at).iter().filter(|u| !skip(&at, &u.name)) {
                 for k in u.kinds.iter() {
                     r.last.entry(k).or_insert_with(|| (at.clone(), u.name.clone(), u.span));
                 }
@@ -448,7 +452,8 @@ impl<'a> Effects<'a> {
 
     /// What the declarations of each dependency reach that a program reaches, by the name of the package.
     /// The ways start where the program does. An `extern proc` is a declaration of its package, whoever calls it.
-    pub fn by_package(&self, program: &Reached) -> BTreeMap<String, Ways> {
+    /// `skip` is as in `reach`.
+    pub fn by_package(&self, program: &Reached, skip: &dyn Fn(&str, &str) -> bool) -> BTreeMap<String, Ways> {
         let mut own: BTreeMap<String, Vec<Name>> = BTreeMap::new();
         for n in &program.procs {
             if let Some(p) = self.span_of(n).and_then(|s| self.dependency(s.file)) {
@@ -462,7 +467,7 @@ impl<'a> Effects<'a> {
         };
         let mut found: BTreeMap<String, Ways> = own
             .into_iter()
-            .map(|(p, procs)| (p, self.reach(&procs, &|_| false).ways().into_iter().map(|(k, w)| (k, whole(w))).collect()))
+            .map(|(p, procs)| (p, self.reach(&procs, skip).ways().into_iter().map(|(k, w)| (k, whole(w))).collect()))
             .collect();
         for n in &program.procs {
             for u in self.uses_of(n).iter() {
@@ -507,8 +512,8 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
     };
     // Other packages can call only what has the name of this one.
     let callable = |n: &str| n.split('.').next() == Some(own.name.as_str());
-    let program = effects.reach(&effects.starts(&callable), &|_| false);
-    let packages = effects.by_package(&program);
+    let program = effects.reach(&effects.starts(&callable), &|_, _| false);
+    let packages = effects.by_package(&program, &|_, _| false);
     let mut out = Vec::new();
     for limit in &loaded.limits {
         let whole;

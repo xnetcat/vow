@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{GlobalKind, SPECIAL_EQ};
+use vow_core::builtins::{GlobalKind, BOOL, SPECIAL_EQ};
 use vow_core::{Diag, Mult, Sort, Span};
 
 use crate::ast::{self, Expr, ExprKind, Param};
@@ -265,7 +265,13 @@ fn is_function(ty: &Expr) -> bool {
 }
 
 fn is_proof(ty: &Expr) -> bool {
-    head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
+    matches!(ty.kind, ExprKind::Holds(_)) || head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
+}
+
+/// The name of a field in the names of variables. The condition of a `where` that has none
+/// must not have that of a field `_`.
+fn field_name(f: &ast::Param) -> &str {
+    if f.name.name == "_" && f.name.span.start == f.name.span.end { "_where" } else { &f.name.name }
 }
 
 /// `cond` and `value` when the arguments of an `Eq` are those of `Eq(Bool, cond, value)`, with `value` written out.
@@ -341,7 +347,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
             .iter()
             .map(|c| Ctor {
                 name: &c.name.name,
-                fields: c.fields.iter().map(|f| Field { name: &f.name.name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
+                fields: c.fields.iter().map(|f| Field { name: field_name(f), ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
             })
             .collect(),
         src,
@@ -440,8 +446,12 @@ impl<'a> Gen<'a> {
         c.fields.iter().map(|f| (f.name.to_string(), self.field_var(operand, f.name))).collect()
     }
 
-    /// The text of the type `ty`, with the names of the fields before it replaced.
+    /// The text of the type `ty`, with the names of the fields before it replaced. A condition is
+    /// written as the equation that it is.
     fn ty(&self, ty: &Expr, names: &Names) -> String {
+        if let ExprKind::Holds(e) = &ty.kind {
+            return format!("{SPECIAL_EQ}({BOOL}, {}, true)", self.ty(e, names));
+        }
         let text = self.src.get(ty.span.start as usize..ty.span.end as usize).unwrap_or("");
         let mut out = String::new();
         let mut at = 0;
@@ -1066,7 +1076,7 @@ impl<'a> Gen<'a> {
             return format!("  {}({whole}, {})", if making { "gen.Of.made" } else { "json.As.ok" }, self.build(self.data, c.name, &fields));
         };
         if f.ghost || is_proof(f.ty) {
-            let Some((SPECIAL_EQ, args)) = head(f.ty) else {
+            if !is_proof(f.ty) {
                 self.error(
                     codes::DERIVE_PROOF,
                     f.span,
@@ -1077,13 +1087,13 @@ impl<'a> Gen<'a> {
                     },
                 );
                 return String::new();
-            };
+            }
             // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
-            let Some((shown, value)) = self.tested(&args, &Names::new()) else { return self.read(c, i + 1, held, names) };
+            let Some((shown, value)) = self.tested(f.ty, &Names::new()) else { return self.read(c, i + 1, held, names) };
             let shown = shown.replace('\\', "\\\\").replace('"', "\\\"");
             let not = if value { "" } else { "not " };
             let no = failed(held, &format!("\"this does not hold: {not}{shown}\""));
-            let test = self.tested(&args, names).map_or(String::new(), |t| t.0);
+            let test = self.tested(f.ty, names).map_or(String::new(), |t| t.0);
             let rest = self.read(c, i + 1, held, names);
             return match value {
                 true => format!("  if {test} {{\n{rest}\n  }} else {no}"),

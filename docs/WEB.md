@@ -31,54 +31,53 @@ type Model : Own { model(count: i64) }
 type Msg { add(n: i64), reset }
 
 fn button(label: Str, m: Msg) -> html.Node(Msg) {
-  html.on(Msg, html.attr(Msg, html.label(Msg, "button", label), "type", "button"), "click", m)
+  html.on(html.attr(Msg, html.label("button", label), "type", "button"), "click", m)
 }
 
 // What a state looks like: always the whole page.
 fn view(ref s: Model) -> html.Node(Msg) {
   let e = html.el(Msg, "main");
-  let e = html.add(Msg, e, html.label(Msg, "h1", "Cups of tea"));
-  let count = html.number(Msg, html.attr(Msg, html.el(Msg, "p"), "aria-live", "polite"), s.count);
-  let e = html.add(Msg, e, count);
-  let e = html.add(Msg, e, button("One more", Msg.add(1)));
-  if s.count == 0 { e } else { html.add(Msg, e, button("Start again", Msg.reset)) }
+  let e = html.add(e, html.label("h1", "Cups of tea"));
+  let count = html.number(html.attr(Msg, html.el("p"), "aria-live", "polite"), s.count);
+  let e = html.add(e, count);
+  let e = html.add(e, button("One more", Msg.add(1)));
+  if s.count == 0 { e } else { html.add(e, button("Start again", Msg.reset)) }
 }
 
-proc free(s: Model) -> Unit { match s { model(count) => Unit.unit } }
+proc free(s: Model) { match s { model(count) => Unit.unit } }
 
 // The first state.
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.done(Model, Msg, Model.model(0))
+  ui.done(Model.model(0))
 }
 
 // The state after a message.
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   match s {
     model(count) => match m {
-      add(n) => ui.done(Model, Msg, Model.model(count + n)),
-      reset => ui.done(Model, Msg, Model.model(0)),
+      add(n) => ui.done(Model.model(count + n)),
+      reset => ui.done(Model.model(0)),
     },
   }
 }
 
 export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) {
-  ui.start(Model, Msg, data, url, init)
+  ui.start(data, url, init)
 }
 
 export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
-  ui.step(Model, Msg, p, event, update, view)
+  ui.step(p, event, update, view)
 }
 
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, free) }
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free) }
 
 // Not used by the page: `vow run` shows what it looks like.
-proc main() -> i64 {
+proc main() {
   let s = Model.model(2);
   let e = view(s);
-  std.print_line(html.render(Msg, e));
-  html.free(Msg, e);
+  print_line(html.render(e));
+  html.free(e);
   free(s);
-  0
 }
 // prints: <main><h1>Cups of tea</h1><p aria-live="polite">2</p><button type="button">One more</button><button type="button">Start again</button></main>
 ```
@@ -131,26 +130,25 @@ type Fruit : Own { fruit(id: i64, name: Str, left: i64) }
 type Msg { buy(id: i64) }
 
 fn row(ref f: Fruit) -> html.Node(Msg) {
-  let e = html.show(Msg, html.key(Msg, html.el(Msg, "li"), f.id), f.name);
+  let e = html.show(html.key(Msg, html.el("li"), f.id), f.name);
   if f.left == 0 {
-    html.add(Msg, html.class(Msg, e, "gone"), html.label(Msg, "small", "sold out"))
+    html.add(html.class(e, "gone"), html.label("small", "sold out"))
   } else {
-    html.add(Msg, e, html.on(Msg, html.label(Msg, "button", "Buy"), "click", Msg.buy(f.id)))
+    html.add(e, html.on(Msg, html.label("button", "Buy"), "click", Msg.buy(f.id)))
   }
 }
 
 fn list(ref fruits: vec.Vec(Fruit)) -> html.Node(Msg) {
-  html.each(Msg, Fruit, html.el(Msg, "ul"), fruits, fn(i: i64, ref f: Fruit) => row(f))
+  html.each(Msg, Fruit, html.el("ul"), fruits, fn(i, ref f) => row(f))
 }
 
-proc main() -> i64 {
-  let v = vec.push(Fruit, vec.new(Fruit), Fruit.fruit(1, "Figs & dates", 3));
-  let v = vec.push(Fruit, v, Fruit.fruit(2, "<b>Pears</b>", 0));
+proc main() {
+  let v = vec.push(vec.new(Fruit), Fruit.fruit(1, "Figs & dates", 3));
+  let v = vec.push(v, Fruit.fruit(2, "<b>Pears</b>", 0));
   let e = list(v);
-  std.print_line(html.render(Msg, e));
-  html.free(Msg, e);
-  vec.free_all(Fruit, v, fn(f: Fruit) => match f { fruit(id, name, left) => Str.drop(name) });
-  0
+  print_line(html.render(e));
+  html.free(e);
+  vec.free_all(v, fn(f) => match f { fruit(id, name, left) => Str.drop(name) });
 }
 // prints: <ul><li>Figs &amp; dates<button>Buy</button></li><li class="gone">&lt;b&gt;Pears&lt;/b&gt;<small>sold out</small></li></ul>
 ```
@@ -176,15 +174,14 @@ page in a browser.
 ```vow
 import "std/html.vow";
 
-proc main() -> i64 {
+proc main() {
   let e = html.label(Unit, "a", "</a><script>alert(1)</script>");
-  let e = html.attr(Unit, e, "href", " java\nscript:alert(1)");
-  let e = html.attr(Unit, e, "title", "\" onclick=\"alert(1)");
-  let e = html.attr(Unit, e, "onclick", "alert(1)");
-  let e = html.add(Unit, html.el(Unit, "p"), e);
-  std.print_line(html.render(Unit, e));
-  html.free(Unit, e);
-  0
+  let e = html.attr(e, "href", " java\nscript:alert(1)");
+  let e = html.attr(e, "title", "\" onclick=\"alert(1)");
+  let e = html.attr(e, "onclick", "alert(1)");
+  let e = html.add(Unit, html.el("p"), e);
+  print_line(html.render(e));
+  html.free(e);
 }
 // prints: <p><a href="about:invalid#refused" title="&quot; onclick=&quot;alert(1)" data-refused="onclick">&lt;/a&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a></p>
 ```
@@ -254,32 +251,32 @@ fn problem(ref email: Str) -> Str {
 
 fn view(ref s: Model) -> html.Node(Msg) {
   if s.done {
-    html.attr(Msg, html.label(Msg, "p", "Thank you."), "role", "status")
+    html.attr(Msg, html.label("p", "Thank you."), "role", "status")
   } else {
     let wrong = if Str.len(s.problem) == 0 { false } else { true };
-    let field = html.attr(Msg, html.el(Msg, "input"), "id", "email");
-    let field = html.attr(Msg, html.attr(Msg, field, "name", "email"), "type", "email");
-    let field = html.attr(Msg, field, "value", Str.clone(s.email));
+    let field = html.attr(Msg, html.el("input"), "id", "email");
+    let field = html.attr(html.attr(field, "name", "email"), "type", "email");
+    let field = html.attr(field, "value", Str.clone(s.email));
     let field = if wrong {
-      html.attr(Msg, html.attr(Msg, field, "aria-invalid", "true"), "aria-describedby", "wrong")
+      html.attr(html.attr(field, "aria-invalid", "true"), "aria-describedby", "wrong")
     } else {
       field
     };
     let form = html.attr(
-      Msg, html.flag(Msg, html.el(Msg, "form"), "novalidate", true), "method", "post"
+      html.flag(Msg, html.el("form"), "novalidate", true), "method", "post"
     );
     let form = html.add(
-      Msg, form, html.attr(Msg, html.label(Msg, "label", "E-mail address"), "for", "email")
+      form, html.attr(Msg, html.label("label", "E-mail address"), "for", "email")
     );
-    let form = html.add(Msg, form, field);
+    let form = html.add(form, field);
     let form = if wrong {
       html.add(
-        Msg, form, html.show(Msg, html.attr(Msg, html.el(Msg, "p"), "id", "wrong"), s.problem)
+        form, html.show(html.attr(Msg, html.el("p"), "id", "wrong"), s.problem)
       )
     } else {
       form
     };
-    html.on(Msg, html.add(Msg, form, html.label(Msg, "button", "Subscribe")), "submit", Msg.send)
+    html.on(html.add(form, html.label("button", "Subscribe")), "submit", Msg.send)
   }
 }
 
@@ -295,9 +292,9 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   };
   let why = problem(email);
   if Str.len(why) == 0 {
-    ui.done(Model, Msg, Model.model(email, why, true))
+    ui.done(Model.model(email, why, true))
   } else {
-    ui.focus(Model, Msg, ui.done(Model, Msg, Model.model(email, why, false)), "email")
+    ui.focus(Model, Msg, ui.done(Model.model(email, why, false)), "email")
   }
 }
 
@@ -308,20 +305,19 @@ proc after(fields: Str) -> Str {
   match input { input(fields, number, x, y) => Str.drop(fields) };
   match step {
     step(s, effects) => {
-      vec.free_all(ui.Effect(Msg), effects, fn(e: ui.Effect(Msg)) => ui.free_effect(Msg, e));
+      vec.free_all(effects, fn(e) => ui.free_effect(e));
       let e = view(s);
       free(s);
-      let shown = html.render(Msg, e);
-      html.free(Msg, e);
+      let shown = html.render(e);
+      html.free(e);
       shown
     },
   }
 }
 
-proc main() -> i64 {
-  std.print_line(after("email=ada%40example.org"));
-  std.print_line(after("email=ada"));
-  0
+proc main() {
+  print_line(after("email=ada%40example.org"));
+  print_line(after("email=ada"));
 }
 // prints: <p role="status">Thank you.</p>
 // prints: <form novalidate="" method="post"><label for="email">E-mail address</label><input id="email" name="email" type="email" value="ada" aria-invalid="true" aria-describedby="wrong"><p id="wrong">This address has no @ in it.</p><button>Subscribe</button></form>
@@ -378,7 +374,7 @@ fn free_found(f: Found) -> Unit {
     nothing => Unit.unit,
     looking => Unit.unit,
     failed(why) => Str.drop(why),
-    found(names) => vec.free_all(Str, names, fn(s: Str) => Str.drop(s)),
+    found(names) => vec.free_all(names, fn(s) => Str.drop(s)),
   }
 }
 
@@ -387,7 +383,7 @@ proc read(ref body: Str) -> Found {
   match json.parse(body) {
     error(e) => Found.failed(json.message(body, e)),
     ok(v) => {
-      let names = json.items(Str, v, "names", fn(ref x: json.Value) => json.as_str(x, "?"));
+      let names = json.items(v, "names", fn(ref x) => json.as_str(x, "?"));
       json.free(v);
       Found.found(names)
     },
@@ -396,21 +392,21 @@ proc read(ref body: Str) -> Found {
 
 fn show_found(ref f: Found) -> html.Node(Msg) {
   match f {
-    nothing => html.el(Msg, "p"),
-    looking => html.label(Msg, "p", "Looking .."),
-    failed(why) => html.attr(Msg, html.show(Msg, html.el(Msg, "p"), why), "role", "alert"),
+    nothing => html.el("p"),
+    looking => html.label("p", "Looking .."),
+    failed(why) => html.attr(html.show(Msg, html.el("p"), why), "role", "alert"),
     found(names) => html.each(
-      Msg, Str, html.el(Msg, "ul"), names,
-      fn(i: i64, ref name: Str) => html.show(Msg, html.el(Msg, "li"), name)
+      Msg, Str, html.el("ul"), names,
+      fn(i, ref name) => html.show(Msg, html.el("li"), name)
     ),
   }
 }
 
 fn view(ref s: Model) -> html.Node(Msg) {
-  let field = html.attr(Msg, html.el(Msg, "input"), "type", "search");
-  let field = html.attr(Msg, field, "aria-label", "Name");
-  let field = html.on(Msg, html.value(Msg, field, Str.clone(s.find)), "input", Msg.typed);
-  html.add(Msg, html.add(Msg, html.el(Msg, "main"), field), show_found(s.found))
+  let field = html.attr(Msg, html.el("input"), "type", "search");
+  let field = html.attr(field, "aria-label", "Name");
+  let field = html.on(html.value(field, Str.clone(s.find)), "input", Msg.typed);
+  html.add(html.add(Msg, html.el("main"), field), show_found(s.found))
 }
 
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
@@ -419,24 +415,24 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
       typed => {
         Str.drop(find);
         let s = Model.model(Str.clone(input.text), found);
-        ui.after(Model, Msg, ui.done(Model, Msg, s), "ask", 200, Msg.ask)
+        ui.after(Model, Msg, ui.done(s), "ask", 200, Msg.ask)
       },
       ask => {
         let url = html.put_field("/people?limit=20", "name", Str.clone(find));
         free_found(found);
         let s = Model.model(find, Found.looking);
         ui.fetch(
-          Model, Msg, ui.done(Model, Msg, s), "people", "GET", url, "", Msg.answer, Msg.no_answer
+          Model, Msg, ui.done(s), "people", "GET", url, "", Msg.answer, Msg.no_answer
         )
       },
       answer => {
         free_found(found);
-        ui.done(Model, Msg, Model.model(find, read(input.text)))
+        ui.done(Model.model(find, read(input.text)))
       },
       no_answer => {
         free_found(found);
-        let why = Str.concat("There is no answer: ", input.text);
-        ui.done(Model, Msg, Model.model(find, Found.failed(why)))
+        let why = $"There is no answer: {input.text}";
+        ui.done(Model.model(find, Found.failed(why)))
       },
     },
   }
@@ -463,22 +459,22 @@ type Msg { start, cancel, more, done }
 
 proc is_prime(n: i64) -> Bool {
   loop (d: i64 = 2) -> Bool {
-    if n < d * d { break(true) } else { if 0 < d { if i64.rem(n, d, auto) == 0 { break(false) } else { continue(d + 1) } } else { break(false) } }
+    if n < d * d { break(true) } else { if 0 < d { if i64.rem(n, d) == 0 { break(false) } else { continue(d + 1) } } else { break(false) } }
   }
 }
 
 // The thread. It says how many primes it has found after every 10000 numbers, and ends when nobody wants to know.
-proc count(to: i64, out: chan.Sender(Str)) -> Unit {
+proc count(to: i64, out: chan.Sender(Str)) {
   loop (n: i64 = 2, k: i64 = 0) -> Unit {
     if to <= n { break(Unit.unit) } else {
       let k = if is_prime(n) { k + 1 } else { k };
-      let wanted = if i64.rem(n, 10000, auto) == 0 {
-        match chan.send(Str, out, Str.from_i64(k)) { sent => true, refused(s) => { Str.drop(s); false } }
+      let wanted = if i64.rem(n, 10000) == 0 {
+        match chan.send(out, $"{k}") { sent => true, refused(s) => { Str.drop(s); false } }
       } else { true };
       if wanted { continue(n + 1, k) } else { break(Unit.unit) }
     }
   }
-  chan.close(Str, out)
+  chan.close(out)
 }
 
 proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
@@ -488,12 +484,12 @@ proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
         ends(out, results) => {
           spawn count(10000000, out);
           let s = ui.done(Model, Msg, Model.model(0, true));
-          work.receive(Model, Msg, s, "count", results, Msg.more, Msg.done)
+          work.receive(s, "count", results, Msg.more, Msg.done)
         },
       },
-      more => ui.done(Model, Msg, Model.model(option.or(i64, text.parse_i64(input.text), primes), busy)),
-      done => ui.done(Model, Msg, Model.model(primes, false)),
-      cancel => ui.cancel(Model, Msg, ui.done(Model, Msg, Model.model(primes, false)), "count"),
+      more => ui.done(Model.model(option.or(text.parse_i64(input.text), primes), busy)),
+      done => ui.done(Model.model(primes, false)),
+      cancel => ui.cancel(Model, Msg, ui.done(Model.model(primes, false)), "count"),
     },
   }
 }
@@ -534,36 +530,35 @@ import "std/json.vow";
 type Job : Own { job(id: i64, title: Str, tags: vec.Vec(Str)) }
 
 fn read(ref v: json.Value) -> Job {
-  let tags = json.items(Str, v, "tags", fn(ref x: json.Value) => json.as_str(x, ""));
+  let tags = json.items(v, "tags", fn(ref x) => json.as_str(x, ""));
   Job.job(json.int(v, "id", 0), json.str(v, "title", "(no title)"), tags)
 }
 
 proc write(j: Job) -> json.Value {
   match j {
     job(id, title, tags) => {
-      let list = json.list_of(Str, tags, proc(ref t: Str) => json.Value.text(Str.clone(t)));
-      vec.free_all(Str, tags, fn(t: Str) => Str.drop(t));
+      let list = json.list_of(tags, proc(ref t) => json.Value.text(Str.clone(t)));
+      vec.free_all(tags, fn(t) => Str.drop(t));
       json.put(json.put_str(json.put_int(json.object(), "id", id), "title", title), "tags", list)
     },
   }
 }
 
-proc show(s: Str) -> Unit {
+proc show(s: Str) {
   match json.parse(s) {
     ok(v) => {
       let j = read(v);
       json.free(v);
-      std.print_line(json.to_str(write(j)))
+      print_line(json.to_str(write(j)))
     },
-    error(e) => std.print_line(json.message(s, e)),
+    error(e) => print_line(json.message(s, e)),
   };
   Str.drop(s)
 }
 
-proc main() -> i64 {
+proc main() {
   show("{\"tags\": [\"a\", \"\\u00e9\"], \"id\": 7}");
   show("{\"id\": 7,}");
-  0
 }
 // prints: {"id":7,"title":"(no title)","tags":["a","é"]}
 // prints: line 1, column 10: a name in quotes is expected here
@@ -615,10 +610,10 @@ fn problem(ref name: Str, ref words: Str) -> Str {
   }
 }
 
-proc write_book(ref b: vec.Vec(Entry)) -> Str { json.to_str(json.of_vec(Entry, b, Entry.to_json)) }
+proc write_book(ref b: vec.Vec(Entry)) -> Str { json.to_str(json.of_vec(b, Entry.to_json)) }
 
 proc read_book(ref s: Str) -> json.As(vec.Vec(Entry)) {
-  json.read(vec.Vec(Entry), s, proc(ref v: json.Value) => json.read_vec(Entry, v, Entry.from_json, Entry.free))
+  json.read(s, proc(ref v) => json.read_vec(v, Entry.from_json, Entry.free))
 }
 
 // ----- Both sides: what it looks like -----
@@ -628,35 +623,35 @@ type Model : Own { model(book: vec.Vec(Entry), name: Str, words: Str, note: Str)
 type Msg { name, words, send, saved, refused }
 
 fn labelled(id: Str, label: Str, field: html.Node(Msg)) -> html.Node(Msg) {
-  let field = html.attr(Msg, html.attr(Msg, field, "id", Str.clone(id)), "name", Str.clone(id));
-  let label = html.attr(Msg, html.label(Msg, "label", label), "for", id);
-  html.add(Msg, html.add(Msg, html.el(Msg, "p"), label), field)
+  let field = html.attr(html.attr(field, "id", Str.clone(id)), "name", Str.clone(id));
+  let label = html.attr(Msg, html.label("label", label), "for", id);
+  html.add(html.add(Msg, html.el("p"), label), field)
 }
 
 fn show_entry(ref e: Entry) -> html.Node(Msg) {
-  html.add(Msg, html.show(Msg, html.el(Msg, "li"), e.words), html.show(Msg, html.el(Msg, "cite"), e.name))
+  html.add(html.show(Msg, html.el("li"), e.words), html.show(Msg, html.el("cite"), e.name))
 }
 
 fn view(ref s: Model) -> html.Node(Msg) {
-  let name = html.on(Msg, html.value(Msg, html.el(Msg, "input"), Str.clone(s.name)), "input", Msg.name);
-  let words = html.on(Msg, html.value(Msg, html.el(Msg, "textarea"), Str.clone(s.words)), "input", Msg.words);
-  let form = html.attr(Msg, html.el(Msg, "form"), "method", "post");
-  let form = html.add(Msg, form, labelled("name", "Your name", name));
-  let form = html.add(Msg, form, labelled("words", "Your words", words));
-  let form = html.add(Msg, form, html.label(Msg, "button", "Write it down"));
-  let note = html.attr(Msg, html.show(Msg, html.el(Msg, "p"), s.note), "role", "status");
-  let form = html.on(Msg, html.add(Msg, form, note), "submit", Msg.send);
-  let list = html.each(Msg, Entry, html.el(Msg, "ol"), s.book, fn(i: i64, ref e: Entry) => show_entry(e));
-  let e = html.add(Msg, html.el(Msg, "main"), html.label(Msg, "h1", "Guest book"));
-  html.add(Msg, html.add(Msg, e, form), list)
+  let name = html.on(html.value(Msg, html.el("input"), Str.clone(s.name)), "input", Msg.name);
+  let words = html.on(html.value(Msg, html.el("textarea"), Str.clone(s.words)), "input", Msg.words);
+  let form = html.attr(Msg, html.el("form"), "method", "post");
+  let form = html.add(form, labelled("name", "Your name", name));
+  let form = html.add(form, labelled("words", "Your words", words));
+  let form = html.add(form, html.label("button", "Write it down"));
+  let note = html.attr(html.show(Msg, html.el("p"), s.note), "role", "status");
+  let form = html.on(html.add(form, note), "submit", Msg.send);
+  let list = html.each(Msg, Entry, html.el("ol"), s.book, fn(i, ref e) => show_entry(e));
+  let e = html.add(Msg, html.el("main"), html.label("h1", "Guest book"));
+  html.add(html.add(e, form), list)
 }
 
 // ----- The browser -----
 
 // `data`: what the server put into the page, and made the elements from that are there.
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  let book = match read_book(data) { ok(b) => b, error(why) => { Str.drop(why); vec.new(Entry) } };
-  ui.done(Model, Msg, Model.model(book, "", "", ""))
+  let book = match read_book(data) { ok(b) => b, error(why) => { Str.drop(why); vec.new() } };
+  ui.done(Model.model(book, "", "", ""))
 }
 
 proc send(book: vec.Vec(Entry), name: Str, words: Str) -> ui.Step(Model, Msg) {
@@ -665,10 +660,10 @@ proc send(book: vec.Vec(Entry), name: Str, words: Str) -> ui.Step(Model, Msg) {
   let why = problem(who, what);
   let ok = Str.len(why) == 0;
   let e = Entry.entry(who, what);
-  let body = json.write(Entry, e, Entry.to_json);
+  let body = json.write(e, Entry.to_json);
   Entry.free(e);
   let s = ui.done(Model, Msg, Model.model(book, name, words, why));
-  if ok { ui.fetch(Model, Msg, s, "send", "POST", "/entries", body, Msg.saved, Msg.refused) } else { Str.drop(body); s }
+  if ok { ui.fetch(s, "send", "POST", "/entries", body, Msg.saved, Msg.refused) } else { Str.drop(body); s }
 }
 
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
@@ -676,49 +671,49 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
     model(book, name, words, note) => {
       Str.drop(note);
       match m {
-        name => { Str.drop(name); ui.done(Model, Msg, Model.model(book, Str.clone(input.text), words, "")) },
-        words => { Str.drop(words); ui.done(Model, Msg, Model.model(book, name, Str.clone(input.text), "")) },
+        name => { Str.drop(name); ui.done(Model.model(book, Str.clone(input.text), words, "")) },
+        words => { Str.drop(words); ui.done(Model.model(book, name, Str.clone(input.text), "")) },
         send => send(book, name, words),
         saved => match read_book(input.text) {
           ok(new) => {
-            vec.free_all(Entry, book, Entry.free);
+            vec.free_all(book, Entry.free);
             Str.drop(words);
-            ui.focus(Model, Msg, ui.done(Model, Msg, Model.model(new, name, "", "Thank you.")), "words")
+            ui.focus(Model, Msg, ui.done(Model.model(new, name, "", "Thank you.")), "words")
           },
-          error(why) => ui.done(Model, Msg, Model.model(book, name, words, why)),
+          error(why) => ui.done(Model.model(book, name, words, why)),
         },
-        refused => ui.done(Model, Msg, Model.model(book, name, words, Str.concat("Not saved: ", input.text))),
+        refused => ui.done(Model.model(book, name, words, $"Not saved: {input.text}")),
       }
     },
   }
 }
 
-export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(Model, Msg, data, url, init) }
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
 
 export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
-  ui.step(Model, Msg, p, event, update, view)
+  ui.step(p, event, update, view)
 }
 
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, Model.free) }
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, Model.free) }
 
 // ----- The server -----
 
 // What the threads of the server share.
 type Shelf : Own { shelf(site: site.Site, book: vec.Vec(Entry)) }
 
-proc drop_shelf(s: Shelf) -> Unit { match s { shelf(site, book) => { site.free(site); vec.free_all(Entry, book, Entry.free) } } }
+proc drop_shelf(s: Shelf) { match s { shelf(site, book) => { site.free(site); vec.free_all(book, Entry.free) } } }
 
 // The shelf after a request, and what it answers.
 fn Answer() -> Own { shared.Did(Shelf, http.Response) }
 
-fn answer(s: Shelf, r: http.Response) -> Answer() { shared.Did.did(Shelf, http.Response, s, r) }
+fn answer(s: Shelf, r: http.Response) -> Answer() { shared.Did.did(s, r) }
 
 // The page with the book as it is.
 proc show_page(s: Shelf, status: i64, note: Str) -> Answer() {
   let shelf(site, book) = s;
   let data = write_book(book);
   let m = Model.model(book, "", "", note);
-  let mk(ok, headers, body) = site.page(Msg, site, "", view(m), data);
+  let mk(ok, headers, body) = site.page(site, "", view(m), data);
   let model(book, name, words, note) = m;
   Str.drop(name);
   Str.drop(words);
@@ -738,7 +733,7 @@ fn add(s: Shelf, e: Entry) -> Added {
   if Str.len(why) == 0 {
     let shelf(site, book) = s;
     Str.drop(why);
-    Added.ok(Shelf.shelf(site, vec.push(Entry, book, e)))
+    Added.ok(Shelf.shelf(site, vec.push(book, e)))
   } else { Entry.free(e); Added.refused(s, why) }
 }
 
@@ -752,7 +747,7 @@ proc take_form(s: Shelf, ref body: Str) -> Answer() {
 
 // An entry as JSON, from the program in the browser. The answer is the whole book.
 proc take_json(s: Shelf, ref body: Str) -> Answer() {
-  let ok(e) = json.read(Entry, body, Entry.from_json) else { error(why) => answer(s, http.text(400, why)) };
+  let ok(e) = json.read(body, Entry.from_json) else { error(why) => answer(s, http.text(400, why)) };
   match add(s, e) {
     ok(s) => { let r = http.text(200, write_book(s.book)); answer(s, r) },
     refused(s, why) => answer(s, http.text(422, why)),
@@ -778,7 +773,7 @@ fn Handle() -> Own { shared.Cell(Shelf) }
 
 // The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) {
-  let r = shared.use(Shelf, http.Request, http.Response, h, q, proc(s: Shelf, q: http.Request) => {
+  let r = shared.use(h, q, proc(s, q) => {
     let path = http.path(q.target);
     let r = route(s, q, path);
     Str.drop(path);
@@ -789,12 +784,12 @@ proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) 
   http.Turn.go(Handle(), h, http.respond(w, http.Response.mk(status, http.Headers.cons("connection", "close", hs), body)))
 }
 
-proc leave(h: Handle()) -> Unit { shared.drop(Shelf, h, drop_shelf) }
+proc leave(h: Handle()) { shared.drop(h, drop_shelf) }
 
 // Sixteen threads read requests and write answers, and use the shelf in turn.
 proc run(s: site.Site, l: net.Listener) -> i64 {
-  let h = shared.new(Shelf, Shelf.shelf(s, vec.new(Entry)));
-  let r = http.serve_with(Handle(), Handle(), l, 16, http.limits(), h, proc(ref h: Handle()) => shared.clone(Shelf, h), turn, leave);
+  let h = shared.new(Shelf.shelf(s, vec.new()));
+  let r = http.serve_with(Handle(), Handle(), l, 16, http.limits(), h, proc(ref h: Handle()) => shared.clone(h), turn, leave);
   leave(h);
   match r { ok => 0, error(code) => { io.eprint_line(io.message(code)); 1 } }
 }
@@ -804,14 +799,14 @@ proc main() -> i64 {
   let dir = text.nth(args, 0, "book-site");
   let port = text.nth(args, 1, "8080");
   text.drop_list(args);
-  let n = option.or(i64, text.parse_i64(port), -1);
+  let n = option.or(text.parse_i64(port), -1);
   Str.drop(port);
   let opened = site.open(dir);
   Str.drop(dir);
   let ok(s) = opened else { failed(why) => { std.print_line(why); 1 } };
   match net.listen(net.local(n)) {
-    error(code) => { site.free(s); std.print_line(io.message(code)); 1 },
-    ok(l) => { std.print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
+    error(code) => { site.free(s); print_line(io.message(code)); 1 },
+    ok(l) => { print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
   }
 }
 // prints: There is no index.html made by `vow build --target web`.
@@ -899,7 +894,7 @@ export fn tally.show(ref t: Tally) -> Str {
 
 export fn tally.free(t: Tally) -> Unit { match t { tally(words, count) => Str.drop(words) } }
 
-proc main() -> i64 { 0 }
+proc main() {}
 ```
 
 ```text

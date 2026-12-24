@@ -14,7 +14,9 @@ import "std/float.vow";
 import "std/math.vow";
 
 // The count, the mean and the sum of the squares of the distances from it.
-type Stats { stats(n: i64, mean: f64, squares: f64) }
+type Stats {
+  stats(n: i64, mean: f64, squares: f64),
+}
 
 // The statistics of the numbers seen so far and `x`, without keeping the numbers
 // (Welford's method).
@@ -28,11 +30,14 @@ fn include(s: Stats, x: f64) -> Stats {
 // The statistics of the numbers between the spaces of `text`; words that are none are
 // left out.
 proc read(ref text: Str) -> Stats {
-  loop (i: i64 = 0, start: i64 = 0, s: Stats = Stats.stats(0, 0.0, 0.0),
-        ghost lo: Eq(Bool, 0 <= start, true), ghost order: Eq(Bool, start <= i, true)) -> Stats {
+  loop (i: i64 = 0, start: i64 = 0, s: Stats = Stats.stats(0, 0.0, 0.0)) -> Stats
+    where 0 <= start, start <= i {
     if i < Str.len(text) {
-      if Str.byte(text, i) == ' ' {
-        let s = match float.parse_part(text, start, i) { none => s, some(x) => include(s, x) };
+      if text[i] == ' ' {
+        let s = match float.parse_part(text, start, i) {
+          none => s,
+          some(x) => include(s, x),
+        };
         continue(i + 1, i + 1, s)
       } else {
         continue(i + 1, start, s)
@@ -48,9 +53,13 @@ proc read(ref text: Str) -> Stats {
 proc fixed_point() -> Stats {
   loop (n: i64 = 0, x: f64 = 1.0) -> Stats {
     let next = x -. (math.cos(x) -. x) /. (f64.neg(math.sin(x)) -. 1.0);
-    if next ==. x { break(Stats.stats(n, x, 0.0)) }
-    else if n < 50 { continue(n + 1, next) }
-    else { break(Stats.stats(n, float.nan(), 0.0)) }
+    if next ==. x {
+      break(Stats.stats(n, x, 0.0))
+    } else if n < 50 {
+      continue(n + 1, next)
+    } else {
+      break(Stats.stats(n, float.nan(), 0.0))
+    }
   }
 }
 

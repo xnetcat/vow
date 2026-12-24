@@ -490,6 +490,8 @@ fn scramble(t: &TermRef) -> TermRef {
         },
         Term::Continue { args, .. } => Term::Continue { args: args.iter().map(s).collect(), span: sp },
         Term::Break { value, .. } => Term::Break { value: s(value), span: sp },
+        Term::LeftOut { .. } => Term::LeftOut { span: sp },
+        Term::ByType { form, args: [a, b], .. } => Term::ByType { form: *form, args: [s(a), s(b)], span: sp },
     })
 }
 

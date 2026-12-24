@@ -7,8 +7,8 @@ to hold for all values: 200 are made, and the smallest that fails is shown, with
 ```vow
 import "std/fake.vow";
 import "std/gen.vow";
-type Even { even(n: i64, ghost h: Eq(i64, i64.rem(n, 2), 0)) } derive (show, gen)   // a linear type: `free` too
-proc test.half(e: Even, ghost h: Eq(Bool, 0 <= e.n, true)) -> Bool { 2 * i64.div(e.n, 2) == e.n }
+type Even { even(n: i64) where even: i64.rem(n, 2) == 0 } derive (show, gen)   // a linear type: `free` too
+proc test.half(e: Even) -> Bool where 0 <= e.n { 2 * i64.div(e.n, 2) == e.n }
 
 proc save(ref path: Str, ref s: Str) -> io.Done needs fs.Files {
   fs.Files.write(path, s)?;

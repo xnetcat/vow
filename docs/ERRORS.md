@@ -1,6 +1,6 @@
 # The errors that come up most
 
-Twenty codes that are met again and again. For each: a program that has the error, what is wrong with it, and the same program
+The codes that are met again and again. For each: a program that has the error, what is wrong with it, and the same program
 repaired. `vow guide E2035` prints the part on one of them. All codes, each with one line, are in the
 [reference](LANGUAGE.md#11-diagnostics).
 
@@ -90,21 +90,22 @@ fn area(width: i64, height: i64) -> i64 { width * height }
 
 ## E2002: the types do not match
 
-The notes give the type that was expected and the one that was found. Nothing is converted by itself: `i64.to_f64(n)` makes
-a float, `Str.from_i64(n)` a string. In a call of a generic function the usual reason is a type argument that is missing.
+The notes give the type that was expected and the one that was found, and for an argument the parameter it is for. Nothing
+is converted by itself.
 
 ```vow-error
 // expect: E2002
-import "std/vec.vow";
-
-fn one() -> vec.Vec(i64) { vec.push(vec.new(i64), 1) }
+fn label(n: i64) -> Str { Str.concat("no. ", n) }
 ```
+
+`$"{n}"` makes a string of a value, `f64.from_i64(n)` a float:
 
 ```vow
-import "std/vec.vow";
-
-fn one() -> vec.Vec(i64) { vec.push(i64, vec.new(i64), 1) }
+fn label(n: i64) -> Str { $"no. {n}" }
 ```
+
+In a call of a generic function, look at what is left out: all the first arguments that the others say, as in `vec.push(v, 1)`, or
+none, as in `vec.push(i64, v, 1)`.
 
 ## E2011: a recursion that is not seen to end
 
@@ -142,14 +143,14 @@ As E1010, for a `proc` that is passed on. Functions of the library that take a `
 
 ```vow-error
 // expect: E2014
-proc shown(n: i64) -> i64 { io.print_i64(n); n }
+proc shown(n: i64) -> i64 { print_line(n); n }
 
 fn apply(f: (n: i64) -> i64, n: i64) -> i64 { f(n) }
 fn start() -> i64 { apply(shown, 1) }
 ```
 
 ```vow
-proc shown(n: i64) -> i64 { io.print_i64(n); n }
+proc shown(n: i64) -> i64 { print_line(n); n }
 
 proc apply(f: proc(n: i64) -> i64, n: i64) -> i64 { f(n) }
 proc start() -> i64 { apply(shown, 1) }
@@ -162,23 +163,22 @@ facts hold and the goal does not. These numbers are the case that was forgotten.
 
 ```vow-error
 // expect: E2035
-fn first(ref s: Str) -> i64 { Str.byte(s, 0) }
+fn first(ref s: Str) -> i64 { s[0] }
 ```
 
 Either the case is treated,
 
 ```vow
-fn first(ref s: Str) -> i64 { if 0 < Str.len(s) { Str.byte(s, 0) } else { -1 } }
+fn first(ref s: Str) -> i64 { if 0 < Str.len(s) { s[0] } else { -1 } }
 ```
 
 or the caller has to rule it out:
 
 ```vow
-fn first(ref s: Str, ghost some: Eq(Bool, 0 < Str.len(s), true)) -> i64 { Str.byte(s, 0) }
+fn first(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] }
 ```
 
-In a loop the missing fact is mostly one about a loop variable: add it as an invariant, such as
-`ghost lo: Eq(Bool, 0 <= i, true)`.
+In a loop the missing fact is mostly one about a loop variable: add it as an invariant, `loop (i: i64 = 0) -> R where 0 <= i`.
 
 ## E2037: a measure that is not seen to get smaller
 
@@ -215,6 +215,30 @@ fn name(ref p: Person) -> Str { Str.clone(p.name) }
 fn into_name(p: Person) -> Str { let person(name, age) = p; name }
 ```
 
+## E2070: nothing says a type that was left out
+
+A call leaves out types and sizes when its other arguments, or the type that is wanted there, say them. An empty vector alone
+does not say what will be in it, and the lines after it are not asked.
+
+```vow-error
+// expect: E2070
+import "std/vec.vow";
+
+fn threes() -> vec.Vec(i64) {
+  let v = vec.new();
+  vec.push(v, 3)
+}
+```
+
+```vow
+import "std/vec.vow";
+
+fn threes() -> vec.Vec(i64) {
+  let v = vec.new(i64);
+  vec.push(v, 3)
+}
+```
+
 ## E2501: lent after it was used up
 
 A call that takes an argument without `ref` uses it up. After that the name means nothing.
@@ -222,7 +246,7 @@ A call that takes an argument without `ref` uses it up. After that the name mean
 ```vow-error
 // expect: E2501
 fn greeting(name: Str) -> i64 {
-  let s = Str.concat("Hello ", name);
+  let s = $"Hello {name}";
   Str.drop(name);
   Str.drop(s);
   Str.len(s)
@@ -233,7 +257,7 @@ Look first, use up last:
 
 ```vow
 fn greeting(name: Str) -> i64 {
-  let s = Str.concat("Hello ", name);
+  let s = $"Hello {name}";
   Str.drop(name);
   let n = Str.len(s);
   Str.drop(s);
@@ -263,20 +287,18 @@ What owns memory has to be freed, returned or passed on, on every way through th
 
 ```vow-error
 // expect: E2503
-proc main() -> i64 {
-  let s = Str.from_i64(42);
-  io.print_str(s);
-  0
+proc main() {
+  let s = $"{6 * 7}";
+  print_line(s);
 }
 ```
 
 ```vow
 // prints: 42
-proc main() -> i64 {
-  let s = Str.push(Str.from_i64(42), '\n');
-  io.print_str(s);
+proc main() {
+  let s = $"{6 * 7}";
+  print_line(s);
   Str.drop(s);
-  0
 }
 ```
 
@@ -316,14 +338,14 @@ lost.
 
 ```vow-error
 // expect: E2506
-fn digits(n: i64) -> i64 { Str.len(Str.from_i64(n)) }
+fn digits(n: i64) -> i64 { Str.len($"{n}") }
 ```
 
 Give it a name, lend that, and free it:
 
 ```vow
 fn digits(n: i64) -> i64 {
-  let s = Str.from_i64(n);
+  let s = $"{n}";
   let size = Str.len(s);
   Str.drop(s);
   size
@@ -360,7 +382,7 @@ never, so it cannot consume something that has to be used up once.
 import "std/vec.vow";
 
 fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
-  vec.fold(i64, Str, v, "", fn(text: Str, x: i64) => std.push_i64(Str.concat(title, text), x))
+  vec.fold(v, "", fn(text, x) => std.push_i64(Str.concat(title, text), x))
 }
 ```
 
@@ -370,6 +392,6 @@ What each call changes goes in as an argument and comes back as the result, from
 import "std/vec.vow";
 
 fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
-  vec.fold(i64, Str, v, title, fn(text: Str, x: i64) => std.push_i64(text, x))
+  vec.fold(v, title, fn(text, x) => std.push_i64(text, x))
 }
 ```

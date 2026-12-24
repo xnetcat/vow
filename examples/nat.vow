@@ -5,10 +5,7 @@
 // equation, with the induction hypothesis as the recursive call. The runtime part of
 // the program works on i64; the proof is checked once and erased.
 
-type Nat {
-  zero,
-  succ(n: Nat),
-}
+type Nat { zero, succ(n: Nat) }
 
 fn add(n: Nat, m: Nat) -> Nat {
   match n {
@@ -19,7 +16,7 @@ fn add(n: Nat, m: Nat) -> Nat {
 
 // Equal numbers have equal successors: std.cong with the function Nat.succ.
 fn cong_succ(a: Nat, b: Nat, ghost h: Eq(Nat, a, b)) -> Eq(Nat, Nat.succ(a), Nat.succ(b)) {
-  std.cong(Nat, Nat, fn(x: Nat) => Nat.succ(x), a, b, h)
+  std.cong(fn(x: Nat) => Nat.succ(x), a, b, h)
 }
 
 // n + 0 = n, by induction on n. The match generalises the goal over n: the zero arm
@@ -41,18 +38,14 @@ fn add_succ(n: Nat, m: Nat) -> Eq(Nat, add(n, Nat.succ(m)), Nat.succ(add(n, m)))
   }
 }
 
-fn three() -> Nat {
-  Nat.succ(Nat.succ(Nat.succ(Nat.zero)))
-}
+fn three() -> Nat { Nat.succ(Nat.succ(Nat.succ(Nat.zero))) }
 
 // The runtime side: the sum 0 + 1 + ... + (n - 1) by a loop, and Gauss's formula.
 proc triangle(i: i64, n: i64, acc: i64) -> i64 {
   if i == n { acc } else { triangle(i + 1, n, acc + i) }
 }
 
-fn gauss(n: i64) -> i64 {
-  i64.div(n * (n - 1), 2)
-}
+fn gauss(n: i64) -> i64 { i64.div(n * (n - 1), 2) }
 
 proc main() -> i64 {
   // Proofs can be computed in runtime code; they are erased.

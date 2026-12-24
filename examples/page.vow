@@ -7,25 +7,32 @@ type Book : Own { book(title: Str, address: Str, year: i64) } derive (free)
 
 // No events here, so the messages are of the type `Unit`.
 fn book_item(ref b: Book) -> html.Node(Unit) {
-  let link = html.show(Unit, html.attr(Unit, html.el(Unit, "a"), "href", Str.clone(b.address)), b.title);
-  let item = html.add(Unit, html.el(Unit, "li"), link);
-  if b.year < 1900 { html.add(Unit, item, html.label(Unit, "strong", "old")) } else { html.number(Unit, html.text(Unit, item, ", "), b.year) }
+  let link = html.show(html.attr(Unit, html.el("a"), "href", Str.clone(b.address)), b.title);
+  let item = html.add(Unit, html.el("li"), link);
+  if b.year < 1900 {
+    html.add(item, html.label("strong", "old"))
+  } else {
+    html.number(html.text(item, ", "), b.year)
+  }
 }
 
 fn page(ref books: vec.Vec(Book)) -> html.Node(Unit) {
-  let head = html.add(Unit, html.el(Unit, "head"), html.attr(Unit, html.el(Unit, "meta"), "charset", "utf-8"));
-  let head = html.add(Unit, head, html.label(Unit, "title", "Books & more"));
-  let list = html.class(Unit, html.el(Unit, "ul"), "books");
-  let list = html.each(Unit, Book, list, books, fn(i: i64, ref b: Book) => book_item(b));
-  let body = html.add(Unit, html.add(Unit, html.el(Unit, "body"), html.label(Unit, "h1", "Books")), list);
-  html.add(Unit, html.add(Unit, html.attr(Unit, html.el(Unit, "html"), "lang", "en"), head), body)
+  let head = html.add(Unit, html.el("head"), html.attr(Unit, html.el("meta"), "charset", "utf-8"));
+  let head = html.add(head, html.label("title", "Books & more"));
+  let list = html.class(Unit, html.el("ul"), "books");
+  let list = html.each(list, books, fn(i, ref b) => book_item(b));
+  let body = html.add(html.add(Unit, html.el("body"), html.label("h1", "Books")), list);
+  html.add(html.add(html.attr(Unit, html.el("html"), "lang", "en"), head), body)
 }
 
-proc main() -> i64 {
-  let books = vec.push(Book, vec.new(Book), Book.book("Flatland", "https://example.org/flatland?a=1&b=2", 1884));
-  let books = vec.push(Book, books, Book.book("<script>alert('x')</script>", "javascript:alert(1)", 2024));
-  let text = html.document(Unit, page(books));
+proc main() {
+  let books = vec.push(
+    Book, vec.new(), Book.book("Flatland", "https://example.org/flatland?a=1&b=2", 1884)
+  );
+  let books = vec.push(
+    books, Book.book("<script>alert('x')</script>", "javascript:alert(1)", 2024)
+  );
+  let text = html.document(page(books));
   std.print_line(text);
-  vec.free_all(Book, books, Book.free);
-  0
+  vec.free_all(books, Book.free);
 }

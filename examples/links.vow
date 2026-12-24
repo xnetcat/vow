@@ -28,11 +28,11 @@ fn add_link(out: Str, ref s: Str, ref groups: vec.Vec(i64)) -> Str {
   out
 }
 
-proc links(ref s: Str) -> Unit {
+proc links(ref s: Str) {
   match regex.compile("\\[([^\\]]*)\\]\\((https?://[^) ]+)\\)") {
     bad(at, why) => Str.drop(why),
     ok(r) => {
-      let lines = regex.fold(Str, r, s, "", add_link);
+      let lines = regex.fold(r, s, "", add_link);
       io.print_str(lines);
       Str.drop(lines);
       regex.free(r)
@@ -51,7 +51,7 @@ fn html(ref s: Str) -> Str {
   replaced(t, "\\[(?<name>[^\\]]*)\\]\\((?<to>[^) ]+)\\)", "<a href=\"${to}\">${name}</a>")
 }
 
-proc main() -> i64 {
+proc main() {
   let s = "# Tea & coffee\nHow to make **both**, with less than `100 ml` < a cup.\n## More\n- [Tea](https://example.org/tea?hot=1)\n- [Coffee](http://example.com/coffee), **not** [here](#coffee)\n";
   links(s);
   std.print_line(html(s));
@@ -59,10 +59,9 @@ proc main() -> i64 {
   match regex.compile("(tea|coffee") {
     ok(r) => regex.free(r),
     bad(at, why) => {
-      std.print_line(Str.concat(Str.concat(std.push_i64("at ", at), ": "), why));
+      std.print_line($"at {at}: {why}");
       Str.drop(why)
     },
   }
   Str.drop(s);
-  0
 }

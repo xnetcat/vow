@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
 use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, F64, I64, I64_EQ, I64_LE, I64_LT, STR};
+use vow_core::rewrite::Slot;
 use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::auto::{self, Atoms};
@@ -14,6 +15,7 @@ use crate::laws::{extended, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
+use crate::short::{leaves_out, left_out};
 use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
@@ -57,7 +59,7 @@ pub(crate) enum Pos {
     Other,
 }
 
-/// The largest universe level (LANGUAGE.md 3.7).
+/// The largest universe level (LANGUAGE.md 3.8).
 pub(crate) const MAX_LEVEL: u32 = u32::MAX - 1;
 
 /// The level above `l`, when it is a level: `Type(l)` has a type only then. Every level
@@ -189,6 +191,9 @@ pub(crate) struct Checker<'g> {
     pub rec: Option<Rc<RecInfo>>,
     /// The parameter whose argument is being checked, when that is an `auto`.
     pub(crate) argument: Option<Param>,
+    /// What the call that is checked next has to be, when it leaves out arguments that may
+    /// follow from that (short.rs).
+    expected: Option<V>,
     /// How many laws are being checked, one in the other.
     pub(crate) in_laws: u8,
     /// The laws tried for the goal at hand (`laws.rs`).
@@ -233,6 +238,7 @@ impl<'g> Checker<'g> {
             proc_uses: 0,
             rec: None,
             argument: None,
+            expected: None,
             in_laws: 0,
             tried: None,
             copied: 0,
@@ -435,7 +441,7 @@ impl<'g> Checker<'g> {
     /// `binder_mult` for a lambda and for a function type. There `ref` is accepted on a type
     /// whose values may be copied, and means nothing: `(ref x: T) -> Bool` with `T: Own`
     /// becomes such a type when `T` is `i64`, and what may arise may be written.
-    fn function_binder(&mut self, m: Mult, sort: Sort, span: Span) -> R<Mult> {
+    pub(crate) fn function_binder(&mut self, m: Mult, sort: Sort, span: Span) -> R<Mult> {
         let m = if m == Mult::Ref && sort == Sort::Type(0) { Mult::Many } else { m };
         self.binder_mult(m, sort, true, span)
     }
@@ -476,8 +482,11 @@ impl<'g> Checker<'g> {
             Val::Own => Ok((e, Sort::Own)),
             v if is_hole(v) => Ok((e, Sort::Type(0))),
             _ => {
-                let d = Diag::new(E_NOT_TYPE, t.span(), "expected a type")
+                let mut d = Diag::new(E_NOT_TYPE, t.span(), "expected a type")
                     .note(format!("actual: {}", self.show(ctx, &ty)));
+                if matches!(&*ty, Val::Neu(Head::Global(n), _) if **n == *BOOL) {
+                    d = d.note("hint: `Eq(Bool, b, true)` is the proposition that `b` is true; a comparison, `&&`, `||`, `!`, a call of a function with the result `Bool` and a variable declared as `Bool` stand for it by themselves");
+                }
                 self.diags.push(d);
                 Err(())
             }
@@ -541,6 +550,7 @@ impl<'g> Checker<'g> {
                 let e = mk(Term::Pi { mult: m, name: name.clone(), dom: de, cod: ce, span: *span });
                 Ok((e, Rc::new(Val::Type(level(i).max(level(j))))))
             }
+            Term::Lam { name, dom, .. } if matches!(**dom, Term::LeftOut { .. }) => self.no_parameter_type(name, dom.span()),
             Term::Lam { mult, name, dom, body, span } => {
                 let (de, sort) = self.check_type(ctx, dom)?;
                 let mult = &self.function_binder(*mult, sort, *span)?;
@@ -621,6 +631,9 @@ impl<'g> Checker<'g> {
             Term::Loop { .. } => self.loop_(ctx, t, mode, pos),
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, None, mode),
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
+            Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
+            // The parser writes it only as an argument and as the type of a parameter of a lambda.
+            Term::LeftOut { span } => self.err(E_LEFT_OUT, *span, "nothing says what is left out here"),
         }
     }
 
@@ -630,8 +643,15 @@ impl<'g> Checker<'g> {
         match t {
             Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
                 let Val::Pi(pm, _, pdom, pclo) = &**goal else { return Err(()) };
-                let (de, sort) = self.check_type(ctx, dom)?;
+                let given = match &**dom {
+                    Term::LeftOut { span } => self.quote(ctx, pdom, *span)?,
+                    _ => dom.clone(),
+                };
+                let (de, sort) = self.check_type(ctx, &given)?;
                 let mult = &self.function_binder(*mult, sort, *span)?;
+                if let Term::LeftOut { span } = &**dom {
+                    self.find(*span, Slot::Parameter, |_| crate::pretty::render(&de, &ctx.names));
+                }
                 // Ghost-ness must agree, and so must borrowing where it means something:
                 // for a linear type at run time. The rest of a multiplicity follows from
                 // the domain.
@@ -654,8 +674,16 @@ impl<'g> Checker<'g> {
                     self.proc_body(ctx, body, b, mode, *span)
                 } else {
                     self.lam_depth += 1;
+                    let before = self.diags.len();
                     let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
                     self.lam_depth -= 1;
+                    // A proc called in what is not yet a body: most often a parameter is missing.
+                    if let (Err(()), Val::Pi(m, next, ..), Some(d)) = (&r, &*bgoal, self.diags.get(before)) {
+                        if d.code == E_PROC_PLACEMENT {
+                            let note = format!("expected: one more parameter, `{}{next}`", mult_prefix(*m));
+                            self.diags[before].notes.push(note);
+                        }
+                    }
                     r
                 };
                 ctx.pop(1);
@@ -676,6 +704,7 @@ impl<'g> Checker<'g> {
             }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
+                self.expected = leaves_out(t).then(|| goal.clone());
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
                     Ok(e)
@@ -726,7 +755,7 @@ impl<'g> Checker<'g> {
     /// Whether a function of type `ty` may be passed where one of type `dom` is expected:
     /// the types are definitionally equal, except that a parameter may be `ref` in only one
     /// of them when its type may be copied or when the function is not used at run time.
-    fn fits(&mut self, ctx: &mut Ctx, ty: &V, dom: &V, mode: Mode) -> bool {
+    pub(crate) fn fits(&mut self, ctx: &mut Ctx, ty: &V, dom: &V, mode: Mode) -> bool {
         let base = ctx.depth();
         let (mut a, mut b) = (ty.clone(), dom.clone());
         let ok = loop {
@@ -756,6 +785,13 @@ impl<'g> Checker<'g> {
 
     /// A global or an application, with the proc call rules of sections 6.2 and 6.5.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        self.infer_call(ctx, t, Vec::new(), mode, pos)
+    }
+
+    /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,
+    /// with their types (short.rs).
+    pub(crate) fn infer_call(&mut self, ctx: &mut Ctx, t: &Term, given: Vec<(TermRef, V)>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        let goal = self.expected.take();
         let (head, args) = spine(t);
         let nargs = args.len();
         let rec = match head {
@@ -796,9 +832,11 @@ impl<'g> Checker<'g> {
             }
             _ => self.infer(ctx, head, mode, Pos::Other)?,
         };
+        let ready = if left_out(&args) > 0 || !given.is_empty() { self.follow(ctx, (head, &fty), &args, goal.as_ref(), given, mode)? } else { Vec::new() };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
         let mut lent: Vec<Lent> = Vec::new();
+        let n = args.len();
         for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
             match &*ty {
@@ -808,7 +846,11 @@ impl<'g> Checker<'g> {
                     }
                     let am = if *m == Mult::Ghost { Mode::Ghost } else { mode };
                     let apos = if *m == Mult::Ref { Pos::Place } else { Pos::Other };
-                    let ae = match self.check_arg(ctx, arg, dom, am, apos) {
+                    let checked = match ready.get(i) {
+                        Some(e) => Ok(e.clone()),
+                        None => self.check_arg(ctx, arg, dom, am, apos),
+                    };
+                    let ae = match checked {
                         Ok(ae) => {
                             if self.noting() {
                                 if let Some((env, written)) = self.written(head, before.as_ref()) {
@@ -821,7 +863,7 @@ impl<'g> Checker<'g> {
                             if let Some((env, written)) = self.written(head, before.as_ref()) {
                                 self.show_false_fact(ctx, arg, dom, &env, &written);
                             }
-                            self.note_parameter(head, i, arg.span());
+                            self.note_parameter(head, (i, n), arg.span());
                             self.or_hole(Err(()), arg.span())?
                         }
                     };
@@ -1309,13 +1351,16 @@ impl<'g> Checker<'g> {
         let mut out = Vec::new();
         let mut tys = Vec::new();
         let mut mults = Vec::new();
+        // What each variable is called: a condition without a name is what it says.
+        let mut names: Vec<Name> = Vec::new();
         for v in vars {
             let (te, sort) = self.check_type(&mut inner, &v.ty)?;
+            names.push(if &*v.name == "_" { crate::pretty::render(&te, &inner.names).into() } else { v.name.clone() });
             let m = self.binder_mult(v.mult, sort, false, v.span)?;
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
             if let Term::Auto { .. } = &*v.init {
-                self.argument = Some(Param { of: Of::Start, name: v.name.clone(), position: out.len() + 1, whole: *span });
+                self.argument = names.last().map(|n| Param { of: Of::Start, name: n.clone(), position: out.len() + 1, whole: *span });
             }
             let ie = self.check(ctx, &v.init, &goal, imode, Pos::Other);
             if ie.is_err() {
@@ -1330,7 +1375,7 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
-        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names: vars.iter().map(|v| v.name.clone()).collect(), ret: rv.clone() };
+        let frame = LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone() };
         self.loops.push(Rc::new(frame));
         let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
         self.loops.pop();

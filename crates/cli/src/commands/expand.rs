@@ -5,12 +5,13 @@ use std::path::Path;
 use vow_core::{Decl, Diag, Name};
 
 use super::Failure;
-use crate::fmt::{format, FormatError};
+use crate::fmt::{format, light, FormatError};
 use crate::{load, new_checker, parse_loaded, render, say, DeclChecker, Parsed, Source, FIRST_USER_FILE};
 
-/// Prints what the file does not say itself, in its order: for each `derive` the declarations, in the
-/// layout of `vow fmt`, after a comment that names the type and the word; for each `needs` and each `?`
-/// a comment.
+/// Prints what the file does not say itself, in its order. In the layout of `vow fmt`, after a comment
+/// that says what it is: for each `derive` the declarations, and each declaration that uses short
+/// forms (LANGUAGE.md 3.7) without them and without its comments. For each `needs` and each `?` a
+/// comment.
 pub fn expand(argv: &[String]) -> Result<u8, Failure> {
     let [file] = argv else { return Err(Failure::Usage("`vow expand` takes one FILE".into())) };
     if file.starts_with('-') {
@@ -55,15 +56,29 @@ pub fn written(loaded: &load::Loaded, shown: &str, checker: impl FnOnce() -> Box
         Ok(more) => found.extend(more),
         Err(diags) => return Err(Refused::Diags(parsed.sources, diags)),
     }
-    for d in parsed.derived.iter().filter(|d| d.span.file == loaded.first_file) {
-        let text = format(&format!("// `{}` of `{}`\n{}", d.word, d.data, d.text)).map_err(|e| {
+    let mut texts: Vec<(u32, String)> = Vec::new();
+    // An import that does not check hides nothing of what the `derive`s stand for.
+    if let Some(root) = loaded.file(loaded.first_file) {
+        for l in light::Before::of(loaded).and_then(|before| light::in_full(before, &root.text)).unwrap_or_default() {
+            let (name, at) = (&l.name, l.span.start);
+            texts.push((at, match &l.text {
+                Some((text, true)) => format!("// `{name}` in full\n{text}"),
+                Some((text, false)) => format!("// `{name}` in full, where a variable that another one hides has a number after its name\n{text}"),
+                None => format!("// `{name}` uses short forms and does not check, so it is not shown in full\n"),
+            }));
+        }
+    }
+    let derived = parsed.derived.iter().filter(|d| d.span.file == loaded.first_file);
+    texts.extend(derived.map(|d| (d.span.start, format!("// `{}` of `{}`\n{}", d.word, d.data, d.text))));
+    for (at, text) in texts {
+        let text = format(&text).map_err(|e| {
             let why = match e {
                 FormatError::Syntax(diags) => diags.first().map(|d| d.message.clone()).unwrap_or_default(),
                 FormatError::Unfaithful(why) => why,
             };
-            Refused::Layout(format!("what `derive` wrote cannot be laid out: {why} (a bug in vow)"))
+            Refused::Layout(format!("what a short form stands for cannot be laid out: {why} (a bug in vow)"))
         })?;
-        found.push((d.span.start, text));
+        found.push((at, text));
     }
     // What is written for one type keeps its order.
     found.sort_by_key(|f| f.0);

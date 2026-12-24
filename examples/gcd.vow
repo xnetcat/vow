@@ -17,25 +17,21 @@
 
 type Gcd(a: i64, b: i64) {
   mk(
-    g: i64, ghost ka: i64, ghost kb: i64,
-    ghost pos: Eq(Bool, 0 < g, true), ghost le_a: Eq(Bool, g <= a, true), ghost le_b: Eq(Bool, g <= b, true),
-    ghost by_a: Eq(Bool, g * ka == a, true), ghost by_b: Eq(Bool, g * kb == b, true),
+    g: i64, ghost ka: i64, ghost kb: i64, ghost pos: 0 < g, ghost le_a: g <= a, ghost le_b: g <= b,
+    ghost by_a: g * ka == a, ghost by_b: g * kb == b
   ),
 }
 
-fn gcd(
-  a: i64, b: i64,
-  ghost a_pos: Eq(Bool, 0 < a, true), ghost b_pos: Eq(Bool, 0 < b, true),
-  ghost a_max: Eq(Bool, a < 4611686018427387904, true), ghost b_max: Eq(Bool, b < 4611686018427387904, true),
-) -> Gcd(a, b) decreases a + b {
+fn gcd(a: i64, b: i64) -> Gcd(a, b)
+  where 0 < a, 0 < b, a < 4611686018427387904, b < 4611686018427387904 decreases a + b {
   if a == b {
-    Gcd.mk(a, b, a, 1, 1)
+    Gcd.mk(a, 1, 1)
   } else if a < b {
     let mk(g, ka, kb) = gcd(a, b - a);
-    Gcd.mk(a, b, g, ka, ka + kb)
+    Gcd.mk(g, ka, ka + kb)
   } else {
     let mk(g, ka, kb) = gcd(a - b, b);
-    Gcd.mk(a, b, g, ka + kb, kb)
+    Gcd.mk(g, ka + kb, kb)
   }
 }
 
@@ -51,7 +47,8 @@ proc fraction(s: Str, n: i64, d: i64) -> Str {
 
 // Prints "num/den = n/d" with `n/d` in lowest terms. The bounds on `num` and `den` are
 // checked once here, because `gcd` needs them as proofs.
-proc show(num: i64, den: i64, ghost n_pos: Eq(Bool, 0 < num, true), ghost d_pos: Eq(Bool, 0 < den, true)) -> Unit {
+proc show(num: i64, den: i64)
+  where 0 < num, 0 < den {
   if num < 1000000000 && den < 1000000000 {
     let mk(g, ka, kb) = gcd(num, den);
     let s = Str.concat(fraction("", num, den), " = ");

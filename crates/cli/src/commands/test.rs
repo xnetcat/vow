@@ -154,15 +154,15 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
 }
 
 /// A test of a file.
-struct Test {
-    name: String,
+pub(super) struct Test {
+    pub name: String,
     /// Whether it has parameters, for which values are made.
-    property: bool,
+    pub property: bool,
 }
 
 /// The tests of the root file of `checked`, in source order, and the diagnostics for
 /// declarations under `test.` that are not tests.
-fn tests_of(checked: &Checked) -> (Vec<Test>, Vec<Diag>) {
+pub(super) fn tests_of(checked: &Checked) -> (Vec<Test>, Vec<Diag>) {
     let env = checked.checker.env();
     let mut tests: Vec<Test> = Vec::new();
     let mut wrong = Vec::new();
@@ -198,7 +198,7 @@ fn tests_of(checked: &Checked) -> (Vec<Test>, Vec<Diag>) {
 }
 
 /// The proc that answers `vow test` for the test `name`, which has parameters.
-fn driver(name: &str) -> String {
+pub(super) fn driver(name: &str) -> String {
     format!("{name}.{PROPERTY}.serve")
 }
 

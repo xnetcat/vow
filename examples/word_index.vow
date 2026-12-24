@@ -6,11 +6,11 @@ import "std/sort.vow";
 
 proc add_word(m: map.Map(vec.Vec(i64)), ref word: Str, line: i64) -> map.Map(vec.Vec(i64)) {
   map.change(
-    vec.Vec(i64), m, word, fn(old: option.Owned(vec.Vec(i64))) => match old {
-      none => vec.push(i64, vec.new(i64), line),
+    m, word, fn(old) => match old {
+      none => vec.push(i64, vec.new(), line),
       some(v) => {
-        let n = vec.len(i64, v);
-        if 0 < n && vec.at(i64, v, n - 1) == line { v } else { vec.push(i64, v, line) }
+        let n = vec.len(v);
+        if 0 < n && v[n - 1] == line { v } else { vec.push(v, line) }
       },
     },
   )
@@ -43,24 +43,23 @@ proc index(ref s: Str) -> map.Map(vec.Vec(i64)) {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let s = "to be or not\nto be that is\nthe question is\nnot a question to be put\n";
   let m = index(s);
   Str.drop(s);
   map.each(
-    vec.Vec(i64), m, proc(ref word: Str, ref lines: vec.Vec(i64)) => {
+    m, proc(ref word, ref lines) => {
       io.print_str(word);
       vec.each(
-        i64, lines, proc(i: i64, n: i64) => {
+        lines, proc(i, n) => {
           io.print_str(if i == 0 { ": " } else { ", " });
           let t = Str.from_i64(n);
           io.print_str(t);
           Str.drop(t);
         },
       );
-      io.print_str("\n");
+      print("\n");
     },
   );
-  map.free(vec.Vec(i64), m, fn(v: vec.Vec(i64)) => vec.drop(i64, v));
-  0
+  map.free(m, fn(v) => vec.drop(v));
 }

@@ -42,6 +42,10 @@ pub const E_NOT_PLACE: &str = "E2050";
 pub const E_PROJECTION_PARTIAL: &str = "E2051";
 pub const E_FIELD_ACCESS: &str = "E2052";
 pub const E_UNKNOWN_FIELD: &str = "E2053";
+pub const E_LEFT_OUT: &str = "E2070";
+pub const E_PARAMETER_TYPE: &str = "E2071";
+pub const E_NOT_INDEXED: &str = "E2072";
+pub const E_NO_TEXT: &str = "E2073";
 pub const E_REST_USELESS: &str = "E2080";
 pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
@@ -103,6 +107,10 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PAR_RESULT, "a branch of a `par let` that mentions the result of an earlier one, or a `par let` without its last branch"),
     (E_INTERNAL, "the kernel failed without a more specific diagnostic (a kernel bug)"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
+    (E_LEFT_OUT, "an argument that a call leaves out and that does not follow from the other arguments or from the expected type"),
+    (E_PARAMETER_TYPE, "a parameter of a lambda without a type, where nothing says what it is"),
+    (E_NOT_INDEXED, "`a[i]` on a value that has no elements by number"),
+    (E_NO_TEXT, "a value in a `$\"..{x}..\"` whose type has no text"),
     (E_TRY_TYPE, "`e?` where the type of `e` has not one constructor `ok` or `some`, with at most one value, and others"),
     (E_TRY_MISMATCH, "`e?` where the result type of the function has not every other constructor of the type of `e`"),
     (E_TRY_NOT_FREED, "`?` may leave the function while a value is alive that it cannot free"),

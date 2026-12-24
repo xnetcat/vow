@@ -175,6 +175,23 @@ pub enum ExprKind {
         op_span: Span,
         operand: Box<Expr>,
     },
+    /// An argument that a call leaves out, or the type of a parameter of a lambda that has none.
+    /// The kernel finds it ([`vow_core::Term::LeftOut`]).
+    LeftOut,
+    /// A builtin global, whatever the names in scope are.
+    Global(&'static str),
+    /// A condition of a `where`, which becomes a [`ExprKind::Holds`] or, when it is written as an
+    /// equation, that equation ([`crate::implied`]).
+    Condition(Box<Expr>),
+    /// The condition `e` where a type is expected: `Eq(Bool, e, true)`.
+    Holds(Box<Expr>),
+    /// `base[index]`.
+    At {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `$"a {x} b"`: the literals and the values in order, first a literal.
+    Text(Vec<Expr>),
     /// `body`, where each identifier is another name of the variable with the name beside it
     /// ([`crate::patterns`]).
     Rename {
@@ -311,7 +328,8 @@ pub struct LoopVar {
 }
 
 /// A parameter or a field. `mult` is `Ghost`, `Many` or `Ref`; the parser accepts `Ref`
-/// only where section 3 allows it.
+/// only where section 3 allows it. The conditions of a `where` are the last ones: ghost, with a
+/// type [`ExprKind::Condition`], and named `_` unless they have a name.
 #[derive(Clone, Debug)]
 pub struct Param {
     pub mult: Mult,
@@ -325,6 +343,12 @@ pub struct Ctor {
     pub name: Ident,
     pub fields: Vec<Param>,
     pub span: Span,
+}
+
+/// The condition after the `where` of something that has only one: of the constructor with the
+/// fields or the operation with the parameters `params`, as the parser gives them.
+pub fn condition(params: &[Param]) -> Option<&Param> {
+    params.last().filter(|p| matches!(p.ty.kind, ExprKind::Condition(_)))
 }
 
 #[derive(Clone, Debug)]
@@ -380,4 +404,12 @@ pub enum Decl {
         ops: Vec<Op>,
         span: Span,
     },
+}
+
+impl Decl {
+    pub fn span(&self) -> Span {
+        match self {
+            Decl::Data { span, .. } | Decl::Fn { span, .. } | Decl::Extern { span, .. } | Decl::TypeConst { span, .. } | Decl::Axiom { span, .. } | Decl::Service { span, .. } => *span,
+        }
+    }
 }

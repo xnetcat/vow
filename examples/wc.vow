@@ -9,10 +9,7 @@ import "std/env.vow";
 
 type wc.Counts { mk(lines: i64, words: i64, bytes: i64) }
 
-type wc.Result {
-  ok(counts: wc.Counts),
-  error(code: i64),
-}
+type wc.Result { ok(counts: wc.Counts), error(code: i64) }
 
 fn wc.plus(a: wc.Counts, b: wc.Counts) -> wc.Counts {
   wc.Counts.mk(a.lines + b.lines, a.words + b.words, a.bytes + b.bytes)
@@ -22,27 +19,38 @@ type wc.State { mk(lines: i64, words: i64, inside: Bool) }
 
 // Goes on counting in the first `count` bytes of a buffer. `inside`: the byte before was part
 // of a word.
-proc wc.piece(ref b: Bytes(65536), count: i64, lines: i64, words: i64, inside: Bool, ghost fits: Eq(Bool, count <= 65536, true)) -> wc.State {
-  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside, ghost lo: Eq(Bool, 0 <= i, true)) -> wc.State {
+proc wc.piece(ref b: Bytes(65536), count: i64, lines: i64, words: i64, inside: Bool) -> wc.State
+  where count <= 65536 {
+  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words, inside: Bool = inside) -> wc.State
+    where 0 <= i {
     if i < count {
-      let x = Bytes.get(65536, b, i);
+      let x = b[i];
       if text.is_space(x) {
         continue(i + 1, if x == '\n' { lines + 1 } else { lines }, words, false)
       } else {
         continue(i + 1, lines, if inside { words } else { words + 1 }, true)
       }
-    } else { break(wc.State.mk(lines, words, inside)) }
+    } else {
+      break(wc.State.mk(lines, words, inside))
+    }
   }
 }
 
 // Counts what can be read from `h`, and closes it.
 proc wc.count(h: io.Handle) -> wc.Result {
-  loop (h: io.Handle = h, b: Bytes(65536) = Bytes.new(65536, 0), lines: i64 = 0, words: i64 = 0, inside: Bool = false, bytes: i64 = 0) -> wc.Result {
-    let ok(b, count) = io.read(65536, h, b, 0, 65536) else {
-      error(b, code) => { Bytes.drop(65536, b); io.close(h); break(wc.Result.error(code)) }
+  loop (
+    h: io.Handle = h, b: Bytes(65536) = Bytes.new(65536, 0), lines: i64 = 0, words: i64 = 0,
+    inside: Bool = false, bytes: i64 = 0
+  ) -> wc.Result {
+    let ok(b, count) = io.read(h, b, 0, 65536) else {
+      error(b, code) => {
+        Bytes.drop(b);
+        io.close(h);
+        break(wc.Result.error(code))
+      },
     };
     if count == 0 {
-      Bytes.drop(65536, b);
+      Bytes.drop(b);
       io.close(h);
       break(wc.Result.ok(wc.Counts.mk(lines, words, bytes)))
     } else {
@@ -52,12 +60,10 @@ proc wc.count(h: io.Handle) -> wc.Result {
   }
 }
 
-proc wc.opened(o: io.Open) -> wc.Result {
-  wc.count(o?)
-}
+proc wc.opened(o: io.Open) -> wc.Result { wc.count(o?) }
 
 // Prints the counts and the name, and frees the name.
-proc wc.show(c: wc.Counts, name: Str) -> Unit {
+proc wc.show(c: wc.Counts, name: Str) {
   let s = Str.push(Str.from_i64(c.lines), ' ');
   let s = Str.push(std.push_i64(s, c.words), ' ');
   let s = std.push_i64(s, c.bytes);
@@ -66,9 +72,9 @@ proc wc.show(c: wc.Counts, name: Str) -> Unit {
   std.print_line(s)
 }
 
-proc wc.complain(name: Str, code: i64) -> Unit {
+proc wc.complain(name: Str, code: i64) {
   let why = io.message(code);
-  let s = Str.concat(Str.concat(Str.concat("wc: ", name), ": "), why);
+  let s = $"wc: {name}: {why}";
   Str.drop(name);
   Str.drop(why);
   io.eprint_line(s)
@@ -76,22 +82,47 @@ proc wc.complain(name: Str, code: i64) -> Unit {
 
 // Counts every file; the exit status is 1 when one could not be read.
 proc wc.files(names: text.List, several: Bool) -> i64 {
-  loop (names: text.List = names, total: wc.Counts = wc.Counts.mk(0, 0, 0), status: i64 = 0) -> i64 {
-    let cons(name, rest) = names else { nil => { if several { wc.show(total, "total") } break(status) } };
+  loop (
+    names: text.List = names, total: wc.Counts = wc.Counts.mk(0, 0, 0), status: i64 = 0
+  ) -> i64 {
+    let cons(name, rest) = names else {
+      nil => {
+        if several { wc.show(total, "total") }
+        break(status)
+      },
+    };
     match wc.opened(fs.open(name)) {
-      ok(counts) => { wc.show(counts, name); continue(rest, wc.plus(total, counts), status) },
-      error(code) => { wc.complain(name, code); continue(rest, total, 1) },
+      ok(counts) => {
+        wc.show(counts, name);
+        continue(rest, wc.plus(total, counts), status)
+      },
+      error(code) => {
+        wc.complain(name, code);
+        continue(rest, total, 1)
+      },
     }
   }
 }
 
 proc main() -> i64 {
-  let ok(names) = env.args() else { error(code) => { wc.complain("arguments", code); 1 } };
+  let ok(names) = env.args() else {
+    error(code) => {
+      wc.complain("arguments", code);
+      1
+    },
+  };
   let n = text.length(names);
   if n == 0 {
     text.drop_list(names);
-    let ok(counts) = wc.opened(io.stdin()) else { error(code) => { wc.complain("standard input", code); 1 } };
+    let ok(counts) = wc.opened(io.stdin()) else {
+      error(code) => {
+        wc.complain("standard input", code);
+        1
+      },
+    };
     wc.show(counts, "");
     0
-  } else { wc.files(names, 1 < n) }
+  } else {
+    wc.files(names, 1 < n)
+  }
 }

@@ -28,7 +28,7 @@ use vow_core::{Diag, FnKind, Mult, Span};
 use crate::ast::*;
 use crate::similar::similar;
 use crate::walk::{self, Pass};
-use crate::{codes, Globals, Lookup, Vis};
+use crate::{codes, implied, Globals, Lookup, Vis};
 
 /// What is known of a service.
 #[derive(Clone, Debug)]
@@ -45,6 +45,8 @@ struct Operation {
     name: String,
     /// With types as the module comment says.
     params: Vec<Param>,
+    /// How many of the last ones are facts, which calls leave out.
+    facts: usize,
     ret: Expr,
     /// Whether the proc `SERVICE.name` exists.
     real: bool,
@@ -129,6 +131,13 @@ pub(crate) fn needs_of(d: &Decl, src: &str) -> Option<(String, Needs)> {
     Some((name.name.clone(), needs))
 }
 
+impl Operation {
+    /// The names of the parameters that a `provide` lists: all but the facts.
+    fn given(&self) -> Vec<&str> {
+        self.params[..self.params.len() - self.facts].iter().map(|p| shown(&p.name.name)).collect()
+    }
+}
+
 impl Service {
     /// The service `d` as the file of `vis` declares it.
     fn of(params: &[Param], ops: &[Op], globals: &Globals, vis: Vis) -> Service {
@@ -138,7 +147,7 @@ impl Service {
             let mut ret = op.ret.clone();
             walk::params(&mut r, &mut params);
             r.expr(&mut ret);
-            Operation { name: op.name.name.clone(), params, ret, real: op.real.is_some() }
+            Operation { name: op.name.name.clone(), params, facts: implied::facts(&op.params), ret, real: op.real.is_some() }
         });
         Service { params: params.len(), ops: ops.collect(), broken: false }
     }
@@ -150,8 +159,7 @@ impl Service {
     /// `now() => .., sleep(ns) => ..`.
     fn sketch(&self) -> String {
         let op = |o: &Operation| {
-            let params: Vec<&str> = o.params.iter().map(|p| shown(&p.name.name)).collect();
-            format!("{}({}) => ..", o.name, params.join(", "))
+            format!("{}({}) => ..", o.name, o.given().join(", "))
         };
         self.ops.iter().map(op).collect::<Vec<_>>().join(", ")
     }
@@ -309,7 +317,11 @@ pub(crate) fn declare(name: &Ident, params: &[Param], ops: &[Op], span: Span, gl
     let mut out = vec![of_proc(name.clone(), all, named(absolute(UNIT), name.span), named(absolute(UNIT_UNIT), name.span), span)];
     for op in ops {
         let Some(real) = &op.real else { continue };
-        let own = op.params.iter().map(|p| named(p.name.name.clone(), real.span));
+        // A fact without a name is found like one that a call leaves out.
+        let own = op.params.iter().map(|p| match p.name.name.as_str() {
+            "_" if p.mult == Mult::Ghost => at(ExprKind::Auto, real.span),
+            name => named(name, real.span),
+        });
         let body = call(named(real.name.clone(), real.span), args.iter().cloned().chain(own).collect(), real.span);
         let id = Ident { name: format!("{}.{}", name.name, op.name.name), span: op.name.span };
         out.push(of_proc(id, of_service.iter().chain(&op.params).cloned().collect(), op.ret.clone(), body, op.span));
@@ -367,10 +379,12 @@ pub(crate) fn expand(d: &mut Decl, env: &Env, diags: &mut Vec<Diag>) -> Vec<(Str
     let new = |decl: &str, kind, diags| Expander { env, decl: decl.to_string(), kind, locals: Vec::new(), given: Vec::new(), next: 0, uses: Vec::new(), diags };
     match d {
         Decl::Fn { kind, name, params, ret, decreases, body, needs, .. } => {
-            let mut x = new(&name.name, *kind, diags);
+            // A type calls no proc, whatever the declaration needs.
+            let mut x = new(&name.name, FnKind::Total, diags);
             walk::params(&mut x, params);
             x.expr(ret);
             decreases.iter_mut().for_each(|m| x.expr(m));
+            x.kind = *kind;
             for need in std::mem::take(needs) {
                 let Some((service, args)) = x.service(&need) else { continue };
                 if x.given.iter().any(|(n, ..)| *n == need.name.name) {
@@ -659,6 +673,8 @@ impl Expander<'_> {
             return Some(None);
         }
         let given = args.args.len();
+        // What is added has no text of its own: what is asked about the name is about what is called.
+        let added = Span::new(span.file, span.end, span.end);
         let arity = |expected: usize| format!("`{path}` must be called with all its arguments: expected exactly {expected}, found {given}");
         if let Some((name, service, i)) = self.operation(path) {
             let how = self.source(&name, &service, path, span)?;
@@ -670,7 +686,7 @@ impl Expander<'_> {
             return Some(Some(match how {
                 How::Variables(n) => {
                     if op.params.is_empty() {
-                        args.args.push(named(absolute(UNIT_UNIT), span));
+                        args.args.push(named(absolute(UNIT_UNIT), added));
                     }
                     named(variable(&name, &op.name, n), span)
                 }
@@ -703,7 +719,7 @@ impl Expander<'_> {
             // Its error is where the proc is declared.
             let service = self.env.globals.services.get(name).cloned()?;
             match self.source(name, &service, path, span) {
-                Some(how) => args.args.extend(service.ops.iter().map(|op| self.function(name, op, &how, span))),
+                Some(how) => args.args.extend(service.ops.iter().map(|op| self.function(name, op, &how, added))),
                 None => ok = false,
             }
         }
@@ -788,7 +804,7 @@ impl Expander<'_> {
     fn by_ops(&mut self, need: &Need, service: &Service, ops: Vec<GivenOp>, args: &[Expr]) -> Vec<Expr> {
         let name = &need.name.name;
         let mut bodies: Vec<Option<Expr>> = vec![None; service.ops.len()];
-        for op in ops {
+        for mut op in ops {
             let Some(i) = service.ops.iter().position(|o| o.name == op.name.name) else {
                 let message = format!("`{name}` has no such operation: expected one of {}, found `{}`", list(service.ops.iter().map(|o| &o.name)), op.name.name);
                 self.error(codes::SERVICE_OPERATIONS, op.name.span, message, Vec::new());
@@ -799,9 +815,11 @@ impl Expander<'_> {
                 self.error(codes::SERVICE_OPERATIONS, op.name.span, format!("the operation `{}` is given twice: expected each once, found it again", of.name), Vec::new());
                 continue;
             }
-            if count != of.params.len() {
-                let expected: Vec<&str> = of.params.iter().map(|p| shown(&p.name.name)).collect();
-                let message = format!("wrong number of parameters: expected `{}({})`, found {count}", of.name, expected.join(", "));
+            // The facts of the operation hold in its body, whether they have a name or not.
+            let missing = of.params.len().checked_sub(count).filter(|n| *n <= of.facts);
+            op.params.extend((0..missing.unwrap_or(0)).map(|_| Ident { name: "_".into(), span: op.name.span }));
+            if missing.is_none() {
+                let message = format!("wrong number of parameters: expected `{}({})`, found {count}", of.name, of.given().join(", "));
                 self.error(codes::SERVICE_OPERATIONS, op.span, message, Vec::new());
                 bodies[i] = Some(at(ExprKind::Hole, op.span));
                 continue;

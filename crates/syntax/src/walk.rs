@@ -33,6 +33,8 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
         | ExprKind::Str(_)
         | ExprKind::Own
         | ExprKind::Auto
+        | ExprKind::LeftOut
+        | ExprKind::Global(_)
         | ExprKind::Float(_) => {}
         ExprKind::Loop { vars, ret, body } => {
             vars.iter_mut().for_each(|v| p.expr(&mut v.init));
@@ -44,14 +46,22 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
             p.expr(body);
         }
         ExprKind::Continue { args } => args.iter_mut().for_each(|a| p.expr(a)),
-        ExprKind::Break { value: e } | ExprKind::Neg { operand: e, .. } | ExprKind::Not { operand: e, .. } | ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => {
-            p.expr(e);
+        ExprKind::Break { value: e }
+        | ExprKind::Neg { operand: e, .. }
+        | ExprKind::Not { operand: e, .. }
+        | ExprKind::Field { scrut: e, .. }
+        | ExprKind::Try { value: e, .. }
+        | ExprKind::Condition(e)
+        | ExprKind::Holds(e) => p.expr(e),
+        ExprKind::At { base, index } => {
+            p.expr(base);
+            p.expr(index);
         }
         ExprKind::Call { callee, groups } => {
             p.expr(callee);
             groups.iter_mut().flat_map(|g| &mut g.args).for_each(|a| p.expr(a));
         }
-        ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => operands.iter_mut().for_each(|o| p.expr(o)),
+        ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => operands.iter_mut().for_each(|o| p.expr(o)),
         ExprKind::Pi { binder, dom, cod } => {
             p.expr(dom);
             if let Some((_, id)) = binder {

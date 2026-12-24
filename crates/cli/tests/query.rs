@@ -53,10 +53,10 @@ fn a_hole_has_a_goal_and_a_scope() {
     file("hole.vow", TEXT);
     let (status, out, _) = query(&["hole.vow", "--at", "9:14"]);
     let expected = "hole.vow:9:14: `?`
-goal: Eq(Bool, 0 <= s.n + 1, true)
+goal: 0 <= s.n + 1
 scope:
   s: Size
-  ghost h: Eq(Bool, s.n < 9, true)
+  ghost h: s.n < 9
   m: i64
 ";
     assert_eq!((status, &*out), (0, expected));
@@ -198,6 +198,13 @@ fn services() {
     for at in ["2:9", "3:29", "4:27"] {
         assert_eq!(query(&["service.vow", "--at", at]).1, format!("service.vow:{at}: {service}"));
     }
+    // At the name of a called proc is the call, not what is added to it.
+    file("needs.vow", "service C { now() -> i64 }\nproc a(n: i64) -> Bool where 0 <= n needs C { n < C.now() }\nproc b() -> Bool needs C { a(2) }\n");
+    let (_, out, _) = query(&["needs.vow", "--at", "3:28"]);
+    let wanted = "needs.vow:3:28: `a(2)`\ntype: Bool\ngoal: Bool\nname: proc a(n: i64) -> Bool where 0 <= n needs C\ndeclared: needs.vow:2:6\n";
+    assert!(out.starts_with(wanted), "{out}");
+    let (_, out, _) = query(&["needs.vow", "--at", "2:53"]);
+    assert!(out.contains("name: C.now() -> i64"), "{out}");
     let wait = "`wait`\nname: C.wait(ns: i64) -> i64\ncomment: The time.\ndeclared: service.vow:2:27\n";
     for at in ["2:27", "4:43"] {
         assert_eq!(query(&["service.vow", "--at", at]).1, format!("service.vow:{at}: {wait}"));

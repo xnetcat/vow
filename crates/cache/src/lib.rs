@@ -67,10 +67,10 @@
 //! the meaning of the globals it mentions, which the key captures, and on the lemmas that
 //! `auto` found by their name. Those are named in the elaborated declaration only, so an entry
 //! also holds a hash of the globals that the elaboration added, of their meaning and of whether
-//! they are in the file of the declaration (`auto` finds a lemma there that it may not find
-//! elsewhere); when it differs from what the program declares now, the entry is a miss. (A
-//! lemma that is new cannot make an accepted declaration wrong, and rejected ones are not
-//! stored.)
+//! they are in the file of the declaration or in that of what they are about (only there does
+//! `auto` find a lemma, and a text with values the function `D.show` of a type `D`); when it
+//! differs from what the program declares now, the entry is a miss. (A lemma that is new cannot
+//! make an accepted declaration wrong, and rejected ones are not stored.)
 //!
 //! # Robustness
 //!
@@ -98,7 +98,7 @@ pub use memory::Memory;
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/8";
+const FORMAT_VERSION: &str = "vow-cache/9";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));
@@ -398,8 +398,11 @@ impl CachedEnv {
     }
 
     /// Whether `name` is declared in `file`.
-    fn is_in_file(&self, name: &str, file: u32) -> bool {
-        self.env.decl(name).is_some_and(|d| d.span().file == file)
+    /// Whether `name`, if it is one that the kernel finds by its name, is found in the file `file`:
+    /// it is declared there or in the file of what it is about.
+    fn is_found_in(&self, name: &str, file: u32) -> bool {
+        let of = |n: &str| self.env.decl(n).map(|d| d.span().file);
+        of(name).is_some_and(|f| f == file || memory::about(name).and_then(of) == Some(f))
     }
 
     /// The hash of the globals that `elab` names and its source, which names `deps`, does not:
@@ -410,7 +413,7 @@ impl CachedEnv {
             if deps.binary_search_by(|(d, _)| d.cmp(&n)).is_err() {
                 b.extend_from_slice(&(n.len() as u64).to_le_bytes());
                 b.extend_from_slice(n.as_bytes());
-                b.push(u8::from(self.is_in_file(&n, elab.span().file)));
+                b.push(u8::from(self.is_found_in(&n, elab.span().file)));
                 b.extend_from_slice(&self.dep_hash(&n)?);
             }
         }

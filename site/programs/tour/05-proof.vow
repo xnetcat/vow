@@ -1,18 +1,15 @@
 // The repair where the text is used: look first, and say what happens otherwise.
 fn first_or(ref s: Str, other: i64) -> i64 {
-  if 0 < Str.len(s) { Str.byte(s, 0) } else { other }
+  if 0 < Str.len(s) { s[0] } else { other }
 }
 
 // Or demand it: whoever calls this has to prove that the text is not empty.
-fn first(ref s: Str, ghost some: Eq(Bool, 0 < Str.len(s), true)) -> i64 {
-  Str.byte(s, 0)
-}
+fn first(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] }
 
-proc main() -> i64 {
-  io.print_i64(first_or("", -1));
+proc main() {
+  print_line(first_or("", -1));
   // The compiler sees that "abc" is not empty.
-  io.print_i64(first("abc"));
-  0
+  print_line(first("abc"));
 }
 // prints: -1
 // prints: 97

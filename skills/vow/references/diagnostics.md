@@ -16,6 +16,7 @@
 | E2038 | proof too big for the kernel | split the function; `decreases 0` stops unfolding |
 | E2061, E2062 | `?`: the result type has no such constructor; a value that nothing frees | the `let .. else` in the notes |
 | E2050 | linear element `let`-bound or returned | lend it, match it in place, or `vec.swap`/`vec.remove` it |
+| E2070 | a type or size left out that nothing says | write all arguments, as the hint shows, or the type of the `let` |
 | E2501, E2502 | used after consuming | borrow first, consume last, use the returned value |
 | E2503 | never consumed | drop, return or pass it on |
 | E2504 | consumed on one branch only | consume on every branch |

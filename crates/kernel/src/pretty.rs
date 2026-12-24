@@ -6,7 +6,7 @@ use vow_core::builtins::{
     BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
     I64_MUL, I64_SUB, PROC,
 };
-use vow_core::{canonical_f64, Mult, Name, Run, Term};
+use vow_core::{canonical_f64, Form, Mult, Name, Run, Term};
 
 use crate::term_util::{has_var, spine};
 
@@ -281,6 +281,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
         }
         Term::Int { value, .. } => o.push_str(&value.to_string()),
         Term::Hole { .. } => o.push('?'),
+        Term::LeftOut { .. } => o.push('_'),
         Term::Own { .. } => o.push_str("Own"),
         Term::Auto { .. } => o.push_str("auto"),
         Term::Str { bytes, .. } => string_literal(bytes, o),
@@ -298,6 +299,19 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             pp(scrut, s, POST, o);
             o.push('.');
             o.push_str(field);
+        }
+        Term::ByType { form: Form::At, args: [a, i], .. } => {
+            pp(a, s, POST, o);
+            o.push('[');
+            pp(i, s, 0, o);
+            o.push(']');
+        }
+        Term::ByType { form: Form::Show | Form::Take, args: [buf, x], .. } => {
+            o.push_str("$\"{");
+            pp(buf, s, 0, o);
+            o.push_str("}{");
+            pp(x, s, 0, o);
+            o.push_str("}\"");
         }
         Term::Match { .. } if field_access(t).is_some() => {
             if let Some((scrut, field)) = field_access(t) {

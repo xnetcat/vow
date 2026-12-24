@@ -82,6 +82,12 @@ fn nothing_hides_a_call() {
         (&format!("{clock} proc run(f: proc(n: i64) -> i64) -> i64 {{ f(3) }} proc on(f: proc(n: i64) -> i64) -> i64 {{ run(f) }}"), "let a = on(tick)"),
         (&format!("import \"std/fun.vow\"; {clock} proc free(e: Str) -> Unit {{ Str.drop(e) }} proc call(ref e: Str, a: i64) -> i64 {{ tick(a) }}"),
             "let f = fun.new(Str, i64, i64, \"x\", call, free); let a = fun.call(i64, i64, f, 2); fun.drop(i64, i64, f)"),
+        // In the short forms: in a text, next to one, given for a service and under `?`.
+        (clock, "print_line($\"{1} {tick(1)}\")"),
+        (clock, "print(tick(1))"),
+        (&format!("{clock} service S {{ get(n: i64) -> i64 }} proc ask(n: i64) -> i64 where 0 <= n needs S {{ S.get(n) }}"),
+            "let a = provide S { get(n) => tick(n) } { ask(3) }"),
+        (&format!("{clock} type R {{ ok(n: i64), error(n: i64) }} proc r(n: i64) -> R {{ R.ok(tick(n)) }} proc twice() -> R {{ let a = r(1)?; R.ok(a) }}"), "let a = twice()"),
         // Through a function that calls itself and a group of two.
         (&format!("{clock} proc down(n: i64) -> i64 {{ if n < 1 {{ tick(0) }} else {{ down(n - 1) }} }}"), "let a = down(3)"),
         (&format!("{clock} rec {{ proc a(n: i64) -> i64 {{ if n < 1 {{ 0 }} else {{ b(n - 1) }} }} proc b(n: i64) -> i64 {{ let t = tick(1); a(n) }} }}"), "let x = a(3)"),
@@ -240,4 +246,34 @@ fn a_library_is_held_to_its_own_limits() {
     put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow none\n{LIB}\n"));
     put(&dir, "alone.vow", "proc main() -> i64 { io.print_i64(1); 0 }\n");
     assert_eq!(vow_in(&dir, ".", &["check", "alone.vow"]).status, Some(0));
+}
+
+/// `vow test` gives a test with parameters the services it needs, and makes its values: both is what the test
+/// reaches, and how the two processes talk to each other is not.
+#[test]
+fn what_runs_a_test_with_values_counts() {
+    let text = "import \"std/fs.vow\";\nimport \"std/gen.vow\";\nproc say(n: i64) -> Unit { print_line(n) }\nservice Log { say(n: i64) -> Unit = say }\n\
+        proc note(n: i64) -> i64 needs Log { Log.say(n); n }\n\
+        type P { p(n: i64) } derive (show)\nproc P.gen(ref t: gen.Tape) -> gen.Of(P) { let a = fs.exists(\"a\"); gen.Of.made(P, P.p(gen.int(t))) }\n\
+        proc test.plain(n: i64, s: Str) -> Bool where 0 <= n { Str.drop(s); 0 <= n }\n\
+        proc test.needs(n: i64) -> Bool where 0 <= n needs Log { note(n) == n }\n\
+        proc test.given(n: i64) -> Bool { provide Log { say(n) => {} } { note(n) } == n }\n\
+        proc test.made(p: P) -> Bool { p.n == p.n }\n\
+        proc test.itself(n: i64) -> Bool { gen.serve(i64, proc(ref t: gen.Tape) => gen.Of.made(i64, n), proc(a: i64) => true, proc(a: i64) => vec.new(Str), proc(a: i64) => Unit.unit) }\n";
+    let out = effects(text);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[..5], [
+        "test.plain: none",
+        "test.needs: output",
+        "  output: test.needs -> Log.say -> say -> std.print -> io.print_str",
+        "test.given: none",
+        "test.made: read-files",
+    ], "{out}");
+    assert!(lines[5].starts_with("  read-files: test.made -> test.made.Case.gen -> P.gen -> fs.exists -> "), "{out}");
+    assert_eq!((lines[6], lines.len()), ("test.itself: input output", 9), "{out}");
+    // It is an error here, too, when nothing can make the values.
+    let dir = TempDir::new("effects");
+    put(&dir, "t.vow", "proc test.a(n: i64) -> Bool { true }\n");
+    let out = vow_in(&dir, ".", &["effects", "t.vow"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E1041]: `test.a` cannot be tested"), "{}", out.stderr);
 }

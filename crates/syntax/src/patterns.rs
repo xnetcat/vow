@@ -417,6 +417,8 @@ pub fn size(e: &Expr) -> (usize, usize) {
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto
+            | ExprKind::LeftOut
+            | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
             ExprKind::Loop { vars, ret, body } => {
                 todo.extend(vars.iter().flat_map(|v| [&v.ty, &v.init]));
@@ -428,9 +430,10 @@ pub fn size(e: &Expr) -> (usize, usize) {
                 todo.push(callee);
                 todo.extend(groups.iter().flat_map(|g| &g.args));
             }
-            ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => todo.extend(operands),
+            ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => todo.extend(operands),
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => todo.push(operand),
-            ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => todo.push(e),
+            ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } | ExprKind::Condition(e) | ExprKind::Holds(e) => todo.push(e),
+            ExprKind::At { base, index } => todo.extend([&**base, &**index]),
             ExprKind::Pi { dom, cod, .. } => todo.extend([&**dom, &**cod]),
             ExprKind::Lam { params, body, .. } => {
                 todo.extend(params.iter().map(|p| &p.ty));

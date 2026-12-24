@@ -489,6 +489,16 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Break { value } => self.forbid(value, ctx),
             ExprKind::Field { scrut, .. } => self.forbid(scrut, ctx),
+            ExprKind::Condition(e) | ExprKind::Holds(e) => self.forbid(e, ctx),
+            ExprKind::At { base, index } => {
+                self.forbid(base, ctx);
+                self.forbid(index, ctx);
+            }
+            ExprKind::Text(parts) => {
+                for p in parts {
+                    self.forbid(p, ctx);
+                }
+            }
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Name(_)
@@ -497,6 +507,8 @@ impl<'a> Hoister<'a> {
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto
+            | ExprKind::LeftOut
+            | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
         }
     }
@@ -824,6 +836,16 @@ impl<'a> Hoister<'a> {
                 scrut: Box::new(self.expr(*scrut, out, Pos::Inner)),
                 field,
             },
+            ExprKind::At { base, index } => ExprKind::At {
+                base: Box::new(self.expr(*base, out, Pos::Inner)),
+                index: Box::new(self.expr(*index, out, Pos::Inner)),
+            },
+            ExprKind::Text(parts) => ExprKind::Text(parts.into_iter().map(|p| self.expr(p, out, Pos::Inner)).collect()),
+            kind @ (ExprKind::Condition(_) | ExprKind::Holds(_)) => {
+                let e = Expr { kind, span };
+                self.forbid(&e, Ctx::Type);
+                return e;
+            }
             kind => kind,
         };
         Expr { kind, span }
@@ -937,6 +959,7 @@ impl<'a> Hoister<'a> {
         }
     }
 
+    /// A name that [`is_fresh`].
     fn fresh(&mut self) -> String {
         self.next += 1;
         format!("%t{}", self.next - 1)
@@ -1094,6 +1117,11 @@ impl<'a> Hoister<'a> {
             }
         }
     }
+}
+
+/// Whether `name` is that of a value which was moved to its sequence point. It is used in one place.
+pub fn is_fresh(name: &str) -> bool {
+    name.strip_prefix("%t").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The block `{ stmts; tail }`, where each `let x = e?;` is a match with what follows in its first

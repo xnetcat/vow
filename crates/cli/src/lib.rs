@@ -380,20 +380,16 @@ fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
 /// and `export`s are checked too (`E3002`, `E3014`, `E3015`), and what the packages of the program
 /// reach is compared with what their `vow.pkg`s allow (`E5050`).
 pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    let mut checked = check_without_limits(checker, loaded);
+    let mut checked = check_parsed(checker, parse_loaded(loaded));
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
     }
     checked
 }
 
-/// [`check_loaded`] without a look at what is allowed.
-pub fn check_without_limits(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    check_parsed(checker, parse_loaded(loaded))
-}
-
-/// [`check_loaded`] for `vow test`: with the declarations that make values for the tests of the
-/// first file that have parameters ([`Globals::run_tests_of`]).
+/// [`check_loaded`] for `vow test` and `vow effects`: without a look at what is allowed, and with the
+/// declarations that make values for the tests of the first file that have parameters
+/// ([`Globals::run_tests_of`]).
 pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
     check_parsed(checker, parse_for(loaded, true))
 }
