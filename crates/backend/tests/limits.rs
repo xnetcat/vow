@@ -367,3 +367,34 @@ fn the_largest_functions_are_optimised() {
     assert!(4 * optimized.len() < 3 * emit_wasm_with(&p, false).unwrap().len());
     check("a very large function", p);
 }
+
+/// Two thousand numbers that are needed after calls, and in between thousands that are needed for a moment only. For each
+/// of the long ones the allocator looks at registers full of short ones, and has to stop where it is clear that they
+/// are worth more. On ARM64 that took 16 seconds here, and now it is a tenth of one.
+#[test]
+fn many_long_and_short_values_take_bounded_work() {
+    const N: usize = 998;
+    let mut pb = ProgramBuilder::new();
+    let t = big(&mut pb, N);
+    let make = pb.func("make", &[Ty::I64], Ty::Data(t), |_, p| ctor(t, 0, (0..N as i64).map(|i| add(p[0].clone(), int(8 * i))).collect()));
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        fb.match_(call(make, vec![int(1024)]), t, Ty::I64, |fb, _, few| {
+            fb.match_(call(make, vec![int(2048)]), t, Ty::I64, |fb, _, more| {
+                let had: Vec<Expr> = few.iter().cloned().chain(more).collect();
+                let line = |offset: i64| {
+                    let part = |x: &Expr| prim(PrimOp::Xor, vec![load64(add(x.clone(), int(offset))), mul(x.clone(), int(7))]);
+                    print(sum(&had.iter().map(part).collect::<Vec<_>>()))
+                };
+                let first = fb.seq(line(0), store64(int(800), int(1)));
+                let rest = fb.seq(line(8), sum(&had));
+                fb.seq(first, rest)
+            })
+        })
+    });
+    let program = pb.finish(main);
+    for target in [vow_backend::Target::Arm64Linux, vow_backend::Target::X86_64Linux] {
+        let start = std::time::Instant::now();
+        vow_backend::emit_native(&program, &vow_backend::Options::default(), target).unwrap();
+        assert!(start.elapsed().as_secs() < 10, "{target:?}: {:?}", start.elapsed());
+    }
+}

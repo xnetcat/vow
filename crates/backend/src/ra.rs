@@ -898,8 +898,8 @@ impl Assigner<'_> {
         stored.values().all(|s| *s == 0)
     }
 
-    /// The classes in register `r` that overlap `segs`.
-    fn conflicts(&self, r: u8, segs: &Segs) -> Vec<u32> {
+    /// The classes in register `r` that overlap `segs`. `None` if `go_on` says of one that it is one too many.
+    fn conflicts(&self, r: u8, segs: &Segs, mut go_on: impl FnMut(u32) -> bool) -> Option<Vec<u32>> {
         let busy = &self.busy[r as usize];
         let mut out: Vec<u32> = Vec::new();
         for &(s, e) in segs {
@@ -908,11 +908,14 @@ impl Assigner<'_> {
                     break;
                 }
                 if !out.contains(&c) {
+                    if !go_on(c) {
+                        return None;
+                    }
                     out.push(c);
                 }
             }
         }
-        out
+        Some(out)
     }
 
     fn is_free(&self, r: u8, segs: &Segs) -> bool {
@@ -924,8 +927,8 @@ impl Assigner<'_> {
     fn nothing_lost(&self) -> bool {
         self.fixed.list.iter().all(|&(s, e, mask)| {
             let here = vec![(s, e)];
-            let kept = |c: &u32| self.fixed.lost(mask, self.classes[*c as usize].kind);
-            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| self.conflicts(r, &here).iter().all(|c| kept(c) & 1 << r == 0))
+            let kept = |c: u32| self.fixed.lost(mask, self.classes[c as usize].kind);
+            (0..REGS as u8).filter(|r| mask & 1 << r != 0).all(|r| self.conflicts(r, &here, |c| kept(c) & 1 << r == 0).is_some())
         })
     }
 
@@ -1022,16 +1025,15 @@ impl Assigner<'_> {
             if calls >= cost && !allowed(&r) {
                 continue;
             }
-            let list = self.conflicts(r, &self.classes[c as usize].segs);
-            let fits = |d: &u32| {
-                let d = &self.classes[*d as usize];
-                d.brief.is_none() && (is_brief || d.evicted < MAX_EVICTIONS)
-            };
-            if !list.iter().all(fits) {
-                continue;
-            }
-            let sum = list.iter().fold(calls, |sum, d| sum.saturating_add(self.classes[*d as usize].cost));
-            if (is_brief || sum < cost) && best.as_ref().is_none_or(|b| sum < b.0) {
+            // It stops where the sum is too much: in a long function a register holds thousands of short values.
+            let pays = |sum: u64| (is_brief || sum < cost) && best.as_ref().is_none_or(|b| sum < b.0);
+            let mut sum = calls;
+            let list = self.conflicts(r, &self.classes[c as usize].segs, |d| {
+                let d = &self.classes[d as usize];
+                sum = sum.saturating_add(d.cost);
+                d.brief.is_none() && (is_brief || d.evicted < MAX_EVICTIONS) && pays(sum)
+            });
+            if let Some(list) = list.filter(|_| pays(sum)) {
                 best = Some((sum, r, list));
             }
         }
