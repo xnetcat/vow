@@ -97,7 +97,7 @@ use machine::{Ctx, Machine, R};
 pub const MAX_NESTING: usize = 20_000;
 /// Reduction steps allowed per declaration before giving up.
 pub const FUEL: u64 = 40_000_000;
-const STACK_SIZE: usize = 1 << 30;
+const STACK_SIZE: usize = vow_core::stack::STACK_SIZE;
 
 /// The declarations re-verified so far. Cloning is cheap (terms are shared), so a
 /// checker loaded with the standard library can be reused for several programs.
@@ -133,12 +133,20 @@ struct Carry<T>(T);
 unsafe impl<T> Send for Carry<T> {}
 
 type Answer = Result<(), Vec<Diag>>;
-/// The rechecker state, the declaration, its span, and whether to assume it (`true`) or
-/// check it.
-type Job = Carry<(*mut Core, *const Decl, Span, bool)>;
+/// The rechecker state, the declaration, and whether to assume it (`true`) or check it.
+type Job = Carry<(*mut Core, *const Decl, bool)>;
 
-/// One long-lived thread with a large stack per calling thread, so that deep recursion
-/// is safe and no thread is started per declaration or per rechecker.
+/// Assumes or checks `decl` on this thread, whose stack is large. A panic is an answer, too:
+/// not verified.
+fn answer(core: &mut Core, decl: &Decl, assume: bool) -> Answer {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if assume { core.assume_here(decl) } else { core.add_here(decl) }.map_err(|d| vec![d])
+    }))
+    .unwrap_or_else(|_| Err(vec![Diag::new(E_INTERNAL, decl.span(), "the rechecker panicked; not verified")]))
+}
+
+/// One long-lived thread with a large stack per calling thread that has none, so that deep
+/// recursion is safe and no thread is started per declaration or per rechecker.
 struct Worker {
     jobs: Option<std::sync::mpsc::Sender<Job>>,
     answers: std::sync::mpsc::Receiver<Carry<Answer>>,
@@ -154,15 +162,11 @@ impl Worker {
             .stack_size(STACK_SIZE)
             .spawn(move || {
                 while let Ok(job) = jrx.recv() {
-                    let (core, decl, span, assume) = job.0;
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        // SAFETY: see `Carry`; both pointers come from live borrows held
-                        // by the caller blocked in `run`.
-                        let (core, decl) = unsafe { (&mut *core, &*decl) };
-                        if assume { core.assume_here(decl) } else { core.add_here(decl) }.map_err(|d| vec![d])
-                    }))
-                    .unwrap_or_else(|_| Err(vec![Diag::new(E_INTERNAL, span, "the rechecker panicked; not verified")]));
-                    if atx.send(Carry(r)).is_err() {
+                    let (core, decl, assume) = job.0;
+                    // SAFETY: see `Carry`; both pointers come from live borrows held by
+                    // the caller blocked in `run`.
+                    let (core, decl) = unsafe { (&mut *core, &*decl) };
+                    if atx.send(Carry(answer(core, decl, assume))).is_err() {
                         break;
                     }
                 }
@@ -175,7 +179,7 @@ impl Worker {
         let span = decl.span();
         let lost = || Err(vec![Diag::new(E_INTERNAL, span, "the rechecker thread stopped; not verified")]);
         let Some(jobs) = &self.jobs else { return lost() };
-        if jobs.send(Carry((core as *mut Core, decl as *const Decl, span, assume))).is_err() {
+        if jobs.send(Carry((core as *mut Core, decl as *const Decl, assume))).is_err() {
             return lost();
         }
         // Blocks until the worker is done with `core` and `decl`.
@@ -239,7 +243,7 @@ impl Rechecker {
     /// Checks one elaborated declaration against those already added. On success it is
     /// added (with its constructors, or its derived `f.unfold` lemma).
     pub fn add(&mut self, decl: &Decl) -> Result<(), Vec<Diag>> {
-        self.on_worker(decl, false)
+        self.on_big_stack(decl, false)
     }
 
     /// **Trusted.** Registers `elaborated` without checking it: the analogue of the
@@ -261,7 +265,7 @@ impl Rechecker {
         let recursive = matches!(elaborated, Decl::Fn(f)
             if f.kind == FnKind::Total && f.decreases.is_none() && termination::mentions(&f.body, &f.name));
         if recursive {
-            return self.on_worker(elaborated, true);
+            return self.on_big_stack(elaborated, true);
         }
         let deepest = decl_terms(elaborated).into_iter().map(nesting).max().unwrap_or(0);
         if deepest > MAX_NESTING {
@@ -271,14 +275,19 @@ impl Rechecker {
         self.core.assume_here(elaborated).map_err(|d| vec![d])
     }
 
-    /// Checks (`assume == false`) or assumes `decl` on the worker thread.
-    fn on_worker(&mut self, decl: &Decl, assume: bool) -> Result<(), Vec<Diag>> {
+    /// Checks (`assume == false`) or assumes `decl` with a large stack: here if this thread
+    /// has one (`vow_core::stack`, as in a compiler that made one for its whole run, which
+    /// then needs no second), else on the worker thread.
+    fn on_big_stack(&mut self, decl: &Decl, assume: bool) -> Result<(), Vec<Diag>> {
         let span = decl.span();
         let deepest = decl_terms(decl).into_iter().map(nesting).max().unwrap_or(0);
         if deepest > MAX_NESTING {
             return Err(vec![Diag::new(E_TOO_DEEP, span, format!("terms nested {deepest} deep; limit {MAX_NESTING}"))]);
         }
         let core = &mut self.core;
+        if vow_core::stack::is_big_stack() {
+            return answer(core, decl, assume);
+        }
         let r = WORKER.try_with(|w| {
             let Ok(mut w) = w.try_borrow_mut() else { return None };
             if w.is_none() {
@@ -288,7 +297,9 @@ impl Rechecker {
         });
         match r {
             Ok(Some(answer)) => answer,
-            _ => Err(vec![Diag::new(E_INTERNAL, span, "could not run the rechecker thread; not verified")]),
+            // The system gives no such thread, as under a limit on the address space: the
+            // stack there is has to do, as for the kernel (`vow_core::stack`).
+            _ => answer(core, decl, assume),
         }
     }
 

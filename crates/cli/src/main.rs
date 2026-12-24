@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use vow_cli::files::write_file;
 use vow_cli::json::Json;
-use vow_cli::{build, commands, check_loaded, load, new_checker, new_checker_with, render, web, Checked, DeclChecker, Target, FIRST_USER_FILE};
+use vow_cli::{build, commands, check_loaded, complain, load, new_checker, new_checker_with, render, say, web, Checked, DeclChecker, Target, FIRST_USER_FILE};
 use vow_core::Diag;
 
 const USAGE: &str = "\
@@ -178,12 +178,12 @@ fn main() -> ExitCode {
 fn run() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     if argv.first().is_some_and(|a| a == "--help" || a == "-h" || a == "help") {
-        println!("{}", usage());
+        say!("{}", usage());
         return ExitCode::SUCCESS;
     }
     if argv.first().and_then(|c| c.to_str()).is_some_and(|c| commands::NAMES.contains(&c)) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {
-            eprintln!("error: an argument is not valid UTF-8");
+            complain!("error: an argument is not valid UTF-8");
             return ExitCode::from(2);
         };
         return commands::run(&argv, &usage());
@@ -191,7 +191,7 @@ fn run() -> ExitCode {
     let args = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("vow: {e}\n{}", usage());
+            complain!("vow: {e}\n{}", usage());
             return ExitCode::from(2);
         }
     };
@@ -199,8 +199,8 @@ fn run() -> ExitCode {
         Ok(l) => l,
         Err(e) => {
             match e {
-                load::RootError::NotUtf8 => eprintln!("vow: {} is not valid UTF-8", args.file),
-                load::RootError::Io(e) => eprintln!("vow: cannot read {}: {e}", args.file),
+                load::RootError::NotUtf8 => complain!("vow: {} is not valid UTF-8", args.file),
+                load::RootError::Io(e) => complain!("vow: cannot read {}: {e}", args.file),
             }
             return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_STARTED } else { 2 });
         }
@@ -210,7 +210,7 @@ fn run() -> ExitCode {
         // Never overwrite a source: the root or any file it imports.
         let inputs = std::iter::once(Path::new(&args.file)).chain(loaded.files.iter().map(|f| f.canon.as_path()));
         if let Some(input) = inputs.into_iter().find(|i| same_file(i, &out)) {
-            eprintln!(
+            complain!(
                 "vow: the output {} is the input file {}; choose another -o\n{}",
                 out.display(),
                 input.display(),
@@ -289,7 +289,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
                 ),
             ),
         ]);
-        println!("{}", doc.encode());
+        say!("{}", doc.encode());
         return;
     }
     let mut err = std::io::stderr().lock();
@@ -300,7 +300,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
         if args.cmd == Cmd::Run {
             let _ = writeln!(err, "{}", summary(c));
         } else {
-            println!("{}", summary(c));
+            say!("{}", summary(c));
         }
     } else {
         let _ = writeln!(err, "{} error(s)", diags.len());
@@ -362,12 +362,12 @@ fn cmd_build(args: &Args, c: &Checked) -> ExitCode {
     let out = output_path(args, target);
     let mode = if target == Target::LinuxX86_64 { 0o755 } else { 0o644 };
     if let Err(e) = write_file(&out, &bytes, mode) {
-        eprintln!("vow: cannot write {}: {e}", out.display());
+        complain!("vow: cannot write {}: {e}", out.display());
         return ExitCode::from(2);
     }
     report(args, c, &[]);
     if !args.json {
-        println!("wrote {} ({} bytes)", out.display(), bytes.len());
+        say!("wrote {} ({} bytes)", out.display(), bytes.len());
     }
     ExitCode::from(0)
 }
@@ -378,7 +378,7 @@ fn cmd_build_site(args: &Args, c: &Checked, site: &SiteArgs, dir: &Path) -> Exit
         match path.as_ref().map(std::fs::read).transpose() {
             Ok(b) => read.push(b),
             Err(e) => {
-                eprintln!("vow: cannot read {}: {e}", path.as_deref().unwrap_or_default());
+                complain!("vow: cannot read {}: {e}", path.as_deref().unwrap_or_default());
                 return ExitCode::from(2);
             }
         }
@@ -402,13 +402,13 @@ fn cmd_build_site(args: &Args, c: &Checked, site: &SiteArgs, dir: &Path) -> Exit
         }
     };
     if let Err(e) = web::write_site(dir, &files) {
-        eprintln!("vow: cannot write {}: {e}", dir.display());
+        complain!("vow: cannot write {}: {e}", dir.display());
         return ExitCode::from(2);
     }
     report(args, c, &[]);
     if !args.json {
         for (name, bytes) in &files {
-            println!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
+            say!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
         }
     }
     ExitCode::from(0)
@@ -426,7 +426,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let exe = std::env::temp_dir().join(format!("vow-run-{}-{nanos}", std::process::id()));
     if let Err(e) = write_file(&exe, &bytes, 0o700) {
-        eprintln!("vow: cannot write {}: {e}", exe.display());
+        complain!("vow: cannot write {}: {e}", exe.display());
         return ExitCode::from(RUN_NOT_STARTED);
     }
     let opened = std::fs::File::open(&exe);
@@ -435,7 +435,7 @@ fn cmd_run(args: &Args, c: &Checked) -> ExitCode {
         Ok(f) => become_program(&f, &args.program_args),
         Err(e) => e,
     };
-    eprintln!("vow: cannot run {}: {e}", exe.display());
+    complain!("vow: cannot run {}: {e}", exe.display());
     ExitCode::from(RUN_NOT_STARTED)
 }
 

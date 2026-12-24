@@ -30,9 +30,11 @@
 //! Each operation the program uses has a stub, which a program calls with the operands in
 //! [`SYS_REGS`]. It writes out what is held back, checks that every range the table names
 //! lies inside the memory (failing as any bounds check does), turns those addresses into
-//! pointers and makes the system call. `SIGPIPE` is ignored in a program that can write
-//! elsewhere than to its standard output, so that writing to a closed pipe or connection is
-//! an error the program sees.
+//! pointers and makes the system call.
+//!
+//! `SIGPIPE` is ignored in every program that writes, so that a write to a closed pipe or
+//! connection is an error: the program sees it if it made the write, and ends as above if
+//! `flush` did.
 
 use crate::check::Uses;
 use crate::ra::*;
@@ -206,19 +208,19 @@ pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: 
     }
 }
 
-/// At the start of a program that can write to a pipe or connection: `SIGPIPE` is ignored.
-/// (A program that only prints is ended by it, as other filters are.)
+/// At the start of a program that can write to a pipe or connection, as every one that
+/// prints: `SIGPIPE` is ignored. Every printing program has this, so it is short.
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
-    if ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
+    if !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
         return;
     }
     // rt_sigaction(SIGPIPE, &{ SIG_IGN, 0, 0, no signals }, NULL, 8)
     asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x01]); // push 0; push 0; push 0; push 1
-    mov_r_imm(asm, RDI, 13, false);
+    asm.bytes(&[0x6A, 0x08, 0x41, 0x5A]); // push 8; pop r10
+    asm.bytes(&[0x6A, 0x0D, 0x5F]); // push 13; pop rdi
     mov_r_rm(asm, RSI, Rm::R(RSP));
     mov_r_imm(asm, RDX, 0, false);
-    mov_r_imm(asm, R10, 8, false);
-    mov_r_imm(asm, RAX, 13, false);
+    asm.bytes(&[0x89, 0xF8]); // mov eax, edi: rt_sigaction is number 13, too
     asm.bytes(&SYSCALL);
     alu_imm(asm, 0, Rm::R(RSP), 32);
 }

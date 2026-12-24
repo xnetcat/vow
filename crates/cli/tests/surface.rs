@@ -272,6 +272,29 @@ fn laws_are_used_by_themselves() {
     assert!(e.contains("the goal is false, and the facts hold, when "), "{e}");
 }
 
+/// A law about a number decides the tests on it inside a call, too: `n != 0` is known here, and
+/// `0 <= n` only by the law of the array, and `clamp(x, n) < n` takes both and the body of `clamp`.
+#[test]
+fn laws_are_used_inside_calls() {
+    let clamp = "fn clamp(x: i64, n: i64) -> i64 { if x < 0 { 0 } else { if n <= 0 { 0 } else { if x < n { x } else { n - 1 } } } }\n\
+                 fn less(k: i64, n: i64) -> i64 { if n <= 0 { k } else { k - 1 } }\n";
+    let get = "Array.get(i64, n, a, clamp(x, n))";
+    let walk = "if k <= 0 { 0 } else { 1 + walk(n, a, less(k, n)) }";
+    let program = |get: &str, walk: &str| {
+        format!(
+            "{clamp}fn get(n: i64, ref a: Array(i64, n), x: i64) -> i64 {{ {get} }}\n\
+             proc byte(ref s: Str, x: i64) -> i64 {{ let n = Str.len(s); if n == 0 {{ 0 }} else {{ Str.byte(s, clamp(x, n)) }} }}\n\
+             fn walk(n: i64, ref a: Array(i64, n), k: i64) -> i64 decreases k {{ {walk} }}\n"
+        )
+    };
+    let known = |e: &str| format!("if n == 0 {{ 0 }} else {{ {e} }}");
+    accepted(&program(&known(get), &known(walk)));
+    // Without the test both are false for the empty array.
+    let e = rejected(&program(get, &known(walk)), "E2035");
+    assert!(e.contains("the goal is false, and the facts hold, when "), "{e}");
+    rejected(&program(&known(get), walk), "E2037");
+}
+
 /// A law is a proof like any other: one that fails, that is something else, or that is what is
 /// being proved, is none.
 #[test]

@@ -49,6 +49,7 @@ mod par;
 mod rt;
 mod sys;
 mod term;
+mod types;
 mod vec;
 
 /// The runtime's memory map, for tests and hosts that inspect a program's memory.
@@ -78,6 +79,7 @@ pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_D
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
+use types::Types;
 
 /// Lowering diagnostic codes. Stable: never renumber, only append.
 pub mod codes {
@@ -187,12 +189,18 @@ struct TestEntry<'a> {
     fail: i64,
 }
 
-/// Checks every `extern proc` and every `export` in `env` against the rules of the host
-/// interface (9.4), whether or not `main` reaches it (or exists), without lowering
+/// Checks what a program shows to the outside: the type of `main` (9.1), if there is one,
+/// and every `extern proc` and every `export` in `env` against the rules of the host
+/// interface (9.4), whether or not `main` reaches it, without lowering
 /// anything. These are the checks [`lower`] makes: it reports the same diagnostics.
 pub fn check_interface(env: &Env) -> Vec<Diag> {
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
+        if let Some(Decl::Fn(f)) = env.decl("main") {
+            if let Err(d) = l.main_type(f) {
+                l.push_diag(d);
+            }
+        }
         l.check_externs();
         for f in l.export_decls() {
             if let Err(d) = l.export_sig(&f) {
@@ -242,7 +250,7 @@ fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Pr
     }
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
-    let program = Program { types: l.types, funcs, main, imports: l.imports, exports: l.exports, data };
+    let program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has_threads) = (l.main_span, l.has_threads);
     match vow_backend::validate(&program) {
         Ok(()) => Ok((program, has_threads)),
@@ -431,7 +439,7 @@ type LResult<T> = Result<T, Diag>;
 
 struct Lowerer<'e> {
     env: &'e Env,
-    types: Vec<TypeDef>,
+    types: Types,
     insts: Vec<Rc<DataInst>>,
     /// Instances by data type and per-field representation (kept with its type, or
     /// erased), so two instances share an IR type only when they agree on every field.
@@ -727,7 +735,7 @@ impl<'e> Lowerer<'e> {
     fn new(env: &'e Env) -> Self {
         Lowerer {
             env,
-            types: Vec::new(),
+            types: Types::default(),
             insts: Vec::new(),
             type_by_layout: HashMap::new(),
             nf_memo: HashMap::new(),
@@ -764,16 +772,23 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_NO_MAIN, Span::NONE, "the program has no `proc main() -> i64`"));
         };
         self.main_span = f.span;
-        let ret = self.env.normalize(&f.ret);
-        let ret_ok = matches!(&*ret, Term::Global { name, .. } if &**name == I64);
-        if f.kind != FnKind::Proc || !f.params.is_empty() || !ret_ok {
-            let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
-            return Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
-                .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &[]))));
-        }
+        self.main_type(f)?;
         let f = f.clone();
         let cx = Cx::new(Vec::new(), Vec::new(), f.span, String::new());
         self.func_instance(&f, &cx, &[], f.span).map(|(id, _)| id)
+    }
+
+    /// Whether `f`, the declaration of `main`, is `proc main() -> i64`.
+    fn main_type(&self, f: &FnDecl) -> LResult<()> {
+        let ret = self.env.normalize(&f.ret);
+        let ret_ok = matches!(&*ret, Term::Global { name, .. } if &**name == I64);
+        if f.kind == FnKind::Proc && f.params.is_empty() && ret_ok {
+            return Ok(());
+        }
+        let kind = if f.kind == FnKind::Proc { "proc" } else { "fn" };
+        let names: Vec<Name> = f.params.iter().map(|p| p.name.clone()).collect();
+        Err(err(E_MAIN_TYPE, f.span, "`main` must be declared as `proc main() -> i64`")
+            .note(format!("actual: {kind} main with {} parameter(s) returning {}", f.params.len(), pretty(&f.ret, &names))))
     }
 
     /// The `main` of a test program: `if name() { pass } else { fail }`.
@@ -1268,8 +1283,11 @@ impl<'e> Lowerer<'e> {
         let id = match self.type_by_layout.get(&lkey) {
             Some(t) => *t,
             None => {
-                let id = TypeId(u32::try_from(self.types.len()).unwrap_or(u32::MAX));
-                self.types.push(TypeDef { name, ctors: ctor_defs });
+                let Some(id) = self.types.add(TypeDef { name, ctors: ctor_defs }) else {
+                    let most = vow_backend::limits::MAX_VALUE_SLOTS;
+                    return Err(err(E_LIMIT, span, format!("a value of `{}` takes more than {most} slots of 8 bytes", at.show()))
+                        .note("limit: a value of a data type is stored whole, with the values in its fields; put large data in an `Array`"));
+                };
                 self.insts.push(Rc::new(DataInst {
                     fields,
                     boxed,
