@@ -28,6 +28,8 @@
 
 use crate::BackendError;
 
+pub(crate) mod neon;
+
 /// The zero register, as the operand of most instructions.
 pub(crate) const ZR: u8 = 31;
 /// The stack pointer, as the operand of the others.
@@ -318,6 +320,11 @@ pub(crate) fn shift_imm(shift: Shift, d: u8, n: u8, by: u8) -> u32 {
 pub(crate) fn rotate_half(d: u8, n: u8, by: u8) -> u32 {
     assert!(by < 32);
     0x1380_0000 | x(n) << 16 | u32::from(by) << 10 | x(n) << 5 | x(d)
+}
+
+/// `rbit d, n ; clz d, d`: how many zeros are below the lowest 1.
+pub(crate) fn zeros_below(d: u8, n: u8) -> [u32; 2] {
+    [0xDAC0_0000 | x(n) << 5 | x(d), 0xDAC0_1000 | x(d) << 5 | x(d)]
 }
 
 /// `ubfx`, or with `signed` `sbfx`: the `width` bits of `n` from bit `from` on.

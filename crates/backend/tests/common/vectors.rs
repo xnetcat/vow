@@ -58,6 +58,11 @@ pub fn native(p: &Program, vectors: Vectors) -> Vec<u8> {
     vow_backend::emit_elf_x86_64(p, &Options { vectors, ..Options::default() }).expect("emit ELF")
 }
 
+/// The same for ARM64, where all processors have the same vectors.
+pub fn neon(p: &Program, vectors: Vectors) -> Vec<u8> {
+    vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, Target::Arm64Linux).expect("emit ELF")
+}
+
 /// The program as it runs on a processor without AVX2. `None` if it does not ask for it.
 pub fn without_avx2(elf: &[u8]) -> Option<Vec<u8>> {
     // shr ebx, 5 ; and ebx, 1
@@ -80,12 +85,12 @@ pub fn compare(programs: &[(String, Program)]) -> usize {
     let jobs: Vec<Vec<Job>> = parallel(&numbered, |k| {
         let p = &programs[*k].1;
         let auto = native(p, Vectors::Auto);
+        if host().arm64() {
+            let some = neon(p, Vectors::Auto) != neon(p, Vectors::Off);
+            return if some { vec![(*k, "ARM64", emit_executable(p).expect("emit"))] } else { Vec::new() };
+        }
         if auto == native(p, Vectors::Off) {
             return Vec::new();
-        }
-        if host().arm64() {
-            // The same loops as scalar code.
-            return vec![(*k, "ARM64", emit_executable(p).expect("emit"))];
         }
         let mut jobs = vec![(*k, "SSE2 only", native(p, Vectors::Base))];
         jobs.extend(without_avx2(&auto).map(|elf| (*k, "AVX2 absent", elf)));

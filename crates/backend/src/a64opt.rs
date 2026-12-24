@@ -59,8 +59,9 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Set};
 use crate::x86opt::layout;
+use crate::vector::arm::{self, Kernels};
 use crate::x86par::Records;
-use crate::{a64par, BackendError, Options};
+use crate::{a64par, vector, BackendError, Options, Vectors};
 use vow_ir::{FuncId, Program};
 
 /// What is in front of the memory, relative to its address: its size, the size minus 7 (what
@@ -98,6 +99,7 @@ struct Gen<'a> {
     alloc: Alloc,
     func_labels: &'a [Label],
     rt: &'a Labels,
+    kernels: &'a Kernels,
     /// The labels of the blocks.
     blocks: Label,
     /// Whether accesses and divisors are checked.
@@ -698,7 +700,19 @@ impl Gen<'_> {
             Inst::MulHi { .. } | Inst::Lea { .. } => unreachable!("`legalize` takes them apart"),
             Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
             Inst::Own { .. } => self.a.put(a64::load(Mem::X, d, a64par::BLOCK, a64par::OWN)),
-            Inst::Vector { .. } => unreachable!("no vector instructions for this target"),
+            Inst::Vector { kernel, args, rets } => {
+                let moves: Vec<Move> = args.iter().zip(0..).map(|(a, r)| (Src::R(r), self.home(*a))).collect();
+                self.moves(moves);
+                self.a.call(self.kernels.label(kernel));
+                let moves: Vec<Move> = rets
+                    .iter()
+                    .zip(arm::results(args.len(), rets.len()))
+                    .filter(|(v, _)| self.alloc.loc[**v as usize] != Loc::None)
+                    .map(|(v, r)| (self.home(Op::V(*v)), Src::R(r)))
+                    .collect();
+                self.moves(moves);
+                self.flags = None;
+            }
         }
     }
 
@@ -932,6 +946,7 @@ fn function(
     index: usize,
     func_labels: &[Label],
     rt: &Labels,
+    kernels: &Kernels,
     asm: &mut Asm,
     checks: bool,
     limit: bool,
@@ -945,6 +960,7 @@ fn function(
         Inst::Call { func, args, rets } => {
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
         }
+        Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => CALLER_SAVED,
     };
     let alloc = allocate(f, &cfg, &order, &freq, &ARM64, &destroyed);
@@ -952,7 +968,7 @@ fn function(
     let mut out = 0usize;
     // Registers the code writes besides the allocated ones.
     let mut writes = alloc.used;
-    let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. });
+    let calls = |i: &Inst| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
     for i in f.blocks.iter().flat_map(|b| &b.insts).filter(|i| calls(i)) {
         writes |= destroyed(i);
         if let Inst::Call { args, rets, .. } = i {
@@ -1013,6 +1029,7 @@ fn function(
         alloc,
         func_labels,
         rt,
+        kernels,
         blocks,
         checks,
         frame,
@@ -1084,6 +1101,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     let traits = Traits::arm64(options.bounds_checks);
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
+    // With bounds checks a loop has more than one exit in each turn, and stays as it is.
+    vector::run(&mut module, vector::arm64_isas(if options.bounds_checks { Vectors::Off } else { options.vectors }));
     let effects = std::mem::take(&mut module.effects);
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {
@@ -1139,16 +1158,20 @@ fn executable(
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
     // Those that ask the system for memory (`freq::asks`).
     let mut asks = vec![false; func_labels.len()];
+    // The routines for loops in vector instructions.
+    let mut kernels = Kernels::default();
     for made in functions {
         let (i, f, split) = made?;
         asm.align(if optimized { 16 } else { 4 });
         asm.bind(func_labels[i]);
-        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &mut asm, checks, optimized)
+        kernels.add(&f, &mut asm);
+        function(&f, split, &mut asks, &mut destroys, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized)
             .map_err(|e| in_func(program, i, e))?;
         if asm.len() > limit {
             return Err(BackendError::limit("the program exceeds the code size limit"));
         }
     }
+    kernels.emit(&mut asm);
     // Functions no longer called have no code; nothing refers to them either.
     runtime.finish(asm, limit)
 }

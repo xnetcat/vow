@@ -21,6 +21,8 @@ const ARGS: i64 = 0x6000;
 
 /// What a loop does in a turn: the writes, and the next values of the reductions.
 struct Turn {
+    /// What it reads before all else, and the variable that holds it.
+    first: Option<(LocalId, Expr)>,
     writes: Vec<Expr>,
     next: Vec<Expr>,
     /// Leaves the loop, before the writes.
@@ -28,7 +30,7 @@ struct Turn {
 }
 
 fn turn(writes: Vec<Expr>, next: Vec<Expr>) -> Turn {
-    Turn { writes, next, leave: None }
+    Turn { first: None, writes, next, leave: None }
 }
 
 /// `fn name(i, n, a, b, reductions..)`: a loop with `i` from its first value while `i < n` (or,
@@ -55,6 +57,9 @@ fn counted(pb: &mut ProgramBuilder, step: i64, accs: &[Ty], body: impl FnOnce(&m
         if let Some(c) = t.leave {
             let out = finish(fb);
             e = if_(c, out, e, Ty::I64);
+        }
+        if let Some((local, val)) = t.first {
+            e = Expr::Let { local, val: Box::new(val), body: Box::new(e) };
         }
         let more = if step > 0 { lt(p[0].clone(), p[1].clone()) } else { lt(p[1].clone(), p[0].clone()) };
         let out = finish(fb);
@@ -143,11 +148,11 @@ fn runs_with(mut pb: ProgramBuilder, f: FuncId, calls: &[Vec<Expr>], mut data: V
     p
 }
 
-/// Whether there are vector loops: in the native program, in one for SSE2 only, and in Wasm.
-fn vectors(p: &Program) -> [bool; 3] {
+/// Whether there are vector loops: in the program for x86-64, in one for SSE2 only, in Wasm, and for ARM64.
+fn vectors(p: &Program) -> [bool; 4] {
     let wasm = |v| vow_backend::emit_wasm(p, &Options { vectors: v, ..Options::default() }).expect("emit Wasm");
     let off = native(p, Vectors::Off);
-    [native(p, Vectors::Auto) != off, native(p, Vectors::Base) != off, wasm(Vectors::Auto) != wasm(Vectors::Off)]
+    [native(p, Vectors::Auto) != off, native(p, Vectors::Base) != off, wasm(Vectors::Auto) != wasm(Vectors::Off), neon(p, Vectors::Auto) != neon(p, Vectors::Off)]
 }
 
 /// The arguments for every count from 0 to 70, each with arrays that start somewhere else.
@@ -322,6 +327,80 @@ fn shapes() -> Vec<(String, Program)> {
     all
 }
 
+/// A variable that holds what the turn before made is known to all lanes but the first. Only ARM64 has
+/// vector loops for it so far.
+#[test]
+fn what_the_turn_before_made() {
+    let mut all = Vec::new();
+    for e in INTS {
+        // The first value is one of the element's numbers: a wider one would need wider lanes.
+        let mut add_shape = |name: &str, accs: usize, body: &dyn Fn(&mut Fb, &[Expr]) -> Turn| {
+            let mut pb = ProgramBuilder::new();
+            let types = vec![Ty::I64; accs];
+            let f = counted(&mut pb, 1, &types, |fb, p| body(fb, p));
+            let cut = pb.func("cut", &vec![Ty::I64; 4 + accs], Ty::I64, |_, p| {
+                let last = p.len() - 1;
+                call(f, p.iter().enumerate().map(|(k, x)| if k == last { wrapped(e, x.clone()) } else { x.clone() }).collect())
+            });
+            let mut first = vec![int(3); accs];
+            first[accs - 1] = int(200);
+            all.push((format!("{name} {e:?}"), runs(pb, cut, &all_counts(A, C, e.bytes(), &first))));
+        };
+        let differ = |x: Expr, y: Expr| if_(eq(x, y), int(0), int(1), Ty::I64);
+        add_shape("how often it changes", 2, &|_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            turn(vec![], vec![add(p[4].clone(), differ(x.clone(), p[5].clone())), x])
+        });
+        add_shape("runs of large numbers", 2, &|_, p| {
+            let large = lt(int(50), load(e, &p[2], p[0].clone()));
+            let starts = add(p[4].clone(), if_(eq(p[5].clone(), int(1)), int(0), int(1), Ty::I64));
+            turn(vec![], vec![if_(large.clone(), starts, p[4].clone(), Ty::I64), if_(large, int(1), int(0), Ty::I64)])
+        });
+        let read = |fb: &mut Fb, p: &[Expr]| (fb.fresh(Ty::I64), load(e, &p[2], p[0].clone()));
+        add_shape("differences", 1, &|fb, p| {
+            let first = read(fb, p);
+            let x = Expr::Local(first.0);
+            let write = store(e, &p[3], p[0].clone(), wrapped(e, sub(x.clone(), p[4].clone())));
+            Turn { first: Some(first), ..turn(vec![write], vec![x]) }
+        });
+        // It is wider in the sum than in memory.
+        add_shape("sum of products of neighbours", 2, &|_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            let some = if e == Elem::I64 { add(p[5].clone(), x.clone()) } else { mul(p[5].clone(), x.clone()) };
+            turn(vec![], vec![add(p[4].clone(), some), x])
+        });
+        add_shape("two equal ones in a row", 1, &|_, p| {
+            let x = load(e, &p[2], p[0].clone());
+            Turn { leave: Some(eq(x.clone(), p[4].clone())), ..turn(vec![], vec![x]) }
+        });
+        add_shape("the last one, and a copy", 1, &|fb, p| {
+            let first = read(fb, p);
+            let x = Expr::Local(first.0);
+            Turn { first: Some(first), ..turn(vec![store(e, &p[3], p[0].clone(), x.clone())], vec![x]) }
+        });
+    }
+    let found = parallel(&all, |(_, p)| vectors(p));
+    let other: Vec<_> = all.iter().zip(found).filter(|(_, v)| *v != [false, false, false, true]).map(|(p, v)| (&p.0, v)).collect();
+    assert!(other.is_empty(), "{other:?}");
+    compare(&all);
+    // What is read behind a store may be what that wrote; and what a turn makes of the one before it
+    // needs all turns, one after the other.
+    let mut plain = Vec::new();
+    for (name, chain) in [("read behind a write", false), ("a chain", true)] {
+        plain.push(shape(name, 1, (A, A + 1), &[(Ty::I64, int(7))], |fb, p| {
+            let x = load(Elem::U8, &p[2], p[0].clone());
+            let write = store(Elem::U8, &p[3], p[0].clone(), p[4].clone());
+            if chain {
+                return turn(vec![], vec![prim(PrimOp::And, vec![add(mul(p[4].clone(), int(5)), x), int(255)])]);
+            }
+            let next = fb.let_(Ty::Unit, write, |_, _| x);
+            turn(vec![], vec![next])
+        }));
+    }
+    assert!(parallel(&plain, |(_, p)| vectors(p)).iter().all(|v| *v == [false; 4]));
+    check_all(&plain);
+}
+
 /// Every shape has a vector loop on both targets, and gives the right results.
 #[test]
 fn the_loops_that_are_promised() {
@@ -345,10 +424,12 @@ fn the_loops_that_are_promised() {
         ];
         sse2.iter().any(|s| name.starts_with(s))
     };
+    // The product of numbers of 64 bits, for which ARM64 has no instruction on vectors.
+    let no_neon = |name: &str| name.starts_with("a + 3 b I64");
     let mut missing = Vec::new();
-    for ((name, _), [auto, base, wasm]) in all.iter().zip(which) {
-        if !auto || !wasm || !base && !narrow_only(name) {
-            missing.push(format!("{name}: AVX2 or SSE2 {auto}, SSE2 {base}, Wasm {wasm}"));
+    for ((name, _), [auto, base, wasm, neon]) in all.iter().zip(which) {
+        if !auto || !wasm || !base && !narrow_only(name) || !neon && !no_neon(name) {
+            missing.push(format!("{name}: AVX2 or SSE2 {auto}, SSE2 {base}, Wasm {wasm}, ARM64 {neon}"));
         }
     }
     assert!(missing.is_empty(), "loops without vectors:\n{}", missing.join("\n"));
@@ -449,7 +530,7 @@ fn the_loops_that_stay_as_they_are() {
     // The last one is only a sum of ones, and folded; it is there for its result.
     let folded = all.pop().expect("there are some");
     for ((name, _), v) in all.iter().zip(parallel(&all, |(_, p)| vectors(p))) {
-        assert_eq!(v, [false; 3], "{name}: has vectors");
+        assert_eq!(v, [false; 4], "{name}: has vectors");
     }
     all.push(folded);
     check_all(&all);
@@ -471,7 +552,7 @@ fn programs_that_end_in_some_turn() {
             (format!("turn {k}"), runs_with(pb, f, &[vec![int(0), int(70), int(A), int(0), int(0)]], data))
         })
         .collect();
-    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2] && v[3]));
     compare(&all);
 }
 
@@ -516,7 +597,7 @@ fn arrays_that_overlap_by_any_number_of_bytes() {
         let calls: Vec<Vec<Expr>> = (-40..=40).map(|d| vec![int(0), int(70), int(base + 1024), int(base + 1024 + d * e.bytes())]).collect();
         all.push((format!("{e:?}"), runs(pb, f, &calls)));
     }
-    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2] && v[3]));
     compare(&all);
 }
 
@@ -542,7 +623,7 @@ fn elements_at_both_ends_of_the_memory() {
             all.push((format!("{e:?} step {step}"), runs(pb, f, &calls)));
         }
     }
-    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2] && v[3]));
     compare(&all);
 }
 
@@ -590,7 +671,7 @@ fn searches_that_stop_before_the_end_of_the_memory() {
     let calls: Vec<Vec<Expr>> =
         (0..=70).flat_map(|n| [-1, -2, -100, i64::MIN].map(|to| vec![int(n), int(to), int(0), int(0)])).collect();
     all.push(("backwards".into(), runs_with(pb, f, &calls, vec![(0, vec![9]), (1, vec![0; 200])])));
-    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2]));
+    assert!(parallel(&all, |(_, p)| vectors(p)).iter().all(|v| v[0] && v[2] && v[3]));
     compare(&all);
 }
 
@@ -598,13 +679,16 @@ fn searches_that_stop_before_the_end_of_the_memory() {
 #[test]
 fn counters_at_the_ends_of_the_numbers() {
     let mut all = Vec::new();
-    for step in [1i64, 3, 8, 1 << 20, -1, -5, 1 << 40] {
+    // The step of the last one is too large for the vectors' own arithmetic.
+    let steps = [1i64, 3, 8, 1 << 20, -1, -5, 1 << 40];
+    for (step, product) in steps.into_iter().flat_map(|s| [(s, true), (s, false)]) {
         let mut pb = ProgramBuilder::new();
         let f = counted(&mut pb, step, &[Ty::I64, Ty::I64], |_, p| {
             let i = p[0].clone();
             let odd = eq(prim(PrimOp::And, vec![i.clone(), int(1)]), int(1));
             // Without memory it would stay as it is.
-            let x = mul(add(i, load(Elem::I64, &p[2], int(0))), int(0x1234_5678_9ABC_DEF1));
+            let sum = add(i, load(Elem::I64, &p[2], int(0)));
+            let x = if product { mul(sum, int(0x1234_5678_9ABC_DEF1)) } else { sum };
             turn(vec![], vec![prim(PrimOp::Xor, vec![p[4].clone(), x]), if_(odd, add(p[5].clone(), int(1)), p[5].clone(), Ty::I64)])
         });
         let mut calls = Vec::new();
@@ -626,11 +710,12 @@ fn counters_at_the_ends_of_the_numbers() {
                 calls.push(vec![int(a), int(b), int(A), int(0), int(0), int(0)]);
             }
         }
-        all.push((format!("step {step}"), runs(pb, f, &calls)));
+        all.push((format!("step {step}, product {product}"), runs(pb, f, &calls)));
     }
-    // The step of the last one is too large for the vectors' own arithmetic.
     let found = parallel(&all, |(_, p)| vectors(p));
-    assert_eq!(found, [[[true; 3]; 6].as_slice(), &[[false; 3]]].concat());
+    // ARM64 has no products of vectors with lanes of 64 bits.
+    let some = [[true, true, true, false], [true; 4]];
+    assert_eq!(found, [some.repeat(6), vec![[false; 4]; 2]].concat());
     compare(&all);
 }
 
@@ -659,7 +744,7 @@ fn a_counter_is_one_more_behind_its_loop() {
     });
     let calls: Vec<Vec<Expr>> = [0, 1, 100, 255, 256, 257, 1000].iter().map(|n| vec![int(*n)]).collect();
     let all = [("counter".to_string(), runs(pb, start, &calls))];
-    assert_eq!(vectors(&all[0].1), [true; 3]);
+    assert_eq!(vectors(&all[0].1), [true; 4]);
     compare(&all);
 }
 
@@ -685,6 +770,6 @@ fn a_length_that_the_loop_writes_over() {
     let calls: Vec<Vec<Expr>> =
         (-9..=110).flat_map(|k| [70, 100].map(|n| vec![int(k), int(n), int(A + (k + 9) * 17 % 1000)])).collect();
     let all = [("length".to_string(), runs(pb, start, &calls))];
-    assert_eq!(vectors(&all[0].1), [true; 3]);
+    assert_eq!(vectors(&all[0].1), [true; 4]);
     compare(&all);
 }
