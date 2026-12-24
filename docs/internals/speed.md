@@ -301,10 +301,11 @@ The optimiser and the allocator:
   written at an unknown index may be part of it, for all that the optimiser knows.
 - Asking for memory in pieces of 2 MB: no difference. (The heap asks for huge pages already, so what `maps` waits for
   is memory that is in no cache, twice for each lookup, and not the translation of addresses.)
-- Straight-line code four numbers at a time, with AVX2. `nbody` in C with intrinsics, two at a time but for the square
-  roots and divisions: 8% fewer cycles with four of those at once, and 4% when each place asks whether the processor can
-  and clears the upper halves again. That is on a Zen 2, which divides four numbers in the time of two; Intel's take
-  twice as long for four, so there it would gain nothing. A second copy of each such function would get the 8%, for twice the code.
+- Straight-line code four numbers at a time, with AVX2. The tuned C for `nbody` gets 18% from it. As pairs of pairs, with
+  a test at each place whether the processor can, it brings little: in C with intrinsics, two at a time but for the square
+  roots and divisions, four of those at once take 8% fewer cycles, and 4% with the tests and the clearing of the upper
+  halves. That is on a Zen 2, which divides four numbers in the time of two; processors of Intel take twice as long for
+  four. To get more, each such function would need a second copy in which every instruction is one of AVX.
 - `nbody` with all positions, speeds and masses in one array, laid out for pairs: as fast as the plain program
   (969 against 963 million cycles).
 - Two stores of 8 bytes that are read again as one pair: the processor waits 21 cycles until both are in the cache. The
