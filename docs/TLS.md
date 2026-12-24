@@ -257,7 +257,7 @@ installed and with its use of vector and AES instructions turned off.
 
 | | Vow | OpenSSL | OpenSSL without |
 |---|---:|---:|---:|
-| ChaCha20-Poly1305, per byte | 6.6 | 1.7 | 7.8 |
+| ChaCha20-Poly1305, per byte | 5.7 | 1.7 | 7.8 |
 | AES-128-GCM, per byte | 12.9 | 1.1 | 36.5 |
 | AES-256-GCM, per byte | 14.9 | 1.1 | |
 | SHA-256, per byte | 20.5 | 2.1 | |
@@ -269,8 +269,8 @@ installed and with its use of vector and AES instructions turned off.
 | ECDSA P-384, check | 6,400,000 | 2,700,000 | |
 
 A handshake costs a server 3.3 million cycles with a key on P-256, about 1.3 milliseconds at 2.5 GHz, and
-10.8 million with RSA of 2048 bits. Sending 100 MB takes 6.9 cycles per byte with ChaCha20-Poly1305 and 13.7 with
-AES-128-GCM, and 3 more in the system. Short messages cost more: ChaCha20-Poly1305 makes up to 32 blocks of
+10.8 million with RSA of 2048 bits. Sending 100 MB took 6.9 cycles per byte with ChaCha20-Poly1305, which then took
+6.6 of them, and 13.7 with AES-128-GCM, and 3 more in the system. Short messages cost more: ChaCha20-Poly1305 makes up to 32 blocks of
 64 bytes at once, and AES always 256 of 16, so that a record of a few bytes takes 6,000 and 28,000 cycles.
 What is left to gain is in the instructions that the processor has for AES and SHA, and in the signatures on
 P-256.

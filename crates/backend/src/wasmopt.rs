@@ -17,7 +17,8 @@
 //!
 //! A value of the graph is an `i64` or, if its class is `Float`, an `f64`. Conditions, addresses
 //! and the halves of values of which no more is needed are `i32`. Each value has its type
-//! ([`Vt`]), and only values of the same type share locals. To add one, such as `v128`:
+//! ([`Vt`]), and only values of the same type share locals. The pairs of `slp.rs` are `v128`.
+//! To add another one:
 //! - a member of `Vt` and of `Vt::ALL`, and `Vt::zero` with a new kind of [`Arg`] for constants;
 //! - `Vt::of` for the class that such values of the graph have;
 //! - their instructions in `Select::inst`, as [`Code::Prefixed`] (0xFD is that of vectors) or
@@ -56,7 +57,7 @@ mod stack;
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::middle::{call_sites, middle};
-use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
@@ -76,17 +77,20 @@ enum Vt {
     I32 = op::I32,
     I64 = op::I64,
     F64 = op::F64,
+    /// A pair.
+    V128 = 0x7B,
 }
 
 impl Vt {
     /// Every value type there is.
-    const ALL: [Vt; 3] = [Vt::I64, Vt::I32, Vt::F64];
+    const ALL: [Vt; 4] = [Vt::I64, Vt::I32, Vt::F64, Vt::V128];
 
     /// The type of a value of the graph.
     fn of(class: Class) -> Vt {
         match class {
             Class::Int => Vt::I64,
             Class::Float => Vt::F64,
+            Class::Pair => Vt::V128,
         }
     }
 
@@ -95,6 +99,7 @@ impl Vt {
             Vt::I32 => Arg::I32(0),
             Vt::I64 => Arg::I64(0),
             Vt::F64 => Arg::F64(0),
+            Vt::V128 => unreachable!("no function returns a pair"),
         }
     }
 }
@@ -130,6 +135,8 @@ enum Code {
     /// A load or store at the first operand plus the offset. With numbers of 32 bits also the
     /// conversion from or to 64.
     Mem { op: u8, offset: u32 },
+    /// A vector instruction with this number.
+    Simd(u32, Imm),
     /// The same for an atomic access of a word.
     Atomic { op: u8, offset: u32 },
     /// The size of the memory in a module with threads.
@@ -147,6 +154,18 @@ enum Code {
     Restored,
     /// Leaves its operands on the stack for the end of the block.
     End,
+}
+
+/// What stands behind the number of a vector instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Imm {
+    None,
+    /// The offset of a load or store of 16 bytes.
+    Offset(u32),
+    Lane(u8),
+    /// The lanes of 64 bits that a shuffle takes, from the four of both operands.
+    Lanes(u8, u8),
+    Const(u64, u64),
 }
 
 /// What a node may swap places with (see `stack.rs`).
@@ -173,7 +192,8 @@ struct Node {
 
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
-    let traits = Traits::wasm();
+    let vectors = options.vectors != Vectors::Off && !options.bounds_checks;
+    let traits = Traits { pairs: vectors, ..Traits::wasm() };
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
     let records = Records::for_wasm(program, &validated.layout);
@@ -182,7 +202,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         // `run`. A thread of its own is as rare as the one of `main`.
         roots.push(program.funcs.len() as u32);
     }
-    if options.vectors != Vectors::Off && !options.bounds_checks {
+    if vectors {
         vector::run(&mut module, &[Isa::Wasm]);
     }
     let order = std::mem::take(&mut module.order);
@@ -889,13 +909,24 @@ impl Select<'_> {
                 };
                 self.access(op, offset, vec![at, val], None);
             }
+            Inst::LoadAs { elem: Elem::Pair, dst, addr } => {
+                let (at, offset) = self.address(addr);
+                let offset = offset.saturating_add(self.idx.base());
+                self.put(Code::Simd(0x00, Imm::Offset(offset)), Order::Read, vec![at], vec![*dst]);
+            }
+            Inst::StoreAs { elem: Elem::Pair, addr, val } => {
+                let (at, offset) = self.address(addr);
+                let val = self.wide(*val);
+                let offset = offset.saturating_add(self.idx.base());
+                self.put(Code::Simd(0x0B, Imm::Offset(offset)), Order::Effect, vec![at, val], vec![]);
+            }
             Inst::LoadAs { elem, dst, addr } => {
                 let (at, offset) = self.address(addr);
                 let op = match elem {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared => unreachable!("an `Inst::Load`, a pair or a `Routine`"),
                 };
                 self.access(op, offset, vec![at], Some(*dst));
             }
@@ -905,7 +936,7 @@ impl Select<'_> {
                     Elem::I16 => op::I64_STORE16,
                     Elem::I32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Store`"),
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Shared => unreachable!("an `Inst::Store`, a pair or a `Routine`"),
                 };
                 let val = self.wide(*val);
                 self.access(op, offset, vec![at, val], None);
@@ -988,10 +1019,71 @@ impl Select<'_> {
                 self.put(code, Order::Pure, vec![self.wide(*a)], vec![*dst]);
             }
             Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
+            Inst::Wide { op, dst, a, b } => self.pair(*op, *dst, *a, *b),
             Inst::MulHi { .. } | Inst::MulHigh { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }
         }
+    }
+
+    /// `dst = op(a, b)` for pairs.
+    fn pair(&mut self, op: WideOp, dst: V, a: Op, b: Op) {
+        let put = |s: &mut Self, code: u32, imm: Imm, args: Vec<Arg>| s.put(Code::Simd(code, imm), Order::Pure, args, vec![dst]);
+        let code = match op {
+            WideOp::Float(op) => match op {
+                FBinOp::Add => 0xF0,
+                FBinOp::Sub => 0xF1,
+                FBinOp::Mul => 0xF2,
+                FBinOp::Div => 0xF3,
+                FBinOp::Min => 0xF4,
+                FBinOp::Max => 0xF5,
+            },
+            WideOp::Int(op) => match op {
+                BinOp::Add => 0xCE,
+                BinOp::Sub => 0xD1,
+                BinOp::And => 0x4E,
+                BinOp::Or => 0x50,
+                BinOp::Xor => 0x51,
+                _ => unreachable!("not made for pairs"),
+            },
+            WideOp::Unary(op) => {
+                let code = match op {
+                    FUnOp::Sqrt => 0xEF,
+                    FUnOp::Abs => 0xEC,
+                    FUnOp::Neg => 0xED,
+                    _ => unreachable!("not made for pairs"),
+                };
+                let a = self.wide(a);
+                return put(self, code, Imm::None, vec![a]);
+            }
+            WideOp::Shift(op, by) => {
+                let a = self.wide(a);
+                return put(self, if op == BinOp::Shl { 0xCB } else { 0xCD }, Imm::None, vec![a, Arg::I32(by.into())]);
+            }
+            WideOp::Const(x, y) => return put(self, 0x0C, Imm::Const(x, y), vec![]),
+            WideOp::Splat(c) => {
+                let a = self.wide(a);
+                return put(self, if c == Class::Int { 0x12 } else { 0x14 }, Imm::None, vec![a]);
+            }
+            WideOp::Join(c) => {
+                let (splat, replace) = if c == Class::Int { (0x12, 0x1E) } else { (0x14, 0x22) };
+                let (a, b) = (self.wide(a), self.wide(b));
+                let both = self.ty.len() as u32;
+                self.ty.push(Vt::V128);
+                self.put(Code::Simd(splat, Imm::None), Order::Pure, vec![a], vec![both]);
+                return self.put(Code::Simd(replace, Imm::Lane(1)), Order::Pure, vec![Arg::V(both), b], vec![dst]);
+            }
+            WideOp::Lane(c, k) => {
+                let a = self.wide(a);
+                return put(self, if c == Class::Int { 0x1D } else { 0x21 }, Imm::Lane(k), vec![a]);
+            }
+            WideOp::Shuffle(x, y) => {
+                let (a, b) = (self.wide(a), self.wide(b));
+                return put(self, 0x0D, Imm::Lanes(x, 2 + y), vec![a, b]);
+            }
+        };
+        let (a, b) = (self.wide(a), self.wide(b));
+        put(self, code, Imm::None, vec![a, b]);
     }
 
     /// A choice that `f64.min` or `f64.max` makes, too: `mopt.rs` turns those of a constant that
@@ -1219,6 +1311,19 @@ fn instructions(code: &[Ins], names: &Names, out: &mut Vec<u8>) {
                 // Aligned to 1, which is always true.
                 out.extend_from_slice(&[o, 0]);
                 uleb(out, u64::from(offset));
+            }
+            Ins::Simd(n, imm) => {
+                with(out, 0xFD, n);
+                match imm {
+                    Imm::None => {}
+                    Imm::Offset(offset) => {
+                        out.push(0);
+                        uleb(out, u64::from(offset));
+                    }
+                    Imm::Lane(k) => out.push(k),
+                    Imm::Lanes(x, y) => out.extend((8 * x..8 * x + 8).chain(8 * y..8 * y + 8)),
+                    Imm::Const(x, y) => [x, y].iter().for_each(|k| out.extend_from_slice(&k.to_le_bytes())),
+                }
             }
             Ins::Atomic(o, offset) => {
                 out.extend_from_slice(&[atomic::PREFIX, o, atomic::align(o)]);

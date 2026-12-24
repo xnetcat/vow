@@ -570,6 +570,15 @@ fn the_loops_that_stay_as_they_are() {
             let k = prim(PrimOp::And, vec![load(w, &p[2], p[0].clone()), int(255)]);
             turn(vec![store(w, &int(B), k.clone(), add(load(w, &int(B), k), int(1)))], vec![])
         }),
+        // Words that another thread writes, and words that it reads.
+        shape("shared words that are read", 8, (A, B), &[i64s(0)], |_, p| {
+            let at = add(p[2].clone(), mul(p[0].clone(), int(8)));
+            turn(vec![], vec![add(p[4].clone(), prim(PrimOp::LoadWord, vec![at]))])
+        }),
+        shape("shared words that are written", 8, (A, C), &[], |_, p| {
+            let at = add(p[3].clone(), mul(p[0].clone(), int(8)));
+            turn(vec![prim(PrimOp::StoreWord, vec![at, load(w, &p[2], p[0].clone())])], vec![])
+        }),
         // Another thread may have the places that are not written, or there is no memory there.
         shape("a write under a condition", 8, (A, C), &[], |_, p| {
             let c = lt(load(w, &p[2], p[0].clone()), int(0));

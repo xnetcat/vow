@@ -56,7 +56,10 @@ read whole. So every row is an atomic write that an atomic read sees, with the p
 
 The rows with the event, the header and the store are words that are read without the lock under which they are written. The runtime
 library accesses them with `LoadWord` and `StoreWord` of the IR. On x86-64 those are the `mov` that was there before, since a plain load and
-store of an aligned word are whole and ordered; in WebAssembly they are atomic.
+store of an aligned word are whole and ordered; in WebAssembly they are atomic. An access of 16 bytes has no such promise on any
+processor, so the optimiser has a kind of access of its own for these words (`Elem::Shared` in `mir.rs`): it is
+never half of a pair (`slp.rs`) or part of a vector loop, no store before it is left out because of one behind it, and no pair
+is made of accesses on both sides of it.
 
 The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
 write all memory: no load or store moves across it, and nothing that was read before is

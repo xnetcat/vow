@@ -2,7 +2,8 @@
 // Prints the population every 40 generations and a checksum of the last grid.
 //
 // Tuned: the sums of the columns of three rows are shared between neighbouring cells. The cell
-// is alive when the 3x3 block has 3, or has 4 and the cell is one of them.
+// is alive when the 3x3 block has 3, or has 4 and the cell is one of them. The masks say that
+// eight bits are enough for the sums, so that 32 cells fit into a register.
 
 fn next(x: i64) -> i64 {
   i64.rem(x * 1366 + 150889, 714025)
@@ -59,7 +60,7 @@ proc row(
   loop (x: i64 = 0, h: Bytes(262144) = h, ghost lo: Eq(Bool, 0 <= x, true)) -> Bytes(262144) {
     if x < 512 {
       let n = Bytes.get(514, s, x) + Bytes.get(514, s, x + 1) + Bytes.get(514, s, x + 2);
-      let mk(v) = alive(n, Byte.mk(Bytes.get(262144, g, m + x)));
+      let mk(v) = alive(i64.and(n, 255), Byte.mk(Bytes.get(262144, g, m + x)));
       continue(x + 1, Bytes.set(262144, h, m + x, v))
     } else {
       break(h)

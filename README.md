@@ -211,7 +211,7 @@ Where Vow loses:
 
 - Expert-tuned C and Rust are far ahead of plain Vow, and still ahead of tuned Vow on average.
 - `maps` takes 1.62 times the cycles of clang, `wc` 1.29 and `sorting` 1.25 in the vector run (in the library
-  run before it, without vector instructions: 1.52, 0.81 and 0.65). `nbody` takes 1.10.
+  run before it, without vector instructions: 1.52, 0.81 and 0.65). `nbody` took 1.10 there and takes 0.87 now.
 - With four processors `trees` speeds up 2.0 times, where C manages 2.7 and Rust 2.4; it is still the fastest.
 - As WebAssembly under Node, clang's modules are ahead in `json`, `queens`, `maps` and `sorting`.
 - The browser page takes five to ten times as long as hand-written DOM code for a small change

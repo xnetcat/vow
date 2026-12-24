@@ -116,6 +116,14 @@ Where the table gives no reason, nobody has looked for one. Runs differ by a few
 Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
 `bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
 
+## Values around rare calls, when they come
+
+On x86-64 a value may be in a register that calls destroy, if they are rare: `Alloc::saves` lists the registers that are
+to be stored in front of a call and loaded again behind it, by the number of the instruction. `a64opt.rs` does not do that, so
+`Machine::saves` is off for ARM64 and the allocator lists none. To turn it on, `Gen` stores (unless `at` is a constant)
+before the instruction with that number and loads after it, as `x86opt.rs` does, and the test `no_saves_on_arm64` in
+`ra.rs` goes. On x86-64 `sorting` takes 7% fewer instructions with it, and `wordcount` 4%.
+
 ## Threads
 
 `crates/backend/src/a64par.rs` does what `x86par.rs` does, step by step: the same blocks, records, queues and pool
@@ -194,6 +202,9 @@ fewer copies of its body, or stays scalar.
 
 NEON has no `movmskpd`: a search reduces its mask with `umaxv` or `shrn`. `fmla` is never used, as in scalar code.
 `float32` arithmetic that is rounded in each step has four lanes and no conversion.
+
+Straight-line code has no pairs yet: `Traits::arm64` leaves `pairs` off. [`vectors.md`](vectors.md#what-another-machine-has-to-provide)
+lists what they need. `nbody` takes 22% fewer cycles with them on x86-64.
 
 ## Tests
 
