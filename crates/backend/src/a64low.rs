@@ -517,6 +517,7 @@ pub(crate) fn legalize(f: &mut Fun) {
 /// Joins operations with the only one that uses their result, in the same loop.
 pub(crate) fn combine(f: &mut Fun) {
     let cfg = Cfg::new(f);
+    chosen_sums(f, &cfg);
     let uses = count_uses(f);
     // The operations that may become a part of another one, and the loop each is in.
     let mut parts: Map<V, (Inst, u32)> = Map::default();
@@ -541,6 +542,49 @@ pub(crate) fn combine(f: &mut Fun) {
                 }
                 *i = new;
             }
+        }
+    }
+}
+
+/// `if c { x + y } else { x }` for a variable `x` of a loop becomes `x + if c { y } else { 0 }`. That is as many instructions, but
+/// one instead of two from each round to the next.
+fn chosen_sums(f: &mut Fun, cfg: &Cfg) {
+    let uses = count_uses(f);
+    for (b, &l) in cfg.loop_of.iter().enumerate() {
+        if l == NONE {
+            continue;
+        }
+        let header = cfg.loops[l as usize].header;
+        // What the next round gets for the variable `x`.
+        let next = |x: V, new: V| {
+            let k = f.blocks[header as usize].params.iter().position(|p| *p == x);
+            k.is_some_and(|k| f.blocks[b].term.edges().any(|e| e.to == header && e.args[k] == Op::V(new)))
+        };
+        let mut found = Vec::new();
+        for (at, i) in f.blocks[b].insts.iter().enumerate() {
+            let Inst::Select { dst, cond, t, f: e } = *i else { continue };
+            if cond.cc.float() || known(cond).is_some() {
+                continue;
+            }
+            for (sum, keep, holds) in [(t, e, true), (e, t, false)] {
+                let (Op::V(s), Op::V(x)) = (sum, keep) else { continue };
+                let made = f.blocks[b].insts[..at].iter().find(|i| i.dst() == Some(s));
+                let Some(&Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), a, b: c, .. }) = made else { continue };
+                let y = if a == keep { c } else { a };
+                if uses[s as usize] == 1 && matches!(y, Op::V(_)) && (a == keep || op == BinOp::Add && c == keep) && next(x, dst) {
+                    let (t, f) = if holds { (y, Op::I(0)) } else { (Op::I(0), y) };
+                    found.push((at, Inst::Select { dst: NONE, cond, t, f }, Inst::Bin { op, dst, a: keep, b: Op::I(0) }));
+                    break;
+                }
+            }
+        }
+        for (at, mut select, mut sum) in found.into_iter().rev() {
+            let new = f.nv;
+            f.nv += 1;
+            if let (Inst::Select { dst, .. }, Inst::Bin { b, .. }) = (&mut select, &mut sum) {
+                (*dst, *b) = (new, Op::V(new));
+            }
+            f.blocks[b].insts.splice(at..=at, [select, sum]);
         }
     }
 }

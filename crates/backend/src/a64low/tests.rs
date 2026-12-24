@@ -98,15 +98,25 @@ fn holds(test: bool, cc: Cc, a: i64, b: i64) -> bool {
     if test { cc.eval(a & b, 0) } else { cc.eval(a, b) }
 }
 
+fn at(values: &BTreeMap<V, i64>, o: Op) -> i64 {
+    match o {
+        Op::V(v) => values[&v],
+        Op::I(k) => k,
+        Op::F(_) => unreachable!("only integers"),
+    }
+}
+
 /// What the function returns for these parameters. It has one block.
 fn run(f: &Fun, params: &[i64]) -> Vec<i64> {
     let mut values: BTreeMap<V, i64> = f.params.iter().copied().zip(params.iter().copied()).collect();
-    for i in &f.blocks[0].insts {
-        let at = |o: Op| match o {
-            Op::V(v) => values[&v],
-            Op::I(k) => k,
-            Op::F(_) => unreachable!("only integers"),
-        };
+    compute(&f.blocks[0].insts, &mut values);
+    let Term::Ret(rets) = &f.blocks[0].term else { unreachable!() };
+    rets.iter().map(|o| at(&values, *o)).collect()
+}
+
+fn compute(insts: &[Inst], values: &mut BTreeMap<V, i64>) {
+    for i in insts {
+        let at = |o: Op| at(values, o);
         let cond = |c: &Cond| holds(c.test, c.cc, at(c.a), at(c.b));
         let x = match i {
             Inst::Bin { op, a, b, .. } => op.eval(at(*a), at(*b)),
@@ -121,8 +131,6 @@ fn run(f: &Fun, params: &[i64]) -> Vec<i64> {
         };
         values.insert(i.dst().expect("a result"), x);
     }
-    let Term::Ret(rets) = &f.blocks[0].term else { unreachable!() };
-    rets.iter().map(|o| if let Op::V(v) = o { values[v] } else { unreachable!() }).collect()
 }
 
 const PARAMS: u32 = 3;
@@ -325,4 +333,76 @@ fn a_part_that_moves_out_of_a_loop_takes_the_constant_with_it() {
     assert_eq!(index, v(j));
     let constant = Inst::Arm { op: ArmOp::Pointer, dst: base, args: [Op::V(base - 1), Op::I(16), Op::I(0), Op::I(0)] };
     assert!(f.blocks[2].insts.contains(&constant), "{:?}", f.blocks[2].insts);
+}
+
+/// A loop with a variable to which something is added if a condition holds: the choice is then between that and zero, and the
+/// same numbers come out. Where it is no gain (the sum is needed anyway, the variable is not what the next round gets, or
+/// a constant would need a register) everything stays.
+#[test]
+fn what_is_added_is_chosen_first() {
+    let (n, k, i, x, y, sum, new, next) = (0, 1, 2, 3, 4, 5, 6, 7);
+    let v = Op::V;
+    // The operation, whether the sum is what holds, whether the variable comes first, and what is in the way.
+    let made = |op: BinOp, holds: bool, first: bool, cond: Cond, other: &str| {
+        let mut f = Fun::default();
+        (f.params, f.nv) = (vec![n, k], 8);
+        let y = if other == "a constant" { Op::I(5) } else { v(y) };
+        let (a, b) = if first { (v(x), y) } else { (y, v(x)) };
+        let (t, e) = if holds { (v(sum), v(x)) } else { (v(x), v(sum)) };
+        let body = vec![
+            Inst::Bin { op: BinOp::Xor, dst: 4, a: v(i), b: v(k) },
+            Inst::Bin { op, dst: sum, a, b },
+            Inst::Select { dst: new, cond, t, f: e },
+            Inst::Bin { op: BinOp::Add, dst: next, a: v(i), b: Op::I(1) },
+        ];
+        let again = Edge { to: 1, args: vec![v(next), if other == "not the next" { v(next) } else { v(new) }] };
+        let out = Edge { to: 2, args: vec![] };
+        f.add_block(vec![], vec![], Term::Jmp(Edge { to: 1, args: vec![Op::I(0), v(k)] }));
+        f.add_block(vec![i, x], body, Term::Br { cond: Cond { test: false, cc: Cc::L, a: v(next), b: v(n) }, t: again, f: out });
+        f.add_block(vec![], vec![], Term::Ret(if other == "needed" { vec![v(new), v(sum)] } else { vec![v(new)] }));
+        f
+    };
+    let result = |f: &Fun, n: i64, k: i64| {
+        let mut values = BTreeMap::from([(0, n), (1, k), (i, 0), (x, k)]);
+        loop {
+            compute(&f.blocks[1].insts, &mut values);
+            let Term::Br { cond, t, .. } = &f.blocks[1].term else { unreachable!() };
+            if !holds(cond.test, cond.cc, at(&values, cond.a), at(&values, cond.b)) {
+                return values[&new];
+            }
+            let args: Vec<i64> = t.args.iter().map(|a| at(&values, *a)).collect();
+            values.extend([(i, args[0]), (x, args[1])]);
+        }
+    };
+    // From the last sum to the next: the choices that the new value goes through.
+    let chosen = |f: &Fun| f.blocks[1].insts.iter().any(|i| matches!(i, Inst::Select { dst, .. } | Inst::Arm { dst, .. } if *dst == new));
+    for cc in CCS {
+        for test in [false, true] {
+            for against in [Op::I(3), v(x), v(k)] {
+                let cond = Cond { test, cc, a: v(y), b: against };
+                if known(cond).is_some() {
+                    continue;
+                }
+                for (op, first) in [(BinOp::Add, true), (BinOp::Add, false), (BinOp::Sub, true)] {
+                    for holds in [true, false] {
+                        for other in ["", "needed", "not the next", "a constant"] {
+                            let before = made(op, holds, first, cond, other);
+                            let mut after = before.clone();
+                            combine(&mut after);
+                            mir::verify(&after, "combine");
+                            assert_eq!(chosen(&after), !other.is_empty(), "{op:?} {holds} {first} {other}: {:?}", after.blocks[1].insts);
+                            for (n, k) in [(1, 0), (9, 6), (9, -3), (6, i64::MAX)] {
+                                assert_eq!(result(&after, n, k), result(&before, n, k), "{op:?} {holds} {first} {cond:?} {n} {k}");
+                            }
+                        }
+                    }
+                }
+                // The number less the variable is no such sum.
+                let before = made(BinOp::Sub, true, false, cond, "");
+                let mut after = before.clone();
+                combine(&mut after);
+                assert!(chosen(&after) && result(&after, 9, 6) == result(&before, 9, 6));
+            }
+        }
+    }
 }
