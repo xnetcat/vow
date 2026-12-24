@@ -176,6 +176,15 @@ fn groups_and_derived_functions() {
     assert_eq!(out, "forms.vow:9:25: `P.eq(v, v)`\ntype: Bool\ngoal: Bool\nname: fn P.eq(a: P, b: P) -> Bool\ncomment: Written by `derive (eq)` of `P`.\ndeclared: forms.vow:1:30\nscope:\n  v: P\n");
 }
 
+/// Without the places in the library, which move with every change to it.
+fn without_library_places(text: &str) -> String {
+    let lines = text.lines().map(|l| match l.strip_prefix("declared: std/").and_then(|p| p.split_once(':')) {
+        Some((file, _)) => format!("declared: std/{file}"),
+        None => l.to_string(),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// The language reference shows what is really printed.
 #[test]
 fn the_reference_shows_real_answers() {
@@ -188,7 +197,8 @@ fn the_reference_shows_real_answers() {
     for pair in blocks.windows(2).filter(|w| w[0].0 == "sh" && w[1].0 == "text") {
         let args: Vec<&str> = pair[0].1.split_whitespace().skip(2).collect();
         let (status, out, errors) = query(&args);
-        assert_eq!((status, out.trim_end(), &*errors), (0, pair[1].1, ""), "{args:?}");
+        let [out, shown] = [out.trim_end(), pair[1].1].map(without_library_places);
+        assert_eq!((status, out, &*errors), (0, shown, ""), "{args:?}");
         asked += 1;
     }
     assert_eq!(asked, 2);

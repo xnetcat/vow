@@ -1,0 +1,1561 @@
+// TOML 1.0: reading, looking into, building and writing. `import "std/toml.vow";`
+//
+//   match toml.parse(text) {
+//     ok(v) => {
+//       let title = toml.str(v, "title", "");                                // "" when it is missing or no string
+//       let port = toml.member(i64, v, "server", fn(ref x: toml.Value) => toml.int(x, "port", 80));
+//       toml.free(v);
+//       ..
+//     },
+//     error(e) => std.print_line(toml.message(text, e)),        // "line 2, column 7: a `=` is expected here"
+//   }
+//
+// Reading is strict: what the specification calls invalid is an error, with its place. Also refused are whole numbers that
+// do not fit an `i64`, and more than 256 tables and lists inside each other. A newline in a string of several lines is `\n`, also where the
+// text has `\r\n`. Of a part of a second nine digits count.
+//
+// A date with a time and an offset is a `calendar.Moment`. The leap second `23:59:60` at the end of a month in UTC is the moment
+// after it, as in `calendar.parse`. A date or a time without an offset is no moment, so these have values of their own.
+//
+// Reading takes linear time: whether a name is taken is looked up in one hash table for the whole text.
+//
+// Tested: with the test suite of TOML (`ci/toml_test.py`), and that what is written reads back as the same value.
+
+import "std/calendar.vow";
+import "std/float.vow";
+import "std/json.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/vec.vow";
+
+// What a clock shows; `second` may be 60.
+type toml.Time {
+  time(hour: i64, minute: i64, second: i64, nanosecond: i64),
+} derive (eq, show)
+
+// `names[i]` belongs to `values[i]`, in the order of the text. No name comes twice.
+type toml.Value : Own {
+  bool(value: Bool),
+  int(value: i64),
+  num(value: f64),
+  text(value: Str),
+  moment(value: calendar.Moment),
+  // Without an offset: a date with a time, a date, a time.
+  local(date: calendar.Date, time: toml.Time),
+  date(value: calendar.Date),
+  time(value: toml.Time),
+  list(items: vec.Vec(toml.Value)),
+  table(names: vec.Vec(Str), values: vec.Vec(toml.Value)),
+}
+
+// What is wrong at the byte `at`; `toml.message` puts it in words.
+type toml.Error {
+  error(what: i64, at: i64),
+}
+
+type toml.Parsed : Own { ok(value: toml.Value), error(error: toml.Error) }
+
+fn toml.free_names(v: vec.Vec(Str)) -> Unit { vec.free_all(Str, v, Str.drop) }
+
+proc toml.free(v: toml.Value) -> Unit {
+  match v {
+    text(s) => Str.drop(s),
+    list(items) => vec.drain(toml.Value, items, toml.free),
+    table(names, values) => {
+      toml.free_names(names);
+      vec.drain(toml.Value, values, toml.free)
+    },
+    bool(_) => Unit.unit,
+    int(_) => Unit.unit,
+    num(_) => Unit.unit,
+    moment(_) => Unit.unit,
+    local(_, _) => Unit.unit,
+    date(_) => Unit.unit,
+    time(_) => Unit.unit,
+  }
+}
+
+// ----- What may be wrong -----
+
+fn toml.reason(what: i64) -> Str {
+  match what {
+    1 => "a name is expected here",
+    2 => "a `=` is expected here",
+    3 => "a value is expected here",
+    4 => "nothing but a comment may follow on this line",
+    5 => "a string is not closed",
+    6 => "there is no such escape",
+    7 => "a control character has to be written as an escape",
+    8 => "this is not UTF-8",
+    9 => "this is no number",
+    10 => "this number is too large",
+    11 => "there is no such date or time",
+    12 => "a `,` or `]` is expected here",
+    13 => "a `,` or `}` is expected here",
+    14 => "a `]` is expected here",
+    15 => "this name has a value already",
+    16 => "this table is defined already",
+    17 => "this is no table to which something can be added",
+    18 => "a table in braces ends on its line",
+    19 => "a carriage return without a line feed",
+    20 => "a control character in a comment",
+    _ => "too many tables and lists inside each other",
+  }
+}
+
+// Where the error is in the text `s` that was read, and what it is: "line 2, column 7: ..". The column counts bytes.
+proc toml.message(ref s: Str, e: toml.Error) -> Str {
+  let error(what, at) = e;
+  let line = loop (i: i64 = 0, line: i64 = 1, start: i64 = 0) -> toml.Error {
+    if at <= i {
+      break(toml.Error.error(line, start))
+    } else if text.byte_at(s, i) == '\n' {
+      continue(i + 1, line + 1, i + 1)
+    } else {
+      continue(i + 1, line, start)
+    }
+  };
+  let out = std.push_i64(
+    Str.concat(std.push_i64("line ", line.what), ", column "), at - line.at + 1
+  );
+  std.append(Str.concat(out, ": "), toml.reason(what))
+}
+
+// ----- While a text is read -----
+//
+// A header may add to any table that is there, so the values are a flat list first, and each says what is after it in
+// its table or list. One hash table has the names of all tables.
+
+type toml.Kind {
+  // A value that is complete: `value` is its place among the values, for a string or a number.
+  whole(value: i64),
+  // A list in brackets, a table in braces: complete, too.
+  list,
+  braces,
+  // A table that only the header of one inside mentions, one with a header, one that a name such as `a.b` in section
+  // `section` made, and a list of tables with headers `[[a]]`.
+  mentioned,
+  headed,
+  dotted(section: i64),
+  tables,
+}
+
+// `first` and `last` of what is inside, and the next one after it: places in the list, or -1.
+type toml.Node {
+  node(kind: toml.Kind, first: i64, last: i64, next: i64),
+}
+
+type toml.Work : Own {
+  // `names[i]` is the name of `nodes[i]`.
+  mk(
+    nodes: vec.Vec(toml.Node), names: vec.Vec(Str), values: vec.Vec(toml.Value), index: map.Map(i64)
+  ),
+}
+
+fn toml.node_at(ref x: toml.Work, i: i64) -> toml.Node {
+  if 0 <= i && i < vec.len(toml.Node, x.nodes) {
+    vec.at(toml.Node, x.nodes, i)
+  } else {
+    toml.Node.node(toml.Kind.list, -1, -1, -1)
+  }
+}
+
+fn toml.node_put(v: vec.Vec(toml.Node), i: i64, n: toml.Node) -> vec.Vec(toml.Node) {
+  if 0 <= i && i < vec.len(toml.Node, v) { vec.set(toml.Node, v, i, n) } else { v }
+}
+
+fn toml.set_kind(x: toml.Work, i: i64, kind: toml.Kind) -> toml.Work {
+  let node(_, first, last, next) = toml.node_at(x, i);
+  let mk(nodes, names, values, index) = x;
+  toml.Work.mk(
+    toml.node_put(nodes, i, toml.Node.node(kind, first, last, next)), names, values, index
+  )
+}
+
+// The key of the hash table for `name` in the table `i`.
+fn toml.key(i: i64, ref name: Str) -> Str {
+  Str.concat(Str.push(Str.from_i64(i), ' '), name)
+}
+
+// The place of `name` in the table `i`, or -1.
+fn toml.look(ref x: toml.Work, i: i64, ref name: Str) -> i64 {
+  let key = toml.key(i, name);
+  let r = map.get(i64, x.index, key, -1);
+  Str.drop(key);
+  r
+}
+
+type toml.Added : Own { added(x: toml.Work, i: i64) }
+
+// Adds an empty value of this kind at the end of `outer`, a table or a list, for which `name` is not used.
+fn toml.add(x: toml.Work, outer: i64, name: Str, kind: toml.Kind) -> toml.Added {
+  let node(outer_kind, first, last, next) = toml.node_at(x, outer);
+  let mk(nodes, names, values, index) = x;
+  let i = vec.len(toml.Node, nodes);
+  let nodes = vec.push(toml.Node, nodes, toml.Node.node(kind, -1, -1, -1));
+  let nodes = toml.node_put(
+    nodes, outer, toml.Node.node(outer_kind, if first < 0 { i } else { first }, i, next)
+  );
+  let node(k, f, l, _) = if 0 <= last && last < vec.len(toml.Node, nodes) {
+    vec.at(toml.Node, nodes, last)
+  } else {
+    toml.Node.node(toml.Kind.list, -1, -1, -1)
+  };
+  let nodes = toml.node_put(nodes, last, toml.Node.node(k, f, l, i));
+  let index = match outer_kind {
+    list => index,
+    tables => index,
+    _ => {
+      let key = toml.key(outer, name);
+      let index = map.set(i64, index, key, i);
+      Str.drop(key);
+      index
+    },
+  };
+  toml.Added.added(toml.Work.mk(nodes, vec.push(Str, names, name), values, index), i)
+}
+
+// Where a reading goes on, or why it does not.
+type toml.Step : Own {
+  step(x: toml.Work, next: i64),
+  failed(x: toml.Work, what: i64, at: i64),
+}
+
+// ----- Spaces, comments, ends of lines -----
+
+fn toml.spaces(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if Str.byte(s, i) == ' ' || Str.byte(s, i) == '\t' { toml.spaces(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+fn toml.skip(ref s: Str, i: i64) -> i64 { if 0 <= i { toml.spaces(s, i) } else { i } }
+
+// A place, or what is wrong there when `what` is not 0.
+type toml.Place {
+  place(what: i64, at: i64),
+}
+
+fn toml.is_control(b: i64) -> Bool { (0 <= b && b < 32 && b != '\t') || b == 127 }
+
+// After the spaces, the comment and the end of the line at `i`.
+proc toml.line_end(ref s: Str, i: i64) -> toml.Place {
+  let i = toml.skip(s, i);
+  let j = if text.byte_at(s, i) != '#' {
+    i
+  } else {
+    loop (j: i64 = i + 1) -> i64 {
+      let b = text.byte_at(s, j);
+      if b < 0 || toml.is_control(b) {
+        break(j)
+      } else {
+        let n = text.utf8_at(s, j);
+        if 0 < n { continue(j + n) } else { break(j) }
+      }
+    }
+  };
+  let b = text.byte_at(s, j);
+  if b < 0 {
+    toml.Place.place(0, j)
+  } else if b == '\n' {
+    toml.Place.place(0, j + 1)
+  } else if b == '\r' {
+    if text.byte_at(s, j + 1) == '\n' {
+      toml.Place.place(0, j + 2)
+    } else {
+      toml.Place.place(19, j)
+    }
+  } else if i == j {
+    toml.Place.place(4, j)
+  } else {
+    toml.Place.place(if b < 128 { 20 } else { 8 }, j)
+  }
+}
+
+// After all spaces, comments and ends of lines, as between the values of a list.
+proc toml.lines(ref s: Str, i: i64) -> toml.Place {
+  loop (i: i64 = i) -> toml.Place {
+    let i = toml.skip(s, i);
+    let b = text.byte_at(s, i);
+    if b == '#' || b == '\n' || b == '\r' {
+      let place(what, at) = toml.line_end(s, i);
+      if what == 0 { continue(at) } else { break(toml.Place.place(what, at)) }
+    } else {
+      break(toml.Place.place(0, i))
+    }
+  }
+}
+
+// ----- Strings and names -----
+
+type toml.String : Own {
+  string(s: Str, next: i64),
+  failed(what: i64, at: i64),
+}
+
+fn toml.no_string(s: Str, what: i64, at: i64) -> toml.String {
+  Str.drop(s);
+  toml.String.failed(what, at)
+}
+
+// The number of the `n` hexadecimal digits from `i` on, or -1.
+fn toml.hex(ref s: Str, i: i64, n: i64, x: i64) -> i64
+  decreases n {
+  if 0 < n {
+    let d = text.hex_value(text.byte_at(s, i));
+    if d < 0 { -1 } else { toml.hex(s, i + 1, n - 1, x * 16 + d) }
+  } else {
+    x
+  }
+}
+
+// The character that the letter after a `\` stands for, or -1.
+fn toml.escape(b: i64) -> i64 {
+  match b {
+    'b' => 8,
+    't' => 9,
+    'n' => 10,
+    'f' => 12,
+    'r' => 13,
+    '"' => 34,
+    '\\' => 92,
+    _ => -1,
+  }
+}
+
+// The place after a `\` at the end of a line and all white space that follows, or -1 when something else follows on the line.
+proc toml.joined(ref s: Str, i: i64) -> i64 {
+  let j = toml.skip(s, i);
+  let b = text.byte_at(s, j);
+  if b != '\n' && !(b == '\r' && text.byte_at(s, j + 1) == '\n') {
+    -1
+  } else {
+    loop (j: i64 = j) -> i64 {
+      let b = text.byte_at(s, j);
+      if b == ' ' || b == '\t' || b == '\n' || (b == '\r' && text.byte_at(s, j + 1) == '\n') {
+        continue(j + 1)
+      } else {
+        break(j)
+      }
+    }
+  }
+}
+
+// The string whose first byte after the quotes is at `i`. `quote`: `"`, with escapes, or `'`. `long`: of several lines, with three quotes.
+proc toml.string(ref s: Str, i: i64, quote: i64, long: Bool) -> toml.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i) -> toml.String {
+    let b = text.byte_at(s, i);
+    if b == quote {
+      if !long {
+        break(toml.String.string(text.append_range(out, s, from, i), i + 1))
+      } else {
+        // Up to two quotes may stand before the three that end it.
+        let n = if text.byte_at(s, i + 1) != quote {
+          1
+        } else if text.byte_at(s, i + 2) != quote {
+          2
+        } else if text.byte_at(s, i + 3) != quote {
+          3
+        } else if text.byte_at(s, i + 4) != quote {
+          4
+        } else {
+          5
+        };
+        if n < 3 {
+          continue(out, from, i + n)
+        } else {
+          break(toml.String.string(text.append_range(out, s, from, i + n - 3), i + n))
+        }
+      }
+    } else if b == '\\' && quote == '"' {
+      let out = text.append_range(out, s, from, i);
+      let e = text.byte_at(s, i + 1);
+      let c = toml.escape(e);
+      if 0 <= c {
+        continue(text.push_byte(out, c), i + 2, i + 2)
+      } else if e == 'u' || e == 'U' {
+        let n = if e == 'u' { 4 } else { 8 };
+        let c = toml.hex(s, i + 2, n, 0);
+        if c < 0 || (55296 <= c && c < 57344) || 1114111 < c {
+          break(toml.no_string(out, 6, i))
+        } else {
+          continue(text.push_char(out, c), i + 2 + n, i + 2 + n)
+        }
+      } else {
+        let j = if long { toml.joined(s, i + 1) } else { -1 };
+        if j < 0 {
+          break(toml.no_string(out, if e < 0 { 5 } else { 6 }, i))
+        } else {
+          continue(out, j, j)
+        }
+      }
+    } else if b == '\r' && long && text.byte_at(s, i + 1) == '\n' {
+      continue(text.append_range(out, s, from, i), i + 1, i + 1)
+    } else if b == '\n' && long {
+      continue(out, from, i + 1)
+    } else if b < 0 || b == '\n' {
+      break(toml.no_string(out, 5, i))
+    } else if toml.is_control(b) {
+      break(toml.no_string(out, 7, i))
+    } else if b < 128 {
+      continue(out, from, i + 1)
+    } else {
+      let n = text.utf8_at(s, i);
+      if n < 0 { break(toml.no_string(out, 8, i)) } else { continue(out, from, i + n) }
+    }
+  }
+}
+
+// The string whose first quote is at `i`.
+proc toml.quoted(ref s: Str, i: i64) -> toml.String {
+  let q = text.byte_at(s, i);
+  if text.byte_at(s, i + 1) == q && text.byte_at(s, i + 2) == q {
+    // A newline right after the quotes does not count.
+    let j = i + 3;
+    let j = if text.byte_at(s, j) == '\n' {
+      j + 1
+    } else if text.byte_at(s, j) == '\r' && text.byte_at(s, j + 1) == '\n' {
+      j + 2
+    } else {
+      j
+    };
+    toml.string(s, j, q, true)
+  } else {
+    toml.string(s, i + 1, q, false)
+  }
+}
+
+fn toml.is_bare(b: i64) -> Bool {
+  text.is_digit(b) || (97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128) || b == '_' || b
+    == '-'
+}
+
+fn toml.bare_end(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s)
+  - i {
+  if i < Str.len(s) {
+    if toml.is_bare(Str.byte(s, i)) { toml.bare_end(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+type toml.Path : Own { path(names: vec.Vec(Str), next: i64), failed(what: i64, at: i64) }
+
+// The names `a.b."c d"` at `i`, one at least, and the place after them and the spaces that follow.
+proc toml.path(ref s: Str, i: i64) -> toml.Path {
+  loop (names: vec.Vec(Str) = vec.new(Str), i: i64 = i) -> toml.Path {
+    let i = toml.skip(s, i);
+    let b = text.byte_at(s, i);
+    let long = text.byte_at(s, i + 1) == b && text.byte_at(s, i + 2) == b;
+    let part = if (b == '"' || b == '\'') && !long {
+      toml.string(s, i + 1, b, false)
+    } else {
+      let j = if 0 <= i { toml.bare_end(s, i) } else { i };
+      if j == i { toml.String.failed(1, i) } else { toml.String.string(text.slice(s, i, j), j) }
+    };
+    match part {
+      failed(what, at) => {
+        toml.free_names(names);
+        break(toml.Path.failed(what, at))
+      },
+      string(name, next) => {
+        let names = vec.push(Str, names, name);
+        let next = toml.skip(s, next);
+        if text.byte_at(s, next) == '.' {
+          continue(names, next + 1)
+        } else {
+          break(toml.Path.path(names, next))
+        }
+      },
+    }
+  }
+}
+
+// ----- Numbers and dates -----
+
+type toml.Scalar : Own {
+  ok(value: toml.Value, next: i64),
+  failed(what: i64, at: i64),
+}
+
+// The digits of a number of base `base` from `i` on, with a `_` only between two of them: the end, or -1.
+proc toml.digits_end(ref s: Str, i: i64, base: i64) -> i64 {
+  loop (j: i64 = i, before: Bool = false) -> i64 {
+    let b = text.byte_at(s, j);
+    let d = text.hex_value(b);
+    if 0 <= d && d < base {
+      continue(j + 1, true)
+    } else if b == '_' {
+      if before { continue(j + 1, false) } else { break(-1) }
+    } else {
+      break(if before { j } else { -1 })
+    }
+  }
+}
+
+// `s` from `i` to `end` without `_` and without a `+` before it.
+proc toml.plain(ref s: Str, i: i64, end: i64) -> Str {
+  loop (out: Str = "", i: i64 = if text.byte_at(s, i) == '+' { i + 1 } else { i }) -> Str {
+    if end <= i {
+      break(out)
+    } else {
+      let b = text.byte_at(s, i);
+      continue(if b == '_' { out } else { text.push_byte(out, b) }, i + 1)
+    }
+  }
+}
+
+proc toml.based(ref s: Str, i: i64, base: i64) -> toml.Scalar {
+  let end = toml.digits_end(s, i + 2, base);
+  if end < 0 {
+    toml.Scalar.failed(9, i)
+  } else {
+    // The largest number whose next digit still fits.
+    let most = i64.div(9223372036854775807, if 0 < base { base } else { 1 });
+    loop (n: i64 = 0, j: i64 = i + 2) -> toml.Scalar {
+      let b = text.byte_at(s, j);
+      if end <= j {
+        break(toml.Scalar.ok(toml.Value.int(n), end))
+      } else if b == '_' {
+        continue(n, j + 1)
+      }
+      // `most * base + base - 1` is the largest `i64`, since the base is a power of two.
+      else if most < n {
+        break(toml.Scalar.failed(10, i))
+      } else {
+        continue(n * base + text.hex_value(b), j + 1)
+      }
+    }
+  }
+}
+
+proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
+  let b = text.byte_at(s, i);
+  let first = if b == '+' || b == '-' { i + 1 } else { i };
+  let c = text.byte_at(s, first);
+  let d = text.byte_at(s, first + 1);
+  if text.matches_at(s, "inf", first) {
+    toml.Scalar.ok(
+      toml.Value.num(if b == '-' { 0.0 -. float.inf() } else { float.inf() }), first + 3
+    )
+  } else if text.matches_at(s, "nan", first) {
+    toml.Scalar.ok(toml.Value.num(float.nan()), first + 3)
+  } else if first == i && c == '0' && (d == 'x' || d == 'o' || d == 'b') {
+    toml.based(s, i, if d == 'x' { 16 } else if d == 'o' { 8 } else { 2 })
+  } else {
+    let whole = toml.digits_end(s, first, 10);
+    if whole < 0 || (c == '0' && first + 1 < whole) {
+      toml.Scalar.failed(9, i)
+    } else {
+      let point = text.byte_at(s, whole) == '.';
+      let part = if point { toml.digits_end(s, whole + 1, 10) } else { whole };
+      let raised = 0 <= part && i64.or(text.byte_at(s, part), 32) == 'e' && 0
+        < text.byte_at(s, part);
+      let sign = text.byte_at(s, part + 1);
+      let end = if raised {
+        toml.digits_end(s, if sign == '+' || sign == '-' { part + 2 } else { part + 1 }, 10)
+      } else {
+        part
+      };
+      if end < 0 {
+        toml.Scalar.failed(9, i)
+      } else {
+        let t = toml.plain(s, i, end);
+        let r = if end == whole {
+          match text.parse_i64(t) {
+            some(n) => toml.Scalar.ok(toml.Value.int(n), end),
+            none => toml.Scalar.failed(10, i),
+          }
+        } else {
+          match float.parse(t) {
+            some(x) => if f64.abs(x) <=. 1.7976931348623157e308 {
+              toml.Scalar.ok(toml.Value.num(x), end)
+            } else {
+              toml.Scalar.failed(10, i)
+            },
+            none => toml.Scalar.failed(9, i),
+          }
+        };
+        Str.drop(t);
+        r
+      }
+    }
+  }
+}
+
+// What a clock shows in `s` from `i` to `end`: `23:59:59.25`.
+fn toml.time_at(ref s: Str, i: i64, end: i64) -> option.Option(toml.Time) {
+  let clock = calendar.clock_at(s, i);
+  let second = calendar.digits(s, i + 6, 2, 0);
+  let part = text.byte_at(s, i + 8) == '.';
+  let fraction(ns, stop) = if part && 0 <= i && i < end {
+    calendar.fraction_at(s, i + 9, 0, 100000000)
+  } else {
+    calendar.Fraction.fraction(0, i + 8)
+  };
+  if clock < 0 || stop != end || (part && stop == i + 9) {
+    option.Option.none(toml.Time)
+  } else {
+    option.Option.some(
+      toml.Time,
+      toml.Time.time(calendar.digits(s, i, 2, 0), calendar.digits(s, i + 3, 2, 0), second, ns)
+    )
+  }
+}
+
+// The date, the time or both that begin at `i`.
+proc toml.when(ref s: Str, i: i64) -> toml.Scalar {
+  let dated = text.byte_at(s, i + 4) == '-';
+  let mark = text.byte_at(s, i + 10);
+  // A space between a date and a time, but also one before a comment.
+  let both = dated
+    && (mark == 'T' || mark == 't' || (mark == ' ' && text.is_digit(text.byte_at(s, i + 11))));
+  let from = if both { i + 11 } else { i };
+  let end = loop (j: i64 = from) -> i64 {
+    let b = text.byte_at(s, j);
+    if text.is_digit(b) || b == ':' || b == '.' || b == '-' || b == '+' || b == 'Z' || b == 'z' {
+      continue(j + 1)
+    } else {
+      break(j)
+    }
+  };
+  let r = if !dated {
+    match toml.time_at(s, i, end) {
+      some(t) => toml.Scalar.ok(toml.Value.time(t), end),
+      none => toml.Scalar.failed(11, i),
+    }
+  } else {
+    match calendar.date_at(s, i) {
+      none => toml.Scalar.failed(11, i),
+      some(d) => if !both {
+        if end == i + 10 {
+          toml.Scalar.ok(toml.Value.date(d), end)
+        } else {
+          toml.Scalar.failed(11, i)
+        }
+      } else {
+        match toml.time_at(s, from, end) {
+          some(t) => toml.Scalar.ok(toml.Value.local(d, t), end),
+          none => {
+            let part = text.slice(s, i, end);
+            let m = calendar.parse(part);
+            Str.drop(part);
+            match m {
+              some(m) => toml.Scalar.ok(toml.Value.moment(m), end),
+              none => toml.Scalar.failed(11, i),
+            }
+          },
+        }
+      },
+    }
+  };
+  r
+}
+
+// A value that is no list and no table.
+proc toml.scalar(ref s: Str, i: i64) -> toml.Scalar {
+  let b = text.byte_at(s, i);
+  if b == '"' || b == '\'' {
+    match toml.quoted(s, i) {
+      string(t, next) => toml.Scalar.ok(toml.Value.text(t), next),
+      failed(what, at) => toml.Scalar.failed(what, at),
+    }
+  } else if text.matches_at(s, "true", i) {
+    toml.Scalar.ok(toml.Value.bool(true), i + 4)
+  } else if text.matches_at(s, "false", i) {
+    toml.Scalar.ok(toml.Value.bool(false), i + 5)
+  } else if text.is_digit(b)
+    && (
+      (0 <= calendar.digits(s, i, 4, 0) && text.byte_at(s, i + 4) == '-')
+        || (0 <= calendar.digits(s, i, 2, 0) && text.byte_at(s, i + 2) == ':')
+    ) {
+    toml.when(s, i)
+  } else if text.is_digit(b) || b == '+' || b == '-' || b == 'i' || b == 'n' {
+    toml.number(s, i)
+  } else {
+    toml.Scalar.failed(3, i)
+  }
+}
+
+// ----- Names -----
+
+// Where the value of a name goes: into the table `outer`, as `name`; the value begins at `next`. `left`: how many more lists and
+// tables may be inside each other there.
+type toml.Target : Own {
+  target(x: toml.Work, outer: i64, name: Str, next: i64, left: i64),
+  failed(x: toml.Work, what: i64, at: i64),
+}
+
+fn toml.last(ref x: toml.Work, i: i64) -> i64 {
+  let node(_, _, last, _) = toml.node_at(x, i);
+  last
+}
+
+fn toml.kind_of(ref x: toml.Work, i: i64) -> toml.Kind {
+  let node(kind, _, _, _) = toml.node_at(x, i);
+  kind
+}
+
+// What the walk along a name finds for its parts before the last one.
+type toml.Walk : Own {
+  at(x: toml.Work, i: i64, left: i64),
+  blocked(x: toml.Work, what: i64),
+}
+
+// Along the first `n` names, from the table `i` on. In a header (`section` -1) all tables but closed ones may be entered,
+// and a list of tables means its last one; before a value only the tables that such names in this
+// section made, and those that no header or name has defined yet.
+proc toml.walk(
+  x: toml.Work, ref names: vec.Vec(Str), n: i64, i: i64, section: i64, left: i64
+) -> toml.Walk {
+  loop (
+    x: toml.Work = x, k: i64 = 0, i: i64 = i, left: i64 = left, ghost lo: Eq(Bool, 0 <= k, true)
+  ) -> toml.Walk {
+    if left <= 0 && k < n {
+      break(toml.Walk.blocked(x, 21))
+    } else if k < n {
+      if k < vec.len(Str, names) {
+        let name = Str.clone(vec.at(Str, names, k));
+        let j = toml.look(x, i, name);
+        if j < 0 {
+          let added(x, j) = toml.add(
+            x, i, name, if section < 0 { toml.Kind.mentioned } else { toml.Kind.dotted(section) }
+          );
+          continue(x, k + 1, j, left - 1)
+        } else {
+          Str.drop(name);
+          let kind = toml.kind_of(x, j);
+          if section < 0 {
+            match kind {
+              mentioned => continue(x, k + 1, j, left - 1),
+              headed => continue(x, k + 1, j, left - 1),
+              dotted(_) => continue(x, k + 1, j, left - 1),
+              tables => {
+                let j = toml.last(x, j);
+                continue(x, k + 1, j, left - 2)
+              },
+              _ => break(toml.Walk.blocked(x, 17)),
+            }
+          } else {
+            match kind {
+              dotted(at) => if at == section {
+                continue(x, k + 1, j, left - 1)
+              } else {
+                break(toml.Walk.blocked(x, 17))
+              },
+              // No header defined it, so this name does.
+              mentioned => continue(
+                toml.set_kind(x, j, toml.Kind.dotted(section)), k + 1, j, left - 1
+              ),
+              _ => break(toml.Walk.blocked(x, 17)),
+            }
+          }
+        }
+      } else {
+        break(toml.Walk.at(x, i, left))
+      }
+    } else {
+      break(toml.Walk.at(x, i, left))
+    }
+  }
+}
+
+// The last name of a path, and the others are freed.
+fn toml.last_name(names: vec.Vec(Str)) -> Str {
+  if 0 < vec.len(Str, names) {
+    let removed(names, name) = vec.take_last(Str, names);
+    toml.free_names(names);
+    name
+  } else {
+    toml.free_names(names);
+    ""
+  }
+}
+
+// The most lists and tables inside each other, without the table that the whole text is.
+fn toml.most() -> i64 {
+  256
+}
+
+// Reads `a.b =` at `i`, in the table `section`.
+proc toml.target(x: toml.Work, ref s: Str, i: i64, section: i64, left: i64) -> toml.Target {
+  let i = toml.skip(s, i);
+  match toml.path(s, i) {
+    failed(what, at) => toml.Target.failed(x, what, at),
+    path(names, next) => {
+      let n = vec.len(Str, names);
+      if text.byte_at(s, next) != '=' {
+        toml.free_names(names);
+        toml.Target.failed(x, 2, next)
+      } else {
+        match toml.walk(x, names, n - 1, section, section, left) {
+          blocked(x, what) => {
+            toml.free_names(names);
+            toml.Target.failed(x, what, i)
+          },
+          at(x, outer, left) => {
+            let name = toml.last_name(names);
+            if 0 <= toml.look(x, outer, name) {
+              Str.drop(name);
+              toml.Target.failed(x, 15, i)
+            } else {
+              toml.Target.target(x, outer, name, toml.skip(s, next + 1), left)
+            }
+          },
+        }
+      }
+    },
+  }
+}
+
+// ----- Values -----
+
+// Adds a value that is complete.
+fn toml.add_whole(x: toml.Work, outer: i64, name: Str, value: toml.Value) -> toml.Work {
+  let at = vec.len(toml.Value, x.values);
+  let added(x, _) = toml.add(x, outer, name, toml.Kind.whole(at));
+  let mk(nodes, names, values, index) = x;
+  toml.Work.mk(nodes, names, vec.push(toml.Value, values, value), index)
+}
+
+// Reads the value at `i` and adds it to `outer` as `name`; `depth` more lists and tables may be inside each other.
+proc toml.value(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, depth: i64) -> toml.Step {
+  let b = text.byte_at(s, i);
+  if (b == '[' || b == '{') && depth <= 0 {
+    Str.drop(name);
+    toml.Step.failed(x, 21, i)
+  } else if b == '[' {
+    let added(x, list) = toml.add(x, outer, name, toml.Kind.list);
+    loop (x: toml.Work = x, i: i64 = i + 1) -> toml.Step {
+      let place(what, at) = toml.lines(s, i);
+      if what != 0 {
+        break(toml.Step.failed(x, what, at))
+      } else if text.byte_at(s, at) == ']' {
+        break(toml.Step.step(x, at + 1))
+      } else {
+        match toml.value(x, s, at, list, "", depth - 1) {
+          failed(x, what, at) => break(toml.Step.failed(x, what, at)),
+          step(x, next) => {
+            let place(what, at) = toml.lines(s, next);
+            let b = text.byte_at(s, at);
+            if what != 0 {
+              break(toml.Step.failed(x, what, at))
+            } else if b == ',' {
+              continue(x, at + 1)
+            } else if b == ']' {
+              break(toml.Step.step(x, at + 1))
+            } else {
+              break(toml.Step.failed(x, 12, at))
+            }
+          },
+        }
+      }
+    }
+  } else if b == '{' {
+    let added(x, table) = toml.add(x, outer, name, toml.Kind.braces);
+    let j = toml.skip(s, i + 1);
+    if text.byte_at(s, j) == '}' {
+      toml.Step.step(x, j + 1)
+    } else {
+      loop (x: toml.Work = x, i: i64 = j) -> toml.Step {
+        match toml.target(x, s, i, table, depth - 1) {
+          failed(x, what, at) => {
+            let b = text.byte_at(s, at);
+            break(
+              toml.Step.failed(
+                x, if what == 1 && (b < 0 || b == '\n' || b == '\r') { 18 } else { what }, at
+              )
+            )
+          },
+          target(x, outer, name, next, left) => match toml.value(x, s, next, outer, name, left) {
+            failed(x, what, at) => break(toml.Step.failed(x, what, at)),
+            step(x, next) => {
+              let next = toml.skip(s, next);
+              let b = text.byte_at(s, next);
+              if b == ',' {
+                continue(x, next + 1)
+              } else if b == '}' {
+                break(toml.Step.step(x, next + 1))
+              } else {
+                break(
+                  toml.Step.failed(x, if b < 0 || b == '\n' || b == '\r' { 18 } else { 13 }, next)
+                )
+              }
+            },
+          },
+        }
+      }
+    }
+  } else {
+    match toml.scalar(s, i) {
+      failed(what, at) => {
+        Str.drop(name);
+        toml.Step.failed(x, what, at)
+      },
+      ok(value, next) => toml.Step.step(toml.add_whole(x, outer, name, value), next),
+    }
+  }
+}
+
+// ----- Headers -----
+
+// Reads the header at `i`, `[a.b]` or `[[a.b]]`. `next` of the step is the place after it; the table is the last value.
+type toml.Header : Own {
+  header(x: toml.Work, table: i64, next: i64, left: i64),
+  failed(x: toml.Work, what: i64, at: i64),
+}
+
+proc toml.header(x: toml.Work, ref s: Str, i: i64) -> toml.Header {
+  let many = text.byte_at(s, i + 1) == '[';
+  let from = toml.skip(s, if many { i + 2 } else { i + 1 });
+  match toml.path(s, from) {
+    failed(what, at) => toml.Header.failed(x, what, at),
+    path(names, next) => {
+      let n = vec.len(Str, names);
+      if text.byte_at(s, next) != ']' || (many && text.byte_at(s, next + 1) != ']') {
+        toml.free_names(names);
+        toml.Header.failed(x, 14, next)
+      } else {
+        match toml.walk(x, names, n - 1, 0, -1, toml.most()) {
+          blocked(x, what) => {
+            toml.free_names(names);
+            toml.Header.failed(x, what, from)
+          },
+          at(x, outer, left) => {
+            let left = if many { left - 2 } else { left - 1 };
+            let name = toml.last_name(names);
+            let there = toml.look(x, outer, name);
+            let next = if many { next + 2 } else { next + 1 };
+            if left < 0 {
+              Str.drop(name);
+              toml.Header.failed(x, 21, from)
+            } else if there < 0 {
+              let added(x, i) = toml.add(
+                x, outer, name, if many { toml.Kind.tables } else { toml.Kind.headed }
+              );
+              if many {
+                let added(x, i) = toml.add(x, i, "", toml.Kind.headed);
+                toml.Header.header(x, i, next, left)
+              } else {
+                toml.Header.header(x, i, next, left)
+              }
+            } else {
+              Str.drop(name);
+              match toml.kind_of(x, there) {
+                tables => if many {
+                  let added(x, i) = toml.add(x, there, "", toml.Kind.headed);
+                  toml.Header.header(x, i, next, left)
+                } else {
+                  toml.Header.failed(x, 16, from)
+                },
+                mentioned => if many {
+                  toml.Header.failed(x, 16, from)
+                } else {
+                  toml.Header.header(toml.set_kind(x, there, toml.Kind.headed), there, next, left)
+                },
+                headed => toml.Header.failed(x, 16, from),
+                dotted(_) => toml.Header.failed(x, 16, from),
+                _ => toml.Header.failed(x, 15, from),
+              }
+            }
+          },
+        }
+      }
+    },
+  }
+}
+
+// All lines of `s`.
+proc toml.read(x: toml.Work, ref s: Str) -> toml.Step {
+  // A byte order mark at the start does not count.
+  loop (
+    x: toml.Work = x, i: i64 = if text.matches_at(s, "\u{feff}", 0) { 3 } else { 0 },
+    section: i64 = 0, left: i64 = toml.most()
+  ) -> toml.Step {
+    let place(what, i) = toml.lines(s, i);
+    let b = text.byte_at(s, i);
+    if what != 0 {
+      break(toml.Step.failed(x, what, i))
+    } else if b < 0 {
+      break(toml.Step.step(x, i))
+    } else if b == '[' {
+      match toml.header(x, s, i) {
+        failed(x, what, at) => break(toml.Step.failed(x, what, at)),
+        header(x, table, next, left) => {
+          let place(what, at) = toml.line_end(s, next);
+          if what == 0 {
+            continue(x, at, table, left)
+          } else {
+            break(toml.Step.failed(x, what, at))
+          }
+        },
+      }
+    } else {
+      match toml.target(x, s, i, section, left) {
+        failed(x, what, at) => break(toml.Step.failed(x, what, at)),
+        target(x, outer, name, next, inner) => match toml.value(x, s, next, outer, name, inner) {
+          failed(x, what, at) => break(toml.Step.failed(x, what, at)),
+          step(x, next) => {
+            let place(what, at) = toml.line_end(s, next);
+            if what == 0 {
+              continue(x, at, section, left)
+            } else {
+              break(toml.Step.failed(x, what, at))
+            }
+          },
+        },
+      }
+    }
+  }
+}
+
+// ----- From the flat list to a tree -----
+
+type toml.Built : Own {
+  built(x: toml.Work, value: toml.Value),
+}
+
+fn toml.take_value(x: toml.Work, i: i64) -> toml.Built {
+  let mk(nodes, names, values, index) = x;
+  if 0 <= i && i < vec.len(toml.Value, values) {
+    let taken(values, value) = vec.swap(toml.Value, values, i, toml.Value.bool(false));
+    toml.Built.built(toml.Work.mk(nodes, names, values, index), value)
+  } else {
+    toml.Built.built(toml.Work.mk(nodes, names, values, index), toml.Value.bool(false))
+  }
+}
+
+type toml.Named : Own { named(x: toml.Work, name: Str) }
+
+fn toml.take_name(x: toml.Work, i: i64) -> toml.Named {
+  let mk(nodes, names, values, index) = x;
+  if 0 <= i && i < vec.len(Str, names) {
+    let taken(names, name) = vec.swap(Str, names, i, "");
+    toml.Named.named(toml.Work.mk(nodes, names, values, index), name)
+  } else {
+    toml.Named.named(toml.Work.mk(nodes, names, values, index), "")
+  }
+}
+
+// The value `i` with all that is inside.
+proc toml.build(x: toml.Work, i: i64) -> toml.Built {
+  let node(kind, first, _, _) = toml.node_at(x, i);
+  let listed = match kind {
+    list => true,
+    tables => true,
+    _ => false,
+  };
+  match kind {
+    whole(at) => toml.take_value(x, at),
+    _ => loop (
+      x: toml.Work = x, names: vec.Vec(Str) = vec.new(Str),
+      values: vec.Vec(toml.Value) = vec.new(toml.Value), i: i64 = first
+    ) -> toml.Built {
+      if i < 0 {
+        if listed {
+          toml.free_names(names);
+          break(toml.Built.built(x, toml.Value.list(values)))
+        } else {
+          break(toml.Built.built(x, toml.Value.table(names, values)))
+        }
+      } else {
+        let node(_, _, _, next) = toml.node_at(x, i);
+        let named(x, name) = toml.take_name(x, i);
+        let built(x, value) = toml.build(x, i);
+        if listed {
+          Str.drop(name);
+          continue(x, names, vec.push(toml.Value, values, value), next)
+        } else {
+          continue(x, vec.push(Str, names, name), vec.push(toml.Value, values, value), next)
+        }
+      }
+    },
+  }
+}
+
+proc toml.free_work(x: toml.Work) -> Unit {
+  let mk(nodes, names, values, index) = x;
+  vec.drop(toml.Node, nodes);
+  toml.free_names(names);
+  vec.drain(toml.Value, values, toml.free);
+  map.free(i64, index, fn(i: i64) => Unit.unit)
+}
+
+// Reads a whole text; the value is a table.
+proc toml.parse(ref s: Str) -> toml.Parsed {
+  let root = toml.Node.node(toml.Kind.headed, -1, -1, -1);
+  let x = toml.Work.mk(
+    vec.push(toml.Node, vec.new(toml.Node), root), vec.push(Str, vec.new(Str), ""),
+    vec.new(toml.Value), map.new(i64)
+  );
+  match toml.read(x, s) {
+    failed(x, what, at) => {
+      toml.free_work(x);
+      toml.Parsed.error(toml.Error.error(what, at))
+    },
+    step(x, _) => {
+      let built(x, value) = toml.build(x, 0);
+      toml.free_work(x);
+      toml.Parsed.ok(value)
+    },
+  }
+}
+
+// ----- Looking -----
+//
+// As in `std/json.vow`: nothing fails, and a value of another kind is like one that is missing.
+
+// The place of `name` among the first `i` names, or -1.
+fn toml.find_from(
+  ref names: vec.Vec(Str), ref name: Str, i: i64, ghost hi: Eq(Bool, i <= vec.len(Str, names), true)
+) -> i64
+  decreases i {
+  if 0 < i {
+    if Str.eq(vec.at(Str, names, i - 1), name) { i - 1 } else { toml.find_from(names, name, i - 1) }
+  } else {
+    -1
+  }
+}
+
+// What `read` makes of the value `name` in the table `v`; `none` when `v` is no table or has no such name. It looks at each name.
+fn toml.member(
+  ghost R: Own, ref v: toml.Value, name: Str, read: (ref x: toml.Value) -> R
+) -> option.Owned(R) {
+  let r: option.Owned(R) = match v {
+    table(names, values) => {
+      let i = toml.find_from(names, name, vec.len(Str, names));
+      if 0 <= i && i < vec.len(toml.Value, values) {
+        option.Owned.some(R, read(vec.at(toml.Value, values, i)))
+      } else {
+        option.Owned.none(R)
+      }
+    },
+    _ => option.Owned.none(R),
+  };
+  Str.drop(name);
+  r
+}
+
+fn toml.has(ref v: toml.Value, name: Str) -> Bool {
+  match toml.member(Bool, v, name, fn(ref x: toml.Value) => true) {
+    none => false,
+    some(b) => b,
+  }
+}
+
+// The whole number that `v` is. `1.0` is none.
+fn toml.maybe_int(ref v: toml.Value) -> option.Option(i64) {
+  match v {
+    int(n) => option.Option.some(i64, n),
+    _ => option.Option.none(i64),
+  }
+}
+
+// The number that `v` is, whole or not.
+fn toml.maybe_num(ref v: toml.Value) -> option.Option(f64) {
+  match v {
+    int(n) => option.Option.some(f64, f64.from_i64(n)),
+    num(x) => option.Option.some(f64, x),
+    _ => option.Option.none(f64),
+  }
+}
+
+fn toml.maybe_bool(ref v: toml.Value) -> option.Option(Bool) {
+  match v {
+    bool(b) => option.Option.some(Bool, b),
+    _ => option.Option.none(Bool),
+  }
+}
+
+// A copy of the string that `v` is.
+fn toml.maybe_str(ref v: toml.Value) -> option.Owned(Str) {
+  match v {
+    text(s) => option.Owned.some(Str, Str.clone(s)),
+    _ => option.Owned.none(Str),
+  }
+}
+
+// The moment that `v` is: a date and time with an offset.
+fn toml.maybe_moment(ref v: toml.Value) -> option.Option(calendar.Moment) {
+  match v {
+    moment(m) => option.Option.some(calendar.Moment, m),
+    _ => option.Option.none(calendar.Moment),
+  }
+}
+
+// The date that `v` is, without a time.
+fn toml.maybe_date(ref v: toml.Value) -> option.Option(calendar.Date) {
+  match v {
+    date(d) => option.Option.some(calendar.Date, d),
+    _ => option.Option.none(calendar.Date),
+  }
+}
+
+fn toml.as_int(ref v: toml.Value, other: i64) -> i64 { option.or(i64, toml.maybe_int(v), other) }
+
+fn toml.as_num(ref v: toml.Value, other: f64) -> f64 { option.or(f64, toml.maybe_num(v), other) }
+
+fn toml.as_bool(ref v: toml.Value, other: Bool) -> Bool {
+  option.or(Bool, toml.maybe_bool(v), other)
+}
+
+fn toml.as_str(ref v: toml.Value, other: Str) -> Str {
+  match toml.maybe_str(v) {
+    none => other,
+    some(s) => {
+      Str.drop(other);
+      s
+    },
+  }
+}
+
+fn toml.items_from(
+  ghost T: Own, ref v: vec.Vec(toml.Value), i: i64, out: vec.Vec(T), read: (ref x: toml.Value) -> T,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> vec.Vec(T) decreases vec.len(toml.Value, v) - i {
+  if i < vec.len(toml.Value, v) {
+    toml.items_from(T, v, i + 1, vec.push(T, out, read(vec.at(toml.Value, v, i))), read)
+  } else {
+    out
+  }
+}
+
+// What `read` makes of each element of the list `v`; nothing when `v` is no list.
+fn toml.as_items(ghost T: Own, ref v: toml.Value, read: (ref x: toml.Value) -> T) -> vec.Vec(T) {
+  match v {
+    list(items) => toml.items_from(T, items, 0, vec.new(T), read),
+    _ => vec.new(T),
+  }
+}
+
+// The same for the value `name` of the table `v`, with `other` for one that is missing or of another kind.
+
+fn toml.int(ref v: toml.Value, name: Str, other: i64) -> i64 {
+  match toml.member(i64, v, name, fn(ref x: toml.Value) => toml.as_int(x, other)) {
+    none => other,
+    some(n) => n,
+  }
+}
+
+fn toml.num(ref v: toml.Value, name: Str, other: f64) -> f64 {
+  match toml.member(f64, v, name, fn(ref x: toml.Value) => toml.as_num(x, other)) {
+    none => other,
+    some(n) => n,
+  }
+}
+
+fn toml.bool(ref v: toml.Value, name: Str, other: Bool) -> Bool {
+  match toml.member(Bool, v, name, fn(ref x: toml.Value) => toml.as_bool(x, other)) {
+    none => other,
+    some(b) => b,
+  }
+}
+
+fn toml.str(ref v: toml.Value, name: Str, other: Str) -> Str {
+  match toml.member(option.Owned(Str), v, name, fn(ref x: toml.Value) => toml.maybe_str(x)) {
+    some(some(s)) => {
+      Str.drop(other);
+      s
+    },
+    some(none) => other,
+    none => other,
+  }
+}
+
+fn toml.items(
+  ghost T: Own, ref v: toml.Value, name: Str, read: (ref x: toml.Value) -> T
+) -> vec.Vec(T) {
+  match toml.member(vec.Vec(T), v, name, fn(ref x: toml.Value) => toml.as_items(T, x, read)) {
+    none => vec.new(T),
+    some(items) => items,
+  }
+}
+
+// ----- Building -----
+
+// An empty table.
+fn toml.table() -> toml.Value {
+  toml.Value.table(vec.new(Str), vec.new(toml.Value))
+}
+
+fn toml.single(name: Str, value: toml.Value) -> toml.Value {
+  toml.Value.table(
+    vec.push(Str, vec.new(Str), name), vec.push(toml.Value, vec.new(toml.Value), value)
+  )
+}
+
+// The table `v` with `value` as `name`: in the place of the one with this name, or else after the others. A `v` that is no table
+// becomes one with this value alone.
+proc toml.put(v: toml.Value, name: Str, value: toml.Value) -> toml.Value {
+  match v {
+    table(names, values) => {
+      let i = toml.find_from(names, name, vec.len(Str, names));
+      if 0 <= i && i < vec.len(toml.Value, values) {
+        Str.drop(name);
+        let taken(values, old) = vec.swap(toml.Value, values, i, value);
+        toml.free(old);
+        toml.Value.table(names, values)
+      } else {
+        toml.Value.table(vec.push(Str, names, name), vec.push(toml.Value, values, value))
+      }
+    },
+    text(s) => {
+      Str.drop(s);
+      toml.single(name, value)
+    },
+    list(items) => {
+      vec.drain(toml.Value, items, toml.free);
+      toml.single(name, value)
+    },
+    _ => toml.single(name, value),
+  }
+}
+
+proc toml.put_int(v: toml.Value, name: Str, n: i64) -> toml.Value {
+  toml.put(v, name, toml.Value.int(n))
+}
+
+proc toml.put_num(v: toml.Value, name: Str, x: f64) -> toml.Value {
+  toml.put(v, name, toml.Value.num(x))
+}
+
+proc toml.put_bool(v: toml.Value, name: Str, b: Bool) -> toml.Value {
+  toml.put(v, name, toml.Value.bool(b))
+}
+
+proc toml.put_str(v: toml.Value, name: Str, s: Str) -> toml.Value {
+  toml.put(v, name, toml.Value.text(s))
+}
+
+// The list of what `write` makes of each element of `v`.
+proc toml.list_of(
+  ghost T: Own, ref v: vec.Vec(T), write: proc(ref x: T) -> toml.Value
+) -> toml.Value {
+  loop (
+    i: i64 = 0, items: vec.Vec(toml.Value) = vec.new(toml.Value), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> toml.Value {
+    if i < vec.len(T, v) {
+      let item = write(vec.at(T, v, i));
+      continue(i + 1, vec.push(toml.Value, items, item))
+    } else {
+      break(toml.Value.list(items))
+    }
+  }
+}
+
+// ----- Writing -----
+
+// Appends the string `s` in quotes, on one line. Bytes that are not UTF-8 become U+FFFD.
+proc toml.push_str(out: Str, ref s: Str) -> Str {
+  loop (out: Str = text.push_byte(out, '"'), from: i64 = 0, i: i64 = 0) -> Str {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(text.push_byte(text.append_range(out, s, from, i), '"'))
+    } else if 127 < b {
+      let n = text.utf8_at(s, i);
+      if 0 < n {
+        continue(out, from, i + n)
+      } else {
+        continue(Str.concat(text.append_range(out, s, from, i), "\u{fffd}"), i - n, i - n)
+      }
+    } else if 32 <= b && b < 127 && b != '"' && b != '\\' {
+      continue(out, from, i + 1)
+    } else {
+      let out = text.push_byte(text.append_range(out, s, from, i), '\\');
+      let c = match b {
+        8 => 'b',
+        9 => 't',
+        10 => 'n',
+        12 => 'f',
+        13 => 'r',
+        34 => '"',
+        92 => '\\',
+        _ => 0,
+      };
+      let out = if c != 0 {
+        text.push_byte(out, c)
+      } else {
+        text.push_byte(
+          text.push_byte(Str.concat(out, "u00"), text.hex_byte(i64.shr_u(b, 4))),
+          text.hex_byte(i64.and(b, 15))
+        )
+      };
+      continue(out, i + 1, i + 1)
+    }
+  }
+}
+
+// Appends a name, in quotes when it needs them.
+proc toml.push_name(out: Str, ref name: Str) -> Str {
+  if 0 < Str.len(name) && toml.bare_end(name, 0) == Str.len(name) {
+    Str.concat(out, name)
+  } else {
+    toml.push_str(out, name)
+  }
+}
+
+fn toml.push_num(out: Str, x: f64) -> Str {
+  if float.is_finite(x) {
+    float.push(out, x)
+  } else if x <. 0.0 {
+    Str.concat(out, "-inf")
+  } else if 0.0 <. x {
+    Str.concat(out, "inf")
+  } else {
+    Str.concat(out, "nan")
+  }
+}
+
+fn toml.push_time(out: Str, t: toml.Time) -> Str {
+  let time(hour, minute, second, ns) = t;
+  let out = time.push_time(out, hour, minute, second);
+  if 0 < ns && ns < 1000000000 {
+    calendar.push_fraction(Str.push(out, '.'), ns, 100000000)
+  } else {
+    out
+  }
+}
+
+// Appends `v` as it stands behind a `=`, on one line; a table in braces.
+proc toml.push_value(out: Str, ref v: toml.Value) -> Str {
+  match v {
+    bool(b) => Str.concat(out, if b { "true" } else { "false" }),
+    int(n) => std.push_i64(out, n),
+    num(x) => toml.push_num(out, x),
+    text(s) => toml.push_str(out, s),
+    moment(m) => calendar.push(out, m),
+    local(d, t) => toml.push_time(Str.push(calendar.push_date(out, d), 'T'), t),
+    date(d) => calendar.push_date(out, d),
+    time(t) => toml.push_time(out, t),
+    list(items) => {
+      let out = loop (
+        i: i64 = 0, out: Str = Str.push(out, '['), ghost lo: Eq(Bool, 0 <= i, true)
+      ) -> Str {
+        if i < vec.len(toml.Value, items) {
+          let out = if i == 0 { out } else { Str.concat(out, ", ") };
+          continue(i + 1, toml.push_value(out, vec.at(toml.Value, items, i)))
+        } else {
+          break(out)
+        }
+      };
+      Str.push(out, ']')
+    },
+    table(names, values) => {
+      let out = loop (
+        i: i64 = 0, out: Str = Str.push(out, '{'), ghost lo: Eq(Bool, 0 <= i, true)
+      ) -> Str {
+        if i < vec.len(toml.Value, values) && i < vec.len(Str, names) {
+          let out = Str.concat(out, if i == 0 { " " } else { ", " });
+          let out = Str.concat(toml.push_name(out, vec.at(Str, names, i)), " = ");
+          continue(i + 1, toml.push_value(out, vec.at(toml.Value, values, i)))
+        } else {
+          break(if 0 < i { Str.push(out, ' ') } else { out })
+        }
+      };
+      Str.push(out, '}')
+    },
+  }
+}
+
+fn toml.is_table(ref v: toml.Value) -> Bool {
+  match v {
+    table(_, _) => true,
+    _ => false,
+  }
+}
+
+// Whether `v` gets headers: a table, or a list of nothing but tables, one at least.
+proc toml.has_header(ref v: toml.Value) -> Bool {
+  match v {
+    table(_, _) => true,
+    list(items) => loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+      if i < vec.len(toml.Value, items) {
+        if toml.is_table(vec.at(toml.Value, items, i)) { continue(i + 1) } else { break(false) }
+      } else {
+        break(0 < i)
+      }
+    },
+    _ => false,
+  }
+}
+
+fn toml.push_header(out: Str, ref path: Str, many: Bool) -> Str {
+  let out = if 0 < Str.len(out) { Str.push(out, '\n') } else { out };
+  Str.concat(
+    Str.concat(Str.concat(out, if many { "[[" } else { "[" }), path),
+    if many { "]]\n" } else { "]\n" }
+  )
+}
+
+// Appends the table `v`, whose name in headers is `path`: first the values with a line of their own, then those with headers.
+proc toml.push_table(out: Str, ref path: Str, ref v: toml.Value, many: Bool) -> Str {
+  match v {
+    table(names, values) => {
+      let plain = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+        if i < vec.len(toml.Value, values) {
+          if toml.has_header(vec.at(toml.Value, values, i)) { continue(i + 1) } else { break(true) }
+        } else {
+          break(i == 0)
+        }
+      };
+      // The header of a table with nothing but tables inside is not needed.
+      let out = if many || (plain && 0 < Str.len(path)) {
+        toml.push_header(out, path, many)
+      } else {
+        out
+      };
+      let out = loop (i: i64 = 0, out: Str = out, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+        if i < vec.len(toml.Value, values) && i < vec.len(Str, names) {
+          if toml.has_header(vec.at(toml.Value, values, i)) {
+            continue(i + 1, out)
+          } else {
+            let out = Str.concat(toml.push_name(out, vec.at(Str, names, i)), " = ");
+            continue(i + 1, Str.push(toml.push_value(out, vec.at(toml.Value, values, i)), '\n'))
+          }
+        } else {
+          break(out)
+        }
+      };
+      loop (i: i64 = 0, out: Str = out, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+        if i < vec.len(toml.Value, values) && i < vec.len(Str, names) {
+          if toml.has_header(vec.at(toml.Value, values, i)) {
+            let inner = if 0 < Str.len(path) { Str.push(Str.clone(path), '.') } else { "" };
+            let inner = toml.push_name(inner, vec.at(Str, names, i));
+            let out = match vec.at(toml.Value, values, i) {
+              list(items) => loop (
+                k: i64 = 0, out: Str = out, ghost lo: Eq(Bool, 0 <= k, true)
+              ) -> Str {
+                if k < vec.len(toml.Value, items) {
+                  continue(k + 1, toml.push_table(out, inner, vec.at(toml.Value, items, k), true))
+                } else {
+                  break(out)
+                }
+              },
+              _ => toml.push_table(out, inner, vec.at(toml.Value, values, i), false),
+            };
+            Str.drop(inner);
+            continue(i + 1, out)
+          } else {
+            continue(i + 1, out)
+          }
+        } else {
+          break(out)
+        }
+      }
+    },
+    _ => out,
+  }
+}
+
+// The table `v` as TOML; "" when `v` is no table. Frees `v`. In each table the values that are no tables come first. A date with a
+// year below 0 or above 9999, which only a program can make, has no form in TOML and is written as `calendar.push_date` does.
+proc toml.to_str(v: toml.Value) -> Str {
+  let out = toml.push_table("", "", v, false);
+  toml.free(v);
+  out
+}

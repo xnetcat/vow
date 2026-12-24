@@ -494,6 +494,188 @@ proc main() -> i64 {
 }
 ```
 
+### `std/toml.vow`
+
+TOML 1.0 to a tree and back. Looking into the tree goes as with `std/json.vow`.
+
+| Function | What it does |
+|---|---|
+| `toml.parse(s)`, `toml.free(v)` | `ok(v)`, a `toml.Value`; or `error(e)`. |
+| `toml.message(s, e)` | The error in words: `line 2, column 7: a value is expected here`. The column counts bytes. |
+| `toml.int(v, name, other)`, `toml.num`, `toml.bool`, `toml.str` | What the table `v` has as `name`; `other` when it is missing or of another kind. |
+| `toml.member(R, v, name, read)`, `toml.items(T, v, name, read)`, `toml.has(v, name)` | What `read` makes of a value, or of each element of a list; whether there is one. |
+| `toml.maybe_int(v)`, `maybe_num`, `maybe_bool`, `maybe_str`, `maybe_moment`, `maybe_date`; `toml.as_int(v, other)`, `as_num`, `as_bool`, `as_str`, `as_items(T, v, read)` | The same for a value itself: an option, or with `other`. |
+| `toml.table()`, `toml.put(v, name, value)`, `toml.put_int`, `put_num`, `put_bool`, `put_str`, `toml.list_of(T, v, write)` | Build one. `put` replaces the value that has the name. |
+| `toml.to_str(v)`, `toml.push_value(out, v)` | The table as a text with headers; one value on one line. |
+
+A date and time with an offset is a `calendar.Moment`: `moment(m)`. One without is no moment, so it is `local(date, time)`, `date(d)` or
+`time(t)`, with a `calendar.Date` and a `toml.Time.time(hour, minute, second, nanosecond)`.
+
+What the specification calls invalid is an error. So are whole numbers beyond an `i64`, decimal ones beyond an `f64`, and more than 256 tables and
+lists inside each other. Comments and the form of the text are not kept. `ci/toml_test.py` runs the test suite of TOML.
+
+```vow
+import "std/toml.vow";
+
+// prints: 0.0.0.0 has 2 ports
+// prints: line 2, column 8: a value is expected here
+// prints: name = "tea"
+// prints: 
+// prints: [server]
+// prints: port = 80
+proc main() -> i64 {
+  let s = "ports = [8081, 8082]\n[server]\nhost = '0.0.0.0'\n";
+  match toml.parse(s) {
+    error(e) => std.print_line(toml.message(s, e)),
+    ok(v) => {
+      let ports = toml.items(i64, v, "ports", fn(ref p: toml.Value) => toml.as_int(p, 0));
+      let host = toml.member(Str, v, "server", fn(ref x: toml.Value) => toml.str(x, "host", "localhost"));
+      let line = Str.concat(match host { some(host) => host, none => "localhost" }, " has ");
+      std.print_line(Str.concat(std.push_i64(line, vec.len(i64, ports)), " ports"));
+      vec.drop(i64, ports);
+      toml.free(v)
+    },
+  };
+  Str.drop(s);
+  let bad = "a = 1\nport = \n";
+  match toml.parse(bad) { ok(v) => toml.free(v), error(e) => std.print_line(toml.message(bad, e)) };
+  Str.drop(bad);
+  let v = toml.put(toml.table(), "server", toml.put_int(toml.table(), "port", 80));
+  let written = toml.to_str(toml.put_str(v, "name", "tea"));
+  io.print_str(written);
+  Str.drop(written);
+  0
+}
+```
+
+`examples/toml2json.vow` makes JSON of a file.
+
+### `std/md.vow`
+
+Markdown to a tree, and the tree to HTML or plain text: CommonMark 0.31 with what GitHub adds (tables, `~~strikethrough~~`, task
+lists, addresses without brackets, headings with an `id`). Every text is a document, so there are no errors.
+
+| Function | What it does |
+|---|---|
+| `md.parse(s)`, `md.free(d)` | The tree, a `md.Doc` with its `md.Node`s in `d.nodes`. |
+| `md.parse_as(s, dialect)` | The same with `md.plain()`, which is CommonMark alone, `md.github()`, or a `md.Dialect.dialect(tables, strike, tasks, addresses, ids)`. |
+| `md.to_html(d)`, `md.to_text(d)` | The HTML; the text without marks, for a search or a summary. |
+| `md.render(d, allow, take)`, `md.render_with(C, d, allow, c, take)` | The HTML, with nodes that the caller writes. `c` is what `take` needs to know, such as a map of addresses. |
+| `md.headings(d)` | A vector of `md.Heading.heading(level, id, text)`, for a table of contents. |
+| `md.push_escaped(out, s)`, `md.push_address(out, s)` | Append a text, or an address for an attribute, as HTML. |
+
+`md.to_html` is safe for a text from anybody: HTML in it comes out as text, and an address stays empty when its scheme is not `http`,
+`https`, `mailto` or `tel` (or, for a picture, `blob` or `data:image/`). `md.Allow.allow(html, addresses)` lets either through. The
+`id` of a heading is what the heading says; a page that finds its elements by `id` turns `ids` off for the texts of others.
+
+`take` gets the HTML so far and a node, and answers with a `md.Took`: `usual(out)` leaves the node to the library; `mine(out)` has
+it in `out`; `around(out, after)` has the beginning in `out`, the library writes the nodes inside, and then `after`. A page is made
+like that: code with colours, links that go elsewhere.
+
+The time is linear in the text, also for one made to be slow. For that there are limits, and what is beyond them stays text: 100 quotes, lists and items
+inside each other, 100 levels of emphasis and links, 100000 bytes (or as many as the text has) that come from definitions `[a]: address`, and 500000 cells
+that rows leave out. Footnotes are not read. `ci/md_spec.py` compares it with the examples of the specifications.
+
+```vow
+import "std/md.vow";
+
+// Links to `.md` files go to `.html` files; code in Vow gets a class of its own.
+proc node(out: Str, ref n: md.Node) -> md.Took {
+  match n {
+    link(to, _, _) => if text.ends_with(to, ".md") {
+      let name = text.slice(to, 0, Str.len(to) - 3);
+      let out = md.push_address(Str.concat(out, "<a href=\""), name);
+      Str.drop(name);
+      md.Took.around(Str.concat(out, ".html\">"), "</a>")
+    } else { md.Took.usual(out) },
+    code_block(info, code) => if Str.eq(info, "vow") {
+      md.Took.mine(Str.concat(md.push_escaped(Str.concat(out, "<pre class=\"vow\">"), code), "</pre>\n"))
+    } else { md.Took.usual(out) },
+    _ => md.Took.usual(out),
+  }
+}
+
+// prints: <h1 id="tea">Tea</h1>
+// prints: <p>Hot <em>and</em> <a href="cold.html">cold</a> &lt;b&gt;</p>
+// prints: <pre class="vow">1 &lt; 2
+// prints: </pre>
+// prints: 1 Tea #tea
+proc main() -> i64 {
+  let d = md.parse("# Tea\n\nHot *and* [cold](cold.md) <b>\n\n```vow\n1 < 2\n```\n");
+  let html = md.render(d, md.safe(), node);
+  io.print_str(html);
+  Str.drop(html);
+  let v = md.headings(d);
+  vec.each(md.Heading, v, proc(i: i64, ref h: md.Heading) => {
+    let line = Str.concat(Str.push(std.push_i64("", h.level), ' '), h.text);
+    std.print_line(Str.concat(Str.concat(line, " #"), h.id))
+  });
+  vec.free_all(md.Heading, v, md.Heading.free);
+  md.free(d);
+  0
+}
+```
+
+`examples/pages.vow` makes a small site.
+
+### `std/diff.vow`
+
+The shortest list of changes from one text or sequence to another, and patches.
+
+| Function | What it does |
+|---|---|
+| `diff.unified(a, b, old, new, context)` | The changes from `a` to `b` as a patch, as `diff -u` writes it, with the names `old` and `new` and `context` lines around each change. `""` when the texts are the same. |
+| `diff.apply(a, patch)` | `ok(text)`, or `error(line, why)` with the line of the patch. It has to fit exactly, where `patch` also looks at other places. |
+| `diff.lines(a, b)`, `diff.words(a, b)` | A vector of `diff.Edit.edit(at, old, to, new)`: `old` bytes of `a` from `at` on go, `new` bytes of `b` from `to` on come. |
+| `diff.numbers(a, b)` | The same for two vectors of numbers, counted in elements: a `diff.Script(a, b)` with `edits`, the elements `added`, and a proof. |
+| `diff.rebuild(a, edits, added)` | The second sequence, from the first one and a script. |
+
+**What is proved.** The proof in a `diff.Script(a, b)` is `Eq(vec.Vec(i64), diff.rebuild(a, edits, added), b)`: whatever `diff.numbers`
+returns makes `b` of `a`. That it is the shortest such script is tested, against another method and `diff --minimal`. The functions on texts give each
+line or word a number and use this script; what they do with the text is tested, too, also with `patch` (`ci/diff_test.py`).
+
+For `n` lines and `d` changes it takes O(n * d) steps, where lines that are in only one of the texts do not count. In a part with more than 2000 changes
+the script may be longer than the shortest one, so that also two texts with the same lines in another order take seconds and not hours.
+
+```vow
+import "std/diff.vow";
+
+// prints: --- a/tea
+// prints: +++ b/tea
+// prints: @@ -1,3 +1,3 @@
+// prints:  hot
+// prints: -green tea
+// prints: +black tea
+// prints:  milk
+// prints: green -> black
+proc main() -> i64 {
+  let a = "hot\ngreen tea\nmilk\n";
+  let b = "hot\nblack tea\nmilk\n";
+  let patch = diff.unified(a, b, "a/tea", "b/tea", 3);
+  io.print_str(patch);
+  let v = diff.words(a, b);
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < vec.len(diff.Edit, v) {
+      let e = vec.at(diff.Edit, v, i);
+      let old = Str.concat(text.slice(a, e.at, e.at + e.old), " -> ");
+      std.print_line(text.append_range(old, b, e.to, e.to + e.new));
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  };
+  vec.drop(diff.Edit, v);
+  let same = match diff.apply(a, patch) {
+    ok(t) => { let same = Str.eq(t, b); Str.drop(t); same },
+    error(_, why) => { Str.drop(why); false },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(patch);
+  if same { 0 } else { 1 }
+}
+```
+
+`examples/udiff.vow` does both with files.
+
 ### `std/gzip.vow`
 
 | Function | What it does |

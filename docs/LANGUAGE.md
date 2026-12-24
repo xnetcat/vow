@@ -300,7 +300,7 @@ declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
+`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
 ([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `shared`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
@@ -1410,7 +1410,8 @@ enough, optimisation never changes what a program prints, what `main` returns, o
 an endless loop stays one, also when nothing uses its result. What it does change is how much stack
 a recursion needs, because it turns some recursion into loops. One that is too deep with `--no-opt`
 may then give its result, and one without an end may run for ever, where without optimisation it
-ends with a stack overflow. Do not count on either.
+ends with a stack overflow. One without an end that puts its result under a constructor (9.1) takes memory until there is none.
+Do not count on any of this.
 
 Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
@@ -1532,7 +1533,7 @@ vow query prog.vow --at 6:18
 prog.vow:6:18: `list.len(i64, l)`
 type: i64
 name: fn list.len(ghost T: Own, ref l: list.List(T)) -> i64
-declared: std/list.vow:44:4
+declared: std/list.vow:45:4
 scope:
   ref l: list.List(i64)
   least: i64
