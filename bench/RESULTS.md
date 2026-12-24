@@ -386,11 +386,13 @@ quartile of 25 interleaved runs at a load of about 35; the same executable diffe
 | nbody | 1291 | 1003 | -22% | 1152 | 744 |
 | mandelbrot, tuned | 264 | 170 | -36% | - | 148 |
 | life, tuned | 29.2 | 21.7 | -26% | - | 22.7 |
+| deque | 2171 | 1853 | -15% | - | - |
 | wordcount | 302 | 272 | -10% | 273 | - |
 | sorting | 442 | 427 | -3% | - | - |
 
-The other 18 executables take as many instructions as before or up to 2% fewer, except `queens` (1.4% more) and
-`path` (0.6% more), and as many cycles. As WebAssembly under Node, with what an empty module needs, `nbody` takes 925 million
+Of the other 24 executables `gzip` and the tuned `nbody` take 5% fewer instructions, `base64` 3% and `bigint` 2%, and the first three
+of these 1 to 4% fewer cycles. The rest take as many instructions as before or up to 2% fewer, except `queens` (1.4% more), `path` (0.6%),
+`ordmap` (0.5%) and `regex` (0.4%), and as many cycles. As WebAssembly under Node, with what an empty module needs, `nbody` takes 925 million
 cycles instead of 1565, and the others what they took.
 
 Of [`std/crypto`](../docs/TLS.md#speed), ChaCha20-Poly1305 takes 14% fewer cycles (5.6 instead of 6.5 per byte, for 16,384 bytes
