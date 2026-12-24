@@ -38,10 +38,15 @@ Working notes, deleted when the work is done. The contract is the brief of the b
 
 ## Done
 
+- The changes in vow-kernel (`look.rs`), vow-cache (`memory.rs`), vow-syntax (`parse_file_partly`),
+  vow-cli (open files in the loader and the formatter).
+- `crates/lsp`: `json`, `text` (positions), `host` (what the CLI gives), `outline` (declarations
+  by their first tokens), `engine` (checking, `look`), tested in `tests/engine.rs`.
+- Measured (engine only, tls.vow, load 22 on 12 threads): open 1.6 s, keystroke median 45 ms.
+
 ## Next
 
-1. The changes in vow-syntax (good declarations next to errors), vow-cache (results in memory,
-   copies), vow-kernel (copies, the probe).
-2. JSON reader, positions, message framing; the engine and its test against `vow check`.
-3. Names, then the requests; the server; `vow query`.
-4. Editors, documents, latency table, attacks.
+1. Names (scopes from tokens) and their differential test; then the requests.
+2. Framing, server loop, `vow lsp`; a client that talks to the process.
+3. `vow query`.
+4. Editors, documents, latency table, attacks. Delete `examples/measure.rs` and this file.

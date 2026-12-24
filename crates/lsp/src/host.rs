@@ -1,0 +1,69 @@
+//! What the command-line driver gives to this crate, which cannot depend on it.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use vow_core::{Decl, Diag};
+
+/// The texts of the files that an editor has open, by canonical path.
+pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
+/// A file of a program.
+pub struct ProgramFile {
+    /// As diagnostics name it.
+    pub path: String,
+    /// The canonical path, which identifies it. For a file of the library, `<std>/NAME.vow`.
+    pub canon: PathBuf,
+    pub text: String,
+    /// Whether it is a module of the library that is part of the compiler.
+    pub library: bool,
+    /// The files that it imports, directly or not.
+    pub imports: Vec<u32>,
+}
+
+/// A program as the driver loads it: `files[i]` has the number `first + i`, and spans and
+/// `order` have these numbers.
+pub struct Program {
+    pub first: u32,
+    pub files: Vec<ProgramFile>,
+    /// The files in the order in which they are checked, the root last.
+    pub order: Vec<u32>,
+    /// What went wrong while loading. `vow check` then reports nothing else.
+    pub diags: Vec<Diag>,
+    pub rules: Rc<dyn Rules>,
+}
+
+/// What the driver knows about the files of a program.
+pub trait Rules {
+    /// `d`, with a note about the file that declares the name in question. `file_of` tells that.
+    fn explain(&self, d: Diag, file_of: &dyn Fn(&str) -> Option<u32>) -> Diag;
+    /// The diagnostic about a declaration of `file` whose name is not the package's.
+    fn misplaced(&self, file: u32, decl: &Decl) -> Option<Diag>;
+}
+
+/// Why a text was not formatted.
+pub enum NotFormatted {
+    /// It does not parse.
+    Syntax,
+    /// The formatter refused; a message.
+    Refused(String),
+}
+
+pub trait Host {
+    /// The library files that come before every program, as `(path, text)`. Their numbers are 0
+    /// and up.
+    fn prelude(&self) -> &'static [(&'static str, &'static str)];
+    /// The library's modules, as `(NAME.vow, text)`.
+    fn modules(&self) -> &'static [(&'static str, &'static str)];
+    /// The first part of a name that only the library may use.
+    fn reserved(&self) -> &'static str;
+    /// Loads the program whose root is `root`, with the contents `text`.
+    fn load(&self, root: &str, text: &str, open: Open) -> Program;
+    /// The canonical layout of `text`, the contents of `path`.
+    fn format(&self, path: &str, text: &str, open: Open) -> Result<String, NotFormatted>;
+    /// The message and the notes of a diagnostic as `vow check` shows them. `text` is that of its
+    /// file.
+    fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>);
+    /// Where `vow check` would keep its cache when started in `dir`.
+    fn cache_dir(&self, dir: Option<&Path>) -> Option<PathBuf>;
+}

@@ -3,6 +3,7 @@
 //! error.
 
 mod fmt;
+pub mod lsp;
 mod project;
 mod test;
 

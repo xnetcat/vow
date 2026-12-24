@@ -1,7 +1,11 @@
 //! The language server of Vow (`vow lsp`), and the same facts for agents without an editor
 //! (`vow query`).
 //!
-//! The command-line driver calls into this crate and gives it, as a [`Host`], what only the
+//! The command-line driver calls into this crate and gives it, as a [`host::Host`], what only the
 //! driver has: the library's files, the loader and the formatter.
 
+pub mod engine;
+pub mod host;
 pub mod json;
+pub mod outline;
+pub mod text;
