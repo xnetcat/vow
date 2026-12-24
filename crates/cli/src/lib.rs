@@ -547,12 +547,6 @@ impl Target {
         Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
     }
 
-    /// Whether a program can have several threads there: `spawn`, channels, and `par let` on more than one
-    /// processor.
-    pub fn threads(self) -> bool {
-        self.backend().threads()
-    }
-
     fn backend(self) -> vow_backend::Target {
         match self {
             Target::Wasm => vow_backend::Target::Wasm,
@@ -603,7 +597,7 @@ pub fn build_test(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), target.backend(), name, i64::from(pass), i64::from(fail))?;
+    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
     emit(checked, &program, target, options)
 }
 

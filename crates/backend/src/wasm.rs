@@ -595,6 +595,11 @@ pub(crate) fn assemble(
                     sec.push(op::F64_CONST);
                     sec.extend_from_slice(&(value as f64).to_le_bytes());
                 }
+                // The pairs of `wasmopt.rs`.
+                0x7B => {
+                    sec.extend_from_slice(&[0xFD, 0x0C]);
+                    sec.extend_from_slice(&i128::from(value).to_le_bytes());
+                }
                 _ => {
                     sec.push(if ty == op::I64 { op::I64_CONST } else { op::I32_CONST });
                     sleb(&mut sec, value);

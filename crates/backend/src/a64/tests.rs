@@ -321,6 +321,26 @@ fn accesses_are_encoded_as_clang_does() {
 }
 
 #[test]
+fn accesses_of_several_threads_are_encoded_as_clang_does() {
+    let mut forms = Vec::new();
+    let sized = |wide: bool, k: u8| if wide { r(k) } else { w(k) };
+    for wide in [false, true] {
+        for (s, t, n) in [(0, 1, 2), (30, 0, 21), (10, 21, 30), (21, 10, 15), (15, 30, 0), (5, 31, 31)] {
+            forms.push((load_acquire(wide, t, n), format!("ldar {}, [{}]", sized(wide, t), rs(n))));
+            forms.push((store_release(wide, t, n), format!("stlr {}, [{}]", sized(wide, t), rs(n))));
+            for (order, a, l) in [(Order::None, "", ""), (Order::Acquire, "a", ""), (Order::Release, "", "l"), (Order::Both, "a", "l")] {
+                forms.push((load_exclusive(wide, order, t, n), format!("ld{}xr {}, [{}]", a, sized(wide, t), rs(n))));
+                forms.push((store_exclusive(wide, order, s, t, n), format!("st{}xr {}, {}, [{}]", l, w(s), sized(wide, t), rs(n))));
+            }
+        }
+    }
+    forms.push((again(17, 4), "cbnz x17, .-16".into()));
+    forms.push((again(0, 1), "cbnz x0, .-4".into()));
+    forms.push((PAUSE, "isb".into()));
+    compare("shared", forms);
+}
+
+#[test]
 fn floats_are_encoded_as_clang_does() {
     let mut forms = Vec::new();
     for (a, b, c) in [(0, 1, 2), (31, 0, 30), (30, 31, 0), (21, 10, 31), (10, 21, 15)] {
@@ -549,6 +569,241 @@ fn addresses_and_constants_are_found_near_and_far() {
         assert_eq!(regs[9], segment + 0x1_2348);
         assert_eq!(at, 4 * if far == 1 << 18 || far == 1 << 19 { 10 } else { 6 });
     }
+}
+
+/// `vN` with its lanes, `half` for the lower 8 bytes only.
+fn vt(n: u8, l: u8, half: bool) -> String {
+    format!("v{}.{}{}", n - V0, (if half { 8 } else { 16 }) >> l, ["b", "h", "s", "d"][l as usize])
+}
+
+/// Vector registers three at a time, as [`THREE`].
+fn vectors() -> impl Iterator<Item = (u8, u8, u8)> {
+    THREE.into_iter().map(|(a, b, c)| (a + V0, b + V0, c + V0))
+}
+
+#[test]
+fn operations_of_vectors_are_encoded_as_clang_does() {
+    use neon::*;
+    let mut forms = Vec::new();
+    for (a, b, c) in vectors() {
+        let ints = [
+            (V3::Add, "add", 4),
+            (V3::Sub, "sub", 4),
+            (V3::Mul, "mul", 3),
+            (V3::Eq, "cmeq", 4),
+            (V3::Greater, "cmgt", 4),
+            (V3::GreaterU, "cmhi", 4),
+            (V3::MaxS, "smax", 3),
+            (V3::MaxU, "umax", 3),
+            (V3::MinS, "smin", 3),
+            (V3::MinU, "umin", 3),
+        ];
+        for (op, name, lanes) in ints {
+            for l in 0..lanes {
+                forms.push((three(op, l, a, b, c), format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false))));
+            }
+        }
+        let all = [
+            (Bits::And, "and"),
+            (Bits::Bic, "bic"),
+            (Bits::Or, "orr"),
+            (Bits::Xor, "eor"),
+            (Bits::Bsl, "bsl"),
+            (Bits::Bit, "bit"),
+            (Bits::Bif, "bif"),
+        ];
+        for (op, name) in all {
+            forms.push((bits(op, a, b, c), format!("{} {}, {}, {}", name, vt(a, 0, false), vt(b, 0, false), vt(c, 0, false))));
+        }
+        forms.push((neon::mov(a, b), format!("mov {}, {}", vt(a, 0, false), vt(b, 0, false))));
+        let floats = [
+            (VF3::Add, "fadd"),
+            (VF3::Sub, "fsub"),
+            (VF3::Mul, "fmul"),
+            (VF3::Div, "fdiv"),
+            (VF3::Max, "fmax"),
+            (VF3::Min, "fmin"),
+            (VF3::Eq, "fcmeq"),
+            (VF3::Ge, "fcmge"),
+            (VF3::Gt, "fcmgt"),
+        ];
+        let one = [
+            (VF2::Abs, "fabs"),
+            (VF2::Neg, "fneg"),
+            (VF2::Sqrt, "fsqrt"),
+            (VF2::Nearest, "frintn"),
+            (VF2::Down, "frintm"),
+            (VF2::Up, "frintp"),
+            (VF2::Zero, "frintz"),
+            (VF2::FromInt, "scvtf"),
+        ];
+        for wide in [false, true] {
+            let l = 2 + u8::from(wide);
+            for (op, name) in floats {
+                forms.push((neon::float3(op, wide, a, b, c), format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false))));
+            }
+            for (op, name) in one {
+                forms.push((neon::float2(op, wide, a, b), format!("{} {}, {}", name, vt(a, l, false), vt(b, l, false))));
+            }
+        }
+        for high in [false, true] {
+            let two = if high { "2" } else { "" };
+            forms.push((widen_float(high, a, b), format!("fcvtl{} {}, {}", two, vt(a, 3, false), vt(b, 2, !high))));
+            forms.push((narrow_float(high, a, b), format!("fcvtn{} {}, {}", two, vt(a, 2, !high), vt(b, 3, false))));
+            for (signed, s) in [(true, "s"), (false, "u")] {
+                for l in 0..3 {
+                    let half = !high;
+                    forms.push((
+                        mul_long(signed, high, l, a, b, c),
+                        format!("{}mull{} {}, {}, {}", s, two, vt(a, l + 1, false), vt(b, l, half), vt(c, l, half)),
+                    ));
+                    for k in [0, 1, (8 << l) - 1] {
+                        forms.push((neon::extend(signed, high, l, a, b, k), format!("{}shll{} {}, {}, #{}", s, two, vt(a, l + 1, false), vt(b, l, half), k)));
+                    }
+                    for (long, wide, name) in [(VLong::Add, VLong::AddWide, "add"), (VLong::Sub, VLong::SubWide, "sub")] {
+                        let (to, n, m) = (vt(a, l + 1, false), vt(b, l, half), vt(c, l, half));
+                        forms.push((add_long(long, signed, high, l, a, b, c), format!("{}{}l{} {}, {}, {}", s, name, two, to, n, m)));
+                        let n = vt(b, l + 1, false);
+                        forms.push((add_long(wide, signed, high, l, a, b, c), format!("{}{}w{} {}, {}, {}", s, name, two, to, n, m)));
+                    }
+                }
+            }
+        }
+        for l in 0..3 {
+            forms.push((two(V2::Rev64, l, a, b), format!("rev64 {}, {}", vt(a, l, false), vt(b, l, false))));
+            for (op, name) in [(V2::PairsS, "saddlp"), (V2::PairsU, "uaddlp"), (V2::AccPairsS, "sadalp"), (V2::AccPairsU, "uadalp")] {
+                forms.push((two(op, l, a, b), format!("{} {}, {}", name, vt(a, l + 1, false), vt(b, l, false))));
+            }
+        }
+        for l in 0..4 {
+            for (p, name) in [(Pick::Even, "uzp1"), (Pick::Odd, "uzp2")] {
+                forms.push((pick(p, l, a, b, c), format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false))));
+            }
+        }
+        for k in [0, 1, 5, 10, 15] {
+            forms.push((ext(a, b, c, k), format!("ext {}, {}, {}, #{}", vt(a, 0, false), vt(b, 0, false), vt(c, 0, false), k)));
+        }
+    }
+    compare("vectors", forms);
+}
+
+#[test]
+fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
+    use neon::*;
+    let mut forms = Vec::new();
+    for (a, b, _) in vectors() {
+        let g = b - V0;
+        for l in 0..4u8 {
+            let width = 8 << l;
+            for k in 0..width {
+                let (to, from) = (vt(a, l, false), vt(b, l, false));
+                forms.push((shl(l, a, b, k), format!("shl {}, {}, #{}", to, from, k)));
+                forms.push((shr(true, l, a, b, k + 1), format!("sshr {}, {}, #{}", to, from, k + 1)));
+                forms.push((shr(false, l, a, b, k + 1), format!("ushr {}, {}, #{}", to, from, k + 1)));
+                if l < 3 {
+                    forms.push((shr_narrow(false, l, a, b, k + 1), format!("shrn {}, {}, #{}", vt(a, l, true), vt(b, l + 1, false), k + 1)));
+                    forms.push((shr_narrow(true, l, a, b, k + 1), format!("shrn2 {}, {}, #{}", to, vt(b, l + 1, false), k + 1)));
+                }
+            }
+            let name = ["b", "h", "s", "d"][l as usize];
+            let general = if l == 3 { r(g) } else { w(g) };
+            forms.push((dup(l, a, g), format!("dup {}, {}", vt(a, l, false), general)));
+            for k in 0..16 >> l {
+                forms.push((ins(l, a, k, g), format!("ins v{}.{}[{}], {}", a - V0, name, k, general)));
+                forms.push((load_lane(l, a, k, g), format!("ld1 {{ v{}.{} }}[{}], [{}]", a - V0, name, k, rs(g))));
+            }
+            let to = a - V0;
+            if l < 3 {
+                forms.push((neon::first(true, l, to, b), format!("smov {}, v{}.{}[0]", r(to), g, name)));
+                forms.push((neon::first(false, l, to, b), format!("umov {}, v{}.{}[0]", w(to), g, name)));
+            } else {
+                forms.push((neon::first(true, l, to, b), format!("fmov {}, d{}", r(to), g)));
+            }
+        }
+    }
+    for (a, b) in [(0, 1), (31, 0), (0, 31), (21, 10), (10, 21)] {
+        let [first, second] = zeros_below(a, b);
+        forms.push((first, format!("rbit {}, {}", r(a), r(b))));
+        forms.push((second, format!("clz {}, {}", r(a), r(a))));
+    }
+    compare("lanes", forms);
+}
+
+#[test]
+fn loads_and_stores_of_vectors_are_encoded_as_clang_does() {
+    use neon::*;
+    let mut forms = Vec::new();
+    for (t, u, n) in [(32, 33, 0), (63, 32, 30), (32, 63, 1), (53, 42, 21), (42, 53, 10)] {
+        for (load, op) in [(true, "ldr"), (false, "str")] {
+            for s in 0..5u8 {
+                let z = 1i64 << s;
+                for k in [0, z, 5 * z, 255, 256 * z, 1365 * z, 2730 * z, 4095 * z, -1, -z, -171, -256, 1, 85, 170] {
+                    if !offset(s, k) {
+                        continue;
+                    }
+                    let scaled = k >= 0 && k % z == 0;
+                    let op = if scaled { op.to_string() } else { op.replace("r", "ur").replace("sturr", "stur").replace("ldurr", "ldur") };
+                    forms.push((access(load, s, t, n, k), format!("{} {}{}, [{}, #{}]", op, ["b", "h", "s", "d", "q"][s as usize], t - V0, rs(n), k)));
+                }
+            }
+            for k in [0, 16, 336, 1008, -16, -688, -1024] {
+                assert!(neon::pair_offset(k));
+                let op = if load { "ldp" } else { "stp" };
+                forms.push((neon::pair(load, t, u, n, k), format!("{} q{}, q{}, [{}, #{}]", op, t - V0, u - V0, rs(n), k)));
+            }
+        }
+    }
+    for k in [-1025, -1008 - 1, 1, 8, 1024] {
+        assert!(!neon::pair_offset(k));
+    }
+    for (s, k) in [(4, 65536), (4, 257), (4, -257), (3, 32768), (3, 260), (0, 4096)] {
+        assert!(!offset(s, k));
+    }
+    compare("vector-memory", forms);
+}
+
+/// The constants that one instruction makes: what it gives is computed here as the processor does.
+#[test]
+fn constants_of_vectors_are_encoded_as_clang_does() {
+    let mut forms = Vec::new();
+    let mut made = 0;
+    let mut ask = |k: u64, text: Option<String>| {
+        let word = neon::constant(V0 + 21, k);
+        assert_eq!(word.is_some(), text.is_some(), "{:#x}", k);
+        if let (Some(word), Some(text)) = (word, text) {
+            made += 1;
+            forms.push((word, text));
+        }
+    };
+    for b in [0u64, 1, 0x55, 0xAA, 0x80, 0xFF] {
+        ask(b * 0x0101_0101_0101_0101, Some(format!("movi v21.16b, #{}", b)));
+    }
+    for b in [1u64, 0x55, 0xAA, 0x80] {
+        for up in [0, 8] {
+            ask((b << up) * 0x0001_0001_0001_0001, Some(format!("movi v21.8h, #{}, lsl #{}", b, up)));
+            ask(!((b << up) * 0x0001_0001_0001_0001), Some(format!("mvni v21.8h, #{}, lsl #{}", b, up)));
+        }
+        for up in [0, 8, 16, 24] {
+            ask((b << up) * 0x0000_0001_0000_0001, Some(format!("movi v21.4s, #{}, lsl #{}", b, up)));
+            ask(!((b << up) * 0x0000_0001_0000_0001), Some(format!("mvni v21.4s, #{}, lsl #{}", b, up)));
+        }
+    }
+    for k in [0xFFFF_FFFFu64, 0xFF, 0xFF00_0000_0000_0000, 0x00FF_00FF_FF00_FF00, 0xFFFF_FFFF_0000_0000] {
+        ask(k, Some(format!("movi v21.2d, #{:#x}", k)));
+    }
+    for f in [1.0, -1.0, 0.5, 31.0, -0.125, 1.9375] {
+        ask(f64::to_bits(f), Some(format!("fmov v21.2d, #{:?}", f)));
+        // Of some only the highest byte is not 0.
+        let single = f32::to_bits(f as f32);
+        let text = if single << 8 == 0 { format!("movi v21.4s, #{}, lsl #24", single >> 24) } else { format!("fmov v21.4s, #{:?}", f) };
+        ask(u64::from(single) * 0x0000_0001_0000_0001, Some(text));
+    }
+    // What needs an integer register.
+    for k in [0x0102_0304_0506_0708, 0x0101_0101_0101_0100, 0x1234_1234_1234_1234, 1, 1 << 63, f64::to_bits(0.1), 0x3DCC_CCCD_3DCC_CCCD, 0x0001_0101_0001_0101] {
+        ask(k, None);
+    }
+    assert_eq!(made, 6 + 4 * 12 + 5 + 12);
+    compare("vector-constants", forms);
 }
 
 #[test]

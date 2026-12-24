@@ -334,10 +334,10 @@ initial value (then `= auto`), and `continue` leaves them out. Each is proved at
 the loop nothing is known but the type `R`: put a conclusion in a result type.
 
 **Recursion and the stack.** Two kinds of recursion are loops as well: a call of the function itself in tail position, and
-one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Any other takes stack for its
-depth: a few hundred thousand calls natively, about ten thousand in WebAssembly. That is plenty for a tree, but not for
-a recursion as deep as the input is long. There, pass along what is built: `f(rest, vec.push(T, out, x))` instead of
-`vec.push(T, f(rest), x)`, `f(rest, sum + x)` instead of `x + f(rest)`; or write a `loop`.
+one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Name what other calls give before
+it: `let y = g(x); cons(y, f(rest))`. Any other recursion takes stack for its depth: a few hundred thousand calls natively,
+about ten thousand in WebAssembly. That is plenty for a tree, but not for one as deep as the input is long. There, pass along
+what is built: `f(rest, vec.push(T, out, x))` for `vec.push(T, f(rest), x)`, `f(rest, sum + x)` for `x + f(rest)`; or write a `loop`.
 
 The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`, `lo <= hi`, `hi <= n` for
 two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
@@ -688,7 +688,7 @@ calls inside the arguments come first). A branch may not use an earlier result, 
 and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
 wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
 parallel folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and
-take several in one order. On ARM64 `par let` runs in order, and `spawn` and channels do not build (E3050).
+take several in one order.
 
 All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
 `--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
@@ -832,7 +832,6 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 | E2509 | lambda holds a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
-| E3050 | threads in a build for ARM64 | build for x86-64 Linux or WebAssembly |
 | E3060 | a page's own thread would wait for a channel | `spawn` a proc that waits, and get its results with `work.receive` |
 
 ## What Vow cannot do
@@ -846,5 +845,5 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 - Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
   strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
 - Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
-  sockets only natively; threads only on x86-64 Linux and in WebAssembly; TLS is 1.3 only, and its cryptography has
+  sockets only natively; TLS is 1.3 only, and its cryptography has
   had no outside audit.

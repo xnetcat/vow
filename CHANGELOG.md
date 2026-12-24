@@ -28,8 +28,8 @@ The first version that is meant to be published.
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
   browser pages, from every system, with no external toolchain and no runtime library.
 - Recursion under a constructor, `cons(x, f(rest))`, is a loop on every target, with or without the optimiser.
-- An optimiser for both targets, tested against a reference interpreter, with loops turned into
-  vector instructions.
+- An optimiser for all targets, tested against a reference interpreter, with loops turned into
+  vector instructions (SSE2 and AVX2, NEON, `simd128`).
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
 
@@ -40,7 +40,7 @@ The first version that is meant to be published.
 - Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
-- `par let`, `spawn` and channels, without data races, natively on x86-64 Linux and in WebAssembly, where threads are
+- `par let`, `spawn` and channels, without data races, on every native target and in WebAssembly, where threads are
   workers of the browser, Node, Bun or Deno. `std/shared.vow`: a value that several threads use in turn, and
   `http.serve_with`, a server whose threads each have a state.
 - A page in the browser and its server from one program.

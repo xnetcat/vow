@@ -23,6 +23,7 @@
 //! - [`remove_dead`].
 //!
 //! [`finish`]:
+//! - `unroll.rs`: loops with few turns, whose number is known, are written out;
 //! - [`rotate`]: a loop tested at the top gets a copy of its test in front of it, so that
 //!   the loop itself tests at the bottom and its body is known to run once entered;
 //! - [`spread_dispatch`]: an interpreter's jump table is copied to the end of each case;
@@ -33,6 +34,7 @@
 //!   `range.rs` finds the dividend not negative, or below some limit), addresses are
 //!   split into what changes in the innermost loop and what does not, and
 //!   multiplications by some constants become shifts and additions;
+//! - `slp.rs`: two numbers in one register, where the target has some for that;
 //! - [`legalize`], [`combine`], [`fold_memory`]: operands the instructions have forms for;
 //! - [`sink`], [`sink_updates`]: values move to where they are needed, so that paths without
 //!   the need skip them and fewer registers are busy;
@@ -48,9 +50,10 @@ use crate::a64low;
 use crate::float;
 use crate::mir::{
     min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
-    NONE, V,
+    WideOp, NONE, V,
 };
 use crate::range::{dividends, Range, ALL};
+use crate::unroll;
 use std::rc::Rc;
 
 /// What the passes have to know about the target.
@@ -75,11 +78,13 @@ pub(crate) struct Traits {
     /// Functions of at most this many instructions are inlined at calls that are likely to run
     /// often: inside a loop or a recursive function.
     pub(crate) inline_in_loop: usize,
+    /// There are registers for two numbers, and instructions for them (`slp.rs`).
+    pub(crate) pairs: bool,
 }
 
 impl Traits {
     pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
+        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160, pairs: false }
     }
 
     /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
@@ -91,7 +96,7 @@ impl Traits {
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
     pub(crate) const fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60, pairs: false }
     }
 }
 
@@ -491,7 +496,7 @@ struct Known {
 }
 
 /// Whether accesses at `a` and `b` cannot overlap.
-fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
+pub(crate) fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
     a.base == b.base && a.index == b.index && a.shift == b.shift && {
         let d = b.disp.wrapping_sub(a.disp);
         // Far enough apart in both directions, modulo 2^64.
@@ -1047,7 +1052,7 @@ impl Numberer<'_> {
                 // The store rounds.
                 let val = match self.def(val) {
                     Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
-                    _ if elem == Elem::F32 => val,
+                    _ if matches!(elem, Elem::F32 | Elem::Shared) => val,
                     _ => self.low_bits(val, 8 * elem.bytes()),
                 };
                 Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
@@ -1089,7 +1094,7 @@ impl Numberer<'_> {
     /// What a load of `elem` at `addr` into `dst` would give, if that is known.
     fn loaded(&self, elem: Elem, addr: &Addr, dst: V) -> Option<Op> {
         let class = self.classes.get(dst);
-        let same = |k: &&Known| k.addr == *addr && k.elem == elem && self.classes.of(k.val) == class;
+        let same = |k: &&Known| k.addr == *addr && k.elem == elem.plain() && self.classes.of(k.val) == class;
         self.known.iter().rev().find(same).map(|k| k.val)
     }
 
@@ -1159,7 +1164,7 @@ impl Numberer<'_> {
                     self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: Op::V(*dst) });
                 }
                 Inst::LoadAs { elem, addr, dst } => {
-                    self.remember(Known { addr: *addr, elem: *elem, val: Op::V(*dst) });
+                    self.remember(Known { addr: *addr, elem: elem.plain(), val: Op::V(*dst) });
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
                 // Read again each time.
@@ -1173,8 +1178,8 @@ impl Numberer<'_> {
                 Inst::StoreAs { elem, addr, val } => {
                     self.wrote(*elem, addr);
                     // What is read back is the value if it fits. A float was rounded.
-                    if *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
-                        self.remember(Known { addr: *addr, elem: *elem, val: *val });
+                    if *elem == Elem::Shared || *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
+                        self.remember(Known { addr: *addr, elem: elem.plain(), val: *val });
                     }
                 }
                 Inst::Check { .. } => self.insert(key(&inst), Op::I(0)),
@@ -2996,6 +3001,7 @@ fn legalize(f: &mut Fun) {
                         (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
                         // The number that is stored, by its bits.
                         (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
+                        (Elem::Shared, _) => x.immediate(val),
                         _ => {}
                     }
                 }
@@ -3008,6 +3014,12 @@ fn legalize(f: &mut Fun) {
                     x.float(b);
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                Inst::Wide { op: WideOp::Splat(_), a, .. } => x.register(a),
+                Inst::Wide { op: WideOp::Join(_), a, b, .. } => {
+                    x.register(a);
+                    x.register(b);
+                }
+                Inst::Wide { .. } => {}
                 Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
                 Inst::Const { .. }
                 | Inst::FConst { .. }
@@ -3368,6 +3380,13 @@ pub(crate) fn split_edges(f: &mut Fun) {
 /// expects. Returns the block that may hold the prologue (see [`split_frame`]).
 pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
     let bounds_checks = traits.bounds_checks;
+    if !bounds_checks && unroll::run(f) {
+        check(f, "unroll");
+        // Once is enough: more rounds changed next to nothing, and most of these functions are large.
+        simplify_as(f, funcs, false, 1);
+        unroll::overwritten(f);
+        check(f, "overwritten");
+    }
     if rotate(f) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
@@ -3383,6 +3402,10 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     drop_params(f);
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
+    if traits.pairs {
+        crate::slp::run(f, funcs.len());
+        check(f, "slp");
+    }
     if traits.x86_forms {
         legalize(f);
     }

@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
       - run: python3 ci/check_links.py --self-test
       - run: python3 ci/check_links.py
+      - run: python3 ci/arm_orders.py
 
   clippy:
     runs-on: ubuntu-24.04

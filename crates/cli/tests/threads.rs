@@ -217,42 +217,26 @@ fn which_modules_have_threads() {
     }
 }
 
-/// `spawn` has no meaning for a target without threads, unless nothing reaches it.
+/// Cells, and a server whose threads share one, are there on every native target.
 #[test]
-fn a_target_without_threads() {
-    let without: Vec<vow_cli::Target> = vow_cli::Target::ALL.into_iter().map(|(_, t)| t).filter(|t| !t.threads()).collect();
-    assert!(without.contains(&vow_cli::Target::LinuxArm64) && !without.contains(&vow_cli::Target::Wasm));
-    for target in without {
-        let build = |src: &str| {
-            let c = check(src);
-            assert!(c.ok(), "{:?}", c.diags);
-            vow_cli::build(&c, target, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
-        };
-        assert_eq!(build("proc main() -> i64 { spawn say(1); 0 }"), Err("E3050".into()), "{target:?}");
-        assert_eq!(build("proc f() -> Unit { spawn say(1); Unit.unit } proc main() -> i64 { 0 }"), Ok(()), "{target:?}");
-    }
-}
-
-/// Nor has a cell, or a server whose threads share one.
-#[test]
-fn cells_without_threads() {
+fn cells_on_every_native_target() {
     let build = |src: &str| {
         let src = format!("import \"std/shared.vow\"; import \"std/http.vow\"; proc none(n: i64) -> Unit {{ Unit.unit }} {src}");
         let c = vow_cli::check_program(vow_cli::new_checker(false, true), "t.vow", &src);
         assert!(c.ok(), "{:?}", c.diags);
-        vow_cli::build(&c, vow_cli::Target::LinuxArm64, &Default::default()).map(|_| ()).map_err(|d| d[0].code.to_string())
+        for target in [vow_cli::Target::LinuxX86_64, vow_cli::Target::LinuxArm64, vow_cli::Target::MacosArm64] {
+            let built = vow_cli::build(&c, target, &Default::default());
+            assert!(built.is_ok(), "{target:?}: {:?}", built.err());
+        }
     };
-    let cell = "proc f() -> i64 { shared.drop(i64, shared.new(i64, 1), none); 0 }";
-    assert_eq!(build(&format!("{cell} proc main() -> i64 {{ f() }}")), Err("E3050".into()));
-    assert_eq!(build(&format!("{cell} proc main() -> i64 {{ 0 }}")), Ok(()));
-    let serve = "
+    build("proc main() -> i64 { shared.drop(i64, shared.new(i64, 1), none); 0 }");
+    build("
 proc answer(n: i64, w: http.Waiting, q: http.Request) -> http.Turn(i64) { http.drop_request(q); http.Turn.stop(i64, n, http.respond(w, http.text(200, \"\"))) }
 proc main() -> i64 {
   let ok(l) = net.listen(net.local(0)) else { error(code) => code };
   let n = 1;
   match http.serve_with(i64, i64, l, 2, http.limits(), n, proc(ref n: i64) => n, answer, none) { ok => 0, error(code) => code }
-}";
-    assert_eq!(build(serve), Err("E3050".into()));
+}");
 }
 
 /// A page may not wait, whichever way it gets there: in a cell, in a function that is stored, in a proc of a group. In a
@@ -344,9 +328,6 @@ proc main() -> i64 {{
 /// Threads that start threads, with arguments that are functions.
 #[test]
 fn threads_that_start_threads() {
-    if !threads() {
-        return;
-    }
     let src = format!(
         "import \"std/chan.vow\";
 {PRELUDE}

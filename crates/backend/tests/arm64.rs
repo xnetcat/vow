@@ -35,6 +35,30 @@ fn everything() -> Program {
     p
 }
 
+/// The same with `Par`, `Spawn` and what goes with them.
+fn threads() -> Program {
+    let mut pb = ProgramBuilder::new();
+    let work = pb.declare("work", &[Ty::I64], Ty::I64);
+    pb.define(work, |fb, p| {
+        let end = fb.seq(print(int(1)), int(1));
+        if_(eq(p[0].clone(), int(0)), end, call(work, vec![sub(p[0].clone(), int(1))]), Ty::I64)
+    });
+    let thread = pb.func("thread", &[], Ty::Unit, |fb, _| {
+        let steps = [prim(PrimOp::Lock, vec![int(64)]), prim(PrimOp::Unlock, vec![int(64)]), prim(PrimOp::Wake, vec![int(72), int(1)])];
+        steps.into_iter().rev().fold(Expr::Unit, |rest, s| fb.seq(s, rest))
+    });
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let (a, b) = (fb.fresh(Ty::I64), fb.fresh(Ty::I64));
+        let calls = [(a, 5), (b, 6)].map(|(local, n)| ParCall { local, func: work, args: vec![int(n)] });
+        let par = Expr::Par { calls: calls.into(), body: Box::new(add(Expr::Local(a), Expr::Local(b))) };
+        let wait = fb.seq(prim(PrimOp::Wait, vec![int(72), int(1)]), par);
+        fb.seq(Expr::Spawn { func: thread, args: vec![] }, wait)
+    });
+    let mut p = pb.finish(main);
+    p.data = everything().data;
+    p
+}
+
 /// A program so small that it needs the least of everything.
 fn nothing() -> Program {
     main_only(|_| int(3))
@@ -82,7 +106,7 @@ fn code(file: &[u8], target: Target) -> &[u8] {
 
 #[test]
 fn the_signature_covers_every_page() {
-    for p in [everything(), nothing()] {
+    for p in [everything(), threads(), nothing()] {
         for optimize in MODES {
             let file = emit(&p, Target::Arm64Macos, optimize);
             let (_, command) = commands(&file).into_iter().find(|(k, _)| *k == 0x1D).expect("LC_CODE_SIGNATURE");
@@ -105,12 +129,12 @@ fn the_signature_covers_every_page() {
 /// macOS promises nothing about system calls, so only functions of libSystem make them.
 #[test]
 fn macos_programs_make_no_system_calls() {
-    let calls = |target| {
-        let file = emit(&everything(), target, true);
+    let calls = |p: &Program, target| {
+        let file = emit(p, target, true);
         code(&file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xFFE0_001F == 0xD400_0001).count()
     };
-    assert_eq!(calls(Target::Arm64Macos), 0);
-    assert!(calls(Target::Arm64Linux) > SYS_TABLE.len());
+    assert_eq!((calls(&everything(), Target::Arm64Macos), calls(&threads(), Target::Arm64Macos)), (0, 0));
+    assert!(calls(&everything(), Target::Arm64Linux) > SYS_TABLE.len());
 }
 
 /// Runs a tool on the file. `None`, and a line that says so, if the tool is not here.
@@ -126,7 +150,7 @@ fn tool(command: &[&str], file: &std::path::Path) -> Option<Output> {
 
 #[test]
 fn the_tools_accept_the_files() {
-    for (name, p) in [("everything", everything()), ("nothing", nothing())] {
+    for (name, p) in [("everything", everything()), ("threads", threads()), ("nothing", nothing())] {
         for optimize in MODES {
             let macos = scratch_path(name, "macho");
             std::fs::write(&macos, emit(&p, Target::Arm64Macos, optimize)).expect("write");
@@ -184,19 +208,20 @@ fn a_changed_program_does_not_start() {
 fn the_same_program_gives_the_same_file() {
     for target in ARM64 {
         assert!(emit(&everything(), target, true) == emit(&everything(), target, true));
+        assert!(emit(&threads(), target, true) == emit(&threads(), target, true));
     }
 }
 
+/// Whoever has no threads does not pay for them: no exclusive access is in the file.
 #[test]
-fn threads_are_refused() {
-    let mut pb = ProgramBuilder::new();
-    let f = pb.func("f", &[], Ty::Unit, |_, _| Expr::Unit);
-    let m = pb.func("main", &[], Ty::I64, |fb, _| fb.seq(Expr::Spawn { func: f, args: vec![] }, int(0)));
-    let p = pb.finish(m);
-    vow_backend::validate(&p).expect("the program itself is right");
+fn only_programs_with_threads_have_code_for_them() {
+    // `ldxr`, `stxr` and those that acquire or release, of 32 or 64 bits.
+    let exclusive = |file: &[u8], target| code(file, target).as_chunks::<4>().0.iter().filter(|w| u32::from_le_bytes(**w) & 0xBFA0_7C00 == 0x8800_7C00).count();
     for target in ARM64 {
-        let e = vow_backend::emit_native(&p, &Options::default(), target).unwrap_err();
-        assert!(e.kind == ErrorKind::Unsupported && e.message.contains("starts a thread"), "{e}");
+        for optimize in MODES {
+            assert_eq!(exclusive(&emit(&everything(), target, optimize), target), 0, "{target:?}");
+            assert!(exclusive(&emit(&threads(), target, optimize), target) > 20, "{target:?}");
+        }
     }
 }
 

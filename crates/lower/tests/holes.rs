@@ -152,6 +152,83 @@ proc main() -> i64 {
     assert_eq!(lines(&o).len(), 4);
 }
 
+/// Fields that have a block of their own though what is in it may be copied (`Ph(D)` has nothing of
+/// a `D`), next to the hole, in it and under it: the pass moves none of the blocks that a match frees.
+/// Members of a group that call each other under a constructor stay calls.
+#[test]
+fn next_to_blocks_of_copyable_values() {
+    let src = |n: i64| {
+        format!(
+            r#"
+type Ph(T: Own) {{ ph(n: i64, b: Bool) }}
+type W(T: Own) : Own {{ w(p: Ph(T), rest: T, s: Str), empty }}
+type D : Own {{ end, d(x: Ph(D), s: Str, next: D), in(y: Ph(D), w: W(D), z: Ph(W(D))) }}
+fn build(n: i64) -> D decreases n {{
+  if n <= 0 {{ D.end }}
+  else if i64.and(n, 1) == 0 {{ D.d(Ph.ph(D, n, true), Str.from_i64(n), build(n - 1)) }}
+  else {{ let s = Str.from_i64(n); D.in(Ph.ph(D, n, false), W.w(D, Ph.ph(D, n + 1, true), build(n - 1), s), Ph.ph(W(D), n + 2, true)) }}
+}}
+fn up(p: Ph(D)) -> Ph(D) {{ match p {{ ph(n, b) => Ph.ph(D, n + 1, b) }} }}
+proc again(d: D) -> D {{
+  match d {{
+    end => D.end,
+    d(x, s, next) => {{ let x = up(x); let r = again(next); D.d(x, s, r) }},
+    in(y, w, z) => match w {{ empty => D.in(y, W.empty(D), z), w(p, rest, s) => {{ let p = up(p); D.in(y, W.w(D, p, again(rest), s), z) }} }},
+  }}
+}}
+proc copy(ref d: D) -> D {{
+  match d {{
+    end => D.end,
+    d(x, s, next) => {{ let t = Str.clone(s); D.d(x, t, copy(next)) }},
+    in(y, w, z) => match w {{ empty => D.in(y, W.empty(D), z), w(p, rest, s) => {{ let t = Str.clone(s); let r = copy(rest); D.in(y, W.w(D, p, r, t), z) }} }},
+  }}
+}}
+proc total(d: D, acc: i64) -> i64 {{
+  match d {{
+    end => acc,
+    d(x, s, next) => {{ let k = Str.len(s); let u = Str.drop(s); total(next, acc * 3 + x.n + k) }},
+    in(y, w, z) => match w {{ empty => acc, w(p, rest, s) => {{ let k = Str.len(s); let u = Str.drop(s); total(rest, acc * 5 + y.n + p.n * 7 + z.n + k) }} }},
+  }}
+}}
+rec {{
+  proc ping(n: i64) -> D {{ if n <= 0 {{ D.end }} else {{ D.d(Ph.ph(D, n, true), "", pong(n - 1)) }} }}
+  proc pong(n: i64) -> D {{ if n <= 0 {{ D.end }} else {{ D.in(Ph.ph(D, n, true), W.w(D, Ph.ph(D, 1, true), ping(n - 1), "x"), Ph.ph(W(D), n, true)) }} }}
+}}
+proc main() -> i64 {{
+  let a = build({n});
+  let b = copy(a);
+  let c = again(copy(b));
+  io.print_i64(total(a, 0)); io.print_i64(total(b, 0)); io.print_i64(total(c, 0));
+  io.print_i64(total(ping(40), 0));
+  0
+}}"#
+        )
+    };
+    // `up` is what `again` adds to the number in the field.
+    let total = |n: i64, up: i64| {
+        (1..=n).rev().fold(0i64, |acc, i| {
+            let k = i.to_string().len() as i64;
+            if i % 2 == 0 { acc.wrapping_mul(3).wrapping_add(i + up + k) } else { acc.wrapping_mul(5).wrapping_add(i + (i + 1 + up) * 7 + i + 2 + k) }
+        })
+    };
+    assert_eq!(lines(&same(&src(40)))[..3], [total(40, 0), total(40, 0), total(40, 1)]);
+    // None of the three takes stack.
+    let n = 300_000;
+    let made = |src: &str| {
+        let p = lower(src);
+        let mut made: Vec<String> = filled(&p).into_iter().map(str::to_string).collect();
+        made.sort_unstable();
+        (made, p)
+    };
+    let (names, p) = made(&src(n));
+    assert_eq!(names, ["again", "build", "copy"]);
+    // The call of a proc comes before the other fields, so what these compute is named before it.
+    let unnamed = src(n).replace("let x = up(x); ", "").replace("D.d(x, s, r)", "D.d(up(x), s, r)");
+    let unnamed = unnamed.replace("{ let p = up(p); D.in(y, W.w(D, p, again(rest), s), z) }", "D.in(y, W.w(D, up(p), again(rest), s), z)");
+    assert_eq!(made(&unnamed).0, ["build", "copy"]);
+    assert_eq!(lines(&native(&p))[..3], [total(n, 0), total(n, 0), total(n, 1)]);
+}
+
 /// What a proc prints comes in the order of the source, whichever way the call is written.
 #[test]
 fn effects_keep_their_order() {

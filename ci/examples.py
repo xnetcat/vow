@@ -24,8 +24,6 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
-# They need threads, which of the native targets only x86-64 Linux has.
-THREADS = {"http_server.vow", "https_server.vow", "workers.vow", "webapp/main.vow"}
 
 failures = []
 
@@ -77,12 +75,12 @@ def try_program(path, env):
         # The other native targets build here too; the last one is the one that runs here.
         exe = os.path.join(tmp, "program")
         here = NATIVE or "linux-x86_64"
-        targets = ["linux-x86_64"] if name in THREADS else [t for t in TARGETS.values() if t != here] + [here]
+        targets = [t for t in TARGETS.values() if t != here] + [here]
         built = True
         for target in targets:
             done = command([VOW, "build", path, "--target", target, "-o", exe], env)
             built = expect(done.returncode == 0, f"{name}: build {target}", done) and built
-        if built and want is not None and NATIVE and targets[-1] == NATIVE:
+        if built and want is not None and NATIVE:
             *printed, last = want.splitlines(keepends=True)
             status = int(re.fullmatch(rb"main: (-?\d+)\n?", last)[1]) % 256
             done = command([exe], env)

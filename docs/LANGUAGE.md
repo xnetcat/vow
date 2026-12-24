@@ -408,7 +408,8 @@ arguments give equal results. It computes `Str.len` of a string literal, the num
   - as the element type of a `vec.Vec`,
   - as an argument for a parameter that another data type *carries*, as in `kids: list.List(D)`,
 
-  and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`. A linear type may
+  and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`, also one that is not
+  written: with `x: D`, the field `n: { let y = x; i64 }` has the type `D` of `y` in it. A linear type may
   contain itself; such values exist at run time.
 - **Carried parameters.** A data type carries a parameter `T: Type` or `T: Own` that its fields use only to contain
   values: every field mentions `T` only in the ways of the rule above (as the whole type of the field, as an element, as
@@ -1279,6 +1280,8 @@ Two kinds of recursive calls are guaranteed not to grow the stack, so they may r
      loop, and the others are calls like any other: a tree takes stack for its depth to the left.
    - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
      arithmetic of these (a division only by a number); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+     If `f` is a proc, its call comes before every other field, so this holds for those in front of it, too: `cons(g(x), f(rest))` is
+     a loop when `f` is a `fn`.
    - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
    - A function with a body of more than 100,000 nodes, or near a limit of the backends (`E3012`), stays as it is.
 
@@ -1346,9 +1349,13 @@ Lowering (`crates/lower`) does this:
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
   run-time forms of `A` and `R`.
 - A non-recursive linear data type is laid out like any other data type. In a recursive linear
-  data type, each field whose type is the data type itself is a pointer to a heap block holding one
-  value of the type. Building a value with such a field allocates the block. A consuming `match`
-  frees it and a borrowing `match` reads it.
+  data type, each field whose type is the data type itself, or another data type with it as an argument
+  (`kids: list.List(D)`), is a pointer to a heap block holding one value of the field's type.
+  Building a value with such a field allocates the block, and the value owns it: a `match` that
+  consumes the value frees the block, a `match` or a field access that borrows the value reads it. This
+  does not depend on what is in the block. With `type Tag(T: Own) { tag(n: i64) }`, a field `t: Tag(D)` may be copied
+  out of a borrowed `D`; the copy is the number, and the block stays with the `D`. A value that may be
+  copied never has such a field (`E3005`), so no block has two owners or none.
 - A call that consumes a linear variable is never dropped, wherever it stands and even when its
   result is unused or erased.
 
@@ -1383,8 +1390,8 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
 | `export` | no effect | no effect | yes | yes |
-| `spawn`, channels | yes | `E3050` | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | runs in order | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| `spawn`, channels | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
@@ -1405,7 +1412,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1664,7 +1671,6 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program for a target without threads, which ARM64 is for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
@@ -1711,8 +1717,7 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; sockets
-  in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

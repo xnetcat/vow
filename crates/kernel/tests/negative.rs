@@ -38,8 +38,7 @@ fn non_positive_data_types() {
         ("Fun", vec![], vec![p("f", arr(x("Nat"), x("Fun")))]),
         ("Wrong", vec![p("A", typ())], vec![p("t", ap(x("Wrong"), vec![x("Nat")]))]),
         ("Swap", vec![p("A", typ()), p("B", typ())], vec![p("t", ap(x("Swap"), vec![x("B"), x("A")]))]),
-        ("Under", vec![p("A", typ())], vec![p("t", x("Under"))]),
-        ("InEq", vec![], vec![p("e", eq(x("InEq"), x("e0"), x("e0")))]),
+        ("InEq", vec![], vec![p("e0", x("InEq")), p("e", eq(x("InEq"), x("e0"), x("e0")))]),
         ("Nested", vec![], vec![p("l", ap(x("Keyed"), vec![x("Nested")]))]),
         ("Let", vec![], vec![p("l", let_t("T", typ(), x("Let"), x("T")))]),
     ];
@@ -48,6 +47,8 @@ fn non_positive_data_types() {
     for (name, params, fields) in shapes {
         rejects(&mut env, data(name, params, 0, vec![("mk", fields)]), "E2010");
     }
+    // Without its parameter it is not a type at all.
+    rejects(&mut env, data("Under", vec![p("A", typ())], 0, vec![("mk", vec![p("t", x("Under"))])]), "E2006");
     // Parameters may be used after earlier fields: the indices shift.
     ok(&mut env, data("Tree", vec![p("A", typ())], 0, vec![("leaf", vec![]), ("node", vec![p("l", ap(x("Tree"), vec![x("A")])), p("v", x("A")), p("r", ap(x("Tree"), vec![x("A")]))])]));
 }
