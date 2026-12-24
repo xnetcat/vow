@@ -20,8 +20,8 @@
 //! - Within a block the instructions are put in a new order ([`Slp::order`]), in which each still
 //!   follows what it needs: its operands, and for an access the ones before it that it may
 //!   overlap, where one of the two writes ([`Order::new`]). Two accesses are known to be apart
-//!   by `mopt::apart` only. Everything else that is not pure (a call, output, growing the memory) keeps
-//!   its place among all accesses. Two instructions of which one needs the other, directly or
+//!   by `mopt::apart` only. Everything else that is not pure (a call, output, growing the memory, a word
+//!   that threads share) keeps its place among all accesses. Two instructions of which one needs the other, directly or
 //!   through what is between them, are never a group ([`Slp::circular`]).
 //! - An access of 16 bytes covers the bytes of two accesses that the program makes anyway, both in
 //!   this block. (Without proofs of the bounds, when each access is tested, the pass does not run.)
@@ -110,7 +110,7 @@ impl Order {
             if !i.pure() {
                 needs.extend(fixed);
                 match i.access() {
-                    Some((addr, elem)) if accesses.len() < MAX_ACCESSES => {
+                    Some((addr, elem)) if elem != Elem::Shared && accesses.len() < MAX_ACCESSES => {
                         let writes = i.effect();
                         needs.extend(accesses.iter().copied().filter(|j| {
                             let other = &block.insts[*j as usize];

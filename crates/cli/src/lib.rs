@@ -96,6 +96,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("semver.vow", include_str!("../../../std/semver.vow")),
     ("gzip.vow", include_str!("../../../std/gzip.vow")),
     ("calendar.vow", include_str!("../../../std/calendar.vow")),
+    ("work.vow", include_str!("../../../std/work.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -541,10 +542,14 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_for(checked.checker.env(), target.backend())?;
+    let env = checked.checker.env();
+    let program = match target {
+        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
+        native => vow_lower::lower_for(env, native.backend())?,
+    };
     let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+        web::describe_exports(&mut bytes, &vow_lower::interface(env));
     }
     Ok(bytes)
 }

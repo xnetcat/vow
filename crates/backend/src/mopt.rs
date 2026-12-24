@@ -1052,7 +1052,7 @@ impl Numberer<'_> {
                 // The store rounds.
                 let val = match self.def(val) {
                     Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
-                    _ if elem == Elem::F32 => val,
+                    _ if matches!(elem, Elem::F32 | Elem::Shared) => val,
                     _ => self.low_bits(val, 8 * elem.bytes()),
                 };
                 Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
@@ -1094,7 +1094,7 @@ impl Numberer<'_> {
     /// What a load of `elem` at `addr` into `dst` would give, if that is known.
     fn loaded(&self, elem: Elem, addr: &Addr, dst: V) -> Option<Op> {
         let class = self.classes.get(dst);
-        let same = |k: &&Known| k.addr == *addr && k.elem == elem && self.classes.of(k.val) == class;
+        let same = |k: &&Known| k.addr == *addr && k.elem == elem.plain() && self.classes.of(k.val) == class;
         self.known.iter().rev().find(same).map(|k| k.val)
     }
 
@@ -1164,7 +1164,7 @@ impl Numberer<'_> {
                     self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: Op::V(*dst) });
                 }
                 Inst::LoadAs { elem, addr, dst } => {
-                    self.remember(Known { addr: *addr, elem: *elem, val: Op::V(*dst) });
+                    self.remember(Known { addr: *addr, elem: elem.plain(), val: Op::V(*dst) });
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
                 // Read again each time.
@@ -1178,8 +1178,8 @@ impl Numberer<'_> {
                 Inst::StoreAs { elem, addr, val } => {
                     self.wrote(*elem, addr);
                     // What is read back is the value if it fits. A float was rounded.
-                    if *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
-                        self.remember(Known { addr: *addr, elem: *elem, val: *val });
+                    if *elem == Elem::Shared || *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
+                        self.remember(Known { addr: *addr, elem: elem.plain(), val: *val });
                     }
                 }
                 Inst::Check { .. } => self.insert(key(&inst), Op::I(0)),
@@ -3001,6 +3001,7 @@ fn legalize(f: &mut Fun) {
                         (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
                         // The number that is stored, by its bits.
                         (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
+                        (Elem::Shared, _) => x.immediate(val),
                         _ => {}
                     }
                 }

@@ -37,6 +37,8 @@ pub(super) enum Ins {
     Mem(u8, u32),
     /// A vector instruction.
     Simd(u32, Imm),
+    Atomic(u8, u32),
+    SharedSize,
     Call(u32),
     GlobalGet(u32),
     GlobalSet(u32),
@@ -209,6 +211,18 @@ impl Stack<'_> {
                     self.out.push(Ins::Num(op::I32_WRAP_I64));
                 }
                 self.out.push(Ins::Simd(n, imm));
+            }
+            Code::Atomic { op, offset } => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::Atomic(op, offset));
+            }
+            Code::SharedSize => {
+                if low {
+                    self.out.push(Ins::Num(op::I32_WRAP_I64));
+                }
+                self.out.push(Ins::SharedSize);
             }
             Code::Call(f) => {
                 if low {

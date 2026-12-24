@@ -1333,6 +1333,7 @@ impl Gen<'_> {
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
                     }
                     Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
+                    Elem::Shared => mov_r_rm(&mut self.a, d, m),
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
                 }
             }
@@ -1355,6 +1356,11 @@ impl Gen<'_> {
                     }
                     (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
                     (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
+                    (Elem::Shared, Src::I(v)) => {
+                        enc(&mut self.a, true, false, &[0xC7], 0, m);
+                        self.a.put(&(v as i32).to_le_bytes());
+                    }
+                    (Elem::Shared, s) => mov_rm_r(&mut self.a, m, in_reg(s)),
                     (Elem::F32, s) => {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m);                // movss

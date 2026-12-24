@@ -24,7 +24,7 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
-# They need threads, which only x86-64 Linux has.
+# They need threads, which of the native targets only x86-64 Linux has.
 THREADS = {"http_server.vow", "https_server.vow", "workers.vow", "webapp/main.vow"}
 
 failures = []
@@ -69,12 +69,11 @@ def try_program(path, env):
         with open(expected, "rb") as f:
             want = f.read()
     with tempfile.TemporaryDirectory() as tmp:
-        if name not in THREADS:
-            wasm = os.path.join(tmp, "program.wasm")
-            done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env)
-            if expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
-                done = command(["node", RUNNER, wasm], env)
-                expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
+        wasm = os.path.join(tmp, "program.wasm")
+        done = command([VOW, "build", path, "--target", "wasm", "-o", wasm], env)
+        if expect(done.returncode == 0, f"{name}: build wasm", done) and want is not None:
+            done = command(["node", RUNNER, wasm], env)
+            expect(done.returncode == 0 and done.stdout == want, f"{name}: wasm output", done)
         # The other native targets build here too; the last one is the one that runs here.
         exe = os.path.join(tmp, "program")
         here = NATIVE or "linux-x86_64"

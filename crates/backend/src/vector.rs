@@ -36,7 +36,7 @@ pub(crate) mod wasm;
 pub(crate) mod x86;
 
 use crate::middle::Module;
-use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Fun, Inst, Map, Op, Term, B, NONE, V};
+use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
 use crate::Vectors;
@@ -347,7 +347,7 @@ fn hopeless(f: &Fun, blocks: &[B]) -> bool {
     let mut memory = false;
     for i in blocks.iter().flat_map(|b| &f.blocks[*b as usize].insts) {
         memory |= i.access().is_some();
-        if !i.pure() && i.access().is_none() {
+        if !i.pure() && i.access().is_none_or(|(_, elem)| elem == Elem::Shared) {
             return true;
         }
     }

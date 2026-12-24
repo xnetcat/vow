@@ -212,6 +212,37 @@ runs, in milliseconds; the cycles are those of all threads in user mode, in 10^9
 - Before the last change to the allocator, four threads needed a third more cycles than one in `trees`.
   The reason was not the lock but blocks that went from one thread to another and back.
 
+### In WebAssembly, 24 December 2026
+
+The same programs built with `--target wasm --threads`, run by Node 22.24, Bun 1.4.5 and Deno 2.9.9, and the native ones at the
+same time (`results/wasm_threads.json`). The load was 24 to 62 on 12 processors, so all numbers are worse than above, and
+differences below a third say little. The best of 10 runs, in milliseconds, with the start of the engine and of the workers:
+
+| | | 1 processor | 2 | 4 | speed-up with 4 |
+|---|---|---:|---:|---:|---:|
+| `trees` | native | 782 | 666 | 527 | 1.5 |
+|  | Node | 1,542 | 1,239 | 944 | 1.6 |
+|  | Bun | 1,682 | 1,268 | 929 | 1.8 |
+|  | Deno | 1,645 | 1,167 | 1,337 | 1.2 |
+| `mandelbrot` | native | 888 | 538 | 364 | 2.4 |
+|  | Node | 1,009 | 855 | 687 | 1.5 |
+|  | Bun | 1,104 | 669 | 607 | 1.8 |
+|  | Deno | 1,065 | 779 | 804 | 1.3 |
+
+What a program pays before anything is faster (`start`, `pingpong`; 7 runs):
+
+| | native | Node | Bun | Deno |
+|---|---:|---:|---:|---:|
+| Start a program, start a thread, hear from it: best, ms | 7 | 338 | 117 | 287 |
+| 100,000 times to another thread and back: median with 4 processors, us for each | 22 | 35 | 40 | 24 |
+| the best run with 4 processors, us for each | 17 | 27 | 37 | 21 |
+
+- **`par let`** brings about as much as natively once the start is paid: without the 338 ms that Node needs for it, four processors
+  are 2.0 times as fast as one in `trees`, and 1.9 times in `mandelbrot`. So a program that computes for less than a few tenths of a
+  second is better off without threads, which is one reason why `par let` alone needs `--threads`.
+- **A channel** where each value is waited for costs 1.1 to 1.8 times what it does natively. Nearly all of it is
+  the system putting a thread to sleep and waking another, which is the same in both.
+
 ## Safety
 
 [`safety/`](safety/README.md) builds one small program for each of 14 common mistakes in

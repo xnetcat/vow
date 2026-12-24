@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod race;
 pub mod vectors;
 
 use std::io::Write;
@@ -312,6 +313,10 @@ pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Res
 /// No program of the tests needs more memory. One that was compiled wrongly may ask for all there
 /// is, and macOS has no other limit.
 const MOST_MEMORY: Option<u64> = Some(4 << 30);
+/// A module in which a `Par` runs its calls on threads.
+pub fn emit_wasm_threads(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Vec<u8> {
+    vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, threads: true, ..Options::default() }).expect("emit a module with threads")
+}
 
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
     let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
@@ -376,6 +381,12 @@ pub struct Outcome {
 impl Outcome {
     pub fn returned(printed: &[i64], result: i64) -> Outcome {
         Outcome { output: lines(printed), exit: Exit::Return(result) }
+    }
+
+    /// What `main` returned.
+    pub fn value(&self) -> i64 {
+        let Exit::Return(x) = self.exit else { panic!("ended with {:?}", self.exit) };
+        x
     }
 }
 
@@ -511,92 +522,186 @@ fn node_runner() -> String {
     format!("const SECRET = [{}];\n{NODE_RUNNER}", words.join(", "))
 }
 
+/// The threads of a module that has some (`vow_backend`'s `wasmpar.rs`) are workers that the
+/// main thread of the engine starts when they ask for it. The first makes the calls. What they
+/// print goes to one shared buffer, where each takes its place with an atomic instruction, so
+/// that the output of threads that wait for each other is in the order that this gives.
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
 const { Buffer } = require('buffer');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 class VowAbort { constructor(code) { this.code = code; } }
-const jobs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
-for (const job of jobs) job.stdin = stdin;
-const lines = [];
-for (const job of jobs) {
-  const out = [];
-  let memory = null;
-  const bytesAt = (addr, len) => {
-    if (memory === null) throw new Error('the module has no memory');
-    // Throws a RangeError for a range outside the memory.
-    return new Uint8Array(memory.buffer, addr, len);
-  };
+
+// The imports of a module. `bytesAt(addr, len)` is a view of its memory, and `print` takes bytes.
+const imports = (stdin, print, bytesAt) => {
   const bigint = (x, what) => {
     if (typeof x !== 'bigint') throw new Error(what + ' received a ' + typeof x);
     return x;
   };
-  try {
-    const mod = new WebAssembly.Module(fs.readFileSync(job.path));
-    const imports = WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}:${i.kind}`).join(',') || '-';
-    const exports = WebAssembly.Module.exports(mod).map(e => `${e.name}:${e.kind}`).join(',');
-    const vow = {
-      print_i64: (x) => { out.push(Buffer.from(`${bigint(x, 'print_i64')}\n`)); },
-      print_bytes: (addr, len) => {
-        if (typeof addr !== 'number' || typeof len !== 'number') throw new Error('print_bytes takes i32s');
-        out.push(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
-      },
-      abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
-      // The few operations random programs use; `sys.rs` tests the others.
-      sys: (n, a, b, c, d, e, f) => {
-        [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
-        switch (n) {
-          case 0n: {
-            if (a !== 0n) return -9n;
-            const part = job.stdin.slice(at, at + Number(c));
-            bytesAt(Number(b), Number(c)).set(part);
-            at += part.length;
-            return BigInt(part.length);
-          }
-          case 1n:
-            if (a !== 1n) return -9n;
-            out.push(Buffer.from(bytesAt(Number(b), Number(c))));
-            return c;
-          case 3n: case 8n: return -9n;
-          case 228n: bytesAt(Number(b), 16); return -22n;
-          case 318n: bytesAt(Number(a), Number(b)); return 0n;
-          default: throw new Error('operation ' + n);
+  let at = 0;
+  const vow = {
+    print_i64: (x) => { print(Buffer.from(`${bigint(x, 'print_i64')}\n`)); },
+    print_bytes: (addr, len) => {
+      if (typeof addr !== 'number' || typeof len !== 'number') throw new Error('print_bytes takes i32s');
+      print(Buffer.from(bytesAt(addr >>> 0, len >>> 0)));
+    },
+    abort: (code) => { throw new VowAbort(bigint(code, 'abort')); },
+    // The few operations random programs use; `sys.rs` tests the others.
+    sys: (n, a, b, c, d, e, f) => {
+      [n, a, b, c, d, e, f].forEach(x => bigint(x, 'sys'));
+      switch (n) {
+        case 0n: {
+          if (a !== 0n) return -9n;
+          const part = stdin.slice(at, at + Number(c));
+          bytesAt(Number(b), Number(c)).set(part);
+          at += part.length;
+          return BigInt(part.length);
         }
-      },
-    };
-    let at = 0;
-    const env = {
-      add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
-      truthy: (x) => bigint(x, 'truthy'),
-      const42: () => 42n,
-      log: (a, b) => { out.push(Buffer.from(`log ${bigint(a, 'log')} ${bigint(b, 'log')}\n`)); },
-      sum_bytes: (addr, len) => {
-        let s = 0n;
-        for (const b of bytesAt(Number(bigint(addr, 'sum_bytes')), Number(bigint(len, 'sum_bytes')))) s += BigInt(b);
-        return s;
-      },
-    };
-    // The words of the secret, fixed so that a program gives what the interpreter gives (`SECRET`).
-    SECRET.forEach((word, k) => { vow[`secret${k}`] = word; });
-    const instance = new WebAssembly.Instance(mod, { vow, env });
-    memory = instance.exports.memory || null;
-    const events = [];
-    for (const [name, ...args] of job.calls) {
-      try {
-        const r = instance.exports[name](...args.map(BigInt));
-        if (r !== undefined && typeof r !== 'bigint') throw new Error(name + ' returned a ' + typeof r);
-        events.push('R:' + (r === undefined ? 0n : r));
-      } catch (e) {
-        if (e instanceof VowAbort) { events.push('A:' + e.code); break; }
-        throw e;
+        case 1n:
+          if (a !== 1n) return -9n;
+          print(Buffer.from(bytesAt(Number(b), Number(c))));
+          return c;
+        case 3n: case 8n: return -9n;
+        case 228n: bytesAt(Number(b), 16); return -22n;
+        case 318n: bytesAt(Number(a), Number(b)); return 0n;
+        default: throw new Error('operation ' + n);
       }
+    },
+  };
+  const env = {
+    add3: (a, b, c) => BigInt.asIntN(64, bigint(a, 'add3') + bigint(b, 'add3') + bigint(c, 'add3')),
+    truthy: (x) => bigint(x, 'truthy'),
+    const42: () => 42n,
+    log: (a, b) => { print(Buffer.from(`log ${bigint(a, 'log')} ${bigint(b, 'log')}\n`)); },
+    sum_bytes: (addr, len) => {
+      let s = 0n;
+      for (const b of bytesAt(Number(bigint(addr, 'sum_bytes')), Number(bigint(len, 'sum_bytes')))) s += BigInt(b);
+      return s;
+    },
+  };
+  // The words of the secret, fixed so that a program gives what the interpreter gives (`SECRET`).
+  SECRET.forEach((word, k) => { vow[`secret${k}`] = word; });
+  return { vow, env };
+};
+
+// Makes the calls and says how each ended; the last with an abort.
+const calls = (instance, list) => {
+  const events = [];
+  for (const [name, ...args] of list) {
+    try {
+      const r = instance.exports[name](...args.map(BigInt));
+      if (r !== undefined && typeof r !== 'bigint') throw new Error(name + ' returned a ' + typeof r);
+      events.push('R:' + (r === undefined ? 0n : r));
+    } catch (e) {
+      if (e instanceof VowAbort) { events.push('A:' + e.code); break; }
+      throw e;
     }
-    lines.push(['OK', imports, exports, Buffer.concat(out).toString('hex') || '-', ...events].join(' '));
-  } catch (e) {
-    lines.push('ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + (Buffer.concat(out).toString('hex') || '-'));
   }
-}
-process.stdout.write(lines.join('\n') + '\n');
+  return events;
+};
+
+const OUTPUT = 8 << 20;
+
+// One thread of a module: the first, which makes the calls, or one that the module started.
+const thread = ({ mod, memory, base, shared, job, block, id }) => {
+  const used = new Int32Array(shared, 0, 2);
+  const print = (bytes) => {
+    const at = Atomics.add(used, 0, bytes.length);
+    if (at + bytes.length > OUTPUT) throw new Error('too much output');
+    new Uint8Array(shared, 8 + at, bytes.length).set(bytes);
+  };
+  const { vow, env } = imports(job.stdin, print, (addr, len) => {
+    // After another thread grew the memory, the buffer here is still the old one until this one grows.
+    memory.grow(0);
+    return new Uint8Array(memory.buffer, base + addr, len);
+  });
+  Object.assign(vow, {
+    memory,
+    sleeps: job.sleeps === false ? 0 : 1,
+    processors: job.processors ?? 4,
+    sleeping: () => {},
+    cannot: (what) => { if (what !== 0) throw new Error(what === 1 ? 'would sleep' : 'no thread'); },
+  });
+  const spawn = (block) => {
+    if (job.threads !== undefined && Atomics.load(used, 1) >= job.threads) return -1;
+    const id = Atomics.add(used, 1, 1) + 1;
+    parentPort.postMessage({ spawn: { block, id } });
+    return id;
+  };
+  try {
+    const instance = new WebAssembly.Instance(mod, { vow, env, wasi: { 'thread-spawn': spawn } });
+    if (block !== undefined) {
+      instance.exports.wasi_thread_start(id, block);
+      throw new Error('a thread returned');
+    }
+    parentPort.postMessage({ events: calls(instance, job.calls) });
+  } catch (e) {
+    parentPort.postMessage(e instanceof VowAbort ? { events: ['A:' + e.code] } : { error: String(e) });
+  }
+};
+
+// The interface of a module.
+const face = (mod) => [
+  WebAssembly.Module.imports(mod).map(i => `${i.module}.${i.name}:${i.kind}`).join(',') || '-',
+  WebAssembly.Module.exports(mod).map(e => `${e.name}:${e.kind}`).join(','),
+];
+const hex = (bytes) => Buffer.from(bytes).toString('hex') || '-';
+const failed = (e, out) => 'ERR ' + String(e).replace(/\n/g, ' ') + ' after ' + hex(out);
+
+const threaded = async (job, mod, section) => {
+  const { base, initial, maximum } = JSON.parse(Buffer.from(section).toString());
+  const memory = new WebAssembly.Memory({ initial, maximum: Math.min(maximum, job.pages ? base / 65536 + job.pages : maximum), shared: true });
+  const shared = new SharedArrayBuffer(8 + OUTPUT);
+  const workers = [];
+  const end = await new Promise((resolve) => {
+    const start = (more) => {
+      const w = new Worker(__filename, { workerData: { mod, memory, base, shared, job, ...more } });
+      workers.push(w);
+      w.on('message', (m) => (m.spawn ? start(m.spawn) : resolve(m)));
+      w.on('error', (e) => resolve({ error: String(e) }));
+    };
+    start({});
+  });
+  const out = Buffer.from(new Uint8Array(shared, 8, Atomics.load(new Int32Array(shared), 0)));
+  // Bun cannot end a worker that is in a loop of WebAssembly before the process ends.
+  let time;
+  await Promise.race([Promise.all(workers.map(w => w.terminate())), new Promise(r => { time = setTimeout(r, 1000); })]);
+  clearTimeout(time);
+  return end.error ? failed(end.error, out) : ['OK', ...face(mod), hex(out), ...end.events].join(' ');
+};
+
+const plain = (job, mod) => {
+  const out = [];
+  let memory = null;
+  try {
+    const instance = new WebAssembly.Instance(mod, imports(job.stdin, (bytes) => out.push(bytes), (addr, len) => {
+      if (memory === null) throw new Error('the module has no memory');
+      // Throws a RangeError for a range outside the memory.
+      return new Uint8Array(memory.buffer, addr, len);
+    }));
+    memory = instance.exports.memory || null;
+    const events = calls(instance, job.calls);
+    return ['OK', ...face(mod), hex(Buffer.concat(out)), ...events].join(' ');
+  } catch (e) {
+    return failed(e, Buffer.concat(out));
+  }
+};
+
+const main = async () => {
+  const lines = [];
+  for (const job of JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))) {
+    job.stdin = Array.from({ length: 300 }, (_, i) => (i * 7 + (i >> 6)) & 255);
+    try {
+      const mod = new WebAssembly.Module(fs.readFileSync(job.path));
+      const [section] = WebAssembly.Module.customSections(mod, 'vow.threads');
+      lines.push(section ? await threaded(job, mod, section) : plain(job, mod));
+    } catch (e) {
+      lines.push(failed(e, []));
+    }
+  }
+  process.stdout.write(lines.join('\n') + '\n', () => process.exit(0));
+};
+if (isMainThread) main(); else thread(workerData);
 "#;
 
 pub fn unhex(s: &str) -> Vec<u8> {
@@ -650,8 +755,21 @@ pub fn run_wasm_sessions(jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
     run_wasm_sessions_in(default_engine(), jobs)
 }
 
+/// Runs each module's `main` in an engine, with a host that gives a module with threads less than
+/// usual: pairs of JSON for a job of `NODE_RUNNER`, as `"threads":3` (that many besides the first),
+/// `"pages"` of memory for the program, `"processors"`, or `"sleeps":false` for the first thread.
+pub fn run_wasm_limited(engine: &str, modules: &[Vec<u8>], limits: &str) -> Vec<Result<Outcome, String>> {
+    let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
+    let runs = run_jobs(engine, &jobs, &format!(",{limits}")).into_iter();
+    runs.map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] })).collect()
+}
+
 /// `run_wasm_sessions` under another engine.
 pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<WasmRun> {
+    run_jobs(engine, jobs, "")
+}
+
+fn run_jobs(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)], more: &str) -> Vec<WasmRun> {
     let runner = scratch_path("runner", "cjs");
     std::fs::write(&runner, node_runner()).expect("write node runner");
     let mut spec = String::from("[");
@@ -667,7 +785,7 @@ pub fn run_wasm_sessions_in(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)]) -> Vec<
                 format!("[{}]", items.join(","))
             })
             .collect();
-        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
+        spec.push_str(&format!("{}{{\"path\":{:?},\"calls\":[{}]{more}}}", if i > 0 { "," } else { "" }, p.display().to_string(), calls.join(",")));
         paths.push(p);
     }
     spec.push(']');
@@ -722,8 +840,12 @@ pub fn outside_the_memory(error: &str) -> bool {
 
 /// Runs each module's `main` under Node.
 pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
+    run_wasm_batch_in(default_engine(), modules)
+}
+
+pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
     let jobs: Vec<(Vec<u8>, Vec<Call>)> = modules.iter().map(|m| (m.clone(), vec![("main", vec![])])).collect();
-    run_wasm_sessions(&jobs)
+    run_wasm_sessions_in(engine, &jobs)
         .into_iter()
         .map(|r| r.map(|(_, s)| Outcome { output: s.output, exit: s.exits[0] }))
         .collect()

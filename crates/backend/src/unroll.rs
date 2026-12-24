@@ -204,6 +204,7 @@ fn in_block(block: &mut Block) {
     let mut dead = vec![false; block.insts.len()];
     for (i, dead) in block.insts.iter().zip(&mut dead).rev() {
         match i.access() {
+            Some((_, Elem::Shared)) => later.clear(),
             Some((a, e)) if i.effect() => {
                 let covers = |(b, g): &(Addr, Elem)| {
                     let from = a.disp.checked_sub(b.disp);
@@ -308,5 +309,22 @@ mod tests {
         };
         assert!(run(&mut of(3, blocks(3))));
         assert!(!run(&mut of(3, blocks(1))));
+    }
+
+    /// Nothing reads the first store here, so it goes, but not if another thread may look in between.
+    #[test]
+    fn a_store_that_another_thread_may_see() {
+        let store = |wide, disp, k| Inst::Store { wide, addr: Addr { disp, ..Addr::of(Op::V(0)) }, val: Op::I(k) };
+        let left = |between: Inst| {
+            let insts = vec![store(true, 0, 1), between, store(true, 0, 2)];
+            let mut f = of(2, vec![(vec![], insts, Term::Ret(vec![]))]);
+            overwritten(&mut f);
+            f.blocks[0].insts.len()
+        };
+        let addr = Addr { disp: 8, ..Addr::of(Op::V(0)) };
+        assert_eq!(left(store(true, 8, 3)), 2);
+        assert_eq!(left(Inst::LoadAs { elem: Elem::Word, dst: 1, addr }), 2);
+        assert_eq!(left(Inst::LoadAs { elem: Elem::Shared, dst: 1, addr }), 3);
+        assert_eq!(left(Inst::StoreAs { elem: Elem::Shared, addr, val: Op::I(3) }), 3);
     }
 }

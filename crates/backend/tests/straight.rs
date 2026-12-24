@@ -607,6 +607,131 @@ fn what_is_done_twice_is_done_at_once() {
     compare_all(&programs.map(|p| ("a pair".to_string(), p)));
 }
 
+/// A word that another thread may be reading or writing is moved by an instruction of its own, and what
+/// comes before it stays there. (Of 16 bytes at once no processor promises that each half is whole.)
+#[test]
+fn what_threads_share_is_never_half_of_a_pair() {
+    let load = |op: PrimOp, a: &Expr, word: i64| prim(op, vec![at(a, word)]);
+    // b[k] = f(a[k], a[k + 2]) for 0 and 1, with something between the two stores.
+    let words = |loads: [PrimOp; 2], stores: [PrimOp; 2], between: Option<PrimOp>| {
+        on_arrays(ProgramBuilder::new(), |fb, a, b| {
+            let value = |fb: &mut Fb, k: i64, op: PrimOp, then: &mut dyn FnMut(&mut Fb, Expr) -> Expr| {
+                fb.let_(Ty::I64, load(op, &a, k), |fb, x| {
+                    fb.let_(Ty::I64, load(PrimOp::Load64, &a, k + 2), |fb, y| {
+                        fb.let_(Ty::I64, prim(PrimOp::Xor, vec![add(x.clone(), y.clone()), x]), |fb, z| {
+                            fb.let_(Ty::I64, prim(PrimOp::Xor, vec![add(z.clone(), y), z]), &mut *then)
+                        })
+                    })
+                })
+            };
+            value(fb, 0, loads[0], &mut |fb, v| {
+                value(fb, 1, loads[1], &mut |fb, w| {
+                    let second = prim(stores[1], vec![at(&b, 1), w]);
+                    let last = match between {
+                        None => second,
+                        Some(PrimOp::StoreWord) => fb.seq(prim(PrimOp::StoreWord, vec![at(&b, 5), int(3)]), second),
+                        Some(op) => fb.let_(Ty::I64, load(op, &b, 5), |fb, x| fb.seq(second, print(x))),
+                    };
+                    fb.seq(prim(stores[0], vec![at(&b, 0), v.clone()]), last)
+                })
+            })
+        })
+    };
+    // `paddq` and `i64x2.add`.
+    let sums = |p: &Program| {
+        let wasm = vow_backend::emit_wasm(p, &Options::default()).expect("emit Wasm");
+        [count(&native(p, Vectors::Auto), &[0x66, 0x0F, 0xD4]), count(&wasm, &[0xFD, 0xCE, 0x01])]
+    };
+    let (l, s, lw, sw) = (PrimOp::Load64, PrimOp::Store64, PrimOp::LoadWord, PrimOp::StoreWord);
+    let plain = [words([l, l], [s, s], None), words([l, l], [s, s], Some(l))];
+    let shared = [
+        words([l, l], [sw, sw], None),
+        words([l, l], [sw, s], None),
+        words([l, l], [s, sw], None),
+        words([lw, lw], [s, s], None),
+        words([l, l], [s, s], Some(sw)),
+        words([l, l], [s, s], Some(lw)),
+    ];
+    for p in &plain {
+        assert_eq!(sums(p), [2, 2]);
+    }
+    // Of values that are read apart only the sums and the stores are pairs, if that is still worth it.
+    for (k, p) in shared.iter().enumerate().filter(|(k, _)| *k != 3) {
+        assert_eq!(sums(p), [0, 0], "{k}");
+    }
+    let programs = plain.into_iter().chain(shared);
+    compare_all(&programs.enumerate().map(|(k, p)| (format!("words {k}"), p)).collect::<Vec<_>>());
+}
+
+/// Makes some of the accesses to integers in `e` accesses to words that threads share.
+fn share(e: &mut Expr, rng: &mut Rng) {
+    match e {
+        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
+        Expr::Let { val, body, .. } => [val, body].into_iter().for_each(|e| share(e, rng)),
+        Expr::Prim { op, args } => {
+            *op = match *op {
+                PrimOp::Load64 if rng.chance(25) => PrimOp::LoadWord,
+                PrimOp::Store64 if rng.chance(25) => PrimOp::StoreWord,
+                other => other,
+            };
+            args.iter_mut().for_each(|a| share(a, rng));
+        }
+        Expr::Call { args, .. } => args.iter_mut().for_each(|a| share(a, rng)),
+        Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|e| share(e, rng)),
+        _ => unreachable!("not in these programs"),
+    }
+}
+
+/// The programs of these seeds with some of their words shared, without those that do that to an
+/// address that is no multiple of 8, and what they do.
+fn random_shared(seeds: std::ops::Range<u64>) -> Vec<(String, Program, Outcome)> {
+    let made = parallel(&seeds.collect::<Vec<_>>(), |seed| {
+        let (mut p, mut rng) = (random_program(*seed), Rng(*seed ^ 0x5EED));
+        p.funcs.iter_mut().for_each(|f| share(&mut f.body, &mut rng));
+        let run = interp_session(&p, &[("main", vec![])], None).ok()?;
+        Some((format!("seed {seed} with shared words"), p, Outcome { output: run.output, exit: run.exits[0] }))
+    });
+    made.into_iter().flatten().collect()
+}
+
+#[test]
+fn random_programs_with_shared_words() {
+    let programs: Vec<(String, Program)> = random_shared(0..400).into_iter().map(|(name, p, _)| (name, p)).collect();
+    let pairs = compare_all(&programs);
+    assert!(pairs > 100, "{pairs} of {}", programs.len());
+}
+
+/// In a module with threads the memory of the program does not begin at 0, and it is shared.
+#[test]
+fn pairs_in_a_module_with_threads() {
+    let mut programs = random_shared(0..100);
+    programs.truncate(50);
+    for (_, p, _) in &mut programs {
+        let main = &mut p.funcs[p.main.0 as usize];
+        for op in [PrimOp::Unlock, PrimOp::Lock] {
+            main.locals.push(Ty::Unit);
+            let local = LocalId(main.locals.len() as u32 - 1);
+            let body = std::mem::replace(&mut main.body, Expr::Unit);
+            main.body = Expr::Let { local, val: Box::new(prim(op, vec![int(128)])), body: Box::new(body) };
+        }
+    }
+    let modules = parallel(&programs, |(_, p, _)| {
+        [Vectors::Auto, Vectors::Off].map(|vectors| {
+            let options = Options { vectors, threads: true, ..Options::default() };
+            vow_backend::emit_wasm(p, &options).expect("emit a module with threads")
+        })
+    });
+    let pairs = modules.iter().filter(|m| m[0] != m[1]).count();
+    assert!(pairs > 25, "{pairs}");
+    let modules: Vec<Vec<u8>> = modules.into_iter().map(|[auto, _]| auto).collect();
+    for engine in engines() {
+        for (k, run) in run_wasm_batch_in(engine, &modules).into_iter().enumerate() {
+            let (name, _, want) = &programs[k];
+            assert!(run.unwrap_or_else(|e| panic!("{name} in {engine}: {e}")) == *want, "{name} in {engine} differs from the interpreter");
+        }
+    }
+}
+
 /// The emitter of ARM64 has no pairs, and stores no registers around calls: it would panic if it met one
 /// (`docs/internals/vectors.md` says what it would need).
 #[test]

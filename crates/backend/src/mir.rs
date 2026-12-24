@@ -513,6 +513,10 @@ pub(crate) enum Elem {
     Word,
     /// Two of them.
     Pair,
+    /// The 64 bits of an integer that another thread may read or write meanwhile
+    /// (`PrimOp::LoadWord`). An instruction of its own moves it, and passes that join, reorder or drop
+    /// stores (`slp.rs`, `vector.rs`, `unroll::overwritten`) do not touch it or move anything across it.
+    Shared,
 }
 
 impl Elem {
@@ -521,7 +525,7 @@ impl Elem {
             Elem::U8 => 1,
             Elem::I16 => 2,
             Elem::I32 | Elem::F32 => 4,
-            Elem::Word => 8,
+            Elem::Word | Elem::Shared => 8,
             Elem::Pair => 16,
         }
     }
@@ -540,13 +544,18 @@ impl Elem {
         if wide { Elem::Word } else { Elem::U8 }
     }
 
+    /// What is known of one of the two is known of the other.
+    pub(crate) fn plain(self) -> Elem {
+        if self == Elem::Shared { Elem::Word } else { self }
+    }
+
     /// The intervals of the integers it can hold: what is read lies in it.
     pub(crate) fn range(self) -> (i64, i64) {
         match self {
             Elem::U8 => (0, 255),
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
-            Elem::F32 | Elem::Word | Elem::Pair => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Word | Elem::Pair | Elem::Shared => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -1175,8 +1184,7 @@ pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records) -
         let args = b.read_record(Op::V(record), 0, &f.locals[..f.params as usize])?;
         let results = b.call(*func, args)?;
         for (i, val) in (0..).zip(results) {
-            let addr = Addr { disp: i64::from(x86par::VALUES + 8 * i), ..Addr::of(Op::V(record)) };
-            b.push(Inst::Store { wide: true, addr, val })?;
+            b.put(Op::V(record), x86par::VALUES + 8 * i, val)?;
         }
         b.finish(Term::Ret(vec![]), block);
     }
@@ -1376,13 +1384,47 @@ impl Builder<'_> {
 
     /// Writes the call to the record at `record + at`.
     fn fill_record(&mut self, record: Op, at: i32, func: FuncId, args: Vec<Op>) -> Result<(), BackendError> {
-        let word = |disp: i32| Addr { disp: i64::from(at + disp), ..Addr::of(record) };
-        self.push(Inst::Store { wide: true, addr: word(x86par::CODE), val: Op::I(self.records.code(func)) })?;
-        self.push(Inst::Store { wide: true, addr: word(x86par::THIEF), val: Op::I(0) })?;
-        for (addr, val) in (0..).map(|i| word(x86par::VALUES + 8 * i)).zip(args) {
-            self.push(Inst::Store { wide: true, addr, val })?;
+        self.put(record, at + x86par::CODE, Op::I(self.records.code(func)))?;
+        self.put(record, at + x86par::THIEF, Op::I(0))?;
+        for (i, val) in (0..).zip(args) {
+            self.put(record, at + x86par::VALUES + 8 * i, val)?;
         }
         Ok(())
+    }
+
+    /// Writes one word of a record.
+    fn put(&mut self, record: Op, disp: i32, mut val: Op) -> Result<(), BackendError> {
+        let disp = i64::from(disp);
+        if !self.records.wasm {
+            return self.push(Inst::Store { wide: true, addr: Addr { disp, ..Addr::of(record) }, val });
+        }
+        match val {
+            Op::F(bits) => val = Op::I(bits as i64),
+            Op::V(v) if self.f.class(v) == Class::Float => {
+                let dst = self.f.fresh();
+                self.push(Inst::Conv { op: ConvOp::ToBits, dst, a: val })?;
+                val = Op::V(dst);
+            }
+            _ => {}
+        }
+        self.routine(Routine::Put, vec![record, Op::I(disp), val], false)?;
+        Ok(())
+    }
+
+    /// Reads one word of a record into `dst`.
+    fn get(&mut self, record: Op, disp: i32, dst: V) -> Result<(), BackendError> {
+        let disp = i64::from(disp);
+        if !self.records.wasm {
+            return self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } });
+        }
+        let args = vec![record, Op::I(disp)];
+        let f = RtFn::Thread(Routine::Get);
+        if self.f.class(dst) == Class::Int {
+            return self.push(Inst::Rt { f, args, ret: Some(dst) });
+        }
+        let bits = self.f.fresh();
+        self.push(Inst::Rt { f, args, ret: Some(bits) })?;
+        self.push(Inst::Conv { op: ConvOp::FromBits, dst, a: Op::V(bits) })
     }
 
     /// The values of `ty` in the record at `record + at`.
@@ -1390,8 +1432,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for ty in types {
             for dst in self.fresh(*ty) {
-                let disp = i64::from(at + x86par::VALUES + 8 * out.len() as i32);
-                self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } })?;
+                self.get(record, at + x86par::VALUES + 8 * out.len() as i32, dst)?;
                 out.push(Op::V(dst));
             }
         }
@@ -1640,6 +1681,7 @@ impl Builder<'_> {
             PrimOp::Wait => Some(Routine::Wait),
             PrimOp::Wake => Some(Routine::Wake),
             PrimOp::SetOwn => Some(Routine::SetOwn),
+            PrimOp::StoreWord if self.records.wasm => Some(Routine::StoreWord),
             _ => None,
         };
         if let Some(r) = routine {
@@ -1651,6 +1693,16 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
+            PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
+            PrimOp::LoadWord => {
+                self.check(a[0], true)?;
+                Inst::LoadAs { elem: Elem::Shared, dst, addr: Addr::of(a[0]) }
+            }
+            PrimOp::StoreWord => {
+                self.check(a[0], true)?;
+                self.push(Inst::StoreAs { elem: Elem::Shared, addr: Addr::of(a[0]), val: a[1] })?;
+                return Ok(vec![]);
+            }
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 let wide = op != PrimOp::Load8;
                 self.check(a[0], wide)?;
