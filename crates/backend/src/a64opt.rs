@@ -49,17 +49,18 @@
 //! besides that of its own thread: no other one touches what it touches, until one of the operations that
 //! synchronise, which are calls into `a64par.rs`. Those have the order in their instructions.
 
+use crate::a64::neon::{self, Bits, Pick, V3, VF2, VF3};
 use crate::a64::{self, Asm, Cc as Flag, Else, Label, Logic, Mem, Reach, Shift, Step, F1, F2, LR, SP, X16, X17, ZR};
-use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, CALLER_SAVED, FTEMP, MEMORY};
+use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, FTEMP, LOST, MEMORY};
 use crate::a64rt::{self, Labels, Os};
 use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
 use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{in_func, middle};
-use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, B, NONE, V};
+use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
-use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Set};
+use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::x86opt::layout;
 use crate::vector::arm::{self, Kernels};
 use crate::x86par::Records;
@@ -88,9 +89,13 @@ enum Src {
     R(u8),
     /// `[sp + offset]`
     M(i64),
+    /// The same for a pair: 16 bytes.
+    W(i64),
     I(i64),
     /// A float by its bits.
     F(u64),
+    /// Two numbers, the first one in the lower half. Never a destination.
+    P(u64, u64),
     /// This word of the secret. Never a destination.
     Secret(u8),
 }
@@ -109,6 +114,8 @@ struct Gen<'a> {
     frame: Frame,
     /// Next entry of `alloc.brief`.
     brief: usize,
+    /// Next entry of `alloc.saves`.
+    saves: usize,
     /// Registers of spilled operands of the current instruction.
     now: Vec<Brief>,
     /// The label of each block, after skipping blocks that only jump on.
@@ -129,18 +136,22 @@ struct Frame {
     saved: Vec<(u8, Option<u8>)>,
     /// The bytes below the saved registers: `out` slots and the spill slots.
     slots: i64,
-    /// Outgoing slots at `sp`.
-    out: i64,
+    /// Where the spill slots start: behind the outgoing slots at `sp`.
+    spilled: i64,
+    /// Whether there are outgoing slots.
+    calls: bool,
 }
 
 impl Frame {
-    fn new(saved: Set, out: usize, spilled: u32) -> Frame {
-        let mut pairs = Vec::new();
+    /// `spilled` slots, of which those from `pairs` on are at multiples of 16.
+    fn new(saved: Set, out: usize, spilled: u32, pairs: u32) -> Frame {
+        let mut list = Vec::new();
         for kind in [0..32, 32..64] {
-            let list: Vec<u8> = kind.filter(|r| saved & 1 << r != 0).collect();
-            pairs.extend(list.chunks(2).map(|c| (c[0], c.get(1).copied())));
+            let some: Vec<u8> = kind.filter(|r| saved & 1 << r != 0).collect();
+            list.extend(some.chunks(2).map(|c| (c[0], c.get(1).copied())));
         }
-        Frame { saved: pairs, slots: (8 * (out as i64 + i64::from(spilled)) + 15) & -16, out: 8 * out as i64 }
+        let start = out as i64 + if pairs < spilled { (out as i64 + i64::from(pairs)) & 1 } else { 0 };
+        Frame { saved: list, slots: (8 * (start + i64::from(spilled)) + 15) & -16, spilled: 8 * start, calls: out > 0 }
     }
 
     fn save_area(&self) -> i64 {
@@ -156,11 +167,11 @@ impl Frame {
     /// then these are at the bottom, and the slots above them.
     fn at_once(&self) -> bool {
         // (The epilogue adds what the prologue subtracts, and the largest offset is 504.)
-        self.out == 0 && self.slots > 0 && !self.saved.is_empty() && a64::pair_offset(self.size())
+        !self.calls && self.slots > 0 && !self.saved.is_empty() && a64::pair_offset(self.size())
     }
 
     fn slot(&self, s: u32) -> i64 {
-        self.out + 8 * i64::from(s) + if self.at_once() { self.save_area() } else { 0 }
+        self.spilled + 8 * i64::from(s) + if self.at_once() { self.save_area() } else { 0 }
     }
 }
 
@@ -209,16 +220,21 @@ impl Gen<'_> {
         match op {
             Op::I(v) => Src::I(v),
             Op::F(x) => Src::F(x),
-            Op::V(v) => match self.alloc.loc[v as usize] {
-                Loc::R(r) => Src::R(r),
-                Loc::S(s) => Src::M(self.frame.slot(s)),
-                Loc::K(k) => Src::I(k),
-                Loc::F(x) => Src::F(x),
-                Loc::Secret(k) => Src::Secret(k),
-                Loc::P(..) => unreachable!("no pairs for this target"),
-                // Only for a vreg nothing reads; its value does not matter.
-                Loc::None => Src::I(0),
-            },
+            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v) == Class::Pair),
+        }
+    }
+
+    fn place(&self, l: Loc, pair: bool) -> Src {
+        match l {
+            Loc::R(r) => Src::R(r),
+            Loc::S(s) if pair => Src::W(self.frame.slot(s)),
+            Loc::S(s) => Src::M(self.frame.slot(s)),
+            Loc::K(k) => Src::I(k),
+            Loc::F(x) => Src::F(x),
+            Loc::Secret(k) => Src::Secret(k),
+            Loc::P(x, y) => Src::P(x, y),
+            // Only for a vreg nothing reads; its value does not matter.
+            Loc::None => Src::I(0),
         }
     }
 
@@ -249,10 +265,15 @@ impl Gen<'_> {
 
     /// A load or store of `r` at `[sp + at]`. Destroys `x17` if that is far away.
     fn stack(&mut self, load: bool, r: u8, at: i64) {
-        let m = if a64::is_float(r) { Mem::D } else { Mem::X };
+        self.stack_of(load, if a64::is_float(r) { Mem::D } else { Mem::X }, r, at);
+    }
+
+    /// The same for what `m` says.
+    fn stack_of(&mut self, load: bool, m: Mem, r: u8, at: i64) {
         if a64::offset(m, at) {
             return self.a.put(a64::access(load, m, r, SP, at));
         }
+        // (`Mem::Q` is only at multiples of 16.)
         let low = at & 0x7FF8;
         if a64::add_imm((at - low) as u64).is_some() {
             self.a.put(a64::addsub_imm(false, false, X17, SP, (at - low) as u64));
@@ -263,13 +284,13 @@ impl Gen<'_> {
         self.a.put(a64::access(load, m, r, X17, low));
     }
 
-    /// `r` = `src`. Leaves the flags alone.
+    /// `r` = `src`, for a register of floats all of it. Leaves the flags alone.
     fn load(&mut self, r: u8, src: Src) {
         match src {
             Src::R(s) if s == r => {}
             Src::R(s) => self.a.put(match (a64::is_float(r), a64::is_float(s)) {
                 (false, false) => a64::mov(r, s),
-                (true, true) => a64::float1(F1::Mov, r, s),
+                (true, true) => neon::mov(r, s),
                 (true, false) => a64::from_bits(r, s),
                 (false, true) => a64::to_bits(r, s),
             }),
@@ -282,7 +303,14 @@ impl Gen<'_> {
             },
             Src::F(k) => self.a.mov_imm(r, k as i64),
             Src::I(k) => self.a.mov_imm(r, k),
+            // A load of one number clears the upper half.
+            Src::P(x, 0) => self.load(r, Src::F(x)),
+            Src::P(x, y) => match neon::constant(r, x).filter(|_| x == y) {
+                Some(word) => self.a.put(word),
+                None => self.a.constants(r, [x, y]),
+            },
             Src::M(at) => self.stack(true, r, at),
+            Src::W(at) => self.stack_of(true, Mem::Q, r, at),
             Src::Secret(k) => self.a.put(a64::load(Mem::X, r, MEMORY, SECRET + 8 * i64::from(k))),
         }
     }
@@ -298,7 +326,18 @@ impl Gen<'_> {
                 self.load(X16, s);
                 self.stack(false, X16, at);
             }
-            (Src::I(_) | Src::F(_) | Src::Secret(_), _) => unreachable!("a constant is no destination"),
+            (Src::W(at), Src::R(s)) => self.stack_of(false, Mem::Q, s, at),
+            // In halves: a cycle of moves may use the register for floats.
+            (Src::W(at), Src::W(from)) => {
+                self.mov(Src::M(at), Src::M(from));
+                self.mov(Src::M(at + 8), Src::M(from + 8));
+            }
+            (Src::W(at), Src::P(x, y)) => {
+                self.mov(Src::M(at), Src::I(x as i64));
+                self.mov(Src::M(at + 8), Src::I(y as i64));
+            }
+            (Src::W(_), _) => unreachable!("not a pair"),
+            (Src::I(_) | Src::F(_) | Src::P(..) | Src::Secret(_), _) => unreachable!("a constant is no destination"),
         }
     }
 
@@ -716,7 +755,17 @@ impl Gen<'_> {
                 self.moves(moves);
                 self.flags = None;
             }
-            Inst::Wide { .. } => unreachable!("no pairs for this target"),
+            Inst::Wide { op, a, b, .. } => self.wide(*op, d, self.src(*a), self.src(*b)),
+        }
+    }
+
+    /// `d = op(a, b)` for pairs. All operands are in registers, or 0, but for a pair of which one number is taken.
+    fn wide(&mut self, op: WideOp, d: u8, a: Src, b: Src) {
+        match (op, a) {
+            (WideOp::Const(x, y), _) => self.load(d, Src::P(x, y)),
+            (WideOp::Lane(_, k), Src::W(at)) => self.load(d, Src::M(at + 8 * i64::from(k))),
+            (WideOp::Lane(_, k), Src::P(x, y)) => self.load(d, Src::F(if k == 0 { x } else { y })),
+            _ => self.a.puts(wide(op, d, in_reg(a), if op.two() { in_reg(b) } else { ZR })),
         }
     }
 
@@ -777,6 +826,20 @@ impl Gen<'_> {
         }
     }
 
+    /// Stores the registers that the call `number` destroys while something needs what is in them. Behind it they
+    /// are read again: which entries of `alloc.saves` these are.
+    fn save_around(&mut self, number: u32) -> std::ops::Range<usize> {
+        let first = self.saves;
+        while let Some(Save { reg, pair, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
+            // A constant is made again.
+            if let Loc::S(_) = at {
+                self.mov(self.place(at, pair), Src::R(reg));
+            }
+            self.saves += 1;
+        }
+        first..self.saves
+    }
+
     /// Stores the spilled results.
     fn end(&mut self) {
         for i in 0..self.now.len() {
@@ -828,7 +891,12 @@ impl Gen<'_> {
                     continue;
                 }
                 self.begin(number);
+                let saves = self.save_around(number);
                 self.inst(inst);
+                for s in saves {
+                    let Save { reg, pair, at, .. } = self.alloc.saves[s];
+                    self.load(reg, self.place(at, pair));
+                }
                 self.end();
             }
             let number = start + 1 + block.insts.len() as u32;
@@ -927,6 +995,54 @@ impl Gen<'_> {
     }
 }
 
+/// `d = op(a, b)` for pairs, but for constants. What is not a pair is a float in the lower half of a register, or an
+/// integer in a general one.
+fn wide(op: WideOp, d: u8, a: u8, b: u8) -> Vec<u32> {
+    /// The logarithm of the bytes of a lane.
+    const D: u8 = 3;
+    let one = match op {
+        WideOp::Float(op) => {
+            // As for one number: `fmin` and `fmax` give a NaN if there is one, and -0 is less than 0.
+            let op = match op {
+                FBinOp::Add => VF3::Add,
+                FBinOp::Sub => VF3::Sub,
+                FBinOp::Mul => VF3::Mul,
+                FBinOp::Div => VF3::Div,
+                FBinOp::Min => VF3::Min,
+                FBinOp::Max => VF3::Max,
+            };
+            neon::float3(op, true, d, a, b)
+        }
+        WideOp::Unary(FUnOp::Sqrt) => neon::float2(VF2::Sqrt, true, d, a),
+        WideOp::Unary(FUnOp::Abs) => neon::float2(VF2::Abs, true, d, a),
+        WideOp::Unary(FUnOp::Neg) => neon::float2(VF2::Neg, true, d, a),
+        WideOp::Int(BinOp::Add) => neon::three(V3::Add, D, d, a, b),
+        WideOp::Int(BinOp::Sub) => neon::three(V3::Sub, D, d, a, b),
+        WideOp::Int(BinOp::And) => neon::bits(Bits::And, d, a, b),
+        WideOp::Int(BinOp::Or) => neon::bits(Bits::Or, d, a, b),
+        WideOp::Int(BinOp::Xor) => neon::bits(Bits::Xor, d, a, b),
+        WideOp::Shift(BinOp::Shl, by) => neon::shl(D, d, a, by),
+        // `ushr` has no form for 0.
+        WideOp::Shift(BinOp::ShrU, 0) | WideOp::Lane(Class::Float, 0) => neon::mov(d, a),
+        WideOp::Shift(BinOp::ShrU, by) => neon::shr(false, D, d, a, by),
+        WideOp::Splat(Class::Int) => neon::dup(D, d, a),
+        WideOp::Splat(_) => neon::pick(Pick::Even, D, d, a, a),
+        WideOp::Join(Class::Int) => return vec![a64::from_bits(d, a), neon::ins(D, d, 1, b)],
+        WideOp::Join(_) | WideOp::Shuffle(0, 0) => neon::pick(Pick::Even, D, d, a, b),
+        WideOp::Lane(Class::Int, 0) => a64::to_bits(d, a),
+        WideOp::Lane(Class::Int, _) => neon::upper(d, a),
+        WideOp::Lane(..) => neon::upper_float(d, a),
+        WideOp::Shuffle(1, 1) => neon::pick(Pick::Odd, D, d, a, b),
+        WideOp::Shuffle(1, _) => neon::ext(d, a, b, 8),
+        // One half of each stays where it is.
+        WideOp::Shuffle(..) if d == b => neon::ins_lane(D, d, 0, a, 0),
+        WideOp::Shuffle(..) => return [neon::mov(d, a), neon::ins_lane(D, d, 1, b, 1)][usize::from(d == a)..].to_vec(),
+        WideOp::Unary(_) | WideOp::Int(_) | WideOp::Shift(..) | WideOp::Const(..) => unreachable!("not made for pairs"),
+    };
+    // A move to where it is already.
+    if a64::is_float(d) && one == neon::mov(d, d) { Vec::new() } else { vec![one] }
+}
+
 /// Where the innermost loops start: at a multiple of so many bytes.
 const LOOP_ALIGNMENT: u32 = 16;
 
@@ -965,7 +1081,7 @@ fn function(
             destroys[*func as usize] | registers(&ARM64.op_places(f, args)) | registers(&ARM64.v_places(f, rets))
         }
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
-        _ => CALLER_SAVED,
+        _ => LOST,
     };
     let alloc = allocate(f, &cfg, &order, &freq, &ARM64, &destroyed);
 
@@ -991,7 +1107,7 @@ fn function(
     if called {
         saved |= 1 << LR;
     }
-    let frame = Frame::new(saved, out, alloc.slots);
+    let frame = Frame::new(saved, out, alloc.slots, alloc.pair_slots);
     if limit && frame.slots as u64 > MAX_FRAME {
         return Err(BackendError::limit("stack frame too large for the optimising ARM64 backend"));
     }
@@ -1038,6 +1154,7 @@ fn function(
         checks,
         frame,
         brief: 0,
+        saves: 0,
         now: Vec::new(),
         label: (0..f.blocks.len() as B).collect(),
         prologue_at: split.unwrap_or(NONE),
@@ -1084,7 +1201,7 @@ fn function(
         aligned[lp.header as usize] = true;
     }
     gen.generate(&cfg, &order, &aligned);
-    destroys[index] = writes & CALLER_SAVED;
+    destroys[index] = writes & LOST;
     Ok(())
 }
 
@@ -1102,11 +1219,12 @@ pub(crate) struct Way {
 /// An executable that does what `program` does, optimised.
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
-    let traits = Traits::arm64(options.bounds_checks);
+    // With bounds checks a loop has more than one exit in each turn, and stays as it is.
+    let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
+    let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::arm64(options.bounds_checks) };
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
-    // With bounds checks a loop has more than one exit in each turn, and stays as it is.
-    vector::run(&mut module, vector::arm64_isas(if options.bounds_checks { Vectors::Off } else { options.vectors }));
+    vector::run(&mut module, vector::arm64_isas(vectors));
     let effects = std::mem::take(&mut module.effects);
     let order = std::mem::take(&mut module.order);
     let functions = order.into_iter().map(|i| {
@@ -1162,7 +1280,7 @@ fn executable(
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
-    let mut destroys = vec![CALLER_SAVED; func_labels.len()];
+    let mut destroys = vec![LOST; func_labels.len()];
     // Those that ask the system for memory (`freq::asks`).
     let mut asks = vec![Asks::Never; func_labels.len()];
     // The routines for loops in vector instructions.
@@ -1182,3 +1300,7 @@ fn executable(
     // Functions no longer called have no code; nothing refers to them either.
     runtime.finish(asm, limit)
 }
+
+#[cfg(test)]
+#[path = "a64opt/tests.rs"]
+mod tests;

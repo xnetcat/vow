@@ -43,7 +43,7 @@ const TEMP: u8 = 14;
 const VTEMP: u8 = V0 + 31;
 
 /// The registers a vector loop destroys besides those of its operands.
-pub(crate) const CLOBBERS: Set = 1 << DONE | 1 << TEMP | 0xFF << V0 | 0xFFFF << (V0 + 16);
+pub(crate) const CLOBBERS: Set = 1 << DONE | 1 << TEMP | 0xFFFF_FFFF << V0;
 
 /// Where the results of a kernel are: the turns done, and each reduction where it came in.
 pub(crate) fn results(args: usize, rets: usize) -> impl Iterator<Item = u8> {

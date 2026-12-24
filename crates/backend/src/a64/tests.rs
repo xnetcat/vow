@@ -350,7 +350,6 @@ fn floats_are_encoded_as_clang_does() {
             forms.push((float2(op, a, b, c), format!("{} {}, {}, {}", name, d(a), d(b), d(c))));
         }
         for (op, name) in [
-            (F1::Mov, "fmov"),
             (F1::Abs, "fabs"),
             (F1::Neg, "fneg"),
             (F1::Sqrt, "fsqrt"),
@@ -415,8 +414,9 @@ fn jumps_are_encoded_as_clang_does() {
             forms.push((cbz(false, n, words), format!("cbz {}, #{}", r(n), 4 * words)));
             forms.push((cbz(true, n, words), format!("cbnz {}, #{}", r(n), 4 * words)));
         }
-        forms.push((ldr_near(5, words), format!("ldr x5, #{}", 4 * words)));
-        forms.push((ldr_near(V0 + 5, words), format!("ldr d5, #{}", 4 * words)));
+        for (m, d, name) in [(Mem::X, 5, "x5"), (Mem::D, V0 + 5, "d5"), (Mem::Q, V0 + 26, "q26")] {
+            forms.push((ldr_near(m, d, words), format!("ldr {}, #{}", name, 4 * words)));
+        }
     }
     for words in [0, 1, -1, (1 << 13) - 1, -(1 << 13), 0x1555] {
         for bit in [0, 31, 32, 63] {
@@ -534,6 +534,9 @@ fn addresses_and_constants_are_found_near_and_far() {
         a.constant(7, 0x1234_5678_9ABC_DEF0);
         a.constant(8, 0x3FB9_9999_9999_999A);
         a.data(9, 0x1_2348);
+        a.constants(V0 + 10, [0x3FB9_9999_9999_999A, 5]);
+        a.constants(V0 + 11, [5, 0x3FB9_9999_9999_999A]);
+        a.constants(V0 + 12, [0x3FB9_9999_9999_999A, 5]);
         a.words.resize(a.words.len() + far, NOP);
         a.bind(l);
         a.put(RET);
@@ -542,6 +545,7 @@ fn addresses_and_constants_are_found_near_and_far() {
         let word = |at: usize| u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
         // Runs the few instructions there are.
         let mut regs = [0u64; 64];
+        let mut upper = [0u64; 32];
         let mut at = 0;
         while word(at) != NOP && word(at) != RET {
             let i = word(at);
@@ -557,6 +561,11 @@ fn addresses_and_constants_are_found_near_and_far() {
                 0x5C => regs[d + 32] = read(here.wrapping_add((wide & !3) as u64)),
                 0xF9 => regs[d] = read(regs[n] + 8 * u64::from(i >> 10 & 0xFFF)),
                 0xFD => regs[d + 32] = read(regs[n] + 8 * u64::from(i >> 10 & 0xFFF)),
+                0x9C | 0x3D => {
+                    let from = if i >> 24 == 0x9C { here.wrapping_add((wide & !3) as u64) } else { regs[n] + 16 * u64::from(i >> 10 & 0xFFF) };
+                    assert_eq!(from % 16, 0);
+                    (regs[d + 32], upper[d]) = (read(from), read(from + 8));
+                }
                 other => panic!("{:#x}", other),
             }
             at += 4;
@@ -567,7 +576,10 @@ fn addresses_and_constants_are_found_near_and_far() {
         assert_eq!(regs[7], 0x1234_5678_9ABC_DEF0);
         assert_eq!(regs[8], 0x3FB9_9999_9999_999A);
         assert_eq!(regs[9], segment + 0x1_2348);
-        assert_eq!(at, 4 * if far == 1 << 18 || far == 1 << 19 { 10 } else { 6 });
+        for (r, both) in [(10, [0x3FB9_9999_9999_999A, 5]), (11, [5, 0x3FB9_9999_9999_999A]), (12, [0x3FB9_9999_9999_999A, 5])] {
+            assert_eq!([regs[V0 as usize + r], upper[r]], both);
+        }
+        assert_eq!(at, 4 * if far == 1 << 18 || far == 1 << 19 { 16 } else { 9 });
     }
 }
 
@@ -711,6 +723,9 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
             for k in 0..16 >> l {
                 forms.push((ins(l, a, k, g), format!("ins v{}.{}[{}], {}", a - V0, name, k, general)));
                 forms.push((load_lane(l, a, k, g), format!("ld1 {{ v{}.{} }}[{}], [{}]", a - V0, name, k, rs(g))));
+                for j in 0..16 >> l {
+                    forms.push((ins_lane(l, a, k, b, j), format!("mov v{}.{}[{}], v{}.{}[{}]", a - V0, name, k, g, name, j)));
+                }
             }
             let to = a - V0;
             if l < 3 {
@@ -720,6 +735,8 @@ fn shifts_and_lanes_of_vectors_are_encoded_as_clang_does() {
                 forms.push((neon::first(true, l, to, b), format!("fmov {}, d{}", r(to), g)));
             }
         }
+        forms.push((upper_float(a, b), format!("mov {}, v{}.d[1]", d(a), g)));
+        forms.push((upper(a - V0, b), format!("umov {}, v{}.d[1]", r(a - V0), g)));
     }
     for (a, b) in [(0, 1), (31, 0), (0, 31), (21, 10), (10, 21)] {
         let [first, second] = zeros_below(a, b);

@@ -485,6 +485,11 @@ impl WideOp {
         }
     }
 
+    /// Whether there is a second operand.
+    pub(crate) fn two(self) -> bool {
+        self.classes().1.is_some()
+    }
+
     /// The classes of the operands (`None`: there is none) and of the result.
     fn classes(self) -> (Option<Class>, Option<Class>, Class) {
         use Class::Pair;

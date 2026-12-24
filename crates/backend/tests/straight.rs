@@ -567,13 +567,32 @@ fn at(a: &Expr, word: i64) -> Expr {
     add(a.clone(), int(8 * word))
 }
 
-/// `sqrtpd` and `f64x2.sqrt`.
-const ROOTS: [&[u8]; 2] = [&[0x66, 0x0F, 0x51], &[0xFD, 0xEF, 0x01]];
+/// An instruction for pairs, with any registers: for x86-64 and WebAssembly how it begins, for ARM64 the word
+/// without the registers, and how many of its lowest bits those take.
+struct Form {
+    x86: &'static [u8],
+    wasm: &'static [u8],
+    arm64: (u32, u32),
+}
 
-/// How many square roots of pairs the program has, natively and in WebAssembly.
-fn roots(p: &Program) -> [usize; 2] {
+/// `sqrtpd`, `f64x2.sqrt` and `fsqrt v.2d, v.2d`.
+const ROOT: Form = Form { x86: &[0x66, 0x0F, 0x51], wasm: &[0xFD, 0xEF, 0x01], arm64: (0x6EE1_F800, 10) };
+/// `paddq`, `i64x2.add` and `add v.2d, v.2d, v.2d`.
+const SUM: Form = Form { x86: &[0x66, 0x0F, 0xD4], wasm: &[0xFD, 0xCE, 0x01], arm64: (0x4EE0_8400, 21) };
+
+/// How many of these instructions the program has on x86-64, in WebAssembly and on ARM64.
+fn made(p: &Program, form: &Form) -> [usize; 3] {
     let wasm = vow_backend::emit_wasm(p, &Options::default()).expect("emit Wasm");
-    [count(&native(p, Vectors::Auto), ROOTS[0]), count(&wasm, ROOTS[1])]
+    let (code, registers) = form.arm64;
+    // The second operand has five bits from bit 16 on, behind which there is a part of the number.
+    let mask = if registers == 21 { !0x1F_03FF } else { !0x3FF };
+    let words = neon(p, Vectors::Auto);
+    let arm64 = words.chunks(4).filter(|w| w.len() == 4 && u32::from_le_bytes((*w).try_into().unwrap()) & mask == code).count();
+    [count(&native(p, Vectors::Auto), form.x86), count(&wasm, form.wasm), arm64]
+}
+
+fn roots(p: &Program) -> [usize; 3] {
+    made(p, &ROOT)
 }
 
 #[test]
@@ -599,10 +618,10 @@ fn what_is_done_twice_is_done_at_once() {
             fb.let_(Ty::F64, root(x.clone(), fload(at(&a, 3))), |fb, y| fb.seq(fstore(at(&b, 0), x), fstore(at(&b, 1), y)))
         })
     });
-    assert_eq!(roots(&pair), [1, 1]);
-    assert_eq!(roots(&between(true)), [1, 1]);
-    assert_eq!(roots(&between(false)), [0, 0]);
-    assert_eq!(roots(&chain), [0, 0]);
+    assert_eq!(roots(&pair), [1; 3]);
+    assert_eq!(roots(&between(true)), [1; 3]);
+    assert_eq!(roots(&between(false)), [0; 3]);
+    assert_eq!(roots(&chain), [0; 3]);
     let programs = [pair, between(true), between(false), chain];
     compare_all(&programs.map(|p| ("a pair".to_string(), p)));
 }
@@ -637,11 +656,7 @@ fn what_threads_share_is_never_half_of_a_pair() {
             })
         })
     };
-    // `paddq` and `i64x2.add`.
-    let sums = |p: &Program| {
-        let wasm = vow_backend::emit_wasm(p, &Options::default()).expect("emit Wasm");
-        [count(&native(p, Vectors::Auto), &[0x66, 0x0F, 0xD4]), count(&wasm, &[0xFD, 0xCE, 0x01])]
-    };
+    let sums = |p: &Program| made(p, &SUM);
     let (l, s, lw, sw) = (PrimOp::Load64, PrimOp::Store64, PrimOp::LoadWord, PrimOp::StoreWord);
     let plain = [words([l, l], [s, s], None), words([l, l], [s, s], Some(l))];
     let shared = [
@@ -653,11 +668,11 @@ fn what_threads_share_is_never_half_of_a_pair() {
         words([l, l], [s, s], Some(lw)),
     ];
     for p in &plain {
-        assert_eq!(sums(p), [2, 2]);
+        assert_eq!(sums(p), [2; 3]);
     }
     // Of values that are read apart only the sums and the stores are pairs, if that is still worth it.
     for (k, p) in shared.iter().enumerate().filter(|(k, _)| *k != 3) {
-        assert_eq!(sums(p), [0, 0], "{k}");
+        assert_eq!(sums(p), [0; 3], "{k}");
     }
     let programs = plain.into_iter().chain(shared);
     compare_all(&programs.enumerate().map(|(k, p)| (format!("words {k}"), p)).collect::<Vec<_>>());
@@ -732,19 +747,16 @@ fn pairs_in_a_module_with_threads() {
     }
 }
 
-/// The emitter of ARM64 has no pairs, and stores no registers around calls: it would panic if it met one
-/// (`docs/internals/vectors.md` says what it would need).
+/// Where a program has pairs on x86-64 it mostly has them on ARM64, for both systems, on any host.
 #[test]
-fn pairs_and_saves_are_not_made_for_arm64() {
-    let mut pairs = 0;
-    for seed in 0..60 {
-        let p = random_program(seed);
-        pairs += usize::from(native(&p, Vectors::Auto) != native(&p, Vectors::Off));
-        for target in [Target::Arm64Linux, Target::Arm64Macos] {
-            vow_backend::emit_native(&p, &Options::default(), target).expect("emit");
-        }
-    }
-    assert!(pairs > 30, "{pairs}");
+fn pairs_are_made_for_arm64() {
+    let programs: Vec<Program> = (0..60).map(random_program).collect();
+    let with = parallel(&programs, |p| {
+        let emit = |vectors, target| vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit");
+        [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos].map(|t| usize::from(emit(Vectors::Auto, t) != emit(Vectors::Off, t)))
+    });
+    let [x86, linux, macos] = with.iter().fold([0; 3], |n, w| [0, 1, 2].map(|k| n[k] + w[k]));
+    assert!(x86 > 30 && linux > 30 && linux == macos, "{x86} {linux} {macos}");
 }
 
 /// The square roots of four words in a loop that is none of vectors, as each sum needs the one before.
@@ -767,8 +779,8 @@ fn known_turns_are_written_out() {
         on_arrays(pb, |_, a, b| fstore(b, call(each, vec![int(0), turns, a, float(1.0)])))
     };
     let (known, unknown) = (program(int(4)), program(load64(int(ARGS + 16))));
-    assert_eq!(roots(&known), [2, 2]);
-    assert_eq!(roots(&unknown), [0, 0]);
+    assert_eq!(roots(&known), [2; 3]);
+    assert_eq!(roots(&unknown), [0; 3]);
     compare_all(&[known, unknown].map(|p| ("a loop".to_string(), p)));
 }
 
