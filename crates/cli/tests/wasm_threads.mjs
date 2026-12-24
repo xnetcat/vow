@@ -458,8 +458,9 @@ const cases = {
 
   // Many threads are there at the same time, and the process ends when the program was stopped.
   async a_crowd() {
-    // Deno takes 40 seconds and more to make 160 workers and to end with them, also when they are not Vow's.
-    const { app } = await load(), n = engine === "deno" ? 40 : 160;
+    // Deno and Bun take 35 seconds and more to make 160 workers and to end with them, also when they are not Vow's, and
+    // on a busy machine several times that.
+    const { app } = await load(), n = engine === "node" ? 160 : 40;
     assert.equal(await app.call("crowd", n), n);
     assert(workers.now > n);
     await app.stop();
