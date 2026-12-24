@@ -1,0 +1,11 @@
+200
+/about -> made of functions
+200
+/admin -> not for you
+403
+/admin -> secrets
+200
+404
+5
+50
+main: 0

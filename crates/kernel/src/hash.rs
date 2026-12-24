@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use vow_core::{Decl, FnKind, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Decl, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -27,13 +27,14 @@ pub(crate) fn decl_terms(decl: &Decl) -> Vec<&Term> {
             }
             v
         }
-        Decl::Fn(f) => {
-            let mut v = params(&f.params);
-            v.push(&f.ret);
-            if let Some(m) = &f.decreases {
-                v.push(m);
+        Decl::Fn(_) | Decl::Rec(_) => {
+            let mut v = Vec::new();
+            for f in decl.fns() {
+                v.extend(params(&f.params));
+                v.push(&f.ret);
+                v.extend(f.decreases.as_deref());
+                v.push(&f.body);
             }
-            v.push(&f.body);
             v
         }
         Decl::Axiom(a) => vec![&a.ty],
@@ -46,8 +47,8 @@ pub(crate) fn decl_terms(decl: &Decl) -> Vec<&Term> {
     }
 }
 
-/// Global names a declaration mentions, sorted and deduplicated, excluding itself (and,
-/// for a data type, its own constructors).
+/// Global names a declaration mentions, sorted and deduplicated, excluding itself (for a
+/// group, every member) and, for a data type, its own constructors.
 pub fn deps(decl: &Decl) -> Vec<Name> {
     crate::stack::on_big_stack(|| deps_here(decl))
 }
@@ -57,7 +58,9 @@ fn deps_here(decl: &Decl) -> Vec<Name> {
     for t in decl_terms(decl) {
         collect_globals(t, &mut set);
     }
-    set.remove(decl.name());
+    for n in decl.names() {
+        set.remove(n);
+    }
     if let Decl::Data(d) = decl {
         for c in &d.ctors {
             set.remove(format!("{}.{}", d.name, c.name).as_str());
@@ -201,6 +204,16 @@ fn put_params(b: &mut Out, ps: &[Param]) {
     }
 }
 
+fn ser_fn(f: &FnDecl, b: &mut Out) {
+    put_kind(b, f.kind);
+    put_str(b, &f.name);
+    put_params(b, &f.params);
+    ser_term(&f.ret, b);
+    ser_term(&f.body, b);
+    b.push(u8::from(f.export));
+    put_opt(b, f.decreases.as_deref());
+}
+
 fn ser_decl(decl: &Decl, b: &mut Out) {
     match decl {
         Decl::Data(d) => {
@@ -216,13 +229,12 @@ fn ser_decl(decl: &Decl, b: &mut Out) {
         }
         Decl::Fn(f) => {
             b.push(1);
-            put_kind(b, f.kind);
-            put_str(b, &f.name);
-            put_params(b, &f.params);
-            ser_term(&f.ret, b);
-            ser_term(&f.body, b);
-            b.push(u8::from(f.export));
-            put_opt(b, f.decreases.as_deref());
+            ser_fn(f, b);
+        }
+        Decl::Rec(r) => {
+            b.push(5);
+            put_len(b, r.members().count());
+            r.members().for_each(|f| ser_fn(f, b));
         }
         Decl::Axiom(a) => {
             b.push(2);

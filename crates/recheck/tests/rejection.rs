@@ -217,8 +217,11 @@ fn negative_recursion_paradox_cannot_build_empty() {
 
 #[test]
 fn nested_occurrence() {
-    let pre = "type Box(A: Type) { mk(a: A) }";
-    direct(pre, data("T", vec![], 0, vec![("mk", vec![p("b", ap(x("Box"), vec![x("T")]))])]), "E2610", Kernel::Rejects);
+    // A parameter of another type that is more than carried, by itself and one type further.
+    let pre = "type Fact(A: Type) { mk(a: A, ghost e: Eq(A, a, a)) } type Box(A: Type) { mk(a: Fact(A)) }";
+    for outer in ["Fact", "Box"] {
+        direct(pre, data("T", vec![], 0, vec![("mk", vec![p("b", ap(x(outer), vec![x("T")]))])]), "E2610", Kernel::Rejects);
+    }
 }
 
 #[test]

@@ -34,7 +34,7 @@ mod par;
 
 use codes::*;
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
-use vow_core::{Arm, Decl, Diag, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
+use vow_core::{Arm, Decl, Diag, FnDecl, FnKind, LoopVar, Mult, Name, Param, Run, Span, Term};
 
 /// The parameter multiplicities of the globals a declaration calls.
 pub trait Signatures {
@@ -62,12 +62,14 @@ pub trait Signatures {
     }
 }
 
-/// Checks the ownership rules in the body of `decl`. A declaration without a body has
+/// Checks the ownership rules in the bodies of `decl`. A declaration without a body has
 /// nothing to check. `sigs` must also answer for `decl` itself, for recursive calls.
 pub fn check_decl(decl: &Decl, sigs: &dyn Signatures) -> Vec<Diag> {
-    let Decl::Fn(f) = decl else {
-        return Vec::new();
-    };
+    decl.fns().flat_map(|f| check_fn(f, sigs)).collect()
+}
+
+/// [`check_decl`] of one function.
+pub fn check_fn(f: &FnDecl, sigs: &dyn Signatures) -> Vec<Diag> {
     let mut c = Checker::new(sigs);
     for p in &f.params {
         c.push_binder(p.mult, p.name.clone(), p.span, Origin::Named(Some(&p.ty)));

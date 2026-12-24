@@ -546,6 +546,68 @@ fn par_let_errors() {
     only("E0100", "proc t() -> i64 { par let = q(), b = q(); a }");
 }
 
+/// What each message says is tested where the derived functions are (`vow-lower`).
+#[test]
+fn derive_errors() {
+    only("E1040", "type A { a } derive (copy)");
+    only("E1040", "type A { a } derive (free, free)");
+    for (code, src) in [
+        ("E1041", "type B { b } type A { a(x: B) } derive (eq)"),
+        ("E1042", "type A { a(x: (Nat) -> Nat) } derive (eq)"),
+        ("E1043", "type json.Value { int(n: i64) } fn json.put(v: json.Value) -> json.Value { v } type A { a(ghost m: i64) } derive (json)"),
+    ] {
+        let diags = errs(&format!("{PRELUDE}\n{src}"));
+        assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
+        SEEN.lock().unwrap().insert(code);
+    }
+}
+
+/// One error for each mistake in a group, and none in what comes after it or calls a member.
+#[test]
+fn group_errors() {
+    let after = "proc after() -> i64 { let x = a(); let y = b(); x + y }";
+    let b = "proc b() -> i64 { a() }";
+    let m = only("E1044", &format!("rec {{ fn a() -> i64 {{ 1 }} {b} }} {after}"));
+    assert!(m.contains("`fn`"), "{m}");
+    only("E1044", &format!("rec {{ {b} export fn a() -> i64 {{ 1 }} }} {after}"));
+    only("E1044", "rec { type A { a } proc c() -> i64 { 1 } } proc d() -> i64 { c() }");
+    only("E1044", "rec { axiom c: i64; }");
+    only("E1044", "rec { extern proc c() -> i64 = \"env\" \"c\"; proc d() -> i64 { c() } } proc e() -> i64 { d() }");
+    only("E1044", "rec { } proc e() -> i64 { 1 }");
+    // Something wrong inside of a member, of a signature, between members, at the end.
+    only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 + }} {b} }} {after}"));
+    only("E0100", &format!("rec {{ {b} proc a() -> i64 {{ (1 }} }} {after}"));
+    only("E0100", &format!("rec {{ {b} proc a() -> {{ 1 }} }} proc after() -> i64 {{ b() }}"));
+    only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} ; {b} }} {after}"));
+    only("E0100", &format!("rec {{ proc a() -> i64 {{ 1 }} let {b} }} {after}"));
+    only("E0100", "rec { export }");
+    only("E0100", "rec proc c() -> i64 { 1 }");
+    only("E0100", "rec { proc c() -> i64 { 1 }");
+    // A group is no member, and a word of that name is free everywhere else.
+    only("E0100", "rec { rec { proc c() -> i64 { 1 } } }");
+    // Names: taken, twice in the group, and a member that is unknown.
+    only("E1003", "rec { proc c() -> i64 { d() } proc p(x: i64) -> i64 { c() } proc d() -> i64 { p(1) } }");
+    only("E1003", "rec { proc c() -> i64 { 1 } proc c() -> i64 { 2 } }");
+    only("E1001", &format!("rec {{ proc a() -> i64 {{ c() }} {b} }} {after}"));
+    // The signatures cannot see the group.
+    only("E1010", "rec { proc c() -> i64 { 1 } proc d(ghost h: Eq(i64, c(), 1)) -> i64 { 1 } }");
+}
+
+/// A proc that is declared further down is what a group is for, and the error says so.
+#[test]
+fn a_call_of_a_later_proc_says_what_to_do() {
+    let note = |src: &str| {
+        let d = errs(src);
+        assert_eq!((d.len(), d[0].code), (1, "E1001"), "{}", render(&d));
+        d[0].notes.join(" ")
+    };
+    assert!(note("proc a() -> i64 { b() } proc b() -> i64 { a() }").contains("`rec { proc .. proc .. }`"));
+    assert!(note("proc a() -> i64 { b() } rec { proc c() -> i64 { b() } proc b() -> i64 { a() } }").contains("`rec { proc .. proc .. }`"));
+    // No group helps a `fn`, or a call of one.
+    assert!(!note("fn a() -> i64 { b() } fn b() -> i64 { a() }").contains("rec"));
+    assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -565,6 +627,8 @@ fn every_code_is_exercised() {
     not_visible_error();
     pattern_errors();
     par_let_errors();
+    derive_errors();
+    group_errors();
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

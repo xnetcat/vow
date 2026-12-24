@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Sort,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Sort,
     Run, Span, Term, TermRef, TypeConstDecl,
 };
 
@@ -329,22 +329,24 @@ impl Rng {
         let n = self.below(3);
         (0..n).map(|_| Param { mult: self.mult(), name: self.name(), ty: self.term(3), span: self.span() }).collect()
     }
+    fn function(&mut self, name: Name) -> FnDecl {
+        let kind = self.kind();
+        let params = self.params();
+        let ret = self.term(4);
+        let decreases = self.opt_term(3);
+        let export = self.below(2) == 0;
+        FnDecl { kind, name, params, ret, body: self.term(6), export, decreases, span: BASE }
+    }
+
     fn decl(&mut self) -> Decl {
         let name = self.name();
-        match self.below(5) {
+        match self.below(6) {
             0 => {
                 let n = self.below(3);
                 let ctors = (0..n).map(|_| CtorDecl { name: self.name(), fields: self.params(), span: self.span() }).collect();
                 Decl::Data(DataDecl { name, params: self.params(), sort: self.sort(), ctors, span: BASE })
             }
-            1 => {
-                let kind = self.kind();
-                let params = self.params();
-                let ret = self.term(4);
-                let decreases = self.opt_term(3);
-                let export = self.below(2) == 0;
-                Decl::Fn(FnDecl { kind, name, params, ret, body: self.term(6), export, decreases, span: BASE })
-            }
+            1 => Decl::Fn(self.function(name)),
             2 => {
                 let kind = self.kind();
                 let link = if self.below(2) == 0 {
@@ -355,6 +357,11 @@ impl Rng {
                 Decl::Extern(ExternDecl { kind, name, params: self.params(), ret: self.term(4), link, span: BASE })
             }
             3 => Decl::TypeConst(TypeConstDecl { name, params: self.params(), sort: self.sort(), span: BASE }),
+            4 => {
+                let n = self.below(3);
+                let rest = (0..n).map(|_| self.name()).collect::<Vec<_>>().into_iter().map(|n| self.function(n)).collect();
+                Decl::Rec(RecDecl { first: self.function(name), rest, span: BASE })
+            }
             _ => Decl::Axiom(AxiomDecl { name, ty: self.term(6), span: BASE }),
         }
     }
@@ -405,6 +412,7 @@ fn every_elaborated_std_and_v1_declaration_round_trips() {
                     Decl::Data(_) => "data",
                     Decl::Fn(f) if f.decreases.is_some() => "decreases",
                     Decl::Fn(_) => "fn",
+                    Decl::Rec(_) => "rec",
                     Decl::Axiom(_) => "axiom",
                     Decl::Extern(e) if e.link == Link::Builtin => "builtin",
                     Decl::Extern(_) => "extern",
@@ -415,7 +423,7 @@ fn every_elaborated_std_and_v1_declaration_round_trips() {
         }
     }
     assert!(elaborated > 200, "{elaborated} declarations");
-    for s in ["data", "fn", "axiom", "builtin", "extern", "typeconst"] {
+    for s in ["data", "fn", "rec", "axiom", "builtin", "extern", "typeconst"] {
         assert!(shapes.contains(s), "no elaborated {s} declaration among {shapes:?}");
     }
 }

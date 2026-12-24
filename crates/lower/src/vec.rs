@@ -1,10 +1,9 @@
 //! The builtins of `std/vec.vow` (docs/LIBRARY.md, section 1).
 
 use vow_core::builtins::*;
-use vow_core::{Decl, ExternDecl, Mult, Span, Term, TermRef};
+use vow_core::{Decl, ExternDecl, Mult, Span, TermRef};
 use vow_ir::{Expr, PrimOp, Ty};
 
-use crate::term::spine;
 use crate::{internal, ir, rt, ArgPos, Cx, LResult, Lowerer, Rt};
 
 impl Lowerer<'_> {
@@ -12,14 +11,6 @@ impl Lowerer<'_> {
     /// module may declare that name itself.
     pub(crate) fn is_vec(&self, name: &str) -> bool {
         name == VEC && matches!(self.env.decl(name), Some(Decl::TypeConst(_)))
-    }
-
-    /// Whether `ty` is a vector, or a vector of vectors and so on, of the data type `data`.
-    pub(crate) fn is_vec_of(&self, ty: &TermRef, data: &str) -> bool {
-        let (head, args) = spine(ty);
-        let (Term::Global { name, .. }, [elem]) = (&**head, args.as_slice()) else { return false };
-        self.is_vec(name)
-            && (matches!(&**spine(elem).0, Term::Global { name, .. } if &**name == data) || self.is_vec_of(elem, data))
     }
 
     pub(crate) fn lower_vec(&mut self, cx: &mut Cx, e: &ExternDecl, args: &[&TermRef], want: Rt, span: Span) -> LResult<Expr> {

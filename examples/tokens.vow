@@ -1,7 +1,7 @@
 // Splits a text into tokens, a vector of them, and computes with the tokens.
 //
-// - `Token` has a constructor that owns a `Str`, so tokens are linear: `free_token` frees
-//   one, and `vec.free_all` all of them.
+// - `Token` has a constructor that owns a `Str`, so tokens are linear: `Token.free`, which
+//   `derive (free)` writes, frees one, and `vec.free_all` all of them.
 // - `word` and `number` return where they stopped with a proof that it is after where they
 //   started. `tokens` is a `fn`, and that proof is why it ends.
 // - `sum` borrows the vector. `match vec.at(..)` looks at a token where it is.
@@ -12,7 +12,7 @@ type Token : Own {
   number(value: i64),
   word(text: Str),
   symbol(byte: i64),
-}
+} derive (free)
 
 fn is_digit(b: i64) -> Bool { '0' <= b && b <= '9' }
 
@@ -52,7 +52,6 @@ fn tokens(ref s: Str, i: i64, v: vec.Vec(Token), ghost lo: Eq(Bool, 0 <= i, true
   } else { v }
 }
 
-fn free_token(t: Token) -> Unit { match t { word(s) => Str.drop(s), _ => Unit.unit } }
 
 proc show(i: i64, ref t: Token) -> Unit {
   let s = Str.push(Str.from_i64(i), ' ');
@@ -79,7 +78,7 @@ proc main() -> i64 {
   let v = tokens(text, 0, vec.new(Token));
   vec.each(Token, v, show);
   let r = sum(v, 0, 0, 1);
-  vec.free_all(Token, v, free_token);
+  vec.free_all(Token, v, Token.free);
   Str.drop(text);
   r
 }

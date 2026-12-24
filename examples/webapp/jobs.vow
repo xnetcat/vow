@@ -18,7 +18,7 @@ fn job.fits(ref title: Str, ref who: Str) -> Bool {
 // long, wherever it comes from, because no one can write such a value.
 type Job : Own {
   job(id: i64, title: Str, who: Str, done: Bool, ghost fits: Eq(Bool, job.fits(title, who), true)),
-}
+} derive (free, json)
 
 type job.Checked : Own { ok(job: Job), failed(why: Str) }
 
@@ -54,18 +54,11 @@ fn job.check(id: i64, title: Str, who: Str, done: Bool) -> job.Checked {
   }
 }
 
-fn job.free(j: Job) -> Unit {
-  match j {
-    job(id, title, who, done, fits) => {
-      Str.drop(title);
-      Str.drop(who)
-    },
-  }
-}
-
 // ----- The board -----
 
-type Board : Own { board(jobs: vec.Vec(Job), version: i64) }
+type Board : Own {
+  board(version: i64, jobs: vec.Vec(Job)),
+} derive (free, json)
 
 // What can happen. Doing one twice is the same as doing it once, so a change whose answer was lost can be sent again.
 // `before`: the job it is put in front of, 0 for the end.
@@ -75,23 +68,9 @@ type Change : Own {
   mark(id: i64, done: Bool),
   move(id: i64, before: i64),
   remove(id: i64),
-}
+} derive (free)
 
-fn board.empty() -> Board { Board.board(vec.new(Job), 0) }
-
-fn board.free(b: Board) -> Unit {
-  match b { board(jobs, version) => vec.free_all(Job, jobs, fn(j: Job) => job.free(j)) }
-}
-
-fn change.free(c: Change) -> Unit {
-  match c {
-    add(job, before) => job.free(job),
-    edit(job) => job.free(job),
-    mark(id, done) => Unit.unit,
-    move(id, before) => Unit.unit,
-    remove(id) => Unit.unit,
-  }
-}
+fn board.empty() -> Board { Board.board(0, vec.new(Job)) }
 
 fn change.id(ref c: Change) -> i64 {
   match c {
@@ -115,9 +94,9 @@ fn change.before(ref c: Change) -> i64 {
 
 // Where the job `id` is, or -1.
 proc board.find(ref b: Board, id: i64) -> i64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
     if i < vec.len(Job, b.jobs) with hi {
-      if vec.at(Job, b.jobs, i, lo, hi).id == id { break(i) } else { continue(i + 1, auto) }
+      if vec.at(Job, b.jobs, i, lo, hi).id == id { break(i) } else { continue(i + 1) }
     } else {
       break(0 - 1)
     }
@@ -182,13 +161,13 @@ proc board.apply(b: Board, c: Change) -> Board {
   let at = board.find(b, change.id(c));
   let before = board.find(b, change.before(c));
   match b {
-    board(jobs, version) => {
+    board(version, jobs) => {
       let n = vec.len(Job, jobs);
       if 0 <= at with lo {
         if at < vec.len(Job, jobs) with hi {
           let jobs = match c {
             add(job, before) => {
-              job.free(job);
+              Job.free(job);
               jobs
             },
             edit(job) => {
@@ -198,7 +177,7 @@ proc board.apply(b: Board, c: Change) -> Board {
                   Job, jobs, at, Job.job(id, title, who, old, fits), lo, hi
                 ) {
                   taken(jobs, was) => {
-                    job.free(was);
+                    Job.free(was);
                     jobs
                   },
                 },
@@ -221,7 +200,7 @@ proc board.apply(b: Board, c: Change) -> Board {
               if 0 < vec.len(Job, jobs) with some {
                 match vec.pop(Job, jobs, some) {
                   taken(jobs, was) => {
-                    job.free(was);
+                    Job.free(was);
                     jobs
                   },
                 }
@@ -230,26 +209,26 @@ proc board.apply(b: Board, c: Change) -> Board {
               }
             },
           };
-          Board.board(jobs, version + 1)
+          Board.board(version + 1, jobs)
         } else {
-          change.free(c);
-          Board.board(jobs, version)
+          Change.free(c);
+          Board.board(version, jobs)
         }
       } else {
         match c {
           add(job, next) => if n < board.most() {
-            Board.board(board.put(jobs, job, before), version + 1)
+            Board.board(version + 1, board.put(jobs, job, before))
           } else {
-            job.free(job);
-            Board.board(jobs, version)
+            Job.free(job);
+            Board.board(version, jobs)
           },
           edit(job) => {
-            job.free(job);
-            Board.board(jobs, version)
+            Job.free(job);
+            Board.board(version, jobs)
           },
-          mark(id, done) => Board.board(jobs, version),
-          move(id, next) => Board.board(jobs, version),
-          remove(id) => Board.board(jobs, version),
+          mark(id, done) => Board.board(version, jobs),
+          move(id, next) => Board.board(version, jobs),
+          remove(id) => Board.board(version, jobs),
         }
       }
     },
@@ -258,15 +237,8 @@ proc board.apply(b: Board, c: Change) -> Board {
 
 // ----- As JSON -----
 
-proc job.write(ref j: Job) -> json.Value {
-  json.put_bool(
-    json.put_str(
-      json.put_str(json.put_int(json.object(), "id", j.id), "title", Str.clone(j.title)), "who",
-      Str.clone(j.who)
-    ),
-    "done", j.done
-  )
-}
+// `derive` wrote the JSON of a board, for the file, the page and the browser. A job that somebody sends is read here: it
+// may have spaces to trim, and what is wrong with it is said in words for them.
 
 fn job.read(ref v: json.Value) -> job.Checked {
   let id = json.int(v, "id", 0);
@@ -277,60 +249,14 @@ fn job.read(ref v: json.Value) -> job.Checked {
   }
 }
 
-proc board.write(ref b: Board) -> json.Value {
-  json.put(
-    json.put_int(json.object(), "version", b.version), "jobs",
-    json.list_of(Job, b.jobs, proc(ref j: Job) => job.write(j))
-  )
-}
-
-type board.Read : Own { ok(board: Board), failed(why: Str) }
-
-fn board.read_job(r: board.Read, ref v: json.Value) -> board.Read {
-  match r {
-    failed(why) => board.Read.failed(why),
-    ok(b) => match job.read(v) {
-      failed(why) => {
-        board.free(b);
-        board.Read.failed(why)
-      },
-      ok(j) => match b {
-        board(jobs, version) => board.Read.ok(Board.board(vec.push(Job, jobs, j), version)),
-      },
-    },
-  }
-}
-
-fn board.read(ref v: json.Value) -> board.Read {
-  let start = json.int(v, "version", 0 - 1);
-  let jobs = json.member(
-    board.Read, v, "jobs", fn(ref x: json.Value) => match x {
-      null => board.Read.failed(""),
-      bool(b) => board.Read.failed(""),
-      int(n) => board.Read.failed(""),
-      num(n) => board.Read.failed(""),
-      text(s) => board.Read.failed(""),
-      object(names, values) => board.Read.failed(""),
-      list(items) => vec.fold(
-        json.Value, board.Read, items, board.Read.ok(Board.board(vec.new(Job), start)),
-        fn(r: board.Read, ref y: json.Value) => board.read_job(r, y)
-      ),
-    },
-  );
-  match jobs {
-    none => board.Read.failed("There is no list of jobs."),
-    some(r) => r,
-  }
-}
-
 proc change.named(what: Str) -> json.Value { json.put_str(json.object(), "do", what) }
 
 proc change.write(ref c: Change) -> json.Value {
   match c {
     add(job, before) => json.put_int(
-      json.put(change.named("add"), "job", job.write(job)), "before", before
+      json.put(change.named("add"), "job", Job.to_json(job)), "before", before
     ),
-    edit(job) => json.put(change.named("edit"), "job", job.write(job)),
+    edit(job) => json.put(change.named("edit"), "job", Job.to_json(job)),
     mark(id, done) => json.put_bool(json.put_int(change.named("mark"), "id", id), "done", done),
     move(id, before) => json.put_int(
       json.put_int(change.named("move"), "id", id), "before", before
@@ -386,17 +312,6 @@ proc change.parse(ref s: Str) -> change.Read {
     error(e) => change.Read.failed(json.message(s, e)),
     ok(v) => {
       let r = change.read(v);
-      json.free(v);
-      r
-    },
-  }
-}
-
-proc board.parse(ref s: Str) -> board.Read {
-  match json.parse(s) {
-    error(e) => board.Read.failed(json.message(s, e)),
-    ok(v) => {
-      let r = board.read(v);
       json.free(v);
       r
     },

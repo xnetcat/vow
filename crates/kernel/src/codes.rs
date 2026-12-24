@@ -47,6 +47,7 @@ pub const E_REST_LINEAR: &str = "E2081";
 pub const E_REST_TOO_LARGE: &str = "E2082";
 pub const E_VARIABLE_IS_CTOR: &str = "E2083";
 pub const E_PAR_RESULT: &str = "E2539";
+pub const E_REC_MEMBER: &str = "E2540";
 pub const E_INTERNAL: &str = "E2099";
 pub const E_FLOAT_TYPE: &str = "E2040";
 
@@ -101,4 +102,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_REST_LINEAR, "an arm `_` for a constructor with a linear field, which it would lose"),
     (E_REST_TOO_LARGE, "arms `_` that stand for too much text"),
     (E_VARIABLE_IS_CTOR, "an unused variable in a pattern with the name of a constructor of its type"),
+    (E_REC_MEMBER, "a member of a `rec` group that is not a proc"),
 ];

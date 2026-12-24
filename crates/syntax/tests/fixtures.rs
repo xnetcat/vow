@@ -107,6 +107,7 @@ const V1: &[(&str, &str)] = &[
     ("list.vow", include_str!("fixtures/v1/list.vow")),
     ("invariant.vow", include_str!("fixtures/v1/invariant.vow")),
     ("countdown.vow", include_str!("fixtures/v1/countdown.vow")),
+    ("group.vow", include_str!("fixtures/v1/group.vow")),
     ("host.vow", include_str!("fixtures/v1/host.vow")),
 ];
 const SHAPES: &str = include_str!("fixtures/v1/geometry/shapes.vow");

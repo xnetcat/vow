@@ -66,9 +66,9 @@ struct Scan<'e> {
 impl Scan<'_> {
     fn global(&mut self, name: &str) {
         match self.env.decl(name) {
-            Some(Decl::Fn(f)) => {
+            Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => {
                 if self.seen.insert(name.to_string()) {
-                    self.queue.push(f.body.clone());
+                    self.queue.extend(d.fns().map(|f| f.body.clone()));
                 }
             }
             Some(Decl::Extern(e)) => {

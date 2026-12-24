@@ -56,6 +56,18 @@ fn fn_proc_axiom_declarations() {
     );
 }
 
+/// The members of a group are written as they are outside of one, and see each other.
+#[test]
+fn groups() {
+    let decls = "proc a(n: i64) -> i64 { b(n) }\nproc b(n: i64) -> i64 { a(n) }";
+    assert_eq!(ok(&format!("rec {{ {decls} }}")), "rec { proc a(n: i64) -> i64 = (b n@0) proc b(n: i64) -> i64 = (a n@0) }");
+    let src = "rec { export proc a() -> i64 { a() } } proc c() -> i64 { a() }";
+    assert_eq!(ok(src), "rec { export proc a() -> i64 = a }\nproc c() -> i64 = a");
+    // `rec` is a name like any other, also where a group could start.
+    ok("fn rec(n: i64) -> i64 { n } proc f(rec: i64) -> i64 { let rec = rec; rec } rec { proc g() -> i64 { rec(1) } }");
+    ok("type rec { mk } proc f(rec: rec) -> i64 { match rec { mk => 1 } } rec { proc rec2() -> i64 { 1 } }");
+}
+
 #[test]
 fn own_name_in_scope() {
     assert_eq!(

@@ -24,6 +24,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
 | `inventory.vow` | hash maps from strings to records (`std/map.vow`): counts proved not to be negative, a map whose values own strings changed and read in place, removal |
 | `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
+| `script.vow` | a parser by recursive descent and an interpreter for a small language: statements in expressions in statements, and procs that call each other (`rec`) |
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `page.vow` | a page as a value (`std/html.vow`) written as HTML text; what is in a string cannot become markup |
@@ -33,6 +34,8 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `wrap.vow` | wraps text to a width |
 | `queue.vow` | a priority queue as a binary heap in a vector |
 | `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
+| `handlers.vow` | functions that are stored (`std/fun.vow`): a table of handlers, middleware that holds the next handler, an event emitter |
+| `machine.vow` | a state machine whose states are functions that give the next one, with comments nested to any depth |
 | `word_index.vow` | every word of a text with the lines it stands on: a map from strings to vectors |
 | `dates.vow` | days between two dates and days of the week; bounds of a `match` on numbers |
 | `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |
@@ -45,7 +48,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
-| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time, with a count that its threads share (`std/shared.vow`) |
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |

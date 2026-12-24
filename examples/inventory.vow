@@ -11,7 +11,7 @@ import "std/map.vow";
 
 type Item { item(price: i64, count: i64, ghost some: Eq(Bool, 0 <= count, true)) }
 
-type Shelf : Own { shelf(labels: Str, items: i64) }
+type Shelf : Own { shelf(labels: Str, items: i64) } derive (free)
 
 proc line(ref what: Str, n: i64) -> Unit {
   std.print_line(std.push_i64(Str.push(Str.clone(what), ' '), n))
@@ -41,8 +41,6 @@ fn put_on(old: option.Owned(Shelf), ref label: Str) -> Shelf {
     some(shelf(labels, items)) => Shelf.shelf(Str.concat(Str.push(labels, '+'), label), items + 1),
   }
 }
-
-fn free_shelf(s: Shelf) -> Unit { let shelf(labels, items) = s; Str.drop(labels) }
 
 proc main() -> i64 {
   let stock = map.set(Item, map.new(Item), "bolt", Item.item(5, 100));
@@ -77,6 +75,6 @@ proc main() -> i64 {
       n
     }
   };
-  map.free(Shelf, shelves, free_shelf);
+  map.free(Shelf, shelves, Shelf.free);
   left
 }

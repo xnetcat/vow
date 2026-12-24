@@ -255,6 +255,10 @@ pub fn decl(d: &Decl) -> String {
             let export = if f.export { "export " } else { "" };
             format!("{export}{kw} {}{ps} -> {ret}{dec} = {body}", f.name)
         }
+        Decl::Rec(r) => {
+            let members: Vec<String> = r.members().map(|f| decl(&Decl::Fn(f.clone()))).collect();
+            format!("rec {{ {} }}", members.join(" "))
+        }
         Decl::Axiom(a) => format!("axiom {} : {}", a.name, term(&a.ty, &mut names)),
         Decl::Extern(e) => {
             let kw = match e.kind {

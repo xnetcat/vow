@@ -81,3 +81,25 @@ proc map.each(ghost V: Own, ref m: map.Map(V), run: proc(ref key: Str, ref value
 // Frees the map and its keys, and gives every value to `drop`.
 fn map.free(ghost V: Own, m: map.Map(V), drop: (value: V) -> Unit) -> Unit {
     table.free(Str, V, m, Str.drop, drop) }
+
+// ----- What `derive` calls (LANGUAGE.md 5.8) -----
+
+// `map.free` with a proc for the values.
+proc map.drain(ghost V: Own, m: map.Map(V), run: proc(value: V) -> Unit) -> Unit { table.drain(Str, V, m, Str.drop, run) }
+
+fn map.clone(ghost V: Own, ref m: map.Map(V), clone: (ref x: V) -> V) -> map.Map(V) { table.clone(Str, V, m, Str.clone, clone) }
+
+// Whether both have the same keys with the same values, in whatever order.
+fn map.eq(ghost V: Own, ref a: map.Map(V), ref b: map.Map(V), eq: (ref a: V, ref b: V) -> Bool) -> Bool {
+  table.eq(Str, V, table.hash_str, Str.eq, eq, a, b)
+}
+
+fn map.show(ghost V: Own, ref m: map.Map(V), show: (ref x: V) -> Str) -> Str { table.show(Str, V, m, std.show_str, show) }
+
+proc map.clone_with(ghost V: Own, ref m: map.Map(V), clone: proc(ref x: V) -> V) -> map.Map(V) { table.clone_with(Str, V, m, Str.clone, clone) }
+
+proc map.eq_with(ghost V: Own, ref a: map.Map(V), ref b: map.Map(V), eq: proc(ref a: V, ref b: V) -> Bool) -> Bool {
+  table.eq_with(Str, V, table.hash_str, Str.eq, eq, a, b)
+}
+
+proc map.show_with(ghost V: Own, ref m: map.Map(V), show: proc(ref x: V) -> Str) -> Str { table.show_with(Str, V, m, std.show_str, show) }

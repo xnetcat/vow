@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use vow_core::{Decl, Diag, FnKind, Term};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Term};
 
 use super::Failure;
 use crate::json::Json;
@@ -119,21 +119,21 @@ fn tests_of(checked: &Checked) -> (Vec<String>, Vec<Diag>) {
     let env = checked.checker.env();
     let mut tests = Vec::new();
     let mut wrong = Vec::new();
-    for d in &checked.user_decls {
-        let name: &str = d.name();
-        if d.span().file != FIRST_USER_FILE || !name.starts_with("test.") {
-            continue;
-        }
-        let is_test = matches!(d, Decl::Fn(f) if f.kind == FnKind::Proc && f.params.is_empty()
-            && matches!(&*env.normalize(&f.ret), Term::Global { name, .. } if &**name == vow_core::builtins::BOOL));
-        match d {
-            _ if is_test => tests.push(name.to_string()),
-            Decl::Fn(_) | Decl::Extern(_) => wrong.push(Diag::new(
+    let is_test = |f: &FnDecl| {
+        let is_bool = |t: &Term| matches!(t, Term::Global { name, .. } if &**name == vow_core::builtins::BOOL);
+        f.kind == FnKind::Proc && f.params.is_empty() && is_bool(&env.normalize(&f.ret))
+    };
+    for d in checked.user_decls.iter().filter(|d| matches!(d, Decl::Fn(_) | Decl::Rec(_) | Decl::Extern(_))) {
+        for (name, span) in d.named().filter(|(name, span)| span.file == FIRST_USER_FILE && name.starts_with("test.")) {
+            if d.fns().any(|f| f.name == *name && is_test(f)) {
+                tests.push(name.to_string());
+                continue;
+            }
+            wrong.push(Diag::new(
                 codes::E_NOT_A_TEST,
-                d.span(),
+                span,
                 format!("`{name}` is not a test: a test is `proc {name}() -> Bool`; name a helper outside `test.`"),
-            )),
-            _ => {}
+            ));
         }
     }
     (tests, wrong)

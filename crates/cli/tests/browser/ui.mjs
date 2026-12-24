@@ -69,9 +69,12 @@ const files = {
   "/ui.wasm": ["application/wasm", readFileSync(process.argv[2])],
 };
 const seen = [];
+// Requests that get no answer before `answer` is called: by then the page wants none any more.
+const slow = [];
+const answer = () => { for (const res of slow.splice(0)) res.end("slow"); };
 const server = createServer((req, res) => {
   const path = req.url.split("?")[0];
-  if (path === "/slow") { setTimeout(() => res.end("slow"), 200); return; }
+  if (path === "/slow") { slow.push(res); return; } // until `answer`
   if (path === "/echo") {
     let body = "";
     req.on("data", (d) => { body += d; });
@@ -221,9 +224,9 @@ await part("effects", async () => {
   await act("f/missing"); await until(1); assert.deepEqual(await log(), [[-3, "nothing here", 404]]);
   await act("fhttp://127.0.0.1:1/"); await until(1); assert.deepEqual((await log()).map(([n, , k]) => [n, k]), [[-3, 0]]);
   // The later request with a name counts; an ended one gives nothing.
-  await act("f/slow"); await act("f/echo"); await until(1); await page.eval("new Promise((r) => setTimeout(r, 300))");
+  await act("f/slow"); await act("f/echo"); await until(1); answer(); await page.eval("new Promise((r) => setTimeout(r, 300))");
   assert.deepEqual(await log(), [[-4, 'got {"a":1}', 200]]);
-  await act("f/slow"); await act("xf"); await page.eval("new Promise((r) => setTimeout(r, 300))"); assert.deepEqual(await log(), []);
+  await act("f/slow"); await act("xf"); answer(); await page.eval("new Promise((r) => setTimeout(r, 300))"); assert.deepEqual(await log(), []);
   await act("a"); await until(1); await page.eval("new Promise((r) => setTimeout(r, 60))"); assert.deepEqual(await log(), [[-2, "", 0]]);
   await act("e"); await until(3); await act("xe"); await log(); await page.eval("new Promise((r) => setTimeout(r, 60))"); assert.deepEqual(await log(), []);
   await act("cgood"); await until(1); assert.deepEqual(await log(), [[-4, "text!", 0]]);

@@ -89,7 +89,8 @@ one certificate that the server has: `tls.roots` takes that file as well.
 `tls.identity(chain, key)` reads two files in PEM form: the certificate of the server followed by those
 between it and the authority, and its key (EC on P-256 or P-384, or RSA from 2048 to 4096 bits; as PKCS #8 or
 in the older forms, without a password). It is an error when the key is not that of the first certificate.
-`http.serve_secure(l, id, threads, limits, answer)` is then what `http.serve` is without TLS, see
+`http.serve_secure(l, id, threads, limits, answer)` is then what `http.serve` is without TLS, and
+`http.serve_secure_with` what `http.serve_with` is, see
 `examples/https_server.vow`. In a loop of one's own, `http.open_secure(h, id, limits)` stands for
 `http.open`, and below that `tls.accept(h, id, protocol, wait, total)`. For HTTPS both come from the limits of
 HTTP: `wait` for each read or write of the handshake, and `total` for all of it.
