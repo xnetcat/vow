@@ -20,17 +20,26 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 ci/platforms.py release >> "$GITHUB_OUTPUT"
+
   build:
-    needs: checks
+    needs: [checks, platforms]
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       matrix:
-        include:
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
-          - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+        include: ${{ fromJSON(needs.platforms.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

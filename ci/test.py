@@ -9,8 +9,8 @@
 
 The shares are made from the seconds in ci/test-times.tsv; a target that is not listed
 there counts as 30 seconds, so a new one runs without anyone listing it. Skipped tests
-are listed at the end, and in the summary of a GitHub Actions job. On macOS the targets
-and tests of ci/macos-skip.txt are left out. Standard library only."""
+are listed at the end, and in the summary of a GitHub Actions job. Anywhere but on
+x86-64 Linux the targets and tests of ci/macos-skip.txt are left out. Standard library only."""
 
 import argparse
 import json
@@ -84,6 +84,11 @@ def browser():
         return os.path.exists(os.environ["VOW_BROWSER"])
     cache = os.path.join(os.path.expanduser("~"), ".cache", "ms-playwright")
     return os.path.isdir(cache) and any(d.startswith("chromium") for d in os.listdir(cache))
+
+
+def native():
+    """Whether this system runs the native executables that the tests build."""
+    return platform.system() == "Linux" and platform.machine() == "x86_64"
 
 
 def missing_tools():
@@ -190,9 +195,9 @@ def main():
     if args.only:
         names = [n for n in names if args.only in n]
 
-    # On a system that is not Linux: whole targets, or single tests as `target::test`.
+    # Where native executables do not run: whole targets, or single tests as `target::test`.
     skips, left_out = {}, []
-    if platform.system() != "Linux":
+    if not native():
         for key, why in read_table(MACOS_SKIP).items():
             target, _, test = key.partition("::")
             if target not in names:

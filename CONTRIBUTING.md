@@ -23,7 +23,8 @@ Run them on x86-64 Linux: native executables are built for nothing else. The tes
 | a Chromium | the browser half of the web tests; found in Playwright's cache, or set `VOW_BROWSER` | skipped |
 
 A passing test hides what it prints, so a skip is easy to miss with `cargo test`; `ci/test.py`
-lists the skipped parts at the end. On macOS it leaves out what `ci/macos-skip.txt` names.
+lists the skipped parts at the end. Anywhere but on x86-64 Linux it leaves out what
+`ci/macos-skip.txt` names.
 
 What else CI runs, and you can run the same way:
 
@@ -34,6 +35,9 @@ python3 ci/bench_smoke.py                                    # benchmark program
 python3 ci/check_links.py                                    # links in the Markdown files
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
+
+`ci/platforms.json` says which other platforms have a CI job and a release archive; `enabled`
+there is the switch.
 
 The code has no agreed rustfmt style yet, so CI does not check the format (`ci/format.sh` is
 ready for when it does). Do not reformat what you do not change.

@@ -55,7 +55,7 @@ vow check hello.vow
 vow build hello.vow --target wasm -o hello.wasm
 vow build page.vow --target web -o site
 for file in index.html 'app.*.js' 'app.*.wasm'; do
-  # shellcheck disable=SC2086 # the pattern is meant to expand
+  # shellcheck disable=SC2116 # echo expands the pattern
   [ -s "$(echo site/$file)" ] || { echo "smoke: site/$file is missing" >&2; exit 1; }
 done
 "$node" --input-type=module -e '

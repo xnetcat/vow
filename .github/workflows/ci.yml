@@ -108,21 +108,42 @@ jobs:
       - run: cargo build --release -p vow-cli
       - run: python3 ci/bench_smoke.py
 
-  # WebAssembly output works on macOS; native programs are x86-64 Linux only.
-  macos:
-    runs-on: macos-15
+  # The platforms beside Linux x86-64 that are switched on in ci/platforms.json.
+  platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 ci/platforms.py ci >> "$GITHUB_OUTPUT"
+
+  platform:
+    name: ${{ matrix.name }}
+    needs: platforms
+    # A matrix may not be empty.
+    if: needs.platforms.outputs.matrix != '[]'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.platforms.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
         with:
-          cache: macos
+          cache: ${{ matrix.name }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
       - run: cargo build --release -p vow-cli
       - run: python3 ci/examples.py
+      # What needs x86-64 Linux is left out and listed: ci/macos-skip.txt.
       - run: python3 ci/test.py --require node,git

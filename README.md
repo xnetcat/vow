@@ -21,8 +21,8 @@ should expect compiler errors. See [Status and limits](#status-and-limits) and [
 
 ## Install
 
-A release holds one program, `vow`, with the standard library in it, for x86-64 Linux and for macOS (arm64 and
-x86-64). This puts it into `~/.local/bin`, after checking its SHA-256, without `sudo`
+A release holds one program, `vow`, with the standard library in it, for x86-64 Linux and for macOS on Intel
+processors; for other systems, build from source. This puts it into `~/.local/bin`, after checking its SHA-256, without `sudo`
 ([`install.sh`](install.sh) says what else it can be told):
 
 ```sh

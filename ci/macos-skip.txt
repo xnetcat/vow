@@ -1,4 +1,4 @@
-# What `ci/test.py` leaves out on a system that is not Linux, with the reason. A line is a whole
+# What `ci/test.py` leaves out on a system that is not x86-64 Linux, with the reason. A line is a whole
 # test target, or `target::test` for one test of it (the full name, compared exactly).
 #
 # `vow` builds native executables for x86-64 Linux only, so the tests that start one cannot run

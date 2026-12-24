@@ -47,6 +47,7 @@ sha256() {
 platform() {
   case "$(uname -s) $(uname -m)" in
     "Linux x86_64") echo x86_64-unknown-linux-musl ;;
+    "Linux aarch64") echo aarch64-unknown-linux-musl ;;
     "Darwin arm64") echo aarch64-apple-darwin ;;
     "Darwin x86_64") echo x86_64-apple-darwin ;;
     *) fail "there is no release for $(uname -s) on $(uname -m); build from source: https://github.com/xnetcat/vow" ;;
@@ -79,9 +80,9 @@ main() {
   trap 'exit 1' HUP INT TERM
 
   download "$base/SHA256SUMS" "$work/SHA256SUMS"
-  download "$base/$archive" "$work/$archive"
   want=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1 }' "$work/SHA256SUMS")
-  [ -n "$want" ] || fail "SHA256SUMS does not list $archive"
+  [ -n "$want" ] || fail "this release has no $archive; build from source: https://github.com/xnetcat/vow"
+  download "$base/$archive" "$work/$archive"
   have=$(sha256 "$work/$archive")
   [ "$want" = "$have" ] || fail "the checksum of $archive is $have, not $want; nothing was installed"
 
