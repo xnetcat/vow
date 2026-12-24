@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, I64_EQ, I64_LE, I64_LT};
+use vow_core::builtins::{BOOL, BOOL_FALSE, BOOL_TRUE, I64_EQ, I64_LE, I64_LT};
 use vow_core::{Decl, Span, Term};
 use vow_linear::Moved;
 
@@ -94,22 +94,48 @@ impl Checker<'_> {
         all.push(proof);
     }
 
-    /// After `t` was checked: if that noted a comparison of known numbers, which has computed to `true`, the note gets
-    /// the comparison. `written` is the type of `t` with the variables `env`.
+    /// After `t` was checked: if that noted something that is known without its variables, such as `0 <= 12`, which has
+    /// computed to `true`, the note gets what is written. `written` is the type of `t` with the variables `env`.
     pub(crate) fn note_written(&self, ctx: &Ctx, t: &Term, env: &[V], written: &Term) {
         let Some(Watch::Proofs(all)) = self.ev.budget.watch.as_deref().filter(|_| self.noting()) else { return };
         let (Term::Auto { .. }, Term::Eq { ty, lhs, rhs, .. }) = (t, written) else { return };
         if !matches!(&**ty, Term::Global { name, .. } if **name == *BOOL) {
             return;
         }
-        let (Some((op, a, b)), Some(last)) = (auto::binop(lhs), all.borrow_mut().pop()) else { return };
-        let mut last = last;
-        let computed = ["true", "false"].iter().any(|v| last.goal == format!("Eq(Bool, {v}, {v})"));
-        if computed && [I64_EQ, I64_LT, I64_LE].contains(&op) {
-            let unreduced = Rc::new(Val::Neu(Head::Global(op.into()), vec![self.ev.eval(env, a), self.ev.eval(env, b)]));
-            last.goal = format!("Eq(Bool, {}, {})", self.show(ctx, &unreduced), self.show(ctx, &self.ev.eval(env, rhs)));
+        let mut all = all.borrow_mut();
+        let Some(last) = all.last_mut() else { return };
+        if !["true", "false"].iter().any(|v| last.goal == format!("Eq(Bool, {v}, {v})")) {
+            return;
         }
-        all.borrow_mut().push(last);
+        if let Some((lhs, _)) = self.condition_written(ctx, env, lhs) {
+            last.goal = format!("Eq(Bool, {lhs}, {})", self.show(ctx, &self.ev.eval(env, rhs)));
+        }
+    }
+
+    /// The text of a condition made of comparisons, `&&` and `||`, with the values of its variables; and whether it is an
+    /// `||`, which needs parentheses in an `&&`.
+    fn condition_written(&self, ctx: &Ctx, env: &[V], t: &Term) -> Option<(String, bool)> {
+        if let Some((op @ (I64_EQ | I64_LT | I64_LE), a, b)) = auto::binop(t) {
+            let unreduced = Rc::new(Val::Neu(Head::Global(op.into()), vec![self.ev.eval(env, a), self.ev.eval(env, b)]));
+            return Some((self.show(ctx, &unreduced), false));
+        }
+        let (first, has_eq, yes, no) = auto::on_bool(t)?;
+        // The arms know the first part, by a proof that no comparison names.
+        let mut under = env.to_vec();
+        if has_eq {
+            under.push(Rc::new(Val::Neu(Head::Global(BOOL_TRUE.into()), Vec::new())));
+        }
+        let is = |t: &Term, value: &str| matches!(t, Term::Global { name, .. } if **name == *value);
+        let (first, first_or) = self.condition_written(ctx, env, first)?;
+        if is(no, BOOL_FALSE) {
+            let (second, second_or) = self.condition_written(ctx, &under, yes)?;
+            let inner = |text: String, or: bool| if or { format!("({text})") } else { text };
+            Some((format!("{} && {}", inner(first, first_or), inner(second, second_or)), false))
+        } else if is(yes, BOOL_TRUE) {
+            Some((format!("{first} || {}", self.condition_written(ctx, &under, no)?.0), true))
+        } else {
+            None
+        }
     }
 }
 

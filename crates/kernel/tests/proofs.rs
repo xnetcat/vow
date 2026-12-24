@@ -72,6 +72,20 @@ fn facts_about_literals_are_shown_as_they_are_written() {
     assert_eq!(facts(written), own(&[("auto", "Eq(Bool, 1 <= 2, true)", "")]));
 }
 
+/// Conditions of several parts, with numbers that are known and with some that are not.
+#[test]
+fn facts_with_and_and_or_are_shown() {
+    const BOOK: &str = "fn book(n: i64, at: i64, ghost ok: Eq(Bool, 0 <= at && at < n, true)) -> i64 { at }\n";
+    let src = format!("{BOOK}fn f() -> i64 {{ book(40, 12) }}");
+    assert_eq!(facts(&src), own(&[("book(40, 12)", "Eq(Bool, 0 <= 12 && 12 < 40, true)", "`ok` of `book`")]));
+    let src = format!("{BOOK}fn f(n: i64, ghost h: Eq(Bool, 3 < n, true)) -> i64 {{ book(n, 3) }}");
+    assert_eq!(facts(&src), own(&[("book(n, 3)", "Eq(Bool, 3 < n, true)", "`ok` of `book`")]));
+    let src = format!("{BOOK}fn f(n: i64, at: i64, ghost h: Eq(Bool, 0 <= at && at < n, true)) -> i64 {{ book(n, at) }}");
+    assert_eq!(facts(&src), own(&[("book(n, at)", "Eq(Bool, 0 <= at && at < n, true)", "`ok` of `book`")]));
+    let either = "fn far(a: i64, ghost ok: Eq(Bool, (a < 0 || 9 < a) && a == a && 1 <= a, true)) -> i64 { a }\nfn f() -> i64 { far(12) }";
+    assert_eq!(facts(either), own(&[("far(12)", "Eq(Bool, (12 < 0 || 9 < 12) && 12 == 12 && 1 <= 12, true)", "`ok` of `far`")]));
+}
+
 #[test]
 fn loops_say_where_their_invariant_is_proved() {
     let src = "fn need(ghost h: Eq(Bool, 0 <= 1, true)) -> i64 { 1 }\nproc f(n: i64) -> i64 { loop (i: i64 = 0, ghost low: Eq(Bool, 0 <= i, true) = auto) -> i64 { if i < n { continue(i + 1, auto) } else { break(i) } } }";
