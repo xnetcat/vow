@@ -83,6 +83,20 @@ fn stopped<T>(found: Option<T>, stop: Stop) -> Result<Option<T>, Stopped> {
     Ok(found)
 }
 
+/// The operations of the module `module` that a `provide S = module` gives in the text of `names`.
+/// Nothing declares such a name.
+fn operations(view: &View, names: &Names, module: &str) -> Option<String> {
+    let (service, _) = names.provided.iter().find(|(_, m)| m == module)?;
+    let sites = view.visible(view.root).flat_map(|f| &view.files[f].names.sites).filter(|s| s.kind == SiteKind::Operation);
+    let named = sites.filter_map(|s| s.name.strip_prefix(&**service)?.strip_prefix('.'));
+    let written = named.filter_map(|op| {
+        let target = view.global(view.root, &format!("{module}.{op}"))?;
+        Some(view.place(target).0.names.signature(view.site(target)?.item).to_string())
+    });
+    let all: Vec<String> = written.collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
 /// The types in the declaration around byte `at` of the file of `stage`, if it checked.
 fn types_in(stage: &Stage, at: usize) -> Option<Types> {
     let around = |d: &Decl| d.span().start as usize <= at && at <= d.span().end as usize;
@@ -272,7 +286,10 @@ impl Session {
         }
         let Some((view, found)) = self.named(path, at, stop)? else {
             let own = names.use_at(at).filter(|(u, _)| matches!(u.kind, UseKind::Path { variable: None }));
-            let typed = own.zip(self.view(path)).and_then(|((u, _), v)| Some((u.at(), format!("{}: {}", u.path, v.primitive(&u.path)?))));
+            let typed = own.zip(self.view(path)).and_then(|((u, _), v)| {
+                let primitive = v.primitive(&u.path).map(|t| format!("{}: {t}", u.path));
+                Some((u.at(), primitive.or_else(|| operations(&v, &names, &u.path))?))
+            });
             return Ok(typed.map(|(range, code)| Hover { range, code, declaration: false, comment: String::new() }));
         };
         let Some(target) = found.targets.first().copied() else { return Ok(None) };

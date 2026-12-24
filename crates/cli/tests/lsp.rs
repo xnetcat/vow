@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use client::{string, Client, ALL};
 use support::{at_once, directory, edit, fresh, is_front, repository, Random, Said};
 use vow_lsp::json::Value;
-use vow_lsp::names::{derived, Names, SiteKind, UseKind};
+use vow_lsp::names::{derived, Names, SiteKind, Use, UseKind};
 use vow_lsp::text::Encoding;
 
 const INTERNAL: i64 = -32603;
@@ -136,7 +136,10 @@ fn every_request_on_every_file() {
                 let special = u.is_some_and(|u| ["Eq", "refl", "Eq.elim"].contains(&&*u.path));
                 if is_name && clean && !special {
                     assert!(!hover.is_null(), "{}: {:?}", what("hover", at), u);
-                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path));
+                    // Nor `m` of `provide S = m`, whose operations are.
+                    let module =
+                        |u: &Use| matches!(u.kind, UseKind::Path { variable: None }) && names.provided.iter().any(|p| p.1 == u.path);
+                    let own = u.is_some_and(|u| primitives.iter().any(|p| p.0 == u.path) || module(u));
                     assert_eq!(definition.items().len(), usize::from(!own), "{}: {:?}", what("definition", at), u);
                     // The file is there, and has the name there.
                     for place in definition.items() {
@@ -451,6 +454,9 @@ fn services() {
     assert!(pause.contains("proc pause(n: i64) -> i64 needs Clock") && pause.contains("How long it takes."), "{pause}");
     assert!(hover(&mut c, at("now() => 1")).contains("Clock.now() -> i64 = time.now"));
     assert!(hover(&mut c, at("ns; io")).contains("ns: i64"));
+    // What gives the operations of a service is no declaration, but the operations are some.
+    let still = hover(&mut c, at("still(at)"));
+    assert!(still.contains("proc still.now(ref at: Str) -> i64\nproc still.sleep(ref at: Str, ns: i64) -> io.Done"), "{still}");
     // `needs` and `service` are names, too.
     assert!(hover(&mut c, at("needs\n")).contains("needs: i64") && hover(&mut c, at("service); pause")).contains("service: Str"));
     let places = |c: &mut Client, method: &str, at: usize, more: &str| -> Vec<usize> {
@@ -684,7 +690,10 @@ fn hover_and_signatures() {
         hover("fn f(s: Shape) -> i64 { match s { do|t(a) => a.x, _ => 0 } }"),
         "type Shape { dot(p: geo.Point), line(from: geo.Point, to: geo.Point), none }"
     );
-    assert_eq!(hover("fn f(p: i64) -> Unit { list.Li|st }").lines().next(), Some("type list.List(T: Own) : Own {"));
+    assert_eq!(
+        hover("fn f(p: i64) -> Unit { list.Li|st }").lines().next(),
+        Some("type list.List(T: Own) : Own { nil, cons(head: T, tail: list.List(T)) }")
+    );
     // Nor do names that nobody declares yet.
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.|x, other.gone); let b = p; gone.f(a) }"), "x: i64");
     assert_eq!(hover("fn f(p: geo.Point) -> i64 { let a = missing(p.x, other.gone); let |b = p; gone.f(a) }"), "b: geo.Point");
