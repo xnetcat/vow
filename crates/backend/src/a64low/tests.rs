@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mir::Block;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 struct Rng(u64);
 
@@ -151,7 +151,7 @@ fn random(rng: &mut Rng) -> Fun {
             Cond { test: rng.below(3) == 0, cc: rng.pick(&CCS), a: operand(rng, left), b: operand(rng, 50) }
         };
         let dst = f.nv;
-        let i = match rng.below(13) {
+        let i = match rng.below(15) {
             0 | 1 => Inst::Set { dst, cond: cond(rng) },
             2 | 3 => {
                 let cond = cond(rng);
@@ -162,7 +162,10 @@ fn random(rng: &mut Rng) -> Fun {
                 let addr = Addr { base: operand(rng, 10), index: operand(rng, 10), shift: rng.below(4) as u8, disp: rng.number() };
                 Inst::Lea { dst, addr }
             }
+            // What a choice can do to its second value, which chance alone makes too seldom.
             6 => Inst::Bin { op: BinOp::Sub, dst, a: Op::I(0), b: operand(rng, 0) },
+            7 => Inst::Bin { op: BinOp::Xor, dst, a: operand(rng, 0), b: Op::I(-1) },
+            8 => Inst::Bin { op: BinOp::Add, dst, a: operand(rng, 0), b: Op::I(1) },
             _ => {
                 let op = rng.pick(&BINS);
                 let left = if rng.below(6) == 0 { 100 } else { 0 };
@@ -193,7 +196,7 @@ fn form(op: ArmOp) -> String {
 #[test]
 fn the_forms_do_what_the_operations_did() {
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
-    let mut forms = BTreeSet::new();
+    let mut forms: BTreeMap<String, usize> = BTreeMap::new();
     for n in 0..60_000 {
         let before = random(&mut rng);
         let mut after = before.clone();
@@ -209,7 +212,7 @@ fn the_forms_do_what_the_operations_did() {
         for i in &after.blocks[0].insts {
             legal(i);
             if let Inst::Arm { op, .. } = i {
-                forms.insert(form(*op));
+                *forms.entry(form(*op)).or_default() += 1;
             }
         }
     }
@@ -221,8 +224,8 @@ fn the_forms_do_what_the_operations_did() {
     want.extend(shifted(&[BinOp::And, BinOp::Or, BinOp::Xor], &[Shift::Lsl, Shift::Lsr, Shift::Asr, Shift::Ror]));
     want.extend(["And", "Or", "Xor"].map(|op| format!("{op} Lsl true")));
     want.extend(["Inc", "Inv", "Neg"].iter().flat_map(|o| [true, false].map(|test| format!("Choose {test} {o}"))));
-    let missing: Vec<_> = want.iter().filter(|w| !forms.contains(*w)).collect();
-    assert!(missing.is_empty(), "never made: {missing:?}");
+    let missing: Vec<_> = want.iter().filter(|w| forms.get(*w).is_none_or(|n| *n < 5)).collect();
+    assert!(missing.is_empty(), "hardly ever made: {missing:?} of {forms:?}");
 }
 
 /// Constants are only where the instruction has a place for them.
