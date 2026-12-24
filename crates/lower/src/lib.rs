@@ -390,8 +390,9 @@ struct Sig {
 struct DataInst {
     /// Per constructor, per declared field: its IR type, or `None` when erased.
     fields: Vec<Vec<Rt>>,
-    /// Per constructor, per declared field: whether it is a recursive field of a linear
-    /// type, represented as a pointer (`I64`) to a block holding a value of this type.
+    /// Per constructor, per declared field: whether it is a field of a linear type that holds
+    /// values of that type, represented as a pointer (`I64`) to a block with the field's value
+    /// ([`Lowerer::in_block`]).
     boxed: Vec<Vec<bool>>,
     ctor_names: Vec<Name>,
     data: Name,
@@ -1210,13 +1211,36 @@ impl<'e> Lowerer<'e> {
         Ok(out)
     }
 
-    /// Whether `data` is mentioned in `ty` outside the arguments of the types in `HANDLES`: those
-    /// of a pointer to something that does not depend on them for its look.
+    /// Whether a value of the type `ty` may have one of the data type `data` in it, not behind a
+    /// pointer: whether it is mentioned outside the arguments of vectors and of the types in
+    /// `HANDLES`, whose values look the same whatever these are.
     fn contains_data(&self, ty: &TermRef, data: &str) -> bool {
-        let handle = |n: &str| n != data && HANDLES.contains(&n) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
+        let pointer = |n: &str| n != data && (n == VEC || HANDLES.contains(&n)) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
         let mut found = false;
-        walk_globals_but(ty, &handle, &mut |n| found |= n == data);
+        walk_globals_but(ty, &pointer, &mut |n| found |= n == data);
         found
+    }
+
+    /// What is in the block of the boxed field `field` of the constructor `ctor` of `d`, whose
+    /// instance `ty` with the type arguments `args` is known. The type is worked out here, not
+    /// with the instance: it contains the instance. (Nor is it part of the instance's layout,
+    /// which types with different blocks may share.)
+    fn in_block(&mut self, cx: &mut Cx, d: &DataDecl, (ctor, field): (usize, usize), args: &[TermRef], ty: TypeId, span: Span) -> LResult<TypeId> {
+        let fields = &d.ctors[ctor].fields;
+        if matches!(&**spine(&fields[field].ty).0, Term::Global { name, .. } if *name == d.name) {
+            return Ok(ty);
+        }
+        let base = cx.entries.len();
+        for (j, f) in fields[..field].iter().enumerate() {
+            cx.entries.push(Entry::new(&f.name, &subst_params(&f.ty, args, j as u32), Def::Abstract, Slot::Erased));
+        }
+        let what = format!("field `{}` of `{}.{}`", fields[field].name, d.name, d.ctors[ctor].name);
+        let rt = self.rt_of(&cx.entries, &subst_params(&fields[field].ty, args, field as u32), span, &what);
+        cx.entries.truncate(base);
+        match rt? {
+            Some(Ty::Data(t)) => Ok(t),
+            other => Err(internal(span, format!("{what} is in a block, but is {other:?}"))),
+        }
     }
 
     /// Whether the program can build a value with this constructor ([`Built`]).
@@ -1239,18 +1263,12 @@ impl<'e> Lowerer<'e> {
             return Err(err(E_EMPTY_TYPE, span, format!("`{}` has no constructors, so no value of it can exist at run time", d.name))
                 .note(shown()));
         }
-        // In a linear type, a field whose type is the type itself (applied to its own
-        // parameters, as positivity requires) is boxed. A field that is a vector of such
-        // values is a pointer already, and so are an end of a channel and a stored function,
-        // whatever their arguments mention.
-        let is_boxed = |f: &vow_core::Param| {
-            d.sort == Sort::Own
-                && f.mult != Mult::Ghost
-                && matches!(&**spine(&f.ty).0, Term::Global { name, .. } if *name == d.name)
-        };
+        // In a linear type, a field whose type is the type itself or another data type that has
+        // it as an argument is boxed: values of finite size are not possible otherwise.
+        let recursive = |l: &Lowerer, f: &vow_core::Param| f.mult != Mult::Ghost && l.contains_data(&f.ty, &d.name);
         for c in &d.ctors {
             for f in &c.fields {
-                if f.mult != Mult::Ghost && self.contains_data(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
+                if d.sort != Sort::Own && recursive(self, f) {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
@@ -1307,7 +1325,7 @@ impl<'e> Lowerer<'e> {
             let mut bx = Vec::new();
             let built = self.can_build(&d.name, &c.name);
             for f in &c.fields {
-                let b = is_boxed(f);
+                let b = recursive(self, f);
                 let rt = if f.mult == Mult::Ghost {
                     None
                 } else if b {
@@ -1714,21 +1732,24 @@ impl<'e> Lowerer<'e> {
                 let Some(Ty::Data(tid)) = want else {
                     return Err(internal(span, format!("constructor `{name}` where {want:?} is expected")));
                 };
+                let d = d.clone();
                 let inst = self.insts[tid.0 as usize].clone();
                 if inst.data != d.name || inst.ctor_names.get(ci).map(|c| &**c) != Some(bare) {
                     return Err(internal(span, format!("constructor `{name}` built at type {}", self.types[tid.0 as usize].name)));
                 }
                 self.check_built(tid, ci, span)?;
-                let args: Vec<_> = args[np..]
-                    .iter()
-                    .enumerate()
-                    .map(|(j, a)| {
-                        let boxed = inst.boxed[ci][j];
-                        (*a, if boxed { ArgPos::Boxed(tid) } else { ArgPos::of(mults[j], inst.fields[ci][j]) })
-                    })
-                    .collect();
+                let type_args: Vec<TermRef> = args[..np].iter().map(|a| (*a).clone()).collect();
+                let mut fields = Vec::new();
+                for (j, a) in args[np..].iter().enumerate() {
+                    let pos = if inst.boxed[ci][j] {
+                        ArgPos::Boxed(self.in_block(cx, &d, (ci, j), &type_args, tid, span)?)
+                    } else {
+                        ArgPos::of(mults[j], inst.fields[ci][j])
+                    };
+                    fields.push((*a, pos));
+                }
                 let ctor = u32::try_from(ci).unwrap_or(u32::MAX);
-                self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
+                self.with_args(cx, &fields, false, |_, _, args| Ok(Expr::Ctor { ty: tid, ctor, args }))
             }
             Some(Decl::Axiom(_)) => Err(err(
                 E_AXIOM_AT_RUNTIME,
@@ -1739,6 +1760,8 @@ impl<'e> Lowerer<'e> {
             Some(Decl::Data(_)) | Some(Decl::TypeConst(_)) => {
                 Err(err(E_TYPE_VALUE, span, format!("the type `{name}` cannot be a runtime value")))
             }
+            // The environment holds each member of a group as a function of its own.
+            Some(Decl::Rec(_)) => Err(internal(span, format!("`{name}` is a group"))),
             None => Err(internal(span, format!("`{name}` has no checked declaration"))),
         }
     }
@@ -2072,7 +2095,7 @@ impl<'e> Lowerer<'e> {
                     }
                     let base = cx.entries.len();
                     let mut binders = Vec::new();
-                    // Boxed fields: (pointer local, value local, whether the match owns it).
+                    // Boxed fields: (pointer local, value local, its type, whether the match owns it).
                     let mut unbox = Vec::new();
                     for (j, (f, x)) in c.fields.iter().zip(&arm.binders).enumerate() {
                         let fty = subst_params(&f.ty, &st_args, j as u32);
@@ -2082,8 +2105,13 @@ impl<'e> Lowerer<'e> {
                                 let id = cx.fresh(ty);
                                 binders.push(id);
                                 if inst.boxed[ci][j] {
-                                    let v = cx.fresh(Ty::Data(tid));
-                                    unbox.push((id, v, mult != Mult::Ref));
+                                    // Its type is in scope of what is around the match.
+                                    let fields = cx.entries.split_off(base);
+                                    let held = self.in_block(cx, &d, (ci, j), &st_args, tid, span);
+                                    cx.entries.extend(fields);
+                                    let held = held?;
+                                    let v = cx.fresh(Ty::Data(held));
+                                    unbox.push((id, v, held, mult != Mult::Ref));
                                     Slot::Local(v)
                                 } else {
                                     Slot::Local(id)
@@ -2105,8 +2133,8 @@ impl<'e> Lowerer<'e> {
                     let mut body = r?;
                     // A consuming match takes the value out of its block and frees the
                     // block; a borrowing one only reads it.
-                    for (ptr, v, owned) in unbox.into_iter().rev() {
-                        let f = if owned { self.fns.unbox_fn(&self.types, tid) } else { self.fns.peek_fn(&self.types, tid) };
+                    for (ptr, v, held, owned) in unbox.into_iter().rev() {
+                        let f = if owned { self.fns.unbox_fn(&self.types, held) } else { self.fns.peek_fn(&self.types, held) };
                         body = Expr::Let { local: v, val: Box::new(rt::call(f, vec![Expr::Local(ptr)])), body: Box::new(body) };
                     }
                     out.push(MatchArm { binders, body });

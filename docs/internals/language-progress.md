@@ -13,14 +13,21 @@ stored function; B `derive`; C procs that call each other; D `std/shared.vow`, s
   regular names in `std/{std,vec,list,option,table,map,intmap,json,hash}.vow`. LANGUAGE.md 5.8, codes E1040-E1043. Tests:
   `crates/lower/tests/derive.rs`, `crates/cli/tests/derive.rs`. Known limit: a list or tree inside another field recurses.
 
+- **C.** `rec { proc a(..) .. proc b(..) .. }` is `Decl::Rec` (`crates/core/src/decl.rs`) through both checkers, ownership, cache and
+  lowering; `Env::decl` gives each member as a `Decl::Fn`. A data type may be an argument of another one that *carries* the parameter
+  (`structural.rs` in the kernel, `termination.rs` in the second checker). LANGUAGE.md 5.3 and 5.9 have the arguments. Codes E1044,
+  E2540, E2660. Attacks: `crates/kernel/tests/{groups,nested}.rs`, `crates/recheck/tests/{groups,types}.rs`,
+  `crates/lower/tests/groups.rs`. Example: `examples/script.vow`.
+
 ## Next
 
-- C: `rec { proc a(..) .. proc b(..) .. }`, `Decl::Rec` through both checkers, cache and lowering; mutually recursive data through
-  type parameters; an example with statements and expressions. Codes E1044+, E2540+, E2660+.
-- D `std/shared.vow`, `http.serve` with state per thread. At the end: whole suite, delete this file.
+- D `std/shared.vow` (`shared.use`, because `with` is a keyword), `http.serve_with` with a state for each thread. At the end: whole
+  suite, delete this file.
 
 ## Ruled out
 
 - A: telling sets of makers apart by the text of the types (`Below(3)` and `Below(n)` must meet).
 - B: helper functions for each constructor in `from_json` (the type inside itself would call forward).
 - C: signatures read ahead in a file (declarations would need another order than the one written).
+- C: parameters of types with proofs about their containers, such as `table.Table`, as carried ones (needs an argument about each
+  function in the proof).

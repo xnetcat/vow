@@ -70,6 +70,7 @@ fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
         }
         Decl::Fn(f) if f.kind == vow_core::FnKind::Total => vec![(f.name.clone(), 2)],
         Decl::Fn(f) => vec![(f.name.clone(), 3)],
+        Decl::Rec(_) => d.names().map(|n| (n.clone(), 3)).collect(),
         Decl::Extern(e) if e.kind == vow_core::FnKind::Total => vec![(e.name.clone(), 2)],
         Decl::Extern(e) => vec![(e.name.clone(), 3)],
         Decl::Axiom(a) => vec![(a.name.clone(), 4)],
@@ -130,12 +131,17 @@ fn collect(t: &TermRef, out: &mut Vec<TermRef>) {
     }
 }
 
-/// Renames a declaration (and its own recursive references) to `new`.
+/// Renames a declaration (and its own recursive references) to `new`; of a group the members
+/// after the first to `new` and a number.
 fn rename(d: &Decl, new: &str) -> Decl {
-    let old = d.name().clone();
+    let news = |i: usize| -> Name { if i == 0 { new.into() } else { format!("{new}.{i}").into() } };
+    let olds: Vec<Name> = d.names().cloned().collect();
     let mut fix = |t: &TermRef| {
         rewrite(t, &mut |n| match &**n {
-            Term::Global { name, span } if *name == old => Some(Rc::new(Term::Global { name: new.into(), span: *span })),
+            Term::Global { name, span } => {
+                let i = olds.iter().position(|old| old == name)?;
+                Some(Rc::new(Term::Global { name: news(i), span: *span }))
+            }
             _ => None,
         })
     };
@@ -143,6 +149,11 @@ fn rename(d: &Decl, new: &str) -> Decl {
     match d {
         Decl::Data(x) => Decl::Data(vow_core::DataDecl { name: new.into(), ..x }),
         Decl::Fn(x) => Decl::Fn(vow_core::FnDecl { name: new.into(), ..x }),
+        Decl::Rec(mut x) => {
+            x.first.name = news(0);
+            x.rest.iter_mut().enumerate().for_each(|(i, f)| f.name = news(i + 1));
+            Decl::Rec(x)
+        }
         Decl::Axiom(x) => Decl::Axiom(vow_core::AxiomDecl { name: new.into(), ..x }),
         Decl::Extern(x) => Decl::Extern(vow_core::ExternDecl { name: new.into(), ..x }),
         Decl::TypeConst(x) => Decl::TypeConst(vow_core::TypeConstDecl { name: new.into(), ..x }),
@@ -278,6 +289,7 @@ fn mutate(rng: &mut Rng, d: &Decl, p: &Pools, op: &str) -> Option<Decl> {
                 let ps: Vec<&mut vow_core::Param> = match &mut d2 {
                     Decl::Data(x) => x.params.iter_mut().chain(x.ctors.iter_mut().flat_map(|c| c.fields.iter_mut())).collect(),
                     Decl::Fn(x) => x.params.iter_mut().collect(),
+                    Decl::Rec(x) => std::iter::once(&mut x.first).chain(&mut x.rest).flat_map(|f| f.params.iter_mut()).collect(),
                     Decl::Extern(x) => x.params.iter_mut().collect(),
                     Decl::TypeConst(x) => x.params.iter_mut().collect(),
                     Decl::Axiom(_) => Vec::new(),

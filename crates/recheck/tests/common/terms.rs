@@ -176,12 +176,10 @@ pub fn map_terms(d: &Decl, f: &mut dyn FnMut(&TermRef) -> TermRef) -> Decl {
             let ctors = x.ctors.iter().map(|c| vow_core::CtorDecl { fields: ps(&c.fields, f), ..c.clone() }).collect();
             Decl::Data(vow_core::DataDecl { params, ctors, ..x.clone() })
         }
-        Decl::Fn(x) => {
-            let params = ps(&x.params, f);
-            let ret = f(&x.ret);
-            let body = f(&x.body);
-            let decreases = x.decreases.as_ref().map(&mut *f);
-            Decl::Fn(vow_core::FnDecl { params, ret, body, decreases, ..x.clone() })
+        Decl::Fn(x) => Decl::Fn(map_fn(x, f)),
+        Decl::Rec(x) => {
+            let first = map_fn(&x.first, f);
+            Decl::Rec(vow_core::RecDecl { first, rest: x.rest.iter().map(|m| map_fn(m, f)).collect(), span: x.span })
         }
         Decl::Axiom(x) => Decl::Axiom(vow_core::AxiomDecl { ty: f(&x.ty), ..x.clone() }),
         Decl::Extern(x) => {
@@ -190,6 +188,14 @@ pub fn map_terms(d: &Decl, f: &mut dyn FnMut(&TermRef) -> TermRef) -> Decl {
         }
         Decl::TypeConst(x) => Decl::TypeConst(vow_core::TypeConstDecl { params: ps(&x.params, f), ..x.clone() }),
     }
+}
+
+fn map_fn(x: &vow_core::FnDecl, f: &mut dyn FnMut(&TermRef) -> TermRef) -> vow_core::FnDecl {
+    let params = x.params.iter().map(|p| vow_core::Param { ty: f(&p.ty), ..p.clone() }).collect();
+    let ret = f(&x.ret);
+    let body = f(&x.body);
+    let decreases = x.decreases.as_ref().map(&mut *f);
+    vow_core::FnDecl { params, ret, body, decreases, ..x.clone() }
 }
 
 /// The body of a function declaration.

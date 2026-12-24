@@ -50,8 +50,8 @@ proc main() -> i64 {                        // always this signature
 // prints: 7
 ```
 
-- Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself;
-  there is no mutual recursion.
+- Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself; procs that call each
+  other go in one `rec { .. }` (below); two `fn`s cannot.
 - `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in
   expressions.
 - No implicit arguments: type arguments are written (`vec.push(Item, v, x)`,
@@ -137,6 +137,27 @@ proc main() -> i64 {
   `fn unbox(ghost T: Own, b: Box(T)) -> T`, called `unbox(Str, b)`. `T: Type` is for copyable
   types only, `T: Own` for any.
 - A `match` or `if` whose type is not known from context may need `let n: i64 = ..`.
+
+**Types that contain each other, procs that call each other.** The first type takes the later one as a parameter; the procs go in one group:
+
+```vow
+type Stmt(E: Own) : Own { print(e: E), twice(e: E) } derive (free)
+type Expr : Own { num(n: i64), add(a: Expr, b: Expr), after(s: Stmt(Expr), e: Expr) } derive (free)
+
+rec {
+  proc eval(ref e: Expr) -> i64 {
+    match e { num(n) => n, add(a, b) => eval(a) + eval(b), after(s, e) => { run(s); eval(e) } }
+  }
+  proc run(ref s: Stmt(Expr)) -> Unit {
+    match s { print(e) => io.print_i64(eval(e)), twice(e) => { eval(e); eval(e); } }
+  }
+}
+```
+
+- A type may contain itself through a vector, a `list.List`, an `option.Owned` or a type of yours that only *contains* its parameter. With
+  a function over the parameter or a proof about a value of it in between (`map.Map` has some), it is E2010.
+- Only procs go in a group (E1044). A tail call to *another* member may grow the stack; one to the same proc does not.
+  `examples/script.vow` is a parser and an interpreter written this way.
 
 **Do not write `free`, `clone`, `eq`, `show` or JSON by hand.** `derive` after a type writes them, for its fields by name:
 
@@ -820,7 +841,8 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
   it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
   with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
-  stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), mutual recursion, universe polymorphism.
+  stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in
+  `rec { .. }`), universe polymorphism.
 - Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
   `Str` or `i64`.
 - Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads

@@ -65,6 +65,8 @@ struct LetPattern {
 #[derive(Debug)]
 pub enum Item {
     Decl(Box<Decl>),
+    /// `rec { .. }`: at least one [`Decl::Fn`], each a proc.
+    Group(Vec<Decl>, Span),
     Failed(Option<Header>),
 }
 
@@ -100,6 +102,25 @@ fn is_decl_start(t: &Tok) -> bool {
     )
 }
 
+/// What stays known of a declaration that is given up after it was parsed.
+fn header_of(d: &Decl) -> Header {
+    let (name, kind) = match d {
+        Decl::Fn { name, kind, params, decreases, .. } => {
+            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: decreases.is_some() })
+        }
+        Decl::Extern { name, kind, params, .. } => {
+            (name, HeaderKind::Fn { kind: *kind, params: count(params.len()), decreases: false })
+        }
+        Decl::Data { name, params, ctors, .. } => {
+            let ctors = ctors.iter().map(|c| (c.name.name.clone(), count(c.fields.len()))).collect();
+            (name, HeaderKind::Data { params: count(params.len()), ctors })
+        }
+        Decl::TypeConst { name, params, .. } => (name, HeaderKind::TypeConst { params: count(params.len()) }),
+        Decl::Axiom { name, .. } => (name, HeaderKind::Axiom),
+    };
+    Header { name: name.name.clone(), kind }
+}
+
 /// Parses the imports at the top of the file and stops at the first other token. Returns
 /// the imports and the position of that token.
 pub fn imports(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Import>, u32) {
@@ -129,27 +150,15 @@ pub fn parse(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
                 p.recover_import();
             }
         } else if is_decl_start(p.cur()) {
-            p.nesting = 0;
-            p.header = None;
-            p.spent = Spent::default();
-            match p.decl() {
+            match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
-                Err(()) => {
-                    items.push(Item::Failed(p.header.take()));
-                    // Step over the declaration's keywords so that recovery does not
-                    // stop at the `fn` of the same `export fn NAME`.
-                    let prefixed =
-                        matches!(
-                            p.tok_at(start).tok,
-                            Tok::Export | Tok::Extern | Tok::Builtin
-                        ) && matches!(p.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
-                    p.pos = start + if prefixed { 2 } else { 1 };
-                    p.recover();
-                }
+                Err(header) => items.push(Item::Failed(header)),
             }
+        } else if p.at_word("rec") {
+            p.group(&mut items);
         } else {
             p.error_expected(
-                "a declaration (`type`, `fn`, `proc`, `axiom`, `extern`, `export` or `builtin`)",
+                "a declaration (`type`, `fn`, `proc`, `rec`, `axiom`, `extern`, `export` or `builtin`)",
             );
             p.pos = start + 1;
             p.recover();
@@ -203,7 +212,7 @@ impl<'a> Parser<'a> {
 
     /// Skips to just after the next `;`, or to the next `import` or declaration.
     fn recover_import(&mut self) {
-        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) {
+        while !self.at(&Tok::Eof) && !self.at(&Tok::Import) && !is_decl_start(self.cur()) && !self.at_group() {
             let semi = self.at(&Tok::Semi);
             self.bump();
             if semi {
@@ -317,12 +326,20 @@ impl<'a> Parser<'a> {
     fn recover(&mut self) {
         while !self.at(&Tok::Eof) {
             match self.cur() {
+                Tok::Ident(_) if self.at_group() => return,
                 Tok::Type | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin => return,
                 Tok::Fn | Tok::Proc if matches!(self.peek(1), Tok::Ident(_)) => return,
                 Tok::Import if matches!(self.peek(1), Tok::Str(_)) => return,
                 _ => self.pos += 1,
             }
         }
+    }
+
+    /// Whether a group `rec { proc NAME ..` starts here. `rec` alone may be a variable, as in
+    /// `match rec { .. }`.
+    fn at_group(&self) -> bool {
+        let member = matches!((self.peek(2), self.peek(3)), (Tok::Export, _) | (Tok::Proc, Tok::Ident(_)));
+        self.at_word("rec") && *self.peek(1) == Tok::LBrace && member
     }
 
     // ---- depth limits ----
@@ -353,6 +370,101 @@ impl<'a> Parser<'a> {
     }
 
     // ---- declarations ----
+
+    /// A declaration. After an error what is known about it, and the parser is at the start of
+    /// the next one.
+    fn whole_decl(&mut self) -> Result<Decl, Option<Header>> {
+        let start = self.pos;
+        self.nesting = 0;
+        self.header = None;
+        self.spent = Spent::default();
+        self.decl().map_err(|()| {
+            // Step over the declaration's keywords so that recovery does not stop at the `fn`
+            // of the same `export fn NAME`.
+            let prefixed = matches!(self.tok_at(start).tok, Tok::Export | Tok::Extern | Tok::Builtin)
+                && matches!(self.tok_at(start + 1).tok, Tok::Fn | Tok::Proc | Tok::Type);
+            self.pos = start + if prefixed { 2 } else { 1 };
+            self.recover();
+            self.header.take()
+        })
+    }
+
+    /// `"rec" "{" (export? proc)+ "}"`, at `rec`. If something in it is wrong, each member is a
+    /// failed declaration: no body can be checked without the signatures of all.
+    fn group(&mut self, items: &mut Vec<Item>) {
+        let start = self.bump();
+        if self.expect(Tok::LBrace, "`{` to start the group of procs").is_err() {
+            return self.recover();
+        }
+        // An error in a member must not reach the declarations after the group.
+        let end = self.closing_brace();
+        let (mut members, mut failed, mut stray) = (Vec::new(), false, false);
+        while self.pos < end {
+            let export = self.at(&Tok::Export);
+            let kind = if export { self.peek(1) } else { self.cur() };
+            if !is_decl_start(kind) {
+                let expected = if export { "`proc` after `export`" } else { "a proc or `}`" };
+                // Once: what follows is most likely more of the same.
+                if !stray {
+                    self.error_expected(expected);
+                }
+                (failed, stray) = (true, true);
+                // Over this token, at which recovery could stop again without end.
+                self.bump();
+                self.recover();
+            } else {
+                if *kind != Tok::Proc {
+                    self.diags.push(
+                        Diag::new(
+                            codes::GROUP_MEMBER,
+                            self.span(),
+                            format!("a `rec` group holds only procs: expected `proc` or `export proc`, found {}", kind.describe()),
+                        )
+                        .note("only procs may call each other; declare everything else before the group"),
+                    );
+                    failed = true;
+                }
+                match self.whole_decl() {
+                    Ok(d) => members.push(Ok(d)),
+                    Err(header) => {
+                        members.push(Err(header));
+                        failed = true;
+                    }
+                }
+            }
+            self.pos = self.pos.min(end);
+        }
+        if self.expect(Tok::RBrace, "a proc or `}`").is_err() {
+            failed = true;
+        } else if members.is_empty() && !failed {
+            let message = "an empty `rec` group: expected at least one proc, found `}`";
+            self.diags.push(Diag::new(codes::GROUP_MEMBER, self.since(start), message));
+            failed = true;
+        }
+        if failed {
+            items.extend(members.into_iter().map(|m| Item::Failed(m.map_or_else(|h| h, |d| Some(header_of(&d))))));
+        } else {
+            items.push(Item::Group(members.into_iter().flatten().collect(), self.since(start)));
+        }
+    }
+
+    /// The position of the `}` that closes the `{` just read, or of the end of the file.
+    fn closing_brace(&self) -> usize {
+        let mut open = 1;
+        let mut at = self.pos;
+        loop {
+            match self.tok_at(at).tok {
+                Tok::LBrace => open += 1,
+                Tok::RBrace => open -= 1,
+                Tok::Eof => return at,
+                _ => {}
+            }
+            if open == 0 {
+                return at;
+            }
+            at += 1;
+        }
+    }
 
     fn decl(&mut self) -> P<Decl> {
         match self.cur() {

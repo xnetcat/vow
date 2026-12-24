@@ -31,7 +31,10 @@ links. The order within a part is not a schedule.
   type for its environment in the logic, and has not been needed.
 - **`http.serve` gives its handler no state.** A server whose requests share data writes its own
   accept loop.
-- **Universe polymorphism, mutual recursion, indexed families, traits, other integer types.** Each
+- **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
+  function with a parameter that says which one is meant does the same today.
+- **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.
+- **Universe polymorphism, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types
   cover most of its uses.

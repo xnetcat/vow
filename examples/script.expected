@@ -1,0 +1,19 @@
+120
+104
+2
+3
+5
+7
+11
+13
+17
+19
+23
+29
+if_(op(60, var("a"), num(1)), block([set("b", op(43, op(42, num(2), var("a")), num(1)))], var("b")), block([], num(3)))
+-4
+error: division by zero
+error: no variable y
+error at 12: expected )
+error at 20: expected an expression
+main: 0

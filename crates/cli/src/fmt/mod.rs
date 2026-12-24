@@ -544,38 +544,8 @@ impl Formatter<'_> {
 
     /// The top level: imports and declarations, each on lines of their own.
     fn file(&self, nodes: &[Node]) -> Doc {
-        let kind = |n: &Node| match n {
-            Node::Tok(i) => Some(self.s.tok(*i)),
-            Node::Group { .. } => None,
-        };
-        let starts = |n: &Node, next: Option<&Node>| match kind(n) {
-            Some(Tok::Import | Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin) => true,
-            // Not the `fn` of a lambda.
-            Some(Tok::Fn) => matches!(next.and_then(kind), Some(Tok::Ident(_))),
-            _ => false,
-        };
         let mut out = Vec::new();
-        let mut i = 0;
-        while i < nodes.len() {
-            let mut end = i + 1;
-            // `export fn`, `extern proc` and `builtin type` are one start.
-            if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
-                end += 1;
-            }
-            while end < nodes.len() && !starts(&nodes[end], nodes.get(end + 1)) {
-                end += 1;
-            }
-            let decl = &nodes[i..end.min(nodes.len())];
-            out.push(Doc::Hard);
-            self.s.before(decl[0].first(), true, &mut out);
-            let last = decl[decl.len() - 1].last();
-            self.placed.borrow_mut()[decl[0].first()].0 = true;
-            // A comment after the last token does not break the declaration.
-            self.placed.borrow_mut()[last].1 = true;
-            out.push(self.declaration(decl));
-            self.s.after(last, &mut out);
-            i = end;
-        }
+        self.declarations(nodes, true, &mut out);
         let eof = self.s.tokens.len() - 1;
         out.push(Doc::Hard);
         self.s.before(eof, !nodes.is_empty(), &mut out);
@@ -586,7 +556,74 @@ impl Formatter<'_> {
         Doc::Concat(out)
     }
 
+    /// The braces of a group of procs `rec { .. }`, if `nodes` starts with one.
+    fn rec_group<'n>(&self, nodes: &'n [Node]) -> Option<&'n Node> {
+        let [Node::Tok(word), braces @ Node::Group { open, inside, .. }, ..] = nodes else { return None };
+        let kind = |i: usize| match inside.get(i) {
+            Some(Node::Tok(t)) => Some(self.s.tok(*t)),
+            _ => None,
+        };
+        // `rec` can be a name elsewhere, but no block starts like this.
+        let member = matches!((kind(0), kind(1)), (Some(Tok::Export), _) | (Some(Tok::Proc), Some(Tok::Ident(_))));
+        let rec = matches!(self.s.tok(*word), Tok::Ident(w) if &**w == "rec") && *self.s.tok(*open) == Tok::LBrace;
+        (rec && member).then_some(braces)
+    }
+
+    /// Declarations below each other. `blank`: an empty line before the first one is kept.
+    fn declarations(&self, nodes: &[Node], blank: bool, out: &mut Vec<Doc>) {
+        let kind = |n: &Node| match n {
+            Node::Tok(i) => Some(self.s.tok(*i)),
+            Node::Group { .. } => None,
+        };
+        let starts = |rest: &[Node]| match kind(&rest[0]) {
+            Some(Tok::Import | Tok::Type | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin) => true,
+            // Not the `fn` of a lambda.
+            Some(Tok::Fn) => matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_))),
+            _ => self.rec_group(rest).is_some(),
+        };
+        let mut i = 0;
+        while i < nodes.len() {
+            let mut end = i + 1;
+            // `export fn`, `extern proc` and `builtin type` are one start.
+            if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
+                end += 1;
+            }
+            while end < nodes.len() && !starts(&nodes[end..]) {
+                end += 1;
+            }
+            let decl = &nodes[i..end.min(nodes.len())];
+            out.push(Doc::Hard);
+            self.s.before(decl[0].first(), blank || i > 0, out);
+            let last = decl[decl.len() - 1].last();
+            self.placed.borrow_mut()[decl[0].first()].0 = true;
+            // A comment after the last token does not break the declaration.
+            self.placed.borrow_mut()[last].1 = true;
+            out.push(self.declaration(decl));
+            self.s.after(last, out);
+            i = end;
+        }
+    }
+
+    /// `rec { .. }`: the procs of the group below each other, further in.
+    fn members(&self, word: usize, open: usize, inside: &[Node], close: usize) -> Doc {
+        let mut out = Vec::new();
+        self.token(word, &mut out);
+        out.push(text(" "));
+        self.token(open, &mut out);
+        let mut body = Vec::new();
+        self.declarations(inside, false, &mut body);
+        self.s.before(close, true, &mut body);
+        out.push(nest(Doc::Concat(body)));
+        out.push(Doc::Hard);
+        out.push(text("}"));
+        self.close(close, &mut out);
+        Doc::Concat(out)
+    }
+
     fn declaration(&self, nodes: &[Node]) -> Doc {
+        if let (Some(Node::Group { open, close, inside }), Node::Tok(word)) = (self.rec_group(nodes), &nodes[0]) {
+            return self.members(*word, *open, inside, *close);
+        }
         let is_type = nodes.iter().take(2).any(|n| matches!(n, Node::Tok(i) if *self.s.tok(*i) == Tok::Type));
         // The body, when the declaration ends in one, is laid out after its head, so that
         // a head broken over lines does not indent it further. It shares the

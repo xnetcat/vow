@@ -16,12 +16,12 @@ use crate::parser::{self, Header, HeaderKind, Item};
 use crate::habits::instead_of_name;
 use crate::similar::similar;
 use crate::{Derived, Globals, Lookup, Vis};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
     Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar,
-    Motive, Mult, Name, Param, Run, Span, Term, TermRef, TypeConstDecl,
+    Motive, Mult, Name, Param, RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn name(s: &str) -> Name {
@@ -113,7 +113,7 @@ pub(crate) fn resolve_items(
 ) -> Vec<Decl> {
     let File { src, vis, allow_builtin } = file;
     let mut out = Vec::new();
-    let mut later: HashSet<String> = items.iter().flat_map(declared).collect();
+    let mut later: HashMap<String, bool> = items.iter().flat_map(|i| declared(i).into_iter().map(move |n| (n, is_proc(i)))).collect();
     for item in items {
         for n in declared(&item) {
             later.remove(&n);
@@ -121,6 +121,23 @@ pub(crate) fn resolve_items(
         match item {
             Item::Failed(Some(header)) => register_header(globals, header, vis.file),
             Item::Failed(None) => {}
+            Item::Group(mut members, span) => {
+                let before = diags.len();
+                let own: Vec<_> = members.iter().flat_map(implied::of_decl).collect();
+                members.iter_mut().for_each(|d| implied::complete(d, &own, globals, vis, written));
+                let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), later: &later, diags };
+                // Every member is declared before the first body is read. A signature that
+                // mentions one is refused by the kernel, which checks them with none declared.
+                let declared: Vec<bool> = members.iter().map(|d| r.declare_function(d)).collect();
+                let mut fns = members.into_iter().zip(declared).filter_map(|(d, ok)| r.function(d, ok));
+                let group = fns.next().map(|first| RecDecl { first, rest: fns.collect(), span });
+                if diags.len() == before {
+                    out.extend(group.map(Decl::Rec));
+                }
+                for (n, i) in own {
+                    globals.insert_implied(n, i);
+                }
+            }
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
@@ -185,18 +202,36 @@ pub(crate) fn resolve_items(
 fn declared(item: &Item) -> Vec<String> {
     let (name, ctors): (&str, Vec<&str>) = match item {
         Item::Failed(None) => return Vec::new(),
+        Item::Group(members, _) => return members.iter().flat_map(declared_by).collect(),
         Item::Failed(Some(h)) => match &h.kind {
             HeaderKind::Data { ctors, .. } => (&h.name, ctors.iter().map(|(c, _)| c.as_str()).collect()),
             _ => (&h.name, Vec::new()),
         },
-        Item::Decl(d) => match &**d {
-            ast::Decl::Data { name, ctors, .. } => (&name.name, ctors.iter().map(|c| c.name.name.as_str()).collect()),
-            ast::Decl::Fn { name, .. }
-            | ast::Decl::Extern { name, .. }
-            | ast::Decl::TypeConst { name, .. }
-            | ast::Decl::Axiom { name, .. } => (&name.name, Vec::new()),
-        },
+        Item::Decl(d) => return declared_by(d),
     };
+    with_ctors(name, ctors)
+}
+
+/// Whether `item` declares procs.
+fn is_proc(item: &Item) -> bool {
+    match item {
+        Item::Group(..) => true,
+        Item::Decl(d) => matches!(&**d, ast::Decl::Fn { kind: FnKind::Proc, .. }),
+        Item::Failed(h) => matches!(h, Some(Header { kind: HeaderKind::Fn { kind: FnKind::Proc, .. }, .. })),
+    }
+}
+
+fn declared_by(d: &ast::Decl) -> Vec<String> {
+    match d {
+        ast::Decl::Data { name, ctors, .. } => with_ctors(&name.name, ctors.iter().map(|c| c.name.name.as_str()).collect()),
+        ast::Decl::Fn { name, .. }
+        | ast::Decl::Extern { name, .. }
+        | ast::Decl::TypeConst { name, .. }
+        | ast::Decl::Axiom { name, .. } => vec![name.name.clone()],
+    }
+}
+
+fn with_ctors(name: &str, ctors: Vec<&str>) -> Vec<String> {
     ctors.into_iter().map(|c| format!("{name}.{c}")).chain([name.to_string()]).collect()
 }
 
@@ -272,7 +307,7 @@ struct Resolver<'a> {
     /// pushes `None`: `continue` and `break` cannot reach through it.
     loops: Vec<Option<usize>>,
     /// The names that this file declares after the current declaration.
-    later: &'a HashSet<String>,
+    later: &'a HashMap<String, bool>,
     diags: &'a mut Vec<Diag>,
 }
 
@@ -361,6 +396,70 @@ impl<'a> Resolver<'a> {
             }
         }
         false
+    }
+
+    /// Declares the function `d` by its name and its number of parameters. False when the name
+    /// cannot be declared, which is reported.
+    fn declare_function(&mut self, d: &ast::Decl) -> bool {
+        let ast::Decl::Fn { kind, name, params, .. } = d else { return false };
+        let ok = self.decl_name_ok(name);
+        if ok {
+            self.insert(name.name.clone(), fn_kind(*kind, count(params.len())));
+        }
+        ok
+    }
+
+    /// The function `d`, for which [`Resolver::declare_function`] returned `ok`.
+    fn function(&mut self, d: ast::Decl, ok: bool) -> Option<FnDecl> {
+        let ast::Decl::Fn { kind, name: id, params, ret, decreases, body, export, span } = d else { return None };
+        let env = hoist::Env {
+            globals: self.globals,
+            vis: self.vis,
+        };
+        let reported = self.diags.len();
+        let body = hoist::hoist_fn(
+            env,
+            kind,
+            &params,
+            &ret,
+            decreases.as_ref(),
+            body,
+            self.diags,
+        );
+        let n = params.len();
+        let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
+        let measure = decreases.iter().map(|m| (m, n));
+        let deep = self.too_deep(types.chain([(&ret, n), (&body, n)]).chain(measure));
+        // `f.unfold` is declared after `f`'s body, which therefore cannot use it.
+        let unfold = decreases.as_ref().filter(|_| ok).map(|m| m.span);
+        if deep {
+            if let Some(at) = unfold {
+                self.declare_unfold(&id.name, count(n), at);
+            }
+            return None;
+        }
+        let core_params = self.params(&params);
+        let ret = self.expr(&ret);
+        let decreases = decreases.as_ref().map(|m| self.expr(m));
+        let body = self.expr(&body);
+        // A name reported there may have been moved to where it is unknown.
+        let par: Vec<Span> =
+            self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
+        self.diags.retain(|d| d.code != codes::UNKNOWN_NAME || !par.contains(&d.span));
+        self.locals.clear();
+        if let Some(at) = unfold {
+            self.declare_unfold(&id.name, count(n), at);
+        }
+        Some(FnDecl {
+            kind,
+            name: name(&id.name),
+            params: core_params,
+            ret,
+            body,
+            export,
+            decreases,
+            span,
+        })
     }
 
     /// Resolves one declaration. Returns `None` when it is too deep to resolve; the
@@ -472,68 +571,9 @@ impl<'a> Resolver<'a> {
                     span,
                 }))
             }
-            ast::Decl::Fn {
-                kind,
-                name: id,
-                params,
-                ret,
-                decreases,
-                body,
-                export,
-                span,
-            } => {
-                let ok = self.decl_name_ok(&id);
-                if ok {
-                    self.insert(id.name.clone(), fn_kind(kind, count(params.len())));
-                }
-                let env = hoist::Env {
-                    globals: self.globals,
-                    vis: self.vis,
-                };
-                let reported = self.diags.len();
-                let body = hoist::hoist_fn(
-                    env,
-                    kind,
-                    &params,
-                    &ret,
-                    decreases.as_ref(),
-                    body,
-                    self.diags,
-                );
-                let n = params.len();
-                let types = params.iter().enumerate().map(|(i, p)| (&p.ty, i));
-                let measure = decreases.iter().map(|m| (m, n));
-                let deep = self.too_deep(types.chain([(&ret, n), (&body, n)]).chain(measure));
-                // `f.unfold` is declared after `f`'s body, which therefore cannot use it.
-                let unfold = decreases.as_ref().filter(|_| ok).map(|m| m.span);
-                if deep {
-                    if let Some(at) = unfold {
-                        self.declare_unfold(&id.name, count(n), at);
-                    }
-                    return None;
-                }
-                let core_params = self.params(&params);
-                let ret = self.expr(&ret);
-                let decreases = decreases.as_ref().map(|m| self.expr(m));
-                let body = self.expr(&body);
-                // A name reported there may have been moved to where it is unknown.
-                let par: Vec<Span> =
-                    self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
-                self.diags.retain(|d| d.code != codes::UNKNOWN_NAME || !par.contains(&d.span));
-                self.locals.clear();
-                if let Some(at) = unfold {
-                    self.declare_unfold(&id.name, count(n), at);
-                }
-                Some(Decl::Fn(FnDecl {
-                    kind,
-                    name: name(&id.name),
-                    params: core_params,
-                    ret,
-                    body,
-                    export,
-                    decreases,
-                    span,
-                }))
+            ast::Decl::Fn { .. } => {
+                let ok = self.declare_function(&d);
+                self.function(d, ok).map(Decl::Fn)
             }
             ast::Decl::Extern {
                 kind,
@@ -729,8 +769,9 @@ impl<'a> Resolver<'a> {
         if self.diags.len() > MAX_NOTED {
             return;
         }
-        let note = if self.later.contains(path) {
-            format!("`{path}` is declared further down in this file; move its declaration up, before this one")
+        let note = if self.later.contains_key(path) {
+            let group = if self.later[path] { "; procs that call each other go in one group, `rec { proc .. proc .. }`" } else { "" };
+            format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()
         } else {

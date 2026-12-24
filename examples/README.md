@@ -24,6 +24,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `tree.vow` | a binary search tree as a recursive linear type: built, borrowed, consumed |
 | `inventory.vow` | hash maps from strings to records (`std/map.vow`): counts proved not to be negative, a map whose values own strings changed and read in place, removal |
 | `records.vow` | records sorted by two keys (`std/sort.vow`), and the proof that the result is ordered used to index it |
+| `script.vow` | a parser by recursive descent and an interpreter for a small language: statements in expressions in statements, and procs that call each other (`rec`) |
 | `tokens.vow` | a tokenizer that produces a vector of tokens (`std/vec.vow`), every byte read proved in bounds |
 | `prices.vow` | records with floats and strings in vectors, sorted, folded and mapped with functions passed as arguments |
 | `page.vow` | a page as a value (`std/html.vow`) written as HTML text; what is in a string cannot become markup |

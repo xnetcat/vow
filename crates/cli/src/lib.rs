@@ -99,7 +99,7 @@ pub fn is_library_prefix(name: &str) -> bool {
         for (i, (_, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
             if let Ok(decls) = parse_file(&mut globals, i as u32, text, &options) {
-                out.extend(decls.iter().map(|d| d.name().split('.').next().unwrap_or("").to_string()));
+                out.extend(decls.iter().flat_map(Decl::names).map(|n| n.split('.').next().unwrap_or("").to_string()));
             }
         }
         out
@@ -311,7 +311,7 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
                     derived.extend(texts);
                     if let Some(p) = &f.package {
                         if file != loaded.first_file {
-                            diags.extend(ds.iter().filter_map(|d| outside_package(p, d)));
+                            diags.extend(ds.iter().flat_map(Decl::named).filter_map(|(name, span)| outside_package(p, name, span)));
                         }
                         if p.dependency {
                             record_assumptions(&mut packages, &p.name, &ds);
@@ -375,18 +375,17 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
     Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages }
 }
 
-/// `E4027` if `decl`, of an imported file of package `p`, has a name outside the
+/// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the
 /// package's: `p` or `p.*`, so that packages can never clash. The program's own package
 /// may also declare `main` and tests.
-fn outside_package(p: &load::FilePackage, decl: &Decl) -> Option<Diag> {
-    let name: &str = decl.name();
+fn outside_package(p: &load::FilePackage, name: &str, span: Span) -> Option<Diag> {
     let first = name.split('.').next().unwrap_or(name);
     if first == p.name || (!p.dependency && (first == "test" || name == "main")) {
         return None;
     }
     let d = Diag::new(
         codes::E_PACKAGE_DECL_NAME,
-        decl.span(),
+        span,
         format!("`{name}` is declared in package `{0}`: every name it declares must be `{0}` or start with `{0}.`", p.name),
     );
     Some(if p.dependency && first == "test" {
@@ -483,7 +482,7 @@ fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<Decl> = Vec::new();
     for d in roots {
-        seen.insert(d.name().to_string());
+        seen.extend(d.names().map(|n| n.to_string()));
         work.push(d.clone());
     }
     while let Some(d) = work.pop() {

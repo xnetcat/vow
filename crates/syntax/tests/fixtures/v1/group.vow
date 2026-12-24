@@ -1,0 +1,87 @@
+// Procs that call each other, in a group `rec { .. }`: over a tree whose nodes hold lists of
+// trees, with owned and borrowed arguments, a type argument, and a bound that one member
+// proves for another.
+//
+// Assumes std/builtins.vow. Expected output:
+// 21
+// 3
+// 60
+// 0
+// main: 7
+
+type Forest(T: Own) : Own { nil, cons(tree: T, rest: Forest(T)) }
+
+type Tree : Own { leaf(n: i64), node(kids: Forest(Tree)) }
+
+rec {
+  proc sum(ref t: Tree) -> i64 {
+    match t {
+      leaf(n) => n,
+      node(kids) => sum_all(kids),
+    }
+  }
+
+  proc sum_all(ref f: Forest(Tree)) -> i64 {
+    match f {
+      nil => 0,
+      cons(t, rest) => sum(t) + sum_all(rest),
+    }
+  }
+}
+
+rec {
+  proc free(t: Tree) -> Unit {
+    match t {
+      leaf(n) => Unit.unit,
+      node(kids) => free_all(kids),
+    }
+  }
+
+  proc free_all(f: Forest(Tree)) -> Unit {
+    match f {
+      nil => Unit.unit,
+      cons(t, rest) => {
+        free(t);
+        free_all(rest)
+      },
+    }
+  }
+}
+
+// The type argument goes round with the functions.
+rec {
+  proc left(ghost A: Type, a: A, show: proc(a: A) -> i64, n: i64) -> i64 {
+    if n <= 0 { show(a) } else { right(A, a, show, n - 1) + 1 }
+  }
+
+  proc right(ghost A: Type, a: A, show: proc(a: A) -> i64, n: i64) -> i64 {
+    if n <= 0 { 0 - show(a) } else { left(A, a, show, n - 1) + 1 }
+  }
+}
+
+// `up` may only be called below the length, which `next` shows.
+rec {
+  proc next(n: i64, ref a: Array(i64, n), i: i64, total: i64) -> i64 {
+    if 0 <= i && i < n { up(n, a, i, total) } else { total }
+  }
+
+  proc up(
+    n: i64, ref a: Array(i64, n), i: i64, total: i64, ghost low: Eq(Bool, 0 <= i, true),
+    ghost high: Eq(Bool, i < n, true)
+  ) -> i64 {
+    next(n, a, i + 1, total + Array.get(i64, n, a, i))
+  }
+}
+
+proc main() -> i64 {
+  let small = Tree.node(Forest.cons(Tree, Tree.leaf(4), Forest.nil(Tree)));
+  let t = Tree.node(Forest.cons(Tree, Tree.leaf(17), Forest.cons(Tree, small, Forest.nil(Tree))));
+  io.print_i64(sum(t));
+  free(t);
+  io.print_i64(left(i64, 0 - 1, proc(a: i64) => a, 4));
+  let a = Array.new(i64, 6, 10);
+  io.print_i64(next(6, a, 0, 0));
+  io.print_i64(next(6, a, 6, 0));
+  Array.drop(i64, 6, a);
+  7
+}

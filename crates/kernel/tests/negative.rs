@@ -40,10 +40,11 @@ fn non_positive_data_types() {
         ("Swap", vec![p("A", typ()), p("B", typ())], vec![p("t", ap(x("Swap"), vec![x("B"), x("A")]))]),
         ("Under", vec![p("A", typ())], vec![p("t", x("Under"))]),
         ("InEq", vec![], vec![p("e", eq(x("InEq"), x("e0"), x("e0")))]),
-        ("Nested", vec![], vec![p("l", ap(x("List"), vec![x("Nested")]))]),
+        ("Nested", vec![], vec![p("l", ap(x("Keyed"), vec![x("Nested")]))]),
         ("Let", vec![], vec![p("l", let_t("T", typ(), x("Let"), x("T")))]),
     ];
-    ok(&mut env, data("List", vec![p("A", typ())], 0, vec![("nil", vec![]), ("cons", vec![p("h", x("A")), p("t", ap(x("List"), vec![x("A")]))])]));
+    // A type with a fact about a value of its parameter; `nested.rs` has the types that may be used so.
+    ok(&mut env, data("Keyed", vec![p("A", typ())], 0, vec![("mk", vec![p("a", x("A")), gp("e", eq(x("A"), x("a"), x("a")))])]));
     for (name, params, fields) in shapes {
         rejects(&mut env, data(name, params, 0, vec![("mk", fields)]), "E2010");
     }

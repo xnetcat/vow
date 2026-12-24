@@ -35,7 +35,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::{
-    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Span, Term,
+    AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
     TermRef, TypeConstDecl,
 };
 
@@ -197,6 +197,24 @@ impl vow_linear::Signatures for Sigs<'_> {
     }
 }
 
+/// A function whose signature was checked, before it is registered.
+struct Signed {
+    /// With the elaborated signature and the body as written.
+    sig: FnDecl,
+    ty: V,
+    kind: Kind,
+    /// Its parameters, and the result type in scope of them.
+    ctx: Ctx,
+    ret: V,
+}
+
+/// A registered function whose body is to be checked: as in [`Signed`].
+struct Open {
+    sig: FnDecl,
+    ctx: Ctx,
+    ret: V,
+}
+
 /// A variable of the context given to [`Env::normalize_in`], its type and definition in
 /// scope of the ones before it.
 pub struct Binding {
@@ -291,6 +309,7 @@ impl Env {
             match decl {
                 Decl::Data(d) => self.check_data(d),
                 Decl::Fn(f) => self.check_fn(f),
+                Decl::Rec(r) => self.check_rec(r),
                 Decl::Axiom(a) => self.check_axiom(a),
                 Decl::Extern(e) => self.check_extern(e),
                 Decl::TypeConst(c) => self.check_type_const(c),
@@ -324,8 +343,9 @@ impl Env {
     }
 
     /// The elaborated declaration of a checked global, by its global name. For a
-    /// constructor name such as `Nat.succ` this returns the data declaration, and for the
-    /// lemma `f.unfold` of a `decreases` function the declaration of `f`. Primitive
+    /// constructor name such as `Nat.succ` this returns the data declaration, for the lemma
+    /// `f.unfold` of a `decreases` function the declaration of `f`, and for a member of a
+    /// group its own `Decl::Fn` (never the `Decl::Rec`). Primitive
     /// builtins (`i64`, the `i64.*` operations, `io.print_i64`) have no declaration, and
     /// neither has a name whose declaration failed: only checked terms are returned.
     pub fn decl(&self, name: &str) -> Option<&Decl> {
@@ -470,6 +490,16 @@ impl Env {
         }
     }
 
+    /// `check` with the budget of a declaration of its own, for a member of a group: being in one
+    /// rejects no proc for its size. As in `check_decl`, running out is a rejection.
+    fn on_own_budget<T>(&mut self, span: Span, check: impl FnOnce(&Env) -> Result<T, Vec<Diag>>) -> Result<T, Vec<Diag>> {
+        let whole = std::mem::replace(&mut self.budget, Budget::new(STEP_LIMIT));
+        let r = check(self);
+        let r = self.within_budget(span).and(r);
+        self.budget = whole;
+        r
+    }
+
     fn check_axiom(&mut self, a: &AxiomDecl) -> Result<Decl, Vec<Diag>> {
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let r = ck.check_type(&mut Ctx::default(), &a.ty);
@@ -488,18 +518,10 @@ impl Env {
         Ok(elab)
     }
 
-    fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
+    /// The signature of `f`, and its measure in scope of the parameters. Neither `f` nor another
+    /// member of its group is declared yet, so none of these may mention one.
+    fn check_signature(&self, f: &FnDecl) -> Result<Signed, Vec<Diag>> {
         let arity = f.params.len();
-        let is_proc = f.kind == FnKind::Proc;
-        if f.decreases.is_some() && is_proc {
-            return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
-        }
-        let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
-        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(&***l)) {
-            return Err(vec![redeclared(l, f.span)]);
-        }
-        // Signature, and the measure in scope of the parameters. The function is not
-        // declared yet, so neither may mention it.
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctx = Ctx::default();
         let params = check_params(&mut ck, &mut ctx, &f.params, true);
@@ -524,33 +546,74 @@ impl Env {
         }
         let ty = ck.ev.eval(&[], &pis(&params, false, ret.clone()));
         let retv = ck.eval(&ctx, &ret);
-        // Register the name by its signature, opaque, so the body may refer to it.
-        let kind = if is_proc { Kind::Proc { arity } } else { Kind::Fn { arity, body: None, rec_arg: None } };
-        let sig = FnDecl { params, ret, decreases: measure.clone(), ..f.clone() };
-        // The signature is kept as the declaration, unchecked: if the body fails, callers
-        // still see which parameters are `ref` (the type erases that), so the ownership
-        // checker does not report spurious errors in them. `decl()`, `decls()` and
-        // unfolding ignore an unchecked declaration.
-        self.within_budget(f.span)?;
-        let g = Global { ty, kind, decl: Some(Rc::new(Decl::Fn(sig.clone()))), checked: false };
-        self.globals.insert(f.name.clone(), g);
-        // Body.
-        let mut ck = Checker::with_budget(&self.globals, is_proc, self.budget.clone());
-        ck.rec = measure.map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity, measure }));
-        let pos = if is_proc { Pos::Stmt } else { Pos::Other };
-        let body = ck.check(&mut ctx, &f.body, &retv, Mode::Runtime, pos);
-        if body.is_err() {
-            ck.show_false_fact(&ctx, &f.body, &retv, &ctx.env, &sig.ret);
-        }
-        let body = match body {
-            Ok(b) if ck.diags.is_empty() => b,
-            _ => return Err(failed(ck.diags, f.span)),
+        let kind = match f.kind {
+            FnKind::Proc => Kind::Proc { arity },
+            FnKind::Total => Kind::Fn { arity, body: None, rec_arg: None },
         };
+        self.within_budget(f.span)?;
+        let sig = FnDecl { params, ret, decreases: measure, ..f.clone() };
+        Ok(Signed { sig, ty, kind, ctx, ret: retv })
+    }
+
+    /// Declares a function by its signature, opaque, so that bodies may refer to it.
+    ///
+    /// The signature is kept as the declaration, unchecked: if the body fails, callers still
+    /// see which parameters are `ref` (the type erases that), so the ownership checker does
+    /// not report spurious errors in them. `decl()`, `decls()` and unfolding ignore an
+    /// unchecked declaration.
+    fn register(&mut self, s: Signed) -> Open {
+        let g = Global { ty: s.ty, kind: s.kind, decl: Some(Rc::new(Decl::Fn(s.sig.clone()))), checked: false };
+        self.globals.insert(s.sig.name.clone(), g);
+        Open { sig: s.sig, ctx: s.ctx, ret: s.ret }
+    }
+
+    /// The body of a function that is registered. Not whether it terminates.
+    fn check_body(&self, open: Open) -> Result<FnDecl, Vec<Diag>> {
+        let Open { sig: f, mut ctx, ret } = open;
+        let is_proc = f.kind == FnKind::Proc;
+        let mut ck = Checker::with_budget(&self.globals, is_proc, self.budget.clone());
+        ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
+        let pos = if is_proc { Pos::Stmt } else { Pos::Other };
+        let body = ck.check(&mut ctx, &f.body, &ret, Mode::Runtime, pos);
+        if body.is_err() {
+            ck.show_false_fact(&ctx, &f.body, &ret, &ctx.env, &f.ret);
+        }
+        match body {
+            Ok(body) if ck.diags.is_empty() => Ok(FnDecl { body, ..f }),
+            _ => Err(failed(ck.diags, f.span)),
+        }
+    }
+
+    /// Ownership (LANGUAGE.md 7.2).
+    fn check_ownership(&self, elab: &FnDecl) -> Result<(), Vec<Diag>> {
+        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vow_linear::check_fn(elab, &Sigs { env: self, current: elab })
+        }));
+        match own {
+            Ok(diags) if diags.is_empty() => Ok(()),
+            Ok(diags) => Err(once(diags)),
+            Err(_) => Err(vec![Diag::new(E_INTERNAL, elab.span, "the ownership checker failed")]),
+        }
+    }
+
+    fn check_fn(&mut self, f: &FnDecl) -> Result<Decl, Vec<Diag>> {
+        let arity = f.params.len();
+        let is_proc = f.kind == FnKind::Proc;
+        if f.decreases.is_some() && is_proc {
+            return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
+        }
+        let lemma = f.decreases.as_ref().map(|_| unfold_name(&f.name));
+        if let Some(l) = lemma.as_ref().filter(|l| self.globals.contains_key(&***l)) {
+            return Err(vec![redeclared(l, f.span)]);
+        }
+        let signed = self.check_signature(f)?;
+        let open = self.register(signed);
+        let elab = self.check_body(open)?;
         // A `decreases` function terminates by its measure instead of structurally.
         let rec_arg = if is_proc || lemma.is_some() {
             None
         } else {
-            match structural::find_rec_arg(&f.name, arity, &body) {
+            match structural::find_rec_arg(&f.name, arity, &elab.body) {
                 Ok(r) => r,
                 Err(()) => {
                     return Err(vec![Diag::new(
@@ -564,16 +627,7 @@ impl Env {
                 }
             }
         };
-        let elab = FnDecl { body: body.clone(), ..sig };
-        // Ownership (LANGUAGE.md 7.2).
-        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            vow_linear::check_decl(&Decl::Fn(elab.clone()), &Sigs { env: self, current: &elab })
-        }));
-        match own {
-            Ok(diags) if diags.is_empty() => {}
-            Ok(diags) => return Err(once(diags)),
-            Err(_) => return Err(vec![Diag::new(E_INTERNAL, f.span, "the ownership checker failed")]),
-        }
+        self.check_ownership(&elab)?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
@@ -594,13 +648,81 @@ impl Env {
         if let Some(g) = self.globals.get_mut(&f.name) {
             if !is_proc {
                 // A `decreases` function never unfolds.
-                let body = if f.decreases.is_some() { None } else { Some(body) };
+                let body = if f.decreases.is_some() { None } else { Some(elab.body.clone()) };
                 g.kind = Kind::Fn { arity, body, rec_arg };
             }
             g.decl = Some(rc);
             g.checked = true;
         }
         Ok(Decl::Fn(elab))
+    }
+
+    /// `rec { .. }` (LANGUAGE.md 5.9): procs whose bodies may call every member of the group.
+    ///
+    /// Sound for the reason a proc may call itself. A proc never unfolds and no type, proof or
+    /// `fn` can call one, so its signature is only the claim "when a call returns, the result
+    /// has this type". A result comes from a run with finitely many calls in it; by induction
+    /// on their number each of those returned what its signature claims, because each body
+    /// was checked with nothing assumed but these signatures. What needs care is that
+    ///
+    /// - every member is a proc: a `fn` that calls itself through another one would prove
+    ///   anything without the termination check;
+    /// - the signatures are checked while no member is declared, so none depends on a claim
+    ///   that is not established yet;
+    /// - no member counts as checked before all bodies and their ownership are: a failure
+    ///   leaves every member declared by its signature only, like a single failed proc.
+    fn check_rec(&mut self, r: &RecDecl) -> Result<Decl, Vec<Diag>> {
+        let mut names = HashSet::new();
+        for f in r.members() {
+            if f.kind != FnKind::Proc {
+                let msg = format!("`{}` in a `rec` group is no proc: only procs may call each other", f.name);
+                return Err(vec![Diag::new(E_REC_MEMBER, f.span, msg)]);
+            }
+            if f.decreases.is_some() {
+                return Err(vec![Diag::new(E_DECREASES, f.span, "only a fn may have a `decreases` measure")]);
+            }
+            if !names.insert(&f.name) || self.globals.contains_key(&*f.name) {
+                return Err(vec![redeclared(&f.name, f.span)]);
+            }
+        }
+        let (mut signed, mut diags) = (Vec::new(), Vec::new());
+        for f in r.members() {
+            match self.on_own_budget(f.span, |env| env.check_signature(f)) {
+                Ok(s) => signed.push(s),
+                Err(ds) => diags.extend(ds),
+            }
+        }
+        let complete = diags.is_empty();
+        let open: Vec<Open> = signed.into_iter().map(|s| self.register(s)).collect();
+        if !complete {
+            return Err(once(diags));
+        }
+        let mut members = Vec::new();
+        for o in open {
+            let checked = self.on_own_budget(o.sig.span, |env| {
+                let elab = env.check_body(o)?;
+                env.check_ownership(&elab)?;
+                Ok(elab)
+            });
+            match checked {
+                Ok(elab) => members.push(elab),
+                Err(ds) => diags.extend(ds),
+            }
+        }
+        if !diags.is_empty() {
+            return Err(once(diags));
+        }
+        for elab in &members {
+            if let Some(g) = self.globals.get_mut(&elab.name) {
+                g.decl = Some(Rc::new(Decl::Fn(elab.clone())));
+                g.checked = true;
+            }
+        }
+        let mut members = members.into_iter();
+        match members.next() {
+            Some(first) => Ok(Decl::Rec(RecDecl { first, rest: members.collect(), span: r.span })),
+            None => Err(failed(Vec::new(), r.span)),
+        }
     }
 
     fn check_extern(&mut self, e: &ExternDecl) -> Result<Decl, Vec<Diag>> {
@@ -688,27 +810,24 @@ impl Env {
         let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
         self.globals.insert(d.name.clone(), g);
         // Constructors.
-        // The builtin types, not declarations of the program that have their names.
-        let former = |n: &str| match self.globals.get(n).and_then(|g| g.decl.as_deref()) {
-            Some(Decl::TypeConst(_)) if n == VEC => structural::Former::Vector,
-            Some(Decl::TypeConst(_)) if HANDLES.contains(&n) => structural::Former::Handle,
-            _ => structural::Former::Other,
-        };
+        let former = |n: &str| globals::former(&self.globals, n);
+        let positive = structural::Fields { data: &d.name, nparams: np, former: &former };
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
         for c in &d.ctors {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
-                if !structural::positive(&f.ty, &d.name, np, i, &former) {
-                    ck.diags.push(Diag::new(
-                        E_POSITIVITY,
-                        f.ty.span(),
-                        format!(
-                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order, as the element type of a `vec.Vec` that is the type of a field, or in the arguments of an end of a channel or a stored function",
-                            d.name
-                        ),
+                if !positive.positive(&f.ty, i) {
+                    let msg = format!("`{}` may not occur here in its own constructor", d.name);
+                    let mut diag = Diag::new(E_POSITIVITY, f.ty.span(), msg);
+                    diag.notes.push(format!(
+                        "applied to its parameters in order, `{}` may be the whole type of a field, an element of a \
+                         `vec.Vec`, or an argument of a type that only contains values of it, as `list.List` does",
+                        d.name
                     ));
+                    diag.notes.push("a function over it, or a type with a proof about such a value, does more than contain it".into());
+                    ck.diags.push(diag);
                     break;
                 }
                 let Ok((e, k)) = ck.check_type(&mut cctx, &f.ty) else { break };
@@ -758,6 +877,7 @@ impl Env {
                 ck.ev.eval(&[], &t)
             })
             .collect();
+        let carried = structural::carried(&elab, &former);
         let rc = Rc::new(Decl::Data(elab.clone()));
         self.within_budget(d.span)?;
         for (c, ty) in elab.ctors.iter().zip(ctor_tys) {
@@ -766,7 +886,7 @@ impl Env {
             self.globals.insert(name, Global { ty, kind, decl: Some(rc.clone()), checked: true });
         }
         if let Some(g) = self.globals.get_mut(&d.name) {
-            g.kind = Kind::Data { params: np };
+            g.kind = Kind::Data { params: np, carried };
             g.decl = Some(rc);
             g.checked = true;
         }

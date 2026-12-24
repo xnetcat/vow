@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, Run, Sort,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Run, Sort,
     Span, Term, TermRef, TypeConstDecl,
 };
 
@@ -160,6 +160,17 @@ impl<'b> W<'b> {
         }
     }
 
+    fn function(&mut self, f: &FnDecl) {
+        self.kind(f.kind);
+        self.str(&f.name);
+        self.params(&f.params);
+        self.term(&f.ret);
+        self.opt_term(&f.decreases);
+        self.term(&f.body);
+        self.u8(u8::from(f.export));
+        self.span(f.span);
+    }
+
     pub fn decl(&mut self, d: &Decl) {
         match d {
             Decl::Data(d) => {
@@ -177,14 +188,14 @@ impl<'b> W<'b> {
             }
             Decl::Fn(f) => {
                 self.u8(1);
-                self.kind(f.kind);
-                self.str(&f.name);
-                self.params(&f.params);
-                self.term(&f.ret);
-                self.opt_term(&f.decreases);
-                self.term(&f.body);
-                self.u8(u8::from(f.export));
-                self.span(f.span);
+                self.function(f);
+            }
+            Decl::Rec(r) => {
+                self.u8(5);
+                self.function(&r.first);
+                self.len(r.rest.len());
+                r.rest.iter().for_each(|f| self.function(f));
+                self.span(r.span);
             }
             Decl::Axiom(a) => {
                 self.u8(2);
@@ -553,6 +564,18 @@ impl<'a> Reader<'a> {
         Ok(d)
     }
 
+    fn function(&mut self) -> R<FnDecl> {
+        let kind = self.kind()?;
+        let name = self.name()?;
+        let params = self.params()?;
+        let ret = self.term()?;
+        let decreases = self.opt_term()?;
+        let body = self.term()?;
+        let export = self.flag()?;
+        let span = self.span()?;
+        Ok(FnDecl { kind, name, params, ret, body, export, decreases, span })
+    }
+
     fn decl(&mut self) -> R<Decl> {
         Ok(match self.u8()? {
             0 => {
@@ -570,17 +593,7 @@ impl<'a> Reader<'a> {
                 let span = self.span()?;
                 Decl::Data(DataDecl { name, params, sort, ctors, span })
             }
-            1 => {
-                let kind = self.kind()?;
-                let name = self.name()?;
-                let params = self.params()?;
-                let ret = self.term()?;
-                let decreases = self.opt_term()?;
-                let body = self.term()?;
-                let export = self.flag()?;
-                let span = self.span()?;
-                Decl::Fn(FnDecl { kind, name, params, ret, body, export, decreases, span })
-            }
+            1 => Decl::Fn(self.function()?),
             2 => {
                 let name = self.name()?;
                 let ty = self.term()?;
@@ -608,6 +621,16 @@ impl<'a> Reader<'a> {
                 let sort = self.sort()?;
                 let span = self.span()?;
                 Decl::TypeConst(TypeConstDecl { name, params, sort, span })
+            }
+            5 => {
+                let first = self.function()?;
+                let n = self.count()?;
+                let mut rest = Vec::new();
+                for _ in 0..n {
+                    rest.push(self.function()?);
+                }
+                let span = self.span()?;
+                Decl::Rec(RecDecl { first, rest, span })
             }
             _ => return Err(Bad::Malformed),
         })
@@ -827,13 +850,14 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
             }
             v
         }
-        Decl::Fn(f) => {
-            let mut v = params(&f.params);
-            v.push(&f.ret);
-            if let Some(m) = &f.decreases {
-                v.push(m);
+        Decl::Fn(_) | Decl::Rec(_) => {
+            let mut v = Vec::new();
+            for f in d.fns() {
+                v.extend(params(&f.params));
+                v.push(&f.ret);
+                v.extend(f.decreases.as_deref());
+                v.push(&f.body);
             }
-            v.push(&f.body);
             v
         }
         Decl::Axiom(a) => vec![&a.ty],
@@ -846,8 +870,8 @@ fn decl_terms(d: &Decl) -> Vec<&Term> {
     }
 }
 
-/// Global names `d` mentions, sorted and deduplicated, excluding itself and (for a data
-/// type) its own constructors: exactly `vow_kernel::deps`, computed without recursion and
+/// Global names `d` mentions, sorted and deduplicated, excluding itself (all members of a
+/// group) and (for a data type) its own constructors: exactly `vow_kernel::deps`, computed without recursion and
 /// without a kernel thread.
 pub(crate) fn deps(d: &Decl) -> Vec<Name> {
     let mut set = std::collections::BTreeSet::new();
@@ -858,7 +882,9 @@ pub(crate) fn deps(d: &Decl) -> Vec<Name> {
         }
         todo.extend(children(t));
     }
-    set.remove(d.name());
+    for n in d.names() {
+        set.remove(n);
+    }
     if let Decl::Data(dd) = d {
         for c in &dd.ctors {
             set.remove(format!("{}.{}", dd.name, c.name).as_str());

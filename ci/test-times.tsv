@@ -60,6 +60,8 @@ vow-lower:test:vec	8
 vow-recheck:test:rejection	8
 vow-recheck:test:totality	8
 vow-arith:test:robust	7
+vow-lower:test:groups	7
+vow-recheck:test:groups	7
 vow-kernel:test:deep	7
 vow-cli:test:derive	7
 vow-backend:lib:vow_backend	6

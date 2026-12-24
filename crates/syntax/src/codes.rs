@@ -106,6 +106,8 @@ pub const DERIVE_FUNCTION: &str = "E1041";
 pub const DERIVE_FIELD: &str = "E1042";
 /// A ghost field that `from_json` cannot fill in.
 pub const DERIVE_PROOF: &str = "E1043";
+/// A group `rec { .. }` that is empty or holds something other than procs.
+pub const GROUP_MEMBER: &str = "E1044";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -222,4 +224,5 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FUNCTION, "`derive` for a field whose type does not have the function that is needed"),
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` for a ghost field that is not an equation"),
+    (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
 ];

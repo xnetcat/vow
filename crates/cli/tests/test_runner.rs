@@ -99,6 +99,15 @@ fn what_is_under_test_dot_must_be_a_test() {
         assert_eq!(out.status, Some(1), "{decl}: {}", out.stdout);
         assert!(out.stderr.contains("error[E4028]"), "{decl}: {}", out.stderr);
     }
+    // Tests in a group are tests, and what is wrong with one is said there too.
+    let group = |ret: &str| format!("rec {{\n  proc test.a() -> Bool {{ helper(2) }}\n  proc helper(n: i64) -> Bool {{ if n == 0 {{ true }} else {{ helper(n - 1) }} }}\n  proc test.b() -> {ret}\n}}\n");
+    std::fs::write(dir.path("t.vow"), group("Bool { let x = test.a(); !x }")).expect("write");
+    let out = run_in(&dir, &["t.vow"]);
+    assert_eq!(out.stdout, "ok   t.vow: test.a\nFAIL t.vow: test.b: returned false\n1 passed, 1 failed\n", "{}", out.stderr);
+    std::fs::write(dir.path("t.vow"), group("i64 { 1 }")).expect("write");
+    let out = run_in(&dir, &["t.vow"]);
+    assert_eq!(out.status, Some(1), "{}", out.stdout);
+    assert!(out.stderr.contains("error[E4028]"), "{}", out.stderr);
     // A result type that computes to Bool is Bool.
     std::fs::write(dir.path("t.vow"), "fn flag() -> Type { Bool }\nproc test.a() -> flag() { true }\n").expect("write");
     let out = run_in(&dir, &["t.vow"]);

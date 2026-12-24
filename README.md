@@ -153,7 +153,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - Arithmetic wraps around. An overflow that does not break a bound that is stated is not an error.
 - A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack.
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
-- Pure functions are passed down but not stored or returned (procs can be); there are no traits, mutual recursion, universe
+- Pure functions are passed down but not stored or returned (procs can be); there are no traits, `fn`s that call each other (procs can), universe
   polymorphism or integer types besides `i64`.
 - Native code is x86-64 Linux only. WebAssembly has no threads and no sockets.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it

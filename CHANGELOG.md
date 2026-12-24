@@ -15,6 +15,8 @@ The first version that is meant to be published.
   arguments, functions that are stored and returned (`std/fun.vow`), `f64`.
 - `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these functions for it as ordinary declarations,
   which both checkers check, and `vow expand` prints them.
+- `rec { proc .. proc .. }`: procs that call each other. Data types may contain themselves through lists, options and other types
+  that only contain their parameter, so `Expr` can contain a `List(Stmt(Expr))`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
   leave out.
 
