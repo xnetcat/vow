@@ -1074,8 +1074,9 @@ fn build_within(
     Ok(b.f)
 }
 
-/// `run(which, record)`: makes the call in a record and writes its results there.
-pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records) -> Result<Fun, BackendError> {
+/// `run(which, record)`: makes the call in a record and writes its results there. `Err`: it has over `most`
+/// instructions.
+pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records, most: usize) -> Result<Fun, BackendError> {
     let fid = FuncId(program.funcs.len() as u32);
     let mut b = Builder {
         program,
@@ -1088,7 +1089,7 @@ pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records) -
         header: NONE,
         bounds_checks: false,
         insts: 0,
-        most: MAX_INSTS,
+        most,
     };
     let (which, record) = (b.f.fresh(), b.f.fresh());
     b.f.params = vec![which, record];

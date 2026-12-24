@@ -123,7 +123,7 @@ pub(crate) enum Routine {
     SetOwn,
 }
 
-const ROUTINES: usize = 11;
+pub(crate) const ROUTINES: usize = 11;
 
 impl Routine {
     /// Whether what this thread knows about memory may be outdated afterwards. (`Wake` and
@@ -144,17 +144,17 @@ pub(crate) struct Records {
 /// The offsets in a record: which function, how far it is, which thread has it, and then the arguments and
 /// afterwards the results.
 pub(crate) const CODE: i32 = 0;
-const STATUS: i32 = 4;
+pub(crate) const STATUS: i32 = 4;
 pub(crate) const THIEF: i32 = 8;
 pub(crate) const VALUES: i32 = 16;
 
 /// [`STATUS`]: 0, or
-const DONE: i32 = 1;
-const OWNER_SLEEPS: i32 = 2;
+pub(crate) const DONE: i32 = 1;
+pub(crate) const OWNER_SLEEPS: i32 = 2;
 
 /// The most records of one thread. It is reached when so many calls that no one took are on hold, one inside
 /// the other.
-const RECORDS: i32 = 1024;
+pub(crate) const RECORDS: i32 = 1024;
 
 impl Records {
     pub(crate) fn new(program: &Program, layout: &Layout) -> Records {

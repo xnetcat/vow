@@ -66,6 +66,7 @@ mod a64;
 mod a64low;
 mod a64mac;
 mod a64opt;
+mod a64par;
 mod a64rt;
 mod check;
 mod elf;
@@ -209,7 +210,7 @@ impl Target {
 
     /// Whether a program can have several threads there.
     pub fn threads(self) -> bool {
-        self == Target::X86_64Linux
+        self != Target::Wasm
     }
 
     /// Whether it is ARM64.
@@ -396,9 +397,9 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
     let way = a64opt::Way { os, reach, most_memory: options.most_memory, deletes_itself: options.deletes_itself };
     on_big_stack(|| {
         let mut validated = check::validate_for(program, target)?;
-        let in_order = par::in_order(program);
-        let program = in_order.as_ref().unwrap_or(program);
-        if in_order.is_some() {
+        let worth_it = par::worth_it(program);
+        let program = worth_it.as_ref().unwrap_or(program);
+        if worth_it.is_some() {
             validated = check::validate_for(program, target)?;
         }
         if options.optimize {

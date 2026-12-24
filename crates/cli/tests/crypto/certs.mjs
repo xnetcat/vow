@@ -27,7 +27,11 @@ const oid = (text) => {
   return tlv(6, out);
 };
 const name = (cn) => seq(tlv(49, seq(oid("2.5.4.3"), tlv(12, Buffer.from(cn)))));
-const time = (t) => tlv(24, Buffer.from(new Date(t * 1000).toISOString().replace(/[-:T]|\.000/g, "")));
+// With two digits for the year until 2049, as RFC 5280 wants it and LibreSSL insists on.
+const time = (t) => {
+  const s = new Date(t * 1000).toISOString().replace(/[-:T]|\.000/g, "");
+  return s < "2050" ? tlv(23, Buffer.from(s.slice(2))) : tlv(24, Buffer.from(s));
+};
 const ext = (id, value, critical = false) => seq(oid(id), critical ? tlv(1, [255]) : [], tlv(4, value));
 
 const algorithms = {
@@ -144,6 +148,9 @@ const main = () => {
   ask("fine", host, [root], [leaf({ to: NOW }), m], true);
   ask(NOT_YET, host, [root], [leaf({ from: NOW + 1 }), m]);
   ask("fine", host, [root], [leaf({ from: NOW }), m]);
+  // After 2049 the year has four digits.
+  ask("fine", host, [root], [leaf({ to: 4_000_000_000 }), m], true);
+  ask(NOT_YET, host, [root], [leaf({ from: 4_000_000_000, to: 4_000_000_001 }), m]);
   ask(EXPIRED, host, [root], [l, middle({ to: NOW - 1 })]);
   ask(NOT_YET, host, [root], [l, middle({ from: NOW + 1 })]);
   ask("fine", host, [root], [l, middle({ to: NOW - 1 }), m], true);

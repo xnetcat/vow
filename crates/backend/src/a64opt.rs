@@ -60,7 +60,7 @@ use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Set};
 use crate::x86opt::layout;
 use crate::x86par::Records;
-use crate::{BackendError, Options};
+use crate::{a64par, BackendError, Options};
 use vow_ir::{FuncId, Program};
 
 /// What is in front of the memory, relative to its address: its size, the size minus 7 (what
@@ -340,10 +340,22 @@ impl Gen<'_> {
         }
     }
 
+    /// Makes room for the slots. The stack ends with [`a64par::GUARD`] bytes that cannot be touched, so
+    /// that nothing steps over them: a frame that could, which only the plain code has, touches what it takes.
+    fn make_room(&mut self) {
+        let mut left = self.frame.slots;
+        while left > MAX_FRAME as i64 {
+            self.a.add_imm(SP, SP, -(MAX_FRAME as i64));
+            self.a.put(a64::store(Mem::X, ZR, SP, 0));
+            left -= MAX_FRAME as i64;
+        }
+        self.a.add_imm(SP, SP, -left);
+    }
+
     fn prologue(&mut self) {
         let n = self.frame.saved.len();
         if n == 0 {
-            return self.a.add_imm(SP, SP, -self.frame.slots);
+            return self.make_room();
         }
         let first = if self.frame.at_once() { self.frame.size() } else { self.frame.save_area() };
         self.save(false, 0, -first, Step::Before);
@@ -351,7 +363,7 @@ impl Gen<'_> {
             self.save(false, k, 16 * k as i64, Step::None);
         }
         if !self.frame.at_once() {
-            self.a.add_imm(SP, SP, -self.frame.slots);
+            self.make_room();
         }
     }
 
@@ -638,7 +650,8 @@ impl Gen<'_> {
                     RtFn::PrintBytes => self.rt.print_bytes,
                     RtFn::Fill => self.rt.fill,
                     RtFn::Sys(op) => self.rt.sys(*op),
-                    RtFn::Host(_) | RtFn::Thread(_) => unreachable!("`validate_for` rejects imports and threads"),
+                    RtFn::Thread(r) => self.rt.threads.expect("the program has threads").label(*r),
+                    RtFn::Host(_) => unreachable!("`validate_for` rejects imports"),
                 });
                 if let Some(r) = ret.filter(|r| self.alloc.loc[*r as usize] != Loc::None) {
                     self.mov(self.home(Op::V(r)), Src::R(0));
@@ -684,7 +697,8 @@ impl Gen<'_> {
             }
             Inst::MulHi { .. } | Inst::Lea { .. } => unreachable!("`legalize` takes them apart"),
             Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
-            Inst::Vector { .. } | Inst::Own { .. } => unreachable!("no vector instructions and no threads for this target"),
+            Inst::Own { .. } => self.a.put(a64::load(Mem::X, d, a64par::BLOCK, a64par::OWN)),
+            Inst::Vector { .. } => unreachable!("no vector instructions for this target"),
         }
     }
 
@@ -1077,15 +1091,19 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
         let split = mopt::finish(&mut f, &effects, &traits);
         Ok((i, f, split))
     });
-    executable(program, validated, way, options.bounds_checks, true, functions)
+    executable(program, validated, way, options.bounds_checks, true, &records, functions)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
 pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> Result<Vec<u8>, BackendError> {
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
-    let functions = program.funcs.iter().enumerate().map(|(i, func)| {
-        let mut f = mir::build_plain(program, &validated.layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))?;
+    let layout = &validated.layout;
+    let funcs = program.funcs.iter().enumerate();
+    let built = funcs.map(|(i, func)| (i, mir::build_plain(program, layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))));
+    let run = (!records.targets.is_empty()).then(|| (program.funcs.len(), mir::build_run(program, layout, &records, usize::MAX)));
+    let functions = built.chain(run).map(|(i, f)| {
+        let mut f = f?;
         mopt::compact(&mut f);
         a64low::pointers(&mut f);
         a64low::legalize(&mut f);
@@ -1094,7 +1112,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
         mopt::check(&f, "plain");
         Ok((i, f, None))
     });
-    executable(program, validated, way, true, false, functions)
+    executable(program, validated, way, true, false, &records, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1105,12 +1123,15 @@ fn executable(
     way: Way,
     checks: bool,
     optimized: bool,
+    records: &Records,
     functions: impl Iterator<Item = Made>,
 ) -> Result<Vec<u8>, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     let mut asm = Asm::new(way.reach);
-    let func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
-    let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks);
+    let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
+    let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
+    // `run` comes behind the program's functions.
+    func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
     runtime.start(&mut asm, program, func_labels[program.main.0 as usize]);
     let labels = runtime.labels;
     // The registers a call to each function destroys: everything it may, until its code

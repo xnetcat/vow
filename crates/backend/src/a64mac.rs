@@ -27,6 +27,7 @@
 //! variable, which macOS passes on the stack.
 
 use crate::a64::{self, access, access_at, addsub_imm, load, mov, pair, store, Asm, Cc, Label, Logic, Mem, Shift, Step, LR, SP, ZR};
+use crate::a64par::{self, FILES_LOCK};
 use crate::a64rt::{back, keep, Runtime, ARGUMENTS, ENVIRONMENT, MADE_UP};
 use vow_ir::SysOp;
 
@@ -78,6 +79,7 @@ const SOL_SOCKET: i64 = 0xFFFF;
 const SO_SNDBUF: i64 = 0x1001;
 const SO_SNDTIMEO: i64 = 0x1005;
 const SO_RCVTIMEO: i64 = 0x1006;
+const SO_NOSIGPIPE: i64 = 0x1022;
 const SO_ERROR: i64 = 0x1007;
 const IPPROTO_TCP: i64 = 6;
 const TCP_CONNECTION_INFO: i64 = 0x106;
@@ -465,16 +467,39 @@ fn long(rt: &mut Runtime, asm: &mut Asm, name: &'static str) {
     rt.or_error(asm);
 }
 
-/// `x9` = the entry of the made-up file `x0`; goes to `none` if it is not one.
+/// In a program with threads: the entries of made-up files are for this thread until [`give_files_back`].
+/// `x0`-`x5` stay.
+fn take_files(rt: &Runtime, asm: &mut Asm) {
+    if rt.has_threads() {
+        a64par::lock(rt, asm, FILES_LOCK);
+    }
+}
+
+/// `x0`-`x5` stay.
+fn give_files_back(rt: &Runtime, asm: &mut Asm) {
+    if rt.has_threads() {
+        a64par::unlock(rt, asm, FILES_LOCK);
+    }
+}
+
+/// `x9` = the entry of the made-up file `x0`; goes to `none` if it is not one. The entries are taken
+/// if it is.
 fn made_up(rt: &Runtime, asm: &mut Asm, none: Label) {
+    let (found, not) = (asm.label(), asm.label());
+    // If this file is made up, this thread sees that there is one.
     rt.state(asm, 9, MADE_UP);
     asm.put(load(Mem::X, 9, 9, 0));
     asm.jump_zero(9, none);
+    take_files(rt, asm);
     asm.put(a64::extract(true, 10, 0, 0, 32));
     asm.put(addsub_imm(false, true, 10, 10, 1));
-    asm.jump_if(Cc::Le, none);
+    asm.jump_if(Cc::Le, not);
     asm.call(rt.shared.find);
-    asm.jump_zero(9, none);
+    asm.jump_not_zero(9, found);
+    asm.bind(not);
+    give_files_back(rt, asm);
+    asm.jump(none);
+    asm.bind(found);
 }
 
 /// Adds `k` to the number of made-up files. Destroys `x9` and `x10`.
@@ -495,6 +520,7 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
                 let real = asm.label();
                 made_up(rt, asm, real);
                 read_made_up(asm);
+                give_files_back(rt, asm);
                 asm.jump(done);
                 asm.bind(real);
             }
@@ -512,6 +538,7 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
                 made_up(rt, asm, real);
                 asm.put(store(Mem::X, ZR, 9, 0));
                 count_files(rt, asm, -1);
+                give_files_back(rt, asm);
                 asm.bind(real);
             }
             rt.checked(asm, "_close");
@@ -521,17 +548,17 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::Fstat => stat(rt, asm, "_fstat", files),
         SysOp::Lseek => {
             if files {
-                let (real, start) = (asm.label(), asm.label());
+                let (real, other) = (asm.label(), asm.label());
                 made_up(rt, asm, real);
                 // Only back to the start.
                 asm.put(a64::logic(Logic::Orr, false, 10, 1, 2, Shift::Lsl, 0));
                 asm.mov_imm(0, -EINVAL);
-                asm.jump_zero(10, start);
-                asm.jump(done);
-                asm.bind(start);
+                asm.jump_not_zero(10, other);
                 asm.put(load(Mem::X, 10, 9, 24));
                 asm.put(pair(false, 10, ZR, 9, 8, Step::None));
                 asm.mov_imm(0, 0);
+                asm.bind(other);
+                give_files_back(rt, asm);
                 asm.jump(done);
                 asm.bind(real);
             }
@@ -925,6 +952,7 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     rt.checked(asm, "_open");
     asm.jump_bit(true, 0, 63, out);
     asm.put(store(Mem::X, 0, SP, 24));
+    take_files(rt, asm);
     asm.mov_imm(10, 0);
     asm.call(rt.shared.find);
     asm.jump_zero(9, full);
@@ -933,8 +961,10 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(pair(false, 11, 10, 9, 0, Step::None));
     asm.put(pair(false, ZR, 10, 9, 16, Step::None));
     count_files(rt, asm, 1);
+    give_files_back(rt, asm);
     asm.jump(out);
     asm.bind(full);
+    give_files_back(rt, asm);
     asm.put(load(Mem::X, 0, SP, 24));
     rt.checked(asm, "_close");
     asm.mov_imm(0, -EMFILE);
@@ -1063,6 +1093,7 @@ fn stat(rt: &mut Runtime, asm: &mut Asm, name: &'static str, files: bool) {
         asm.put(load(Mem::X, 0, SP, 144));
         let real = asm.label();
         made_up(rt, asm, real);
+        give_files_back(rt, asm);
         asm.mov_imm(9, 0o100444);
         asm.put(store(Mem::W, 9, 1, 24));
         asm.put(store(Mem::X, ZR, 1, 40));
@@ -1096,10 +1127,12 @@ fn dup(rt: &mut Runtime, asm: &mut Asm, files: bool) {
         asm.put(pair(false, 10, 1, 9, 0, Step::None));
         asm.put(pair(false, 2, 3, 9, 16, Step::None));
         count_files(rt, asm, 1);
+        give_files_back(rt, asm);
         asm.bind(real);
         asm.put(load(Mem::X, 0, SP, 24));
         asm.jump(out);
         asm.bind(full);
+        give_files_back(rt, asm);
         asm.put(load(Mem::X, 0, SP, 24));
         rt.checked(asm, "_close");
         asm.mov_imm(0, -EMFILE);
@@ -1514,29 +1547,120 @@ fn connect(rt: &mut Runtime, asm: &mut Asm) {
 }
 
 /// `accept4(x0, NULL, NULL, x3)`
+///
+/// Linux gives up after the time limit for reading, macOS does not. `poll` would, but then another thread or program
+/// can take the connection that it found, and `accept` waits for the next one. So a listener with a time limit
+/// becomes one that does not wait, with a mark that says so: [`SO_NOSIGPIPE`], which means nothing where
+/// `SIGPIPE` is ignored.
 fn accept(rt: &mut Runtime, asm: &mut Asm) {
-    let [now, taken, inherited, out] = std::array::from_fn(|_| asm.label());
-    // [16]: the listener, [24]: x3, [32]: a time, [48]: a length or `struct pollfd`, [56]: the new
-    // socket
-    asm.add_imm(SP, SP, -64);
+    /// How long `poll` waits at a time, in milliseconds: the end of listening does not wake it.
+    const SLICE: i64 = 20;
+    /// Seconds: a longer limit is this one.
+    const LONGEST: i64 = 2_000_000_000;
+    let [no_limit, marked, again, poll, over, now, failed, taken, inherited, out] = std::array::from_fn(|_| asm.label());
+    // [16]: the listener, [24]: x3, [32]: a time or an option, [48]: a length or `struct pollfd`, [56]: the
+    // flags of the listener or the new socket, [64]: when it gives up, in nanoseconds, or 0
+    asm.add_imm(SP, SP, -80);
     asm.put(store(Mem::X, 0, SP, 16));
     asm.put(store(Mem::X, 3, SP, 24));
-    time_limit(rt, asm, SO_RCVTIMEO, [16, 32, 48], now);
-    // Nothing happens to a socket that does not listen (any more): `accept` says so.
+    let option = |rt: &mut Runtime, asm: &mut Asm, option: i64, size: i64| {
+        asm.put(load(Mem::X, 0, SP, 16));
+        asm.mov_imm(1, SOL_SOCKET);
+        asm.mov_imm(2, option);
+        socket_option(rt, asm, 32, size, 48);
+        asm.jump_not_zero(0, now); // no socket: `accept` says so
+    };
+    let clock = |rt: &mut Runtime, asm: &mut Asm| {
+        asm.mov_imm(0, 8); // CLOCK_UPTIME_RAW
+        rt.function(asm, "_clock_gettime_nsec_np");
+        asm.put(load(Mem::X, 9, SP, 64));
+    };
+    option(rt, asm, SO_RCVTIMEO, 16);
+    asm.put(load(Mem::X, 9, SP, 32));
+    asm.put(load(Mem::W, 10, SP, 40));
+    asm.mov_imm(11, LONGEST);
+    asm.put(a64::cmp(9, 11));
+    asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
+    asm.mov_imm(11, 1_000_000);
+    asm.put(a64::madd(false, 9, 9, 11, 10));
+    asm.mov_imm(11, 1000);
+    asm.put(a64::madd(false, 9, 9, 11, ZR));
+    asm.put(store(Mem::X, 9, SP, 64));
+    asm.jump_zero(9, no_limit);
+    clock(rt, asm);
+    asm.put(a64::add(9, 9, 0));
+    asm.put(store(Mem::X, 9, SP, 64));
+    asm.bind(no_limit);
+    asm.put(load(Mem::X, 0, SP, 16));
+    asm.mov_imm(9, 0);
+    fcntl(rt, asm, F_GETFL);
+    asm.jump_bit(true, 0, O_NONBLOCK.trailing_zeros() as u8, marked);
+    asm.put(load(Mem::X, 9, SP, 64));
+    asm.jump_zero(9, now);
+    asm.put(store(Mem::X, 0, SP, 56));
+    // First the mark: who finds that the listener does not wait must find it, too.
+    asm.mov_imm(9, 1);
+    asm.put(store(Mem::X, 9, SP, 32));
+    asm.put(load(Mem::X, 0, SP, 16));
+    asm.mov_imm(1, SOL_SOCKET);
+    asm.mov_imm(2, SO_NOSIGPIPE);
+    asm.add_imm(3, SP, 32);
+    asm.mov_imm(4, 4);
+    rt.checked(asm, "_setsockopt");
+    asm.jump_not_zero(0, now);
+    asm.put(load(Mem::X, 0, SP, 16));
+    asm.put(load(Mem::X, 9, SP, 56));
+    asm.put(a64::logic_imm(Logic::Orr, 9, 9, O_NONBLOCK));
+    fcntl(rt, asm, F_SETFL);
+    asm.jump(again);
+    asm.bind(marked);
+    option(rt, asm, SO_NOSIGPIPE, 4);
+    asm.put(load(Mem::W, 9, SP, 32));
+    asm.jump_zero(9, now); // the program wants it that way
+
+    let accept = |rt: &mut Runtime, asm: &mut Asm| {
+        asm.put(load(Mem::X, 0, SP, 16));
+        asm.mov_imm(1, 0);
+        asm.mov_imm(2, 0);
+        rt.checked(asm, "_accept");
+        asm.jump_bit(false, 0, 63, taken);
+    };
+    asm.bind(again);
+    accept(rt, asm);
+    asm.put(addsub_imm(false, true, ZR, 0, EAGAIN as u64));
+    asm.jump_if(Cc::Ne, failed);
+    // One that does not listen any more says so at the next call.
     asm.put(load(Mem::X, 0, SP, 16));
     asm.call(rt.shared.listens);
     asm.put(a64::cmp_imm(0, 1));
     asm.jump_if(Cc::Ne, now);
-    wait(rt, asm, POLLIN, [16, 32, 48]);
-    asm.jump_not_zero(0, now);
+    asm.mov_imm(2, SLICE);
+    asm.put(load(Mem::X, 9, SP, 64));
+    asm.jump_zero(9, poll);
+    clock(rt, asm);
+    asm.put(a64::addsub(true, true, 9, 9, 0, Shift::Lsl, 0));
+    asm.jump_if(Cc::Le, over);
+    asm.mov_imm(10, 1_000_000);
+    asm.add_imm(9, 9, 999_999);
+    asm.put(a64::udiv(9, 9, 10));
+    asm.mov_imm(2, SLICE);
+    asm.put(a64::cmp(9, 2));
+    asm.put(a64::select(a64::Else::Same, 2, 9, 2, Cc::Lo));
+    asm.bind(poll);
+    asm.put(load(Mem::W, 9, SP, 16));
+    asm.mov_imm(10, POLLIN << 32);
+    asm.put(a64::logic(Logic::Orr, false, 9, 9, 10, Shift::Lsl, 0));
+    asm.put(store(Mem::X, 9, SP, 48));
+    asm.add_imm(0, SP, 48);
+    asm.mov_imm(1, 1);
+    rt.function(asm, "_poll");
+    asm.jump(again);
+    asm.bind(over);
     asm.mov_imm(0, -EAGAIN);
     asm.jump(out);
     asm.bind(now);
-    asm.put(load(Mem::X, 0, SP, 16));
-    asm.mov_imm(1, 0);
-    asm.mov_imm(2, 0);
-    rt.checked(asm, "_accept");
-    asm.jump_bit(false, 0, 63, taken);
+    accept(rt, asm);
+    asm.bind(failed);
     asm.put(addsub_imm(false, true, ZR, 0, ECONNABORTED));
     asm.jump_if(Cc::Ne, out);
     // Of a listener that ended this is said, too.
@@ -1562,7 +1686,7 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     fcntl(rt, asm, F_SETFL);
     asm.put(load(Mem::X, 0, SP, 56));
     asm.bind(out);
-    asm.add_imm(SP, SP, 64);
+    asm.add_imm(SP, SP, 80);
 }
 
 /// The longest datagram there is: that of IPv6. One of IPv4 has 20 bytes less, and there macOS

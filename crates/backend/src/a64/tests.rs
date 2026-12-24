@@ -8,7 +8,7 @@ fn assembled(name: &str, lines: &[String]) -> Option<Vec<u32>> {
     std::fs::create_dir_all(&dir).unwrap();
     let (text, object) = (dir.join("forms.s"), dir.join("forms.o"));
     std::fs::write(&text, format!(".text\n{}\n", lines.join("\n"))).unwrap();
-    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8-a", "-c", "-o"]).arg(&object).arg(&text).output();
+    let run = Command::new(clang).args(["-target", "aarch64-linux-gnu", "-march=armv8.1-a", "-c", "-o"]).arg(&object).arg(&text).output();
     let bytes = match run {
         Err(_) => {
             println!("skipped: no clang to compare with");
@@ -318,6 +318,34 @@ fn accesses_are_encoded_as_clang_does() {
     }
     assert!(!pair_offset(-520) && !pair_offset(512) && !pair_offset(4) && pair_offset(504));
     compare("accesses", forms);
+}
+
+#[test]
+fn accesses_of_several_threads_are_encoded_as_clang_does() {
+    let mut forms = Vec::new();
+    let sized = |wide: bool, k: u8| if wide { r(k) } else { w(k) };
+    for wide in [false, true] {
+        for (s, t, n) in [(0, 1, 2), (30, 0, 21), (10, 21, 30), (21, 10, 15), (15, 30, 0), (5, 31, 31)] {
+            forms.push((load_acquire(wide, t, n), format!("ldar {}, [{}]", sized(wide, t), rs(n))));
+            forms.push((store_release(wide, t, n), format!("stlr {}, [{}]", sized(wide, t), rs(n))));
+            for (order, name) in [(Order::None, ""), (Order::Acquire, "a"), (Order::Release, "l"), (Order::Both, "al")] {
+                let (a, l) = (if name.contains('a') { "a" } else { "" }, if name.contains('l') { "l" } else { "" });
+                forms.push((load_exclusive(wide, order, t, n), format!("ld{}xr {}, [{}]", a, sized(wide, t), rs(n))));
+                forms.push((store_exclusive(wide, order, s, t, n), format!("st{}xr {}, {}, [{}]", l, w(s), sized(wide, t), rs(n))));
+                let two = format!("{} {}, {}, [{}]", name, sized(wide, s), sized(wide, t), rs(n));
+                // Without a register for the old word this is written `stadd`, for some orders.
+                if t != ZR {
+                    forms.push((fetch(false, wide, order, s, t, n), format!("ldadd{}", two)));
+                }
+                forms.push((fetch(true, wide, order, s, t, n), format!("swp{}", two)));
+                forms.push((compare_and_swap(wide, order, s, t, n), format!("cas{}", two)));
+            }
+        }
+    }
+    forms.push((again(17, 4), "cbnz x17, .-16".into()));
+    forms.push((again(0, 1), "cbnz x0, .-4".into()));
+    forms.push((PAUSE, "isb".into()));
+    compare("shared", forms);
 }
 
 #[test]
