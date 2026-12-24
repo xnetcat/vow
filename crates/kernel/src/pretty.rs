@@ -306,7 +306,7 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             pp(i, s, 0, o);
             o.push(']');
         }
-        Term::ByType { form: Form::Show | Form::Take, args: [buf, x], .. } => {
+        Term::ByType { form: Form::Show { .. } | Form::Take { .. }, args: [buf, x], .. } => {
             o.push_str("$\"{");
             pp(buf, s, 0, o);
             o.push_str("}{");

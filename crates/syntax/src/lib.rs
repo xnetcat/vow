@@ -62,6 +62,8 @@ pub struct Globals {
     needs: HashMap<String, services::Needs>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
     tested: Option<u32>,
+    /// The files of the standard library.
+    library: HashSet<u32>,
 }
 
 impl Globals {
@@ -82,6 +84,7 @@ impl Globals {
             services: HashMap::new(),
             needs: HashMap::new(),
             tested: None,
+            library: HashSet::new(),
         }
     }
 
@@ -147,6 +150,12 @@ impl Globals {
             Lookup::Found(k) => Some(k),
             _ => None,
         }
+    }
+
+    /// [`Globals::visible_kind`] of a function of the standard library: that of one which a program
+    /// declares under the same name is `None`.
+    pub(crate) fn library_kind(&self, name: &str, vis: Vis) -> Option<GlobalKind> {
+        self.visible_kind(name, vis).filter(|_| self.file_of(name).is_some_and(|f| self.library.contains(&f)))
     }
 
     /// Whether `name` is a global or a reserved special form name.
@@ -383,6 +392,11 @@ fn parse_file_noted(
     noted.written.extend(final_units(&tokens));
     noted.written.extend(initial_autos(&tokens));
     let items = parser::parse(&tokens, &mut diags);
+    if options.allow_builtin {
+        globals.library.insert(file);
+    } else {
+        globals.library.remove(&file);
+    }
     let vis = Vis {
         file,
         visible: options.visible,

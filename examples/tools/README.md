@@ -50,6 +50,7 @@ What is different from jq:
 - Each file is read on its own; jq puts them together, so that `1` at the end of one and `2` in the next are `12`.
 - A number with more than 17 digits is rounded once when something is calculated with it; jq rounds two times and is sometimes one unit off.
 - `.[[1]]`, `.5` and `1.` in a filter are errors, and a filter that begins with `-` has to come after `--`.
+- `{a: length?}` is read; jq 1.7 wants brackets, `{a: (length?)}`.
 - `tonumber` takes what is a number in JSON, and says what is wrong in other words.
 - A file and its results are in memory, up to about four times the size of the file.
 

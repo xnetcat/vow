@@ -113,6 +113,8 @@ fn what_a_call_leaves_out_is_what_the_long_one_says() {
         ("fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x) => x * 2) }", "fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x: i64) => x * 2) }"),
         // Equations show their parts.
         ("fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(h) }", "fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(i64, a, b, h) }"),
+        // One that a later parameter with its name hides from the types after it, not from the one before.
+        ("fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(b, 7) }", "fn f(ghost n: i64, ref b: Bytes(n), n: i64) -> i64 { n } fn t(ref b: Bytes(4)) -> i64 { f(4, b, 7) }"),
         // A type parameter of the declaration itself.
         ("fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(v, x) }", "fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(T, v, x) }"),
     ] {
@@ -161,6 +163,8 @@ fn elements_by_number() {
     }
     let said = one("E2072", "fn t(n: i64) -> i64 { n[0] }");
     assert!(said.contains("actual: i64") && said.contains("`Array`"), "{said}");
+    // A type of the program that has the name of one of the library.
+    one("E2072", "type vec.Vec(T: Type) { mk(x: i64) }\nfn vec.at(ghost T: Type, v: vec.Vec(T), i: i64) -> i64 { 7 }\nfn t(v: vec.Vec(i64)) -> i64 { v[100] }");
 }
 
 #[test]
@@ -382,6 +386,9 @@ fn nothing_wrong_gets_in() {
         (twice, "fn t(s: Str) -> i64 { let p = twice(s); 0 }", "fn t(s: Str) -> i64 { let p = twice(Str, s); 0 }"),
         // Two sizes for one, and a size that is not the one shown.
         (sized, "fn t(a: Box(1), b: Box(2)) -> i64 { both(a, b) }", "fn t(a: Box(1), b: Box(2)) -> i64 { both(1, a, b) }"),
+        ("type P(ghost a: i64, ghost b: i64) { mk(i: i64) }\nfn same(ghost n: i64, p: P(n, n)) -> i64 { 0 }\n", "fn t(p: P(1, 2)) -> i64 { same(p) }", "fn t(p: P(1, 2)) -> i64 { same(1, p) }"),
+        // A size that is another one for each argument of a function value is none of the call's.
+        ("type Box(ghost n: i64) { mk(i: i64) }\nfn of(ghost n: i64, g: (x: i64) -> Box(n)) -> i64 { 0 }\n", "fn t(g: (x: i64) -> Box(x)) -> i64 { of(g) }", "fn t(g: (x: i64) -> Box(x)) -> i64 { of(0, g) }"),
         // What exists only while a program is checked, at run time.
         (sized, "fn t(ghost n: i64, b: Box(n)) -> i64 { len(b) }", "fn t(ghost n: i64, b: Box(n)) -> i64 { len(n, b) }"),
         // A recursive call that does not get smaller.
@@ -448,6 +455,35 @@ fn a_text_comes_from_the_file_of_the_type_or_this_one() {
     write("c.vow", "import \"a.vow\";\nfn D.show(x: D) -> Str { \"from c\" }\nproc main() { print_line(D.d(1)); }\n");
     let out = vow(&["run", s(&dir.path("c.vow")), "--no-cache"]);
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "from c\n"), "{}", out.stderr);
+}
+
+/// The text of an `f64` is that of the library, whatever a program calls its own functions, and the
+/// cache remembers no other.
+#[test]
+fn the_text_of_a_float_is_the_one_of_the_library() {
+    let dir = TempDir::new("light");
+    let (cache, file) = (dir.path("cache"), dir.path("p.vow"));
+    let write = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    let run = |text: &str| {
+        std::fs::write(&file, text).expect("write");
+        let mut c = std::process::Command::new(vow_bin());
+        c.args(["run", s(&file)]).env("VOW_CACHE_DIR", &cache);
+        run_cmd(&mut c, std::time::Duration::from_secs(120))
+    };
+    let main = "proc main() { print_line(1.5); }\n";
+    let own = "fn float.push(s: Str, x: f64) -> Str { Str.concat(s, \"own\") }\n";
+    write("own.vow", own);
+    write("lib.vow", "import \"std/float.vow\";\n");
+    for refused in [format!("{own}{main}"), format!("import \"own.vow\";\n{main}"), format!("fn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}")] {
+        let out = run(&refused);
+        assert!(out.status == Some(125) && out.stderr.contains("error[E2073]") && out.stderr.contains("import \"std/float.vow\";"), "{refused}{}{}", out.stdout, out.stderr);
+    }
+    // The same declarations with the library, which the first ones in the cache must not answer for.
+    for shown in [format!("import \"std/float.vow\";\n{main}"), format!("import \"lib.vow\";\n{main}"), format!("import \"std/float.vow\";\nfn f64.show(x: f64) -> Str {{ \"own\" }}\n{main}")] {
+        let out = run(&shown);
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), "1.5\n"), "{shown}{}", out.stderr);
+    }
+    assert_eq!(run(main).status, Some(125));
 }
 
 #[test]

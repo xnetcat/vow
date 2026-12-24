@@ -1136,10 +1136,11 @@ impl<'a> Resolver<'a> {
                 Rc::new(Term::ByType { form: Form::At, args, span })
             }
             ExprKind::Text(parts) => {
+                let floats = self.globals.library_kind(FLOAT_PUSH, self.vis).is_some();
                 let mut acc: Option<TermRef> = None;
                 for p in parts {
                     let x = self.expr(p);
-                    let form = if matches!(&p.kind, ExprKind::Name(n) if hoist::is_fresh(n)) { Form::Take } else { Form::Show };
+                    let form = if matches!(&p.kind, ExprKind::Name(n) if hoist::is_fresh(n)) { Form::Take { floats } } else { Form::Show { floats } };
                     acc = Some(match acc {
                         Some(text) => Rc::new(Term::ByType { form, args: [text, x], span: Span::new(span.file, span.start, p.span.end) }),
                         None => x,

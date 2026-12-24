@@ -173,7 +173,7 @@ fn of_params(params: &[P], gives: Gives, in_result: &HashSet<&str>, is_type: &dy
     let facts = facts_at_end(params);
     let written = &params[..params.len() - facts];
     // Of each parameter, the last one after it whose type shows it. One of the same name after it
-    // hides it.
+    // hides it from the types that follow.
     let mut at: HashMap<&str, usize> = HashMap::new();
     let mut last: Vec<Option<usize>> = vec![None; written.len()];
     // The number after the last type: one that has to be given after the first arguments would
@@ -188,8 +188,8 @@ fn of_params(params: &[P], gives: Gives, in_result: &HashSet<&str>, is_type: &dy
         if is_sort(ty) {
             types = j + 1;
         }
-        if let Some(hidden) = (*name != "_").then(|| at.insert(name, j)).flatten() {
-            last[hidden] = None;
+        if *name != "_" {
+            at.insert(name, j);
         }
     }
     // As many as possible, so that there is one way to leave them out: the first `m` follow when

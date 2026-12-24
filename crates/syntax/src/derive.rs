@@ -268,10 +268,16 @@ fn is_proof(ty: &Expr) -> bool {
     matches!(ty.kind, ExprKind::Holds(_)) || head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
 }
 
-/// The name of a field in the names of variables. The condition of a `where` that has none
-/// must not have that of a field `_`.
-fn field_name(f: &ast::Param) -> &str {
-    if f.name.name == "_" && f.name.span.start == f.name.span.end { "_where" } else { &f.name.name }
+/// The names of the fields in the names of variables. The condition of a `where` that has none must
+/// not have that of another field, `_` or whatever they are called.
+fn field_names(fields: &[ast::Param]) -> Vec<String> {
+    let of = |f: &ast::Param| (f.name.name != "_" || f.name.span.start != f.name.span.end).then(|| f.name.name.clone());
+    let named: Vec<Option<String>> = fields.iter().map(of).collect();
+    let mut free = "_where".to_string();
+    while named.iter().flatten().any(|n| *n == free) {
+        free.push('_');
+    }
+    named.into_iter().map(|n| n.unwrap_or_else(|| free.clone())).collect()
 }
 
 /// `cond` and `value` when the arguments of an `Eq` are those of `Eq(Bool, cond, value)`, with `value` written out.
@@ -338,6 +344,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
             after_dot = t.tok == Tok::Dot;
         }
     }
+    let named: Vec<Vec<String>> = ctors.iter().map(|c| field_names(&c.fields)).collect();
     let mut g = Gen {
         data: &name.name,
         linear: *sort == Sort::Own,
@@ -345,9 +352,10 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         params: params.iter().zip(param_sorts(params)).map(|(p, s)| (p.name.name.as_str(), slice(p.ty.span), s)).collect(),
         ctors: ctors
             .iter()
-            .map(|c| Ctor {
+            .zip(&named)
+            .map(|(c, names)| Ctor {
                 name: &c.name.name,
-                fields: c.fields.iter().map(|f| Field { name: field_name(f), ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
+                fields: c.fields.iter().zip(names).map(|(f, name)| Field { name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
             })
             .collect(),
         src,
@@ -586,7 +594,7 @@ impl<'a> Gen<'a> {
     /// The function `name` of the library, for the field `f` or for the type itself. A program has
     /// to import its module.
     fn needed(&mut self, f: Option<&Field>, name: &str) -> Option<GlobalKind> {
-        let kind = self.globals.visible_kind(name, self.vis);
+        let kind = self.globals.library_kind(name, self.vis);
         if kind.is_none() {
             let who = f.map_or("it".to_string(), |f| self.field(f));
             let import = module_of(name).map_or(String::new(), |m| format!("add `import \"std/{m}.vow\";`"));
@@ -721,11 +729,14 @@ impl<'a> Gen<'a> {
             true => with,
             false => plain,
         };
-        let known = kind(self, &name);
+        // `simd.f64x2.eq` compares each lane.
+        let vector = matches!(h.split_once('.'), Some(("simd" | "simd32", _)));
+        let known = kind(self, &name).filter(|_| !vector);
         let params = match known {
             Some(GlobalKind::Fn { params } | GlobalKind::Proc { params }) => params as usize,
             _ => {
                 let (what, note) = match module_of(&name) {
+                    _ if vector => ("which vectors do not have: their functions work on each lane", format!("write the function for `{}` by hand", self.data)),
                     Some(m) if !self.sees_module(m) => ("which this file does not see", format!("add `import \"std/{m}.vow\";`")),
                     Some(_) => ("which does not exist", format!("write the function for `{}` by hand", self.data)),
                     None if self.globals.kind(&name).is_some() => ("which this file does not see", format!("import the file that declares `{name}`")),

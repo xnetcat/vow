@@ -137,7 +137,7 @@ fn search.count_from(
 // How many bytes from `from` up to and without `to` are `a`.
 fn search.count(ref s: Str, a: i64, from: i64, to: i64) -> i64 {
   let from = if 0 < from { from } else { 0 };
-  if 0 <= from { search.count_from(s, a, from, to, 0) } else { 0 }
+  if 0 <= from && 0 <= a && a < 256 { search.count_from(s, a, from, to, 0) } else { 0 }
 }
 
 // ----- Which bytes are rare -----
