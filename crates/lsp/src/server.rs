@@ -31,8 +31,8 @@ const MAX_WAITING: usize = 64 << 20;
 const PATIENCE: Duration = Duration::from_millis(100);
 /// The declarations that a search in the workspace returns.
 const MAX_FOUND: usize = 1000;
-/// In a debug build, a request with this method, and the check of a declaration with this name,
-/// panics. For tests.
+/// In a debug build, a request with this method, the check of a declaration with this name, and
+/// with `text WORD` the front end at a file with that word panics. For tests.
 const PANIC_VAR: &str = "VOW_TEST_LSP_PANIC";
 
 // Errors of the protocol.
@@ -296,6 +296,8 @@ impl<W: Write> Server<'_, W> {
                 if let Some(status) = self.message(m) {
                     return status;
                 }
+                // Before the next message, which can be about another version.
+                self.publish_finished();
             }
             if self.closed || self.shared.ended() {
                 return u8::from(!self.shut_down);
@@ -307,10 +309,10 @@ impl<W: Write> Server<'_, W> {
                         if let Some(status) = self.message(m) {
                             return status;
                         }
+                        self.publish_finished();
                     }
                 }
-                Step::Worked => {}
-                Step::Finished(root) => self.publish(&root),
+                Step::Worked => self.publish_finished(),
             }
         }
     }
@@ -563,6 +565,12 @@ impl<W: Write> Server<'_, W> {
     }
 
     // ---- diagnostics ----
+
+    fn publish_finished(&mut self) {
+        for root in self.session.engine.take_finished() {
+            self.publish(&root);
+        }
+    }
 
     /// Tells the client what the analysis of `root` found.
     fn publish(&mut self, root: &Path) {

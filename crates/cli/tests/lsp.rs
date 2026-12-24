@@ -210,6 +210,16 @@ fn edits_leave_what_vow_check_says() {
                 c.change(&uri, &edits);
                 assert_eq!(c.texts[&uri].0, now);
             }
+            // What a request finds out on its way is told all the same.
+            let now = c.texts[&uri].0.clone();
+            let at = (0..=r.below(now.len() + 1)).rev().find(|a| now.is_char_boundary(*a)).unwrap_or(0);
+            match r.below(6) {
+                0 => c.request("textDocument/hover", &c.at(&uri, at, "")).ok(),
+                1 => c.request("textDocument/completion", &c.at(&uri, at, "")).ok(),
+                2 => c.request("textDocument/references", &c.at(&uri, at, "")).ok(),
+                3 => c.request("textDocument/codeAction", &c.about(&uri, &format!(r#","range":{}"#, c.range(&now, &(at..at))))).ok(),
+                _ => None,
+            };
             if r.below(2) == 0 {
                 continue;
             }
@@ -745,6 +755,23 @@ fn a_panic_is_answered() {
         c.set(&uri, &text.replace("fn a", "fn x").replace("a()", "x()"));
         assert_eq!(codes(&c.diagnostics(&uri)), [&*first[1], &*first[1]]);
         c.shut_down();
+        // In the front end, while nobody asks, and when somebody does.
+        let mut c = Client::start(&dir, "{}", &[("VOW_TEST_LSP_PANIC", "text poison")]);
+        let uri = c.open(&dir.join("a.vow"), text);
+        assert_eq!(c.diagnostics(&uri).len(), 2);
+        c.set(&uri, &format!("{text}// poison\n"));
+        assert_eq!(codes(&c.diagnostics(&uri)), ["E2099"]);
+        c.set(&uri, &format!("{text}// more poison\n"));
+        for method in ["hover", "completion", "references", "definition"] {
+            c.request(&format!("textDocument/{method}"), &c.at(&uri, 41, "")).ok();
+        }
+        assert_eq!(codes(&c.diagnostics(&uri)), ["E2099"]);
+        // Another file, and this one without it.
+        let other = c.open(&dir.join("b.vow"), text);
+        assert_eq!(c.diagnostics(&other).len(), 2);
+        c.set(&uri, text);
+        assert_eq!(c.diagnostics(&uri).len(), 2);
+        c.shut_down();
     }
 }
 
@@ -937,5 +964,103 @@ fn semantic_tokens() {
                     let:keyword b:variable! =:operator a:parameter x:property b:variable +:operator 1:number";
     assert_eq!(words.join(" "), expected);
     assert_eq!(c.encoding, Encoding::Utf16);
+    c.shut_down();
+}
+
+/// How long the largest file of the library takes. A measurement, so it is run by hand:
+/// `cargo test --release -p vow-cli --test lsp -- --ignored --nocapture latency`.
+#[test]
+#[ignore = "a measurement"]
+fn latency() {
+    use std::time::{Duration, Instant};
+    fn row(what: &str, mut times: Vec<Duration>) {
+        times.sort();
+        let at = |part: usize| times[(times.len() - 1) * part / 100].as_secs_f64() * 1000.0;
+        println!("| {what} | {} | {:.0} | {:.0} | {:.0} |", times.len(), at(50), at(90), at(100));
+    }
+    let dir = directory("latency");
+    let cache = dir.join("cache");
+    let path = repository().join("std/tls.vow");
+    let text = std::fs::read_to_string(&path).expect("a file");
+    println!("| {} lines | n | median ms | 90 % | longest |\n|---|---|---|---|---|", text.lines().count());
+    // The first time and with what the first left on disk.
+    let variables = [("VOW_CACHE_DIR", cache.to_str().expect("a path"))];
+    let mut client = None;
+    for what in ["open, nothing checked before", "open, checked before"] {
+        let mut c = Client::start(&dir, ALL, &variables);
+        let start = Instant::now();
+        let uri = c.open(&path, &text);
+        assert!(c.diagnostics(&uri).is_empty());
+        row(what, vec![start.elapsed()]);
+        client = Some((c, uri));
+    }
+    let (mut c, uri) = client.expect("a client");
+    let names = Names::of(text.as_str().into());
+    let mut r = Random::new(5);
+    let within: Vec<usize> = names.uses.iter().map(|u| u.at().end).collect();
+    let timed = |c: &mut Client, method: &str, at: usize, more: &str| {
+        let start = Instant::now();
+        c.request(method, &c.at(&uri, at, more)).unwrap_or_else(|e| panic!("{method} at {at}: {e:?}"));
+        start.elapsed()
+    };
+    let mut keys = Vec::new();
+    let (mut broken, mut hover, mut complete) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..60 {
+        // A letter behind a name, which the program does not know then, and away again.
+        let at = *r.pick(&within);
+        c.change(&uri, &[(at..at, "x")]);
+        let start = Instant::now();
+        let mut first = c.request("textDocument/completion", &c.at(&uri, at + 1, ""));
+        while matches!(first, Err((-32801, _))) {
+            first = c.request("textDocument/completion", &c.at(&uri, at + 1, ""));
+        }
+        complete.push(start.elapsed());
+        c.diagnostics(&uri);
+        c.change(&uri, &[(at..at + 1, "")]);
+        let start = Instant::now();
+        assert!(c.diagnostics(&uri).is_empty());
+        keys.push(start.elapsed());
+        // The same without a request in between, and then a hover.
+        c.change(&uri, &[(at..at, "x")]);
+        let start = Instant::now();
+        c.diagnostics(&uri);
+        broken.push(start.elapsed());
+        c.change(&uri, &[(at..at + 1, "")]);
+        hover.push(timed(&mut c, "textDocument/hover", at, ""));
+        c.diagnostics(&uri);
+    }
+    row("keystroke that breaks a declaration, to the diagnostics", broken);
+    row("keystroke that repairs it, to the diagnostics", keys);
+    row("completion right after a keystroke", complete);
+    row("hover right after a keystroke", hover);
+    // Another number in a body: it parses, and the declaration and its users are checked again.
+    let numbers: Vec<usize> = names.tokens.iter().filter(|t| matches!(t.tok, vow_syntax::Tok::Int(_))).map(|t| t.span.end as usize).collect();
+    let (mut values, mut slow) = (Vec::new(), Vec::new());
+    for _ in 0..60 {
+        let at = *r.pick(&numbers);
+        c.change(&uri, &[(at..at, "7")]);
+        let start = Instant::now();
+        c.diagnostics(&uri);
+        values.push(start.elapsed());
+        let name = names.item_at(at).and_then(|i| names.items[i].name.as_ref()).map_or("", |n| &n.0);
+        slow.push((start.elapsed().as_millis(), name));
+        c.change(&uri, &[(at..at + 1, "")]);
+        c.diagnostics(&uri);
+    }
+    row("keystroke in a number, to the diagnostics", values);
+    slow.sort();
+    for (method, more) in [("hover", ""), ("completion", ""), ("signatureHelp", ""), ("definition", ""), ("references", r#","context":{"includeDeclaration":true}"#)] {
+        let times = (0..60).map(|_| timed(&mut c, &format!("textDocument/{method}"), *r.pick(&within), more)).collect();
+        row(method, times);
+    }
+    for method in ["semanticTokens/full", "documentSymbol", "formatting"] {
+        let times = (0..10).map(|_| {
+            let start = Instant::now();
+            c.request(&format!("textDocument/{method}"), &c.about(&uri, "")).expect("an answer");
+            start.elapsed()
+        });
+        row(method, times.collect());
+    }
+    println!("\nThe slowest numbers, in milliseconds: {:?}", slow.iter().rev().take(12).collect::<Vec<_>>());
     c.shut_down();
 }

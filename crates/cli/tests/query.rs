@@ -144,3 +144,21 @@ fn wrong_questions() {
         assert!(errors.contains(why), "{args:?}: {errors}");
     }
 }
+
+/// The guide for agents shows what is really printed.
+#[test]
+fn the_guide_shows_real_answers() {
+    let guide = include_str!("../../../docs/AGENT_GUIDE.md");
+    let part = guide.split("## Asking instead of reading").nth(1).and_then(|p| p.split("\n## ").next()).expect("the section");
+    let blocks: Vec<(&str, &str)> = part.split("\n```").skip(1).step_by(2).filter_map(|b| b.split_once('\n')).collect();
+    let program = blocks.iter().find(|b| b.0 == "vow-error").expect("the program").1;
+    file("prog.vow", &format!("{program}\n"));
+    let mut asked = 0;
+    for pair in blocks.windows(2).filter(|w| w[0].0 == "sh" && w[1].0 == "text") {
+        let args: Vec<&str> = pair[0].1.split_whitespace().skip(2).collect();
+        let (status, out, errors) = query(&args);
+        assert_eq!((status, out.trim_end(), &*errors), (0, pair[1].1, ""), "{args:?}");
+        asked += 1;
+    }
+    assert_eq!(asked, 2);
+}

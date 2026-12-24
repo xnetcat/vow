@@ -1134,6 +1134,8 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] 
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
+vow query FILE (--at LINE:COL | --symbols) [--json]
+vow lsp
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow --version
 ```
@@ -1177,6 +1179,18 @@ a row, kept only between declarations, statements, arms, constructors and around
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and
 the result must parse to the same program with the same comments, or nothing is written.
+
+### `vow lsp` and `vow query`
+
+`vow lsp` is a language server (LSP 3.17 over standard input and output). [`EDITORS.md`](EDITORS.md)
+says how to set an editor up and what it can do. Its diagnostics are those of `vow check` for the
+texts in the editor, saved or not, with one addition: after an error of the front end (`E0xxx`,
+`E1xxx`) `vow check` stops, and the server still checks the declarations that do not depend on a
+broken one.
+
+`vow query` answers for one place, or lists the declarations of a file, for programs and agents
+without an editor; [`AGENT_GUIDE.md`](AGENT_GUIDE.md) shows its output. Exit status 1 when nothing
+is known at the place. What both say about types and goals is never a part of a check.
 
 ## 11. Diagnostics
 

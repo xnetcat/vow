@@ -13,11 +13,70 @@ vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
 vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
+vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares
 ```
 
 Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot
 start). Write a little, check, fix the **first** diagnostic first. Write `?` for a term you do not
 know: error E2001 shows the type it needs and everything in scope.
+
+## Asking instead of reading: `vow query`
+
+What an editor shows, for one place. `LINE:COL` is counted as in diagnostics, and the rest of the
+file may be broken: only what is needed at the place counts.
+
+```vow-error
+// expect: E2001
+import "std/list.vow";
+
+// The numbers of `l` that are at least `least`.
+proc count(ref l: list.List(i64), least: i64, ghost h: Eq(Bool, 0 <= least, true)) -> i64 {
+  let all = list.len(i64, l);
+  ?
+}
+```
+
+```sh
+vow query prog.vow --at 7:3
+```
+
+```text
+prog.vow:7:3: `?`
+goal: i64
+scope:
+  ref l: list.List(i64)
+  least: i64
+  ghost h: Eq(Bool, 0 <= least, true)
+  all: i64
+```
+
+At a name it says the `type` of the term, how the name is `declared` and where, with the comment:
+
+```sh
+vow query prog.vow --at 6:18
+```
+
+```text
+prog.vow:6:18: `list.len(i64, l)`
+type: i64
+name: fn list.len(ghost T: Own, ref l: list.List(T)) -> i64
+declared: std/list.vow:44:4
+scope:
+  ref l: list.List(i64)
+  least: i64
+  ghost h: Eq(Bool, 0 <= least, true)
+```
+
+`vow query FILE --symbols` lists the declarations of a file without their bodies. It takes the path
+of an import too, so a module of the library is read in a hundred lines instead of a thousand:
+`vow query std/table.vow --symbols`.
+
+`--json` prints one object on one line. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
+(null when there is none), `name` and `comment` of the declaration, `declared[i].file .line
+.column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`.
+`--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors`. When nothing is
+known, for example because the declaration does not parse, the exit status is 1 and `error` says
+why.
 
 ## A program
 

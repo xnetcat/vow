@@ -215,13 +215,11 @@ struct Current {
 }
 
 /// What a step did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// There is nothing to do.
     Idle,
     Worked,
-    /// The root with this canonical path has a new analysis.
-    Finished(PathBuf),
 }
 
 pub struct Engine {
@@ -240,7 +238,10 @@ pub struct Engine {
     panicked: HashSet<String>,
     /// The state before a declaration that was looked at: the next look is often at the same.
     looked: Option<Looked>,
-    /// The check of a declaration with this name panics. For tests.
+    /// The open files with a new analysis that nobody took yet.
+    finished: Vec<PathBuf>,
+    /// The check of a declaration with this name panics, or with `text WORD` the front end at a
+    /// file with that word. For tests.
     pub panic_on: Option<String>,
 }
 
@@ -369,6 +370,7 @@ impl Engine {
             stages: HashMap::new(),
             panicked: HashSet::new(),
             looked: None,
+            finished: Vec::new(),
             panic_on: None,
         }
     }
@@ -471,11 +473,40 @@ impl Engine {
         self.step_root(&path)
     }
 
+    /// The open files with an analysis that is new since the last call. Requests finish analyses
+    /// too.
+    pub fn take_finished(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.finished)
+    }
+
     /// [`Engine::step`] for the open file `path`.
     pub fn step_root(&mut self, path: &Path) -> Step {
         if !self.is_pending(path) {
             return Step::Idle;
         }
+        let done = catch_unwind(AssertUnwindSafe(|| self.work(path)));
+        done.unwrap_or_else(|_| self.give_up(path))
+    }
+
+    /// Something other than a check panicked, such as the front end. The file has that as its only
+    /// diagnostic until a text changes.
+    fn give_up(&mut self, path: &Path) -> Step {
+        let loaded = catch_unwind(AssertUnwindSafe(|| self.load(path)));
+        let loaded = loaded.unwrap_or_else(|_| {
+            let shown = self.open.get(path).map(|d| d.shown.clone()).unwrap_or_default();
+            self.read(&shown, "", &HashMap::new())
+        });
+        let span = Span { file: self.files.number(path), start: 0, end: 0 };
+        let diags = vec![Diag::new(vow_kernel::codes::E_INTERNAL, span, "internal error: looking at this file failed")];
+        if let Some(d) = self.open.get_mut(path) {
+            (d.root.stale, d.root.pass) = (false, None);
+            d.root.analysis = Some(Rc::new(Analysis { loaded, stages: Vec::new(), diags }));
+        }
+        self.finished.push(path.to_path_buf());
+        Step::Worked
+    }
+
+    fn work(&mut self, path: &Path) -> Step {
         let Some(document) = self.open.get_mut(path) else { return Step::Idle };
         let root = &mut document.root;
         if root.stale || root.pass.is_none() {
@@ -704,6 +735,8 @@ impl Engine {
 
     /// Parses `file`, to be checked from `state`.
     fn open_file(&self, mut state: State, file: &LoadedFile) -> Current {
+        let asked = self.panic_on.as_deref().and_then(|p| p.strip_prefix("text "));
+        assert!(!asked.is_some_and(|p| file.text.contains(p)), "a test asked for a panic");
         let visible: HashSet<u32> = file.visible.iter().copied().collect();
         let options = ParseOptions { allow_builtin: file.library, visible: Some(&visible) };
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new());
@@ -800,7 +833,8 @@ impl Engine {
         if let Some(d) = self.open.get_mut(path) {
             d.root.analysis = Some(Rc::new(Analysis { loaded, stages, diags }));
         }
-        Step::Finished(path.to_path_buf())
+        self.finished.push(path.to_path_buf());
+        Step::Worked
     }
 
     /// Finishes the pass of the open file `path`, unless `stop` says so between two steps.
