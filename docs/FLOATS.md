@@ -26,20 +26,19 @@ convert values.
 import "std/float.vow";
 
 proc mean(ref a: Array(f64, 4)) -> f64 {
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = refl(Bool, true), sum: f64 = 0.0) -> f64 {
-    if i < 4 with hi { continue(i + 1, auto, sum +. Array.get(f64, 4, a, i, auto, auto)) } else { break(sum /. 4.0) }
+  loop (i: i64 = 0, ghost lo: 0 <= i = refl(Bool, true), sum: f64 = 0.0) -> f64 {
+    if i < 4 with hi { continue(i + 1, auto, sum +. a[i]) } else { break(sum /. 4.0) }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let a = Array.new(f64, 4, 1.5, refl(Bool, true));
   let a = Array.set(f64, 4, a, 2, -2.5e-1, refl(Bool, true), refl(Bool, true));
   float.print(mean(a));
-  Array.drop(f64, 4, a);
+  Array.drop(a);
   float.print(1.0 /. 3.0);
   float.print(0.1 +. 0.2);
   std.print_line(float.to_fixed(2.0 /. 3.0, 4));
-  0
 }
 // prints: 1.0625
 // prints: 0.3333333333333333
@@ -84,7 +83,7 @@ have the same bits, so `0.1` and `1.0e-1` are and `0.0` and `-0.0` are not.
 fn same_text() -> Eq(f64, 0.1, 1.0e-1) { refl(f64, 0.1) }
 
 fn sum_of_equals(x: f64, y: f64, ghost p: Eq(f64, x, y)) -> Eq(f64, x +. 1.0, y +. 1.0) {
-  std.cong(f64, f64, fn(t: f64) => t +. 1.0, x, y, p)
+  std.cong(fn(t: f64) => t +. 1.0, x, y, p)
 }
 ```
 
@@ -104,17 +103,16 @@ proc count(t: Array(i64, 8), x: f64, y: f64) -> Array(i64, 8) {
   let i = f64.to_i64(f64.floor(math.atan2(y, x) *. (4.0 /. math.pi()))) + 4;
   if 0 <= i with lo {
     if i < 8 with hi {
-      let n = Array.get(i64, 8, t, i, auto, auto);
+      let n = t[i];
       Array.set(i64, 8, t, i, n + 1, auto, auto)
     } else { t }
   } else { t }
 }
 
-proc main() -> i64 {
+proc main() {
   let t = count(count(Array.new(i64, 8, 0, refl(Bool, true)), 1.0, 0.5), 3.0, 0.1);
   io.print_i64(Array.get(i64, 8, t, 4, refl(Bool, true), refl(Bool, true)));
-  Array.drop(i64, 8, t);
-  0
+  Array.drop(t);
 }
 // prints: 2
 ```
@@ -144,7 +142,7 @@ another implementation on millions of values and on the hard cases, not proved.
 ```vow
 import "std/float.vow";
 
-proc show(text: Str) -> Unit {
+proc show(text: Str) {
   match float.parse(text) {
     none => std.print_line("not a number"),
     some(x) => std.print_line(float.push_fixed(Str.push(float.to_str(x), 32, refl(Bool, true), refl(Bool, true)), x, 2)),
@@ -152,12 +150,11 @@ proc show(text: Str) -> Unit {
   Str.drop(text)
 }
 
-proc main() -> i64 {
+proc main() {
   show("12");
   show("-1.005e2");
   show("9007199254740993");
   show("1.2.3");
-  0
 }
 // prints: 12.0 12.00
 // prints: -100.5 -100.50
@@ -180,12 +177,11 @@ library.
 ```vow
 import "std/math.vow";
 
-proc main() -> i64 {
+proc main() {
   float.print(math.sin(1.0e22));
   float.print(math.pow(2.0, 0.5));
   float.print(math.atan2(1.0, -1.0) /. math.pi());
   float.print(math.log(-1.0));
-  0
 }
 // prints: -0.8522008497671888
 // prints: 1.4142135623730951

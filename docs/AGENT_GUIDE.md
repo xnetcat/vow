@@ -11,7 +11,8 @@ vow run prog.vow -- ARG...     # check, build natively, run; exit status is main
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
 vow test                       # every `proc test.NAME() -> Bool` of the package
-vow fmt prog.vow               # the one layout
+vow fmt prog.vow               # the one layout; --light: also the short forms below, where the program stays the same
+vow expand prog.vow            # the short forms and `derive`s of the file in full
 vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares
 ```
 
@@ -35,21 +36,20 @@ fn qty_of(ref x: Item) -> i64 { x.qty }     // `fn`: total and pure; `ref`: borr
 fn drop_item(x: Item) -> Unit { match x { item(name, qty) => Str.drop(name) } }
 
 proc total(ref v: vec.Vec(Item)) -> i64 {   // `proc`: may loop, recurse freely, do IO
-  loop (i: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < vec.len(Item, v) {
-      continue(i + 1, sum + qty_of(vec.at(Item, v, i)))   // index proved, not checked
+  loop (i: i64 = 0, sum: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      continue(i + 1, sum + qty_of(v[i]))   // index proved, not checked
     } else {
       break(sum)
     }
   }
 }
 
-proc main() -> i64 {                        // always this signature
-  let v = vec.push(Item, vec.new(Item), Item.item("pear", 3));   // shadowing is normal
-  let v = vec.push(Item, v, Item.item("fig", 4));
+proc main() {                               // exit status 0; `proc main() -> i64 { .. }` gives another
+  let v = vec.push(Item, vec.new(), Item.item("pear", 3));   // shadowing is normal
+  let v = vec.push(v, Item.item("fig", 4));
   io.print_i64(total(v));
-  vec.free_all(Item, v, drop_item);         // every owned value is used up once
-  0
+  vec.free_all(v, drop_item);               // every owned value is used up once
 }
 // prints: 7
 ```
@@ -57,10 +57,26 @@ proc main() -> i64 {                        // always this signature
 - Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself; procs that call each
   other go in one `rec { .. }` (below); two `fn`s cannot.
 - `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in expressions.
-- No implicit arguments: type arguments are written (`vec.push(Item, v, x)`). No overloading, no methods, no traits.
+- No overloading, no methods, no traits. A `proc` without `-> T` gives `Unit`; a `fn` always has a result type.
 - A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a statement has value
   `Unit.unit`. `if`, `match`, `loop` as statements need no `;`.
 - There is **no mutation** (no assignment) and no `return`, `while`, `for`: state goes in loop variables.
+
+## What need not be written
+
+- **The first arguments, when the others say them**: types and sizes. `vec.push(v, x)` is `vec.push(Item, v, x)`, because the type of
+  `v` says `Item`. Leave out all that follow or none. Where nothing says them they are written: `vec.new(Item)`, or
+  `let v: vec.Vec(Item) = vec.new();`. E2070 says which one is missing and shows the call in full.
+- **The proofs at the end**: `auto` finds them. A call that gives a proof gives all its arguments. A pattern may leave them out, too.
+- **`Array.get`, `vec.at`, `Str.byte`** and the like: `a[i]`, with the same proofs. Writing is `Array.set(a, i, x)`.
+- **`Eq(Bool, c, true)`**: where a type stands, the condition `c` means it: `ghost ok: 0 <= i`. In front of the body,
+  `where 0 <= i, i < n` are such `ghost` parameters without a name, `where ok: 0 <= i` is one with a name. `where` also stands after
+  `loop (..) -> R` and, with one condition, after a constructor's fields. That `c` is false is `!c`.
+- **Parameter types of a lambda** that is passed to a function: `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ref` stays.
+- **Texts**: `$"{name}: {n + 1}\n"` is a new `Str` of the values, which are only lent: `Str`, `i64`, `Bool`, `f64` (with `std/float.vow`) and
+  types with `derive (show)`; `{{` is a brace. `print(x)` and `print_line(x)` write any such value and free what they made.
+
+A name used in a type is a parameter itself, also when calls leave it out: `fn first(ghost n: i64, ref a: Array(i64, n)) -> i64`.
 
 ## Types and operators
 
@@ -68,16 +84,11 @@ proc main() -> i64 {                        // always this signature
 `Str` (owned byte string), `Array(T, n)`, `Bytes(n)`, your data types, `vec.Vec(T)` and the other
 containers. There are no tuples: declare a type.
 
-| Loosest to tightest | |
-|---|---|
-| `a \|\| b`, `a && b` | short-circuit |
-| `==` `!=` `<` `<=` `>` `>=` | on `i64` only; `a < b < c` is an error. `==.` `<.` `<=.` `>.` `>=.` for `f64` |
-| `+` `-`, `+.` `-.` | |
-| `*`, `*.` `/.` | |
-| `!a`, `-a` | |
+Operators, from the loosest: `||`; `&&` (both short-circuit); `==` `!=` `<` `<=` `>` `>=`, on `i64` only, and `==.` `!=.` `<.` `<=.` `>.` `>=.`
+for `f64` (`a < b < c` is an error); `+` `-` `+.` `-.`; `*` `*.` `/.`; `!a` `-a`.
 
-- **No `/` or `%`**: `i64.div(a, b)` and `i64.rem(a, b)` (toward zero), with `b != 0` proved: a
-  literal divisor or a surrounding `if b != 0` is enough.
+- **No `/` or `%`**: `i64.div(a, b)` and `i64.rem(a, b)` (toward zero), with `b != 0` proved: a literal divisor or a
+  surrounding `if b != 0` is enough.
 - No `==` on `Str` or `Bool`: `Str.eq(a, b)`, or `match` on the string. `'a'` is the byte 97.
 - Bits: `i64.and/or/xor(a, b)`, `i64.shl/shr_u/shr_s(a, b)`.
 - Floats: literals need digits on both sides (`1.0`, `2.5e-3`); convert with `f64.from_i64(n)`, `f64.to_i64(x)`.
@@ -109,32 +120,31 @@ fn parse_age(ref s: Str) -> Age {
 
 fn show(a: Age) -> Str {
   match a {
-    ok(n) => std.push_i64("age ", n),
+    ok(n) => $"age {n}",
     not_a_number => "not a number",          // inside another pattern: `some(nil())`
-    out_of_range(m) => std.push_i64("limit is ", m),
+    out_of_range(m) => $"limit is {m}",
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let point(x, y) = Point.point(1, 2);
   io.print_i64(size(Shape.line(Point.point(0, y), Point.point(x, 0))));
   std.print_line(show(parse_age("42")));     // a literal may be passed to `ref`
   std.print_line(show(parse_age("old")));
-  0
 }
 // prints: 3
 // prints: age 42
 // prints: not a number
 ```
 
-- An expression names a constructor in full (`Shape.dot`, `Age.ok(3)`); a pattern names it bare
-  (E0110 otherwise). A constructor without fields has no `()`, except inside another pattern.
-- Arms are separated by `,` (optional after `}`). Every constructor needs an arm, or a last arm `_`.
-  A name alone in a pattern is a constructor, not a catch-all variable. `_` may not stand for a
-  constructor with a linear field, which it would lose (E2081): write those arms out.
+- An expression names a constructor in full (`Shape.dot`, `Age.ok(3)`); a pattern names it bare (E0110 otherwise). A
+  constructor without fields has no `()`, except inside another pattern.
+- Arms are separated by `,` (optional after `}`). Every constructor needs an arm, or a last arm `_`. A name alone in a
+  pattern is a constructor, not a catch-all variable. `_` may not stand for a constructor with a linear field, which it would
+  lose (E2081): write those arms out.
 - A recursive type must be `: Own`: `type Tree : Own { leaf, node(l: Tree, v: i64, r: Tree) }`.
 - Generic types and functions take the type as an argument: `type Box(T: Own) : Own { box(x: T) }`, `fn unbox(ghost T:
-  Own, b: Box(T)) -> T`, called `unbox(Str, b)`. `T: Type` is for copyable types only, `T: Own` for any.
+  Own, b: Box(T)) -> T`, called `unbox(b)` or `unbox(Str, b)`. `T: Type` is for copyable types only, `T: Own` for any.
 - A `match` or `if` whose type is not known from context may need `let n: i64 = ..`.
 
 **Types that contain each other, procs that call each other.** The first type takes the later one as a parameter; the procs go in one group:
@@ -147,7 +157,7 @@ rec {
   proc eval(ref e: Expr) -> i64 {
     match e { num(n) => n, add(a, b) => eval(a) + eval(b), after(s, e) => { run(s); eval(e) } }
   }
-  proc run(ref s: Stmt(Expr)) -> Unit {
+  proc run(ref s: Stmt(Expr)) {
     match s { print(e) => io.print_i64(eval(e)), twice(e) => { eval(e); eval(e); } }
   }
 }
@@ -168,24 +178,23 @@ import "std/json.vow";
 type Tag { red, green, other(n: i64) } derive (eq, cmp, hash, show, json)
 
 type Note : Own {
-  note(title: Str, tags: vec.Vec(Tag), by: map.Map(Str), stars: i64, ghost ok: Eq(Bool, 0 <= stars, true)),
+  note(title: Str, tags: vec.Vec(Tag), by: map.Map(Str), stars: i64) where ok: 0 <= stars,
 } derive (free, clone, eq, show, json)
 
 type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, show)
 
-proc main() -> i64 {
-  let n = Note.note("a \"b\"", vec.push(Tag, vec.new(Tag), Tag.other(3)), map.new(Str), 5, auto);
+proc main() {
+  let n = Note.note("a \"b\"", vec.push(Tag, vec.new(), Tag.other(3)), map.new(Str), 5, auto);
   std.print_line(Note.show(n));
-  let s = json.write(Note, n, Note.to_json);
-  match json.read(Note, s, Note.from_json) {             // checks the proofs too: `0 <= stars` is tested
+  let s = json.write(n, Note.to_json);
+  match json.read(s, Note.from_json) {             // checks the proofs too: `0 <= stars` is tested
     ok(m) => { io.print_i64(if Note.eq(m, n) { 1 } else { 0 }); Note.free(m) },
     error(why) => std.print_line(why),                   // such as `.tags[0]: ..`
   };
   Str.drop(s);
-  let p = Pair.pair(Note, Str, n, "x");                  // one function for each type parameter, after the values
-  std.print_line(Pair.show(Note, Str, p, Note.show, std.show_str));
-  Pair.free(Note, Str, p, Note.free, Str.drop);
-  0
+  let p = Pair.pair(n, "x");                  // one function for each type parameter, after the values
+  std.print_line(Pair.show(p, Note.show, std.show_str));
+  Pair.free(p, Note.free, Str.drop);
 }
 // prints: note("a \"b\"", [other(3)], {}, 5)
 // prints: 1
@@ -205,17 +214,17 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 | To | Do |
 |---|---|
 | use up | pass to a parameter without `ref`, return it, store it in a constructor, `match` it, make it a loop variable's initial value or a `continue`/`break` argument |
-| free | `Str.drop(s)`, `Array.drop(T, n, a)`, `Bytes.drop(n, b)`, `vec.free_all(T, v, drop)`, `map.free(V, m, drop)`; a data value: `match` it and free the parts |
-| only look | pass to a `ref` parameter: `Str.len(s)`, `io.print_str(s)`, `Array.get`, your own `ref` params |
+| free | `Str.drop(s)`, `Array.drop(a)`, `Bytes.drop(b)`, `vec.free_all(v, drop)`, `map.free(m, drop)`; a data value: `match` it and free the parts |
+| only look | pass to a `ref` parameter: `Str.len(s)`, `io.print_str(s)`, `a[i]`, `$"{s}"`, your own `ref` params |
 | copy | `Str.clone(s)` |
-| update | the function takes it and gives it back: `let v = vec.push(T, v, x);` |
+| update | the function takes it and gives it back: `let v = vec.push(v, x);` |
 
 - After a value is used up, its name is dead (E2501, E2502). Read first, consume last.
-- A `ref` argument is a variable, a field of one (`x.name`), an element `vec.at(..)` of one, or a string literal. Another
+- A `ref` argument is a variable, a field of one (`x.name`), an element `v[i]` of one, or a string literal. Another
   expression may stand there if its value needs no freeing (`i64`); a new `Str` must be bound with `let` first.
 - A `ref` parameter can only be read or matched (the arms' bindings are then borrowed too):
   never returned, stored or bound (E2505). Return `Str.clone(x)`.
-- `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
+- `v[i]` of a linear type is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
 - All arms of an `if`/`match` consume the same outer variables (E2504).
 - A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
 - A lambda cannot use a linear or borrowed variable from around it (E2509): pass it as an argument.
@@ -232,15 +241,15 @@ proc main() -> i64 {
 
 ## Proofs: what `auto` does for you
 
-A *fact* is a `Bool` test equated with `true` or `false`, or an equation: `Eq(Bool, i < n, true)`, `Eq(i64, a, b)`.
+A *fact* is a condition, `i < n` (in full `Eq(Bool, i < n, true)`; messages print one with `false` as `not (i < n)`), or an equation `Eq(i64, a, b)`.
 Operations that could fail demand facts: an index `0 <= i` and `i < n`, a divisor `b != 0`. **Do not write them**: facts that are
-the last parameters of a function may be left out of the call, and `auto` proves each. So `Array.get(i64, n, a, i)`.
+the last parameters of a function may be left out of the call, and `auto` proves each.
 
-`auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`),
-`ghost` fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read,
-`let` definitions, what `x` is in the arms of `match x`, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of
-`f`. It decides all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and
-`max` written as `if`, bit masks and shifts.
+`auto` knows: the conditions of the `if`s around it (every part of an `&&`; in an `else` the negations of an `||`), `ghost`
+fact parameters, loop invariants, lemmas bound by `ghost let`, ghost fields of values whose fields you read, `let`
+definitions, what `x` is in the arms of `match x`, and laws like `0 <= Str.len(s)` or `f_nonneg` lemmas of `f`. It decides
+all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and `max` written as `if`,
+bit masks and shifts.
 
 It does **not** use induction, open recursive functions, or know of the result of a `proc` or loop more than its type.
 
@@ -249,15 +258,15 @@ It does **not** use induction, open recursive functions, or know of the result o
 ```vow-error
 // expect: E2035
 fn next(ref s: Str, i: i64) -> i64 {
-  if 0 <= i && i + 1 < Str.len(s) { Str.byte(s, i) } else { 0 }
+  if 0 <= i && i + 1 < Str.len(s) { s[i] } else { 0 }
 }
 ```
 
 ```text
-prog.vow:3:50: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`, which was left out
-  = goal: Eq(Bool, i < Str.len(s), true)
-  = fact: Eq(Bool, 0 <= i && i + 1 < Str.len(s), true)
-  = fact: Str.len_nonneg: Eq(Bool, 0 <= Str.len(s), true)
+prog.vow:3:39: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`
+  = goal: i < Str.len(s)
+  = fact: 0 <= i && i + 1 < Str.len(s)
+  = fact: Str.len_nonneg: 0 <= Str.len(s)
   = the goal is false, and the facts hold, when i = 9223372036854775807, Str.len(s) = 0
 ```
 
@@ -267,53 +276,52 @@ Read the goal, the facts and the counterexample. Then:
    bound the variable first (`i <= 1000000 && ..`). The same for `x < x + 1`, sums of sizes, `h * w`.
 2. **A fact is missing: test it.** `if 0 <= i && i < n { a[i] } else { .. }`. The test stays in the
    program; this is the normal way to treat outside input.
-3. **Or demand it from the caller** as ghost parameters, **last**, so callers omit them:
-   `fn get(n: i64, ref a: Array(i64, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true))`.
-   For a value: a ghost field in its type (below).
+3. **Or demand it from the caller**, who does not have to write a proof:
+   `fn get(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i, i < n { a[i] }`.
+   For a value: a condition in its type (below).
 4. **A fact about a function's result: bind the lemma.** `ghost let _ = lemma(..);` puts it in
-   scope. E.g. `vec.set` in a loop: `ghost let kept = vec.len_set(i64, v, i, x);`.
+   scope. E.g. `vec.set` in a loop: `ghost let kept = vec.len_set(v, i, x);`.
 
 A counterexample that looks impossible means `auto` lacks a fact, not that the code is wrong.
 
 ### Specifications in types
 
-What a function guarantees goes into its result type as ghost fields. The caller learns it by
+What a function guarantees goes into its result type as conditions (ghost fields). The caller learns it by
 reading the value's fields; no test is repeated.
 
 ```vow
-type Clamped(n: i64) { c(i: i64, ghost ok: Eq(Bool, 0 <= i && i < n, true)) }
+type Clamped(n: i64) { c(i: i64) where ok: 0 <= i && i < n }
 
 // The result type is the theorem: 0 <= i < n.
-fn clamp(n: i64, x: i64, ghost pos: Eq(Bool, 0 < n, true)) -> Clamped(n) {
-  if x < 0 { Clamped.c(n, 0) } else { Clamped.c(n, if x < n { x } else { n - 1 }) }
+fn clamp(n: i64, x: i64) -> Clamped(n) where 0 < n {
+  if x < 0 { Clamped.c(0) } else { Clamped.c(if x < n { x } else { n - 1 }) }
 }
 
-proc main() -> i64 {
-  let a = Array.new(i64, 4, 9);
+proc main() {
+  let a = Array.new(4, 9);
   let k = clamp(4, 100);
-  io.print_i64(Array.get(i64, 4, a, k.i));    // proved by the field, no test
-  Array.drop(i64, 4, a);
-  0
+  io.print_i64(a[k.i]);                      // proved by the field, no test
+  Array.drop(a);
 }
 // prints: 9
 ```
 
-A type parameter like `n` is passed to the constructor (`Clamped.c(n, 0)`). A lemma is a `fn` whose result is a fact.
+The result type says the type parameter `n` of `Clamped.c(0)`. A lemma is a `fn` whose result is a fact.
 
 ### Total recursion
 
-A `fn` that calls itself on a smaller part of a data value needs nothing. Otherwise it needs
-`decreases <i64 measure>`: at each recursive call `auto` must prove the measure falls and stays
-`>= 0` (E2037). A `proc` needs none; only a proc can walk a tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel
-gives the lemma `f.unfold(args) : Eq(R, f(args), body)`. A recursive proof is induction. A lemma
-named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s parameters is used by `auto` without being asked, and for `f(m.g(..))`
-one named `f_g` with `g`'s parameters: `vec.len_push`, `Str.len_push`. `Str.len("abc")` is the number 3.
+A `fn` that calls itself on a smaller part of a data value needs nothing. Otherwise it needs `decreases <i64 measure>`: at
+each recursive call `auto` must prove the measure falls and stays `>= 0` (E2037). A `proc` needs none; only a proc can walk a
+tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel gives the lemma `f.unfold(args)
+: Eq(R, f(args), body)`. A recursive proof is induction. A lemma named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s
+parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `vec.len_push`,
+`Str.len_push`. `Str.len("abc")` is the number 3.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
 // `0 <= half(n)` alone is not inductive (`half(n - 2) + 1` could wrap): state both bounds.
-fn half_lo(n: i64) -> Eq(Bool, 0 <= half(n) && (n < 0 || half(n) <= n), true) decreases n {
+fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
   ghost let _ = half.unfold(n);              // `half(n)` is its body
   if n <= 1 { auto } else {
     ghost let _ = half_lo(n - 2);            // the induction hypothesis
@@ -324,67 +332,62 @@ fn half_lo(n: i64) -> Eq(Bool, 0 <= half(n) && (n < 0 || half(n) <= n), true) de
 // `auto` finds `half_lo` by its name; the caller says nothing.
 fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
   let k = half(x);
-  if k < n { Array.get(i64, n, a, k) } else { -1 }
+  if k < n { a[k] } else { -1 }
 }
 ```
 
 ## Loops and invariants
 
 ```text
-loop (x: A = init, .., ghost h: Eq(..), ..) -> R { body }
+loop (x: A = init, ..) -> R where fact, .. { body }
 ```
 
 Each way through the body ends in `continue(new values)` or `break(result)`. Loops are only in `proc`s and do not grow
-the stack. A loop keeps **no facts between rounds except the ghost variables you state**; write them last with no
-initial value (then `= auto`), and `continue` leaves them out. Each is proved at entry and at every `continue`. After
+the stack. A loop keeps **no facts between rounds except those after `where`** (they are ghost variables, `ghost h: 0 <= i`).
+Each is proved at entry and at every `continue`, which does not mention them. After
 the loop nothing is known but the type `R`: put a conclusion in a result type.
 
 **Recursion and the stack.** Two kinds of recursion are loops as well: a call of the function itself in tail position, and
 one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Name what other calls give before
 it: `let y = g(x); cons(y, f(rest))`. Any other recursion takes stack for its depth: a few hundred thousand calls natively,
 about ten thousand in WebAssembly. That is plenty for a tree, but not for one as deep as the input is long. There, pass along
-what is built: `f(rest, vec.push(T, out, x))` for `vec.push(T, f(rest), x)`, `f(rest, sum + x)` for `x + f(rest)`; or write a `loop`.
+what is built: `f(rest, vec.push(out, x))` for `vec.push(f(rest), x)`, `f(rest, sum + x)` for `x + f(rest)`; or write a `loop`.
 
 The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`, `lo <= hi`, `hi <= n` for
-two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
+two ends; `Eq(i64, vec.len(v), n)` when a vector is rebuilt.
 
 ```vow
-type Found(n: i64) { at(i: i64, ghost ok: Eq(Bool, 0 <= i && i < n, true)), missing }
+type Found(n: i64) { at(i: i64) where ok: 0 <= i && i < n, missing }
 
 // Binary search. From 0 <= lo < hi <= n, `auto` proves the midpoint is in range.
-proc search(n: i64, ref a: Array(i64, n), key: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> Found(n) {
-  loop (lo: i64 = 0, hi: i64 = n,
-        ghost l: Eq(Bool, 0 <= lo, true), ghost m: Eq(Bool, lo <= hi, true),
-        ghost h: Eq(Bool, hi <= n, true)) -> Found(n) {
+proc search(n: i64, ref a: Array(i64, n), key: i64) -> Found(n) where 0 <= n {
+  loop (lo: i64 = 0, hi: i64 = n) -> Found(n) where 0 <= lo, lo <= hi, hi <= n {
     if lo < hi {
       let mid = lo + i64.div(hi - lo, 2);    // not (lo + hi) / 2, which can wrap
-      let x = Array.get(i64, n, a, mid);
-      if x == key { break(Found.at(n, mid)) }
+      let x = a[mid];
+      if x == key { break(Found.at(mid)) }
       else if x < key { continue(mid + 1, hi) }
       else { continue(lo, mid) }
     } else {
-      break(Found.missing(n))
+      break(Found.missing())
     }
   }
 }
 
-proc main() -> i64 {
-  let a = Array.set(i64, 4, Array.new(i64, 4, 3), 3, 8);
-  io.print_i64(match search(4, a, 8) { at(i) => i, missing => -1 });
-  Array.drop(i64, 4, a);
-  0
+proc main() {
+  let a = Array.set(Array.new(4, 3), 3, 8);
+  io.print_i64(match search(a, 8) { at(i) => i, missing => -1 });
+  Array.drop(a);
 }
 // prints: 3
 ```
 
-Ghost fields left out of a pattern (`at(i)` above) are fine when they are proofs and last.
-
 ## Strings
 
 A literal `"..."` (`\n \t \r \0 \\ \" \xHH \u{e9}`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
-Build by consuming: `let s = Str.concat(s, t)`, `std.push_i64(s, n)`, `std.push_newline(s)`, `Str.push(s, byte)`,
-`text.push_byte(s, b)`. There is no interpolation and no `+` for strings. `std.print_line(s)` prints and **frees**
-`s`; `io.print_str(ref s)` prints without a newline; `io.print_i64(n)` prints a number and a newline.
+A new one from values: `$"{a}, {n}"`, one buffer however many parts. In a loop build by consuming: `let s = Str.concat(s, t)`,
+`std.push_i64(s, n)`, `Str.push(s, byte)`, `text.push_byte(s, b)`; there is no `+` for strings. `print_line(x)` prints any value that a
+text can have and only looks at it; `std.print_line(s)` prints and **frees** `s`; `io.print_str(ref s)` adds no line feed, `io.print_i64(n)` does.
 
 ```vow
 import "std/text.vow";
@@ -395,18 +398,18 @@ proc main() -> i64 {
   let tail = text.slice(line, eq + 1, Str.len(line));    // indexes are clamped
   let rest = text.trim(tail);
   Str.drop(tail);
-  std.print_line(Str.concat("value: ", rest));
+  std.print_line($"value: {rest}");
   let parts = text.split(rest, ", ");                    // a text.List
   let v = text.to_vec(parts);
-  io.print_i64(vec.len(Str, v));
-  let joined = loop (i: i64 = 0, out: Str = "", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(Str, v) {
-      let out = Str.concat(out, vec.at(Str, v, i));
+  io.print_i64(vec.len(v));
+  let joined = loop (i: i64 = 0, out: Str = "") -> Str where 0 <= i {
+    if i < vec.len(v) {
+      let out = Str.concat(out, v[i]);
       continue(i + 1, text.push_byte(out, '|'))
     } else { break(out) }
   };
   std.print_line(joined);
-  vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  vec.free_all(v, fn(s) => Str.drop(s));
   Str.drop(rest);
   Str.drop(line);
   0
@@ -416,7 +419,7 @@ proc main() -> i64 {
 // prints: ada|36|
 ```
 
-A byte is `Str.byte(s, i)` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals compare with it.
+A byte is `s[i]` (0..255) for `0 <= i < Str.len(s)`; `'x'` literals compare with it.
 
 ## Containers
 
@@ -437,20 +440,19 @@ import "std/sort.vow";
 fn bigger(a: i64, b: i64) -> Bool { b <= a }             // descending
 fn gone(x: i64) -> Unit { Unit.unit }
 
-proc main() -> i64 {
+proc main() {
   let m = map.new(i64);
   let k = "apple";
-  let m = map.set(i64, m, k, 5);
-  let m = map.update(i64, m, k, 0, fn(n: i64) => n + 1);   // start value 0 when absent
-  io.print_i64(map.get(i64, m, k, -1));                    // -1 when absent
+  let m = map.set(m, k, 5);
+  let m = map.update(m, k, 0, fn(n) => n + 1);   // start value 0 when absent
+  io.print_i64(map.get(m, k, -1));                    // -1 when absent
   Str.drop(k);
-  map.free(i64, m, gone);
-  let v = vec.push(i64, vec.push(i64, vec.new(i64), 3), 9);
-  let v = sort.vec(i64, v, bigger);                        // le(x, y): x may come first
-  let v = if 0 < vec.len(i64, v) { vec.set(i64, v, 0, 100) } else { v };
-  vec.each(i64, v, proc(i: i64, ref x: i64) => io.print_i64(x));
-  vec.drop(i64, v);                                        // `drop`: elements need no freeing
-  0
+  map.free(m, gone);
+  let v = vec.push(vec.push(i64, vec.new(), 3), 9);
+  let v = sort.vec(v, bigger);                        // le(x, y): x may come first
+  let v = if 0 < vec.len(v) { vec.set(v, 0, 100) } else { v };
+  vec.each(v, proc(i, ref x) => io.print_i64(x));
+  vec.drop(v);                                        // `drop`: elements need no freeing
 }
 // prints: 6
 // prints: 100
@@ -476,21 +478,20 @@ import "std/fun.vow";
 fn nothing(e: Unit) -> Unit { e }
 
 // fun.new(Env, A, R, env, call, free): linear things go into `env`, copyable ones may be captured.
-proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
+proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
 proc prefix(s: Str) -> fun.Proc(Str, Str) {
-  fun.new(Str, Str, Str, s, proc(ref s: Str, a: Str) => { let r = Str.concat(Str.clone(s), a); Str.drop(a); r }, Str.drop)
+  fun.new(s, proc(ref s: Str, a: Str) => { let r = Str.concat(Str.clone(s), a); Str.drop(a); r }, Str.drop)
 }
 
-proc main() -> i64 {
-  let v = vec.push(fun.Proc(i64, i64), vec.push(fun.Proc(i64, i64), vec.new(fun.Proc(i64, i64)), times(2)), times(10));
-  vec.each(fun.Proc(i64, i64), v, proc(i: i64, ref f: fun.Proc(i64, i64)) => io.print_i64(fun.call(i64, i64, f, 7)));
-  vec.drain(fun.Proc(i64, i64), v, proc(f: fun.Proc(i64, i64)) => fun.drop(i64, i64, f));   // a proc frees them
+proc main() {
+  let v = vec.push(vec.push(fun.Proc(i64, i64), vec.new(), times(2)), times(10));
+  vec.each(v, proc(i, ref f) => io.print_i64(fun.call(f, 7)));
+  vec.drain(v, proc(f) => fun.drop(f));   // a proc frees them
   let p = prefix("hello ");
-  let s = fun.call(Str, Str, p, "you\n");
+  let s = fun.call(p, "you\n");
   io.print_str(s);
   Str.drop(s);
-  fun.drop(Str, Str, p);
-  0
+  fun.drop(p);
 }
 // prints: 14
 // prints: 70
@@ -554,9 +555,8 @@ proc main() -> i64 {
 }
 ```
 
-Standard input: `io.stdin()` gives a handle; `io.read_stdin()` gives it all as `io.Text`. Whole
-files: `fs.read(path)`, `fs.write(path, s)`. Output to a pipe is buffered and written at exit,
-before anything that waits, and by `io.flush()`.
+Standard input: `io.stdin()` gives a handle; `io.read_stdin()` gives it all as `io.Text`. Whole files: `fs.read(path)`,
+`fs.write(path, s)`. Output to a pipe is buffered and written at exit, before anything that waits, and by `io.flush()`.
 
 ## An HTTP server
 
@@ -578,7 +578,7 @@ proc answer(w: http.Waiting, q: http.Request, hits: i64) -> Step {
     "/hit" => http.text(200, std.push_newline(Str.from_i64(n))),
     "/hello" => match http.query(target, "name") {
       some(name) => {
-        let greeting = Str.concat("hello ", name);
+        let greeting = $"hello {name}";
         Str.drop(name);
         http.text(200, greeting)
       }
@@ -616,7 +616,7 @@ proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let port = text.nth(args, 0, "");
   text.drop_list(args);
-  let n = option.or(i64, text.parse_i64(port), 0);
+  let n = option.or(text.parse_i64(port), 0);
   Str.drop(port);
   if n <= 0 { io.eprint_line("usage: server PORT"); 2 } else {
     match net.listen(net.local(n)) {                 // 127.0.0.1; `net.any(n)`: every address
@@ -649,37 +649,36 @@ type Model : Own { model(count: i64) }
 type Msg { add(n: i64), reset }          // messages are copyable: no strings
 
 fn view(ref s: Model) -> html.Node(Msg) {
-  let plus = html.on(Msg, html.label(Msg, "button", "One more"), "click", Msg.add(1));
-  let e = html.add(Msg, html.el(Msg, "main"), html.number(Msg, html.el(Msg, "p"), s.count));
-  html.add(Msg, e, plus)
+  let plus = html.on(Msg, html.label("button", "One more"), "click", Msg.add(1));
+  let e = html.add(Msg, html.el("main"), html.number(Msg, html.el("p"), s.count));
+  html.add(e, plus)
 }
 
-proc free(s: Model) -> Unit { match s { model(count) => Unit.unit } }
+proc free(s: Model) { match s { model(count) => Unit.unit } }
 
-proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model, Msg, Model.model(0)) }
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(0)) }
 
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   match s {
     model(count) => match m {
-      add(n) => ui.done(Model, Msg, Model.model(count + n)),   // input.text: what was typed
-      reset => ui.done(Model, Msg, Model.model(0)),
+      add(n) => ui.done(Model.model(count + n)),   // input.text: what was typed
+      reset => ui.done(Model.model(0)),
     }
   }
 }
 
-export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(Model, Msg, data, url, init) }
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
 export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
-  ui.step(Model, Msg, p, event, update, view)
+  ui.step(p, event, update, view)
 }
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, free) }
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, free) }
 
-proc main() -> i64 {                     // `vow run` shows the first view
+proc main() {                     // `vow run` shows the first view
   let s = Model.model(2);
   let e = view(s);
-  std.print_line(html.render(Msg, e));
-  html.free(Msg, e);
+  std.print_line(html.render(e));
+  html.free(e);
   free(s);
-  0
 }
 // prints: <main><p>2</p><button>One more</button></main>
 ```
@@ -705,25 +704,24 @@ In a page, `spawn` the work and let `work.receive` (`std/work.vow`) bring its re
 ```vow
 import "std/shared.vow";
 
-proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) -> Unit {
+proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) {
   // The function gets the value and `n * n`, and returns the new value and a result. It captures nothing linear.
-  let before = shared.use(i64, i64, i64, sum, n * n, proc(s: i64, x: i64) => shared.Did.did(i64, i64, s + x, s));
-  shared.drop(i64, sum, proc(s: i64) => Unit.unit);
-  chan.put(i64, done, n);                  // `chan.put`: copyable values; else `chan.send`
-  chan.close(i64, done)
+  let before = shared.use(sum, n * n, proc(s, x) => shared.Did.did(s + x, s));
+  shared.drop(sum, proc(s) => Unit.unit);
+  chan.put(done, n);                  // `chan.put`: copyable values; else `chan.send`
+  chan.close(done)
 }
 
-proc main() -> i64 {
-  let sum = shared.new(i64, 0);
+proc main() {
+  let sum = shared.new(0);
   let ends(done, all) = chan.new(i64, 4);
-  spawn square(3, shared.clone(i64, sum), chan.clone_sender(i64, done));
-  spawn square(4, shared.clone(i64, sum), done);
+  spawn square(3, shared.clone(sum), chan.clone_sender(done));
+  spawn square(4, shared.clone(sum), done);
   // `closed`: every sender is closed.
-  let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, all) { got(x) => continue(n + x), closed => break(n) } };
-  chan.drop(i64, all);
-  io.print_i64(shared.read(i64, i64, i64, sum, n, proc(ref s: i64, n: i64) => s * 10 + n));
-  shared.drop(i64, sum, proc(s: i64) => Unit.unit);
-  0
+  let n = loop (n: i64 = 0) -> i64 { match chan.recv(all) { got(x) => continue(n + x), closed => break(n) } };
+  chan.drop(all);
+  io.print_i64(shared.read(sum, n, proc(ref s, n) => s * 10 + n));
+  shared.drop(sum, proc(s) => Unit.unit);
 }
 // prints: 257
 ```
@@ -745,9 +743,9 @@ vow add json --path ../json        # or --git https://host/json.git --rev <40 he
 vow fetch                          # after editing vow.pkg by hand
 ```
 
-`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a
-dependency. All names share one flat namespace (write `geom.area`); every name a package declares
-starts with the package's name. Details in [`LANGUAGE.md`](LANGUAGE.md).
+`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
+one flat namespace (write `geom.area`); every name a package declares starts with the package's name. Details in
+[`LANGUAGE.md`](LANGUAGE.md).
 
 `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly
 only); `export fn`/`export proc` is callable by the host.
@@ -755,7 +753,7 @@ only); `export fn`/`export proc` is callable by the host.
 ## The library
 
 `std/builtins.vow` and `std/std.vow` are always there; import the rest as `std/NAME.vow`.
-`ghost` proofs left out below as `..`; `T`/`V` are type arguments.
+`..` are proofs; `T`, `V`, `A`, `n` are types and sizes, which a call leaves out when its other arguments say them.
 
 ```text
 always     Str.len(ref s) -> i64          Str.byte(ref s, i, ..) -> i64     Str.eq(ref a, ref b) -> Bool
@@ -826,6 +824,7 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 | E2035 | `auto` failed | the four patterns above |
 | E2038 | proof too big for the kernel | split the function; `decreases 0` stops unfolding |
 | E2050 | linear element `let`-bound or returned | lend it, match it in place, or `vec.swap`/`vec.remove` it |
+| E2070 | a type or size left out that nothing says | write all arguments, as the hint shows, or the type of the `let` |
 | E2501, E2502 | used after consuming | borrow first, consume last, use the returned value |
 | E2503 | never consumed | drop, return or pass it on |
 | E2504 | consumed on one branch only | consume on every branch |
@@ -838,9 +837,9 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 
 ## What Vow cannot do
 
-- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove
-  it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
-  with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
+- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove it), an endless loop or
+  recursion in a `proc`, too deep non-tail recursion (the program stops with `stack overflow`), deadlock. Proofs prove what
+  you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
   stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in
   `rec { .. }`), universe polymorphism.

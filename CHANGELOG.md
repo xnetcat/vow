@@ -20,6 +20,10 @@ The first version that is meant to be published.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
   leave out. A `ref` argument of a type that may be copied is any expression: `ordmap.get(i64, V, le, m, 5, other)`.
   Characters by number in literals: `"\u{fffd}"`. Patterns may leave out any proofs at the end.
+- Short forms, each the same core term as the long one: conditions as types (`ghost ok: 0 <= i`) and after `where`, types and sizes
+  that a call leaves out because its other arguments say them (`vec.push(v, x)`), `a[i]`, texts with values (`$"seat {i}: {name}"`),
+  `print` and `print_line`, lambdas without parameter types, procs without a result, `proc main() { .. }`, `0xff`. `vow expand` prints a file in
+  full, `vow fmt --light` writes it short, and messages show `i < n` instead of `Eq(Bool, i < n, true)`.
 - In the arms of `match x`, `auto` knows what `x` is, so facts about `x` are facts about its fields. It knows the length of a
   string literal, and finds laws about a function of a call by their names, such as `Str.len_push` and `vec.len_push`.
 

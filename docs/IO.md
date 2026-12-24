@@ -54,12 +54,11 @@ proc size_of(ref path: Str) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let path = "/no/such/file";
   io.print_i64(size_of(path));
   Str.drop(path);
   std.print_line(io.message(io.not_found()));
-  0
 }
 // prints: -2
 // prints: no such file or directory
@@ -219,11 +218,10 @@ proc ask(ref host: Str, port: i64, line: Str) -> io.Text {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let s = "::1";
   match net.parse_ip(s, 80) { some(a) => std.print_line(net.show(a)), none => Unit.unit };
   Str.drop(s);
-  0
 }
 // prints: [::1]:80
 ```
@@ -277,7 +275,7 @@ proc answer(w: http.Waiting, q: http.Request) -> http.Conn {
   }
 }
 
-proc serve(h: io.Handle) -> Unit {
+proc serve(h: io.Handle) {
   loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
     match http.next(c) {
       closed(why) => break(Unit.unit),

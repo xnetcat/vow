@@ -27,11 +27,13 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 
 ## 1. Design rules
 
-1. **Explicit over inferred.** There are no implicit arguments, no type classes, no
-   overloading, no implicit conversions, no macros and no unification. Type arguments are
-   passed like any other argument. The only inference is the type of a `let` from its value,
-   and the proofs that a call leaves out (3.6).
-2. **One way to write each thing.** `vow fmt` has one layout.
+1. **What is not written follows from what is.** There are no type classes, no overloading, no
+   implicit conversions, no macros and no unification. The type of a `let` is that of its value.
+   A call may leave out proofs, which `auto` finds (3.6), and first arguments that the types of the
+   others say (3.7). Whether it does is counted, and each is read off one type: there is no search,
+   and nothing depends on what else a program declares.
+2. **One meaning for each text.** A short form (3.7) stands for one longer text and is the same core
+   term. `vow fmt` has one layout, `vow expand` writes the long text.
 3. **Proofs are data.** A precondition is an argument whose type is a proposition. A
    postcondition is a field of the result. `ghost` marks what exists only at check time.
 4. **Two kinds of function.** `fn` is total and pure and may be used in types and proofs.
@@ -47,7 +49,8 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 
 - Source files are UTF-8. Comments run from `//` to the end of the line.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
-- Integer literals: decimal digits, optionally with `_` separators. Range that of `i64`.
+- Integer literals: decimal digits, or hexadecimal ones after `0x`, optionally with `_` between
+  digits: `1_000_000`, `0xff`. Range that of `i64`, so the largest is `0x7fff_ffff_ffff_ffff`.
 - Byte literals `'a'`, `'\n'`: the number of one byte. A character of more than one byte, `'é'` or
   `'\u{e9}'`, is `E0116`.
 - Float literals have digits on both sides of the point and an optional exponent: `1.0`,
@@ -56,10 +59,12 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
   digits, one byte) and `\u{H..}` (one to six hex digits), which stands for the character with that
   number. No character has a number above `10ffff` or from `d800` to `dfff` (`E0006`). A character
   stands for its UTF-8 bytes.
+- A text with values, `$"..{e}.."`, is on one line, too (3.7). In it `{{` and `}}` are braces.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
-  with a meaning only where 3.2 puts them, and `derive` is one only after a type (3.1).
-- Punctuation: `( ) { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
+  with a meaning only where 3.2 puts them, `derive` is one only after a type and `where` only after
+  what its conditions belong to (3.1).
+- Punctuation: `( ) [ ] { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
   `+. -. *. /. ==. !=. <. <=. >. >=.`.
 
 ## 3. Grammar
@@ -74,35 +79,39 @@ import   := "import" STRING ";"
 decl     := type_decl | fn_decl | axiom_decl | extern_decl | builtin_decl
 group    := "rec" "{" ("export"? "proc" ..)+ "}"          each member as in fn_decl
 type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
-ctor         := IDENT ("(" param,+ ")")?
+ctor         := IDENT ("(" param,+ ")")? ("where" condition)?
 sort         := "Type" ("(" INT ")")? | "Own"
-fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" "->" expr ("decreases" expr)? block
+fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ("decreases" expr)? block
 axiom_decl   := "axiom" path ":" expr ";"
-extern_decl  := "extern" "proc" path "(" param,* ")" "->" expr "=" STRING STRING ";"
-builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" "->" expr ";"
+extern_decl  := "extern" "proc" path "(" param,* ")" ("->" expr)? "=" STRING STRING ";"
+builtin_decl := "builtin" ("fn" | "proc") path "(" param,* ")" ("->" expr)? where? ";"
               | "builtin" "type" path params? ":" sort ";"
+where        := "where" condition,+
+condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
 param        := ("ghost" | "ref")? IDENT ":" expr
 path         := IDENT ("." IDENT)*
 ```
 
-`decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
+Only a `proc` may leave out its result type, and `decreases` is allowed on a `fn` only. `ref` is allowed on a parameter of a `fn`, `proc`, `extern`
 or `builtin`, of a lambda and of a function type, not on a constructor field or a loop variable.
-`builtin` declarations are accepted only in the standard library (`E1012`). `rec` and `derive` are words with a
-meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9.
+`builtin` declarations are accepted only in the standard library (`E1012`). `rec`, `derive` and `where` are words with a
+meaning only where the grammar has them; elsewhere they are names. A group is described in 5.9, `where` in 3.7.
 
 ### 3.2 Expressions
 
 ```text
 expr     := "(" param,+ ")" "->" expr              // dependent function type
-          | "proc" "(" param,+ ")" ("->" expr | "=>" expr)
+          | "proc" "(" param,+ ")" ("->" expr)? ("where" condition)?
+          | "proc" "(" binder,+ ")" "=>" expr
           | binary ("->" expr)?                    // operators (3.3); plain function type
 unary    := ("-" | "!") unary | postfix
-postfix  := primary ( "(" expr,* ")" | "." IDENT )*
-primary  := INT | FLOAT | BYTE | STRING | "true" | "false" | path | "Type" ("(" INT ")")?
+postfix  := primary ( "(" expr,* ")" | "." IDENT | "[" expr "]" )*
+primary  := INT | FLOAT | BYTE | STRING | TEXT | "true" | "false" | path | "Type" ("(" INT ")")?
           | "Own" | "?" | "auto" | "(" expr ")" | block | match | if | loop | lambda
           | "continue" "(" expr,* ")" | "break" "(" expr ")"
-lambda   := "fn" "(" param,+ ")" "=>" expr
+lambda   := "fn" "(" binder,+ ")" "=>" expr
+binder   := ("ghost" | "ref")? IDENT (":" expr)?
 block    := "{" stmt* expr? "}"
 stmt     := "ghost"? "let" IDENT (":" expr)? "=" expr ";"
           | "let" IDENT "(" pattern,* ")" "=" expr ("else" "{" arm,* "}")? ";"
@@ -112,13 +121,14 @@ stmt     := "ghost"? "let" IDENT (":" expr)? "=" expr ";"
 match    := "match" expr ("as" IDENT)? ("with" IDENT)? ("returns" expr)? "{" arm,* "}"
 arm      := pattern "=>" expr
 if       := "if" expr ("with" IDENT)? block ("else" (block | if))?
-loop     := "loop" "(" loop_var,* ")" "->" expr block
+loop     := "loop" "(" loop_var,* ")" "->" expr where? block
 loop_var := IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 ```
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
 `ref IDENT :` or `IDENT :`. An `if`, `match`, `loop` or block that is a statement needs no `;`, and
-an arm that ends with `}` no `,`.
+an arm that ends with `}` no `,`. `TEXT` is a text with values (3.7). The types of all binders of a lambda
+may be left out where a function type is expected (3.7).
 
 ### 3.3 Operators
 
@@ -165,7 +175,7 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   strings the test is `Str.eq`. `as`, `with` and `returns` are only for a match without nested
   patterns, numbers and strings (`E0114`).
 - A pattern may leave out the last fields of a constructor when they are ghost and each is a
-  proof: its type is an equation `Eq(A, a, b)`, a function whose result is a proof, or a data
+  proof: its type is a condition (3.7), an equation `Eq(A, a, b)`, a function whose result is a proof, or a data
   type with one constructor whose fields are all proofs. The kernel gives such a field the name
   `_`: `auto` still uses it when it is a fact (3.6). A ghost number says more than that something
   holds, and keeps its place in the pattern.
@@ -197,11 +207,10 @@ fn length(s: Shape) -> i64 {
 // prints: 7
 // prints: 2
 // prints: 6
-proc main() -> i64 {
+proc main() {
   io.print_i64(size(Shape.line(0, 7)));
   io.print_i64(word("two"));
   io.print_i64(length(Shape.circle(3)));
-  0
 }
 ```
 
@@ -239,8 +248,8 @@ These are parsed as calls and must be fully applied:
   lambda written with `fn`, the body of a `fn`, or an argument of `Eq`, `refl` or the first five
   of `Eq.elim` (`E1010`).
 - **Facts left out.** The *facts* of a declaration are its last parameters that are ghost and
-  whose types are written `Eq(Bool, ..)` or `Eq(i64, ..)`, where these names mean the builtins. A
-  call of a `fn`, `proc`, `extern`, `axiom` or constructor with `n` parameters, `k` of them
+  whose types are conditions (3.7), or written `Eq(Bool, ..)` or `Eq(i64, ..)`, where these names
+  mean the builtins. A call of a `fn`, `proc`, `extern`, `axiom` or constructor with `n` parameters, `k` of them
   facts, whose only argument list has at least `n - k` arguments, is the call with all `n`; each
   missing one is `auto`. The same holds for `continue` and the variables of its loop, and a ghost
   loop variable without `= e` starts as `auto`. This is decided from the declaration and the
@@ -249,26 +258,119 @@ These are parsed as calls and must be fully applied:
   a local variable, leave nothing out.
 
 ```vow
-type Slice(n: i64) { slice(from: i64, len: i64, ghost ok: Eq(Bool, 0 <= from && 0 <= len && len <= n - from, true)) }
+type Slice(n: i64) { slice(from: i64, len: i64) where ok: 0 <= from && 0 <= len && len <= n - from }
 
 // `s.ok` is known, because `s.from` and `s.len` are read. The bounds proofs are left out.
 fn last(n: i64, ref a: Array(i64, n), s: Slice(n)) -> i64 {
-  if s.len == 0 { -1 } else { Array.get(i64, n, a, s.from + s.len - 1) }
+  if s.len == 0 { -1 } else { a[s.from + s.len - 1] }
 }
 
 // prints: 7
-proc main() -> i64 {
-  let a = Array.set(i64, 4, Array.new(i64, 4, 0), 2, 7);
-  io.print_i64(last(4, a, Slice.slice(4, 1, 2)));
-  Array.drop(i64, 4, a);
-  0
+proc main() {
+  let a = Array.set(Array.new(4, 0), 2, 7);
+  io.print_i64(last(a, Slice.slice(1, 2)));
+  Array.drop(a);
 }
 ```
 
 - A variable bound by a `let` whose value contains a proc call or a loop is opaque; every other
   `let` is *transparent*: the checkers expand it.
 
-### 3.7 Limits
+### 3.7 Short forms
+
+Each of these stands for a longer text and is the same core term, with the same hash. The parser
+or the kernel completes it before anything is checked, so the ownership checker, the second checker
+and the backends see no difference. `vow expand FILE` prints the declarations of a file in full,
+`vow fmt --light FILE` writes it short (10). Both ways of writing stay valid.
+
+```vow
+type Month { month(value: i64) where 1 <= value && value <= 12 }
+
+fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <= at, at < n {
+  Array.set(seats, at, 1)
+}
+
+// The same, in full.
+fn book_in_full(
+  ghost n: i64, seats: Array(i64, n), at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at < n, true)
+) -> Array(i64, n) {
+  Array.set(i64, n, seats, at, 1, lo, hi)
+}
+
+// prints: seat 12: 1, seat 13: 0
+proc main() {
+  let seats = book(Array.new(40, 0), 12);
+  print_line($"seat 12: {seats[12]}, seat 13: {seats[13]}");
+  Array.drop(seats);
+}
+```
+
+**Conditions.** Where a type is expected, an expression `e` that is written as a condition is the
+proposition `Eq(Bool, e, true)`: `ghost ok: 0 <= at`, `fn f_nonneg(x: i64) -> 0 <= f(x)`. A
+condition is a comparison, `&&`, `||`, `!`, `true` or `false`, a call of a function that is declared
+with the result `Bool`, or a variable declared as a `Bool`; none of these could be a type. Any other
+expression is the type it always was. People see a proposition in this form, too, and
+`Eq(Bool, e, false)` as `not e`: in diagnostics and in what an editor shows. `--json` always has the
+type in full.
+
+**`where`.** Conditions after the result type of a `fn` or `proc`, after a proc type and after the
+fields of a constructor are ghost parameters or fields, the last ones; after the result type of a
+`loop` they are ghost variables of the loop, whose first proof is `auto`. `where lo: 0 <= at` gives
+one the name `lo`. One without a name is called `_`: `auto` uses it, and nothing else in the program
+can mention it, so `x._` is `E1002`. A constructor and a proc type have one condition, which `&&` can
+join from several, because a comma goes on with the next constructor or parameter (`E1072`); the
+others have a list. What stands there has to be a condition or an equation (`E1071`). `decreases`
+comes after `where`. An `extern proc` has none: the host does not know what was proved.
+
+**First arguments.** A call may leave out all of the first arguments that follow from the others, or
+none of them. Of a declaration with `n` parameters, let `k` be the number of its facts (3.6). Its
+first `m` parameters *follow* when each stands in the type of a later parameter, where a value of that type shows it
+(`n` in `Array(T, n)`, but not in `Array(T, 2 * n)`), or, if it is ghost, in the result type. This is read from the text of the declaration. A call with one argument list of `g`
+arguments
+
+- is the call in full, or without some facts (3.6), when `n - k <= g`,
+- leaves out the first `m`, too, when `n - m - k <= g <= n - m`,
+- is what it is without this rule otherwise: a function that waits for the rest, or an error.
+
+The first line wins where both fit, so who gives the proofs of a call gives all its arguments. A
+call whose first argument is a type, for a parameter that is a type, is never short.
+`Option.none()`, with brackets, is a short call; `Option.none` alone is a function. A call of a local
+variable, and one with a second argument list, leave nothing out.
+
+The kernel then reads each argument off *one* type: that of the first given argument whose parameter
+mentions it, or, when there is none, the type that the call is expected to have. This is plain
+matching, with nothing tried and taken back, and the call is checked with what was found like any
+other. `E2070` says what does not follow, and how the call is written in full. It also refuses two
+arguments that would be right but hide something: one that is owned, which the call would take
+without a word, and one that exists at run time and whose value calls a function: for `fn size(n:
+i64, b: Box(n)) -> i64` and a `make(n: i64) -> Box(n)`, the call `size(make(slow(k)))` would compute
+`slow(k)` twice. Fields, arithmetic and variables are fine.
+
+A lambda that is passed to a function may leave out the types of its parameters when the arguments
+before it say them, `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ghost` and `ref` stay (`E2071`).
+
+**Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
+`I32s.get`, `I16s.get` or `F32s.get`, by the type of `a` (`E2072` for others). The facts are left out, so `auto`
+has to prove them. An element of a linear type is lent, as `vec.at` lends it (7.3). There is no form that
+writes an element, and none for a part of an array.
+
+**Texts with values.** `$"row {row}: {name}"` is a `Str` that the program owns. The value `{e}` is
+an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
+every type `D` with a function `D.show(ref x: D) -> Str`, such as the one `derive (show)` writes. It
+must be in the file of `D` or of the text, so that what a text says depends on nothing else in a program
+(`E2073`). The values are computed from left to right and are only lent; a `Str` that a value makes is freed.
+Everything is appended to one string: `$"a{n}b"` is `Str.concat(std.push_i64("a", n), "b")`. `{{` and `}}`
+are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are ordinary bytes.
+
+**`print`.** Where nothing is declared with these names, `print(x)` and `print_line(x)` write the
+text of the value `x` to the standard output, the second with a line feed, and free what they made
+for it. A literal is written as it is.
+
+**Procs without a result.** `proc f(x: i64) { .. }` has the result type `Unit`, and so has a proc
+type, an `extern` and a `builtin` without `->`. `proc main() { .. }` is the one exception: it is
+`proc main() -> i64` and ends with the status 0.
+
+### 3.8 Limits
 
 Expressions may nest at most 256 deep in the source and a declaration's core term at most 4000
 deep; beyond that is error `E0103`. Universe levels are at most `u32::MAX - 1`. The kernel
@@ -399,8 +501,9 @@ arguments give equal results. It computes `Str.len` of a string literal, the num
 
 - `D : (params) -> sort`. A constructor is `D.c : (ghost params) -> (fields) -> D(params)`: the
   type's parameters are ghost arguments of each constructor, so a value is written
-  `Pair.mk(i64, Bool, 1, true)`.
-- A field's type may depend on the parameters and on earlier fields. A field may be `ghost`.
+  `Pair.mk(i64, Bool, 1, true)`, or `Pair.mk(1, true)` when they follow from the fields (3.7).
+- A field's type may depend on the parameters and on earlier fields. A field may be `ghost`; a
+  condition after `where` is one (3.7).
 - Every field of a type in `Type(n)` lives in `Type(k)` with `k <= n` and is not linear
   (`E2028`). The fields of a type in `Own` are in `Type(0)` or `Own`.
 - **Positivity.** In its own declaration, `D` may appear only applied to exactly its own parameters in order, and only
@@ -461,17 +564,16 @@ or a lambda; there are no function pointers. Functions that are kept are in 5.7.
 import "std/vec.vow";
 
 // A function type may name several parameters at once, and mark them.
-fn count_if(ghost T: Own, ref v: vec.Vec(T), keep: (ref x: T) -> Bool, i: i64, n: i64,
-            ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases vec.len(T, v) - i {
-  if i < vec.len(T, v) with h {
+fn count_if(ghost T: Own, ref v: vec.Vec(T), keep: (ref x: T) -> Bool, i: i64, n: i64) -> i64 where lo: 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) with h {
     let more = if keep(vec.at(T, v, i, lo, h)) { n + 1 } else { n };
     count_if(T, v, keep, i + 1, more, auto)
   } else { n }
 }
 
-proc each(ghost T: Own, ref v: vec.Vec(T), run: proc(i: i64, ref x: T) -> Unit) -> Unit {
-  let n = vec.len(T, v);
-  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> Unit {
+proc each(ghost T: Own, ref v: vec.Vec(T), run: proc(i: i64, ref x: T)) {
+  let n = vec.len(v);
+  loop (i: i64 = 0) -> Unit where lo: 0 <= i {
     if i < n with h {
       run(i, vec.at(T, v, i, lo, h));
       continue(i + 1, auto)
@@ -486,14 +588,13 @@ fn drop_str(s: Str) -> Unit { Str.drop(s) }
 // prints: 1
 // prints: three
 // prints: 1
-proc main() -> i64 {
-  let v = vec.push(Str, vec.push(Str, vec.new(Str), "one\n"), "three\n");
+proc main() {
+  let v = vec.push(vec.push(Str, vec.new(), "one\n"), "three\n");
   let limit = 4;
-  let long = count_if(Str, v, fn(ref s: Str) => limit < Str.len(s), 0, 0, auto);
-  each(Str, v, proc(i: i64, ref s: Str) => { io.print_i64(i); io.print_str(s) });
+  let long = count_if(Str, v, fn(ref s) => limit < Str.len(s), 0, 0, auto);
+  each(v, proc(i, ref s) => { io.print_i64(i); io.print_str(s) });
   io.print_i64(long);
-  vec.free_all(Str, v, drop_str);
-  0
+  vec.free_all(v, drop_str);
 }
 ```
 
@@ -597,23 +698,22 @@ fn nothing(e: Unit) -> Unit { e }
 
 // Two functions of one type that hold different things.
 proc adder(k: i64) -> fun.Proc(i64, i64) {
-  fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a + k, nothing)
+  fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a + k, nothing)
 }
 proc finder(s: Str) -> fun.Proc(i64, i64) {
-  fun.new(Str, i64, i64, s, proc(ref s: Str, a: i64) => a + Str.len(s), Str.drop)
+  fun.new(s, proc(ref s: Str, a: i64) => a + Str.len(s), Str.drop)
 }
 
-proc use(f: fun.Proc(i64, i64)) -> Unit {
-  io.print_i64(fun.call(i64, i64, f, 1) + fun.call(i64, i64, f, 2));
-  fun.drop(i64, i64, f)
+proc use(f: fun.Proc(i64, i64)) {
+  io.print_i64(fun.call(f, 1) + fun.call(f, 2));
+  fun.drop(f)
 }
 
 // prints: 23
 // prints: 11
-proc main() -> i64 {
+proc main() {
   use(if 1 < 2 { adder(10) } else { finder("") });
   use(finder("four"));
-  0
 }
 ```
 
@@ -691,11 +791,11 @@ type Shape : Own {
 // prints: {"path":{"name":"a","points":[{"x":1,"y":2}],"closed":true}}
 // prints: .path.points[0].y: a whole number is expected
 proc main() -> i64 {
-  let a = Shape.path("a", vec.push(Point, vec.new(Point), Point.point(1, 2)), true);
+  let a = Shape.path("a", vec.push(Point, vec.new(), Point.point(1, 2)), true);
   let b = Shape.clone(a);
   std.print_line(Shape.show(b));
-  std.print_line(json.write(Shape, b, Shape.to_json));
-  match json.read(Shape, "{\"path\": {\"name\": \"\", \"points\": [{\"x\": 1, \"y\": \"2\"}]}}", Shape.from_json) {
+  std.print_line(json.write(b, Shape.to_json));
+  match json.read("{\"path\": {\"name\": \"\", \"points\": [{\"x\": 1, \"y\": \"2\"}]}}", Shape.from_json) {
     ok(c) => Shape.free(c),
     error(why) => std.print_line(why),
   };
@@ -862,7 +962,7 @@ like a path; a path that names a global still means the global. The same can fol
 or a call: `x.f.g`, `vec.at(T, v, i).name`.
 
 ```vow
-type Bounded { bounded(v: i64, ghost lo: Eq(Bool, 0 <= v, true)) }
+type Bounded { bounded(v: i64) where lo: 0 <= v }
 
 type Line : Own { line(text: Str, width: Bounded) }
 
@@ -967,12 +1067,12 @@ attempt.
 another place. With
 
 ```vow
-type Nat { nat(v: i64, ghost lo: Eq(Bool, 0 <= v, true)) }
+type Nat { nat(v: i64) where lo: 0 <= v }
 type P(n: Nat) { p(x: i64) }
-fn next(a: i64, ghost h: Eq(Bool, 0 <= a, true), ghost k: Eq(Bool, a < 100, true)) -> Nat {
+fn next(a: i64) -> Nat where 0 <= a, a < 100 {
   Nat.nat(a + 1, auto)
 }
-fn wrap(n: Nat) -> P(n) { P.p(n, n.v) }
+fn wrap(n: Nat) -> P(n) { P.p(n.v) }
 ```
 
 `P(next(a, h, k))` computes to `P(Nat.nat(a + 1, auto))`, where the facts `h` and `k` that this
@@ -1019,10 +1119,10 @@ fn unbox(ghost T: Own, b: Box(T)) -> T {
 
 // prints: hi
 proc main() -> i64 {
-  let s = unbox(Str, id(Box(Str), Box.box(Str, "hi\n")));
+  let s = unbox(id(Box.box("hi\n")));
   io.print_str(s);
   Str.drop(s);
-  let n = unbox(i64, Box.box(i64, 40));
+  let n = unbox(Box.box(40));
   (n + n) - 80
 }
 ```
@@ -1199,13 +1299,12 @@ names it; `auto` uses it anyway).
 
 ```vow
 // A cell of a table is in the table. The bound on the size excludes that `h * w` wraps.
-fn cell(h: i64, w: i64, r: i64, c: i64, ghost size: Eq(Bool, 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000, true),
-  ghost row: Eq(Bool, 0 <= r && r < h, true), ghost col: Eq(Bool, 0 <= c && c < w, true),
-) -> Eq(Bool, 0 <= r * w + c && r * w + c < h * w, true) { auto }
+fn cell(h: i64, w: i64, r: i64, c: i64,
+) -> 0 <= r * w + c && r * w + c < h * w where 0 <= h && h <= 1000000 && 0 <= w && w <= 1000000, 0 <= r && r < h, 0 <= c && c < w { auto }
 
-fn slot(hash: i64, size: i64, ghost some: Eq(Bool, 0 < size, true)) -> Eq(Bool, 0 <= i64.rem(i64.and(hash, 9223372036854775807), size), true) { auto }
+fn slot(hash: i64, size: i64) -> 0 <= i64.rem(i64.and(hash, 9223372036854775807), size) where 0 < size { auto }
 
-fn nibbles(b: i64, ghost byte: Eq(Bool, 0 <= b && b < 256, true)) -> Eq(i64, i64.or(i64.shl(i64.shr_u(b, 4), 4), i64.and(b, 15)), b) { auto }
+fn nibbles(b: i64) -> Eq(i64, i64.or(i64.shl(i64.shr_u(b, 4), 4), i64.and(b, 15)), b) where 0 <= b && b < 256 { auto }
 ```
 
 It does not: use induction, open a recursive function, know anything about division by a number
@@ -1244,7 +1343,7 @@ laws for it. Other lemmas are brought into scope with `ghost let _ = lemma(..);`
 fn clamp(x: i64, n: i64) -> i64 { if x < 0 || n <= 0 { 0 } else if x < n { x } else { n - 1 } }
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
 
-fn half_lo(n: i64) -> Eq(Bool, 0 <= half(n) && (n < 0 || half(n) <= n), true) decreases n {
+fn half_lo(n: i64) -> 0 <= half(n) && (n < 0 || half(n) <= n) decreases n {
   ghost let _ = half.unfold(n);
   if n <= 1 { auto } else {
     ghost let _ = half_lo(n - 2);
@@ -1254,7 +1353,7 @@ fn half_lo(n: i64) -> Eq(Bool, 0 <= half(n) && (n < 0 || half(n) <= n), true) de
 
 // `clamp` computes, so nothing has to be said about it; `half` is recursive and has a law.
 fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
-  if n <= 0 { 0 } else { Array.get(i64, n, a, clamp(half(x), n)) }
+  if n <= 0 { 0 } else { a[clamp(half(x), n)] }
 }
 ```
 
@@ -1262,11 +1361,11 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 
 ### 9.1 What runs
 
-Only code reachable from `proc main() -> i64` and from the exports is compiled. After ghost erasure
+Only code reachable from `proc main()` and from the exports is compiled. After ghost erasure
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5), and as
 values of the types of `std/fun.vow` (5.7).
-`main`'s result is the exit status of a native program (low 8 bits) and the return value of the
+`main` is declared `-> i64`, or without a result, which is the status 0 (3.7). Its result is the exit status of a native program (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
@@ -1432,7 +1531,7 @@ vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
-vow fmt FILE... [--check]
+vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
@@ -1465,7 +1564,7 @@ proc test.double_of_two() -> Bool { double(2) == 4 }
 
 proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
 
-proc main() -> i64 { 0 }
+proc main() {}
 ```
 
 The example `examples/workspace/` is an application with two packages.
@@ -1478,12 +1577,20 @@ filled, with a trailing comma where the grammar allows one; comments stay; at mo
 a row, kept only between declarations, statements, arms, constructors and around comments. It drops
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and
-the result must parse to the same program with the same comments, or nothing is written.
+the result must parse to the same program with the same comments, or nothing is written. Short and
+long forms (3.7) stay as they are written.
+
+`--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,
+arguments that follow, texts with values, `print`, procs without a result. The file has to check. Each
+change is kept only if the core term of its declaration has the same hash as before, so what a program
+means and what is cached of it do not change. A long form with a comment inside stays.
 
 ### `vow expand`
 
-Prints the declarations that each `derive` of the file stands for (5.8), in the layout of `vow fmt`, for reading what a derived
-function does or as a start for one written by hand.
+Prints in full what the file writes short, in the layout of `vow fmt`: first the declarations that each
+`derive` stands for (5.8), then each declaration that uses short forms (3.7), without its comments and
+with every argument that the checkers and the backends see. A name in a text that is hidden there by a
+later variable gets a number after it, which the comment above the declaration says.
 
 ### `vow lsp` and `vow query`
 
@@ -1502,7 +1609,7 @@ the rest of the file may be broken: only what is needed at the place counts. Wit
 import "std/list.vow";
 
 // The numbers of `l` that are at least `least`.
-proc count(ref l: list.List(i64), least: i64, ghost h: Eq(Bool, 0 <= least, true)) -> i64 {
+proc count(ref l: list.List(i64), least: i64) -> i64 where h: 0 <= least {
   let all = list.len(i64, l);
   ?
 }
@@ -1518,7 +1625,7 @@ goal: i64
 scope:
   ref l: list.List(i64)
   least: i64
-  ghost h: Eq(Bool, 0 <= least, true)
+  ghost h: 0 <= least
   all: i64
 ```
 
@@ -1536,13 +1643,14 @@ declared: std/list.vow:45:4
 scope:
   ref l: list.List(i64)
   least: i64
-  ghost h: Eq(Bool, 0 <= least, true)
+  ghost h: 0 <= least
 ```
 
 `vow query FILE --symbols` lists the declarations of a file without their bodies: each proc of a group for itself, and after a
 type the functions that its `derive` writes. It takes the path of an import too, such as `vow query std/table.vow --symbols`.
 
-`--json` prints one object on one line. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
+The types in the text are written with conditions (3.7). `--json` prints one object on one line, with every type in full:
+`Eq(Bool, 0 <= least, true)`. `--at`: `file`, `line`, `column`, `term`, `type`, `goal`
 (null when there is none), `name` and `comment` of the declaration, `declared[i].file .line
 .column`, `scope[i].name .mult .type`, where `mult` is `many`, `linear`, `ref` or `ghost`. What `derive` writes is declared at
 its word in the clause. `--symbols`: `symbols[i].name .kind .line .column .type .comment .constructors .derived`. When nothing
@@ -1613,6 +1721,9 @@ code is missing here):
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
 | `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1070` | A `}` in a text with values `$".."` that ends no value |
+| `E1071` | A `where` with something that is not a condition |
+| `E1072` | A second condition after the `where` of a constructor, which would be a constructor |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -1656,6 +1767,10 @@ code is missing here):
 | `E2051` | A projection such as `vec.at` at run time with fewer arguments than parameters |
 | `E2052` | Field access on a value whose type is not a data type with exactly one constructor |
 | `E2053` | Access to a field that the type does not have; lists its fields |
+| `E2070` | An argument that a call leaves out and that does not follow from the other arguments or from the expected type |
+| `E2071` | A parameter of a lambda without a type, where nothing says what it is |
+| `E2072` | `a[i]` on a value that has no elements by number |
+| `E2073` | A value in a `$"..{x}.."` whose type has no text |
 | `E2080` | An arm `_` although every constructor has an arm |
 | `E2081` | An arm `_` for a constructor with a linear field, which it would lose |
 | `E2082` | Arms `_` that stand for too much text |
@@ -1902,6 +2017,7 @@ fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true)  // `b
 fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true)  // not negative, but for `MIN`
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
+proc std.print(s: Str) -> Unit  // prints `s` and frees it
 proc std.print_line(s: Str) -> Unit  // prints `s` and a newline, frees `s`
 fn std.eq_bool(a: Bool, b: Bool) -> Bool  // whether both are the same truth value
 fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b)  // the next one, as a function of the proof

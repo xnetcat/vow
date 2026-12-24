@@ -66,9 +66,9 @@ nothing has to be said about it:
 ```vow
 // The greatest difference between neighbours.
 proc roughness(n: i64, ref a: I16s(n)) -> i64 {
-  loop (i: i64 = 1, top: i64 = 0, ghost lo: Eq(Bool, 1 <= i, true)) -> i64 {
+  loop (i: i64 = 1, top: i64 = 0) -> i64 where 1 <= i {
     if i < n {
-      let d = I16s.get(n, a, i) - I16s.get(n, a, i - 1);
+      let d = a[i] - a[i - 1];
       let size = if d < 0 { -d } else { d };
       continue(i + 1, if top < size { size } else { top })
     } else {
@@ -77,12 +77,11 @@ proc roughness(n: i64, ref a: I16s(n)) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let a = I16s.new(5, -32768);
-  let a = I16s.set(5, a, 2, 32767);
-  io.print_i64(roughness(5, a));
-  I16s.drop(5, a);
-  0
+  let a = I16s.set(a, 2, 32767);
+  io.print_i64(roughness(a));
+  I16s.drop(a);
 }
 // prints: 65535
 ```
@@ -97,7 +96,7 @@ fn store(a: I32s(8), x: i64) -> I32s(8) { I32s.set(8, a, 0, x * 3) }
 
 ```vow
 type Fits {
-  mk(v: i64, ghost lo: Eq(Bool, -2147483648 <= v, true), ghost hi: Eq(Bool, v < 2147483648, true)),
+  mk(v: i64, ghost lo: -2147483648 <= v, ghost hi: v < 2147483648),
 }
 
 // The nearest number in the range.
@@ -107,22 +106,21 @@ fn clamp(x: i64) -> Fits {
 
 // a[i] = a[i] * 3, or the nearest number that fits.
 proc triple(n: i64, a: I32s(n)) -> I32s(n) {
-  loop (i: i64 = 0, out: I32s(n) = a, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(n) {
+  loop (i: i64 = 0, out: I32s(n) = a) -> I32s(n) where 0 <= i {
     if i < n {
-      let mk(v) = clamp(I32s.get(n, out, i) * 3);
-      continue(i + 1, I32s.set(n, out, i, v))
+      let mk(v) = clamp(out[i] * 3);
+      continue(i + 1, I32s.set(out, i, v))
     } else {
       break(out)
     }
   }
 }
 
-proc main() -> i64 {
-  let a = triple(2, I32s.set(2, I32s.new(2, 14), 1, 2000000000));
-  io.print_i64(I32s.get(2, a, 0));
-  io.print_i64(I32s.get(2, a, 1));
-  I32s.drop(2, a);
-  0
+proc main() {
+  let a = triple(I32s.set(I32s.new(2, 14), 1, 2000000000));
+  io.print_i64(a[0]);
+  io.print_i64(a[1]);
+  I32s.drop(a);
 }
 // prints: 42
 // prints: 2147483647
@@ -137,12 +135,11 @@ it is rounded, and nothing about which numbers are binary32 numbers: `F32s.round
 floats ([`FLOATS.md`](FLOATS.md)).
 
 ```vow
-proc main() -> i64 {
-  let a = F32s.set(2, F32s.new(2, 0.5), 1, 0.1);
-  io.print_i64(f64.to_i64(F32s.get(2, a, 0) *. 1.0e12));
-  io.print_i64(f64.to_i64(F32s.get(2, a, 1) *. 1.0e12));
-  F32s.drop(2, a);
-  0
+proc main() {
+  let a = F32s.set(F32s.new(2, 0.5), 1, 0.1);
+  io.print_i64(f64.to_i64(a[0] *. 1.0e12));
+  io.print_i64(f64.to_i64(a[1] *. 1.0e12));
+  F32s.drop(a);
 }
 // prints: 500000000000
 // prints: 100000001490
@@ -166,24 +163,23 @@ rounded once. To have what C's `float` does, and its speed, round every step:
 // y[i] = a * x[i] + y[i], as with C's `float`.
 proc axpy(n: i64, a: f64, ref x: F32s(n), y: F32s(n)) -> F32s(n) {
   let a = F32s.round(a);
-  loop (i: i64 = 0, y: F32s(n) = y, ghost lo: Eq(Bool, 0 <= i, true)) -> F32s(n) {
+  loop (i: i64 = 0, y: F32s(n) = y) -> F32s(n) where 0 <= i {
     if i < n {
-      let product = F32s.round(a *. F32s.get(n, x, i));
-      let sum = product +. F32s.get(n, y, i);
-      continue(i + 1, F32s.set(n, y, i, sum))
+      let product = F32s.round(a *. x[i]);
+      let sum = product +. y[i];
+      continue(i + 1, F32s.set(y, i, sum))
     } else {
       break(y)
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let x = F32s.new(100, 0.1);
-  let y = axpy(100, 3.0, x, F32s.new(100, 0.2));
-  io.print_i64(f64.to_i64(F32s.get(100, y, 99) *. 1.0e9));
-  F32s.drop(100, x);
-  F32s.drop(100, y);
-  0
+  let y = axpy(3.0, x, F32s.new(100, 0.2));
+  io.print_i64(f64.to_i64(y[99] *. 1.0e9));
+  F32s.drop(x);
+  F32s.drop(y);
 }
 // prints: 500000000
 ```
