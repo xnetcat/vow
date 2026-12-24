@@ -1557,7 +1557,7 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     const SLICE: i64 = 20;
     /// Seconds: a longer limit is this one.
     const LONGEST: i64 = 2_000_000_000;
-    let [no_limit, marked, again, poll, over, now, failed, taken, inherited, out] = std::array::from_fn(|_| asm.label());
+    let [no_limit, marked, again, poll, over, now, failed, ended, taken, inherited, out] = std::array::from_fn(|_| asm.label());
     // [16]: the listener, [24]: x3, [32]: a time or an option, [48]: a length or `struct pollfd`, [56]: the
     // flags of the listener or the new socket, [64]: when it gives up, in nanoseconds, or 0
     asm.add_imm(SP, SP, -80);
@@ -1629,11 +1629,10 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     accept(rt, asm);
     asm.put(addsub_imm(false, true, ZR, 0, EAGAIN as u64));
     asm.jump_if(Cc::Ne, failed);
-    // One that does not listen any more says so at the next call.
+    // One that does not listen any more says the same for ever, because it does not wait.
     asm.put(load(Mem::X, 0, SP, 16));
     asm.call(rt.shared.listens);
-    asm.put(a64::cmp_imm(0, 1));
-    asm.jump_if(Cc::Ne, now);
+    asm.jump_zero(0, ended);
     asm.mov_imm(2, SLICE);
     asm.put(load(Mem::X, 9, SP, 64));
     asm.jump_zero(9, poll);
@@ -1669,6 +1668,7 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(a64::cmp_imm(0, 1));
     asm.mov_imm(0, -(ECONNABORTED as i64));
     asm.jump_if(Cc::Eq, out);
+    asm.bind(ended);
     asm.mov_imm(0, -EINVAL);
     asm.jump(out);
 

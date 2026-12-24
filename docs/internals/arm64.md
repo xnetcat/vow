@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out. Threads (`E3050`) and vector instructions are not there yet.
+memory runs out. Vector instructions are not there yet.
 
 ## Guide
 
@@ -29,6 +29,8 @@ memory runs out. Threads (`E3050`) and vector instructions are not there yet.
 | lists of directories | `.` and `..` come last; Linux promises no order either |
 | time of a file | up to the year 2262 |
 | `O_PATH`, `O_TMPFILE` | errors 22 and 95; no module of the library uses them |
+| processors | a program cannot be kept to some of them, so the pool of `par let` has a thread for each |
+| the end of listening | wakes an `accept` with a time limit within 20 ms, one without at once |
 | the memory | is limited by that of the machine. There is no `ulimit -v`, so `vow test --memory` builds the limit into the test |
 
 ## How it works
@@ -107,18 +109,62 @@ Below 1 is faster than C.
 `bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
 Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third.
 
-## Threads, when they come
+## Threads
 
-- `Target::threads()` in the backend and in the command say which targets have them. `par::in_order` rewrites `par let` for the
-  others, and `crates/lower` reports `E3050`.
-- x86-64 keeps the order of loads and of stores, and `x86par.rs` rests on it: a plain store publishes a result, and a plain load
-  sees it. ARM64 keeps neither. Each place in the table of [`threads.md`](threads.md) needs its own instruction: `stlr` for what
-  publishes, `ldar` for what looks, `ldaxr` and `stlxr` (or `casal` and `ldaddal`, which every Mac has and
-  the first servers do not) for locks, and `dmb ish` where a store must be seen before a later load.
-- Linux has `futex` and `clone` there, too. macOS has neither for programs: `pthread_create` and
-  `os_sync_wait_on_address` (14.4) or a mutex with a condition are the documented ways.
-- `disconnectx` wakes an `accept` of another thread on macOS, but not a `poll`.
-- The runtime keeps its state at fixed places of one segment; a thread needs a register or `tpidr_el0` for its own.
+`crates/backend/src/a64par.rs` does what `x86par.rs` does, step by step: the same blocks, records, queues and pool
+([`threads.md`](threads.md)). `x29` holds the address of the thread's block. Different are the order of memory, and
+how a thread starts, sleeps and ends.
+
+**What the systems are asked for.** On Linux `clone` and `futex`. On macOS only documented functions:
+`pthread_create` on a stack from `mmap`, `pthread_join`, and for sleeping a mutex and condition variables. A word to sleep at
+has no object of its own there, so the runtime keeps 16 lists of sleeping threads, chosen by the address of the word, each behind a
+mutex, and every block has a condition variable. `__ulock_wait` is what the system's own libraries use, but it
+is not documented; `os_sync_wait_on_address` is, and needs macOS 14.4, while programs run from 11 on. Sleeping is the slow path in any
+case: a thread first looks at the word some hundred times.
+
+**Atomic instructions.** All are loops of `ldxr` and `stxr`, with `a` and `l` where the table says so. `ldadd`, `swp` and `cas`
+are missing on the first servers (ARMv8.0), so a program for Linux would have to ask at its start and have both.
+Every Mac has them, but on an Apple M4 they gained nothing: 4 million forks took the same time, and
+a channel with four senders took 0.5 s instead of 0.15 s. So there is one form for both.
+
+**The order of memory.** Two rules of the architecture carry all of it. What was written before a store that *releases*
+(`stlr`, `stlxr`) is seen after a load that *acquires* (`ldar`, `ldaxr`) and finds that store, or what other threads made of it with
+atomic instructions. And a store that releases and a later load that acquires stay in this order. Every word that two threads may
+use at the same time, with who writes it, who reads it, and the order that takes:
+
+| Word | Written | Read | Why |
+|---|---|---|---|
+| `QUEUE`, the records of a block that are in use and taken | its thread adds one: releases. Whoever takes one: acquires | `take`, `look`, `Await`: acquires | the arguments are there for whoever takes the record, also when another thread took one in between |
+| | its thread takes one back (`Pop`): no order | | what it reads then it wrote itself; one word has one order for all |
+| | its thread, when all records are taken: plain | | no one else changes it then |
+| `STATUS` of a record | the thief, with `swp`: releases | the owner: acquires, also the change to "sleeps" that fails | the results are there. And what the owner finds in the queue of the thief before it sees "done" belongs to the call it waits for |
+| `THIEF` of a record | the thief: plain | the owner: plain, then the queue at that address: acquires | 0 or a block; blocks are never given back to the system |
+| `IDLE`, how many of the pool sleep and search | all changes: acquire and release | a push: acquires | a push writes `QUEUE`, then reads `IDLE`; who goes to sleep writes `IDLE`, then reads every `QUEUE`. One of them sees the other |
+| `TOKENS`, what a thread of the pool sleeps at | who wakes one adds: releases | who wakes takes one away: acquires | the record it was woken for is there |
+| `POOL`, whether there is one | the first push: plain | who moves a thread from sleeping to searching: plain | a thread sleeps only after it was started, and the change of `IDLE` acquires |
+| `BLOCKS`, the first block of the list | who adds one: releases | acquires | what is in the block is there |
+| `NEXT` of a block | before it is in the list: plain | plain | the address comes from `BLOCKS` |
+| `BUSY` of a block | the thread that ends: releases. Whoever takes it: acquires | plain, before the attempt to take it | what the last thread wrote there comes before what the next one writes |
+| `THREAD` of a block | the kernel at the end of the thread; on macOS the thread itself, before it gives `BUSY` back | who has taken the block | the stack is not in use any more |
+| the locks: output, growth, files that are made up, `Lock` of the IR | `lock` acquires, `unlock` releases, and does not touch the word afterwards | | what they protect needs no order of its own: the buffer, the end of the memory, the allocator, channels |
+| the size of the memory | under the lock of growth: plain | every check of an address: plain | who has an address got it after the memory grew |
+| the word of an event (`Wait`) | the program, under a lock | `Wait`: plain | it only decides whether to sleep; what follows is read under the lock |
+| the number of files that are made up (macOS) | under their lock | plain | 0 says that this file is not one: who opened it sees at least 1 |
+| `KEY` and `LINK` of a block that sleeps (macOS) | under the mutex of the list | the same | |
+
+A lock taken by `swp` and one taken by `cas` are the same for this. A thread that is made sees what its maker did before, by
+`clone` and `pthread_create`.
+
+**How this was checked.** An order that is missing shows only sometimes, and on some processors never. So there are two tests.
+
+- `crates/backend/tests/par.rs` has four programs that count what arrives too late: 44 words of arguments and of
+  results, eight words behind a lock, a push while others go to sleep, a stack that is used again. In a copy
+  each order was taken away, one at a time. On an M4 the tests failed within a second or two without: the release of a push,
+  the acquire of `IDLE` in a push, the acquire of `QUEUE` in `look`, the change of `IDLE` by a thread that goes to sleep, the release and the acquire
+  of `STATUS`, the release of `unlock`, and (once in six runs) the acquire of `lock`.
+- For the others the processor kept the order by itself. `ci/arm_orders.py` goes through every execution that
+  the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
+  without one, for each that is needed, it can.
 
 ## Vector instructions, when they come
 
@@ -139,6 +185,7 @@ ARM64 Linux that is this backend. Besides:
 - `a64/tests.rs` compares every form the encoder has, with the numbers at the edges of each immediate, with what `clang` makes of
   its text, and labels at every distance around each limit with where they should go.
 - `a64low/tests.rs` runs random graphs before and after the passes.
+- `tests/par.rs` and `ci/arm_orders.py` check threads; see above.
 - `tests/arm64.rs` looks at the files (every page against the signature, no `svc` in a program for macOS), gives them to `codesign -v`,
   `otool`, `dyld_info` and `llvm-objdump`, changes a byte, and builds a function of more than 1 MiB.
 - `tests/sys.rs` compares the operations of the system with the interpreter's world: thousands of pairs of names, and datagrams

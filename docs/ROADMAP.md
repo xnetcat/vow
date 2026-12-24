@@ -46,9 +46,6 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No threads on ARM64.** `par let` runs in order there and `spawn` and channels are refused, so `examples/webapp`
-  and a server with several threads build only for x86-64 Linux. [`internals/arm64.md`](internals/arm64.md) says
-  what it takes.
 - **No vector instructions on ARM64.** Loops over arrays stay scalar, which costs up to a factor of 9 against clang
   where NEON fits.
 - **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.

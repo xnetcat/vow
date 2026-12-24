@@ -655,6 +655,109 @@ proc main() -> i64 { io.print_i64(round(300, 0)); 0 }";
     b.prints(3, 0, &format!("{}\n", 300 * (9 + 22)));
 }
 
+// ----- The system from several threads -----
+
+/// Several threads wait for connections at one address. Each connection wakes them all and one gets it; the
+/// others wait on, no longer than their time limit. Then the end of listening ends them all, with a limit
+/// and without.
+#[test]
+fn threads_that_accept_at_one_address() {
+    let src = "
+import \"std/net.vow\";
+import \"std/chan.vow\";
+import \"std/time.vow\";
+proc waits(l: net.Listener, s: chan.Sender(i64), silent: i64) -> Unit {
+  let code = loop (left: i64 = silent) -> i64 {
+    match net.accept(l) {
+      ok(h) => { io.close(h); chan.put(i64, s, 1); continue(silent) },
+      error(code) => if code == io.timed_out() { if left == 1 { break(code) } else { continue(left - 1) } } else { break(code) },
+    }
+  };
+  net.close_listener(l);
+  chan.put(i64, s, code);
+  chan.close(i64, s)
+}
+proc start(ref l: net.Listener, ref s: chan.Sender(i64), n: i64, silent: i64) -> Unit {
+  if n < 1 { Unit.unit } else {
+    match net.share_listener(l) { ok(l) => { spawn waits(l, chan.clone_sender(i64, s), silent); Unit.unit }, error(code) => { chan.put(i64, s, 1000 * code); Unit.unit } };
+    start(l, s, n - 1, silent)
+  }
+}
+proc connects(a: net.Address, n: i64) -> i64 {
+  if n < 1 { 0 } else {
+    if i64.rem(n, 10, auto) == 0 { time.sleep(1000000); Unit.unit } else { Unit.unit };
+    match net.connect(a, 5000000000) { ok(h) => { io.close(h); connects(a, n - 1) }, error(code) => code }
+  }
+}
+proc sum(ref r: chan.Receiver(i64), n: i64, t: i64) -> i64 {
+  if n == 0 { t } else { match chan.recv(i64, r) { closed => t, got(x) => sum(r, n - 1, t + x) } }
+}
+// `limit` is the time limit, or 0; with `silent` the threads end after so many in a row.
+proc try(limit: i64, silent: i64, stop: Bool) -> i64 {
+  match net.listen(net.local(0)) {
+    error(code) => code,
+    ok(l) => match chan.new(i64, 64, auto) { ends(s, r) => {
+      net.set_accept_timeout(l, limit);
+      start(l, s, 4, silent);
+      chan.close(i64, s);
+      let code = match net.listener_address(l) { ok(a) => connects(a, 60), error(code) => code };
+      let served = sum(r, 60, 0);
+      if stop { net.stop_listening(l); Unit.unit } else { Unit.unit };
+      let ends = sum(r, -1, 0);
+      net.close_listener(l);
+      chan.drop(i64, r);
+      io.print_i64(code); io.print_i64(served); io.print_i64(ends);
+      0
+    } }
+  }
+}
+proc main() -> i64 {
+  try(5000000, 40, false) + try(0, 0, true) + try(5000000, 0, true) + try(100000000000, 0, true)
+}";
+    let b = built("accept-together", src);
+    // Four times what ends a thread: 11 is a limit that is over, 22 an address where nobody listens.
+    b.prints(3, 0, "0\n60\n44\n0\n60\n88\n0\n60\n88\n0\n60\n88\n");
+}
+
+/// What the runtime keeps about the files of a process is for all its threads: where the system has no `/proc`, the
+/// files that stand for it are its own.
+#[test]
+fn threads_that_read_what_the_program_was_given() {
+    let src = "
+import \"std/env.vow\";
+import \"std/chan.vow\";
+import \"std/text.vow\";
+proc length(ref name: Str) -> i64 { match env.var(name) { value(s) => { let n = Str.len(s); Str.drop(s); n }, missing => 0, error(code) => 0 - (1000000 * code) } }
+proc reads(s: chan.Sender(i64), n: i64) -> Unit {
+  let name = \"VOW_TEST_LONG\";
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { let k = length(name); continue(i + 1, sum + k) } else { break(sum) } };
+  Str.drop(name);
+  chan.put(i64, s, sum);
+  chan.close(i64, s)
+}
+proc start(ref s: chan.Sender(i64), n: i64) -> Unit { if n < 1 { Unit.unit } else { spawn reads(chan.clone_sender(i64, s), 200); start(s, n - 1) } }
+proc main() -> i64 {
+  match chan.new(i64, 4, auto) { ends(s, r) => {
+    start(s, 4);
+    chan.close(i64, s);
+    let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, r) { closed => break(n), got(x) => continue(n + x) } };
+    chan.drop(i64, r);
+    io.print_i64(n);
+    0
+  } }
+}";
+    let b = built("environment-together", src);
+    if !b.runs {
+        return;
+    }
+    for mode in MODES {
+        for i in 0..5 {
+            let out = run_cmd(b.on(mode, PROCESSORS[PROCESSORS.len() - 1]).env("VOW_TEST_LONG", "x".repeat(5000)), LIMIT);
+            assert_eq!((out.status, &*out.stdout), (Some(0), "4000000\n"), "{mode}, run {i}: {}", out.stderr);
+        }
+    }
+}
+
 // ----- std/par.vow -----
 
 /// Every function of the module against what it says, for empty, short and long ranges and all

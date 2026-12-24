@@ -802,6 +802,9 @@ where
         Ok(match op {
             PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake => {
                 self.range(op, a, 8)?;
+                if a % 8 != 0 {
+                    return Err(bug("a lock or an event at an address that is not a multiple of 8").into());
+                }
                 match op {
                     PrimOp::Lock => self.state.lock(a)?,
                     PrimOp::Unlock => self.state.unlock(a)?,

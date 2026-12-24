@@ -484,18 +484,6 @@ pub(crate) enum Order {
     Both,
 }
 
-impl Order {
-    /// The bits of an instruction that say so.
-    fn bits(self, acquires: u32, releases: u32) -> u32 {
-        match self {
-            Order::None => 0,
-            Order::Acquire => acquires,
-            Order::Release => releases,
-            Order::Both => acquires | releases,
-        }
-    }
-}
-
 /// The size of these instructions, 64 or 32 bits, and two of their registers.
 fn shared(wide: bool, t: u8, n: u8) -> u32 {
     0x8000_0000 | u32::from(wide) << 30 | x(n) << 5 | x(t)
@@ -513,22 +501,12 @@ pub(crate) fn store_release(wide: bool, t: u8, n: u8) -> u32 {
 
 /// `ldxr t, [n]`, or `ldaxr`.
 pub(crate) fn load_exclusive(wide: bool, order: Order, t: u8, n: u8) -> u32 {
-    0x085F_7C00 | shared(wide, t, n) | order.bits(1 << 15, 0)
+    0x085F_7C00 | shared(wide, t, n) | u32::from(matches!(order, Order::Acquire | Order::Both)) << 15
 }
 
 /// `stxr s, t, [n]`, or `stlxr`: `s` is 0 if the word was stored.
 pub(crate) fn store_exclusive(wide: bool, order: Order, s: u8, t: u8, n: u8) -> u32 {
-    0x0800_7C00 | shared(wide, t, n) | order.bits(0, 1 << 15) | x(s) << 16
-}
-
-/// `ldadd s, t, [n]`, or with `swap` `swp`: `t` is the word from before. ARMv8.1.
-pub(crate) fn fetch(swap: bool, wide: bool, order: Order, s: u8, t: u8, n: u8) -> u32 {
-    0x3820_0000 | shared(wide, t, n) | order.bits(1 << 23, 1 << 22) | x(s) << 16 | u32::from(swap) << 15
-}
-
-/// `cas s, t, [n]`: `t` is stored if the word is `s`, which is the word from before then. ARMv8.1.
-pub(crate) fn compare_and_swap(wide: bool, order: Order, s: u8, t: u8, n: u8) -> u32 {
-    0x08A0_7C00 | shared(wide, t, n) | order.bits(1 << 22, 1 << 15) | x(s) << 16
+    0x0800_7C00 | shared(wide, t, n) | u32::from(matches!(order, Order::Release | Order::Both)) << 15 | x(s) << 16
 }
 
 /// `cbnz s`, `words` instructions back.

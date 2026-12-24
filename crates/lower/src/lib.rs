@@ -128,7 +128,7 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
-        (E_NO_THREADS, "`spawn` or a channel in a program for a target without threads: WebAssembly, and ARM64 for now"),
+        (E_NO_THREADS, "`spawn` or a channel in a program for WebAssembly, which has no threads here"),
     ];
 }
 

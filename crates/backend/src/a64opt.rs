@@ -26,7 +26,7 @@
 //! | `x16`, `x17`, `v31` | the emitter's, between two instructions of the graph |
 //! | `x18` | never touched: it belongs to the system on macOS |
 //! | `x28` | the address of the linear memory, in the whole program |
-//! | `x29` | 0: there are no frame records |
+//! | `x29` | what belongs to the thread (`a64par.rs`); 0 in a program without threads. There are no frame records |
 //! | `x30` | the return address; a function that calls saves it |
 //!
 //! `sp` is always a multiple of 16, which the processor insists on.
@@ -45,9 +45,9 @@
 //!
 //! # Order in memory
 //!
-//! Programs have one thread. Nothing here says anything about what another one would see:
-//! ARM64 may reorder loads and stores that x86-64 keeps in order, so threads need `ldar`, `stlr`
-//! or barriers at every place where `x86par.rs` relies on plain moves.
+//! ARM64 may reorder loads and stores that x86-64 keeps in order. What is generated from a program needs no order
+//! besides that of its own thread: no other one touches what it touches, until one of the operations that
+//! synchronise, which are calls into `a64par.rs`. Those have the order in their instructions.
 
 use crate::a64::{self, Asm, Cc as Flag, Else, Label, Logic, Mem, Reach, Shift, Step, F1, F2, LR, SP, X16, X17, ZR};
 use crate::a64low::{self, mem, ArmOp, ARM64, CALLEE_SAVED, CALLER_SAVED, FTEMP, MEMORY};
