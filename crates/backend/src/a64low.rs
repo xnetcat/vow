@@ -140,7 +140,7 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
         (Elem::I16, _) => if load { Mem::Sh } else { Mem::H },
         (Elem::I32, _) => if load { Mem::Sw } else { Mem::W },
         (Elem::F32, _) => Mem::S,
-        // Nothing starts a thread there yet.
+        // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
         (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
         (Elem::Word, Class::Pair) | (Elem::Pair, _) => unreachable!("no pairs for this target"),

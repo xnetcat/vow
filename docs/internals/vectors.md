@@ -157,7 +157,9 @@ ARM64 has no pairs yet: `Traits::arm64` leaves `pairs` off, and `slp.rs` does no
   divisions go first counts on a processor that starts one while others are under way.
 
 The tests run programs with pairs on the machine they are on (`compare_all` in `tests/common/vectors.rs`); for ARM64 that is one
-way today, and would be two. `pairs_and_saves_are_not_made_for_arm64` in `tests/straight.rs` then has to go.
+way today, and would be two. `pairs_and_saves_are_not_made_for_arm64` in `tests/straight.rs` checks that the code is the same with and
+without `Vectors`; as soon as ARM64 has vector instructions of any kind, that check has to go. The saves around calls are another
+matter: `Machine::saves` in `ra.rs` turns them on, for an emitter that writes `Alloc::saves` out around the instruction they belong to.
 
 ### Tests
 
