@@ -119,6 +119,38 @@ fn the_high_half_of_a_product_of_numbers_without_sign() {
     every_way(PrimOp::MulHigh, high, &values, &values);
 }
 
+/// How many zeros are below the lowest bit: 64 for 0. In all forms that the optimiser treats in its own way:
+/// of a number that is known, that is known not to be 0, and that was compared with 0.
+#[test]
+fn zeros_below_the_lowest_bit() {
+    let ctz = |a: Expr| prim(PrimOp::Ctz, vec![a]);
+    let mut values = vec![0, -1, MIN, MAX, 12, -12, 0x0080_0000_8000_0000, -0x7000_0000_0000_0000];
+    values.extend((0..64).map(|k| 1i64 << k));
+    values.extend((0..64).map(|k| -1i64 << k));
+    let mut pb = ProgramBuilder::new();
+    let opaque = |pb: &mut ProgramBuilder, name: &str, f: &dyn Fn(Expr) -> Expr| pb.func(name, &[Ty::I64], Ty::I64, |_, p| f(p[0].clone()));
+    let forms = [
+        opaque(&mut pb, "any", &|a| ctz(a)),
+        opaque(&mut pb, "known", &|a| if_(eq(a.clone(), int(0)), int(-1), ctz(a), Ty::I64)),
+        opaque(&mut pb, "either", &|a| if_(eq(a.clone(), int(0)), ctz(a.clone()), add(ctz(a), int(100)), Ty::I64)),
+        opaque(&mut pb, "bit", &|a| ctz(prim(PrimOp::Or, vec![a, int(1 << 40)]))),
+        opaque(&mut pb, "byte", &|a| prim(PrimOp::And, vec![prim(PrimOp::ShrU, vec![ctz(a), int(3)]), int(7)])),
+        opaque(&mut pb, "is zero", &|a| if_(eq(ctz(a), int(64)), int(1), int(0), Ty::I64)),
+        opaque(&mut pb, "twice", &|a| add(ctz(a.clone()), mul(ctz(ctz(a)), int(1000)))),
+    ];
+    let mut want = Vec::new();
+    let mut prints = Vec::new();
+    for &a in &values {
+        let n = i64::from(a.trailing_zeros());
+        prints.push(ctz(int(a)));
+        prints.extend(forms.iter().map(|f| call(*f, vec![int(a)])));
+        want.extend([n, n, if a == 0 { -1 } else { n }, if a == 0 { 64 } else { n + 100 }, n.min(40), (n >> 3) & 7]);
+        want.extend([i64::from(a == 0), n + i64::from(n.trailing_zeros()) * 1000]);
+    }
+    let m = pb.func("main", &[], Ty::I64, |fb, _| prints.into_iter().rev().fold(int(0), |body, e| fb.seq(print(e), body)));
+    expect("ctz", pb.finish(m), &want, 0);
+}
+
 #[test]
 fn comparisons() {
     let pairs = [(1, 2), (2, 1), (2, 2), (MIN, MAX), (MAX, MIN), (-1, 0), (0, -1), (MIN, MIN)];

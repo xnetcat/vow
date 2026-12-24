@@ -204,6 +204,14 @@ axiom Str.to_bytes_get:
 // check time, and nothing is stated about it: it is for arithmetic with long numbers.
 builtin fn i64.mul_high(a: i64, b: i64) -> i64;
 
+// `i64.ctz(a)` is how many zeros are below the lowest bit of `a` that is set, and 64 for 0. The
+// kernel computes it on literals; these two laws say what it is for any other number.
+axiom i64.ctz_range: (a: i64) -> Eq(Bool, 0 <= i64.ctz(a) && i64.ctz(a) <= 64, true);
+
+// `a & -a` is `a` with its lowest bit only.
+axiom i64.ctz_bit:
+  (a: i64) -> (ghost nz: Eq(Bool, a == 0, false)) -> Eq(i64, i64.shl(1, i64.ctz(a)), i64.and(a, -a));
+
 // Floating point: IEEE 754 binary64, rounding to nearest, ties to even. A literal has a
 // decimal point (`1.0`, `2.5e-3`) and is the nearest `f64`. The operators `+.` `-.` `*.`
 // `/.` `==.` `<.` `<=.` `>.` `>=.` are the functions below.

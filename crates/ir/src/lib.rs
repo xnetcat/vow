@@ -355,6 +355,8 @@ pub enum PrimOp {
     /// `(addr: I64, value: I64) -> Unit`: as `Store64`, of a word at a multiple of 8 that
     /// other threads may be reading with `LoadWord`
     StoreWord,
+    /// `(I64) -> I64`: how many zeros are below the lowest bit that is set; 64 for 0
+    Ctz,
 }
 
 /// How many words the secret of a process has.

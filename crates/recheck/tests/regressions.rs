@@ -153,3 +153,54 @@ fn bit_operations() {
         }
     });
 }
+
+/// `i64.ctz` is computed on literals, in each checker in its own way, and on nothing else. The two laws
+/// about it in `std/builtins.vow` hold for these numbers by computation.
+#[test]
+fn zeros_below_the_lowest_bit_are_what_both_compute() {
+    use kc::{ap, auto, bin, eq, func, int, le_t, p, refl, x};
+    let ctz = |a| ap(x("i64.ctz"), vec![a]);
+    let mut values = vec![0, -1, 12, -12, 0x1234_5678_9abc_def0, i64::MAX, i64::MIN + 1];
+    values.extend((0..64).flat_map(|k| [1i64 << k, -1i64 << k, 5i64 << k]));
+    vow_kernel::with_big_stack(move || {
+        let mut env = kc::linear_prelude();
+        let mut rc = Rechecker::new();
+        for d in env.decls().into_iter().cloned().collect::<Vec<_>>() {
+            if let Err(e) = rc.add(&d) {
+                assert_eq!(e[0].code, "E2605", "prelude: {e:?}");
+            }
+        }
+        for (i, &a) in values.iter().enumerate() {
+            let mut zeros = 0;
+            while zeros < 64 && (a >> zeros) & 1 == 0 {
+                zeros += 1;
+            }
+            let is = |name: &str, of, v: i64| func(&format!("{name}_{i}"), vec![], eq(x("i64"), of, int(v)), refl(x("i64"), int(v)));
+            let mut right = vec![is("ctz", ctz(int(a)), zeros)];
+            if a != 0 {
+                right.push(is("bit", bin("i64.shl", int(1), ctz(int(a))), 1 << zeros));
+                right.push(is("lowest", bin("i64.and", int(a), bin("i64.sub", int(0), int(a))), 1 << zeros));
+            }
+            for d in right {
+                let e = env.check_decl(&d).unwrap_or_else(|e| panic!("kernel: {a}: {e:?}"));
+                rc.add(&e).unwrap_or_else(|e| panic!("rechecker: {a}: {e:?}"));
+            }
+            for v in [zeros + 1, zeros - 1, zeros ^ 64, -1] {
+                let wrong = is(&format!("not_{}", v + 1), ctz(int(a)), v);
+                assert!(env.check_decl(&wrong).is_err() && rc.add(&wrong).is_err(), "{a}: {v}");
+            }
+        }
+        let i64_eq = |a, b| eq(x("i64"), a, b);
+        let ps = || vec![p("a", x("i64")), p("b", x("i64"))];
+        let same = func("same", ps(), i64_eq(ctz(x("a")), ctz(x("a"))), refl(x("i64"), ctz(x("a"))));
+        rc.add(&env.check_decl(&same).expect("kernel")).expect("rechecker");
+        for d in [
+            func("other", ps(), i64_eq(ctz(x("a")), ctz(x("b"))), auto()),
+            func("odd", ps(), i64_eq(ctz(x("a")), int(0)), auto()),
+            func("less", ps(), le_t(ctz(x("a")), int(63)), auto()),
+            func("unfold", ps(), i64_eq(ctz(x("a")), int(64)), refl(x("i64"), int(64))),
+        ] {
+            assert!(env.check_decl(&d).is_err() && rc.add(&d).is_err(), "`{}` is accepted", d.name());
+        }
+    });
+}

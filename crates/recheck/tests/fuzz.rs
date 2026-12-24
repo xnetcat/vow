@@ -81,7 +81,7 @@ fn decl_group(d: &Decl) -> Vec<(Name, usize)> {
 fn pools(decls: &[Decl]) -> Pools {
     let mut groups = vec![Vec::new(); 6];
     let mut group_of = HashMap::new();
-    let builtins: [(&str, usize); 20] = [
+    let builtins: [(&str, usize); 21] = [
         ("Bool", 0),
         ("Unit", 0),
         ("Bool.true", 1),
@@ -102,6 +102,7 @@ fn pools(decls: &[Decl]) -> Pools {
         ("i64.lt", 5),
         ("i64.le", 5),
         ("i64.div", 2),
+        ("i64.ctz", 2),
     ];
     for (n, g) in builtins {
         groups[g].push(Name::from(n));

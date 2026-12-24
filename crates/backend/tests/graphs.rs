@@ -151,7 +151,7 @@ impl Gen {
             return if self.rng.chance(75) { self.int_var(env) } else { int(self.constant()) };
         }
         let d = depth - 1;
-        match self.rng.below(14) {
+        match self.rng.below(15) {
             0..=2 => load64(self.address(env, false)),
             3 => load8(self.address(env, true)),
             4 | 5 => {
@@ -171,6 +171,7 @@ impl Gen {
             10 if self.floats => bits(self.float(env, d)),
             11 if self.floats => prim(PrimOp::FToI64, vec![self.float(env, d)]),
             12 => prim(PrimOp::And, vec![self.value(env, d), int(self.one(&[1, 3, 7, 255, -8]))]),
+            13 => prim(PrimOp::Ctz, vec![self.value(env, d)]),
             _ => add(self.value(env, d), int(self.constant())),
         }
     }

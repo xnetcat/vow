@@ -1002,6 +1002,12 @@ impl Numberer<'_> {
             Inst::MulHi { a: Op::I(x), k, .. } => Simple::Is(Op::I(((i128::from(x) * i128::from(k)) >> 64) as i64)),
             Inst::MulHigh { a: Op::I(x), b: Op::I(y), .. } => Simple::Is(Op::I(crate::wide::mul_high(x, y))),
             Inst::MulHigh { a: Op::I(0 | 1), .. } | Inst::MulHigh { b: Op::I(0 | 1), .. } => Simple::Is(Op::I(0)),
+            Inst::Ctz { a: Op::I(x), .. } => Simple::Is(Op::I(i64::from(x.trailing_zeros()))),
+            Inst::Ctz { dst, a, zero: true } => match self.decided(Cond::cmp(Cc::E, a, Op::I(0))) {
+                Some(true) => Simple::Is(Op::I(64)),
+                Some(false) => Simple::Inst(Inst::Ctz { dst, a, zero: false }),
+                None => Simple::Inst(i.clone()),
+            },
             Inst::Copy { src, .. } => Simple::Is(src),
             Inst::Set { dst, cond } => {
                 let c = self.cond(cond);
@@ -2841,6 +2847,12 @@ fn lower(f: &mut Fun, traits: &Traits) {
                     lo.out.push(Inst::Copy { dst, src: r });
                     continue;
                 }
+                // The oldest processors have no instruction with a result for 0.
+                Inst::Ctz { dst, a, zero: true } if traits.x86_forms => {
+                    let f = lo.emit(|dst| Inst::Ctz { dst, a, zero: false });
+                    lo.out.push(Inst::Select { dst, cond: Cond::cmp(Cc::E, a, Op::I(0)), t: Op::I(64), f });
+                    continue;
+                }
                 Inst::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, dst, a, b } => {
                     if let Some((x, k)) = lo.rotation(a, b) {
                         i = Inst::Bin { op: BinOp::Rotl, dst, a: x, b: Op::I(k) };
@@ -2953,7 +2965,7 @@ fn legalize(f: &mut Fun) {
                 }
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
-                Inst::MulHi { a, .. } => x.register(a),
+                Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => x.register(a),
                 Inst::MulHigh { a, b, .. } => {
                     if matches!(b, Op::I(_)) {
                         std::mem::swap(a, b);

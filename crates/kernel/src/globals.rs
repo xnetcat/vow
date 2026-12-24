@@ -26,12 +26,14 @@ pub(crate) enum Op {
     Eq,
     Lt,
     Le,
+    Ctz,
 }
 
 impl Op {
     pub fn arity(self) -> usize {
         match self {
             Op::Div | Op::Rem => 3,
+            Op::Ctz => 1,
             _ => 2,
         }
     }

@@ -1226,6 +1226,14 @@ impl Gen<'_> {
                 enc(&mut self.a, true, false, &[0xF7], 4, rm); // mul rm (rdx:rax)
                 mov_r_rm(&mut self.a, d, Rm::R(RDX));
             }
+            Inst::Ctz { dst, a, zero } => {
+                debug_assert!(!zero, "`mopt::lower` takes the zero apart");
+                let Some(d) = self.dst(*dst) else { return };
+                let rm = self.src(*a).rm();
+                // `tzcnt`, or on processors without it `bsf`: they differ for 0 only.
+                self.a.put(&[0xF3]);
+                enc(&mut self.a, true, false, &[0x0F, 0xBC], d, rm);
+            }
             Inst::Lea { dst, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.rm(*addr);

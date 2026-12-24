@@ -164,6 +164,7 @@ pub(crate) mod op {
     pub const I64_SHR_S: u8 = 0x87;
     pub const I64_ROTL: u8 = 0x89;
     pub const I64_SHR_U: u8 = 0x88;
+    pub const I64_CTZ: u8 = 0x7A;
     pub const I32_WRAP_I64: u8 = 0xA7;
     pub const I64_EXTEND_I32_U: u8 = 0xAD;
     pub const I64_EXTEND_I32_S: u8 = 0xAC;
@@ -1319,6 +1320,7 @@ impl<'a> FuncGen<'a> {
             // Wasm shifts take the count modulo 64, as the IR does.
             PrimOp::Shl => self.code.push(op::I64_SHL),
             PrimOp::ShrU => self.code.push(op::I64_SHR_U),
+            PrimOp::Ctz => self.code.push(op::I64_CTZ),
             PrimOp::ShrS => self.code.push(op::I64_SHR_S),
             PrimOp::Eq | PrimOp::Lt | PrimOp::Le => {
                 self.code.push(match op {

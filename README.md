@@ -183,11 +183,11 @@ lines and test modules.
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 5,513 lines | accept a false proof, if the second checker does too |
-| `crates/recheck`, the second checker | 3,201 lines | written separately; re-checks every declaration the kernel accepts |
+| `crates/kernel`, the type checker | 5,520 lines | accept a false proof, if the second checker does too |
+| `crates/recheck`, the second checker | 3,210 lines | written separately; re-checks every declaration the kernel accepts |
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
-| `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
+| `axiom`s in `std/` | 67 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
 | trusted `builtin`s in `std/` | 131 functions, 13 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code

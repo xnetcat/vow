@@ -1,0 +1,526 @@
+// Generates a JSON document of about 5 MB in memory, then 30 times validates it with a
+// hand-written recursive parser that counts the values of every kind, the deepest nesting,
+// the bytes in strings and the sum of the numbers in hundredths (an exponent is checked
+// but not applied). Prints the length and the statistics summed over the thirty passes
+// (tuned port).
+//
+// Tuned: zero bytes behind the text end every loop, so that the parser never compares a position
+// with the length: a byte that is not zero is in front of the end (`word.before_zero`). Strings are
+// scanned eight bytes at a time. The first letters are read as a little-endian number.
+
+import "std/text.vow";
+import "std/crypto/word.vow";
+
+type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+
+fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
+  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
+}
+
+proc lit(s: Str, t: Str) -> Str {
+  let r = Str.concat(s, t);
+  Str.drop(t);
+  r
+}
+
+// 4 to 11 letters, sometimes with escapes.
+proc name(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
+  let n = 4 + i64.rem(x, 8);
+  let r = loop (i: i64 = 0, y: i64 = x, o: Str = s, ghost y_lo: Eq(Bool, 0 <= y, true)) -> Str {
+    if i < n { continue(i + 1, i64.div(y, 3), Str.push(o, 97 + i64.rem(y, 26))) } else { break(o) }
+  };
+  if i64.rem(x, 16) == 3 { lit(r, "\\n\\\"\\u00e9") } else { r }
+}
+
+proc repeat(
+  s: Str, b: i64, n: i64, ghost lo: Eq(Bool, 0 <= b, true), ghost hi: Eq(Bool, b < 256, true)
+) -> Str {
+  loop (i: i64 = 0, o: Str = s) -> Str {
+    if i < n { continue(i + 1, Str.push(o, b)) } else { break(o) }
+  }
+}
+
+proc record(
+  s: Str, id: i64, x: i64, y: i64, ghost x1: Eq(Bool, 0 <= x, true),
+  ghost y1: Eq(Bool, 0 <= y, true)
+) -> Str {
+  let a = std.push_i64(lit(s, "{\"id\": "), id);
+  let b = name(lit(a, ", \"name\": \""), x);
+  let c = lit(b, "\", \"score\": ");
+  let d = std.push_i64(if i64.rem(x, 3) == 0 { lit(c, "-") } else { c }, i64.rem(x, 1000));
+  let e = Str.push(Str.push(lit(d, "."), 48 + i64.rem(i64.div(y, 10), 10)), 48 + i64.rem(y, 10));
+  let f = name(lit(e, ", \"tags\": [\""), y);
+  let g = name(lit(f, "\", \""), i64.div(x, 2));
+  let h = lit(g, "\"], \"active\": ");
+  let i = if i64.rem(y, 2) == 0 { lit(h, "true") } else { lit(h, "false") };
+  let j = std.push_i64(lit(i, ", \"parent\": null, \"pos\": {\"x\": "), i64.rem(x, 640));
+  let k = std.push_i64(lit(j, ", \"y\": "), -i64.rem(y, 480));
+  let depth = i64.rem(i64.div(y, 7), 9);
+  let l = std.push_i64(repeat(lit(k, "}, \"path\": ["), 91, depth), depth);
+  lit(repeat(l, 93, depth), "]}")
+}
+
+proc document(records: i64) -> Str {
+  let body = loop (
+    i: i64 = 0, x: i64 = 9, s: Str = "[\n", ghost lo: Eq(Bool, 0 <= x, true),
+    ghost hi: Eq(Bool, x < 714025, true)
+  ) -> Str {
+    if i < records {
+      let mk(y) = next(x);
+      let mk(z, z1, z2) = next(y);
+      continue(i + 1, z, record(if i == 0 { s } else { lit(s, ",\n") }, i, y, z), z1, z2)
+    } else {
+      break(s)
+    }
+  };
+  lit(body, "\n]\n")
+}
+
+// The text: `end` bytes, and behind them at least eight more, of which the first is zero.
+type Doc : Own {
+  mk(
+    n: i64, data: Bytes(n), end: i64, ghost lo: Eq(Bool, 0 <= end, true),
+    ghost hi: Eq(Bool, end <= n - 8, true), ghost n_lo: Eq(Bool, 8 <= n, true),
+    ghost zero: Eq(i64, Bytes.get(n, data, end), 0)
+  ),
+}
+
+// The parsing functions return the position after what they read, or a negative number on a
+// syntax error.
+type Pos(end: i64) { at(i: i64, ghost hi: Eq(Bool, i <= end, true)) }
+
+// A position that is one.
+type At(end: i64) {
+  at(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= end, true)),
+}
+
+fn is_blank(c: i64) -> Bool { c <= ' ' && (c == ' ' || c == '\n' || c == '\r' || c == '\t') }
+
+proc blanks(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> At(d.end) {
+  loop (
+    i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
+  ) -> At(d.end) {
+    if is_blank(Bytes.get(d.n, d.data, i)) {
+      ghost let _ = word.before_zero(d.n, d.data, i, d.end);
+      continue(i + 1)
+    } else {
+      break(At.at(d.end, i))
+    }
+  }
+}
+
+fn is_digit(c: i64) -> Bool { 48 <= c && c <= 57 }
+
+fn is_hex(c: i64) -> Bool { is_digit(c) || (65 <= c && c <= 70) || (97 <= c && c <= 102) }
+
+fn is_escape(c: i64) -> Bool {
+  c == 'n' || c == '"' || c == '\\' || c == '/' || c == 't' || c == 'r' || c == 'b' || c == 'f'
+}
+
+// Four hexadecimal digits.
+proc hex4(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Pos(d.end) {
+  loop (
+    k: i64 = 0, i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true),
+    ghost hi: Eq(Bool, i <= d.end, true)
+  ) -> Pos(d.end) {
+    if k == 4 {
+      break(Pos.at(d.end, i))
+    } else if is_hex(Bytes.get(d.n, d.data, i)) {
+      ghost let _ = word.before_zero(d.n, d.data, i, d.end);
+      continue(k + 1, i + 1)
+    } else {
+      break(Pos.at(d.end, -1))
+    }
+  }
+}
+
+// What follows a backslash.
+proc escape(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Pos(d.end) {
+  let c = Bytes.get(d.n, d.data, from);
+  if is_escape(c) {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    Pos.at(d.end, from + 1)
+  } else if c == 'u' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    hex4(d, from + 1)
+  } else {
+    Pos.at(d.end, -1)
+  }
+}
+
+// The byte `b` in each of the eight bytes of a number, for 0 <= b < 256.
+fn each(b: i64) -> i64 {
+  b * 72340172838076673
+}
+
+// A number with the high bit of the first byte of `w` that is a quote, a backslash or a control
+// character, and maybe of some behind it: a borrow can only mark a wrong byte behind a right one.
+// Zero if there is none. A byte whose high bit is set is none of these, before and after the `xor`.
+fn special(w: i64) -> i64 {
+  let quote = i64.xor(w, each('"')) - each(1);
+  let slash = i64.xor(w, each('\\')) - each(1);
+  let low = i64.and(i64.xor(w, -1), each(128));
+  i64.and(i64.or(i64.or(quote, slash), w - each(32)), low)
+}
+
+// The number of the first byte of `hit` that is not zero, where only the high bits of bytes are set.
+fn first_byte(hit: i64) -> i64 {
+  i64.and(i64.shr_u(i64.ctz(hit), 3), 7)
+}
+
+// A string after its opening quote.
+proc string(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Pos(d.end) {
+  loop (
+    i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
+  ) -> Pos(d.end) {
+    let hit = special(word.load(d.n, d.data, i));
+    // RUNTIME CHECKS: no law says what `word.load` gives, so the proof does not see that a string
+    // without an end meets the zeros behind the text.
+    if hit == 0 {
+      if i <= d.end - 8 { continue(i + 8) } else { break(Pos.at(d.end, -1)) }
+    } else {
+      let q = i + first_byte(hit);
+      let c = Bytes.get(d.n, d.data, q);
+      if d.end <= q {
+        break(Pos.at(d.end, -1))
+      } else if c == '"' {
+        break(Pos.at(d.end, q + 1))
+      } else if c == '\\' {
+        let at(j) = escape(d, q + 1);
+        if j < 0 { break(Pos.at(d.end, -1)) } else { continue(j) }
+      } else {
+        break(Pos.at(d.end, -1))
+      }
+    }
+  }
+}
+
+// A number and the position after it, or a negative one.
+type Num(end: i64) {
+  mk(i: i64, v: i64, ghost hi: Eq(Bool, i <= end, true)),
+}
+
+// Digits, at least one, as a number.
+proc digits(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Num(d.end) {
+  let first = Bytes.get(d.n, d.data, from);
+  if is_digit(first) {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    loop (
+      i: i64 = from + 1, v: i64 = first - 48, ghost lo: Eq(Bool, 0 <= i, true),
+      ghost hi: Eq(Bool, i <= d.end, true)
+    ) -> Num(d.end) {
+      let c = Bytes.get(d.n, d.data, i);
+      if is_digit(c) {
+        ghost let _ = word.before_zero(d.n, d.data, i, d.end);
+        continue(i + 1, v * 10 + (c - 48))
+      } else {
+        break(Num.mk(d.end, i, v))
+      }
+    }
+  } else {
+    Num.mk(d.end, -1, 0)
+  }
+}
+
+// The digits after a point, at least one, in hundredths.
+proc fraction(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Num(d.end) {
+  let first = Bytes.get(d.n, d.data, from);
+  if is_digit(first) {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    let second = Bytes.get(d.n, d.data, from + 1);
+    if is_digit(second) {
+      ghost let _ = word.before_zero(d.n, d.data, from + 1, d.end);
+      let v = 10 * (first - 48) + (second - 48);
+      loop (
+        i: i64 = from + 2, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
+      ) -> Num(d.end) {
+        if is_digit(Bytes.get(d.n, d.data, i)) {
+          ghost let _ = word.before_zero(d.n, d.data, i, d.end);
+          continue(i + 1)
+        } else {
+          break(Num.mk(d.end, i, v))
+        }
+      }
+    } else {
+      Num.mk(d.end, from + 1, 10 * (first - 48))
+    }
+  } else {
+    Num.mk(d.end, -1, 0)
+  }
+}
+
+// An optional exponent after a number worth `v`: checked, not applied.
+proc exponent(
+  ref d: Doc, from: i64, v: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Num(d.end) {
+  let c = Bytes.get(d.n, d.data, from);
+  if c == 'e' || c == 'E' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    let s = Bytes.get(d.n, d.data, from + 1);
+    if s == '+' || s == '-' {
+      ghost let _ = word.before_zero(d.n, d.data, from + 1, d.end);
+      Num.mk(d.end, digits(d, from + 2).i, v)
+    } else {
+      Num.mk(d.end, digits(d, from + 1).i, v)
+    }
+  } else {
+    Num.mk(d.end, from, v)
+  }
+}
+
+// A number without its sign, in hundredths.
+proc number(
+  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Num(d.end) {
+  let mk(i, v) = digits(d, from);
+  // A leading zero stands alone.
+  if i < 0 || (Bytes.get(d.n, d.data, from) == '0' && i != from + 1) {
+    Num.mk(d.end, -1, 0)
+  } else if Bytes.get(d.n, d.data, i) == '.' {
+    ghost let _ = word.before_zero(d.n, d.data, i, d.end);
+    let mk(j, f) = fraction(d, i + 1);
+    if j < 0 { Num.mk(d.end, -1, 0) } else { exponent(d, j, v * 100 + f) }
+  } else {
+    exponent(d, i, v * 100)
+  }
+}
+
+// The statistics: 0 objects, 1 arrays, 2 strings, 3 keys, 4 numbers, 5 true, 6 false,
+// 7 null, 8 deepest nesting, 9 sum of the numbers, 10 bytes in strings and keys.
+proc bump(
+  a: Array(i64, 11), k: i64, by: i64, ghost lo: Eq(Bool, 0 <= k, true),
+  ghost hi: Eq(Bool, k < 11, true)
+) -> Array(i64, 11) {
+  let v = Array.get(i64, 11, a, k);
+  Array.set(i64, 11, a, k, v + by)
+}
+
+proc deepest(a: Array(i64, 11), depth: i64) -> Array(i64, 11) {
+  if Array.get(i64, 11, a, 8) < depth { Array.set(i64, 11, a, 8, depth) } else { a }
+}
+
+// Where parsing stands (negative after a syntax error), with the statistics so far.
+type Parse(end: i64) : Own {
+  mk(i: i64, stats: Array(i64, 11), ghost hi: Eq(Bool, i <= end, true)),
+}
+
+// Is the word `w` of `len` letters at `from`?
+proc keyword(
+  ref d: Doc, from: i64, w: i64, len: i64, stats: Array(i64, 11),
+  ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= d.end, true),
+  ghost l1: Eq(Bool, 1 <= len, true), ghost l2: Eq(Bool, len < 8, true)
+) -> Parse(d.end) {
+  let here = i64.and(word.load(d.n, d.data, from), i64.shl(1, 8 * len) - 1);
+  // RUNTIME CHECK: no law says what `word.load` gives, so the proof does not see that there is no
+  // zero in the word.
+  if here == w && from <= d.end - len {
+    Parse.mk(d.end, from + len, stats)
+  } else {
+    Parse.mk(d.end, -1, stats)
+  }
+}
+
+// A key, its colon and the blanks around it.
+proc key(
+  ref d: Doc, from: i64, stats: Array(i64, 11), ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Parse(d.end) {
+  if Bytes.get(d.n, d.data, from) == '"' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    let at(i) = string(d, from + 1);
+    if i < 0 {
+      Parse.mk(d.end, -1, stats)
+    } else {
+      let at(j) = blanks(d, i);
+      if Bytes.get(d.n, d.data, j) == ':' {
+        ghost let _ = word.before_zero(d.n, d.data, j, d.end);
+        let at(k) = blanks(d, j + 1);
+        Parse.mk(d.end, k, bump(bump(stats, 3, 1), 10, i - from - 2))
+      } else {
+        Parse.mk(d.end, -1, stats)
+      }
+    }
+  } else {
+    Parse.mk(d.end, -1, stats)
+  }
+}
+
+// The value at `from`, which is `depth` levels deep. Nesting is limited to 1,000 levels.
+proc value(
+  ref d: Doc, from: i64, depth: i64, stats: Array(i64, 11), ghost lo: Eq(Bool, 0 <= from, true),
+  ghost hi: Eq(Bool, from <= d.end, true)
+) -> Parse(d.end) {
+  let c = Bytes.get(d.n, d.data, from);
+  if c == '"' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    let at(i) = string(d, from + 1);
+    Parse.mk(d.end, i, bump(bump(stats, 2, 1), 10, i - from - 2))
+  } else if c == '{' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    if 1000 <= depth {
+      Parse.mk(d.end, -1, stats)
+    } else {
+      let st = deepest(bump(stats, 0, 1), depth + 1);
+      let at(first) = blanks(d, from + 1);
+      if Bytes.get(d.n, d.data, first) == 125 {
+        ghost let _ = word.before_zero(d.n, d.data, first, d.end);
+        Parse.mk(d.end, first + 1, st)
+      } else {
+        loop (
+          i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true),
+          ghost hi: Eq(Bool, i <= d.end, true)
+        ) -> Parse(d.end) {
+          let mk(j, s) = key(d, i, s);
+          if j < 0 {
+            break(Parse.mk(d.end, -1, s))
+          } else {
+            let mk(k, s) = value(d, j, depth + 1, s);
+            if k < 0 {
+              break(Parse.mk(d.end, -1, s))
+            } else {
+              let at(l) = blanks(d, k);
+              let sep = Bytes.get(d.n, d.data, l);
+              if sep == ',' {
+                ghost let _ = word.before_zero(d.n, d.data, l, d.end);
+                let at(m) = blanks(d, l + 1);
+                continue(m, s)
+              } else if sep == 125 {
+                ghost let _ = word.before_zero(d.n, d.data, l, d.end);
+                break(Parse.mk(d.end, l + 1, s))
+              } else {
+                break(Parse.mk(d.end, -1, s))
+              }
+            }
+          }
+        }
+      }
+    }
+  } else if c == '[' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    if 1000 <= depth {
+      Parse.mk(d.end, -1, stats)
+    } else {
+      let st = deepest(bump(stats, 1, 1), depth + 1);
+      let at(first) = blanks(d, from + 1);
+      if Bytes.get(d.n, d.data, first) == 93 {
+        ghost let _ = word.before_zero(d.n, d.data, first, d.end);
+        Parse.mk(d.end, first + 1, st)
+      } else {
+        loop (
+          i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true),
+          ghost hi: Eq(Bool, i <= d.end, true)
+        ) -> Parse(d.end) {
+          let mk(k, s) = value(d, i, depth + 1, s);
+          if k < 0 {
+            break(Parse.mk(d.end, -1, s))
+          } else {
+            let at(l) = blanks(d, k);
+            let sep = Bytes.get(d.n, d.data, l);
+            if sep == ',' {
+              ghost let _ = word.before_zero(d.n, d.data, l, d.end);
+              let at(m) = blanks(d, l + 1);
+              continue(m, s)
+            } else if sep == 93 {
+              ghost let _ = word.before_zero(d.n, d.data, l, d.end);
+              break(Parse.mk(d.end, l + 1, s))
+            } else {
+              break(Parse.mk(d.end, -1, s))
+            }
+          }
+        }
+      }
+    }
+  } else if c == 't' {
+    keyword(d, from, 1702195828, 4, bump(stats, 5, 1))
+  } else if c == 'f' {
+    keyword(d, from, 435728179558, 5, bump(stats, 6, 1))
+  } else if c == 'n' {
+    keyword(d, from, 1819047278, 4, bump(stats, 7, 1))
+  } else if c == '-' {
+    ghost let _ = word.before_zero(d.n, d.data, from, d.end);
+    let mk(i, v) = number(d, from + 1);
+    Parse.mk(d.end, i, bump(bump(stats, 4, 1), 9, -v))
+  } else {
+    let mk(i, v) = number(d, from);
+    Parse.mk(d.end, i, bump(bump(stats, 4, 1), 9, v))
+  }
+}
+
+// The whole document: one value and nothing after it.
+proc parse(ref d: Doc, stats: Array(i64, 11)) -> Parse(d.end) {
+  let at(first) = blanks(d, 0);
+  let mk(i, s) = value(d, first, 0, stats);
+  if i < 0 {
+    Parse.mk(d.end, -1, s)
+  } else {
+    let at(e) = blanks(d, i);
+    if e == d.end { Parse.mk(d.end, e, s) } else { Parse.mk(d.end, -1, s) }
+  }
+}
+
+// Reads the document 30 times and prints the statistics.
+proc run(ref d: Doc) -> Unit {
+  let stats = loop (pass: i64 = 0, s: Array(i64, 11) = Array.new(i64, 11, 0)) -> Array(i64, 11) {
+    if pass < 30 {
+      let mk(i, s) = parse(d, s);
+      if i < 0 {
+        std.print_line("syntax error");
+        break(s)
+      } else {
+        continue(pass + 1, s)
+      }
+    } else {
+      break(s)
+    }
+  };
+  loop (k: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> Unit {
+    if k < 11 {
+      io.print_i64(Array.get(i64, 11, stats, k));
+      continue(k + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  Array.drop(i64, 11, stats)
+}
+
+proc main() -> i64 {
+  let t = document(20000);
+  io.print_i64(Str.len(t));
+  let t = text.push_word(t, 0);
+  let n = Str.len(t);
+  let b = Str.to_bytes(t);
+  // RUNTIME CHECK: `text.push_word` does not say that the text is eight bytes longer.
+  if 8 <= n {
+    let d = Doc.mk(
+      n, Bytes.set(n, b, n - 8, 0), n - 8, auto, auto, auto, Bytes.get_set_same(n, b, n - 8, 0)
+    );
+    run(d);
+    let mk(n, data, end) = d;
+    Bytes.drop(n, data);
+    0
+  } else {
+    Bytes.drop(n, b);
+    1
+  }
+}

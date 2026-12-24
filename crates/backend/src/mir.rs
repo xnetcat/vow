@@ -408,6 +408,9 @@ pub(crate) enum Inst {
     MulHi { dst: V, a: Op, k: i64 },
     /// The high 64 bits of the 128-bit product of two numbers without sign (x86-64 only).
     MulHigh { dst: V, a: Op, b: Op },
+    /// How many zeros are below the lowest bit of `a` that is set. For 0 it is 64 if `zero`; otherwise `a` is
+    /// not 0 where the result is used, and what comes out for 0 is any number.
+    Ctz { dst: V, a: Op, zero: bool },
     /// The address itself.
     Lea { dst: V, addr: Addr },
     /// 1 if the condition holds, else 0.
@@ -594,6 +597,7 @@ impl Inst {
                 f(*b, Until::Clobber, true);
             }
             Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
+            Inst::Ctz { a, .. } => f(*a, Until::Start, true),
             Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, Until::Start, &mut f),
             Inst::Set { cond, .. } => {
                 f(cond.a, Until::Start, true);
@@ -680,7 +684,7 @@ impl Inst {
                 f(a);
                 f(b);
             }
-            Inst::MulHi { a, .. } => f(a),
+            Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => f(a),
             Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } => addr(a, &mut f),
             Inst::Set { cond, .. } => {
                 f(&mut cond.a);
@@ -733,6 +737,7 @@ impl Inst {
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
+            | Inst::Ctz { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -767,6 +772,7 @@ impl Inst {
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
+            | Inst::Ctz { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -798,6 +804,7 @@ impl Inst {
             Inst::Bin { .. }
             | Inst::MulHi { .. }
             | Inst::MulHigh { .. }
+            | Inst::Ctz { .. }
             | Inst::Lea { .. }
             | Inst::Set { .. }
             | Inst::Select { .. }
@@ -1694,6 +1701,7 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
+            PrimOp::Ctz => Inst::Ctz { dst, a: a[0], zero: true },
             PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
             PrimOp::LoadWord => {
                 self.check(a[0], true)?;
@@ -2143,7 +2151,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
     let dst = |c: Class| i.dst().is_some_and(|d| f.class(d) == c);
     match i {
         Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
-        Inst::MulHi { a, .. } => is(a, Int) && dst(Int),
+        Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),
         Inst::Select { cond, dst, t, f: e } => {

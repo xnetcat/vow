@@ -582,6 +582,7 @@ impl Gen<'_> {
                 }
             }
             Inst::MulHigh { a, b, .. } => self.a.put(a64::umulh(d, self.reg(*a), self.reg(*b))),
+            Inst::Ctz { a, .. } => self.a.puts(a64::zeros_below(d, self.reg(*a))),
             Inst::Set { cond, .. } => match self.compare(*cond) {
                 Err(v) => self.a.mov_imm(d, i64::from(v)),
                 Ok(flag) => self.a.put(a64::cset(d, flag)),
