@@ -743,6 +743,54 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             linux_address(asm);
         }
         SysOp::Setsockopt => set_option(rt, asm),
+        SysOp::Poll => rt.checked(asm, "_poll"),
+        SysOp::Pipe => {
+            // The one flag there is: both ends are closed when the program runs another. [16]: the ends
+            let failed = asm.label();
+            asm.add_imm(SP, SP, -32);
+            asm.put(store(Mem::X, 0, SP, 16));
+            rt.checked(asm, "_pipe");
+            asm.jump_not_zero(0, failed);
+            for end in [0, 4] {
+                asm.put(load(Mem::X, 9, SP, 16));
+                asm.put(load(Mem::W, 0, 9, end));
+                asm.mov_imm(9, 1);
+                fcntl(rt, asm, F_SETFD);
+            }
+            asm.mov_imm(0, 0);
+            asm.bind(failed);
+            asm.add_imm(SP, SP, 32);
+        }
+        SysOp::Nonblock => {
+            let waits = asm.label();
+            asm.put(load(Mem::W, 9, 2, 0));
+            asm.jump_zero(9, waits);
+            asm.mov_imm(9, O_NONBLOCK as i64);
+            asm.bind(waits);
+            asm.add_imm(SP, SP, -16);
+            fcntl(rt, asm, F_SETFL);
+            asm.add_imm(SP, SP, 16);
+        }
+        SysOp::Sigmask => {
+            // The numbers of the ways are one higher, and those of the first signals the same.
+            asm.add_imm(0, 0, 1);
+            asm.mov_imm(2, 0);
+            rt.checked(asm, "_sigprocmask");
+        }
+        SysOp::Sigwait => {
+            // It gives the number of an error, and the signal in memory.
+            let failed = asm.label();
+            asm.add_imm(SP, SP, -16);
+            asm.add_imm(1, SP, 0);
+            rt.function(asm, "_sigwait");
+            asm.put(a64::extract(false, 9, 0, 0, 32));
+            asm.jump_not_zero(9, failed);
+            asm.put(load(Mem::W, 9, SP, 0));
+            asm.put(a64::addsub(true, false, 9, ZR, 9, Shift::Lsl, 0));
+            asm.bind(failed);
+            asm.put(a64::addsub(true, false, 0, ZR, 9, Shift::Lsl, 0));
+            asm.add_imm(SP, SP, 16);
+        }
     }
     asm.bind(done);
 }

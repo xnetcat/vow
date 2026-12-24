@@ -95,8 +95,8 @@
 //! - `Lock(addr)` takes the word at `addr`, which is 0 when the lock is free and in use
 //!   by the backend otherwise. The thread that took it gives it back. The address of this word, and of the one
 //!   that `Wait` and `Wake` have, is a multiple of 8.
-//! - `Wait(addr, seen)` returns when it finds that the word at `addr` is not `seen`, and when
-//!   a `Wake` at `addr` chose it, and it may return at any other time. No `Wake` is lost: when a thread changes
+//! - `Wait(addr, seen, ns)` returns when it finds that the word at `addr` is not `seen`, when
+//!   a `Wake` at `addr` chose it, and when `ns` nanoseconds are over unless `ns` is negative; and it may return at any other time. No `Wake` is lost: when a thread changes
 //!   the word and then calls `Wake`, every thread that saw the old value is in one of the
 //!   first two cases. `seen` is compared in its low 32 bits at least. The word is changed with `StoreWord`,
 //!   also under a lock, because a `Wait` looks at it without one.
@@ -150,7 +150,7 @@
 
 mod sys;
 
-pub use sys::{Extent, Row, SysArg, SysOp, FIRST_HANDLE, MAX_SYS_ARGS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES};
+pub use sys::{Extent, Row, SysArg, SysOp, FIRST_HANDLE, MAX_SYS_ARGS, NONBLOCK, POLL_BYTES, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -328,7 +328,8 @@ pub enum PrimOp {
     Lock,
     /// `(addr: I64) -> Unit`: gives the lock at `addr` back
     Unlock,
-    /// `(addr: I64, seen: I64) -> Unit`: sleeps while the word at `addr` is `seen`
+    /// `(addr: I64, seen: I64, ns: I64) -> Unit`: sleeps while the word at `addr` is `seen`, but no
+    /// longer than `ns` nanoseconds if that is not negative
     Wait,
     /// `(addr: I64, count: I64) -> Unit`: wakes at most `count` threads that sleep at `addr`
     Wake,

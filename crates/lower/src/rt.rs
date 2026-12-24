@@ -147,6 +147,7 @@
 
 mod chan;
 pub(crate) mod shared;
+mod task;
 mod vec;
 
 use std::collections::HashMap;
@@ -490,6 +491,21 @@ impl FnTable {
         let f = build(self, id);
         self.define(id, f);
         id
+    }
+
+    /// The function that a new thread runs: `func`, whose parameters are `params`, and in a program with
+    /// threads then giving back what the thread holds of the heap.
+    pub(crate) fn spawned(&mut self, func: FuncId, params: &[Ty]) -> FuncId {
+        if !self.threaded {
+            return func;
+        }
+        let leave = self.leave();
+        self.memo(&format!("rt.spawned.{}", func.0), |_, _| {
+            let mut fb = Fb::new(params);
+            let args = (0..params.len() as u32).map(|i| fb.p(i)).collect();
+            let body = fb.seq(call(func, args), call(leave, vec![]));
+            fb.finish("rt.spawned", Ty::Unit, body)
+        })
     }
 
     // ----- Allocator -----

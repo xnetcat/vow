@@ -43,7 +43,7 @@ fn finish_and_join(pb: &mut ProgramBuilder) -> (FuncId, FuncId) {
     let join = pb.declare("join", &[Ty::I64], Ty::Unit);
     pb.define(join, |fb, p| {
         fb.let_(Ty::I64, prim(PrimOp::LoadWord, vec![int(DONE)]), |fb, n| {
-            let more = fb.seq(prim(PrimOp::Wait, vec![int(DONE), n.clone()]), call(join, vec![p[0].clone()]));
+            let more = fb.seq(prim(PrimOp::Wait, vec![int(DONE), n.clone(), int(-1)]), call(join, vec![p[0].clone()]));
             if_(eq(n, p[0].clone()), Expr::Unit, more, Ty::Unit)
         })
     });
@@ -300,7 +300,7 @@ fn an_address_from_the_host() {
 #[test]
 fn too_many_threads() {
     let mut pb = ProgramBuilder::new();
-    let forever = pb.func("forever", &[], Ty::Unit, |_, _| prim(PrimOp::Wait, vec![int(64), int(0)]));
+    let forever = pb.func("forever", &[], Ty::Unit, |_, _| prim(PrimOp::Wait, vec![int(64), int(0), int(-1)]));
     let start = pb.declare("start", &[Ty::I64], Ty::Unit);
     pb.define(start, |fb, p| {
         let one = seqs(fb, vec![print(p[0].clone()), Expr::Spawn { func: forever, args: vec![] }], call(start, vec![add(p[0].clone(), int(1))]));
@@ -406,7 +406,7 @@ fn main_ends_first() {
     let mut pb = ProgramBuilder::new();
     let forever = pb.declare("forever", &[], Ty::Unit);
     pb.define(forever, |fb, _| fb.seq(prim(PrimOp::StoreWord, vec![int(72), int(1)]), call(forever, vec![])));
-    let sleep = pb.func("sleep", &[], Ty::Unit, |_, _| prim(PrimOp::Wait, vec![int(80), int(0)]));
+    let sleep = pb.func("sleep", &[], Ty::Unit, |_, _| prim(PrimOp::Wait, vec![int(80), int(0), int(-1)]));
     let p = main_of(pb, |_| vec![Expr::Spawn { func: forever, args: vec![] }, Expr::Spawn { func: sleep, args: vec![] }, print(int(5))]);
     for run in run_with(&p, "\"processors\":2") {
         assert_eq!(run, Ok(Outcome::returned(&[5], 0)));
@@ -461,7 +461,7 @@ fn addresses_outside_the_memory() {
             prim(PrimOp::LoadWord, vec![at()]),
             prim(PrimOp::Lock, vec![at()]),
             prim(PrimOp::Unlock, vec![at()]),
-            prim(PrimOp::Wait, vec![at(), int(1)]),
+            prim(PrimOp::Wait, vec![at(), int(1), int(-1)]),
             prim(PrimOp::Wake, vec![at(), int(1)]),
             prim(PrimOp::StoreWord, vec![at(), int(0)]),
             store64(at(), int(0)),

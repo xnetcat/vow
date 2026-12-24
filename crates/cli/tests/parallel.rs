@@ -1061,3 +1061,68 @@ proc main() -> i64 {
     v.reverse();
     built("sort-strings", src).prints(3, 0, &(v.join("\n") + "\n"));
 }
+
+/// `std/task.vow` (its order of threads is explored in `crates/lower/tests/task.rs`): groups that borrow, the first error and the first result
+/// while the others wait for something that never comes, a queue whose jobs add jobs, a deadline, and a channel with a token.
+#[test]
+fn groups_and_stopping() {
+    let src = "
+import \"std/task.vow\";
+import \"std/chan.vow\";
+import \"std/shared.vow\";
+import \"std/vec.vow\";
+import \"std/text.vow\";
+type Job : Own { job(n: i64, name: Str) } derive (free)
+proc drop_text(r: task.Result(Str, Str)) -> Unit { match r { ok(s) => Str.drop(s), error(s) => Str.drop(s) } }
+proc sum(v: vec.Vec(i64)) -> i64 { let n = vec.fold(i64, i64, v, 0, fn(a: i64, ref x: i64) => a + x); vec.drop(i64, v); n }
+// Every thread waits for a value that nobody sends, until the token ends that.
+proc waits(ref r: chan.Receiver(i64), ref s: task.Stop) -> i64 {
+  match task.recv(i64, r, s) { stopped => 1, closed => 100, got(x) => 1000 }
+}
+proc round(ref all: task.Stop, words: Str) -> Unit {
+  let ends(send, come) = chan.new(i64, 1);
+  // Many more tasks than threads, and each borrows the text.
+  io.print_i64(sum(task.all(i64, 1000, 7, proc(i: i64) => i + Str.len(words))));
+  match task.all_ok(Str, Str, 40, 8, all, proc(i: i64, ref s: task.Stop) =>
+    if i == 5 { task.Result.error(Str, Str, \"five\") } else if i < 5 { task.Result.ok(Str, Str, Str.clone(words)) }
+    else { let n = waits(come, s); task.Result.ok(Str, Str, Str.from_i64(n)) }, drop_text) {
+    ok(v) => { vec.free_all(Str, v, Str.drop); io.print_i64(0) },
+    error(e) => { io.print_str(e); io.print_str(\"\\n\"); Str.drop(e) }
+  };
+  let first = task.race(i64, 6, all, proc(i: i64, ref s: task.Stop) => if i == 4 { 4 } else { waits(come, s); 0 }, proc(x: i64) => Unit.unit);
+  // Another one is first only when the token was stopped, and that is what 4 does.
+  io.print_i64(first);
+  let made = shared.new(i64, 0);
+  let first = vec.push(Job, vec.new(Job), Job.job(0, \"root\"));
+  let whole = task.jobs(Job, first, 4, all, proc(j: Job, ref q: task.Queue(Job)) => {
+    let job(n, name) = j;
+    if n < 9 { task.add(Job, q, Job.job(n + 1, Str.push(Str.clone(name), 'l'))); task.add(Job, q, Job.job(n + 1, Str.push(Str.clone(name), 'r'))) }
+    shared.use(i64, i64, Unit, made, Str.len(name), proc(t: i64, n: i64) => shared.Did.did(i64, Unit, t + n, Unit.unit));
+    Str.drop(name)
+  }, Job.free);
+  io.print_i64(if whole { 1 } else { 0 });
+  io.print_i64(shared.read(i64, Unit, i64, made, Unit.unit, proc(ref n: i64, u: Unit) => n));
+  shared.drop(i64, made, proc(n: i64) => Unit.unit);
+  io.print_i64(task.within(i64, 3000000, all, proc(ref s: task.Stop) => sum(task.all(i64, 5, 5, proc(i: i64) => waits(come, s)))));
+  chan.close(i64, send);
+  io.print_i64(waits(come, all));
+  chan.drop(i64, come);
+  Str.drop(words)
+}
+proc main() -> i64 {
+  let all = task.new();
+  loop (n: i64 = 20) -> Unit { if n == 0 { break(Unit.unit) } else { round(all, \"some words\"); continue(n - 1) } };
+  task.stop(all);
+  // A stopped token takes nothing and gives nothing.
+  let ends(send, come) = chan.new(i64, 1);
+  chan.put(i64, send, 7);
+  io.print_i64(waits(come, all));
+  chan.close(i64, send);
+  chan.drop(i64, come);
+  task.drop(all);
+  0
+}";
+    let names: i64 = (0..10).map(|n| (1i64 << n) * (4 + n)).sum();
+    let round = format!("{}\nfive\n4\n1\n{names}\n5\n100\n", 999 * 500 + 10_000);
+    built("groups", src).prints(5, 0, &(round.repeat(20) + "1\n"));
+}

@@ -58,6 +58,17 @@ pub enum SysOp {
     Getsockname,
     Getpeername,
     Setsockopt,
+    /// `poll` of two descriptors, of which a negative one counts as none. The last operand is in
+    /// milliseconds; a negative one is no limit.
+    Poll,
+    /// `pipe2`: the numbers of the end to read from and of the one to write to, 32 bits each.
+    Pipe,
+    /// `ioctl` with `FIONBIO`: whether operations on the file fail with `EAGAIN` instead of waiting.
+    Nonblock,
+    /// `rt_sigprocmask` for this thread: the operand is a set of 64 signals.
+    Sigmask,
+    /// `rt_sigtimedwait` without a limit: the number of a signal of the set that has come.
+    Sigwait,
 }
 
 /// What an operand is.
@@ -124,6 +135,12 @@ pub const STAT_BYTES: i64 = 144;
 pub const TIMESPEC_BYTES: i64 = 16;
 /// `F_DUPFD_CLOEXEC`.
 const DUP_CLOSE_ON_EXEC: i64 = 1030;
+/// The bytes of two `struct pollfd`: each a descriptor of 32 bits, what is asked and what is so, of 16.
+pub const POLL_BYTES: i64 = 16;
+/// `FIONBIO`.
+pub const NONBLOCK: i64 = 0x5421;
+/// The bytes of a set of signals.
+const SIGNALS: i64 = 8;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -169,6 +186,11 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Getsockname, "getsockname", 51, &[Int, Writes(At(2)), Updates(Bytes(4))]),
     quiet(SysOp::Getpeername, "getpeername", 52, &[Int, Writes(At(2)), Updates(Bytes(4))]),
     quiet(SysOp::Setsockopt, "setsockopt", 54, &[Int, Int, Int, Reads(Operand(4)), Int]),
+    row(SysOp::Poll, "poll", 7, &[Updates(Bytes(POLL_BYTES)), Is(2), Int]),
+    quiet(SysOp::Pipe, "pipe2", 293, &[Writes(Bytes(8)), Int]),
+    quiet(SysOp::Nonblock, "ioctl", 16, &[Int, Is(NONBLOCK), Reads(Bytes(4))]),
+    quiet(SysOp::Sigmask, "rt_sigprocmask", 14, &[Int, Reads(Bytes(SIGNALS)), Is(0), Is(SIGNALS)]),
+    row(SysOp::Sigwait, "rt_sigtimedwait", 128, &[Reads(Bytes(SIGNALS)), Is(0), Is(0), Is(SIGNALS)]),
 ];
 
 impl SysOp {

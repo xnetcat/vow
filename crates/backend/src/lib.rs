@@ -85,6 +85,7 @@ mod par;
 mod ra;
 mod range;
 mod resources;
+pub mod schedule;
 mod slp;
 mod split;
 mod strength;

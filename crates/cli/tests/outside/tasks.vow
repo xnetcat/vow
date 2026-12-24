@@ -1,0 +1,213 @@
+// What waits for the outside world and stops with a token, for `tasks.rs`. The first argument says what to do.
+
+import "std/http.vow";
+import "std/shared.vow";
+import "std/env.vow";
+
+// Runs `wait` with a token that is stopped by another thread after a while, with one that has a deadline, and with one
+// that is stopped already. Prints the three codes, and says so when one took too long.
+proc t.stops(ref name: Str, wait: proc(ref s: task.Stop) -> i64) -> Unit {
+  let start = time.monotonic();
+  let s = task.new();
+  let codes = task.all(i64, 2, 2, proc(i: i64) => if i == 0 { wait(s) } else { time.sleep(30000000); task.stop(s); 0 });
+  let by = vec.fold(i64, i64, codes, 0, fn(a: i64, ref x: i64) => a + x);
+  vec.drop(i64, codes);
+  let late = task.within(i64, 30000000, s, wait);
+  let r = task.new_for(30000000);
+  let limited = wait(r);
+  task.drop(r);
+  task.drop(s);
+  let took = time.monotonic() - start;
+  let line = std.push_i64(Str.push(Str.clone(name), ' '), by);
+  let line = std.push_i64(Str.push(line, ' '), late);
+  let line = std.push_i64(Str.push(line, ' '), limited);
+  std.print_line(if took < 60000000 { http.put(line, " too soon") } else if 5000000000 < took { http.put(line, " too late") } else { line })
+}
+
+proc t.listener() -> net.Listener {
+  match net.listen(net.local(0)) { ok(l) => l, error(code) => t.listener() }
+}
+
+fn t.port(a: net.Named) -> i64 { match a { ok(a) => net.port(a), error(code) => 0 - code } }
+
+proc t.dial(port: i64) -> io.Handle { match net.connect(net.local(port), 0) { ok(h) => h, error(code) => t.dial(port) } }
+
+proc t.taken(ref l: net.Listener) -> io.Handle { match net.accept(l) { ok(h) => h, error(code) => t.taken(l) } }
+
+proc t.opened(r: io.Open) -> i64 { match r { ok(h) => { io.close(h); 0 } error(code) => code } }
+
+proc t.big(n: i64) -> Str { loop (s: Str = "0123456789abcdef") -> Str { if n <= Str.len(s) { break(s) } else { let t = Str.clone(s); continue(http.put(s, t)) } } }
+
+proc t.sockets() -> i64 {
+  let l = t.listener();
+  let port = t.port(net.listener_address(l));
+  t.stops("accept", proc(ref s: task.Stop) => t.opened(net.accept_until(l, s)));
+  // A connection is still taken by one who has time, and the time of the others does not matter to it.
+  let h = t.dial(port);
+  let s = task.new_for(60000000000);
+  let far = match net.accept_until(l, s) { ok(c) => c, error(code) => { io.print_i64(code); t.dial(port) } };
+  t.stops("read", proc(ref s: task.Stop) => {
+    // The reader is one of the same socket.
+    match net.share_once(h) {
+      error(code) => code,
+      ok(h) => match net.fill_until(io.reader(h), s) {
+        some(r) => { io.close_reader(r); 0 }
+        end(r) => { io.close_reader(r); 0 }
+        error(r, code) => { io.close_reader(r); code }
+      },
+    }
+  });
+  let big = t.big(8000000);
+  t.stops("write", proc(ref s: task.Stop) => match net.write_until(h, big, s) { ok => 0, error(code) => code });
+  Str.drop(big);
+  io.close(h);
+  io.close(far);
+  // What is sent arrives whole though the other side is slow.
+  let h = t.dial(port);
+  let far = match net.accept_until(l, s) { ok(c) => c, error(code) => { io.print_i64(code); t.dial(port) } };
+  let whole = t.big(4000000);
+  let sums = task.all(i64, 2, 2, proc(i: i64) => if i == 0 {
+    let r = match net.write_until(h, whole, s) { ok => 0, error(code) => code };
+    net.finish_writing(h);
+    r
+  } else {
+    match net.share_once(far) {
+      error(code) => code,
+      ok(c) => loop (r: io.Reader = io.reader(c), n: i64 = 0) -> i64 {
+        match net.fill_until(r, s) {
+          some(r) => { time.sleep(100000); let mk(r, t) = io.take(r, "", 65536); let k = Str.len(t); Str.drop(t); continue(r, n + k) }
+          end(r) => { io.close_reader(r); break(n) }
+          error(r, code) => { io.close_reader(r); break(0 - code) }
+        }
+      },
+    }
+  });
+  io.print_i64(vec.fold(i64, i64, sums, 0, fn(a: i64, ref x: i64) => a + x) - Str.len(whole));
+  vec.drop(i64, sums);
+  Str.drop(whole);
+  io.close(h);
+  io.close(far);
+  match net.udp(net.local(0)) {
+    error(code) => io.print_i64(code),
+    ok(u) => {
+      t.stops("datagram", proc(ref s: task.Stop) => match net.receive_until(u, s) { ok(a, m) => { Str.drop(m); 0 } error(code) => code });
+      // A name server that never says anything.
+      let servers = net.Addresses.cons(net.local(t.port(net.udp_address(u))), net.Addresses.nil);
+      t.stops("lookup", proc(ref s: task.Stop) => match net.lookup_by(servers, "nobody.example", 80,
+        proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns), proc(a: net.Address, wait: i64) => net.connect_until(a, wait, s)) {
+        ok(l) => { net.drop_addresses(l); 0 }
+        error(code) => code,
+      });
+      net.drop_addresses(servers);
+      net.close_udp(u);
+    }
+  }
+  // Somebody listens and does not answer: a request, and a handshake.
+  t.stops("request", proc(ref s: task.Stop) => {
+    let url = Str.push(std.push_i64("http://127.0.0.1:", port), '/');
+    let r = http.fetch_until(url, http.limits(), s);
+    Str.drop(url);
+    match r { ok(r) => { http.drop_response(r); 0 } error(code) => code }
+  });
+  let roots = x509.empty();
+  t.stops("handshake", proc(ref s: task.Stop) =>
+    match tls.connect_until(t.dial(port), "localhost", "", roots, 0, 0, s) { ok(c) => { tls.close(c); 0 } error(code) => code });
+  x509.drop(roots);
+  // Nobody listens.
+  net.stop_listening(l);
+  net.close_listener(l);
+  io.print_i64(t.opened(net.connect_until(net.local(port), 0, s)));
+  task.drop(s);
+  0
+}
+
+// Its connections are not taken, and after a few there is no room for another, so connecting takes as long as the system tries.
+proc t.connect() -> i64 {
+  match net.socket(net.local(0), 1) {
+    error(code) => code,
+    ok(h) => {
+      net.bind(h, net.local(0));
+      net.listen_once(h, 0);
+      let port = t.port(net.near_address(h));
+      let s = task.new();
+      let opened = loop (some: vec.Vec(io.Handle) = vec.new(io.Handle)) -> vec.Vec(io.Handle) {
+        match net.connect_until(net.local(port), 200000000, s) { ok(c) => continue(vec.push(io.Handle, some, c)), error(code) => { io.print_i64(code); break(some) } }
+      };
+      t.stops("connect", proc(ref s: task.Stop) => t.opened(net.connect_until(net.local(port), 0, s)));
+      vec.drain(io.Handle, opened, proc(h: io.Handle) => { io.close(h); Unit.unit });
+      task.drop(s);
+      io.close(h);
+      0
+    }
+  }
+}
+
+// A server that ends with SIGINT and SIGTERM: `/slow` takes half a second or as long as the server lives, `/never` waits for the end of it,
+// `/large` sends 64 MB, `/stop` ends it, and everything else is the number of the request.
+proc t.serve(ref cert: Str, ref key: Str, grace: i64) -> i64 {
+  let s = task.new();
+  match task.on_signals(s) { ok => Unit.unit, error(code) => io.print_i64(code) }
+  let count = shared.new(i64, 0);
+  let l = t.listener();
+  std.print_line(std.push_i64("port ", t.port(net.listener_address(l))));
+  let answer: proc(w: http.Waiting, q: http.Request) -> http.Step = proc(w: http.Waiting, q: http.Request) => {
+    let on = http.token(w);
+    let path = Str.clone(q.target);
+    http.drop_request(q);
+    let step = if Str.eq(path, "/stop") { http.Step.stop(http.respond(w, http.text(200, "Good bye.\n"))) } else if Str.eq(path, "/large") {
+      http.Step.go(http.respond(w, http.text(200, t.big(64000000))))
+    } else {
+      if Str.eq(path, "/slow") { task.sleep(on, 500000000); }
+      if Str.eq(path, "/never") { task.wait(on); }
+      let n = shared.use(i64, i64, i64, count, 1, proc(c: i64, one: i64) => shared.Did.did(i64, i64, c + one, c + one));
+      http.Step.go(http.respond(w, http.text(200, Str.push(Str.from_i64(n), '\n'))))
+    };
+    Str.drop(path);
+    task.drop(on);
+    step
+  };
+  let done = if Str.len(cert) == 0 { http.serve_until(l, 4, http.limits(), s, grace, answer) } else {
+    match tls.identity(cert, key) {
+      ok(id) => http.serve_secure_until(l, id, 4, http.limits(), s, grace, answer),
+      error(code) => { net.close_listener(l); io.Done.error(code) }
+    }
+  };
+  match done { ok => std.print_line("ended"), error(code) => io.print_i64(code) }
+  shared.drop(i64, count, proc(c: i64) => io.print_i64(c));
+  task.drop(s);
+  0
+}
+
+// Two signals: the first stops the token, and the second ends the program.
+proc t.signal() -> i64 {
+  let s = task.new();
+  match task.on_signals(s) { ok => Unit.unit, error(code) => io.print_i64(code) }
+  std.print_line("ready");
+  task.wait(s);
+  std.print_line("stopped");
+  task.drop(s);
+  let t = task.new();
+  task.wait(t);
+  task.drop(t);
+  1
+}
+
+proc main() -> i64 {
+  match env.args() {
+    error(code) => code,
+    ok(args) => {
+      let what = text.nth(args, 0, "");
+      let grace = text.nth(args, 1, "0");
+      let cert = text.nth(args, 2, "");
+      let key = text.nth(args, 3, "");
+      text.drop_list(args);
+      let r = if Str.eq(what, "sockets") { t.sockets() } else if Str.eq(what, "connect") { t.connect() } else if Str.eq(what, "signal") { t.signal() }
+        else { t.serve(cert, key, option.or(i64, text.parse_i64(grace), 0) * 1000000) };
+      Str.drop(what);
+      Str.drop(grace);
+      Str.drop(cert);
+      Str.drop(key);
+      r
+    }
+  }
+}

@@ -159,7 +159,7 @@ fn program(s: &Shape) -> Program {
         let n = fb.let_(Ty::I64, load(running.clone()), |fb, n| fb.seq(lock(PrimOp::Unlock), n));
         let n = fb.seq(lock(PrimOp::Lock), n);
         let body = fb.let_(Ty::I64, n, |fb, n| {
-            let again = fb.seq(prim(PrimOp::Wait, vec![running, n.clone()]), call(me, vec![table]));
+            let again = fb.seq(prim(PrimOp::Wait, vec![running, n.clone(), int(-1)]), call(me, vec![table]));
             ne0(n, again, Expr::Unit, Ty::Unit)
         });
         fb.finish("test.join", Ty::Unit, body)
@@ -573,7 +573,7 @@ fn neighbours(turns: i64) -> Program {
     let join = t.memo("test.join", |_, me| {
         let mut fb = Fb::new(&[Ty::I64]);
         let done = fb.p(0);
-        let again = fb.seq(prim(PrimOp::Wait, vec![done.clone(), int(0)]), call(me, vec![done.clone()]));
+        let again = fb.seq(prim(PrimOp::Wait, vec![done.clone(), int(0), int(-1)]), call(me, vec![done.clone()]));
         fb.finish("test.join", Ty::Unit, ne0(prim(PrimOp::LoadWord, vec![done]), Expr::Unit, again, Ty::Unit))
     });
     let body = {

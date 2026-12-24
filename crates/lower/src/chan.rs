@@ -46,7 +46,8 @@ impl Lowerer<'_> {
             Some(Ty::Data(ty)) => Some(ty),
             _ => None,
         };
-        self.with_args(cx, &args, false, |l, cx, v| {
+        let simple = self.sites.is_some();
+        self.with_args(cx, &args, simple, |l, cx, v| {
             let result = |l: &Lowerer, with: Vec<Ty>| -> LResult<TypeId> {
                 let ty = data.ok_or_else(unknown)?;
                 let ctors = &l.types[ty.0 as usize].ctors;
@@ -71,6 +72,7 @@ impl Lowerer<'_> {
                     l.check_built(ty, 0, span)?;
                     let c = cx.fresh(Ty::I64);
                     let new = rt::call(l.fns.chan_new(&l.types, elem), v);
+                    let new = l.announced(cx, name, span, &[], new);
                     let ends = Expr::Ctor { ty, ctor: 0, args: vec![Expr::Local(c), Expr::Local(c)] };
                     return Ok(Expr::Let { local: c, val: Box::new(new), body: Box::new(ends) });
                 }
@@ -90,7 +92,8 @@ impl Lowerer<'_> {
                 "chan.clone_receiver" => l.fns.chan_clone(false),
                 _ => l.fns.chan_close(),
             };
-            Ok(rt::call(f, v))
+            let call = rt::call(f, v.clone());
+            Ok(l.announced(cx, name, span, &v, call))
         })
     }
 }

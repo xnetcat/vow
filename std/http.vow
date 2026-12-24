@@ -220,18 +220,35 @@ fn http.reason(status: i64) -> Str {
 // answers, a negative one minus the code of the operation that failed.
 
 // How the bytes of a connection go over it: as they are, or encrypted.
-type http.Wire : Own { plain, secure(t: tls.State) }
+// `until`: the same over a socket that does not wait by itself (`net.set_at_once`). Whoever has to wait does it here, no longer than `wait` for
+// each read or write, and no longer than until `hard` is stopped. When `soft` is stopped, no other request is waited for.
+type http.Wire : Own {
+  plain,
+  secure(t: tls.State),
+  until(soft: task.Stop, hard: task.Stop, wait: i64, w: http.Wire),
+}
 
 // A connection being read. `until`: when the message must be complete, on
 // `time.monotonic`; 0 as long as one read was enough. (So a message that comes in one piece
 // costs no system call but the read.) `total`: as in `http.Limits`.
 type http.In : Own { mk(r: io.Reader, until: i64, total: i64, w: http.Wire) }
 
+// The end of a token, and whether what is still to be done with the connection may take its time.
+proc http.release(ref r: io.Reader, soft: task.Stop, hard: task.Stop) -> Unit {
+  // Without this every wait at the end is over at once.
+  if task.stopped(hard) { Unit.unit } else { net.set_at_once(r.h, false); Unit.unit }
+  task.drop(soft);
+  task.drop(hard)
+}
+
 // Closes the connection. With TLS the other side is told that nothing is missing, or what is wrong.
 proc http.close_in(i: http.In) -> Unit {
   let mk(r, until, total, w) = i;
-  match w { plain => io.close_reader(r), secure(t) => tls.close(tls.Conn.mk(r, t)) }
-  Unit.unit
+  match w {
+    plain => { io.close_reader(r); Unit.unit }
+    secure(t) => { tls.close(tls.Conn.mk(r, t)); Unit.unit }
+    until(soft, hard, wait, w) => { http.release(r, soft, hard); http.close_in(http.In.mk(r, until, total, w)) }
+  }
 }
 
 type http.Filled : Own {
@@ -245,8 +262,10 @@ type http.Filled : Own {
 fn http.problem(code: i64) -> i64 { if code == io.timed_out() { 408 } else { -code } }
 
 // Reads once, if nothing is there to take.
-proc http.fill(r: io.Reader, w: http.Wire) -> http.Filled {
+proc http.fill_once(r: io.Reader, w: http.Wire) -> http.Filled {
   match w {
+    // Never: there is only one around a connection.
+    until(soft, hard, wait, w) => http.Filled.end(r, http.Wire.until(soft, hard, wait, w)),
     plain => match io.fill(r) {
       some(r) => http.Filled.some(r, http.Wire.plain),
       end(r) => http.Filled.end(r, http.Wire.plain),
@@ -256,6 +275,26 @@ proc http.fill(r: io.Reader, w: http.Wire) -> http.Filled {
       some(r, t) => http.Filled.some(r, http.Wire.secure(t)),
       end(r, t) => http.Filled.end(r, http.Wire.secure(t)),
       error(r, t, code) => http.Filled.bad(r, http.Wire.secure(t), http.problem(code)),
+    },
+  }
+}
+
+// The same, after waiting for it with the tokens if there are any.
+proc http.fill(r: io.Reader, w: http.Wire) -> http.Filled {
+  match w {
+    plain => http.fill_once(r, http.Wire.plain),
+    secure(t) => http.fill_once(r, http.Wire.secure(t)),
+    until(soft, hard, wait, w) => loop (r: io.Reader = r, w: http.Wire = w, soft: task.Stop = soft, hard: task.Stop = hard) -> http.Filled {
+      match http.fill_once(r, w) {
+        some(r, w) => break(http.Filled.some(r, http.Wire.until(soft, hard, wait, w))),
+        end(r, w) => break(http.Filled.end(r, http.Wire.until(soft, hard, wait, w))),
+        bad(r, w, problem) => if problem == 408 {
+          match task.ready(hard, r.h, false, wait) {
+            ok => continue(r, w, soft, hard),
+            error(code) => break(http.Filled.bad(r, http.Wire.until(soft, hard, wait, w), http.problem(code))),
+          }
+        } else { break(http.Filled.bad(r, http.Wire.until(soft, hard, wait, w), problem)) },
+      }
     },
   }
 }
@@ -575,8 +614,8 @@ proc http.body(i: http.In, frame: http.Frame, l: http.Limits) -> http.Piece {
 // ----- Writing -----
 
 // Writes all of `s`. One operation may take as long as `net.set_timeouts` says, and each
-// 64 KiB no longer than `total`, however little at a time the other side takes.
-proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
+// 64 KiB no longer than `total`, however little at a time the other side takes. `ready` waits for room after an operation that did not.
+proc http.write(ref h: io.Handle, ref s: Str, total: i64, ready: proc(ref h: io.Handle) -> io.Done) -> io.Done {
   let n = Str.len(s);
   // `s[at .. stop]` is being written, since before `until - total` if `until` is not 0.
   loop (at: i64 = 0, stop: i64 = if n < 65536 { n } else { 65536 }, until: i64 = 0) -> io.Done {
@@ -584,7 +623,15 @@ proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
       if 0 <= at {
         if stop <= Str.len(s) {
           match io.write_text_once(h, s, at, stop - at) {
-            error(code) => if code == io.interrupted() { continue(at, stop, until) } else { break(io.Done.error(code)) },
+            error(code) => if code == io.interrupted() { continue(at, stop, until) } else if code == io.timed_out() {
+              match ready(h) {
+                error(code) => break(io.Done.error(code)),
+                ok => {
+                  let now = time.monotonic();
+                  if until == 0 { continue(at, stop, time.after(now, total)) } else if now < until { continue(at, stop, until) } else { break(io.Done.error(io.timed_out())) }
+                }
+              }
+            } else { break(io.Done.error(code)) },
             ok(count) => if at + count == stop { continue(stop, stop, 0) } else {
               let now = time.monotonic();
               if until == 0 { continue(at + count, stop, time.after(now, total)) } else if now < until { continue(at + count, stop, until) } else { break(io.Done.error(io.timed_out())) }
@@ -596,21 +643,27 @@ proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
   }
 }
 
-proc http.write_to(ref r: io.Reader, ref s: Str, total: i64) -> io.Done { let mk(h, b, at, end, ended) = r; http.write(h, s, total) }
+// `ready` for a connection that waits by itself: there is none after that.
+proc http.waited(ref h: io.Handle) -> io.Done { io.Done.error(io.timed_out()) }
+
+proc http.write_to(ref r: io.Reader, ref s: Str, total: i64, ready: proc(ref h: io.Handle) -> io.Done) -> io.Done {
+  let mk(h, b, at, end, ended) = r;
+  http.write(h, s, total, ready)
+}
 
 type http.Sent : Own { ok(i: http.In), error(i: http.In, code: i64) }
 
 fn http.failure(ref s: http.Sent) -> i64 { match s { ok(i) => 0, error(i, code) => code } }
 
 // Encrypts and writes all of `s`, in pieces of 64 KiB.
-proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s: Str) -> http.Sent {
+proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s: Str, ready: proc(ref h: io.Handle) -> io.Done) -> http.Sent {
   let n = Str.len(s);
   if tls.is_over(t.out) { let code = tls.why_over(t.out); http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(t)), code) } else {
     loop (r: io.Reader = r, t: tls.State = t, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> http.Sent {
       if at == n { break(http.Sent.ok(http.In.mk(r, until, total, http.Wire.secure(t)))) } else {
         let len = if n - at < 65536 { n - at } else { 65536 };
         let mk(t, x) = tls.encode(t, s, at, len);
-        let done = http.write_to(r, x, total);
+        let done = http.write_to(r, x, total, ready);
         Str.drop(x);
         match done {
           ok => continue(r, t, at + len),
@@ -621,15 +674,34 @@ proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s
   }
 }
 
-proc http.write_in(i: http.In, ref s: Str) -> http.Sent {
+proc http.write_once(i: http.In, ref s: Str, ready: proc(ref h: io.Handle) -> io.Done) -> http.Sent {
   let mk(r, until, total, w) = i;
   match w {
     plain => {
-      let done = http.write_to(r, s, total);
+      let done = http.write_to(r, s, total, ready);
       let i = http.In.mk(r, until, total, http.Wire.plain);
       match done { ok => http.Sent.ok(i), error(code) => http.Sent.error(i, code) }
     },
-    secure(t) => http.write_secure(r, t, until, total, s),
+    secure(t) => http.write_secure(r, t, until, total, s, ready),
+    // Never: there is only one around a connection.
+    until(soft, hard, wait, w) => http.Sent.error(http.In.mk(r, until, total, http.Wire.until(soft, hard, wait, w)), io.invalid()),
+  }
+}
+
+fn http.within(i: http.In, soft: task.Stop, hard: task.Stop, wait: i64) -> http.In {
+  let mk(r, until, total, w) = i;
+  http.In.mk(r, until, total, http.Wire.until(soft, hard, wait, w))
+}
+
+proc http.write_in(i: http.In, ref s: Str) -> http.Sent {
+  let mk(r, until, total, w) = i;
+  match w {
+    plain => http.write_once(http.In.mk(r, until, total, http.Wire.plain), s, http.waited),
+    secure(t) => http.write_once(http.In.mk(r, until, total, http.Wire.secure(t)), s, http.waited),
+    until(soft, hard, wait, w) => match http.write_once(http.In.mk(r, until, total, w), s, proc(ref h: io.Handle) => task.ready(hard, h, true, wait)) {
+      ok(i) => http.Sent.ok(http.within(i, soft, hard, wait)),
+      error(i, code) => http.Sent.error(http.within(i, soft, hard, wait), code),
+    },
   }
 }
 
@@ -707,6 +779,28 @@ proc http.open_secure(h: io.Handle, ref id: tls.Identity, l: http.Limits) -> htt
   http.open_tls(tls.accept(h, id, "http/1.1", l.wait, http.handshake(l)), l)
 }
 
+// `http.open` with tokens of `std/task.vow`, of which the connection gets a handle. When `soft` is stopped, the answer to the current
+// request says that it is the last, and no other is waited for. When `hard` is stopped every read and write is the error
+// `io.stopped()`. Both may be the same.
+proc http.open_until(h: io.Handle, l: http.Limits, ref soft: task.Stop, ref hard: task.Stop) -> http.Conn {
+  let mk(i, l, closes) = http.open(h, l);
+  net.set_at_once(i.r.h, true);
+  http.Conn.mk(http.within(i, task.share(soft), task.share(hard), l.wait), l, closes)
+}
+
+// `http.open_secure` in the same way. No request has begun during the handshake, so `soft` ends that.
+proc http.open_secure_until(h: io.Handle, ref id: tls.Identity, l: http.Limits, ref soft: task.Stop, ref hard: task.Stop) -> http.Opened {
+  let c = http.open_tls(tls.accept_until(h, id, "http/1.1", l.wait, http.handshake(l), soft), l)?;
+  let mk(i, l, closes) = c;
+  net.set_at_once(i.r.h, true);
+  http.Opened.ok(http.Conn.mk(http.within(i, task.share(soft), task.share(hard), l.wait), l, closes))
+}
+
+// The token for what an answer has to wait for: it is stopped when nobody is there for the answer any more, because the server ends.
+proc http.token(ref w: http.Waiting) -> task.Stop {
+  match w.i.w { until(soft, hard, wait, w) => task.child(hard), plain => task.new(), secure(t) => task.new() }
+}
+
 proc http.close(c: http.Conn) -> Unit { let mk(i, l, closes) = c; http.close_in(i) }
 
 type http.Next : Own {
@@ -734,9 +828,33 @@ proc http.version(ref s: Str, at: i64) -> i64 {
 }
 
 // Whether everything that came was read.
+proc http.is_empty(ref w: http.Wire) -> Bool {
+  match w { plain => true, secure(t) => t.from == t.to, until(soft, hard, wait, w) => http.is_empty(w) }
+}
+
 proc http.is_clean(ref i: http.In) -> Bool {
   let mk(r, until, total, w) = i;
-  if io.buffered(r) == 0 { match w { plain => true, secure(t) => t.from == t.to } } else { false }
+  if io.buffered(r) == 0 { http.is_empty(w) } else { false }
+}
+
+// Whether the connection is to end after what is being answered.
+proc http.ends(ref i: http.In) -> Bool {
+  match i.w { until(soft, hard, wait, w) => task.stopped(soft), plain => false, secure(t) => false }
+}
+
+// Waits for the next request. False: none is to come.
+proc http.awaits(ref i: http.In) -> Bool {
+  match i.w {
+    plain => true,
+    secure(t) => true,
+    until(soft, hard, wait, w) => if http.is_clean(i) {
+      match task.ready(soft, i.r.h, false, wait) {
+        ok => true,
+        // What is here already gets its answer.
+        error(code) => if code == io.stopped() { match task.ready_once(hard, i.r.h, false, 0) { ok(so) => so == 1, error(code) => false } } else { false },
+      }
+    } else { true },
+  }
 }
 
 // Tells a client that waits before it sends a body to go on, unless some of it is here.
@@ -889,8 +1007,11 @@ proc http.head(status: i64, ref hs: http.Headers, length: i64, closes: Bool, min
 // system throw away the answer.
 proc http.linger(i: http.In) -> Unit {
   let mk(r, until, total, w) = i;
-  match w { plain => tls.linger(r), secure(t) => tls.close(tls.Conn.mk(r, t)) }
-  Unit.unit
+  match w {
+    plain => { tls.linger(r); Unit.unit }
+    secure(t) => { tls.close(tls.Conn.mk(r, t)); Unit.unit }
+    until(soft, hard, wait, w) => { http.release(r, soft, hard); http.linger(http.In.mk(r, until, total, w)) }
+  }
 }
 
 // Answers a wrong request and closes.
@@ -907,7 +1028,7 @@ proc http.refuse(i: http.In, status: i64) -> Unit {
 // Waits for the next request. A wrong one is answered here, and ends the connection.
 proc http.next(c: http.Conn) -> http.Next {
   let mk(i, l, closes) = c;
-  if closes { http.linger(i); http.Next.closed(0) } else {
+  if closes { http.linger(i); http.Next.closed(0) } else if !http.awaits(i) { http.close_in(i); http.Next.closed(0) } else {
     let mk(r, until, total, w) = i;
     match http.fill(r, w) {
       end(r, w) => { http.close_in(http.In.mk(r, 0, total, w)); http.Next.closed(0) },
@@ -977,7 +1098,7 @@ proc http.respond(w: http.Waiting, r: http.Response) -> http.Conn {
       bad => { Str.drop(body); http.respond(w, http.mistake()) }
     };
     let mk(i, l, closes, minor, bare) = w;
-    let closes = asked || closes;
+    let closes = asked || closes || http.ends(i);
     let length = http.length(status, Str.len(body));
     let head = http.head(status, hs, length, closes, minor);
     http.drop_headers(hs);
@@ -1003,7 +1124,7 @@ proc http.start(w: http.Waiting, status: i64, headers: http.Headers) -> http.Str
   };
   let mk(i, l, closes, minor, bare) = w;
       // HTTP/1.0 knows no chunks: the end of the connection is the end of the body.
-  let closes = asked || minor == 0 || closes;
+  let closes = asked || minor == 0 || closes || http.ends(i);
   let length = http.length(status, if minor == 0 { 0 - 2 } else { 0 - 1 });
   let head = http.head(status, hs, length, closes, minor);
   http.drop_headers(hs);
@@ -1129,6 +1250,24 @@ proc http.connect_secure(ref host: Str, port: i64, ref roots: x509.Pool, l: http
   let h = net.dial(host, port, wait)?;
   let mk(i, l, closes) = http.open_tls(tls.connect(h, host, "http/1.1", roots, wait, http.handshake(l)), l)?;
   http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 443), false))
+}
+
+proc http.client_until(c: http.Conn, host: Str, ref s: task.Stop) -> http.Client {
+  let mk(i, l, closes) = c;
+  net.set_at_once(i.r.h, true);
+  http.Client.mk(http.within(i, task.share(s), task.share(s), l.wait), l, host, closes)
+}
+
+// `http.connect` with a token of `std/task.vow`: everything that waits, now and later, is the error `io.stopped()` when it is stopped.
+proc http.connect_until(ref host: Str, port: i64, l: http.Limits, ref s: task.Stop) -> http.Connected {
+  let c = http.open(net.dial_until(host, port, l.wait, s)?, l);
+  http.Connected.ok(http.client_until(c, http.authority(host, port, 80), s))
+}
+
+proc http.connect_secure_until(ref host: Str, port: i64, ref roots: x509.Pool, l: http.Limits, ref s: task.Stop) -> http.Connected {
+  let h = net.dial_until(host, port, l.wait, s)?;
+  let c = http.open_tls(tls.connect_until(h, host, "http/1.1", roots, l.wait, http.handshake(l), s), l)?;
+  http.Connected.ok(http.client_until(c, http.authority(host, port, 443), s))
 }
 
 proc http.close_client(c: http.Client) -> Unit { let mk(i, l, host, closes) = c; Str.drop(host); http.close_in(i) }
@@ -1271,19 +1410,19 @@ type http.Reply : Own {
   error(code: i64),
 }
 
-// One request on a connection of its own. Redirections are not followed. The codes are
-// those of `http.ask`, `net.dial` and `http.parse_url`, and for `https://` those of `tls.connect`; the
-// certificates to trust are then read from the files of the machine, each time.
-proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply {
+proc http.request_by(
+  method: Str, ref url: Str, headers: http.Headers, body: Str, connect: proc(ref host: Str, port: i64) -> http.Connected,
+  secured: proc(ref host: Str, port: i64, ref roots: x509.Pool) -> http.Connected,
+) -> http.Reply {
   let ok(secure, host, port, target) = http.parse_url(url) else {
     error(code) => { Str.drop(method); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
   };
   let connected = if secure {
     match tls.system_roots() {
       error(code) => http.Connected.error(code),
-      ok(roots) => { let c = http.connect_secure(host, port, roots, l); x509.drop(roots); c },
+      ok(roots) => { let c = secured(host, port, roots); x509.drop(roots); c },
     }
-  } else { http.connect(host, port, l) };
+  } else { connect(host, port) };
   Str.drop(host);
   let c = connected?;
   match http.ask(c, method, target, http.add(headers, "connection", "close"), body) {
@@ -1292,8 +1431,26 @@ proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l
   }
 }
 
+// One request on a connection of its own. Redirections are not followed. The codes are
+// those of `http.ask`, `net.dial` and `http.parse_url`, and for `https://` those of `tls.connect`; the
+// certificates to trust are then read from the files of the machine, each time.
+proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply {
+  http.request_by(method, url, headers, body, proc(ref host: Str, port: i64) => http.connect(host, port, l),
+    proc(ref host: Str, port: i64, ref roots: x509.Pool) => http.connect_secure(host, port, roots, l))
+}
+
+// The same with a token of `std/task.vow`: `io.stopped()` when it is stopped before the answer is here.
+proc http.request_until(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits, ref s: task.Stop) -> http.Reply {
+  http.request_by(method, url, headers, body, proc(ref host: Str, port: i64) => http.connect_until(host, port, l, s),
+    proc(ref host: Str, port: i64, ref roots: x509.Pool) => http.connect_secure_until(host, port, roots, l, s))
+}
+
 // Fetches a document.
 proc http.fetch(ref url: Str, l: http.Limits) -> http.Reply { http.request("GET", url, http.Headers.nil, "", l) }
+
+proc http.fetch_until(ref url: Str, l: http.Limits, ref s: task.Stop) -> http.Reply {
+  http.request_until("GET", url, http.Headers.nil, "", l, s)
+}
 
 // ----- A server on several threads -----
 
@@ -1459,6 +1616,88 @@ proc http.serve_secure_with(
   answer: proc(s: S, w: http.Waiting, q: http.Request) -> http.Turn(S), free: proc(s: S) -> Unit,
 ) -> io.Done {
   http.serve_as(C, S, l, http.Front.secure(id), threads, limits, c, make, answer, free)
+}
+
+// ----- A server that can be stopped -----
+
+// Answers the requests on a connection. Whether the server goes on.
+proc http.converse_until(
+  h: io.Handle, ref f: http.Front, l: http.Limits, ref soft: task.Stop, ref hard: task.Stop,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> Bool {
+  let opened = match f {
+    plain => http.Opened.ok(http.open_until(h, l, soft, hard)),
+    secure(id) => http.open_secure_until(h, id, l, soft, hard),
+  };
+  match opened {
+    ok(c) => {
+      let talked(u, goes) = http.converse_on(Unit, c, Unit.unit, proc(u: Unit, w: http.Waiting, q: http.Request) => http.only(answer(w, q)));
+      goes
+    }
+    error(code) => true,
+  }
+}
+
+proc http.serve_front_until(
+  l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  let crew = if threads < 1 { 1 } else { threads };
+  let soft = task.child(s);
+  let hard = task.new();
+  // Stopped by the last thread that serves, and `either` then or with `soft`.
+  let over = task.new();
+  let either = task.child(soft);
+  let ends(fail, failed) = chan.new(i64, 1);
+  // This thread waits for the end, and the others serve.
+  task.start(crew + 1, proc(i: i64) => if i == 0 {
+    task.wait(either);
+    net.stop_listening(l);
+    // Also when the threads that serve are the reason: then `over` is stopped, and this does not wait.
+    if task.sleep(over, grace) { task.stop(hard) }
+  } else {
+    loop () -> Unit {
+      match net.accept_until(l, soft) {
+        ok(h) => if http.converse_until(h, f, limits, soft, hard, answer) { continue() } else { task.stop(soft); break(Unit.unit) },
+        error(code) => {
+          // The first error has room, and the others say the same.
+          if code != io.stopped() { match task.send_once(i64, fail, over, code, 0) { sent => Unit.unit, stopped(code) => Unit.unit, refused(code) => Unit.unit } }
+          task.stop(soft);
+          break(Unit.unit)
+        }
+      }
+    };
+    if task.ticket(over) == crew - 1 { task.stop(over); task.stop(either) }
+  });
+  task.drop(either);
+  task.drop(over);
+  task.drop(hard);
+  task.drop(soft);
+  net.close_listener(l);
+  http.drop_front(f);
+  chan.close(i64, fail);
+  let first = task.first(i64, failed, proc(code: i64) => Unit.unit);
+  match first { none => io.Done.ok, some(code) => io.Done.error(code) }
+}
+
+// `http.serve` that ends when `s` is stopped, and which `answer` ends with `http.Step.stop`, too. It returns when everything is over, so `answer`
+// may borrow what all threads share, such as a `shared.Cell`.
+//
+// At the end no connection is accepted any more, and those on which no request is being read or answered are closed. A request that has begun gets
+// its answer, with `connection: close`. After `grace` nanoseconds reading and writing is over for these as well. An answer that waits for something
+// else, or computes for long, should ask `http.token`: a thread is not ended from outside, so the server waits for it.
+proc http.serve_until(
+  l: net.Listener, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64, answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  http.serve_front_until(l, http.Front.plain, threads, limits, s, grace, answer)
+}
+
+// The same with TLS, with the certificate and the key from `tls.identity`.
+proc http.serve_secure_until(
+  l: net.Listener, id: tls.Identity, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  http.serve_front_until(l, http.Front.secure(id), threads, limits, s, grace, answer)
 }
 
 // ----- As a service (LANGUAGE.md 5.10) -----

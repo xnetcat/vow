@@ -12,7 +12,7 @@
 //! `sockaddr_in6`. It has no links, no permissions and no devices, and an operation that
 //! would wait for ever yields `EAGAIN`, as if a time limit had passed.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vow_ir::SysOp;
 
@@ -85,6 +85,8 @@ enum Kind {
     Listener { bound: SocketAddr },
     Stream { connection: usize, near: SocketAddr, far: SocketAddr },
     Datagram { v6: bool, bound: Option<SocketAddr>, arrived: VecDeque<(SocketAddr, Vec<u8>)> },
+    /// An end of the pipe with this number; `true`: the one to write to.
+    Pipe(usize, bool),
 }
 
 /// Where a path leads, whether or not something is there.
@@ -130,12 +132,17 @@ pub struct World {
     limits: BTreeMap<usize, i64>,
     wall: i64,
     monotonic: i64,
+    /// How often somebody has asked for the time since it moved, when it only moves with a reason.
+    still: Option<u32>,
     random: u64,
     incoming: VecDeque<Vec<Event>>,
     servers: BTreeMap<SocketAddr, VecDeque<Vec<Event>>>,
     datagrams: Option<Datagrams>,
     connections: Vec<Connection>,
     next_port: u16,
+    pipes: usize,
+    /// What is open and does not wait.
+    at_once: BTreeSet<usize>,
     operations: u64,
     failures: BTreeMap<u64, i64>,
     transfer: usize,
@@ -162,11 +169,14 @@ impl World {
             limits: BTreeMap::new(),
             wall: 946_684_800 * NS,
             monotonic: NS,
+            still: None,
             random: 0,
             incoming: VecDeque::new(),
             servers: BTreeMap::new(),
             datagrams: None,
             connections: Vec::new(),
+            pipes: 0,
+            at_once: BTreeSet::new(),
             next_port: 40_000,
             operations: 0,
             failures: BTreeMap::new(),
@@ -426,7 +436,8 @@ impl World {
                 Ok(used as i64)
             }
             SysOp::ClockGettime => {
-                (self.wall, self.monotonic) = (self.wall + 1000, self.monotonic + 1000);
+                let ns = self.asked();
+                self.pass(ns);
                 let now = match a[0] {
                     0 => self.wall,
                     1 => self.monotonic,
@@ -601,17 +612,144 @@ impl World {
                 }
                 Ok(0)
             }
+            SysOp::Poll => {
+                let polled = [0, 8].map(|i| {
+                    let entry = at(0) + i;
+                    let handle = i64::from(i32::from_le_bytes(memory[entry..][..4].try_into().unwrap()));
+                    (entry, handle, u16::from_le_bytes(memory[entry + 4..][..2].try_into().unwrap()))
+                });
+                let limit = (a[2] >= 0).then(|| a[2].saturating_mul(1_000_000));
+                let first = polled.iter().filter_map(|(_, h, asked)| Some(self.polled(*h, *asked)?.0)).min();
+                let waited = match (first, limit) {
+                    (Some(ns), Some(limit)) => Some(ns.min(limit)),
+                    (ns, limit) => ns.or(limit),
+                };
+                self.pass(waited.unwrap_or(0));
+                let mut ready = 0;
+                for (entry, handle, asked) in polled {
+                    let mut so = 0;
+                    match self.polled(handle, asked) {
+                        Some((ns, what)) if Some(ns) <= waited => so = what,
+                        _ => {}
+                    }
+                    self.waited(handle, waited.unwrap_or(0), so == 0);
+                    memory[entry + 6..][..2].copy_from_slice(&so.to_le_bytes());
+                    ready += i64::from(so != 0);
+                }
+                // Without a limit nothing that could happen is left, but another thread may do something.
+                if waited.is_none() {
+                    return Err(EINTR);
+                }
+                Ok(ready)
+            }
+            SysOp::Pipe => {
+                if a[1] & !0o2_004_000 != 0 {
+                    return Err(EINVAL);
+                }
+                self.pipes += 1;
+                for (i, writer) in [false, true].into_iter().enumerate() {
+                    let end = self.add(Kind::Pipe(self.pipes, writer))?;
+                    memory[at(0) + 4 * i..][..4].copy_from_slice(&(end as i32).to_le_bytes());
+                }
+                Ok(0)
+            }
+            SysOp::Nonblock => {
+                let open = *self.handles.get(&a[0]).ok_or(EBADF)?;
+                match memory[at(2)..][..4] {
+                    [0, 0, 0, 0] => self.at_once.remove(&open),
+                    _ => self.at_once.insert(open),
+                };
+                Ok(0)
+            }
+            // There are no signals.
+            SysOp::Sigmask | SysOp::Sigwait => Err(38),
         }
+    }
+
+    /// In how many nanoseconds something that was asked for, or an end, is so for this handle, and what; `None`: never.
+    fn polled(&self, handle: i64, asked: u16) -> Option<(i64, u16)> {
+        const IN: u16 = 1;
+        const BAD: u16 = 0x20; // POLLNVAL
+        const OVER: u16 = 0x10; // POLLHUP
+        let kind = match self.handles.get(&handle) {
+            _ if handle < 0 => return None,
+            None => return Some((0, BAD)),
+            Some(open) => &self.open[*open],
+        };
+        let (time, what) = match kind {
+            Kind::Listener { .. } => (0, if self.incoming.is_empty() { 0 } else { asked & IN }),
+            Kind::Pipe(k, false) => {
+                let writes = |o: &usize| matches!(self.open[*o], Kind::Pipe(j, true) if j == *k);
+                (0, if self.handles.values().any(writes) { 0 } else { OVER })
+            }
+            Kind::Datagram { arrived, .. } if arrived.is_empty() => (0, asked & !IN),
+            Kind::Stream { connection, .. } if asked & !IN == 0 => match self.connections[*connection].events.front() {
+                Some(Event::Silence) => (0, 0),
+                Some(Event::Pause(ns)) => (*ns, asked),
+                _ => (0, asked),
+            },
+            _ => (0, asked),
+        };
+        (what != 0).then_some((time, what))
+    }
+
+    /// `ns` nanoseconds passed for who waits for this handle, and nothing came if `nothing`.
+    fn waited(&mut self, handle: i64, ns: i64, nothing: bool) {
+        let Some(Kind::Stream { connection, .. }) = self.handles.get(&handle).map(|o| &self.open[*o]) else { return };
+        let events = &mut self.connections[*connection].events;
+        match events.front_mut() {
+            Some(Event::Pause(left)) if *left > ns => *left -= ns,
+            Some(Event::Pause(_)) => _ = events.pop_front(),
+            Some(Event::Silence) if nothing => _ = events.pop_front(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn monotonic(&self) -> i64 {
+        self.monotonic
+    }
+
+    /// Time only passes when a thread sleeps, or when one asks for it again and again.
+    pub(crate) fn stand_still(&mut self) {
+        self.still = Some(0);
+    }
+
+    /// The time that asking for it takes.
+    fn asked(&mut self) -> i64 {
+        match &mut self.still {
+            None => 1000,
+            Some(n) if *n < 1000 => {
+                *n += 1;
+                0
+            }
+            Some(_) => 1_000_000,
+        }
+    }
+
+    /// Goes back to the time `before`: how long that is.
+    pub(crate) fn take_back(&mut self, before: i64) -> i64 {
+        let ns = self.monotonic - before;
+        (self.wall, self.monotonic) = (self.wall - ns, before);
+        ns
+    }
+
+    /// Lets time pass until the monotonic clock is at `until`, if it is not yet.
+    pub(crate) fn pass_until(&mut self, until: i64) {
+        self.pass(until.saturating_sub(self.monotonic).max(0));
     }
 
     /// Lets the time limit of a read pass, if there is one, and yields `EAGAIN`.
     fn time_limit(&mut self, handle: i64) -> i64 {
-        let limit = self.handles.get(&handle).and_then(|open| self.limits.get(open)).copied().unwrap_or(0);
+        let open = self.handles.get(&handle).filter(|open| !self.at_once.contains(open));
+        let limit = open.and_then(|open| self.limits.get(open)).copied().unwrap_or(0);
         self.pass(limit);
         EAGAIN
     }
 
     fn pass(&mut self, ns: i64) {
+        if ns > 0 {
+            self.still = self.still.map(|_| 0);
+        }
         self.wall = self.wall.saturating_add(ns);
         self.monotonic = self.monotonic.saturating_add(ns);
     }
@@ -680,6 +818,9 @@ impl World {
             Kind::Dir { .. } => Err(EISDIR),
             Kind::Stream { connection, .. } => {
                 let events = &mut self.connections[*connection].events;
+                if self.at_once.contains(&open) && matches!(events.front(), Some(Event::Pause(_) | Event::Silence)) {
+                    return Err(EAGAIN);
+                }
                 if let Some(Event::Pause(ns)) = events.front_mut() {
                     let limit = self.limits.get(&open).copied().filter(|limit| *limit > 0).unwrap_or(i64::MAX);
                     if *ns > limit {
@@ -708,6 +849,8 @@ impl World {
                 Ok(bytes[..bytes.len().min(most)].to_vec())
             }
             Kind::Socket { .. } | Kind::Listener { .. } => Err(ENOTCONN),
+            // Whoever makes one here only asks whether it is over.
+            Kind::Pipe(..) => Err(EBADF),
         }
     }
 
@@ -740,6 +883,7 @@ impl World {
             }
             Kind::Socket { .. } | Kind::Listener { .. } => return Err(EPIPE),
             Kind::Datagram { .. } => return Err(89), // EDESTADDRREQ
+            Kind::Pipe(..) => return Err(EBADF),
         }
         Ok(())
     }

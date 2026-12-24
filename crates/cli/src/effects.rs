@@ -160,6 +160,23 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     // The files that `vow test` gives to a test with parameters.
     ("gen.requests_once", &[Kind::Input]),
     ("gen.replies_once", &[Kind::Output]),
+    // A token stays in the program, too. To wait with one is no more than `chan.recv` does, but for the time.
+    ("task.make", &[]),
+    ("task.sprout", &[]),
+    ("task.share", &[]),
+    ("task.stop", &[]),
+    ("task.drop", &[]),
+    ("task.flag", &[]),
+    ("task.until", &[]),
+    ("task.ticket", &[]),
+    ("task.pause_once", &[Kind::Wait]),
+    ("task.recv_once", &[]),
+    ("task.send_once", &[]),
+    ("task.ready_once", &[]),
+    ("task.threads", &[Kind::Threads]),
+    ("task.mask_once", &[]),
+    ("task.signal_once", &[Kind::Wait]),
+    ("net.blocking_once", &[Kind::Network]),
 ];
 
 /// Procs of the library whose call says more than their body: the kinds of `env.args` and `env.var`,

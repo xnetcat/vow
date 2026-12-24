@@ -586,9 +586,10 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         word_pointer(asm, x);
         asm.jmp(t.unlock);
 
-        let (changed, look) = (asm.label(), asm.label());
+        let (changed, look, limited) = (asm.label(), asm.label(), asm.label());
         asm.bind(t.label(Routine::Wait));
         word_pointer(asm, x);
+        x86rt::push(asm, RDX);
         if x.uses.prints() {
             x86rt::push(asm, RDI);
             x86rt::push(asm, RSI);
@@ -604,9 +605,26 @@ fn emit_locks(asm: &mut Asm, t: &Threads, x: &Around) {
         pause(asm);
         alu_imm(asm, 5, Rm::R(RDX), 1);
         asm.jcc(CC_NE, look);
+        load(asm, RAX, based(RSP, 0));
+        reg(asm, TEST, RAX, RAX);
+        asm.jcc(0x9, limited); // not negative
         reg(asm, MOV, RDX, RSI);
         futex(asm, FUTEX_WAIT);
+        asm.jmp(changed);
+        // struct timespec
+        asm.bind(limited);
+        mov_r_imm(asm, RDX, 0, false);
+        mov_r_imm(asm, RCX, 1_000_000_000, false);
+        asm.bytes(&[0x48, 0xF7, 0xF1]); // div rcx
+        store(asm, based(RSP, 0), RDX);
+        x86rt::push(asm, RAX);
+        reg(asm, MOV, R10, RSP);
+        reg(asm, MOV, RDX, RSI);
+        mov_r_imm(asm, RSI, FUTEX_WAIT, false);
+        syscall(asm, 202);
+        x86rt::pop(asm, RAX);
         asm.bind(changed);
+        x86rt::pop(asm, RAX);
         reload_size(asm, x);
         ret(asm);
 

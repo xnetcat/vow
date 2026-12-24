@@ -53,8 +53,10 @@ mod kept;
 mod narrow;
 mod par;
 mod rt;
+mod schedule;
 mod stored;
 mod sys;
+mod task;
 mod term;
 mod types;
 mod vec;
@@ -82,10 +84,12 @@ use vow_ir::{
 use vow_kernel::{pretty, Binding, Env};
 
 pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
+pub use schedule::Site;
 
 use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
+use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
 use types::Types;
 
@@ -191,6 +195,14 @@ pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program
     on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process, holes: true }, start))
 }
 
+/// [`lower_test`] for a run whose threads do what a plan says (`vow_backend::schedule`): the program names the
+/// places in the list, and only the interpreter runs it. `library`: the files that are not the user's.
+pub fn lower_schedules(env: &Env, name: &str, pass: i64, fail: i64, library: &[u32]) -> Result<(Program, Vec<Site>), Vec<Diag>> {
+    let start = Start::Test(TestEntry { name, pass, fail });
+    let view = View { exports: false, threads: Threads::Process, holes: true };
+    on_big_stack(|| lower_places(env, view, start, Some(library)))
+}
+
 /// Where a program starts.
 #[derive(Clone, Copy)]
 enum Start<'a> {
@@ -268,6 +280,11 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
+    lower_places(env, view, start, None).map(|(program, _)| program)
+}
+
+/// The program, which names the places in the list if `library` is there.
+fn lower_places(env: &Env, view: View, start: Start, library: Option<&[u32]>) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let exports: Vec<&str> = match view.exports {
         true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
         false => Vec::new(),
@@ -278,18 +295,22 @@ fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>>
         Start::Page => None,
     };
     let built = Rc::new(Built::of(env, first, &exports));
-    let (program, has) = lower_with(env, view, start, &built, false)?;
+    let sites = || library.map(Sites::new);
+    let (program, places, has) = lower_with(env, view, start, &built, false, sites())?;
     if view.threads.needed(has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true).map(|(program, _)| program);
+        return lower_with(env, view, start, &built, true, sites()).map(|(program, places, _)| (program, places));
     }
-    Ok(program)
+    Ok((program, places))
 }
 
-/// The program, and what it has of threads. `threaded`: it allocates as a program must whose
+/// The program, the places it names, and what it has of threads. `threaded`: it allocates as a program must whose
 /// memory threads share.
-fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool) -> Result<(Program, Concurrency), Vec<Diag>> {
+fn lower_with(
+    env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool, sites: Option<Sites>,
+) -> Result<(Program, Vec<Site>, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
+    l.sites = sites;
     l.fns.threaded = threaded;
     l.built = Some(built.clone());
     let entry = match start {
@@ -317,6 +338,7 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     let data = l.fns.data();
+    let places = l.sites.map_or(Vec::new(), |s| s.list);
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
     let mut program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
     let (main_span, has) = (l.main_span, l.concurrency);
@@ -336,7 +358,7 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
         }
     }
     match checked {
-        Ok(()) => Ok((program, has)),
+        Ok(()) => Ok((program, places, has)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
             E_LIMIT,
             main_span,
@@ -562,6 +584,8 @@ struct Lowerer<'e> {
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
     stored: stored::Stored,
+    /// For [`lower_schedules`].
+    sites: Option<Sites>,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -858,6 +882,7 @@ impl<'e> Lowerer<'e> {
             main_span: Span::NONE,
             built: None,
             stored: stored::Stored::default(),
+            sites: None,
         }
     }
 
@@ -1225,6 +1250,7 @@ impl<'e> Lowerer<'e> {
                     return Ok(Some(Ty::I64));
                 }
                 (BYTES, 1) => return Ok(Some(Ty::I64)),
+                (_, 0) if self.is_stop(name) => return Ok(Some(Ty::I64)),
                 (I32S | I16S | F32S, 1) => return Ok(Some(Ty::I64)),
                 // The elements are looked at by the operations that touch one: the type of
                 // the elements may be a data type whose fields are being laid out now.
@@ -1779,7 +1805,8 @@ impl<'e> Lowerer<'e> {
                 }
                 let (id, pos) = self.func_instance(&f, cx, &args, span)?;
                 let args: Vec<_> = args.iter().copied().zip(pos).collect();
-                self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))
+                let call = self.with_args(cx, &args, false, |_, _, args| Ok(Expr::Call { func: id, args }))?;
+                Ok(self.at_call(cx, &f, span, call))
             }
             Some(Decl::Extern(e)) => {
                 let e = e.clone();
@@ -1790,6 +1817,7 @@ impl<'e> Lowerer<'e> {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("fun.") => self.lower_stored(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("task.") && sys::find(&name).is_none() => self.lower_task(cx, &e, &args, want, span),
                     Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),

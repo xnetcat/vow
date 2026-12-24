@@ -570,7 +570,7 @@ fn unlock() -> Expr {
 }
 
 fn wait(at: i64, seen: Expr) -> Expr {
-    prim(PrimOp::Wait, vec![int(at), seen])
+    prim(PrimOp::Wait, vec![int(at), seen, int(-1)])
 }
 
 fn wake(at: i64, n: i64) -> Expr {
@@ -600,6 +600,40 @@ fn seqs(fb: &mut Fb, steps: Vec<Expr>, last: Expr) -> Expr {
 fn spawns(fb: &mut Fb, func: FuncId, n: i64, args: impl Fn(i64) -> Vec<Expr>) -> Expr {
     let threads = (0..n).map(|i| Expr::Spawn { func, args: args(i) }).collect();
     seqs(fb, threads, Expr::Unit)
+}
+
+/// A `Wait` with a limit returns although nobody wakes it, and one without room for time at once. The two threads that
+/// are woken do not wait for their limit, which is an hour.
+#[test]
+fn waiting_has_a_limit() {
+    let make = |n: i64| {
+        let mut pb = ProgramBuilder::new();
+        let c = common(&mut pb);
+        let limited = |at: i64, ns: i64| prim(PrimOp::Wait, vec![int(at), int(0), int(ns)]);
+        let round = pb.declare("round", &[Ty::I64], Ty::Unit);
+        pb.define(round, |fb, p| {
+            let again = call(round, vec![sub(p[0].clone(), int(1))]);
+            let some = seqs(fb, vec![limited(EVENT, 300_000), limited(EVENT, 0), limited(EVENT, 1)], again);
+            if_(lt(int(0), p[0].clone()), some, Expr::Unit, Ty::Unit)
+        });
+        let long = pb.func("long", &[], Ty::Unit, |fb, _| {
+            // It may return at any time, so this is a loop in a real program; here nobody else wakes.
+            let event = limited(EVENT, 3_600_000_000_000);
+            fb.seq(event, call(c.finish, vec![]))
+        });
+        main_of(pb, |fb| {
+            vec![
+                call(round, vec![int(n)]),
+                spawns(fb, long, 2, |_| vec![]),
+                call(c.spin, vec![int(n)]),
+                store_word(EVENT, int(1)),
+                wake(EVENT, 2),
+                call(c.join, vec![int(2)]),
+                print(int(n)),
+            ]
+        })
+    };
+    everywhere("waiting has a limit", (3, 40), 4, make, |n| vec![n]);
 }
 
 /// What the programs below share: `finish()` says that a thread is done, `join(n)` waits until `n`

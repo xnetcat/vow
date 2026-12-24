@@ -440,7 +440,10 @@ fn futex(rt: &Runtime, asm: &mut Asm) {
         rt.svc(asm, 98);
     };
     asm.bind(t.wait);
-    asm.put(pair(false, ZR, 2, SP, -16, Step::Before)); // struct timespec
+    asm.mov_imm(9, 1_000_000_000);
+    asm.put(a64::udiv(10, 2, 9));
+    asm.put(a64::madd(true, 11, 10, 9, 2));
+    asm.put(pair(false, 10, 11, SP, -16, Step::Before)); // struct timespec
     asm.add_imm(3, SP, 0);
     asm.put(a64::cmp_imm(2, 0));
     asm.put(a64::select(Else::Same, 3, 3, ZR, Cc::Ne));
@@ -493,8 +496,11 @@ fn parking(rt: &mut Runtime, asm: &mut Asm) {
     asm.add_imm(1, SP, 0);
     rt.function(asm, "_clock_gettime");
     back(asm, 9, 10, 0);
-    asm.put(a64::add(10, 10, 22));
     asm.mov_imm(11, 1_000_000_000);
+    asm.put(a64::udiv(12, 22, 11));
+    asm.put(a64::add(9, 9, 12));
+    asm.put(a64::madd(true, 12, 12, 11, 22));
+    asm.put(a64::add(10, 10, 12));
     asm.put(a64::cmp(10, 11));
     asm.put(a64::sub(12, 10, 11));
     asm.put(a64::select(Else::Same, 10, 12, 10, Cc::Hs));
@@ -589,9 +595,9 @@ fn operations(rt: &Runtime, asm: &mut Asm) {
     word(asm);
     if rt.uses.prints() {
         asm.put(pair(false, 0, 1, SP, -32, Step::Before));
-        keep(asm, LR, ZR, 16);
+        keep(asm, LR, 2, 16);
         asm.call(rt.labels.flush);
-        back(asm, LR, ZR, 16);
+        back(asm, LR, 2, 16);
         asm.put(pair(true, 0, 1, SP, 32, Step::After));
     }
     // What is awaited is often about to happen. Only the low half counts.
@@ -604,7 +610,10 @@ fn operations(rt: &Runtime, asm: &mut Asm) {
     asm.put(a64::PAUSE);
     asm.add_imm(10, 10, -1);
     asm.jump_not_zero(10, look);
-    asm.mov_imm(2, 0);
+    // There 0 is no limit, and here a negative one.
+    asm.jump_zero(2, changed);
+    asm.put(a64::cmp_imm(2, 0));
+    asm.put(a64::select(Else::Same, 2, ZR, 2, Cc::Lt));
     asm.jump(t.wait);
     asm.bind(changed);
     asm.put(a64::RET);
