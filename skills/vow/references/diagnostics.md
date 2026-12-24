@@ -19,7 +19,7 @@
 | E2504 | consumed on one branch only | consume on every branch |
 | E2505 | consumed a `ref` | `Str.clone`, or take by value |
 | E2508 | loop consumed an outer value | make it a loop variable |
-| E2509 | lambda holds a linear value | pass it as an argument of the function |
+| E2509 | lambda consumes or keeps a linear value | pass it as an argument of the function |
 | E3005 | recursive data not linear | `: Own` |
 | E3009 | type not known at run time | instantiate at a known type |
 | E3060 | a page's own thread would wait for a channel | `spawn` a proc that waits, and get its results with `work.receive` |

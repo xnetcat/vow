@@ -53,7 +53,7 @@ fn the_smallest_values_are_found_from_everywhere() {
 /// end the search.
 #[test]
 fn mistakes_are_shown_with_small_values() {
-    let found = failures("wrong.vow", &["--timeout", "5", "--memory", "512"]);
+    let found = failures("wrong.vow", &["--timeout", "5", "--memory", "128"]);
     let expected = [
         "sort_keeps_all returned false: [0, 0]",
         "a_field_more_than_commas returned false: \",\"",

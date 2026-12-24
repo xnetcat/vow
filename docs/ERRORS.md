@@ -350,26 +350,26 @@ proc dots(n: i64) -> Str {
 }
 ```
 
-## E2509: a function that holds an owned or lent value
+## E2509: a function value that uses up an owned value
 
-A lambda may be called many times or never, so it cannot hold something that has to be used up once.
+A function value may borrow what stands around it, as an argument of a call or under a name. It may be called many times or
+never, so it cannot consume something that has to be used up once.
 
 ```vow-error
 // expect: E2509
 import "std/vec.vow";
 
-fn count(ref v: vec.Vec(i64), ref s: Str) -> i64 {
-  vec.fold(i64, i64, v, 0, fn(n: i64, ref x: i64) => if x < Str.len(s) { n + 1 } else { n })
+fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
+  vec.fold(i64, Str, v, "", fn(text: Str, x: i64) => std.push_i64(Str.concat(title, text), x))
 }
 ```
 
-Take out what is needed before:
+What each call changes goes in as an argument and comes back as the result, from its start:
 
 ```vow
 import "std/vec.vow";
 
-fn count(ref v: vec.Vec(i64), ref s: Str) -> i64 {
-  let most = Str.len(s);
-  vec.fold(i64, i64, v, 0, fn(n: i64, x: i64) => if x < most { n + 1 } else { n })
+fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
+  vec.fold(i64, Str, v, title, fn(text: Str, x: i64) => std.push_i64(text, x))
 }
 ```

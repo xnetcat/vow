@@ -532,7 +532,8 @@ fn hashes_do_not_leave_the_library_unseen() {
     // A model is a table of states, and is remembered only with a derived hash.
     let maps = ["table.", "map.", "intmap.", "set.", "intset.", "model."];
     using.retain(|n| !maps.iter().any(|m| n.starts_with(m)));
-    // JSON objects go through the entries of a map. `ui` has a table like those of the maps for keyed children.
-    let seen = ["json.of_map", "ui.look_up", "ui.plan"];
+    // JSON objects go through the entries of a map. `ui` has a table like those of the maps for keyed children. The
+    // fakes and `md` take an entry by its number, which is the one of its turn.
+    let seen = ["fake.env.var", "fake.files.read", "json.of_map", "md.link_node", "md.size_of", "ui.look_up", "ui.plan"];
     assert_eq!(using.iter().map(String::as_str).collect::<Vec<_>>(), seen);
 }

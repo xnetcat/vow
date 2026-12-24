@@ -1,5 +1,5 @@
 //! Computes a fingerprint of the whole compiler: the sources of all its crates, the standard
-//! library and the scripts for browsers. `vow test` remembers results under it (`remember.rs`), so that a changed compiler runs
+//! library, the scripts for browsers and the documents that `vow guide` prints. `vow test` remembers results under it (`remember.rs`), so that a changed compiler runs
 //! every test again.
 
 use std::fs;
@@ -34,7 +34,7 @@ fn main() {
         fs::read_dir(root.join("crates")).expect("crates").map(|e| e.expect("directory entry").path()).collect();
     crates.sort();
     let mut roots: Vec<PathBuf> = crates.iter().map(|c| c.join("src")).filter(|d| d.is_dir()).collect();
-    roots.extend([root.join("std"), root.join("web")]);
+    roots.extend([root.join("std"), root.join("web"), root.join("docs")]);
     // How the crates are compiled: checks of overflow, for one.
     let mut all = vec![root.join("Cargo.toml"), manifest.join("build.rs")];
     for dir in &roots {

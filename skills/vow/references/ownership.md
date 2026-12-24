@@ -19,7 +19,7 @@
 - `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
 - All arms of an `if`/`match` consume the same outer variables (E2504).
 - A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
-- A lambda cannot use a linear or borrowed variable from around it (E2509): pass it as an argument.
+- A lambda may borrow a linear variable from around it, as an argument of a call or in `let f = ..`, never consume it (E2509, E2520).
 - One call cannot borrow and consume the same variable: `Str.concat(s, s)` is E2507.
 
 ```vow-error
