@@ -1,7 +1,7 @@
 # Vow
 
 [![CI](https://github.com/xnetcat/vow/actions/workflows/ci.yml/badge.svg)](https://github.com/xnetcat/vow/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
 
 Vow is a programming language meant to be written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled. Proofs are ordinary terms of that theory: a precondition
@@ -229,4 +229,6 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
 | `examples/`, `bench/` | programs with expected outputs; benchmarks |
 
-License: [Apache-2.0](LICENSE).
+License: [Apache-2.0 WITH LLVM-exception](LICENSE), the licence of LLVM. The compiler puts parts of its runtime and
+standard library into the programs it builds; the exception lets you distribute what was compiled from your source
+without carrying our licence notices.

@@ -35,5 +35,7 @@ The first version that is meant to be published.
 
 ### Around it
 
+- Licence: Apache-2.0 with the LLVM exception, so that built programs can be distributed without
+  the notices of the compiler.
 - Release archives for x86-64 Linux and macOS with an install script, CI, and highlighting for
   VS Code.

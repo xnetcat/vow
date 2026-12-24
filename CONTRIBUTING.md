@@ -107,4 +107,5 @@ Keep a pull request to one thing, say what you ran, and add a line to
 [`CHANGELOG.md`](CHANGELOG.md) when users notice the change. A new keyword or operator also goes
 into the grammar in [`editors/`](editors/README.md); a test says so.
 
-Contributions are under the licence of the project, [Apache-2.0](LICENSE).
+Contributions are under the same terms as the project,
+[Apache-2.0 WITH LLVM-exception](LICENSE).
