@@ -72,6 +72,22 @@ fn certificates() {
     }
 }
 
+/// What takes the most work of all that fits into the largest message: a tenth of a second on our machines, and
+/// here one second of processor time for each.
+#[test]
+fn certificates_that_take_much_work() {
+    let exe = program(TOOL).build(Target::Native);
+    let asked = asked_of("certs.mjs", &["costly"]);
+    assert!(asked.len() >= 12);
+    for (question, answer) in asked {
+        let (answer, what) = answer.split_once('\t').unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "ulimit -t 1; exec \"$0\""]).arg(&exe);
+        let ran = run(&mut cmd, format!("{question}\n").as_bytes());
+        assert_eq!((ran.status, ran.text()), (Some(0), &*format!("{answer}\n")), "{what}");
+    }
+}
+
 #[test]
 #[ignore = "takes minutes"]
 fn many_random_inputs() {

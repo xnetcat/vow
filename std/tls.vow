@@ -64,6 +64,7 @@ fn tls.of_why(w: x509.Why) -> i64 {
     wrong_use => 4006,
     strange => 4007,
     forbidden_name => 4008,
+    too_much => 4009,
   }
 }
 
@@ -168,6 +169,8 @@ fn tls.message(code: i64) -> Str {
     x509.say(x509.Why.strange)
   } else if code == 4008 {
     x509.say(x509.Why.forbidden_name)
+  } else if code == 4009 {
+    x509.say(x509.Why.too_much)
   } else if code == 5000 {
     "the connection was cut off"
   } else if code == 5001 {
