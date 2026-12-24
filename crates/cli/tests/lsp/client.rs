@@ -23,6 +23,8 @@ pub struct Client {
     waiting: VecDeque<Value>,
     pub encoding: Encoding,
     next_id: i64,
+    /// The last request, for messages.
+    asked: String,
     /// By URI: the text and its version.
     pub texts: HashMap<String, (String, i64)>,
     /// The last diagnostics of each URI.
@@ -65,6 +67,7 @@ impl Client {
             waiting: VecDeque::new(),
             encoding: Encoding::Utf16,
             next_id: 0,
+            asked: String::new(),
             texts: HashMap::new(),
             said: HashMap::new(),
         }
@@ -117,6 +120,7 @@ impl Client {
     pub fn ask(&mut self, method: &str, params: &str) -> i64 {
         self.next_id += 1;
         let id = self.next_id;
+        self.asked = format!("{method} {}", params.chars().take(300).collect::<String>());
         assert!(self.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#)), "the server is gone");
         id
     }
@@ -129,8 +133,8 @@ impl Client {
             let m = match found.and_then(|i| self.waiting.remove(i)) {
                 Some(m) => m,
                 None => {
-                    let left = LIMIT.checked_sub(start.elapsed()).expect("an answer in time");
-                    let m = self.receive(left).expect("an answer in time");
+                    let left = LIMIT.checked_sub(start.elapsed()).unwrap_or_default();
+                    let m = self.receive(left).unwrap_or_else(|| panic!("no answer in time: {}", self.asked));
                     // The server asks too, and its ids are its own.
                     if m.get("method").is_null() {
                         self.waiting.push_back(m);

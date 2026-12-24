@@ -30,7 +30,7 @@ use vow_core::{Decl, Diag, Name, Span};
 use vow_kernel::{sha256, Look};
 use vow_syntax::{parse_file_partly, Globals, ParseOptions};
 
-use crate::host::{Host, Program};
+use crate::host::{Host, Program, Rules};
 use crate::outline;
 
 /// The bytes of results that stay in memory.
@@ -79,6 +79,7 @@ struct Root {
 }
 
 /// A file of a loaded program, with the session's number.
+#[derive(Clone)]
 pub struct LoadedFile {
     pub file: u32,
     pub path: String,
@@ -153,6 +154,7 @@ impl State {
 }
 
 /// A declaration with its result.
+#[derive(Debug)]
 pub struct Checked {
     pub decl: Rc<Decl>,
     /// Its elaborated form, when it checked.
@@ -240,6 +242,11 @@ pub struct Engine {
     looked: Option<Looked>,
     /// The open files with a new analysis that nobody took yet.
     finished: Vec<PathBuf>,
+    /// The texts of library modules, by file: all programs share them.
+    modules: HashMap<u32, (Rc<str>, Hash)>,
+    /// The library modules that [`Engine::root_stage`] needed so far, each after what it
+    /// imports, and what is known of them.
+    library: (Vec<LoadedFile>, Vec<Rc<Stage>>),
     /// The check of a declaration with this name panics, or with `text WORD` the front end at a
     /// file with that word. For tests.
     pub panic_on: Option<String>,
@@ -371,6 +378,8 @@ impl Engine {
             panicked: HashSet::new(),
             looked: None,
             finished: Vec::new(),
+            modules: HashMap::new(),
+            library: (Vec::new(), Vec::new()),
             panic_on: None,
         }
     }
@@ -380,6 +389,7 @@ impl Engine {
         self.cache = cache.and_then(|d| Cache::open(d).ok());
         self.prelude = None;
         self.stages.clear();
+        self.library = (Vec::new(), Vec::new());
         self.looked = None;
         self.changed(true);
     }
@@ -537,6 +547,15 @@ impl Engine {
     /// good.
     fn begin(&mut self, path: &Path) -> Step {
         let loaded = self.load(path);
+        let pass = self.pass(loaded);
+        if let Some(d) = self.open.get_mut(path) {
+            d.root.pass = Some(pass);
+        }
+        Step::Worked
+    }
+
+    /// The start of a pass over `loaded`: the stages that are still good.
+    fn pass(&self, loaded: Rc<Loaded>) -> Pass {
         let mut keys = Vec::with_capacity(loaded.files.len());
         let mut key = [0; 32];
         for f in loaded.order() {
@@ -555,10 +574,48 @@ impl Engine {
         while stages.last().is_some_and(|s| s.state.borrow().is_none()) {
             stages.pop();
         }
-        if let Some(d) = self.open.get_mut(path) {
-            d.root.pass = Some(Pass { loaded, keys, stages, current: None });
+        Pass { loaded, keys, stages, current: None }
+    }
+
+    /// Checks `files`, each of which comes after what it imports. `None` when `stop` said so.
+    fn run(&mut self, files: Vec<LoadedFile>, rules: &Rc<dyn Rules>, stop: &dyn Fn() -> bool) -> Option<Vec<Rc<Stage>>> {
+        let order = (0..files.len() as u32).collect();
+        let program = Program { first: 0, files: Vec::new(), order, diags: Vec::new(), rules: rules.clone() };
+        let mut pass = self.pass(Rc::new(Loaded { program, files }));
+        while !stop() {
+            match self.advance(&mut pass) {
+                Ok(true) => return Some(pass.stages),
+                Ok(false) => {}
+                Err(()) => pass = self.pass(pass.loaded),
+            }
         }
-        Step::Worked
+        None
+    }
+
+    /// The root of `loaded` with its declarations, without the diagnostics of the program; none
+    /// of its files has to be open. For looking at many programs one after the other: a module of
+    /// the library never imports a user's file, and what a file does not import is hidden from
+    /// it, so all programs are checked behind the same modules, and these only once. `None` when
+    /// `stop` said so, or when that does not work, because of an error of the front end, such as
+    /// a name of the program that a module has too that it does not import.
+    pub fn root_stage(&mut self, loaded: &Loaded, stop: &dyn Fn() -> bool) -> Option<Rc<Stage>> {
+        let rules = &loaded.program.rules;
+        let mut files = self.library.0.clone();
+        let new = loaded.order().filter(|f| f.library && files.iter().all(|k| k.file != f.file)).cloned();
+        let new: Vec<LoadedFile> = new.collect();
+        if !new.is_empty() {
+            files.extend(new);
+            self.library = (files.clone(), self.run(files.clone(), rules, stop)?);
+        }
+        // Programs start behind the last one. The states of the others are for open files.
+        for s in self.library.1.iter().rev().skip(1).filter(|s| Rc::strong_count(s) == 1) {
+            s.state.replace(None);
+        }
+        let library = files.len();
+        files.extend(loaded.order().filter(|f| !f.library).cloned());
+        let stages = self.run(files, rules, stop)?;
+        let good = stages[library..].iter().all(|s| s.report.front.is_empty());
+        stages.last().filter(|_| good).cloned()
     }
 
     /// The program of the open file `path`, loaded again only when that is necessary.
@@ -602,17 +659,20 @@ impl Engine {
         let mut program = self.host.load(shown, text, &open);
         let numbers: Vec<u32> = program.files.iter().map(|f| self.files.number(&f.canon)).collect();
         let prelude = 0..self.host.prelude().len() as u32;
+        let modules = &mut self.modules;
         let files = program.files.iter().zip(&numbers).map(|(f, n)| {
             let mut visible: Vec<u32> = f.imports.iter().map(|i| numbers[(i - program.first) as usize]).chain(prelude.clone()).collect();
             visible.sort_unstable();
             let open = self.open.get(&f.canon);
             let same = open.filter(|d| *d.text == *f.text);
+            let new = || (same.map_or_else(|| Rc::from(f.text.as_str()), |d| d.text.clone()), sha256(f.text.as_bytes()));
+            let (text, hash) = if f.library { modules.entry(*n).or_insert_with(new).clone() } else { new() };
             LoadedFile {
                 file: *n,
                 path: f.path.clone(),
-                text: same.map_or_else(|| Rc::from(f.text.as_str()), |d| d.text.clone()),
+                text,
                 library: f.library,
-                hash: sha256(f.text.as_bytes()),
+                hash,
                 visible,
                 stamp: if f.fixed || open.is_some() { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
@@ -720,17 +780,27 @@ impl Engine {
         if let Some(next) = next {
             // The next file goes on from here.
             let kept = starts.then(|| state.copy());
-            let stage = Rc::new(Stage { key, report, state: RefCell::new(kept) });
-            self.stages.insert(key, Rc::downgrade(&stage));
-            pass.stages.push(stage);
+            pass.stages.push(self.stage(key, report, kept));
             let next = self.open_file(state, next);
             pass.current = Some(next);
             return Ok(false);
         }
-        let stage = Rc::new(Stage { key, report, state: RefCell::new(Some(state)) });
-        self.stages.insert(key, Rc::downgrade(&stage));
-        pass.stages.push(stage);
+        pass.stages.push(self.stage(key, report, Some(state)));
         Ok(true)
+    }
+
+    /// The stage with this key. One that is in use stays the one that passes find, for a second
+    /// one would hide it, and then be gone with the file that it was made for.
+    fn stage(&mut self, key: Hash, report: Report, state: Option<State>) -> Rc<Stage> {
+        if let Some(known) = self.stages.get(&key).and_then(Weak::upgrade) {
+            if state.is_some() {
+                known.state.replace(state);
+            }
+            return known;
+        }
+        let stage = Rc::new(Stage { key, report, state: RefCell::new(state) });
+        self.stages.insert(key, Rc::downgrade(&stage));
+        stage
     }
 
     /// Parses `file`, to be checked from `state`.

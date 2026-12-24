@@ -120,7 +120,8 @@ impl Session {
         if let Some(b) = view.binder(target).filter(|b| !matches!(b.role, Role::Field(_))) {
             let root = view.root();
             add(&root.canon, &root.names, b.at.clone(), new);
-            for (at, _) in self.uses(path, &view, view.root, target, stop)? {
+            let Some(own) = self.candidate(path) else { return because("the file is not open") };
+            for (at, _) in self.uses(&own, view.root, &[target], stop)? {
                 add(&root.canon, &root.names, at, new);
             }
         } else {
@@ -144,11 +145,11 @@ impl Session {
                 }
                 (None, None) => return because("there is no name here that can be changed"),
             }
-            let Some(again) = self.view(path) else { return because("the file is not open") };
-            let programs = self.programs(again, target, &[&last(&old), &last(new)], stop)?;
+            let Some(again) = self.candidate(path) else { return because("the file is not open") };
+            let programs = self.programs(again, &[target], &[&last(&old), &last(new)], stop)?;
             let mut names: BTreeSet<String> = BTreeSet::new();
-            for (_, p) in &programs {
-                names.extend(p.files.iter().flat_map(|f| f.names.sites.iter().map(|s| s.name.clone())));
+            for p in &programs {
+                names.extend(p.view.files.iter().flat_map(|f| f.names.sites.iter().map(|s| s.name.clone())));
             }
             if dotted {
                 // What `auto` finds by the name goes along with it.
@@ -161,7 +162,7 @@ impl Session {
                 // A type takes its constructors along.
                 for name in names.iter().filter(|n| n.starts_with(&format!("{old}."))) {
                     let owned = |p: &View| p.files.iter().any(|f| f.names.sites.iter().any(|s| s.name == *name && s.kind == SiteKind::Constructor));
-                    if programs.iter().any(|(_, p)| owned(p)) {
+                    if programs.iter().any(|p| owned(&p.view)) {
                         renaming.globals.insert(name.clone(), format!("{new}{}", &name[old.len()..]));
                     }
                 }
@@ -179,7 +180,8 @@ impl Session {
             }
 
             let mut done: HashSet<PathBuf> = HashSet::new();
-            for (i, (root, program)) in programs.iter().enumerate() {
+            for (i, candidate) in programs.iter().enumerate() {
+                let program = &candidate.view;
                 let Some(there) = program.files.iter().position(|f| f.canon == declaring) else { continue };
                 // The declarations that change, in this program.
                 let mut targets: Vec<(Target, String)> = Vec::new();
@@ -202,7 +204,7 @@ impl Session {
                         if matches!(target, Target::Site(t, _) | Target::Binder(t, _) if *t == f) {
                             add(&file.canon, &file.names, program.place(*target).1, now);
                         }
-                        for (at, certain) in self.uses(root, program, f, *target, stop)? {
+                        for (at, certain) in self.uses(candidate, f, &[*target], stop)? {
                             if !certain {
                                 let line = file.names.text[..at.start].matches('\n').count() + 1;
                                 let place = format!("line {line} of {}", file.canon.display());

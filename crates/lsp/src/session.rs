@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -10,8 +11,8 @@ use vow_core::Decl;
 use vow_kernel::{Look, Variable};
 use vow_syntax::{Tok, Token};
 
-use crate::engine::{Engine, Loaded};
-use crate::names::{Binder, Names, Role, SiteKind, UseKind};
+use crate::engine::{Engine, Loaded, Stage};
+use crate::names::{Binder, Names, Role, SiteKind, Use, UseKind};
 use crate::outline::range;
 use crate::program::{FileView, Reference, Target, Types, View};
 use crate::text::Lines;
@@ -22,6 +23,13 @@ const MAX_FILES: usize = 10_000;
 /// The request was cancelled, or a text changed before there was an answer.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stopped;
+
+/// A program of the workspace.
+pub struct Candidate {
+    pub root: PathBuf,
+    pub view: View,
+    loaded: Rc<Loaded>,
+}
 
 pub type Stop<'a> = &'a dyn Fn() -> bool;
 
@@ -72,6 +80,13 @@ fn stopped<T>(found: Option<T>, stop: Stop) -> Result<Option<T>, Stopped> {
         return Err(Stopped);
     }
     Ok(found)
+}
+
+/// The types in the declaration around byte `at` of the file of `stage`, if it checked.
+fn types_in(stage: &Stage, at: usize) -> Option<Types> {
+    let around = |d: &Decl| d.span().start as usize <= at && at <= d.span().end as usize;
+    let decl = stage.report.decls.iter().filter_map(|c| c.elab.as_ref()).find(|d| around(d))?;
+    Some(Types::of(decl))
 }
 
 /// `text` in one line.
@@ -149,9 +164,7 @@ impl Session {
     pub fn types(&mut self, path: &Path, file: &FileView, at: usize, stop: Stop) -> Result<Option<Types>, Stopped> {
         let analysis = self.engine.complete(path, stop).ok_or(Stopped)?;
         let stage = analysis.stages.iter().find(|s| s.report.file == file.file && s.report.text == file.names.text);
-        let around = |d: &Decl| d.span().start as usize <= at && at <= d.span().end as usize;
-        let decl = stage.and_then(|s| s.report.decls.iter().filter_map(|c| c.elab.as_ref()).find(|d| around(d)));
-        Ok(decl.map(|d| Types::of(d)))
+        Ok(stage.and_then(|s| types_in(s, at)))
     }
 
     /// What is named at byte `at` of the open file `path`.
@@ -316,96 +329,134 @@ impl Session {
         }
     }
 
-    /// The programs in which something may name what `target` of `view` is called: `view` itself,
-    /// and that of every file of the workspace that has the word and the file of `target`. Only
-    /// their roots are to be looked at, but for `view`.
-    pub fn programs(&mut self, view: View, target: Target, words: &[&str], stop: Stop) -> Result<Vec<(PathBuf, View)>, Stopped> {
-        let declaring = view.place(target).0.canon.clone();
-        let own = view.root().canon.clone();
-        let mut out = vec![(own.clone(), view)];
+    /// The programs in which something may name one of `targets`, which are of the program `own`:
+    /// `own` itself, and that of every file of the workspace that has one of the words and a file
+    /// that declares one. Only their roots are to be looked at, but for `own`.
+    pub fn programs(&mut self, own: Candidate, targets: &[Target], words: &[&str], stop: Stop) -> Result<Vec<Candidate>, Stopped> {
+        let declaring: HashSet<PathBuf> = targets.iter().map(|t| own.view.place(*t).0.canon.clone()).collect();
+        let own_root = own.root.clone();
+        let mut out = vec![own];
         for path in self.workspace() {
             if stop() {
                 return Err(Stopped);
             }
-            let Some(text) = self.text(&path).filter(|_| path != own) else { continue };
+            let Some(text) = self.text(&path).filter(|_| path != own_root) else { continue };
             if words.iter().all(|w| !text.contains(w)) {
                 continue;
             }
             let loaded = self.engine.read(&path.to_string_lossy(), &text, &HashMap::new());
-            let known = loaded.files.iter().any(|f| self.engine.path(f.file) == Some(&declaring));
-            if known || path == declaring {
-                out.push((path, self.view_of(&loaded)));
+            let known = loaded.files.iter().any(|f| self.engine.path(f.file).is_some_and(|p| declaring.contains(p)));
+            if known || declaring.contains(&path) {
+                out.push(Candidate { root: path, view: self.view_of(&loaded), loaded });
             }
         }
         Ok(out)
     }
 
-    /// The uses in file `file` of `view` that refer to `target`, and whether that is certain.
-    /// `path` is the root of `view`.
-    pub fn uses(&mut self, path: &Path, view: &View, file: usize, target: Target, stop: Stop) -> Result<Vec<(Range<usize>, bool)>, Stopped> {
+    /// The program of the open file `path`.
+    pub fn candidate(&mut self, path: &Path) -> Option<Candidate> {
+        let loaded = self.engine.program(path).filter(|l| !l.files.is_empty())?;
+        Some(Candidate { root: path.to_path_buf(), view: self.view_of(&loaded), loaded })
+    }
+
+    /// The uses in file `file` of `program` that refer to one of `targets`, and whether that is certain.
+    /// The file is the root, unless the program is open.
+    pub fn uses(&mut self, program: &Candidate, file: usize, targets: &[Target], stop: Stop) -> Result<Vec<(Range<usize>, bool)>, Stopped> {
+        let (path, view) = (&*program.root, &program.view);
         let names = &view.files[file].names;
-        // Only a member needs types, and the types of the declaration it is in.
-        let mut types: HashMap<usize, Option<Types>> = HashMap::new();
-        let mut out = Vec::new();
+        let refers = |u: &Use, types: Option<&Types>| {
+            let mut found = view.refers(file, u, types);
+            found.retain(|r| r.targets.iter().any(|t| targets.contains(t)));
+            found
+        };
+        let certain = |r: Reference| (r.at, r.targets.len() == 1);
+        let (mut out, mut open) = (Vec::new(), Vec::new());
         for u in &names.uses {
-            let mut found = view.refers(file, u, None);
-            found.retain(|r| r.targets.contains(&target));
+            let found = refers(u, None);
             if found.iter().any(|r| r.targets.len() > 1) {
+                open.push(u);
+            } else {
+                out.extend(found.into_iter().map(certain));
+            }
+        }
+        if open.is_empty() {
+            return Ok(out);
+        }
+        // Only a member needs types, and the types of the declaration it is in.
+        let stage = if self.engine.is_open(path) { None } else { self.engine.root_stage(&program.loaded, stop) };
+        if stage.is_none() && stop() {
+            return Err(Stopped);
+        }
+        let mut types: HashMap<usize, Option<Types>> = HashMap::new();
+        let look = |session: &mut Session| {
+            for u in open {
                 let at = u.at().start;
                 let item = names.item_at(at).unwrap_or_default();
                 if let std::collections::hash_map::Entry::Vacant(e) = types.entry(item) {
-                    e.insert(self.types_anywhere(path, &view.files[file], at, stop)?);
+                    e.insert(match &stage {
+                        Some(s) => types_in(s, at),
+                        None => session.types(path, &view.files[file], at, stop)?,
+                    });
                 }
-                found = view.refers(file, u, types[&item].as_ref());
-                found.retain(|r| r.targets.contains(&target));
+                out.extend(refers(u, types[&item].as_ref()).into_iter().map(certain));
             }
-            out.extend(found.into_iter().map(|r| (r.at, r.targets.len() == 1)));
+            Ok(())
+        };
+        if stage.is_some() {
+            look(self)?;
+        } else {
+            self.while_open(path, look)?;
         }
+        out.sort_by_key(|(r, _)| r.start);
         Ok(out)
     }
 
-    /// [`Session::types`] for a file that need not be open.
-    fn types_anywhere(&mut self, path: &Path, file: &FileView, at: usize, stop: Stop) -> Result<Option<Types>, Stopped> {
-        if self.engine.is_open(path) {
-            return self.types(path, file, at, stop);
-        }
-        let Some(text) = self.text(path) else { return Ok(None) };
+    /// Does `f` with `path` open. One that no editor has open is closed afterwards.
+    fn while_open<T>(&mut self, path: &Path, f: impl FnOnce(&mut Session) -> T) -> T {
+        let ours = if self.engine.is_open(path) { None } else { self.text(path) };
+        let Some(text) = ours else { return f(self) };
         self.engine.set_text(path, &path.to_string_lossy(), text);
-        let types = self.types(path, file, at, stop);
+        // Nor does it stay open when something panics.
+        let done = catch_unwind(AssertUnwindSafe(|| f(self)));
         self.engine.close(path);
-        types
+        done.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     pub fn references(&mut self, path: &Path, at: usize, declaration: bool, stop: Stop) -> Result<Vec<Place>, Stopped> {
         let Some((view, found)) = self.named(path, at, stop)? else { return Ok(Vec::new()) };
         let mut out = Vec::new();
-        for target in found.targets {
-            let (file, at) = view.place(target);
-            let word = file.names.text[at].to_string();
-            if declaration {
-                out.push(self.place(&view, target));
-            }
-            if matches!(view.binder(target), Some(b) if !matches!(b.role, Role::Field(_))) {
-                let uses = self.uses(path, &view, view.root, target, stop)?;
-                out.extend(uses.into_iter().map(|(range, _)| Place { canon: path.to_path_buf(), names: view.root().names.clone(), range }));
-                continue;
-            }
-            let last = word.rsplit('.').next().unwrap_or(&word).to_string();
-            let Some(own) = self.view(path) else { continue };
-            let declaring = view.place(target).0.canon.clone();
+        if declaration {
+            out.extend(found.targets.iter().map(|t| self.place(&view, *t)));
+        }
+        let Some(own) = self.candidate(path) else { return Ok(out) };
+        let local = |t: &Target| view.binder(*t).is_some_and(|b| !matches!(b.role, Role::Field(_)));
+        let (local, global): (Vec<Target>, Vec<Target>) = found.targets.iter().partition(|t| local(t));
+        if !local.is_empty() {
+            let uses = self.uses(&own, view.root, &local, stop)?;
+            out.extend(uses.into_iter().map(|(range, _)| Place { canon: path.to_path_buf(), names: view.root().names.clone(), range }));
+        }
+        if !global.is_empty() {
+            let words: Vec<String> = global.iter().map(|t| view.place(*t)).map(|(f, at)| f.names.text[at].rsplit('.').next().unwrap_or_default().to_string()).collect();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let mut done: HashSet<PathBuf> = HashSet::new();
-            for (i, (root, other)) in self.programs(own, target, &[&last], stop)?.into_iter().enumerate() {
-                let Some(there) = other.files.iter().position(|f| f.canon == declaring) else { continue };
-                let target = match target {
-                    Target::Site(_, s) => Target::Site(there, s),
-                    Target::Binder(_, b) => Target::Binder(there, b),
+            // One search for all: a name that the types do not decide can have many.
+            for (i, program) in self.programs(own, &global, &words, stop)?.into_iter().enumerate() {
+                let other = &program.view;
+                let there = |t: &Target| {
+                    let declaring = &view.place(*t).0.canon;
+                    let file = other.files.iter().position(|f| f.canon == *declaring)?;
+                    Some(match *t {
+                        Target::Site(_, s) => Target::Site(file, s),
+                        Target::Binder(_, b) => Target::Binder(file, b),
+                    })
                 };
+                let targets: Vec<Target> = global.iter().filter_map(there).collect();
                 let files = if i == 0 { 0..other.files.len() } else { other.root..other.root + 1 };
                 for f in files {
                     if !done.insert(other.files[f].canon.clone()) {
                         continue;
                     }
-                    let uses = self.uses(&root, &other, f, target, stop)?;
+                    let uses = self.uses(&program, f, &targets, stop)?;
                     let file = &other.files[f];
                     out.extend(uses.into_iter().map(|(range, _)| Place { canon: file.canon.clone(), names: file.names.clone(), range }));
                 }

@@ -76,7 +76,9 @@ fn every_request_on_every_file() {
     let primitives = vow_kernel::Env::primitives();
     let parts: Vec<Vec<PathBuf>> = (0..4).map(|i| all.iter().skip(i).step_by(4).cloned().collect()).collect();
     at_once(&parts, |n, part| {
-        let mut c = Client::start(&repository().join("examples"), ALL, &[]);
+        // The four servers share what is checked, as those of several windows do.
+        let cache = directory("everything");
+        let mut c = Client::start(&repository().join("examples"), ALL, &[("VOW_CACHE_DIR", cache.to_str().expect("a path"))]);
         let mut r = Random::new(n as u64 + 1);
         for path in part {
             let text = std::fs::read_to_string(path).expect("a file");
@@ -647,6 +649,63 @@ fn places_in_other_files() {
     assert!(c.diagnostics(&copy).is_empty());
     let symbols = c.request("workspace/symbol", r#"{"query":"area"}"#).expect("symbols");
     assert!(!symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))), "{symbols:?}");
+    c.shut_down();
+}
+
+/// Which type a constructor belongs to is found in files that nobody has open, also when their
+/// names are those of modules that they do not import, and in the parts that are right of a file
+/// that is not.
+#[test]
+fn references_in_files_that_are_not_open() {
+    let dir = directory("references");
+    let shop = "type shop.Box : Type {\n  full(n: i64),\n  empty, // here\n}\n";
+    let uses = "fn NAME(b: shop.Box) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0, // here\n  }\n}\n";
+    let other = "type Bag : Type { full(n: i64), empty }\nfn bag(b: Bag) -> i64 {\n  match b {\n    full(n) => n,\n    empty => 0,\n  }\n}\n";
+    let of = |name: &str| uses.replace("NAME", name);
+    let texts = [
+        ("a.vow", format!("import \"std/heap.vow\";\nimport \"shop.vow\";\n{other}{}", of("take"))),
+        ("collides.vow", format!("import \"shop.vow\";\nfn heap.len(n: i64) -> i64 {{ n }}\n{other}{}", of("take"))),
+        ("only_other.vow", format!("import \"shop.vow\";\n{other}")),
+        ("wrong.vow", format!("import \"shop.vow\";\nfn wrong() -> i64 {{ true }}\n{other}{}", of("take"))),
+    ];
+    std::fs::write(dir.join("shop.vow"), shop).expect("a file");
+    for (name, text) in &texts {
+        std::fs::write(dir.join(name), text).expect("a file");
+    }
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("shop.vow"), shop);
+    let at = shop.find("empty").expect("the constructor");
+    let expected: Vec<(String, usize)> = [("shop.vow", shop)]
+        .into_iter()
+        .chain(texts.iter().map(|(n, t)| (*n, t.as_str())))
+        .flat_map(|(name, text)| text.lines().enumerate().filter(|(_, l)| l.ends_with("// here")).map(move |(i, _)| (name.to_string(), i)))
+        .collect();
+    assert_eq!(expected.len(), 4);
+    for (name, text) in &texts {
+        let path = dir.join(name);
+        let codes: Vec<String> = fresh(&path, &path.to_string_lossy(), &HashMap::new(), true).into_iter().map(|d| d.code).collect();
+        assert_eq!(codes.is_empty(), *name != "wrong.vow", "{codes:?}\n{text}");
+    }
+    // The second time from what the first left.
+    for _ in 0..2 {
+        let all = c.request("textDocument/references", &c.at(&uri, at + 1, r#","context":{"includeDeclaration":true}"#)).expect("an answer");
+        let mut found: Vec<(String, usize)> = Vec::new();
+        for p in all.items() {
+            let file = vow_lsp::server::path_of(p.get("uri").as_str().expect("a URI")).expect("a path");
+            let text = std::fs::read_to_string(&file).expect("the file");
+            let range = c.bytes(&text, p.get("range"));
+            assert_eq!(&text[range.clone()], "empty");
+            found.push((file.file_name().expect("a name").to_string_lossy().into_owned(), text[..range.start].matches('\n').count()));
+        }
+        found.sort();
+        let mut expected = expected.clone();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+    // And they are renamed together.
+    let edit = c.request("textDocument/rename", &c.at(&uri, at + 1, r#","newName":"vacant""#)).expect("an answer");
+    let changes = format!("{edit:?}").matches("vacant").count();
+    assert_eq!(changes, expected.len(), "{edit:?}");
     c.shut_down();
 }
 

@@ -212,3 +212,87 @@ fn a_file_that_changes_on_disk_is_loaded_again() {
     session.engine.changed(false);
     session.compare(&b, "without the file");
 }
+
+/// Programs that are looked at one after the other share the library, all that any of them needed.
+/// Each says what it says alone.
+#[test]
+fn programs_behind_one_library_are_as_checked_alone() {
+    let root = directory("library");
+    let own = [
+        // `std/heap.vow` declares this too, but the program does not import it.
+        ("collides.vow", "import \"std/list.vow\";\nfn heap.len(n: i64) -> i64 { n }\nfn one(l: list.List(i64)) -> i64 { heap.len(1) }\n"),
+        ("hidden.vow", "import \"std/list.vow\";\nfn one(ghost T: Own, h: heap.Heap(T)) -> i64 { 1 }\nfn two() -> i64 { 2 }\n"),
+        ("wrong.vow", "import \"std/list.vow\";\nfn one() -> i64 { true }\nfn two(l: list.List(i64)) -> i64 { one() }\nfn three() -> i64 { 3 }\n"),
+    ];
+    let mut paths: Vec<PathBuf> = ["heap", "tree", "turnstile", "json"].iter().map(|n| repository().join(format!("examples/{n}.vow"))).filter(|p| p.exists()).collect();
+    paths.push(repository().join("std/heap.vow"));
+    for (name, text) in own {
+        std::fs::write(root.join(name), text).expect("a file");
+        paths.push(root.join(name));
+    }
+    let mut session = Session::new();
+    let first = "import \"std/heap.vow\";\nfn first() -> i64 { 1 }\n";
+    let loaded = session.engine.read("first.vow", first, &HashMap::new());
+    assert!(session.engine.root_stage(&loaded, &|| false).is_some());
+    let mut shared = Vec::new();
+    for path in &paths {
+        let text = std::fs::read_to_string(path).expect("the file");
+        let behind = |session: &mut Session| {
+            let loaded = session.engine.read(&path.to_string_lossy(), &text, &HashMap::new());
+            session.engine.root_stage(&loaded, &|| false).map(|s| s.report.decls.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>())
+        };
+        let together = behind(&mut session);
+        assert_eq!(together, behind(&mut session), "{path:?} the second time");
+        session.set(path, &text);
+        let analysis = session.engine.complete(path, &|| false).expect("nothing stops it");
+        let alone: Vec<String> = analysis.stages.last().expect("the root").report.decls.iter().map(|c| format!("{c:?}")).collect();
+        session.engine.close(path);
+        session.open.remove(path);
+        if let Some(together) = together {
+            assert_eq!(together, alone, "{path:?}");
+            shared.push(path.file_name().expect("a name").to_string_lossy().into_owned());
+        }
+    }
+    // A name twice, or one that is not there, is an error of the front end: these have to be opened.
+    assert!(["heap.vow", "collides.vow", "hidden.vow"].iter().all(|n| !shared.iter().any(|s| s == n)), "{shared:?}");
+    assert!(["tree.vow", "turnstile.vow", "wrong.vow"].iter().all(|n| shared.iter().any(|s| s == n)), "{shared:?}");
+    // And it stops when it is told to.
+    let loaded = session.engine.read("last.vow", "import \"std/tls.vow\";\nfn last() -> i64 { 1 }\n", &HashMap::new());
+    assert!(session.engine.root_stage(&loaded, &|| true).is_none());
+    assert!(session.engine.root_stage(&loaded, &|| false).is_some());
+}
+
+/// A file that is opened and closed does not take away what others are checked behind.
+#[test]
+fn what_is_known_stays_when_a_file_is_closed() {
+    let root = directory("stages");
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(name), text).expect("a file");
+        root.join(name)
+    };
+    write("own.vow", "import \"std/list.vow\";\nfn own(n: i64) -> i64 { n }\n");
+    let user = write("user.vow", "import \"own.vow\";\nfn user() -> i64 { own(1) }\n");
+    let short = write("short.vow", "import \"std/list.vow\";\nfn short() -> i64 { 1 }\n");
+    let popped = "import \"std/list.vow\";\nimport \"std/heap.vow\";\nfn all(ghost T: Own, le: (ref x: T, ref y: T) -> Bool, ref h: heap.Heap(T, le)) -> i64 { heap.len(T, le, h) }\n";
+    let mut session = Session::new();
+    let text = std::fs::read_to_string(&user).expect("the file");
+    session.set(&user, &text);
+    assert_eq!(session.said(&user), []);
+    let good = |session: &mut Session| {
+        let loaded = session.engine.read("popped.vow", popped, &HashMap::new());
+        let stage = session.engine.root_stage(&loaded, &|| false).expect("no error of the front end");
+        stage.report.decls.iter().all(|c| c.elab.is_some())
+    };
+    assert!(good(&mut session));
+    // Now nothing but `list` may be checked again.
+    for name in ["heap.len", "own"] {
+        session.engine.panic_on = Some(name.into());
+        session.set(&short, &std::fs::read_to_string(&short).expect("the file"));
+        assert_eq!(session.said(&short), []);
+        session.engine.close(&short);
+        session.open.remove(&short);
+        assert!(good(&mut session), "{name} was checked again");
+        session.set(&user, &format!("{text}// {name}\n"));
+        assert_eq!(session.said(&user), [], "{name} was checked again");
+    }
+}
