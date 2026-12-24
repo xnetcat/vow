@@ -17,7 +17,9 @@
 //!    takes a free register, preferably one a neighbouring instruction wants (a call's
 //!    argument register, the first operand of a two-operand instruction). If none is
 //!    free it may take the register of classes that are cheaper to keep in memory, all
-//!    together; otherwise it is itself spilled.
+//!    together; otherwise it is itself spilled. A register that calls destroy will do as well,
+//!    if they are rare: the value is stored in front of each of them and read again behind it
+//!    ([`Save`]), which costs less than leaving it in memory.
 //! 4. A spilled class lives in a stack slot. Instructions that accept a memory operand use
 //!    the slot; for the others the operand gets a register for just that instruction
 //!    (`Alloc::brief`), which always succeeds as such ranges outrank all others.
@@ -150,11 +152,24 @@ pub(crate) struct Brief {
     pub(crate) result: bool,
 }
 
+/// A register that a call destroys and whose value is needed after it: it is stored in front of
+/// the call and read again behind it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Save {
+    pub(crate) number: u32,
+    pub(crate) reg: u8,
+    pub(crate) pair: bool,
+    /// Where the value is meanwhile. A constant is not stored.
+    pub(crate) at: Loc,
+}
+
 pub(crate) struct Alloc {
     pub(crate) loc: Vec<Loc>,
     pub(crate) slots: u32,
     /// Ordered by number.
     pub(crate) brief: Vec<Brief>,
+    /// The same.
+    pub(crate) saves: Vec<Save>,
     /// The number each block starts at.
     pub(crate) start: Vec<u32>,
     /// Registers in use, as a bit set (those only destroyed by calls not counted).
@@ -167,6 +182,8 @@ pub(crate) struct Alloc {
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
 struct Fixed {
     list: Vec<(u32, u32, u32)>,
+    /// For each of them, if it is a call: how often it runs; otherwise `u64::MAX`.
+    calls: Vec<u64>,
     /// Those that any of them destroys.
     any: u32,
 }
@@ -185,6 +202,41 @@ impl Fixed {
             }
         }
         all
+    }
+
+    /// The places in the list that destroy `r` at some position in `segs`.
+    fn of(&self, segs: &[(u32, u32)], r: u8) -> impl Iterator<Item = usize> + '_ {
+        let ranges: Vec<(usize, u32)> = segs.iter().map(|&(s, e)| (self.list.partition_point(|f| f.1 <= s), e)).collect();
+        let within = move |(first, e): (usize, u32)| (first..self.list.len()).take_while(move |k| self.list[*k].0 < e);
+        ranges.into_iter().flat_map(within).filter(move |k| self.list[*k].2 & 1 << r != 0)
+    }
+
+    /// For each register how often the calls run that destroy it in `segs`, or `u64::MAX` if
+    /// something else does. `None` if all that calls destroy are destroyed more often than `most`.
+    fn weights(&self, segs: &[(u32, u32)], most: u64) -> Option<[u64; REGS]> {
+        // Most calls destroy all of them.
+        let mut every = 0u64;
+        let mut own = [0u64; REGS];
+        for &(s, e) in segs {
+            let first = self.list.partition_point(|f| f.1 <= s);
+            for (f, w) in self.list[first..].iter().zip(&self.calls[first..]).take_while(|(f, _)| f.0 < e) {
+                let mut mask = f.2;
+                if mask & CALLER_SAVED == CALLER_SAVED {
+                    every = every.saturating_add(*w);
+                    mask &= !CALLER_SAVED;
+                    if every > most {
+                        return None;
+                    }
+                }
+                while mask != 0 {
+                    let r = mask.trailing_zeros() as usize;
+                    own[r] = own[r].saturating_add(*w);
+                    mask &= mask - 1;
+                }
+            }
+        }
+        (0..REGS).filter(|r| CALLER_SAVED & 1 << r != 0).for_each(|r| own[r] = own[r].saturating_add(every));
+        Some(own)
     }
 }
 
@@ -241,8 +293,14 @@ struct Class {
     members: u32,
     segs: Segs,
     cost: u64,
+    /// The part of the cost that is for arguments of calls: these are moved anyway.
+    passed: u64,
     reg: Option<u8>,
     evicted: u8,
+    /// Where it is in its register, if that is not `segs`: a call destroys it in between.
+    held: Option<Segs>,
+    /// A single constant.
+    constant: bool,
     kind: Kind,
     /// For the operand of one instruction only: which.
     brief: Option<(u32, V, bool)>,
@@ -298,8 +356,9 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut constant: Vec<Option<Loc>> = vec![None; nv];
     let mut uses: Vec<(V, (Use, B))> = Vec::with_capacity(2 * nv);
     let mut cost = vec![0u64; nv];
+    let mut passed = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
-    let mut fixed = Fixed { list: Vec::new(), any: 0 };
+    let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), any: 0 };
     let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
     for (p, at) in f.params.iter().zip(v_places(f, &f.params)) {
         def_pos[*p as usize] = 0;
@@ -328,6 +387,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 if let Op::V(v) = o {
                     uses.push((v, (Use { number, until, memory, pooled, moved }, b)));
                     cost[v as usize] += w;
+                    passed[v as usize] += if moved { w } else if memory { w / 2 } else { 0 };
                 }
             });
             i.defs(|v| {
@@ -346,6 +406,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
             let (mask, until) = clobbers(i, calls);
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
+                fixed.calls.push(if moved { w } else { u64::MAX });
                 fixed.any |= mask;
             }
             let mut hint = |o: Op, h: Hint| {
@@ -494,15 +555,19 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         segs.extend(inside.iter().map(|b| (4 * start[*b as usize], last[*b as usize])));
         tidy(&mut segs);
         class_of[v] = classes.len() as u32;
+        // A float constant is as well an operand in memory, and so is a secret.
+        let pool = matches!(constant[v], Some(Loc::F(_) | Loc::Secret(_) | Loc::P(..)));
         classes.push(Class {
             first: v as V,
             last: v as V,
             members: 1,
             segs,
-            // A float constant is as well an operand in memory, and so is a secret.
-            cost: if matches!(constant[v], Some(Loc::F(_) | Loc::Secret(_) | Loc::P(..))) { cost[v].div_ceil(4) } else { cost[v] },
+            cost: if pool { cost[v].div_ceil(4) } else { cost[v] },
+            passed: if pool { passed[v] / 4 } else { passed[v] },
             reg: None,
             evicted: 0,
+            held: None,
+            constant: constant[v].is_some(),
             kind: f.class(v as V),
             brief: None,
         });
@@ -530,7 +595,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
         let (keep, gone) = if classes[cx as usize].members >= classes[cy as usize].members { (cx, cy) } else { (cy, cx) };
         let old = &mut classes[gone as usize];
-        let (first, last, members, cost) = (old.first, old.last, std::mem::take(&mut old.members), old.cost);
+        let (first, last, members, cost, passed) = (old.first, old.last, std::mem::take(&mut old.members), old.cost, old.passed);
         let segs = std::mem::take(&mut old.segs);
         let mut v = first;
         while v != NONE {
@@ -541,9 +606,11 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         next_member[k.last as usize] = first;
         k.last = last;
         k.members += members;
+        k.constant = false;
         k.segs.extend(segs);
         tidy(&mut k.segs);
         k.cost += cost;
+        k.passed += passed;
     }
 
     let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0 };
@@ -595,16 +662,18 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
     let mut pair_slots: Vec<Segs> = Vec::new();
     let mut loc = vec![Loc::None; nv];
     let mut brief = Vec::new();
+    let mut saves = Vec::new();
     for c in &a.classes {
         if let (Some((number, v, result)), Some(reg)) = (c.brief, c.reg) {
             brief.push(Brief { number, v, reg, result });
             continue;
         }
-        let l = match c.reg {
-            Some(r) => Loc::R(r),
-            None if c.members == 0 => continue,
-            None if c.members == 1 && constant[c.first as usize].is_some() => constant[c.first as usize].expect("just tested"),
-            None => {
+        if c.members == 0 {
+            continue;
+        }
+        let mut memory = || match constant[c.first as usize] {
+            Some(k) if c.constant => k,
+            _ => {
                 let slots = if c.kind == Kind::Pair { &mut pair_slots } else { &mut slots };
                 let s = slots.iter().position(|s| !overlap(s, &c.segs)).unwrap_or_else(|| {
                     slots.push(Vec::new());
@@ -615,6 +684,17 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
                 Loc::S(s as u32)
             }
         };
+        let l = match c.reg {
+            Some(r) => {
+                if c.held.is_some() {
+                    let at = memory();
+                    let save = |k: usize| Save { number: a.fixed.list[k].0 / 4, reg: r, pair: c.kind == Kind::Pair, at };
+                    saves.extend(a.fixed.of(&c.segs, r).map(save));
+                }
+                Loc::R(r)
+            }
+            None => memory(),
+        };
         let mut v = c.first;
         while v != NONE {
             loc[v as usize] = l;
@@ -622,14 +702,18 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], calls: &dy
         }
     }
     // Those of the pairs are behind the others.
-    for v in (0..nv).filter(|v| f.class(*v as V) == Kind::Pair) {
-        if let Loc::S(s) = &mut loc[v] {
+    let pairs = (0..nv).filter(|v| f.class(*v as V) == Kind::Pair);
+    let behind = |l: &mut Loc| {
+        if let Loc::S(s) = l {
             *s = slots.len() as u32 + 2 * *s;
         }
-    }
+    };
+    pairs.for_each(|v| behind(&mut loc[v]));
+    saves.iter_mut().filter(|s| s.pair).for_each(|s| behind(&mut s.at));
+    saves.sort_by_key(|s| (s.number, s.reg));
     brief.sort_by_key(|b| (b.number, b.result, b.v));
     debug_assert!(a.nothing_lost(), "internal error: a register is destroyed while it holds a value");
-    Alloc { loc, slots: (slots.len() + 2 * pair_slots.len()) as u32, brief, start, used: a.used, busy: a.busy, fixed: a.fixed }
+    Alloc { loc, slots: (slots.len() + 2 * pair_slots.len()) as u32, brief, saves, start, used: a.used, busy: a.busy, fixed: a.fixed }
 }
 
 struct Assigner {
@@ -686,19 +770,39 @@ impl Assigner {
         })
     }
 
-    fn occupy(&mut self, c: u32, r: u8) {
-        for &(s, e) in &self.classes[c as usize].segs {
+    /// `destroyed`: something destroys `r` while `c` is needed.
+    fn occupy(&mut self, c: u32, r: u8, destroyed: bool) {
+        let class = &mut self.classes[c as usize];
+        if destroyed {
+            let mut held: Segs = Vec::with_capacity(class.segs.len() + 1);
+            let mut calls = self.fixed.of(&class.segs, r).map(|k| self.fixed.list[k]).peekable();
+            for &(mut s, e) in &class.segs {
+                while let Some((from, to, _)) = calls.next_if(|f| f.0 < e) {
+                    if s < from {
+                        held.push((s, from));
+                    }
+                    s = to;
+                }
+                if s < e {
+                    held.push((s, e));
+                }
+            }
+            class.held = Some(held);
+        }
+        for &(s, e) in class.held.as_ref().unwrap_or(&class.segs) {
             self.busy[r as usize].insert(s, (e, c));
         }
-        self.classes[c as usize].reg = Some(r);
+        class.reg = Some(r);
         self.used |= 1 << r;
     }
 
     fn release(&mut self, c: u32) {
-        if let Some(r) = self.classes[c as usize].reg.take() {
-            for &(s, _) in &self.classes[c as usize].segs {
-                self.busy[r as usize].remove(&s);
+        let class = &mut self.classes[c as usize];
+        if let Some(r) = class.reg.take() {
+            for (s, _) in class.held.as_ref().unwrap_or(&class.segs) {
+                self.busy[r as usize].remove(s);
             }
+            class.held = None;
         }
     }
 
@@ -739,13 +843,25 @@ impl Assigner {
         let destroyed = self.fixed.within(&class.segs);
         let allowed = |r: &u8| destroyed & (1 << *r) == 0;
         if let Some(r) = order.iter().copied().find(|r| allowed(r) && self.is_free(*r, &class.segs)) {
-            self.occupy(c, r);
+            self.occupy(c, r, false);
             return true;
         }
-        // Take the register of cheaper classes, if together they are cheaper.
+        // Take the register of cheaper classes, or one that calls destroy, or both, if together that
+        // is cheaper. A call takes a store and a load, which are two instructions more, while many
+        // uses of a value in memory are part of an instruction that is there anyway.
         let (cost, is_brief) = (class.cost, class.brief.is_some());
+        let weights = if is_brief { None } else { self.fixed.weights(&class.segs, cost) };
+        let around = |r: u8| match &weights {
+            _ if allowed(&r) => 0,
+            Some(w) => w[r as usize].saturating_mul(if class.constant { 1 } else { 2 }).saturating_add(class.passed),
+            None => u64::MAX,
+        };
         let mut best: Option<(u64, u8, Vec<u32>)> = None;
-        for r in order.into_iter().filter(allowed) {
+        for r in order {
+            let calls = around(r);
+            if calls >= cost && !allowed(&r) {
+                continue;
+            }
             let list = self.conflicts(r, &self.classes[c as usize].segs);
             let fits = |d: &u32| {
                 let d = &self.classes[*d as usize];
@@ -754,7 +870,7 @@ impl Assigner {
             if !list.iter().all(fits) {
                 continue;
             }
-            let sum: u64 = list.iter().map(|d| self.classes[*d as usize].cost).sum();
+            let sum = list.iter().fold(calls, |sum, d| sum.saturating_add(self.classes[*d as usize].cost));
             if (is_brief || sum < cost) && best.as_ref().is_none_or(|b| sum < b.0) {
                 best = Some((sum, r, list));
             }
@@ -768,7 +884,7 @@ impl Assigner {
             self.classes[d as usize].evicted += 1;
             self.enqueue(d);
         }
-        self.occupy(c, r);
+        self.occupy(c, r, destroyed & 1 << r != 0);
         true
     }
 
@@ -781,8 +897,11 @@ impl Assigner {
             members: 0,
             segs: vec![seg],
             cost: u64::MAX,
+            passed: 0,
             reg: None,
             evicted: 0,
+            held: None,
+            constant: false,
             kind,
             brief: Some(what),
         });
@@ -794,14 +913,16 @@ impl Assigner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mir::{Addr, Cc, Cond, Edge};
 
     /// A call destroys all that calls destroy, a kernel behind it registers that calls keep as
     /// well: a value that is needed after both must not be in any of them.
     #[test]
     fn what_a_later_instruction_destroys_counts_too() {
-        let mut fixed = Fixed { list: Vec::new(), any: 0 };
+        let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), any: 0 };
         for (at, mask) in [(5, CALLER_SAVED), (9, 1 << RAX | 1 << RBX), (13, 1 << RBP)] {
             fixed.list.push((at, at + 2, mask));
+            fixed.calls.push(1);
             fixed.any |= mask;
         }
         assert_eq!(fixed.within(&[(0, 8)]), CALLER_SAVED);
@@ -809,5 +930,67 @@ mod tests {
         assert_eq!(fixed.within(&[(0, 8), (12, 20)]), CALLER_SAVED | 1 << RBP);
         assert_eq!(fixed.within(&[(0, 20)]), CALLER_SAVED | 1 << RBX | 1 << RBP);
         assert_eq!(fixed.within(&[(7, 9), (11, 13)]), 0);
+        // By registers: how often calls destroy them, unless something else does.
+        fixed.calls[2] = u64::MAX;
+        let weights = fixed.weights(&[(0, 20)], 10).expect("not too many calls");
+        assert_eq!([RAX, RCX, RBX, RBP, R12].map(|r| weights[r as usize]), [2, 1, 1, u64::MAX, 0]);
+        assert_eq!(fixed.of(&[(0, 8), (8, 20)], RAX).collect::<Vec<_>>(), [0, 1]);
+        fixed.calls[0] = 11;
+        assert!(fixed.weights(&[(0, 20)], 10).is_none());
+    }
+
+    /// Eight integers, a float and a float constant that a loop needs, and in it a call that is made
+    /// `often` times while the loop runs 800 times.
+    fn around_a_call(often: u64) -> Alloc {
+        let mut f = Fun::default();
+        f.params = (0..9).map(|k| f.fresh_of(if k < 8 { Kind::Int } else { Kind::Float })).collect();
+        let k = f.fresh_of(Kind::Float);
+        let to = |to: B| Edge { to, args: Vec::new() };
+        f.add_block(Vec::new(), vec![Inst::FConst { dst: k, bits: 1.5f64.to_bits() }], Term::Jmp(to(1)));
+        let store = |v: V| Inst::Store { wide: true, addr: Addr::of(Op::I(64)), val: Op::V(v) };
+        let mut insts: Vec<Inst> = (0..8).map(store).collect();
+        for _ in 0..4 {
+            let dst = f.fresh_of(Kind::Float);
+            insts.extend([Inst::FBin { op: FBinOp::Sub, dst, a: Op::V(k), b: Op::V(8) }, store(dst)]);
+        }
+        f.add_block(Vec::new(), insts, Term::Br { cond: Cond::cmp(Cc::L, Op::V(0), Op::V(1)), t: to(2), f: to(3) });
+        f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], Term::Jmp(to(1)));
+        f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
+        let cfg = Cfg::new(&f);
+        allocate(&f, &cfg, &[0, 1, 2, 3], &[1, 800, often, 1], &|_| CALLER_SAVED)
+    }
+
+    #[test]
+    fn values_are_stored_around_rare_calls_only() {
+        let rare = around_a_call(8);
+        assert!(rare.loc[..10].iter().all(|l| matches!(l, Loc::R(_))), "{:?}", rare.loc);
+        // Those that are in registers that calls keep are not stored, the constant is only read again.
+        let stored = rare.saves.iter().filter(|s| matches!(s.at, Loc::S(_))).count();
+        assert_eq!((stored, rare.saves.len()), (3, 4), "{:?}", rare.saves);
+        assert!(rare.saves.iter().any(|s| matches!(s.at, Loc::F(_))));
+        assert!(rare.saves.iter().all(|s| s.number == rare.saves[0].number && CALLER_SAVED & 1 << s.reg != 0));
+        // An integer has one use for each call then, the float has four.
+        let often = around_a_call(800);
+        assert_eq!(often.loc[..8].iter().filter(|l| matches!(l, Loc::S(_))).count(), 2, "{:?}", often.loc);
+        assert!(often.saves.iter().all(|s| s.reg >= XMM0) && matches!(often.loc[8], Loc::R(_)), "{:?}", often.saves);
+    }
+
+    /// A variable that starts as a constant shares its register, but what it is later is not in the
+    /// constants of the program.
+    #[test]
+    fn a_variable_that_starts_as_a_constant_is_stored() {
+        let mut f = Fun::default();
+        let [k, p, next] = [0; 3].map(|_| f.fresh_of(Kind::Float));
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        let store = |v: V| Inst::Store { wide: true, addr: Addr::of(Op::I(64)), val: Op::V(v) };
+        f.add_block(Vec::new(), vec![Inst::FConst { dst: k, bits: 1.5f64.to_bits() }], Term::Jmp(to(1, vec![Op::V(k)])));
+        let loops = Term::Br { cond: Cond::cmp(Cc::L, Op::I(0), Op::I(1)), t: to(2, vec![]), f: to(3, vec![]) };
+        f.add_block(vec![p], vec![store(p), store(p)], loops);
+        let double = Inst::FBin { op: FBinOp::Add, dst: next, a: Op::V(p), b: Op::V(p) };
+        f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }, double], Term::Jmp(to(1, vec![Op::V(next)])));
+        f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3], &[1, 800, 8, 1], &|_| CALLER_SAVED);
+        assert!(matches!(a.loc[p as usize], Loc::R(_)) && a.loc[p as usize] == a.loc[k as usize], "{:?}", a.loc);
+        assert!(matches!(a.saves[..], [Save { at: Loc::S(0), .. }]), "{:?}", a.saves);
     }
 }

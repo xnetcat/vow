@@ -80,6 +80,7 @@
 //! to `x86.rs` on the unoptimised program, which `validate` measured.
 
 use crate::check::Validated;
+use crate::freq::{self, Asks};
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
 use crate::middle::{in_func, middle};
 use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
@@ -663,6 +664,8 @@ struct Gen<'a> {
     saved: Vec<u8>,
     /// Next entry of `alloc.brief`.
     brief: usize,
+    /// The next entry of `alloc.saves`.
+    saves: usize,
     /// Registers of spilled operands of the current instruction.
     now: Vec<Brief>,
     /// The label of each block, after skipping blocks that only jump on.
@@ -703,17 +706,21 @@ impl Gen<'_> {
         match op {
             Op::I(v) => Src::I(v),
             Op::F(x) => Src::F(x),
-            Op::V(v) => match self.alloc.loc[v as usize] {
-                Loc::R(r) => Src::R(r),
-                Loc::S(s) if self.f.class(v) == Class::Pair => Src::W(self.slot(s)),
-                Loc::S(s) => Src::M(self.slot(s)),
-                Loc::K(k) => Src::I(k),
-                Loc::F(x) => Src::F(x),
-                Loc::Secret(k) => Src::Secret(k),
-                Loc::P(x, y) => Src::P(x, y),
-                // Only for a vreg nothing reads; its value does not matter.
-                Loc::None => Src::I(0),
-            },
+            Op::V(v) => self.place(self.alloc.loc[v as usize], self.f.class(v) == Class::Pair),
+        }
+    }
+
+    fn place(&self, l: Loc, pair: bool) -> Src {
+        match l {
+            Loc::R(r) => Src::R(r),
+            Loc::S(s) if pair => Src::W(self.slot(s)),
+            Loc::S(s) => Src::M(self.slot(s)),
+            Loc::K(k) => Src::I(k),
+            Loc::F(x) => Src::F(x),
+            Loc::Secret(k) => Src::Secret(k),
+            Loc::P(x, y) => Src::P(x, y),
+            // Only for a vreg nothing reads; its value does not matter.
+            Loc::None => Src::I(0),
         }
     }
 
@@ -1721,7 +1728,19 @@ impl Gen<'_> {
             for (i, inst) in block.insts.iter().enumerate() {
                 let number = start + 1 + i as u32;
                 self.begin(number);
+                // Registers that a call destroys: their values are on the stack meanwhile.
+                let first = self.saves;
+                while let Some(Save { reg, pair, at, .. }) = self.alloc.saves.get(self.saves).copied().filter(|s| s.number == number) {
+                    if let Loc::S(_) = at {
+                        self.mov(self.place(at, pair), Src::R(reg), 0);
+                    }
+                    self.saves += 1;
+                }
                 self.inst(inst, number);
+                for s in first..self.saves {
+                    let Save { reg, pair, at, .. } = self.alloc.saves[s];
+                    self.load(reg, self.place(at, pair), false);
+                }
                 self.end();
                 // Moves leave the flags alone, except for zeroing a register.
                 let kept = match inst {
@@ -1928,8 +1947,8 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     // The registers a call to each function destroys: everything it may, until its code
     // is there.
     let mut destroys = vec![CALLER_SAVED; func_labels.len()];
-    // Those that ask the system for memory (`freq::asks`).
-    let mut asks = vec![false; func_labels.len()];
+    // What each does about memory, once its code is there.
+    let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
     for &i in &module.order {
         let mut f = module.funs[i].take().expect("reached functions are kept");
@@ -2007,7 +2026,7 @@ fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
 fn function(
     f: &Fun,
     frame: Option<B>,
-    asks: &mut [bool],
+    asks: &mut [Asks],
     destroys: &mut [u32],
     index: usize,
     func_labels: &[Label],
@@ -2018,8 +2037,8 @@ fn function(
 ) -> Result<(), BackendError> {
     let cfg = Cfg::new(f);
     let order = layout(f, &cfg);
-    asks[index] = f.blocks.iter().any(|b| crate::freq::asks(b, asks));
-    let freq = crate::freq::frequencies(f, &cfg, asks);
+    let freq = freq::frequencies(f, &cfg, asks);
+    asks[index] = freq::of_function(f, &cfg, &freq, asks);
     let destroyed = |i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
@@ -2110,6 +2129,7 @@ fn function(
         out: out as u32,
         saved,
         brief: 0,
+        saves: 0,
         now: Vec::new(),
         label: (0..f.blocks.len() as B).collect(),
         prologue_at: frame.unwrap_or(NONE),

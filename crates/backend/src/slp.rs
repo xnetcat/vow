@@ -26,7 +26,7 @@
 //! - An access of 16 bytes covers the bytes of two accesses that the program makes anyway, both in
 //!   this block. (Without proofs of the bounds, when each access is tested, the pass does not run.)
 
-use crate::freq::frequencies;
+use crate::freq::{frequencies, Asks};
 use crate::mir::{Addr, BinOp, Block, Cfg, Class, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, WideOp, B, NONE, V};
 use crate::mopt::apart;
 
@@ -37,8 +37,13 @@ const MAX_ACCESSES: usize = 256;
 /// The most groups in a function, and the most that grow from one seed.
 const MAX_GROUPS: usize = 400;
 const MAX_TREE: usize = 64;
-/// The most instructions looked at for the question whether one needs another.
+/// The most instructions looked at for the question whether one needs another, and the most that
+/// the instructions of a block need directly.
 const MAX_SEARCH: usize = 2000;
+const MAX_NEEDS: usize = 1 << 16;
+/// The most work for one function: instructions looked at for that question, and groups whose
+/// costs are added up.
+const MAX_WORK: usize = 1 << 22;
 
 /// Instructions that a processor looks at together: it finds the divisions and square roots that can
 /// begin among so many on its own. And how many of these are started before the others go on:
@@ -92,6 +97,7 @@ impl Order {
         let mut accesses: Vec<u32> = Vec::new();
         let mut fixed: Option<u32> = None;
         let mut all: Vec<Vec<u32>> = Vec::with_capacity(block.insts.len());
+        let mut sum = 0;
         for (k, i) in block.insts.iter().enumerate() {
             let k = k as u32;
             let mut needs = Vec::new();
@@ -118,6 +124,10 @@ impl Order {
                         fixed = Some(k);
                     }
                 }
+            }
+            sum += needs.len();
+            if sum > MAX_NEEDS {
+                return None;
             }
             all.push(needs);
         }
@@ -147,6 +157,8 @@ struct Slp<'a> {
     stores: Map<(B, u32), u32>,
     /// What [`Slp::total`] gives now.
     sum: i64,
+    /// What is left of [`MAX_WORK`].
+    left: usize,
 }
 
 /// Costs of one operation, in halves of what an addition takes. They stand for the use of
@@ -230,7 +242,7 @@ impl Slp<'_> {
         Slp {
             f,
             cfg,
-            freq: frequencies(f, cfg, &vec![false; funcs]),
+            freq: frequencies(f, cfg, &vec![Asks::Never; funcs]),
             def,
             uses,
             users: Lists::group(nv, || list.iter().copied()),
@@ -240,6 +252,7 @@ impl Slp<'_> {
             of: vec![(NONE, 0); nv],
             stores: Map::default(),
             sum: 0,
+            left: MAX_WORK,
         }
     }
 
@@ -464,12 +477,16 @@ impl Slp<'_> {
     /// Whether one of these two instructions of a block needs the other, given the groups there
     /// are, or that is not found out.
     fn circular(&mut self, b: B, at: [u32; 2]) -> bool {
+        let mut left = self.left;
         let Some(o) = self.order_of(b) else { return true };
         let mut seen: Map<u32, ()> = Map::default();
         let mut work: Vec<u32> = at.iter().flat_map(|k| o.needs[*k as usize].iter().copied()).collect();
+        let mut circular = false;
         while let Some(k) = work.pop() {
-            if at.contains(&k) || seen.len() > MAX_SEARCH {
-                return true;
+            left = left.saturating_sub(1);
+            if at.contains(&k) || seen.len() > MAX_SEARCH || left == 0 {
+                circular = true;
+                break;
             }
             if seen.insert(k, ()).is_none() {
                 work.extend(&o.needs[k as usize]);
@@ -479,7 +496,8 @@ impl Slp<'_> {
                 }
             }
         }
-        false
+        self.left = left;
+        circular
     }
 
     /// Takes `g` as a group, unless its members cannot be computed at once.
@@ -525,7 +543,7 @@ impl Slp<'_> {
     /// Lets groups grow from `seed`; whether some of them stay.
     fn seed(&mut self, seed: Group) -> bool {
         let first = self.groups.len();
-        if first >= MAX_GROUPS {
+        if first >= MAX_GROUPS || self.left == 0 {
             return false;
         }
         if !self.add(seed) {
@@ -603,7 +621,8 @@ impl Slp<'_> {
     }
 
     /// What the groups cost, less what the instructions they stand for do.
-    fn total(&self) -> i64 {
+    fn total(&mut self) -> i64 {
+        self.left = self.left.saturating_sub(self.groups.len());
         let mut sum = 0;
         let mut served: Map<V, u32> = Map::default();
         // The pairs that are not groups, each made once in a place.
@@ -713,7 +732,8 @@ impl Slp<'_> {
     /// `roots`: the order in which they are asked for.
     fn order(o: &Order, roots: &[u32]) -> Vec<u32> {
         let n = o.partner.len() as u32;
-        let mut done = vec![false; n as usize];
+        // Each is opened once, and its needs are put on the stack then.
+        let (mut open, mut done) = (vec![false; n as usize], vec![false; n as usize]);
         let mut out = Vec::with_capacity(n as usize);
         let mut work: Vec<(u32, bool)> = Vec::new();
         for &k in roots {
@@ -732,8 +752,12 @@ impl Slp<'_> {
                     });
                     continue;
                 }
+                assert!(!open[k as usize], "internal error: a group needs itself");
                 work.push((k, true));
-                members.for_each(|m| work.extend(o.needs[m as usize].iter().filter(|d| !done[**d as usize]).map(|d| (*d, false))));
+                members.for_each(|m| {
+                    open[m as usize] = true;
+                    work.extend(o.needs[m as usize].iter().filter(|d| !done[**d as usize]).map(|d| (*d, false)));
+                });
             }
         }
         out

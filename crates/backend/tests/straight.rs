@@ -551,7 +551,7 @@ fn on_arrays(mut pb: ProgramBuilder, body: impl FnOnce(&mut Fb, Expr, Expr) -> E
     });
     let mut p = pb.finish(main);
     let reals = (0..32).flat_map(|k| (f64::from(k * k) + 0.25).to_le_bytes()).collect();
-    p.data = vec![(REALS.0, reals), (ARGS, [REALS.0, REALS.0 + 80, 4].iter().flat_map(|a| a.to_le_bytes()).collect())];
+    p.data = vec![(REALS.0, reals), (ARGS, [REALS.0, REALS.0 + 80, 4, 6].iter().flat_map(|a| a.to_le_bytes()).collect())];
     p
 }
 
@@ -630,6 +630,95 @@ fn known_turns_are_written_out() {
     assert_eq!(roots(&known), [2, 2]);
     assert_eq!(roots(&unknown), [0, 0]);
     compare_all(&[known, unknown].map(|p| ("a loop".to_string(), p)));
+}
+
+/// The same word is written again and again, and something reads it before the next time: a store
+/// may only go if nothing does. Stores go where a loop was written out, so there is one in front.
+#[test]
+fn what_is_read_in_between_is_stored() {
+    type Read = fn(Expr, FuncId) -> Expr;
+    let program = |read: Read| {
+        let mut pb = ProgramBuilder::new();
+        // The sum of `n` words. It is not the last thing that it does to call itself, so it stays a call.
+        let peek = pb.declare("peek", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(peek, |_, p| {
+            let rest = call(peek, vec![at(&p[0], 1), sub(p[1].clone(), int(1))]);
+            if_(lt(int(0), p[1].clone()), add(load64(p[0].clone()), rest), int(0), Ty::I64)
+        });
+        let store = |b: &Expr, k: Expr, x: &Expr| prim(PrimOp::Store64, vec![b.clone(), mul(k, x.clone())]);
+        let each = pb.declare("each", &[Ty::I64; 4], Ty::Unit);
+        pb.define(each, |fb, p| {
+            let next = call(each, vec![add(p[0].clone(), int(1)), p[1].clone(), p[2].clone(), p[3].clone()]);
+            let body = fb.seq(store(&p[2], p[0].clone(), &p[3]), next);
+            if_(lt(p[0].clone(), p[1].clone()), body, Expr::Unit, Ty::Unit)
+        });
+        on_arrays(pb, |fb, _, b| {
+            // Read once: a load at a place nobody knows keeps a store as well.
+            fb.let_(Ty::I64, load64(int(ARGS + 16)), |fb, x| {
+                let mut body = Expr::Unit;
+                for k in (1..4).rev() {
+                    let rest = fb.seq(read(b.clone(), peek), body);
+                    body = fb.seq(store(&b, int(0x0101_0101_0101 * k), &x), rest);
+                }
+                fb.seq(call(each, vec![int(0), int(4), b, x]), body)
+            })
+        })
+    };
+    let reads: [(&str, Read); 6] = [
+        ("nothing", |_, _| Expr::Unit),
+        ("the system", |b, _| print_bytes(b, int(8))),
+        ("the system, one byte", |b, _| print_bytes(add(b, int(7)), int(1))),
+        ("a function", |b, peek| print(call(peek, vec![b, int(1)]))),
+        ("a load", |b, _| print(load64(b))),
+        ("a load of a part", |b, _| print(prim(PrimOp::Load16, vec![add(b, int(3))]))),
+    ];
+    compare_all(&reads.map(|(name, read)| (name.to_string(), program(read))));
+}
+
+/// Long blocks in which every access may overlap every other one, or in which everything goes with
+/// everything: the work of the pass is bounded, and what it gives up on stays right.
+#[test]
+fn hard_blocks_take_bounded_work() {
+    let float = |k: usize| FLOATS[k % 9 % 7] + k as f64;
+    // Words at addresses that are read from memory: nothing is known about them.
+    let unknown = |n: usize| {
+        on_arrays(ProgramBuilder::new(), |fb, a, b| {
+            let mut body = Expr::Unit;
+            for k in (0..n).rev() {
+                let place = add(if k % 3 == 0 { a.clone() } else { b.clone() }, mul(load64(int(ARGS + 16 + 8 * (k as i64 % 2))), int(8)));
+                let x = prim(PrimOp::FMul, vec![fload(at(&a, k as i64 % 9)), self::float(float(k))]);
+                body = fb.seq(fstore(place, x), body);
+            }
+            body
+        })
+    };
+    // Sums of products of the same few numbers.
+    let alike = |n: usize| {
+        on_arrays(ProgramBuilder::new(), |fb, a, b| {
+            fb.let_(Ty::F64, fload(at(&a, 0)), |fb, x| {
+                fb.let_(Ty::F64, fload(at(&a, 1)), |fb, y| {
+                    let mut sums = [x.clone(), y.clone()];
+                    let mut steps = Vec::new();
+                    for k in 0..n {
+                        let from = if k % 5 < 3 { x.clone() } else { y.clone() };
+                        let product = prim(PrimOp::FMul, vec![from, self::float(float(k))]);
+                        let last = std::mem::replace(&mut sums[k % 2], Expr::Unit);
+                        let l = fb.fresh(Ty::F64);
+                        steps.push((l, prim(PrimOp::FAdd, vec![last, product])));
+                        sums[k % 2] = Expr::Local(l);
+                    }
+                    let [s, t] = sums;
+                    let end = fb.seq(fstore(at(&b, 0), s), fstore(at(&b, 1), t));
+                    steps.into_iter().rev().fold(end, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+                })
+            })
+        })
+    };
+    let programs = [("unknown", unknown(900)), ("alike", alike(900))].map(|(n, p)| (n.to_string(), p));
+    let start = std::time::Instant::now();
+    compare_all(&programs);
+    // It takes about a second.
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// Runs all programs with pairs and without. Returns how many have some.

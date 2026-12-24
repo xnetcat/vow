@@ -61,8 +61,9 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised two numbers at a time**: with AVX2 four would fit. Float sums,
   searches that write, and divisions by unknown numbers are not vectorised.
-- **The register allocator keeps a value in one place for a whole function**, which costs a few loads in
-  map operations and string appends.
+- **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
+  what memory holds is read again where two ways meet, if only one of them knows it: the length of a
+  string after an append that may have made room.
 - **Threads allocate large blocks under one lock**, and `trees` gains less from four processors than C
   and Rust do.
 - **`view` builds the whole page again.** A small change on a large page costs five to ten times what
