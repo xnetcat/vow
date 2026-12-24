@@ -818,7 +818,10 @@ impl Env {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
-                if !positive.positive(&f.ty, i) {
+                let Ok((e, k)) = ck.check_type(&mut cctx, &f.ty) else { break };
+                // The type as it was understood, which is what everything after this sees: a type
+                // that was left out, as in `let y = x`, is written out in it.
+                if !positive.positive(&e, i) {
                     let msg = format!("`{}` may not occur here in its own constructor", d.name);
                     let mut diag = Diag::new(E_POSITIVITY, f.ty.span(), msg);
                     diag.notes.push(format!(
@@ -830,7 +833,6 @@ impl Env {
                     ck.diags.push(diag);
                     break;
                 }
-                let Ok((e, k)) = ck.check_type(&mut cctx, &f.ty) else { break };
                 if level(k) > lvl {
                     ck.diags.push(Diag::new(
                         E_FIELD_UNIVERSE,

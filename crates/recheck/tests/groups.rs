@@ -203,6 +203,74 @@ fn the_second_checker_checks_every_member() {
     }
 }
 
+/// The call `f(n)` of a member with one parameter, in its body, below `k` more variables.
+fn call(f: &str, k: u32) -> TermRef {
+    app(global(f), Rc::new(Term::Var { idx: k, span: Span::NONE }))
+}
+
+/// `let` (or `ghost let`) of an unused `val` of the type `ty` before `body`, which has no variables.
+fn let_(mult: Mult, ty: TermRef, val: TermRef, body: TermRef) -> TermRef {
+    Rc::new(Term::Let { mult, name: "x".into(), ty: Some(ty), val, body, span: Span::NONE, run: Default::default() })
+}
+
+/// A member is a proc for the other bodies too: what is not run cannot call it, and it is no value.
+#[test]
+fn the_second_checker_refuses_members_where_no_proc_may_be() {
+    let unit = || global("Unit.unit");
+    let src = "rec { proc a(n: i64) -> Unit { b(n) } proc b(n: i64) -> Unit { a(n) } }";
+    for at in [0, 1] {
+        for of in ["a", "b"] {
+            let fact = |t: TermRef| Rc::new(Term::Eq { ty: global("Unit"), lhs: t.clone(), rhs: t, span: Span::NONE });
+            // In what is only there for the checker: a value, a type, a proof.
+            recheck_rejects(src, "E2613", |r| member(r, at).body = let_(Mult::Ghost, global("Unit"), call(of, 0), unit()));
+            recheck_rejects(src, "E2613", |r| {
+                let proof = Rc::new(Term::Refl { ty: global("Unit"), val: call(of, 0), span: Span::NONE });
+                member(r, at).body = let_(Mult::Ghost, fact(call(of, 0)), proof, unit())
+            });
+            // Not called, or with too much.
+            recheck_rejects(src, "E2615", |r| member(r, at).body = let_(Mult::Many, global("Unit"), global(of), unit()));
+            recheck_rejects(src, "E2615", |r| member(r, at).body = app(call(of, 0), int(1)));
+        }
+        // One that is not there.
+        recheck_rejects(src, "E2604", |r| member(r, at).body = call("c", 0));
+    }
+}
+
+/// What lowering believes about the elaborated body of a member: whether a `match` borrows, which decides
+/// who frees the block of a field, and what the variables of its arms are.
+#[test]
+fn the_second_checker_refuses_wrong_marks_in_a_group() {
+    let src = "type Tag(T: Own) { tag(n: i64) }
+        type D : Own { d(x: Tag(D), s: Str) }
+        rec {
+          proc look(ref d: D) -> i64 { match d { d(x, s) => Str.len(s) } }
+          proc eat(d: D) -> Unit { match d { d(x, s) => Str.drop(s) } }
+          proc call(d: D) -> Unit { let n = look(d); eat(d) }
+        }";
+    let mark = |r: &mut RecDecl, at: usize, to: Option<bool>, mults: [Mult; 2]| {
+        let Term::Match { borrow, arms, .. } = Rc::make_mut(&mut member(r, at).body) else { panic!("a match") };
+        *borrow = to.unwrap_or(*borrow);
+        arms[0].mults = mults.to_vec();
+    };
+    // A borrowed value that is taken: its block would be freed at every look.
+    recheck_rejects(src, "E2651", |r| mark(r, 0, Some(false), [Mult::Many, Mult::Ref]));
+    recheck_rejects(src, "E2651", |r| mark(r, 0, Some(false), [Mult::Many, Mult::Linear]));
+    // The variables: of what may be copied, of what is linear, of what is only for the checker.
+    for (at, mults) in [
+        (0, [Mult::Ref, Mult::Ref]),
+        (0, [Mult::Many, Mult::Linear]),
+        (0, [Mult::Many, Mult::Many]),
+        (0, [Mult::Ghost, Mult::Ref]),
+        (1, [Mult::Linear, Mult::Linear]),
+        (1, [Mult::Many, Mult::Ref]),
+        (1, [Mult::Many, Mult::Many]),
+    ] {
+        recheck_rejects(src, "E2618", |r| mark(r, at, None, mults));
+    }
+    // One of the pair: a value that is taken and marked as borrowed, with the variables of the other.
+    recheck_rejects(src, "E2618", |r| mark(r, 1, Some(true), [Mult::Many, Mult::Linear]));
+}
+
 /// The environment has no group: later code sees a proc for each member.
 #[test]
 fn each_member_is_a_proc_of_its_own_afterwards() {

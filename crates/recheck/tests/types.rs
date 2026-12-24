@@ -335,6 +335,32 @@ fn a_type_may_contain_itself_through_another_type() {
     }
 }
 
+/// The type itself is looked for in the types of the fields as they were elaborated, by both checkers: a
+/// `let` has the type of its value in it, and a field access and a `match` the type that they look at.
+#[test]
+fn a_type_that_was_left_out_is_an_occurrence() {
+    let helpers = "fn same(n: i64) -> Type { i64 } fn id(ghost T: Own, ghost x: T) -> i64 { 0 }
+        type W(A: Type) { w(a: A, b: { let y = a; i64 }) } type Q(T: Type) { q(n: T) }\n";
+    for field in [
+        "n: { let y = x; i64 }",
+        "n: { let y = 3; let z = x; i64 }",
+        "n: same({ let y = x; 3 })",
+        "ghost n: Eq(i64, { ghost let y = x; 3 }, 3)",
+        "ghost n: Eq(i64, id(D, x), 0)",
+        "ghost n: (k: i64) -> { let y = x; i64 }",
+        "n: W({ let y = x; i64 })",
+        "w: W(D)",
+    ] {
+        // `W` is for types that may be copied.
+        for sort in ["", " : Own"].iter().take(if field == "w: W(D)" { 1 } else { 2 }) {
+            rejects(&format!("{PEOPLE}{helpers}type D{sort} {{ c(ghost x: D, {field}), e }}"), "E2010");
+        }
+    }
+    for field in ["n: { let y = 3; i64 }", "n: same({ let y = k; y })", "ghost n: Eq(i64, { let y = k; y }, k)", "n: { let y = Q.q(i64, 3); i64 }", "w: W(i64)"] {
+        both(&format!("{PEOPLE}{helpers}type D {{ c(x: D, k: i64, {field}), e }}"));
+    }
+}
+
 /// Everything else that a type can do with a parameter keeps other types out of it.
 #[test]
 fn a_type_that_does_more_with_a_parameter_carries_it_not() {
@@ -365,12 +391,14 @@ fn a_type_that_does_more_with_a_parameter_carries_it_not() {
             "T: Own, ghost x: T" => ("(ghost x: D) -> ", "W(D, x)"),
             "T: Own, ghost f: T -> i64" => ("(ghost f: D -> i64) -> ", "W(D, f)"),
             "T: Own, ghost F: T -> Own" => ("(ghost F: D -> Own) -> ", "W(D, F)"),
-            _ => ("", "W(fn(ghost T: Own) => T, D)"),
+            _ => ("", "W(fn(T: Own) => T, D)"),
         };
         let src = format!("{PEOPLE}{helpers}type W({params}) : Own {{ w({field}) }}\n");
         both(&src);
         rejects(&format!("{src}type D : Own {{ d(ghost x: {more}{arg}) }}"), "E2010");
-        rejects(&format!("{src}type D : Own {{ d(ghost x: vec.Vec({more}{arg})) }}"), "E2010");
+        // What takes a function to `Own` is in a higher universe, so it is no element of a vector at all.
+        let code = if params.ends_with("-> Own") { "E2002" } else { "E2010" };
+        rejects(&format!("{src}type D : Own {{ d(ghost x: vec.Vec({more}{arg})) }}"), code);
     }
 }
 

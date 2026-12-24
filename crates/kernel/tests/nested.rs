@@ -163,7 +163,7 @@ fn what_stands_in_a_carried_parameter_is_the_type_itself() {
     for field in [
         l(arr(x("D"), x("Empty"))),
         l(arr(x("i64"), x("D"))),
-        l(eq(typ(), x("D"), x("D"))),
+        eq(typ(), x("D"), x("D")),
         pair(x("D"), arr(x("D"), x("Empty"))),
         arr(l(x("D")), x("Empty")),
         arr(x("i64"), l(x("D"))),
@@ -171,6 +171,10 @@ fn what_stands_in_a_carried_parameter_is_the_type_itself() {
         ap(lam("T", typ(), l(x("T"))), vec![x("D")]),
     ] {
         refuses(env, field);
+    }
+    // An equation between types is in a higher universe, so it is no element of a list at all.
+    for d in holds(l(eq(typ(), x("D"), x("D")))) {
+        rejects(&mut env(), d, "E2002");
     }
     // Non-uniform recursion through another type: `D(List(A))` inside of `D(A)`.
     let d = |arg: N| data("D", vec![p("A", typ())], 0, vec![("mk", vec![p("f", l(ap(x("D"), vec![arg])))])]);
@@ -180,6 +184,28 @@ fn what_stands_in_a_carried_parameter_is_the_type_itself() {
     ok(&mut env(), d(x("A")));
     let swap = data("D", vec![p("A", typ()), p("B", typ())], 0, vec![("mk", vec![p("f", l(ap(x("D"), vec![x("B"), x("A")])))])]);
     rejects(&mut env(), swap, "E2010");
+}
+
+/// The type of a field is judged as it was elaborated, where a `let` has the type of its value.
+#[test]
+fn a_type_that_was_left_out_is_an_occurrence() {
+    let d = |field: N| data("D", vec![], 0, vec![("e", vec![]), ("mk", vec![p("x", x("D")), gp("f", field)])]);
+    let three = |v: N| let_("y", v, int(3));
+    for (left_out, field) in [
+        (true, let_("y", x("x"), x("i64"))),
+        (true, glet("y", x("x"), x("i64"))),
+        (true, eq(x("i64"), three(x("x")), int(3))),
+        (true, l(let_("y", x("x"), x("i64")))),
+        (false, let_("y", int(1), x("i64"))),
+        (false, eq(x("i64"), three(int(1)), int(3))),
+        (false, l(let_("y", x("Nat.zero"), x("i64")))),
+    ] {
+        if left_out {
+            rejects(&mut env(), d(field), "E2010");
+        } else {
+            ok(&mut env(), d(field));
+        }
+    }
 }
 
 /// `Empty` cannot be reached: the usual paradox, with its negative occurrence moved through a
