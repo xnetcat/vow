@@ -8,8 +8,9 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
-use vow_core::builtins::UNFOLD_SUFFIX;
-use vow_syntax::{tree_text, Derived, Tok, DERIVE_WORDS};
+use vow_core::builtins::{SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL, UNFOLD_SUFFIX};
+use vow_kernel::Look;
+use vow_syntax::{tree_text, Derived, Tok, Token, DERIVE_WORDS};
 
 use crate::names::{derived, Names, Role, SiteKind, UseKind};
 use crate::outline::{self, range};
@@ -58,9 +59,14 @@ enum Open {
     Bracket,
     /// The value in a `$"..{x}.."`.
     Value,
-    Paren,
+    /// With how many arguments it needs behind the one that the place is in.
+    Paren(usize),
     /// After `match`, before its arms.
     Match,
+    /// The arms of a `match`.
+    Arms(Arms),
+    /// The branches of a `par let`, with `true` from the second one on.
+    Par,
     If,
     Loop,
     /// The first branch of an `if`.
@@ -70,6 +76,30 @@ enum Open {
     Provide,
     /// The operations that a `provide` gives.
     Given,
+}
+
+/// What is known of the arms of a `match`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Arms {
+    /// Whether the place is in a pattern.
+    pattern: bool,
+    /// Whether a pattern has a number or a string in it.
+    literal: bool,
+}
+
+/// How many arguments the form has that `tokens` end with, when it is one that needs them all to parse.
+fn special(tokens: &[Token]) -> Option<usize> {
+    let word = |back: usize| match tokens.len().checked_sub(back).map(|i| &tokens[i].tok) {
+        Some(Tok::Ident(w)) => Some(w.as_str()),
+        _ => None,
+    };
+    let behind_dot = |back: usize| tokens.len().checked_sub(back).is_some_and(|i| tokens[i].tok == Tok::Dot);
+    match word(1)? {
+        SPECIAL_EQ if !behind_dot(2) => Some(3),
+        SPECIAL_REFL if !behind_dot(2) => Some(2),
+        w if behind_dot(2) && !behind_dot(4) => SPECIAL_EQ_ELIM.split_once('.').filter(|e| word(3) == Some(e.0) && w == e.1).map(|_| 6),
+        _ => None,
+    }
 }
 
 /// Whether what stands at `at` is the name of a parameter or a field that has no type yet.
@@ -97,8 +127,10 @@ fn names_parameter(names: &Names, at: usize) -> bool {
 
 /// `text` up to `cut`, the end of a value in its last declaration, and then what is missing so that
 /// this declaration parses. What follows is left out: nothing before it depends on it, but for the
-/// other procs of a group, which stay with their signatures.
-pub fn closed(text: &str, cut: usize) -> String {
+/// other procs of a group, which stay with their signatures. A `match` with a number or a string in a
+/// pattern gets an arm for all others with `others`. It needs one, unless the arms with constructors
+/// around those cover everything; then there must be none.
+pub fn closed(text: &str, cut: usize, others: bool) -> String {
     let before = &text[..cut];
     let tokens = vow_syntax::tokens(before);
     let mut out = before.to_string();
@@ -109,11 +141,15 @@ pub fn closed(text: &str, cut: usize) -> String {
     let (mut arrow, mut body) = (false, false);
     for (i, t) in tokens[..item.tokens.end].iter().enumerate().skip(item.rest) {
         let outside = open.is_empty();
+        if let Tok::Int(_) | Tok::Float(_) | Tok::Str(_) = t.tok {
+            let around = open.iter_mut().rev().find_map(|o| if let Open::Arms(a) = &mut o.0 { Some(a) } else { None });
+            around.into_iter().for_each(|a| a.literal |= a.pattern);
+        }
         let top = open.last_mut();
         match t.tok {
-            Tok::LParen => open.push((Open::Paren, false)),
+            Tok::LParen => open.push((Open::Paren(special(&tokens[item.rest..i]).map_or(0, |n| n - 1)), false)),
             Tok::RParen => {
-                if let Some(i) = open.iter().rposition(|o| o.0 == Open::Paren) {
+                if let Some(i) = open.iter().rposition(|o| matches!(o.0, Open::Paren(_))) {
                     open.truncate(i);
                 }
             }
@@ -136,10 +172,22 @@ pub fn closed(text: &str, cut: usize) -> String {
             Tok::Assign | Tok::Comma if top.as_ref().is_some_and(|o| o.0 == Open::Provide) => {
                 top.into_iter().for_each(|o| o.1 = t.tok == Tok::Assign);
             }
+            Tok::Comma => match top {
+                Some((Open::Paren(missing), _)) => *missing = missing.saturating_sub(1),
+                Some((Open::Arms(arms), _)) => arms.pattern = true,
+                Some((Open::Par, second)) => *second = true,
+                _ => {}
+            },
+            Tok::FatArrow => {
+                if let Some((Open::Arms(arms), _)) = top {
+                    arms.pattern = false;
+                }
+            }
             Tok::LBrace => {
                 body |= outside;
                 match open.last_mut() {
-                    Some(o) if matches!(o.0, Open::Match | Open::Loop) => *o = (Open::Block, false),
+                    Some(o) if o.0 == Open::Match => *o = (Open::Arms(Arms { pattern: true, literal: false }), false),
+                    Some(o) if o.0 == Open::Loop => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::If => *o = (Open::Then, false),
                     Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::Provide => {
@@ -158,6 +206,10 @@ pub fn closed(text: &str, cut: usize) -> String {
                 Some(o) if o.0 == Open::Loop => o.1 = true,
                 _ => {}
             },
+            Tok::Let if i > item.rest && matches!(&tokens[i - 1].tok, Tok::Ident(w) if w == "par") => open.push((Open::Par, false)),
+            Tok::Semi if top.as_ref().is_some_and(|o| o.0 == Open::Par) => {
+                open.pop();
+            }
             Tok::Let | Tok::Semi => match top {
                 Some(o) if matches!(o.0, Open::Block | Open::Then) => o.1 = t.tok == Tok::Let,
                 _ => {}
@@ -166,11 +218,18 @@ pub fn closed(text: &str, cut: usize) -> String {
         }
     }
     for (o, started) in open.into_iter().rev() {
+        if let Open::Paren(missing) = o {
+            out.push_str(&", ?".repeat(missing));
+        }
         out.push_str(match (o, started) {
-            (Open::Paren, _) => ")",
+            (Open::Paren(_), _) => ")",
             (Open::Bracket, _) => "]",
             (Open::Value, _) => "}\"",
             (Open::Match, _) => " { _ => ? }",
+            (Open::Arms(arms), _) if arms.literal && others => ", _ => ? }",
+            (Open::Arms(_), _) => " }",
+            (Open::Par, false) => ", other = ?; ?",
+            (Open::Par, true) => "; ?",
             (Open::If, _) => " { ? } else { ? }",
             (Open::Loop, false) => " -> Unit { ? }",
             (Open::Loop, true) => " { ? }",
@@ -202,13 +261,22 @@ pub fn closed(text: &str, cut: usize) -> String {
 }
 
 impl Session {
-    /// The data type of the value at `at`, by its full name. The text after it does not count.
-    fn data_at(&mut self, path: &Path, text: &str, at: Range<usize>, step: Option<usize>, stop: Stop) -> Result<Option<String>, Stopped> {
-        let text: Rc<str> = closed(text, at.end).into();
-        let look = self.engine.look(path, &text, at, stop);
+    /// What the checker knows of the value at `at`. The text after it does not count.
+    fn look_before(&mut self, path: &Path, text: &str, at: Range<usize>, stop: Stop) -> Result<Option<Look>, Stopped> {
+        let [others, own] = [true, false].map(|others| Rc::<str>::from(closed(text, at.end, others)));
+        let mut look = self.engine.look(path, &others, at.clone(), stop);
+        if look.is_none() && own != others {
+            look = self.engine.look(path, &own, at, stop);
+        }
         if look.is_none() && stop() {
             return Err(Stopped);
         }
+        Ok(look)
+    }
+
+    /// The data type of the value at `at`, by its full name.
+    fn data_at(&mut self, path: &Path, text: &str, at: Range<usize>, step: Option<usize>, stop: Stop) -> Result<Option<String>, Stopped> {
+        let look = self.look_before(path, text, at, stop)?;
         Ok(look.and_then(|l| step.map_or(l.types.last(), |s| l.types.get(s)).and_then(|t| t.data.clone())))
     }
 
@@ -345,12 +413,7 @@ impl Session {
             return Ok(Some(Call { parameters: parameters(&label), label, comment: String::new(), active }));
         }
         // A variable: its type tells what it takes.
-        let at = u.at();
-        let cut: Rc<str> = closed(&text, at.end).into();
-        let look = self.engine.look(path, &cut, at, stop);
-        if look.is_none() && stop() {
-            return Err(Stopped);
-        }
+        let look = self.look_before(path, &text, u.at(), stop)?;
         let ty = look.and_then(|l| l.types.last().map(|t| t.text.clone()));
         Ok(ty.map(|t| Call { label: format!("{}: {t}", u.path), comment: String::new(), parameters: Vec::new(), active }))
     }
@@ -509,7 +572,11 @@ mod tests {
             ("fn f(x: P) -> i64 { if c { 1 } else { x", " } }"),
             ("proc f(x: P) -> i64 { loop (a: P = x", ") -> Unit { ? } }"),
             ("proc f(x: P) -> i64 { loop (a: P = x) -> i64 { a", " } }"),
-            ("fn f(x: P, ghost h: Eq(Bool, x", ")) -> Unit { ? }"),
+            ("fn f(x: P, ghost h: Eq(Bool, x", ", ?)) -> Unit { ? }"),
+            ("fn f(x: P, ghost h: Eq(Bool, x, true), i: Eq(x", ", ?, ?)) -> Unit { ? }"),
+            ("fn f(x: P) -> i64 { match x { a => match y { b(c) => c", " } } }"),
+            ("fn f(x: P) -> i64 { match x { 1 => x", ", _ => ? } }"),
+            ("proc f(x: P) -> i64 { par let a = g(1), b = h(x", "); ? }"),
             ("fn a() -> i64 { 1 }\nfn f(x: P) -> Q(x", ") { ? }"),
             ("rec { proc a() -> i64 { 1 } proc f(x: P) -> i64 { x", " } }"),
             ("proc f(x: P) -> i64 needs S { provide A", " {} { ? } }"),
@@ -519,16 +586,18 @@ mod tests {
             ("proc f(x: P) -> i64 { provide A = m(1), B { a() => 1 } { let c = x", "; ? } }"),
         ];
         for (text, end) in cases {
-            let whole = closed(&format!("{text}.b + ("), text.len());
+            let whole = closed(&format!("{text}.b + ("), text.len(), true);
             assert_eq!(whole, format!("{text}{end}"));
             assert!(vow_syntax::tree_text(&whole).is_ok(), "{whole}");
         }
+        let all = "fn f(x: P) -> i64 { match x { 1 => 2, _ => x";
+        assert_eq!(closed(all, all.len(), false), format!("{all} }} }}"));
     }
 
     #[test]
     fn the_rest_of_a_group_stays_with_its_signatures() {
         let text = "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o.x\n  }\n  proc b(\n  export proc c(n: i64) -> P { a(n) }\n}\nfn d() -> i64 { 1 }";
-        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1);
+        let whole = closed(text, text.find("o.x").unwrap_or_default() + 1, true);
         assert_eq!(whole, "rec {\n  proc a(n: i64) -> i64 { let o = c(n); o } export proc c(n: i64) -> P { ? } }");
         assert!(vow_syntax::tree_text(&whole).is_ok());
     }

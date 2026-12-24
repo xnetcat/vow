@@ -592,6 +592,39 @@ fn completion() {
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { | } }").0, ["dot(p)", "line(from, to)", "none"]);
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, | } }").0, ["line(from, to)", "none"]);
     assert_eq!(labels("fn f(s: Shape) -> i64 { match s { dot(p) => 1, li|").0, ["line(from, to)"]);
+    // In a form that needs all its arguments, behind the arms of a match on numbers or strings, and in
+    // a branch of a `par let`.
+    let more = "type Maybe { some(n: i64), other }\nproc same(n: i64) -> i64 { n }\nfn text(s: Str) -> i64 { Str.drop(s); 1 }\n";
+    for text in [
+        "fn f(p: geo.Point, ghost h: Eq(Bool, 0 <= p.|x, true)) -> i64 { 1 }",
+        "fn f(p: geo.Point, ghost h: Eq(i64, p.|",
+        "fn f(p: geo.Point) -> Eq(i64, p.|x, 1) { ? }",
+        "fn f(p: geo.Point) -> 0 <= p.| { ? }",
+        "fn f(p: geo.Point) -> Eq(i64, 1, 1) { refl(i64, p.|) }",
+        "fn f(p: geo.Point) -> Eq(i64, 1, 1) { Eq.elim(i64, p.|",
+        "fn f(p: geo.Point, n: i64) -> i64 { match n { 1 => p.| } }",
+        "fn f(p: geo.Point, s: Str) -> i64 { match s { \"a\" => 1, \"b\" => { let n = p.|x; n }, _ => 2 } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(1) => 1, other => p.|x, _ => 3 } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(1) => 1, some(n) => n, other => p.|x } }",
+        "fn f(p: geo.Point, m: Maybe) -> i64 { match m { some(n) => 1, other => p.|x } }",
+        "proc f(p: geo.Point) -> i64 { par let a = same(p.|x), b = same(1); a }",
+        "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(p.|",
+        "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(2); let c = p.|x; c }",
+    ] {
+        assert_eq!(labels(&format!("{more}{text}")).0, ["x", "y"], "{text}");
+    }
+    for text in [
+        "fn f(m: Maybe, s: Str) -> i64 { match s { \"a\" => match m { | }, _ => 2 } }",
+        "fn f(m: Maybe, n: i64) -> i64 { match n { 1 => 1, _ => match m { |",
+        "proc f(m: Maybe) -> i64 { par let a = match m { | }, b = same(1); a }",
+    ] {
+        assert_eq!(labels(&format!("{more}{text}")).0, ["some(n)", "other"], "{text}");
+    }
+    // The fields before it, in the constructor and not in the next one.
+    let (l, _) = labels("type T { a(earlier: i64, ghost h: Eq(Bool, 0 <= |, true), later: i64), b(ghost g: 0 < 1) }");
+    assert!(has(&l, &["earlier"]) && !has(&l, &["h"]) && !has(&l, &["later"]), "{l:?}");
+    let (l, _) = labels("type T { a(earlier: i64), b(ghost g: 0 < |) }");
+    assert!(!has(&l, &["earlier"]), "{l:?}");
     // Nothing where a new name is written, in a comment or a string.
     for text in ["fn f(a|", "fn f(ghost a|", "fn f(n: i64, |", "type T { t(|", "type T { t(x: i64, |) }", "fn f(a: i64) -> i64 { let b| = 1; b }", "// ge|", "fn f() -> Str { \"ge|\" }", "fn |"] {
         assert_eq!(labels(text).0, Vec::<String>::new(), "{text}");

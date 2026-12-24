@@ -244,11 +244,12 @@ impl Names {
         (at <= self.items[i].span.end).then_some(i)
     }
 
-    /// The variables in scope at byte `at`, the innermost first, each name once.
+    /// The variables in scope at byte `at`, the innermost first, each name once. In a constructor
+    /// those are also the fields before the place.
     pub fn variables_at(&self, at: usize) -> Vec<&Binder> {
         let mut out: Vec<&Binder> = Vec::new();
         for b in self.binders.iter().rev() {
-            if b.scope.start <= at && at <= b.scope.end && !matches!(b.role, Role::Field(_)) && out.iter().all(|o| o.name != b.name) {
+            if b.scope.start <= at && at <= b.scope.end && out.iter().all(|o| o.name != b.name) {
                 out.push(b);
             }
         }
