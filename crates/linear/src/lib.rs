@@ -70,14 +70,33 @@ pub fn check_decl(decl: &Decl, sigs: &dyn Signatures) -> Vec<Diag> {
 
 /// [`check_decl`] of one function.
 pub fn check_fn(f: &FnDecl, sigs: &dyn Signatures) -> Vec<Diag> {
-    let mut c = Checker::new(sigs);
+    walk(f, sigs, None).diags
+}
+
+/// A place where a linear variable is consumed. There are several for one that is consumed on more than one path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub name: Name,
+    /// Where the variable is declared, and for a `let` its value.
+    pub declared: Span,
+    pub value: Option<Span>,
+    pub at: Span,
+}
+
+/// Where the linear variables of `f`, which [`check_fn`] accepts, are consumed.
+pub fn moves(f: &FnDecl, sigs: &dyn Signatures) -> Vec<Moved> {
+    walk(f, sigs, Some(Vec::new())).moves.unwrap_or_default()
+}
+
+fn walk<'a>(f: &'a FnDecl, sigs: &'a dyn Signatures, moves: Option<Vec<Moved>>) -> Checker<'a> {
+    let mut c = Checker { moves, ..Checker::new(sigs) };
     for p in &f.params {
         c.push_binder(p.mult, p.name.clone(), p.span, Origin::Named(Some(&p.ty)));
     }
     c.tasks.push(Task::Eval(&f.body, false));
     c.run();
     c.close_scope(f.params.len(), f.body.span(), "the body");
-    c.diags
+    c
 }
 
 /// Whether a binder has been consumed on the current path.
@@ -241,6 +260,8 @@ struct Checker<'a> {
     /// The `par let`s whose branches are being walked, innermost last.
     pars: Vec<par::Group>,
     diags: Vec<Diag>,
+    /// What [`moves`] asks for; nothing in here reads it.
+    moves: Option<Vec<Moved>>,
 }
 
 const HINT_REF: &str = "hint: pass it as a `ref` argument to read it without consuming it";
@@ -319,6 +340,7 @@ impl<'a> Checker<'a> {
             tasks: Vec::new(),
             pars: Vec::new(),
             diags: Vec::new(),
+            moves: None,
         }
     }
 
@@ -956,6 +978,10 @@ impl<'a> Checker<'a> {
                 } else {
                     self.status[level] = Status::Consumed { span, seq: self.seq };
                     self.seq += 1;
+                    if let Some(moves) = &mut self.moves {
+                        let value = if let Origin::Let(_, v) = b.origin { Some(v) } else { None };
+                        moves.push(Moved { name, declared: b.span, value, at: span });
+                    }
                 }
             }
             (Status::Unconsumed, _) => {}

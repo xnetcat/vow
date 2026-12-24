@@ -87,6 +87,8 @@ pub(crate) struct Param {
     pub name: Name,
     /// Counted from 1.
     pub position: usize,
+    /// The call, the loop or the `continue`.
+    pub whole: Span,
 }
 
 /// `{ ghost let _ = law1; ghost let _ = law2; body }`.

@@ -143,7 +143,7 @@ pub(crate) struct Budget {
     depth: Cell<u32>,
     spent: Cell<bool>,
     limit: u64,
-    /// The place whose terms `Env::look` notes; `None` in every other check.
+    /// What `Env::look` and `Env::proofs` take notes of; `None` in every other check.
     pub watch: Option<Rc<Watch>>,
 }
 
