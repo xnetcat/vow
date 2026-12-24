@@ -58,6 +58,124 @@
     </div>
   </div>
 </header>
+
+<main>
+<section class="wide wrongs" id="mistakes">
+  <header>
+    <h2>Fourteen ways a program goes wrong</h2>
+    <p>One small program for each, built and run in six ways. A whole seal means the mistake never got to run. <a href="https://github.com/xnetcat/vow/tree/main/bench/safety">The programs are in the repository</a>, with a script that repeats all of it.</p>
+  </header>
+  <div class="scroll"><table>
+    <caption class="hide">What happens to each mistake in each language</caption>
+    <thead></thead><tbody></tbody><tfoot></tfoot>
+  </table></div>
+  <aside class="case" aria-live="polite"></aside>
+</section>
+
+<section class="ring" id="overflow">
+  <div class="wide">
+    <div class="tell">
+      <h2>The check is there. It reads past the end anyway.</h2>
+      <p>There are 100 seats, and somebody asks for <code>len</code> of them starting at <code>from</code>. The program tests both before it reads. Drag the two handles and look for a request that gets past it.</p>
+      <div class="pick" role="radiogroup" aria-label="The check">
+        <button role="radio" aria-checked="true" data-check="sum"><code>from + len &lt;= 100</code></button>
+        <button role="radio" aria-checked="false" data-check="room"><code>len &lt;= 100 - from</code></button>
+      </div>
+      <div class="says" aria-live="polite"></div>
+    </div>
+    <div class="dial">
+      <svg viewBox="-330 -330 660 660" role="group" aria-label="The ring of numbers"></svg>
+    </div>
+  </div>
+</section>
+
+<section class="speed" id="speed">
+  <div class="wide">
+    <header>
+      <h2>Proofs cost nothing when it runs</h2>
+      <p>They are gone from the program that comes out, and so are the bounds checks they replace. Each line is one program. The white line is plain C from <span class="base">clang -O3</span>; further left is faster.</p>
+      <div class="pick" role="radiogroup" aria-label="Where it runs">
+        <button role="radio" aria-checked="true" data-on="x86">x86-64</button>
+        <button role="radio" aria-checked="false" data-on="arm">ARM64</button>
+        <button role="radio" aria-checked="false" data-on="wasm">WebAssembly</button>
+      </div>
+      <p class="mean"></p>
+    </header>
+    <figure><svg role="img"></svg><figcaption></figcaption></figure>
+  </div>
+</section>
+
+<section class="wide agents" id="agents">
+  <header>
+    <h2>Made for the one who writes it</h2>
+    <p>An agent does not need a friendly language. It needs one way to write each thing, an answer in milliseconds, and an error that says which numbers break the program.</p>
+  </header>
+  <ol class="turns">
+    <li><h3>The agent writes a loop over a part of an array.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n with ok {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 &lt;= i, true), sum: i64 = 0) -&gt; i64 {
+    if i &lt; len with more {
+      continue(i + 1, auto, sum + Array.get(i64, n, a, from + i))
+    } else { break(sum) }
+  }
+}</pre></li>
+    <li><h3><code>vow check --json</code> answers with the goal, what it knew, and numbers.</h3><pre class="json">{ "code": "E2035", "line": 7, "col": 66,
+  "message": "the arithmetic solver could not prove `lo`,
+              argument 5 of `Array.get`, which was left out",
+  "notes": [
+    "goal: Eq(Bool, 0 &lt;= from + i, true)",
+    "fact: ok: Eq(Bool, 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; from + len &lt;= n, true)",
+    "the goal is false, and the facts hold, when from = 3,
+     <b>i = 9223372036854775805, len = 9223372036854775807</b>, n = 4",
+    "`from + i` does not fit into an `i64` then: it wraps around" ] }</pre></li>
+    <li><h3>The agent changes one condition, and every proof holds.</h3><pre class="code">if 0 &lt;= from &amp;&amp; from &lt; n &amp;&amp; 0 &lt;= len &amp;&amp; <mark>len &lt;= n - from</mark> with ok {</pre></li>
+  </ol>
+  <div class="reads">
+    <h3>What to give your agent</h3>
+    <dl>
+      <dt><a href="llms.txt">llms.txt</a></dt><dd>What there is to read, and when. Start here.</dd>
+      <dt><a href="docs/agent-guide.md">agent-guide.md</a></dt><dd>All of Vow on one page, with programs that are compiled in every test run.</dd>
+      <dt><a href="llms-full.txt">llms-full.txt</a></dt><dd>Every document in one file.</dd>
+      <dt><a href="skills/vow/SKILL.md">skills/vow</a></dt><dd>A skill for Claude Code, Codex and others that load them.</dd>
+      <dt><code>vow query</code></dt><dd>Asks the compiler about a name: its type, its laws, where it is used.</dd>
+    </dl>
+    <p>Every page of the docs is also there as Markdown: write <code>.md</code> instead of <code>.html</code>.</p>
+  </div>
+</section>
+
+<section class="wide trust" id="trust">
+  <header>
+    <h2>What you still have to trust</h2>
+    <p>A proof is as good as the program that checks it. So the checker is small, and a second one, written separately, checks its work.</p>
+  </header>
+  <table>
+    <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">The checker</th><td>5,513 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The second checker</th><td>3,201 lines</td><td>Nothing alone: both have to agree</td></tr>
+      <tr><th scope="row">The arithmetic solver</th><td>3,301 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
+      <tr><th scope="row">The ownership checker</th><td>1,071 lines</td><td>Let memory be freed twice, or used after that</td></tr>
+      <tr><th scope="row">Laws of arrays, text and vectors</th><td>65 axioms</td><td>State something about memory that is not so</td></tr>
+    </tbody>
+  </table>
+  <p class="plain">The code generators are tested, not proved, and nobody from outside has audited any of it. An overflow that only makes a number wrong is not an error unless you state a bound, and a server may still deadlock. <a href="docs/roadmap.html">The list of what is open</a> is part of the docs.</p>
+</section>
+
+<section class="wide box" id="box">
+  <h2>One file, no toolchain</h2>
+  <div class="cols"></div>
+</section>
+</main>
+
+<footer class="end">
+  <canvas class="under" aria-hidden="true"></canvas>
+  <div class="wide">
+    <p class="big" aria-hidden="true">Vow</p>
+    <nav aria-label="Everything">
+      <a href="docs/">Docs</a><a href="play/">Playground</a><a href="llms.txt">llms.txt</a><a href="https://github.com/xnetcat/vow">GitHub</a><a href="https://github.com/xnetcat/vow/blob/main/SECURITY.md">Report a hole</a><a href="https://github.com/xnetcat/vow/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p>This site is made by a Vow program. The line work is computed; there is no picture on it.</p>
+  </div>
+</footer>
 <script type="module" src="js/home.js"></script>
 </body>
 </html>

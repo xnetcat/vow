@@ -379,3 +379,28 @@ export function underprint(canvas) {
   addEventListener("vow-lamp", draw);
   draw();
 }
+
+// ---- A braid from side to side -------------------------------------------------------------
+
+export function braid(canvas, { wave = 46, lines = 7 } = {}) {
+  const draw = () => {
+    const { g, w, h } = fit(canvas);
+    const c = inks(canvas);
+    const grad = g.createLinearGradient(0, 0, w, 0);
+    [c.kept, c.deep, c.kept].forEach((v, i) => grad.addColorStop(i / 2, rgb(v)));
+    g.strokeStyle = grad;
+    g.lineWidth = 0.75;
+    g.beginPath();
+    for (let k = 0; k < lines; k++) {
+      const phase = (k / lines) * TAU;
+      for (let x = 0; x <= w + 2; x += 2) {
+        const a = (x / wave) * TAU;
+        const y = h / 2 + (h / 2 - 1) * (0.72 * Math.cos(a + phase) + 0.28 * Math.cos(3 * a - phase));
+        x ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+    }
+    g.stroke();
+  };
+  new ResizeObserver(draw).observe(canvas);
+  addEventListener("vow-lamp", draw);
+}

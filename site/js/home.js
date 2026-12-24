@@ -1,5 +1,7 @@
 // The start page. SPDX-License-Identifier: 0BSD
 import { Seal, frame, underprint } from "./guilloche.js";
+import { lamp } from "./lamp.js";
+import { box, mistakes, ring, speed } from "./sections.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const START = `// Whoever books a seat has to prove that it exists.
@@ -32,7 +34,7 @@ const TRIES = [
 const el = { pre: $(".editor pre"), text: $(".editor textarea"), word: $(".word"), verdict: $(".verdict"), micro: $("textPath"), edge: $(".edge"), tries: $(".tries") };
 const seal = new Seal($(".seal canvas"));
 const redraw = frame(el.edge, { seal: $(".seal") });
-underprint($(".under"));
+for (const c of document.querySelectorAll(".under")) underprint(c);
 
 const esc = (s) => s.replace(/&(?!\w+;)/g, "&amp;").replace(/<(?!\/?(code|span)\b)/g, "&lt;");
 const plain = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -98,17 +100,7 @@ for (const t of TRIES) {
 el.text.addEventListener("input", () => show(el.text.value));
 show(START);
 
-// The lamp.
-const root = document.documentElement;
-const lamp = $(".lamp");
-const lit = () => root.dataset.lamp === "on";
-lamp.setAttribute("aria-pressed", String(lit()));
-lamp.onclick = () => {
-  root.dataset.lamp = lit() ? "off" : "on";
-  lamp.setAttribute("aria-pressed", String(lit()));
-  try { localStorage.lamp = root.dataset.lamp; } catch { /* private window */ }
-  dispatchEvent(new Event("vow-lamp"));
-};
+lamp($(".lamp"));
 
 // Install.
 const COMMANDS = {
@@ -128,3 +120,8 @@ $(".cmd button").onclick = async (e) => {
   e.target.textContent = "Copied";
   setTimeout(() => (e.target.textContent = "Copy"), 1400);
 };
+
+mistakes($("#mistakes"));
+ring($("#overflow"));
+speed($("#speed"));
+box($("#box"));

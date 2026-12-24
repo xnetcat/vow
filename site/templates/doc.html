@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} | Vow</title>
+<meta name="description" content="{{description}}">
+<link rel="alternate" type="text/markdown" href="{{markdown}}" title="This page as Markdown">
+<link rel="stylesheet" href="{{root}}css/vow.css">
+<link rel="stylesheet" href="{{root}}css/docs.css">
+<script>
+  { const saved = (() => { try { return localStorage.lamp } catch { } })();
+    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#text">Skip to the text</a>
+<header class="wide bar">
+  <a class="mark" href="{{root}}" aria-label="Vow, start page">Vow</a>
+  <button class="find" type="button"><span>Search the docs</span><kbd>/</kbd></button>
+  <nav aria-label="Pages">
+    <a href="{{root}}docs/" aria-current="true">Docs</a>
+    <a href="{{root}}play/">Playground</a>
+    <a href="{{root}}#agents">For agents</a>
+    <a href="https://github.com/xnetcat/vow">GitHub</a>
+  </nav>
+  <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+</header>
+<canvas class="braid" aria-hidden="true"></canvas>
+<div class="wide page">
+  <nav class="tree" aria-label="Docs">
+    <details open><summary>All pages</summary>{{tree}}</details>
+  </nav>
+  <main id="text" tabindex="-1">
+    <article>{{body}}</article>
+    <footer>
+      <nav class="turn" aria-label="Next and previous page">{{previous}}{{next}}</nav>
+      <p><a href="{{markdown}}">This page as Markdown</a>, <a href="{{source}}">its source</a>. Something wrong here? <a href="https://github.com/xnetcat/vow/issues/new">Tell us</a>.</p>
+    </footer>
+  </main>
+  <nav class="here" aria-label="On this page">{{here}}</nav>
+</div>
+<dialog class="search" aria-label="Search the docs">
+  <form method="dialog"><input type="search" placeholder="A word, a function or an error code" aria-label="Search for" autocomplete="off" spellcheck="false"><button>Close</button></form>
+  <ol></ol>
+</dialog>
+<script type="module" src="{{root}}js/docs.js"></script>
+</body>
+</html>
