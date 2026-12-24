@@ -30,7 +30,7 @@ memory runs out.
 | time of a file | up to the year 2262 |
 | `O_PATH`, `O_TMPFILE` | errors 22 and 95; no module of the library uses them |
 | processors | a program cannot be kept to some of them, so the pool of `par let` has a thread for each |
-| the end of listening | wakes an `accept` with a time limit within 20 ms, one without at once |
+| the end of listening | wakes an `accept` with a time limit or a token within 20 ms, one without at once |
 | the memory | is limited by that of the machine. There is no `ulimit -v`, so `vow test --memory` builds the limit into the test |
 
 ## How it works
