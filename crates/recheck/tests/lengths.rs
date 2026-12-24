@@ -229,3 +229,27 @@ fn the_second_checker_needs_the_law() {
     let e = rc.clone().add(&bad).expect_err("no law");
     assert_eq!(e[0].code, "E2631", "{e:?}");
 }
+
+/// Equations between values of a type make terms that double with each one. The search for a law
+/// about them stops before it has written out millions of nodes.
+#[test]
+fn equations_that_double_a_term_do_not_stop_the_search() {
+    for (fields, levels) in [(4usize, 12usize), (30, 5)] {
+        let own: Vec<String> = (0..fields).map(|i| format!("a{i}: Q")).collect();
+        let xs: Vec<String> = (0..=levels).map(|i| format!("ghost x{i}: Q")).collect();
+        let hs: Vec<String> = (0..levels)
+            .map(|i| format!("ghost h{i}: Eq(Q, x{i}, Q.q({}))", vec![format!("x{}", i + 1); fields].join(", ")))
+            .collect();
+        let src = format!(
+            "type Q : Own {{ e, q({}) }}
+            fn g(ghost x: Q, n: i64) -> i64 decreases n {{ if n <= 0 {{ 1 }} else {{ g(x, n - 1) }} }}
+            fn f({}, {}, ghost k: Eq(Bool, 0 <= g(x0, 1), true), ref s: Str) -> Eq(Bool, 0 <= Str.len(s), true) {{ auto }}",
+            own.join(", "),
+            xs.join(", "),
+            hs.join(", ")
+        );
+        let start = std::time::Instant::now();
+        both(&src);
+        assert!(start.elapsed().as_secs() < 60, "{fields} fields, {levels} levels: {:?}", start.elapsed());
+    }
+}

@@ -310,6 +310,12 @@ pub fn validate(program: &Program) -> Result<(), BackendError> {
     on_big_stack(|| check::validate(program).map(|_| ()))
 }
 
+/// The functions of a program that keeps all rules but the limits, which are over one of them
+/// by themselves: too large a frame, too many parameters, too deep, too much code.
+pub fn over_limit(program: &Program) -> Vec<vow_ir::FuncId> {
+    on_big_stack(|| Ok(check::over_limit(program))).unwrap_or_default()
+}
+
 /// The type of the result of `op`.
 pub fn prim_result(op: vow_ir::PrimOp) -> vow_ir::Ty {
     check::prim_signature(op).1

@@ -1410,7 +1410,8 @@ enough, optimisation never changes what a program prints, what `main` returns, o
 an endless loop stays one, also when nothing uses its result. What it does change is how much stack
 a recursion needs, because it turns some recursion into loops. One that is too deep with `--no-opt`
 may then give its result, and one without an end may run for ever, where without optimisation it
-ends with a stack overflow. Do not count on either.
+ends with a stack overflow. One without an end that puts its result under a constructor (9.1) takes memory until there is none.
+Do not count on any of this.
 
 Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.

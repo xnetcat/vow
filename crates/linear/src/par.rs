@@ -120,13 +120,18 @@ impl<'a> Checker<'a> {
     }
 
     fn not_a_call(&mut self, val: &Term, what: &str, of: &str) {
+        let hint = match val {
+            // Written like this, or made of a computed argument for a `ref` parameter.
+            Term::Let { .. } => "hint: bind what is computed first, such as the argument for a `ref` parameter, in a `let` of its own before this",
+            _ => "hint: declare one that does this, and call it here with all its arguments",
+        };
         self.diags.push(
             vow_core::Diag::new(
                 E_PAR_NOT_A_CALL,
                 val.span(),
                 format!("{what} must be a call of {of} declared with a body, or of a parameter of function type"),
             )
-            .note("hint: declare one that does this, and call it here with all its arguments"),
+            .note(hint),
         );
     }
 
