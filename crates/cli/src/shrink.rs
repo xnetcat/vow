@@ -42,7 +42,6 @@ fn trimmed(choices: &[u64]) -> &[u64] {
 }
 
 fn simpler(a: &[u64], b: &[u64]) -> bool {
-    let (a, b) = (trimmed(a), trimmed(b));
     (a.len(), a) < (b.len(), b)
 }
 
@@ -68,9 +67,14 @@ pub fn shrink(start: Tape, deadline: Instant, fails: &mut dyn FnMut(&[u64]) -> O
         s.zero();
         s.lower();
         s.lower_together();
+        s.lower_pairs();
+        s.shift();
         s.sort();
         s.redistribute();
         s.lower_and_delete();
+        if s.path.len() == before {
+            s.scan();
+        }
         if s.path.len() == before || s.stopped {
             break;
         }
@@ -91,8 +95,8 @@ struct Shrinker<'a> {
 impl Shrinker<'_> {
     /// Whether `candidate` is a simpler tape that fails, which then is the best.
     fn attempt(&mut self, candidate: &[u64]) -> bool {
-        let candidate = trimmed(candidate);
-        if self.stopped || !simpler(candidate, &self.best.choices) || !self.seen.insert(candidate.to_vec()) {
+        // Zeros at the end change nothing: a tape has them there anyhow.
+        if self.stopped || !simpler(candidate, &self.best.choices) || !self.seen.insert(trimmed(candidate).to_vec()) {
             return false;
         }
         if Instant::now() >= self.deadline {
@@ -224,31 +228,36 @@ impl Shrinker<'_> {
         }
     }
 
-    /// Whether the test still fails with `value` for the choices `places`.
-    fn with(&mut self, places: &[usize], value: u64) -> bool {
+    /// Whether the test still fails with `value`, and what is added for each, for the choices `places`.
+    fn with(&mut self, places: &[(usize, u64)], value: u64) -> bool {
         let mut candidate = self.best.choices.clone();
-        for i in places {
-            match candidate.get_mut(*i) {
-                Some(c) => *c = value,
-                None => return false,
+        for (i, more) in places {
+            match (candidate.get_mut(*i), value.checked_add(*more)) {
+                (Some(c), Some(v)) => *c = v,
+                _ => return false,
             }
         }
         self.attempt(&candidate)
     }
 
-    /// Lowers the choices `places`, which are all the same.
-    fn lower_at(&mut self, places: &[usize]) {
-        let now = |s: &Self| places.first().and_then(|i| s.best.choices.get(*i)).copied().unwrap_or(0);
-        for small in 0..4u64.min(now(self)) {
-            if self.with(places, small) {
+    /// Lowers the choices `places`, each of which is the same number and something added to it, together.
+    fn lower_at(&mut self, places: &[(usize, u64)]) {
+        let now = |s: &Self| places.first().and_then(|(i, more)| s.best.choices.get(*i)?.checked_sub(*more)).unwrap_or(0);
+        // Upwards first, each time about twice as much: the number wanted is mostly small, and a try that does
+        // not fail is cheap where one that does is a test that never ends. Numbers above and below 0 take turns
+        // (`gen.of_code`), so the sign is kept.
+        let mut passed = 0;
+        let sign = now(self) % 2;
+        for small in (0..4).chain((2..64).map(|k| (1 << k) + sign)) {
+            if small >= now(self) || self.stopped || self.with(places, small) {
                 break;
             }
+            passed = small;
         }
-        // By steps of two first: numbers above and below 0 take turns (`gen.of_code`).
         for step in [2, 1] {
             // Fails for `high`, and does not for `low`, both counted in steps down from `from`.
             let from = now(self);
-            let (mut high, mut low) = (0, from / step);
+            let (mut high, mut low) = (0, from.saturating_sub(passed) / step);
             while low - high > 1 && !self.stopped {
                 let middle = high + (low - high) / 2;
                 if self.with(places, from - middle * step) {
@@ -266,11 +275,27 @@ impl Shrinker<'_> {
         }
     }
 
+    /// Tries all small numbers, for tests that fail for few of them, such as those that 100 divides. The
+    /// last resort, because it takes many tries.
+    fn scan(&mut self) {
+        const MOST: usize = 5000;
+        let most = self.tries + MOST;
+        let mut at = 0;
+        while let Some(now) = self.best.choices.get(at).copied() {
+            for v in 4..now.min(256) {
+                if self.stopped || self.tries >= most || self.with(&[(at, 0)], v) {
+                    break;
+                }
+            }
+            at += 1;
+        }
+    }
+
     fn lower(&mut self) {
         let mut at = 0;
         while at < self.len() && !self.stopped {
             if self.best.choices[at] != 0 {
-                self.lower_at(&[at]);
+                self.lower_at(&[(at, 0)]);
             }
             at += 1;
         }
@@ -282,18 +307,66 @@ impl Shrinker<'_> {
         values.sort_unstable();
         values.dedup();
         for v in values.into_iter().rev() {
-            let places: Vec<usize> = (0..self.len()).filter(|i| self.best.choices[*i] == v).collect();
+            let places: Vec<(usize, u64)> = (0..self.len()).filter(|i| self.best.choices[*i] == v).map(|i| (i, 0)).collect();
             if places.len() < 2 || self.stopped {
                 continue;
             }
             self.lower_at(&places);
             // Two of them, where others only look the same.
-            if places.len() > 2 && self.best.choices.get(places[0]) == Some(&v) {
+            if places.len() > 2 && self.best.choices.get(places[0].0) == Some(&v) {
                 let pairs = places.windows(2).chain(places.windows(3)).take(64);
                 for w in pairs {
                     self.lower_at(&[w[0], w[w.len() - 1]]);
                 }
             }
+        }
+    }
+
+    /// Lowers two choices near each other by the same: a test may fail for how far apart they are.
+    fn lower_pairs(&mut self) {
+        let mut i = 0;
+        while i < self.len() && !self.stopped {
+            for j in i + 1..self.len().min(i + 5) {
+                let (Some(a), Some(b)) = (self.best.choices.get(i).copied(), self.best.choices.get(j).copied()) else { break };
+                if a != b && a.min(b) > 1 {
+                    let least = a.min(b);
+                    // The first of them is what `lower_at` looks at.
+                    self.lower_at(&[(i, a - least), (j, b - least)]);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// Takes out an element and lowers the numbers in the others that may mean elements behind it.
+    fn shift(&mut self) {
+        let mut at = 0;
+        while let Some(mut row) = self.rows().get(at).cloned() {
+            // From the last on, and once more from there after a success.
+            let mut n = if row[0].what == 0 { row.len() } else { 0 };
+            while n > 0 && !self.stopped {
+                n -= 1;
+                let gone = row[n];
+                for less in [1, 2] {
+                    let mut candidate = self.best.choices.clone();
+                    let end = row[row.len() - 1].end.min(candidate.len());
+                    // The first choice of an element is not of it.
+                    for p in &row {
+                        for c in candidate.iter_mut().take(p.end.min(end)).skip(p.start + 1) {
+                            if *c >= less * n as u64 && *c >= less {
+                                *c -= less;
+                            }
+                        }
+                    }
+                    candidate.drain(gone.start.min(end)..gone.end.min(end));
+                    if self.attempt(&candidate) {
+                        row = self.rows().get(at).cloned().unwrap_or_default();
+                        n = n.min(row.len());
+                        break;
+                    }
+                }
+            }
+            at += 1;
         }
     }
 
@@ -335,6 +408,16 @@ impl Shrinker<'_> {
         }
     }
 
+    /// Whether the test fails with choice `i` lowered by `less` and choice `j` raised by `more`.
+    fn moved(&mut self, i: usize, j: usize, less: u64, more: u64) -> bool {
+        let mut candidate = self.best.choices.clone();
+        let (Some(a), Some(b)) = (candidate.get(i), candidate.get(j)) else { return false };
+        let (Some(a), Some(b)) = (a.checked_sub(less), b.checked_add(more)) else { return false };
+        candidate[i] = a;
+        candidate[j] = b;
+        less > 0 && self.attempt(&candidate)
+    }
+
     /// Lowers a choice by as much as it raises one behind it: for tests that fail for a sum.
     fn redistribute(&mut self) {
         let mut i = 0;
@@ -342,16 +425,17 @@ impl Shrinker<'_> {
             for j in i + 1..self.len().min(i + 9) {
                 let (Some(a), Some(b)) = (self.best.choices.get(i).copied(), self.best.choices.get(j).copied()) else { break };
                 // All of it: `gen.int` counts a positive number `x` as `2 * x - 1`, so its sum is one more.
-                let part = if b > 2 { a / 2 * 2 } else { 0 };
-                let sizes = std::iter::successors(Some(part), |s| Some(s / 4 * 2)).take_while(|s| *s > 0);
-                for (less, more) in [(a, a), (a, a.saturating_add(1))].into_iter().chain(sizes.map(|s| (s, s))) {
-                    let Some(more) = b.checked_add(more).filter(|_| less > 0) else { continue };
-                    let mut candidate = self.best.choices.clone();
-                    candidate[i] = a - less;
-                    candidate[j] = more;
-                    if self.attempt(&candidate) {
-                        break;
-                    }
+                if self.moved(i, j, a, a) || self.moved(i, j, a, a.saturating_add(1)) {
+                    continue;
+                }
+                let mut size = if b > 2 { a / 2 * 2 } else { 0 };
+                while size > 0 && !self.stopped {
+                    self.moved(i, j, size, size);
+                    size = size / 4 * 2;
+                }
+                // Near the end of a range the steps are others (`gen.place`).
+                if !self.moved(i, j, 2, 1) {
+                    self.moved(i, j, 1, 1);
                 }
             }
             i += 1;
@@ -442,11 +526,30 @@ mod tests {
         assert_eq!(smallest(&noise, |v| v.iter().any(|x| *x <= -100)).0, [-100]);
         assert_eq!(smallest(&noise, |v| v.iter().sum::<i64>() > 1000).0, [1001]);
         assert_eq!(smallest(&noise, |v| v.len() >= 7).0, [0; 7]);
-        assert_eq!(smallest(&noise, |v| v.windows(2).any(|w| w[0] > w[1])).0, [1, 0]);
+        assert_eq!(smallest(&noise, |v| v.windows(2).any(|w| w[0] > w[1])).0, [0, -1]);
         assert_eq!(smallest(&[5, 900, 17, 900, 3], |v| v.iter().enumerate().any(|(i, x)| v[..i].contains(x))).0, [0, 0]);
-        // Several that differ: the simplest numbers there are. A zero at the end costs nothing.
+        // Several that differ: the simplest numbers there are.
         let distinct = |v: &[i64]| v.iter().collect::<HashSet<_>>().len() >= 4;
-        assert_eq!(smallest(&noise, distinct).0, [1, -1, 2, 0]);
+        assert_eq!(smallest(&noise, distinct).0, [0, 1, -1, 2]);
+    }
+
+    #[test]
+    fn finds_what_is_rare_among_small_numbers() {
+        // The codes of 50, 100, .. are 99, 199, ..: nothing between them fails.
+        assert_eq!(smallest(&[7, 3100, 9], |v| v.iter().any(|x| *x > 0 && x % 50 == 0)).0, [50]);
+    }
+
+    #[test]
+    fn numbers_that_belong_together_go_together() {
+        let apart = |d: i64| move |v: &[i64]| v.len() == 2 && v[0] >= 10 && v[0] - v[1] == d;
+        assert_eq!(smallest(&[1 << 40, (1 << 40) - 1], apart(1)).0, [10, 9]);
+        assert_eq!(smallest(&[1 << 40, 1 << 40], apart(0)).0, [10, 10]);
+        // Places in the vector itself.
+        let linked = |v: &[i64]| {
+            let at = |i: i64| usize::try_from(i).ok().and_then(|i| v.get(i)).copied();
+            (0..v.len() as i64).any(|i| at(i).is_some_and(|j| j != i && at(j) == Some(i)))
+        };
+        assert_eq!(smallest(&[0, 0, 0, 0, 0, 6, 5], linked).0, [1, 0]);
     }
 
     #[test]

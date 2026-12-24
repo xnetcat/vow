@@ -715,6 +715,7 @@ proc main() -> i64 {
 | `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
 | `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
 | `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+| `gen` | `T.gen(ref t: gen.Tape) -> gen.Of(T)`, a proc that makes a value for a test (chapter 10, `vow test`); it needs `std/gen.vow` |
 
 `ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
 both checkers like the rest of the program, so nothing about `derive` has to be trusted.
@@ -725,8 +726,8 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
 2. **Type parameters become arguments**, one function for each, after the values:
    `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
    `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
-   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`.
-3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json` and `T.from_json` are procs, and so is a function that calls one,
+   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`; so has `gen`, with `gen_A`.
+3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json`, `T.from_json` and `T.gen` are procs, and so is a function that calls one,
    or one for a type that contains itself inside another type (`kids: vec.Vec(Tree)`). For a type with parameters there is
    also `T.eq_with` and so on, a proc that takes procs.
 4. **`eq` and `Eq`.** `T.eq_true(a, b, ghost h: Eq(Bool, T.eq(a, b), true)) -> Eq(T, a, b)` is derived where it is
@@ -737,7 +738,8 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    string, says nothing about the copy (there is no law that `Str.clone(s)` is equal to `s`), so `clone` of such a type is
    a type error: write that one by hand, with a test. `from_json` has to make the proof: a field
    `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
-   to `auto`, and a ghost field that is none is `E1043`.
+   to `auto`, and a ghost field that is none is `E1043`. `gen` tests such a field, and one of the type `Eq(i64, a, b)`, in the same way, and
+   makes the value again when the test fails. If that is mostly so, write `T.gen` by hand and make only values that pass.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
    loops along it, so a list of millions is no problem. A tree uses the stack for its
    depth. So does JSON, whose text may be 256 levels deep.
@@ -1431,7 +1433,8 @@ vow check FILE [--json] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
-vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
+vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N]
+         [--cases N] [--seed N] [--shrink S] [--replay CHOICES] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
@@ -1448,14 +1451,14 @@ read or the executable cannot be started.
 ### `vow test`
 
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
-packages and hidden directories. The tests of a file are the `proc test.NAME() -> Bool` it declares
+packages and hidden directories. The tests of a file are the `proc test.NAME(..) -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
 Each file is checked on its own, each test is its own executable and process (`main` is not part of
 it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
-"filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis"}], "errors":
+"filtered", "tests": [{"file", "name", "ok", "reason", "stdout", "stderr", "millis", "property"}], "errors":
 [{"file", "diagnostics"}]}`. Put tests in files of their own, which import what they test:
 
 ```vow
@@ -1469,6 +1472,61 @@ proc main() -> i64 { 0 }
 ```
 
 The example `examples/workspace/` is an application with two packages.
+
+**A test with parameters** is a property: it has to hold for all values, and `vow test` makes 200 (`--cases N`) of them.
+
+```vow
+import "std/gen.vow";
+import "std/vec.vow";
+
+type Percent { percent(n: i64, ghost ok: Eq(Bool, 0 <= n && n <= 100, true)) } derive (show, gen)
+
+fn part(p: Percent, of: i64) -> i64 { match p { percent(n) => i64.div(of * n, 100) } }
+
+proc test.a_part_is_not_more(
+  p: Percent, of: i64, ghost small: Eq(Bool, 0 <= of && of <= 1000000000, true)
+) -> Bool {
+  part(p, of) <= of
+}
+
+proc test.push_then_pop(v: vec.Vec(i64), x: i64) -> Bool {
+  let n = vec.len(i64, v);
+  let v = vec.push(i64, v, x);
+  let longer = vec.len(i64, v) == n + 1;
+  vec.drop(i64, v);
+  longer
+}
+
+proc main() -> i64 { 0 }
+```
+
+1. **Parameters.** The file imports `std/gen.vow`. `i64`, `Bool`, `f64`, `Str` (any bytes), `Unit`, vectors, lists, maps and options can
+   be made; a type `T` of the program needs `T.gen`, `T.show` and, when it is linear, `T.free`, by `derive (show, gen, free)` or by
+   hand ([`LIBRARY.md`](LIBRARY.md), `std/gen.vow`). What is missing is `E1041`. A ghost parameter with an equation is a condition: values that
+   do not meet it are made again, and the number of these is said when it is large. If no values are left, the test fails. A `ref` parameter is
+   freed after the test. The result is written `Bool`.
+2. **The values.** The first case has the simplest values, later ones have larger ones. They depend on `--seed N` (0) and the number of the
+   case alone, so a run repeats, on every target. Extreme numbers, equal numbers and neighbours are more frequent than by chance.
+3. **A failure** is `false`, and every other way in which a test can fail, each case with 10 s or `--timeout`. `vow test` then looks for the
+   smallest values that fail in the same way, for at most 20 s (`--shrink S`). It works on the choices that values are made from
+   and not on the values, so whatever it shows was made by the generator and meets the conditions, and it works for each
+   type without a word about it. It shows the values, the case, how many tries it took, what the test printed for these values, and
+   a line to run this case again:
+
+   ```text
+   FAIL t.vow: test.sorted: returned false
+     v = [0, 0]
+     case 27 of 200 with seed 0; made smaller in 1 step (20 tried in 0.1 s)
+     again: vow test t.vow --filter test.sorted --replay 1,0,1
+   ```
+
+   The numbers after `--replay` are the choices. They mean the same values as long as the parameters and the generators stay as they
+   are, so what is worth keeping becomes a test without parameters. With `--replay`, a `--filter` that is the whole name of a test means only
+   that one. When the same values do not fail again, that is said: such a test depends on time, on threads or on files.
+4. **`--json`:** `property` is `null` for a test without parameters, and else `{"cases", "without_values", "refused", "seed", "failed"}`.
+   `failed` is `null` or `{"case", "values": [{"name", "value"}], "steps", "tried", "millis", "stopped", "notes", "replay", "again"}`.
+
+How small the values get is measured in [`internals/properties.md`](internals/properties.md).
 
 ### `vow fmt`
 
@@ -1608,11 +1666,13 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
-| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show` and `json`, or one that comes twice |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show`, `json` and `gen`, or one that comes twice |
 | `E1041` | A function that a derived one would call and that is not there, or has other parameters |
 | `E1042` | A field whose type has no name to call a function by, such as a function type |
-| `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
+| `E1043` | `derive (json)` or `derive (gen)` for a type with a ghost field that nothing could prove |
 | `E1044` | A `rec` group with something in it that is no proc, or with nothing in it |
+| `E1060` | `derive (gen)` for a type each of whose values contains another one, so that none ever ends |
+| `E1061` | A test with a parameter for which no value can be made: a type, a function, a ghost one that is no equation, or one without a name of its own |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -1767,7 +1827,7 @@ code is missing here):
 | `E4025` | A malformed `pkg:` import path |
 | `E4026` | An import of a file outside the importing package's directory |
 | `E4027` | A declaration in a package file outside the package's names |
-| `E4028` | A `test.` declaration that is not a `proc` with no parameters returning `Bool` |
+| `E4028` | A `test.` declaration that is not a `proc` returning `Bool` |
 | `E4029` | Fetching a git dependency failed |
 
 ## 12. What the language does not have

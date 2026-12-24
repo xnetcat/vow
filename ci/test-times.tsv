@@ -32,6 +32,7 @@ vow-lower:test:sorting	51
 vow-cli:test:tls	40
 vow-backend:test:pressure	39
 vow-cli:test:robust	37
+vow-cli:test:properties	37
 vow-lower:test:texts	35
 vow-lower:test:chan	33
 vow-lower:test:hashes	33

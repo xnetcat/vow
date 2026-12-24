@@ -1,0 +1,192 @@
+// Programs with a mistake, and for each a test that finds it. `properties.rs` has the smallest values that must be
+// shown for them.
+import "std/encoding.vow";
+import "std/gen.vow";
+import "std/option.vow";
+import "std/sort.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Sorts, and loses what is there twice. -----
+
+proc sorted(v: vec.Vec(i64)) -> vec.Vec(i64) {
+  let s = sort.vec(i64, v, fn(ref a: i64, ref b: i64) => a <= b);
+  let out = loop (i: i64 = 0, out: vec.Vec(i64) = vec.new(i64), last: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(i64) {
+    if i < vec.len(i64, s) {
+      let x = vec.at(i64, s, i);
+      continue(i + 1, if 0 < i && last == x { out } else { vec.push(i64, out, x) }, x)
+    } else { break(out) }
+  };
+  vec.drop(i64, s);
+  out
+}
+
+proc test.sort_keeps_all(v: vec.Vec(i64)) -> Bool {
+  let n = vec.len(i64, v);
+  let s = sorted(v);
+  let same = vec.len(i64, s) == n;
+  vec.drop(i64, s);
+  same
+}
+
+// ----- Splits a line at its commas, and leaves out empty fields. -----
+
+proc fields(ref line: Str) -> vec.Vec(Str) {
+  loop (i: i64 = 0, field: Str = "", out: vec.Vec(Str) = vec.new(Str)) -> vec.Vec(Str) {
+    let b = text.byte_at(line, i);
+    if b < 0 { break(vec.push(Str, out, field)) }
+    else if b == ',' && 0 < Str.len(field) { continue(i + 1, "", vec.push(Str, out, field)) }
+    else if b == ',' { continue(i + 1, field, out) }
+    else { continue(i + 1, text.push_byte(field, b), out) }
+  }
+}
+
+proc commas(ref s: Str) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 { break(n) } else { continue(i + 1, if b == ',' { n + 1 } else { n }) }
+  }
+}
+
+proc test.a_field_more_than_commas(ref line: Str) -> Bool {
+  let f = fields(line);
+  let n = vec.len(Str, f);
+  vec.free_all(Str, f, Str.drop);
+  n == commas(line) + 1
+}
+
+// ----- The middle of two numbers, whose sum is too large. -----
+
+proc test.middle_is_between(lo: i64, hi: i64, ghost h: Eq(Bool, 0 <= lo && lo <= hi, true)) -> Bool {
+  let m = i64.div(lo + hi, 2);
+  lo <= m && m <= hi
+}
+
+// ----- A cache with room for two, whose third entry takes the place of the wrong one. -----
+
+type Op { put(key: i64, value: i64), get(key: i64) } derive (show, gen)
+
+type Cache { cache(k0: i64, v0: i64, k1: i64, v1: i64, used: i64) }
+
+// The first entry is the older one, and should go.
+proc Cache.put(c: Cache, key: i64, value: i64) -> Cache {
+  let cache(k0, v0, k1, v1, used) = c;
+  if used >= 1 && k0 == key { Cache.cache(k1, v1, key, value, used) }
+  else if used == 0 { Cache.cache(0, 0, key, value, 1) }
+  else if used == 1 { Cache.cache(k1, v1, key, value, 2) }
+  else if k1 == key { Cache.cache(k0, v0, key, value, 2) }
+  else { Cache.cache(k0, v0, key, value, 2) }
+}
+
+fn Cache.get(c: Cache, key: i64) -> option.Option(i64) {
+  let cache(k0, v0, k1, v1, used) = c;
+  if used >= 1 && k1 == key { option.Option.some(i64, v1) } else if used == 2 && k0 == key { option.Option.some(i64, v0) }
+  else { option.Option.none(i64) }
+}
+
+// What was put in last must be there.
+proc test.cache_has_the_last_two(ref ops: vec.Vec(Op)) -> Bool {
+  loop (i: i64 = 0, c: Cache = Cache.cache(0, 0, 0, 0, 0), last: i64 = 0, before: i64 = 0, n: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(Op, ops) {
+      match vec.at(Op, ops, i) {
+        put(key, value) => {
+          let c = Cache.put(c, key, value);
+          if n > 0 && key == last { continue(i + 1, c, last, before, n) } else { continue(i + 1, c, key, last, n + 1) }
+        },
+        get(key) => {
+          let there = match Cache.get(c, key) { none => false, some(v) => true };
+          if (n > 0 && key == last || n > 1 && key == before) && !there { break(false) } else { continue(i + 1, c, last, before, n) }
+        },
+      }
+    } else { break(true) }
+  }
+}
+
+// ----- Searches a sorted vector, and stops one too early. -----
+
+proc found(ref v: vec.Vec(i64), x: i64) -> Bool {
+  loop (lo: i64 = 0, hi: i64 = vec.len(i64, v) - 1) -> Bool {
+    if lo < hi {
+      let m = lo + i64.div(hi - lo, 2);
+      let y = if 0 <= m && m < vec.len(i64, v) { vec.at(i64, v, m) } else { 0 };
+      if y == x { break(true) } else if y < x { continue(m + 1, hi) } else { continue(lo, m - 1) }
+    } else { break(false) }
+  }
+}
+
+proc test.search_finds_all(v: vec.Vec(i64)) -> Bool {
+  let v = sort.vec(i64, v, fn(ref a: i64, ref b: i64) => a <= b);
+  let all = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) { if found(v, vec.at(i64, v, i)) { continue(i + 1) } else { break(false) } } else { break(true) }
+  };
+  vec.drop(i64, v);
+  all
+}
+
+// ----- Cuts a text to a number of bytes, through the middle of a letter. -----
+
+type Text : Own { text(s: Str) } derive (free, show)
+
+proc Text.gen(ref t: gen.Tape) -> gen.Of(Text) { gen.Of.made(Text, Text.text(gen.utf8(t))) }
+
+proc test.cut_is_text(t: Text, n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Bool {
+  match t {
+    text(s) => {
+      let c = text.slice(s, 0, std.min(n, Str.len(s)));
+      let ok = encoding.is_utf8(c);
+      Str.drop(c);
+      Str.drop(s);
+      ok
+    },
+  }
+}
+
+// ----- Counts equal neighbours, with room for a count up to 3. -----
+
+fn same(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
+
+proc test.runs_come_back(ref v: vec.Vec(Bool)) -> Bool {
+  // What comes back is the length of all runs.
+  let n = loop (i: i64 = 0, run: i64 = 0, sum: i64 = 0, last: Bool = false, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(Bool, v) {
+      let b = vec.at(Bool, v, i);
+      if 0 < run && same(b, last) { continue(i + 1, i64.and(run + 1, 3), sum, b) } else { continue(i + 1, 1, sum + run, b) }
+    } else { break(sum + run) }
+  };
+  n == vec.len(Bool, v)
+}
+
+// ----- Knows of leap years only that they come every four years. -----
+
+type Year { year(n: i64) } derive (show)
+
+proc Year.gen(ref t: gen.Tape) -> gen.Of(Year) { gen.Of.made(Year, Year.year(gen.between(t, 1, 9999))) }
+
+proc test.leap_years(y: Year) -> Bool {
+  match y {
+    year(n) => {
+      let simple = i64.rem(n, 4) == 0;
+      let right = i64.rem(n, 4) == 0 && (i64.rem(n, 100) != 0 || i64.rem(n, 400) == 0);
+      same(simple, right)
+    },
+  }
+}
+
+// ----- Ends in other ways than with an answer. -----
+
+proc deep(n: i64) -> i64 { if n <= 0 { 0 } else { let r = deep(n - 1); i64.xor(r * 3, n) } }
+
+proc test.too_deep(n: i64) -> Bool { deep(if n > 1000 { 1000000000 } else { n }) >= 0 || true }
+
+proc test.never_ends(ref v: vec.Vec(i64)) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(i64, v) {
+      let x = vec.at(i64, v, i);
+      if x == 7 { continue(i) } else { continue(i + 1) }
+    } else { break(true) }
+  }
+}
+
+proc test.takes_all_memory(n: i64) -> Bool {
+  if n < -1000 { loop (v: vec.Vec(i64) = vec.new(i64)) -> Bool { continue(vec.push(i64, v, n)) } } else { true }
+}

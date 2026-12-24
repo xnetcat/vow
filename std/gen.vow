@@ -29,8 +29,9 @@ type gen.Of(T: Own) : Own { made(value: T), refused }
 
 // `fresh`: choices are drawn at random; otherwise they are given. `size` says how large values should be, from 0
 // to 100. `room` is how many more choices may be drawn: after that all are 0. `tries` is how often a value may
-// still be refused and made again, and `refused` how often one was.
-type gen.Now { now(fresh: Bool, rng: random.Rng, size: i64, room: i64, tries: i64, refused: i64) }
+// still be refused and made again, and `refused` how often one was. `old` is one of the choices so far, one of
+// `0 .. of - 1`, for numbers that are equal.
+type gen.Now { now(fresh: Bool, rng: random.Rng, size: i64, room: i64, tries: i64, refused: i64, old: i64, of: i64) }
 
 // `spans` has three numbers for each part of the tape that belongs together: what it is, where it starts and where
 // it ends, or -1. `open` has the numbers of those that have not ended.
@@ -53,15 +54,15 @@ proc gen.start(now: gen.Now, given: vec.Vec(i64)) -> gen.Tape {
 }
 
 // The tape for the case `case` of `cases`, all made from the one number `seed`. Later cases are larger; the first
-// is the simplest there is.
+// is the simplest there is, if no condition refuses it.
 proc gen.tape(seed: i64, case: i64, cases: i64) -> gen.Tape {
   let first = random.next(random.from(seed + case * 7809847782465536323));
   let size = if case <= 0 { 0 } else if cases <= case { 100 } else { 1 + i64.div(case * 99, cases) };
-  gen.start(gen.Now.now(true, random.from(first.value), size, 6000, 1000, 0), vec.new(i64))
+  gen.start(gen.Now.now(true, random.from(first.value), size, 6000, 1000, 0, 0, 1), vec.new(i64))
 }
 
 // A tape that gives these choices, and then only 0.
-proc gen.replay(choices: vec.Vec(i64)) -> gen.Tape { gen.start(gen.Now.now(false, random.from(0), 0, 0, 0, 0), choices) }
+proc gen.replay(choices: vec.Vec(i64)) -> gen.Tape { gen.start(gen.Now.now(false, random.from(0), 0, 0, 0, 0, 0, 1), choices) }
 
 // Gives the tape back.
 proc gen.end(t: gen.Tape) -> Unit {
@@ -80,10 +81,20 @@ fn gen.answer(s: gen.State, q: gen.Ask) -> shared.Did(gen.State, i64) {
   let state(now, given, taken, spans, open) = s;
   let ask(n, wish) = q;
   let i = vec.len(i64, taken);
-  let now(fresh, rng, size, room, tries, refused) = now;
+  let now(fresh, rng, size, room, tries, refused, old, of) = now;
+  let mk(r, rng) = random.next(rng);
+  // Two random numbers are hardly ever the same, but programs do something else when they are, or when they
+  // are next to each other.
+  let wish = if n != of || size <= 0 { wish } else {
+    let kind = i64.and(r, 31);
+    if kind < 2 { old } else if kind == 2 { old + 1 } else if kind == 3 { old - 1 } else if kind == 4 { old + 2 } else if kind == 5 { old - 2 }
+    else { wish }
+  };
   let x = if fresh { if 0 < room { wish } else { 0 } } else if i < vec.len(i64, given) { vec.at(i64, given, i) } else { 0 };
   let x = if n == 0 || gen.less(x, n) { x } else { 0 };
-  let now = gen.Now.now(fresh, rng, size, room - 1, tries, refused);
+  // Which choices are of the same kind only `n` tells; there is no need to help with small ones.
+  let keep = (n == 0 || gen.less(256, n)) && i64.and(r, 32) == 0;
+  let now = gen.Now.now(fresh, rng, size, room - 1, tries, refused, if keep { x } else { old }, if keep { n } else { of });
   shared.Did.did(gen.State, i64, gen.State.state(now, given, vec.push(i64, taken, x), spans, open), x)
 }
 
@@ -97,9 +108,9 @@ proc gen.choose(ref t: gen.Tape, n: i64, wish: i64) -> i64 {
 
 fn gen.draw(s: gen.State) -> shared.Did(gen.State, i64) {
   let state(now, given, taken, spans, open) = s;
-  let now(fresh, rng, size, room, tries, refused) = now;
+  let now(fresh, rng, size, room, tries, refused, old, of) = now;
   let mk(x, next) = random.next(rng);
-  let now = gen.Now.now(fresh, next, size, room, tries, refused);
+  let now = gen.Now.now(fresh, next, size, room, tries, refused, old, of);
   shared.Did.did(gen.State, i64, gen.State.state(now, given, taken, spans, open), if fresh { x } else { 0 })
 }
 
@@ -163,13 +174,15 @@ fn gen.cut(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) { vec.truncate(i64, v, n, fn
 
 fn gen.go_back(s: gen.State, m: gen.Mark) -> shared.Did(gen.State, Bool) {
   let state(now, given, taken, spans, open) = s;
-  let now(fresh, rng, size, room, tries, refused) = now;
+  let now(fresh, rng, size, room, tries, refused, old, of) = now;
   let mark(n, some, opened) = m;
   if fresh && 0 < tries {
-    let now = gen.Now.now(fresh, rng, size, room + vec.len(i64, taken) - n, tries - 1, refused + 1);
+    // It may be that only larger values will do.
+    let size = if i64.and(refused, 3) == 3 { std.min(size + 1, 100) } else { size };
+    let now = gen.Now.now(fresh, rng, size, room + vec.len(i64, taken) - n, tries - 1, refused + 1, old, of);
     shared.Did.did(gen.State, Bool, gen.State.state(now, given, gen.cut(taken, n), gen.cut(spans, some), gen.cut(open, opened)), true)
   } else {
-    let now = gen.Now.now(fresh, rng, size, room, tries, refused + 1);
+    let now = gen.Now.now(fresh, rng, size, room, tries, refused + 1, old, of);
     shared.Did.did(gen.State, Bool, gen.State.state(now, given, taken, spans, open), false)
   }
 }
@@ -362,8 +375,11 @@ proc gen.str_of(ref t: gen.Tape, ref alphabet: Str) -> Str {
   }
 }
 
-// The place of a character in the order for `gen.utf8`: those of ASCII as above, then by their numbers.
-fn gen.char_of(i: i64) -> i64 { if i < 128 { gen.byte_of(i) } else if i < 55296 { i } else { i + 2048 } }
+// The characters in the order for `gen.utf8`: those of ASCII as above, then `é` and others of two bytes that can be
+// seen, then by their numbers.
+fn gen.char_of(i: i64) -> i64 {
+  if i < 128 { gen.byte_of(i) } else if i < 256 { 128 + i64.and(i - 23, 127) } else if i < 55296 { i } else { i + 2048 }
+}
 
 fn gen.utf8_wish(r: i64) -> i64 {
   match i64.and(i64.shr_u(r, 4), 15) {
@@ -579,7 +595,7 @@ proc gen.push_line(out: Str, letter: i64, ref v: vec.Vec(i64)) -> Str {
 }
 
 fn gen.empty() -> gen.State {
-  gen.State.state(gen.Now.now(false, random.from(0), 0, 0, 0, 0), vec.new(i64), vec.new(i64), vec.new(i64), vec.new(i64))
+  gen.State.state(gen.Now.now(false, random.from(0), 0, 0, 0, 0, 0, 1), vec.new(i64), vec.new(i64), vec.new(i64), vec.new(i64))
 }
 
 // Ends the tape and gives what it has written down.

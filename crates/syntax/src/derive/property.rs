@@ -43,6 +43,14 @@ pub(crate) fn property(d: &ast::Decl, src: &str, globals: &Globals, vis: Vis) ->
     }
     let fields = params.iter().map(|p| Field { name: &p.name.name, ghost: p.mult == Mult::Ghost, ty: &p.ty, span: p.span });
     let ctors = vec![Ctor { name: "case", fields: fields.collect() }];
+    if globals.kind(&data).is_some() {
+        let message = format!("`{}` cannot be tested: `{data}` is what `vow test` declares for its parameters", name.name);
+        return Some(Err(vec![Diag::new(codes::PROPERTY_PARAM, name.span, message).note(format!("give the other `{data}` another name"))]));
+    }
+    if globals.visible_kind("gen.serve", vis).is_none() {
+        let message = format!("`{}` cannot be tested: it has parameters, whose values `std/gen.vow` makes, and this file does not see that", name.name);
+        return Some(Err(vec![Diag::new(codes::DERIVE_FUNCTION, name.span, message).note("add `import \"std/gen.vow\";`")]));
+    }
     let mut g = Gen {
         data: &data,
         linear: true,

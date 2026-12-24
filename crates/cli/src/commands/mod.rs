@@ -6,6 +6,7 @@ mod expand;
 mod fmt;
 pub mod lsp;
 mod project;
+mod property;
 mod test;
 
 use std::process::ExitCode;
@@ -20,6 +21,7 @@ pub const USAGE: &str = "  vow new NAME
   vow add NAME --path DIR | --git URL --rev COMMIT
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
+           [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
            [--no-cache] [--no-recheck] [--no-opt]
   vow fmt FILE... [--check]
   vow expand FILE

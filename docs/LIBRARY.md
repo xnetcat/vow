@@ -1,6 +1,6 @@
 # The library
 
-Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5) and programs (section 6). `vow check` proves everything
+Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
 in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
@@ -821,7 +821,61 @@ proc main() -> i64 {
 }
 ```
 
-## 7. Limits
+## 7. Tests
+
+### `std/gen.vow`
+
+Makes values for tests with parameters ([`LANGUAGE.md`](LANGUAGE.md) 10, `vow test`). A generator is a proc
+`T.gen(ref t: gen.Tape) -> gen.Of(T)`, which gives `gen.Of.made(T, x)`, or `gen.Of.refused(T)` when there is no value for these choices.
+`derive (gen)` writes one; write it by hand when it should make other values, or when most values fail a condition:
+
+```vow
+import "std/gen.vow";
+import "std/vec.vow";
+
+// Text as it stands in a file of settings, and two numbers of which the second is larger.
+type Entry : Own { entry(name: Str, text: Str) } derive (free, show)
+
+type Span { span(from: i64, to: i64, ghost h: Eq(Bool, from <= to, true)) } derive (show)
+
+proc Entry.gen(ref t: gen.Tape) -> gen.Of(Entry) {
+  gen.Of.made(Entry, Entry.entry(gen.str_of(t, "abcxyz_"), gen.utf8(t)))
+}
+
+proc Span.gen(ref t: gen.Tape) -> gen.Of(Span) {
+  let a = gen.between(t, 0, 1000);
+  let b = gen.between(t, a, 1000);
+  if a <= b { gen.Of.made(Span, Span.span(a, b)) } else { gen.Of.refused(Span) }
+}
+
+proc test.nothing_is_negative(ref entries: vec.Vec(Entry), s: Span) -> Bool {
+  match s { span(from, to) => 0 <= to - from && 0 <= vec.len(Entry, entries) }
+}
+
+proc main() -> i64 { 0 }
+```
+
+| Generator | What it makes, and what is simplest |
+|---|---|
+| `gen.int(t)` | Any `i64`: mostly small ones, and often the extremes, powers of two and their neighbours. 0, 1, -1, 2, -2, .. |
+| `gen.between(t, lo, hi)`, `gen.below(t, n)` | One of `lo .. hi`, with both, or of `0 .. n - 1`. What is nearest to 0 comes first. |
+| `gen.bool(t)`, `gen.float(t)` | `false` first. Whole floats first, then fractions, then `-0.0`, the infinities, a NaN and the like, then any bits. |
+| `gen.ascii(t)`, `gen.str_of(t, alphabet)` | Letters first; the bytes of `alphabet` in its order. |
+| `gen.utf8(t)`, `gen.str(t)` | Characters of all planes, `é` first after ASCII. `gen.str` makes any bytes, which is what a `Str` is, and is what is taken for a `Str`. |
+| `gen.vec(T, t, make, free)`, `gen.list`, `gen.map`, `gen.intmap` | Containers of what `make` makes. The keys of a map are any strings or numbers. |
+| `gen.option(T, t, make)`, `gen.owned(T, t, make, free)` | `none` first. |
+| `gen.one_of(T, t, choices, clone)` | A copy of an element of a vector, the first one first. |
+| `gen.either(T, t, first, second)` | What one of two generators makes. |
+| `gen.such_that(T, t, make, test, free)` | What `make` makes and `test` accepts. It tries up to 1000 times for a case, so `test` should accept a good part. |
+| `gen.again(T, t, once)` | The same for a generator that finds out in the middle that it must refuse. |
+| `gen.check(T, seed, cases, make, run)` | Runs `run` for so many values in a program of your own, also in a browser, and gives the number of the first case that fails, or -1. It does not look for smaller values. |
+
+A generator of your own decides by these, or by `gen.choose(t, n, wish)`, one of `0 .. n - 1`: `wish` is what a random tape takes, from
+`gen.random(t)` and `gen.size(t)`, and a tape with given choices ignores it. So the value may depend only on what is chosen.
+`gen.open(t, what)` and `gen.close(t)` go round a part that contains others of its kind, such as a tree with its subtrees; `vow test`
+then tries the part inside in place of the whole. `what` is any number but 0.
+
+## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

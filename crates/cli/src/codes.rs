@@ -56,7 +56,7 @@ pub const E_PACKAGE_IMPORT_PATH: &str = "E4025";
 pub const E_LEAVES_PACKAGE: &str = "E4026";
 /// A declaration in a package file outside the package's names.
 pub const E_PACKAGE_DECL_NAME: &str = "E4027";
-/// A `test.` declaration that is not a `proc` with no parameters returning `Bool`.
+/// A `test.` declaration that is not a `proc` returning `Bool`.
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.
 pub const E_FETCH: &str = "E4029";
@@ -88,7 +88,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PACKAGE_IMPORT_PATH, "a malformed `pkg:` import path"),
     (E_LEAVES_PACKAGE, "an import of a file outside the importing package's directory"),
     (E_PACKAGE_DECL_NAME, "a declaration in a package file outside the package's names"),
-    (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` with no parameters returning `Bool`"),
+    (E_NOT_A_TEST, "a `test.` declaration that is not a `proc` returning `Bool`"),
     (E_FETCH, "fetching a git dependency failed"),
     (E_NO_PAGE, "a program without the exports of a page, built for the web"),
 ];

@@ -106,9 +106,6 @@ impl Gen<'_> {
                 self.needed(Some(f), make);
                 return format!("  let {var} = {make}({t});\n");
             }
-            if h == "Unit" {
-                return format!("  let {var} = Unit.unit;\n");
-            }
         }
         let made = self.apply(Op::Gen, f, f.ty, names, &[t]).map(|p| p.text).unwrap_or_default();
         format!("  let made({var}) = {made} else {{ refused => {refused} }};\n")

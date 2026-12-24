@@ -658,6 +658,7 @@ impl<'a> Gen<'a> {
             ("Unit", Op::Show) => Some("\"unit\"".into()),
             ("Unit", Op::ToJson) => Some("json.Value.null".into()),
             ("Unit", Op::FromJson) => Some(format!("json.read_unit({x})")),
+            ("Unit", Op::Gen) => return Some(Piece { text: "gen.Of.made(Unit, Unit.unit)".into(), proc: true }),
             _ => None,
         };
         if let Some(text) = leaf {
@@ -738,6 +739,13 @@ impl<'a> Gen<'a> {
                     Some(m) if !self.sees_module(m) => ("which this file does not see", format!("add `import \"std/{m}.vow\";`")),
                     Some(_) => ("which does not exist", format!("write the function for `{}` by hand", self.data)),
                     None if self.globals.kind(&name).is_some() => ("which this file does not see", format!("import the file that declares `{name}`")),
+                    None if matches!(h, "Array" | "Bytes" | "I32s" | "I16s" | "F32s") => (
+                        "which does not exist",
+                        match self.test {
+                            Some(_) => format!("`{h}` is built in; test with a type of your own around it, and write its functions by hand"),
+                            None => format!("`{h}` is built in; write the function for `{}` by hand", self.data),
+                        },
+                    ),
                     None => (
                         "which does not exist",
                         format!("write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`", self.test.unwrap_or(self.data), op.word()),

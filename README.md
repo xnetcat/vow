@@ -125,7 +125,7 @@ vow check FILE                      type-check, prove, and list what the program
 vow run FILE [-- ARG...]            build a native executable and run it
 vow build FILE [--target TARGET] [-o OUT]
                                     an executable, a WebAssembly module or a page
-vow test [FILE...]                  run every `proc test.NAME() -> Bool`
+vow test [FILE...]                  run every `proc test.NAME(..) -> Bool`
 vow fmt FILE... [--check]           the one canonical layout
 vow expand FILE                     what each `derive` of the file wrote
 vow new NAME, vow add NAME .., vow fetch

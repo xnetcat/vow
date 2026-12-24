@@ -10,7 +10,7 @@ output. A `vow-error` block fails with the code on its first line. `crates/cli/t
 vow run prog.vow -- ARG...     # check, build natively, run; exit status is main's result mod 256
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
-vow test                       # every `proc test.NAME() -> Bool` of the package
+vow test                       # every `proc test.NAME(..) -> Bool` of the package
 vow fmt prog.vow               # the one layout
 vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares
 ```
@@ -554,9 +554,8 @@ proc main() -> i64 {
 }
 ```
 
-Standard input: `io.stdin()` gives a handle; `io.read_stdin()` gives it all as `io.Text`. Whole
-files: `fs.read(path)`, `fs.write(path, s)`. Output to a pipe is buffered and written at exit,
-before anything that waits, and by `io.flush()`.
+Standard input: `io.stdin()` gives a handle; `io.read_stdin()` gives it all as `io.Text`. Whole files: `fs.read(path)`,
+`fs.write(path, s)`. Output to a pipe is buffered and written at exit, before anything that waits, and by `io.flush()`.
 
 ## An HTTP server
 
@@ -689,12 +688,11 @@ JSON is `std/json.vow`; a server for the page is `std/site.vow`. All of it: [`WE
 
 ## Threads
 
-`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc
-calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`,
-and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
-wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
-parallel folds, maps and sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and
-take several in one order.
+`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc calls
+inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one
+borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait. Threads talk
+over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has parallel folds, maps and
+sorting. Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and take several in one order.
 
 All of it works in WebAssembly, too: threads are workers. There `par let` alone runs in order unless the program is built with
 `--threads`; `spawn` and channels need no flag. From JavaScript call `await app.main()` and `await app.call("name", ..)`: an
@@ -730,13 +728,16 @@ proc main() -> i64 {
 
 ## Tests and packages
 
-A test is a `proc` with no parameters returning `Bool` (`true` passes). `vow test FILE...` runs the
-`test.*` of each file (without files: those of the current package), each in its own process.
+A test is a `proc test.NAME(..) -> Bool` (`true` passes). `vow test FILE...` runs those of each file (without files: of the
+current package), each in its own process. With parameters it has to hold for all values: 200 are made, and the smallest that
+fails is shown, with a line to run it again. Prefer that where you can say what must hold: there and back, against a simple model.
 
 ```vow
+import "std/gen.vow";
 fn double(x: i64) -> i64 { x + x }
+type Even { even(n: i64, ghost h: Eq(i64, i64.rem(n, 2), 0)) } derive (show, gen)   // a linear type: `free` too
 proc test.double_of_two() -> Bool { double(2) == 4 }
-proc test.double_wraps() -> Bool { double(9223372036854775807) == -2 }
+proc test.half(e: Even, ghost h: Eq(Bool, 0 <= e.n, true)) -> Bool { double(i64.div(e.n, 2)) == e.n }
 ```
 
 ```sh
@@ -745,12 +746,10 @@ vow add json --path ../json        # or --git https://host/json.git --rev <40 he
 vow fetch                          # after editing vow.pkg by hand
 ```
 
-`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a
-dependency. All names share one flat namespace (write `geom.area`); every name a package declares
-starts with the package's name. Details in [`LANGUAGE.md`](LANGUAGE.md).
-
-`extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly
-only); `export fn`/`export proc` is callable by the host.
+`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
+one flat namespace (write `geom.area`); every name a package declares starts with the package's name.
+`extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); `export
+fn`/`export proc` is callable by the host.
 
 ## The library
 
@@ -803,7 +802,8 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
 `ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `gzip` (text and packed data); `bigint`,
-`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs);
+`gen` (values for tests, when `derive (gen)` does not make the right ones).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
 anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,
@@ -838,13 +838,13 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 
 ## What Vow cannot do
 
-- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove
-  it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
-  with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
-- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
-  stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in
-  `rec { .. }`), universe polymorphism.
-- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
-  strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
-- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
-  sockets only natively; TLS is 1.3 only, and its cryptography has had no outside audit.
+- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove it), an endless loop or
+  recursion in a `proc`, too deep non-tail recursion (the program stops with `stack overflow`), deadlock. Proofs prove what
+  you state, and every index, divisor and free.
+- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods, stored pure functions
+  (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in `rec { .. }`),
+  universe polymorphism.
+- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower); strings are bytes; keys of
+  hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
+- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly; sockets only natively; TLS
+  is 1.3 only, and its cryptography has had no outside audit.
