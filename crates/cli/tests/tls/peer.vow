@@ -230,17 +230,35 @@ fn resized(ref m: Str, from: i64, to: i64) -> Str {
   tls.framed(text.byte_at(m, 0), body)
 }
 
-// The messages that arrive in place of `m`.
+// The messages that are whole in `s`, as the receiver of these bytes takes them apart: by the length that each
+// message says it has. For the rest it waits.
+proc whole(s: Str) -> text.List {
+  let l = loop (at: i64 = 0, l: text.List = text.List.nil) -> text.List {
+    let end = at + 4 + 65536 * text.byte_at(s, at + 1) + 256 * text.byte_at(s, at + 2)
+      + text.byte_at(s, at + 3);
+    if Str.len(s) < at + 4 || Str.len(s) < end {
+      break(text.reverse(l))
+    } else {
+      continue(end, text.List.cons(text.slice(s, at, end), l))
+    }
+  };
+  Str.drop(s);
+  l
+}
+
+// The messages that arrive in place of `m`. A signature is not equally long each time, so a place may be behind
+// the end of this message: then it is the last byte that is changed or missing.
 proc changed(m: Str, change: Change) -> text.List {
   let n = Str.len(m);
   let r = match change {
     flip(at, by) => {
+      let at = if at < n { at } else { n - 1 };
       let x = text.byte_at(m, at);
       let r = Str.concat(text.push_byte(text.slice(m, 0, at), i64.xor(x, by)), "");
       let rest = text.slice(m, at + 1, n);
-      text.List.cons(tls.joined(r, rest), text.List.nil)
+      whole(tls.joined(r, rest))
     },
-    cut(at) => text.List.cons(resized(m, 4, at), text.List.nil),
+    cut(at) => text.List.cons(resized(m, 4, if at < n { at } else { n - 1 }), text.List.nil),
     longer => text.List.cons(resized(m, 4, n), text.List.nil),
     kind(kind) => {
       let rest = text.slice(m, 1, n);

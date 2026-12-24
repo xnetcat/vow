@@ -359,9 +359,11 @@ const attacks = async () => {
   await Promise.all(servers.map(async (s) => {
     while (next < jobs.length) {
       const { side, at, by, what } = jobs[next++];
+      let reached = false;
       const through = await relay(s.port, (from, start, d) => {
         const i = at - start;
         if (from !== side || i < 0 || i >= d.length) return d;
+        reached = true;
         if (what === "cut") return null;
         const middle = what === "insert" ? Buffer.concat([crypto.randomBytes(by), d.subarray(i, i + 1)]) : what === "lose" ? [] : [d[i] ^ by];
         return Buffer.concat([d.subarray(0, i), Buffer.from(middle), d.subarray(i + 1)]);
@@ -370,7 +372,9 @@ const attacks = async () => {
       const name = `${what} ${at} by ${by} from the ${side ? "server" : "client"}`;
       check(`${name}: a clean end`, clean(r) && /^(|connected\n|connected\nread: .*\n|handshake: .*\n)$/.test(r.err), `${r.code} ${r.signal} ${r.err}`);
       const same = r.err === "connected\n" && r.out.toString() === "hello\n";
-      check(`${name}: is noticed`, same === (what === "flip" && free.has(`${side} ${at}`)), r.err);
+      // A signature may be a few bytes shorter than in the first connection, and so all that the server sends.
+      check(`${name}: is there`, reached || (side === 1 && at >= ends[1] - 8), r.err);
+      check(`${name}: is noticed`, same === (!reached || (what === "flip" && free.has(`${side} ${at}`))), r.err);
     }
     const r = await client(s.port, { limit: 2000 });
     check("the server still answers", r.err === "connected\n" && r.out.toString() === "hello\n", r.err);
