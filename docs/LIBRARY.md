@@ -487,6 +487,48 @@ proc main() -> i64 {
 
 `examples/pi.vow` calculates digits of pi.
 
+### `std/decimal.vow`
+
+Decimal numbers that are exact, for money: 0.1 + 0.2 is 0.3. A number keeps the digits after the point that it was
+written with, its *scale*. Where digits are lost, the call says how many are kept and how it is rounded.
+
+| Function | What it does |
+|---|---|
+| `decimal.parse(s)`, `decimal.text(a)` | `-12.50`, and back with the same digits. A text that is no number gives `none`. |
+| `decimal.of(n, scale)`, `decimal.of_int(n, scale)` | `n` divided by 10 to the `scale`, from an `i64` or a `bigint.Int`. |
+| `decimal.add(a, b)`, `decimal.sub(a, b)`, `decimal.mul(a, b)` | Exact. |
+| `decimal.div(a, b, scale, how)` | The quotient with `scale` digits after the point; `none` for `b` 0. |
+| `decimal.round(a, scale, how)` | `a` with `scale` digits after the point. |
+| `decimal.compare(a, b)`, `decimal.eq(a, b)`, `decimal.sign(a)`, `decimal.is_zero(a)` | By value: 1.0 and 1.00 are equal. |
+| `decimal.trim(a)`, `decimal.neg(a)`, `decimal.abs(a)`, `decimal.clone(a)`, `decimal.free(a)` | `trim` drops zeros at the end. `neg` and `abs` take their argument. |
+
+`how` is a `decimal.Rounding`: `half_even`, `half_up` (from 0) and `half_down` (to 0) go to the nearest and differ in the
+middle; `down` goes to 0, `up` from it, `floor` to the smaller and `ceiling` to the larger number.
+
+```vow
+import "std/decimal.vow";
+
+// prints: 59.97
+// prints: 11.39
+proc main() -> i64 {
+  let price = decimal.of(1999, 2);
+  let three = decimal.of(3, 0);
+  let sum = decimal.mul(price, three);
+  std.print_line(decimal.text(sum));
+  let rate = decimal.of(19, 2);
+  let exact = decimal.mul(sum, rate);
+  let tax = decimal.round(exact, 2, decimal.Rounding.half_up);
+  std.print_line(decimal.text(tax));
+  decimal.free(price);
+  decimal.free(three);
+  decimal.free(sum);
+  decimal.free(rate);
+  decimal.free(exact);
+  decimal.free(tax);
+  0
+}
+```
+
 ## 6. Programs
 
 ### `std/args.vow`

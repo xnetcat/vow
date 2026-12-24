@@ -740,7 +740,7 @@ fn bigint.to_i64(ref a: bigint.Int) -> option.Option(i64) {
   }
 }
 
-// Less than 0, 0 or more, as `a` is less than `b`, equal or more.
+// -1, 0 or 1, as `a` is less than `b`, equal or more.
 fn bigint.compare(ref a: bigint.Int, ref b: bigint.Int) -> i64 {
   if a.negative {
     if b.negative { bigint.compare_nat(b.m, a.m) } else { -1 }

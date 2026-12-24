@@ -66,6 +66,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("args.vow", include_str!("../../../std/args.vow")),
     ("regex.vow", include_str!("../../../std/regex.vow")),
     ("bigint.vow", include_str!("../../../std/bigint.vow")),
+    ("decimal.vow", include_str!("../../../std/decimal.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
