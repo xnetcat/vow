@@ -4,8 +4,10 @@ vow-cli:test:e2e	416
 vow-backend:test:memory	326
 vow-syntax:test:robust	224
 vow-cli:test:crypto	209
+vow-cli:test:parallel	190
 vow-backend:test:random	154
 vow-lower:test:strangers	133
+vow-cli:test:wasm_threads	130
 vow-arith:test:sound	115
 vow-arith:test:fuzz	89
 vow-cli:lib:vow_cli	89
@@ -18,7 +20,6 @@ vow-backend:test:par	70
 vow-cli:test:stdlib	65
 vow-backend:test:vector_shapes	64
 vow-cli:test:http	64
-vow-cli:test:parallel	58
 vow-cli:test:math	57
 vow-arith:test:explain	55
 vow-cli:test:io	55

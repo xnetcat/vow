@@ -1,0 +1,19 @@
+// Starts one thread and waits for what it sends: what a program with threads needs before it does anything.
+
+import "std/chan.vow";
+
+proc one(out: chan.Sender(i64)) -> Unit {
+  match chan.send(i64, out, 1) { sent => Unit.unit, refused(n) => Unit.unit };
+  chan.close(i64, out)
+}
+
+proc main() -> i64 {
+  match chan.new(i64, 1) {
+    ends(out, back) => {
+      spawn one(out);
+      match chan.recv(i64, back) { got(n) => io.print_i64(n), closed => Unit.unit };
+      chan.drop(i64, back);
+      0
+    },
+  }
+}

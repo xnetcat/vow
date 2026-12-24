@@ -245,3 +245,16 @@ fn the_application_in_the_guide_works() {
     script("guide", &[&server, &site], 200);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `examples/web/queens.vow`: threads behind a page, and the server that it needs.
+#[test]
+fn the_example_with_threads_behind_a_page() {
+    let dir = work_dir("queens-build");
+    let (source, site, server) = (root().join("examples/web/queens.vow"), dir.join("site"), dir.join("server"));
+    let res = build_site(&source, &site, &["--title", "Queens", "--style", root().join("examples/web/queens.css").to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let res = vow(&["build", source.to_str().unwrap(), "--target", "linux-x86_64", "-o", server.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script("queens", &[&server, &site], 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}

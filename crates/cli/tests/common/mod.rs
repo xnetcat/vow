@@ -120,6 +120,31 @@ pub fn vow(args: &[&str]) -> Out {
     run_cmd(Command::new(vow_bin()).args(args), Duration::from_secs(120))
 }
 
+/// The command that runs a WebAssembly module as a program (`tests/program.mjs`) in `engine`, one of [`engines`].
+pub fn in_engine(engine: &str, module: &Path) -> Command {
+    let mut c = Command::new(engine);
+    if engine == "deno" {
+        c.args(["run", "--quiet", "--no-lock", "-A"]);
+    }
+    c.arg(root().join("crates/cli/tests/program.mjs")).arg(module);
+    c
+}
+
+/// Node, and Bun and Deno where they are installed.
+pub fn engines() -> &'static [&'static str] {
+    static FOUND: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let there = |name: &&str| {
+            let there = Command::new(name).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            if !there {
+                println!("skipped: {name} is not installed, so no program with threads runs there");
+            }
+            there
+        };
+        std::iter::once("node").chain(["bun", "deno"].into_iter().filter(there)).collect()
+    })
+}
+
 /// A fresh, empty directory under the target directory, removed on drop.
 pub struct TempDir(pub PathBuf);
 

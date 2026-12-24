@@ -1,0 +1,269 @@
+// What `wasm_threads.rs` calls from JavaScript: exports that start threads, wait for them, call the host from them, print,
+// and end the program.
+import "std/chan.vow";
+import "std/vec.vow";
+import "std/text.vow";
+import "std/time.vow";
+import "std/io.vow";
+import "std/random.vow";
+
+extern proc host.half(n: i64) -> f64 = "host" "half";
+extern proc host.name(ref s: Str, n: i64, b: Bool) -> i64 = "host" "name";
+extern proc host.note(n: i64) -> Unit = "host" "note";
+
+// ----- A state of the host's, with a thread behind it -----
+
+type Counter : Own { counter(ask: chan.Sender(i64), sum: chan.Receiver(i64)) }
+
+// Adds up what it gets, and gives the sum for each 0.
+proc keep(r: chan.Receiver(i64), out: chan.Sender(i64)) -> Unit {
+  loop (sum: i64 = 0) -> Unit {
+    match chan.recv(i64, r) {
+      closed => break(Unit.unit),
+      got(n) => if n == 0 { let sent = chan.put(i64, out, sum); continue(sum) } else { continue(sum + n) },
+    }
+  };
+  chan.drop(i64, r);
+  chan.close(i64, out)
+}
+
+export proc open(room: i64) -> Counter {
+  match (if 0 < room with some { chan.new(i64, room, some) } else { chan.new(i64, 1, auto) }) {
+    ends(s, r) => match chan.new(i64, 1, auto) {
+      ends(t, sums) => { spawn keep(r, t); Counter.counter(s, sums) }
+    }
+  }
+}
+
+export proc add(c: Counter, n: i64) -> Counter { let sent = chan.put(i64, c.ask, n); c }
+
+// Waits for the thread.
+export proc sum(ref c: Counter) -> i64 {
+  let sent = chan.put(i64, c.ask, 0);
+  match chan.recv(i64, c.sum) { closed => 0 - 1, got(n) => n }
+}
+
+export proc close(c: Counter) -> Unit {
+  match c {
+    counter(ask, sum) => {
+      chan.close(i64, ask);
+      // Until the thread is gone.
+      match chan.recv(i64, sum) { closed => Unit.unit, got(n) => Unit.unit };
+      chan.drop(i64, sum)
+    }
+  }
+}
+
+// ----- Calls of the host from threads -----
+
+proc one(n: i64, out: chan.Sender(i64)) -> Unit {
+  let s = std.push_i64("thread ", n);
+  let a = host.name(s, n, i64.rem(n, 2, auto) == 0);
+  let b = f64.to_i64(host.half(n) *. 4.0);
+  Str.drop(s);
+  let sent = chan.put(i64, out, a + b);
+  chan.close(i64, out)
+}
+
+proc start(ref out: chan.Sender(i64), n: i64) -> Unit {
+  if n < 1 { Unit.unit } else { spawn one(n, chan.clone_sender(i64, out)); start(out, n - 1) }
+}
+
+proc total(r: chan.Receiver(i64)) -> i64 {
+  let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, r) { closed => break(n), got(x) => continue(n + x) } };
+  chan.drop(i64, r);
+  n
+}
+
+export proc ask_all(n: i64) -> i64 {
+  match chan.new(i64, 4, auto) { ends(s, r) => { start(s, n); chan.close(i64, s); total(r) } }
+}
+
+// A text goes to another thread and comes back longer.
+proc echo(r: chan.Receiver(Str), out: chan.Sender(Str)) -> Unit {
+  match chan.recv(Str, r) {
+    closed => Unit.unit,
+    got(s) => {
+      let t = text.push_byte(s, 33);
+      match chan.send(Str, out, t) { sent => Unit.unit, refused(t) => Str.drop(t) }
+    }
+  };
+  chan.finish(Str, r, proc(s: Str) => Str.drop(s));
+  chan.close(Str, out)
+}
+
+export proc shout(s: Str) -> Str {
+  match chan.new(Str, 1, auto) { ends(a, b) => match chan.new(Str, 1, auto) { ends(c, d) => {
+    spawn echo(b, c);
+    match chan.send(Str, a, s) { sent => Unit.unit, refused(s) => Str.drop(s) };
+    chan.close(Str, a);
+    let r = match chan.recv(Str, d) { closed => "", got(t) => t };
+    chan.finish(Str, d, proc(s: Str) => Str.drop(s));
+    r
+  } } }
+}
+
+// ----- Output, clocks, random bytes and the standard input in threads -----
+
+proc say(n: i64, k: i64, done: chan.Sender(i64)) -> Unit {
+  loop (i: i64 = 0) -> Unit {
+    if i < k {
+      let s = std.push_newline(std.push_i64(text.push_byte(std.push_i64("", n), 32), i));
+      io.print_str(s);
+      Str.drop(s);
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  };
+  chan.close(i64, done)
+}
+
+export proc talk(k: i64) -> i64 {
+  match chan.new(i64, 1, auto) { ends(s, r) => {
+    spawn say(1, k, chan.clone_sender(i64, s));
+    spawn say(2, k, chan.clone_sender(i64, s));
+    spawn say(3, k, s);
+    total(r)
+  } }
+}
+
+proc nap(ms: i64, out: chan.Sender(i64)) -> Unit {
+  let from = time.monotonic();
+  let slept = match time.sleep(ms * 1000000) { ok => true, error(code) => false };
+  let took = time.monotonic() - from;
+  let sent = chan.put(i64, out, if slept { if ms * 1000000 <= took { 1 } else { 0 } } else { 0 - 1 });
+  chan.close(i64, out)
+}
+
+// How many of two threads slept as long as they should.
+export proc naps(ms: i64) -> i64 {
+  match chan.new(i64, 2, auto) { ends(s, r) => {
+    spawn nap(ms, chan.clone_sender(i64, s));
+    spawn nap(ms, s);
+    total(r)
+  } }
+}
+
+proc number(n: i64) -> Unit { io.print_i64(n) }
+
+// Prints `n` in this thread, and `n + 1` in another that nobody waits for.
+export proc numbers(n: i64) -> i64 { io.print_i64(n); spawn number(n + 1); n }
+
+proc again(s: Str, k: i64, done: chan.Sender(i64)) -> Unit {
+  loop (i: i64 = 0) -> Unit { if i < k { io.print_str(s); continue(i + 1) } else { break(Unit.unit) } };
+  Str.drop(s);
+  chan.close(i64, done)
+}
+
+// Two threads print `s`, each `k` times.
+export proc repeat(ref s: Str, k: i64) -> i64 {
+  match chan.new(i64, 1, auto) { ends(done, r) => {
+    spawn again(Str.concat("", s), k, chan.clone_sender(i64, done));
+    spawn again(Str.concat("", s), k, done);
+    total(r)
+  } }
+}
+
+proc noted(n: i64, k: i64, out: chan.Sender(i64)) -> Unit {
+  loop (i: i64 = 0) -> Unit { if i < k { io.print_i64(n * 1000 + i); host.note(n * 1000 + i); continue(i + 1) } else { break(Unit.unit) } };
+  chan.close(i64, out)
+}
+
+// Two threads print `k` numbers each, from `1000 * n` and `1000 * (n + 1)` on, and tell the host each one after that.
+export proc tell(n: i64, k: i64) -> i64 {
+  match chan.new(i64, 1, auto) { ends(s, r) => { spawn noted(n, k, chan.clone_sender(i64, s)); spawn noted(n + 1, k, s); total(r) } }
+}
+
+proc input(out: chan.Sender(i64)) -> Unit {
+  let n = match io.read_stdin() { ok(s) => { let n = Str.len(s); Str.drop(s); n }, error(code) => 0 - code };
+  let sent = chan.put(i64, out, n);
+  chan.close(i64, out)
+}
+
+proc dice(out: chan.Sender(i64)) -> Unit {
+  let sent = chan.put(i64, out, match random.seed() { ok(n) => i64.or(n, 1), error(code) => 0 });
+  chan.close(i64, out)
+}
+
+// The length of the standard input, which one thread reads while others print `k` lines each.
+export proc read(k: i64) -> i64 {
+  match chan.new(i64, 1, auto) { ends(s, r) => {
+    spawn input(s);
+    let zero = talk(k);
+    total(r)
+  } }
+}
+
+// Whether two threads got different random numbers.
+export proc differ() -> Bool {
+  match chan.new(i64, 2, auto) { ends(s, r) => {
+    spawn dice(chan.clone_sender(i64, s));
+    spawn dice(s);
+    let a = match chan.recv(i64, r) { closed => 0, got(n) => n };
+    let b = match chan.recv(i64, r) { closed => 0, got(n) => n };
+    chan.drop(i64, r);
+    if a == 0 || b == 0 { false } else { !(a == b) }
+  } }
+}
+
+// ----- `par let` -----
+
+export proc fib(n: i64) -> i64 { if n < 2 { n } else { par let a = fib(n - 1), b = fib(n - 2); a + b } }
+
+// ----- Ends -----
+
+proc tick(ns: i64) -> Unit { loop () -> Unit { match time.sleep(ns) { ok => continue(), error(code) => break(Unit.unit) } } }
+
+// A thread that sleeps for an hour, again and again.
+export proc ticks() -> Unit { spawn tick(3600000000000); Unit.unit }
+
+proc deep(n: i64) -> i64 { if n == 0 { 0 } else { let r = deep(n + 1); if n < r { r + 1 } else { r * 2 } } }
+
+proc eat(s: Str) -> i64 { let t = Str.concat(Str.concat("", s), s); Str.drop(s); eat(t) }
+
+proc fall(how: i64) -> Unit {
+  if how == 1 { io.print_i64(deep(1)) } else { io.print_i64(eat("0123456789")) }
+}
+
+// A thread that ends the program, after a while.
+export proc trip(how: i64) -> i64 { spawn fall(how); how }
+
+proc spin(n: i64) -> Unit { loop (i: i64 = n) -> Unit { if i == 0 { break(Unit.unit) } else { continue(i64.or(i * 3, 1)) } } }
+
+// A thread that never ends and calls nothing.
+export proc busy() -> Unit { spawn spin(1); Unit.unit }
+
+proc wait(r: chan.Receiver(i64), s: chan.Sender(i64)) -> Unit {
+  match chan.recv(i64, r) { closed => Unit.unit, got(x) => Unit.unit };
+  chan.close(i64, s);
+  chan.drop(i64, r)
+}
+
+// Two threads that each wait for the other.
+export proc stuck() -> i64 {
+  match chan.new(i64, 1, auto) { ends(a, b) => match chan.new(i64, 1, auto) { ends(c, d) => {
+    spawn wait(b, c);
+    spawn wait(d, a);
+    1
+  } } }
+}
+
+// Waits for ever.
+export proc never() -> i64 {
+  match chan.new(i64, 1, auto) { ends(s, r) => {
+    let n = match chan.recv(i64, r) { closed => 0, got(x) => x };
+    chan.close(i64, s);
+    chan.drop(i64, r);
+    n
+  } }
+}
+
+export proc plain(a: i64, b: i64) -> i64 { a + b }
+
+proc main() -> i64 {
+  host.note(1);
+  let n = ask_all(10);
+  io.print_i64(n);
+  spawn spin(1);
+  host.note(2);
+  300 + 7
+}

@@ -10,6 +10,7 @@ complete application near the end runs in a real browser in `crates/cli/tests/ui
 | `std/ui.vow` | the page in a browser: a state, messages, a view, and effects such as requests and timers |
 | `std/json.vow` | reading and writing JSON |
 | `std/site.vow` | a server's part: the files of a page, and the page itself with the first view in it |
+| `std/work.vow` | work in the background: what threads send comes to the page as messages |
 
 `vow build --target web` writes the directory that a browser needs. `examples/webapp/` is a
 larger application that uses everything below.
@@ -447,6 +448,79 @@ entry in the history. A page with several addresses gets the first in `init` as 
 `ui.listen(S, M, step, "address", "popstate", m)`, which comes for `ui.go` and for the back button alike. Build it with
 `--base /`, and let the server send the same page for each of them.
 
+## Work in the background
+
+While `update` or `view` runs, the page stands still. What takes longer than a few milliseconds belongs into a thread
+([`THREADS.md`](THREADS.md)): `spawn` it in `update`, and let it send what it finds into a channel of `Str`.
+`work.receive(S, M, step, name, r, m, ended)` of `std/work.vow` is the effect that passes that on: `m` comes with each text, in
+`input.text`, and `ended` when all senders are closed.
+
+```vow
+import "std/work.vow";
+
+type Model : Own { model(primes: i64, busy: Bool) }
+type Msg { start, cancel, more, done }
+
+proc is_prime(n: i64) -> Bool {
+  loop (d: i64 = 2) -> Bool {
+    if n < d * d { break(true) } else { if 0 < d { if i64.rem(n, d, auto) == 0 { break(false) } else { continue(d + 1) } } else { break(false) } }
+  }
+}
+
+// The thread. It says how many primes it has found after every 10000 numbers, and ends when nobody wants to know.
+proc count(to: i64, out: chan.Sender(Str)) -> Unit {
+  loop (n: i64 = 2, k: i64 = 0) -> Unit {
+    if to <= n { break(Unit.unit) } else {
+      let k = if is_prime(n) { k + 1 } else { k };
+      let wanted = if i64.rem(n, 10000, auto) == 0 {
+        match chan.send(Str, out, Str.from_i64(k)) { sent => true, refused(s) => { Str.drop(s); false } }
+      } else { true };
+      if wanted { continue(n + 1, k) } else { break(Unit.unit) }
+    }
+  }
+  chan.close(Str, out)
+}
+
+proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  match m {
+    model(primes, busy) => match msg {
+      start => match chan.new(Str, 4) {
+        ends(out, results) => {
+          spawn count(10000000, out);
+          let s = ui.done(Model, Msg, Model.model(0, true));
+          work.receive(Model, Msg, s, "count", results, Msg.more, Msg.done)
+        },
+      },
+      more => ui.done(Model, Msg, Model.model(option.or(i64, text.parse_i64(input.text), primes), busy)),
+      done => ui.done(Model, Msg, Model.model(primes, false)),
+      cancel => ui.cancel(Model, Msg, ui.done(Model, Msg, Model.model(primes, false)), "count"),
+    },
+  }
+}
+```
+
+- **Progress** is what the thread sends. The channel has room for as many texts as `chan.new` says, and a thread that is faster than the
+  page waits. The page draws at most once for each frame, however many come.
+- **Cancelling** is `ui.cancel`, or another effect with the same name. No message comes any more, and the next `chan.send` of the thread is
+  refused, which is how it learns that it can stop. So a thread that may be cancelled sends something now and then.
+- **The page's own thread never waits.** An export of the page that reaches `chan.send` or `chan.recv` outside of a `spawn` is
+  `E3060`. `par let` in `update` or `view` runs in order; in a thread it uses the processors.
+- **An `extern proc` that a thread calls runs on the page**, so it may use the document, and holds up the page as long as it takes.
+- **Two headers.** Threads share memory, which browsers allow only on a page that cannot share a process with another site. The server has to
+  send these with the page and its files, over https or from localhost:
+
+```text
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+  `std/site.vow` does it for a page that has threads, and for no other. Without them the program does not start, and the console of
+  the browser says why. With them, the page may load a picture, a script or a frame from another site only when that one sends
+  `Cross-Origin-Resource-Policy: cross-origin` (or CORS headers, with the attribute `crossorigin`), and a window
+  of another site that it opens is out of its reach, which some sign-in windows need.
+
+`examples/web/queens.vow` is a whole application with several threads, progress and a button that cancels, and its server.
+
 ## JSON
 
 ```vow
@@ -511,7 +585,7 @@ that are there. Without scripts the form still works.
 // A guest book: the server and the page in one file.
 //   vow build book.vow --target web -o book-site --base / --title "Guest book"
 //   vow run book.vow -- book-site 8080
-// native only: `main`, for the threads of the server
+// native only: `main`, for the sockets of the server
 import "std/ui.vow";
 import "std/json.vow";
 import "std/site.vow";
@@ -824,6 +898,7 @@ proc main() -> i64 {
 
 - `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files,
   with its type and how long to keep it, or `none`. No path of a request reaches the file system.
+- For a page with threads it adds the two headers of "Work in the background" to its answers.
 - `site.page(M, s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. The
   view must be what the page shows for this data, then nothing is made anew; where they differ, the page is
   corrected, and what the user has already typed is kept.
@@ -841,13 +916,14 @@ module of types and rules, one with the state and `view`, which the other two im
 ## `vow build --target web`
 
 ```sh
-vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [--style FILE] [--script FILE]
+vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [--style FILE] [--script FILE] [--threads]
 ```
 
 | File | Is |
 |---|---|
 | `app.HASH.wasm` | the program |
 | `app.HASH.js` | `web/vow.js` and `web/vow-ui.js` without comments, and the start of the page |
+| `worker.HASH.js` | what each thread runs, only for a program with threads |
 | `app.HASH.css` | the style sheet given with `--style` |
 | `own.HASH.js` | the module given with `--script` |
 | `index.html` | the page, which names the others |
@@ -856,7 +932,8 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--base PATH] [
   for again (`cache-control: no-cache`). A new build removes the files of the one before, and no others.
 - `--base` is what the addresses in `index.html` start with. Without it they are relative, which is right for a
   page with one address, in any directory. A page with several needs `--base /`.
-- The server must give `.wasm` the type `application/wasm`, and may compress all files. For a small page they are
+- The server must give `.wasm` the type `application/wasm`, send two headers when the program has threads
+  ("Work in the background"), and may compress all files. For a small page they are
   about 30 KB together with gzip.
 - A program without the three exports is `E3058`. An `extern proc` that nothing implements is `E3900`; `--script`
   names a JavaScript module that exports `imports` for them (as in `web/vow.js`) and `effects` for `ui.custom`:
@@ -930,6 +1007,30 @@ type Tally : Own { tally(words: Str) }
 
 export fn both(a: Tally, ref b: Tally) -> Tally { a }
 ```
+
+## Threads
+
+A module with threads (`spawn`, a channel, or `--threads`; [`THREADS.md`](THREADS.md), section 5) is loaded like any other. Next to
+`web/vow.js` there have to be `vow-threads.js` and `vow-worker.js`; `--target web` writes what it needs itself
+(`worker.HASH.js`). In a page the two headers from "Work in the background" are needed, in Node, Bun and Deno nothing.
+
+```text
+const app = await loadVow(fetch("prog.wasm"), { ended: (error) => {} });
+await app.main();                       // the exit status: what `main` returns, or 134 or 139 as natively
+await app.call("search", "text");       // an export that may wait: it runs in a worker
+app.exports.show();                     // one that does not wait: here and at once
+app.stop();                             // ends all threads; also when nothing goes on, to free what they have
+```
+
+- **The thread that calls `loadVow`** starts the workers, runs the `extern proc`s and writes the output, so it must come back to its event
+  loop. `app.exports.f(..)` runs on it, and if the program has to wait for another thread there, that is an error, which ends the program. For a
+  lock that another thread holds for a moment it does wait.
+- **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no
+  memory, or an `extern proc` throws, everything ends: each `app.call` and `app.main` that has not returned fails with the error, and if there
+  is none, the function `ended` is told. After the end every call is an error.
+- **Workers** are used again for later threads and calls. They do not keep a process of Node, Bun or Deno from ending; a call that has not returned does.
+- `app.threads` says whether the program can have threads, and the option `processors` how many a `par let` may use.
+- `app.live()` is exact only when no thread runs.
 
 ## What it costs, and limits
 

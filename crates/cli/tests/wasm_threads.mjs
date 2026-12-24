@@ -1,0 +1,391 @@
+// web/vow.js with modules that have threads. `node wasm_threads.mjs MODULE CASE..`, also in Bun and Deno: runs the cases
+// with these names, or all. `VOW_WEB` is a directory with other files instead of those of `web/`.
+const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import workerThreads from "node:worker_threads";
+
+const bytes = readFileSync(process.argv[2]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const engine = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : "node";
+
+// Counts the workers that are there.
+const workers = { started: 0, now: 0 };
+const Worker = workerThreads.Worker;
+const builtin = process.getBuiltinModule;
+const counted = { ...workerThreads, Worker: class extends Worker {
+  constructor(...args) { super(...args); workers.started++; workers.now++; this.on("exit", () => { workers.now--; }); }
+} };
+process.getBuiltinModule = (name) => (name === "node:worker_threads" ? counted : builtin.call(process, name));
+
+/** The program, with what it printed, and what it told the host. */
+async function load(options = {}) {
+  const seen = { out: "", errors: "", notes: [], names: [], halves: 0, ended: [] };
+  const text = [new TextDecoder(), new TextDecoder()];
+  const app = await loadVow(bytes, {
+    output: (stream, b) => { seen[stream === 1 ? "out" : "errors"] += text[stream - 1].decode(b, { stream: true }); },
+    ended: (error) => { seen.ended.push(error); },
+    imports: { host: {
+      half: { params: ["i64"], result: "f64", fn: (n) => { seen.halves++; return n / 2; } },
+      name: { params: ["str", "i64", "bool"], result: "i64", fn: (s, n, b) => { assert.equal(s, `thread ${n}`); assert.equal(b, n % 2 === 0); seen.names.push(n); return n * 1000; } },
+      note: { params: ["i64"], result: "unit", fn: (n) => { seen.notes.push(n); } },
+    } },
+    ...options,
+  });
+  return { app, seen };
+}
+/** `f` until it is true. */
+async function until(f, what) {
+  for (let i = 0; i < 2000; i++) { if (f()) return; await sleep(5); }
+  assert.fail(`never: ${what}`);
+}
+let loops = 0; // workers that Bun and Deno cannot end before the process does, because they are in a loop
+/** Every worker is gone, but for `more` that were in a loop. */
+function gone(more = 0) {
+  if (engine !== "node") loops += more;
+  return until(() => workers.now <= loops, `${loops} workers are left`);
+}
+/** The threads of this process, or 0 where that is not known. */
+const threads = () => (existsSync("/proc/self/task") ? readdirSync("/proc/self/task").length : 0);
+const total = (n) => Array.from({ length: n }, (_, i) => (i + 1) * 1002).reduce((a, b) => a + b, 0);
+
+const cases = {
+  async main_runs_as_the_native_program() {
+    const { app, seen } = await load();
+    assert.equal(app.threads, true);
+    assert.equal(await app.main(), (300 + 7) & 255);
+    assert.equal(seen.out, `${total(10)}\n`);
+    assert.deepEqual(seen.notes, [1, 2]);
+    assert.deepEqual(seen.names.sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(seen.halves, 10);
+    assert.deepEqual([seen.errors, seen.ended], ["", []]);
+    await assert.rejects(app.main(), /has stopped/);
+    await assert.rejects(app.call("plain", 1, 2), /has stopped/);
+    assert.throws(() => app.exports.plain(1, 2), (e) => /has stopped/.test(e.message) && /`main` has returned/.test(e.cause.message));
+    await gone(1);
+  },
+
+  // A thread keeps a state that JavaScript has a handle of.
+  async exports_start_threads_and_wait_for_them() {
+    const { app, seen } = await load();
+    let c = app.exports.open(4);
+    assert.equal(c.type, "Counter");
+    for (let i = 1; i <= 100; i++) c = i % 2 ? await app.call("add", c, i) : c;
+    assert.equal(await app.call("sum", c), 2500);
+    // Several calls wait at the same time, each in a worker of its own, and a handle that one borrows stays.
+    const sums = Promise.all([app.call("sum", c), app.call("sum", c), app.call("ask_all", 5)]);
+    assert.throws(() => app.exports.close(c), /borrowed by a call that is still running/);
+    assert.deepEqual(await sums, [2500, 2500, total(5)]);
+    assert.equal(await app.call("shout", "h\u00e9llo \u{1f600}"), "h\u00e9llo \u{1f600}!");
+    await app.call("close", c);
+    assert.throws(() => app.exports.close(c), /was used before/);
+    assert.equal(app.exports.plain(2, 3), 5);
+    assert.equal(await app.call("plain", 2, 3), 5);
+    await assert.rejects(app.call("nothing"), /no export "nothing"/);
+    await assert.rejects(app.call("plain", 2), /takes 2 arguments/);
+    await assert.rejects(app.call("plain", 2, 0.5), /safe integer/);
+    assert.equal(app.exports.plain(2, 3), 5, "a call that was refused changes nothing");
+    assert.deepEqual(seen.ended, []);
+    await app.stop();
+    await gone();
+  },
+
+  // A call on the thread that loaded the program does what it can without waiting.
+  async the_loading_thread_does_not_wait() {
+    const { app, seen } = await load();
+    const c = app.exports.open(100);
+    let d = c;
+    for (let i = 0; i < 50; i++) d = app.exports.add(d, 2);
+    assert.equal(await app.call("sum", d), 100);
+    assert.throws(() => app.exports.never(), /waits for another thread here.*app\.call\(name/s);
+    assert.throws(() => app.exports.plain(1, 1), /has stopped/);
+    assert.deepEqual(seen.ended, [], "the call says it");
+    await gone();
+  },
+
+  // Every line is whole, and the lines of one thread are in order.
+  async output_of_threads() {
+    const { app, seen } = await load();
+    await app.call("talk", 10000);
+    const lines = seen.out.split("\n");
+    assert.equal(lines.pop(), "");
+    assert.equal(lines.length, 30000);
+    for (const n of [1, 2, 3]) assert.deepEqual(lines.filter((l) => l.startsWith(`${n} `)), Array.from({ length: 10000 }, (_, i) => `${n} ${i}`));
+    // What a call has printed is there when it returns, and what other threads print soon after.
+    seen.out = "";
+    const there = (n) => `\n${seen.out}`.includes(`\n${n}\n`);
+    for (let i = 1000; i < 3000; i += 40) {
+      await Promise.all([0, 10, 20, 30].map(async (k) => { await app.call("numbers", i + k); assert(there(i + k), `${i + k} is not there after the call`); }));
+    }
+    app.exports.numbers(5000);
+    assert(there(5000));
+    await until(() => there(5001), "the output of a thread");
+    await app.stop();
+    await gone();
+    // What a thread has printed is there when it calls the host.
+    let out = "", told = 0;
+    const { app: other } = await load({
+      output: (stream, b) => { out += new TextDecoder().decode(b); },
+      imports: { host: {
+        half: { params: ["i64"], result: "f64", fn: () => 0 }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
+        note: { params: ["i64"], result: "unit", fn: (n) => { told++; assert(out.lastIndexOf(`\n${n}\n`) >= 0 || out.startsWith(`${n}\n`), `${n} was told before it was printed`); } },
+      } },
+    });
+    for (let i = 0; i < 5; i++) await Promise.all([1, 3, 5, 7].map((n) => other.call("tell", 10 * i + n, 200)));
+    assert.equal(told, 8000);
+    assert.equal(out.split("\n").length, 8001);
+    await other.stop();
+    await gone();
+  },
+
+  // A text that is longer than what waits for the loading thread at a time.
+  async long_texts() {
+    const { app, seen } = await load();
+    const [a, b] = ["a".repeat(150000) + "\n", "b".repeat(70001) + "\n"];
+    await Promise.all([app.call("repeat", a, 20), app.call("repeat", b, 20)]);
+    const lines = seen.out.split("\n");
+    assert.equal(lines.pop(), "");
+    assert.deepEqual(lines.map((l) => l.length + 1).sort((x, y) => x - y), [...Array(40).fill(b.length), ...Array(40).fill(a.length)]);
+    for (const l of lines) assert(l + "\n" === a || l + "\n" === b, "mixed");
+    await app.stop();
+    await gone();
+  },
+
+  // Whoever ends the program, the texts that are written are whole, and nothing comes later.
+  async the_end_cuts_no_text() {
+    const text = "x".repeat(150000) + "\n";
+    for (const [end, loops] of [[(app) => app.stop(), 0], [(app) => app.exports.trip(1), 0], [(app) => app.main(), 1], [(app) => app.stop(), 0]]) {
+      const { app, seen } = await load();
+      const call = app.call("repeat", text, 100000).then(() => assert.fail("it cannot be done"), () => seen.out.length);
+      await until(() => seen.out.length > 3 * text.length, "output");
+      end(app);
+      const length = await call;
+      const whole = seen.out.split("\n").filter((l) => l !== `${total(10)}`).map((l) => l.length);
+      assert.equal(whole.pop(), 0);
+      assert(whole.length >= 3 && whole.every((n) => n === text.length - 1), `${whole}`);
+      await gone(loops);
+      assert.equal(seen.out.length, length);
+    }
+  },
+
+  // The standard input here is a pipe with 200,000 bytes, which come after a while.
+  async system_calls_of_threads() {
+    const { app, seen } = await load();
+    assert.equal(await app.call("read", 1000), 200000);
+    assert.equal(seen.out.split("\n").length, 3001);
+    assert.equal(await app.call("differ"), true);
+    await app.stop();
+    await gone();
+  },
+
+  // `par let` in a call here goes on in order, and in a worker it is divided.
+  async par_let() {
+    const { app } = await load({ processors: 3 });
+    const before = workers.started;
+    assert.equal(app.exports.fib(18), 2584);
+    assert.equal(workers.started, before);
+    assert.equal(await app.call("fib", 25), 75025);
+    assert.equal(workers.started, before + 3, "one that calls, and two for the other processors");
+    await app.stop();
+    await gone();
+    const alone = (await load({ processors: 1 })).app;
+    assert.equal(await alone.call("fib", 20), 6765);
+    assert.equal(workers.started, before + 4);
+    await alone.stop();
+    await gone();
+  },
+
+  async no_room_for_a_thread() {
+    const Memory = WebAssembly.Memory;
+    const { base } = JSON.parse(new TextDecoder().decode(WebAssembly.Module.customSections(new WebAssembly.Module(bytes), "vow.threads")[0]));
+    let made;
+    WebAssembly.Memory = function (limits) { return (made = new Memory(limits)); };
+    try {
+      const full = async (options) => {
+        const l = await load(options);
+        // As if as many threads as there may be were running (`BLOCKS` and `BUSY` in crates/backend/src/wasmpar.rs).
+        new Int32Array(made.buffer, 320, base / 4 - 80).fill(1);
+        Atomics.store(new Int32Array(made.buffer), 1, 512);
+        return l;
+      };
+      const says = (e) => e.name === "VowNoThread" && /no room for another thread/.test(e.message);
+      let { app, seen } = await full();
+      assert.throws(() => app.exports.trip(1), says);
+      ({ app, seen } = await full());
+      await assert.rejects(app.call("ask_all", 2), says);
+      ({ app, seen } = await full());
+      assert.equal(await app.main(), 134);
+      assert.equal(seen.errors, "cannot start a thread\n");
+      await gone();
+    } finally { WebAssembly.Memory = Memory; }
+  },
+
+  // A page that may not share memory.
+  async a_page_without_the_headers() {
+    globalThis.crossOriginIsolated = false;
+    try {
+      await assert.rejects(load(), /The server has to send the page with the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`/);
+    } finally { delete globalThis.crossOriginIsolated; }
+  },
+
+  async threads_sleep() {
+    const { app } = await load();
+    const from = performance.now();
+    assert.equal(await app.call("naps", 60), 2);
+    const took = performance.now() - from;
+    assert(took >= 59 && took < 5000, `${took}`);
+    await app.stop();
+    await gone();
+  },
+
+  // An overflow, or no more memory, in a thread that nobody waits for.
+  async a_thread_ends_the_program() {
+    const Memory = WebAssembly.Memory;
+    WebAssembly.Memory = function (limits) { return new Memory({ ...limits, maximum: limits.initial + 1000 }); };
+    try {
+      for (const [how, right, status, says] of [
+        [1, (e) => /call stack/i.test(e.message), 139, "stack overflow: the recursion is too deep\n"],
+        [2, (e) => e instanceof VowAbort && e.code === 134 && /out of memory/.test(e.message), 134, "out of memory\n"],
+      ]) {
+        // Nobody waits: `ended` is told, once.
+        let { app, seen } = await load();
+        assert.equal(app.exports.trip(how), how);
+        await until(() => seen.ended.length > 0, "the end");
+        assert(right(seen.ended[0]), `${seen.ended[0]}`);
+        assert.throws(() => app.exports.plain(1, 2), (e) => right(e.cause));
+        await gone();
+        assert.equal(seen.ended.length, 1);
+        // A call waits: it fails with the error, and so does every other.
+        ({ app, seen } = await load());
+        const waiting = [app.call("never"), app.call("never")].map((p) => p.then(() => null, (e) => e));
+        await sleep(100);
+        app.exports.trip(how);
+        for (const e of await Promise.all(waiting)) assert(right(e), `${e}`);
+        assert.deepEqual(seen.ended, []);
+        await gone();
+        // As the native program.
+        ({ app, seen } = await load({ imports: { host: {
+          half: { params: ["i64"], result: "f64", fn: () => 0 }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
+          note: { params: ["i64"], result: "unit", fn: () => { app.exports.trip(how); } },
+        } } }));
+        // The call from the import starts the thread; `main` may be done before it falls.
+        const s = await app.main();
+        assert(s === status ? seen.errors === says : s === 51 && seen.errors === "", `${s} ${seen.errors}`);
+        await gone(1);
+      }
+    } finally { WebAssembly.Memory = Memory; }
+  },
+
+  // What the host throws ends the program, and comes back as it is.
+  async an_import_throws() {
+    const mine = new TypeError("mine");
+    const { app, seen } = await load({ imports: { host: {
+      half: { params: ["i64"], result: "f64", fn: () => { throw mine; } }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
+      note: { params: ["i64"], result: "unit", fn: () => {} },
+    } } });
+    await assert.rejects(app.call("ask_all", 3), (e) => e === mine);
+    assert.deepEqual(seen.ended, []);
+    await gone();
+    const other = (await load({ output: () => { throw mine; } })).app;
+    await assert.rejects(other.call("talk", 1), (e) => e === mine);
+    await gone();
+  },
+
+  // Threads that wait for each other are only that: everything else goes on.
+  async a_deadlock_is_a_wait() {
+    const { app, seen } = await load();
+    assert.equal(app.exports.stuck(), 1);
+    const never = app.call("never").then(() => "returned", (e) => e.message);
+    await sleep(100);
+    assert.equal(await app.call("ask_all", 3), total(3));
+    assert.equal(await Promise.race([never, sleep(100).then(() => "waits")]), "waits");
+    await app.stop();
+    assert.equal(await never, "the program was stopped");
+    assert.deepEqual(seen.ended, []);
+    await gone();
+  },
+
+  async a_busy_thread_is_ended() {
+    const { app } = await load();
+    app.exports.busy();
+    await sleep(50);
+    const from = performance.now();
+    await app.stop();
+    assert(performance.now() - from < 5000);
+    await gone(1);
+  },
+
+  // A thread that is done is used for the next `spawn`, and a worker for the next call.
+  async workers_are_used_again() {
+    const { app } = await load();
+    const before = workers.started;
+    for (let i = 0; i < 100; i++) assert.equal(await app.call("ask_all", 3), total(3));
+    const started = workers.started - before;
+    assert(started <= 12, `${started} workers for 300 threads, of which 3 run at the same time`);
+    await app.stop();
+    await gone();
+  },
+
+  // In the others fewer than a hundred: they take longer to start a worker. A browser does it a hundred times, too (browser/queens.mjs).
+  async a_hundred_programs_leave_no_worker() {
+    const memory = () => process.memoryUsage().rss / 2 ** 20;
+    // The threads of a program sleep when it ends: in the module, for a message, and for a time.
+    const before = threads(), all = Number(process.env.VOW_PROGRAMS ?? (engine === "node" ? 100 : 40));
+    let after10 = 0, count = 0;
+    const some = async () => {
+      while (count < all) {
+        const i = ++count;
+        const { app, seen } = await load();
+        if (i % 2) assert.equal(await app.call("ask_all", 2), total(2));
+        else {
+          const c = app.exports.open(1);
+          assert.equal(await app.call("sum", c), 0);
+          app.call("naps", 3600000).catch(() => {});
+          app.exports.ticks();
+          app.exports.ticks();
+        }
+        await app.stop();
+        assert.deepEqual(seen.ended, []);
+        if (i === 10) after10 = memory();
+      }
+    };
+    // Bun 1.4 stands still now and then, for ever, in `new WebAssembly.Memory` when several programs start and end at the same
+    // time: its own threads wait for each other, with no JavaScript running.
+    await Promise.all(Array.from({ length: engine === "bun" ? 1 : 4 }, some));
+    assert.equal(count, all);
+    await gone();
+    // The engines have some that come and go; Bun has more of them than the others.
+    await until(() => threads() < before + (engine === "bun" ? 30 : 10), `${before} threads before, ${threads()} after`);
+    if (engine === "node") assert(memory() - after10 < 300, `${after10} MB after 10 programs, ${memory()} MB after 100`);
+  },
+
+  // Several threads print, call the host and grow the memory while others start and end.
+  async everything_at_once() {
+    const { app, seen } = await load();
+    const all = [];
+    for (let i = 0; i < 4; i++) all.push(app.call("talk", 200), app.call("ask_all", 20), app.call("shout", "x".repeat(200000 + i)), app.call("naps", 5));
+    const c = app.exports.open(8);
+    for (let i = 0; i < 200; i++) { app.exports.plain(i, i); if (i % 20 === 0) await sleep(1); }
+    const r = await Promise.all(all);
+    for (let i = 0; i < 4; i++) assert.deepEqual([r[4 * i + 1], r[4 * i + 2].length, r[4 * i + 3]], [total(20), 200001 + i, 2]);
+    assert.equal(seen.out.split("\n").length, 2401);
+    await app.call("close", c);
+    await app.stop();
+    await gone();
+  },
+};
+
+const names = process.argv.slice(3), limit = Number(process.env.VOW_LIMIT ?? 120000);
+for (const [name, run] of Object.entries(cases)) {
+  if (names.length > 0 && !names.includes(name)) continue;
+  const from = performance.now();
+  let late;
+  try {
+    await Promise.race([run(), new Promise((_, no) => { late = setTimeout(no, limit, new Error("it takes too long")); })]);
+  } catch (error) {
+    console.error(`${name} in ${engine}: ${error?.stack ?? error}`);
+    process.exit(1);
+  }
+  clearTimeout(late);
+  if (process.env.VOW_TIMES) console.log(`${name}: ${Math.round(performance.now() - from)} ms`);
+}

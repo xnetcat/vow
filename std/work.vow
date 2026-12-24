@@ -1,0 +1,67 @@
+// Work in the background of a page: threads compute, and what they send into a channel comes to `update` as messages.
+// `import "std/work.vow";`, on top of `std/ui.vow` and `std/chan.vow`.
+//
+//   proc count(out: chan.Sender(Str), n: i64) -> Unit { .. chan.put(Str, out, "40 %") .. chan.close(Str, out) }
+//
+//   // In `update`, with the messages `progress` and `finished` of the page's own:
+//   match chan.new(Str, 4, auto) {
+//     ends(out, results) => {
+//       spawn count(out, 1000000);
+//       work.receive(Model, Msg, ui.done(Model, Msg, s), "count", results, Msg.progress, Msg.finished)
+//     }
+//   }
+//
+// The page's own thread draws and handles events, so nothing that it runs may wait: `chan.recv`, and `chan.send`, which
+// waits while the channel is full, belong into a thread (E3060). What costs time does, too.
+//
+// A page whose program reaches this module shares memory between threads. A browser allows that only when the
+// server sends two headers with it; docs/WEB.md, "Work in the background", says which.
+
+import "std/chan.vow";
+import "std/ui.vow";
+
+// ----- The browser -----
+
+// A new number for a channel that the page listens to.
+extern proc work.host_channel() -> i64 = "vow-ui" "channel";
+
+// Something came out of that channel, or (`over`) nothing will come any more. `false`: the page does not listen
+// any longer.
+extern proc work.host_tell(channel: i64, over: Bool, ref text: Str) -> Bool = "vow-ui" "tell";
+
+// ----- The effect -----
+
+// Passes on what comes out of `r`, for as long as the page wants it.
+proc work.forward(channel: i64, r: chan.Receiver(Str)) -> Unit {
+  loop () -> Unit {
+    match chan.recv(Str, r) {
+      closed => {
+        let none = "";
+        let heard = work.host_tell(channel, true, none);
+        Str.drop(none);
+        break(Unit.unit)
+      },
+      got(text) => {
+        let wanted = work.host_tell(channel, false, text);
+        Str.drop(text);
+        if wanted { continue() } else { break(Unit.unit) }
+      },
+    }
+  };
+  chan.finish(Str, r, proc(s: Str) => Str.drop(s))
+}
+
+// `m` comes with each text that is sent into the channel, in `input.text`, in the order in which they were sent, and `ended`
+// once when every sender has been closed.
+//
+// This effect has a name like the others: `ui.cancel`, or another effect with the name, ends it. When the next text comes
+// out of the channel, the receiver is stopped, and from then on `chan.send` and `chan.put` tell the threads that
+// send that nobody wants their work. So a thread that is to be cancelled has to send something now and then. After
+// `ended` the effect still has its name, as one of `ui.every` has, until it is cancelled or the name is used again.
+proc work.receive(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, r: chan.Receiver(Str), m: M, ended: M,
+) -> ui.Step(S, M) {
+  let channel = work.host_channel();
+  spawn work.forward(channel, r);
+  ui.start_effect(S, M, s, 4, channel, name, "", "", "", ui.answers(M, m, ended))
+}

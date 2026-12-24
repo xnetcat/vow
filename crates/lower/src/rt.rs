@@ -558,6 +558,17 @@ impl FnTable {
         fb.let_(Ty::I64, from, |fb, from| fb.let_(Ty::I64, alloc, |fb, p| body(self, fb, p, from)))
     }
 
+    /// A load of a word that another thread may be writing, if there are any ([`shared`] says
+    /// which these are).
+    fn load_word(&self, at: Expr) -> Expr {
+        prim(if self.threaded { PrimOp::LoadWord } else { PrimOp::Load64 }, vec![at])
+    }
+
+    /// A store to a word that another thread may be reading without a lock, if there are any.
+    fn store_word(&self, at: Expr, value: Expr) -> Expr {
+        prim(if self.threaded { PrimOp::StoreWord } else { PrimOp::Store64 }, vec![at, value])
+    }
+
     /// Where the first block of the heap lies.
     fn heap_start(&self) -> i64 {
         if self.threaded {
@@ -780,7 +791,7 @@ impl FnTable {
             let body = fb.let_(Ty::I64, size_of(load(b.clone())), |fb, size| {
                 let after = fb.let_(Ty::I64, add(b.clone(), size.clone()), |_, end| {
                     // The block after `b` (there is one) no longer follows a free one.
-                    store(end.clone(), sub(load(end), int(PREV_FREE)))
+                    t.store_word(end.clone(), sub(load(end), int(PREV_FREE)))
                 });
                 let take = fb.let_(Ty::I64, sub(size.clone(), total.clone()), |fb, rest| {
                     let whole = fb.seqs(vec![call(unlink, vec![b.clone()]), store(b.clone(), size)], b.clone());
@@ -928,7 +939,7 @@ impl FnTable {
             let release = t.release();
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
-            let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
+            let body = fb.let_(Ty::I64, size_of(t.load_word(sub(p.clone(), int(8)))), |fb, size| {
                 if t.threaded {
                     let small = t.push_small(fb, p.clone(), size.clone());
                     let large = call(t.free_large(), vec![p, size.clone()]);
@@ -952,7 +963,7 @@ impl FnTable {
         self.memo("rt.free_small", |t, _| {
             let mut fb = Fb::new(&[Ty::I64]);
             let p = fb.p(0);
-            let body = fb.let_(Ty::I64, size_of(load(sub(p.clone(), int(8)))), |fb, size| {
+            let body = fb.let_(Ty::I64, size_of(t.load_word(sub(p.clone(), int(8)))), |fb, size| {
                 t.push_small(fb, p, size)
             });
             fb.finish("rt.free_small", Ty::Unit, body)
@@ -976,7 +987,7 @@ impl FnTable {
                         let next = fb.let_(Ty::I64, load(end.clone()), |fb, next| {
                             let stop = add(end.clone(), size_of(next.clone()));
                             let take = fb.seq(call(unlink, vec![end.clone()]), stop);
-                            let mark = fb.seq(store(end.clone(), add(next.clone(), int(PREV_FREE))), end.clone());
+                            let mark = fb.seq(t.store_word(end.clone(), add(next.clone(), int(PREV_FREE))), end.clone());
                             if_flag(next, FREE, take, mark)
                         });
                         let list = fb.let_(Ty::I64, next, |_, stop| {
