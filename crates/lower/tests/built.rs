@@ -157,3 +157,38 @@ proc main() -> i64 {
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("lower failed: {d:#?}"));
     assert_eq!(native(&p).exit, vow_backend::Exit::Return(31));
 }
+
+#[test]
+fn an_element_of_a_vector_that_is_always_empty() {
+    // Nothing builds an `Effect`, but the program reads, takes out and replaces some if there are any.
+    let src = r#"
+type Effect : Own { send(url: Str), wait(n: i64) }
+type Small { some(n: i64), other(a: i64, b: i64) }
+proc run(v: vec.Vec(Effect)) -> i64 {
+  let first = if 0 < vec.len(Effect, v) with h {
+    match vec.at(Effect, v, 0, auto, h) { send(url) => Str.len(url), wait(n) => n }
+  } else { 7 };
+  loop (v: vec.Vec(Effect) = v) -> Unit {
+    if 0 < vec.len(Effect, v) with h {
+      match vec.pop(Effect, v, h) { taken(rest, e) => match e {
+        send(url) => { Str.drop(url); continue(rest) },
+        wait(n) => continue(rest),
+      } }
+    } else {
+      ghost let nn = vec.len_nonneg(Effect, v);
+      break(vec.free(Effect, v, auto))
+    }
+  };
+  first
+}
+proc main() -> i64 {
+  let small = vec.new(Small);
+  let n = if 0 < vec.len(Small, small) with h {
+    match vec.at(Small, small, 0, auto, h) { some(n) => n, other(a, b) => a + b }
+  } else { 1 };
+  vec.drop(Small, small);
+  n + run(vec.new(Effect))
+}
+"#;
+    assert_eq!(run_all_files(&["std/vec.vow", src]), (String::new(), 8));
+}
