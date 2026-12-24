@@ -86,32 +86,37 @@ tests of a `vow test` that is killed (`PR_SET_PDEATHSIG`); on macOS a shell at t
 
 ## Speed
 
-CPU cycles of the whole process relative to `clang -O3` (Apple clang 21) on an Apple M4, the least of 7 runs of `bench/run.py`.
+CPU cycles of the whole process relative to `clang -O3` (Apple clang 21) on an Apple M4, the least of 25 runs of `bench/run.py`.
 Below 1 is faster than C.
 
 | program | cycles | instructions | why |
 |---|---:|---:|---|
-| `nbody` | 1.14 | 1.78 | clang computes two coordinates at once with NEON, without a loop; Vow has vectors only in loops |
-| `wordcount` | 1.11 | 1.26 | |
-| `sieve` | 1.11 | 1.37 | clang unrolls the loop that strikes numbers out four times |
-| `matmul` | 1.07 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
+| `matmul` | 1.08 | 1.27 | both do several turns at once in general registers: NEON has no product of 64 bits |
 | `mandelbrot` | 1.07 | 1.09 | |
 | `blur` | 1.07 | 1.10 | NEON in both |
-| `saxpy` | 1.01 | 1.05 | NEON in both |
-| `queens` | 1.00 | 0.99 | |
+| `wordcount` | 1.06 | 1.13 | |
+| `sieve` | 1.03 | 1.37 | clang writes the loop that strikes numbers out four times |
+| `saxpy` | 1.03 | 1.05 | NEON in both |
 | `editdist` | 0.99 | 1.07 | |
-| `maps` | 0.97 | 1.78 | |
-| `path` | 0.94 | 1.09 | both take the smaller child in the heap with `csel` |
-| `json` | 0.91 | 0.92 | |
-| `sorting` | 0.81 | 1.07 | |
-| `vm` | 0.60 | 1.33 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
-| `wc` | 0.40 | 0.38 | NEON in Vow |
+| `queens` | 0.99 | 0.99 | |
+| `maps` | 0.98 | 1.66 | |
+| `path` | 0.95 | 1.08 | both take the smaller child in the heap with `csel` |
+| `json` | 0.93 | 0.92 | |
+| `nbody` | 0.88 | 0.95 | both compute two coordinates at once |
+| `sorting` | 0.77 | 1.06 | |
+| `vm` | 0.60 | 1.34 | Vow puts a copy of the dispatch behind each instruction of the machine; clang goes back to one |
+| `wc` | 0.39 | 0.38 | NEON in Vow |
 | `trees` | 0.25 | 0.20 | the program takes blocks from lists of its own; C calls `malloc` and `free` for each node |
 | `life` | 0.09 | 0.13 | NEON in Vow |
-| geometric mean | 0.74 | 0.89 | before there were vector loops: 1.24 and 1.48 |
+| geometric mean | 0.72 | 0.84 | before pairs and saves 0.74 and 0.89, before there were vector loops 1.24 and 1.48 |
 
 `bench/results/arm64.json` has the numbers. They include the kernel's share of each process, unlike those from Linux.
-Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by up to a third (1.11 to 1.30 here).
+Where the table gives no reason, nobody has looked for one. Runs differ by a few percent, those of `sieve` by half: it waits for memory, and
+its cycles change with what else the machine does. Its median was 1.08 of that of C.
+
+What changed most with pairs, saves and `chosen_sums` (a choice of what is added to a variable of a loop comes before the sum), in 40 runs of the
+compiler before and after, one after the other: `nbody` 1.00 to 0.88, `sieve` 1.17 to 1.08 (medians of 200), `wordcount` 1.08 to 1.06, `maps` 0.99 to
+0.97 and `sorting` 0.77 to 0.75. No program became slower by more than 0.5%.
 
 Tried and left out: small counted loops written out two to four times. `matmul` gained a third, which pairs of registers bring as well,
 `bigint` 4%, and `ordmap` lost 5%, for 200 lines that would have to be trusted.
