@@ -190,7 +190,8 @@ fn the_tools_accept_the_files() {
     }
 }
 
-/// The kernel compares each page with the signature: a file that somebody changed does not run.
+/// The kernel compares each page with the signature: a file that somebody changed does not run. Without
+/// System Integrity Protection, as on GitHub's machines, it may; the signature is wrong there as well.
 #[test]
 fn a_changed_program_does_not_start() {
     if host() != Target::Arm64Macos {
@@ -203,8 +204,20 @@ fn a_changed_program_does_not_start() {
     let mut changed = file.clone();
     let at = file.as_chunks::<4>().0.iter().rposition(|w| *w == 0xD280_0060_u32.to_le_bytes()).expect("the status");
     changed[4 * at] ^= 0x20;
-    let e = run_elf(&changed).expect_err("it is killed");
-    assert!(e.contains("signal") && e.contains("(9)"), "{e}");
+    let path = scratch_path("changed", "macho");
+    std::fs::write(&path, &changed).expect("write");
+    let looked = tool(&["codesign", "-v"], &path).expect("codesign");
+    std::fs::remove_file(&path).expect("remove");
+    assert!(!looked.status.success(), "codesign accepts a changed file");
+    match run_elf(&changed) {
+        Err(e) => assert!(e.contains("signal 9;"), "{e}"),
+        Ok(ran) => {
+            let out = Command::new("csrutil").arg("status").output().expect("csrutil");
+            let says = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(!says.contains("status: enabled"), "it ran: {ran:?}; {says}");
+            println!("skipped: this machine runs changed programs: {}", says.trim());
+        }
+    }
 }
 
 #[test]
@@ -287,7 +300,7 @@ fn a_division_by_zero_ends_the_plain_program() {
     for used in [false, true] {
         for op in [PrimOp::Div, PrimOp::Rem] {
             let e = ends(used, op);
-            assert!(e.contains("(8)") && e.contains(r#""1\n""#), "SIGFPE after what was printed before: {e}");
+            assert!(e.contains("signal 8;") && e.contains(r#""1\n""#), "SIGFPE after what was printed before: {e}");
         }
     }
 }

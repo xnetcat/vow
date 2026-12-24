@@ -171,6 +171,12 @@ jobs:
       - name: Tools for the tests
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang llvm strace
+      # The `openssl` that is there is 1.1.1.
+      - name: OpenSSL 3 for the tests of TLS
+        if: runner.os == 'macOS'
+        run: |
+          brew list openssl@3 > /dev/null 2>&1 || brew install openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - run: cargo build --release -p vow-cli
         if: matrix.shard == 1
       - run: python3 ci/examples.py

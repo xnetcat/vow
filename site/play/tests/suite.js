@@ -260,7 +260,9 @@ proc main() -> i64 { 0 }
   },
 
   async "what takes too long is given up"({ startPlay, base, slow }) {
-    const play = startPlay({ base, patience: 1.5 });
+    // `slow` takes 1.4 seconds in the fastest browser so far, and no declaration can take much more: the kernel gives up
+    // itself after so many steps.
+    const play = startPlay({ base, patience: 0.5 });
     await play.ready;
     await play.check(GOOD);
     const start = performance.now();

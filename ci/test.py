@@ -30,6 +30,7 @@ UNKNOWN_SECONDS = 30.0
 TOOLS = {
     "node": "the tests that run WebAssembly fail; those of the web layer skip",
     "git": "the tests of git packages fail",
+    "openssl": "the tests of TLS and certificates fail; those of TLS need version 3",
     "strace": "the tests that count system calls do not count them",
     "taskset": "the tests of threads fail",
     "readelf": "the headers of executables are not checked with readelf",

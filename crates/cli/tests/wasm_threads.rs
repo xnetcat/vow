@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -22,28 +22,25 @@ fn module(d: &TempDir) -> PathBuf {
 /// 200,000 bytes after a while. `fails`: a case is expected to fail, often because it does not end. `part`: see
 /// `wasm_threads.mjs`.
 fn cases(engine: &str, module: &PathBuf, web: &PathBuf, cases: &[&str], part: &str, fails: bool) -> Out {
-    let mut c = Command::new("sh");
-    let limit = if !fails {
-        "580"
-    } else if engine == "node" {
-        "15"
-    } else {
-        "60"
+    let limit = match (fails, engine) {
+        (false, _) => 600,
+        (true, "node") => 15,
+        (true, _) => 60,
     };
-    c.args(["-c", "(sleep 0.3; head -c 200000 /dev/zero) | timeout \"$@\"", "sh", limit]).args(engine.split(' '));
+    let mut words = engine.split(' ');
+    let mut c = Command::new(words.next().unwrap());
+    c.args(words);
     if engine == "deno" {
         c.args(["run", "--quiet", "--no-lock", "-A"]);
     }
-    c.arg(root().join("crates/cli/tests/wasm_threads.mjs"))
-        .arg(module)
-        .args(cases)
-        .stdin(Stdio::null())
-        .env("VOW_WEB", web)
-        .env("VOW_PART", part);
+    c.arg(root().join("crates/cli/tests/wasm_threads.mjs")).arg(module).args(cases).env("VOW_WEB", web).env("VOW_PART", part);
     if fails {
         c.env("VOW_LIMIT", if engine == "node" { "6000" } else { "40000" }).env("VOW_PROGRAMS", "40");
     }
-    run_cmd(&mut c, Duration::from_secs(600))
+    run_fed(&mut c, Duration::from_secs(limit), |mut stdin| {
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::io::Write::write_all(&mut stdin, &[0; 200_000]); // a program may have ended without reading it
+    })
 }
 
 /// A directory with the files of `web/`, with each `(file, from, to)` of `changes` done.

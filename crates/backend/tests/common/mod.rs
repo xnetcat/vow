@@ -906,7 +906,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
     let _ = std::fs::remove_file(&path);
     match output.status.code() {
         Some(code) => Ok((output.stdout, code)),
-        None => Err(format!("killed by a signal: {:?}; printed {:?}", output.status, String::from_utf8_lossy(&output.stdout))),
+        None => Err(killed(output.status, &output.stdout)),
     }
 }
 
@@ -917,6 +917,13 @@ pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
     let executable = vow_backend::emit_native(p, &options, host()).expect("emit");
     let limit = (!host().arm64() && most < 16 << 30).then_some(4 * most as u64 / 1024);
     run_elf_limited(&executable, limit).unwrap()
+}
+
+/// Which signal ended a program. The number alone: the status also says whether a core was written, which
+/// depends on the machine.
+fn killed(status: std::process::ExitStatus, out: &[u8]) -> String {
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    format!("killed by signal {}; printed {:?}", signal.unwrap_or(0), String::from_utf8_lossy(out))
 }
 
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
@@ -963,7 +970,7 @@ pub fn run_elf_bounded(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
         None => Err(format!("still running after {:?}", RUN_LIMIT)),
         Some((out, status)) => match status.code() {
             Some(code) => Ok((out, code)),
-            None => Err(format!("killed by a signal: {:?}; printed {:?}", status, String::from_utf8_lossy(&out))),
+            None => Err(killed(status, &out)),
         },
     }
 }

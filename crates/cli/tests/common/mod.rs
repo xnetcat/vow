@@ -77,15 +77,23 @@ pub fn cache_dir() -> &'static Path {
 
 /// Runs a command, killing it after `limit`.
 pub fn run_cmd(cmd: &mut Command, limit: Duration) -> Out {
+    run_child(cmd.stdin(Stdio::null()), limit, |_| ())
+}
+
+/// The same, with a thread that has the standard input of the program, a pipe.
+pub fn run_fed(cmd: &mut Command, limit: Duration, feed: fn(std::process::ChildStdin)) -> Out {
+    run_child(cmd.stdin(Stdio::piped()), limit, move |child| {
+        let stdin = child.stdin.take().expect("stdin");
+        std::thread::spawn(move || feed(stdin));
+    })
+}
+
+fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::process::Child)) -> Out {
     if !cmd.get_envs().any(|(name, _)| name == vow_cli::CACHE_DIR_VAR) {
         cmd.env(vow_cli::CACHE_DIR_VAR, cache_dir());
     }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("cannot spawn {cmd:?}: {e}"));
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("cannot spawn {cmd:?}: {e}"));
+    started(&mut child);
     let mut so = child.stdout.take().expect("stdout");
     let mut se = child.stderr.take().expect("stderr");
     let t1 = std::thread::spawn(move || {

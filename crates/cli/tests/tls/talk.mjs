@@ -73,7 +73,9 @@ const serve = (id, { mode = "echo", count = 1, protocol = "", data = "", limit =
   running.add(p);
   let out = "", err = "";
   p.stderr.on("data", (d) => (err += d));
-  const end = new Promise((ended) => p.on("close", (code, signal) => { running.delete(p); ended({ code, signal, err }); }));
+  // It waits for a connection without a limit, and the program that should make one may have ended at once.
+  const timer = setTimeout(() => p.kill("SIGKILL"), 60000 + 4 * wait);
+  const end = new Promise((ended) => p.on("close", (code, signal) => { clearTimeout(timer); running.delete(p); ended({ code, signal, err }); }));
   p.stdout.on("data", (d) => { out += d; if (out.endsWith("\n")) done({ port: Number(out), end, stop: () => p.kill("SIGKILL"), said: () => err }); });
 });
 

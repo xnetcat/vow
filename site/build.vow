@@ -183,6 +183,8 @@ proc build.skill(x: press.Site, ref plan: press.Plan, ref guide: press.Document)
 proc build.for_agents(x: press.Site, ref plan: press.Plan, ref texts: vec.Vec(Str)) -> press.Site {
   let got(x, template) = build.read(x, "site/templates/llms.txt");
   let x = press.write(x, "llms.txt", press.llms(template, plan));
+  // The same under the other name that agents and people try.
+  let x = press.write(x, "agents.txt", press.llms(template, plan));
   Str.drop(template);
   let x = press.write(x, "llms-full.txt", press.llms_full(plan, texts));
   let guide = build.guide_of(plan, texts, "agent-guide");
@@ -210,6 +212,7 @@ proc build.files(x: press.Site) -> press.Site {
   let x = press.copy_dir(press.copy_dir(press.copy_dir(x, "css"), "js"), "fonts");
   let x = press.make_dir(press.make_dir(x, "play"), "programs");
   let x = press.copy(press.copy(x, "index.html"), "play/index.html");
+  let x = press.copy(x, "icon.svg");
   // What the scripts of these two pages load.
   press.copy(press.copy(x, "programs/seats.vow"), "shared-memory.js")
 }
