@@ -2429,6 +2429,8 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use crate::mir::Edge;
 
     fn bytes(f: impl FnOnce(&mut Asm)) -> Vec<u8> {
         let mut a = Asm::default();
@@ -2498,5 +2500,145 @@ mod tests {
                 assert_eq!(back, -(whole as i64));
             }
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// A function of diamonds one after the other that ends the program with 0 if its values are what the
+    /// operations say. There are more values than registers, and many instructions that only move one. Few
+    /// comparisons take turns, so that the flags of one are often still there for the next.
+    fn moving(seed: u64) -> Fun {
+        let mut state = seed;
+        let mut below = move |n: usize| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = state;
+            x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((x ^ x >> 31) % n as u64) as usize
+        };
+        const NUMBERS: [i64; 8] = [0, 0, 1, -1, 5, i32::MAX as i64, 1 << 40, i64::MIN];
+        let mut f = Fun::default();
+        let mut insts = Vec::new();
+        // What is known everywhere, with its value.
+        let mut all: Vec<(V, i64)> = Vec::new();
+        for _ in 0..6 + below(20) {
+            let (k, v) = (f.fresh(), f.fresh());
+            let (x, more) = (NUMBERS[below(8)], below(9) as i64);
+            insts.push(Inst::Const { dst: k, val: x });
+            insts.push(Inst::Bin { op: BinOp::Add, dst: v, a: Op::V(k), b: Op::I(more) });
+            all.push((v, x.wrapping_add(more)));
+        }
+        let conds: Vec<(Cond, bool)> = (0..2)
+            .map(|_| {
+                let ((a, x), (b, y)) = (all[below(all.len())], all[below(all.len())]);
+                let cc = [Cc::L, Cc::E, Cc::Ge, Cc::Ne][below(4)];
+                (Cond::cmp(cc, Op::V(a), Op::V(b)), cc.eval(x, y))
+            })
+            .collect();
+        for _ in 0..4 + below(6) {
+            // Both ways compute the same number of values; the block after them gets those of the way taken.
+            let (cond, holds) = conds[below(2)];
+            let here = f.blocks.len() as B;
+            let to = |to: B| Edge { to, args: Vec::new() };
+            f.add_block(Vec::new(), std::mem::take(&mut insts), Term::Br { cond, t: to(here + 1), f: to(here + 2) });
+            let mut taken = Vec::new();
+            let width = 1 + below(3);
+            for way in [true, false] {
+                let (mut insts, mut known) = (Vec::new(), all.clone());
+                for _ in 0..width + below(8) {
+                    let dst = f.fresh();
+                    let ((a, x), (b, y)) = (known[below(known.len())], known[below(known.len())]);
+                    let k = NUMBERS[below(6)];
+                    let (inst, val) = match below(8) {
+                        0..=2 => (Inst::Copy { dst, src: Op::V(a) }, x),
+                        3 | 4 => (Inst::Copy { dst, src: Op::I(k) }, k),
+                        5 => (Inst::Const { dst, val: k }, k),
+                        6 => {
+                            let (cond, holds) = conds[below(2)];
+                            (Inst::Set { dst, cond }, i64::from(holds))
+                        }
+                        _ => (Inst::Bin { op: BinOp::Sub, dst, a: Op::V(a), b: Op::V(b) }, x.wrapping_sub(y)),
+                    };
+                    insts.push(inst);
+                    known.push((dst, val));
+                }
+                let args = known[known.len() - width..].iter().map(|(v, _)| Op::V(*v)).collect();
+                f.add_block(Vec::new(), insts, Term::Jmp(Edge { to: here + 3, args }));
+                if way == holds {
+                    taken = known[known.len() - width..].iter().map(|(_, x)| *x).collect();
+                }
+            }
+            let params: Vec<V> = taken.iter().map(|_| f.fresh()).collect();
+            all.extend(params.iter().copied().zip(taken));
+            // The block that the next one of the loop fills, or the last one.
+            let mut sum = (f.fresh(), 7i64);
+            insts.push(Inst::Copy { dst: sum.0, src: Op::I(7) });
+            for k in 0..3 {
+                let (v, x) = all[below(all.len())];
+                let (m, dst) = (f.fresh(), f.fresh());
+                insts.push(Inst::Bin { op: BinOp::Mul, dst: m, a: Op::V(sum.0), b: Op::I(31 + k) });
+                insts.push(Inst::Bin { op: BinOp::Add, dst, a: Op::V(m), b: Op::V(v) });
+                sum = (dst, sum.1.wrapping_mul(31 + k).wrapping_add(x));
+            }
+            all.push(sum);
+            f.add_block(params, std::mem::take(&mut insts), Term::Jmp(Edge { to: here + 4, args: Vec::new() }));
+        }
+        // Every value counts.
+        let mut sum = (f.fresh(), 7i64);
+        insts.push(Inst::Const { dst: sum.0, val: 7 });
+        for (v, x) in &all {
+            let (m, dst) = (f.fresh(), f.fresh());
+            insts.push(Inst::Bin { op: BinOp::Mul, dst: m, a: Op::V(sum.0), b: Op::I(31) });
+            insts.push(Inst::Bin { op: BinOp::Xor, dst, a: Op::V(m), b: Op::V(*v) });
+            sum = (dst, sum.1.wrapping_mul(31) ^ x);
+        }
+        let want = f.fresh();
+        insts.push(Inst::Const { dst: want, val: sum.1 });
+        let end = f.blocks.len() as B;
+        let to = |to: B| Edge { to, args: Vec::new() };
+        let same = Cond::cmp(Cc::E, Op::V(sum.0), Op::V(want));
+        f.add_block(Vec::new(), insts, Term::Br { cond: same, t: to(end + 1), f: to(end + 2) });
+        f.add_block(Vec::new(), Vec::new(), Term::Exit(Op::I(0)));
+        f.add_block(Vec::new(), Vec::new(), Term::Exit(Op::I(1)));
+        f
+    }
+
+    /// Moves between places of all kinds, and comparisons whose flags are used again: what random programs
+    /// seldom have, because the passes before leave few of either.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn moves_change_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("vow-moves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for seed in 0..400 {
+            let f = moving(seed);
+            mopt::check(&f, "moves");
+            let mut asm = Asm::default();
+            let main = asm.label();
+            let rt = Runtime {
+                io: Labels::new(&mut asm, false),
+                prints: false,
+                grow: asm.label(),
+                fill: asm.label(),
+                fault: asm.label(),
+                no_memory: None,
+                threads: None,
+            };
+            asm.bind(main);
+            let kernels = vector::x86::Kernels::default();
+            function(f, None, false, &mut [Asks::Never], &mut [CALLER_SAVED], 0, &[main], &kernels, rt, &mut asm, x86::code_address(false)).unwrap();
+            let file = dir.join(format!("{seed}"));
+            std::fs::write(&file, x86::elf_with_bss(&asm.finish().unwrap(), None)).unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            // A process that another test starts at this moment has the file open for writing until it runs
+            // its own program.
+            let status = loop {
+                match std::process::Command::new(&file).status() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
+                    other => break other.unwrap(),
+                }
+            };
+            assert_eq!(status.code(), Some(0), "seed {seed}: {}", file.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

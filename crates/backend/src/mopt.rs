@@ -3121,21 +3121,11 @@ fn combine(f: &mut Fun) {
 /// the value then does not compute it, and it occupies a register for a shorter time.
 fn sink(f: &mut Fun) {
     let cfg = Cfg::new(f);
-    let common = |mut x: B, mut y: B| {
-        while x != y {
-            if cfg.index[x as usize] > cfg.index[y as usize] {
-                x = cfg.idom[x as usize];
-            } else {
-                y = cfg.idom[y as usize];
-            }
-        }
-        x
-    };
     // The closest common dominator of the blocks that use each value.
     let mut place = vec![NONE; f.nv as usize];
     let note = |place: &mut Vec<B>, v: V, b: B| {
         let p = &mut place[v as usize];
-        *p = if *p == NONE { b } else { common(*p, b) };
+        *p = if *p == NONE { b } else { cfg.meet(*p, b) };
     };
     // Uses come before definitions in this order.
     let mut moved: Vec<(B, Inst)> = Vec::new();
@@ -3334,15 +3324,7 @@ fn split_frame(f: &mut Fun) -> Option<B> {
     let mut at = NONE;
     for &b in &cfg.rpo {
         if f.blocks[b as usize].insts.iter().any(|i| matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. })) {
-            let (mut x, mut y) = (if at == NONE { b } else { at }, b);
-            while x != y {
-                if cfg.index[x as usize] > cfg.index[y as usize] {
-                    x = cfg.idom[x as usize];
-                } else {
-                    y = cfg.idom[y as usize];
-                }
-            }
-            at = x;
+            at = if at == NONE { b } else { cfg.meet(at, b) };
         }
     }
     if at == NONE {

@@ -9,8 +9,8 @@
 //! Only a variable that nothing else needs is replaced, not one that is compared with the end of the loop: two
 //! variables would take two registers and two additions.
 
-use crate::mir::{def_blocks, BinOp, Cfg, Class, Edge, Fun, Inst, Map, Op, Term, B, V};
-use crate::mopt::count_uses;
+use crate::mir::{def_blocks, BinOp, Cfg, Class, Edge, Fun, Inst, Lists, Map, Op, Term, B, NONE, V};
+use std::rc::Rc;
 
 /// What a loop does to its variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,60 +51,9 @@ fn product(i: &Inst) -> Option<(V, By)> {
     }
 }
 
-struct Plan {
-    /// The parameter of the header.
-    index: usize,
-    by: By,
-    /// What is the variable and a constant more.
-    more: Map<V, i64>,
-}
-
-/// Whether parameter `index` of the header of loop `l` is only there to be multiplied, by one factor, or
-/// with `home` (where each value is defined) to be added to one value.
-/// `uses`: how often each value is used in the whole function.
-fn plan(f: &Fun, cfg: &Cfg, l: u32, index: usize, uses: &[u32], home: Option<&[B]>) -> Option<Plan> {
-    let lp = &cfg.loops[l as usize];
-    let p = f.blocks[lp.header as usize].params[index];
-    if f.class(p) != Class::Int || uses[p as usize] == 0 {
-        return None;
-    }
-    let mut more: Map<V, i64> = Map::default();
-    more.insert(p, 0);
-    let mut by = None;
-    // Multiplied in each turn, however it goes.
-    let mut always = false;
-    let mut left = uses[p as usize];
-    let latches: Vec<B> = cfg.preds[lp.header as usize].iter().copied().filter(|b| cfg.in_loop(*b, l)).collect();
-    for &b in cfg.rpo.iter().filter(|b| cfg.in_loop(**b, l)) {
-        for i in &f.blocks[b as usize].insts {
-            if let Inst::Bin { op: BinOp::Add, dst, a: Op::V(x), b: Op::I(c) } = i {
-                if let Some(at) = more.get(x).copied() {
-                    more.insert(*dst, at.wrapping_add(*c));
-                    left = left - 1 + uses[*dst as usize];
-                    continue;
-                }
-            }
-            if let Some((_, k)) = done(i, &more, home).filter(|k| if let (By::Start(v), Some(home)) = (k.1, home) { !cfg.in_loop(home[v as usize], l) } else { true }) {
-                if *by.get_or_insert(k) != k {
-                    return None;
-                }
-                always |= latches.iter().all(|e| cfg.dominates(b, *e));
-                left -= 1;
-            }
-        }
-        for e in f.blocks[b as usize].term.edges().filter(|e| e.to == lp.header) {
-            if matches!(e.args[index], Op::V(v) if more.contains_key(&v)) {
-                left -= 1;
-            }
-        }
-    }
-    let by = by.filter(|by| always && left == 0 && by.pays())?;
-    Some(Plan { index, by, more })
-}
-
 /// Which of the values in `more` the instruction multiplies, or adds to another one if `sums`.
-fn done<T>(i: &Inst, more: &Map<V, i64>, sums: Option<T>) -> Option<(V, By)> {
-    if sums.is_none() {
+fn done(i: &Inst, more: &Map<V, i64>, sums: bool) -> Option<(V, By)> {
+    if !sums {
         return product(i).filter(|(v, _)| more.contains_key(v));
     }
     match i {
@@ -117,52 +66,255 @@ fn done<T>(i: &Inst, more: &Map<V, i64>, sums: Option<T>) -> Option<(V, By)> {
     }
 }
 
-fn apply(f: &mut Fun, cfg: &Cfg, l: u32, plan: &Plan) {
-    let Plan { index, by, more } = plan;
-    let sums = if let By::Start(_) = by { Some(()) } else { None };
-    let header = cfg.loops[l as usize].header;
-    let inside: Vec<B> = cfg.rpo.iter().copied().filter(|b| cfg.in_loop(*b, l)).collect();
-    // The results for the variable and a constant more, by how much more.
-    let q = f.fresh();
-    for b in inside {
-        // Nothing needs the variable and a constant more any longer.
-        f.blocks[b as usize].insts.retain(|i| !i.dst().is_some_and(|d| more.contains_key(&d)));
-        for i in &mut f.blocks[b as usize].insts {
-            if let Some((v, _)) = done(i, more, sums) {
-                if let (Some(c), Some(dst)) = (more.get(&v), i.dst()) {
-                    *i = Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(*c)) };
+/// Where a value is used.
+#[derive(Clone, Copy)]
+enum Use {
+    /// By an instruction of a block.
+    Inst(B, u32),
+    /// As an argument of an edge out of a block: which edge, and which argument.
+    Arg(B, u32, u32),
+    /// By the end of a block itself.
+    End,
+}
+
+struct Plan {
+    /// The parameter of the header.
+    index: usize,
+    by: By,
+    /// What is the variable and a constant more.
+    more: Map<V, i64>,
+    /// The instructions that multiply it, and how much more than the variable their operand is.
+    results: Vec<(B, u32, i64)>,
+}
+
+/// An edge into the header of the loop at hand.
+struct Entry {
+    from: B,
+    edge: u32,
+    /// From the loop itself.
+    again: bool,
+}
+
+/// The loops of a function and the uses of each value. Both are found once and kept right with each change, so
+/// that a variable costs no more than its own uses do.
+struct Pass<'a> {
+    f: &'a mut Fun,
+    /// Of the function as it was.
+    cfg: Rc<Cfg>,
+    /// The uses there were at first. One that is no longer there is skipped.
+    uses: Lists<Use>,
+    /// Uses that came later.
+    later: Map<V, Vec<Use>>,
+    /// The block that defines each value.
+    home: Vec<B>,
+    /// The blocks that came later, one on each edge from and to these.
+    on: Vec<(B, B)>,
+    /// Where the edges went that have a block now.
+    moved: Map<(B, u32), B>,
+    /// Values that nothing uses any longer.
+    dead: Vec<V>,
+}
+
+/// The loop at hand.
+struct Turn {
+    l: u32,
+    header: B,
+    entries: Vec<Entry>,
+    /// The nearest block that every turn goes through at its end.
+    gate: B,
+}
+
+impl Pass<'_> {
+    fn new(f: &mut Fun, cfg: Rc<Cfg>) -> Pass<'_> {
+        let mut all: Vec<(V, Use)> = Vec::new();
+        for (b, block) in f.blocks.iter().enumerate() {
+            let b = b as B;
+            for (i, inst) in block.insts.iter().enumerate() {
+                inst.uses(|v| all.push((v, Use::Inst(b, i as u32))));
+            }
+            block.term.own_ops(|o, _| {
+                if let Op::V(v) = o {
+                    all.push((v, Use::End));
+                }
+            });
+            for (k, e) in block.term.edges().enumerate() {
+                for (place, a) in e.args.iter().enumerate() {
+                    if let Op::V(v) = a {
+                        all.push((*v, Use::Arg(b, k as u32, place as u32)));
+                    }
                 }
             }
         }
+        let uses = Lists::group(f.nv as usize, || all.iter().copied());
+        let home = def_blocks(f);
+        Pass { f, cfg, uses, later: Map::default(), home, on: Vec::new(), moved: Map::default(), dead: Vec::new() }
     }
-    let mut entries: Vec<B> = cfg.preds[header as usize].to_vec();
-    entries.sort_unstable();
-    entries.dedup();
-    for p in entries {
-        for k in 0..f.blocks[p as usize].term.edges().count() {
-            let Some(e) = f.blocks[p as usize].term.edges().nth(k).filter(|e| e.to == header) else { continue };
-            let arg = e.args[*index];
-            let (at, new) = match arg {
-                Op::I(c) if sums.is_none() => (p, Op::I(by.more(c))),
-                Op::V(v) if more.contains_key(&v) && cfg.in_loop(p, l) => {
-                    let dst = f.fresh();
-                    let add = Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(more[&v])) };
-                    f.blocks[p as usize].insts.push(add);
-                    (p, Op::V(dst))
+
+    /// Whether block `b` is inside loop `l`.
+    fn inside(&self, b: B, l: u32) -> bool {
+        match (b as usize).checked_sub(self.cfg.index.len()) {
+            None => self.cfg.in_loop(b, l),
+            Some(new) => {
+                let (from, to) = self.on[new];
+                self.cfg.in_loop(from, l) && self.cfg.in_loop(to, l)
+            }
+        }
+    }
+
+    fn turn(&self, l: u32) -> Turn {
+        let header = self.cfg.loops[l as usize].header;
+        let mut from: Vec<B> = self.cfg.preds[header as usize].to_vec();
+        from.sort_unstable();
+        from.dedup();
+        let mut entries = Vec::new();
+        let mut gate = NONE;
+        for from in from {
+            let again = self.cfg.in_loop(from, l);
+            if again {
+                gate = if gate == NONE { from } else { self.cfg.meet(gate, from) };
+            }
+            let edges = self.f.blocks[from as usize].term.edges().enumerate().filter(|(_, e)| e.to == header);
+            entries.extend(edges.map(|(k, _)| Entry { from, edge: k as u32, again }));
+        }
+        Turn { l, header, entries, gate }
+    }
+
+    /// Whether each turn goes through `b`, a block of the loop.
+    fn always(&self, turn: &Turn, b: B) -> bool {
+        if (b as usize) < self.cfg.index.len() {
+            return self.cfg.dominates(b, turn.gate);
+        }
+        turn.entries.iter().filter(|e| e.again).all(|e| e.from == b)
+    }
+
+    /// Whether parameter `index` of the header is only there to be multiplied, by one factor, or with `sums`
+    /// to be added to one value.
+    fn plan(&self, turn: &Turn, index: usize, sums: bool) -> Option<Plan> {
+        let f = &*self.f;
+        let p = f.blocks[turn.header as usize].params[index];
+        if f.class(p) != Class::Int {
+            return None;
+        }
+        let mut more: Map<V, i64> = Map::default();
+        more.insert(p, 0);
+        let mut work = vec![(p, 0i64)];
+        let mut results = Vec::new();
+        let mut by = None;
+        // Multiplied in each turn, however it goes.
+        let mut always = false;
+        while let Some((x, at)) = work.pop() {
+            let first = if (x as usize) < self.uses.len() { &self.uses[x as usize] } else { &[] };
+            let later = self.later.get(&x).map_or(&[][..], |l| l);
+            for u in first.iter().chain(later) {
+                match *u {
+                    Use::End => return None,
+                    Use::Arg(b, k, place) => {
+                        let (b, k) = self.moved.get(&(b, k)).map_or((b, k), |new| (*new, 0));
+                        let e = f.blocks[b as usize].term.edges().nth(k as usize).expect("the edge");
+                        if e.args[place as usize] != Op::V(x) {
+                            continue;
+                        }
+                        if e.to != turn.header || place as usize != index || !self.inside(b, turn.l) {
+                            return None;
+                        }
+                    }
+                    Use::Inst(b, i) => {
+                        let inst = &f.blocks[b as usize].insts[i as usize];
+                        let mut still = false;
+                        inst.uses(|v| still |= v == x);
+                        if !still {
+                            continue;
+                        }
+                        if !self.inside(b, turn.l) {
+                            return None;
+                        }
+                        if let Inst::Bin { op: BinOp::Add, dst, b: Op::I(c), .. } = inst {
+                            more.insert(*dst, at.wrapping_add(*c));
+                            work.push((*dst, at.wrapping_add(*c)));
+                            continue;
+                        }
+                        let (_, k) = done(inst, &more, sums)?;
+                        if matches!(k, By::Start(v) if self.inside(self.home[v as usize], turn.l)) || *by.get_or_insert(k) != k {
+                            return None;
+                        }
+                        always |= self.always(turn, b);
+                        results.push((b, i, at));
+                    }
+                }
+            }
+        }
+        let by = by.filter(|by| always && by.pays())?;
+        Some(Plan { index, by, more, results })
+    }
+
+    /// A new value that `b` defines.
+    fn fresh(&mut self, b: B) -> V {
+        self.home.push(b);
+        self.f.fresh()
+    }
+
+    /// Adds an instruction to the end of a block.
+    fn push(&mut self, b: B, i: Inst) {
+        let insts = &mut self.f.blocks[b as usize].insts;
+        let at = insts.len() as u32;
+        i.uses(|v| self.later.entry(v).or_default().push(Use::Inst(b, at)));
+        insts.push(i);
+    }
+
+    fn apply(&mut self, turn: &mut Turn, plan: Plan) {
+        let Plan { index, by, more, results } = plan;
+        let header = turn.header;
+        // The results for the variable and a constant more, by how much more.
+        let q = self.fresh(header);
+        for (b, i, c) in results {
+            let inst = &mut self.f.blocks[b as usize].insts[i as usize];
+            let dst = inst.dst().expect("the result");
+            *inst = Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(c)) };
+            self.later.entry(q).or_default().push(Use::Inst(b, i));
+        }
+        for e in &mut turn.entries {
+            let arg = self.f.blocks[e.from as usize].term.edges().nth(e.edge as usize).expect("the edge").args[index];
+            let new = match arg {
+                Op::I(c) if matches!(by, By::Factor(_)) => Op::I(by.more(c)),
+                Op::V(v) if more.contains_key(&v) && e.again => {
+                    let dst = self.fresh(e.from);
+                    self.push(e.from, Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(more[&v])) });
+                    Op::V(dst)
                 }
                 a => {
                     // Only on this way.
-                    let at = if matches!(f.blocks[p as usize].term, Term::Jmp(_)) { p } else { between(f, p, k) };
-                    let dst = f.fresh();
-                    f.blocks[at as usize].insts.push(by.inst(dst, a));
-                    (at, Op::V(dst))
+                    if !matches!(self.f.blocks[e.from as usize].term, Term::Jmp(_)) {
+                        let new = between(self.f, e.from, e.edge as usize);
+                        self.on.push((e.from, header));
+                        self.moved.insert((e.from, e.edge), new);
+                        (e.from, e.edge) = (new, 0);
+                    }
+                    let dst = self.fresh(e.from);
+                    self.push(e.from, by.inst(dst, a));
+                    Op::V(dst)
                 }
             };
-            let k = if at == p { k } else { 0 };
-            f.blocks[at as usize].term.edges_mut().nth(k).expect("the edge").args[*index] = new;
+            if let Op::V(dst) = new {
+                self.later.entry(dst).or_default().push(Use::Arg(e.from, e.edge, index as u32));
+            }
+            self.f.blocks[e.from as usize].term.edges_mut().nth(e.edge as usize).expect("the edge").args[index] = new;
+        }
+        let old = std::mem::replace(&mut self.f.blocks[header as usize].params[index], q);
+        // Nothing needs the variable and a constant more any longer.
+        self.dead.extend(more.into_keys().filter(|v| *v != old));
+    }
+
+    /// Takes out what defines a dead value.
+    fn sweep(self) {
+        if self.dead.is_empty() {
+            return;
+        }
+        let mut dead = vec![false; self.f.nv as usize];
+        self.dead.iter().for_each(|v| dead[*v as usize] = true);
+        for b in &mut self.f.blocks {
+            b.insts.retain(|i| !i.dst().is_some_and(|d| dead[d as usize]));
         }
     }
-    f.blocks[header as usize].params[*index] = q;
 }
 
 /// A new block on edge `k` out of `p`.
@@ -178,41 +330,30 @@ fn between(f: &mut Fun, p: B, k: usize) -> B {
 
 /// Returns whether anything changed.
 pub(crate) fn run(f: &mut Fun) -> bool {
-    let mut changed = false;
     if !f.blocks.iter().flat_map(|b| &b.insts).any(|i| product(i).is_some_and(|(_, by)| by.pays())) {
         return false;
     }
-    let mut tried: Vec<(B, usize)> = Vec::new();
-    loop {
-        let cfg = Cfg::new(f);
-        if cfg.loops.is_empty() {
-            return changed;
-        }
-        let uses = count_uses(f);
-        let mut found = None;
-        'all: for l in 0..cfg.loops.len() as u32 {
-            let h = cfg.loops[l as usize].header;
-            for index in 0..f.blocks[h as usize].params.len() {
-                if tried.contains(&(h, index)) {
-                    continue;
-                }
-                tried.push((h, index));
-                if let Some(p) = plan(f, &cfg, l, index, &uses, None) {
-                    found = Some((h, l, p));
-                    break 'all;
-                }
+    let cfg = Cfg::new(f);
+    if cfg.loops.is_empty() {
+        return false;
+    }
+    let loops = cfg.loops.len() as u32;
+    let mut pass = Pass::new(f, cfg);
+    let mut changed = false;
+    // Outer loops come first: what is new on the way into a loop is outside of the loops still to come.
+    for l in 0..loops {
+        let mut turn = pass.turn(l);
+        for index in 0..pass.f.blocks[turn.header as usize].params.len() {
+            let Some(p) = pass.plan(&turn, index, false) else { continue };
+            pass.apply(&mut turn, p);
+            changed = true;
+            if let Some(p) = pass.plan(&turn, index, true) {
+                pass.apply(&mut turn, p);
             }
         }
-        let Some((h, l, p)) = found else { return changed };
-        apply(f, &cfg, l, &p);
-        changed = true;
-        // The loops may have other numbers now.
-        let cfg = Cfg::new(f);
-        let l = cfg.loop_of[h as usize];
-        if let Some(p) = plan(f, &cfg, l, p.index, &count_uses(f), Some(&def_blocks(f))) {
-            apply(f, &cfg, l, &p);
-        }
     }
+    pass.sweep();
+    changed
 }
 
 #[cfg(test)]
@@ -224,7 +365,8 @@ mod tests {
     /// `more` in each turn, a way out, and the product behind a condition unless `always`.
     fn interpreter(factor: i64, always: bool, more: impl Fn(V, V) -> Vec<Inst>) -> Fun {
         let mut f = Fun::default();
-        let [first, n, p, m, product, next] = [0; 6].map(|_| f.fresh());
+        // The last one is for `more`.
+        let [first, n, p, m, product, next, _] = [0; 7].map(|_| f.fresh());
         f.params = vec![first, n];
         let to = |to: B, args: &[V]| Edge { to, args: args.iter().map(|v| Op::V(*v)).collect() };
         let less = |k: i64| Cond::cmp(Cc::L, Op::V(m), Op::I(k));
@@ -276,5 +418,64 @@ mod tests {
         }
         let mut same = interpreter(24, true, twice(24));
         assert!(run(&mut same));
+    }
+
+    /// What a loop costs does not depend on how many others there are. When the pass began again with each
+    /// variable, this many took minutes.
+    #[test]
+    fn many_loops_take_no_longer_than_their_number() {
+        const LOOPS: u32 = 3000;
+        let one = interpreter(24, true, |_, _| Vec::new());
+        let mut f = Fun::default();
+        f.params = one.params.clone();
+        f.nv = one.nv * LOOPS;
+        let blocks = one.blocks.len() as u32;
+        for k in 0..LOOPS {
+            for (b, block) in one.blocks.iter().enumerate() {
+                let mut block = block.clone();
+                let rename = |v: V| if one.params.contains(&v) { v } else { v + k * one.nv };
+                block.params.iter_mut().for_each(|v| *v = rename(*v));
+                let mut name = |o: &mut Op| *o = if let Op::V(v) = *o { Op::V(rename(v)) } else { *o };
+                block.insts.iter_mut().for_each(|i| i.ops_mut(&mut name));
+                block.term.ops_mut(&mut name);
+                block.insts.iter_mut().for_each(|i| i.defs_mut(|v| *v = rename(*v)));
+                block.term.edges_mut().for_each(|e| e.to += k * blocks);
+                if b == 5 && k + 1 < LOOPS {
+                    block.term = Term::Jmp(Edge { to: (k + 1) * blocks, args: Vec::new() });
+                }
+                f.blocks.push(block);
+            }
+        }
+        crate::mopt::check(&f, "many loops");
+        let start = std::time::Instant::now();
+        assert!(run(&mut f));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        crate::mopt::check(&f, "strength");
+        let left = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| product(i).is_some()).count();
+        assert_eq!((left, f.blocks.len()), (2 * LOOPS as usize, (blocks as usize + 1) * LOOPS as usize));
+    }
+
+    /// Two states that change places in each turn.
+    #[test]
+    fn states_that_change_places() {
+        let mut f = Fun::default();
+        let [n, p, q, a, b, sum] = [0; 6].map(|_| f.fresh());
+        f.params = vec![n];
+        let v = Op::V;
+        let entry = Edge { to: 1, args: vec![Op::I(3), Op::I(5)] };
+        f.add_block(Vec::new(), Vec::new(), Term::Jmp(entry));
+        let insts = vec![
+            Inst::Bin { op: BinOp::Mul, dst: a, a: v(p), b: Op::I(24) },
+            Inst::Bin { op: BinOp::Mul, dst: b, a: v(q), b: Op::I(24) },
+            Inst::Bin { op: BinOp::Sub, dst: sum, a: v(a), b: v(b) },
+            Inst::Store { wide: true, addr: Addr::of(Op::I(64)), val: v(sum) },
+        ];
+        let again = Edge { to: 1, args: vec![v(q), v(p)] };
+        let out = Edge { to: 2, args: Vec::new() };
+        f.add_block(vec![p, q], insts, Term::Br { cond: Cond::cmp(Cc::L, v(n), Op::I(9)), t: again, f: out });
+        f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
+        // Each is needed in the place of the other, so neither is only multiplied.
+        assert!(!run(&mut f));
+        assert_eq!((f.blocks.len(), products(&f, &[1])), (3, 2));
     }
 }

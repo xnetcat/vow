@@ -1855,6 +1855,12 @@ impl<T: Copy> Lists<T> {
     }
 }
 
+impl<T> Lists<T> {
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len() - 1
+    }
+}
+
 impl<T> std::ops::Index<usize> for Lists<T> {
     type Output = [T];
     fn index(&self, b: usize) -> &[T] {
@@ -2031,6 +2037,18 @@ impl Cfg {
     pub(crate) fn dominates(&self, a: B, b: B) -> bool {
         let (x, y) = (self.span[a as usize], self.span[b as usize]);
         x.0 <= y.0 && y.0 < x.1
+    }
+
+    /// The nearest block that dominates both.
+    pub(crate) fn meet(&self, mut a: B, mut b: B) -> B {
+        while a != b {
+            if self.index[a as usize] > self.index[b as usize] {
+                a = self.idom[a as usize];
+            } else {
+                b = self.idom[b as usize];
+            }
+        }
+        a
     }
 
     pub(crate) fn reachable(&self, b: B) -> bool {
