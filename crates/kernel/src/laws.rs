@@ -405,6 +405,7 @@ impl Checker<'_> {
         let found = std::panic::catch_unwind(|| explain(&facts, &goal)).unwrap_or_default();
         let own = auto::unknowns(&goal);
         let show = |u: Unknown| atoms.term(u).map(|t| pretty(t, &ctx.names));
+        let mut wraps = false;
         if let Some(mut values) = found.counterexample {
             // Those of the goal, and the others as far as there is room.
             values.sort_by_key(|(u, _)| !own.contains(u));
@@ -425,6 +426,7 @@ impl Checker<'_> {
                 d = d.note(GOAL_FALSE.to_string());
             } else {
                 d = d.note(format!("the goal is false{holding} when {}{more}", shown.join(", ")));
+                wraps = found.wraps.is_some();
                 if let Some((t, x)) = found.wraps.and_then(|(e, x)| Some((term(&e, &atoms)?, x))) {
                     d = d.note(format!("`{}` does not fit into an `i64` then: it wraps around to {x}", pretty(&t, &ctx.names)));
                 }
@@ -440,8 +442,14 @@ impl Checker<'_> {
         }
         let missing: Option<Vec<String>> =
             found.missing.iter().map(|f| written(f, &atoms).map(|t| pretty(&t, &ctx.names))).collect();
-        if let Some(fs) = missing.filter(|fs| !fs.is_empty()) {
-            d = d.note(format!("it would follow from `{}`", fs.join(" && ")));
+        let missing = missing.filter(|fs| !fs.is_empty()).map(|fs| fs.join(" && "));
+        if let Some(fs) = &missing {
+            d = d.note(format!("it would follow from `{fs}`"));
+        }
+        if let (true, Some(fs)) = (wraps, &missing) {
+            d = d.note(format!(
+                "hint: test it first, `if {fs} {{ .. }}`, or compare without adding: `i < n - 2`, where `i + 2 < n` wraps around"
+            ));
         }
         // A variable for the result of a loop or a proc.
         let result = own.iter().filter_map(|u| atoms.term(*u)).find_map(|t| {

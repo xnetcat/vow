@@ -294,7 +294,8 @@ impl Checker<'_> {
             };
             if !fits {
                 let expected = self.show_open(ctx, call, i);
-                let d = Diag::new(E_MISMATCH, arg.span(), "type mismatch").note(format!("expected: {expected}")).note(format!("actual: {}", self.show(ctx, &ty)));
+                let mut d = Diag::new(E_MISMATCH, arg.span(), "type mismatch").note(format!("expected: {expected}")).note(format!("actual: {}", self.show(ctx, &ty)));
+                d.notes.extend(self.conversion(ctx, &now.ty, &ty));
                 self.diags.push(d);
                 self.note_waiting(call.head, (i, call.args.len(), left_out(call.args)), arg.span());
                 return Err(());

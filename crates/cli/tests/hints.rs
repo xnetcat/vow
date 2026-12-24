@@ -178,6 +178,30 @@ fn a_wrong_option_shows_the_usage_of_its_command() {
     assert!(vow(&["halp"]).stderr.contains("\n  vow lsp\n"));
 }
 
+/// What agents that saw the language for the first time had to find out for themselves.
+#[test]
+fn how_to_go_on() {
+    let args = "import \"std/env.vow\"; import \"std/vec.vow\"; import \"std/text.vow\";
+proc n(ref words: vec.Vec(Str)) -> i64 { vec.len(words) }
+proc main() { match env.args() { ok(words) => { print_line(n(words)); text.drop_list(words) }, error(_) => {} } }";
+    assert!(refused(args).contains("hint: `text.to_vec` converts it"), "{}", refused(args));
+    assert!(refused("fn h(n: i64) -> Str { n }").contains("hint: `Str.from_i64` converts it"));
+    // Functions that make something else of it do not count.
+    assert!(!refused("fn h(s: Str) -> i64 { s }").contains("converts it"));
+    assert!(refused("type P { p(x: i64) } fn f(ref p: P) -> i64 { p.x }").contains("leave out `ref`; where it is needed"));
+    let wraps = refused("fn g(i: i64) -> i64 where 0 <= i { i } fn f(i: i64) -> i64 where 0 <= i { g(i + 2) }");
+    assert!(wraps.contains("`i + 2` does not fit") && wraps.contains("compare without adding: `i < n - 2`"), "{wraps}");
+    // A program that runs says what it says, and nothing of the compiler, but for what is only assumed.
+    let dir = TempDir::new("hints-run");
+    let file = dir.path("main.vow");
+    for (src, says) in [("proc main() { print_line(1) }", ""), ("axiom no: Eq(Bool, true, false);\nproc main() { ghost let _ = no; print_line(1) }", "axioms used: no")] {
+        std::fs::write(&file, src).expect("write");
+        let out = vow(&["run", s(&file)]);
+        assert_eq!(out.stdout, "1\n");
+        assert!(if says.is_empty() { out.stderr.is_empty() } else { out.stderr.contains(says) }, "{}", out.stderr);
+    }
+}
+
 /// `--help` after `--` is an argument of the program.
 #[test]
 fn the_program_gets_its_own_help_option() {

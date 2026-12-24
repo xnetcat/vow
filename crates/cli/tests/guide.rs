@@ -117,18 +117,19 @@ fn every_sample_in_the_library_text_checks() {
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
-/// Each of the codes that docs/ERRORS.md treats has a program with exactly this error, and one without.
+/// Each of the codes that docs/ERRORS.md treats has programs with exactly this error, and one without it for each.
 #[test]
 fn every_error_that_is_explained_is_shown_and_repaired() {
     let text = doc("ERRORS.md");
     let (good, bad) = check_samples("errors-doc", &text);
-    assert!(good >= 21 && bad == 21, "{good} samples, {bad} failing samples");
+    assert!(good >= bad && bad >= 21, "{good} samples, {bad} failing samples");
     for part in text.split("\n## ").skip(1) {
         let code = part.split(':').next().unwrap();
         let of = |tag: &str| blocks(part).into_iter().filter(|(info, _, _)| info == tag).map(|(_, body, _)| body).collect::<Vec<_>>();
         let wrong = of("vow-error");
-        assert!(wrong.len() == 1 && wrong[0].starts_with(&format!("// expect: {code}\n")), "the part on {code}");
-        assert!(!of("vow").is_empty(), "the part on {code} has no repair");
+        let expect = format!("// expect: {code}\n");
+        assert!(!wrong.is_empty() && wrong.iter().all(|w| w.starts_with(&expect)), "the part on {code}");
+        assert!(of("vow").len() >= wrong.len(), "the part on {code} lacks a repair");
     }
 }
 

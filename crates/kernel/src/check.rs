@@ -303,11 +303,29 @@ impl<'g> Checker<'g> {
     }
 
     fn mismatch<T>(&mut self, ctx: &Ctx, span: Span, expected: &V, actual: &V) -> R<T> {
-        let d = Diag::new(E_MISMATCH, span, "type mismatch")
+        let mut d = Diag::new(E_MISMATCH, span, "type mismatch")
             .note(format!("expected: {}", self.show(ctx, expected)))
             .note(format!("actual: {}", self.show(ctx, actual)));
+        d.notes.extend(self.conversion(ctx, expected, actual));
         self.diags.push(d);
         Err(())
+    }
+
+    /// For a value of the type `actual` where one of `expected` is wanted: the functions of one parameter that
+    /// make the one out of the other. Only those that say so in their name (`text.to_vec`, `Str.from_i64`): a
+    /// `Str.len` makes a number out of a text, too, and is not what was meant.
+    pub(crate) fn conversion(&self, ctx: &Ctx, expected: &V, actual: &V) -> Option<String> {
+        let says = |n: &str| n.rsplit('.').next().is_some_and(|last| ["to_", "from_", "of_"].iter().any(|p| last.starts_with(p)));
+        let fits = |name: &Name| {
+            let g = self.ev.g.get(name).filter(|g| matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_)))?;
+            let Val::Pi(m, _, from, to) = &*g.ty else { return None };
+            let to = self.ev.inst(to, vvar(ctx.depth()));
+            (*m != Mult::Ghost && self.conv(ctx, from, actual) && self.conv(ctx, &to, expected)).then_some(())
+        };
+        let mut found: Vec<&Name> = self.ev.g.keys().filter(|n| says(n)).filter(|n| fits(n).is_some()).collect();
+        found.sort_unstable();
+        let found: Vec<String> = found.iter().take(3).map(|n| format!("`{n}`")).collect();
+        (!found.is_empty()).then(|| format!("hint: {} converts it", found.join(" or ")))
     }
 
     /// For a `refl` that does not prove `goal`, an equation between a `Bool` and `true` or
@@ -432,7 +450,14 @@ impl<'g> Checker<'g> {
                 span,
                 "`ref` is allowed only on a parameter of a function",
             ),
-            Mult::Ref if sort != Sort::Own => self.err(E_REF, span, "a `ref` parameter must have a linear type"),
+            Mult::Ref if sort != Sort::Own => {
+                let d = Diag::new(E_REF, span, "a `ref` parameter must have a linear type");
+                self.diags.push(d.note(
+                    "hint: values of this type may be copied, so nothing has to be lent: leave out `ref`; where it is needed, such as for \
+                     the state of a page, declare the type as an owned one: `type T : Own { .. }`",
+                ));
+                Err(())
+            }
             Mult::Ref => Ok(Mult::Ref),
             Mult::Many | Mult::Linear => Ok(if sort == Sort::Own { Mult::Linear } else { Mult::Many }),
         }

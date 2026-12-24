@@ -341,7 +341,7 @@ fn exit_statuses_and_output_modes() {
     let r = vow(&["run", s(&div)]);
     assert_eq!(r.status, Some(42));
     assert_eq!(r.stdout, "3\n0\n-4\n-1\n-9223372036854775808\n20\n");
-    assert!(r.stderr.starts_with("ok: "), "{}", r.stderr);
+    assert_eq!(r.stderr, "");
     assert_eq!(count_run_files(), tmp_before);
     let r = vow(&["run", s(&examples().join("rejected/hole.vow"))]);
     assert_eq!(r.status, Some(125));

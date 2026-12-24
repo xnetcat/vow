@@ -180,6 +180,32 @@ fn first(ref s: Str) -> i64 where 0 < Str.len(s) { s[0] }
 
 In a loop the missing fact is mostly one about a loop variable: add it as an invariant, `loop (i: i64 = 0) -> R where 0 <= i`.
 
+When the numbers are huge, a sum left the range of an `i64` and came out negative. Here `i + 2` does, for the last numbers there are:
+
+```vow-error
+// expect: E2035
+import "std/vec.vow";
+
+fn every_second(ref v: vec.Vec(i64), i: i64, sum: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { every_second(v, i + 2, sum + v[i]) } else { sum }
+}
+```
+
+Compare first and add afterwards, `i < n - 2` and not `i + 2 < n`:
+
+```vow
+import "std/vec.vow";
+
+fn every_second(ref v: vec.Vec(i64), i: i64, sum: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let sum = sum + v[i];
+    if i < vec.len(v) - 2 { every_second(v, i + 2, sum) } else { sum }
+  } else {
+    sum
+  }
+}
+```
+
 ## E2037: a measure that is not seen to get smaller
 
 `decreases` was there, but in some call the measure does not get smaller, or may fall below 0 where it still recurses.

@@ -281,10 +281,11 @@ fn report(args: &Args, c: &Checked, diags: &[Diag]) {
         let _ = err.write_all(render::human(d, &c.sources, &args.file).as_bytes());
     }
     if diags.is_empty() {
-        if args.cmd == Cmd::Run {
-            let _ = writeln!(err, "{}", summary(c));
-        } else {
+        // Beside what the program prints this would be noise, unless something was assumed.
+        if args.cmd != Cmd::Run {
             say!("{}", summary(c));
+        } else if !c.axioms.is_empty() || c.packages.iter().any(|p| !p.axioms.is_empty()) {
+            let _ = writeln!(err, "{}", summary(c));
         }
     } else {
         let _ = write!(err, "{} error(s)\n{}", diags.len(), guide::more(diags));
