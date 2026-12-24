@@ -934,6 +934,116 @@ fn hard_blocks_take_bounded_work() {
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
+/// Statements one after the other.
+struct Steps<'a, 'b> {
+    fb: &'a mut Fb<'b>,
+    all: Vec<(LocalId, Expr)>,
+    stored: i64,
+}
+
+impl Steps<'_, '_> {
+    fn one(&mut self, ty: Ty, val: Expr) -> Expr {
+        let l = self.fb.fresh(ty);
+        self.all.push((l, val));
+        Expr::Local(l)
+    }
+
+    fn both(&mut self, vals: [Expr; 2]) -> [Expr; 2] {
+        vals.map(|x| self.one(Ty::F64, x))
+    }
+
+    /// Behind the numbers of `a`.
+    fn store(&mut self, a: &Expr, vals: &[Expr]) {
+        for x in vals {
+            self.one(Ty::Unit, fstore(at(a, 1024 + self.stored), x.clone()));
+            self.stored += 1;
+        }
+    }
+}
+
+/// A loop with many pairs that it needs in every turn, and in each turn single numbers and those of one pair
+/// change places, `q = (s, t) * c + ..; s, t, p = t, p.0 * 0.75, q`: when registers run out, some of these places
+/// are halves of registers, some whole ones, and some on the stack. `sums` go over all pairs before and after.
+fn changing_places([pairs, singles, changes]: [usize; 3], sums: [usize; 2], turns: i64) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let mut tys = vec![Ty::I64; 3];
+    tys.extend(vec![Ty::F64; singles + 2 + 2 * pairs]);
+    // f(i, n, a, singles, p, pairs)
+    let f = pb.declare("f", &tys, Ty::I64);
+    pb.define(f, |fb, v| {
+        let (single, p) = (&v[3..3 + singles], &v[3 + singles..][..2]);
+        let c = |k: usize| &v[5 + singles + 2 * (k % pairs)..][..2];
+        let bin = |op: PrimOp, x: &[Expr], y: &[Expr]| [0, 1].map(|k| prim(op, vec![x[k].clone(), y[k].clone()]));
+        let mut turn = Steps { fb, all: Vec::new(), stored: 0 };
+        let sum = |turn: &mut Steps| {
+            let from = at(&v[2], 8 + turn.stored);
+            let mut all = turn.both([0, 1].map(|k| fload(at(&from, k))));
+            for k in 0..pairs {
+                all = turn.both(bin(if k % 2 == 0 { PrimOp::FAdd } else { PrimOp::FMul }, &all, c(k)));
+            }
+            turn.store(&v[2], &all);
+        };
+        (0..sums[0]).for_each(|_| sum(&mut turn));
+        let mut q = turn.both(bin(PrimOp::FMul, &single[..2], c(0)));
+        for k in 1..changes {
+            q = turn.both(bin(PrimOp::FAdd, &q, c(k)));
+        }
+        turn.store(&v[2], p);
+        let new = turn.one(Ty::F64, prim(PrimOp::FMul, vec![p[0].clone(), float(0.75)]));
+        (0..sums[1]).for_each(|_| sum(&mut turn));
+        let mut next = vec![add(v[0].clone(), int(1)), v[1].clone(), v[2].clone()];
+        next.extend(single[1..].iter().cloned());
+        next.push(new);
+        next.extend(q);
+        next.extend(v[5 + singles..].iter().cloned());
+        let turn = turn.all.into_iter().rev().fold(call(f, next), |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) });
+        let end = v[3..5 + singles].iter().rev().fold(int(0), |rest, x| fb.seq(print(bits(x.clone())), rest));
+        if_(lt(v[0].clone(), v[1].clone()), turn, end, Ty::I64)
+    });
+    let stored = 2 * (sums[0] + 1 + sums[1]) as i64;
+    on_arrays(pb, |fb, a, _| {
+        let mut args = vec![int(0), add(load64(int(ARGS + 16)), int(turns - 4)), a.clone()];
+        args.extend((0..tys.len() - 3).map(|k| fload(at(&a, k as i64 % 32))));
+        let shown = (0..stored).rev().fold(Expr::Unit, |rest, k| fb.seq(print(bits(fload(at(&a, 1024 + k)))), rest));
+        fb.seq(print(call(f, args)), shown)
+    })
+}
+
+/// The moves at the end of a turn may go in a circle through a register with a pair and through places for one
+/// number each: all of the pair has to arrive.
+#[test]
+fn pairs_and_single_numbers_change_places() {
+    let mut programs = Vec::new();
+    for pairs in 11..15 {
+        for (singles, changes) in [(2, 1), (2, 2), (3, 1), (3, 3)] {
+            for sums in [[0, 1], [1, 3], [2, 2], [2, 4]] {
+                let turns = 1 + programs.len() as i64 % 5;
+                let name = format!("{pairs} {singles} {changes} {sums:?} {turns}");
+                programs.push((name, changing_places([pairs, singles, changes], sums, turns)));
+            }
+        }
+    }
+    compare_all(&programs);
+}
+
+/// Thousands of numbers that are all read before the first of them is stored. Most have no register, and each
+/// register then holds thousands of them for one instruction each. This once took half a minute.
+#[test]
+fn many_numbers_at_once_compile_fast() {
+    let n = 7500;
+    let program = on_arrays(ProgramBuilder::new(), |fb, a, b| {
+        let read: Vec<(LocalId, Expr)> = (0..n).map(|k| (fb.fresh(Ty::F64), fload(at(&a, k)))).collect();
+        let write = read.iter().enumerate().rev().fold(Expr::Unit, |rest, (k, (l, _))| fb.seq(fstore(at(&b, k as i64), Expr::Local(*l)), rest));
+        read.into_iter().rev().fold(write, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
+    });
+    let start = std::time::Instant::now();
+    for target in [Target::X86_64Linux, Target::Arm64Linux] {
+        vow_backend::emit_native(&program, &Options::default(), target).expect("emit");
+    }
+    // It takes less than a second.
+    assert!(start.elapsed().as_secs() < 12, "{:?}", start.elapsed());
+}
+
 /// Runs all programs with pairs and without. Returns how many have some.
 fn run(seeds: std::ops::Range<u64>) -> usize {
     let programs: Vec<(String, Program)> = seeds.map(|s| (format!("seed {s}"), random_program(s))).collect();

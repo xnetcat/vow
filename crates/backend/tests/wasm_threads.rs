@@ -4,6 +4,7 @@
 mod common;
 use common::race::{End, Host, Machine, Module};
 use common::*;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use vow_backend::Vectors;
 
@@ -176,6 +177,125 @@ fn machine_module(p: &Program) -> Module {
     Module::new(&vow_backend::emit_wasm(p, &Options { threads: true, vectors: Vectors::Off, ..Options::default() }).unwrap())
 }
 
+/// One thread makes the memory larger and tells another one the address, again and again, and that one uses it at once,
+/// with the lock still held: an engine that has not told it of the new size has no other chance to do so. In every kind of
+/// access; and in Node also without the guard pages with which it does without the size in an ordinary one.
+#[test]
+fn memory_that_was_just_made() {
+    const BOX: i64 = 1280;
+    const ROUNDS: i64 = 40;
+    const STEP: i64 = 8 << 20;
+    type Use = fn(Expr) -> Expr;
+    let uses: [(&str, Use); 6] = [
+        ("load", load64),
+        ("load_word", |at| prim(PrimOp::LoadWord, vec![at])),
+        ("store", |at| store64(at, int(7))),
+        ("store_word", |at| prim(PrimOp::StoreWord, vec![at, int(7)])),
+        ("fill", |at| fill64(at, int(60), int(-1))),
+        ("fill with a pattern", |at| fill64(at, int(60), int(7))),
+    ];
+    let program = |access: Use, loads: bool| {
+        let mut pb = ProgramBuilder::new();
+        let (finish, join) = finish_and_join(&mut pb);
+        // After the lock was given back, so that the other one gets it.
+        let pause = pb.declare("pause", &[Ty::I64], Ty::Unit);
+        pb.define(pause, |fb, p| {
+            let more = fb.seq(prim(PrimOp::StoreWord, vec![int(8), p[0].clone()]), call(pause, vec![sub(p[0].clone(), int(1))]));
+            if_(eq(p[0].clone(), int(0)), Expr::Unit, more, Ty::Unit)
+        });
+        let give = pb.declare("give", &[Ty::I64], Ty::Unit);
+        pb.define(give, |fb, p| {
+            let n = p[0].clone();
+            let full = seqs(fb, vec![unlock(), call(pause, vec![int(500)])], call(give, vec![n.clone()]));
+            let fill = seqs(fb, vec![store64(int(BOX), add(mem_grow(int(STEP)), int(STEP - 512))), unlock()], call(give, vec![sub(n.clone(), int(1))]));
+            let look = fb.seq(lock(), if_(eq(load64(int(BOX)), int(0)), fill, full, Ty::Unit));
+            if_(eq(n, int(0)), call(finish, vec![]), look, Ty::Unit)
+        });
+        let take = pb.declare("take", &[Ty::I64, Ty::I64], Ty::I64);
+        pb.define(take, |fb, p| {
+            let (n, sum) = (p[0].clone(), p[1].clone());
+            let look = fb.let_(Ty::I64, load64(int(BOX)), |fb, at| {
+                let none = seqs(fb, vec![unlock(), call(pause, vec![int(500)])], call(take, vec![n.clone(), sum.clone()]));
+                let more = |sum| call(take, vec![sub(n.clone(), int(1)), sum]);
+                let empty = |fb: &mut Fb, last| seqs(fb, vec![store64(int(BOX), int(0)), unlock()], last);
+                let some = if loads {
+                    fb.let_(Ty::I64, access(at.clone()), |fb, x| empty(fb, more(add(sum.clone(), add(x, int(1))))))
+                } else {
+                    let rest = empty(fb, more(add(sum.clone(), int(1))));
+                    fb.seq(access(at.clone()), rest)
+                };
+                if_(eq(at, int(0)), none, some, Ty::I64)
+            });
+            let look = fb.seq(lock(), look);
+            if_(eq(n, int(0)), sum.clone(), look, Ty::I64)
+        });
+        main_of(pb, |_| vec![Expr::Spawn { func: give, args: vec![int(ROUNDS)] }, print(call(take, vec![int(ROUNDS), int(0)])), call(join, vec![int(1)])])
+    };
+    let modules: Vec<Vec<u8>> = uses.iter().enumerate().flat_map(|(i, (_, access))| NATIVE_MODES.map(|mode| emit_wasm_threads(&program(*access, i < 2), mode))).collect();
+    let bare = "node --disable-wasm-trap-handler";
+    let known = Command::new("node").args(["--disable-wasm-trap-handler", "-e", "0"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    std::thread::scope(|scope| {
+        for engine in engines().into_iter().chain(known.then_some(bare)) {
+            let modules = &modules;
+            scope.spawn(move || {
+                for (i, run) in run_wasm_batch_in(engine, modules).into_iter().enumerate() {
+                    let (what, mode) = (uses[i / NATIVE_MODES.len()].0, NATIVE_MODES[i % NATIVE_MODES.len()]);
+                    assert_eq!(run, Ok(Outcome::returned(&[ROUNDS], 0)), "{what} {mode:?} in {engine}");
+                }
+            });
+        }
+    });
+}
+
+/// The host tells one thread an address that it has from another one: an argument of an export. In every kind of
+/// access there, and in both emitters, the thread knows the size of the memory; and where the module looks at it again
+/// is needed.
+#[test]
+fn an_address_from_the_host() {
+    let mut pb = ProgramBuilder::new();
+    let (finish, join) = finish_and_join(&mut pb);
+    // The last 1024 bytes of new memory.
+    let new = pb.func("new", &[Ty::I64], Ty::I64, |fb, p| {
+        fb.let_(Ty::I64, add(mem_grow(p[0].clone()), sub(p[0].clone(), int(1024))), |fb, at| fb.seq(store64(at.clone(), int(7)), at))
+    });
+    let at = |p: &[Expr]| p[0].clone();
+    let uses = [
+        pb.func("load", &[Ty::I64], Ty::I64, |_, p| load64(at(p))),
+        pb.func("load_word", &[Ty::I64], Ty::I64, |_, p| prim(PrimOp::LoadWord, vec![at(p)])),
+        pb.func("store", &[Ty::I64, Ty::Bool], Ty::Unit, |_, p| store64(at(p), int(8))),
+        pb.func("store_word", &[Ty::I64], Ty::Unit, |_, p| prim(PrimOp::StoreWord, vec![at(p), int(9)])),
+        pb.func("zero", &[Ty::I64], Ty::Unit, |_, p| fill64(at(p), int(100), int(0))),
+        pb.func("fill", &[Ty::I64], Ty::F64, |fb, p| fb.seq(fill64(at(p), int(100), int(3)), Expr::F64(0))),
+        pb.func("wake", &[Ty::I64], Ty::Unit, |_, p| prim(PrimOp::Wake, vec![at(p), int(1)])),
+    ];
+    let names = ["load", "load_word", "store", "store_word", "zero", "fill", "wake"];
+    pb.export("new", new);
+    names.iter().zip(uses).for_each(|(name, f)| pb.export(name, f));
+    let p = main_of(pb, |_| vec![Expr::Spawn { func: finish, args: vec![] }, call(join, vec![int(1)])]);
+    for optimize in MODES {
+        let module = Module::new(&vow_backend::emit_wasm(&p, &Options { threads: true, optimize, vectors: Vectors::Off, ..Options::default() }).unwrap());
+        let [_, refreshes] = module.refreshes();
+        assert_eq!(refreshes.len(), names.len() + 1);
+        let calls = |module: &Module, name: &str| {
+            let mut m = Machine::new(module, Host::default());
+            assert!(matches!(m.call("new", &[1024]), End::Returned(_)));
+            let end = m.call_other("new", &[1 << 21]);
+            let End::Returned(at) = end else { panic!("{end:?}") };
+            m.call(name, if name == "store" { vec![at, 1] } else { vec![at] }.as_slice())
+        };
+        for name in names {
+            let end = calls(&module, name);
+            assert!(matches!(end, End::Returned(_)), "{name}: {end:?}");
+            let needed = refreshes.iter().any(|at| {
+                let mut m = module.clone();
+                m.leave_out(*at);
+                matches!(calls(&m, name), End::Race(e) if e.contains("beyond the size"))
+            });
+            assert!(needed, "{name}");
+        }
+    }
+}
+
 /// More threads than there are blocks: the last one has no place.
 #[test]
 fn too_many_threads() {
@@ -250,6 +370,15 @@ fn memory_runs_out() {
     let module = machine_module(&p);
     for seed in 0..40 {
         assert_eq!(Machine::new(&module, Host { seed, ..Host::default() }).main(), End::Abort(134), "order {seed}");
+    }
+    // The host may still take the lock, to look at the memory: it is given back.
+    for asks in [100_000, 1 << 40, -1] {
+        let mut pb = ProgramBuilder::new();
+        let grow = pb.declare("grow", &[], Ty::Unit);
+        pb.define(grow, |fb, _| fb.let_(Ty::I64, mem_grow(int(asks)), |fb, at| fb.seq(store64(at.clone(), at), call(grow, vec![]))));
+        let module = machine_module(&main_of(pb, |_| vec![lock(), call(grow, vec![])]));
+        let mut m = Machine::new(&module, Host::default());
+        assert_eq!((m.main(), m.grow_lock()), (End::Abort(134), 0), "{asks}");
     }
 }
 

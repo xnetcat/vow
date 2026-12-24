@@ -610,9 +610,15 @@ const thread = ({ mod, memory, base, shared, job, block, id }) => {
     if (at + bytes.length > OUTPUT) throw new Error('too much output');
     new Uint8Array(shared, 8 + at, bytes.length).set(bytes);
   };
+  // With the lock that a host has to take for this: see `wasmpar.rs`.
+  const still = (f) => {
+    const words = new Int32Array(memory.buffer);
+    while (Atomics.exchange(words, 16, 2) !== 0) Atomics.wait(words, 16, 2, 10);
+    try { return f(); } finally { Atomics.store(words, 16, 0); Atomics.notify(words, 16, 1); }
+  };
   const { vow, env } = imports(job.stdin, print, (addr, len) => {
     // After another thread grew the memory, the buffer here is still the old one until this one grows.
-    memory.grow(0);
+    still(() => memory.grow(0));
     return new Uint8Array(memory.buffer, base + addr, len);
   });
   Object.assign(vow, {
@@ -629,7 +635,7 @@ const thread = ({ mod, memory, base, shared, job, block, id }) => {
     return id;
   };
   try {
-    const instance = new WebAssembly.Instance(mod, { vow, env, wasi: { 'thread-spawn': spawn } });
+    const instance = still(() => new WebAssembly.Instance(mod, { vow, env, wasi: { 'thread-spawn': spawn } }));
     if (block !== undefined) {
       instance.exports.wasi_thread_start(id, block);
       throw new Error('a thread returned');
@@ -740,9 +746,11 @@ pub fn engines() -> Vec<&'static str> {
     std::iter::once(default_engine()).chain(others).collect()
 }
 
-/// The command that runs a script.
+/// The command that runs a script: an engine, perhaps with options.
 fn script(engine: &str) -> Command {
-    let mut c = Command::new(engine);
+    let mut words = engine.split(' ');
+    let mut c = Command::new(words.next().unwrap());
+    c.args(words);
     if engine == "deno" {
         c.args(["run", "--allow-read", "--allow-env"]);
     }
@@ -791,14 +799,20 @@ fn run_jobs(engine: &str, jobs: &[(Vec<u8>, Vec<Call>)], more: &str) -> Vec<Wasm
     spec.push(']');
     let spec_path = scratch_path("jobs", "json");
     std::fs::write(&spec_path, spec).expect("write jobs");
-    let child = script(engine)
-        .arg(&runner)
-        .arg(&spec_path)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("`{}` must be installed to run the WebAssembly tests: {}", engine, e));
+    let run = |limit| {
+        let mut c = script(engine);
+        c.arg(&runner).arg(&spec_path).stdout(std::process::Stdio::piped());
+        wait_with_timeout(c.spawn().unwrap_or_else(|e| panic!("`{}` must be installed to run the WebAssembly tests: {}", engine, e)), limit)
+    };
+    // Bun 1.4 stands still now and then, for ever, in `new WebAssembly.Memory` when programs with threads start and end
+    // one after the other: its own threads wait for each other, with no JavaScript running.
+    let first = if engine == "bun" { run(RUN_LIMIT / 2) } else { None };
+    if engine == "bun" && first.is_none() {
+        eprintln!("Bun stands still; its {} modules are run once more", jobs.len());
+    }
     // Generous: a module that never ends is a miscompilation and must fail the test.
-    let (stdout, status) = wait_with_timeout(child, RUN_LIMIT).unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
+    let last = first.or_else(|| run(RUN_LIMIT));
+    let (stdout, status) = last.unwrap_or_else(|| panic!("{} did not finish: a module does not terminate", engine));
     assert!(status.success(), "{} failed: {:?}", engine, status);
     let stdout = String::from_utf8(stdout).expect("the runner's output is UTF-8");
     let results: Vec<WasmRun> = stdout
