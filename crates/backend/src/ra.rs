@@ -31,7 +31,7 @@
 //! same or do not touch.
 
 use crate::a64low;
-use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Op, Term, Until, WideOp, B, NONE, V};
+use crate::mir::{Cfg, Class as Kind, Elem, Fun, FBinOp, FUnOp, Inst, Lists, Map, Op, Term, Until, WideOp, B, NONE, V};
 use std::collections::{BTreeMap, BinaryHeap};
 
 pub(crate) const RAX: u8 = 0;
@@ -239,11 +239,19 @@ pub(crate) struct Alloc {
 /// measured is faster.
 const SIZE: u64 = 128;
 
+/// How often one loop of a function runs and how often another does is a guess that may be wrong by a
+/// factor of thousands: what tables are made with may run once, and what then looks for something in a
+/// text for each letter. So a value that is needed in one loop and is in the way of the calls in another costs
+/// at most this part of an instruction for each turn of that one, or of a loop around it.
+const SPARE: u64 = 8;
+
 /// The registers instructions destroy: from, to, and which, as a bit set. In order.
 struct Fixed {
     list: Vec<(u32, u32, Set)>,
     /// For each of them, if it is a call: how often it runs, and [`SIZE`]; otherwise `u64::MAX`.
     calls: Vec<u64>,
+    /// The loop each is in, or `NONE`.
+    loops: Vec<u32>,
     /// Those that any of them destroys.
     any: Set,
 }
@@ -419,7 +427,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
     let mut cost = vec![0u64; nv];
     let mut passed = vec![0u64; nv];
     let mut hints: Vec<(V, (Hint, u64))> = Vec::with_capacity(2 * nv);
-    let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), any: 0 };
+    let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), loops: Vec::new(), any: 0 };
     // Those that are always in the same register, which holds nothing else.
     let mut placed: Vec<(V, u8)> = Vec::new();
     let args_at = |p: Place| if let Place::Reg(r) = p { Some(Hint::Reg(r)) } else { None };
@@ -478,6 +486,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
             if mask != 0 {
                 fixed.list.push((4 * number + 1, 4 * number + until as u32, mask));
                 fixed.calls.push(if moved { w + SIZE } else { u64::MAX });
+                fixed.loops.push(cfg.loop_of[b as usize]);
                 fixed.any |= mask;
             }
             let mut hint = |o: Op, h: Hint| {
@@ -691,7 +700,7 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
         k.passed += passed;
     }
 
-    let mut a = Assigner { classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0, machine: m };
+    let mut a = Assigner { cfg, freq, uses: &uses, def_block: &def_block, classes, class_of, next: next_member, hints, busy: vec![BTreeMap::new(); REGS], fixed, queue: BinaryHeap::new(), used: 0, machine: m };
     for c in 0..a.classes.len() as u32 {
         if a.classes[c as usize].members > 0 {
             a.enqueue(c);
@@ -795,7 +804,12 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
     Alloc { loc, slots: (slots.len() + 2 * pair_slots.len()) as u32, brief, saves, start, used: a.used, machine: m, busy: a.busy, fixed: a.fixed }
 }
 
-struct Assigner {
+struct Assigner<'a> {
+    cfg: &'a Cfg,
+    freq: &'a [u64],
+    /// The uses of each vreg, and the block that defines it.
+    uses: &'a Lists<(Use, B)>,
+    def_block: &'a [B],
     classes: Vec<Class>,
     class_of: Vec<u32>,
     /// The next vreg of the same class.
@@ -812,12 +826,60 @@ struct Assigner {
 /// How often a class may lose its register to others.
 const MAX_EVICTIONS: u8 = 3;
 
-impl Assigner {
+impl Assigner<'_> {
     fn enqueue(&mut self, c: u32) {
         let class = &self.classes[c as usize];
         let length: u64 = class.segs.iter().map(|s| u64::from(s.1 - s.0)).sum();
         let density = class.cost.saturating_mul(1 << 16) / (length + 16);
         self.queue.push((density, class.cost, std::cmp::Reverse(c)));
+    }
+
+    /// Whether `class`, in a register that all calls destroy, is needed in each loop about as often as it
+    /// is stored and read again there ([`SPARE`]).
+    fn pays_in_each_loop(&self, class: &Class) -> bool {
+        let times = if class.constant { 1 } else { 2 };
+        let mut stored: Map<u32, u64> = Map::default();
+        for &(s, e) in &class.segs {
+            let first = self.fixed.list.partition_point(|f| f.1 <= s);
+            for k in (first..self.fixed.list.len()).take_while(|k| self.fixed.list[*k].0 < e) {
+                if self.fixed.calls[k] != u64::MAX && self.fixed.loops[k] != NONE {
+                    *stored.entry(self.fixed.loops[k]).or_insert(0) += times * (self.fixed.calls[k] - SIZE);
+                }
+            }
+        }
+        for (&l, stored) in &mut stored {
+            let mut turns = 0;
+            let mut around = l;
+            while around != NONE {
+                let of = &self.cfg.loops[around as usize];
+                turns = turns.max(self.freq[of.header as usize]);
+                around = of.parent;
+            }
+            *stored = stored.saturating_sub(turns / SPARE);
+        }
+        stored.retain(|_, s| *s > 0);
+        if stored.is_empty() {
+            return true;
+        }
+        let mut needed = |b: B, w: u64| {
+            let mut l = self.cfg.loop_of[b as usize];
+            while l != NONE {
+                if let Some(s) = stored.get_mut(&l) {
+                    *s = s.saturating_sub(w);
+                }
+                l = self.cfg.loops[l as usize].parent;
+            }
+        };
+        let mut v = class.first;
+        while v != NONE {
+            let b = self.def_block[v as usize];
+            needed(b, self.freq[b as usize]);
+            for &(u, b) in self.uses[v as usize].iter().filter(|(u, _)| !u.moved) {
+                needed(b, self.freq[b as usize] / if u.memory { 2 } else { 1 });
+            }
+            v = self.next[v as usize];
+        }
+        stored.values().all(|s| *s == 0)
     }
 
     /// The classes in register `r` that overlap `segs`.
@@ -931,6 +993,7 @@ impl Assigner {
         // uses of a value in memory are part of an instruction that is there anyway.
         let (cost, is_brief) = (class.cost, class.brief.is_some());
         let weights = if is_brief || !self.machine.saves { None } else { self.fixed.weights(&class.segs, cost) };
+        let weights = weights.filter(|_| self.pays_in_each_loop(class));
         let around = |r: u8| match &weights {
             _ if allowed(&r) => 0,
             Some(w) => w[r as usize].saturating_mul(if class.constant { 1 } else { 2 }).saturating_add(class.passed),
@@ -999,7 +1062,7 @@ mod tests {
     /// well: a value that is needed after both must not be in any of them.
     #[test]
     fn what_a_later_instruction_destroys_counts_too() {
-        let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), any: 0 };
+        let mut fixed = Fixed { list: Vec::new(), calls: Vec::new(), loops: Vec::new(), any: 0 };
         for (at, mask) in [(5, CALLER_SAVED), (9, 1 << RAX | 1 << RBX), (13, 1 << RBP)] {
             fixed.list.push((at, at + 2, mask));
             fixed.calls.push(1);
@@ -1057,6 +1120,39 @@ mod tests {
         let many = around_a_call(16, 512, &X86);
         assert!(many.loc[..16].iter().all(|l| !matches!(l, Loc::R(RAX | RDX))), "{:?}", many.loc);
         assert_eq!(many.loc[..16].iter().filter(|l| matches!(l, Loc::S(_))).count(), 16 - (ORDER.len() - 2), "{:?}", many.loc);
+    }
+
+    /// A loop that needs many integers, and one in front of it that needs none of them and makes a call in
+    /// `often` of its 256 turns. The one that needs them is thought to run far more often. How many
+    /// registers are stored around the call.
+    fn a_loop_that_only_calls(often: u64) -> usize {
+        const INTS: V = 10;
+        let mut f = Fun::default();
+        f.params = (0..INTS).map(|_| f.fresh_of(Kind::Int)).collect();
+        let jump = |to: B| Term::Jmp(Edge { to, args: Vec::new() });
+        let either = |a: B, b: B| {
+            let to = |to: B| Edge { to, args: Vec::new() };
+            Term::Br { cond: Cond::cmp(Cc::L, Op::V(0), Op::I(7)), t: to(a), f: to(b) }
+        };
+        let store = |v: V| Inst::Store { wide: true, addr: Addr::of(Op::I(64)), val: Op::V(v) };
+        f.add_block(Vec::new(), Vec::new(), jump(1));
+        f.add_block(Vec::new(), Vec::new(), either(2, 5));
+        // The loop with the call is 2, 3 and 4, the other one is 5.
+        f.add_block(Vec::new(), Vec::new(), either(3, 4));
+        f.add_block(Vec::new(), vec![Inst::Call { func: 0, args: Vec::new(), rets: Vec::new() }], jump(4));
+        f.add_block(Vec::new(), Vec::new(), either(2, 5));
+        f.add_block(Vec::new(), (0..INTS).map(store).collect(), either(5, 6));
+        f.add_block(Vec::new(), Vec::new(), Term::Ret(Vec::new()));
+        let freq = [4096, 4096, 256, often, 256, 1 << 20, 4096];
+        let a = allocate(&f, &Cfg::new(&f), &[0, 1, 2, 3, 4, 5, 6], &freq, &X86, &|_| CALLER_SAVED);
+        a.saves.len()
+    }
+
+    /// How often the two loops run is a guess, so a value must not cost much in one that does not need it.
+    #[test]
+    fn no_value_costs_much_in_a_loop_without_it() {
+        assert_eq!(a_loop_that_only_calls(16), 4);
+        assert_eq!(a_loop_that_only_calls(256), 0);
     }
 
     /// The emitter of ARM64 does not know of saves: there must be none, and what is needed after the

@@ -239,7 +239,10 @@ A map is at its worst just after it has grown: three blocks of twice the size, a
   registers that calls keep, or in memory. Now it may be in one that calls destroy, if they are rare: it is stored in front
   of each and read again behind it. This is chosen where it costs less than memory: two instructions per call, against
   one per use, half of one where the use can be an operand in memory, and none for arguments, which are moved anyway.
-  A pair of instructions that never runs has a price as well, for its size. `sorting` takes 7% fewer instructions and
+  A pair of instructions that never runs has a price as well, for its size. And since nobody knows how often two loops
+  run that have nothing to do with each other, a value may cost at most an eighth of an instruction for each turn of a
+  loop that does not need it (`SPARE`): without that the search in `regex`, which calls a function for each place where
+  a match may begin, stored what only the making of its table needed. `deque` takes 8% fewer instructions, `sorting` 7%, `gzip` 5% and
   `wordcount` 4%, and that one 5 to 10% fewer cycles.
   `crates/backend/tests/pressure.rs` has random programs with more values than registers around calls of all kinds.
 - **Calls inside a recursion** (`middle.rs`, `thin.rs`). A loop inside a recursive function is a function of its own, so
