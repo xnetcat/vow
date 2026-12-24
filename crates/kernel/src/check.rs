@@ -11,6 +11,7 @@ use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
 use crate::laws::{extended, needed, under_laws, Law, Of, Param, GOAL_FALSE};
+use crate::place::{bind_lent, Lent};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
@@ -777,6 +778,7 @@ impl<'g> Checker<'g> {
         };
         // The function type before the last argument, and that argument's value.
         let mut before: Option<(V, V)> = None;
+        let mut lent: Vec<Lent> = Vec::new();
         for (i, (arg, span)) in args.into_iter().enumerate() {
             let ty = fty.clone();
             match &*ty {
@@ -817,6 +819,9 @@ impl<'g> Checker<'g> {
                     }
                     fty = self.ev.inst(c, av.clone());
                     before = Some((ty.clone(), av));
+                    if apos == Pos::Place && am == Mode::Runtime && !self.may_lend(ctx, &ae) && !self.is_linear(ctx, dom) {
+                        lent.push(Lent { arg: i, name: pname.clone(), ty: self.quote(ctx, dom, arg.span())? });
+                    }
                     fe = mk(Term::App { fun: fe, arg: ae, span });
                 }
                 v if is_hole(v) => return Err(()),
@@ -831,6 +836,9 @@ impl<'g> Checker<'g> {
                     return Err(());
                 }
             }
+        }
+        if !lent.is_empty() {
+            fe = bind_lent(&fe, &lent, t.span());
         }
         if let Some(r) = &rec {
             let laws = self.decreases(ctx, r, &rec_args, t.span())?;

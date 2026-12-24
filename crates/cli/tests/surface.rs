@@ -597,6 +597,23 @@ fn a_literal_may_be_lent() {
     }
 }
 
+/// So may a value that needs no freeing, whatever it is written as: a generic function lends
+/// its keys, and those may be numbers. Both checkers see a `let` before the call.
+#[test]
+fn a_value_that_needs_no_freeing_may_be_lent() {
+    let src = "import \"std/ordmap.vow\";\n\
+         fn le(a: i64, b: i64) -> Bool { a <= b }\n\
+         fn twice(n: i64) -> i64 { n + n }\n\
+         proc main() -> i64 { let m = ordmap.set(i64, i64, le, ordmap.new(i64, i64, le), 5, 7); \
+         let m = ordmap.set(i64, i64, le, m, 6, 30); let k = 2; \
+         let r = ordmap.get(i64, i64, le, m, 5, 0) + ordmap.get(i64, i64, le, m, twice(k + 1), 0) + ordmap.get(i64, i64, le, m, 4, 5); \
+         FREE; r }\n";
+    let free = "ordmap.free(i64, i64, le, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit)";
+    let (status, _) = runs(&src.replace("FREE", free));
+    assert_eq!(status, 42);
+    rejected("fn f(ghost T: Own, ref x: T, y: T) -> T { y }\nfn g(n: i64, s: Str) -> Str { f(Str, Str.from_i64(n), s) }", "E2506");
+}
+
 /// A block that ends with `;`, or is empty, has the value `Unit.unit`, and so has an `if`
 /// without `else` whose condition is false. An `if`, `match`, `loop` or block that is a
 /// statement needs no `;`, and as the value of an arm no `,`.
@@ -694,6 +711,10 @@ fn numbers_of_bytes() {
     for (literal, code) in [("'ab'", "E0116"), ("''", "E0116"), ("'\u{e9}'", "E0116"), ("'\\q'", "E0006"), ("'a", "E0004")] {
         rejected(&format!("fn f() -> i64 {{ {literal} }}"), code);
     }
+    // By number, too, it is a byte and not a character.
+    accepted("fn f() -> Eq(i64, '\\u{61}', 97) { auto }");
+    rejected("fn f() -> i64 { '\\u{e9}' }", "E0116");
+    rejected("fn f() -> i64 { '\\u{d800}' }", "E0006");
 }
 
 /// A pattern may leave out the last fields when they are facts, and `auto` knows them.

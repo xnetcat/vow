@@ -205,8 +205,8 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 | update | the function takes it and gives it back: `let v = vec.push(T, v, x);` |
 
 - After a value is used up, its name is dead (E2501, E2502). Read first, consume last.
-- A `ref` argument is a variable, a field of one (`x.name`), an element `vec.at(..)` of one, or a
-  string literal. Anything else, a call's result or `Unit.unit`, must be bound with `let` first.
+- A `ref` argument is a variable, a field of one (`x.name`), an element `vec.at(..)` of one, or a string literal. Another
+  expression may stand there if its value needs no freeing (`i64`); a new `Str` must be bound with `let` first.
 - A `ref` parameter can only be read or matched (the arms' bindings are then borrowed too):
   never returned, stored or bound (E2505). Return `Str.clone(x)`.
 - `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
@@ -375,7 +375,7 @@ Ghost fields left out of a pattern (`at(i)` above) are fine when they are facts 
 
 ## Strings
 
-A literal `"..."` (`\n \t \r \0 \\ \" \xHH`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
+A literal `"..."` (`\n \t \r \0 \\ \" \xHH \u{e9}`) is a new owned `Str`; where the parameter is `ref` it costs nothing.
 Build by consuming: `let s = Str.concat(s, t)`, `std.push_i64(s, n)`, `std.push_newline(s)`, `Str.push(s, byte)`,
 `text.push_byte(s, b)`. There is no interpolation and no `+` for strings. `std.print_line(s)` prints and **frees**
 `s`; `io.print_str(ref s)` prints without a newline; `io.print_i64(n)` prints a number and a newline.

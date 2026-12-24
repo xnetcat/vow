@@ -18,7 +18,8 @@ The first version that is meant to be published.
 - `rec { proc .. proc .. }`: procs that call each other. Data types may contain themselves through lists, options and other types
   that only contain their parameter, so `Expr` can contain a `List(Stmt(Expr))`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
-  leave out.
+  leave out. A `ref` argument of a type that may be copied is any expression: `ordmap.get(i64, V, le, m, 5, other)`.
+  Characters by number in literals: `"\u{fffd}"`.
 
 ### The compiler and the tools
 

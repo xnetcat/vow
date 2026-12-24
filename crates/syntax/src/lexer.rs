@@ -469,6 +469,21 @@ fn float(file: u32, src: &str, start: usize, end: usize, diags: &mut Vec<Diag>) 
     }
 }
 
+/// Reads the `{HEX}` at `at` of the escape `\u{HEX}`: one to six hex digits in braces. Returns
+/// the number, `None` when it is not of this form, and the position after what was read.
+fn character(bytes: &[u8], at: usize) -> (Option<u32>, usize) {
+    if bytes.get(at) != Some(&b'{') {
+        return (None, at);
+    }
+    let digits = bytes.get(at + 1..).unwrap_or(&[]).iter().take_while(|c| c.is_ascii_hexdigit()).count();
+    let end = at + 1 + digits;
+    if bytes.get(end) != Some(&b'}') {
+        return (None, end);
+    }
+    let text = bytes.get(at + 1..end).and_then(|d| std::str::from_utf8(d).ok()).filter(|d| (1..=6).contains(&d.len()));
+    (text.and_then(|d| u32::from_str_radix(d, 16).ok()), end + 1)
+}
+
 /// Lexes the literal whose opening `quote` is at `start`: a string in `"`, or in `'` one byte,
 /// which is a number. Returns the token and the position just after the literal: after its
 /// closing `quote`, or at the line break or end of file that cut it short. Every problem is
@@ -536,6 +551,30 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
                             }
                         }
                     }
+                    Some(b'u') => {
+                        let (number, end) = character(bytes, i + 2);
+                        i = end;
+                        match number.map(char::from_u32) {
+                            Some(Some(c)) => {
+                                out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
+                                continue;
+                            }
+                            Some(None) => {
+                                ok = false;
+                                diags.push(Diag::new(
+                                    codes::BAD_ESCAPE,
+                                    Span::new(file, pos(esc), pos(i)),
+                                    format!(
+                                        "no character has this number: expected at most `10ffff` and not `d800` to `dfff`, \
+                                         which are halves of UTF-16 pairs, found `{}`",
+                                        src.get(esc..i).unwrap_or("\\u")
+                                    ),
+                                ));
+                                continue;
+                            }
+                            None => None,
+                        }
+                    }
                     Some(_) => {
                         // Step over one whole character so `i` stays on a boundary.
                         let c = src
@@ -572,7 +611,8 @@ fn quoted(file: u32, src: &str, start: usize, quote: u8, diags: &mut Vec<Diag>) 
                             Span::new(file, pos(esc), pos(i)),
                             format!(
                                 "invalid escape in {what} literal: expected one of `\\n`, `\\t`, \
-                                 `\\r`, `\\0`, `\\\\`, `\\{q}` or `\\x` and two hex digits, found `{text}`"
+                                 `\\r`, `\\0`, `\\\\`, `\\{q}`, `\\x` and two hex digits, or `\\u{{` and up to six \
+                                 hex digits and `}}`, found `{text}`"
                             ),
                         ));
                     }

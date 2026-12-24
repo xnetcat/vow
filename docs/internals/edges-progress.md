@@ -10,9 +10,12 @@ Order: A1, B2-B6, C7-C9 of the task.
   Instructions against the base: `trees` -15 %, tree insert -25 %, list map/append/clone -29 %.
 - A1c: a paragraph in the guide. A note in `vow check` would have false alarms (a tree looks like a list).
 
+- B2: the kernel's elaborator binds a copyable temporary with an ordinary `let` before the call
+  (`bind_lent` in `crates/kernel/src/place.rs`); no rule of either checker changed. Tests `crates/lower/tests/lent.rs`.
+
 ## Next
 
-- B2.
+- B3.
 
 ## Ruled out
 

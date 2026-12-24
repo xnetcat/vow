@@ -48,11 +48,14 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 - Source files are UTF-8. Comments run from `//` to the end of the line.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
 - Integer literals: decimal digits, optionally with `_` separators. Range that of `i64`.
-- Byte literals `'a'`, `'\n'`: the number of one byte.
+- Byte literals `'a'`, `'\n'`: the number of one byte. A character of more than one byte, `'é'` or
+  `'\u{e9}'`, is `E0116`.
 - Float literals have digits on both sides of the point and an optional exponent: `1.0`,
   `2.5e-3`. `1.`, `.5` and `1e3` are errors.
-- String literals `"..."` are on one line. The escapes are `\n \t \r \0 \\ \"` and `\xHH` (two hex
-  digits, one byte). Every other character stands for its UTF-8 bytes.
+- String literals `"..."` are on one line. The escapes are `\n \t \r \0 \\ \"`, `\xHH` (two hex
+  digits, one byte) and `\u{H..}` (one to six hex digits), which stands for the character with that
+  number. No character has a number above `10ffff` or from `d800` to `dfff` (`E0006`). A character
+  stands for its UTF-8 bytes.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
   with a meaning only where 3.2 puts them, and `derive` is one only after a type (3.1).
@@ -1086,6 +1089,9 @@ P ::= x                      a variable
 ```
 
 - A `ref` argument may be any place, or a literal (5.6). The callee borrows the part it names.
+- Where the type may be copied (a generic `ref x: T` with `T` = `i64`), it may be any expression. Nothing has to be
+  freed after the call, so the kernel binds the value before it: `f(i64, a + 1)` is `let x = a + 1; f(i64, x)`. A value
+  of linear type needs an owner that frees it: `Str.len(Str.clone(s))` is `E2506`.
 - A `match` on a place other than an owned variable borrows it: the arms see the linear fields as
   `ref` variables, and nothing is consumed. A `match` on an owned variable takes it apart.
 - A projection or a field whose type may be copied can be read anywhere, as a value. One of
@@ -1477,7 +1483,7 @@ code is missing here):
 | `E0003` | An integer literal with a misplaced `_` separator |
 | `E0004` | A string literal without a closing quote |
 | `E0005` | A line break inside a string literal |
-| `E0006` | An invalid escape in a string literal |
+| `E0006` | An invalid escape in a string or byte literal, or a number in `\u{..}` that no character has |
 | `E0007` | A float literal not of the form `1.0` or `2.5e-3` |
 | `E0008` | A float literal too large for an f64 |
 | `E0100` | A token the grammar does not allow here |
@@ -1570,7 +1576,7 @@ code is missing here):
 | `E2503` | A linear variable is not consumed on some path through its scope |
 | `E2504` | One arm of a match consumes an outer linear variable and another does not |
 | `E2505` | A borrowed (`ref`) variable is returned, stored, bound or otherwise consumed |
-| `E2506` | An argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
+| `E2506` | An argument of linear type for a `ref` parameter is not a variable, a field, a projection of one or a string literal |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
 | `E2509` | A function value (lambda or partial application) holds a linear or borrowed value |

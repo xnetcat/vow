@@ -6,13 +6,13 @@
 //! that is as a `ref` argument or as what is matched on or projected from.
 
 use vow_core::builtins::PROJECTIONS;
-use vow_core::{Arm, DataDecl, Decl, Diag, FnKind, Link, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::{Arm, DataDecl, Decl, Diag, FnKind, Link, Motive, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::{data_decl, Kind};
 use crate::pretty::FIELD_MOTIVE;
-use crate::term_util::{has_var, map_free, map_vars, mk, spine, var};
+use crate::term_util::{has_var, map_free, map_vars, mk, shift, spine, var};
 use crate::value::{is_hole, Head, Val, V};
 
 /// The largest type, in term nodes, the kernel writes for a field access. The type of a
@@ -21,6 +21,36 @@ const FIELD_TYPE_LIMIT: u64 = 20_000;
 
 /// A data type applied to all its parameters: its name, declaration and arguments.
 pub(crate) type DataTy<'a> = (&'a Name, &'a DataDecl, &'a [V]);
+
+/// An argument for a `ref` parameter that is not a place and whose type may be copied: its
+/// position in the call, and the name and type of the variable it is bound to.
+pub(crate) struct Lent {
+    pub arg: usize,
+    pub name: Name,
+    pub ty: TermRef,
+}
+
+/// The call `call` with the arguments `lent`, in the order of their positions, bound to
+/// variables before it: `f(a, b + 1)` as `let x = b + 1; f(a, x)`. Arguments contain no proc
+/// calls, so the order in which they are evaluated makes no difference. Nothing is believed
+/// here: the ownership checker and the second checker see an ordinary `let`.
+pub(crate) fn bind_lent(call: &Term, lent: &[Lent], at: Span) -> TermRef {
+    let up = |t: &TermRef, n: usize| shift(t, u32::try_from(n).unwrap_or(u32::MAX));
+    let (head, args) = spine(call);
+    let mut call = up(&mk(head.clone()), lent.len());
+    for (i, (a, span)) in args.iter().enumerate() {
+        let arg = match lent.iter().rev().position(|l| l.arg == i) {
+            Some(k) => mk(Term::Var { idx: u32::try_from(k).unwrap_or(u32::MAX), span: a.span() }),
+            None => up(a, lent.len()),
+        };
+        call = mk(Term::App { fun: call, arg, span: *span });
+    }
+    lent.iter().enumerate().rev().fold(call, |body, (n, l)| {
+        let val = args.get(l.arg).map_or_else(|| mk(Term::Hole { span: at }), |(a, _)| up(a, n));
+        let ty = Some(up(&l.ty, n));
+        mk(Term::Let { mult: Mult::Many, name: l.name.clone(), ty, val, body, run: Run::Here, span: at })
+    })
+}
 
 impl<'g> Checker<'g> {
     /// Whether `name` is a builtin function whose result is part of its `ref` argument, and
@@ -50,6 +80,12 @@ impl<'g> Checker<'g> {
             },
             _ => false,
         }
+    }
+
+    /// Whether the elaborated term `t` may stand as a `ref` argument as it is: it is a place
+    /// or static text.
+    pub(crate) fn may_lend(&self, ctx: &Ctx, t: &Term) -> bool {
+        matches!(t, Term::Var { .. }) || t.is_text() || self.borrows(ctx, t)
     }
 
     /// The rule for a projection used at run time: it is a call with all arguments, and

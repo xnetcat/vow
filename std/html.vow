@@ -205,11 +205,11 @@ fn html.push_clean_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i,
   if i < Str.len(s) with more {
     let n = text.utf8_at(s, i);
     if 0 < n with some {
-      let out = if n == 1 { if text.byte_at(s, i) == 0 { text.push_char_3(out, 65533) } else { text.push_byte(out, text.byte_at(s, i)) } }
+      let out = if n == 1 { if text.byte_at(s, i) == 0 { Str.concat(out, "\u{fffd}") } else { text.push_byte(out, text.byte_at(s, i)) } }
         else { text.append_range(out, s, i, i + n) };
       if n <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + n, auto) } else { out }
     } else {
-      let out = text.push_char_3(out, 65533);
+      let out = Str.concat(out, "\u{fffd}");
       let k = 0 - n;
       if 0 < k with some {
         if k <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + k, auto) } else { out }

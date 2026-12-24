@@ -95,7 +95,7 @@ fn log.quoted_from(
     let b = Str.byte(s, i);
     let n = if b < 128 { 1 } else { text.utf8_at(s, i) };
     if n <= 0 {
-      let out = text.push_char(text.append_range(out, s, from, i), 65533);
+      let out = Str.concat(text.append_range(out, s, from, i), "\u{fffd}");
       if n < 0 && -4 < n {
         log.quoted_from(out, s, i - n, i - n)
       } else {
