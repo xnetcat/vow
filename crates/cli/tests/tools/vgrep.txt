@@ -1,4 +1,4 @@
-The cases for examples/tools/vgrep. The output is that of ripgrep: see cases.py.
+# The cases for examples/tools/vgrep. The output is that of ripgrep: see cases.py.
 
 file	.gitignore	*.o\n/top\nbuild/\n!keep.o\nsub/x/*.c\n**/deep\nq?.t\n[ab]c.t\n\\#h\nsp\\ \n# a comment\n\ndocs/**/draft\n
 file	.git/HEAD	ref: refs/heads/main\n

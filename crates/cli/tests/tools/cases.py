@@ -13,7 +13,7 @@ The lines of a file have fields with tabs between them, in which \\n, \\t, \\\\ 
     err   LINE              the same for errors, only for jq
     status  N
 
-Other lines are comments. `crates/cli/tests/tools.rs` runs the cases with our tools.
+Lines that begin with # are comments. `crates/cli/tests/tools.rs` runs the cases with our tools.
 """
 
 import os

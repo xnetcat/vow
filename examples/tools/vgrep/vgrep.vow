@@ -18,7 +18,6 @@ import "std/json.vow";
 import "std/par.vow";
 import "std/regex.vow";
 import "std/search.vow";
-import "std/simd32.vow";
 import "std/sort.vow";
 import "std/time.vow";
 
@@ -28,46 +27,6 @@ type vgrep.Options {
 }
 
 // ----- Lines -----
-
-type vgrep.Tally { tally(v: simd32.u8x32, i: i64) }
-
-// Counts the line feeds in each lane, for at most `left` steps.
-fn vgrep.tally(
-  ref s: Str, i: i64, end: i64, v: simd32.u8x32, left: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> vgrep.Tally
-  decreases left {
-  if 0 < left && i <= end - 32 && i <= Str.len(s) - 32 {
-    // Where there is one, all bits are 1, which is -1.
-    let feeds = simd32.u8x32.eq(simd32.u8x32.load_str(s, i), simd32.u8x32.splat(10));
-    vgrep.tally(s, i + 32, end, simd32.u8x32.sub(v, feeds), left - 1)
-  } else {
-    vgrep.Tally.tally(v, i)
-  }
-}
-
-fn vgrep.sum(v: simd32.u8x32, k: i64, n: i64, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 decreases 32
-  - k {
-  if k < 32 { vgrep.sum(v, k + 1, n + simd32.u8x32.lane(v, k)) } else { n }
-}
-
-// `n` and the number of line feeds from `i` up to `end`.
-fn vgrep.feeds(ref s: Str, i: i64, end: i64, n: i64, left: i64) -> i64
-  decreases left {
-  if 0 <= i && i < end && i < Str.len(s) && 0 < left {
-    if i <= end - 32 {
-      let tally(v, next) = vgrep.tally(s, i, end, simd32.u8x32.splat(0), 255);
-      if i < next {
-        vgrep.feeds(s, next, end, vgrep.sum(v, 0, n), left - 1)
-      } else {
-        vgrep.feeds(s, i + 1, end, if Str.byte(s, i) == 10 { n + 1 } else { n }, left - 1)
-      }
-    } else {
-      vgrep.feeds(s, i + 1, end, if Str.byte(s, i) == 10 { n + 1 } else { n }, left - 1)
-    }
-  } else {
-    n
-  }
-}
 
 // Where the line that has the place `i` begins; not before `lo`.
 fn vgrep.line_start(ref s: Str, i: i64, lo: i64) -> i64
@@ -167,11 +126,7 @@ fn vgrep.print(
 ) -> vgrep.Out {
   let out(out, name, number, counted, done, owed, lines, matches, a, b, parts) = x;
   let next = if to < Str.len(s) { to + 1 } else { to };
-  let number2 = if o.numbers {
-    vgrep.feeds(s, counted, from, number, Str.len(s) + 1)
-  } else {
-    number
-  };
+  let number2 = if o.numbers { number + search.count(s, 10, counted, from) } else { number };
   if o.show == 3 {
     let out = json.push_all(
       out,

@@ -26,6 +26,7 @@ vow-cli:test:math	57
 vow-cli:test:lsp	57
 vow-arith:test:explain	55
 vow-cli:test:io	55
+vow-cli:test:tools	55
 vow-lsp:test:engine	53
 vow-cli:test:guide	51
 vow-lower:test:sorting	51

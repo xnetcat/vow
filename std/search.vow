@@ -93,6 +93,53 @@ fn search.any_byte(ref s: Str, a: i64, b: i64, c: i64, from: i64) -> option.Opti
   if 0 <= i { search.byte_from(s, i, a, b, c) } else { option.Option.none(i64) }
 }
 
+// `v`: a count for each lane; `i`: the place behind what was counted.
+type search.Tally {
+  tally(v: simd32.u8x32, i: i64),
+}
+
+// Counts the bytes that are `a` in each lane, for at most `left` steps, of which a lane can count 255.
+fn search.tally(
+  ref s: Str, i: i64, end: i64, a: simd32.u8x32, v: simd32.u8x32, left: i64,
+  ghost lo: Eq(Bool, 0 <= i, true)
+) -> search.Tally
+  decreases left {
+  if 0 < left && i <= end - 32 && i <= Str.len(s) - 32 {
+    // A lane that is equal has all bits 1, which is -1.
+    let same = simd32.u8x32.eq(simd32.u8x32.load_str(s, i), a);
+    search.tally(s, i + 32, end, a, simd32.u8x32.sub(v, same), left - 1)
+  } else {
+    search.Tally.tally(v, i)
+  }
+}
+
+fn search.sum(v: simd32.u8x32, k: i64, n: i64, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 decreases 32
+  - k {
+  if k < 32 { search.sum(v, k + 1, n + simd32.u8x32.lane(v, k)) } else { n }
+}
+
+fn search.count_from(
+  ref s: Str, a: i64, i: i64, end: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases end - i {
+  if i < end && i < Str.len(s) {
+    let tally(v, next) = search.tally(s, i, end, simd32.u8x32.splat(a), simd32.u8x32.splat(0), 255);
+    if i < next && next <= end {
+      search.count_from(s, a, next, end, search.sum(v, 0, n))
+    } else {
+      search.count_from(s, a, i + 1, end, if Str.byte(s, i) == i64.and(a, 255) { n + 1 } else { n })
+    }
+  } else {
+    n
+  }
+}
+
+// How many bytes from `from` up to and without `to` are `a`.
+fn search.count(ref s: Str, a: i64, from: i64, to: i64) -> i64 {
+  let from = if 0 < from { from } else { 0 };
+  if 0 <= from { search.count_from(s, a, from, to, 0) } else { 0 }
+}
+
 // ----- Which bytes are rare -----
 
 // How common a byte is in programs and in English, as a letter: `A` never, `Y` one in six, and each letter about 1.7 times

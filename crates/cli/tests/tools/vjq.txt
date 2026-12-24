@@ -1,0 +1,2368 @@
+# The cases for examples/tools/vjq. The output is that of jq: see cases.py.
+
+file	records.json	[\n {\n  "id": 1,\n  "type": "issue",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "a",\n   "b"\n  ],\n  "score": 2.5\n },\n {\n  "id": 2,\n  "type": "push",\n  "who": {\n   "login": "bo",\n   "admin": false\n  },\n  "tags": [],\n  "score": -1\n },\n {\n  "id": 3,\n  "type": "issue",\n  "who": {\n   "login": "c\xc3\xa9",\n   "admin": false\n  },\n  "tags": [\n   "b"\n  ],\n  "score": null\n },\n {\n  "id": 4,\n  "type": "fork",\n  "who": {\n   "login": "ann",\n   "admin": true\n  },\n  "tags": [\n   "c",\n   "a",\n   "c"\n  ],\n  "score": 1000.0\n }\n]\n
+file	lines.json	{"id": 1, "type": "issue", "who": {"login": "ann", "admin": true}, "tags": ["a", "b"], "score": 2.5}\n{"id": 2, "type": "push", "who": {"login": "bo", "admin": false}, "tags": [], "score": -1}\n{"id": 3, "type": "issue", "who": {"login": "c\\u00e9", "admin": false}, "tags": ["b"], "score": null}\n{"id": 4, "type": "fork", "who": {"login": "ann", "admin": true}, "tags": ["c", "a", "c"], "score": 1000.0}\n
+file	two.json	1 [2]\n{"a":3}
+file	empty.json	
+
+# Printing
+
+run	.
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	{
+out	  "a": [
+out	    1,
+out	    2,
+out	    {
+out	      "b": null
+out	    }
+out	  ],
+out	  "c": {},
+out	  "d": [],
+out	  "e": [
+out	    []
+out	  ],
+out	  "f": "x\\ty\\u0001\\u007f\xc3\xa9\xf0\x9f\x98\x80/\\"\\\\\\b\\f\\r",
+out	  "g": true,
+out	  "\\u0000k\\n": false
+out	}
+status	0
+
+run	-c	.
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\xc3\xa9\xf0\x9f\x98\x80/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+status	0
+
+run	-r	.f
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	x\ty\x01\x7f\xc3\xa9\xf0\x9f\x98\x80/"\\\x08\x0c\x0d
+status	0
+
+run	.f
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	"x\\ty\\u0001\\u007f\xc3\xa9\xf0\x9f\x98\x80/\\"\\\\\\b\\f\\r"
+status	0
+
+run	-r	.
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	{
+out	  "a": [
+out	    1,
+out	    2,
+out	    {
+out	      "b": null
+out	    }
+out	  ],
+out	  "c": {},
+out	  "d": [],
+out	  "e": [
+out	    []
+out	  ],
+out	  "f": "x\\ty\\u0001\\u007f\xc3\xa9\xf0\x9f\x98\x80/\\"\\\\\\b\\f\\r",
+out	  "g": true,
+out	  "\\u0000k\\n": false
+out	}
+status	0
+
+run	-rc	.a,.f
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	[1,2,{"b":null}]
+out	x\ty\x01\x7f\xc3\xa9\xf0\x9f\x98\x80/"\\\x08\x0c\x0d
+status	0
+
+run	--raw-output	--compact-output	.a[2],.f
+in	{"a":[1,2,{"b":null}],"c":{},"d":[],"e":[[]],"f":"x\\ty\\u0001\\u007f\\u00e9\\ud83d\\ude00\\/\\"\\\\\\b\\f\\r","g":true,"\\u0000k\\n":false}
+out	{"b":null}
+out	x\ty\x01\x7f\xc3\xa9\xf0\x9f\x98\x80/"\\\x08\x0c\x0d
+status	0
+
+run	-c	.	records.json
+out	[{"id":1,"type":"issue","who":{"login":"ann","admin":true},"tags":["a","b"],"score":2.5},{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1},{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null},{"id":4,"type":"fork","who":{"login":"ann","admin":true},"tags":["c","a","c"],"score":1000.0}]
+status	0
+
+run	.	records.json
+out	[
+out	  {
+out	    "id": 1,
+out	    "type": "issue",
+out	    "who": {
+out	      "login": "ann",
+out	      "admin": true
+out	    },
+out	    "tags": [
+out	      "a",
+out	      "b"
+out	    ],
+out	    "score": 2.5
+out	  },
+out	  {
+out	    "id": 2,
+out	    "type": "push",
+out	    "who": {
+out	      "login": "bo",
+out	      "admin": false
+out	    },
+out	    "tags": [],
+out	    "score": -1
+out	  },
+out	  {
+out	    "id": 3,
+out	    "type": "issue",
+out	    "who": {
+out	      "login": "c\xc3\xa9",
+out	      "admin": false
+out	    },
+out	    "tags": [
+out	      "b"
+out	    ],
+out	    "score": null
+out	  },
+out	  {
+out	    "id": 4,
+out	    "type": "fork",
+out	    "who": {
+out	      "login": "ann",
+out	      "admin": true
+out	    },
+out	    "tags": [
+out	      "c",
+out	      "a",
+out	      "c"
+out	    ],
+out	    "score": 1000.0
+out	  }
+out	]
+status	0
+
+run	.	lines.json
+out	{
+out	  "id": 1,
+out	  "type": "issue",
+out	  "who": {
+out	    "login": "ann",
+out	    "admin": true
+out	  },
+out	  "tags": [
+out	    "a",
+out	    "b"
+out	  ],
+out	  "score": 2.5
+out	}
+out	{
+out	  "id": 2,
+out	  "type": "push",
+out	  "who": {
+out	    "login": "bo",
+out	    "admin": false
+out	  },
+out	  "tags": [],
+out	  "score": -1
+out	}
+out	{
+out	  "id": 3,
+out	  "type": "issue",
+out	  "who": {
+out	    "login": "c\xc3\xa9",
+out	    "admin": false
+out	  },
+out	  "tags": [
+out	    "b"
+out	  ],
+out	  "score": null
+out	}
+out	{
+out	  "id": 4,
+out	  "type": "fork",
+out	  "who": {
+out	    "login": "ann",
+out	    "admin": true
+out	  },
+out	  "tags": [
+out	    "c",
+out	    "a",
+out	    "c"
+out	  ],
+out	  "score": 1000.0
+out	}
+status	0
+
+run	.	two.json	empty.json	two.json
+out	1
+out	[
+out	  2
+out	]
+out	{
+out	  "a": 3
+out	}
+out	1
+out	[
+out	  2
+out	]
+out	{
+out	  "a": 3
+out	}
+status	0
+
+run	-c	.	lines.json
+out	{"id":1,"type":"issue","who":{"login":"ann","admin":true},"tags":["a","b"],"score":2.5}
+out	{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1}
+out	{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null}
+out	{"id":4,"type":"fork","who":{"login":"ann","admin":true},"tags":["c","a","c"],"score":1000.0}
+status	0
+
+run	.
+in	{"b":1,"a":2,"b":3,"":4,"aa":5,"B":6,"b":{"b":7,"b":8}}
+out	{
+out	  "b": {
+out	    "b": 8
+out	  },
+out	  "a": 2,
+out	  "": 4,
+out	  "aa": 5,
+out	  "B": 6
+out	}
+status	0
+
+run	-c	.
+in	 1\t2\x0d\n3 "a""b"[]{}null true\nfalse 
+out	1
+out	2
+out	3
+out	"a"
+out	"b"
+out	[]
+out	{}
+out	null
+out	true
+out	false
+status	0
+
+run	-c	.
+in	\xef\xbb\xbf{"a":1}
+out	{"a":1}
+status	0
+
+run	.
+status	0
+
+run	.
+in	 \n\n
+status	0
+
+run	-c	., length
+in	"a\xff\xfeb" "\xc3" "\xe2\x82\xe2\x82\xac" "\xf0\x9f\x98a" "\xc0\x80" "\\udc00x"
+out	"a\xef\xbf\xbd\xef\xbf\xbdb"
+out	4
+out	"\xef\xbf\xbd"
+out	1
+out	"\xef\xbf\xbd\xe2\x82\xac"
+out	2
+out	"\xef\xbf\xbda"
+out	2
+out	"\xef\xbf\xbd\xef\xbf\xbd"
+out	2
+out	"\xef\xbf\xbdx"
+out	2
+status	0
+
+# Numbers are printed as they were written, unless something is done with them.
+
+run	-c	.
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,-0,-0.0,1.0,1.50,100000000000000000001,1E+3,1E+3,0.001,1.5E+300,1E+1000,-1E+1000,1E-400,0.1,0.30000000000000004,123456789012,1E+17,1E+18,12345678901234567890,0.00001,0.000001,1.7976931348623157E+308,5E-324,9007199254740993]
+status	0
+
+run	-c	map(.+0)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,0,0,1,1.5,1e+20,1000,1000,0.001,1.5e+300,1.7976931348623157e+308,-1.7976931348623157e+308,0,0.1,0.30000000000000004,123456789012,1e+17,1e+18,12345678901234567000,1e-05,1e-06,1.7976931348623157e+308,5e-324,9007199254740992]
+status	0
+
+run	-c	map(-.)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[-0,0,0,-1,-1.5,-1e+20,-1000,-1000,-0.001,-1.5e+300,-1.7976931348623157e+308,1.7976931348623157e+308,-0,-0.1,-0.30000000000000004,-123456789012,-1e+17,-1e+18,-12345678901234567000,-1e-05,-1e-06,-1.7976931348623157e+308,-5e-324,-9007199254740992]
+status	0
+
+run	-c	map(.*1)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,-0,-0,1,1.5,1e+20,1000,1000,0.001,1.5e+300,1.7976931348623157e+308,-1.7976931348623157e+308,0,0.1,0.30000000000000004,123456789012,1e+17,1e+18,12345678901234567000,1e-05,1e-06,1.7976931348623157e+308,5e-324,9007199254740992]
+status	0
+
+run	-c	map(tostring)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	["0","-0","-0.0","1.0","1.50","100000000000000000001","1E+3","1E+3","0.001","1.5E+300","1E+1000","-1E+1000","1E-400","0.1","0.30000000000000004","123456789012","1E+17","1E+18","12345678901234567890","0.00001","0.000001","1.7976931348623157E+308","5E-324","9007199254740993"]
+status	0
+
+run	-c	map(tojson)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	["0","-0","-0.0","1.0","1.50","100000000000000000001","1E+3","1E+3","0.001","1.5E+300","1E+1000","-1E+1000","1E-400","0.1","0.30000000000000004","123456789012","1E+17","1E+18","12345678901234567890","0.00001","0.000001","1.7976931348623157E+308","5E-324","9007199254740993"]
+status	0
+
+run	-c	map(. == 0)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[true,true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]
+status	0
+
+run	-c	sort
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[-1E+1000,0,-0,-0.0,1E-400,5E-324,0.000001,0.00001,0.001,0.1,0.30000000000000004,1.0,1.50,1E+3,1E+3,123456789012,9007199254740993,1E+17,1E+18,12345678901234567890,100000000000000000001,1.5E+300,1.7976931348623157E+308,1E+1000]
+status	0
+
+run	-c	unique
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[-1E+1000,0,1E-400,5E-324,0.000001,0.00001,0.001,0.1,0.30000000000000004,1.0,1.50,1E+3,123456789012,9007199254740993,1E+17,1E+18,12345678901234567890,100000000000000000001,1.5E+300,1.7976931348623157E+308,1E+1000]
+status	0
+
+run	-c	map(./3)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,-0,-0,0.3333333333333333,0.5,33333333333333330000,333.3333333333333,333.3333333333333,0.0003333333333333333,5e+299,1.7976931348623157e+308,-1.7976931348623157e+308,0,0.03333333333333333,0.10000000000000002,41152263004,33333333333333332,333333333333333300,4115226300411522600,3.3333333333333337e-06,3.333333333333333e-07,5.992310449541053e+307,0,3002399751580330.5]
+status	0
+
+run	-c	map(length)
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,0,0,1,1.5,1e+20,1000,1000,0.001,1.5e+300,1.7976931348623157e+308,1.7976931348623157e+308,0,0.1,0.30000000000000004,123456789012,1e+17,1e+18,12345678901234567000,1e-05,1e-06,1.7976931348623157e+308,5e-324,9007199254740992]
+status	0
+
+run	-c	[.[]|.%7]?
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,0,0,1,1,0,6,6,0,0,0,-1,0,0,0,4,5,1,0,0,0,0,0,4]
+status	0
+
+run	-c	[.[0:9][]|.%7]
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	[0,0,0,1,1,0,6,6,0]
+status	0
+
+run	-c	min,max
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	-1E+1000
+out	1E+1000
+status	0
+
+run	-c	add
+in	[0,-0,-0.0,1.0,1.50,100000000000000000001,1e3,1E+3,1e-3,1.5e300,1e1000,-1e1000,1e-400,0.1,0.30000000000000004,123456789012,1e17,1e18,12345678901234567890,0.00001,0.000001,1.7976931348623157e308,5e-324,9007199254740993]
+out	null
+status	0
+
+run	-c	[.[] | tonumber]
+in	["1","-1.50","0","1e3","12.0","100000000000000000001"]
+out	[1,-1.50,0,1E+3,12.0,100000000000000000001]
+status	0
+
+run	-c	1/3
+in	null
+out	0.3333333333333333
+status	0
+
+run	-c	2/3*3
+in	null
+out	2
+status	0
+
+run	-c	0.1+0.2
+in	null
+out	0.30000000000000004
+status	0
+
+run	-c	1e1000
+in	null
+out	1E+1000
+status	0
+
+run	-c	--	-1e1000
+in	null
+out	-1.7976931348623157e+308
+status	0
+
+run	-c	100000000000000000001
+in	null
+out	100000000000000000001
+status	0
+
+run	-c	100000000000000000001+0
+in	null
+out	1e+20
+status	0
+
+run	-c	5%3,-5%3,5%-3,5.9%3.9
+in	null
+out	2
+out	-2
+out	2
+out	2
+status	0
+
+run	-c	3-1-1
+in	null
+out	1
+status	0
+
+run	-c	2*3+4*5
+in	null
+out	26
+status	0
+
+run	-c	1-2*3
+in	null
+out	-5
+status	0
+
+run	-c	8/2/2
+in	null
+out	2
+status	0
+
+run	-c	[1,2]-[2]
+in	null
+out	[1]
+status	0
+
+run	-c	1000000*1000000
+in	null
+out	1000000000000
+status	0
+
+run	-c	1/0
+in	null
+err	jq: error (at <stdin>:0): number (1) and number (0) cannot be divided because the divisor is zero
+status	5
+
+run	-c	0/0
+in	null
+err	jq: error (at <stdin>:0): number (0) and number (0) cannot be divided because the divisor is zero
+status	5
+
+run	-c	1%0
+in	null
+err	jq: error (at <stdin>:0): number (1) and number (0) cannot be divided (remainder) because the divisor is zero
+status	5
+
+run	-c	5%0.5
+in	null
+err	jq: error (at <stdin>:0): number (5) and number (0.5) cannot be divided (remainder) because the divisor is zero
+status	5
+
+run	-c	. - 1
+in	null
+err	jq: error (at <stdin>:0): null (null) and number (1) cannot be subtracted
+status	5
+
+run	-c	sort,unique,(group_by(.)|length),(.[3] == .[0]),(.[3] < .[0]),(.[4] < .[3]),(.[9] == .[10]),(.[10] == .[11]),(.[7] < .[8])
+in	[0,-0,0.0,1e-400,-1e-400,5e-324,4e-324,1e1000,2e1000,5,5.0,5.0000000000000000001,50e-1,100000000000000000001,1e20,0.1,0.10,9007199254740993,9007199254740992.0]
+out	[-1E-400,0,-0,0.0,1E-400,4E-324,5E-324,0.1,0.10,5,5.0,5.0,5.0000000000000000001,9007199254740992.0,9007199254740993,1E+20,100000000000000000001,1E+1000,2E+1000]
+out	[-1E-400,0,1E-400,4E-324,5E-324,0.1,5,5.0000000000000000001,9007199254740992.0,9007199254740993,1E+20,100000000000000000001,1E+1000,2E+1000]
+out	14
+out	false
+out	false
+out	true
+out	true
+out	false
+out	true
+status	0
+
+# Paths
+
+run	-c	.[0]	records.json
+out	{"id":1,"type":"issue","who":{"login":"ann","admin":true},"tags":["a","b"],"score":2.5}
+status	0
+
+run	-c	.[-1]	records.json
+out	{"id":4,"type":"fork","who":{"login":"ann","admin":true},"tags":["c","a","c"],"score":1000.0}
+status	0
+
+run	-c	.[9]	records.json
+out	null
+status	0
+
+run	-c	.[-9]	records.json
+out	null
+status	0
+
+run	-c	.[1:3]	records.json
+out	[{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1},{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null}]
+status	0
+
+run	-c	.[:2]	records.json
+out	[{"id":1,"type":"issue","who":{"login":"ann","admin":true},"tags":["a","b"],"score":2.5},{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1}]
+status	0
+
+run	-c	.[-2:]	records.json
+out	[{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null},{"id":4,"type":"fork","who":{"login":"ann","admin":true},"tags":["c","a","c"],"score":1000.0}]
+status	0
+
+run	-c	.[1:-1]	records.json
+out	[{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1},{"id":3,"type":"issue","who":{"login":"c\xc3\xa9","admin":false},"tags":["b"],"score":null}]
+status	0
+
+run	-c	.[3:1]	records.json
+out	[]
+status	0
+
+run	-c	.[0].who.login	records.json
+out	"ann"
+status	0
+
+run	-c	.[0]["who"]["login"]	records.json
+out	"ann"
+status	0
+
+run	-c	.[]."who"."login"	records.json
+out	"ann"
+out	"bo"
+out	"c\xc3\xa9"
+out	"ann"
+status	0
+
+run	-c	.[].who.login	records.json
+out	"ann"
+out	"bo"
+out	"c\xc3\xa9"
+out	"ann"
+status	0
+
+run	-c	.[]["id","type"]	records.json
+out	1
+out	2
+out	3
+out	4
+out	"issue"
+out	"push"
+out	"issue"
+out	"fork"
+status	0
+
+run	-c	.[0].tags[0]	records.json
+out	"a"
+status	0
+
+run	-c	.[0].tags[]	records.json
+out	"a"
+out	"b"
+status	0
+
+run	-c	.[].tags	records.json
+out	["a","b"]
+out	[]
+out	["b"]
+out	["c","a","c"]
+status	0
+
+run	-c	.[1.7]	records.json
+out	{"id":2,"type":"push","who":{"login":"bo","admin":false},"tags":[],"score":-1}
+status	0
+
+run	-c	.[0].nothing.at.all	records.json
+out	null
+status	0
+
+run	-c	.[null]?	records.json
+status	0
+
+run	-c	.[0:2][1].id	records.json
+out	2
+status	0
+
+run	-c	.[].tags[0:1]	records.json
+out	["a"]
+out	[]
+out	["b"]
+out	["c"]
+status	0
+
+run	-c	.[0]|.id,.type	records.json
+out	1
+out	"issue"
+status	0
+
+run	-c	.["a"]	records.json
+err	jq: error (at records.json:51): Cannot index array with string "a"
+status	5
+
+run	-c	.a	records.json
+err	jq: error (at records.json:51): Cannot index array with string "a"
+status	5
+
+run	-c	.[0][0]	records.json
+err	jq: error (at records.json:51): Cannot index object with number
+status	5
+
+run	-c	.[0].id.x	records.json
+err	jq: error (at records.json:51): Cannot index number with string "x"
+status	5
+
+run	-c	.[0].id[]	records.json
+err	jq: error (at records.json:51): Cannot iterate over number (1)
+status	5
+
+run	-c	.[].tags[0]?	records.json
+out	"a"
+out	null
+out	"b"
+out	"c"
+status	0
+
+run	-c	.[0].id[]?, 1	records.json
+out	1
+status	0
+
+run	-c	(.[0].id[])?, 1	records.json
+out	1
+status	0
+
+run	-c	.a?	records.json
+status	0
+
+run	-c	[.[]|.score|.a?]	records.json
+out	[null]
+status	0
+
+run	-c	.[0]."who".login?	records.json
+out	"ann"
+status	0
+
+run	-c	.[true:2]?	records.json
+status	0
+
+run	-c	null[1:2]	records.json
+out	null
+status	0
+
+run	-c	.[1,2].id	records.json
+out	2
+out	3
+status	0
+
+run	-c	.[.[0].id].type	records.json
+out	"push"
+status	0
+
+run	-c	.[0][.[1].type]?	records.json
+out	null
+status	0
+
+run	-c	.a.b
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	[1]
+status	0
+
+run	-c	."a"."b"
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	[1]
+status	0
+
+run	-c	."a b"
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	2
+status	0
+
+run	-c	.["a b"]
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	2
+status	0
+
+run	-c	.a["b"]
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	[1]
+status	0
+
+run	-c	.["a","\xc3\xa9"]
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	{"b":[1]}
+out	3
+status	0
+
+run	-c	."\xc3\xa9"
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	3
+status	0
+
+run	-c	.\n # a comment\n .a # another
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	{"b":[1]}
+status	0
+
+run	-c	.["\\u0061"]
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	{"b":[1]}
+status	0
+
+run	-c	.["a\\(1)"]?
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	4
+status	0
+
+run	-c	.if
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	6
+status	0
+
+run	-c	.and.not
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	7
+status	0
+
+run	-c	.a1_B
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	8
+status	0
+
+run	-c	.["x\\(1+1)"]
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	5
+status	0
+
+run	-c	.a|.b|.
+in	{"a":{"b":[1]},"a b":2,"\xc3\xa9":3,"a1":4,"x2":5,"if":6,"and":{"not":7},"a1_B":8}
+out	[1]
+status	0
+
+# Pipes, commas, comparisons, and what is true
+
+run	-c	.,.
+in	null
+out	null
+out	null
+status	0
+
+run	-c	1,2|.+1
+in	null
+out	2
+out	3
+status	0
+
+run	-c	(1,2)+(10,20)
+in	null
+out	11
+out	12
+out	21
+out	22
+status	0
+
+run	-c	[1,2]|map(.,.*10)
+in	null
+out	[1,10,2,20]
+status	0
+
+run	-c	[(1,2)*(3,4)]
+in	null
+out	[3,6,4,8]
+status	0
+
+run	-c	{a:(1,2),b:(3,4)}
+in	null
+out	{"a":1,"b":3}
+out	{"a":1,"b":4}
+out	{"a":2,"b":3}
+out	{"a":2,"b":4}
+status	0
+
+run	-c	1<2,2<1,1<=1,1>=2,1>0,1==1.0,1!=1
+in	null
+out	true
+out	false
+out	true
+out	false
+out	true
+out	true
+out	false
+status	0
+
+run	-c	"a"<"b","a"<"B","\xc3\xa9">"z",""<"a"
+in	null
+out	true
+out	false
+out	true
+out	true
+status	0
+
+run	-c	[]<{},null<false,false<true,true<0,0<"","">[]
+in	null
+out	true
+out	true
+out	true
+out	true
+out	true
+out	false
+status	0
+
+run	-c	{"a":1}<{"a":2},{"a":2}<{"b":1},{"a":1,"b":0}<{"a":2},[1,2]<[1,3],[1]<[1,0]
+in	null
+out	true
+out	true
+out	false
+out	true
+out	true
+status	0
+
+run	-c	{"a":1,"b":2}=={"b":2,"a":1}
+in	null
+out	true
+status	0
+
+run	-c	true and false,(true or false),(null and 1),(1 and 1)
+in	null
+out	false
+out	true
+out	false
+out	true
+status	0
+
+run	-c	(true,false) or (true,false)
+in	null
+out	true
+out	true
+out	false
+status	0
+
+run	-c	(true,false) and (true,false)
+in	null
+out	true
+out	false
+out	false
+status	0
+
+run	-c	null//1,false//1,0//1,empty//1
+in	null
+out	1
+out	1
+out	0
+out	1
+status	0
+
+run	-c	[1,null,2]|.[]//9
+in	null
+out	1
+out	2
+status	0
+
+run	-c	[null,false]|(.[]//9),1
+in	null
+out	9
+out	1
+status	0
+
+run	-c	null//null//3
+in	null
+out	3
+status	0
+
+run	-c	(1,null,2)//3
+in	null
+out	1
+out	2
+status	0
+
+run	-c	not,(1|not),(null|not)
+in	null
+out	true
+out	false
+out	true
+status	0
+
+run	-c	false,null,0|not
+in	null
+out	true
+out	true
+out	false
+status	0
+
+run	-c	[empty]
+in	null
+out	[]
+status	0
+
+run	-c	[.[]?]
+in	null
+out	[]
+status	0
+
+run	-c	1|empty|2
+in	null
+status	0
+
+run	-c	[1,2,3]|.[1:]|.[0]
+in	null
+out	2
+status	0
+
+run	-c	--	-1,-(1),- 1
+in	null
+out	-1
+out	-1
+out	-1
+status	0
+
+run	-c	--	-"a"
+in	null
+err	jq: error (at <stdin>:0): string ("a") cannot be negated
+status	5
+
+run	-c	[-(1,2)]
+in	null
+out	[-1,-2]
+status	0
+
+run	-c	1 - -1
+in	null
+out	2
+status	0
+
+# Objects and text
+
+run	-c	{id,type}	lines.json
+out	{"id":1,"type":"issue"}
+out	{"id":2,"type":"push"}
+out	{"id":3,"type":"issue"}
+out	{"id":4,"type":"fork"}
+status	0
+
+run	-c	{"a\\(.id)":2,(.type):3}	lines.json
+out	{"a1":2,"issue":3}
+out	{"a2":2,"push":3}
+out	{"a3":2,"issue":3}
+out	{"a4":2,"fork":3}
+status	0
+
+run	-c	{(.tags[]):.id}	lines.json
+out	{"a":1}
+out	{"b":1}
+out	{"b":3}
+out	{"c":4}
+out	{"a":4}
+out	{"c":4}
+status	0
+
+run	-c	{who}|.who	lines.json
+out	{"login":"ann","admin":true}
+out	{"login":"bo","admin":false}
+out	{"login":"c\xc3\xa9","admin":false}
+out	{"login":"ann","admin":true}
+status	0
+
+run	-c	{id:(.id|.+1)}	lines.json
+out	{"id":2}
+out	{"id":3}
+out	{"id":4}
+out	{"id":5}
+status	0
+
+run	-c	{a:1,a:2}	lines.json
+out	{"a":2}
+out	{"a":2}
+out	{"a":2}
+out	{"a":2}
+status	0
+
+run	-c	{"id"}	lines.json
+out	{"id":1}
+out	{"id":2}
+out	{"id":3}
+out	{"id":4}
+status	0
+
+run	-c	{a:.tags[],b:.id}	lines.json
+out	{"a":"a","b":1}
+out	{"a":"b","b":1}
+out	{"a":"b","b":3}
+out	{"a":"c","b":4}
+out	{"a":"a","b":4}
+out	{"a":"c","b":4}
+status	0
+
+run	-c	{if:1,and:2}	lines.json
+out	{"if":1,"and":2}
+out	{"if":1,"and":2}
+out	{"if":1,"and":2}
+out	{"if":1,"and":2}
+status	0
+
+run	-c	{}	lines.json
+out	{}
+out	{}
+out	{}
+out	{}
+status	0
+
+run	-c	{a:1,}	lines.json
+out	{"a":1}
+out	{"a":1}
+out	{"a":1}
+out	{"a":1}
+status	0
+
+run	-c	{"a":1}+{"b":2}+{"a":3}	lines.json
+out	{"a":3,"b":2}
+out	{"a":3,"b":2}
+out	{"a":3,"b":2}
+out	{"a":3,"b":2}
+status	0
+
+run	-c	{a:{b:1,c:2}}*{a:{b:3},d:4}	lines.json
+out	{"a":{"b":3,"c":2},"d":4}
+out	{"a":{"b":3,"c":2},"d":4}
+out	{"a":{"b":3,"c":2},"d":4}
+out	{"a":{"b":3,"c":2},"d":4}
+status	0
+
+run	-c	{a:1}*{a:{b:3}}	lines.json
+out	{"a":{"b":3}}
+out	{"a":{"b":3}}
+out	{"a":{"b":3}}
+out	{"a":{"b":3}}
+status	0
+
+run	-c	"a\\(.id)b\\(.who)c\\(.type)"	lines.json
+out	"a1b{\\"login\\":\\"ann\\",\\"admin\\":true}cissue"
+out	"a2b{\\"login\\":\\"bo\\",\\"admin\\":false}cpush"
+out	"a3b{\\"login\\":\\"c\xc3\xa9\\",\\"admin\\":false}cissue"
+out	"a4b{\\"login\\":\\"ann\\",\\"admin\\":true}cfork"
+status	0
+
+run	-c	"\\(1,2)-\\(3,4)"	lines.json
+out	"1-3"
+out	"2-3"
+out	"1-4"
+out	"2-4"
+out	"1-3"
+out	"2-3"
+out	"1-4"
+out	"2-4"
+out	"1-3"
+out	"2-3"
+out	"1-4"
+out	"2-4"
+out	"1-3"
+out	"2-3"
+out	"1-4"
+out	"2-4"
+status	0
+
+run	-c	"a"+"b","ab"*3,"ab"*0,"ab"*-1,"ab"*0.5,"ab"*1.5	lines.json
+out	"ab"
+out	"ababab"
+out	""
+out	null
+out	""
+out	"ab"
+out	"ab"
+out	"ababab"
+out	""
+out	null
+out	""
+out	"ab"
+out	"ab"
+out	"ababab"
+out	""
+out	null
+out	""
+out	"ab"
+out	"ab"
+out	"ababab"
+out	""
+out	null
+out	""
+out	"ab"
+status	0
+
+run	-c	"a,b,,c"/",","abc"/"","a"/"b",""/"a"	lines.json
+out	["a","b","","c"]
+out	["a","b","c"]
+out	["a"]
+out	[]
+out	["a","b","","c"]
+out	["a","b","c"]
+out	["a"]
+out	[]
+out	["a","b","","c"]
+out	["a","b","c"]
+out	["a"]
+out	[]
+out	["a","b","","c"]
+out	["a","b","c"]
+out	["a"]
+out	[]
+status	0
+
+run	-c	[1,2,3]+[4]-[2,4],[]+null,null+null,null+1	lines.json
+out	[1,3]
+out	[]
+out	null
+out	1
+out	[1,3]
+out	[]
+out	null
+out	1
+out	[1,3]
+out	[]
+out	null
+out	1
+out	[1,3]
+out	[]
+out	null
+out	1
+status	0
+
+run	-c	{}-1	lines.json
+err	jq: error (at lines.json:1): object ({}) and number (1) cannot be subtracted
+err	jq: error (at lines.json:2): object ({}) and number (1) cannot be subtracted
+err	jq: error (at lines.json:3): object ({}) and number (1) cannot be subtracted
+err	jq: error (at lines.json:4): object ({}) and number (1) cannot be subtracted
+status	5
+
+run	-c	{}+1	lines.json
+err	jq: error (at lines.json:1): object ({}) and number (1) cannot be added
+err	jq: error (at lines.json:2): object ({}) and number (1) cannot be added
+err	jq: error (at lines.json:3): object ({}) and number (1) cannot be added
+err	jq: error (at lines.json:4): object ({}) and number (1) cannot be added
+status	5
+
+run	-c	[]*2	lines.json
+err	jq: error (at lines.json:1): array ([]) and number (2) cannot be multiplied
+err	jq: error (at lines.json:2): array ([]) and number (2) cannot be multiplied
+err	jq: error (at lines.json:3): array ([]) and number (2) cannot be multiplied
+err	jq: error (at lines.json:4): array ([]) and number (2) cannot be multiplied
+status	5
+
+run	-c	"a"-"b"	lines.json
+err	jq: error (at lines.json:1): string ("a") and string ("b") cannot be subtracted
+err	jq: error (at lines.json:2): string ("a") and string ("b") cannot be subtracted
+err	jq: error (at lines.json:3): string ("a") and string ("b") cannot be subtracted
+err	jq: error (at lines.json:4): string ("a") and string ("b") cannot be subtracted
+status	5
+
+run	-c	{}/{}	lines.json
+err	jq: error (at lines.json:1): object ({}) and object ({}) cannot be divided
+err	jq: error (at lines.json:2): object ({}) and object ({}) cannot be divided
+err	jq: error (at lines.json:3): object ({}) and object ({}) cannot be divided
+err	jq: error (at lines.json:4): object ({}) and object ({}) cannot be divided
+status	5
+
+run	-c	"a"%2	lines.json
+err	jq: error (at lines.json:1): string ("a") and number (2) cannot be divided (remainder)
+err	jq: error (at lines.json:2): string ("a") and number (2) cannot be divided (remainder)
+err	jq: error (at lines.json:3): string ("a") and number (2) cannot be divided (remainder)
+err	jq: error (at lines.json:4): string ("a") and number (2) cannot be divided (remainder)
+status	5
+
+run	-c	[1,[2]]+[3]	lines.json
+out	[1,[2],3]
+out	[1,[2],3]
+out	[1,[2],3]
+out	[1,[2],3]
+status	0
+
+run	-c	[1,2,1,3]-[1]	lines.json
+out	[2,3]
+out	[2,3]
+out	[2,3]
+out	[2,3]
+status	0
+
+# Functions
+file	kinds.json	null\ntrue\n-1.5\n"abca"\n""\n[]\n{}\n[3,1,2,1]\n{"b":1,"a":2}\n["a","b"]\n[[1,2],[1],{"a":1},null,"z",false,0]\n
+
+run	-c	keys?	kinds.json
+out	[]
+out	[]
+out	[0,1,2,3]
+out	["a","b"]
+out	[0,1]
+out	[0,1,2,3,4,5,6]
+status	0
+
+run	-c	keys	kinds.json
+out	[]
+out	[]
+out	[0,1,2,3]
+out	["a","b"]
+out	[0,1]
+out	[0,1,2,3,4,5,6]
+err	jq: error (at kinds.json:1): null (null) has no keys
+err	jq: error (at kinds.json:2): boolean (true) has no keys
+err	jq: error (at kinds.json:3): number (-1.5) has no keys
+err	jq: error (at kinds.json:4): string ("abca") has no keys
+err	jq: error (at kinds.json:5): string ("") has no keys
+status	0
+
+run	-c	keys_unsorted?	kinds.json
+out	[]
+out	[]
+out	[0,1,2,3]
+out	["b","a"]
+out	[0,1]
+out	[0,1,2,3,4,5,6]
+status	0
+
+run	-c	keys_unsorted	kinds.json
+out	[]
+out	[]
+out	[0,1,2,3]
+out	["b","a"]
+out	[0,1]
+out	[0,1,2,3,4,5,6]
+err	jq: error (at kinds.json:1): null (null) has no keys
+err	jq: error (at kinds.json:2): boolean (true) has no keys
+err	jq: error (at kinds.json:3): number (-1.5) has no keys
+err	jq: error (at kinds.json:4): string ("abca") has no keys
+err	jq: error (at kinds.json:5): string ("") has no keys
+status	0
+
+run	-c	length?	kinds.json
+out	0
+out	1.5
+out	4
+out	0
+out	0
+out	0
+out	4
+out	2
+out	2
+out	7
+status	0
+
+run	-c	length	kinds.json
+out	0
+out	1.5
+out	4
+out	0
+out	0
+out	0
+out	4
+out	2
+out	2
+out	7
+err	jq: error (at kinds.json:2): boolean (true) has no length
+status	0
+
+run	-c	type?	kinds.json
+out	"null"
+out	"boolean"
+out	"number"
+out	"string"
+out	"string"
+out	"array"
+out	"object"
+out	"array"
+out	"object"
+out	"array"
+out	"array"
+status	0
+
+run	-c	type	kinds.json
+out	"null"
+out	"boolean"
+out	"number"
+out	"string"
+out	"string"
+out	"array"
+out	"object"
+out	"array"
+out	"object"
+out	"array"
+out	"array"
+status	0
+
+run	-c	add?	kinds.json
+out	null
+out	null
+out	7
+out	3
+out	"ab"
+status	0
+
+run	-c	add	kinds.json
+out	null
+out	null
+out	7
+out	3
+out	"ab"
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:11): array ([1,2,1]) and object ({"a":1}) cannot be added
+status	5
+
+run	-c	first?	kinds.json
+out	null
+out	null
+out	3
+out	"a"
+out	[1,2]
+status	0
+
+run	-c	first	kinds.json
+out	null
+out	null
+out	3
+out	"a"
+out	[1,2]
+err	jq: error (at kinds.json:2): Cannot index boolean with number
+err	jq: error (at kinds.json:3): Cannot index number with number
+err	jq: error (at kinds.json:4): Cannot index string with number
+err	jq: error (at kinds.json:5): Cannot index string with number
+err	jq: error (at kinds.json:7): Cannot index object with number
+err	jq: error (at kinds.json:9): Cannot index object with number
+status	0
+
+run	-c	last?	kinds.json
+out	null
+out	null
+out	1
+out	"b"
+out	0
+status	0
+
+run	-c	last	kinds.json
+out	null
+out	null
+out	1
+out	"b"
+out	0
+err	jq: error (at kinds.json:2): Cannot index boolean with number
+err	jq: error (at kinds.json:3): Cannot index number with number
+err	jq: error (at kinds.json:4): Cannot index string with number
+err	jq: error (at kinds.json:5): Cannot index string with number
+err	jq: error (at kinds.json:7): Cannot index object with number
+err	jq: error (at kinds.json:9): Cannot index object with number
+status	0
+
+run	-c	min?	kinds.json
+out	null
+out	1
+out	"a"
+out	null
+status	0
+
+run	-c	min	kinds.json
+out	null
+out	1
+out	"a"
+out	null
+err	jq: error (at kinds.json:1): null (null) and null (null) cannot be iterated over
+err	jq: error (at kinds.json:2): boolean (true) and boolean (true) cannot be iterated over
+err	jq: error (at kinds.json:3): number (-1.5) and number (-1.5) cannot be iterated over
+err	jq: error (at kinds.json:4): string ("abca") and string ("abca") cannot be iterated over
+err	jq: error (at kinds.json:5): string ("") and string ("") cannot be iterated over
+err	jq: error (at kinds.json:7): object ({}) and object ({}) cannot be iterated over
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and object ({"b":1,"a":2}) cannot be iterated over
+status	0
+
+run	-c	max?	kinds.json
+out	null
+out	3
+out	"b"
+out	{"a":1}
+status	0
+
+run	-c	max	kinds.json
+out	null
+out	3
+out	"b"
+out	{"a":1}
+err	jq: error (at kinds.json:1): null (null) and null (null) cannot be iterated over
+err	jq: error (at kinds.json:2): boolean (true) and boolean (true) cannot be iterated over
+err	jq: error (at kinds.json:3): number (-1.5) and number (-1.5) cannot be iterated over
+err	jq: error (at kinds.json:4): string ("abca") and string ("abca") cannot be iterated over
+err	jq: error (at kinds.json:5): string ("") and string ("") cannot be iterated over
+err	jq: error (at kinds.json:7): object ({}) and object ({}) cannot be iterated over
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and object ({"b":1,"a":2}) cannot be iterated over
+status	0
+
+run	-c	sort?	kinds.json
+out	[]
+out	[1,1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+status	0
+
+run	-c	sort	kinds.json
+out	[]
+out	[1,1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+err	jq: error (at kinds.json:1): null (null) cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:2): boolean (true) cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:3): number (-1.5) cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:4): string ("abca") cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:5): string ("") cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:7): object ({}) cannot be sorted, as it is not an array
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) cannot be sorted, as it is not an array
+status	0
+
+run	-c	unique?	kinds.json
+out	[]
+out	[1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+status	0
+
+run	-c	unique	kinds.json
+out	[]
+out	[1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be sorted, as they are not both arrays
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be sorted, as they are not both arrays
+status	0
+
+run	-c	reverse?	kinds.json
+out	[]
+out	[]
+out	[]
+out	[]
+out	[1,2,1,3]
+out	["b","a"]
+out	[0,false,"z",null,{"a":1},[1],[1,2]]
+status	0
+
+run	-c	reverse	kinds.json
+out	[]
+out	[]
+out	[]
+out	[]
+out	[1,2,1,3]
+out	["b","a"]
+out	[0,false,"z",null,{"a":1},[1],[1,2]]
+err	jq: error (at kinds.json:2): boolean (true) has no length
+err	jq: error (at kinds.json:3): Cannot index number with number
+err	jq: error (at kinds.json:4): Cannot index string with number
+err	jq: error (at kinds.json:9): Cannot index object with number
+status	0
+
+run	-c	values?	kinds.json
+out	true
+out	-1.5
+out	"abca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	values	kinds.json
+out	true
+out	-1.5
+out	"abca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	to_entries?	kinds.json
+out	[]
+out	[]
+out	[{"key":0,"value":3},{"key":1,"value":1},{"key":2,"value":2},{"key":3,"value":1}]
+out	[{"key":"b","value":1},{"key":"a","value":2}]
+out	[{"key":0,"value":"a"},{"key":1,"value":"b"}]
+out	[{"key":0,"value":[1,2]},{"key":1,"value":[1]},{"key":2,"value":{"a":1}},{"key":3,"value":null},{"key":4,"value":"z"},{"key":5,"value":false},{"key":6,"value":0}]
+status	0
+
+run	-c	to_entries	kinds.json
+out	[]
+out	[]
+out	[{"key":0,"value":3},{"key":1,"value":1},{"key":2,"value":2},{"key":3,"value":1}]
+out	[{"key":"b","value":1},{"key":"a","value":2}]
+out	[{"key":0,"value":"a"},{"key":1,"value":"b"}]
+out	[{"key":0,"value":[1,2]},{"key":1,"value":[1]},{"key":2,"value":{"a":1}},{"key":3,"value":null},{"key":4,"value":"z"},{"key":5,"value":false},{"key":6,"value":0}]
+err	jq: error (at kinds.json:1): null (null) has no keys
+err	jq: error (at kinds.json:2): boolean (true) has no keys
+err	jq: error (at kinds.json:3): number (-1.5) has no keys
+err	jq: error (at kinds.json:4): string ("abca") has no keys
+err	jq: error (at kinds.json:5): string ("") has no keys
+status	0
+
+run	-c	from_entries?	kinds.json
+out	{}
+out	{}
+status	0
+
+run	-c	from_entries	kinds.json
+out	{}
+out	{}
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:8): Cannot index number with string "key"
+err	jq: error (at kinds.json:9): Cannot index number with string "key"
+err	jq: error (at kinds.json:10): Cannot index string with string "key"
+err	jq: error (at kinds.json:11): Cannot index array with string "key"
+status	5
+
+run	-c	with_entries(.)?	kinds.json
+out	{}
+out	{}
+out	{"b":1,"a":2}
+status	0
+
+run	-c	with_entries(.)	kinds.json
+out	{}
+out	{}
+out	{"b":1,"a":2}
+err	jq: error (at kinds.json:1): null (null) has no keys
+err	jq: error (at kinds.json:2): boolean (true) has no keys
+err	jq: error (at kinds.json:3): number (-1.5) has no keys
+err	jq: error (at kinds.json:4): string ("abca") has no keys
+err	jq: error (at kinds.json:5): string ("") has no keys
+err	jq: error (at kinds.json:8): Cannot use number (0) as object key
+err	jq: error (at kinds.json:10): Cannot use number (0) as object key
+err	jq: error (at kinds.json:11): Cannot use number (0) as object key
+status	5
+
+run	-c	tostring?	kinds.json
+out	"null"
+out	"true"
+out	"-1.5"
+out	"abca"
+out	""
+out	"[]"
+out	"{}"
+out	"[3,1,2,1]"
+out	"{\\"b\\":1,\\"a\\":2}"
+out	"[\\"a\\",\\"b\\"]"
+out	"[[1,2],[1],{\\"a\\":1},null,\\"z\\",false,0]"
+status	0
+
+run	-c	tostring	kinds.json
+out	"null"
+out	"true"
+out	"-1.5"
+out	"abca"
+out	""
+out	"[]"
+out	"{}"
+out	"[3,1,2,1]"
+out	"{\\"b\\":1,\\"a\\":2}"
+out	"[\\"a\\",\\"b\\"]"
+out	"[[1,2],[1],{\\"a\\":1},null,\\"z\\",false,0]"
+status	0
+
+run	-c	tojson?	kinds.json
+out	"null"
+out	"true"
+out	"-1.5"
+out	"\\"abca\\""
+out	"\\"\\""
+out	"[]"
+out	"{}"
+out	"[3,1,2,1]"
+out	"{\\"b\\":1,\\"a\\":2}"
+out	"[\\"a\\",\\"b\\"]"
+out	"[[1,2],[1],{\\"a\\":1},null,\\"z\\",false,0]"
+status	0
+
+run	-c	tojson	kinds.json
+out	"null"
+out	"true"
+out	"-1.5"
+out	"\\"abca\\""
+out	"\\"\\""
+out	"[]"
+out	"{}"
+out	"[3,1,2,1]"
+out	"{\\"b\\":1,\\"a\\":2}"
+out	"[\\"a\\",\\"b\\"]"
+out	"[[1,2],[1],{\\"a\\":1},null,\\"z\\",false,0]"
+status	0
+
+run	-c	ascii_downcase?	kinds.json
+out	"abca"
+out	""
+status	0
+
+run	-c	ascii_downcase	kinds.json
+out	"abca"
+out	""
+err	jq: error (at kinds.json:1): explode input must be a string
+err	jq: error (at kinds.json:2): explode input must be a string
+err	jq: error (at kinds.json:3): explode input must be a string
+err	jq: error (at kinds.json:6): explode input must be a string
+err	jq: error (at kinds.json:7): explode input must be a string
+err	jq: error (at kinds.json:8): explode input must be a string
+err	jq: error (at kinds.json:9): explode input must be a string
+err	jq: error (at kinds.json:10): explode input must be a string
+err	jq: error (at kinds.json:11): explode input must be a string
+status	5
+
+run	-c	ascii_upcase?	kinds.json
+out	"ABCA"
+out	""
+status	0
+
+run	-c	ascii_upcase	kinds.json
+out	"ABCA"
+out	""
+err	jq: error (at kinds.json:1): explode input must be a string
+err	jq: error (at kinds.json:2): explode input must be a string
+err	jq: error (at kinds.json:3): explode input must be a string
+err	jq: error (at kinds.json:6): explode input must be a string
+err	jq: error (at kinds.json:7): explode input must be a string
+err	jq: error (at kinds.json:8): explode input must be a string
+err	jq: error (at kinds.json:9): explode input must be a string
+err	jq: error (at kinds.json:10): explode input must be a string
+err	jq: error (at kinds.json:11): explode input must be a string
+status	5
+
+run	-c	map(.)?	kinds.json
+out	[]
+out	[]
+out	[3,1,2,1]
+out	[1,2]
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	map(.)	kinds.json
+out	[]
+out	[]
+out	[3,1,2,1]
+out	[1,2]
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+status	0
+
+run	-c	select(.)?	kinds.json
+out	true
+out	-1.5
+out	"abca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	select(.)	kinds.json
+out	true
+out	-1.5
+out	"abca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	sort_by(.)?	kinds.json
+out	[]
+out	[1,1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+status	0
+
+run	-c	sort_by(.)	kinds.json
+out	[]
+out	[1,1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be sorted, as they are not both arrays
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be sorted, as they are not both arrays
+status	0
+
+run	-c	group_by(.)?	kinds.json
+out	[]
+out	[[1,1],[2],[3]]
+out	[["a"],["b"]]
+out	[[null],[false],[0],["z"],[[1]],[[1,2]],[{"a":1}]]
+status	0
+
+run	-c	group_by(.)	kinds.json
+out	[]
+out	[[1,1],[2],[3]]
+out	[["a"],["b"]]
+out	[[null],[false],[0],["z"],[[1]],[[1,2]],[{"a":1}]]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be sorted, as they are not both arrays
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be sorted, as they are not both arrays
+status	0
+
+run	-c	unique_by(.)?	kinds.json
+out	[]
+out	[1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+status	0
+
+run	-c	unique_by(.)	kinds.json
+out	[]
+out	[1,2,3]
+out	["a","b"]
+out	[null,false,0,"z",[1],[1,2],{"a":1}]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be sorted, as they are not both arrays
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be sorted, as they are not both arrays
+status	0
+
+run	-c	min_by(.)?	kinds.json
+out	null
+out	1
+out	"a"
+out	null
+status	0
+
+run	-c	min_by(.)	kinds.json
+out	null
+out	1
+out	"a"
+out	null
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be iterated over
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be iterated over
+status	0
+
+run	-c	max_by(.)?	kinds.json
+out	null
+out	3
+out	"b"
+out	{"a":1}
+status	0
+
+run	-c	max_by(.)	kinds.json
+out	null
+out	3
+out	"b"
+out	{"a":1}
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:7): object ({}) and array ([]) cannot be iterated over
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and array ([[1],[2]]) cannot be iterated over
+status	0
+
+run	-c	has("a")?	kinds.json
+out	false
+out	false
+out	true
+status	0
+
+run	-c	has("a")	kinds.json
+out	false
+out	false
+out	true
+err	jq: error (at kinds.json:2): Cannot check whether boolean has a string key
+err	jq: error (at kinds.json:3): Cannot check whether number has a string key
+err	jq: error (at kinds.json:4): Cannot check whether string has a string key
+err	jq: error (at kinds.json:5): Cannot check whether string has a string key
+err	jq: error (at kinds.json:6): Cannot check whether array has a string key
+err	jq: error (at kinds.json:8): Cannot check whether array has a string key
+err	jq: error (at kinds.json:10): Cannot check whether array has a string key
+err	jq: error (at kinds.json:11): Cannot check whether array has a string key
+status	5
+
+run	-c	has(0)?	kinds.json
+out	false
+out	false
+out	true
+out	true
+out	true
+status	0
+
+run	-c	has(0)	kinds.json
+out	false
+out	false
+out	true
+out	true
+out	true
+err	jq: error (at kinds.json:2): Cannot check whether boolean has a number key
+err	jq: error (at kinds.json:3): Cannot check whether number has a number key
+err	jq: error (at kinds.json:4): Cannot check whether string has a number key
+err	jq: error (at kinds.json:5): Cannot check whether string has a number key
+err	jq: error (at kinds.json:7): Cannot check whether object has a number key
+err	jq: error (at kinds.json:9): Cannot check whether object has a number key
+status	0
+
+run	-c	contains("a")?	kinds.json
+out	true
+out	false
+status	0
+
+run	-c	contains("a")	kinds.json
+out	true
+out	false
+err	jq: error (at kinds.json:1): null (null) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:2): boolean (true) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:3): number (-1.5) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:6): array ([]) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:7): object ({}) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:8): array ([3,1,2,1]) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:9): object ({"b":1,"a":2}) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:10): array (["a","b"]) and string ("a") cannot have their containment checked
+err	jq: error (at kinds.json:11): array ([[1,2],[1],...) and string ("a") cannot have their containment checked
+status	5
+
+run	-c	startswith("a")?	kinds.json
+out	true
+out	false
+status	0
+
+run	-c	startswith("a")	kinds.json
+out	true
+out	false
+err	jq: error (at kinds.json:1): startswith() requires string inputs
+err	jq: error (at kinds.json:2): startswith() requires string inputs
+err	jq: error (at kinds.json:3): startswith() requires string inputs
+err	jq: error (at kinds.json:6): startswith() requires string inputs
+err	jq: error (at kinds.json:7): startswith() requires string inputs
+err	jq: error (at kinds.json:8): startswith() requires string inputs
+err	jq: error (at kinds.json:9): startswith() requires string inputs
+err	jq: error (at kinds.json:10): startswith() requires string inputs
+err	jq: error (at kinds.json:11): startswith() requires string inputs
+status	5
+
+run	-c	endswith("a")?	kinds.json
+out	true
+out	false
+status	0
+
+run	-c	endswith("a")	kinds.json
+out	true
+out	false
+err	jq: error (at kinds.json:1): endswith() requires string inputs
+err	jq: error (at kinds.json:2): endswith() requires string inputs
+err	jq: error (at kinds.json:3): endswith() requires string inputs
+err	jq: error (at kinds.json:6): endswith() requires string inputs
+err	jq: error (at kinds.json:7): endswith() requires string inputs
+err	jq: error (at kinds.json:8): endswith() requires string inputs
+err	jq: error (at kinds.json:9): endswith() requires string inputs
+err	jq: error (at kinds.json:10): endswith() requires string inputs
+err	jq: error (at kinds.json:11): endswith() requires string inputs
+status	5
+
+run	-c	ltrimstr("a")?	kinds.json
+out	null
+out	true
+out	-1.5
+out	"bca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	ltrimstr("a")	kinds.json
+out	null
+out	true
+out	-1.5
+out	"bca"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	rtrimstr("a")?	kinds.json
+out	null
+out	true
+out	-1.5
+out	"abc"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	rtrimstr("a")	kinds.json
+out	null
+out	true
+out	-1.5
+out	"abc"
+out	""
+out	[]
+out	{}
+out	[3,1,2,1]
+out	{"b":1,"a":2}
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+status	0
+
+run	-c	split("a")?	kinds.json
+out	["","bc",""]
+out	[]
+status	0
+
+run	-c	split("a")	kinds.json
+out	["","bc",""]
+out	[]
+err	jq: error (at kinds.json:1): split input and separator must be strings
+err	jq: error (at kinds.json:2): split input and separator must be strings
+err	jq: error (at kinds.json:3): split input and separator must be strings
+err	jq: error (at kinds.json:6): split input and separator must be strings
+err	jq: error (at kinds.json:7): split input and separator must be strings
+err	jq: error (at kinds.json:8): split input and separator must be strings
+err	jq: error (at kinds.json:9): split input and separator must be strings
+err	jq: error (at kinds.json:10): split input and separator must be strings
+err	jq: error (at kinds.json:11): split input and separator must be strings
+status	5
+
+run	-c	join("a")?	kinds.json
+out	""
+out	""
+out	"3a1a2a1"
+out	"1a2"
+out	"aab"
+status	0
+
+run	-c	join("a")	kinds.json
+out	""
+out	""
+out	"3a1a2a1"
+out	"1a2"
+out	"aab"
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+err	jq: error (at kinds.json:11): string ("") and array ([1,2]) cannot be added
+status	5
+
+run	-c	not?	kinds.json
+out	true
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+status	0
+
+run	-c	not	kinds.json
+out	true
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+out	false
+status	0
+
+run	-c	empty?	kinds.json
+status	0
+
+run	-c	empty	kinds.json
+status	0
+
+run	-c	[.[]]	kinds.json
+out	[]
+out	[]
+out	[3,1,2,1]
+out	[1,2]
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+status	0
+
+run	-c	[.[]]	kinds.json
+out	[]
+out	[]
+out	[3,1,2,1]
+out	[1,2]
+out	["a","b"]
+out	[[1,2],[1],{"a":1},null,"z",false,0]
+err	jq: error (at kinds.json:1): Cannot iterate over null (null)
+err	jq: error (at kinds.json:2): Cannot iterate over boolean (true)
+err	jq: error (at kinds.json:3): Cannot iterate over number (-1.5)
+err	jq: error (at kinds.json:4): Cannot iterate over string ("abca")
+err	jq: error (at kinds.json:5): Cannot iterate over string ("")
+status	0
+
+run	-c	sort_by(.score)|map(.id)	records.json
+out	[3,2,1,4]
+status	0
+
+run	-c	sort_by(.type,.id)|map(.id)	records.json
+out	[4,1,3,2]
+status	0
+
+run	-c	sort_by(-.id)|map(.id)	records.json
+out	[4,3,2,1]
+status	0
+
+run	-c	group_by(.type)|map([.[0].type,length])	records.json
+out	[["fork",1],["issue",2],["push",1]]
+status	0
+
+run	-c	group_by(.who.admin,.type)|map(map(.id))	records.json
+out	[[3],[2],[4],[1]]
+status	0
+
+run	-c	unique_by(.type)|map(.id)	records.json
+out	[4,1,2]
+status	0
+
+run	-c	min_by(.score).id,max_by(.score).id	records.json
+out	3
+out	4
+status	0
+
+run	-c	map(select(.score>0)|.id)	records.json
+out	[1,4]
+status	0
+
+run	-c	map(select(.tags|contains(["a"]))|.id)	records.json
+out	[1,4]
+status	0
+
+run	-c	map(select(.who.login|startswith("a")))|length	records.json
+out	2
+status	0
+
+run	-c	map(.tags|join("-"))	records.json
+out	["a-b","","b","c-a-c"]
+status	0
+
+run	-c	map(.tags)|add|unique	records.json
+out	["a","b","c"]
+status	0
+
+run	-c	map({(.who.login):.id})|add	records.json
+out	{"ann":4,"bo":2,"c\xc3\xa9":3}
+status	0
+
+run	-c	map(has("id"),has("x"))	records.json
+out	[true,false,true,false,true,false,true,false]
+status	0
+
+run	-c	map(keys)|unique	records.json
+out	[["id","score","tags","type","who"]]
+status	0
+
+run	-c	.[0]|to_entries|map(.key)	records.json
+out	["id","type","who","tags","score"]
+status	0
+
+run	-c	.[0].who|with_entries({key:("x"+.key),value})	records.json
+out	{"xlogin":"ann","xadmin":true}
+status	0
+
+run	-c	map(.who.login|ascii_upcase)	records.json
+out	["ANN","BO","C\xc3\xa9","ANN"]
+status	0
+
+run	-c	map(.who.login|length)	records.json
+out	[3,2,2,3]
+status	0
+
+run	-c	map(.score)|add	records.json
+out	1001.5
+status	0
+
+run	-c	map(.score|tostring)|join(",")	records.json
+out	"2.5,-1,null,1000.0"
+status	0
+
+run	-c	map(.type)|map({key:.,value:1})|from_entries	records.json
+out	{"issue":1,"push":1,"fork":1}
+status	0
+
+run	-c	map(select(.id==(1,3)).id)	records.json
+out	[1,3]
+status	0
+
+run	-c	map(.id)|first,last	records.json
+out	1
+out	4
+status	0
+
+run	-c	[.[]|.id|select(.>1 and .<4 or .==4)]	records.json
+out	[2,3,4]
+status	0
+
+run	-c	map(.id%2==0)	records.json
+out	[false,true,false,true]
+status	0
+
+run	-c	reverse|map(.id)	records.json
+out	[4,3,2,1]
+status	0
+
+run	-c	[.[].tags[]]|group_by(.)|map({t:.[0],n:length})	records.json
+out	[{"t":"a","n":2},{"t":"b","n":2},{"t":"c","n":2}]
+status	0
+
+run	-c	split(", ")
+in	"Ab, c\xc3\xa9,D"
+out	["Ab","c\xc3\xa9,D"]
+status	0
+
+run	-c	split("")
+in	"Ab, c\xc3\xa9,D"
+out	["A","b",","," ","c","\xc3\xa9",",","D"]
+status	0
+
+run	-c	split(",")|map(ltrimstr(" "))
+in	"Ab, c\xc3\xa9,D"
+out	["Ab","c\xc3\xa9","D"]
+status	0
+
+run	-c	join(",")
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): Cannot iterate over string ("Ab, c\xc3\xa9,D")
+status	5
+
+run	-c	ltrimstr(1)
+in	"Ab, c\xc3\xa9,D"
+out	"Ab, c\xc3\xa9,D"
+status	0
+
+run	-c	startswith(1)
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): startswith() requires string inputs
+status	5
+
+run	-c	endswith(null)
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): endswith() requires string inputs
+status	5
+
+run	-c	split(1)
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): split input and separator must be strings
+status	5
+
+run	-c	contains(1)
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): string ("Ab, c\xc3\xa9,D") and number (1) cannot have their containment checked
+status	5
+
+run	-c	contains("b,")
+in	"Ab, c\xc3\xa9,D"
+out	true
+status	0
+
+run	-c	has("a")
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): Cannot check whether string has a string key
+status	5
+
+run	-c	ascii_downcase
+in	"Ab, c\xc3\xa9,D"
+out	"ab, c\xc3\xa9,d"
+status	0
+
+run	-c	ascii_upcase
+in	"Ab, c\xc3\xa9,D"
+out	"AB, C\xc3\xa9,D"
+status	0
+
+run	-c	reverse
+in	"Ab, c\xc3\xa9,D"
+err	jq: error (at <stdin>:0): Cannot index string with number
+status	5
+
+run	-c	length
+in	"Ab, c\xc3\xa9,D"
+out	8
+status	0
+
+run	-c	.[0:2]
+in	"Ab, c\xc3\xa9,D"
+out	"Ab"
+status	0
+
+run	-c	.[2:]
+in	"Ab, c\xc3\xa9,D"
+out	", c\xc3\xa9,D"
+status	0
+
+run	-c	.[-2:]
+in	"Ab, c\xc3\xa9,D"
+out	",D"
+status	0
+
+run	-c	tojson|tojson
+in	"Ab, c\xc3\xa9,D"
+out	"\\"\\\\\\"Ab, c\xc3\xa9,D\\\\\\"\\""
+status	0
+
+run	-c	contains({a:[1]})
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	true
+status	0
+
+run	-c	contains({a:["bar"]})
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	true
+status	0
+
+run	-c	contains({c:1})
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	false
+status	0
+
+run	-c	contains({})
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	true
+status	0
+
+run	-c	contains(["a"])
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+err	jq: error (at <stdin>:0): object ({"b":"1","a...) and array (["a"]) cannot have their containment checked
+status	5
+
+run	-c	.a|contains(["ba","ar"])
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	true
+status	0
+
+run	-c	.a|join("/")
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	"bar/1//true"
+status	0
+
+run	-c	has("a","b"),has("z")
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	true
+out	true
+out	false
+status	0
+
+run	-c	has(1)
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+err	jq: error (at <stdin>:0): Cannot check whether object has a number key
+status	5
+
+run	-c	keys,keys_unsorted
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	["a","b","\xc3\xa9"]
+out	["b","a","\xc3\xa9"]
+status	0
+
+run	-c	to_entries
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	[{"key":"b","value":"1"},{"key":"a","value":["bar",1,null,true]},{"key":"\xc3\xa9","value":{"x":[1.10]}}]
+status	0
+
+run	-c	add
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+err	jq: error (at <stdin>:0): string ("1") and array (["bar",1,nu...) cannot be added
+status	5
+
+run	-c	map(type)
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	["string","array","object"]
+status	0
+
+run	-c	.b|tonumber
+in	{"b":"1","a":["bar",1,null,true],"\xc3\xa9":{"x":[1.10]}}
+out	1
+status	0
+
+run	-c	from_entries
+in	[{"key":"a","value":1},{"name":"b","value":2},{"Name":"c","Value":3},{"key":null,"value":4},{"key":false},{"key":5},{"k":"d","v":6}]
+err	jq: error (at <stdin>:0): Cannot use null (null) as object key
+status	5
+
+# After an error the next value is taken, and the last one gives the status.
+
+run	.a
+in	{"a":1}\n[1]\n{"a":\n2}\n"x"\n{"a":3}\n
+out	1
+out	2
+out	3
+err	jq: error (at <stdin>:2): Cannot index array with string "a"
+err	jq: error (at <stdin>:5): Cannot index string with string "a"
+status	0
+
+run	.a
+in	{"a":1}\n[1]\n{"a":\n2}\n"x"\n{"a":3}\n7
+out	1
+out	2
+out	3
+err	jq: error (at <stdin>:2): Cannot index array with string "a"
+err	jq: error (at <stdin>:5): Cannot index string with string "a"
+err	jq: error (at <stdin>:6): Cannot index number with string "a"
+status	5
+
+run	.a?
+in	{"a":1}\n[1]\n{"a":\n2}\n"x"\n{"a":3}\n
+out	1
+out	2
+out	3
+status	0
+
+run	-c	.a,1
+in	{"a":1}\n[1]\n{"a":\n2}\n"x"\n{"a":3}\n\n\n[0]
+out	1
+out	1
+out	2
+out	1
+out	3
+out	1
+err	jq: error (at <stdin>:2): Cannot index array with string "a"
+err	jq: error (at <stdin>:5): Cannot index string with string "a"
+err	jq: error (at <stdin>:8): Cannot index array with string "a"
+status	5
+
+run	.[0],.a
+in	{"a":1}\n[1]\n{"a":\n2}\n"x"\n{"a":3}\n
+out	1
+err	jq: error (at <stdin>:1): Cannot index object with number
+err	jq: error (at <stdin>:2): Cannot index array with string "a"
+err	jq: error (at <stdin>:4): Cannot index object with number
+err	jq: error (at <stdin>:5): Cannot index string with number
+err	jq: error (at <stdin>:6): Cannot index object with number
+status	5

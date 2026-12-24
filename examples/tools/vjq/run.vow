@@ -1,0 +1,1821 @@
+// Runs the filters of filter.vow. A filter pushes its results on the stack of the memory; when it fails, the results before that
+// count, and `error` says why.
+import "filter.vow";
+
+// ----- The memory -----
+
+fn run.height(ref m: value.Memory) -> i64 { vec.len(i64, m.stack) }
+
+fn run.get(ref m: value.Memory, i: i64) -> i64 { read.stacked(m.stack, i) }
+
+// Takes away the values on the stack from `base` up to `from`, and moves those above down.
+fn run.close_gap(v: vec.Vec(i64), to: i64, from: i64, left: i64) -> vec.Vec(i64) decreases left {
+  if from < vec.len(i64, v) && 0 < left {
+    let x = read.stacked(v, from);
+    run.close_gap(read.put(v, to, x), to + 1, from + 1, left - 1)
+  } else {
+    read.cut(v, to)
+  }
+}
+
+fn run.drop_under(m: value.Memory, base: i64, from: i64) -> value.Memory {
+  if from == base {
+    m
+  } else {
+    let memory(pool, tape, stack, error) = m;
+    let n = vec.len(i64, stack);
+    value.Memory.memory(pool, tape, run.close_gap(stack, base, from, n), error)
+  }
+}
+
+fn run.with_error(m: value.Memory, e: i64) -> value.Memory {
+  let memory(pool, tape, stack, _) = m;
+  value.Memory.memory(pool, tape, stack, e)
+}
+
+proc run.fail(m: value.Memory, why: Str) -> value.Memory {
+  let made(m, e) = value.of_text(m, why);
+  run.with_error(m, e)
+}
+
+fn run.push_made(x: value.Made) -> value.Memory {
+  let made(m, v) = x;
+  read.push(m, v)
+}
+
+// ----- What is wrong -----
+
+// The first byte of the character that has the byte at `i`.
+fn run.character_start(ref s: Str, i: i64) -> i64
+  decreases i {
+  if 0 < i && text.is_tail(text.byte_at(s, i)) { run.character_start(s, i - 1) } else { i }
+}
+
+// A value with its kind, as far as it fits in a few bytes.
+proc run.described(ref src: Str, ref m: value.Memory, v: i64) -> Str {
+  let s = value.push("", src, m, v, false);
+  let s = if 14 < Str.len(s) {
+    // A character that is cut in two is replaced.
+    let k = if text.is_tail(text.byte_at(s, 11)) { run.character_start(s, 10) } else { 11 };
+    json.push_all(text.truncate(s, k), if k < 11 { "\u{fffd}..." } else { "..." })
+  } else {
+    s
+  };
+  let r = json.push_all(value.kind_name(v), " (");
+  Str.push(json.push_all(r, s), ')')
+}
+
+// `a (..) what`
+proc run.fail_one(ref src: Str, m: value.Memory, a: i64, what: Str) -> value.Memory {
+  let s = run.described(src, m, a);
+  run.fail(m, json.push_all(s, what))
+}
+
+// `a (..) and b (..) what`
+proc run.fail_two(ref src: Str, m: value.Memory, a: i64, b: i64, what: Str) -> value.Memory {
+  let s = json.push_all(run.described(src, m, a), " and ");
+  let t = run.described(src, m, b);
+  run.fail(m, json.push_all(json.push_all(s, t), what))
+}
+
+proc run.fail_loop(ref src: Str, m: value.Memory, v: i64) -> value.Memory {
+  let s = run.described(src, m, v);
+  run.fail(m, json.push_all("Cannot iterate over ", s))
+}
+
+// ----- The order of values -----
+
+// The bits of the first seven bytes of a text.
+fn run.first_bytes(ref s: Str, i: i64, to: i64, left: i64, x: i64) -> i64
+  decreases left {
+  if 0 < left {
+    let b = if i < to { text.byte_at(s, i) } else { 0 };
+    run.first_bytes(s, i + 1, to, left - 1, 256 * x + b)
+  } else {
+    x
+  }
+}
+
+// A number that is less for a value that comes before another one, or the same: only then they are compared.
+fn run.rank(ref src: Str, ref m: value.Memory, v: i64) -> i64 {
+  let k = value.kind(v);
+  let low = if k == 3 {
+    let x = value.number(src, m, v);
+    // The bits of a float as a number, in the order of the values; 0 is only for what is not a number.
+    let b = if value.is_nan(x) {
+      0
+    } else {
+      let b = f64.to_bits(x +. 0.0);
+      if b < 0 { i64.xor(b, 9223372036854775807) + 1 } else { b }
+    };
+    if value.is_nan(x) { 0 } else { i64.shr_u(i64.xor(b, -9223372036854775807 - 1), 4) }
+  } else if k == 4 {
+    let p = value.span(m, v);
+    if p.pooled {
+      run.first_bytes(m.pool, p.from, p.to, 7, 0)
+    } else {
+      run.first_bytes(src, p.from, p.to, 7, 0)
+    }
+  } else {
+    0
+  };
+  i64.or(i64.shl(k, 60), low)
+}
+
+proc run.ranks(ref src: Str, ref m: value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(i64) {
+  let n = vec.len(i64, keys);
+  loop (i: i64 = 0, r: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+    if i < n {
+      let x = run.rank(src, m, read.stacked(keys, i));
+      continue(i + 1, vec.push(i64, r, x))
+    } else {
+      break(r)
+    }
+  }
+}
+
+fn run.numbers(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
+  if 0 <= i && i < n { run.numbers(vec.push(i64, v, i), i + 1, n) } else { v }
+}
+
+// A name on the tape, and where its value is.
+fn run.names_of(ref m: value.Memory, v: i64, i: i64, out: vec.Vec(i64), left: i64) -> vec.Vec(i64)
+  decreases left {
+  if 0 < left {
+    let x = value.on_tape(m, i);
+    run.names_of(m, v, i + 2, vec.push(i64, out, x), left - 1)
+  } else {
+    out
+  }
+}
+
+// How many elements or members an array or an object has.
+fn run.size(ref m: value.Memory, v: i64) -> i64 {
+  value.on_tape(m, value.rest(v))
+}
+
+fn run.element(ref m: value.Memory, v: i64, i: i64) -> i64 {
+  value.on_tape(m, value.rest(v) + 1 + i)
+}
+
+rec {
+  // Negative if `a` comes before `b`, 0 if they are equal, else positive.
+  proc run.compare(ref src: Str, ref m: value.Memory, a: i64, b: i64) -> i64 {
+    let k = value.kind(a);
+    if a == b && k != 3 {
+      0
+    } else if k != value.kind(b) {
+      k - value.kind(b)
+    } else if k < 3 {
+      0
+    } else if k == 3 {
+      value.compare_numbers(src, m, a, b)
+    } else if k == 4 {
+      let p = value.span(m, a);
+      let q = value.span(m, b);
+      value.compare_spans(src, m, p, q)
+    } else if k == 5 {
+      let n = run.size(m, a);
+      let l = run.size(m, b);
+      loop (i: i64 = 0) -> i64 {
+        if i < n && i < l {
+          let c = run.compare(src, m, run.element(m, a, i), run.element(m, b, i));
+          if c != 0 { break(c) } else { continue(i + 1) }
+        } else {
+          break(n - l)
+        }
+      }
+    } else {
+      // The names in their order, and then the values.
+      let n = run.size(m, a);
+      let l = run.size(m, b);
+      let x = run.names_of(m, a, value.rest(a) + 1, vec.with_capacity(i64, n), n);
+      let y = run.names_of(m, b, value.rest(b) + 1, vec.with_capacity(i64, l), l);
+      let p = run.order(src, m, x);
+      let q = run.order(src, m, y);
+      let c = loop (i: i64 = 0) -> i64 {
+        if i < n && i < l {
+          let c = run.compare(
+            src, m, read.stacked(x, read.stacked(p, i)), read.stacked(y, read.stacked(q, i))
+          );
+          if c != 0 { break(c) } else { continue(i + 1) }
+        } else {
+          break(n - l)
+        }
+      };
+      let c = if c != 0 {
+        c
+      } else {
+        loop (i: i64 = 0) -> i64 {
+          if i < n {
+            let c = run.compare(
+              src, m, run.element(m, a, 2 * read.stacked(p, i) + 1),
+              run.element(m, b, 2 * read.stacked(q, i) + 1)
+            );
+            if c != 0 { break(c) } else { continue(i + 1) }
+          } else {
+            break(0)
+          }
+        }
+      };
+      vec.drop(i64, x);
+      vec.drop(i64, y);
+      vec.drop(i64, p);
+      vec.drop(i64, q);
+      c
+    }
+  }
+
+  // The numbers of `keys` in the order of their values; equal ones stay in the order in which they are.
+  proc run.order(ref src: Str, ref m: value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(i64) {
+    let n = vec.len(i64, keys);
+    let ranks = run.ranks(src, m, keys);
+    // Sorted pieces of `width` are merged two by two, from `v` to `w`.
+    let r = loop (
+      width: i64 = 1, v: vec.Vec(i64) = run.numbers(vec.with_capacity(i64, n), 0, n),
+      w: vec.Vec(i64) = vec.with_capacity(i64, n)
+    ) -> vec.Vec(i64) {
+      if n <= width {
+        vec.drop(i64, w);
+        break(v)
+      } else {
+        let w = loop (lo: i64 = 0, w: vec.Vec(i64) = w) -> vec.Vec(i64) {
+          if n <= lo {
+            break(w)
+          } else {
+            let mid = if lo + width < n { lo + width } else { n };
+            let hi = if mid + width < n { mid + width } else { n };
+            let w = loop (i: i64 = lo, j: i64 = mid, w: vec.Vec(i64) = w) -> vec.Vec(i64) {
+              let x = read.stacked(v, i);
+              let y = read.stacked(v, j);
+              if i < mid && j < hi {
+                let p = read.stacked(ranks, x);
+                let q = read.stacked(ranks, y);
+                let first = if p != q {
+                  p < q
+                } else {
+                  run.compare(src, m, read.stacked(keys, x), read.stacked(keys, y)) <= 0
+                };
+                if first {
+                  continue(i + 1, j, vec.push(i64, w, x))
+                } else {
+                  continue(i, j + 1, vec.push(i64, w, y))
+                }
+              } else if i < mid {
+                continue(i + 1, j, vec.push(i64, w, x))
+              } else if j < hi {
+                continue(i, j + 1, vec.push(i64, w, y))
+              } else {
+                break(w)
+              }
+            };
+            continue(hi, w)
+          }
+        };
+        continue(2 * width, w, read.cut(v, 0))
+      }
+    };
+    vec.drop(i64, ranks);
+    r
+  }
+}
+
+// ----- Parts of values -----
+
+// The number of characters from `i` to `to`.
+fn run.characters(ref s: Str, i: i64, to: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases to - i {
+  if i < to && i < Str.len(s) {
+    run.characters(s, i + 1, to, if text.is_tail(Str.byte(s, i)) { n } else { n + 1 })
+  } else {
+    n
+  }
+}
+
+fn run.characters_of(ref src: Str, ref m: value.Memory, v: i64) -> i64 {
+  let p = value.span(m, v);
+  if p.from < 0 {
+    0
+  } else if p.pooled {
+    run.characters(m.pool, p.from, p.to, 0)
+  } else {
+    run.characters(src, p.from, p.to, 0)
+  }
+}
+
+// The place behind `n` characters from `i` on; not behind `to`.
+fn run.after_characters(
+  ref s: Str, i: i64, to: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> i64
+  decreases to - i {
+  if i < to && i < Str.len(s) {
+    if text.is_tail(Str.byte(s, i)) {
+      run.after_characters(s, i + 1, to, n)
+    } else if n <= 0 {
+      i
+    } else {
+      run.after_characters(s, i + 1, to, n - 1)
+    }
+  } else {
+    to
+  }
+}
+
+// The number of the member of the object `v` with this name, or -1.
+proc run.find(ref src: Str, ref m: value.Memory, v: i64, name: i64) -> i64 {
+  let n = run.size(m, v);
+  let at = value.rest(v) + 1;
+  loop (i: i64 = 0) -> i64 {
+    if i < n {
+      if value.same_string(src, m, value.on_tape(m, at + 2 * i), name) {
+        break(i)
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// `x` rounded down as a number with a limit: none of them is a place in an array.
+fn run.whole(x: f64) -> i64 {
+  if -4.0e18 <. x && x <. 4.0e18 {
+    f64.to_i64(f64.floor(x))
+  } else if x <. 0.0 {
+    -4000000000000000000
+  } else {
+    4000000000000000000
+  }
+}
+
+// `v[k]`
+proc run.index(ref src: Str, m: value.Memory, v: i64, k: i64) -> value.Made {
+  let t = value.kind(v);
+  let u = value.kind(k);
+  if t == 6 && u == 4 {
+    let i = run.find(src, m, v, k);
+    let r = if i < 0 { value.null() } else { run.element(m, v, 2 * i + 1) };
+    value.Made.made(m, r)
+  } else if t == 5 && u == 3 {
+    let x = value.number(src, m, k);
+    let n = run.size(m, v);
+    let i = run.whole(x);
+    let i = if i < 0 { i + n } else { i };
+    let r = if value.is_nan(x) || i < 0 || n <= i { value.null() } else { run.element(m, v, i) };
+    value.Made.made(m, r)
+  } else if t == 0 && (u == 4 || u == 3 || u == 0) {
+    value.Made.made(m, value.null())
+  } else {
+    let s = json.push_all(json.push_all("Cannot index ", value.kind_name(v)), " with ");
+    let s = json.push_all(s, value.kind_name(k));
+    let s = if u == 4 {
+      let s = json.push_all(s, " \"");
+      Str.push(value.push_span(s, src, m, value.span(m, k)), '"')
+    } else {
+      s
+    };
+    value.Made.made(run.fail(m, s), 0)
+  }
+}
+
+// A bound of a slice of `n`: `x`, or that from the end on.
+fn run.bound(x: f64, n: i64, up: Bool) -> i64 {
+  let x = if x <. 0.0 { x +. f64.from_i64(n) } else { x };
+  let i = run.whole(if up { f64.ceil(x) } else { x });
+  if i < 0 { 0 } else if n < i { n } else { i }
+}
+
+// `v[from:to]`
+proc run.slice(ref src: Str, m: value.Memory, v: i64, from: i64, to: i64) -> value.Made {
+  let t = value.kind(v);
+  if t == 0 {
+    value.Made.made(m, value.null())
+  } else if t != 4 && t != 5 {
+    value.Made.made(
+      run.fail(
+        m, json.push_all(json.push_all("Cannot index ", value.kind_name(v)), " with object")
+      ),
+      0
+    )
+  } else if value.kind(from) != 0 && value.kind(from) != 3 || value.kind(to) != 0 && value.kind(
+    to
+  ) != 3 {
+    value.Made.made(run.fail(m, "Array/string slice indices must be integers"), 0)
+  } else {
+    let n = if t == 4 { run.characters_of(src, m, v) } else { run.size(m, v) };
+    let i = if value.kind(from) == 0 { 0 } else { run.bound(value.number(src, m, from), n, false) };
+    let j = if value.kind(to) == 0 { n } else { run.bound(value.number(src, m, to), n, true) };
+    let j = if j < i { i } else { j };
+    if t == 4 {
+      let p = value.span(m, v);
+      let a = if p.from < 0 {
+        0
+      } else if p.pooled {
+        run.after_characters(m.pool, p.from, p.to, i)
+      } else {
+        run.after_characters(src, p.from, p.to, i)
+      };
+      let b = if a < 0 {
+        0
+      } else if p.pooled {
+        run.after_characters(m.pool, a, p.to, j - i)
+      } else {
+        run.after_characters(src, a, p.to, j - i)
+      };
+      // What is read is printed with the quotes around it, which a part does not have.
+      if i == 0 && j == n {
+        value.Made.made(m, v)
+      } else {
+        let start = value.pool_size(m);
+        value.string_from(value.write_span(m, src, value.Span.span(p.pooled, a, b)), start)
+      }
+    } else {
+      let base = run.height(m);
+      let m = loop (k: i64 = i, m: value.Memory = m) -> value.Memory {
+        if k < j {
+          let x = run.element(m, v, k);
+          continue(k + 1, read.push(m, x))
+        } else {
+          break(m)
+        }
+      };
+      read.pack(m, base, false)
+    }
+  }
+}
+
+// Pushes the elements of an array or the values of an object.
+proc run.push_each(ref src: Str, m: value.Memory, v: i64) -> value.Memory {
+  let t = value.kind(v);
+  if t < 5 {
+    run.fail_loop(src, m, v)
+  } else {
+    let n = run.size(m, v);
+    let at = value.rest(v) + 1;
+    loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+      if i < n {
+        let x = value.on_tape(m, if t == 5 { at + i } else { at + 2 * i + 1 });
+        continue(i + 1, read.push(m, x))
+      } else {
+        break(m)
+      }
+    }
+  }
+}
+
+// ----- Operators -----
+
+// The text of a value as `tostring` gives it: what is in a string, or JSON.
+proc run.write_text(ref src: Str, m: value.Memory, v: i64, quoted: Bool) -> value.Memory {
+  if value.is_string(v) && !quoted {
+    let p = value.span(m, v);
+    value.write_span(m, src, p)
+  } else {
+    let s = value.push("", src, m, v, false);
+    value.write(m, s)
+  }
+}
+
+proc run.to_text(ref src: Str, m: value.Memory, v: i64, quoted: Bool) -> value.Made {
+  if value.is_string(v) && !quoted {
+    value.Made.made(m, v)
+  } else {
+    let start = value.pool_size(m);
+    value.string_from(run.write_text(src, m, v, quoted), start)
+  }
+}
+
+// Pushes the names and the values of an object.
+proc run.push_members(m: value.Memory, v: i64) -> value.Memory {
+  let end = 2 * run.size(m, v);
+  loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+    if i < end {
+      let x = run.element(m, v, i);
+      continue(i + 1, read.push(m, x))
+    } else {
+      break(m)
+    }
+  }
+}
+
+proc run.add(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let t = value.kind(a);
+  let u = value.kind(b);
+  if t == 0 {
+    value.Made.made(m, b)
+  } else if u == 0 {
+    value.Made.made(m, a)
+  } else if t != u || t < 3 {
+    value.Made.made(run.fail_two(src, m, a, b, " cannot be added"), 0)
+  } else if t == 3 {
+    let x = value.number(src, m, a) +. value.number(src, m, b);
+    value.of_float(m, x)
+  } else if t == 4 {
+    let start = value.pool_size(m);
+    value.string_from(run.write_text(src, run.write_text(src, m, a, false), b, false), start)
+  } else if t == 5 {
+    let base = run.height(m);
+    read.pack(run.push_each(src, run.push_each(src, m, a), b), base, false)
+  } else {
+    let base = run.height(m);
+    read.pack(read.unique(src, run.push_members(run.push_members(m, a), b), base), base, true)
+  }
+}
+
+proc run.subtract(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let t = value.kind(a);
+  if t != value.kind(b) || t != 3 && t != 5 {
+    value.Made.made(run.fail_two(src, m, a, b, " cannot be subtracted"), 0)
+  } else if t == 3 {
+    let x = value.number(src, m, a) -. value.number(src, m, b);
+    value.of_float(m, x)
+  } else {
+    let base = run.height(m);
+    let n = run.size(m, a);
+    let l = run.size(m, b);
+    let m = loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+      if n <= i {
+        break(m)
+      } else {
+        let x = run.element(m, a, i);
+        let there = loop (j: i64 = 0) -> Bool {
+          if l <= j {
+            break(false)
+          } else if run.compare(src, m, x, run.element(m, b, j)) == 0 {
+            break(true)
+          } else {
+            continue(j + 1)
+          }
+        };
+        continue(i + 1, if there { m } else { read.push(m, x) })
+      }
+    };
+    read.pack(m, base, false)
+  }
+}
+
+// The members of both, and of both values under a name if they are objects, too.
+proc run.merge(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let base = run.height(m);
+  let m = run.push_members(m, a);
+  let end = 2 * run.size(m, b);
+  let m = loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+    if i < end {
+      let name = run.element(m, b, i);
+      let y = run.element(m, b, i + 1);
+      let old = run.find(src, m, a, name);
+      let x = if old < 0 { 0 } else { run.element(m, a, 2 * old + 1) };
+      let made(m, y) = if value.kind(x) == 6 && value.kind(y) == 6 {
+        run.merge(src, m, x, y)
+      } else {
+        value.Made.made(m, y)
+      };
+      continue(i + 2, read.push(read.push(m, name), y))
+    } else {
+      break(m)
+    }
+  };
+  read.pack(read.unique(src, m, base), base, true)
+}
+
+proc run.multiply(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let t = value.kind(a);
+  let u = value.kind(b);
+  if t == 3 && u == 3 {
+    let x = value.number(src, m, a) *. value.number(src, m, b);
+    value.of_float(m, x)
+  } else if t == 4 && u == 3 || t == 3 && u == 4 {
+    let s = if t == 4 { a } else { b };
+    let x = value.number(src, m, if t == 4 { b } else { a });
+    if x <. 0.0 || value.is_nan(x) {
+      value.Made.made(m, value.null())
+    } else {
+      let p = value.span(m, s);
+      let n = run.whole(x);
+      let start = value.pool_size(m);
+      if p.to - p.from != 0 && i64.div(1000000000, p.to - p.from) < n {
+        value.Made.made(run.fail(m, "Repeat string result too long"), 0)
+      } else {
+        let m = loop (
+          i: i64 = if p.to == p.from { n } else { 0 }, m: value.Memory = m
+        ) -> value.Memory {
+          if i < n { continue(i + 1, value.write_span(m, src, p)) } else { break(m) }
+        };
+        value.string_from(m, start)
+      }
+    }
+  } else if t == 6 && u == 6 {
+    run.merge(src, m, a, b)
+  } else {
+    value.Made.made(run.fail_two(src, m, a, b, " cannot be multiplied"), 0)
+  }
+}
+
+fn run.starts(ref a: Str, i: i64, to: i64, ref b: Str, j: i64, end: i64) -> Bool {
+  if 0 <= i && i <= to && to <= Str.len(a) && 0 <= j && j <= end && end <= Str.len(b) {
+    let n = end - j;
+    if n <= to - i { text.common(a, i, b, j, n) == n } else { false }
+  } else {
+    false
+  }
+}
+
+// Whether the text of a string has that of another one from its byte `i` on.
+fn run.has_at(ref src: Str, ref m: value.Memory, p: value.Span, i: i64, q: value.Span) -> Bool {
+  if p.pooled {
+    if q.pooled {
+      run.starts(m.pool, p.from + i, p.to, m.pool, q.from, q.to)
+    } else {
+      run.starts(m.pool, p.from + i, p.to, src, q.from, q.to)
+    }
+  } else if q.pooled {
+    run.starts(src, p.from + i, p.to, m.pool, q.from, q.to)
+  } else {
+    run.starts(src, p.from + i, p.to, src, q.from, q.to)
+  }
+}
+
+fn run.byte_of(ref src: Str, ref m: value.Memory, p: value.Span, i: i64) -> i64 {
+  if p.pooled { text.byte_at(m.pool, p.from + i) } else { text.byte_at(src, p.from + i) }
+}
+
+// Where the text at `q` is in that at `p`, from its byte `i` on; -1 if it is not.
+proc run.search(ref src: Str, ref m: value.Memory, p: value.Span, i: i64, q: value.Span) -> i64 {
+  let last = p.to - p.from - (q.to - q.from);
+  let b = run.byte_of(src, m, q, 0);
+  loop (i: i64 = i) -> i64 {
+    if last < i {
+      break(-1)
+    } else if (q.to == q.from || run.byte_of(src, m, p, i) == b) && run.has_at(src, m, p, i, q) {
+      break(i)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+proc run.push_part(ref src: Str, m: value.Memory, p: value.Span, i: i64, to: i64) -> value.Memory {
+  let start = value.pool_size(m);
+  run.push_made(
+    value.string_from(
+      value.write_span(m, src, value.Span.span(p.pooled, p.from + i, p.from + to)), start
+    ),
+  )
+}
+
+// The parts of the string `a` between those that are `b`; its characters if `b` is empty.
+proc run.split(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let base = run.height(m);
+  let p = value.span(m, a);
+  let q = value.span(m, b);
+  let n = p.to - p.from;
+  let k = q.to - q.from;
+  let m = if n == 0 {
+    m
+  } else {
+    loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+      if k == 0 {
+        if i < n {
+          let size = if p.pooled {
+            text.utf8_at(m.pool, p.from + i)
+          } else {
+            text.utf8_at(src, p.from + i)
+          };
+          let size = if size < 1 { 1 } else { size };
+          continue(i + size, run.push_part(src, m, p, i, i + size))
+        } else {
+          break(m)
+        }
+      } else {
+        let end = run.search(src, m, p, i, q);
+        if end < 0 {
+          break(run.push_part(src, m, p, i, n))
+        } else {
+          continue(end + k, run.push_part(src, m, p, i, end))
+        }
+      }
+    }
+  };
+  read.pack(m, base, false)
+}
+
+proc run.divide(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  let t = value.kind(a);
+  if t == value.kind(b) && t == 4 {
+    run.split(src, m, a, b)
+  } else if t != value.kind(b) || t != 3 {
+    value.Made.made(run.fail_two(src, m, a, b, " cannot be divided"), 0)
+  } else {
+    let x = value.number(src, m, a);
+    let y = value.number(src, m, b);
+    if y ==. 0.0 {
+      value.Made.made(
+        run.fail_two(src, m, a, b, " cannot be divided because the divisor is zero"), 0
+      )
+    } else {
+      value.of_float(m, x /. y)
+    }
+  }
+}
+
+// The whole part of a number, or the nearest that has 64 bits.
+fn run.integer(x: f64) -> i64 {
+  if x <=. -9223372036854775808.0 {
+    -9223372036854775807 - 1
+  } else if 9223372036854775807.0 <=. x {
+    9223372036854775807
+  } else {
+    f64.to_i64(x)
+  }
+}
+
+proc run.remainder(ref src: Str, m: value.Memory, a: i64, b: i64) -> value.Made {
+  if value.kind(a) != 3 || value.kind(b) != 3 {
+    value.Made.made(run.fail_two(src, m, a, b, " cannot be divided (remainder)"), 0)
+  } else {
+    let x = value.number(src, m, a);
+    let y = value.number(src, m, b);
+    if value.is_nan(x) || value.is_nan(y) {
+      value.of_float(m, value.nan())
+    } else {
+      let i = run.integer(x);
+      let j = run.integer(y);
+      if j == 0 {
+        value.Made.made(
+          run.fail_two(src, m, a, b, " cannot be divided (remainder) because the divisor is zero"),
+          0
+        )
+      } else if j == -1 {
+        value.Made.made(m, value.of_i64(0))
+      } else {
+        value.of_float(m, f64.from_i64(i64.rem(i, j)))
+      }
+    }
+  }
+}
+
+proc run.binary(ref src: Str, m: value.Memory, op: i64, a: i64, b: i64) -> value.Made {
+  if op == '+' {
+    run.add(src, m, a, b)
+  } else if op == '-' {
+    run.subtract(src, m, a, b)
+  } else if op == '*' {
+    run.multiply(src, m, a, b)
+  } else if op == '/' {
+    run.divide(src, m, a, b)
+  } else if op == '%' {
+    run.remainder(src, m, a, b)
+  } else {
+    let c = run.compare(src, m, a, b);
+    let r = if op == '<' {
+      c < 0
+    } else if op == '>' {
+      0 < c
+    } else if op == filter.two('=', '=') {
+      c == 0
+    } else if op == filter.two('!', '=') {
+      c != 0
+    } else if op == filter.two('<', '=') {
+      c <= 0
+    } else {
+      0 <= c
+    };
+    value.Made.made(m, value.bool(r))
+  }
+}
+
+// ----- Functions -----
+
+// The sum of all elements.
+proc run.sum(ref src: Str, m: value.Memory, v: i64) -> value.Made {
+  let base = run.height(m);
+  let m = run.push_each(src, m, v);
+  let end = run.height(m);
+  let first = value.kind(run.get(m, base));
+  // Many strings, arrays or objects are put together at once.
+  let same = loop (i: i64 = base) -> Bool {
+    if end <= i {
+      break(true)
+    } else if value.kind(run.get(m, i)) != first {
+      break(false)
+    } else {
+      continue(i + 1)
+    }
+  };
+  if m.error != 0 || end == base {
+    value.Made.made(m, value.null())
+  } else if same && first == 4 {
+    let start = value.pool_size(m);
+    let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+      if i < end {
+        let x = run.get(m, i);
+        continue(i + 1, run.write_text(src, m, x, false))
+      } else {
+        break(m)
+      }
+    };
+    value.string_from(read.cut_stack(m, base), start)
+  } else if same && 4 < first {
+    let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+      if i < end {
+        let x = run.get(m, i);
+        continue(i + 1, if first == 5 { run.push_each(src, m, x) } else { run.push_members(m, x) })
+      } else {
+        break(m)
+      }
+    };
+    let made(m, r) = read.pack(
+      if first == 5 { m } else { read.unique(src, m, end) }, end, first == 6
+    );
+    value.Made.made(read.cut_stack(m, base), r)
+  } else {
+    let made(m, r) = loop (
+      i: i64 = base, x: value.Made = value.Made.made(m, value.null())
+    ) -> value.Made {
+      let made(m, r) = x;
+      if i < end && m.error == 0 {
+        let y = run.get(m, i);
+        continue(i + 1, run.add(src, m, r, y))
+      } else {
+        break(value.Made.made(m, r))
+      }
+    };
+    value.Made.made(read.cut_stack(m, base), r)
+  }
+}
+
+// The names of an object in their order, or as they are, or the numbers of the elements of an array.
+proc run.keys(ref src: Str, m: value.Memory, v: i64, sorted: Bool) -> value.Made {
+  let t = value.kind(v);
+  if t < 5 {
+    value.Made.made(run.fail_one(src, m, v, " has no keys"), 0)
+  } else {
+    let n = run.size(m, v);
+    let base = run.height(m);
+    let names = if t == 5 {
+      run.numbers(vec.new(i64), 0, n)
+    } else {
+      run.names_of(m, v, value.rest(v) + 1, vec.with_capacity(i64, n), n)
+    };
+    let order = if t == 6 && sorted {
+      run.order(src, m, names)
+    } else {
+      run.numbers(vec.new(i64), 0, n)
+    };
+    let m = loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+      if i < n {
+        let x = read.stacked(names, read.stacked(order, i));
+        continue(i + 1, read.push(m, if t == 5 { value.of_i64(x) } else { x }))
+      } else {
+        break(m)
+      }
+    };
+    vec.drop(i64, names);
+    vec.drop(i64, order);
+    read.pack(m, base, false)
+  }
+}
+
+proc run.to_entries(ref src: Str, m: value.Memory, v: i64) -> value.Made {
+  let t = value.kind(v);
+  if t < 5 {
+    value.Made.made(run.fail_one(src, m, v, " has no keys"), 0)
+  } else {
+    let n = run.size(m, v);
+    let base = run.height(m);
+    let made(m, key) = value.of_text(m, "key");
+    let made(m, val) = value.of_text(m, "value");
+    let m = loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+      if i < n {
+        let k = if t == 5 { value.of_i64(i) } else { run.element(m, v, 2 * i) };
+        let x = run.element(m, v, if t == 5 { i } else { 2 * i + 1 });
+        let at = run.height(m);
+        continue(
+          i + 1,
+          run.push_made(
+            read.pack(read.push(read.push(read.push(read.push(m, key), k), val), x), at, true)
+          ),
+        )
+      } else {
+        break(m)
+      }
+    };
+    read.pack(m, base, false)
+  }
+}
+
+// The value under a name that is written here.
+proc run.under(ref src: Str, m: value.Memory, v: i64, name: Str) -> value.Made {
+  let made(m, k) = value.of_text(m, name);
+  run.index(src, m, v, k)
+}
+
+// The first of these that is neither null nor false.
+proc run.or_under(ref src: Str, x: value.Made, v: i64, name: Str) -> value.Made {
+  let made(m, r) = x;
+  if value.truth(r) || m.error != 0 {
+    Str.drop(name);
+    value.Made.made(m, r)
+  } else {
+    run.under(src, m, v, name)
+  }
+}
+
+proc run.from_entries(ref src: Str, m: value.Memory, v: i64) -> value.Made {
+  let base = run.height(m);
+  let m = run.push_each(src, m, v);
+  let end = run.height(m);
+  let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+    if end <= i || m.error != 0 {
+      break(m)
+    } else {
+      let x = run.get(m, i);
+      let made(m, k) = run.or_under(
+        src, run.or_under(src, run.or_under(src, run.under(src, m, x, "key"), x, "Key"), x, "Name"),
+        x, "name"
+      );
+      if m.error != 0 {
+        break(m)
+      } else {
+        let made(m, name) = value.of_text(m, "value");
+        let there = value.kind(x) == 6 && 0 <= run.find(src, m, x, name);
+        let made(m, y) = if there {
+          run.index(src, m, x, name)
+        } else {
+          run.under(src, m, x, "Value")
+        };
+        if value.is_string(k) {
+          continue(i + 1, read.push(read.push(m, k), y))
+        } else {
+          let k = if value.truth(k) { k } else { value.null() };
+          let s = run.described(src, m, k);
+          break(run.fail(m, json.push_all(json.push_all("Cannot use ", s), " as object key")))
+        }
+      }
+    }
+  };
+  if m.error != 0 {
+    value.Made.made(m, 0)
+  } else {
+    let made(m, r) = read.pack(read.unique(src, m, end), end, true);
+    value.Made.made(read.cut_stack(m, base), r)
+  }
+}
+
+proc run.length(ref src: Str, m: value.Memory, v: i64) -> value.Made {
+  match value.kind(v) {
+    0 => value.Made.made(m, value.of_i64(0)),
+    3 => {
+      let x = f64.abs(value.number(src, m, v));
+      value.of_float(m, x)
+    },
+    4 => {
+      let n = run.characters_of(src, m, v);
+      value.Made.made(m, value.of_i64(n))
+    },
+    5 => {
+      let n = run.size(m, v);
+      value.Made.made(m, value.of_i64(n))
+    },
+    6 => {
+      let n = run.size(m, v);
+      value.Made.made(m, value.of_i64(n))
+    },
+    _ => value.Made.made(run.fail_one(src, m, v, " has no length"), 0),
+  }
+}
+
+// The number that a string has between white space, as it is written there.
+proc run.to_number(ref src: Str, m: value.Memory, v: i64) -> value.Made {
+  if value.is_number(v) {
+    value.Made.made(m, v)
+  } else if !value.is_string(v) {
+    value.Made.made(run.fail_one(src, m, v, " cannot be parsed as a number"), 0)
+  } else {
+    let s = value.push_span("", src, m, value.span(m, v));
+    let from = read.blank(s, 0);
+    let start = value.pool_size(m);
+    let b = text.byte_at(s, from);
+    let step(m, r, at, wrong) = if b == '-' || text.is_digit(b) {
+      read.number(s, m, from)
+    } else {
+      read.wrong(s, m, from, 5)
+    };
+    let whole = wrong == 0 && read.blank(s, at) == Str.len(s);
+    let r = if whole && value.tag(r) == value.read_number() {
+      value.Made.made(
+        value.write(m, text.slice(s, from, at)),
+        value.of(value.made_number(), i64.or(i64.shl(start, 24), at - from))
+      )
+    } else if whole {
+      value.Made.made(m, r)
+    } else {
+      value.Made.made(run.fail_one(src, m, v, " cannot be parsed as a number"), 0)
+    };
+    Str.drop(s);
+    r
+  }
+}
+
+// The string with the letters of ASCII from `first` on as the others.
+proc run.letters(ref src: Str, m: value.Memory, v: i64, first: i64) -> value.Made {
+  if !value.is_string(v) {
+    value.Made.made(run.fail(m, "explode input must be a string"), 0)
+  } else {
+    let p = value.span(m, v);
+    let n = p.to - p.from;
+    let start = value.pool_size(m);
+    value.string_from(
+      loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
+        if i < n {
+          let b = run.byte_of(src, m, p, i);
+          continue(
+            i + 1,
+            value.write_byte(m, if first <= b && b < first + 26 { i64.xor(b, 32) } else { b })
+          )
+        } else {
+          break(m)
+        }
+      },
+      start
+    )
+  }
+}
+
+proc run.call(ref src: Str, m: value.Memory, op: i64, x: i64) -> value.Memory {
+  // Those that have not always one result.
+  if op == 1 {
+    m
+  } else if op == 6 {
+    if x == value.null() { m } else { read.push(m, x) }
+  } else {
+    let base = run.height(m);
+    let made(m, r) = match op {
+      2 => value.Made.made(m, value.bool(!value.truth(x))),
+      3 => run.length(src, m, x),
+      4 => run.keys(src, m, x, true),
+      5 => run.keys(src, m, x, false),
+      7 => value.of_text(m, value.kind_name(x)),
+      8 => run.sum(src, m, x),
+      14 => run.index(src, m, x, value.of_i64(0)),
+      15 => run.index(src, m, x, value.of_i64(-1)),
+      16 => run.to_entries(src, m, x),
+      17 => run.from_entries(src, m, x),
+      18 => run.to_text(src, m, x, false),
+      19 => run.to_number(src, m, x),
+      20 => run.to_text(src, m, x, true),
+      21 => run.letters(src, m, x, 'A'),
+      _ => run.letters(src, m, x, 'a'),
+    };
+    if m.error != 0 { read.cut_stack(m, base) } else { read.push(m, r) }
+  }
+}
+
+// Whether `b` is in `a`: a part of a string, elements that are each in one of an array, members whose values are in those of an object.
+proc run.contains(ref src: Str, ref m: value.Memory, a: i64, b: i64) -> Bool {
+  let t = value.kind(a);
+  if t != value.kind(b) {
+    false
+  } else if t == 6 {
+    let n = run.size(m, b);
+    loop (i: i64 = 0) -> Bool {
+      if n <= i {
+        break(true)
+      } else {
+        let k = run.find(src, m, a, run.element(m, b, 2 * i));
+        let fits = if k < 0 {
+          false
+        } else {
+          run.contains(src, m, run.element(m, a, 2 * k + 1), run.element(m, b, 2 * i + 1))
+        };
+        if fits { continue(i + 1) } else { break(false) }
+      }
+    }
+  } else if t == 5 {
+    let n = run.size(m, b);
+    let l = run.size(m, a);
+    loop (i: i64 = 0) -> Bool {
+      if n <= i {
+        break(true)
+      } else {
+        let fits = loop (j: i64 = 0) -> Bool {
+          if l <= j {
+            break(false)
+          } else if run.contains(src, m, run.element(m, a, j), run.element(m, b, i)) {
+            break(true)
+          } else {
+            continue(j + 1)
+          }
+        };
+        if fits { continue(i + 1) } else { break(false) }
+      }
+    }
+  } else if t == 4 {
+    let p = value.span(m, a);
+    let q = value.span(m, b);
+    0 <= run.search(src, m, p, 0, q)
+  } else {
+    run.compare(src, m, a, b) == 0
+  }
+}
+
+// `.[k]` is there.
+proc run.has(ref src: Str, m: value.Memory, x: i64, k: i64) -> value.Made {
+  if value.kind(x) == 0 {
+    value.Made.made(m, value.no())
+  } else if value.kind(x) == 6 && value.kind(k) == 4 {
+    let i = run.find(src, m, x, k);
+    value.Made.made(m, value.bool(0 <= i))
+  } else if value.kind(x) == 5 && value.kind(k) == 3 {
+    let i = value.number(src, m, k);
+    let n = f64.from_i64(run.size(m, x));
+    value.Made.made(m, value.bool(0.0 <=. i && i <. n))
+  } else {
+    let s = json.push_all(json.push_all("Cannot check whether ", value.kind_name(x)), " has a ");
+    value.Made.made(run.fail(m, json.push_all(json.push_all(s, value.kind_name(k)), " key")), 0)
+  }
+}
+
+// The elements as texts, null as nothing, with `by` between them.
+proc run.join(ref src: Str, m: value.Memory, v: i64, by: i64) -> value.Made {
+  let base = run.height(m);
+  let m = run.push_each(src, m, v);
+  let end = run.height(m);
+  let start = value.pool_size(m);
+  let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+    if end <= i || m.error != 0 {
+      break(m)
+    } else if base < i && value.kind(by) != 0 && !value.is_string(by) {
+      let made(m, s) = value.string_from(m, start);
+      break(run.fail_two(src, m, s, by, " cannot be added"))
+    } else {
+      let m = if base < i && value.is_string(by) { run.write_text(src, m, by, false) } else { m };
+      let x = run.get(m, i);
+      if x == value.null() {
+        continue(i + 1, m)
+      } else if 4 < value.kind(x) {
+        let made(m, s) = value.string_from(m, start);
+        break(run.fail_two(src, m, s, x, " cannot be added"))
+      } else {
+        continue(i + 1, run.write_text(src, m, x, false))
+      }
+    }
+  };
+  if m.error != 0 {
+    value.Made.made(m, 0)
+  } else {
+    value.string_from(read.cut_stack(m, base), start)
+  }
+}
+
+proc run.with_value(ref src: Str, m: value.Memory, op: i64, x: i64, y: i64) -> value.Made {
+  let texts = value.is_string(x) && value.is_string(y);
+  let p = value.span(m, x);
+  let q = value.span(m, y);
+  let n = p.to - p.from;
+  let k = q.to - q.from;
+  match op {
+    200 => run.has(src, m, x, y),
+    201 => if value.kind(x) != value.kind(y) && !(value.kind(x) == 1 && value.kind(y) == 2)
+      && !(value.kind(x) == 2 && value.kind(y) == 1) {
+      value.Made.made(run.fail_two(src, m, x, y, " cannot have their containment checked"), 0)
+    } else {
+      let r = run.contains(src, m, x, y);
+      value.Made.made(m, value.bool(r))
+    },
+    202 => if !texts {
+      value.Made.made(run.fail(m, "startswith() requires string inputs"), 0)
+    } else {
+      let r = run.has_at(src, m, p, 0, q);
+      value.Made.made(m, value.bool(r))
+    },
+    203 => if !texts {
+      value.Made.made(run.fail(m, "endswith() requires string inputs"), 0)
+    } else {
+      let r = k <= n && run.has_at(src, m, p, n - k, q);
+      value.Made.made(m, value.bool(r))
+    },
+    204 => if texts && 0 < k && run.has_at(src, m, p, 0, q) {
+      let start = value.pool_size(m);
+      value.string_from(
+        value.write_span(m, src, value.Span.span(p.pooled, p.from + k, p.to)), start
+      )
+    } else {
+      value.Made.made(m, x)
+    },
+    205 => if texts && 0 < k && k <= n && run.has_at(src, m, p, n - k, q) {
+      let start = value.pool_size(m);
+      value.string_from(
+        value.write_span(m, src, value.Span.span(p.pooled, p.from, p.to - k)), start
+      )
+    } else {
+      value.Made.made(m, x)
+    },
+    206 => if !texts {
+      value.Made.made(run.fail(m, "split input and separator must be strings"), 0)
+    } else {
+      run.split(src, m, x, y)
+    },
+    _ => run.join(src, m, x, y),
+  }
+}
+
+// What `sort_by` and its like make of the elements on the stack from `base` to `end`, whose keys follow them.
+proc run.arrange(ref src: Str, m: value.Memory, op: i64, base: i64, end: i64) -> value.Made {
+  let n = end - base;
+  let keys = loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+    if i < n {
+      let x = run.get(m, end + i);
+      continue(i + 1, vec.push(i64, v, x))
+    } else {
+      break(v)
+    }
+  };
+  let top = run.height(m);
+  let made(m, r) = if op == 106 || op == 107 {
+    // The first of the least, and the last of the greatest.
+    let best = loop (i: i64 = 1, best: i64 = 0) -> i64 {
+      if n <= i {
+        break(best)
+      } else {
+        let c = run.compare(src, m, read.stacked(keys, i), read.stacked(keys, best));
+        continue(i + 1, if op == 106 && c < 0 || op == 107 && 0 <= c { i } else { best })
+      }
+    };
+    let r = if n == 0 { value.null() } else { run.get(m, base + best) };
+    value.Made.made(m, r)
+  } else {
+    let order = run.order(src, m, keys);
+    // `from`: where the elements of the open group are.
+    let m = loop (i: i64 = 0, m: value.Memory = m, from: i64 = top) -> value.Memory {
+      if n <= i {
+        break(if op == 104 && 0 < n { run.push_made(read.pack(m, from, false)) } else { m })
+      } else {
+        let k = read.stacked(order, i);
+        let x = run.get(m, base + k);
+        let same = op != 103 && 0 < i
+          && run.compare(
+            src, m, read.stacked(keys, read.stacked(order, i - 1)), read.stacked(keys, k)
+          ) == 0;
+        if op == 103 {
+          continue(i + 1, read.push(m, x), from)
+        } else if op == 105 {
+          continue(i + 1, if same { m } else { read.push(m, x) }, from)
+        } else if same || i == 0 {
+          continue(i + 1, read.push(m, x), from)
+        } else {
+          let m = run.push_made(read.pack(m, from, false));
+          let from = run.height(m);
+          continue(i + 1, read.push(m, x), from)
+        }
+      }
+    };
+    vec.drop(i64, order);
+    read.pack(m, top, false)
+  };
+  vec.drop(i64, keys);
+  value.Made.made(read.cut_stack(m, base), r)
+}
+
+// `sort`, `min` and `max`, whose keys are the elements themselves, and `reverse`.
+proc run.arranged(ref src: Str, m: value.Memory, op: i64, x: i64) -> value.Memory {
+  let base = run.height(m);
+  if op == 13 && x == value.null() {
+    run.push_made(read.pack(m, base, false))
+  } else if op == 13 && value.kind(x) != 5 {
+    let made(m, n) = run.length(src, m, x);
+    if m.error != 0 {
+      m
+    } else if value.number(src, m, n) ==. 0.0 {
+      run.push_made(read.pack(m, base, false))
+    } else {
+      let made(m, _) = run.index(src, m, x, value.of_i64(0));
+      m
+    }
+  } else if op == 11 && value.kind(x) != 5 {
+    run.fail_one(src, m, x, " cannot be sorted, as it is not an array")
+  } else if (op == 9 || op == 10) && value.kind(x) != 5 {
+    run.fail_two(src, m, x, x, " cannot be iterated over")
+  } else {
+    let m = run.push_each(src, m, x);
+    if m.error != 0 {
+      m
+    } else {
+      let end = run.height(m);
+      if op == 13 {
+        let m = loop (i: i64 = end - 1, m: value.Memory = m) -> value.Memory {
+          if base <= i {
+            let x = run.get(m, i);
+            continue(i - 1, read.push(m, x))
+          } else {
+            break(m)
+          }
+        };
+        let made(m, r) = read.pack(m, end, false);
+        read.push(read.cut_stack(m, base), r)
+      } else {
+        let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+          if i < end {
+            let x = run.get(m, i);
+            continue(i + 1, read.push(m, x))
+          } else {
+            break(m)
+          }
+        };
+        run.push_made(
+          run.arrange(src, m, if op == 9 { 106 } else if op == 10 { 107 } else { 103 }, base, end)
+        )
+      }
+    }
+  }
+}
+
+// Joins the texts of the values from `base` on.
+proc run.text_from(ref src: Str, m: value.Memory, base: i64, end: i64) -> value.Made {
+  let start = value.pool_size(m);
+  let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+    if i < end {
+      let x = run.get(m, i);
+      continue(i + 1, run.write_text(src, m, x, false))
+    } else {
+      break(m)
+    }
+  };
+  value.string_from(m, start)
+}
+
+// ----- Filters -----
+
+// Puts `v[k]` in the place of each value `v` from `base` on; nothing where that fails if it is `soft`.
+proc run.index_all(ref src: Str, m: value.Memory, base: i64, k: i64, soft: Bool) -> value.Memory {
+  let end = run.height(m);
+  let e = m.error;
+  loop (i: i64 = base, to: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+    if end <= i {
+      break(run.with_error(if to < end { read.cut_stack(m, to) } else { m }, e))
+    } else {
+      let v = run.get(m, i);
+      let made(m, r) = run.index(src, m, v, k);
+      if m.error == 0 {
+        continue(i + 1, to + 1, read.set_stack(m, to, r))
+      } else if soft {
+        continue(i + 1, to, run.with_error(m, 0))
+      } else {
+        break(read.cut_stack(m, to))
+      }
+    }
+  }
+}
+
+// The same with `v[a:b]`.
+proc run.slice_all(
+  ref src: Str, m: value.Memory, base: i64, a: i64, b: i64, soft: Bool
+) -> value.Memory {
+  let end = run.height(m);
+  let e = m.error;
+  loop (i: i64 = base, to: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+    if end <= i {
+      break(run.with_error(if to < end { read.cut_stack(m, to) } else { m }, e))
+    } else {
+      let v = run.get(m, i);
+      let made(m, r) = run.slice(src, m, v, a, b);
+      if m.error == 0 {
+        continue(i + 1, to + 1, read.set_stack(m, to, r))
+      } else if soft {
+        continue(i + 1, to, run.with_error(m, 0))
+      } else {
+        break(read.cut_stack(m, to))
+      }
+    }
+  }
+}
+
+fn run.reserve(m: value.Memory, n: i64) -> value.Memory decreases n {
+  if 0 < n { run.reserve(read.push(m, 0), n - 1) } else { m }
+}
+
+// The name at a place on the stack has to be a string.
+proc run.check_name(ref src: Str, m: value.Memory, at: i64) -> value.Memory {
+  let k = run.get(m, at);
+  if value.is_string(k) {
+    m
+  } else {
+    let s = run.described(src, m, k);
+    run.fail(m, json.push_all(json.push_all("Cannot use ", s), " as object key"))
+  }
+}
+
+// An object, or a text, of the `n` values from `base` on.
+proc run.put_together(
+  ref src: Str, m: value.Memory, base: i64, n: i64, object: Bool
+) -> value.Memory {
+  if object {
+    let at = run.height(m);
+    let m = loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+      if i < base + n {
+        let x = run.get(m, i);
+        continue(i + 1, read.push(m, x))
+      } else {
+        break(m)
+      }
+    };
+    run.push_made(read.pack(read.unique(src, m, at), at, true))
+  } else {
+    run.push_made(run.text_from(src, m, base, base + n))
+  }
+}
+
+rec {
+  // Pushes the results of `f` for `x`.
+  proc run.filter(ref f: filter.Filter, ref src: Str, m: value.Memory, x: i64) -> value.Memory {
+    match f {
+      same => read.push(m, x),
+      literal(v) => read.push(m, v),
+      at(of, by) => run.at(of, by, src, m, x, false),
+      part(of, from, to) => run.part(of, from, to, src, m, x, false),
+      each(of) => run.each(of, src, m, x, false),
+      softly(f) => match f {
+        at(of, by) => run.at(of, by, src, m, x, true),
+        part(of, from, to) => run.part(of, from, to, src, m, x, true),
+        each(of) => run.each(of, src, m, x, true),
+        _ => run.with_error(run.filter(f, src, m, x), 0),
+      },
+      quiet(of) => run.with_error(run.filter(of, src, m, x), 0),
+      pipe(a, b) => {
+        let base = run.height(m);
+        let m = run.filter(a, src, m, x);
+        let mid = run.height(m);
+        if mid == base + 1 && m.error == 0 {
+          let y = run.get(m, base);
+          run.filter(b, src, read.cut_stack(m, base), y)
+        } else {
+          let e = m.error;
+          let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+            if mid <= i || m.error != 0 {
+              break(m)
+            } else {
+              let y = run.get(m, i);
+              continue(i + 1, run.filter(b, src, m, y))
+            }
+          };
+          run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+        }
+      },
+      both(a, b) => {
+        let m = run.filter(a, src, m, x);
+        if m.error != 0 { m } else { run.filter(b, src, m, x) }
+      },
+      list(of) => {
+        let base = run.height(m);
+        let m = run.filter(of, src, m, x);
+        if m.error != 0 {
+          read.cut_stack(m, base)
+        } else {
+          run.push_made(read.pack(m, base, false))
+        }
+      },
+      object(parts) => {
+        let base = run.height(m);
+        let n = vec.len(filter.Filter, parts);
+        let m = run.product(parts, src, run.reserve(m, n), x, 0, base, true);
+        run.drop_under(m, base, base + n)
+      },
+      text(parts) => {
+        let base = run.height(m);
+        let n = vec.len(filter.Filter, parts);
+        let m = run.product(parts, src, run.reserve(m, n), x, n - 1, base, false);
+        run.drop_under(m, base, base + n)
+      },
+      minus(of) => {
+        let base = run.height(m);
+        let m = run.filter(of, src, m, x);
+        let end = run.height(m);
+        loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+          if end <= i {
+            break(m)
+          } else {
+            let y = run.get(m, i);
+            if !value.is_number(y) {
+              break(run.fail_one(src, read.cut_stack(m, i), y, " cannot be negated"))
+            } else {
+              let z = f64.neg(value.number(src, m, y));
+              let made(m, r) = value.of_float(m, z);
+              continue(i + 1, read.set_stack(m, i, r))
+            }
+          }
+        }
+      },
+      binary(op, a, b) => {
+        // For each result of `b`, all of `a`.
+        let base = run.height(m);
+        let m = run.filter(b, src, m, x);
+        let mid = run.height(m);
+        let e = m.error;
+        let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+          if mid <= i || m.error != 0 {
+            break(m)
+          } else {
+            let y = run.get(m, i);
+            let from = run.height(m);
+            let m = run.filter(a, src, m, x);
+            let end = run.height(m);
+            continue(
+              i + 1, loop (j: i64 = from, m: value.Memory = m) -> value.Memory {
+                if end <= j {
+                  break(m)
+                } else {
+                  let z = run.get(m, j);
+                  let e = m.error;
+                  let made(m, r) = run.binary(src, run.with_error(m, 0), op, z, y);
+                  if m.error != 0 {
+                    break(read.cut_stack(m, j))
+                  } else {
+                    continue(j + 1, read.set_stack(run.with_error(m, e), j, r))
+                  }
+                }
+              },
+            )
+          }
+        };
+        run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+      },
+      and(a, b) => run.logic(a, b, src, m, x, false),
+      or(a, b) => run.logic(a, b, src, m, x, true),
+      otherwise(a, b) => {
+        let base = run.height(m);
+        let m = run.filter(a, src, m, x);
+        let end = run.height(m);
+        let m = loop (i: i64 = base, to: i64 = base, m: value.Memory = m) -> value.Memory {
+          if end <= i {
+            break(read.cut_stack(m, to))
+          } else {
+            let y = run.get(m, i);
+            if value.truth(y) {
+              continue(i + 1, to + 1, read.set_stack(m, to, y))
+            } else {
+              continue(i + 1, to, m)
+            }
+          }
+        };
+        if run.height(m) == base && m.error == 0 { run.filter(b, src, m, x) } else { m }
+      },
+      call(op) => if 9 <= op && op <= 13 {
+        run.arranged(src, m, op, x)
+      } else {
+        run.call(src, m, op, x)
+      },
+      by(op, of) => if op == 102 {
+        // `select`: `.` for each result that is neither null nor false.
+        let base = run.height(m);
+        let m = run.filter(of, src, m, x);
+        let end = run.height(m);
+        loop (i: i64 = base, to: i64 = base, m: value.Memory = m) -> value.Memory {
+          if end <= i {
+            break(read.cut_stack(m, to))
+          } else if value.truth(run.get(m, i)) {
+            continue(i + 1, to + 1, read.set_stack(m, to, x))
+          } else {
+            continue(i + 1, to, m)
+          }
+        }
+      } else {
+        let base = run.height(m);
+        let m = run.push_each(src, m, x);
+        if m.error != 0 {
+          m
+        } else {
+          let end = run.height(m);
+          // The keys, one for each element; when one of them is not one value, arrays of all of them.
+          let single = if value.kind(x) == 5 {
+            run.key_for_each(of, src, m, base, end, false)
+          } else {
+            m
+          };
+          let m = if run.height(single) == 2 * end - base || single.error != 0 {
+            single
+          } else {
+            run.key_for_each(of, src, read.cut_stack(single, end), base, end, true)
+          };
+          if m.error != 0 {
+            read.cut_stack(m, base)
+          } else if value.kind(x) != 5 {
+            let made(m, keys) = read.pack(m, end, false);
+            run.fail_two(
+              src, read.cut_stack(m, base), x, keys,
+              if op < 106 {
+                " cannot be sorted, as they are not both arrays"
+              } else {
+                " cannot be iterated over"
+              },
+            )
+          } else {
+            run.push_made(run.arrange(src, m, op, base, end))
+          }
+        }
+      },
+      with_value(op, of) => {
+        let base = run.height(m);
+        let m = run.filter(of, src, m, x);
+        let end = run.height(m);
+        loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+          if end <= i {
+            break(m)
+          } else {
+            let y = run.get(m, i);
+            let e = m.error;
+            let made(m, r) = run.with_value(src, run.with_error(m, 0), op, x, y);
+            if m.error != 0 {
+              break(read.cut_stack(m, i))
+            } else {
+              continue(i + 1, read.set_stack(run.with_error(m, e), i, r))
+            }
+          }
+        }
+      },
+    }
+  }
+
+  // `of[by]`. `soft`: nothing where the step fails.
+  proc run.at(
+    ref of: filter.Filter, ref by: filter.Filter, ref src: Str, m: value.Memory, x: i64, soft: Bool
+  ) -> value.Memory {
+    let base = run.height(m);
+    let m = run.filter(by, src, m, x);
+    let mid = run.height(m);
+    // For each index, all that it is an index of.
+    if mid == base + 1 && m.error == 0 {
+      let k = run.get(m, base);
+      let m = run.filter(of, src, read.cut_stack(m, base), x);
+      run.index_all(src, m, base, k, soft)
+    } else {
+      let e = m.error;
+      let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+        if mid <= i || m.error != 0 {
+          break(m)
+        } else {
+          let k = run.get(m, i);
+          let from = run.height(m);
+          let m = run.filter(of, src, m, x);
+          continue(i + 1, run.index_all(src, m, from, k, soft))
+        }
+      };
+      run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+    }
+  }
+
+  proc run.part(
+    ref of: filter.Filter, ref from: filter.Filter, ref to: filter.Filter, ref src: Str,
+    m: value.Memory, x: i64, soft: Bool
+  ) -> value.Memory {
+    // The bounds first: for each beginning all ends, and for these all that is cut.
+    let base = run.height(m);
+    let m = run.filter(from, src, m, x);
+    let e = m.error;
+    let mid = run.height(m);
+    let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+      if mid <= i || m.error != 0 {
+        break(m)
+      } else {
+        let a = run.get(m, i);
+        let from = run.height(m);
+        let m = run.filter(to, src, m, x);
+        let e = m.error;
+        let end = run.height(m);
+        let m = loop (j: i64 = from, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+          if end <= j || m.error != 0 {
+            break(m)
+          } else {
+            let b = run.get(m, j);
+            let top = run.height(m);
+            let m = run.filter(of, src, m, x);
+            continue(j + 1, run.slice_all(src, m, top, a, b, soft))
+          }
+        };
+        let m = if m.error == 0 { run.with_error(m, e) } else { m };
+        continue(i + 1, run.drop_under(m, from, end))
+      }
+    };
+    run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+  }
+
+  proc run.each(
+    ref of: filter.Filter, ref src: Str, m: value.Memory, x: i64, soft: Bool
+  ) -> value.Memory {
+    let base = run.height(m);
+    let m = run.filter(of, src, m, x);
+    let mid = run.height(m);
+    if mid == base + 1 && m.error == 0 {
+      let y = run.get(m, base);
+      let m = read.cut_stack(m, base);
+      if soft && value.kind(y) < 5 { m } else { run.push_each(src, m, y) }
+    } else {
+      let e = m.error;
+      let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+        if mid <= i || m.error != 0 {
+          break(m)
+        } else {
+          let y = run.get(m, i);
+          continue(i + 1, if soft && value.kind(y) < 5 { m } else { run.push_each(src, m, y) })
+        }
+      };
+      run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+    }
+  }
+
+  // For all results of `a`: `done` if it is that already, else the truth of each result of `b`.
+  proc run.logic(
+    ref a: filter.Filter, ref b: filter.Filter, ref src: Str, m: value.Memory, x: i64, done: Bool
+  ) -> value.Memory {
+    let base = run.height(m);
+    let m = run.filter(a, src, m, x);
+    let mid = run.height(m);
+    let e = m.error;
+    let m = loop (i: i64 = base, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+      if mid <= i || m.error != 0 {
+        break(m)
+      } else if (if done { value.truth(run.get(m, i)) } else { !value.truth(run.get(m, i)) }) {
+        continue(i + 1, read.push(m, value.bool(done)))
+      } else {
+        let from = run.height(m);
+        let m = run.filter(b, src, m, x);
+        let end = run.height(m);
+        continue(
+          i + 1, loop (j: i64 = from, m: value.Memory = m) -> value.Memory {
+            if end <= j {
+              break(m)
+            } else {
+              let t = value.bool(value.truth(run.get(m, j)));
+              continue(j + 1, read.set_stack(m, j, t))
+            }
+          },
+        )
+      }
+    };
+    run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, base, mid)
+  }
+
+  // For all results of the filters from the `i`th on, put into the places from `slots` on, what they make together. The parts of an
+  // object are gone through from the first on, those of a text from the last.
+  proc run.product(
+    ref parts: vec.Vec(filter.Filter), ref src: Str, m: value.Memory, x: i64, i: i64, slots: i64,
+    object: Bool
+  ) -> value.Memory {
+    if 0 <= i && i < vec.len(filter.Filter, parts) {
+      let from = run.height(m);
+      let m = run.filter(vec.at(filter.Filter, parts, i), src, m, x);
+      let end = run.height(m);
+      let next = if object { i + 1 } else { i - 1 };
+      let named = object && i64.and(i, 1) == 1;
+      if end == from + 1 && m.error == 0 {
+        let y = run.get(m, from);
+        let m = read.set_stack(read.cut_stack(m, from), slots + i, y);
+        let m = if named { run.check_name(src, m, slots + i - 1) } else { m };
+        if m.error != 0 { m } else { run.product(parts, src, m, x, next, slots, object) }
+      } else {
+        let e = m.error;
+        let m = loop (j: i64 = from, m: value.Memory = run.with_error(m, 0)) -> value.Memory {
+          if end <= j || m.error != 0 {
+            break(m)
+          } else {
+            let y = run.get(m, j);
+            let m = read.set_stack(m, slots + i, y);
+            let m = if named { run.check_name(src, m, slots + i - 1) } else { m };
+            continue(
+              j + 1,
+              if m.error != 0 { m } else { run.product(parts, src, m, x, next, slots, object) }
+            )
+          }
+        };
+        run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, from, end)
+      }
+    } else {
+      let n = vec.len(filter.Filter, parts);
+      run.put_together(src, m, slots, n, object)
+    }
+  }
+
+  // The result of `f` for each value from `base` to `end`, as arrays if `packed`. If it has not one result for each, there are none behind `end`.
+  proc run.key_for_each(
+    ref f: filter.Filter, ref src: Str, m: value.Memory, base: i64, end: i64, packed: Bool
+  ) -> value.Memory {
+    loop (i: i64 = base, m: value.Memory = m) -> value.Memory {
+      if end <= i || m.error != 0 {
+        break(m)
+      } else {
+        let x = run.get(m, i);
+        let from = run.height(m);
+        let m = run.filter(f, src, m, x);
+        if m.error != 0 {
+          break(m)
+        } else if packed {
+          continue(i + 1, run.push_made(read.pack(m, from, false)))
+        } else if run.height(m) != from + 1 {
+          break(read.cut_stack(m, end))
+        } else {
+          continue(i + 1, m)
+        }
+      }
+    }
+  }
+}

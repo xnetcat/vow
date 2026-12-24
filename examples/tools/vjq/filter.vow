@@ -1,0 +1,748 @@
+// The filters of `jq` that vjq has, and their parser. What is not here is refused with its name.
+import "read.vow";
+
+type filter.Filter : Own {
+  // `.`
+  same,
+  literal(v: i64),
+  // `of[by]`, and `of.name` with a literal; `of[from:to]`; `of[]`
+  at(of: filter.Filter, by: filter.Filter),
+  part(of: filter.Filter, from: filter.Filter, to: filter.Filter),
+  each(of: filter.Filter),
+  // One of these three with a `?` behind it, which is about this step only; and `f?` for another `f`
+  softly(f: filter.Filter),
+  quiet(f: filter.Filter),
+  // `a | b` and `a, b`
+  pipe(a: filter.Filter, b: filter.Filter),
+  both(a: filter.Filter, b: filter.Filter),
+  list(f: filter.Filter),
+  // `{..}`: names and values by turns
+  object(parts: vec.Vec(filter.Filter)),
+  // `"..\(f).."`
+  text(parts: vec.Vec(filter.Filter)),
+  minus(f: filter.Filter),
+  // `op`: the bytes of the operator
+  binary(op: i64, a: filter.Filter, b: filter.Filter),
+  and(a: filter.Filter, b: filter.Filter),
+  or(a: filter.Filter, b: filter.Filter),
+  // `a // b`
+  otherwise(a: filter.Filter, b: filter.Filter),
+  // Functions by their number in `filter.function`: without an argument, with a filter, and with the value of one.
+  call(op: i64),
+  by(op: i64, f: filter.Filter),
+  with_value(op: i64, f: filter.Filter),
+} derive (free)
+
+// A part of a program up to `at`. If `wrong` is not empty, it says what is wrong.
+type filter.Got : Own {
+  got(m: value.Memory, f: filter.Filter, at: i64, wrong: Str),
+}
+
+fn filter.ok(m: value.Memory, f: filter.Filter, at: i64) -> filter.Got {
+  filter.Got.got(m, f, at, "")
+}
+
+fn filter.wrong(m: value.Memory, at: i64, wrong: Str) -> filter.Got {
+  filter.Got.got(m, filter.Filter.same, at, wrong)
+}
+
+// ----- Words -----
+
+// `kind`: 0 the end, 1 a name, 2 a number, 3 the quote of a string, 4 a point and a name (from `from` on), 5 an operator, whose bytes
+// are `code`, 6 a name behind `$`, 7 a name behind `@`.
+type filter.Word {
+  word(kind: i64, code: i64, from: i64, to: i64),
+}
+
+fn filter.is_letter(b: i64) -> Bool { b == '_' || 'a' <= i64.or(b, 32) && i64.or(b, 32) <= 'z' }
+
+proc filter.name_end(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if filter.is_letter(b) || text.is_digit(b) {
+      continue(i + 1)
+    } else if b == ':' && text.byte_at(s, i + 1) == ':'
+      && filter.is_letter(text.byte_at(s, i + 2)) {
+      continue(i + 2)
+    } else {
+      break(i)
+    }
+  }
+}
+
+// The end of the character with the byte before `i`.
+fn filter.char_end(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if 0 <= i && i < Str.len(s) && i64.and(Str.byte(s, i), 192) == 128 {
+    filter.char_end(s, i + 1)
+  } else {
+    i
+  }
+}
+
+// The word at or behind `i`.
+proc filter.word(ref s: Str, i: i64) -> filter.Word {
+  let i = loop (i: i64 = i) -> i64 {
+    let b = text.byte_at(s, i);
+    if b == ' ' || 8 < b && b < 14 {
+      continue(i + 1)
+    } else if b == '#' {
+      continue(
+        match text.find_byte(s, 10, i) {
+          some(k) => k,
+          none => Str.len(s),
+        },
+      )
+    } else {
+      break(i)
+    }
+  };
+  let b = text.byte_at(s, i);
+  let c = text.byte_at(s, i + 1);
+  if b < 0 {
+    filter.Word.word(0, 0, i, i)
+  } else if filter.is_letter(b) {
+    filter.Word.word(1, 0, i, filter.name_end(s, i))
+  } else if text.is_digit(b) || b == '.' && text.is_digit(c) {
+    filter.Word.word(2, 0, i, i + 1)
+  } else if b == '"' {
+    filter.Word.word(3, 0, i, i + 1)
+  } else if b == '.' && filter.is_letter(c) {
+    filter.Word.word(4, 0, i + 1, filter.name_end(s, i + 1))
+  } else if b == '$' && filter.is_letter(c) {
+    filter.Word.word(6, 0, i, filter.name_end(s, i + 1))
+  } else if b == '@' && filter.is_letter(c) {
+    filter.Word.word(7, 0, i, filter.name_end(s, i + 1))
+  } else {
+    let third = text.byte_at(s, i + 2);
+    if b == '/' && c == '/' && third == '=' || b == '?' && c == '/' && third == '/' {
+      filter.Word.word(5, (b * 256 + c) * 256 + third, i, i + 3)
+    } else if c == '='
+      && (
+        b == '=' || b == '!' || b == '<' || b == '>' || b == '|' || b == '+' || b == '-' || b == '*'
+          || b == '/' || b == '%'
+      ) || b == '/' && c == '/' || b == '.' && c == '.' {
+      filter.Word.word(5, b * 256 + c, i, i + 2)
+    } else {
+      filter.Word.word(5, b, i, filter.char_end(s, i + 1))
+    }
+  }
+}
+
+fn filter.two(a: i64, b: i64) -> i64 { a * 256 + b }
+
+// How tight an operator binds: 1 `,`, 2 `//`, 3 `or`, 4 `and`, 5 comparisons, 6 `+` and `-`, 7 `*`, `/` and `%`, 0 `|`; -1 for something else.
+fn filter.strength(ref s: Str, w: filter.Word) -> i64 {
+  if w.kind == 1 {
+    if w.to - w.from == 2 && text.matches_at(s, "or", w.from) {
+      3
+    } else if w.to - w.from == 3 && text.matches_at(s, "and", w.from) {
+      4
+    } else {
+      -1
+    }
+  } else if w.kind != 5 {
+    -1
+  } else {
+    let c = w.code;
+    if c == '|' {
+      0
+    } else if c == ',' {
+      1
+    } else if c == filter.two('/', '/') {
+      2
+    } else if c == '<' || c == '>' || c == filter.two('=', '=') || c == filter.two('!', '=') || c
+      == filter.two('<', '=') || c == filter.two('>', '=') {
+      5
+    } else if c == '+' || c == '-' {
+      6
+    } else if c == '*' || c == '/' || c == '%' {
+      7
+    } else {
+      -1
+    }
+  }
+}
+
+fn filter.is_word(ref s: Str, w: filter.Word, name: Str) -> Bool {
+  let r = Str.len(name) == w.to - w.from && text.matches_at(s, name, w.from);
+  let _ = Str.drop(name);
+  r
+}
+
+// What the program has at a word, in quotes; and that vjq does not have it.
+fn filter.absent(ref s: Str, w: filter.Word) -> Str {
+  json.push_all(text.append_range("`", s, w.from, w.to), "` is not in vjq")
+}
+
+fn filter.unexpected(ref s: Str, w: filter.Word) -> Str {
+  if w.kind == 0 {
+    "the program ends too early"
+  } else {
+    json.push_all(text.append_range("`", s, w.from, w.to), "` is not expected here")
+  }
+}
+
+fn filter.is_keyword(ref s: Str, w: filter.Word) -> Bool {
+  let n = w.to - w.from;
+  let i = w.from;
+  text.matches_at(s, "as", i) && n == 2 || text.matches_at(s, "if", i) && n == 2
+    || text.matches_at(s, "def", i) && n == 3 || text.matches_at(s, "try", i) && n == 3
+    || text.matches_at(s, "label", i) && n == 5 || text.matches_at(s, "reduce", i) && n == 6
+    || text.matches_at(s, "foreach", i) && n == 7 || text.matches_at(s, "import", i) && n == 6
+    || text.matches_at(s, "include", i) && n == 7 || text.matches_at(s, "__loc__", i) && n == 7
+}
+
+// What is wrong at a word that cannot follow a filter.
+fn filter.behind(ref s: Str, w: filter.Word) -> Str {
+  let c = w.code;
+  let changes = w.kind == 5 && (c == '=' || 65536 < c || 256 < c && i64.and(c, 255) == '=');
+  if changes || w.kind == 1 && filter.is_keyword(s, w) {
+    filter.absent(s, w)
+  } else {
+    filter.unexpected(s, w)
+  }
+}
+
+// ----- Functions -----
+
+// The numbers of the functions: below 100 without an argument, below 200 with a filter, below 300 with the value of one; else 0.
+fn filter.function(ref s: Str, w: filter.Word, arguments: i64) -> i64 {
+  if arguments == 0 {
+    if filter.is_word(s, w, "empty") {
+      1
+    } else if filter.is_word(s, w, "not") {
+      2
+    } else if filter.is_word(s, w, "length") {
+      3
+    } else if filter.is_word(s, w, "keys") {
+      4
+    } else if filter.is_word(s, w, "keys_unsorted") {
+      5
+    } else if filter.is_word(s, w, "values") {
+      6
+    } else if filter.is_word(s, w, "type") {
+      7
+    } else if filter.is_word(s, w, "add") {
+      8
+    } else if filter.is_word(s, w, "min") {
+      9
+    } else if filter.is_word(s, w, "max") {
+      10
+    } else if filter.is_word(s, w, "sort") {
+      11
+    } else if filter.is_word(s, w, "unique") {
+      12
+    } else if filter.is_word(s, w, "reverse") {
+      13
+    } else if filter.is_word(s, w, "first") {
+      14
+    } else if filter.is_word(s, w, "last") {
+      15
+    } else if filter.is_word(s, w, "to_entries") {
+      16
+    } else if filter.is_word(s, w, "from_entries") {
+      17
+    } else if filter.is_word(s, w, "tostring") {
+      18
+    } else if filter.is_word(s, w, "tonumber") {
+      19
+    } else if filter.is_word(s, w, "tojson") {
+      20
+    } else if filter.is_word(s, w, "ascii_downcase") {
+      21
+    } else if filter.is_word(s, w, "ascii_upcase") {
+      22
+    } else {
+      0
+    }
+  } else if arguments == 1 {
+    if filter.is_word(s, w, "map") {
+      100
+    } else if filter.is_word(s, w, "with_entries") {
+      101
+    } else if filter.is_word(s, w, "select") {
+      102
+    } else if filter.is_word(s, w, "sort_by") {
+      103
+    } else if filter.is_word(s, w, "group_by") {
+      104
+    } else if filter.is_word(s, w, "unique_by") {
+      105
+    } else if filter.is_word(s, w, "min_by") {
+      106
+    } else if filter.is_word(s, w, "max_by") {
+      107
+    } else if filter.is_word(s, w, "has") {
+      200
+    } else if filter.is_word(s, w, "contains") {
+      201
+    } else if filter.is_word(s, w, "startswith") {
+      202
+    } else if filter.is_word(s, w, "endswith") {
+      203
+    } else if filter.is_word(s, w, "ltrimstr") {
+      204
+    } else if filter.is_word(s, w, "rtrimstr") {
+      205
+    } else if filter.is_word(s, w, "split") {
+      206
+    } else if filter.is_word(s, w, "join") {
+      207
+    } else {
+      0
+    }
+  } else {
+    0
+  }
+}
+
+// `.[] | f`
+fn filter.mapped(f: filter.Filter) -> filter.Filter {
+  filter.Filter.list(filter.Filter.pipe(filter.Filter.each(filter.Filter.same), f))
+}
+
+fn filter.applied(op: i64, f: filter.Filter) -> filter.Filter {
+  if op == 100 {
+    filter.mapped(f)
+  } else if op == 101 {
+    filter.Filter.pipe(
+      filter.Filter.call(16), filter.Filter.pipe(filter.mapped(f), filter.Filter.call(17))
+    )
+  } else if op < 200 {
+    filter.Filter.by(op, f)
+  } else {
+    filter.Filter.with_value(op, f)
+  }
+}
+
+fn filter.joined(ref s: Str, op: filter.Word, a: filter.Filter, b: filter.Filter) -> filter.Filter {
+  match filter.strength(s, op) {
+    0 => filter.Filter.pipe(a, b),
+    1 => filter.Filter.both(a, b),
+    2 => filter.Filter.otherwise(a, b),
+    3 => filter.Filter.or(a, b),
+    4 => filter.Filter.and(a, b),
+    _ => filter.Filter.binary(op.code, a, b),
+  }
+}
+
+// ----- The parser -----
+
+proc filter.free_all(v: vec.Vec(filter.Filter)) -> Unit {
+  vec.drain(filter.Filter, v, proc(f: filter.Filter) => filter.Filter.free(f))
+}
+
+// Appends `s` from `i` to `to` with escapes in place of control characters, which a string of a program can have.
+fn filter.escaped(out: Str, ref s: Str, i: i64, to: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases to - i {
+  if i < to && i < Str.len(s) {
+    let b = Str.byte(s, i);
+    filter.escaped(
+      if b < 32 { json.push_control(out, b) } else { text.push_byte(out, b) }, s, i + 1, to
+    )
+  } else {
+    out
+  }
+}
+
+rec {
+  // Operators that bind at least as tight as `least`. `depth`: how many filters are open around this one.
+  proc filter.expression(
+    ref s: Str, m: value.Memory, i: i64, least: i64, depth: i64
+  ) -> filter.Got {
+    if 1000 < depth {
+      filter.wrong(m, i, "too many filters in each other")
+    } else {
+      let w = filter.word(s, i);
+      let first = if w.kind == 5 && w.code == '-' {
+        // As in `jq`, `-a * b` is `-(a * b)`.
+        let got(m, f, at, wrong) = filter.expression(s, m, w.to, 7, depth + 1);
+        filter.Got.got(m, filter.Filter.minus(f), at, wrong)
+      } else {
+        filter.term(s, m, i, depth)
+      };
+      loop (g: filter.Got = first) -> filter.Got {
+        if 0 < Str.len(g.wrong) {
+          break(g)
+        } else {
+          let w = filter.word(s, g.at);
+          let p = filter.strength(s, w);
+          if p < least {
+            break(g)
+          } else {
+            let got(m, a, at, wrong) = g;
+            Str.drop(wrong);
+            // `|` and `//` take all to their right; comparisons do not follow each other.
+            let got(m, b, at, wrong) = filter.expression(
+              s, m, w.to, if p == 0 || p == 2 { p } else { p + 1 }, depth + 1
+            );
+            let f = filter.joined(s, w, a, b);
+            if p == 5 && Str.len(wrong) == 0 {
+              let w = filter.word(s, at);
+              if filter.strength(s, w) == 5 {
+                Str.drop(wrong);
+                break(filter.Got.got(m, f, at, filter.unexpected(s, w)))
+              } else {
+                continue(filter.Got.got(m, f, at, wrong))
+              }
+            } else {
+              continue(filter.Got.got(m, f, at, wrong))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // A filter up to the byte `close`, and what is behind that.
+  proc filter.closed(ref s: Str, m: value.Memory, i: i64, close: i64, depth: i64) -> filter.Got {
+    let got(m, f, at, wrong) = filter.expression(s, m, i, 0, depth + 1);
+    if 0 < Str.len(wrong) {
+      filter.Got.got(m, f, at, wrong)
+    } else {
+      let w = filter.word(s, at);
+      if w.kind == 5 && w.code == close {
+        filter.Got.got(m, f, w.to, wrong)
+      } else {
+        Str.drop(wrong);
+        filter.Got.got(m, f, w.from, filter.behind(s, w))
+      }
+    }
+  }
+
+  // The string whose first quote is before `i`, with the filters in it.
+  proc filter.string(ref s: Str, m: value.Memory, i: i64, depth: i64) -> filter.Got {
+    loop (
+      m: value.Memory = m, parts: vec.Vec(filter.Filter) = vec.new(filter.Filter), from: i64 = i,
+      i: i64 = i
+    ) -> filter.Got {
+      let b = text.byte_at(s, i);
+      if b == '\\' && text.byte_at(s, i + 1) != '(' {
+        continue(m, parts, from, i + 2)
+      } else if 0 <= b && b != '"' && b != '\\' {
+        continue(m, parts, from, i + 1)
+      } else {
+        // The text up to here, with its escapes, is read as JSON. Unlike there, it may have line feeds.
+        let piece = Str.push(if 0 <= from { filter.escaped("", s, from, i) } else { "" }, '"');
+        let step(m, v, at, wrong) = read.string(piece, m, 0);
+        let whole = at == Str.len(piece);
+        let pooled = value.tag(v) == value.made_string() || value.tag(v) == value.long_made();
+        // What is kept as it was written has to be in the pool, too.
+        let made(m, v) = if pooled || wrong != 0 {
+          value.Made.made(m, v)
+        } else {
+          value.of_text(m, text.slice(piece, 0, at - 1))
+        };
+        Str.drop(piece);
+        let parts = vec.push(filter.Filter, parts, filter.Filter.literal(v));
+        if b < 0 {
+          filter.free_all(parts);
+          break(filter.wrong(m, i, "a string does not end"))
+        } else if wrong != 0 || !whole {
+          filter.free_all(parts);
+          break(
+            filter.wrong(m, from, read.reason(if wrong == 0 || wrong == 1 { 3 } else { wrong }))
+          )
+        } else if b == '"' {
+          if vec.len(filter.Filter, parts) == 1 {
+            filter.free_all(parts);
+            break(filter.ok(m, filter.Filter.literal(v), i + 1))
+          } else {
+            break(filter.ok(m, filter.Filter.text(parts), i + 1))
+          }
+        } else {
+          let got(m, f, at, wrong) = filter.closed(s, m, i + 2, ')', depth);
+          let parts = vec.push(filter.Filter, parts, f);
+          if 0 < Str.len(wrong) {
+            filter.free_all(parts);
+            break(filter.wrong(m, at, wrong))
+          } else {
+            Str.drop(wrong);
+            continue(m, parts, at, at)
+          }
+        }
+      }
+    }
+  }
+
+  // `{..}` behind the brace.
+  proc filter.members(ref s: Str, m: value.Memory, i: i64, depth: i64) -> filter.Got {
+    loop (
+      m: value.Memory = m, parts: vec.Vec(filter.Filter) = vec.new(filter.Filter), i: i64 = i
+    ) -> filter.Got {
+      let w = filter.word(s, i);
+      if w.kind == 5 && w.code == '}' {
+        break(filter.ok(m, filter.Filter.object(parts), w.to))
+      } else {
+        // A name, a string or a filter in parentheses.
+        let got(m, name, at, wrong) = if w.kind == 1 {
+          let made(m, v) = value.of_text(m, text.slice(s, w.from, w.to));
+          filter.ok(m, filter.Filter.literal(v), w.to)
+        } else if w.kind == 3 {
+          filter.string(s, m, w.to, depth)
+        } else if w.kind == 5 && w.code == '(' {
+          filter.closed(s, m, w.to, ')', depth)
+        } else if w.kind == 6 || w.kind == 7 {
+          filter.wrong(m, w.from, filter.absent(s, w))
+        } else {
+          filter.wrong(m, w.from, filter.unexpected(s, w))
+        };
+        let parts = vec.push(filter.Filter, parts, name);
+        if 0 < Str.len(wrong) {
+          filter.free_all(parts);
+          break(filter.wrong(m, at, wrong))
+        } else {
+          Str.drop(wrong);
+          let c = filter.word(s, at);
+          let got(m, f, at, wrong) = if c.kind == 5 && c.code == ':' {
+            filter.member(s, m, c.to, depth)
+          } else if w.kind == 5 {
+            filter.wrong(m, c.from, filter.unexpected(s, c))
+          } else {
+            // `{a}` is `{a: .a}`; the name is read again.
+            let got(m, name, at, wrong) = if w.kind == 1 {
+              let made(m, v) = value.of_text(m, text.slice(s, w.from, w.to));
+              filter.ok(m, filter.Filter.literal(v), w.to)
+            } else {
+              filter.string(s, m, w.to, depth)
+            };
+            filter.Got.got(m, filter.Filter.at(filter.Filter.same, name), at, wrong)
+          };
+          let parts = vec.push(filter.Filter, parts, f);
+          if 0 < Str.len(wrong) {
+            filter.free_all(parts);
+            break(filter.wrong(m, at, wrong))
+          } else {
+            Str.drop(wrong);
+            let e = filter.word(s, at);
+            if e.kind == 5 && e.code == ',' {
+              continue(m, parts, e.to)
+            } else if e.kind == 5 && e.code == '}' {
+              continue(m, parts, e.from)
+            } else {
+              filter.free_all(parts);
+              break(filter.wrong(m, e.from, filter.behind(s, e)))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The value of a member: terms with `|` between them.
+  proc filter.member(ref s: Str, m: value.Memory, i: i64, depth: i64) -> filter.Got {
+    let w = filter.word(s, i);
+    let minus = w.kind == 5 && w.code == '-';
+    let got(m, f, at, wrong) = filter.term(s, m, if minus { w.to } else { i }, depth + 1);
+    let f = if minus { filter.Filter.minus(f) } else { f };
+    let bar = filter.word(s, at);
+    if Str.len(wrong) == 0 && bar.kind == 5 && bar.code == '|' {
+      Str.drop(wrong);
+      let got(m, b, at, wrong) = filter.member(s, m, bar.to, depth + 1);
+      filter.Got.got(m, filter.Filter.pipe(f, b), at, wrong)
+    } else {
+      filter.Got.got(m, f, at, wrong)
+    }
+  }
+
+  // What is in brackets behind `f`: `[]`, `[i]` or `[i:j]`. `i`: behind the bracket.
+  proc filter.brackets(
+    ref s: Str, m: value.Memory, f: filter.Filter, i: i64, depth: i64
+  ) -> filter.Got {
+    let w = filter.word(s, i);
+    if w.kind == 5 && w.code == ']' {
+      filter.ok(m, filter.Filter.each(f), w.to)
+    } else {
+      let open = w.kind == 5 && w.code == ':';
+      let got(m, from, at, wrong) = if open {
+        filter.ok(m, filter.Filter.literal(0), w.from)
+      } else {
+        filter.expression(s, m, i, 0, depth + 1)
+      };
+      let w = filter.word(s, at);
+      if 0 < Str.len(wrong) {
+        filter.Got.got(m, filter.Filter.at(f, from), at, wrong)
+      } else if w.kind == 5 && w.code == ']' {
+        filter.Got.got(m, filter.Filter.at(f, from), w.to, wrong)
+      } else if w.kind == 5 && w.code == ':' {
+        let e = filter.word(s, w.to);
+        if !open && e.kind == 5 && e.code == ']' {
+          filter.Got.got(m, filter.Filter.part(f, from, filter.Filter.literal(0)), e.to, wrong)
+        } else {
+          Str.drop(wrong);
+          let got(m, to, at, wrong) = filter.closed(s, m, w.to, ']', depth);
+          filter.Got.got(m, filter.Filter.part(f, from, to), at, wrong)
+        }
+      } else {
+        Str.drop(wrong);
+        filter.Got.got(m, filter.Filter.at(f, from), at, filter.behind(s, w))
+      }
+    }
+  }
+
+  // A filter without operators around it.
+  proc filter.term(ref s: Str, m: value.Memory, i: i64, depth: i64) -> filter.Got {
+    let w = filter.word(s, i);
+    let first = if w.kind == 1 {
+      if filter.is_word(s, w, "null") {
+        filter.ok(m, filter.Filter.literal(value.null()), w.to)
+      } else if filter.is_word(s, w, "true") {
+        filter.ok(m, filter.Filter.literal(value.yes()), w.to)
+      } else if filter.is_word(s, w, "false") {
+        filter.ok(m, filter.Filter.literal(value.no()), w.to)
+      } else {
+        let p = filter.word(s, w.to);
+        if p.kind == 5 && p.code == '(' {
+          let got(m, f, at, wrong) = filter.expression(s, m, p.to, 0, depth + 1);
+          let e = filter.word(s, at);
+          let op = filter.function(s, w, if e.kind == 5 && e.code == ')' { 1 } else { 2 });
+          if 0 < Str.len(wrong) {
+            filter.Got.got(m, f, at, wrong)
+          } else if op == 0 {
+            Str.drop(wrong);
+            let name = text.append_range("`", s, w.from, w.to);
+            let many = e.kind == 5 && e.code == ';';
+            filter.Got.got(
+              m, f, w.from, if many || e.kind == 5 && e.code == ')' {
+                json.push_all(
+                  name,
+                  if many {
+                    "` with more than one argument is not in vjq"
+                  } else {
+                    "` with an argument is not in vjq"
+                  },
+                )
+              } else {
+                Str.drop(name);
+                filter.behind(s, e)
+              },
+            )
+          } else {
+            filter.Got.got(m, filter.applied(op, f), e.to, wrong)
+          }
+        } else {
+          let op = filter.function(s, w, 0);
+          let more = filter.function(s, w, 1);
+          // `unique` is `unique_by(.)`.
+          if op == 12 {
+            filter.ok(m, filter.Filter.by(105, filter.Filter.same), w.to)
+          } else if op != 0 {
+            filter.ok(m, filter.Filter.call(op), w.to)
+          } else if more != 0 {
+            filter.wrong(
+              m, w.from,
+              json.push_all(text.append_range("`", s, w.from, w.to), "` needs an argument")
+            )
+          } else {
+            filter.wrong(m, w.from, filter.absent(s, w))
+          }
+        }
+      }
+    } else if w.kind == 2 {
+      // The text of the program is not kept, so a number goes into the pool.
+      let step(m, v, at, wrong) = read.number(s, m, w.from);
+      if wrong != 0 {
+        filter.wrong(m, w.from, read.reason(wrong))
+      } else if value.tag(v) == value.made_number() {
+        filter.ok(m, filter.Filter.literal(v), at)
+      } else {
+        let start = value.pool_size(m);
+        let m = value.write(m, text.slice(s, w.from, at));
+        filter.ok(
+          m,
+          filter.Filter.literal(
+            value.of(value.made_number(), i64.or(i64.shl(start, 24), at - w.from))
+          ),
+          at
+        )
+      }
+    } else if w.kind == 3 {
+      filter.string(s, m, w.to, depth)
+    } else if w.kind == 4 {
+      let made(m, v) = value.of_text(m, text.slice(s, w.from, w.to));
+      filter.ok(m, filter.Filter.at(filter.Filter.same, filter.Filter.literal(v)), w.to)
+    } else if w.kind == 5 && w.code == '.' {
+      if text.byte_at(s, w.to) == '"' {
+        let got(m, name, at, wrong) = filter.string(s, m, w.to + 1, depth);
+        filter.Got.got(m, filter.Filter.at(filter.Filter.same, name), at, wrong)
+      } else {
+        filter.ok(m, filter.Filter.same, w.to)
+      }
+    } else if w.kind == 5 && w.code == '(' {
+      filter.closed(s, m, w.to, ')', depth)
+    } else if w.kind == 5 && w.code == '[' {
+      let e = filter.word(s, w.to);
+      if e.kind == 5 && e.code == ']' {
+        filter.ok(m, filter.Filter.list(filter.Filter.call(1)), e.to)
+      } else {
+        let got(m, f, at, wrong) = filter.closed(s, m, w.to, ']', depth);
+        filter.Got.got(m, filter.Filter.list(f), at, wrong)
+      }
+    } else if w.kind == 5 && w.code == '{' {
+      filter.members(s, m, w.to, depth)
+    } else if 6 <= w.kind || w.kind == 5 && w.code == filter.two('.', '.') {
+      filter.wrong(m, w.from, filter.absent(s, w))
+    } else {
+      filter.wrong(m, w.from, filter.behind(s, w))
+    };
+    // `step`: `g` ends with a step into a value.
+    loop (
+      g: filter.Got = first, step: Bool = w.kind == 4 || w.kind == 5 && w.code == '.'
+    ) -> filter.Got {
+      if 0 < Str.len(g.wrong) {
+        break(g)
+      } else {
+        let got(m, f, at, wrong) = g;
+        let w = filter.word(s, at);
+        let next = filter.word(s, w.to);
+        if w.kind == 4 {
+          let made(m, v) = value.of_text(m, text.slice(s, w.from, w.to));
+          continue(
+            filter.Got.got(m, filter.Filter.at(f, filter.Filter.literal(v)), w.to, wrong), true
+          )
+        } else if w.kind == 5 && w.code == '.' && text.byte_at(s, w.to) == '"' {
+          Str.drop(wrong);
+          let got(m, name, at, wrong) = filter.string(s, m, w.to + 1, depth);
+          continue(filter.Got.got(m, filter.Filter.at(f, name), at, wrong), true)
+        } else if w.kind == 5
+          && (w.code == '[' || w.code == '.' && next.kind == 5 && next.code == '[') {
+          Str.drop(wrong);
+          continue(
+            filter.brackets(s, m, f, if w.code == '[' { w.to } else { next.to }, depth), true
+          )
+        } else if w.kind == 5 && w.code == '?' {
+          continue(
+            filter.Got.got(
+              m, if step { filter.Filter.softly(f) } else { filter.Filter.quiet(f) }, w.to, wrong
+            ),
+            false
+          )
+        } else {
+          break(filter.Got.got(m, f, at, wrong))
+        }
+      }
+    }
+  }
+}
+
+// Reads all of `s`.
+proc filter.parse(ref s: Str, m: value.Memory) -> filter.Got {
+  // A program with nothing in it changes nothing.
+  let first = filter.word(s, 0);
+  let got(m, f, at, wrong) = if first.kind == 0 {
+    filter.ok(m, filter.Filter.same, first.from)
+  } else {
+    filter.expression(s, m, 0, 0, 0)
+  };
+  if 0 < Str.len(wrong) {
+    filter.Got.got(m, f, at, wrong)
+  } else {
+    let w = filter.word(s, at);
+    if w.kind == 0 {
+      filter.Got.got(m, f, at, wrong)
+    } else {
+      Str.drop(wrong);
+      filter.Got.got(m, f, w.from, filter.behind(s, w))
+    }
+  }
+}

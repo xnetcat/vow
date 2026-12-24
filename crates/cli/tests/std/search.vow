@@ -228,6 +228,27 @@ proc test.bytes() -> Bool {
   }
 }
 
+proc test.count() -> Bool {
+  loop (r: i64 = 0, rng: random.Rng = random.from(7)) -> Bool {
+    if r < 400 {
+      // Some long enough for a lane to count more than 255.
+      let mk(n, rng) = pick(rng, if r < 380 { 200 } else { 60000 });
+      let made(s, rng) = random_text(rng, n, if i64.and(r, 1) == 0 { 1 } else { 6 });
+      let mk(from, rng) = pick(rng, n + 1);
+      let mk(size, rng) = pick(rng, n + 10);
+      let one = loop (i: i64 = from, n: i64 = 0) -> i64 {
+        if i < from + size && i < Str.len(s) { continue(i + 1, if text.byte_at(s, i) == 'a' { n + 1 } else { n }) } else { break(n) }
+      };
+      let ok = search.count(s, 'a', from, from + size) == one && search.count(s, 'a', from, from) == 0
+        && search.count(s, 'a', -5, n + 5) == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n);
+      Str.drop(s);
+      if ok { continue(r + 1, rng) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
 proc test.nothing_to_look_for() -> Bool {
   let x = search.words(vec.new(Str), false);
   let ok = search.place(x, "abc", 0) == -1;
