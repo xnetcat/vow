@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vow: programs that keep their word</title>
+<meta name="description" content="Vow is a programming language for coding agents. The compiler proves every index, every free and every promise you write down, then makes native code and WebAssembly by itself.">
+<link rel="stylesheet" href="css/vow.css">
+<script>
+  { const saved = (() => { try { return localStorage.lamp } catch { } })();
+    if (saved ? saved === "on" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.lamp = "on"; }
+</script>
+</head>
+<body>
+<header class="first">
+  <canvas class="under" aria-hidden="true"></canvas>
+  <div class="wide bar">
+    <a class="mark" href="./" aria-label="Vow, start page">Vow</a>
+    <nav aria-label="Pages">
+      <a href="docs/">Docs</a>
+      <a href="play/">Playground</a>
+      <a href="#agents">For agents</a>
+      <a href="https://github.com/xnetcat/vow">GitHub</a>
+    </nav>
+    <button class="lamp" type="button" aria-pressed="false"><i aria-hidden="true"></i><span>UV lamp</span></button>
+  </div>
+  <div class="wide">
+    <div class="lead">
+      <div>
+        <h1>Programs that keep their word.</h1>
+        <p>Vow is a programming language for coding agents. The compiler proves every index, every free and every promise you write down. Then it makes native code and WebAssembly by itself.</p>
+      </div>
+    </div>
+    <section class="note" aria-label="Try the checker">
+      <canvas class="edge" aria-hidden="true"></canvas>
+      <div class="sheet">
+        <div class="editor">
+          <pre aria-hidden="true"></pre>
+          <textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="A Vow program you can edit"></textarea>
+        </div>
+        <div class="tries" role="group" aria-label="Change the program"><span>Break it:</span></div>
+      </div>
+      <div class="stamp">
+        <div class="seal">
+          <canvas aria-hidden="true"></canvas>
+          <svg viewBox="0 0 540 540" aria-hidden="true"><defs><path id="ring" d="M270 10a260 260 0 1 1-.01 0"/></defs><text class="micro"><textPath href="#ring" textLength="1622" lengthAdjust="spacing"></textPath></text></svg>
+          <div class="word" aria-hidden="true"></div>
+        </div>
+        <div class="verdict" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+    <div class="take">
+      <div class="who" role="tablist" aria-label="Who installs it">
+        <button role="tab" aria-selected="true" data-cmd="agent">For your agent</button>
+        <button role="tab" aria-selected="false" data-cmd="shell">For your terminal</button>
+      </div>
+      <div class="cmd"><code></code><button type="button">Copy</button></div>
+    </div>
+  </div>
+</header>
+<script type="module" src="js/home.js"></script>
+</body>
+</html>
