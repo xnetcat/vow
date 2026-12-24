@@ -1658,7 +1658,7 @@ vow query prog.vow --at 6:18
 prog.vow:6:18: `list.len(i64, l)`
 type: i64
 name: fn list.len(ghost T: Own, ref l: list.List(T)) -> i64
-declared: std/list.vow:44:4
+declared: std/list.vow:45:4
 scope:
   ref l: list.List(i64)
   least: i64
