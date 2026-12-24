@@ -1,0 +1,345 @@
+// `std/ordmap.vow` against an array that holds the value of every key, or 0.
+import "std/ordmap.vow";
+import "std/random.vow";
+import "std/sort.vow";
+
+fn up(x: i64, y: i64) -> Bool { x <= y }
+
+fn gone(x: i64) -> Unit { Unit.unit }
+
+// ----- The shape of the tree -----
+
+type Shape { shape(ok: Bool, keys: i64) }
+
+// Whether node `j` and those below it are as they should be: all leaves `left` levels down, and at least
+// 7 keys in each but the root. And the number of keys.
+proc shape(ref m: ordmap.Map(i64, i64, up), j: i64, left: i64, root: Bool) -> Shape {
+  if 0 <= j && j < vec.len(ordmap.Node(i64, i64), m.nodes) {
+    let n = vec.len(i64, vec.at(ordmap.Node(i64, i64), m.nodes, j).keys);
+    let kids = vec.len(i64, vec.at(ordmap.Node(i64, i64), m.nodes, j).kids);
+    let ok = (root || 7 <= n) && (if left == 0 { kids == 0 } else { kids == n + 1 && 0 < n });
+    loop (i: i64 = 0, ok: Bool = ok, sum: i64 = n, ghost lo: Eq(Bool, 0 <= i, true)) -> Shape {
+      if i < vec.len(i64, vec.at(ordmap.Node(i64, i64), m.nodes, j).kids) {
+        let below = shape(
+          m, vec.at(i64, vec.at(ordmap.Node(i64, i64), m.nodes, j).kids, i), left - 1, false
+        );
+        continue(i + 1, ok && below.ok, sum + below.keys)
+      } else {
+        break(Shape.shape(ok, sum))
+      }
+    }
+  } else {
+    Shape.shape(false, 0)
+  }
+}
+
+proc well_made(ref m: ordmap.Map(i64, i64, up)) -> Bool {
+  if vec.len(ordmap.Node(i64, i64), m.nodes) == 0 {
+    m.count == 0
+  } else {
+    let s = shape(m, m.root, m.height, true);
+    // Every node is in the tree or is a spare one.
+    s.ok && s.keys == m.count && vec.len(i64, m.spare) <= vec.len(ordmap.Node(i64, i64), m.nodes)
+  }
+}
+
+// ----- Against an array -----
+
+type Acc { acc(last: i64, sum: i64, n: i64, ok: Bool) }
+
+fn follow(a: Acc, k: i64, v: i64) -> Acc {
+  Acc.acc(k, a.sum * 31 + k * 7 + v, a.n + 1, a.ok && a.last < k)
+}
+
+// What `follow` gives for the keys from `lo` to `hi` of the array.
+fn expected(
+  n: i64, ref a: Array(i64, n), k: i64, hi: i64, r: Acc, ghost lo: Eq(Bool, 0 <= k, true)
+) -> Acc
+  decreases n - k {
+  if k < n && k < hi {
+    let v = Array.get(i64, n, a, k);
+    expected(n, a, k + 1, hi, if v == 0 { r } else { follow(r, k, v) })
+  } else {
+    r
+  }
+}
+
+// The first key with a value at `k`, `k + by` and so on: `k` may lie outside the array.
+fn next_key(n: i64, ref a: Array(i64, n), k: i64, by: i64, left: i64) -> i64
+  decreases left {
+  if 0 < left {
+    if 0 <= k && k < n {
+      if Array.get(i64, n, a, k) == 0 { next_key(n, a, k + by, by, left - 1) } else { k }
+    } else {
+      next_key(n, a, k + by, by, left - 1)
+    }
+  } else {
+    -1
+  }
+}
+
+fn key_at(ref m: ordmap.Map(i64, i64, up), p: ordmap.Place(i64, i64, up, m)) -> i64 {
+  match ordmap.read(i64, i64, i64, up, m, p, fn(k: i64, v: i64) => k) {
+    none => -1,
+    some(k) => k,
+  }
+}
+
+fn same(a: Acc, b: Acc) -> Bool { a.sum == b.sum && a.n == b.n && a.ok && b.ok }
+
+proc agrees(ref m: ordmap.Map(i64, i64, up), n: i64, ref a: Array(i64, n), x: i64, y: i64) -> Bool {
+  let start = Acc.acc(-1, 0, 0, true);
+  let all = ordmap.fold(i64, i64, Acc, up, m, start, follow);
+  let part = ordmap.fold_range(i64, i64, Acc, up, m, x, y, start, follow);
+  let from = if x < 0 { 0 } else { x };
+  same(all, expected(n, a, 0, n, start)) && same(part, expected(n, a, from, y, start)) && all.n
+    == ordmap.len(i64, i64, up, m) && key_at(m, ordmap.ceiling(i64, i64, up, m, x))
+    == next_key(n, a, x, 1, n + 3) && key_at(m, ordmap.above(i64, i64, up, m, x))
+    == next_key(n, a, x + 1, 1, n + 3) && key_at(m, ordmap.floor(i64, i64, up, m, x))
+    == next_key(n, a, x, -1, n + 3) && key_at(m, ordmap.below(i64, i64, up, m, x))
+    == next_key(n, a, x - 1, -1, n + 3) && key_at(m, ordmap.first(i64, i64, up, m))
+    == next_key(n, a, 0, 1, n + 3) && key_at(m, ordmap.last(i64, i64, up, m))
+    == next_key(n, a, n - 1, -1, n + 3) && ordmap.get(i64, i64, up, m, x, 0)
+    == (if 0 <= x && x < n { Array.get(i64, n, a, x) } else { 0 })
+}
+
+type Run(n: i64) : Own { run(m: ordmap.Map(i64, i64, up), a: Array(i64, n), ok: Bool) }
+
+proc change(
+  n: i64, r: Run(n), k: i64, op: i64, value: i64, ghost lo: Eq(Bool, 0 <= k, true),
+  ghost hi: Eq(Bool, k < n, true)
+) -> Run(n) {
+  let run(m, a, ok) = r;
+  let old = Array.get(i64, n, a, k);
+  if op == 0 {
+    match ordmap.insert(i64, i64, up, m, k, value) {
+      fresh(m) => Run.run(n, m, Array.set(i64, n, a, k, value), ok && old == 0),
+      replaced(m, key, was) => Run.run(
+        n, m, Array.set(i64, n, a, k, value), ok && old == was && key == k && old != 0
+      ),
+    }
+  } else if op == 1 {
+    match ordmap.remove(i64, i64, up, m, k) {
+      missing(m) => Run.run(n, m, a, ok && old == 0),
+      removed(m, key, was) => Run.run(
+        n, m, Array.set(i64, n, a, k, 0), ok && old == was && key == k && old != 0
+      ),
+    }
+  } else {
+    let end = if op == 2 { next_key(n, a, 0, 1, n + 3) } else { next_key(n, a, n - 1, -1, n + 3) };
+    match (
+      if op == 2 { ordmap.pop_first(i64, i64, up, m) } else { ordmap.pop_last(i64, i64, up, m) }
+    ) {
+      missing(m) => Run.run(n, m, a, ok && end == -1),
+      removed(m, key, was) => if 0 <= key && key < n {
+        let right = key == end && Array.get(i64, n, a, key) == was;
+        Run.run(n, m, Array.set(i64, n, a, key, 0), ok && right)
+      } else {
+        Run.run(n, m, a, false)
+      },
+    }
+  }
+}
+
+// `n` keys, `steps` changes, and a comparison of everything after every `every` of them.
+proc compare(
+  n: i64, steps: i64, every: i64, seed: i64, ghost some: Eq(Bool, 0 < n && n <= 100000, true),
+  ghost e: Eq(Bool, 0 < every, true)
+) -> Bool {
+  let start = Run.run(n, ordmap.new(i64, i64, up), Array.new(i64, n, 0), true);
+  let r = loop (i: i64 = 0, rng: random.Rng = random.from(seed), r: Run(n) = start) -> Run(n) {
+    if i < steps {
+      let mk(k, rng) = random.below(n, rng);
+      let mk(x, rng) = random.below(100, rng);
+      // The map grows, then shrinks, and so on.
+      let grow = i64.and(i64.div(i, n + n), 1) == 0;
+      let op = if x < 5 {
+        2
+      } else if x < 10 {
+        3
+      } else if x < 30 {
+        if grow { 1 } else { 0 }
+      } else if grow {
+        0
+      } else {
+        1
+      };
+      let r = change(n, r, k, op, i + 1);
+      if i64.rem(i, every) == 0 {
+        let mk(x, rng) = random.below(n + 2, rng);
+        let mk(y, rng) = random.below(n + 2, rng);
+        let run(m, a, ok) = r;
+        let right = agrees(m, n, a, x - 1, y - 1);
+        let made = well_made(m);
+        continue(i + 1, rng, Run.run(n, m, a, ok && right && made))
+      } else {
+        continue(i + 1, rng, r)
+      }
+    } else {
+      break(r)
+    }
+  };
+  let run(m, a, ok) = r;
+  ordmap.free(i64, i64, up, m, gone, gone);
+  Array.drop(i64, n, a);
+  ok
+}
+
+proc test.a_few_keys() -> Bool { compare(40, 6000, 1, 1) }
+
+proc test.two_levels() -> Bool { compare(400, 20000, 7, 2) }
+
+proc test.three_levels() -> Bool { compare(9000, 120000, 1501, 3) }
+
+proc test.keys_in_order_and_backwards() -> Bool {
+  loop (round: i64 = 0, ok: Bool = true) -> Bool {
+    if round < 4 {
+      let m = loop (
+        i: i64 = 0, m: ordmap.Map(i64, i64, up) = ordmap.new(i64, i64, up)
+      ) -> ordmap.Map(i64, i64, up) {
+        if i < 20000 {
+          let k = if i64.and(round, 1) == 0 { i } else { 20000 - i };
+          continue(i + 1, ordmap.set(i64, i64, up, m, k, k * 2))
+        } else {
+          break(m)
+        }
+      };
+      let made = well_made(m) && ordmap.len(i64, i64, up, m) == 20000 && 2 <= m.height;
+      let m = loop (i: i64 = 0, m: ordmap.Map(i64, i64, up) = m, ok: Bool = true) -> Run(0) {
+        if i < 20000 {
+          let k = if i64.and(round, 2) == 0 { i } else { 20000 - i };
+          let k = if i64.and(round, 1) == 0 {
+            if i64.and(round, 2) == 0 { i } else { 19999 - i }
+          } else {
+            k + (if i64.and(round, 2) == 0 { 1 } else { 0 })
+          };
+          match ordmap.remove(i64, i64, up, m, k) {
+            missing(m) => continue(i + 1, m, false),
+            removed(m, key, v) => continue(i + 1, m, ok && v == k * 2),
+          }
+        } else {
+          break(Run.run(0, m, Array.new(i64, 0, 0), ok))
+        }
+      };
+      let run(m, a, right) = m;
+      let empty = ordmap.len(i64, i64, up, m) == 0 && m.height == 0 && well_made(m);
+      Array.drop(i64, 0, a);
+      ordmap.free(i64, i64, up, m, gone, gone);
+      continue(round + 1, ok && made && right && empty)
+    } else {
+      break(ok)
+    }
+  }
+}
+
+fn name(n: i64) -> Str { std.push_i64("name ", n) }
+
+fn str_end(
+  ref m: ordmap.Map(Str, Str, sort.str_le), p: ordmap.Place(Str, Str, sort.str_le, m)
+) -> Str {
+  match ordmap.read(
+    Str, Str, Str, sort.str_le, m, p, fn(ref k: Str, ref v: Str) => Str.concat(Str.clone(k), v)
+  ) {
+    none => "",
+    some(s) => s,
+  }
+}
+
+proc test.strings_as_keys_and_values() -> Bool {
+  let m = loop (
+    i: i64 = 0, m: ordmap.Map(Str, Str, sort.str_le) = ordmap.new(Str, Str, sort.str_le)
+  ) -> ordmap.Map(Str, Str, sort.str_le) {
+    if i < 3000 {
+      match ordmap.insert(Str, Str, sort.str_le, m, name(i64.rem(i * 7, 1000)), Str.from_i64(i)) {
+        fresh(m) => continue(i + 1, m),
+        replaced(m, k, v) => {
+          Str.drop(k);
+          Str.drop(v);
+          continue(i + 1, m)
+        },
+      }
+    } else {
+      break(m)
+    }
+  };
+  let first = str_end(m, ordmap.first(Str, Str, sort.str_le, m));
+  let last = str_end(m, ordmap.last(Str, Str, sort.str_le, m));
+  let after = str_end(m, ordmap.above(Str, Str, sort.str_le, m, "name 5"));
+  let n = ordmap.len(Str, Str, sort.str_le, m);
+  let m = loop (i: i64 = 0, m: ordmap.Map(Str, Str, sort.str_le) = m) -> ordmap.Map(
+    Str, Str, sort.str_le
+  ) {
+    if i < 500 {
+      let k = name(i * 2);
+      match ordmap.remove(Str, Str, sort.str_le, m, k) {
+        missing(m) => {
+          Str.drop(k);
+          continue(i + 1, m)
+        },
+        removed(m, key, v) => {
+          Str.drop(k);
+          Str.drop(key);
+          Str.drop(v);
+          continue(i + 1, m)
+        },
+      }
+    } else {
+      break(m)
+    }
+  };
+  let left = ordmap.len(Str, Str, sort.str_le, m);
+  let ok = Str.eq(first, "name 02000") && Str.eq(last, "name 9992857")
+    && Str.eq(after, "name 502150") && n == 1000 && left == 500;
+  Str.drop(first);
+  Str.drop(last);
+  Str.drop(after);
+  ordmap.free(Str, Str, sort.str_le, m, Str.drop, Str.drop);
+  ok
+}
+
+proc test.each_stops_when_told() -> Bool {
+  let m = loop (i: i64 = 0, m: ordmap.Map(i64, i64, up) = ordmap.new(i64, i64, up)) -> ordmap.Map(
+    i64, i64, up
+  ) {
+    if i < 1000 {
+      continue(i + 1, ordmap.update(i64, i64, up, m, i64.rem(i, 500), 0, fn(v: i64) => v + 1))
+    } else {
+      break(m)
+    }
+  };
+  let from = 123;
+  ordmap.each_from(
+    i64, i64, up, m, from, proc(k: i64, v: i64) => {
+      io.print_i64(k);
+      k < 126
+    },
+  );
+  ordmap.each(i64, i64, up, m, proc(k: i64, v: i64) => { if v == 2 {} else { io.print_i64(v) } });
+  let n = ordmap.len(i64, i64, up, m);
+  ordmap.free(i64, i64, up, m, gone, gone);
+  n == 500
+}
+
+// An order that is none: keys are lost from sight, but nothing else happens.
+fn odd(x: i64, y: i64) -> Bool {
+  i64.and(x + y, 1) == 1
+}
+
+proc test.an_order_that_is_none() -> Bool {
+  let m = loop (i: i64 = 0, m: ordmap.Map(i64, i64, odd) = ordmap.new(i64, i64, odd)) -> ordmap.Map(
+    i64, i64, odd
+  ) {
+    if i < 5000 {
+      let m = ordmap.set(i64, i64, odd, m, i * 17, i);
+      let k = i * 3;
+      match ordmap.remove(i64, i64, odd, m, k) {
+        missing(m) => continue(i + 1, m),
+        removed(m, k, v) => continue(i + 1, m),
+      }
+    } else {
+      break(m)
+    }
+  };
+  ordmap.free(i64, i64, odd, m, gone, gone);
+  true
+}

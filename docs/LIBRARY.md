@@ -1,7 +1,8 @@
-# The library of containers
+# The library
 
-Vectors, lists, maps and sorting. `vow check` proves everything in these modules except the laws
-of vectors; none of them adds an `axiom`. The examples are checked by `crates/cli/tests/guide.rs`.
+Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5) and programs (section 6). `vow check` proves everything
+in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
+`crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
 
 ## 1. Vectors
@@ -236,7 +237,569 @@ asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for t
 that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
 uses one.
 
-## 3. Limits
+## 3. More containers
+
+| Module | What it is | A step takes |
+|---|---|---|
+| `std/deque.vow` | `deque.Deque(T)`: a sequence with two open ends. | constant time, on average over many |
+| `std/heap.vow` | `heap.Heap(T, le)`: a queue that gives out the first one by an order. | O(log n) |
+| `std/set.vow`, `std/intset.vow` | `set.Set` of strings, `intset.Set` of numbers, on the table of the maps. | constant time, expected |
+| `std/ordmap.vow` | `ordmap.Map(K, V, le)`: a map in the order of its keys, a B-tree. | O(log n) |
+
+**`std/deque.vow`.** `push_back`, `push_front`, `pop_back` and `pop_front` (a `Popped` with the rest, the
+value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
+`deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
+
+**`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
+`to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`. `heap.pop_first` also proves
+that what it gives is the value that stood there. That this is the first one by `le` is tested.
+
+**`std/set.vow`, `std/intset.vow`.** `add`, `has`, `len`, `insert` and `remove` (with whether they changed
+something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
+
+**`std/ordmap.vow`.** What `std/map.vow` has, for keys of any type with an order, and `first`, `last`,
+`floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
+`ordmap.read` gives what a function makes of the key and the value there. `fold_range` and `each_from` go through
+a part of the keys, `pop_first` and `pop_last` take out one at an end.
+
+```vow
+import "std/deque.vow";
+import "std/heap.vow";
+import "std/intset.vow";
+import "std/ordmap.vow";
+
+fn le(a: i64, b: i64) -> Bool { a <= b }
+
+// prints: 9
+// prints: 3
+// prints: 2
+// prints: 1500
+proc main() -> i64 {
+  // Both ends of a sequence.
+  let d = deque.push_front(i64, deque.push_back(i64, deque.new(i64), 1), 9);
+  if 0 < deque.len(i64, d) { io.print_i64(deque.get(i64, d, 0)) } else { Unit.unit };
+  deque.free(i64, d, fn(x: i64) => Unit.unit);
+
+  // The smallest first.
+  let h = heap.push(i64, le, heap.push(i64, le, heap.new(i64, le), 7), 3);
+  if 0 < vec.len(i64, h.items) { io.print_i64(vec.at(i64, h.items, 0)) } else { Unit.unit };
+  heap.free(i64, le, h, fn(x: i64) => Unit.unit);
+
+  let s = intset.add(intset.add(intset.add(intset.new(), 5), 6), 5);
+  io.print_i64(intset.len(s));
+  intset.free(s);
+
+  // From which amount on which price: the last step that is not above 70.
+  let m = ordmap.set(i64, i64, le, ordmap.new(i64, i64, le), 1, 2000);
+  let m = ordmap.set(i64, i64, le, ordmap.set(i64, i64, le, m, 50, 1500), 100, 1200);
+  let amount = 70;
+  let price = ordmap.read(i64, i64, i64, le, m, ordmap.floor(i64, i64, le, m, amount), fn(from: i64, price: i64) => price);
+  match price { none => Unit.unit, some(p) => io.print_i64(p) };
+  ordmap.free(i64, i64, le, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit);
+  0
+}
+```
+
+## 4. Text
+
+### `std/encoding.vow`
+
+| Function | What it does |
+|---|---|
+| `encoding.hex(s)`, `encoding.unhex(s)` | Bytes as hexadecimal digits, and back. |
+| `encoding.base64(s)`, `encoding.unbase64(s)` | Base64 with `+`, `/` and `=` (RFC 4648, section 4). |
+| `encoding.base64url(s, pad)`, `encoding.unbase64url(s, pad)` | With `-` and `_`, with `=` at the end or without (section 5). |
+| `encoding.percent(s)`, `encoding.percent_but(s, keep)`, `encoding.unpercent(s)` | `%` and two digits for all but letters, digits, `-._~` and the characters of `keep` (RFC 3986). |
+| `encoding.form(s)`, `encoding.unform(s)` | The same for the fields of a form: a space is `+`. |
+| `encoding.char_at(s, i)` | The character at byte `i`: `char(code, size)`, `bad(size)` or `done`, with bounds proved. |
+| `encoding.chars(s)`, `encoding.of_chars(v)`, `encoding.count(s)`, `encoding.fold(A, s, start, f)` | Text as a vector of characters, and back; how many; one after the other. |
+| `encoding.is_utf8(s)`, `encoding.utf8_end(s)`, `encoding.repaired(s)` | Whether all of it is UTF-8, up to where it is, and with U+FFFD for what is not. |
+
+A decoder gives `ok(bytes)` or `bad(at)`, the position of the first character that is wrong. It takes
+nothing but what the encoder writes, and capital hexadecimal digits: no line ends in base64, no needless bits.
+`encoding.hex_sized` and `encoding.base64_sized` also give the length of the result as a fact.
+
+```vow
+import "std/encoding.vow";
+
+proc show(d: encoding.Decoded) -> Unit {
+  match d { ok(s) => std.print_line(s), bad(at) => std.print_line(std.push_i64("wrong at ", at)) }
+}
+
+// prints: SGVsbG8h
+// prints: Hello!
+// prints: wrong at 5
+// prints: caf%C3%A9%20%26%20bar
+// prints: 4
+proc main() -> i64 {
+  let b = encoding.base64("Hello!");
+  std.print_line(Str.clone(b));
+  show(encoding.unbase64(b));
+  Str.drop(b);
+  show(encoding.unbase64("SGVsb*8h"));
+  std.print_line(encoding.percent("café & bar"));
+  io.print_i64(encoding.count("café"));
+  0
+}
+```
+
+### `std/url.vow`
+
+Addresses by RFC 3986, and query strings. It is strict, and does not repair what a browser would.
+
+| Function | What it does |
+|---|---|
+| `url.parse(s)` | `ok(u)`, or `bad(at)`. The fields of a `url.Url` are `scheme`, `user`, `host`, `port`, `path`, `query` and `fragment`, still with their `%`. |
+| `url.text(u)`, `url.free(u)` | The address as text; frees it. |
+| `url.resolve(base, r)` | What the reference `r` means in a document at `base`. |
+| `url.normal(u)` | The form in which two addresses are compared: small letters, no `..`, no usual port. |
+| `url.segments(path)`, `url.decoded(s)` | The segments of a path, decoded; one part, decoded. |
+| `url.fields(query)`, `url.field(v, name)`, `url.free_fields(v)` | The fields `name=value`, decoded; the first with a name. |
+| `url.add_field(q, name, value)`, `url.query_of(v)` | Writes a query. |
+
+```vow
+import "std/url.vow";
+
+proc show(d: url.Parsed) -> Unit {
+  match d {
+    ok(u) => { std.print_line(url.text(u)); url.free(u) },
+    bad(at) => std.print_line(std.push_i64("wrong at ", at)),
+  }
+}
+
+// prints: https://example.org/docs/b?q=caf%C3%A9+au+lait
+// prints: wrong at 20
+proc main() -> i64 {
+  let q = url.add_field("", "q", "café au lait");
+  let link = Str.concat("../b?", q);
+  Str.drop(q);
+  match url.parse("https://example.org/docs/new/a#top") {
+    bad(_) => Unit.unit,
+    ok(base) => {
+      match url.parse(link) { ok(r) => show(url.Parsed.ok(url.resolve(base, r))), bad(_) => Unit.unit };
+      url.free(base)
+    },
+  };
+  Str.drop(link);
+  show(url.parse("https://example.org:x/"));
+  0
+}
+```
+
+### `std/regex.vow`
+
+Regular expressions, with the syntax of other languages, in time that is linear in the text whatever the expression
+is. So there is nothing that looks ahead or back, and no `\1`. The first lines of the module list the syntax.
+
+| Function | What it does |
+|---|---|
+| `regex.compile(p)` | `ok(r)`, or `bad(at, why)`. For few states the whole automaton is made here, so compile once and search often. |
+| `regex.is_match(r, s)` | Whether there is a match in `s`. |
+| `regex.find(r, s)`, `regex.find_after(r, s, from)` | The first match: `some(from, to)`, proved to be in the text, or `none`. |
+| `regex.find_all(r, s)` | All matches, a vector of `regex.Span`. |
+| `regex.captures(r, s, from)` | The groups of a match, two positions for each; -1 for a group without a part in it. |
+| `regex.group(s, g, k)`, `regex.group_number(r, name)` | The text of group `k`; the number of the group with a name. |
+| `regex.fold(A, r, s, start, f)` | Goes through all matches with their groups. |
+| `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
+| `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
+
+```vow
+import "std/regex.vow";
+
+// prints: 24.12.2026 and 6.1.2027
+// prints: 2
+// prints: wrong at 1: this ( is not closed
+proc main() -> i64 {
+  match regex.compile("(?<year>\\d+)-0?(?<month>\\d+)-0?(?<day>\\d+)") {
+    bad(_, why) => Str.drop(why),
+    ok(r) => {
+      let s = "2026-12-24 and 2027-01-06";
+      std.print_line(regex.replace(r, s, "${day}.${month}.${year}"));
+      let all = regex.find_all(r, s);
+      io.print_i64(vec.len(regex.Span, all));
+      vec.drop(regex.Span, all);
+      Str.drop(s);
+      regex.free(r)
+    },
+  };
+  match regex.compile("a(b") {
+    ok(r) => regex.free(r),
+    bad(at, why) => {
+      std.print_line(Str.concat(Str.concat(std.push_i64("wrong at ", at), ": "), why));
+      Str.drop(why)
+    },
+  };
+  0
+}
+```
+
+`examples/links.vow` finds the links in a text and writes others.
+
+### `std/csv.vow`
+
+Comma-separated values by RFC 4180, one record at a time from a file or a pipe, or a whole text at once.
+
+| Function | What it does |
+|---|---|
+| `csv.reader(h, separator, most)`, `csv.close(r)` | Records from a handle of `std/io.vow`, each of `most` bytes at most. The separator is a byte, such as `','` or `'\t'`. |
+| `csv.next(r)` | `row(r)`, with the record in `r.row`; `end(r)`; `bad(r, line, why)`; or `error(r, code)`. |
+| `csv.parse(s, separator)`, `csv.free_rows(rows)` | All records of a text: `ok(rows)`, or `bad(line, why)`. |
+| `csv.count(row)`, `csv.field(row, i)`, `csv.is(row, i, s)`, `csv.fields(row)` | How many fields; one as a new text; whether one is `s`, without a copy; all of them. |
+| `csv.place(row, name)` | Which field is `name`, for the record with the names of the columns; or -1. |
+| `csv.push(out, fields, separator)`, `csv.push_field(out, s, separator)` | Appends a record, or one field, with quotes where they are needed. |
+
+```vow
+import "std/csv.vow";
+
+// prints: Ann 30
+// prints: O"Neill, Bob 7
+proc main() -> i64 {
+  match csv.parse("name,hours\nAnn,30\n\"O\"\"Neill, Bob\",7\n", ',') {
+    bad(line, why) => Str.drop(why),
+    ok(rows) => {
+      loop (i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+        if i < vec.len(csv.Row, rows) {
+          let hours = csv.field(vec.at(csv.Row, rows, i), 1);
+          std.print_line(Str.concat(Str.push(csv.field(vec.at(csv.Row, rows, i), 0), ' '), hours));
+          Str.drop(hours);
+          continue(i + 1)
+        } else { break(Unit.unit) }
+      };
+      csv.free_rows(rows)
+    },
+  };
+  0
+}
+```
+
+### `std/gzip.vow`
+
+| Function | What it does |
+|---|---|
+| `gzip.compress(s, level)`, `gzip.decompress(s, most)` | A gzip file. `level` is `gzip.Level.fast`, `usual` or `best`. |
+| `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
+| `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
+| `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. |
+
+A kilobyte can unpack to a megabyte, so `most` says how many bytes may come out. The answer is `ok(text)`, with a proof that
+`Str.len(text) <= most`, `too_long`, or `bad(why)`.
+
+```vow
+import "std/gzip.vow";
+
+proc show(ref packed: Str, most: i64) -> Unit {
+  match gzip.decompress(packed, most) {
+    ok(s) => std.print_line(s),
+    too_long => std.print_line("too long"),
+    bad(why) => std.print_line(why),
+  }
+}
+
+// prints: so it goes, so it goes, so it goes, so it goes
+// prints: too long
+// prints: no such format
+proc main() -> i64 {
+  let packed = gzip.compress("so it goes, so it goes, so it goes, so it goes", gzip.Level.usual);
+  show(packed, 1000);
+  show(packed, 10);
+  show("so it goes", 1000);
+  Str.drop(packed);
+  0
+}
+```
+
+## 5. Numbers
+
+### `std/bigint.vow`
+
+Whole numbers of any size. A `bigint.Int` is owned; the functions lend their arguments and make a new number.
+
+| Function | What it does |
+|---|---|
+| `bigint.of(n)`, `bigint.to_i64(a)` | From an `i64`, and back if it fits. |
+| `bigint.parse(s)`, `bigint.text(a)`, `bigint.parse_hex(s)`, `bigint.hex(a)` | Decimal and hexadecimal text. A text that is no number gives `none`. |
+| `bigint.add(a, b)`, `bigint.sub(a, b)`, `bigint.mul(a, b)` | Sum, difference, product. |
+| `bigint.div_rem(a, b)`, `bigint.div(a, b)`, `bigint.rem(a, b)` | Quotient and remainder, rounded toward 0 as `i64.div` does. For `b` 0 the quotient is 0 and the remainder `a`. |
+| `bigint.mod(a, m)` | The remainder that is not negative. |
+| `bigint.pow(a, n)`, `bigint.pow_mod(a, e, m)`, `bigint.gcd(a, b)` | Power, power modulo `m` (`none` for a negative `e` or `m` 0), greatest common divisor. |
+| `bigint.compare(a, b)`, `bigint.eq(a, b)`, `bigint.sign(a)`, `bigint.is_zero(a)`, `bigint.bits(a)` | Order, sign and size. |
+| `bigint.neg(a)`, `bigint.abs(a)`, `bigint.clone(a)`, `bigint.free(a)` | `neg` and `abs` take their argument. |
+
+```vow
+import "std/bigint.vow";
+
+proc show(a: bigint.Int) -> Unit {
+  std.print_line(bigint.text(a));
+  bigint.free(a)
+}
+
+// prints: 1267650600228229401496703205376
+// prints: 42535295865117307932921825928971026432
+// prints: -4
+proc main() -> i64 {
+  let two = bigint.of(2);
+  let a = bigint.pow(two, 100);
+  let b = bigint.pow(two, 25);
+  let c = bigint.mul(a, b);
+  show(a);
+  show(c);
+  bigint.free(b);
+  bigint.free(two);
+  match bigint.parse("-100000000000000000000000000004") {
+    none => Unit.unit,
+    some(n) => {
+      let ten = bigint.of(10);
+      show(bigint.rem(n, ten));
+      bigint.free(ten);
+      bigint.free(n)
+    },
+  };
+  0
+}
+```
+
+`examples/pi.vow` calculates digits of pi.
+
+### `std/decimal.vow`
+
+Decimal numbers that are exact, for money: 0.1 + 0.2 is 0.3. A number keeps the digits after the point that it was
+written with, its *scale*. Where digits are lost, the call says how many are kept and how it is rounded.
+
+| Function | What it does |
+|---|---|
+| `decimal.parse(s)`, `decimal.text(a)` | `-12.50`, and back with the same digits. A text that is no number gives `none`. |
+| `decimal.of(n, scale)`, `decimal.of_int(n, scale)` | `n` divided by 10 to the `scale`, from an `i64` or a `bigint.Int`. |
+| `decimal.add(a, b)`, `decimal.sub(a, b)`, `decimal.mul(a, b)` | Exact. |
+| `decimal.div(a, b, scale, how)` | The quotient with `scale` digits after the point; `none` for `b` 0. |
+| `decimal.round(a, scale, how)` | `a` with `scale` digits after the point. |
+| `decimal.compare(a, b)`, `decimal.eq(a, b)`, `decimal.sign(a)`, `decimal.is_zero(a)` | By value: 1.0 and 1.00 are equal. |
+| `decimal.trim(a)`, `decimal.neg(a)`, `decimal.abs(a)`, `decimal.clone(a)`, `decimal.free(a)` | `trim` drops zeros at the end. `neg` and `abs` take their argument. |
+
+`how` is a `decimal.Rounding`: `half_even`, `half_up` (from 0) and `half_down` (to 0) go to the nearest and differ in the
+middle; `down` goes to 0, `up` from it, `floor` to the smaller and `ceiling` to the larger number.
+
+```vow
+import "std/decimal.vow";
+
+// prints: 59.97
+// prints: 11.39
+proc main() -> i64 {
+  let price = decimal.of(1999, 2);
+  let three = decimal.of(3, 0);
+  let sum = decimal.mul(price, three);
+  std.print_line(decimal.text(sum));
+  let rate = decimal.of(19, 2);
+  let exact = decimal.mul(sum, rate);
+  let tax = decimal.round(exact, 2, decimal.Rounding.half_up);
+  std.print_line(decimal.text(tax));
+  decimal.free(price);
+  decimal.free(three);
+  decimal.free(sum);
+  decimal.free(rate);
+  decimal.free(exact);
+  decimal.free(tax);
+  0
+}
+```
+
+### `std/calendar.vow`
+
+Days are numbers, counted from 1 January 1970, so that `day + 14` is two weeks later. A `calendar.Moment` is a point in time with
+the distance from UTC, in minutes, at which it is told.
+
+| Function | What it does |
+|---|---|
+| `calendar.day(d)`, `calendar.date_of(day)` | The number of a `calendar.Date.date(year, month, day)`, and back. |
+| `calendar.weekday(day)`, `calendar.days_in(year, month)`, `calendar.is_leap(year)`, `calendar.is_date(d)` | 0 is Sunday. |
+| `calendar.add_months(d, n)` | The same day in another month, or its last one. |
+| `calendar.at(d, hour, minute, second, offset)`, `calendar.of_ns(ns, offset)` | A moment, from a date or from `time.now()`. |
+| `calendar.shown(m)`, `calendar.with_offset(m, offset)` | What calendar and clock show, as a `time.Civil`; the same moment elsewhere. |
+| `calendar.add_seconds(m, n)`, `calendar.compare(a, b)`, `calendar.ns(m)` | Counting with moments. |
+| `calendar.parse(s)`, `calendar.text(m)`, `calendar.parse_date(s)`, `calendar.date_text(d)` | RFC 3339: `2026-01-31T23:59:59.25+01:00`. |
+| `calendar.parse_http(s, year)`, `calendar.http(m)` | `Sat, 31 Jan 2026 22:59:59 GMT`; the two old forms are read, too. |
+
+There are no time zones by name.
+
+```vow
+import "std/calendar.vow";
+
+// prints: 2026-02-28
+// prints: 27
+// prints: Sat, 31 Jan 2026 22:59:59 GMT
+proc main() -> i64 {
+  let some(m) = calendar.parse("2026-01-31T23:59:59.25+01:00") else { none => 1 };
+  let shown = calendar.shown(m);
+  let today = calendar.Date.date(shown.year, shown.month, shown.day);
+  let later = calendar.add_months(today, 1);
+  std.print_line(calendar.date_text(later));
+  io.print_i64(calendar.day(later) - calendar.day(today) - 1);
+  std.print_line(calendar.http(m));
+  0
+}
+```
+
+## 6. Programs
+
+### `std/args.vow`
+
+The arguments of a program, declared once. Each declaration gives a key, and the result is read by that key: a
+name that was not declared, or a flag read as a number, is an error of the compiler.
+
+| Function | What it does |
+|---|---|
+| `args.program(name, about)` | A program without arguments, to which the others add. |
+| `args.flag(p, name, short, help)` | `--name` and `-s`. Read by `args.has` and `args.count`. |
+| `args.option(p, name, short, what, help)`, `args.positional(p, what, help)` | A text. Read by `args.get`, `args.or` and, if there may be more, `args.texts`. |
+| `args.number(p, name, short, what, least, most, help)`, `args.positional_number(p, what, least, most, help)` | A whole number within bounds. Read by `args.int` and `args.ints`. |
+| `args.required(p)`, `args.optional(p)`, `args.many(p)`, `args.preset(p, value)` | Change what was declared last. An option may be missing, a positional argument may not, unless they say so. |
+| `args.read(p)` | Reads the arguments of the program: `ok(r)`, or `stop(status)` after it has shown the help text or the error. |
+| `args.parse(p, list)`, `args.help(p)` | The same for a given list, without printing. |
+
+`examples/times.vow` is a whole program.
+
+```vow
+import "std/args.vow";
+
+// prints: 640 a.png
+// prints: --width: "0" is not a whole number from 1 to 10000
+proc main() -> i64 {
+  let p = args.program("resize", "Makes pictures smaller.");
+  let added(p, width) = args.number(p, "width", "w", "PIXELS", 1, 10000, "The new width.");
+  let p = args.preset(p, "640");
+  let added(p, input) = args.positional(p, "INPUT", "The picture.");
+  match args.parse(p, text.List.cons("a.png", text.List.nil)) {
+    ok(r) => {
+      let name = args.or(r, input, "");
+      std.print_line(Str.concat(Str.push(std.push_i64("", args.int(r, width, 0)), ' '), name));
+      Str.drop(name);
+      args.free_result(r)
+    },
+    help(s) => std.print_line(s),
+    error(s) => std.print_line(s),
+  };
+  match args.parse(p, text.List.cons("--width=0", text.List.nil)) {
+    ok(r) => args.free_result(r),
+    help(s) => std.print_line(s),
+    error(s) => std.print_line(s),
+  };
+  args.free(p);
+  0
+}
+```
+
+### `std/log.vow`
+
+Events with a level and named values, one line each: `time=… level=info msg="request done" status=200`, or the same as an
+object of JSON.
+
+| Function | What it does |
+|---|---|
+| `log.start(h, form, least)` | A log that writes the events from level `least` on to `h`, which is mostly `io.stderr()`. `form` is `log.Form.text` or `log.Form.json`. `log.close(l)` closes it. |
+| `log.debug(l, message)`, `log.info`, `log.warn`, `log.error` | An event of now. |
+| `log.str(e, name, value)`, `log.int`, `log.num`, `log.bool` | Add a value to an event. |
+| `log.send(l, e)` | Writes the line, by one call. |
+| `log.always(l, name, value)` | A value that all events of this log have. |
+| `log.takes(l, level)`, `log.parse_level(s)` | Whether events of a level are written. The level with a name. |
+| `log.event_at(form, ns, level, message)`, `log.line(e)` | The same without a log and without a clock. |
+
+An event below the level costs a comparison. What is logged cannot begin a line of its own or steer a terminal: control
+characters come out as `\n` or `\u001b`.
+
+```vow
+import "std/log.vow";
+
+// prints: {"time":"1970-01-01T00:00:00.005Z","level":"warn","msg":"slow \"disk\"","ms":310}
+proc main() -> i64 {
+  let e = log.event_at(log.Form.json, 5000000, log.Level.warn, "slow \"disk\"");
+  std.print_line(log.line(log.int(e, "ms", 310)));
+  let ok(h) = io.stderr() else { error(code) => code };
+  let l = log.always(log.start(h, log.Form.text, log.Level.info), "task", "copy");
+  log.send(l, log.int(log.info(l, "copied"), "files", 3));
+  log.send(l, log.debug(l, "this one is not written"));
+  log.close(l);
+  0
+}
+```
+
+### `std/path.vow`
+
+Names of files as text; nothing here looks at the disk.
+
+| Function | What it does |
+|---|---|
+| `path.normal(p)` | The shortest path that means the same: `a/c` for `a/./b//../c/`. |
+| `path.join(dir, name)`, `path.resolve(dir, p)` | `name` under `dir`. `resolve` leaves an absolute `p` as it is, `join` does not. |
+| `path.is_local(p)` | Whether `p`, joined to a directory, stays in it. Ask this for a name that comes from elsewhere. |
+| `path.name(p)`, `path.parent(p)` | `c.txt` and `/a/b` of `/a/b/c.txt`. |
+| `path.stem(p)`, `path.extension(p)`, `path.with_extension(p, e)` | `a.tar` and `.gz` of `a.tar.gz`. |
+| `path.relative(from, to)` | The way from one directory to another, or none. |
+
+```vow
+import "std/path.vow";
+
+// prints: /srv/files/a.txt
+// prints: refused
+proc serve(ref name: Str) -> Unit {
+  if path.is_local(name) { std.print_line(path.join("/srv/files", name)) } else { std.print_line("refused") }
+}
+
+proc main() -> i64 {
+  serve("./x/../a.txt");
+  serve("x/../../secret");
+  0
+}
+```
+
+### `std/uuid.vow`
+
+| Function | What it does |
+|---|---|
+| `uuid.v4()`, `uuid.v7()` | A random identifier, and one that sorts by the time it was made at: `ok(id)` or `error(code)`. |
+| `uuid.of_random(a, b)`, `uuid.of_time(ns, b)` | The same from given bits, for tests. |
+| `uuid.text(id)`, `uuid.parse(s)` | The 36 characters. |
+| `uuid.eq(a, b)`, `uuid.compare(a, b)`, `uuid.version(id)`, `uuid.milliseconds(id)` | What two of them, and one of them, tell. |
+
+```vow
+import "std/uuid.vow";
+
+// prints: 017f22e2-79b0-7000-8000-00000000002a
+// prints: 36
+proc main() -> i64 {
+  std.print_line(uuid.text(uuid.of_time(1645557742000000000, 42)));
+  let ok(id) = uuid.v4() else { error(code) => code };
+  let s = uuid.text(id);
+  io.print_i64(Str.len(s));
+  Str.drop(s);
+  0
+}
+```
+
+### `std/semver.vow`
+
+`semver.parse(s)`, `semver.text(v)`, `semver.compare(a, b)` and `semver.free(v)`: versions such as `1.4.0-beta.2+linux` by the
+rules of Semantic Versioning 2.0.0, with the fields `major`, `minor`, `patch`, `pre` and `build`. There are no ranges such as
+`^1.2`.
+
+```vow
+import "std/semver.vow";
+
+// prints: -1
+proc main() -> i64 {
+  let some(a) = semver.parse("1.4.0-beta.2") else { none => 1 };
+  let some(b) = semver.parse("1.4.0-beta.11") else {
+    none => {
+      semver.free(a);
+      1
+    },
+  };
+  io.print_i64(semver.compare(a, b));
+  semver.free(a);
+  semver.free(b);
+  0
+}
+```
+
+## 7. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

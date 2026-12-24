@@ -1,0 +1,68 @@
+import "cases.vow";
+import "std/encoding.vow";
+import "std/vec.vow";
+
+fn shown(d: encoding.Decoded) -> Str {
+  match d {
+    ok(s) => {
+      let h = encoding.hex(s);
+      let u = Str.drop(s);
+      h
+    },
+    bad(at) => std.push_i64("bad ", at),
+  }
+}
+
+fn numbers(ref v: vec.Vec(i64), i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases vec.len(i64, v) - i {
+  if i < vec.len(i64, v) {
+    numbers(v, i + 1, std.push_i64(Str.push(r, ' '), vec.at(i64, v, i)))
+  } else {
+    r
+  }
+}
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "hex") {
+    encoding.hex(a)
+  } else if Str.eq(op, "unhex") {
+    shown(encoding.unhex(a))
+  } else if Str.eq(op, "base64") {
+    encoding.base64(a)
+  } else if Str.eq(op, "unbase64") {
+    shown(encoding.unbase64(a))
+  } else if Str.eq(op, "base64url") {
+    encoding.base64url(a, false)
+  } else if Str.eq(op, "unbase64url") {
+    shown(encoding.unbase64url(a, false))
+  } else if Str.eq(op, "unbase64url=") {
+    shown(encoding.unbase64url(a, true))
+  } else if Str.eq(op, "percent") {
+    encoding.percent_but(a, b)
+  } else if Str.eq(op, "unpercent") {
+    shown(encoding.unpercent(a))
+  } else if Str.eq(op, "form") {
+    encoding.form(a)
+  } else if Str.eq(op, "unform") {
+    shown(encoding.unform(a))
+  } else if Str.eq(op, "utf8") {
+    std.push_i64("", encoding.utf8_end(a))
+  } else if Str.eq(op, "repaired") {
+    let t = encoding.repaired(Str.clone(a));
+    let h = encoding.hex(t);
+    let u = Str.drop(t);
+    h
+  } else if Str.eq(op, "chars") {
+    let v = encoding.chars(a);
+    let r = numbers(v, 0, std.push_i64("", encoding.count(a)));
+    let u = vec.drop(i64, v);
+    r
+  } else {
+    "?"
+  };
+  let u = Str.drop(a);
+  let u = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

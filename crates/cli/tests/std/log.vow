@@ -1,0 +1,98 @@
+// `std/log.vow`: both forms, quoting, levels, and what reaches the output.
+// `peer/log.mjs` reads what is written with the JSON parser of Node.
+import "std/log.vow";
+
+// 2026-01-31T23:59:59.007Z
+fn when() -> i64 { 1769903999007000000 }
+
+fn gives(e: log.Event, ref want: Str) -> Bool {
+  let s = log.line(e);
+  let good = Str.eq(s, want);
+  let _ = Str.drop(s);
+  good
+}
+
+fn some(form: log.Form) -> log.Event {
+  let e = log.event_at(form, when(), log.Level.warn, "slow \"disk\"");
+  log.str(log.bool(log.num(log.int(e, "ms", -5), "load", 0.5), "ok", false), "path", "/a")
+}
+
+proc test.both_forms() -> Bool {
+  gives(
+    some(log.Form.text),
+    "time=2026-01-31T23:59:59.007Z level=warn msg=\"slow \\\"disk\\\"\" ms=-5 load=0.5 ok=false path=/a",
+  )
+    && gives(
+      some(log.Form.json),
+      "{\"time\":\"2026-01-31T23:59:59.007Z\",\"level\":\"warn\",\"msg\":\"slow \\\"disk\\\"\",\"ms\":-5,\"load\":0.5,\"ok\":false,\"path\":\"/a\"}",
+    )
+}
+
+fn word(ref s: Str, ref want: Str) -> Bool {
+  let e = log.str(log.Event.mk(true, false, ""), s, s);
+  let line = Str.push(Str.concat(Str.push(Str.concat(" ", want), '='), want), 10);
+  let got = std.push_newline(log.line(e));
+  let good = Str.eq(got, line);
+  let _ = Str.drop(line);
+  let _ = Str.drop(got);
+  good
+}
+
+fn is_word(s: Str, ref want: Str) -> Bool {
+  let good = word(s, want);
+  let _ = Str.drop(s);
+  good
+}
+
+// This character is put between quotes and not changed.
+fn as_it_is(c: i64) -> Bool {
+  let want = Str.push(text.push_char(Str.push("", 34), c), 34);
+  let good = is_word(text.push_char("", c), want);
+  let _ = Str.drop(want);
+  good
+}
+
+proc test.quotes() -> Bool {
+  word("a", "a") && word("", "\"\"") && word("a b", "\"a b\"") && word("a=b", "\"a=b\"")
+    && word("a\\b", "\"a\\\\b\"") && word("\n\r\t", "\"\\n\\r\\t\"") && word("zoé 😀", "\"zoé 😀\"")
+    && is_word(Str.push("", 27), "\"\\u001b\"") && is_word(Str.push("x", 127), "\"x\\u007f\"")
+    && is_word(text.push_char("", 155), "\"\\u009b\"") && as_it_is(160)
+    && is_word(text.push_char("", 8232), "\"\\u2028\"")
+    && is_word(text.push_char("", 8233), "\"\\u2029\"") && as_it_is(8231) && as_it_is(8234)
+}
+
+proc test.bad_bytes() -> Bool {
+  is_word(Str.push("", 255), "\"�\"") && is_word(Str.push(Str.push("a", 226), 128), "\"a�\"")
+    && is_word(Str.push(Str.push("", 194), 'x'), "\"�x\"")
+}
+
+fn same_level(ref s: Str, want: i64) -> Bool {
+  match log.parse_level(s) {
+    none => want == -1,
+    some(level) => log.rank(level) == want,
+  }
+}
+
+proc test.levels() -> Bool {
+  same_level("debug", 0) && same_level("INFO", 1) && same_level("Warning", 2)
+    && same_level("warn", 2) && same_level("error", 3) && same_level("", -1)
+    && same_level("infos", -1)
+}
+
+// What is below the level is not put together.
+proc test.below_the_level() -> Bool {
+  let ok(h) = io.stderr() else { error(_) => false };
+  let l = log.always(log.start(h, log.Form.json, log.Level.error), "task", "a");
+  let e = log.str(log.int(log.warn(l, "not seen"), "n", 1), "s", "x");
+  let quiet = gives(e, "");
+  let e = log.error(l, "seen");
+  let s = log.line(e);
+  let loud = text.ends_with(s, "\"level\":\"error\",\"msg\":\"seen\",\"task\":\"a\"}");
+  Str.drop(s);
+  let sent = match log.send(l, log.debug(l, "not seen")) {
+    ok => true,
+    error(_) => false,
+  };
+  log.close(l);
+  quiet && loud && sent
+}

@@ -169,7 +169,8 @@ To replace a file so that nobody ever sees half of it, write a new file beside i
 `time.now()` is the time in nanoseconds since 1970, `time.monotonic()` a clock for measuring that is
 never set back. `time.sleep(ns)`; `time.after(at, ns)` is the end of a wait that begins at `at`, and
 the largest number instead of one that wraps. `time.rfc3339(ns)` and `time.http_date(ns)` format,
-`time.civil(ns)` gives the parts. All dates are in UTC.
+`time.civil(ns)` gives the parts. All dates are in UTC; `std/calendar.vow` reads dates, counts with them and knows distances from
+UTC ([`LIBRARY.md`](LIBRARY.md), section 5).
 
 `random.fill` and `random.seed` get bytes from the system that are fit for keys. The generator
 (`random.from`, `random.next`, `random.below`) is a pure function of its seed, not fit for secrets:

@@ -1,0 +1,309 @@
+// Decimal numbers that are exact, for money and for everything that is counted in tenths. `import "std/decimal.vow";`
+//
+// A number is `units` divided by 10 to the `scale`: 12.50 is 1250 with the scale 2. The scale is the number of digits after
+// the point, and stays as it is written: 12.50 and 12.5 are equal, but not the same text. Sums and products are exact. Where
+// digits are lost, in `round` and `div`, the call says how many are kept and how it is rounded.
+//
+// The functions lend their arguments (`ref`) and make a new number, but for `neg` and `abs`, which take theirs.
+// There is nothing with an exponent (`1e5`) and no way from or to a float.
+//
+// Proved: that everything ends and that all places are in bounds. That the results are right is tested, against whole numbers in Node
+// for all ways of rounding.
+
+import "std/bigint.vow";
+import "std/option.vow";
+import "std/text.vow";
+
+type decimal.Dec : Own {
+  dec(units: bigint.Int, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)),
+}
+
+type decimal.Rounding {
+  // To the nearest; what is in the middle goes to the even digit, away from 0, or toward 0.
+  half_even,
+  half_up,
+  half_down,
+  // Toward 0; away from it; to the next smaller number; to the next larger one.
+  down,
+  up,
+  floor,
+  ceiling,
+}
+
+// `n` divided by 10 to the `scale`: `decimal.of(1999, 2)` is 19.99.
+fn decimal.of(
+  n: i64, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
+) -> decimal.Dec {
+  decimal.Dec.dec(bigint.of(n), scale)
+}
+
+fn decimal.of_int(
+  n: bigint.Int, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
+) -> decimal.Dec {
+  decimal.Dec.dec(n, scale)
+}
+
+fn decimal.free(a: decimal.Dec) -> Unit {
+  let dec(units, _) = a;
+  bigint.free(units)
+}
+
+fn decimal.clone(ref a: decimal.Dec) -> decimal.Dec {
+  decimal.Dec.dec(bigint.clone(a.units), a.scale)
+}
+
+fn decimal.neg(a: decimal.Dec) -> decimal.Dec {
+  let dec(units, scale) = a;
+  decimal.Dec.dec(bigint.neg(units), scale)
+}
+
+fn decimal.abs(a: decimal.Dec) -> decimal.Dec {
+  let dec(units, scale) = a;
+  decimal.Dec.dec(bigint.abs(units), scale)
+}
+
+// -1, 0 or 1.
+fn decimal.sign(ref a: decimal.Dec) -> i64 { bigint.sign(a.units) }
+
+fn decimal.is_zero(ref a: decimal.Dec) -> Bool { bigint.is_zero(a.units) }
+
+// `x` times 10 to the `n`.
+fn decimal.shifted(ref x: bigint.Int, n: i64) -> bigint.Int {
+  if n <= 0 || bigint.is_zero(x) {
+    bigint.clone(x)
+  } else {
+    let ten = bigint.of(10);
+    let p = bigint.pow(ten, n);
+    let r = bigint.mul(x, p);
+    let _ = bigint.free(ten);
+    let _ = bigint.free(p);
+    r
+  }
+}
+
+// `a + b`, or `a - b` if `minus`.
+fn decimal.sum(ref a: decimal.Dec, ref b: decimal.Dec, minus: Bool) -> decimal.Dec {
+  let scale = if a.scale < b.scale { b.scale } else { a.scale };
+  let x = decimal.shifted(a.units, scale - a.scale);
+  let y = decimal.shifted(b.units, scale - b.scale);
+  let r = bigint.sum(x, y, minus);
+  let _ = bigint.free(x);
+  let _ = bigint.free(y);
+  decimal.Dec.dec(r, scale)
+}
+
+// The scale is the larger one of both.
+fn decimal.add(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec {
+  decimal.sum(a, b, false)
+}
+
+fn decimal.sub(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec { decimal.sum(a, b, true) }
+
+// -1, 0 or 1, as `a` is less than `b`, equal or more. 1.0 and 1.00 are equal.
+fn decimal.compare(ref a: decimal.Dec, ref b: decimal.Dec) -> i64 {
+  if a.scale == b.scale {
+    bigint.compare(a.units, b.units)
+  } else if bigint.sign(a.units) != bigint.sign(b.units) {
+    if bigint.sign(a.units) < bigint.sign(b.units) { -1 } else { 1 }
+  } else {
+    let x = decimal.shifted(a.units, b.scale - a.scale);
+    let y = decimal.shifted(b.units, a.scale - b.scale);
+    let r = bigint.compare(x, y);
+    let _ = bigint.free(x);
+    let _ = bigint.free(y);
+    r
+  }
+}
+
+fn decimal.eq(ref a: decimal.Dec, ref b: decimal.Dec) -> Bool { decimal.compare(a, b) == 0 }
+
+// Whether a quotient goes one further from 0. `half`: whether what is left of the divisor is less than its half (-1), the half (0) or
+// more; `odd`: whether the last digit is.
+fn decimal.is_away(how: decimal.Rounding, half: i64, odd: Bool, negative: Bool) -> Bool {
+  match how {
+    half_even => 0 < half || (half == 0 && odd),
+    half_up => 0 <= half,
+    half_down => 0 < half,
+    down => false,
+    up => true,
+    floor => negative,
+    ceiling => !negative,
+  }
+}
+
+fn decimal.next(q: bigint.Int, negative: Bool, away: Bool) -> bigint.Int {
+  if away {
+    let one = bigint.of(if negative { -1 } else { 1 });
+    let r = bigint.add(q, one);
+    let _ = bigint.free(q);
+    let _ = bigint.free(one);
+    r
+  } else {
+    q
+  }
+}
+
+// `x / y`, rounded, for a `y` that is not 0.
+fn decimal.quotient(ref x: bigint.Int, ref y: bigint.Int, how: decimal.Rounding) -> bigint.Int {
+  let divided(q, r) = bigint.div_rem(x, y);
+  if bigint.is_zero(r) {
+    let _ = bigint.free(r);
+    q
+  } else {
+    let negative = if x.negative { !y.negative } else { y.negative };
+    let two = bigint.of(2);
+    let r = bigint.abs(r);
+    let d = bigint.mul(r, two);
+    let size = bigint.abs(bigint.clone(y));
+    let half = bigint.compare(d, size);
+    let last = bigint.rem(q, two);
+    let odd = !bigint.is_zero(last);
+    let _ = bigint.free(two);
+    let _ = bigint.free(r);
+    let _ = bigint.free(d);
+    let _ = bigint.free(size);
+    let _ = bigint.free(last);
+    decimal.next(q, negative, decimal.is_away(how, half, odd, negative))
+  }
+}
+
+// `x` divided by 10 to the `n`, rounded.
+fn decimal.lowered(ref x: bigint.Int, n: i64, how: decimal.Rounding) -> bigint.Int {
+  if n <= 0 || bigint.is_zero(x) {
+    bigint.clone(x)
+  }
+  // 10^n is more than 2^(3 n): then `x` is less than a tenth of it, and it need not be calculated.
+  else if bigint.bits(x) < 3 * (n - 1) {
+    decimal.next(bigint.of(0), x.negative, decimal.is_away(how, -1, false, x.negative))
+  } else {
+    let one = bigint.of(1);
+    let p = decimal.shifted(one, n);
+    let r = decimal.quotient(x, p, how);
+    let _ = bigint.free(one);
+    let _ = bigint.free(p);
+    r
+  }
+}
+
+// `a` with `scale` digits after the point.
+fn decimal.round(
+  ref a: decimal.Dec, scale: i64, how: decimal.Rounding,
+  ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
+) -> decimal.Dec {
+  if a.scale <= scale {
+    decimal.Dec.dec(decimal.shifted(a.units, scale - a.scale), scale)
+  } else {
+    decimal.Dec.dec(decimal.lowered(a.units, a.scale - scale, how), scale)
+  }
+}
+
+// The scale is the sum of both. (If that is more than 1000000000, the digits after it are cut off.)
+fn decimal.mul(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec {
+  let x = bigint.mul(a.units, b.units);
+  let scale = a.scale + b.scale;
+  if scale <= 1000000000 {
+    decimal.Dec.dec(x, scale)
+  } else {
+    let y = decimal.lowered(x, scale - 1000000000, decimal.Rounding.down);
+    let _ = bigint.free(x);
+    decimal.Dec.dec(y, 1000000000)
+  }
+}
+
+// `a / b` with `scale` digits after the point; `none` if `b` is 0.
+fn decimal.div(
+  ref a: decimal.Dec, ref b: decimal.Dec, scale: i64, how: decimal.Rounding,
+  ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
+) -> option.Owned(decimal.Dec) {
+  if bigint.is_zero(b.units) {
+    option.Owned.none(decimal.Dec)
+  } else {
+    let more = scale + b.scale - a.scale;
+    let x = decimal.shifted(a.units, more);
+    let y = decimal.shifted(b.units, -more);
+    let q = decimal.quotient(x, y, how);
+    let _ = bigint.free(x);
+    let _ = bigint.free(y);
+    option.Owned.some(decimal.Dec, decimal.Dec.dec(q, scale))
+  }
+}
+
+// ----- Text -----
+
+fn decimal.pad(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { decimal.pad(Str.push(s, '0'), n - 1) } else { s }
+}
+
+// All digits, with the zeros at the end: `-0.50`.
+fn decimal.text(ref a: decimal.Dec) -> Str {
+  let size = bigint.abs(bigint.clone(a.units));
+  let s = bigint.text(size);
+  let _ = bigint.free(size);
+  let sign = if a.units.negative { "-" } else { "" };
+  let whole = Str.len(s) - a.scale;
+  let out = if 0 < whole { text.append_range(sign, s, 0, whole) } else { Str.push(sign, '0') };
+  let out = if 0 < a.scale {
+    text.append_range(decimal.pad(Str.push(out, '.'), -whole), s, whole, Str.len(s))
+  } else {
+    out
+  };
+  let _ = Str.drop(s);
+  out
+}
+
+// The end of the digits that start at `i`.
+fn decimal.digits(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    if text.is_digit(Str.byte(s, i)) { decimal.digits(s, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
+// The number that `s` is: `12`, `-0.50`, `+3.0`, with a digit on both sides of a point, and nothing else. The scale is the number
+// of digits after the point.
+fn decimal.parse(ref s: Str) -> option.Owned(decimal.Dec) {
+  let start = bigint.start_of(s);
+  let mid = if 0 <= start { decimal.digits(s, start) } else { start };
+  let point = text.byte_at(s, mid) == '.';
+  let end = if point && 0 <= mid && mid < 4611686018427387904 {
+    decimal.digits(s, mid + 1)
+  } else {
+    mid
+  };
+  let scale = if point { end - mid - 1 } else { 0 };
+  if mid <= start || end != Str.len(s) || (point && scale <= 0) || scale < 0 || 1000000000 < scale {
+    option.Owned.none(decimal.Dec)
+  } else {
+    let t = text.append_range(text.slice(s, 0, mid), s, if point { mid + 1 } else { mid }, end);
+    let n = bigint.parse(t);
+    let _ = Str.drop(t);
+    match n {
+      none => option.Owned.none(decimal.Dec),
+      some(units) => option.Owned.some(decimal.Dec, decimal.Dec.dec(units, scale)),
+    }
+  }
+}
+
+// `n` and how many zeros stand before `end`, but not more than `most`.
+fn decimal.zeros(ref s: Str, end: i64, most: i64, n: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> i64
+  decreases most - n {
+  if n < most && text.byte_at(s, end - 1) == '0' {
+    decimal.zeros(s, end - 1, most, n + 1)
+  } else {
+    n
+  }
+}
+
+// `a` without the zeros at its end: 1.50 is 1.5, and 2.00 is 2.
+fn decimal.trim(ref a: decimal.Dec) -> decimal.Dec {
+  let s = bigint.text(a.units);
+  let n = if bigint.is_zero(a.units) { a.scale } else { decimal.zeros(s, Str.len(s), a.scale, 0) };
+  let _ = Str.drop(s);
+  if 0 <= n && n <= a.scale {
+    decimal.Dec.dec(decimal.lowered(a.units, n, decimal.Rounding.down), a.scale - n)
+  } else {
+    decimal.clone(a)
+  }
+}

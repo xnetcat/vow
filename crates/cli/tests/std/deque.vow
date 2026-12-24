@@ -1,0 +1,158 @@
+// `std/deque.vow` against a model: the numbers in a queue are consecutive when each push adds the next
+// one at its end, so a queue is known by its first number and its length.
+import "std/deque.vow";
+import "std/random.vow";
+
+fn name(n: i64) -> Str { std.push_i64("value ", n) }
+
+fn named(ref s: Str, n: i64) -> Bool {
+  let t = name(n);
+  let same = Str.eq(s, t);
+  let u = Str.drop(t);
+  same
+}
+
+type Run : Own { run(d: deque.Deque(Str), first: i64, ok: Bool) }
+
+// One operation: `op` below `push` adds a value, at the front for odd numbers.
+proc step(r: Run, op: i64, push: i64) -> Run {
+  let run(d, first, ok) = r;
+  let n = deque.len(Str, d);
+  if i64.rem(op, 100) < push {
+    if i64.and(i64.shr_u(op, 8), 1) == 0 {
+      let d = deque.push_back(Str, d, name(first + n));
+      let ok = ok && deque.len(Str, d) == n + 1;
+      Run.run(d, first, ok)
+    } else {
+      let d = deque.push_front(Str, d, name(first - 1));
+      let ok = ok && deque.len(Str, d) == n + 1;
+      Run.run(d, first - 1, ok)
+    }
+  } else if 0 < n {
+    if i64.and(i64.shr_u(op, 8), 1) == 0 {
+      let popped(d, x) = deque.pop_front(Str, d);
+      let ok = ok && named(x, first) && deque.len(Str, d) == n - 1;
+      Str.drop(x);
+      Run.run(d, first + 1, ok)
+    } else {
+      let popped(d, x) = deque.pop_back(Str, d);
+      let ok = ok && named(x, first + n - 1) && deque.len(Str, d) == n - 1;
+      Str.drop(x);
+      Run.run(d, first, ok)
+    }
+  } else {
+    Run.run(d, first, ok)
+  }
+}
+
+fn all_right(
+  ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> Bool decreases deque.len(Str, d) - i {
+  if i < deque.len(Str, d) {
+    let here = deque.look(Str, Bool, d, i, fn(ref s: Str) => named(s, first + i));
+    here && all_right(d, first, i + 1)
+  } else {
+    true
+  }
+}
+
+proc test.random_operations() -> Bool {
+  let r = loop (
+    i: i64 = 0, rng: random.Rng = random.from(7), r: Run = Run.run(deque.new(Str), 0, true)
+  ) -> Run {
+    if i < 60000 {
+      let mk(op, rng) = random.next(rng);
+      // It grows for a while, then shrinks, and so on.
+      let push = if i64.and(i64.div(i, 3000), 1) == 0 { 58 } else { 40 };
+      let r = step(r, i64.shr_u(op, 1), push);
+      if i64.rem(i, 501) == 0 {
+        let run(d, first, ok) = r;
+        let ok = ok && all_right(d, first, 0);
+        continue(i + 1, rng, Run.run(d, first, ok))
+      } else {
+        continue(i + 1, rng, r)
+      }
+    } else {
+      break(r)
+    }
+  };
+  let run(d, first, ok) = r;
+  deque.free(Str, d, Str.drop);
+  ok
+}
+
+proc numbers(front: i64, back: i64) -> deque.Deque(i64) {
+  let d = loop (i: i64 = 1, d: deque.Deque(i64) = deque.new(i64)) -> deque.Deque(i64) {
+    if i <= front { continue(i + 1, deque.push_front(i64, d, -i)) } else { break(d) }
+  };
+  loop (i: i64 = 0, d: deque.Deque(i64) = d) -> deque.Deque(i64) {
+    if i < back { continue(i + 1, deque.push_back(i64, d, i)) } else { break(d) }
+  }
+}
+
+fn digits(ref d: deque.Deque(i64)) -> i64 {
+  deque.fold(i64, i64, d, 1, fn(a: i64, x: i64) => a * 10 + x + 4)
+}
+
+proc test.fold_goes_from_the_first_to_the_last() -> Bool {
+  let d = numbers(4, 3);
+  let r = digits(d) == 10123456;
+  deque.free(i64, d, fn(x: i64) => Unit.unit);
+  r
+}
+
+proc test.to_vec_keeps_the_order() -> Bool {
+  loop (front: i64 = 0, back: i64 = 0, ok: Bool = true) -> Bool {
+    if front == 5 {
+      break(ok)
+    } else {
+      let v = deque.to_vec(i64, numbers(front, back));
+      let sum = vec.fold(i64, i64, v, 0, fn(a: i64, x: i64) => a * 10 + x + 5);
+      let d = numbers(front, back);
+      let same = sum == deque.fold(i64, i64, d, 0, fn(a: i64, x: i64) => a * 10 + x + 5);
+      let ok = ok && same && vec.len(i64, v) == front + back;
+      deque.free(i64, d, fn(x: i64) => Unit.unit);
+      let d = deque.of_vec(i64, v);
+      let ok = ok && deque.len(i64, d) == front + back;
+      deque.free(i64, d, fn(x: i64) => Unit.unit);
+      if back == 4 { continue(front + 1, 0, ok) } else { continue(front, back + 1, ok) }
+    }
+  }
+}
+
+proc test.swap_and_get() -> Bool {
+  let d = numbers(2, 2);
+  if 3 < deque.len(i64, d) {
+    let popped(d, a) = deque.swap(i64, d, 0, 9);
+    let popped(d, b) = deque.swap(i64, d, 3, 8);
+    let ok = a == -2 && b == 1 && deque.get(i64, d, 0) == 9 && deque.get(i64, d, 1) == -1
+      && deque.get(i64, d, 2) == 0 && deque.get(i64, d, 3) == 8;
+    deque.free(i64, d, fn(x: i64) => Unit.unit);
+    ok
+  } else {
+    deque.free(i64, d, fn(x: i64) => Unit.unit);
+    false
+  }
+}
+
+proc test.each_counts_from_zero() -> Bool {
+  let d = numbers(3, 3);
+  deque.each(i64, d, proc(i: i64, ref x: i64) => { io.print_i64(i - x) });
+  deque.free(i64, d, fn(x: i64) => Unit.unit);
+  true
+}
+
+// The two ends in turn, which is what makes the vectors move the most.
+proc test.both_ends_in_turn() -> Bool {
+  let d = numbers(0, 200000);
+  loop (i: i64 = 0, d: deque.Deque(i64) = d, ok: Bool = true) -> Bool {
+    if 1 < deque.len(i64, d) {
+      let popped(d, a) = deque.pop_front(i64, d);
+      let popped(d, b) = deque.pop_back(i64, d);
+      continue(i + 1, d, ok && a == i && b == 199999 - i)
+    } else {
+      deque.free(i64, d, fn(x: i64) => Unit.unit);
+      break(ok && i == 100000)
+    }
+  }
+}
