@@ -311,14 +311,16 @@ fn every_module_of_the_library_both_ways() {
 
 /// Writes the modules of `std/` with short forms, for a time when nobody else changes them:
 /// `cargo test -p vow-cli --test light -- --ignored write_the_library`. It leaves out `builtins.vow` and
-/// `std.vow`, whose signatures docs/LANGUAGE.md lists.
+/// `std.vow`, whose signatures docs/LANGUAGE.md lists. Tests that name lines of `std/` need the new ones then.
 #[test]
 #[ignore = "changes the files of std/"]
 fn write_the_library() {
     each(STD_MODULES, |(name, src)| {
         let before = Before::library(name, src).unwrap_or_else(|d| panic!("{name}: {d:?}"));
         let short = lighten_from(before, src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let text = vow_cli::fmt::format(&short).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let laid_out = |text: &str| vow_cli::fmt::format(text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        // A module with a layout of its own keeps it.
+        let text = if laid_out(src) == *src { laid_out(&short) } else { short };
         std::fs::write(root().join("std").join(name), text).expect("write");
     });
 }
