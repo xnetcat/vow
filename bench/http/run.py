@@ -42,7 +42,7 @@ def main():
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
     path = lambda name: os.path.join(args.out, name)
-    subprocess.run([VOW, "build", os.path.join(HERE, "server.vow"), "--target", "linux-x86_64", "-o", path("vow")],
+    subprocess.run([VOW, "build", os.path.join(HERE, "server.vow"), "-o", path("vow")],
                    check=True, stdout=subprocess.DEVNULL)
     for name in ("server", "load"):
         subprocess.run(["clang", "-O2", "-D_GNU_SOURCE", "-Wno-macro-redefined", os.path.join(HERE, f"{name}.c"), "-o",

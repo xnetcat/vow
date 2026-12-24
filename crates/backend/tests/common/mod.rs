@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[allow(unused_imports)]
-pub use vow_backend::{BackendError, ErrorKind, Exit, HostCall, Interpreter, Options, Run};
+pub use vow_backend::{BackendError, ErrorKind, Exit, HostCall, Interpreter, Options, Run, Target};
 pub use vow_ir::*;
 
 // ---------------------------------------------------------------------------------------
@@ -265,11 +265,11 @@ pub const MODES: [bool; 2] = [false, true];
 pub const NATIVE_MODES: [(bool, bool); 3] = [(false, true), (true, true), (true, false)];
 
 thread_local! {
-    /// The mode `emit_wasm` and `emit_elf_x86_64` use on this thread (see `in_both_modes`).
+    /// The mode `emit_wasm` and `emit_executable` use on this thread (see `in_both_modes`).
     static OPTIMIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Runs `test` once per mode; `emit_wasm` and `emit_elf_x86_64` inside it follow the mode.
+/// Runs `test` once per mode; `emit_wasm` and `emit_executable` inside it follow the mode.
 pub fn in_both_modes(test: impl Fn()) {
     for opt in MODES {
         eprintln!("-- optimize: {}", opt);
@@ -279,28 +279,49 @@ pub fn in_both_modes(test: impl Fn()) {
     OPTIMIZE.with(|o| o.set(true));
 }
 
-pub fn emit_wasm(p: &Program) -> Result<Vec<u8>, BackendError> {
-    emit_wasm_with(p, OPTIMIZE.with(|o| o.get()))
+/// Whether that is the mode now.
+pub fn optimize() -> bool {
+    OPTIMIZE.with(|o| o.get())
 }
 
-pub fn emit_elf_x86_64(p: &Program) -> Result<Vec<u8>, BackendError> {
-    emit_elf_with(p, OPTIMIZE.with(|o| o.get()))
+pub fn emit_wasm(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_wasm_with(p, optimize())
+}
+
+/// The target whose programs run here. The tests make executables for it.
+pub fn host() -> Target {
+    Target::host().expect("the tests need a machine that a native target is for")
+}
+
+pub fn emit_executable(p: &Program) -> Result<Vec<u8>, BackendError> {
+    emit_executable_with(p, optimize())
 }
 
 pub fn emit_wasm_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_wasm(p, &Options { optimize, bounds_checks: true, ..Options::default() })
 }
 
-pub fn emit_elf_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks: true, ..Options::default() })
+pub fn emit_executable_with(p: &Program, optimize: bool) -> Result<Vec<u8>, BackendError> {
+    emit_native(p, (optimize, true))
 }
 
 pub fn emit_wasm_in(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
     vow_backend::emit_wasm(p, &Options { optimize, bounds_checks, ..Options::default() })
 }
 
+/// No program of the tests needs more memory. One that was compiled wrongly may ask for all there
+/// is, and macOS has no other limit.
+const MOST_MEMORY: Option<u64> = Some(4 << 30);
+
 pub fn emit_native(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Result<Vec<u8>, BackendError> {
-    vow_backend::emit_elf_x86_64(p, &Options { optimize, bounds_checks, ..Options::default() })
+    let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
+    vow_backend::emit_native(p, &options, host())
+}
+
+/// On ARM64: the same with the long form of almost every branch and address.
+fn emit_with_long_branches(p: &Program, (optimize, bounds_checks): (bool, bool)) -> Option<Vec<u8>> {
+    let options = Options { optimize, bounds_checks, most_memory: MOST_MEMORY, ..Options::default() };
+    host().arm64().then(|| vow_backend::emit_arm64_with_long_branches(p, &options, host()).expect("emit"))
 }
 
 /// SplitMix64: small, deterministic, good enough for test generation.
@@ -708,8 +729,9 @@ pub fn run_wasm_batch(modules: &[Vec<u8>]) -> Vec<Result<Outcome, String>> {
         .collect()
 }
 
-/// Runs an ELF executable, under `ulimit -v limit_kib` if given. Returns its standard
-/// output and exit status.
+/// Runs an executable for this machine (an ELF file, or a Mach-O file on macOS), under
+/// `ulimit -v limit_kib` if given, which macOS does not have. Returns its standard output and
+/// exit status.
 pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i32), String> {
     let path = scratch_path("program", "elf");
     {
@@ -752,6 +774,15 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
     }
 }
 
+/// Runs `p`, whose memory can grow to `most` bytes. On x86-64 that is by a limit on the address space of
+/// four times as much, of which half is tried and half of that kept (from 16 GiB on without one).
+pub fn run_with_memory(p: &Program, most: i64) -> (Vec<u8>, i32) {
+    let options = Options { optimize: optimize(), bounds_checks: true, most_memory: Some(most as u64), ..Options::default() };
+    let executable = vow_backend::emit_native(p, &options, host()).expect("emit");
+    let limit = (!host().arm64() && most < 16 << 30).then_some(4 * most as u64 / 1024);
+    run_elf_limited(&executable, limit).unwrap()
+}
+
 pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
     run_elf_limited(elf, None)
 }
@@ -761,9 +792,12 @@ pub fn run_elf(elf: &[u8]) -> Result<(Vec<u8>, i32), String> {
 fn wait_with_timeout(mut child: std::process::Child, timeout: std::time::Duration) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     use std::io::Read;
     let mut stdout = child.stdout.take().expect("piped stdout");
+    // A program that was compiled wrongly may print without end. Nobody reads more than this, so
+    // its next write fails.
+    const MOST_OUTPUT: u64 = 256 << 20;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
+        let _ = stdout.by_ref().take(MOST_OUTPUT).read_to_end(&mut out);
         out
     });
     let deadline = std::time::Instant::now() + timeout;
@@ -866,15 +900,29 @@ pub fn parallel<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     results.into_iter().map(|r| r.expect("every job ran")).collect()
 }
 
+/// Whether the executables of program `i` of `n` run here. macOS looks at each new executable
+/// before it starts, at twenty a second for the whole machine, so of many programs every fourth
+/// has to do there. `VOW_ALL=1` runs all.
+fn runs_natively(i: usize, n: usize) -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let all = *ALL.get_or_init(|| host() != Target::Arm64Macos || std::env::var_os("VOW_ALL").is_some());
+    all || n < 100 || i.is_multiple_of(4)
+}
+
 /// Runs every program on all three implementations and asserts that they agree: the
 /// interpreter on the original program, Wasm modules and native executables in all
-/// `NATIVE_MODES`. Returns the interpreter's outcomes.
+/// `NATIVE_MODES` (see [`runs_natively`]). Returns the interpreter's outcomes.
 pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
+    if !(0..programs.len()).all(|i| runs_natively(i, programs.len())) {
+        println!("skipped: the executables of three programs in four, which macOS starts slowly; VOW_ALL=1 runs them");
+    }
     let expected: Vec<Outcome> = parallel(programs, |(name, p)| {
         let run = interp_session(p, &[("main", vec![])], None).unwrap_or_else(|e| panic!("{}: interpret: {}", name, e));
         Outcome { output: run.output, exit: run.exits[0] }
     });
-    // Modules and executables, both in the order of `NATIVE_MODES`.
+    /// The modes of `emit_with_long_branches`, where that makes a program.
+    const LONG_BRANCHES: [(bool, bool); 2] = [(false, true), (true, false)];
+    // Modules and executables, both in the order of `NATIVE_MODES`; then those with long branches.
     type Emitted = (Vec<Vec<u8>>, Vec<Vec<u8>>);
     let emitted: Vec<Emitted> = parallel(programs, |(name, p)| {
         let wasm = |mode| {
@@ -887,14 +935,17 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             assert_eq!(elf, emit_native(p, mode).unwrap(), "{}: ELF output is deterministic", name);
             elf
         };
-        (NATIVE_MODES.map(wasm).to_vec(), NATIVE_MODES.map(native).to_vec())
+        let mut executables = NATIVE_MODES.map(native).to_vec();
+        executables.extend(LONG_BRANCHES.iter().filter_map(|mode| emit_with_long_branches(p, *mode)));
+        (NATIVE_MODES.map(wasm).to_vec(), executables)
     });
     let modules: Vec<(Vec<u8>, Vec<Call>)> =
         emitted.iter().flat_map(|e| &e.0).map(|w| (w.clone(), vec![("main", vec![])])).collect();
-    let elfs: Vec<&Vec<u8>> = emitted.iter().flat_map(|e| &e.1).collect();
+    let natively = emitted.iter().enumerate().filter(|(i, _)| runs_natively(*i, programs.len()));
+    let elfs: Vec<&Vec<u8>> = natively.flat_map(|(_, e)| &e.1).collect();
     let mut wasm_runs = run_wasm_sessions(&modules).into_iter();
     let mut elf_runs = parallel(&elfs, |elf| run_elf_bounded(elf)).into_iter();
-    for ((name, p), want) in programs.iter().zip(&expected) {
+    for (i, ((name, p), want)) in programs.iter().zip(&expected).enumerate() {
         for mode in NATIVE_MODES {
             let name = format!("{} (optimize, checks {:?})", name, mode);
             let wasm = wasm_runs.next().expect("one Wasm run per module");
@@ -903,8 +954,12 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
             let got = Outcome { output: session.output, exit: session.exits[0] };
             assert!(got == *want, "{}: Wasm disagrees with the interpreter:\n{}", name, diff(&got, want));
         }
-        for mode in NATIVE_MODES {
-            let name = format!("{} (optimize, checks {:?})", name, mode);
+        if !runs_natively(i, programs.len()) {
+            continue;
+        }
+        let long = LONG_BRANCHES.iter().filter(|_| host().arm64()).map(|mode| (*mode, ", long branches"));
+        for (mode, how) in NATIVE_MODES.map(|mode| (mode, "")).into_iter().chain(long) {
+            let name = format!("{} (optimize, checks {:?}{})", name, mode, how);
             let elf = elf_runs.next().expect("one ELF run per executable");
             let (output, status) = elf.unwrap_or_else(|e| panic!("{}: ELF: {}", name, e));
             let got = Outcome { output, exit: want.exit };

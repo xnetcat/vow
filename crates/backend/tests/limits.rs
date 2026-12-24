@@ -22,7 +22,7 @@ fn rejects(p: &Program, needle: &str) {
     assert_eq!(err.kind, vow_backend::ErrorKind::Limit, "{}", err.message);
     let err = err.message;
     assert!(err.contains(needle), "expected {:?} in {:?}", needle, err);
-    assert!(emit_wasm(p).is_err() && emit_elf_x86_64(p).is_err());
+    assert!(emit_wasm(p).is_err() && emit_executable(p).is_err());
 }
 
 /// `main = let b = Big(..); f(b, f(b, ... f(b, 0)))` with `depth` nested calls, where
@@ -134,7 +134,7 @@ fn every_entry_point_handles_the_nesting_limit_on_a_small_stack() {
                 vow_backend::validate(&at_limit).unwrap();
                 assert_eq!(vow_backend::interpret(&at_limit, 10).unwrap(), Run { output: vec![], exit: Exit::Return(MAX_NESTING as i64) });
                 emit_wasm(&at_limit).unwrap();
-                emit_elf_x86_64(&at_limit).unwrap();
+                emit_executable(&at_limit).unwrap();
                 assert!(vow_backend::validate(&over).is_err());
                 // Deep `Box` chains are dropped iteratively by nobody; keep the drop off this
                 // small stack's critical path by leaking them.
@@ -154,7 +154,7 @@ fn print_exits_nonzero_when_stdout_is_unusable() {
         // The ELF's print gives up with status 1 on a write error (here EBADF), and since a
         // write that makes no progress is treated the same way it can never spin forever.
         let p = main_only(|fb| fb.seq(print(int(42)), int(7)));
-        let elf = emit_elf_x86_64(&p).unwrap();
+        let elf = emit_executable(&p).unwrap();
         let path = scratch_path("closed-stdout", "elf");
         {
             use std::io::Write;

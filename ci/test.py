@@ -9,8 +9,8 @@
 
 The shares are made from the seconds in ci/test-times.tsv; a target that is not listed
 there counts as 30 seconds, so a new one runs without anyone listing it. Skipped tests
-are listed at the end, and in the summary of a GitHub Actions job. Anywhere but on
-x86-64 Linux the targets and tests of ci/macos-skip.txt are left out. Standard library only."""
+are listed at the end, and in the summary of a GitHub Actions job. The tests start native
+programs, so they need a system that Vow has a native target for. Standard library only."""
 
 import argparse
 import json
@@ -24,7 +24,6 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "ci", "test-times.tsv")
-MACOS_SKIP = os.path.join(ROOT, "ci", "macos-skip.txt")
 UNKNOWN_SECONDS = 30.0
 
 # The tools that some tests use beside Cargo, and what happens without them.
@@ -87,8 +86,8 @@ def browser():
 
 
 def native():
-    """Whether this system runs the native executables that the tests build."""
-    return platform.system() == "Linux" and platform.machine() == "x86_64"
+    """Whether this system runs the native executables that the tests build: all but Intel Macs."""
+    return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"))
 
 
 def missing_tools():
@@ -102,22 +101,17 @@ def missing_tools():
     return missing
 
 
-def cargo_command(target, skips):
+def cargo_command(target):
     package, kind, name = target.split(":")
     select = {"lib": ["--lib"], "doc": ["--doc"], "bin": ["--bin", name], "test": ["--test", name]}[kind]
-    command = ["cargo", "test", "-p", package, *select, "--", "--show-output"]
-    if skips:
-        command.append("--exact")
-    for test in skips:
-        command += ["--skip", test]
-    return command
+    return ["cargo", "test", "-p", package, *select, "--", "--show-output"]
 
 
-def run(target, skips):
+def run(target):
     """Runs one target, passing its output on. Returns a record of what happened."""
     print(f"::group::{target}" if "GITHUB_ACTIONS" in os.environ else f"==== {target}", flush=True)
     start = time.monotonic()
-    process = subprocess.Popen(cargo_command(target, skips), cwd=ROOT, stdout=subprocess.PIPE,
+    process = subprocess.Popen(cargo_command(target), cwd=ROOT, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, errors="replace")
     record = {"target": target, "passed": 0, "failed": 0, "ignored": 0, "messages": []}
     test = None
@@ -140,7 +134,7 @@ def run(target, skips):
     return record
 
 
-def summary(records, missing, left_out, title):
+def summary(records, missing, title):
     total = {k: sum(r[k] for r in records) for k in ("passed", "failed", "ignored", "seconds")}
     failed = [r["target"] for r in records if r["status"] != 0]
     lines = [f"## {title}", "",
@@ -149,7 +143,6 @@ def summary(records, missing, left_out, title):
     if failed:
         lines += ["**Failed targets:**", ""] + [f"- `{t}`" for t in failed] + [""]
     skipped = [f"`{name}` is missing: {TOOLS[name]}" for name in missing]
-    skipped += [f"`{key}` not run here: {why}" for key, why in left_out]
     skipped += [f"`{r['target']}` {m}" for r in records for m in r["messages"]]
     lines += ["**Skipped:**", ""] + ([f"- {s}" for s in skipped] or ["- nothing"]) + [""]
     lines += ["| Target | Seconds | Passed | Ignored |", "|---|---:|---:|---:|"]
@@ -175,6 +168,8 @@ def main():
                 print(f"  {seconds.get(name, UNKNOWN_SECONDS):7.1f}  {name}")
         return 0
 
+    if not native():
+        sys.exit("the tests need x86-64 or ARM64 Linux, or a Mac with an Apple processor")
     required = [t for t in args.require.split(",") if t]
     unknown = [t for t in required if t not in TOOLS]
     if unknown:
@@ -195,25 +190,11 @@ def main():
     if args.only:
         names = [n for n in names if args.only in n]
 
-    # Where native executables do not run: whole targets, or single tests as `target::test`.
-    skips, left_out = {}, []
-    if not native():
-        for key, why in read_table(MACOS_SKIP).items():
-            target, _, test = key.partition("::")
-            if target not in names:
-                continue
-            left_out.append((key, why))
-            if test:
-                skips.setdefault(target, []).append(test)
-            else:
-                names.remove(target)
-        for key, why in left_out:
-            print(f"SKIPPED {key}: {why}")
     for tool in missing:
         print(f"MISSING {tool}: {TOOLS[tool]}")
 
-    records = [run(name, skips.get(name, [])) for name in names]
-    text = summary(records, missing, left_out, title)
+    records = [run(name) for name in names]
+    text = summary(records, missing, title)
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:

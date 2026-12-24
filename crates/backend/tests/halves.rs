@@ -1,6 +1,6 @@
 //! Work on the low 32 bits of a number: masks with `0xffff_ffff`, and
 //! `((x & 0xffff_ffff) | (x << 32)) >>> k & 0xffff_ffff`, the rotation of the low half, which
-//! `mopt::lower` makes one or two instructions of on x86-64. What looks like it and is not one must
+//! `mopt::lower` makes one or two instructions of on x86-64 and ARM64. What looks like it and is not one must
 //! stay what it is.
 
 mod common;

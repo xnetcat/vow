@@ -18,7 +18,7 @@ fn build_and_run(name: &str, src: &str) -> (Duration, String, Option<i32>) {
     std::fs::write(&file, src).expect("write");
     let exe = dir.path(name);
     let start = Instant::now();
-    let b = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe), "--no-cache"]);
+    let b = vow(&["build", s(&file), "--target", native(), "-o", s(&exe), "--no-cache"]);
     let took = start.elapsed();
     assert_eq!(b.status, Some(0), "{}", b.stderr);
     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&dir.path("p.wasm")), "--no-cache"]);

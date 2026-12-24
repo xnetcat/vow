@@ -40,7 +40,7 @@ use std::rc::Rc;
 const AVX2: Rm = Rm::Abs(STATE + 32);
 
 /// The registers a vector loop destroys besides those of its operands.
-pub(crate) const CLOBBERS: u32 = 1 << RAX | 1 << RDX | 0xFFFF << XMM0;
+pub(crate) const CLOBBERS: Set = 1 << RAX | 1 << RDX | 0xFFFF << XMM0;
 
 const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;

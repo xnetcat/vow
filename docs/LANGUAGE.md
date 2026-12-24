@@ -2,8 +2,8 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and x86-64 Linux executables directly, with no external
-toolchain. There is no garbage collector.
+The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
 write programs, read [`AGENT_GUIDE.md`](AGENT_GUIDE.md) first. Longer material on one area has its
@@ -996,7 +996,7 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 Only code reachable from `proc main() -> i64` and from the exports is compiled. After ghost erasure
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5).
-`main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
+`main`'s result is the exit status of a native program (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
@@ -1084,17 +1084,23 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|
-| Streams, arguments, environment | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes |
-| Waiting | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | `io.unsupported()` | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | yes | yes |
-| `export` | no effect | yes | yes |
-| `spawn`, channels | yes | `E3050` | `E3050` |
-| `par let` | in threads | runs in order | runs in order |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
+| `export` | no effect | no effect | yes | yes |
+| `spawn`, channels | yes | `E3050` | `E3050` | `E3050` |
+| `par let` | in threads | runs in order | runs in order | runs in order |
+
+Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
+machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
+macOS needs macOS 11 or later, uses only `libSystem`, and has an ad-hoc signature, which the system
+demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -1107,7 +1113,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1123,7 +1129,7 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-opt] [--no-simd] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
@@ -1142,8 +1148,8 @@ read or the executable cannot be started.
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME() -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own linux-x86_64 executable and process (`main`
-is not part of it), with standard input empty, 30 s, 2048 MiB of address space and at most four at
+Each file is checked on its own, each test is its own executable and process (`main` is not part of
+it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
@@ -1353,12 +1359,12 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | `spawn` or a channel in a program built for WebAssembly, which has one thread |
+| `E3050` | `spawn` or a channel in a program for a target without threads: WebAssembly, and ARM64 for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
-| `E3900` | An `extern proc` in a program built for linux-x86_64 |
+| `E3900` | An `extern proc` in a program built for a native target |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -1399,7 +1405,8 @@ code is missing here):
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux; threads and sockets in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; threads
+  and sockets in WebAssembly.
 
 ## Reference: every operator, builtin and form
 

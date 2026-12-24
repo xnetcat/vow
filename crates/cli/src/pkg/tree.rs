@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::manifest::MANIFEST;
-use super::sha256::{hex, Sha256};
+use vow_core::sha256::{hex, Sha256};
 
 /// The most files and bytes a git package may have.
 pub const MAX_FILES: usize = 20_000;

@@ -13,7 +13,8 @@ python3 ci/test.py                   # every test target, with a table of times 
 python3 ci/test.py --shard 1/5       # the share of one CI job
 ```
 
-Run them on x86-64 Linux: native executables are built for nothing else. The tests use
+Run them on Linux (x86-64 or ARM64) or on a Mac with an Apple processor: they start native programs. What a system
+cannot do, such as threads on ARM64, is skipped and says so. The tests use
 
 | Tool | For | Without it |
 |---|---|---|
@@ -23,8 +24,7 @@ Run them on x86-64 Linux: native executables are built for nothing else. The tes
 | a Chromium | the browser half of the web tests; found in Playwright's cache, or set `VOW_BROWSER` | skipped |
 
 A passing test hides what it prints, so a skip is easy to miss with `cargo test`; `ci/test.py`
-lists the skipped parts at the end. Anywhere but on x86-64 Linux it leaves out what
-`ci/macos-skip.txt` names.
+lists the skipped parts at the end.
 
 What else CI runs, and you can run the same way:
 
@@ -36,8 +36,8 @@ python3 ci/check_links.py                                    # links in the Mark
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```
 
-`ci/platforms.json` says which other platforms have a CI job and a release archive; `enabled`
-there is the switch.
+`ci/platforms.json` says which platforms have CI jobs of their own and a release archive;
+`enabled` there is the switch.
 
 The code has no agreed rustfmt style yet, so CI does not check the format (`ci/format.sh` is
 ready for when it does). Do not reformat what you do not change.

@@ -102,7 +102,7 @@ fn runnable_programs_agree_on_wasm_native_and_the_interpreter() {
                     let exe = dir.path(&format!("p-{tag}"));
                     let b = vow(&[&["build", s(&p), "--target", "wasm", "-o", s(&wasm)][..], opt].concat());
                     assert_eq!(b.status, Some(0), "{} ({tag}): {}", p.display(), b.stderr);
-                    let b = vow(&[&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe)][..], opt].concat());
+                    let b = vow(&[&["build", s(&p), "--target", native(), "-o", s(&exe)][..], opt].concat());
                     assert_eq!(b.status, Some(0), "{} ({tag}): {}", p.display(), b.stderr);
                     // The runner also fails when heap blocks are live after `main`.
                     let runner = root().join("crates/cli/tests/run_wasm.mjs");
@@ -170,12 +170,13 @@ fn every_lowering_code_has_a_rejected_program() {
             assert_eq!(c.status, Some(0), "{}: {}", p.display(), c.stderr);
         }
         let tmp = TempDir::new("rejected");
-        for target in ["wasm", "linux-x86_64"] {
+        for (target, t) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            // Only WebAssembly has no threads: everywhere else the program builds and runs.
-            if code == "E3050" && target == "linux-x86_64" {
+            // Where there are threads, the program builds.
+            if code == "E3050" && t.threads() {
                 let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file)]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
+                std::fs::remove_file(&out_file).expect("an output");
                 continue;
             }
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
@@ -286,7 +287,7 @@ fn build_writes_nothing_on_error() {
     std::fs::write(&parse_err, "proc main() -> i64 { 1 + }\n").expect("write");
     let lower_err = root().join("crates/cli/tests/rejected/E3005_recursive.vow");
     for src in [&kernel_err, &parse_err, &lower_err] {
-        for target in ["wasm", "linux-x86_64"] {
+        for target in ["wasm", native()] {
             let out = dir.path("out.bin");
             let r = vow(&["build", s(src), "--target", target, "-o", s(&out)]);
             assert_eq!(r.status, Some(1), "{}", r.stderr);
@@ -315,16 +316,20 @@ fn exit_statuses_and_output_modes() {
     assert_eq!(vow(&["check", "/nonexistent/file.vow"]).status, Some(2));
     assert_eq!(vow(&["check", "a.vow", "--bogus"]).status, Some(2));
     let div = examples().join("div.vow");
-    assert_eq!(vow(&["build", s(&div)]).status, Some(2), "a target is required");
     assert_eq!(vow(&["build", s(&div), "--target", "arm"]).status, Some(2));
     let dir = TempDir::new("exit");
+    // Without a target it is the one of this machine.
+    let [own, named] = ["own", "named"].map(|name| dir.path(name));
+    assert_eq!(vow(&["build", s(&div), "-o", s(&own)]).status, Some(0));
+    assert_eq!(vow(&["build", s(&div), "--target", native(), "-o", s(&named)]).status, Some(0));
+    assert!(std::fs::read(&own).expect("read") == std::fs::read(&named).expect("read"), "another target than {}", native());
     let bad_out = dir.path("missing-dir/out");
     assert_eq!(vow(&["build", s(&div), "--target", "wasm", "-o", s(&bad_out)]).status, Some(2));
     let c = vow(&["check", s(&div), "--no-cache"]);
     assert_eq!(c.status, Some(0));
     assert!(c.stdout.contains("declarations, 0 reused from cache"), "{}", c.stdout);
     let exe = dir.path("div");
-    let b = vow(&["build", s(&div), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let b = vow(&["build", s(&div), "--target", native(), "-o", s(&exe)]);
     assert_eq!(b.status, Some(0));
     let mode = std::fs::metadata(&exe).expect("meta").permissions().mode() & 0o777;
     assert_eq!(mode, 0o755);
@@ -397,7 +402,7 @@ fn cache_reuses_unchanged_declarations_and_nothing_else() {
     let edited = vow_with_cache(&cache, &["check", s(&file)]);
     assert_eq!(counts(&edited), (total, total - 3));
     let exe = dir.path("p");
-    let built = vow_with_cache(&cache, &["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let built = vow_with_cache(&cache, &["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     assert_eq!(run_cmd(&mut Command::new(&exe), Duration::from_secs(10)).status, Some(44), "a warm build compiles the edited program");
 
@@ -436,7 +441,7 @@ fn build_refuses_to_overwrite_its_input() {
     std::fs::create_dir(dir.path("sub")).expect("mkdir");
     let roundabout = format!("{}/sub/../prog.vow", s(&dir.0));
     for out in [s(&src).to_string(), roundabout, s(&dir.path("link")).to_string(), s(&dir.path("hard")).to_string()] {
-        for target in ["wasm", "linux-x86_64"] {
+        for target in ["wasm", native()] {
             let r = vow(&["build", s(&src), "--target", target, "-o", &out]);
             assert_eq!(r.status, Some(2), "-o {out}: {}", r.stderr);
             assert!(r.stderr.contains("is the input file"), "{}", r.stderr);
@@ -446,14 +451,14 @@ fn build_refuses_to_overwrite_its_input() {
     // The default output of a file without an extension is the file itself.
     let bare = dir.path("bare");
     std::fs::write(&bare, &text).expect("write");
-    let r = vow(&["build", s(&bare), "--target", "linux-x86_64"]);
+    let r = vow(&["build", s(&bare), "--target", native()]);
     assert_eq!(r.status, Some(2), "{}", r.stderr);
     assert_eq!(std::fs::read_to_string(&bare).expect("read"), text);
 }
 
 #[test]
 fn build_can_write_to_a_device() {
-    for target in ["wasm", "linux-x86_64"] {
+    for target in ["wasm", native()] {
         let r = vow(&["build", s(&examples().join("div.vow")), "--target", target, "-o", "/dev/null"]);
         assert_eq!(r.status, Some(0), "{}", r.stderr);
     }
@@ -572,7 +577,7 @@ fn check_applies_the_host_interface_rules() {
             }
         }
         std::fs::write(&file, format!("{decl}{main}")).expect("write");
-        for target in ["wasm", "linux-x86_64"] {
+        for target in ["wasm", native()] {
             let out = dir.path("out");
             let b = vow(&["build", s(&file), "--target", target, "-o", s(&out)]);
             assert_eq!(b.status, Some(1), "{}", b.stderr);

@@ -348,7 +348,7 @@ proc main() -> i64 {
 
 ## Targets
 
-| | Linux | WebAssembly in Node | WebAssembly in a browser |
+| | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
 | Streams, arguments, environment | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | `io.unsupported()` |
@@ -361,6 +361,11 @@ it (`loadVow`, and `systemCalls` for other loaders). Sockets are missing in Node
 that a program can wait on.
 
 A program that does not use an operation has none of this in it.
+
+A program for macOS gives the same error numbers as on Linux, also where macOS has others or none, and the same
+one of several. What the systems themselves do differently stays: the usual file system of macOS takes
+`a` and `A` for the same name, takes only names that are UTF-8 (error 84), and has no `/proc`; a path has at most
+1023 bytes there (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted
 

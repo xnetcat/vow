@@ -857,6 +857,7 @@ impl Select<'_> {
             }
             Inst::MemSize { dst } => self.put(Code::GlobalGet(self.idx.size), Order::Read, vec![], vec![*dst]),
             Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
+            Inst::Arm { .. } => unreachable!("only made for ARM64"),
             Inst::Own { .. } => unreachable!("`validate_for` rejects threads for this target"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();

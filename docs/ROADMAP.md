@@ -46,7 +46,12 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **Only x86-64 Linux natively.** Arm servers and other systems need WebAssembly and a host.
+- **No threads on ARM64.** `par let` runs in order there and `spawn` and channels are refused, so `examples/webapp`
+  and a server with several threads build only for x86-64 Linux. [`internals/arm64.md`](internals/arm64.md) says
+  what it takes.
+- **No vector instructions on ARM64.** Loops over arrays stay scalar, which costs up to a factor of 9 against clang
+  where NEON fits.
+- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
   of the processor.

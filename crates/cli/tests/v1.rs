@@ -358,7 +358,7 @@ fn run_on_an_unreadable_input_exits_126() {
 }
 
 #[test]
-fn an_extern_on_linux_is_a_diagnostic_at_its_declaration() {
+fn an_extern_without_a_host_is_a_diagnostic_at_its_declaration() {
     let dir = TempDir::new("extern");
     write_all(
         &dir,
@@ -377,11 +377,11 @@ fn an_extern_on_linux_is_a_diagnostic_at_its_declaration() {
         return;
     }
     let exe = dir.path("e");
-    let out = vow(&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let out = vow(&["build", s(&p), "--target", native(), "-o", s(&exe)]);
     assert_eq!(out.status, Some(1), "{}", out.stderr);
     assert!(out.stderr.starts_with(&format!("{}:1:1: error[E3900]", s(&p))), "{}", out.stderr);
     assert!(!exe.exists());
-    let j = vow(&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe), "--json"]);
+    let j = vow(&["build", s(&p), "--target", native(), "-o", s(&exe), "--json"]);
     assert_eq!(json_diags(&j), [("E3900".to_string(), s(&p).to_string())]);
     assert_eq!(vow(&["run", s(&p)]).status, Some(125));
 }
@@ -461,7 +461,7 @@ fn build_refuses_to_overwrite_an_imported_file() {
     let dir = TempDir::new("overwrite");
     write_all(&dir, &[("main.vow", "import \"lib.vow\";\nproc main() -> i64 { one() }\n"), ("lib.vow", "fn one() -> i64 { 1 }\n")]);
     let lib = dir.path("lib.vow");
-    for target in ["wasm", "linux-x86_64"] {
+    for target in ["wasm", native()] {
         let out = vow(&["build", s(&dir.path("main.vow")), "--target", target, "-o", s(&lib)]);
         assert_eq!(out.status, Some(2), "{}", out.stderr);
         assert!(out.stderr.contains("is the input file"), "{}", out.stderr);
@@ -497,7 +497,7 @@ proc main() -> i64 {{
     std::fs::write(&good, src("", "2")).expect("write");
     for (p, signal, code) in [(&bad, Some(4), None), (&good, None, Some(7))] {
         let exe = p.with_extension("exe");
-        let b = vow(&["build", s(p), "--target", "linux-x86_64", "-o", s(&exe)]);
+        let b = vow(&["build", s(p), "--target", native(), "-o", s(&exe)]);
         assert_eq!(b.status, Some(0), "{}{}", b.stdout, b.stderr);
         let status = std::process::Command::new(&exe).status().expect("run");
         assert_eq!((status.signal(), status.code()), (signal, code), "{}", p.display());
@@ -529,7 +529,7 @@ fn optimisation_and_programs_that_never_end() {
         std::fs::write(&p, format!("{decls}\nproc main() -> i64 {{ io.print_i64(1); {body} }}\n")).expect("write");
         for (flags, want) in [(&["--no-opt"][..], plain), (&[], optimised)] {
             let exe = p.with_extension("exe");
-            let b = vow(&[&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe)], flags].concat());
+            let b = vow(&[&["build", s(&p), "--target", native(), "-o", s(&exe)], flags].concat());
             assert_eq!(b.status, Some(0), "{}{}", b.stdout, b.stderr);
             // What ends at all ends in a few milliseconds.
             let out = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(if want == Never { 2 } else { 60 }));
@@ -596,9 +596,13 @@ proc f(n: i64) -> i64 {
         let p = dir.path(&format!("{name}.vow"));
         std::fs::write(&p, format!("{decls}\nproc main() -> i64 {{ io.print_i64(1); {call} }}\n")).expect("write");
         let exe = p.with_extension("exe");
-        let b = vow(&["build", s(&p), "--target", "linux-x86_64", "-o", s(&exe)]);
+        let b = vow(&["build", s(&p), "--target", native(), "-o", s(&exe)]);
         assert_eq!(b.status, Some(0), "{name}: {}{}", b.stdout, b.stderr);
-        let script = format!("ulimit -c 0; ulimit {limit} && exec '{}'", exe.display());
+        let limit = match limit.strip_prefix("-v ").and_then(|k| k.parse().ok()) {
+            Some(kib) => limited(&p, &exe, true, kib),
+            None => format!("ulimit {limit}; "),
+        };
+        let script = format!("ulimit -c 0; {limit}exec '{}'", exe.display());
         let out = std::process::Command::new("sh").args(["-c", &script]).output().expect("run");
         assert_eq!(
             (String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref(), out.status.signal(), out.status.code()),

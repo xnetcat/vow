@@ -18,8 +18,8 @@ The first version that is meant to be published.
 
 ### The compiler and the tools
 
-- Static x86-64 Linux executables, WebAssembly modules and browser pages, with no external
-  toolchain and no runtime library.
+- Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
+  browser pages, from every system, with no external toolchain and no runtime library.
 - An optimiser for both targets, tested against a reference interpreter, with loops turned into
   vector instructions.
 - `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
@@ -37,5 +37,5 @@ The first version that is meant to be published.
 
 - Licence: Apache-2.0 with the LLVM exception, so that built programs can be distributed without
   the notices of the compiler.
-- Release archives for x86-64 Linux and for macOS on Intel processors, with an install script, CI, and highlighting for
-  VS Code.
+- Release archives for Linux and macOS on x86-64 and ARM64, with an install script, CI, and
+  highlighting for VS Code.
