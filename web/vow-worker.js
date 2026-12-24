@@ -147,6 +147,8 @@ import { systemCalls } from "./vow.js";
       (env[from] ??= Object.create(null))[name] = (...args) => (ask(k, args) === 4 ? float() : word());
     });
     instance = new WebAssembly.Instance(m.module, env);
+    // V8 does not tell an instance that is being made that the memory became larger. A thread looks by itself, a call does not.
+    memory.grow(0);
   }
 
   function hear(m) {

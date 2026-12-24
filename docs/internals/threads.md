@@ -100,7 +100,7 @@ handler that reports the overflow.
 - *A larger memory.* V8 (Node, Deno, Chrome) lets every instance write down the size of the memory, and tells the others when one makes it
   larger. An instance that is being made misses that, and another one hears of it only when it begins a function or a round of a
   loop. Until then `memory.fill`, and in a new instance any access, traps at addresses that are there. `memory.grow(0)` makes an instance look: every thread
-  begins with it, and `Fill64` does it when the size it sees is too small. This was found on ARM64, but is the same on every machine.
+  begins with it, `web/vow-worker.js` does it for an instance that it made, and `Fill64` does it when the size it sees is too small. This was found on ARM64, but is the same on every machine.
 - *The host* is `web/vow-threads.js` and `web/vow-worker.js`. The thread that loaded the program calls its `extern proc`s and writes its output, which
   the others put into a ring in shared memory under a lock that a print takes once.
 - *The end.* As above, the thread that ends the program takes the lock of the output for ever. Then the host ends the workers. Not every
