@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -170,4 +170,26 @@ fn the_example_that_makes_json_of_toml() {
     let run = convert(&bad);
     assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
     assert!(run.stderr.ends_with("bad.toml: line 2, column 3: a `]` is expected here\n"), "{}", run.stderr);
+}
+
+/// `examples/udiff.vow`: a patch of two files, the second file again from the first one and the patch, and a patch that does not fit.
+#[test]
+fn the_example_that_makes_patches() {
+    let dir = TempDir::new("udiff");
+    let (exe, old, new, patch) = (dir.path("udiff"), dir.path("old"), dir.path("new"), dir.path("patch"));
+    let built = vow(&["build", s(&root().join("examples/udiff.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&old, "1\n2\n3\n4\n5\n6\n").expect("write");
+    std::fs::write(&new, "1\n2\n3\n4\nx\n6").expect("write");
+    let udiff = |args: &[&std::ffi::OsStr]| run_cmd(Command::new(&exe).args(args), Duration::from_secs(60));
+    let run = udiff(&[old.as_os_str(), new.as_os_str()]);
+    let hunk = "@@ -2,5 +2,5 @@\n 2\n 3\n 4\n-5\n-6\n+x\n+6\n\\ No newline at end of file\n";
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), format!("--- {}\n+++ {}\n{hunk}", old.display(), new.display()).as_str()));
+    std::fs::write(&patch, &run.stdout).expect("write");
+    let run = udiff(&["--apply".as_ref(), old.as_os_str(), patch.as_os_str()]);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(0), "1\n2\n3\n4\nx\n6"));
+    let run = udiff(&["--apply".as_ref(), new.as_os_str(), patch.as_os_str()]);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(2), ""));
+    assert!(run.stderr.ends_with("patch: line 7: the text has another line here\n"), "{}", run.stderr);
+    assert_eq!(udiff(&[old.as_os_str(), old.as_os_str()]).status, Some(0));
 }

@@ -618,6 +618,64 @@ proc main() -> i64 {
 
 `examples/pages.vow` makes a small site.
 
+### `std/diff.vow`
+
+The shortest list of changes from one text or sequence to another, and patches.
+
+| Function | What it does |
+|---|---|
+| `diff.unified(a, b, old, new, context)` | The changes from `a` to `b` as a patch, as `diff -u` writes it, with the names `old` and `new` and `context` lines around each change. `""` when the texts are the same. |
+| `diff.apply(a, patch)` | `ok(text)`, or `error(line, why)` with the line of the patch. It has to fit exactly, where `patch` also looks at other places. |
+| `diff.lines(a, b)`, `diff.words(a, b)` | A vector of `diff.Edit.edit(at, old, to, new)`: `old` bytes of `a` from `at` on go, `new` bytes of `b` from `to` on come. |
+| `diff.numbers(a, b)` | The same for two vectors of numbers, counted in elements: a `diff.Script(a, b)` with `edits`, the elements `added`, and a proof. |
+| `diff.rebuild(a, edits, added)` | The second sequence, from the first one and a script. |
+
+**What is proved.** The proof in a `diff.Script(a, b)` is `Eq(vec.Vec(i64), diff.rebuild(a, edits, added), b)`: whatever `diff.numbers`
+returns makes `b` of `a`. That it is the shortest such script is tested, against another method and `diff --minimal`. The functions on texts give each
+line or word a number and use this script; what they do with the text is tested, too, also with `patch` (`ci/diff_test.py`).
+
+For `n` lines and `d` changes it takes O(n * d) steps, where lines that are in only one of the texts do not count. In a part with more than 2000 changes
+the script may be longer than the shortest one, so that also two texts with the same lines in another order take seconds and not hours.
+
+```vow
+import "std/diff.vow";
+
+// prints: --- a/tea
+// prints: +++ b/tea
+// prints: @@ -1,3 +1,3 @@
+// prints:  hot
+// prints: -green tea
+// prints: +black tea
+// prints:  milk
+// prints: green -> black
+proc main() -> i64 {
+  let a = "hot\ngreen tea\nmilk\n";
+  let b = "hot\nblack tea\nmilk\n";
+  let patch = diff.unified(a, b, "a/tea", "b/tea", 3);
+  io.print_str(patch);
+  let v = diff.words(a, b);
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+    if i < vec.len(diff.Edit, v) {
+      let e = vec.at(diff.Edit, v, i);
+      let old = Str.concat(text.slice(a, e.at, e.at + e.old), " -> ");
+      std.print_line(text.append_range(old, b, e.to, e.to + e.new));
+      continue(i + 1)
+    } else { break(Unit.unit) }
+  };
+  vec.drop(diff.Edit, v);
+  let same = match diff.apply(a, patch) {
+    ok(t) => { let same = Str.eq(t, b); Str.drop(t); same },
+    error(_, why) => { Str.drop(why); false },
+  };
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(patch);
+  if same { 0 } else { 1 }
+}
+```
+
+`examples/udiff.vow` does both with files.
+
 ### `std/gzip.vow`
 
 | Function | What it does |

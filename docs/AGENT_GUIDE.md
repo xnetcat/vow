@@ -802,7 +802,7 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 ```
 
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
-`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `gzip`; `bigint`,
+`ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
 `decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves

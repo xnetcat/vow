@@ -41,6 +41,8 @@ The first version that is meant to be published.
 - Queues, heaps, sets and ordered maps; big whole numbers, decimal numbers, calendar dates.
 - Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
 - Markdown as on GitHub, to a tree, to HTML that is safe for texts from others, and to plain text (`std/md.vow`).
+- The shortest list of changes between two sequences or texts, with a proof that it leads from the one to the other, and patches in
+  the unified format, made and applied (`std/diff.vow`).
 - TOML 1.0: reading with the line and column of what is wrong, and writing (`std/toml.vow`).
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
   HTML.
