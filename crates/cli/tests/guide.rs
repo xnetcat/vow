@@ -557,7 +557,8 @@ fn the_guide_is_in_the_binary() {
     let out = |args: &[&str]| {
         let out = vow(&[&["guide"], args].concat());
         assert_eq!(out.status, Some(0), "{args:?}: {}", out.stderr);
-        out.stdout
+        // Links are complete there: `links_lead_somewhere_without_the_repository`.
+        out.stdout.replace("](https://github.com/xnetcat/vow/blob/main/docs/", "](")
     };
     let guide = doc("AGENT_GUIDE.md");
     assert_eq!(out(&[]).trim_end(), guide.trim_end());

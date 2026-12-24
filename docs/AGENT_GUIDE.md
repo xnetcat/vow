@@ -313,8 +313,7 @@ A `fn` that calls itself on a smaller part of a data value needs nothing. Otherw
 each recursive call `auto` must prove the measure falls and stays `>= 0` (E2037). A `proc` needs none; only a proc can walk a
 tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel gives the lemma `f.unfold(args)
 : Eq(R, f(args), body)`. A recursive proof is induction. A lemma named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s
-parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `vec.len_push`,
-`Str.len_push`. `Str.len("abc")` is the number 3.
+parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `Str.len_push`.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
@@ -615,9 +614,7 @@ proc main() -> i64 {
 `http.Step.go(http.respond(w, r))` or `stop(..)`. State that requests share goes into a cell (see Threads), with a
 handle for each thread: `http.serve_with(C, S, l, threads, limits, c, make, answer, free)` gives each thread the state
 `make(c)`, and `answer(s, w, q)` returns `http.Turn.go(S, s, http.respond(w, r))`, as in `examples/http_server.vow`.
-JSON: `http.json(200, json.write(x, T.to_json))` answers with a value (Data types), `json.read(q.body, T.from_json)` takes one.
-A page: `http.html(200, text)`. `http.add(headers, name, value)` adds a header, it does not replace one.
-Client: `http.fetch(url, http.limits())`.
+Client: `http.fetch(url, http.limits())`. JSON: `http.json(200, json.write(x, T.to_json))`, `json.read(q.body, T.from_json)`. HTML: `http.html(200, s)`.
 
 HTTPS: `http.fetch` takes `https://` addresses and checks the certificate; `tls.message(code)` instead of
 `io.message(code)` has the texts of its errors. A server: `match tls.identity(chain_file, key_file) { ok(id) =>
@@ -749,12 +746,9 @@ vow effects main.vow               # what it and each package reach: files, netw
 
 `allow output clock` after `version` in `vow.pkg` refuses a program that reaches more; after a `dep` it limits that package.
 `import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
-one flat namespace (write `geom.area`), so in a package `app` every name of an imported file starts with `app.` (E4027):
-`fn app.parse(..)`. `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host
-can call `export fn`/`export proc`, and a module of these alone needs no `main`.
-
-`vow build prog.vow --target wasm --loader` writes `prog.wasm` and beside it `vow.js`, which runs it in Node, Bun, Deno or a page:
-`const app = await loadVow(readFile("prog.wasm")); await app.main(); app.exports.f(1);` ([`WEB.md`](WEB.md#a-module-for-javascript)).
+one flat namespace (write `geom.area`), so in a package `app` every name of an imported file starts with `app.` (E4027). `extern proc
+p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host calls `export fn`s, for which
+no `main` is needed: `--target wasm --loader` also writes `vow.js`, which runs the module in Node or a page ([`WEB.md`](WEB.md#a-module-for-javascript)).
 
 ## The library
 

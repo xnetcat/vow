@@ -36,9 +36,6 @@ vow effects main.vow               # what it and each package reach: files, netw
 
 `allow output clock` after `version` in `vow.pkg` refuses a program that reaches more; after a `dep` it limits that package.
 `import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
-one flat namespace (write `geom.area`), so in a package `app` every name of an imported file starts with `app.` (E4027):
-`fn app.parse(..)`. `extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host
-can call `export fn`/`export proc`, and a module of these alone needs no `main`.
-
-`vow build prog.vow --target wasm --loader` writes `prog.wasm` and beside it `vow.js`, which runs it in Node, Bun, Deno or a page:
-`const app = await loadVow(readFile("prog.wasm")); await app.main(); app.exports.f(1);` ([A module for JavaScript](https://xnetcat.github.io/vow/docs/web.md#a-module-for-javascript)).
+one flat namespace (write `geom.area`), so in a package `app` every name of an imported file starts with `app.` (E4027). `extern proc
+p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host calls `export fn`s, for which
+no `main` is needed: `--target wasm --loader` also writes `vow.js`, which runs the module in Node or a page ([A module for JavaScript](https://xnetcat.github.io/vow/docs/web.md#a-module-for-javascript)).

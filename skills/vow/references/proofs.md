@@ -73,8 +73,7 @@ A `fn` that calls itself on a smaller part of a data value needs nothing. Otherw
 each recursive call `auto` must prove the measure falls and stays `>= 0` (E2037). A `proc` needs none; only a proc can walk a
 tree with a `vec.Vec` of nodes. A `decreases` function does not unfold in proofs; the kernel gives the lemma `f.unfold(args)
 : Eq(R, f(args), body)`. A recursive proof is induction. A lemma named `f_nonneg`, `f_lo`, `f_hi` or `f_is` with `f`'s
-parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `vec.len_push`,
-`Str.len_push`. `Str.len("abc")` is the number 3.
+parameters is used by `auto` without being asked, and for `f(m.g(..))` one named `f_g` with `g`'s parameters: `Str.len_push`.
 
 ```vow
 fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
