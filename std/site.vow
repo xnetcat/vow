@@ -240,6 +240,45 @@ proc site.has_hash(ref name: Str) -> Bool {
   }
 }
 
+// Whether the page's program has threads, which share memory: `vow build` then wrote a script for them,
+// `worker.0123456789abcdef.js`.
+proc site.has_threads(ref s: site.Site) -> Bool {
+  let worker = "worker.";
+  let r = loop (i: i64 = 0) -> Bool {
+    if 0 <= i with lo {
+      if i < vec.len(site.File, s.files) with hi {
+        if (
+          if text.starts_with(vec.at(site.File, s.files, i, lo, hi).name, worker) {
+            site.has_hash(vec.at(site.File, s.files, i, lo, hi).name)
+          } else {
+            false
+          }
+        ) {
+          break(true)
+        } else {
+          continue(i + 1)
+        }
+      } else {
+        break(false)
+      }
+    } else {
+      break(false)
+    }
+  };
+  Str.drop(worker);
+  r
+}
+
+// Browsers let a page share memory between threads only when nothing of another site can be in its process: it has no
+// window of another site that it knows, and loads nothing that does not say that it may. So such a page can show a picture
+// from elsewhere only when that server sends `cross-origin-resource-policy: cross-origin` or CORS headers.
+proc site.isolated(hs: http.Headers) -> http.Headers {
+  http.add(
+    http.add(hs, "cross-origin-opener-policy", "same-origin"), "cross-origin-embedder-policy",
+    "require-corp"
+  )
+}
+
 // The file that the path of a request names: `/app.0123456789abcdef.js`. `none`: there is no such file.
 proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
   let name = text.slice(path, 1, Str.len(path));
@@ -262,6 +301,7 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
             http.add(http.Headers.nil, "content-type", site.kind(name)), "cache-control", keep
           );
           let hs = http.add(hs, "x-content-type-options", "nosniff");
+          let hs = if site.has_threads(s) { site.isolated(hs) } else { hs };
           break(
             option.Owned.some(
               http.Response,
@@ -340,5 +380,6 @@ proc site.page(
   let hs = http.add(
     http.add(hs, "x-content-type-options", "nosniff"), "content-security-policy", site.policy()
   );
+  let hs = if site.has_threads(s) { site.isolated(hs) } else { hs };
   http.Response.mk(200, hs, Str.concat(out, s.shell.end))
 }

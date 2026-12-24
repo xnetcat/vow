@@ -1,9 +1,9 @@
 //! Every code sample in the documents under docs/ is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
 //! `// prints: LINE` comments, in order, are exactly what it prints. One with the comment
-//! `// native only` uses threads: building it for WebAssembly is `E3050`. A `vow-error` block
-//! must fail with the code named on its first line (`// expect: CODE`), so the guide
-//! cannot rot.
+//! `// native only` needs what only a native program has; one with threads is run in Node, too. A
+//! `vow-error` block must fail with the code named on its first line (`// expect: CODE`), so the
+//! guide cannot rot.
 
 mod common;
 use common::*;
@@ -44,16 +44,17 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                     assert_eq!(b.status, Some(0), "sample at line {line} does not build:\n{}", b.stderr);
                     let wasm = dir.path(&format!("sample{n}.wasm"));
                     let w = vow(&["build", s(&file), "--target", "wasm", "-o", s(&wasm)]);
-                    if body.contains("// native only") {
-                        assert!(w.status == Some(1) && w.stderr.contains("E3050"), "sample at line {line}:\n{}", w.stderr);
-                    } else {
-                        assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
-                    }
+                    assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
                     assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
                     let prints: String =
                         body.lines().filter_map(|l| l.strip_prefix("// prints: ")).map(|l| format!("{l}\n")).collect();
                     assert_eq!(run.stdout, prints, "output of the sample at line {line}");
+                    let module = std::fs::read(&wasm).expect("the module");
+                    if module.windows(11).any(|w| w == b"vow.threads") && !body.contains("// native only") {
+                        let there = run_cmd(&mut in_engine("node", &wasm), std::time::Duration::from_secs(60));
+                        assert_eq!((there.status, &*there.stdout), (run.status, &*prints), "sample at line {line} in Node: {}", there.stderr);
+                    }
                 }
                 good += 1;
             }

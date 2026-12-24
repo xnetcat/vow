@@ -56,6 +56,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("site.vow", include_str!("../../../std/site.vow")),
     ("chan.vow", include_str!("../../../std/chan.vow")),
     ("par.vow", include_str!("../../../std/par.vow")),
+    ("work.vow", include_str!("../../../std/work.vow")),
 ];
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
@@ -455,11 +456,11 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let backend_target = match target {
-        Target::Wasm => vow_backend::Target::Wasm,
-        Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
+    let env = checked.checker.env();
+    let program = match target {
+        Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
+        Target::LinuxX86_64 => vow_lower::lower_for(env, vow_backend::Target::X86_64Linux)?,
     };
-    let program = vow_lower::lower_for(checked.checker.env(), backend_target)?;
     let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
         web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));

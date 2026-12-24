@@ -7,6 +7,7 @@
  *     effects: { copy: (text) => navigator.clipboard.writeText(text) },   // for `ui.custom`
  *     imports: { .. },                                  // for `extern` procs of the program, as in vow.js
  *     failed: (error) => {},                            // the program ended: the page stays as it is
+ *     processors: 4,                                    // for a program with threads, as in vow.js
  *   });
  *   page.stop();
  *
@@ -68,7 +69,7 @@ function details(e, target) {
   return [target.isContentEditable ? target.textContent : "", 0];
 }
 
-export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed } = {}) {
+export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors } = {}) {
   const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let page = null; // the handle of the program's state
   let applying = false, frame = 0, stopped = false;
@@ -77,6 +78,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   const touched = new Set(); // elements whose live value the user may have changed since the last frame
   const differing = []; // elements that the user changed before the program ran
   const running = new Map(); // effects that may still give a result: how to end each
+  const channels = new Map(); // of std/work.vow, by number: the effect that listens to each
+  let lastChannel = 0;
   let later = []; // effects that wait for the next frame
   const listening = new Map(); // events listened to: whether their listener may prevent
   const scrolled = new Set(); // elements that the user scrolled
@@ -391,6 +394,15 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     running.set(id, end);
   }
 
+  /** A text from a channel of the program, or its end. Whether the page still listens. */
+  function tell(channel, over, text) {
+    const id = channels.get(channel);
+    if (id === undefined) return false;
+    if (over) channels.delete(channel);
+    answer(id, !over, 0, text);
+    return channels.has(channel);
+  }
+
   /** The element that a fragment of an address names, if any. */
   function named(fragment) {
     try { return fragment && document.getElementById(decodeURIComponent(fragment)); } catch { return document.getElementById(fragment); }
@@ -400,7 +412,12 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     1: (id, _, method, url, body) => soon(() => request(id, method, url, body)),
     2: (id, ms) => { const t = setTimeout(() => once(id, true, 0, ""), ms); running.set(id, () => clearTimeout(t)); },
     3: (id, ms) => { const t = setInterval(() => answer(id, true, 0, ""), ms); running.set(id, () => clearInterval(t)); },
-    4: (id, _, type, key) => hear(id, type, key),
+    // From a channel when there is the number of one, else from the window.
+    4: (id, channel, type, key) => {
+      if (!channel) { hear(id, type, key); return; }
+      channels.set(channel, id);
+      running.set(id, () => channels.delete(channel));
+    },
     5: (id, _, kind, text) => {
       running.set(id, () => {});
       soon(async () => {
@@ -434,6 +451,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   };
 
   const app = await loadVow(module, {
+    processors,
+    ended: (error) => attempt(() => { throw error; }), // by one of its threads
     imports: {
       ...imports,
       "vow-ui": {
@@ -441,6 +460,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         effect: { params: ["i64", "i64", "i64", "str", "str", "str"], result: "unit", fn: (id, kind, number, a, b, c) => start[kind](id, number, a, b, c) },
         cancel: { params: ["i64"], result: "unit", fn: (id) => { running.get(id)?.(); running.delete(id); } },
         caught: { params: ["i64"], result: "unit", fn: (what) => { caught |= what; } },
+        channel: { params: [], result: "i64", fn: () => ++lastChannel, optional: true },
+        tell: { params: ["i64", "bool", "str"], result: "bool", fn: tell, optional: true },
       },
     },
   });
@@ -457,6 +478,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const p = page;
     page = null;
     if (free && p && app.exports[`${name}.stop`]) app.exports[`${name}.stop`](p);
+    if (app.threads) app.stop();
   }
 
   const onScroll = (e) => { if (e.target.nodeType === 1) scrolled.add(e.target); };

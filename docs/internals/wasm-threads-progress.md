@@ -26,13 +26,20 @@ This file is deleted at the end of the work.
 - `crates/lower/src/rt.rs`, `rt/shared.rs`, `rt/chan.rs`: the words that are read without a lock. The output of all examples
   is the same as before, byte for byte.
 
+- Lowering (`lower_wasm`, `lower_page`, `E3060`), `--threads`, `web/vow-threads.js`, `web/vow-worker.js`, the bundle,
+  `std/work.vow`, the headers in `std/site.vow`. `crates/cli/tests/parallel.rs` runs every program as WebAssembly, too,
+  in Node, Bun and Deno.
+
 ## Next
 
-- Lowering for Wasm with threads (`E3050` goes, `E3060` for a page that would wait), `--threads`.
-- `web/`: `vow-threads.js`, `vow-worker.js`; bundle; pages; the headers; tests of the command; docs.
+- `crates/cli/tests/wasm_threads.rs`: the host itself (`loadVow` with threads), with mutants of the host.
+- The example in `examples/web/`, tested in the browser; the headers in a browser.
+- Measurements; docs (`THREADS`, `WEB`, `LANGUAGE`, `ROADMAP`, `AGENT_GUIDE`, `internals/threads.md`, `internals/wasm.md`).
 
 ## Ruled out
 
 - A second memory for the runtime (not in every engine).
 - The whole memory from the start instead of growing it (commit charge).
 - Runtime words in the program's memory, kept free by the lowering: the backend's own promise about memory would depend on it.
+- `Worker` of Deno itself: it does not end one that sleeps, and the process then waits for ever. `node:worker_threads` does.
+- A change of `std/ui.vow` for `std/work.vow`: every page would get another module.

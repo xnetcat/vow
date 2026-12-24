@@ -98,12 +98,13 @@ pub mod codes {
     pub const E_TOO_MANY_INSTANCES: &str = "E3013";
     pub const E_EXTERN_SIG: &str = "E3014";
     pub const E_EXPORT_SIG: &str = "E3015";
-    // E3016 was a parameter `T: Own` at run time, which version 2 allows. Not to be reused.
+    // E3016 was a parameter `T: Own` at run time, which version 2 allows, and E3050 a `spawn` or a
+    // channel in a program for WebAssembly. Not to be reused.
     pub const E_EXPORT_OPEN_TYPE: &str = "E3055";
     pub const E_EXPORT_HANDLES: &str = "E3056";
     pub const E_EXPORT_NAME: &str = "E3057";
     pub const E_INTERNAL: &str = "E3999";
-    pub const E_NO_THREADS: &str = "E3050";
+    pub const E_PAGE_WAITS: &str = "E3060";
 
     /// Every lowering code with a one-line description.
     pub const ALL: &[(&str, &str)] = &[
@@ -126,7 +127,7 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
-        (E_NO_THREADS, "`spawn` or a channel in a program built for WebAssembly, which has one thread"),
+        (E_PAGE_WAITS, "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait"),
     ];
 }
 
@@ -135,26 +136,33 @@ use codes::*;
 /// Lowers the program rooted at `main` and at every `export` function in `env` (the
 /// WebAssembly view: exports are compiled even when `main` does not reach them). `env`
 /// must have no errors.
-/// The program may use `spawn` and channels, which that target does not have ([`lower_for`]):
-/// the interpreter runs them.
 pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, one_thread: false }, Start::Main))
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process }, Start::Main))
 }
 
 /// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.4), so
 /// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
-/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux. On
-/// [`Target::Wasm`] a `spawn` and the operations of channels are errors where they stand.
+/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    let wasm = target == Target::Wasm;
-    on_big_stack(|| lower_here(env, View { exports: wasm, one_thread: wasm }, Start::Main))
+    match target {
+        Target::Wasm => lower_wasm(env, false),
+        Target::X86_64Linux => on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, Start::Main)),
+    }
+}
+
+/// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
+/// (`vow_backend::Options::threads`), also when nothing else in the program does.
+pub fn lower_wasm(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Main))
 }
 
 /// Lowers a page for a browser (`vow build --target web`): a WebAssembly module with every
 /// `export`. The program's own `main`, if it has one, is not part of it: nothing would call
-/// it, and in a program for both sides it is the server.
-pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
-    on_big_stack(|| lower_here(env, View { exports: true, one_thread: true }, Start::Page))
+/// it, and in a program for both sides it is the server. `parallel` as in [`lower_wasm`]. An
+/// export that may wait for another thread is an error ([`E_PAGE_WAITS`]): the exports of a page
+/// run on the browser's own thread.
+pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
+    on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Page))
 }
 
 /// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
@@ -162,7 +170,7 @@ pub fn lower_page(env: &Env) -> Result<Program, Vec<Diag>> {
 /// program's own `main`, if it has one, is not part of it.
 pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, one_thread: false }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, start))
 }
 
 /// Where a program starts.
@@ -178,8 +186,36 @@ enum Start<'a> {
 struct View {
     /// `export` functions are compiled.
     exports: bool,
-    /// There are no threads: what cannot do without is an error ([`E_NO_THREADS`]).
-    one_thread: bool,
+    threads: Threads,
+}
+
+/// What makes a program one whose memory threads share, which needs the allocator for that.
+#[derive(Clone, Copy)]
+enum Threads {
+    /// A `par let` or a `spawn`. A channel in a program with neither stays with the one thread
+    /// of the process.
+    Process,
+    /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
+    /// A `par let` only with `parallel`.
+    Module { parallel: bool },
+}
+
+/// What a lowered program has of the things that threads are for.
+#[derive(Clone, Copy, Default)]
+struct Concurrency {
+    /// A `par let` with at least two calls.
+    par: bool,
+    spawn: bool,
+    channel: bool,
+}
+
+impl Threads {
+    fn needed(self, has: Concurrency) -> bool {
+        match self {
+            Threads::Process => has.par || has.spawn,
+            Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -212,19 +248,18 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
-    let (program, threads) = lower_with(env, view, start, false)?;
-    if threads && !view.one_thread {
+    let (program, has) = lower_with(env, view, start, false)?;
+    if view.threads.needed(has) {
         // Only now is it known that the program needs the allocator for threads.
         return lower_with(env, view, start, true).map(|(program, _)| program);
     }
     Ok(program)
 }
 
-/// The program, and whether it has a `par let` or a `spawn`. `threaded`: it allocates as
-/// such a program must.
-fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Program, bool), Vec<Diag>> {
+/// The program, and what it has of threads. `threaded`: it allocates as a program must whose
+/// memory threads share.
+fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Program, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
-    l.one_thread = view.one_thread;
     l.fns.threaded = threaded;
     let entry = match start {
         Start::Main => l.main(),
@@ -251,9 +286,12 @@ fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Pr
     let data = l.fns.data();
     let funcs: Vec<Func> = l.fns.funcs.into_iter().map(|f| f.unwrap_or_else(placeholder)).collect();
     let program = Program { types: l.types.into_defs(), funcs, main, imports: l.imports, exports: l.exports, data };
-    let (main_span, has_threads) = (l.main_span, l.has_threads);
+    let (main_span, has) = (l.main_span, l.concurrency);
+    if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
+        return Err(vec![d]);
+    }
     match vow_backend::validate(&program) {
-        Ok(()) => Ok((program, has_threads)),
+        Ok(()) => Ok((program, has)),
         Err(e) if e.kind == vow_backend::ErrorKind::Limit => Err(vec![Diag::new(
             E_LIMIT,
             main_span,
@@ -462,10 +500,11 @@ struct Lowerer<'e> {
     handle_types: host::HandleTypes,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
-    /// See [`View`].
-    one_thread: bool,
-    /// A `par let` with at least two calls or a `spawn` was lowered.
-    has_threads: bool,
+    concurrency: Concurrency,
+    /// The function that is being lowered, and the calls that may wait for another thread: the
+    /// function, the place and the name of what is called.
+    lowering: Option<FuncId>,
+    waits: Vec<(FuncId, Span, String)>,
     main_span: Span,
 }
 
@@ -755,8 +794,9 @@ impl<'e> Lowerer<'e> {
             handle_types: HashMap::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
-            one_thread: false,
-            has_threads: false,
+            concurrency: Concurrency::default(),
+            lowering: None,
+            waits: Vec::new(),
             main_span: Span::NONE,
         }
     }
@@ -1422,6 +1462,7 @@ impl<'e> Lowerer<'e> {
     fn lower_func(&mut self, id: FuncId) -> LResult<()> {
         let sig = self.sigs.get(&id).cloned().ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
         let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.span, sig.name.clone());
+        self.lowering = Some(id);
         let body = self.lower(&mut cx, &sig.body, sig.ret)?;
         let nparams = u32::try_from(sig.locals.len()).unwrap_or(u32::MAX);
         self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });

@@ -172,12 +172,14 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for target in ["wasm", "linux-x86_64"] {
             let out_file = tmp.path("out");
-            // Only WebAssembly has no threads: everywhere else the program builds and runs.
-            if code == "E3050" && target == "linux-x86_64" {
-                let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file)]);
+            // Only a page must not wait: everywhere else the program builds and runs.
+            let target = if code == "E3060" {
+                let b = vow(&["build", s(p), "--target", target, "-o", s(&tmp.path("fine"))]);
                 assert_eq!(b.status, Some(0), "{}: {}", p.display(), b.stderr);
-                continue;
-            }
+                "web"
+            } else {
+                target
+            };
             let b = vow(&["build", s(p), "--target", target, "-o", s(&out_file), "--json"]);
             assert_eq!(b.status, Some(1), "{}: {}", p.display(), b.stdout);
             assert!(!out_file.exists(), "{}: an output was written", p.display());
@@ -189,7 +191,8 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(h.stderr.contains(&format!("error[{code}]")), "{}", h.stderr);
             assert!(!out_file.exists());
         }
-        if code == "E3050" {
+        if code == "E3060" {
+            assert_eq!(vow(&["run", s(p)]).status, Some(0));
             covered.insert(code);
             continue;
         }
