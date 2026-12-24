@@ -919,8 +919,6 @@ proc tls.short_hello(suite: i64, first: Str) -> Str {
   tls.framed(254, hash)
 }
 
-fn tls.known_suite(suite: i64) -> Bool { suite == 4867 }
-
 // ----- The client -----
 
 // What a client's handshake waits for. A message that does not belong there finds no arm that takes it.
@@ -977,7 +975,8 @@ proc tls.client_hello(
 ) -> Str {
   let s = Str.concat("\x03\x03", random);
   let s = tls.put(s, 1, Str.clone(session));
-  let s = tls.put(s, 2, "\x13\x03");
+  // The ways to encrypt: the first is the one that is fastest here.
+  let s = tls.put(s, 2, "\x13\x03\x13\x01\x13\x02");
   // No compression.
   let s = tls.put(s, 1, "\x00");
   let e = "";
@@ -1070,7 +1069,7 @@ proc tls.read_answer(
       || tls.is_there(e.protocols);
     if version == 0 {
       old
-    } else if version != 772 || !same || text.byte_at(m, b + 2) != 0 || !tls.known_suite(suite)
+    } else if version != 772 || !same || text.byte_at(m, b + 2) != 0 || !aead.is_known(suite)
       || (chosen != 0 && suite != chosen) {
       wrong
     } else if e.other {
@@ -2284,7 +2283,15 @@ proc tls.offers(ref m: Str, from: i64, to: i64, ref protocol: Str) -> i64 {
 
 // The suite to use of the client's list, or 0.
 proc tls.choose(ref m: Str, from: i64, to: i64) -> i64 {
-  if tls.lists(m, from, to, 4867) { 4867 } else { 0 }
+  if tls.lists(m, from, to, 4867) {
+    4867
+  } else if tls.lists(m, from, to, 4865) {
+    4865
+  } else if tls.lists(m, from, to, 4866) {
+    4866
+  } else {
+    0
+  }
 }
 
 // Reads a client's hello. `suite` and `group` are those chosen before, or 0.

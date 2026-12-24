@@ -9,11 +9,12 @@ and attacks on every byte):
 - compiler: `i64.mul_high`, `word.load`, `word.store`, rotations of 32 bits, loops over `I32s`
 - `std/crypto/`: `word`, `ct`, `sha2`, `hmac`, `hkdf`, `chacha`, `f25519`, `x25519`, `mont`, `ec`, `ecdsa`, `rsa`,
   `der`, `pem`, `x509`, `aead`, `ecdh`, `keys`
-- `std/tls.vow`: client and server, only with TLS_CHACHA20_POLY1305_SHA256
+- `std/tls.vow`: client and server with all three suites (`aes`, `gcm` in `std/crypto/`)
+- `https://` in `std/http.vow`, `http.serve_secure`, `examples/https_server.vow`, `examples/fetch.vow`
 
-Next, in this order: arms of constructors that no part of a program builds are left out when lowering, so
-that a server without TLS does not grow; `https://` in `std/http.vow`; examples; `docs/TLS.md`; then AES-GCM
-(in `aead.vow` and `tls.choose`), and a faster P-256.
+Next, in this order: `docs/TLS.md` and the places in other documents that say that there is no TLS; speed
+against `openssl speed`; the final run of everything. Ideas for later: AES with the processor's instructions, a
+faster P-256, Ed25519.
 
 How to work on a module without building the compiler again after every change: copy the modules to
 a directory of their own with `import "NAME.vow"` instead of `import "std/crypto/NAME.vow"`, and

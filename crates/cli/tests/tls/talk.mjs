@@ -89,7 +89,7 @@ const openssl = async (id, args, use) => {
 };
 
 const clean = (r) => r.code === 0 && r.signal === null;
-const suites = (process.env.SUITES ?? "TLS_CHACHA20_POLY1305_SHA256").split(",");
+const suites = ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"];
 const request = put("request.txt", "GET / HTTP/1.0\r\n\r\n");
 const small = put("small.txt", "hello\n");
 
@@ -103,7 +103,7 @@ const withServers = async () => {
     });
   }
   const forms = {
-    "another group": ["-groups", "P-256"], "another hello with a cookie": ["-stateless"], "both": ["-stateless", "-groups", "P-256"],
+    "another group": ["-groups", "P-256"], "another hello with a cookie": ["-stateless"], "both": ["-stateless", "-groups", "P-256"], "both, with SHA-384": ["-stateless", "-groups", "P-256", "-ciphersuites", "TLS_AES_256_GCM_SHA384"],
     "wants a certificate": ["-verify", "1"], "wants one and another hello": ["-verify", "1", "-groups", "P-256"], "no tickets": ["-num_tickets", "0"],
     "many tickets": ["-num_tickets", "20"], "short records": ["-max_send_frag", "512"], "padded records": ["-record_padding", "512"], "no middlebox": ["-no_middlebox"],
   };
@@ -194,7 +194,7 @@ const withClients = async () => {
     check(`server, ${id.name}, ${suite}`, clean(end) && end.err === "" && r.code === 0 && out.includes(`Cipher is ${suite}`) && out.includes("Verify return code: 0 (ok)") && out.includes("\nhello\n"), end.err + out.slice(-300));
   }
   const forms = {
-    "P-256": ["-groups", "P-256"], "asked again": ["-groups", "P-521:P-256"], "asked again for x25519": ["-groups", "P-521:X25519"], "short records": ["-max_send_frag", "512"],
+    "P-256": ["-groups", "P-256"], "asked again": ["-groups", "P-521:P-256"], "asked again for x25519": ["-groups", "P-521:X25519"], "asked again, with SHA-384": ["-groups", "P-521:P-256", "-ciphersuites", "TLS_AES_256_GCM_SHA384"], "short records": ["-max_send_frag", "512"],
     "padded records": ["-record_padding", "333"], "no middlebox": ["-no_middlebox"], "RSA first": ["-sigalgs", "RSA-PSS+SHA256:ECDSA+SHA256"], "all versions": ["-max_protocol", "TLSv1.3", "-min_protocol", "TLSv1"],
   };
   for (const [what, args] of Object.entries(forms)) {
@@ -206,7 +206,7 @@ const withClients = async () => {
     check(`server, signs with ${hash}`, end.err === "" && out.includes(`Peer signing digest: ${hash}`) && out.includes("\nhello\n"), end.err + out.slice(-300));
   }
   const bad = {
-    "TLS 1.2": [["-tls1_2"], "no version"], "P-521 only": [["-groups", "P-521"], "no cipher or key exchange"], "RSA only": [["-sigalgs", "RSA-PSS+SHA256"], "no cipher or key exchange"],
+    "TLS 1.2": [["-tls1_2"], "no version"], "P-521 only": [["-groups", "P-521"], "no cipher or key exchange"], "another cipher": [["-ciphersuites", "TLS_AES_128_CCM_SHA256"], "no cipher or key exchange"], "RSA only": [["-sigalgs", "RSA-PSS+SHA256"], "no cipher or key exchange"],
     "another protocol": [["-alpn", "h2"], "no protocol", { protocol: "http/1.1" }], "no trust": [["-CAfile", ids.p256.chain, "-no-CApath", "-no-CAstore"], "says the other side"],
   };
   for (const [what, [args, reason, options]] of Object.entries(bad)) {
@@ -237,47 +237,50 @@ const big = async () => {
   const size = Number(process.env.SIZE ?? 20) << 20;
   const path = put("big", Buffer.concat(Array(size >> 20).fill(data)));
   const hash = crypto.createHash("sha256").update(readFileSync(path)).digest("hex");
-  const server = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key), minVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"] }, (c) => {
-    const h = crypto.createHash("sha256");
-    let n = 0;
-    c.on("error", () => {});
-    c.on("data", (d) => {
-      h.update(d);
-      n += d.length;
-      if (n === size) { c.write(h.digest("hex")); c.end(readFileSync(path)); }
-    });
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const both = crypto.createHash("sha256").update(hash).update(readFileSync(path)).digest("hex");
-  const r = await client(server.address().port, { protocol: "http/1.1", data: path, hashed: true, limit: 60000 });
-  check("client and Node, much data both ways", clean(r) && r.err === "connected\n" && r.out === both, r.err);
-  server.close();
-
-  const connect = (port, use) => new Promise((done) => {
+  const connect = (port, use, options = {}) => new Promise((done) => {
     const parts = crypto.createHash("sha256");
-    const c = tls.connect({ port, host: "127.0.0.1", ca: readFileSync(roots), servername: "example.test", minVersion: "TLSv1.3" }, () => use(c));
+    const c = tls.connect({ port, host: "127.0.0.1", ca: readFileSync(roots), servername: "example.test", minVersion: "TLSv1.3", ...options }, () => use(c));
     let n = 0, few = Buffer.alloc(0);
     c.on("data", (d) => { parts.update(d); n += d.length; if (n < 1000) few = Buffer.concat([few, d]); });
     c.on("error", (e) => done({ error: e.message }));
-    c.on("end", () => done({ n, hash: parts.digest("hex"), few }));
+    c.on("end", () => done({ n, hash: parts.digest("hex"), few, suite: c.getCipher()?.standardName }));
   });
-  let s = await serve(ids.p256, { mode: "hash" });
-  let x = await connect(s.port, (c) => c.end(readFileSync(path)));
-  let end = await s.end;
-  check("server and Node, much data in", clean(end) && end.err === "" && x.few?.toString("hex") === hash, end.err + x.error);
-  s = await serve(ids.rsa2048, { mode: "send", data: path });
-  x = await connect(s.port, () => {});
-  end = await s.end;
-  check("server and Node, much data out", clean(end) && end.err === "" && x.hash === hash, end.err + x.error);
+  for (const suite of suites) {
+    let said = "";
+    const server = tls.createServer({ cert: readFileSync(ids.p256.chain), key: readFileSync(ids.p256.key), minVersion: "TLSv1.3", ciphers: suite, ALPNProtocols: ["http/1.1"] }, (c) => {
+      const h = crypto.createHash("sha256");
+      let n = 0;
+      said = c.getCipher().standardName;
+      c.on("error", () => {});
+      c.on("data", (d) => {
+        h.update(d);
+        n += d.length;
+        if (n === size) { c.write(h.digest("hex")); c.end(readFileSync(path)); }
+      });
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const r = await client(server.address().port, { protocol: "http/1.1", data: path, hashed: true, limit: 60000 });
+    check(`client and Node, much data both ways, ${suite}`, clean(r) && r.err === "connected\n" && r.out === both && said === suite, r.err + said);
+    server.close();
+    let s = await serve(ids.p256, { mode: "hash" });
+    let x = await connect(s.port, (c) => c.end(readFileSync(path)), { ciphers: suite });
+    let end = await s.end;
+    check(`server and Node, much data in, ${suite}`, clean(end) && end.err === "" && x.few?.toString("hex") === hash, end.err + x.error);
+    s = await serve(ids.rsa2048, { mode: "send", data: path });
+    x = await connect(s.port, () => {}, { ciphers: suite });
+    end = await s.end;
+    check(`server and Node, much data out, ${suite}`, clean(end) && end.err === "" && x.hash === hash && x.suite === suite, end.err + x.error + x.suite);
+  }
   // Many small records there, and back again each on its own.
-  s = await serve(ids.p256);
+  const s = await serve(ids.p256);
   const count = 5000;
-  x = await connect(s.port, async (c) => {
+  const x = await connect(s.port, async (c) => {
     c.setNoDelay(true);
     for (let i = 0; i < count; i++) { c.write(data.subarray(i, i + 1 + (i % 3))); if (i % 50 === 0) await sleep(0); }
     c.end();
   });
-  end = await s.end;
+  const end = await s.end;
   const sent = crypto.createHash("sha256");
   for (let i = 0; i < count; i++) sent.update(data.subarray(i, i + 1 + (i % 3)));
   check("server and Node, small records", clean(end) && end.err === "" && x.hash === sent.digest("hex"), end.err + x.error);

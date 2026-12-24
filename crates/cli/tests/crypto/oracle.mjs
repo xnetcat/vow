@@ -63,6 +63,20 @@ const groups = {
     ask("forged", "chacha-open", key, flip(nonce), ad, sealed);
     if (ad.length) ask("forged", "chacha-open", key, nonce, flip(ad), sealed);
   },
+  gcm(i) {
+    const size = pick([16, 32]), suite = size === 16 ? 4865 : 4866;
+    const [key, nonce, ad] = [some(size), some(12), some(border() % 80)];
+    // Up to 64 blocks of 16 bytes are made at once, one of them for the tag.
+    const s = some(i < 330 ? i : pick([495, 496, 497, 751, 752, 753, 767, 768, 769, 1007, 1008, 1009, 1023, 1024, 1025, 1777, 2031, 2032, 2033, 2048, 5000, 16385]));
+    const c = crypto.createCipheriv(`aes-${8 * size}-gcm`, key, nonce);
+    c.setAAD(ad);
+    const sealed = Buffer.concat([c.update(s), c.final(), c.getAuthTag()]);
+    ask(sealed, "aead-seal", suite, key, nonce, ad, s);
+    ask(s, "aead-open", suite, key, nonce, ad, sealed);
+    ask("forged", "aead-open", suite, key, nonce, ad, flip(sealed));
+    ask("forged", "aead-open", suite, key, flip(nonce), ad, sealed);
+    if (ad.length) ask("forged", "aead-open", suite, key, nonce, flip(ad), sealed);
+  },
   // Products, squares, inverses modulo 2^255 - 19 of numbers whose five parts are as great as they get.
   f25519() {
     const p = (1n << 255n) - 19n, m = (1n << 51n) - 1n;

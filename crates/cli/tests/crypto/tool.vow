@@ -6,6 +6,7 @@ import "std/env.vow";
 import "std/time.vow";
 import "std/crypto/sha2.vow";
 import "std/crypto/chacha.vow";
+import "std/crypto/aead.vow";
 import "std/crypto/hkdf.vow";
 import "std/crypto/x25519.vow";
 import "std/crypto/mont.vow";
@@ -112,6 +113,56 @@ proc chacha_open(ref a: text.List) -> Str {
   r
 }
 
+// `aead-seal SUITE KEY NONCE AD TEXT`, with the numbers of `std/crypto/aead.vow`.
+proc aead_seal(ref a: text.List) -> Str {
+  let key = aead.key(number(a, 1), data(a, 2));
+  let ad = data(a, 4);
+  let s = data(a, 5);
+  let len = Str.len(s);
+  let n = len + 16;
+  let r = if 0 <= n {
+    let b = word.put_text(n, Bytes.new(n, 0), 0, s, 0, len);
+    shown(n, aead.seal(n, b, 0, len, ad, key, nonce(data(a, 3))))
+  } else {
+    ""
+  };
+  Str.drop(s);
+  Str.drop(ad);
+  aead.drop(key);
+  r
+}
+
+proc aead_open(ref a: text.List) -> Str {
+  let key = aead.key(number(a, 1), data(a, 2));
+  let ad = data(a, 4);
+  let s = data(a, 5);
+  let n = Str.len(s);
+  let r = if 16 <= n {
+    let b = word.put_text(n, Bytes.new(n, 0), 0, s, 0, n);
+    match aead.open(n, b, 0, n - 16, ad, key, nonce(data(a, 3))) {
+      ok(b) => {
+        let all = Bytes.to_str(n, b);
+        let r = text.slice(all, 0, n - 16);
+        Str.drop(all);
+        hex(r)
+      },
+      forged(b) => {
+        // Nothing was decrypted.
+        let all = Bytes.to_str(n, b);
+        let same = Str.eq(all, s);
+        Str.drop(all);
+        if same { "forged" } else { "changed" }
+      },
+    }
+  } else {
+    "short"
+  };
+  Str.drop(s);
+  Str.drop(ad);
+  aead.drop(key);
+  r
+}
+
 proc poly1305(ref a: text.List) -> Str {
   let key = sized(32, data(a, 1));
   let s = data(a, 2);
@@ -119,6 +170,24 @@ proc poly1305(ref a: text.List) -> Str {
   Str.drop(s);
   Bytes.drop(32, key);
   hex(text.push_word(text.push_word("", x), y))
+}
+
+proc aead_speed(suite: i64, size: i64, times: i64) -> Unit {
+  if 0 <= size && size <= 1000000 {
+    let n = size + 16;
+    let key = aead.key(suite, "0123456789abcdef0123456789abcdef");
+    let ad = "12345";
+    let b = loop (i: i64 = 0, b: Bytes(n) = Bytes.new(n, 1)) -> Bytes(n) {
+      if i < times {
+        continue(i + 1, aead.seal(n, b, 0, size, ad, key, chacha.Nonce.mk(0, i)))
+      } else {
+        break(b)
+      }
+    };
+    Bytes.drop(n, b);
+    aead.drop(key);
+    Str.drop(ad)
+  }
 }
 
 // Encrypts `size` bytes `times` times in place.
@@ -553,6 +622,8 @@ proc speed(ref a: text.List) -> Str {
     "verify256" => verify_speed(256, times),
     "verify384" => verify_speed(384, times),
     "chacha" => chacha_speed(size, times),
+    "aes128" => aead_speed(4865, size, times),
+    "aes256" => aead_speed(4866, size, times),
     _ => Unit.unit,
   }
   Str.drop(what);
@@ -571,6 +642,8 @@ proc answer(ref a: text.List) -> Str {
     "chacha-seal" => chacha_seal(a),
     "chacha-open" => chacha_open(a),
     "poly1305" => poly1305(a),
+    "aead-seal" => aead_seal(a),
+    "aead-open" => aead_open(a),
     "hmac" => hmac_of(a),
     "hkdf-extract" => hkdf_extract(a),
     "hkdf-expand" => hkdf_expand(a),

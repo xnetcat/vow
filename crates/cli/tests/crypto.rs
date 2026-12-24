@@ -51,7 +51,7 @@ fn published_vectors() {
 
 /// How many random questions of each kind; the wide test asks 25 times as many.
 const GROUPS: &[(&str, usize)] = &[
-    ("sha", 420), ("hmac", 150), ("chacha", 360), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24),
+    ("sha", 420), ("hmac", 150), ("chacha", 360), ("gcm", 380), ("f25519", 2000), ("x25519", 60), ("power", 120), ("ecdsa", 24),
     ("rsa", 10), ("base64", 400), ("signature", 200), ("time", 300), ("ecdh", 20), ("keys", 8),
 ];
 
@@ -111,19 +111,33 @@ fn the_same_work_for_all_secrets() {
         return;
     }
     let cases = [
-        ("sha256", 500), ("sha384", 500), ("hkdf", 32), ("chacha-seal", 1532), ("chacha-open", 1532), ("x25519", 64),
-        ("power", 384), ("ecdsa-256", 32), ("ecdsa-384", 48),
+        ("sha256", 500), ("sha384", 500), ("hkdf", 32), ("chacha-seal", 1532), ("chacha-open", 1532), ("aes128-seal", 1516),
+        ("aes256-seal", 1532), ("aes256-open", 1532), ("x25519", 64),
+        ("power", 384), ("ecdsa-256", 32), ("ecdsa-384", 48), ("ecdh", 32),
     ];
     let mut rng = Rng(5);
     for (what, size) in cases {
         let mut inputs = vec![vec![1; size], vec![0x7f; size], [vec![0; size - 1], vec![9]].concat()];
         // An order of a curve starts with 255: these stay below it.
         inputs.extend((0..5).map(|_| (0..size).map(|i| if i == 0 { 0x55 } else { rng.next() as u8 }).collect()));
-        let counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
-        let (low, high) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
-        let noise = 4 + low.0 / 1_000_000;
-        assert!(high.0 - low.0 <= noise, "{what}: {counts:?}");
-        let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
-        assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
+        same_work(what, &inputs);
     }
+    // Whole signatures with RSA keys of 2048 bits.
+    let script = "const { generateKeyPairSync } = require('crypto');
+        const k = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
+        const part = (s, n) => { const b = Buffer.from(s, 'base64url'); return Buffer.concat([Buffer.alloc(n - b.length), b]); };
+        process.stdout.write(Buffer.concat([part(k.n, 256), ...[k.p, k.q, k.dp, k.dq, k.qi].map((s) => part(s, 128))]));";
+    let keys: Vec<Vec<u8>> = (0..5).map(|_| Command::new("node").args(["-e", script]).output().expect("node").stdout).collect();
+    assert!(keys.iter().all(|k| k.len() == 896));
+    same_work("rsa", &keys);
+}
+
+/// Requires as many instructions and as many branches for all these secrets.
+fn same_work(what: &str, inputs: &[Vec<u8>]) {
+    let counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
+    let (low, high) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+    let noise = 4 + low.0 / 1_000_000;
+    assert!(high.0 - low.0 <= noise, "{what}: {counts:?}");
+    let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
+    assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
 }

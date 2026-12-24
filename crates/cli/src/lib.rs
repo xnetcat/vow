@@ -70,6 +70,8 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("crypto/der.vow", include_str!("../../../std/crypto/der.vow")),
     ("crypto/pem.vow", include_str!("../../../std/crypto/pem.vow")),
     ("crypto/x509.vow", include_str!("../../../std/crypto/x509.vow")),
+    ("crypto/aes.vow", include_str!("../../../std/crypto/aes.vow")),
+    ("crypto/gcm.vow", include_str!("../../../std/crypto/gcm.vow")),
     ("crypto/aead.vow", include_str!("../../../std/crypto/aead.vow")),
     ("crypto/ecdh.vow", include_str!("../../../std/crypto/ecdh.vow")),
     ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
