@@ -4,10 +4,13 @@
 fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
 
 proc random(seed: i64) -> Array(i64, 160000) {
-  loop (i: i64 = 0, x: i64 = seed, a: Array(i64, 160000) = Array.new(i64, 160000, 0), ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+  loop (i: i64 = 0, x: i64 = seed, a: Array(i64, 160000) = Array.new(160000, 0)) -> Array(
+    i64, 160000
+  )
+    where 0 <= i {
     if i < 160000 {
       let y = next(x);
-      continue(i + 1, y, Array.set(i64, 160000, a, i, i64.rem(y, 1009)))
+      continue(i + 1, y, Array.set(a, i, i64.rem(y, 1009)))
     } else {
       break(a)
     }
@@ -16,15 +19,14 @@ proc random(seed: i64) -> Array(i64, 160000) {
 
 // c[ci + j] += f * b[bk + j] for j in 0..400
 proc add_row(
-  c: Array(i64, 160000), ref b: Array(i64, 160000), ci: i64, bk: i64, f: i64,
-  ghost c_lo: Eq(Bool, 0 <= ci, true), ghost c_hi: Eq(Bool, ci <= 159600, true),
-  ghost b_lo: Eq(Bool, 0 <= bk, true), ghost b_hi: Eq(Bool, bk <= 159600, true),
-) -> Array(i64, 160000) {
-  loop (j: i64 = 0, d: Array(i64, 160000) = c, ghost lo: Eq(Bool, 0 <= j, true)) -> Array(i64, 160000) {
+  c: Array(i64, 160000), ref b: Array(i64, 160000), ci: i64, bk: i64, f: i64
+) -> Array(i64, 160000)
+  where 0 <= ci, ci <= 159600, 0 <= bk, bk <= 159600 {
+  loop (j: i64 = 0, d: Array(i64, 160000) = c) -> Array(i64, 160000) where 0 <= j {
     if j < 400 {
-      let x = Array.get(i64, 160000, b, bk + j);
-      let y = Array.get(i64, 160000, d, ci + j);
-      continue(j + 1, Array.set(i64, 160000, d, ci + j, y + f * x))
+      let x = b[bk + j];
+      let y = d[ci + j];
+      continue(j + 1, Array.set(d, ci + j, y + f * x))
     } else {
       break(d)
     }
@@ -32,11 +34,12 @@ proc add_row(
 }
 
 proc multiply(ref a: Array(i64, 160000), ref b: Array(i64, 160000)) -> Array(i64, 160000) {
-  loop (i: i64 = 0, c: Array(i64, 160000) = Array.new(i64, 160000, 0), ghost i_lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+  loop (i: i64 = 0, c: Array(i64, 160000) = Array.new(160000, 0)) -> Array(i64, 160000)
+    where 0 <= i {
     if i < 400 {
-      let row = loop (k: i64 = 0, d: Array(i64, 160000) = c, ghost k_lo: Eq(Bool, 0 <= k, true)) -> Array(i64, 160000) {
+      let row = loop (k: i64 = 0, d: Array(i64, 160000) = c) -> Array(i64, 160000) where 0 <= k {
         if k < 400 {
-          let f = Array.get(i64, 160000, a, i * 400 + k);
+          let f = a[i * 400 + k];
           continue(k + 1, add_row(d, b, i * 400, k * 400, f))
         } else {
           break(d)
@@ -50,10 +53,10 @@ proc multiply(ref a: Array(i64, 160000), ref b: Array(i64, 160000)) -> Array(i64
 }
 
 proc reduce(c: Array(i64, 160000)) -> Array(i64, 160000) {
-  loop (i: i64 = 0, a: Array(i64, 160000) = c, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 160000) {
+  loop (i: i64 = 0, a: Array(i64, 160000) = c) -> Array(i64, 160000) where 0 <= i {
     if i < 160000 {
-      let x = Array.get(i64, 160000, a, i);
-      continue(i + 1, Array.set(i64, 160000, a, i, i64.rem(x, 1009)))
+      let x = a[i];
+      continue(i + 1, Array.set(a, i, i64.rem(x, 1009)))
     } else {
       break(a)
     }
@@ -61,27 +64,23 @@ proc reduce(c: Array(i64, 160000)) -> Array(i64, 160000) {
 }
 
 proc trace(ref a: Array(i64, 160000)) -> i64 {
-  loop (i: i64 = 0, t: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < 400 { continue(i + 1, t + Array.get(i64, 160000, a, i * 401)) } else { break(t) }
+  loop (i: i64 = 0, t: i64 = 0) -> i64 where 0 <= i {
+    if i < 400 { continue(i + 1, t + a[i * 401]) } else { break(t) }
   }
 }
 
 proc checksum(ref a: Array(i64, 160000)) -> i64 {
-  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < 160000 {
-      continue(i + 1, i64.rem(h * 31 + Array.get(i64, 160000, a, i), 1000003))
-    } else {
-      break(h)
-    }
+  loop (i: i64 = 0, h: i64 = 7) -> i64 where 0 <= i {
+    if i < 160000 { continue(i + 1, i64.rem(h * 31 + a[i], 1000003)) } else { break(h) }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let b = random(2);
   let r = loop (round: i64 = 0, a: Array(i64, 160000) = random(1)) -> Array(i64, 160000) {
     if round < 8 {
       let c = reduce(multiply(a, b));
-      Array.drop(i64, 160000, a);
+      Array.drop(a);
       io.print_i64(trace(c));
       continue(round + 1, c)
     } else {
@@ -89,7 +88,6 @@ proc main() -> i64 {
     }
   };
   io.print_i64(checksum(r));
-  Array.drop(i64, 160000, r);
-  Array.drop(i64, 160000, b);
-  0
+  Array.drop(r);
+  Array.drop(b);
 }

@@ -4,19 +4,15 @@
 // Prints both lengths, the distance after every 2,500 rows, and the distance.
 
 // The generator's state, with the bound that `letter` needs.
-type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 // Appends a letter a..d.
-proc letter(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
-  Str.push(s, 97 + i64.rem(i64.div(x, 7), 4))
-}
+proc letter(s: Str, x: i64) -> Str where 0 <= x { Str.push(s, 97 + i64.rem(i64.div(x, 7), 4)) }
 
 proc original(n: i64) -> Str {
-  loop (i: i64 = 0, x: i64 = 1, s: Str = "", ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, s: Str = "") -> Str where 0 <= x, x < 714025 {
     if i < n {
       let mk(y, ylo, yhi) = next(x);
       continue(i + 1, y, letter(s, y), ylo, yhi)
@@ -29,17 +25,17 @@ proc original(n: i64) -> Str {
 // The same letters, but of 20 one is dropped, one is replaced and one gets a new letter
 // behind it.
 proc mutated(n: i64) -> Str {
-  loop (
-    i: i64 = 0,
-    x: i64 = 1, y: i64 = 2, s: Str = "",
-    ghost x_lo: Eq(Bool, 0 <= x, true), ghost x_hi: Eq(Bool, x < 714025, true), ghost y_lo: Eq(Bool, 0 <= y, true),
-    ghost y_hi: Eq(Bool, y < 714025, true),
-  ) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, y: i64 = 2, s: Str = "") -> Str
+    where 0 <= x, x < 714025, 0 <= y, y < 714025 {
     if i < n {
       let mk(x1, xl, xh) = next(x);
       let mk(y1, yl, yh) = next(y);
       let kind = i64.rem(y1, 20);
-      let t = if kind == 0 { s } else if kind == 1 { letter(s, y1) } else {
+      let t = if kind == 0 {
+        s
+      } else if kind == 1 {
+        letter(s, y1)
+      } else {
         let one = letter(s, x1);
         if kind == 2 { letter(one, y1) } else { one }
       };
@@ -55,22 +51,26 @@ fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 type Line(m: i64) : Own { mk(cells: Array(i64, m), last: i64) }
 
 // Fills `cur`, the row of letter `c` (number `i`), from the row before it.
-proc fill(m: i64, ref b: Str, ref prev: Array(i64, m), cur: Array(i64, m), i: i64, c: i64, ghost fits: Eq(Bool, m <= Str.len(b), true)) -> Line(m) {
-  loop (j: i64 = 0, diag: i64 = i - 1, left: i64 = i, r: Array(i64, m) = cur, ghost lo: Eq(Bool, 0 <= j, true)) -> Line(m) {
+proc fill(
+  m: i64, ref b: Str, ref prev: Array(i64, m), cur: Array(i64, m), i: i64, c: i64
+) -> Line(m)
+  where m <= Str.len(b) {
+  loop (j: i64 = 0, diag: i64 = i - 1, left: i64 = i, r: Array(i64, m) = cur) -> Line(m)
+    where 0 <= j {
     if j < m {
-      let up = Array.get(i64, m, prev, j);
-      let change = if Str.byte(b, j) == c { diag } else { diag + 1 };
+      let up = prev[j];
+      let change = if b[j] == c { diag } else { diag + 1 };
       let v = min(change, min(up, left) + 1);
-      continue(j + 1, up, v, Array.set(i64, m, r, j, v))
+      continue(j + 1, up, v, Array.set(r, j, v))
     } else {
-      break(Line.mk(m, r, left))
+      break(Line.mk(r, left))
     }
   }
 }
 
-proc first_row(m: i64, ghost nonneg: Eq(Bool, 0 <= m, true)) -> Array(i64, m) {
-  loop (j: i64 = 0, r: Array(i64, m) = Array.new(i64, m, 0), ghost lo: Eq(Bool, 0 <= j, true)) -> Array(i64, m) {
-    if j < m { continue(j + 1, Array.set(i64, m, r, j, j + 1)) } else { break(r) }
+proc first_row(m: i64) -> Array(i64, m) where 0 <= m {
+  loop (j: i64 = 0, r: Array(i64, m) = Array.new(m, 0)) -> Array(i64, m) where 0 <= j {
+    if j < m { continue(j + 1, Array.set(r, j, j + 1)) } else { break(r) }
   }
 }
 
@@ -78,21 +78,21 @@ proc distance(ref a: Str, ref b: Str) -> i64 {
   let m = Str.len(b);
   loop (
     i: i64 = 0, last: i64 = m, prev: Array(i64, m) = first_row(m),
-    cur: Array(i64, m) = Array.new(i64, m, 0), ghost lo: Eq(Bool, 0 <= i, true),
-  ) -> i64 {
+    cur: Array(i64, m) = Array.new(m, 0)
+  ) -> i64 where 0 <= i {
     if i < Str.len(a) {
-      let mk(row, d) = fill(m, b, prev, cur, i + 1, Str.byte(a, i));
+      let mk(row, d) = fill(b, prev, cur, i + 1, a[i]);
       if i64.rem(i + 1, 2500) == 0 { io.print_i64(d) }
       continue(i + 1, d, row, prev)
     } else {
-      Array.drop(i64, m, prev);
-      Array.drop(i64, m, cur);
+      Array.drop(prev);
+      Array.drop(cur);
       break(last)
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let a = original(10000);
   let b = mutated(10000);
   io.print_i64(Str.len(a));
@@ -100,5 +100,4 @@ proc main() -> i64 {
   io.print_i64(distance(a, b));
   Str.drop(a);
   Str.drop(b);
-  0
 }

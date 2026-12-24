@@ -5,14 +5,10 @@ import "jobs.vow";
 // ----- What the page knows -----
 
 // What is typed into a form, and what is wrong with it.
-type Entry : Own {
-  entry(title: Str, who: Str, problem: Str),
-} derive (free, json)
+type Entry : Own { entry(title: Str, who: Str, problem: Str) } derive (free, json)
 
 // Which jobs are shown: those with `find` in them, and those of `who`: "" everyone's, " " those of nobody.
-type Filter : Own {
-  filter(find: Str, who: Str),
-} derive (free)
+type Filter : Own { filter(find: Str, who: Str) } derive (free)
 
 // What the page has not told the server yet: changes as JSON, the oldest first. `sending`: the oldest is on its way.
 // `failing`: the server did not answer the last time. Its new jobs get the numbers `seat * 4096 + made`: the server
@@ -22,14 +18,10 @@ type Net : Own {
 } derive (free)
 
 // The last thing that happened, in words, and the change that takes it back, as JSON, or "".
-type Note : Own {
-  note(text: Str, undo: Str),
-} derive (free)
+type Note : Own { note(text: Str, undo: Str) } derive (free)
 
 // The job that is dragged, and the one that it is over; 0 for none.
-type Drag {
-  drag(held: i64, over: i64),
-}
+type Drag { drag(held: i64, over: i64) }
 
 type Model : Own {
   model(
@@ -109,9 +101,7 @@ proc filter.url(ref f: Filter) -> Str {
 }
 
 // The data that goes with the page: what `model.of` makes the same state of again.
-type Start : Own {
-  start(seat: i64, board: Board, entry: Entry),
-} derive (free, json)
+type Start : Own { start(seat: i64, board: Board, entry: Entry) } derive (free, json)
 
 proc model.data(ref m: Model) -> Str {
   let v = json.put(
@@ -139,16 +129,12 @@ proc has_text(ref s: Str, ref find: Str) -> Bool {
   loop (at: i64 = 0, i: i64 = 0) -> Bool {
     if i == n {
       break(true)
+    } else if Str.len(s) < at + n {
+      break(false)
+    } else if text.lower_byte(text.byte_at(s, at + i)) == text.lower_byte(text.byte_at(find, i)) {
+      continue(at, i + 1)
     } else {
-      if Str.len(s) < at + n {
-        break(false)
-      } else {
-        if text.lower_byte(text.byte_at(s, at + i)) == text.lower_byte(text.byte_at(find, i)) {
-          continue(at, i + 1)
-        } else {
-          continue(at + 1, 0)
-        }
-      }
+      continue(at + 1, 0)
     }
   }
 }

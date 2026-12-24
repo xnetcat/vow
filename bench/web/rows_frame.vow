@@ -2,20 +2,20 @@
 // what is different from the one before.
 import "rows.vow";
 
-extern proc host.frame(ref frame: Str) -> Unit = "frame" "show";
+extern proc host.frame(ref frame: Str) = "frame" "show";
 
 proc show(p: ui.Page(Model, Msg)) -> ui.Page(Model, Msg) {
   match p {
     page(state, shown, msgs, pending, next) => {
       let e = view(state);
-      let new = html.frame(Msg, e);
+      let new = html.frame(e);
       host.frame(new);
       Str.drop(shown);
-      vec.drop(Msg, msgs);
+      vec.drop(msgs);
       match e {
         unchecked(body, msgs, tag, head, own, last, flags, key) => {
           Str.drop(body);
-          ui.Page.page(Model, Msg, state, new, msgs, pending, next)
+          ui.Page.page(state, new, msgs, pending, next)
         },
       }
     },
@@ -27,6 +27,6 @@ export proc frame.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg
     Str.drop(event);
     show(p)
   } else {
-    ui.step(Model, Msg, p, event, update, view)
+    ui.step(p, event, update, view)
   }
 }

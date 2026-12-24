@@ -22,64 +22,66 @@ import "std/chan.vow";
 
 // The value is in the channel, but for the time in which somebody uses it. Every handle has
 // both ends, so none is refused or closed while one is there.
-type shared.Cell(S: Own) : Own {
-  cell(back: chan.Sender(S), out: chan.Receiver(S)),
-}
+type shared.Cell(S: Own) : Own { cell(back: chan.Sender(S), out: chan.Receiver(S)) }
 
 // What a function on the value leaves in the cell, and what it found out.
-type shared.Did(S: Own, R: Own) : Own {
-  did(s: S, r: R),
-}
+type shared.Did(S: Own, R: Own) : Own { did(s: S, r: R) }
 
-proc shared.put_back(ghost S: Own, ref back: chan.Sender(S), s: S) -> Unit {
-  match chan.send(S, back, s) {
+proc shared.put_back(ghost S: Own, ref back: chan.Sender(S), s: S) {
+  match chan.send(back, s) {
     sent => Unit.unit,
     // Never: whoever calls this has a receiver of the channel.
-    refused(s) => shared.put_back(S, back, s),
+    refused(s) => shared.put_back(back, s),
   }
 }
 
 proc shared.take_out(ghost S: Own, ref out: chan.Receiver(S)) -> S {
-  match chan.recv(S, out) {
+  match chan.recv(out) {
     got(s) => s,
     // Never: whoever calls this has a sender of the channel.
-    closed => shared.take_out(S, out),
+    closed => shared.take_out(out),
   }
 }
 
 // A cell with the value `s`.
 proc shared.new(ghost S: Own, s: S) -> shared.Cell(S) {
-  let ends(back, out) = chan.new(S, 1, auto);
-  shared.put_back(S, back, s);
-  shared.Cell.cell(S, back, out)
+  let ends(back, out) = chan.new(S, 1);
+  shared.put_back(back, s);
+  shared.Cell.cell(back, out)
 }
 
 // One more handle to the same value, for another thread.
 proc shared.clone(ghost S: Own, ref c: shared.Cell(S)) -> shared.Cell(S) {
   let cell(back, out) = c;
-  shared.Cell.cell(S, chan.clone_sender(S, back), chan.clone_receiver(S, out))
+  shared.Cell.cell(chan.clone_sender(back), chan.clone_receiver(out))
 }
 
 // Runs `f` with the value and `a`, and gives its result. Nobody else has the value meanwhile.
-proc shared.use(ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), a: A, f: proc(s: S, a: A) -> shared.Did(S, R)) -> R {
+proc shared.use(
+  ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), a: A,
+  f: proc(s: S, a: A) -> shared.Did(S, R)
+) -> R {
   let cell(back, out) = c;
-  let did(s, r) = f(shared.take_out(S, out), a);
-  shared.put_back(S, back, s);
+  let did(s, r) = f(shared.take_out(out), a);
+  shared.put_back(back, s);
   r
 }
 
 // The same for a function that only looks at the value. Readers wait for each other, too.
-proc shared.read(ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), a: A, f: proc(ref s: S, a: A) -> R) -> R {
+proc shared.read(
+  ghost S: Own, ghost A: Own, ghost R: Own, ref c: shared.Cell(S), a: A,
+  f: proc(ref s: S, a: A) -> R
+) -> R {
   let cell(back, out) = c;
-  let s = shared.take_out(S, out);
+  let s = shared.take_out(out);
   let r = f(s, a);
-  shared.put_back(S, back, s);
+  shared.put_back(back, s);
   r
 }
 
 // Gives a handle back. With the last one `free` gets the value.
-proc shared.drop(ghost S: Own, c: shared.Cell(S), free: proc(s: S) -> Unit) -> Unit {
+proc shared.drop(ghost S: Own, c: shared.Cell(S), free: proc(s: S)) {
   let cell(back, out) = c;
-  chan.close(S, back);
-  chan.finish(S, out, free)
+  chan.close(back);
+  chan.finish(out, free)
 }

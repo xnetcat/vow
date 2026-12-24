@@ -21,14 +21,14 @@ import "std/task.vow";
 builtin proc net.socket_once(family: i64, kind: i64) -> io.Open;
 
 builtin proc net.bind_once(
-  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64,
-  ghost some: Eq(Bool, 0 <= size, true), ghost fits: Eq(Bool, size <= n, true),
-) -> io.Done;
+  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64
+) -> io.Done
+  where 0 <= size, size <= n;
 
 builtin proc net.connect_once(
-  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64,
-  ghost some: Eq(Bool, 0 <= size, true), ghost fits: Eq(Bool, size <= n, true),
-) -> io.Done;
+  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64
+) -> io.Done
+  where 0 <= size, size <= n;
 
 builtin proc net.listen_once(ref h: io.Handle, waiting: i64) -> io.Done;
 
@@ -55,8 +55,9 @@ fn net.known_option(level: i64, name: i64) -> Bool {
 // `setsockopt` with a value of 16 bytes: every option above is a number of 4 bytes, two of
 // them, or a `struct timeval` of 16, and the kernel ignores the rest.
 builtin proc net.option_once(
-  ref h: io.Handle, level: i64, name: i64, ref value: Bytes(16), ghost known: Eq(Bool, net.known_option(level, name), true),
-) -> io.Done;
+  ref h: io.Handle, level: i64, name: i64, ref value: Bytes(16)
+) -> io.Done
+  where net.known_option(level, name);
 
 // The address of this side, and of the other side, in the first 28 bytes of `b`. The bytes
 // from 32 on give the kernel the room and take the length. Safe: both lie in the 40 bytes.
@@ -65,33 +66,37 @@ builtin proc net.far_once(ref h: io.Handle, b: Bytes(40)) -> io.Filled(40);
 
 // Sends the `len` bytes of `s` from `from` on as one datagram.
 builtin proc net.send_to_once(
-  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64, ref s: Str, from: i64, len: i64,
-  ghost asome: Eq(Bool, 0 <= size, true), ghost afits: Eq(Bool, size <= n, true),
-  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= Str.len(s) - from, true),
-) -> io.Count(len);
+  ghost n: i64, ref h: io.Handle, ref address: Bytes(n), size: i64, ref s: Str, from: i64, len: i64
+) -> io.Count(len)
+  where 0 <= size, size <= n, 0 <= from, 0 <= len, len <= Str.len(s) - from;
 
 // Receives one datagram into the `len` bytes of `b` from 40 on. The sender's address is put
 // before them as in `net.near_once`. Safe: from `0 <= len` and `len <= n - 40` (`n` is at
 // least 0) the first 40 bytes exist, and the `len` after them.
 builtin proc net.receive_from_once(
-  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64,
-  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - 40, true),
-) -> io.Read(n, len);
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n - 40;
 
 // ----- Addresses -----
 
 // An IP address and a port. `v4`: the address as a number of 32 bits. `v6`: its two halves of
 // 64 bits. A port is from 0 to 65535: with another one, or an IPv4 address of more bits, every
 // operation is the error `io.invalid()`.
-type net.Address {
-  v4(ip: i64, port: i64),
-  v6(high: i64, low: i64, port: i64),
+type net.Address { v4(ip: i64, port: i64), v6(high: i64, low: i64, port: i64) }
+
+fn net.port(a: net.Address) -> i64 {
+  match a {
+    v4(ip, port) => port,
+    v6(high, low, port) => port,
+  }
 }
 
-fn net.port(a: net.Address) -> i64 { match a { v4(ip, port) => port, v6(high, low, port) => port } }
-
 fn net.with_port(a: net.Address, port: i64) -> net.Address {
-  match a { v4(ip, old) => net.Address.v4(ip, port), v6(high, low, old) => net.Address.v6(high, low, port) }
+  match a {
+    v4(ip, old) => net.Address.v4(ip, port),
+    v6(high, low, old) => net.Address.v6(high, low, port),
+  }
 }
 
 fn net.is_port(port: i64) -> Bool { 0 <= port && port < 65536 }
@@ -103,32 +108,25 @@ fn net.local(port: i64) -> net.Address { net.Address.v4(2130706433, port) }
 fn net.any(port: i64) -> net.Address { net.Address.v4(0, port) }
 
 // Stores the `count` low bytes of `x` in `b` from `at` on, the highest first.
-fn net.put(ghost n: i64, b: Bytes(n), at: i64, x: i64, count: i64,
-  ghost lo: Eq(Bool, 0 <= at, true), ghost some: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= n - at, true),
-  ghost nn: Eq(Bool, 0 <= n, true)) -> Bytes(n)
-  decreases count {
+fn net.put(ghost n: i64, b: Bytes(n), at: i64, x: i64, count: i64) -> Bytes(n)
+  where 0 <= at, 0 <= count, count <= n - at, 0 <= n decreases count {
   if 0 < count {
-    let b = Bytes.set(n, b, at + (count - 1), i64.and(x, 255));
-    net.put(n, b, at, i64.shr_u(x, 8), count - 1)
-  } else { b }
+    let b = Bytes.set(b, at + (count - 1), i64.and(x, 255));
+    net.put(b, at, i64.shr_u(x, 8), count - 1)
+  } else {
+    b
+  }
 }
 
 // The number in the `count` bytes of `b` from `at` on, the highest first, after `more`.
-fn net.get(ghost n: i64, ref b: Bytes(n), at: i64, count: i64, more: i64,
-  ghost lo: Eq(Bool, 0 <= at, true), ghost some: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= n - at, true),
-  ghost nn: Eq(Bool, 0 <= n, true)) -> i64
-  decreases count {
-  if 0 < count {
-    net.get(n, b, at + 1, count - 1, more * 256 + Bytes.get(n, b, at))
-  } else { more }
+fn net.get(ghost n: i64, ref b: Bytes(n), at: i64, count: i64, more: i64) -> i64
+  where 0 <= at, 0 <= count, count <= n - at, 0 <= n decreases count {
+  if 0 < count { net.get(b, at + 1, count - 1, more * 256 + b[at]) } else { more }
 }
 
 fn net.new_buffer() -> Bytes(40) { Bytes.new(40, 0) }
 
-type net.Encoded : Own {
-  ok(b: Bytes(40)),
-  error(code: i64),
-}
+type net.Encoded : Own { ok(b: Bytes(40)), error(code: i64) }
 
 // The address as the kernel wants it, in the first 28 bytes. (An IPv4 one needs only 16 of
 // them; the kernel does not look at the rest.) `io.invalid()`: a number does not fit its place;
@@ -137,34 +135,46 @@ fn net.encoded(a: net.Address) -> net.Encoded {
   let t = net.new_buffer();
   match a {
     v4(ip, port) => if net.is_port(port) && 0 <= ip && ip < 4294967296 {
-      let t = Bytes.set(40, t, 0, 2);
-      let t = net.put(40, t, 2, port, 2);
-      net.Encoded.ok(net.put(40, t, 4, ip, 4))
-    } else { Bytes.drop(40, t); net.Encoded.error(io.invalid()) },
+      let t = Bytes.set(t, 0, 2);
+      let t = net.put(t, 2, port, 2);
+      net.Encoded.ok(net.put(t, 4, ip, 4))
+    } else {
+      Bytes.drop(t);
+      net.Encoded.error(io.invalid())
+    },
     v6(high, low, port) => if net.is_port(port) {
-      let t = Bytes.set(40, t, 0, 10);
-      let t = net.put(40, t, 2, port, 2);
-      let t = net.put(40, t, 8, high, 8);
-      net.Encoded.ok(net.put(40, t, 16, low, 8))
-    } else { Bytes.drop(40, t); net.Encoded.error(io.invalid()) }
+      let t = Bytes.set(t, 0, 10);
+      let t = net.put(t, 2, port, 2);
+      let t = net.put(t, 8, high, 8);
+      net.Encoded.ok(net.put(t, 16, low, 8))
+    } else {
+      Bytes.drop(t);
+      net.Encoded.error(io.invalid())
+    },
   }
 }
 
-fn net.is_v6(a: net.Address) -> Bool { match a { v4(ip, port) => false, v6(high, low, port) => true } }
-
-type net.Named {
-  ok(address: net.Address),
-  error(code: i64),
+fn net.is_v6(a: net.Address) -> Bool {
+  match a {
+    v4(ip, port) => false,
+    v6(high, low, port) => true,
+  }
 }
 
+type net.Named { ok(address: net.Address), error(code: i64) }
+
 // The address in the first 28 bytes of a buffer the kernel filled.
-fn net.decoded(ghost n: i64, ref b: Bytes(n), ghost big: Eq(Bool, 40 <= n, true)) -> net.Named {
-  let family = Bytes.get(n, b, 0);
-  let port = net.get(n, b, 2, 2, 0);
-  if family == 2 { net.Named.ok(net.Address.v4(net.get(n, b, 4, 4, 0), port)) } else if family == 10 {
-    let high = net.get(n, b, 8, 8, 0);
-    net.Named.ok(net.Address.v6(high, net.get(n, b, 16, 8, 0), port))
-  } else { net.Named.error(io.invalid()) }
+fn net.decoded(ghost n: i64, ref b: Bytes(n)) -> net.Named where 40 <= n {
+  let family = b[0];
+  let port = net.get(b, 2, 2, 0);
+  if family == 2 {
+    net.Named.ok(net.Address.v4(net.get(b, 4, 4, 0), port))
+  } else if family == 10 {
+    let high = net.get(b, 8, 8, 0);
+    net.Named.ok(net.Address.v6(high, net.get(b, 16, 8, 0), port))
+  } else {
+    net.Named.error(io.invalid())
+  }
 }
 
 fn net.push_v4(s: Str, ip: i64) -> Str {
@@ -176,18 +186,25 @@ fn net.push_v4(s: Str, ip: i64) -> Str {
 
 // Group `i` (0 to 7) of an IPv6 address.
 fn net.group(high: i64, low: i64, i: i64) -> i64 {
-  if i < 4 { i64.and(i64.shr_u(high, 48 - 16 * i), 65535) } else { i64.and(i64.shr_u(low, 112 - 16 * i), 65535) }
+  if i < 4 {
+    i64.and(i64.shr_u(high, 48 - 16 * i), 65535)
+  } else {
+    i64.and(i64.shr_u(low, 112 - 16 * i), 65535)
+  }
 }
 
 // How many groups from `i` on are 0.
-fn net.zeros(high: i64, low: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases 8 - i {
-  if i < 8 { if net.group(high, low, i) == 0 { 1 + net.zeros(high, low, i + 1) } else { 0 } } else { 0 }
+fn net.zeros(high: i64, low: i64, i: i64) -> i64 where 0 <= i decreases 8 - i {
+  if i < 8 {
+    if net.group(high, low, i) == 0 { 1 + net.zeros(high, low, i + 1) } else { 0 }
+  } else {
+    0
+  }
 }
 
 // The groups from `i` on; `skip` is where `::` stands for the run of zeros.
-fn net.push_groups(s: Str, high: i64, low: i64, i: i64, skip: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases 8 - i {
+fn net.push_groups(s: Str, high: i64, low: i64, i: i64, skip: i64) -> Str
+  where 0 <= i decreases 8 - i {
   if i < 8 {
     if i == skip {
       let s = if i == 0 { Str.push(s, ':') } else { s };
@@ -195,22 +212,34 @@ fn net.push_groups(s: Str, high: i64, low: i64, i: i64, skip: i64, ghost lo: Eq(
       let n = net.zeros(high, low, i);
       if 0 < n {
         if n <= 8 - i { net.push_groups(s, high, low, i + n, skip) } else { s }
-      } else { s }
+      } else {
+        s
+      }
     } else {
       let s = text.push_hex(s, net.group(high, low, i));
       let s = if i == 7 { s } else { Str.push(s, ':') };
       net.push_groups(s, high, low, i + 1, skip)
     }
-  } else { s }
+  } else {
+    s
+  }
 }
 
 // The start of the first longest run of zeros at or after `i`, given the best before it.
-fn net.longest(high: i64, low: i64, i: i64, best: i64, length: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases 8 - i {
+fn net.longest(high: i64, low: i64, i: i64, best: i64, length: i64) -> i64
+  where 0 <= i decreases 8 - i {
   if i < 8 {
     let n = net.zeros(high, low, i);
-    if length < n { net.longest(high, low, i + 1, i, n) } else { net.longest(high, low, i + 1, best, length) }
-  } else if length < 2 { 0 - 1 } else { best }
+    if length < n {
+      net.longest(high, low, i + 1, i, n)
+    } else {
+      net.longest(high, low, i + 1, best, length)
+    }
+  } else if length < 2 {
+    0 - 1
+  } else {
+    best
+  }
 }
 
 fn net.push_v6(s: Str, high: i64, low: i64) -> Str {
@@ -225,7 +254,7 @@ fn net.show(a: net.Address) -> Str {
       let s = net.push_v6("[", high, low);
       let s = Str.push(s, ']');
       std.push_i64(Str.push(s, ':'), port)
-    }
+    },
   }
 }
 
@@ -235,17 +264,33 @@ fn net.show(a: net.Address) -> Str {
 // before it: some programs read those as octal.
 proc net.parse_v4(ref s: Str) -> option.Option(i64) {
   loop (at: i64 = 0, part: i64 = 0, ip: i64 = 0) -> option.Option(i64) {
-    let end = if part == 3 { Str.len(s) } else { option.or(i64, text.find_byte(s, '.', at), 0 - 1) };
+    let end = if part == 3 { Str.len(s) } else { option.or(text.find_byte(s, '.', at), 0 - 1) };
     let piece = text.slice(s, at, end);
     let n = Str.len(piece);
-    let value = option.or(i64, text.parse_i64(piece), 0 - 1);
+    let value = option.or(text.parse_i64(piece), 0 - 1);
     let zero = text.byte_at(piece, 0) == '0';
     Str.drop(piece);
-    let good = if end < at { false } else if n < 1 { false } else if 3 < n { false } else if zero { n == 1 } else if value < 0 { false } else { value < 256 };
-    if good {
-      if part == 3 { break(option.Option.some(i64, ip * 256 + value)) } else { continue(end + 1, part + 1, ip * 256 + value) }
+    let good = if end < at {
+      false
+    } else if n < 1 {
+      false
+    } else if 3 < n {
+      false
+    } else if zero {
+      n == 1
+    } else if value < 0 {
+      false
     } else {
-      break(option.Option.none(i64))
+      value < 256
+    };
+    if good {
+      if part == 3 {
+        break(option.Option.some(ip * 256 + value))
+      } else {
+        continue(end + 1, part + 1, ip * 256 + value)
+      }
+    } else {
+      break(option.Option.none())
     }
   }
 }
@@ -262,13 +307,15 @@ type net.Groups { none, some(count: i64, high: i64, low: i64) }
 // Groups of 1 to 4 hexadecimal digits with colons between them, in `s[from .. to]`, the last
 // 32 bits perhaps as an IPv4 address. Nothing at all is no groups.
 proc net.parse_groups(ref s: Str, from: i64, to: i64) -> net.Groups {
-  if from == to { net.Groups.some(0, 0, 0) } else {
+  if from == to {
+    net.Groups.some(0, 0, 0)
+  } else {
     loop (at: i64 = from, count: i64 = 0, high: i64 = 0, low: i64 = 0) -> net.Groups {
-      let colon = option.or(i64, text.find_byte(s, ':', at), to);
+      let colon = option.or(text.find_byte(s, ':', at), to);
       let end = if colon < to { colon } else { to };
       let piece = text.slice(s, at, end);
-      let dotted = if end == to { net.parse_v4(piece) } else { option.Option.none(i64) };
-      let value = option.or(i64, text.parse_hex(piece), 0 - 1);
+      let dotted = if end == to { net.parse_v4(piece) } else { option.Option.none() };
+      let value = option.or(text.parse_hex(piece), 0 - 1);
       let n = Str.len(piece);
       Str.drop(piece);
       match dotted {
@@ -278,18 +325,28 @@ proc net.parse_groups(ref s: Str, from: i64, to: i64) -> net.Groups {
           };
           match net.shift_in(high, low, i64.and(ip, 65535)) {
             none => break(net.Groups.none),
-            some(high, low) => if 6 < count { break(net.Groups.none) } else { break(net.Groups.some(count + 2, high, low)) },
+            some(high, low) => if 6 < count {
+              break(net.Groups.none)
+            } else {
+              break(net.Groups.some(count + 2, high, low))
+            },
           }
         },
         none => {
           let bad = value < 0 || 4 < n || 7 < count;
-          if bad { break(net.Groups.none) } else {
+          if bad {
+            break(net.Groups.none)
+          } else {
             match net.shift_in(high, low, value) {
               none => break(net.Groups.none),
-              some(high, low) => if end == to { break(net.Groups.some(count + 1, high, low)) } else { continue(end + 1, count + 1, high, low) },
+              some(high, low) => if end == to {
+                break(net.Groups.some(count + 1, high, low))
+              } else {
+                continue(end + 1, count + 1, high, low)
+              },
             }
           }
-        }
+        },
       }
     }
   }
@@ -307,43 +364,61 @@ proc net.parse_v6(ref s: Str) -> net.V6 {
     },
     some(at) => {
       let some(before, high, low) = net.parse_groups(s, 0, at) else { none => net.V6.none };
-      let some(after, high2, low2) = net.parse_groups(s, at + 2, Str.len(s)) else { none => net.V6.none };
+      let some(after, high2, low2) = net.parse_groups(s, at + 2, Str.len(s)) else {
+        none => net.V6.none,
+      };
       // `::` stands for at least one group. The first groups move to the front.
-      if 7 < before + after { net.V6.none } else {
+      if 7 < before + after {
+        net.V6.none
+      } else {
         let up = 16 * (8 - before);
-        let front = if up == 128 { 0 } else if up < 64 { i64.or(i64.shl(high, up), if up == 0 { 0 } else { i64.shr_u(low, 64 - up) }) } else { i64.shl(low, up - 64) };
+        let front = if up == 128 {
+          0
+        } else if up < 64 {
+          i64.or(i64.shl(high, up), if up == 0 { 0 } else { i64.shr_u(low, 64 - up) })
+        } else {
+          i64.shl(low, up - 64)
+        };
         let back = if up < 64 { i64.shl(low, up) } else { 0 };
         net.V6.some(i64.or(front, high2), i64.or(back, low2))
       }
-    }
+    },
   }
 }
 
 // An IP address in text, `127.0.0.1` or `::1`, with this port. `none`: it is something else, such
 // as a name, or there is no such port.
 proc net.parse_ip(ref s: Str, port: i64) -> option.Option(net.Address) {
-  if net.is_port(port) { match net.parse_v4(s) {
-    some(ip) => option.Option.some(net.Address, net.Address.v4(ip, port)),
-    none => match net.parse_v6(s) {
-      some(high, low) => option.Option.some(net.Address, net.Address.v6(high, low, port)),
-      none => option.Option.none(net.Address),
-    },
-  } } else { option.Option.none(net.Address) }
+  if net.is_port(port) {
+    match net.parse_v4(s) {
+      some(ip) => option.Option.some(net.Address.v4(ip, port)),
+      none => match net.parse_v6(s) {
+        some(high, low) => option.Option.some(net.Address.v6(high, low, port)),
+        none => option.Option.none(),
+      },
+    }
+  } else {
+    option.Option.none()
+  }
 }
 
 // ----- Options -----
 
 // Sets an option to `a` and `b`, two numbers of `width` bytes each.
-proc net.set(ref h: io.Handle, level: i64, name: i64, a: i64, b: i64, wide: Bool, ghost known: Eq(Bool, net.known_option(level, name), true)) -> io.Done {
+proc net.set(ref h: io.Handle, level: i64, name: i64, a: i64, b: i64, wide: Bool) -> io.Done
+  where net.known_option(level, name) {
   let v = Bytes.new(16, 0);
-  let v = time.put_word(v, if wide { a } else { i64.or(i64.and(a, 4294967295), i64.shl(b, 32)) }, 0, 0);
+  let v = time.put_word(
+    v, if wide { a } else { i64.or(i64.and(a, 4294967295), i64.shl(b, 32)) }, 0, 0
+  );
   let v = time.put_word(v, if wide { b } else { 0 }, 8, 0);
   let r = net.option_once(h, level, name, v);
-  Bytes.drop(16, v);
+  Bytes.drop(v);
   r
 }
 
-proc net.set_timeout(ref h: io.Handle, name: i64, ns: i64, ghost known: Eq(Bool, net.known_option(1, name), true)) -> io.Done {
+proc net.set_timeout(ref h: io.Handle, name: i64, ns: i64) -> io.Done
+  where net.known_option(1, name) {
   let us = if ns == 0 { 0 } else if ns < 1000 { 1 } else { i64.div(ns, 1000) };
   net.set(h, 1, name, i64.div(us, 1000000), i64.rem(us, 1000000), true)
 }
@@ -360,9 +435,9 @@ proc net.set_no_delay(ref h: io.Handle) -> io.Done { net.set(h, 6, 1, 1, 0, fals
 
 // Whether everything on `h` that would wait is the error `io.timed_out()` instead. That holds for the socket, so for every handle of it.
 proc net.set_at_once(ref h: io.Handle, yes: Bool) -> io.Done {
-  let b = Bytes.set(4, Bytes.new(4, 0), 0, if yes { 1 } else { 0 });
+  let b = Bytes.set(Bytes.new(4, 0), 0, if yes { 1 } else { 0 });
   let r = net.blocking_once(h, b);
-  Bytes.drop(4, b);
+  Bytes.drop(b);
   r
 }
 
@@ -371,10 +446,7 @@ proc net.set_at_once(ref h: io.Handle, yes: Bool) -> io.Done {
 // A program's end of a port, on which connections arrive.
 type net.Listener : Own { mk(h: io.Handle) }
 
-type net.Listening : Own {
-  ok(l: net.Listener),
-  error(code: i64),
-}
+type net.Listening : Own { ok(l: net.Listener), error(code: i64) }
 
 // A new socket: `kind` 1 is TCP, 2 is UDP. It is closed when the program runs another
 // (`SOCK_CLOEXEC`, 524288).
@@ -384,8 +456,8 @@ proc net.socket(a: net.Address, kind: i64) -> io.Open {
 
 proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
   let b = net.encoded(a)?;
-  let r = net.bind_once(40, h, b, 28);
-  Bytes.drop(40, b);
+  let r = net.bind_once(h, b, 28);
+  Bytes.drop(b);
   r
 }
 
@@ -395,10 +467,20 @@ proc net.listen(a: net.Address) -> net.Listening {
   let h = net.socket(a, 1)?;
   // The port can be used again at once after a program that had it.
   net.set(h, 1, 2, 1, 0, false);
-  if net.is_v6(a) { net.set(h, 41, 26, 1, 0, false); }
-  let ok() = net.bind(h, a) else { error(code) => { io.close(h); net.Listening.error(code) } };
+  if net.is_v6(a) {
+    net.set(h, 41, 26, 1, 0, false);
+  }
+  let ok() = net.bind(h, a) else {
+    error(code) => {
+      io.close(h);
+      net.Listening.error(code)
+    },
+  };
   match net.listen_once(h, 1024) {
-    error(code) => { io.close(h); net.Listening.error(code) },
+    error(code) => {
+      io.close(h);
+      net.Listening.error(code)
+    },
     ok => net.Listening.ok(net.Listener.mk(h)),
   }
 }
@@ -407,9 +489,18 @@ proc net.listen(a: net.Address) -> net.Listening {
 // `accept`, too, and they say nothing about the listener.
 fn net.gone_before(code: i64) -> Bool {
   // EPROTO, ENOPROTOOPT, EOPNOTSUPP, ENONET
-  if code == 71 { true } else if code == 92 { true } else if code == 95 { true } else if code == 64 { true } else {
-  // ENETDOWN, ENETUNREACH, ECONNABORTED, EHOSTDOWN, EHOSTUNREACH
-  code == 100 || code == 101 || code == 103 || code == 112 || code == 113}
+  if code == 71 {
+    true
+  } else if code == 92 {
+    true
+  } else if code == 95 {
+    true
+  } else if code == 64 {
+    true
+  } else {
+    // ENETDOWN, ENETUNREACH, ECONNABORTED, EHOSTDOWN, EHOSTUNREACH
+    code == 100 || code == 101 || code == 103 || code == 112 || code == 113
+  }
 }
 
 // Waits for the next connection. A client cannot make this fail: see `net.gone_before`.
@@ -418,7 +509,11 @@ proc net.accept(ref l: net.Listener) -> io.Open {
   loop () -> io.Open {
     match net.accept_once(h) {
       ok(c) => break(io.Open.ok(c)),
-      error(code) => if std.or(code == io.interrupted(), net.gone_before(code)) { continue() } else { break(io.Open.error(code)) },
+      error(code) => if std.or(code == io.interrupted(), net.gone_before(code)) {
+        continue()
+      } else {
+        break(io.Open.error(code))
+      },
     }
   }
 }
@@ -433,8 +528,12 @@ proc net.accept_until(ref l: net.Listener, ref s: task.Stop) -> io.Open {
       ok => match net.accept_once(h) {
         ok(c) => break(io.Open.ok(c)),
         // Another thread was faster; or it is over because of what the token says.
-        error(code) => if code == io.timed_out() || code == io.interrupted() || net.gone_before(code) || task.stopped(s) { continue() }
-          else { break(io.Open.error(code)) },
+        error(code) => if code == io.timed_out() || code == io.interrupted()
+          || net.gone_before(code) || task.stopped(s) {
+          continue()
+        } else {
+          break(io.Open.error(code))
+        },
       },
     }
   }
@@ -446,17 +545,29 @@ proc net.set_accept_timeout(ref l: net.Listener, ns: i64) -> io.Done {
   net.set_timeout(h, 20, ns)
 }
 
-proc net.close_listener(l: net.Listener) -> io.Done { let mk(h) = l; io.close(h) }
+proc net.close_listener(l: net.Listener) -> io.Done {
+  let mk(h) = l;
+  io.close(h)
+}
 
 proc net.named(r: io.Filled(40)) -> net.Named {
   match r {
-    ok(b) => { let a = net.decoded(40, b); Bytes.drop(40, b); a },
-    error(b, code) => { Bytes.drop(40, b); net.Named.error(code) }
+    ok(b) => {
+      let a = net.decoded(b);
+      Bytes.drop(b);
+      a
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      net.Named.error(code)
+    },
   }
 }
 
 // The address of this side of a connection.
-proc net.near_address(ref h: io.Handle) -> net.Named { net.named(net.near_once(h, net.new_buffer())) }
+proc net.near_address(ref h: io.Handle) -> net.Named {
+  net.named(net.near_once(h, net.new_buffer()))
+}
 
 proc net.listener_address(ref l: net.Listener) -> net.Named {
   let mk(h) = l;
@@ -473,20 +584,23 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
   let h = net.socket(a, 1)?;
   net.set_timeout(h, 21, wait);
   let r = loop () -> io.Done {
-    match net.connect_once(40, h, b, 28) {
+    match net.connect_once(h, b, 28) {
       ok => break(io.Done.ok),
       // Connecting goes on, and the same call again waits for it.
       error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
     }
   };
-  Bytes.drop(40, b);
+  Bytes.drop(b);
   match r {
-    ok => { net.set_timeout(h, 21, 0); io.Open.ok(h) },
+    ok => {
+      net.set_timeout(h, 21, 0);
+      io.Open.ok(h)
+    },
     error(code) => {
       io.close(h);
       // EINPROGRESS: the time was up.
       io.Open.error(if code == 115 { io.timed_out() } else { code })
-    }
+    },
   }
 }
 
@@ -504,32 +618,53 @@ proc net.limit_until(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64)
 
 // `net.connect` for as long as the token is not stopped.
 proc net.connect_until(a: net.Address, wait: i64, ref s: task.Stop) -> io.Open {
-  if task.stopped(s) { io.Open.error(io.stopped()) } else {
+  if task.stopped(s) {
+    io.Open.error(io.stopped())
+  } else {
     let b = net.encoded(a)?;
     let h = net.socket(a, 1)?;
     net.set_at_once(h, true);
     let r = loop () -> io.Done {
-      match net.connect_once(40, h, b, 28) {
+      match net.connect_once(h, b, 28) {
         ok => break(io.Done.ok),
         // EISCONN: the same call again, after it was done. EINPROGRESS and EALREADY: it goes on.
-        error(code) => if code == 106 { break(io.Done.ok) } else if code == io.interrupted() { continue() }
-          else if code == 115 || code == 114 {
-            match task.ready(s, h, true, wait) { ok => continue(), error(code) => break(io.Done.error(code)) }
-          } else { break(io.Done.error(code)) },
+        error(code) => if code == 106 {
+          break(io.Done.ok)
+        } else if code == io.interrupted() {
+          continue()
+        } else if code == 115 || code == 114 {
+          match task.ready(s, h, true, wait) {
+            ok => continue(),
+            error(code) => break(io.Done.error(code)),
+          }
+        } else {
+          break(io.Done.error(code))
+        },
       }
     };
-    Bytes.drop(40, b);
+    Bytes.drop(b);
     match r {
-      ok => { net.set_at_once(h, false); io.Open.ok(h) }
-      error(code) => { io.close(h); io.Open.error(code) }
+      ok => {
+        net.set_at_once(h, false);
+        io.Open.ok(h)
+      },
+      error(code) => {
+        io.close(h);
+        io.Open.error(code)
+      },
     }
   }
 }
 
 // `io.fill` with a token.
 proc net.fill_until(r: io.Reader, ref s: task.Stop) -> io.Fill {
-  if 0 < io.buffered(r) || r.ended { io.fill(r) } else {
-    match task.ready(s, r.h, false, 0) { ok => io.fill(r), error(code) => io.Fill.error(r, code) }
+  if 0 < io.buffered(r) || r.ended {
+    io.fill(r)
+  } else {
+    match task.ready(s, r.h, false, 0) {
+      ok => io.fill(r),
+      error(code) => io.Fill.error(r, code),
+    }
   }
 }
 
@@ -537,13 +672,24 @@ proc net.fill_until(r: io.Reader, ref s: task.Stop) -> io.Fill {
 proc net.write_until(ref h: io.Handle, ref t: Str, ref s: task.Stop) -> io.Done {
   net.set_at_once(h, true)?;
   let n = Str.len(t);
-  let r = loop (at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> io.Done {
-    if at == n { break(io.Done.ok) } else if task.stopped(s) { break(io.Done.error(io.stopped())) } else {
+  let r = loop (at: i64 = 0) -> io.Done where 0 <= at, at <= n {
+    if at == n {
+      break(io.Done.ok)
+    } else if task.stopped(s) {
+      break(io.Done.error(io.stopped()))
+    } else {
       match io.write_text_once(h, t, at, n - at) {
         ok(count) => continue(at + count),
-        error(code) => if code == io.interrupted() { continue(at) } else if code == io.timed_out() {
-          match task.ready(s, h, true, 0) { ok => continue(at), error(code) => break(io.Done.error(code)) }
-        } else { break(io.Done.error(code)) },
+        error(code) => if code == io.interrupted() {
+          continue(at)
+        } else if code == io.timed_out() {
+          match task.ready(s, h, true, 0) {
+            ok => continue(at),
+            error(code) => break(io.Done.error(code)),
+          }
+        } else {
+          break(io.Done.error(code))
+        },
       }
     }
   };
@@ -559,23 +705,29 @@ proc net.finish_writing(ref h: io.Handle) -> io.Done { net.shutdown_once(h, 1) }
 
 type net.Udp : Own { mk(h: io.Handle) }
 
-type net.UdpOpen : Own {
-  ok(u: net.Udp),
-  error(code: i64),
-}
+type net.UdpOpen : Own { ok(u: net.Udp), error(code: i64) }
 
 // A socket for datagrams at an address of this machine; port 0 is any free one.
 proc net.udp(a: net.Address) -> net.UdpOpen {
   let h = net.socket(a, 2)?;
   match net.bind(h, a) {
     ok => net.UdpOpen.ok(net.Udp.mk(h)),
-    error(code) => { io.close(h); net.UdpOpen.error(code) }
+    error(code) => {
+      io.close(h);
+      net.UdpOpen.error(code)
+    },
   }
 }
 
-proc net.close_udp(u: net.Udp) -> io.Done { let mk(h) = u; io.close(h) }
+proc net.close_udp(u: net.Udp) -> io.Done {
+  let mk(h) = u;
+  io.close(h)
+}
 
-proc net.udp_address(ref u: net.Udp) -> net.Named { let mk(h) = u; net.near_address(h) }
+proc net.udp_address(ref u: net.Udp) -> net.Named {
+  let mk(h) = u;
+  net.near_address(h)
+}
 
 proc net.set_udp_timeout(ref u: net.Udp, ns: i64) -> io.Done {
   let mk(h) = u;
@@ -587,37 +739,42 @@ proc net.send_to(ref u: net.Udp, a: net.Address, ref s: Str) -> io.Done {
   let mk(h) = u;
   let b = net.encoded(a)?;
   let r = loop () -> io.Done {
-    match net.send_to_once(40, h, b, 28, s, 0, Str.len(s)) {
+    match net.send_to_once(h, b, 28, s, 0, Str.len(s)) {
       ok(count) => break(io.Done.ok),
       error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
     }
   };
-  Bytes.drop(40, b);
+  Bytes.drop(b);
   r
 }
 
-type net.Datagram : Own {
-  ok(from: net.Address, s: Str),
-  error(code: i64),
-}
+type net.Datagram : Own { ok(from: net.Address, s: Str), error(code: i64) }
 
 // Waits for the next datagram, of at most 65535 bytes.
 proc net.receive_from(ref u: net.Udp) -> net.Datagram {
   let mk(h) = u;
   loop (b: Bytes(65575) = Bytes.new(65575, 0)) -> net.Datagram {
-    match net.receive_from_once(65575, h, b, 65535) {
+    match net.receive_from_once(h, b, 65535) {
       ok(b, count) => {
-        let from = net.decoded(65575, b);
+        let from = net.decoded(b);
         let s = text.append_bytes("", 65575, b, 40, count);
-        Bytes.drop(65575, b);
+        Bytes.drop(b);
         match from {
           ok(a) => break(net.Datagram.ok(a, s)),
-          error(code) => { Str.drop(s); break(net.Datagram.error(code)) }
+          error(code) => {
+            Str.drop(s);
+            break(net.Datagram.error(code))
+          },
         }
       },
       error(b, code) => {
-        if code == io.interrupted() { continue(b) } else { Bytes.drop(65575, b); break(net.Datagram.error(code)) }
-      }
+        if code == io.interrupted() {
+          continue(b)
+        } else {
+          Bytes.drop(b);
+          break(net.Datagram.error(code))
+        }
+      },
     }
   }
 }
@@ -630,7 +787,11 @@ proc net.receive_until(ref u: net.Udp, ref s: task.Stop) -> net.Datagram {
       error(code) => break(net.Datagram.error(code)),
       ok => match net.receive_from(u) {
         ok(from, t) => break(net.Datagram.ok(from, t)),
-        error(code) => if code == io.timed_out() { continue() } else { break(net.Datagram.error(code)) },
+        error(code) => if code == io.timed_out() {
+          continue()
+        } else {
+          break(net.Datagram.error(code))
+        },
       },
     }
   };
@@ -641,63 +802,93 @@ proc net.receive_until(ref u: net.Udp, ref s: task.Stop) -> net.Datagram {
 // ----- Names -----
 // `ready` is `net.limit`, or `net.limit_until` with a token. `connect` goes with it.
 
-type net.Addresses : Own {
-  nil,
-  cons(address: net.Address, rest: net.Addresses),
-}
+type net.Addresses : Own { nil, cons(address: net.Address, rest: net.Addresses) }
 
-type net.Found : Own {
-  ok(l: net.Addresses),
-  error(code: i64),
-}
+type net.Found : Own { ok(l: net.Addresses), error(code: i64) }
 
-proc net.drop_addresses(l: net.Addresses) -> Unit {
-  loop (l: net.Addresses = l) -> Unit { match l { nil => break(Unit.unit), cons(a, rest) => continue(rest) } }
+proc net.drop_addresses(l: net.Addresses) {
+  loop (l: net.Addresses = l) -> Unit {
+    match l {
+      nil => break(Unit.unit),
+      cons(a, rest) => continue(rest),
+    }
+  }
 }
 
 // The elements of `a`, the last one first, before those of `b`.
 proc net.move_addresses(a: net.Addresses, b: net.Addresses) -> net.Addresses {
   loop (a: net.Addresses = a, b: net.Addresses = b) -> net.Addresses {
-    match a { nil => break(b), cons(x, rest) => continue(rest, net.Addresses.cons(x, b)) }
+    match a {
+      nil => break(b),
+      cons(x, rest) => continue(rest, net.Addresses.cons(x, b)),
+    }
   }
 }
 
-proc net.found_one(a: net.Address) -> net.Found { net.Found.ok(net.Addresses.cons(a, net.Addresses.nil)) }
+proc net.found_one(a: net.Address) -> net.Found {
+  net.Found.ok(net.Addresses.cons(a, net.Addresses.nil))
+}
 
 // `l`, or the error `code` when it has no address.
 proc net.found_any(l: net.Addresses, code: i64) -> net.Found {
-  match l { nil => net.Found.error(code), cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)) }
+  match l {
+    nil => net.Found.error(code),
+    cons(a, rest) => net.Found.ok(net.Addresses.cons(a, rest)),
+  }
 }
 
 // Whether `s` can be the name of a machine: parts of 1 to 63 letters, digits, `-` and `_`,
 // with dots between them, at most 253 bytes. (A dot at the end is allowed and means nothing.)
 proc net.good_name(ref s: Str) -> Bool {
   let n = if text.byte_at(s, Str.len(s) - 1) == '.' { Str.len(s) - 1 } else { Str.len(s) };
-  if 253 < n { false } else {
+  if 253 < n {
+    false
+  } else {
     loop (i: i64 = 0, part: i64 = 0) -> Bool {
       if i < n {
         let b = text.lower_byte(text.byte_at(s, i));
-        if b == '.' { if part == 0 { break(false) } else { continue(i + 1, 0) } } else {
-          let good = if text.is_digit(b) { true } else if b == '-' { true } else if b == '_' { true } else if b < 97 { false } else { b < 123 };
-          if good { if part < 63 { continue(i + 1, part + 1) } else { break(false) } } else { break(false) }
+        if b == '.' {
+          if part == 0 { break(false) } else { continue(i + 1, 0) }
+        } else {
+          let good = if text.is_digit(b) {
+            true
+          } else if b == '-' {
+            true
+          } else if b == '_' {
+            true
+          } else if b < 97 {
+            false
+          } else {
+            b < 123
+          };
+          if good {
+            if part < 63 { continue(i + 1, part + 1) } else { break(false) }
+          } else {
+            break(false)
+          }
         }
-      } else { break(0 < part) }
+      } else {
+        break(0 < part)
+      }
     }
   }
 }
 
 // Whether `name` is one of the words.
 proc net.is_among(ref words: text.List, ref name: Str) -> Bool {
-  match words { nil => false, cons(w, rest) => if text.same_ignoring_case(w, name) { true } else { net.is_among(rest, name) } }
+  match words {
+    nil => false,
+    cons(w, rest) => if text.same_ignoring_case(w, name) { true } else { net.is_among(rest, name) },
+  }
 }
 
 // The address in a line of `/etc/hosts` with this name.
 proc net.host_line(ref line: Str, ref name: Str, port: i64) -> option.Option(net.Address) {
-  let bare = text.slice(line, 0, option.or(i64, text.find_byte(line, '#', 0), Str.len(line)));
+  let bare = text.slice(line, 0, option.or(text.find_byte(line, '#', 0), Str.len(line)));
   let words = text.words(bare);
   Str.drop(bare);
-  let cons(ip, names) = words else { nil => option.Option.none(net.Address) };
-  let r = if net.is_among(names, name) { net.parse_ip(ip, port) } else { option.Option.none(net.Address) };
+  let cons(ip, names) = words else { nil => option.Option.none() };
+  let r = if net.is_among(names, name) { net.parse_ip(ip, port) } else { option.Option.none() };
   Str.drop(ip);
   text.drop_list(names);
   r
@@ -708,10 +899,15 @@ proc net.in_hosts(hosts: Str, ref name: Str, port: i64) -> net.Addresses {
   let lines = text.lines(hosts);
   Str.drop(hosts);
   loop (lines: text.List = lines, found: net.Addresses = net.Addresses.nil) -> net.Addresses {
-    let cons(line, rest) = lines else { nil => break(net.move_addresses(found, net.Addresses.nil)) };
+    let cons(line, rest) = lines else {
+      nil => break(net.move_addresses(found, net.Addresses.nil)),
+    };
     let r = net.host_line(line, name, port);
     Str.drop(line);
-    match r { some(a) => continue(rest, net.Addresses.cons(a, found)), none => continue(rest, found) }
+    match r {
+      some(a) => continue(rest, net.Addresses.cons(a, found)),
+      none => continue(rest, found),
+    }
   }
 }
 
@@ -720,9 +916,17 @@ proc net.in_hosts(hosts: Str, ref name: Str, port: i64) -> net.Addresses {
 proc net.servers(conf: Str) -> net.Addresses {
   let lines = text.lines(conf);
   Str.drop(conf);
-  loop (lines: text.List = lines, found: net.Addresses = net.Addresses.nil, count: i64 = 0) -> net.Addresses {
+  loop (
+    lines: text.List = lines, found: net.Addresses = net.Addresses.nil, count: i64 = 0
+  ) -> net.Addresses {
     let cons(line, rest) = lines else {
-      nil => break(if count == 0 { net.Addresses.cons(net.local(53), found) } else { net.move_addresses(found, net.Addresses.nil) }),
+      nil => break(
+        if count == 0 {
+          net.Addresses.cons(net.local(53), found)
+        } else {
+          net.move_addresses(found, net.Addresses.nil)
+        }
+      ),
     };
     let words = text.words(line);
     Str.drop(line);
@@ -733,9 +937,12 @@ proc net.servers(conf: Str) -> net.Addresses {
     let is = text.compare(key, wanted) == 0 && count < 3;
     Str.drop(wanted);
     Str.drop(key);
-    let r = if is { net.parse_ip(value, 53) } else { option.Option.none(net.Address) };
+    let r = if is { net.parse_ip(value, 53) } else { option.Option.none() };
     Str.drop(value);
-    match r { some(a) => continue(rest, net.Addresses.cons(a, found), count + 1), none => continue(rest, found, count) }
+    match r {
+      some(a) => continue(rest, net.Addresses.cons(a, found), count + 1),
+      none => continue(rest, found, count),
+    }
   }
 }
 
@@ -750,9 +957,11 @@ proc net.question(ref name: Str, kind: i64, id: i64) -> Str {
   let s = text.push_byte(text.push_byte(text.push_byte(s, 0), 0), 0);
   let s = loop (at: i64 = 0, s: Str = s) -> Str {
     if at < Str.len(name) {
-      let end = option.or(i64, text.find_byte(name, '.', at), Str.len(name));
+      let end = option.or(text.find_byte(name, '.', at), Str.len(name));
       continue(end + 1, text.append_range(text.push_byte(s, end - at), name, at, end))
-    } else { break(s) }
+    } else {
+      break(s)
+    }
   };
   let s = text.push_byte(text.push_byte(text.push_byte(s, 0), 0), kind);
   text.push_byte(text.push_byte(s, 0), 1)
@@ -781,7 +990,11 @@ type net.Answer : Own {
 proc net.after_name(ref s: Str, at: i64) -> i64 {
   loop (at: i64 = at) -> i64 {
     let n = text.byte_at(s, at);
-    if n < 0 { break(0 - 1) } else if n == 0 { break(at + 1) } else {
+    if n < 0 {
+      break(0 - 1)
+    } else if n == 0 {
+      break(at + 1)
+    } else {
       // 192 and more: the rest of the name is elsewhere, at the place in these two bytes.
       if 191 < n { break(at + 2) } else if 63 < n { break(0 - 1) } else { continue(at + n + 1) }
     }
@@ -794,22 +1007,35 @@ fn net.word_at(ref s: Str, at: i64) -> i64 { net.pair(s, at) * 65536 + net.pair(
 // name the other names of the machine; the server gives addresses of the last of them.)
 proc net.records(ref s: Str, at: i64, count: i64, kind: i64, port: i64) -> net.Answer {
   loop (at: i64 = at, left: i64 = count, found: net.Addresses = net.Addresses.nil) -> net.Answer {
-    if left <= 0 { break(net.Answer.addresses(net.move_addresses(found, net.Addresses.nil))) } else {
+    if left <= 0 {
+      break(net.Answer.addresses(net.move_addresses(found, net.Addresses.nil)))
+    } else {
       let at = net.after_name(s, at);
       let size = net.pair(s, at + 8);
       let bad = at < 0 || size < 0 || Str.len(s) < at + 10 + size;
-      if bad { net.drop_addresses(found); break(net.Answer.error(io.failed())) } else {
+      if bad {
+        net.drop_addresses(found);
+        break(net.Answer.error(io.failed()))
+      } else {
         let data = at + 10;
         let mine = net.pair(s, at) == kind && net.pair(s, at + 2) == 1;
         let found = if mine {
           if kind == 1 {
-            if size == 4 { net.Addresses.cons(net.Address.v4(net.word_at(s, data), port), found) } else { found }
+            if size == 4 {
+              net.Addresses.cons(net.Address.v4(net.word_at(s, data), port), found)
+            } else {
+              found
+            }
           } else if size == 16 {
             let high = i64.or(i64.shl(net.word_at(s, data), 32), net.word_at(s, data + 4));
             let low = i64.or(i64.shl(net.word_at(s, data + 8), 32), net.word_at(s, data + 12));
             net.Addresses.cons(net.Address.v6(high, low, port), found)
-          } else { found }
-        } else { found };
+          } else {
+            found
+          }
+        } else {
+          found
+        };
         continue(data + size, left - 1, found)
       }
     }
@@ -825,18 +1051,32 @@ proc net.read_answer(ref reply: Str, ref question: Str, kind: i64, port: i64) ->
   Str.drop(asked);
   Str.drop(echoed);
   let flags = net.pair(reply, 2);
-  let mine = same && net.pair(reply, 0) == net.pair(question, 0) && net.pair(reply, 4) == 1 && 32767 < flags;
+  let mine = same && net.pair(reply, 0) == net.pair(question, 0) && net.pair(reply, 4) == 1 && 32767
+    < flags;
   if mine {
     let code = i64.and(flags, 15);
-    if code == 3 { net.Answer.unknown } else if code == 0 {
-      if i64.and(flags, 512) == 0 { net.records(reply, n, net.pair(reply, 6), kind, port) } else { net.Answer.cut }
-    } else { net.Answer.error(io.failed()) }
-  } else { net.Answer.other }
+    if code == 3 {
+      net.Answer.unknown
+    } else if code == 0 {
+      if i64.and(flags, 512) == 0 {
+        net.records(reply, n, net.pair(reply, 6), kind, port)
+      } else {
+        net.Answer.cut
+      }
+    } else {
+      net.Answer.error(io.failed())
+    }
+  } else {
+    net.Answer.other
+  }
 }
 
 fn net.same_address(a: net.Address, b: net.Address) -> Bool {
   match a {
-    v4(ip, port) => match b { v4(ip2, port2) => ip == ip2 && port == port2, v6(h, l, p) => false },
+    v4(ip, port) => match b {
+      v4(ip2, port2) => ip == ip2 && port == port2,
+      v6(h, l, p) => false,
+    },
     v6(high, low, port) => match b {
       v4(i, p) => false,
       v6(high2, low2, port2) => high == high2 && low == low2 && port == port2,
@@ -847,17 +1087,26 @@ fn net.same_address(a: net.Address, b: net.Address) -> Bool {
 // Asks a server over UDP and waits until `time.monotonic()` is `until`. Datagrams that are not from
 // the server, or do not answer the question, are passed over.
 proc net.ask_udp(
-  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> net.Answer {
   let u = net.udp(if net.is_v6(server) { net.Address.v6(0, 0, 0) } else { net.any(0) })?;
   let r = match net.send_to(u, server, question) {
     error(code) => net.Answer.error(code),
     ok => loop () -> net.Answer {
       let left = until - time.monotonic();
-      if left <= 0 { break(net.Answer.error(io.timed_out())) } else {
+      if left <= 0 {
+        break(net.Answer.error(io.timed_out()))
+      } else {
         let ok() = ready(u.h, false, left) else { error(code) => break(net.Answer.error(code)) };
-        let ok(from, reply) = net.receive_from(u) else { error(code) => break(net.Answer.error(code)) };
-        let answer = if net.same_address(from, server) { net.read_answer(reply, question, kind, port) } else { net.Answer.other };
+        let ok(from, reply) = net.receive_from(u) else {
+          error(code) => break(net.Answer.error(code)),
+        };
+        let answer = if net.same_address(from, server) {
+          net.read_answer(reply, question, kind, port)
+        } else {
+          net.Answer.other
+        };
         Str.drop(reply);
         match answer {
           other => continue(),
@@ -875,13 +1124,19 @@ proc net.ask_udp(
 
 // The next `n` bytes, as `io.take_exact`, when they are there before `time.monotonic()` is `until`: a time
 // limit for each read alone would let the other side send one byte at a time for as long as it likes.
-proc net.take_until(r: io.Reader, n: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done) -> io.Exact {
+proc net.take_until(
+  r: io.Reader, n: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> io.Exact {
   loop (r: io.Reader = r, s: Str = "") -> io.Exact {
     let missing = n - Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
-    if n <= Str.len(s) { break(io.Exact.ok(r, s)) } else {
+    if n <= Str.len(s) {
+      break(io.Exact.ok(r, s))
+    } else {
       let left = until - time.monotonic();
-      if left <= 0 { break(io.Exact.error(r, s, io.timed_out())) } else {
+      if left <= 0 {
+        break(io.Exact.error(r, s, io.timed_out()))
+      } else {
         match ready(r.h, false, left) {
           error(code) => break(io.Exact.error(r, s, code)),
           ok => match io.fill(r) {
@@ -898,8 +1153,9 @@ proc net.take_until(r: io.Reader, n: i64, until: i64, ready: proc(ref h: io.Hand
 // Asks a server over TCP, for answers too long for a datagram, and waits until `time.monotonic()` is
 // `until`, however the answer comes.
 proc net.ask_tcp(
-  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
-  connect: proc(a: net.Address, wait: i64) -> io.Open,
+  server: net.Address, ref question: Str, kind: i64, port: i64, until: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Answer {
   // A limit of 0 would be none.
   let left = until - time.monotonic();
@@ -911,16 +1167,37 @@ proc net.ask_tcp(
   let message = Str.concat(text.push_byte(text.push_byte("", i64.shr_u(n, 8)), n), question);
   let sent = io.write_all(h, message);
   Str.drop(message);
-  let ok() = sent else { error(code) => { io.close(h); net.Answer.error(code) } };
+  let ok() = sent else {
+    error(code) => {
+      io.close(h);
+      net.Answer.error(code)
+    },
+  };
   let ok(r, s) = net.take_until(io.reader(h), 2, until, ready) else {
-    end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
-    error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
+    end(r, s) => {
+      io.close_reader(r);
+      Str.drop(s);
+      net.Answer.error(io.failed())
+    },
+    error(r, s, code) => {
+      io.close_reader(r);
+      Str.drop(s);
+      net.Answer.error(code)
+    },
   };
   let size = net.pair(s, 0);
   Str.drop(s);
   let ok(r, s) = net.take_until(r, size, until, ready) else {
-    end(r, s) => { io.close_reader(r); Str.drop(s); net.Answer.error(io.failed()) }
-    error(r, s, code) => { io.close_reader(r); Str.drop(s); net.Answer.error(code) }
+    end(r, s) => {
+      io.close_reader(r);
+      Str.drop(s);
+      net.Answer.error(io.failed())
+    },
+    error(r, s, code) => {
+      io.close_reader(r);
+      Str.drop(s);
+      net.Answer.error(code)
+    },
   };
   io.close_reader(r);
   let answer = net.read_answer(s, question, kind, port);
@@ -931,8 +1208,9 @@ proc net.ask_tcp(
 // Asks one name server for the addresses of `name`; `kind` as in `net.question`. It takes at most
 // `wait` nanoseconds, over UDP and TCP together.
 proc net.ask_by(
-  server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
-  connect: proc(a: net.Address, wait: i64) -> io.Open,
+  server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Answer {
   // The number is random: who cannot see the question cannot answer it.
   let question = net.question(name, kind, random.seed()?);
@@ -953,8 +1231,9 @@ proc net.ask(server: net.Address, ref name: Str, kind: i64, port: i64, wait: i64
 }
 
 proc net.ask_each(
-  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, code: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
-  connect: proc(a: net.Address, wait: i64) -> io.Open,
+  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, code: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Answer {
   let cons(server, rest) = servers else { nil => net.Answer.error(code) };
   match net.ask_by(server, name, kind, port, 2000000000, ready, connect) {
@@ -968,8 +1247,9 @@ proc net.ask_each(
 
 // Asks the servers one after the other, twice, 2 seconds each, until one answers.
 proc net.ask_any(
-  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
-  connect: proc(a: net.Address, wait: i64) -> io.Open,
+  ref servers: net.Addresses, ref name: Str, kind: i64, port: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Answer {
   match net.ask_each(servers, name, kind, port, io.failed(), ready, connect) {
     error(code) => net.ask_each(servers, name, kind, port, code, ready, connect),
@@ -981,31 +1261,36 @@ proc net.ask_any(
 }
 
 proc net.lookup_by(
-  ref servers: net.Addresses, ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
-  connect: proc(a: net.Address, wait: i64) -> io.Open,
+  ref servers: net.Addresses, ref name: Str, port: i64,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Found {
-  if net.good_name(name) { match net.ask_any(servers, name, 1, port, ready, connect) {
-    unknown => net.Found.error(io.not_found()),
-    cut => net.Found.error(io.failed()),
-    other => net.Found.error(io.failed()),
-    error(code) => net.Found.error(code),
-    addresses(four) => {
-      // Without an answer about these the others are still good; but when there are no others,
-      // nobody has said that there is no such name.
-      let six = match net.ask_any(servers, name, 28, port, ready, connect) {
-        addresses(l) => net.Found.ok(l),
-        unknown => net.Found.error(io.not_found()),
-        cut => net.Found.error(io.failed()),
-        other => net.Found.error(io.failed()),
-        error(code) => net.Found.error(code),
-      };
-      let four = net.move_addresses(four, net.Addresses.nil);
-      match six {
-        ok(six) => net.found_any(net.move_addresses(four, six), io.not_found()),
-        error(code) => net.found_any(net.move_addresses(four, net.Addresses.nil), code),
-      }
+  if net.good_name(name) {
+    match net.ask_any(servers, name, 1, port, ready, connect) {
+      unknown => net.Found.error(io.not_found()),
+      cut => net.Found.error(io.failed()),
+      other => net.Found.error(io.failed()),
+      error(code) => net.Found.error(code),
+      addresses(four) => {
+        // Without an answer about these the others are still good; but when there are no others,
+        // nobody has said that there is no such name.
+        let six = match net.ask_any(servers, name, 28, port, ready, connect) {
+          addresses(l) => net.Found.ok(l),
+          unknown => net.Found.error(io.not_found()),
+          cut => net.Found.error(io.failed()),
+          other => net.Found.error(io.failed()),
+          error(code) => net.Found.error(code),
+        };
+        let four = net.move_addresses(four, net.Addresses.nil);
+        match six {
+          ok(six) => net.found_any(net.move_addresses(four, six), io.not_found()),
+          error(code) => net.found_any(net.move_addresses(four, net.Addresses.nil), code),
+        }
+      },
     }
-  } } else { net.Found.error(io.not_found()) }
+  } else {
+    net.Found.error(io.not_found())
+  }
 }
 
 // The addresses that these name servers know of `name`, which must be a good one (`net.good_name`).
@@ -1017,11 +1302,15 @@ proc net.lookup_at(ref servers: net.Addresses, ref name: Str, port: i64) -> net.
 proc net.settings(path: Str) -> io.Text {
   let r = fs.read(path);
   Str.drop(path);
-  match r { ok(s) => io.Text.ok(s), error(code) => if code == io.not_found() { io.Text.ok("") } else { io.Text.error(code) } }
+  match r {
+    ok(s) => io.Text.ok(s),
+    error(code) => if code == io.not_found() { io.Text.ok("") } else { io.Text.error(code) },
+  }
 }
 
 proc net.lookup_name(
-  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done, connect: proc(a: net.Address, wait: i64) -> io.Open,
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Found {
   let hosts = net.settings("/etc/hosts")?;
   match net.in_hosts(hosts, name, port) {
@@ -1030,43 +1319,63 @@ proc net.lookup_name(
       let here = "localhost";
       let is_here = text.same_ignoring_case(name, here);
       Str.drop(here);
-      if is_here { net.found_one(net.local(port)) } else {
+      if is_here {
+        net.found_one(net.local(port))
+      } else {
         let conf = net.settings("/etc/resolv.conf")?;
         let servers = net.servers(conf);
         let r = net.lookup_by(servers, name, port, ready, connect);
         net.drop_addresses(servers);
         r
       }
-    }
+    },
   }
 }
 
 proc net.lookup_with(
-  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done, connect: proc(a: net.Address, wait: i64) -> io.Open,
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Found {
-  if net.is_port(port) { match net.parse_ip(name, port) {
-    some(a) => net.found_one(a),
-    none => if net.good_name(name) { net.lookup_name(name, port, ready, connect) } else { net.Found.error(io.not_found()) },
-  } } else { net.Found.error(io.invalid()) }
+  if net.is_port(port) {
+    match net.parse_ip(name, port) {
+      some(a) => net.found_one(a),
+      none => if net.good_name(name) {
+        net.lookup_name(name, port, ready, connect)
+      } else {
+        net.Found.error(io.not_found())
+      },
+    }
+  } else {
+    net.Found.error(io.invalid())
+  }
 }
 
 // The addresses of a machine, with this port: at least one, the IPv4 ones first. `name` is an
 // address in text, a name in `/etc/hosts`, or one the name servers in `/etc/resolv.conf`
 // know (its other settings are not used). `io.not_found()`: there is no such name;
 // `io.invalid()`: there is no such port.
-proc net.lookup(ref name: Str, port: i64) -> net.Found { net.lookup_with(name, port, net.limit, net.connect) }
+proc net.lookup(ref name: Str, port: i64) -> net.Found {
+  net.lookup_with(name, port, net.limit, net.connect)
+}
 
 proc net.lookup_until(ref name: Str, port: i64, ref s: task.Stop) -> net.Found {
-  net.lookup_with(name, port, proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns),
-    proc(a: net.Address, wait: i64) => net.connect_until(a, wait, s))
+  net.lookup_with(
+    name, port, proc(ref h, writing, ns) => net.limit_until(s, h, writing, ns),
+    proc(a, wait) => net.connect_until(a, wait, s)
+  )
 }
 
 // Connects to the first that answers.
-proc net.connect_any(l: net.Addresses, wait: i64, connect: proc(a: net.Address, wait: i64) -> io.Open) -> io.Open {
+proc net.connect_any(
+  l: net.Addresses, wait: i64, connect: proc(a: net.Address, wait: i64) -> io.Open
+) -> io.Open {
   loop (l: net.Addresses = l, code: i64 = io.failed()) -> io.Open {
     let cons(a, rest) = l else { nil => break(io.Open.error(code)) };
     match connect(a, wait) {
-      ok(h) => { net.drop_addresses(rest); break(io.Open.ok(h)) },
+      ok(h) => {
+        net.drop_addresses(rest);
+        break(io.Open.ok(h))
+      },
       error(code) => continue(rest, code),
     }
   }
@@ -1074,10 +1383,14 @@ proc net.connect_any(l: net.Addresses, wait: i64, connect: proc(a: net.Address, 
 
 // Connects to a machine by name or address: to the first of its addresses that answers.
 // `wait`: how long each may take, as for `net.connect`.
-proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open { net.connect_any(net.lookup(name, port)?, wait, net.connect) }
+proc net.dial(ref name: Str, port: i64, wait: i64) -> io.Open {
+  net.connect_any(net.lookup(name, port)?, wait, net.connect)
+}
 
 proc net.dial_until(ref name: Str, port: i64, wait: i64, ref s: task.Stop) -> io.Open {
-  net.connect_any(net.lookup_until(name, port, s)?, wait, proc(a: net.Address, wait: i64) => net.connect_until(a, wait, s))
+  net.connect_any(
+    net.lookup_until(name, port, s)?, wait, proc(a, wait) => net.connect_until(a, wait, s)
+  )
 }
 
 // ----- Listening on several threads -----
@@ -1094,4 +1407,6 @@ proc net.share_listener(ref l: net.Listener) -> net.Listening {
 
 // Ends listening on `l` and on all that share it: `net.accept` waits no more and is the error
 // `io.invalid()` from now on.
-proc net.stop_listening(ref l: net.Listener) -> io.Done { match l { mk(h) => net.shutdown_once(h, 0) } }
+proc net.stop_listening(ref l: net.Listener) -> io.Done {
+  match l { mk(h) => net.shutdown_once(h, 0) }
+}

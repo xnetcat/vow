@@ -1,11 +1,7 @@
 // Integers kept inside a range. Every name of package `numbers` starts with `numbers.`.
 
 // `x` moved into `lo..hi`; `lo` when it is below, `hi` when it is above.
-fn numbers.clamp(x: i64, lo: i64, hi: i64) -> i64 {
-  std.max(lo, std.min(x, hi))
-}
+fn numbers.clamp(x: i64, lo: i64, hi: i64) -> i64 { std.max(lo, std.min(x, hi)) }
 
 // Whether `x` is already inside `lo..hi`.
-fn numbers.within(x: i64, lo: i64, hi: i64) -> Bool {
-  lo <= x && x <= hi
-}
+fn numbers.within(x: i64, lo: i64, hi: i64) -> Bool { lo <= x && x <= hi }

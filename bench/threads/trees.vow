@@ -10,38 +10,55 @@ proc make(depth: i64) -> Tree {
 }
 
 proc check(ref t: Tree) -> i64 {
-  match t { leaf => 1, node(l, r) => check(l) + check(r) + 1 }
+  match t {
+    leaf => 1,
+    node(l, r) => check(l) + check(r) + 1,
+  }
 }
 
-proc free(t: Tree) -> Unit {
-  match t { leaf => Unit.unit, node(l, r) => { free(l); free(r) } }
+proc free(t: Tree) {
+  match t {
+    leaf => Unit.unit,
+    node(l, r) => {
+      free(l);
+      free(r)
+    },
+  }
 }
 
 // The same, with the two halves at the same time on the first `forks` levels.
 proc make_par(depth: i64, forks: i64) -> Tree {
-  if forks == 0 { make(depth) } else {
+  if forks == 0 {
+    make(depth)
+  } else {
     par let l = make_par(depth - 1, forks - 1), r = make_par(depth - 1, forks - 1);
     Tree.node(l, r)
   }
 }
 
 proc check_par(ref t: Tree, forks: i64) -> i64 {
-  if forks == 0 { check(t) } else {
+  if forks == 0 {
+    check(t)
+  } else {
     match t {
       leaf => 1,
       node(l, r) => {
         par let a = check_par(l, forks - 1), b = check_par(r, forks - 1);
         a + b + 1
-      }
+      },
     }
   }
 }
 
-proc free_par(t: Tree, forks: i64) -> Unit {
-  if forks == 0 { free(t) } else {
+proc free_par(t: Tree, forks: i64) {
+  if forks == 0 {
+    free(t)
+  } else {
     match t {
       leaf => Unit.unit,
-      node(l, r) => { par let a = free_par(l, forks - 1), b = free_par(r, forks - 1); Unit.unit }
+      node(l, r) => {
+        par let a = free_par(l, forks - 1), b = free_par(r, forks - 1);
+      },
     }
   }
 }
@@ -54,17 +71,19 @@ proc one(depth: i64) -> i64 {
   n
 }
 
-proc show(label: Str, depth: i64, nodes: i64) -> Unit {
+proc show(label: Str, depth: i64, nodes: i64) {
   let a = std.push_i64(label, depth);
   std.print_line(std.push_i64(Str.push(a, 32, refl(Bool, true), refl(Bool, true)), nodes))
 }
 
 // `iterations` halves twice as the depth grows by two.
-proc rounds(max: i64) -> Unit {
+proc rounds(max: i64) {
   loop (depth: i64 = 4, iterations: i64 = 262144) -> Unit {
     if depth <= max {
-      let nodes = par.fold(i64, i64, depth, 0, iterations, i64.div(iterations, 64, refl(Bool, false)), 0,
-        proc(ref depth: i64, i: i64) => one(depth), fn(a: i64, b: i64) => a + b);
+      let nodes = par.fold(
+        depth, 0, iterations, i64.div(iterations, 64, refl(Bool, false)), 0,
+        proc(ref depth, i) => one(depth), fn(a, b) => a + b
+      );
       show("trees of depth ", depth, nodes);
       continue(depth + 2, i64.div(iterations, 4, refl(Bool, false)))
     } else {
@@ -73,7 +92,7 @@ proc rounds(max: i64) -> Unit {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let stretch = make_par(17, 5);
   show("stretch tree of depth ", 17, check_par(stretch, 5));
   free_par(stretch, 5);
@@ -81,5 +100,4 @@ proc main() -> i64 {
   rounds(16);
   show("long lived tree of depth ", 16, check_par(long, 5));
   free_par(long, 5);
-  0
 }

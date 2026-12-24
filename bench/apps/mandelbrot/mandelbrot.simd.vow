@@ -38,29 +38,25 @@ fn start() -> Four {
 }
 
 // How many steps each of eight points stays, in `n`; their real parts are in `cx` from `col` on.
-proc iterations(
-  n: Array(i64, 8), ref cx: Array(f64, 1600), col: i64, cy: f64, ghost lo: Eq(Bool, 0 <= col, true),
-  ghost hi: Eq(Bool, col <= 1592, true)
-) -> Array(i64, 8) {
-  let c = simd32.f64x4.load(1600, cx, col);
-  let d = simd32.f64x4.load(1600, cx, col + 4);
+proc iterations(n: Array(i64, 8), ref cx: Array(f64, 1600), col: i64, cy: f64) -> Array(i64, 8)
+  where 0 <= col, col <= 1592 {
+  let c = simd32.f64x4.load(cx, col);
+  let d = simd32.f64x4.load(cx, col + 4);
   let cy = simd32.f64x4.splat(cy);
   loop (k: i64 = 0, n: Array(i64, 8) = n, a: Four = start(), b: Four = start()) -> Array(i64, 8) {
     if k < 200 && simd32.i64x4.bits(simd32.i64x4.or(a.inside, b.inside)) != 0 {
       continue(k + 4, n, steps(a, c, cy), steps(b, d, cy))
     } else {
-      break(simd32.i64x4.store(8, simd32.i64x4.store(8, n, 0, a.count), 4, b.count))
+      break(simd32.i64x4.store(simd32.i64x4.store(n, 0, a.count), 4, b.count))
     }
   }
 }
 
 proc columns() -> Array(f64, 1600) {
-  loop (
-    col: i64 = 0, cx: Array(f64, 1600) = Array.new(f64, 1600, 0.0),
-    ghost lo: Eq(Bool, 0 <= col, true)
-  ) -> Array(f64, 1600) {
+  loop (col: i64 = 0, cx: Array(f64, 1600) = Array.new(1600, 0.0)) -> Array(f64, 1600)
+    where 0 <= col {
     if col < 1600 {
-      continue(col + 1, Array.set(f64, 1600, cx, col, f64.from_i64(col) /. 500.0 -. 2.2))
+      continue(col + 1, Array.set(cx, col, f64.from_i64(col) /. 500.0 -. 2.2))
     } else {
       break(cx)
     }
@@ -69,24 +65,21 @@ proc columns() -> Array(f64, 1600) {
 
 type Totals { mk(inside: i64, sum: i64, hash: i64) }
 
-proc main() -> i64 {
+proc main() {
   let cx = columns();
-  let s = Array.new(i64, 8, 0);
-  loop (
-    at: i64 = 0, s: Array(i64, 8) = s, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7,
-    ghost lo: Eq(Bool, 0 <= at, true)
-  ) -> Unit {
+  let s = Array.new(8, 0);
+  loop (at: i64 = 0, s: Array(i64, 8) = s, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7) -> Unit
+    where lo: 0 <= at {
     // Eight points of row `at / 200`.
     if at < 200000 {
       let s = iterations(
         s, cx, i64.rem(at, 200) * 8, f64.from_i64(i64.div(at, 200)) /. 400.0 -. 1.25
       );
       let mk(inside, sum, hash) = loop (
-        k: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash,
-        ghost lo: Eq(Bool, 0 <= k, true)
-      ) -> Totals {
+        k: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash
+      ) -> Totals where 0 <= k {
         if k < 8 {
-          let n = Array.get(i64, 8, s, k);
+          let n = s[k];
           continue(
             k + 1, if n == 200 { inside + 1 } else { inside }, sum + n,
             i64.rem(hash * 31 + n, 1000003)
@@ -100,9 +93,8 @@ proc main() -> i64 {
       io.print_i64(inside);
       io.print_i64(sum);
       io.print_i64(hash);
-      break(Array.drop(i64, 8, s))
+      break(Array.drop(s))
     }
   }
-  Array.drop(f64, 1600, cx);
-  0
+  Array.drop(cx);
 }

@@ -96,9 +96,7 @@ proc ask(ref t: vec.Vec(Route), path: Str, user: i64) {
 // ----- An event emitter -----
 
 // Everybody who wants to hear of a number.
-type Emitter : Own {
-  emitter(all: vec.Vec(fun.Proc(i64, Unit))),
-}
+type Emitter : Own { emitter(all: vec.Vec(fun.Proc(i64, Unit))) }
 
 proc on(e: Emitter, f: fun.Proc(i64, Unit)) -> Emitter {
   match e { emitter(all) => Emitter.emitter(vec.push(all, f)) }

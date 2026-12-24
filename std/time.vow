@@ -13,78 +13,102 @@ builtin proc time.clock_once(which: i64, b: Bytes(16)) -> io.Filled(16);
 builtin proc time.wait_once(ref b: Bytes(16)) -> io.Done;
 
 // The number in the eight bytes of `b` from `from` on.
-fn time.word(ref b: Bytes(16), from: i64, i: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= 8, true),
-  ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i <= 8, true)) -> i64
-  decreases 8 - i {
-  if i < 8 {
-    i64.or(i64.shl(Bytes.get(16, b, from + i), 8 * i), time.word(b, from, i + 1))
-  } else { 0 }
+fn time.word(ref b: Bytes(16), from: i64, i: i64) -> i64
+  where 0 <= from, from <= 8, 0 <= i, i <= 8 decreases 8 - i {
+  if i < 8 { i64.or(i64.shl(b[from + i], 8 * i), time.word(b, from, i + 1)) } else { 0 }
 }
 
 proc time.clock(which: i64) -> io.Value {
   let b = Bytes.new(16, 0);
   let ok(b) = time.clock_once(which, b) else {
-    error(b, code) => { Bytes.drop(16, b); io.Value.error(code) }
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Value.error(code)
+    },
   };
   let seconds = time.word(b, 0, 0);
   let rest = time.word(b, 8, 0);
-  Bytes.drop(16, b);
+  Bytes.drop(b);
   io.Value.ok(seconds * 1000000000 + rest)
 }
 
 // The time since the start of 1970 (UTC). It can jump when the clock is set. 0 where there
 // is no clock.
-proc time.now() -> i64 { match time.clock(0) { ok(t) => t, error(code) => 0 } }
+proc time.now() -> i64 {
+  match time.clock(0) {
+    ok(t) => t,
+    error(code) => 0,
+  }
+}
 
 // A clock that never goes back, for measuring: only differences mean something.
-proc time.monotonic() -> i64 { match time.clock(1) { ok(t) => t, error(code) => 0 } }
+proc time.monotonic() -> i64 {
+  match time.clock(1) {
+    ok(t) => t,
+    error(code) => 0,
+  }
+}
 
 // The time `ns` nanoseconds after `at` (before it, when `ns` is negative), or the last (first) one
 // that there is: a wait of the largest number goes on for ever, instead of being over at once.
 fn time.after(at: i64, ns: i64) -> i64 {
   let t = at + ns;
-  if 0 < ns { if t < at { 9223372036854775807 } else { t } } else if at < t { -9223372036854775808 } else { t }
+  if 0 < ns {
+    if t < at { 9223372036854775807 } else { t }
+  } else if at < t {
+    -9223372036854775808
+  } else {
+    t
+  }
 }
 
 // Stores the eight bytes of `x` from `from` on.
-fn time.put_word(b: Bytes(16), x: i64, from: i64, i: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= 8, true),
-  ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i <= 8, true)) -> Bytes(16)
-  decreases 8 - i {
+fn time.put_word(b: Bytes(16), x: i64, from: i64, i: i64) -> Bytes(16)
+  where 0 <= from, from <= 8, 0 <= i, i <= 8 decreases 8 - i {
   if i < 8 {
-    let b = Bytes.set(16, b, from + i, i64.and(x, 255));
+    let b = Bytes.set(b, from + i, i64.and(x, 255));
     time.put_word(b, i64.shr_u(x, 8), from, i + 1)
-  } else { b }
+  } else {
+    b
+  }
 }
 
 // Waits until `time.monotonic()` reaches `at`.
 proc time.sleep_until(at: i64) -> io.Done {
-  if at < 0 { io.Done.ok } else {
+  if at < 0 {
+    io.Done.ok
+  } else {
     let b = Bytes.new(16, 0);
     let b = time.put_word(b, i64.div(at, 1000000000), 0, 0);
     let b = time.put_word(b, i64.rem(at, 1000000000), 8, 0);
     let r = loop () -> io.Done {
       match time.wait_once(b) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() { continue() } else { break(io.Done.error(code)) },
+        error(code) => if code == io.interrupted() {
+          continue()
+        } else {
+          break(io.Done.error(code))
+        },
       }
     };
-    Bytes.drop(16, b);
+    Bytes.drop(b);
     r
   }
 }
 
 // Waits for this many nanoseconds, or not at all when it is not positive.
 proc time.sleep(ns: i64) -> io.Done {
-  if ns <= 0 { io.Done.ok } else {
-    time.sleep_until(time.after(time.clock(1)?, ns))
-  }
+  if ns <= 0 { io.Done.ok } else { time.sleep_until(time.after(time.clock(1)?, ns)) }
 }
 
 // ----- Dates -----
 
 // A day of the Gregorian calendar, and the time in it (UTC). `weekday`: 0 is Sunday.
 type time.Civil {
-  mk(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, nanosecond: i64, weekday: i64),
+  mk(
+    year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, nanosecond: i64,
+    weekday: i64
+  ),
 }
 
 // `a` divided by the positive `b`, rounded down.
@@ -92,7 +116,9 @@ fn time.floor_div(a: i64, b: i64) -> i64 {
   if 0 < b {
     let q = i64.div(a, b);
     if a - q * b < 0 { q - 1 } else { q }
-  } else { 0 }
+  } else {
+    0
+  }
 }
 
 // The date of a time in nanoseconds since 1970. (Days are counted from 1 March of the year
@@ -104,7 +130,10 @@ fn time.civil(ns: i64) -> time.Civil {
   let z = days + 719468;
   let era = time.floor_div(z, 146097);
   let doe = z - era * 146097;
-  let yoe = time.floor_div(doe - time.floor_div(doe, 1460) + (time.floor_div(doe, 36524) - time.floor_div(doe, 146096)), 365);
+  let yoe = time.floor_div(
+    doe - time.floor_div(doe, 1460) + (time.floor_div(doe, 36524) - time.floor_div(doe, 146096)),
+    365
+  );
   let doy = doe - (365 * yoe + time.floor_div(yoe, 4) - time.floor_div(yoe, 100));
   let mp = time.floor_div(5 * doy + 2, 153);
   let day = doy - time.floor_div(153 * mp + 2, 5) + 1;
@@ -113,7 +142,10 @@ fn time.civil(ns: i64) -> time.Civil {
   let hour = time.floor_div(rest, 3600);
   let minute = time.floor_div(rest - hour * 3600, 60);
   let week = time.floor_div(days + 4, 7);
-  time.Civil.mk(year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns - seconds * 1000000000, days + 4 - week * 7)
+  time.Civil.mk(
+    year, month, day, hour, minute, rest - (hour * 3600 + minute * 60), ns - seconds * 1000000000,
+    days + 4 - week * 7
+  )
 }
 
 // Appends `n` with zeros before it, so that it has at least `width` digits, up to 4.

@@ -6,11 +6,7 @@
 // each arm the kernel computes three steps and finds both sides equal. `run` is a loop
 // (a self tail call) that prints the code of every state it visits.
 
-type Light {
-  red,
-  green,
-  yellow,
-}
+type Light { red, green, yellow }
 
 fn Light.next(l: Light) -> Light {
   match l {

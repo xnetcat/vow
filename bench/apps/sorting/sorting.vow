@@ -3,30 +3,27 @@ import "std/sort.vow";
 
 type Person : Own { person(name: Str, score: i64) }
 
-type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 // A consonant-like letter b..u and one of a..e, for 0 <= k < 100.
-fn syllable(s: Str, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 100, true)) -> Str {
+fn syllable(s: Str, k: i64) -> Str where 0 <= k, k < 100 {
   Str.push(Str.push(s, 98 + i64.div(k, 5)), 97 + i64.rem(k, 5))
 }
 
-fn name(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
+fn name(x: i64) -> Str where 0 <= x, x < 714025 {
   let rest = i64.div(x, 100);
-  syllable(syllable(syllable("", i64.rem(x, 100)), i64.rem(rest, 100)),
-    i64.div(rest, 100))
+  syllable(syllable(syllable("", i64.rem(x, 100)), i64.rem(rest, 100)), i64.div(rest, 100))
 }
 
 proc people(n: i64) -> vec.Vec(Person) {
-  loop (i: i64 = 0, x: i64 = 5, v: vec.Vec(Person) = vec.new(Person), ghost lo: Eq(Bool, 0 <= x, true),
-        ghost hi: Eq(Bool, x < 714025, true)) -> vec.Vec(Person) {
+  loop (i: i64 = 0, x: i64 = 5, v: vec.Vec(Person) = vec.new()) -> vec.Vec(Person)
+    where 0 <= x, x < 714025 {
     if i < n {
       let mk(y) = next(x);
       let mk(z, zlo, zhi) = next(y);
-      continue(i + 1, z, vec.push(Person, v, Person.person(name(y), i64.rem(z, 1000))), zlo, zhi)
+      continue(i + 1, z, vec.push(v, Person.person(name(y), i64.rem(z, 1000))), zlo, zhi)
     } else {
       break(v)
     }
@@ -39,26 +36,27 @@ fn before(ref a: Person, ref b: Person) -> Bool {
 
 fn mix(h: i64, x: i64) -> i64 { i64.and(h * 31 + x, 2147483647) }
 
-fn hash_name(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
-  if i < Str.len(s) { hash_name(s, i + 1, mix(h, Str.byte(s, i))) } else { h }
+fn hash_name(ref s: Str, i: i64, h: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { hash_name(s, i + 1, mix(h, s[i])) } else { h }
 }
 
-proc print(ref p: Person) -> Unit {
+proc print(ref p: Person) {
   let s = std.push_newline(std.push_i64(Str.push(Str.clone(p.name), ' '), p.score));
   io.print_str(s);
   Str.drop(s)
 }
 
-proc main() -> i64 {
-  let v = sort.vec(Person, people(300000), before);
-  let n = vec.len(Person, v);
+proc main() {
+  let v = sort.vec(people(300000), before);
+  let n = vec.len(v);
   if 0 < n {
-    print(vec.at(Person, v, 0));
-    print(vec.at(Person, v, n - 1))
+    print(v[0]);
+    print(v[n - 1])
   }
-  let s = std.push_newline(std.push_i64("", vec.fold(Person, i64, v, 0, fn(h: i64, ref p: Person) => hash_name(p.name, 0, mix(h, p.score)))));
+  let s = std.push_newline(
+    std.push_i64("", vec.fold(v, 0, fn(h, ref p) => hash_name(p.name, 0, mix(h, p.score))))
+  );
   io.print_str(s);
   Str.drop(s);
-  vec.free_all(Person, v, fn(p: Person) => match p { person(name, score) => Str.drop(name) });
-  0
+  vec.free_all(v, fn(p) => match p { person(name, score) => Str.drop(name) });
 }

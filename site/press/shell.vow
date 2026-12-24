@@ -13,22 +13,16 @@ proc press.push_page_link(out: Str, ref prefix: Str, ref page: press.Page, curre
 
 // The list of all pages by groups. `prefix` is what leads to them.
 proc press.tree(ref pages: vec.Vec(press.Page), ref prefix: Str, current: i64) -> Str {
-  loop (out: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(press.Page, pages) {
-      let first = if 0 < i {
-        !Str.eq(vec.at(press.Page, pages, i - 1).group, vec.at(press.Page, pages, i).group)
-      } else {
-        true
-      };
+  loop (out: Str = "", i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(pages) {
+      let first = if 0 < i { !Str.eq(pages[i - 1].group, pages[i].group) } else { true };
       let out = if first {
         let out = Str.concat(if 0 < i { Str.concat(out, "</ul>\n") } else { out }, "<h2>");
-        Str.concat(md.push_escaped(out, vec.at(press.Page, pages, i).group), "</h2>\n<ul>")
+        Str.concat(md.push_escaped(out, pages[i].group), "</h2>\n<ul>")
       } else {
         out
       };
-      let out = press.push_page_link(
-        Str.concat(out, "<li>"), prefix, vec.at(press.Page, pages, i), i == current
-      );
+      let out = press.push_page_link(Str.concat(out, "<li>"), prefix, pages[i], i == current);
       continue(Str.concat(out, "</li>\n"), i + 1)
     } else {
       break(Str.concat(out, "</ul>"))
@@ -38,18 +32,13 @@ proc press.tree(ref pages: vec.Vec(press.Page), ref prefix: Str, current: i64) -
 
 // The headings of the page: those of the second level, and in them those of the third.
 proc press.here(ref heads: vec.Vec(md.Heading)) -> Str {
-  let n = vec.fold(
-    md.Heading, i64, heads, 0, fn(n: i64, ref h: md.Heading) => if h.level == 2 { n + 1 } else { n }
-  );
+  let n = vec.fold(heads, 0, fn(n, ref h) => if h.level == 2 { n + 1 } else { n });
   if n < 2 {
     ""
   } else {
-    loop (
-      out: Str = "<p>On this page</p>\n<ul>", i: i64 = 0, last: i64 = 0,
-      ghost lo: Eq(Bool, 0 <= i, true)
-    ) -> Str {
-      if i < vec.len(md.Heading, heads) {
-        let level = vec.at(md.Heading, heads, i).level;
+    loop (out: Str = "<p>On this page</p>\n<ul>", i: i64 = 0, last: i64 = 0) -> Str where 0 <= i {
+      if i < vec.len(heads) {
+        let level = heads[i].level;
         if level == 2 || (level == 3 && 0 < last) {
           let out = if level == last {
             Str.concat(out, "</li>\n")
@@ -60,13 +49,10 @@ proc press.here(ref heads: vec.Vec(md.Heading)) -> Str {
           } else {
             Str.concat(out, "</li></ul></li>\n")
           };
-          let id = press.anchor_id(vec.at(md.Heading, heads, i).id);
+          let id = press.anchor_id(heads[i].id);
           let out = Str.concat(md.push_escaped(Str.concat(out, "<li><a href=\"#"), id), "\">");
           Str.drop(id);
-          continue(
-            Str.concat(md.push_escaped(out, vec.at(md.Heading, heads, i).text), "</a>"), i + 1,
-            level
-          )
+          continue(Str.concat(md.push_escaped(out, heads[i].text), "</a>"), i + 1, level)
         } else {
           continue(out, i + 1, last)
         }
@@ -79,15 +65,10 @@ proc press.here(ref heads: vec.Vec(md.Heading)) -> Str {
 
 // The link to the page before or after.
 proc press.turn(ref pages: vec.Vec(press.Page), i: i64, label: Str) -> Str {
-  if 0 <= i && i < vec.len(press.Page, pages) {
-    let out = Str.concat(
-      md.push_address("<a href=\"", vec.at(press.Page, pages, i).url), ".html\"><small>"
-    );
+  if 0 <= i && i < vec.len(pages) {
+    let out = Str.concat(md.push_address("<a href=\"", pages[i].url), ".html\"><small>");
     Str.concat(
-      md.push_escaped(
-        Str.concat(press.join(out, label), "</small>"), vec.at(press.Page, pages, i).title
-      ),
-      "</a>"
+      md.push_escaped(Str.concat(press.join(out, label), "</small>"), pages[i].title), "</a>"
     )
   } else {
     Str.drop(label);
@@ -96,7 +77,7 @@ proc press.turn(ref pages: vec.Vec(press.Page), i: i64, label: Str) -> Str {
 }
 
 fn press.put(m: map.Map(Str), name: Str, value: Str) -> map.Map(Str) {
-  match map.insert(Str, m, name, value) {
+  match map.insert(m, name, value) {
     fresh(m) => m,
     replaced(m, old) => {
       Str.drop(old);
@@ -111,10 +92,10 @@ proc press.fill(ref template: Str, m: map.Map(Str)) -> Str {
     match text.find(template, "{{", i) {
       none => break(text.append_range(out, template, i, Str.len(template))),
       some(at) => {
-        let end = option.or(i64, text.find(template, "}}", at), at);
+        let end = option.or(text.find(template, "}}", at), at);
         let name = text.slice(template, at + 2, end);
         let out = text.append_range(out, template, i, at);
-        let r = match map.find(Str, m, name) {
+        let r = match map.find(m, name) {
           absent => text.append_range(out, template, at, end + 2),
           at(k, lo, khi, vhi, same) => Str.concat(out, vec.at(Str, m.values, k, lo, vhi)),
         };
@@ -123,7 +104,7 @@ proc press.fill(ref template: Str, m: map.Map(Str)) -> Str {
       },
     }
   };
-  map.free(Str, m, Str.drop);
+  map.free(m, Str.drop);
   out
 }
 
@@ -164,32 +145,24 @@ proc press.page_html(
     m, "next", press.turn(x.pages, page + 1, if page < 0 { "Begin with" } else { "Next" })
   );
   let m = press.put(m, "source", press.source(x, page));
-  vec.free_all(md.Heading, heads, md.Heading.free);
+  vec.free_all(heads, md.Heading.free);
   press.fill(template, m)
 }
 
 // The list of all pages, in Markdown.
 proc press.contents(ref x: press.Plan) -> Str {
   let head = "# Documentation\n\nEach page is also there as Markdown: write `.md` for `.html` in its address.\n";
-  loop (out: Str = head, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(press.Page, x.pages) {
-      let first = if 0 < i {
-        !Str.eq(vec.at(press.Page, x.pages, i - 1).group, vec.at(press.Page, x.pages, i).group)
-      } else {
-        true
-      };
+  loop (out: Str = head, i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(x.pages) {
+      let first = if 0 < i { !Str.eq(x.pages[i - 1].group, x.pages[i].group) } else { true };
       let out = if first {
-        Str.concat(
-          Str.concat(Str.concat(out, "\n## "), vec.at(press.Page, x.pages, i).group), "\n\n"
-        )
+        Str.concat(Str.concat(Str.concat(out, "\n## "), x.pages[i].group), "\n\n")
       } else {
         out
       };
-      let out = Str.concat(Str.concat(out, "- ["), vec.at(press.Page, x.pages, i).title);
-      let out = Str.concat(
-        Str.concat(Str.concat(out, "]("), vec.at(press.Page, x.pages, i).url), ".md): "
-      );
-      continue(Str.push(Str.concat(out, vec.at(press.Page, x.pages, i).about), '\n'), i + 1)
+      let out = Str.concat(Str.concat(out, "- ["), x.pages[i].title);
+      let out = Str.concat(Str.concat(Str.concat(out, "]("), x.pages[i].url), ".md): ");
+      continue(Str.push(Str.concat(out, x.pages[i].about), '\n'), i + 1)
     } else {
       break(out)
     }

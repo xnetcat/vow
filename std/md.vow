@@ -34,19 +34,10 @@ import "std/vec.vow";
 // ----- The tree -----
 
 // Where the text of a column of a table stands.
-type md.Align {
-  none,
-  left,
-  center,
-  right,
-} derive (eq, show)
+type md.Align { none, left, center, right } derive (eq, show)
 
 // What stands before the text of an item: nothing, `[ ]` or `[x]`.
-type md.Task {
-  none,
-  open,
-  done,
-} derive (eq, show)
+type md.Task { none, open, done } derive (eq, show)
 
 type md.Node : Own {
   // Blocks.
@@ -81,15 +72,13 @@ type md.Node : Own {
 
 type md.Doc : Own { doc(nodes: vec.Vec(md.Node)) } derive (clone, eq, show)
 
-proc md.free(d: md.Doc) -> Unit {
+proc md.free(d: md.Doc) {
   let doc(nodes) = d;
-  vec.drain(md.Node, nodes, md.Node.free)
+  vec.drain(nodes, md.Node.free)
 }
 
 // What is read besides CommonMark.
-type md.Dialect {
-  dialect(tables: Bool, strike: Bool, tasks: Bool, addresses: Bool, ids: Bool),
-}
+type md.Dialect { dialect(tables: Bool, strike: Bool, tasks: Bool, addresses: Bool, ids: Bool) }
 
 fn md.github() -> md.Dialect { md.Dialect.dialect(true, true, true, true, true) }
 
@@ -98,9 +87,7 @@ fn md.plain() -> md.Dialect { md.Dialect.dialect(false, false, false, false, fal
 // ----- Bytes and characters -----
 
 // The byte at `i`, or -1 from `end` on.
-fn md.byte(ref s: Str, i: i64, end: i64) -> i64 {
-  if i < end { text.byte_at(s, i) } else { -1 }
-}
+fn md.byte(ref s: Str, i: i64, end: i64) -> i64 { if i < end { text.byte_at(s, i) } else { -1 } }
 
 fn md.is_letter(b: i64) -> Bool { 97 <= i64.or(b, 32) && i64.or(b, 32) <= 122 && b < 128 }
 
@@ -110,29 +97,23 @@ fn md.is_word(b: i64) -> Bool { md.is_letter(b) || text.is_digit(b) }
 fn md.is_mark(b: i64) -> Bool { 33 <= b && b < 127 && !md.is_word(b) }
 
 // Space, tab and newline: all there is in a line after `md.cleaned`, but for form feeds and the like.
-fn md.is_gap(b: i64) -> Bool {
-  b == ' ' || b == '\t' || b == '\n'
-}
+fn md.is_gap(b: i64) -> Bool { b == ' ' || b == '\t' || b == '\n' }
 
 fn md.is_end(b: i64) -> Bool { b == '\n' || b < 0 }
 
-fn md.gaps_from(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
+fn md.gaps_from(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < end && i < Str.len(s) {
-    if md.is_gap(Str.byte(s, i)) { md.gaps_from(s, i + 1, end) } else { i }
+    if md.is_gap(s[i]) { md.gaps_from(s, i + 1, end) } else { i }
   } else {
     i
   }
 }
 
 // The first place from `i` on, up to `end`, without a space, tab or newline.
-fn md.skip(ref s: Str, i: i64, end: i64) -> i64 {
-  if 0 <= i { md.gaps_from(s, i, end) } else { i }
-}
+fn md.skip(ref s: Str, i: i64, end: i64) -> i64 { if 0 <= i { md.gaps_from(s, i, end) } else { i } }
 
 // The end of the bytes from `i` to `end` without spaces, tabs and newlines at their end.
-fn md.trimmed(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases end - i {
+fn md.trimmed(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i decreases end - i {
   if i < end {
     if md.is_gap(text.byte_at(s, end - 1)) { md.trimmed(s, i, end - 1) } else { end }
   } else {
@@ -143,10 +124,9 @@ fn md.trimmed(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true)) ->
 fn md.trim(ref s: Str, i: i64, end: i64) -> i64 { if 0 <= i { md.trimmed(s, i, end) } else { i } }
 
 // The end of the run of `b` that begins at `i`.
-fn md.run_from(ref s: Str, b: i64, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
+fn md.run_from(ref s: Str, b: i64, i: i64, end: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < end && i < Str.len(s) {
-    if Str.byte(s, i) == b { md.run_from(s, b, i + 1, end) } else { i }
+    if s[i] == b { md.run_from(s, b, i + 1, end) } else { i }
   } else {
     i
   }
@@ -157,8 +137,7 @@ fn md.run(ref s: Str, b: i64, i: i64, end: i64) -> i64 {
 }
 
 // The place of the byte `b` from `i` on before `end`, or -1.
-fn md.find(ref s: Str, b: i64, i: i64, end: i64) -> i64
-  decreases end - i {
+fn md.find(ref s: Str, b: i64, i: i64, end: i64) -> i64 decreases end - i {
   if 0 <= i && i < end {
     if text.byte_at(s, i) == b { i } else { md.find(s, b, i + 1, end) }
   } else {
@@ -222,10 +201,7 @@ fn md.is_punctuation(c: i64) -> Bool {
 // ----- Characters with a name or a number -----
 
 // What an `&..;` stands for and where it ends; `none` when it is none.
-type md.Entity : Own {
-  entity(text: Str, next: i64),
-  none,
-}
+type md.Entity : Own { entity(text: Str, next: i64), none }
 
 proc md.number_entity(ref s: Str, i: i64, end: i64) -> md.Entity {
   let hex = i64.or(md.byte(s, i, end), 32) == 'x';
@@ -291,8 +267,7 @@ proc md.push_plain(out: Str, ref s: Str, i: i64, end: i64) -> Str {
 // ----- The text before it is read -----
 
 // Goes from `i` on over the words of eight bytes that are ASCII without a byte 0 or a carriage return.
-fn md.clean_words(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
+fn md.clean_words(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 {
     let x = text.word(s, i);
     if i64.and(x, -9187201950435737472) == 0 && text.zeros(x) == 0
@@ -339,21 +314,15 @@ proc md.cleaned(ref s: Str, i: i64) -> Str {
 //
 // A place in a line with the column where it is, since a tab goes to the next column that is a multiple of 4. Of a tab that
 // was read in part, `rest` columns before `i` are still to come, as spaces.
-type md.At {
-  at(i: i64, column: i64, rest: i64),
-}
+type md.At { at(i: i64, column: i64, rest: i64) }
 
 // The first place that is no space or tab, and how many columns that is away.
-type md.Indent {
-  indent(next: i64, width: i64),
-}
+type md.Indent { indent(next: i64, width: i64) }
 
-fn md.indent_from(
-  ref s: Str, i: i64, column: i64, from: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> md.Indent
-  decreases Str.len(s) - i {
+fn md.indent_from(ref s: Str, i: i64, column: i64, from: i64) -> md.Indent
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     if b == ' ' {
       md.indent_from(s, i + 1, column + 1, from)
     } else if b == '\t' {
@@ -427,9 +396,7 @@ type md.Block {
 }
 
 // What a definition such as `[tea]: /tea "Hot"` says.
-type md.Target : Own {
-  target(to: Str, title: Str),
-} derive (free)
+type md.Target : Own { target(to: Str, title: Str) } derive (free)
 
 type md.Reader : Own {
   mk(
@@ -445,19 +412,15 @@ type md.Reader : Own {
 }
 
 fn md.block_at(ref v: vec.Vec(md.Block), i: i64) -> md.Block {
-  if 0 <= i && i < vec.len(md.Block, v) {
-    vec.at(md.Block, v, i)
-  } else {
-    md.Block.block(md.Kind.nothing, 0, 0, 0, 0, 0, 0)
-  }
+  if 0 <= i && i < vec.len(v) { v[i] } else { md.Block.block(md.Kind.nothing, 0, 0, 0, 0, 0, 0) }
 }
 
 fn md.block_put(v: vec.Vec(md.Block), i: i64, b: md.Block) -> vec.Vec(md.Block) {
-  if 0 <= i && i < vec.len(md.Block, v) { vec.set(md.Block, v, i, b) } else { v }
+  if 0 <= i && i < vec.len(v) { vec.set(v, i, b) } else { v }
 }
 
 fn md.number_at(ref v: vec.Vec(i64), i: i64) -> i64 {
-  if 0 <= i && i < vec.len(i64, v) { vec.at(i64, v, i) } else { -1 }
+  if 0 <= i && i < vec.len(v) { v[i] } else { -1 }
 }
 
 // Block `i` goes on to this line, at least.
@@ -473,11 +436,9 @@ fn md.reach(v: vec.Vec(md.Block), i: i64, line: i64) -> vec.Vec(md.Block) {
 // Adds a block with no text yet. One that takes others is open after that.
 proc md.add(x: md.Reader, kind: md.Kind, line: i64) -> md.Reader {
   let mk(blocks, open, leaf, buf, targets, missing) = x;
-  let i = vec.len(md.Block, blocks);
+  let i = vec.len(blocks);
   let at = Str.len(buf);
-  let blocks = vec.push(
-    md.Block, blocks, md.Block.block(kind, vec.len(i64, open), line, line, at, at, at)
-  );
+  let blocks = vec.push(blocks, md.Block.block(kind, vec.len(open), line, line, at, at, at));
   let inner = match kind {
     quote => true,
     list(_, _) => true,
@@ -485,7 +446,7 @@ proc md.add(x: md.Reader, kind: md.Kind, line: i64) -> md.Reader {
     _ => false,
   };
   if inner {
-    md.Reader.mk(blocks, vec.push(i64, open, i), -1, buf, targets, missing)
+    md.Reader.mk(blocks, vec.push(open, i), -1, buf, targets, missing)
   } else {
     md.Reader.mk(blocks, open, i, buf, targets, missing)
   }
@@ -509,9 +470,7 @@ proc md.add_text(x: md.Reader, ref s: Str, p: md.At, end: i64, line: i64) -> md.
 // ----- Definitions -----
 
 // A part of a text and where to go on, which is -1 when it is not there.
-type md.Part {
-  part(from: i64, to: i64, next: i64),
-}
+type md.Part { part(from: i64, to: i64, next: i64) }
 
 fn md.no_part() -> md.Part { md.Part.part(0, 0, -1) }
 
@@ -654,7 +613,7 @@ proc md.define_one(targets: map.Map(md.Target), ref s: Str, i: i64, end: i64) ->
       } else {
         let t = if 0 <= titled { md.push_plain("", s, title.from, title.to) } else { "" };
         let target = md.Target.target(md.push_plain("", s, to.from, to.to), t);
-        match map.insert(md.Target, targets, key, target) {
+        match map.insert(targets, key, target) {
           fresh(m) => md.Defined.defined(m, next),
           replaced(m, old) => {
             md.Target.free(old);
@@ -721,7 +680,7 @@ proc md.close_leaf(x: md.Reader) -> md.Reader {
     ),
     _ => blocks,
   };
-  let outer = md.number_at(open, vec.len(i64, open) - 1);
+  let outer = md.number_at(open, vec.len(open) - 1);
   let blocks = md.reach(blocks, outer, last);
   md.Reader.mk(blocks, open, -1, buf, targets, missing)
 }
@@ -730,9 +689,9 @@ proc md.close_leaf(x: md.Reader) -> md.Reader {
 proc md.close(x: md.Reader, n: i64) -> md.Reader {
   let x = if 0 <= x.leaf { md.close_leaf(x) } else { x };
   let mk(blocks, open, leaf, buf, targets, missing) = x;
-  if n < vec.len(i64, open) && 0 < vec.len(i64, open) {
-    let taken(open, i) = vec.pop(i64, open);
-    let outer = md.number_at(open, vec.len(i64, open) - 1);
+  if n < vec.len(open) && 0 < vec.len(open) {
+    let taken(open, i) = vec.pop(open);
+    let outer = md.number_at(open, vec.len(open) - 1);
     let last = md.block_at(blocks, i).last;
     md.close(md.Reader.mk(md.reach(blocks, outer, last), open, leaf, buf, targets, missing), n)
   } else {
@@ -742,7 +701,7 @@ proc md.close(x: md.Reader, n: i64) -> md.Reader {
 
 // The kind of the innermost open block.
 fn md.top(ref x: md.Reader) -> md.Kind {
-  md.block_at(x.blocks, md.number_at(x.open, vec.len(i64, x.open) - 1)).kind
+  md.block_at(x.blocks, md.number_at(x.open, vec.len(x.open) - 1)).kind
 }
 
 // Closes what a new block after the first `n` open ones ends, also a list, which has only items in it.
@@ -750,7 +709,7 @@ proc md.make_room(x: md.Reader, n: i64) -> md.Reader {
   let x = md.close(x, n);
   match md.top(x) {
     list(_, _) => {
-      let n = vec.len(i64, x.open);
+      let n = vec.len(x.open);
       md.close(x, n - 1)
     },
     _ => x,
@@ -785,10 +744,7 @@ fn md.is_underline(ref s: Str, i: i64) -> Bool {
 }
 
 // The mark of an item and the place after it. `start` is its number.
-type md.Marker {
-  none,
-  marker(mark: i64, start: i64, next: i64),
-}
+type md.Marker { none, marker(mark: i64, start: i64, next: i64) }
 
 proc md.marker(ref s: Str, i: i64) -> md.Marker {
   let b = text.byte_at(s, i);
@@ -982,13 +938,13 @@ proc md.html_ends(ref s: Str, i: i64, kind: i64) -> Bool {
       }
     }
   } else if kind == 2 {
-    option.is_some(i64, text.find(s, "-->", i))
+    option.is_some(text.find(s, "-->", i))
   } else if kind == 3 {
-    option.is_some(i64, text.find(s, "?>", i))
+    option.is_some(text.find(s, "?>", i))
   } else if kind == 4 {
-    option.is_some(i64, text.find(s, ">", i))
+    option.is_some(text.find(s, ">", i))
   } else if kind == 5 {
-    option.is_some(i64, text.find(s, "]]>", i))
+    option.is_some(text.find(s, "]]>", i))
   } else {
     false
   }
@@ -1047,9 +1003,7 @@ proc md.count_columns(ref s: Str, i: i64, end: i64) -> i64 {
 fn md.most_open() -> i64 { 100 }
 
 // How many of the open blocks a line goes on with, and what is left of it after their marks.
-type md.Met : Own {
-  met(x: md.Reader, n: i64, p: md.At),
-}
+type md.Met : Own { met(x: md.Reader, n: i64, p: md.At) }
 
 proc md.meet(x: md.Reader, ref s: Str, p: md.At, line: i64) -> md.Met {
   loop (x: md.Reader = x, n: i64 = 0, p: md.At = p) -> md.Met {
@@ -1074,7 +1028,7 @@ proc md.meet(x: md.Reader, ref s: Str, p: md.At, line: i64) -> md.Met {
           continue(x, n + 1, md.take(s, p, pad))
         }
         // An item that begins with an empty line has nothing after a second one.
-        else if md.is_end(b) && i + 1 < vec.len(md.Block, x.blocks) {
+        else if md.is_end(b) && i + 1 < vec.len(x.blocks) {
           continue(x, n + 1, md.At.at(next, p.column - p.rest + width, 0))
         } else {
           break(md.Met.met(x, n, p))
@@ -1146,7 +1100,7 @@ proc md.item_line(
       let x = if same {
         x
       } else {
-        let n = vec.len(i64, x.open);
+        let n = vec.len(x.open);
         md.add(md.make_room(x, n), md.Kind.list(mark, start), line)
       };
       md.Began.began(md.add(x, md.Kind.item(width + long + gap), line), md.take(s, q, gap))
@@ -1155,9 +1109,7 @@ proc md.item_line(
 }
 
 // Makes a table of the last line of the paragraph that is the leaf, when the line from `i` to `end` has as many columns.
-type md.Tabled : Own {
-  tabled(x: md.Reader, yes: Bool),
-}
+type md.Tabled : Own { tabled(x: md.Reader, yes: Bool) }
 
 proc md.table_line(x: md.Reader, ref s: Str, i: i64, end: i64, line: i64) -> md.Tabled {
   let n = md.count_columns(s, i, end);
@@ -1178,8 +1130,7 @@ proc md.table_line(x: md.Reader, ref s: Str, i: i64, end: i64, line: i64) -> md.
     let x = md.add_text(md.add(x, md.Kind.table(n), line - 1), s, md.At.at(i, 0, 0), end, line);
     let mk(blocks, open, leaf, buf, targets, missing) = x;
     let blocks = vec.push(
-      md.Block, blocks,
-      md.Block.block(md.Kind.row, vec.len(i64, open) + 1, line - 1, line - 1, head, head, to)
+      blocks, md.Block.block(md.Kind.row, vec.len(open) + 1, line - 1, line - 1, head, head, to)
     );
     md.Tabled.tabled(md.Reader.mk(blocks, open, leaf, buf, targets, missing), true)
   }
@@ -1193,19 +1144,14 @@ proc md.row_line(x: md.Reader, ref s: Str, i: i64, end: i64, line: i64, missing:
   let buf = text.append_range(buf, s, i, end);
   let blocks = md.reach(blocks, leaf, line);
   let blocks = vec.push(
-    md.Block, blocks,
-    md.Block.block(md.Kind.row, vec.len(i64, open) + 1, line, line, from, from, Str.len(buf))
+    blocks, md.Block.block(md.Kind.row, vec.len(open) + 1, line, line, from, from, Str.len(buf))
   );
   md.Reader.mk(blocks, open, leaf, buf, targets, missing)
 }
 
 // What the leaf is for the rest of the line: a paragraph that goes on, one that goes on only when nothing else
 // begins, since a quote or item around it did not, or neither.
-type md.Before {
-  paragraph,
-  lazy,
-  other,
-} derive (eq)
+type md.Before { paragraph, lazy, other } derive (eq)
 
 // The line begins nothing: it is text of the leaf, or a paragraph after the first `n` open blocks.
 proc md.text_line(
@@ -1255,7 +1201,7 @@ proc md.begin(
   } else if b == '>' && n < md.most_open() {
     let x = md.add(md.make_room(x, n), md.Kind.quote, line);
     let q = md.take(s, md.At.at(i + 1, p.column - p.rest + width + 1, 0), 1);
-    let n = vec.len(i64, x.open);
+    let n = vec.len(x.open);
     md.begin(x, s, q, end, line, n, md.Before.other, d)
   } else {
     let run = md.run(s, b, i, end);
@@ -1302,7 +1248,7 @@ proc md.begin(
         };
         if is_item {
           let began(x, q) = md.item_line(md.close(x, n), s, p, i, width, m, line);
-          let n = vec.len(i64, x.open);
+          let n = vec.len(x.open);
           md.begin(x, s, q, end, line, n, md.Before.other, d)
         } else if goes_on && d.tables && (b == '|' || b == ':' || b == '-') {
           let tabled(x, yes) = md.table_line(x, s, i, end, line);
@@ -1318,7 +1264,7 @@ proc md.begin(
 // The line from `from` to `end`, which is line number `line`.
 proc md.line(x: md.Reader, ref s: Str, from: i64, end: i64, line: i64, d: md.Dialect) -> md.Reader {
   let met(x, n, p) = md.meet(x, s, md.At.at(from, 0, 0), line);
-  let whole = n == vec.len(i64, x.open);
+  let whole = n == vec.len(x.open);
   let indent(next, width) = md.indent(s, p);
   let blank = md.is_end(text.byte_at(s, next));
   let kind = if x.leaf < 0 { md.Kind.nothing } else { md.block_at(x.blocks, x.leaf).kind };
@@ -1361,7 +1307,7 @@ proc md.line(x: md.Reader, ref s: Str, from: i64, end: i64, line: i64, d: md.Dia
 
 proc md.read(ref s: Str, d: md.Dialect) -> md.Reader {
   let x = md.Reader.mk(
-    vec.new(md.Block), vec.new(i64), -1, text.with_capacity(Str.len(s)), map.new(md.Target), 0
+    vec.new(), vec.new(), -1, text.with_capacity(Str.len(s)), map.new(md.Target), 0
   );
   loop (x: md.Reader = x, i: i64 = 0, line: i64 = 1) -> md.Reader {
     if Str.len(s) <= i {
@@ -1404,20 +1350,14 @@ type md.Token {
 }
 
 // A run of `count` tokens from `token` on, all `mark`. The first `left` of them are not used yet.
-type md.Run {
-  run(token: i64, mark: i64, count: i64, left: i64, opens: Bool, closes: Bool),
-}
+type md.Run { run(token: i64, mark: i64, count: i64, left: i64, opens: Bool, closes: Bool) }
 
 // A `[` that has no `]` yet: its token, where its text begins, and how many runs were there before it. `inner`: another one was
 // opened inside.
-type md.Bracket {
-  bracket(token: i64, from: i64, runs: i64, image: Bool, inner: Bool),
-}
+type md.Bracket { bracket(token: i64, from: i64, runs: i64, image: Bool, inner: Bool) }
 
 // Where a link goes: to target number `target`, or to parts of the text.
-type md.Link {
-  link(target: i64, from: i64, to: i64, title_from: i64, title_to: i64),
-}
+type md.Link { link(target: i64, from: i64, to: i64, title_from: i64, title_to: i64) }
 
 type md.Scan : Own {
   mk(
@@ -1440,47 +1380,40 @@ type md.Scan : Own {
 
 fn md.scan(room: i64) -> md.Scan {
   md.Scan.mk(
-    vec.new(md.Token), vec.new(md.Run), vec.new(md.Bracket), vec.new(md.Link), "", vec.new(i64),
-    Array.new(i64, 16, -1), 0, 0, 0, room
+    vec.new(), vec.new(), vec.new(), vec.new(), "", vec.new(), Array.new(16, -1), 0, 0, 0, room
   )
 }
 
-proc md.free_scan(x: md.Scan) -> Unit {
+proc md.free_scan(x: md.Scan) {
   let mk(tokens, runs, brackets, links, made, last, low, _, _, _, _) = x;
-  vec.drop(md.Token, tokens);
-  vec.drop(md.Run, runs);
-  vec.drop(md.Bracket, brackets);
-  vec.drop(md.Link, links);
+  vec.drop(tokens);
+  vec.drop(runs);
+  vec.drop(brackets);
+  vec.drop(links);
   Str.drop(made);
-  vec.drop(i64, last);
-  Array.drop(i64, 16, low)
+  vec.drop(last);
+  Array.drop(low)
 }
 
 fn md.run_at(ref v: vec.Vec(md.Run), i: i64) -> md.Run {
-  if 0 <= i && i < vec.len(md.Run, v) {
-    vec.at(md.Run, v, i)
-  } else {
-    md.Run.run(-1, 0, 0, 0, false, false)
-  }
+  if 0 <= i && i < vec.len(v) { v[i] } else { md.Run.run(-1, 0, 0, 0, false, false) }
 }
 
 fn md.run_put(v: vec.Vec(md.Run), i: i64, r: md.Run) -> vec.Vec(md.Run) {
-  if 0 <= i && i < vec.len(md.Run, v) { vec.set(md.Run, v, i, r) } else { v }
+  if 0 <= i && i < vec.len(v) { vec.set(v, i, r) } else { v }
 }
 
 fn md.token_at(ref v: vec.Vec(md.Token), i: i64) -> md.Token {
-  if 0 <= i && i < vec.len(md.Token, v) { vec.at(md.Token, v, i) } else { md.Token.nothing }
+  if 0 <= i && i < vec.len(v) { v[i] } else { md.Token.nothing }
 }
 
 fn md.token_put(v: vec.Vec(md.Token), i: i64, t: md.Token) -> vec.Vec(md.Token) {
-  if 0 <= i && i < vec.len(md.Token, v) { vec.set(md.Token, v, i, t) } else { v }
+  if 0 <= i && i < vec.len(v) { vec.set(v, i, t) } else { v }
 }
 
 proc md.push(x: md.Scan, t: md.Token) -> md.Scan {
   let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
-  md.Scan.mk(
-    vec.push(md.Token, tokens, t), runs, brackets, links, made, last, low, dead, none, domain, room
-  )
+  md.Scan.mk(vec.push(tokens, t), runs, brackets, links, made, last, low, dead, none, domain, room)
 }
 
 proc md.push_text(x: md.Scan, from: i64, to: i64) -> md.Scan {
@@ -1551,13 +1484,11 @@ type md.Paired : Own {
 // something are kept from `bottom` to `h`, in the place of ones that are done.
 proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
   let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
-  if vec.len(md.Run, runs) <= bottom {
+  if vec.len(runs) <= bottom {
     md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room)
   } else {
-    let low = loop (
-      low: Array(i64, 16) = low, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
-    ) -> Array(i64, 16) {
-      if i < 16 { continue(Array.set(i64, 16, low, i, -1), i + 1) } else { break(low) }
+    let low = loop (low: Array(i64, 16) = low, i: i64 = 0) -> Array(i64, 16) where 0 <= i {
+      if i < 16 { continue(Array.set(low, i, -1), i + 1) } else { break(low) }
     };
     let first = md.run_at(runs, bottom);
     let paired(tokens, runs, low) = loop (
@@ -1566,11 +1497,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
     ) -> md.Paired {
       let run(token, mark, count, left, opens, closes) = r;
       let sort = i64.and(md.sort_of(r), 15);
-      let j = if closes && 0 < left {
-        md.opening(runs, r, h, bottom, Array.get(i64, 16, low, sort))
-      } else {
-        -1
-      };
+      let j = if closes && 0 < left { md.opening(runs, r, h, bottom, low[sort]) } else { -1 };
       if 0 <= j {
         let a = md.run_at(runs, j);
         let n = if mark == '~' { count } else if 2 <= left && 2 <= a.left { 2 } else { 1 };
@@ -1586,7 +1513,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
         )
       } else {
         // Nothing before this run fits its kind.
-        let low = if closes && 0 < left { Array.set(i64, 16, low, sort, token - 1) } else { low };
+        let low = if closes && 0 < left { Array.set(low, sort, token - 1) } else { low };
         let keep = opens && 0 < left;
         // A run that ended something begins with what it has left, behind the tokens that it used.
         let runs = if keep {
@@ -1595,7 +1522,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
           runs
         };
         let h = if keep { h + 1 } else { h };
-        if i + 1 < vec.len(md.Run, runs) {
+        if i + 1 < vec.len(runs) {
           let r = md.run_at(runs, i + 1);
           continue(tokens, runs, low, i + 1, h, r)
         } else {
@@ -1603,7 +1530,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
         }
       }
     };
-    let runs = vec.truncate(md.Run, runs, bottom, fn(r: md.Run) => Unit.unit);
+    let runs = vec.truncate(runs, bottom, fn(r) => Unit.unit);
     md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room)
   }
 }
@@ -1625,15 +1552,9 @@ proc md.marks(x: md.Scan, ref s: Str, from: i64, i: i64, j: i64) -> md.Scan {
     md.push_text(x, i, j)
   } else {
     let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
-    let runs = vec.push(
-      md.Run, runs, md.Run.run(vec.len(md.Token, tokens), mark, j - i, j - i, opens, closes)
-    );
+    let runs = vec.push(runs, md.Run.run(vec.len(tokens), mark, j - i, j - i, opens, closes));
     let tokens = loop (tokens: vec.Vec(md.Token) = tokens, k: i64 = i) -> vec.Vec(md.Token) {
-      if k < j {
-        continue(vec.push(md.Token, tokens, md.Token.text(k, k + 1)), k + 1)
-      } else {
-        break(tokens)
-      }
+      if k < j { continue(vec.push(tokens, md.Token.text(k, k + 1)), k + 1) } else { break(tokens) }
     };
     md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room)
   }
@@ -1643,7 +1564,7 @@ proc md.marks(x: md.Scan, ref s: Str, from: i64, i: i64, j: i64) -> md.Scan {
 
 // For every length of a run of backticks from `i` to `end` where the last one begins.
 proc md.last_ticks(ref s: Str, i: i64, end: i64) -> vec.Vec(i64) {
-  loop (v: vec.Vec(i64) = vec.push(i64, vec.new(i64), -1), i: i64 = i) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = vec.push(i64, vec.new(), -1), i: i64 = i) -> vec.Vec(i64) {
     let i = md.find(s, '`', i, end);
     if i < 0 {
       break(v)
@@ -1651,9 +1572,9 @@ proc md.last_ticks(ref s: Str, i: i64, end: i64) -> vec.Vec(i64) {
       let j = md.run(s, '`', i, end);
       let n = j - i;
       let v = loop (v: vec.Vec(i64) = v) -> vec.Vec(i64) {
-        if vec.len(i64, v) <= n { continue(vec.push(i64, v, -1)) } else { break(v) }
+        if vec.len(v) <= n { continue(vec.push(v, -1)) } else { break(v) }
       };
-      let v = if 0 <= n && n < vec.len(i64, v) { vec.set(i64, v, n, i) } else { v };
+      let v = if 0 <= n && n < vec.len(v) { vec.set(v, n, i) } else { v };
       continue(v, j)
     }
   }
@@ -1671,19 +1592,17 @@ proc md.same_ticks(ref s: Str, n: i64, i: i64, end: i64) -> i64 {
 // ----- What a scan of one place gives -----
 
 // The scan goes on at `next`. `text` is where the text begins that has no token yet.
-type md.Step : Own {
-  step(x: md.Scan, text: i64, next: i64),
-}
+type md.Step : Own { step(x: md.Scan, text: i64, next: i64) }
 
 // The backticks at `i`.
 proc md.ticks(x: md.Scan, ref s: Str, t: i64, i: i64, end: i64) -> md.Step {
   let j = md.run(s, '`', i, end);
   let n = j - i;
   let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
-  let last = if 0 < vec.len(i64, last) {
+  let last = if 0 < vec.len(last) {
     last
   } else {
-    vec.drop(i64, last);
+    vec.drop(last);
     md.last_ticks(s, i, end)
   };
   let k = if md.number_at(last, n) < j { -1 } else { md.same_ticks(s, n, j, end) };
@@ -1829,20 +1748,17 @@ proc md.angle(x: md.Scan, ref s: Str, t: i64, i: i64, end: i64) -> md.Step {
 proc md.bracket(x: md.Scan, from: i64, to: i64) -> md.Scan {
   let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
   let image = to - from == 2;
-  let n = vec.len(md.Bracket, brackets);
+  let n = vec.len(brackets);
   // The one around it is not a name any more.
   let brackets = if 0 < n {
-    let bracket(token, at, count, image, _) = vec.at(md.Bracket, brackets, n - 1);
-    vec.set(md.Bracket, brackets, n - 1, md.Bracket.bracket(token, at, count, image, true))
+    let bracket(token, at, count, image, _) = brackets[n - 1];
+    vec.set(brackets, n - 1, md.Bracket.bracket(token, at, count, image, true))
   } else {
     brackets
   };
-  let b = md.Bracket.bracket(vec.len(md.Token, tokens), to, vec.len(md.Run, runs), image, false);
-  let tokens = vec.push(md.Token, tokens, md.Token.open(from, to, image, -1));
-  md.Scan.mk(
-    tokens, runs, vec.push(md.Bracket, brackets, b), links, made, last, low, dead, none, domain,
-    room
-  )
+  let b = md.Bracket.bracket(vec.len(tokens), to, vec.len(runs), image, false);
+  let tokens = vec.push(tokens, md.Token.open(from, to, image, -1));
+  md.Scan.mk(tokens, runs, vec.push(brackets, b), links, made, last, low, dead, none, domain, room)
 }
 
 // A link and where the text goes on after it, or -1.
@@ -1877,7 +1793,7 @@ proc md.target(ref targets: map.Map(md.Target), ref s: Str, i: i64, end: i64) ->
   let r = if Str.len(key) == 0 {
     -1
   } else {
-    match map.find(md.Target, targets, key) {
+    match map.find(targets, key) {
       absent => -1,
       at(i) => i,
     }
@@ -1887,8 +1803,8 @@ proc md.target(ref targets: map.Map(md.Target), ref s: Str, i: i64, end: i64) ->
 }
 
 fn md.size_of(ref targets: map.Map(md.Target), i: i64) -> i64 {
-  if 0 <= i && i < vec.len(md.Target, targets.values) {
-    match vec.at(md.Target, targets.values, i) { target(to, title) => Str.len(to) + Str.len(title) }
+  if 0 <= i && i < vec.len(targets.values) {
+    match targets.values[i] { target(to, title) => Str.len(to) + Str.len(title) }
   } else {
     0
   }
@@ -1900,9 +1816,9 @@ proc md.shut(
 ) -> md.Step {
   let x = md.push_text(x, t, i);
   let mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room) = x;
-  if 0 < vec.len(md.Bracket, brackets) {
-    let taken(brackets, b) = vec.pop(md.Bracket, brackets);
-    let n = vec.len(md.Bracket, brackets);
+  if 0 < vec.len(brackets) {
+    let taken(brackets, b) = vec.pop(brackets);
+    let n = vec.len(brackets);
     let bracket(token, from, count, image, inner) = b;
     let live = image || dead <= n;
     let direct = if live { md.inline_link(s, i + 1, end) } else { md.goes_nowhere() };
@@ -1934,12 +1850,12 @@ proc md.shut(
       )
     } else {
       let open = md.Token.open(
-        if image { from - 2 } else { from - 1 }, from, image, vec.len(md.Link, links)
+        if image { from - 2 } else { from - 1 }, from, image, vec.len(links)
       );
       let tokens = md.token_put(tokens, token, open);
       let room = room - md.size_of(targets, link.target);
       let dead = if image { if n < dead { n } else { dead } } else { n };
-      let links = vec.push(md.Link, links, link);
+      let links = vec.push(links, link);
       let x = md.pair(
         md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room), count
       );
@@ -1956,9 +1872,7 @@ proc md.shut(
 
 // The end of a domain from `i` on: letters, digits, `-`, `_` and points, and other characters than ASCII. -1 when it is none:
 // it has no point, but `short`, or a `_` in one of the last two parts. `far` is where it would end.
-type md.Domain {
-  domain(end: i64, far: i64),
-}
+type md.Domain { domain(end: i64, far: i64) }
 
 proc md.domain(ref s: Str, i: i64, end: i64, short: Bool) -> md.Domain {
   loop (j: i64 = i, points: i64 = 0, low: i64 = 0, before: i64 = 0) -> md.Domain {
@@ -2029,7 +1943,7 @@ proc md.web(
       md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room), t, next
     )
   } else {
-    let inside = 0 < vec.len(md.Bracket, x.brackets);
+    let inside = 0 < vec.len(x.brackets);
     let far = loop (j: i64 = at) -> i64 {
       let b = md.byte(s, j, end);
       if b <= ' ' || b == '<' || (inside && b == ']') { break(j) } else { continue(j + 1) }
@@ -2112,7 +2026,7 @@ proc md.mail(x: md.Scan, ref s: Str, t: i64, i: i64, end: i64) -> md.Step {
 // ----- The second pass -----
 
 // Which bytes are not just text: `1` for `\n ! & * < [ \ ] _ ` ~`, `2` for `: @ w`.
-fn md.is_special(b: i64, addresses: Bool, ghost lo: Eq(Bool, 0 <= b && b < 256, true)) -> Bool {
+fn md.is_special(b: i64, addresses: Bool) -> Bool where 0 <= b && b < 256 {
   let k = Str.byte(
     "0000000000100000000000000000000001000010001000000000000000201000200000000000000000000000000111011000000000000000000000020000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     b
@@ -2120,16 +2034,10 @@ fn md.is_special(b: i64, addresses: Bool, ghost lo: Eq(Bool, 0 <= b && b < 256, 
   k == '1' || (addresses && k == '2')
 }
 
-fn md.plain_from(
-  ref s: Str, i: i64, end: i64, addresses: Bool, ghost lo: Eq(Bool, 0 <= i, true)
-) -> i64
-  decreases Str.len(s) - i {
+fn md.plain_from(ref s: Str, i: i64, end: i64, addresses: Bool) -> i64
+  where 0 <= i decreases Str.len(s) - i {
   if i < end && i < Str.len(s) {
-    if md.is_special(Str.byte(s, i), addresses) {
-      i
-    } else {
-      md.plain_from(s, i + 1, end, addresses)
-    }
+    if md.is_special(s[i], addresses) { i } else { md.plain_from(s, i + 1, end, addresses) }
   } else {
     i
   }
@@ -2154,7 +2062,7 @@ proc md.ampersand(x: md.Scan, ref s: Str, t: i64, i: i64, end: i64) -> md.Step {
       let from = Str.len(made);
       let made = Str.concat(made, e);
       Str.drop(e);
-      let tokens = vec.push(md.Token, tokens, md.Token.made(from, Str.len(made)));
+      let tokens = vec.push(tokens, md.Token.made(from, Str.len(made)));
       md.Step.step(
         md.Scan.mk(tokens, runs, brackets, links, made, last, low, dead, none, domain, room), next,
         next
@@ -2228,11 +2136,9 @@ proc md.tokens(
 ) -> md.Scan {
   let mk(tokens, runs, brackets, links, made, last, low, _, _, _, room) = x;
   let x = md.Scan.mk(
-    vec.truncate(md.Token, tokens, 0, fn(t: md.Token) => Unit.unit),
-    vec.truncate(md.Run, runs, 0, fn(r: md.Run) => Unit.unit),
-    vec.truncate(md.Bracket, brackets, 0, fn(b: md.Bracket) => Unit.unit),
-    vec.truncate(md.Link, links, 0, fn(l: md.Link) => Unit.unit), text.clear(made),
-    vec.truncate(i64, last, 0, fn(i: i64) => Unit.unit), low, 0, 0, 0, room
+    vec.truncate(tokens, 0, fn(t) => Unit.unit), vec.truncate(runs, 0, fn(r) => Unit.unit),
+    vec.truncate(brackets, 0, fn(b) => Unit.unit), vec.truncate(links, 0, fn(l) => Unit.unit),
+    text.clear(made), vec.truncate(last, 0, fn(i) => Unit.unit), low, 0, 0, 0, room
   );
   loop (x: md.Scan = x, t: i64 = from, i: i64 = from) -> md.Scan {
     let i = if 0 <= i { md.plain_from(s, i, end, d.addresses) } else { i };
@@ -2274,16 +2180,14 @@ fn md.is_link(ref n: md.Shell) -> Bool {
 }
 
 // The nodes that are made, those around them that are not complete yet, and the text that comes next.
-type md.Frame : Own {
-  frame(node: md.Shell, before: vec.Vec(md.Node)),
-}
+type md.Frame : Own { frame(node: md.Shell, before: vec.Vec(md.Node)) }
 
 type md.Tree : Own {
   // `links`: how many of the frames are links. `over`: how many halves were beyond the limit and have no other half yet.
   mk(nodes: vec.Vec(md.Node), frames: vec.Vec(md.Frame), text: Str, links: i64, over: i64),
 }
 
-fn md.no_nodes() -> vec.Vec(md.Node) { vec.new(md.Node) }
+fn md.no_nodes() -> vec.Vec(md.Node) { vec.new() }
 
 // The text becomes a node.
 proc md.settle(x: md.Tree) -> md.Tree {
@@ -2291,7 +2195,7 @@ proc md.settle(x: md.Tree) -> md.Tree {
     x
   } else {
     let mk(nodes, frames, t, links, over) = x;
-    md.Tree.mk(vec.push(md.Node, nodes, md.Node.text(t)), frames, "", links, over)
+    md.Tree.mk(vec.push(nodes, md.Node.text(t)), frames, "", links, over)
   }
 }
 
@@ -2302,22 +2206,20 @@ proc md.write(x: md.Tree, ref s: Str, from: i64, to: i64) -> md.Tree {
 
 proc md.leaf(x: md.Tree, n: md.Node) -> md.Tree {
   let mk(nodes, frames, t, links, over) = md.settle(x);
-  md.Tree.mk(vec.push(md.Node, nodes, n), frames, t, links, over)
+  md.Tree.mk(vec.push(nodes, n), frames, t, links, over)
 }
 
 // What follows is inside of `n`. Beyond the limit it is what stands from `from` to `to`.
 proc md.enter(x: md.Tree, n: md.Shell, ref s: Str, from: i64, to: i64) -> md.Tree {
   let x = md.settle(x);
-  if 0 < x.over || 100 <= vec.len(md.Frame, x.frames) {
+  if 0 < x.over || 100 <= vec.len(x.frames) {
     md.Shell.free(n);
     let mk(nodes, frames, t, links, over) = md.write(x, s, from, to);
     md.Tree.mk(nodes, frames, t, links, over + 1)
   } else {
     let mk(nodes, frames, t, links, over) = x;
     let link = if md.is_link(n) { 1 } else { 0 };
-    md.Tree.mk(
-      md.no_nodes(), vec.push(md.Frame, frames, md.Frame.frame(n, nodes)), t, links + link, over
-    )
+    md.Tree.mk(md.no_nodes(), vec.push(frames, md.Frame.frame(n, nodes)), t, links + link, over)
   }
 }
 
@@ -2325,11 +2227,11 @@ proc md.leave(x: md.Tree, ref s: Str, from: i64, to: i64) -> md.Tree {
   let mk(nodes, frames, t, links, over) = md.settle(x);
   if 0 < over {
     md.write(md.Tree.mk(nodes, frames, t, links, over - 1), s, from, to)
-  } else if 0 < vec.len(md.Frame, frames) {
-    let taken(frames, f) = vec.pop(md.Frame, frames);
+  } else if 0 < vec.len(frames) {
+    let taken(frames, f) = vec.pop(frames);
     let frame(n, before) = f;
     let link = if md.is_link(n) { 1 } else { 0 };
-    md.Tree.mk(vec.push(md.Node, before, md.filled(n, nodes)), frames, t, links - link, over)
+    md.Tree.mk(vec.push(before, md.filled(n, nodes)), frames, t, links - link, over)
   } else {
     md.Tree.mk(nodes, frames, t, links, over)
   }
@@ -2355,13 +2257,13 @@ proc md.code_text(ref s: Str, from: i64, to: i64) -> Str {
 proc md.link_node(
   ref links: vec.Vec(md.Link), i: i64, image: Bool, ref s: Str, ref targets: map.Map(md.Target)
 ) -> md.Shell {
-  let link(target, from, to, title_from, title_to) = if 0 <= i && i < vec.len(md.Link, links) {
-    vec.at(md.Link, links, i)
+  let link(target, from, to, title_from, title_to) = if 0 <= i && i < vec.len(links) {
+    links[i]
   } else {
     md.Link.link(-1, 0, 0, 0, 0)
   };
-  let t = if 0 <= target && target < vec.len(md.Target, targets.values) {
-    match vec.at(md.Target, targets.values, target) {
+  let t = if 0 <= target && target < vec.len(targets.values) {
+    match targets.values[target] {
       target(to, title) => md.Target.target(Str.clone(to), Str.clone(title)),
     }
   } else {
@@ -2375,7 +2277,7 @@ proc md.address_node(ref s: Str, from: i64, to: i64, before: i64) -> md.Node {
   let start = if before == 1 { "mailto:" } else if before == 2 { "http://" } else { "" };
   md.Node.link(
     text.append_range(start, s, from, to), "",
-    vec.push(md.Node, md.no_nodes(), md.Node.text(text.slice(s, from, to)))
+    vec.push(md.no_nodes(), md.Node.text(text.slice(s, from, to)))
   )
 }
 
@@ -2424,10 +2326,10 @@ proc md.inner(
   scan: md.Scan, ref s: Str, from: i64, end: i64, ref targets: map.Map(md.Target), d: md.Dialect
 ) -> md.Inner {
   let scan = md.tokens(scan, s, from, md.trim(s, from, end), targets, d);
-  let x = md.Tree.mk(md.no_nodes(), vec.new(md.Frame), "", 0, 0);
-  let x = loop (x: md.Tree = x, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> md.Tree {
-    if i < vec.len(md.Token, scan.tokens) {
-      continue(md.grow(x, vec.at(md.Token, scan.tokens, i), scan, s, targets), i + 1)
+  let x = md.Tree.mk(md.no_nodes(), vec.new(), "", 0, 0);
+  let x = loop (x: md.Tree = x, i: i64 = 0) -> md.Tree where 0 <= i {
+    if i < vec.len(scan.tokens) {
+      continue(md.grow(x, scan.tokens[i], scan, s, targets), i + 1)
     } else {
       break(md.settle(x))
     }
@@ -2436,10 +2338,10 @@ proc md.inner(
   Str.drop(t);
   // Every token that opens a frame has one that closes it, so there is none left.
   vec.drain(
-    md.Frame, frames, proc(f: md.Frame) => {
+    frames, proc(f) => {
       let frame(n, before) = f;
       md.Shell.free(n);
-      vec.drain(md.Node, before, md.Node.free)
+      vec.drain(before, md.Node.free)
     },
   );
   md.Inner.inner(scan, nodes)
@@ -2479,8 +2381,8 @@ rec {
   }
   // `between`: 1 a newline, 2 an empty line, 3 a tab.
   proc md.push_texts(out: Str, ref v: vec.Vec(md.Node), between: i64, lines: Bool) -> Str {
-    loop (out: Str = out, i: i64 = 0, from: i64 = -1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-      if i < vec.len(md.Node, v) {
+    loop (out: Str = out, i: i64 = 0, from: i64 = -1) -> Str where 0 <= i {
+      if i < vec.len(v) {
         // Nothing stands between two of which one is empty, but cells keep their columns.
         let some = Str.len(out);
         let out = if between == 3 && 0 < i {
@@ -2491,7 +2393,7 @@ rec {
           out
         };
         let start = Str.len(out);
-        let out = md.push_text_of(out, vec.at(md.Node, v, i), lines);
+        let out = md.push_text_of(out, v[i], lines);
         if Str.len(out) == start {
           continue(text.truncate(out, if between == 3 { start } else { some }), i + 1, from)
         } else {
@@ -2505,14 +2407,10 @@ rec {
 }
 
 // The text of nodes that are in one line or paragraph, on one line.
-proc md.line_of(ref v: vec.Vec(md.Node)) -> Str {
-  md.push_texts("", v, 0, false)
-}
+proc md.line_of(ref v: vec.Vec(md.Node)) -> Str { md.push_texts("", v, 0, false) }
 
 // The text of the document.
-proc md.to_text(ref d: md.Doc) -> Str {
-  md.push_texts("", d.nodes, 2, true)
-}
+proc md.to_text(ref d: md.Doc) -> Str { md.push_texts("", d.nodes, 2, true) }
 
 // ----- The names of headings -----
 
@@ -2550,16 +2448,16 @@ type md.Named : Own { named(names: map.Map(i64), id: Str) }
 // An anchor that no heading before has: `tea`, `tea-1`, `tea-2`. `names` has how many there were of each.
 proc md.fresh(names: map.Map(i64), slug: Str) -> md.Named {
   if !map.has(i64, names, slug) {
-    md.Named.named(map.set(i64, names, slug, 0), slug)
+    md.Named.named(map.set(names, slug, 0), slug)
   } else {
-    let n = map.get(i64, names, slug, 0) + 1;
+    let n = map.get(names, slug, 0) + 1;
     loop (names: map.Map(i64) = names, slug: Str = slug, n: i64 = n) -> md.Named {
       let id = std.push_i64(Str.push(Str.clone(slug), '-'), n);
       if map.has(i64, names, id) {
         Str.drop(id);
         continue(names, slug, n + 1)
       } else {
-        let names = map.set(i64, map.set(i64, names, slug, n), id, 0);
+        let names = map.set(map.set(names, slug, n), id, 0);
         Str.drop(slug);
         break(md.Named.named(names, id))
       }
@@ -2570,21 +2468,15 @@ proc md.fresh(names: map.Map(i64), slug: Str) -> md.Named {
 // ----- The tree of the blocks -----
 
 // What is needed for all blocks and changes from one to the next.
-type md.Work : Own {
-  mk(scan: md.Scan, names: map.Map(i64)),
-}
+type md.Work : Own { mk(scan: md.Scan, names: map.Map(i64)) }
 
 // Blocks that are next to each other, the place in the list after them, and whether an empty line was between two.
-type md.Built : Own {
-  built(work: md.Work, nodes: vec.Vec(md.Node), next: i64, loose: Bool),
-}
+type md.Built : Own { built(work: md.Work, nodes: vec.Vec(md.Node), next: i64, loose: Bool) }
 
 // The columns that the line of dashes in `s` from `i` to `end` declares.
 proc md.aligns(ref s: Str, i: i64, end: i64) -> vec.Vec(md.Align) {
   let end = md.trim(s, i, end);
-  loop (i: i64 = md.cells_from(s, i, end), v: vec.Vec(md.Align) = vec.new(md.Align)) -> vec.Vec(
-    md.Align
-  ) {
+  loop (i: i64 = md.cells_from(s, i, end), v: vec.Vec(md.Align) = vec.new()) -> vec.Vec(md.Align) {
     if end <= i {
       break(v)
     } else {
@@ -2600,7 +2492,7 @@ proc md.aligns(ref s: Str, i: i64, end: i64) -> vec.Vec(md.Align) {
       } else {
         md.Align.none
       };
-      continue(j + 1, vec.push(md.Align, v, a))
+      continue(j + 1, vec.push(v, a))
     }
   }
 }
@@ -2631,13 +2523,13 @@ proc md.cells(
     if columns <= n {
       break(md.Inner.inner(scan, cells))
     } else if end <= i {
-      continue(scan, vec.push(md.Node, cells, md.Node.cell(md.no_nodes())), i, n + 1)
+      continue(scan, vec.push(cells, md.Node.cell(md.no_nodes())), i, n + 1)
     } else {
       let j = md.bar(s, i, end);
       let t = md.without_bars(s, md.skip(s, i, j), j);
       let inner(scan, nodes) = md.inner(scan, t, 0, Str.len(t), targets, d);
       Str.drop(t);
-      continue(scan, vec.push(md.Node, cells, md.Node.cell(nodes)), j + 1, n + 1)
+      continue(scan, vec.push(cells, md.Node.cell(nodes)), j + 1, n + 1)
     }
   }
 }
@@ -2663,7 +2555,7 @@ proc md.build(
     loose: Bool = false, task: Bool = task
   ) -> md.Built {
     let block(kind, deep, first, end, from, mid, to) = md.block_at(x.blocks, i);
-    if vec.len(md.Block, x.blocks) <= i || deep < depth {
+    if vec.len(x.blocks) <= i || deep < depth {
       break(md.Built.built(work, nodes, i, loose))
     } else {
       let loose = loose || (0 <= last && last + 1 < first);
@@ -2675,8 +2567,8 @@ proc md.build(
             scan, x.buf, if task { md.skip(x.buf, from + 3, to) } else { from }, to, x.targets, d
           );
           continue(
-            md.Work.mk(scan, names), vec.push(md.Node, nodes, md.Node.paragraph(inner)), i + 1, end,
-            loose, false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.paragraph(inner)), i + 1, end, loose,
+            false
           )
         },
         heading(level) => {
@@ -2691,36 +2583,36 @@ proc md.build(
             md.Named.named(names, "")
           };
           continue(
-            md.Work.mk(scan, names), vec.push(md.Node, nodes, md.Node.heading(level, id, inner)),
-            i + 1, end, loose, false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.heading(level, id, inner)), i + 1, end,
+            loose, false
           )
         },
         fence(_, _, _) => {
           let info = md.push_plain("", x.buf, from, md.trim(x.buf, from, mid));
           continue(
-            work, vec.push(md.Node, nodes, md.Node.code_block(info, text.slice(x.buf, mid, to))),
-            i + 1, end, loose, false
+            work, vec.push(nodes, md.Node.code_block(info, text.slice(x.buf, mid, to))), i + 1, end,
+            loose, false
           )
         },
         indented => continue(
-          work, vec.push(md.Node, nodes, md.Node.code_block("", text.slice(x.buf, from, to))),
-          i + 1, end, loose, false
+          work, vec.push(nodes, md.Node.code_block("", text.slice(x.buf, from, to))), i + 1, end,
+          loose, false
         ),
         html(_) => continue(
-          work, vec.push(md.Node, nodes, md.Node.html_block(text.slice(x.buf, from, to))), i + 1,
-          end, loose, false
+          work, vec.push(nodes, md.Node.html_block(text.slice(x.buf, from, to))), i + 1, end, loose,
+          false
         ),
-        rule => continue(work, vec.push(md.Node, nodes, md.Node.rule), i + 1, end, loose, false),
+        rule => continue(work, vec.push(nodes, md.Node.rule), i + 1, end, loose, false),
         quote => {
           let built(work, inner, next, _) = md.build(work, x, i + 1, depth + 1, 0, false, d);
-          continue(work, vec.push(md.Node, nodes, md.Node.quote(inner)), next, end, loose, false)
+          continue(work, vec.push(nodes, md.Node.quote(inner)), next, end, loose, false)
         },
         list(mark, start) => {
           let built(work, items, next, apart) = md.build(work, x, i + 1, depth + 1, 0, false, d);
           let ordered = mark == '.' || mark == ')';
           continue(
-            work, vec.push(md.Node, nodes, md.Node.list(ordered, start, !apart, items)), next, end,
-            loose, false
+            work, vec.push(nodes, md.Node.list(ordered, start, !apart, items)), next, end, loose,
+            false
           )
         },
         item(_) => {
@@ -2737,23 +2629,19 @@ proc md.build(
             work, x, i + 1, depth + 1, 0, !md.Task.eq(task, md.Task.none), d
           );
           continue(
-            work, vec.push(md.Node, nodes, md.Node.item(task, inner)), next, end, loose || apart,
-            false
+            work, vec.push(nodes, md.Node.item(task, inner)), next, end, loose || apart, false
           )
         },
         table(columns) => {
           let built(work, rows, next, _) = md.build(work, x, i + 1, depth + 1, columns, false, d);
           let aligns = md.aligns(x.buf, from, to);
-          continue(
-            work, vec.push(md.Node, nodes, md.Node.table(aligns, rows)), next, end, loose, false
-          )
+          continue(work, vec.push(nodes, md.Node.table(aligns, rows)), next, end, loose, false)
         },
         row => {
           let mk(scan, names) = work;
           let inner(scan, cells) = md.cells(scan, x.buf, from, to, columns, x.targets, d);
           continue(
-            md.Work.mk(scan, names), vec.push(md.Node, nodes, md.Node.row(cells)), i + 1, end,
-            loose, false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.row(cells)), i + 1, end, loose, false
           )
         },
       }
@@ -2767,12 +2655,12 @@ proc md.parse_clean(ref s: Str, d: md.Dialect) -> md.Doc {
   let built(work, nodes, _, _) = md.build(work, x, 0, 0, 0, false, d);
   let mk(scan, names) = work;
   md.free_scan(scan);
-  map.free(i64, names, fn(n: i64) => Unit.unit);
+  map.free(names, fn(n) => Unit.unit);
   let mk(blocks, open, _, buf, targets, _) = x;
-  vec.drop(md.Block, blocks);
-  vec.drop(i64, open);
+  vec.drop(blocks);
+  vec.drop(open);
   Str.drop(buf);
-  map.drain(md.Target, targets, md.Target.free);
+  map.drain(targets, md.Target.free);
   md.Doc.doc(nodes)
 }
 
@@ -2791,17 +2679,15 @@ proc md.parse_as(ref s: Str, d: md.Dialect) -> md.Doc {
 }
 
 // The document that `s` is, read as GitHub does.
-proc md.parse(ref s: Str) -> md.Doc {
-  md.parse_as(s, md.github())
-}
+proc md.parse(ref s: Str) -> md.Doc { md.parse_as(s, md.github()) }
 
 // ----- HTML -----
 
 // Appends `s` as text of HTML, also for an attribute in `"`.
 proc md.push_escaped(out: Str, ref s: Str) -> Str {
-  loop (out: Str = out, from: i64 = 0, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+  loop (out: Str = out, from: i64 = 0, i: i64 = 0) -> Str where 0 <= i {
     if i < Str.len(s) {
-      let b = Str.byte(s, i);
+      let b = s[i];
       if b == '&' {
         continue(Str.concat(text.append_range(out, s, from, i), "&amp;"), i + 1, i + 1)
       } else if b == '<' {
@@ -2852,11 +2738,7 @@ fn md.safe() -> md.Allow { md.Allow.allow(false, false) }
 
 // What the caller makes of a node: `usual` leaves it to `md.render`, with `out` as it was. `mine` has the node in
 // `out`. With `around`, what stands before the nodes inside is in `out`; `md.render` appends them, and then `after`.
-type md.Took : Own {
-  usual(out: Str),
-  mine(out: Str),
-  around(out: Str, after: Str),
-}
+type md.Took : Own { usual(out: Str), mine(out: Str), around(out: Str, after: Str) }
 
 // Begins a line, unless one has just begun.
 fn md.fresh_line(out: Str) -> Str {
@@ -2894,7 +2776,7 @@ proc md.push_language(out: Str, ref info: Str) -> Str {
 }
 
 fn md.align_of(ref v: vec.Vec(md.Align), i: i64) -> md.Align {
-  if 0 <= i && i < vec.len(md.Align, v) { vec.at(md.Align, v, i) } else { md.Align.none }
+  if 0 <= i && i < vec.len(v) { v[i] } else { md.Align.none }
 }
 
 fn md.push_align(out: Str, a: md.Align) -> Str {
@@ -2911,9 +2793,9 @@ rec {
     ghost C: Own, out: Str, ref v: vec.Vec(md.Node), tight: Bool, allow: md.Allow, ref c: C,
     take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
   ) -> Str {
-    loop (out: Str = out, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-      if i < vec.len(md.Node, v) {
-        continue(md.push_node(C, out, vec.at(md.Node, v, i), tight, allow, c, take), i + 1)
+    loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+      if i < vec.len(v) {
+        continue(md.push_node(out, v[i], tight, allow, c, take), i + 1)
       } else {
         break(out)
       }
@@ -2925,18 +2807,16 @@ rec {
   ) -> Str {
     match n {
       row(cells) => {
-        let out = loop (
-          out: Str = Str.concat(out, "<tr>\n"), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
-        ) -> Str {
-          if i < vec.len(md.Node, cells) {
+        let out = loop (out: Str = Str.concat(out, "<tr>\n"), i: i64 = 0) -> Str where 0 <= i {
+          if i < vec.len(cells) {
             let out = Str.push(
               md.push_align(
                 Str.concat(out, if head { "<th" } else { "<td" }), md.align_of(columns, i)
               ),
               '>'
             );
-            let out = match vec.at(md.Node, cells, i) {
-              cell(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
+            let out = match cells[i] {
+              cell(inner) => md.push_nodes(out, inner, false, allow, c, take),
               _ => out,
             };
             continue(Str.concat(out, if head { "</th>\n" } else { "</td>\n" }), i + 1)
@@ -2957,23 +2837,23 @@ rec {
       mine(out) => out,
       around(out, after) => {
         let out = match n {
-          paragraph(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          heading(_, _, inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          quote(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          list(_, _, tight, items) => md.push_nodes(C, out, items, tight, allow, c, take),
-          item(_, inner) => md.push_nodes(C, out, inner, tight, allow, c, take),
-          emphasis(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          strong(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          strike(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
-          link(_, _, inner) => md.push_nodes(C, out, inner, false, allow, c, take),
+          paragraph(inner) => md.push_nodes(out, inner, false, allow, c, take),
+          heading(_, _, inner) => md.push_nodes(out, inner, false, allow, c, take),
+          quote(inner) => md.push_nodes(out, inner, false, allow, c, take),
+          list(_, _, tight, items) => md.push_nodes(out, items, tight, allow, c, take),
+          item(_, inner) => md.push_nodes(out, inner, tight, allow, c, take),
+          emphasis(inner) => md.push_nodes(out, inner, false, allow, c, take),
+          strong(inner) => md.push_nodes(out, inner, false, allow, c, take),
+          strike(inner) => md.push_nodes(out, inner, false, allow, c, take),
+          link(_, _, inner) => md.push_nodes(out, inner, false, allow, c, take),
           // These have no nodes inside that are written as such.
-          _ => md.push_usual(C, out, n, tight, allow, c, take),
+          _ => md.push_usual(out, n, tight, allow, c, take),
         };
         let out = Str.concat(out, after);
         Str.drop(after);
         out
       },
-      usual(out) => md.push_usual(C, out, n, tight, allow, c, take),
+      usual(out) => md.push_usual(out, n, tight, allow, c, take),
     }
   }
   proc md.push_usual(
@@ -2983,10 +2863,10 @@ rec {
     match n {
       text(t) => md.push_escaped(out, t),
       paragraph(inner) => if tight {
-        md.push_nodes(C, out, inner, false, allow, c, take)
+        md.push_nodes(out, inner, false, allow, c, take)
       } else {
         Str.concat(
-          md.push_nodes(C, Str.concat(md.fresh_line(out), "<p>"), inner, false, allow, c, take),
+          md.push_nodes(Str.concat(md.fresh_line(out), "<p>"), inner, false, allow, c, take),
           "</p>\n"
         )
       },
@@ -2997,13 +2877,13 @@ rec {
         } else {
           Str.push(md.push_escaped(Str.concat(out, " id=\""), id), '"')
         };
-        let out = md.push_nodes(C, Str.push(out, '>'), inner, false, allow, c, take);
+        let out = md.push_nodes(Str.push(out, '>'), inner, false, allow, c, take);
         Str.concat(Str.push(Str.concat(out, "</h"), 48 + i64.and(level, 7)), ">\n")
       },
       quote(inner) => Str.concat(
         md.fresh_line(
           md.push_nodes(
-            C, Str.concat(md.fresh_line(out), "<blockquote>\n"), inner, false, allow, c, take
+            Str.concat(md.fresh_line(out), "<blockquote>\n"), inner, false, allow, c, take
           ),
         ),
         "</blockquote>\n"
@@ -3018,7 +2898,7 @@ rec {
           Str.concat(std.push_i64(Str.concat(out, "<ol start=\""), start), "\">\n")
         };
         Str.concat(
-          md.push_nodes(C, out, items, tight, allow, c, take),
+          md.push_nodes(out, items, tight, allow, c, take),
           if ordered { "</ol>\n" } else { "</ul>\n" }
         )
       },
@@ -3029,7 +2909,7 @@ rec {
           open => Str.concat(out, "<input type=\"checkbox\" disabled=\"\" /> "),
           done => Str.concat(out, "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> "),
         };
-        Str.concat(md.push_nodes(C, out, inner, tight, allow, c, take), "</li>\n")
+        Str.concat(md.push_nodes(out, inner, tight, allow, c, take), "</li>\n")
       },
       code_block(info, t) => {
         let out = Str.push(
@@ -3048,47 +2928,43 @@ rec {
       rule => Str.concat(md.fresh_line(out), "<hr />\n"),
       table(columns, rows) => {
         let out = Str.concat(md.fresh_line(out), "<table>\n<thead>\n");
-        let out = if 0 < vec.len(md.Node, rows) {
-          md.push_row(C, out, vec.at(md.Node, rows, 0), true, columns, allow, c, take)
+        let out = if 0 < vec.len(rows) {
+          md.push_row(out, rows[0], true, columns, allow, c, take)
         } else {
           out
         };
         let out = Str.concat(
-          out, if 1 < vec.len(md.Node, rows) { "</thead>\n<tbody>\n" } else { "</thead>\n" }
+          out, if 1 < vec.len(rows) { "</thead>\n<tbody>\n" } else { "</thead>\n" }
         );
-        let out = loop (out: Str = out, i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-          if i < vec.len(md.Node, rows) {
-            continue(
-              md.push_row(C, out, vec.at(md.Node, rows, i), false, columns, allow, c, take), i + 1
-            )
+        let out = loop (out: Str = out, i: i64 = 1) -> Str where 0 <= i {
+          if i < vec.len(rows) {
+            continue(md.push_row(out, rows[i], false, columns, allow, c, take), i + 1)
           } else {
             break(out)
           }
         };
-        Str.concat(
-          out, if 1 < vec.len(md.Node, rows) { "</tbody>\n</table>\n" } else { "</table>\n" }
-        )
+        Str.concat(out, if 1 < vec.len(rows) { "</tbody>\n</table>\n" } else { "</table>\n" })
       },
       // Rows and cells are written with their table.
       row(cells) => out,
-      cell(inner) => md.push_nodes(C, out, inner, false, allow, c, take),
+      cell(inner) => md.push_nodes(out, inner, false, allow, c, take),
       soft_break => Str.push(out, '\n'),
       hard_break => Str.concat(out, "<br />\n"),
       code(t) => Str.concat(md.push_escaped(Str.concat(out, "<code>"), t), "</code>"),
       emphasis(inner) => Str.concat(
-        md.push_nodes(C, Str.concat(out, "<em>"), inner, false, allow, c, take), "</em>"
+        md.push_nodes(Str.concat(out, "<em>"), inner, false, allow, c, take), "</em>"
       ),
       strong(inner) => Str.concat(
-        md.push_nodes(C, Str.concat(out, "<strong>"), inner, false, allow, c, take), "</strong>"
+        md.push_nodes(Str.concat(out, "<strong>"), inner, false, allow, c, take), "</strong>"
       ),
       strike(inner) => Str.concat(
-        md.push_nodes(C, Str.concat(out, "<del>"), inner, false, allow, c, take), "</del>"
+        md.push_nodes(Str.concat(out, "<del>"), inner, false, allow, c, take), "</del>"
       ),
       link(to, title, inner) => {
         let out = Str.push(
           md.push_target(Str.concat(out, "<a href=\""), to, title, allow, false), '>'
         );
-        Str.concat(md.push_nodes(C, out, inner, false, allow, c, take), "</a>")
+        Str.concat(md.push_nodes(out, inner, false, allow, c, take), "</a>")
       },
       image(to, title, inner) => {
         let out = md.push_target(Str.concat(out, "<img src=\""), to, "", allow, true);
@@ -3113,38 +2989,32 @@ proc md.render_with(
   ghost C: Own, ref d: md.Doc, allow: md.Allow, ref c: C,
   take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
 ) -> Str {
-  md.push_nodes(C, "", d.nodes, false, allow, c, take)
+  md.push_nodes("", d.nodes, false, allow, c, take)
 }
 
 // The same for a `take` that needs nothing else.
 proc md.render(
   ref d: md.Doc, allow: md.Allow, take: proc(out: Str, ref n: md.Node) -> md.Took
 ) -> Str {
-  md.render_with(
-    Unit, d, allow, Unit.unit, proc(ref c: Unit, out: Str, ref n: md.Node) => take(out, n)
-  )
+  md.render_with(d, allow, Unit.unit, proc(ref c, out, ref n) => take(out, n))
 }
 
 // The document in HTML, safe for a text from anybody.
 proc md.to_html(ref d: md.Doc) -> Str {
-  md.render(d, md.safe(), proc(out: Str, ref n: md.Node) => md.Took.usual(out))
+  md.render(d, md.safe(), proc(out, ref n) => md.Took.usual(out))
 }
 
 // ----- What is in a document -----
 
-type md.Heading : Own {
-  heading(level: i64, id: Str, text: Str),
-} derive (free, clone, eq, show)
+type md.Heading : Own { heading(level: i64, id: Str, text: Str) } derive (free, clone, eq, show)
 
 proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Vec(md.Heading) {
-  loop (out: vec.Vec(md.Heading) = out, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(
-    md.Heading
-  ) {
-    if i < vec.len(md.Node, v) {
-      let out = match vec.at(md.Node, v, i) {
+  loop (out: vec.Vec(md.Heading) = out, i: i64 = 0) -> vec.Vec(md.Heading) where 0 <= i {
+    if i < vec.len(v) {
+      let out = match v[i] {
         heading(level, id, inner) => {
           let t = md.line_of(inner);
-          vec.push(md.Heading, out, md.Heading.heading(level, Str.clone(id), t))
+          vec.push(out, md.Heading.heading(level, Str.clone(id), t))
         },
         quote(inner) => md.headings_in(inner, out),
         list(_, _, _, items) => md.headings_in(items, out),
@@ -3159,6 +3029,4 @@ proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Ve
 }
 
 // The headings in the order of the text, for a table of contents.
-proc md.headings(ref d: md.Doc) -> vec.Vec(md.Heading) {
-  md.headings_in(d.nodes, vec.new(md.Heading))
-}
+proc md.headings(ref d: md.Doc) -> vec.Vec(md.Heading) { md.headings_in(d.nodes, vec.new()) }

@@ -39,9 +39,7 @@ proc mix(a: I16s(48000), ref b: I16s(48000), gain: i64) -> I16s(48000) {
 }
 
 // The greatest and the least sample, the sum of the squares, and how many are at the limit.
-type Level {
-  level(top: i64, bottom: i64, power: i64, clipped: i64),
-}
+type Level { level(top: i64, bottom: i64, power: i64, clipped: i64) }
 
 proc measure(ref a: I16s(48000)) -> Level {
   loop (

@@ -25,12 +25,10 @@ type job.Checked : Own { ok(job: Job), failed(why: Str) }
 fn job.why_not(ref title: Str, ref who: Str) -> Str {
   if job.is_blank(title) {
     "Write what needs doing."
+  } else if 200 < Str.len(title) {
+    "That is too long for one job. Split it, or leave something out."
   } else {
-    if 200 < Str.len(title) {
-      "That is too long for one job. Split it, or leave something out."
-    } else {
-      "That name is too long. Use at most 40 letters."
-    }
+    "That name is too long. Use at most 40 letters."
   }
 }
 
@@ -56,9 +54,7 @@ fn job.check(id: i64, title: Str, who: Str, done: Bool) -> job.Checked {
 
 // ----- The board -----
 
-type Board : Own {
-  board(version: i64, jobs: vec.Vec(Job)),
-} derive (free, json)
+type Board : Own { board(version: i64, jobs: vec.Vec(Job)) } derive (free, json)
 
 // What can happen. Doing one twice is the same as doing it once, so a change whose answer was lost can be sent again.
 // `before`: the job it is put in front of, 0 for the end.
@@ -109,15 +105,11 @@ proc board.slide(jobs: vec.Vec(Job), from: i64, to: i64) -> vec.Vec(Job) {
     let j = if i < to { i + 1 } else { i - 1 };
     if i == to {
       break(jobs)
-    } else {
-      if 0 <= i with ilo {
-        if 0 <= j with jlo {
-          if i < vec.len(jobs) with ihi {
-            if j < vec.len(jobs) with jhi {
-              continue(vec.exchange(Job, jobs, i, j, ilo, ihi, jlo, jhi), j)
-            } else {
-              break(jobs)
-            }
+    } else if 0 <= i with ilo {
+      if 0 <= j with jlo {
+        if i < vec.len(jobs) with ihi {
+          if j < vec.len(jobs) with jhi {
+            continue(vec.exchange(Job, jobs, i, j, ilo, ihi, jlo, jhi), j)
           } else {
             break(jobs)
           }
@@ -127,6 +119,8 @@ proc board.slide(jobs: vec.Vec(Job), from: i64, to: i64) -> vec.Vec(Job) {
       } else {
         break(jobs)
       }
+    } else {
+      break(jobs)
     }
   }
 }
@@ -278,28 +272,24 @@ proc change.read(ref v: json.Value) -> change.Read {
   let id = json.int(v, "id", 0);
   let r = if is(what, "mark") {
     change.Read.ok(Change.mark(id, json.bool(v, "done", false)))
+  } else if is(what, "move") {
+    change.Read.ok(Change.move(id, json.int(v, "before", 0)))
+  } else if is(what, "remove") {
+    change.Read.ok(Change.remove(id))
   } else {
-    if is(what, "move") {
-      change.Read.ok(Change.move(id, json.int(v, "before", 0)))
-    } else {
-      if is(what, "remove") {
-        change.Read.ok(Change.remove(id))
-      } else {
-        let add = is(what, "add");
-        if (if add { true } else { is(what, "edit") }) {
-          match json.member(v, "job", fn(ref x) => job.read(x)) {
-            none => change.Read.failed("There is no job in this change."),
-            some(j) => match j {
-              failed(why) => change.Read.failed(why),
-              ok(j) => change.Read.ok(
-                if add { Change.add(j, json.int(v, "before", 0)) } else { Change.edit(j) }
-              ),
-            },
-          }
-        } else {
-          change.Read.failed("This is no change that a board knows.")
-        }
+    let add = is(what, "add");
+    if (if add { true } else { is(what, "edit") }) {
+      match json.member(v, "job", fn(ref x) => job.read(x)) {
+        none => change.Read.failed("There is no job in this change."),
+        some(j) => match j {
+          failed(why) => change.Read.failed(why),
+          ok(j) => change.Read.ok(
+            if add { Change.add(j, json.int(v, "before", 0)) } else { Change.edit(j) }
+          ),
+        },
       }
+    } else {
+      change.Read.failed("This is no change that a board knows.")
     }
   };
   Str.drop(what);

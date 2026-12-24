@@ -106,17 +106,15 @@ proc send(s: ui.Step(Model, Msg)) -> ui.Step(Model, Msg) {
       let busy = m.net.sending;
       if busy {
         ui.Step.step(m, effects)
+      } else if 0 < vec.len(m.net.unsent) with some {
+        let body = Str.clone(vec.at(Str, m.net.unsent, 0, auto, some));
+        let failing = m.net.failing;
+        ui.fetch(
+          ui.Step.step(set_link(m, true, failing), effects), "sync", "POST", "/api/jobs", body,
+          Msg.sent, Msg.unsent
+        )
       } else {
-        if 0 < vec.len(m.net.unsent) with some {
-          let body = Str.clone(vec.at(Str, m.net.unsent, 0, auto, some));
-          let failing = m.net.failing;
-          ui.fetch(
-            ui.Step.step(set_link(m, true, failing), effects), "sync", "POST", "/api/jobs", body,
-            Msg.sent, Msg.unsent
-          )
-        } else {
-          ui.Step.step(m, effects)
-        }
+        ui.Step.step(m, effects)
       }
     },
   }
@@ -251,9 +249,7 @@ proc ask(m: Model) -> ui.Step(Model, Msg) {
 // ----- Changing jobs -----
 
 // The jobs next to `id` that are shown in the same list, or 0; `beyond`: the job of the whole board behind the next one.
-type Around {
-  around(before: i64, after: i64, beyond: i64),
-}
+type Around { around(before: i64, after: i64, beyond: i64) }
 
 proc around(ref m: Model, id: i64, done: Bool) -> Around {
   loop (i: i64 = 0, before: i64 = 0, after: i64 = 0, seen: Bool = false) -> Around
@@ -262,26 +258,24 @@ proc around(ref m: Model, id: i64, done: Bool) -> Around {
       let here = vec.at(Job, m.board.jobs, i, lo, hi).id;
       if (if after == 0 { false } else { true }) {
         break(Around.around(before, after, here))
+      } else if here == id {
+        continue(i + 1, before, after, true)
       } else {
-        if here == id {
-          continue(i + 1, before, after, true)
+        let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
+        let same_list = if done { is_done } else { if is_done { false } else { true } };
+        let shown = if same_list {
+          filter.shows(m.filter, vec.at(Job, m.board.jobs, i, lo, hi))
         } else {
-          let is_done = vec.at(Job, m.board.jobs, i, lo, hi).done;
-          let same_list = if done { is_done } else { if is_done { false } else { true } };
-          let shown = if same_list {
-            filter.shows(m.filter, vec.at(Job, m.board.jobs, i, lo, hi))
+          false
+        };
+        if shown {
+          if seen {
+            continue(i + 1, before, here, seen)
           } else {
-            false
-          };
-          if shown {
-            if seen {
-              continue(i + 1, before, here, seen)
-            } else {
-              continue(i + 1, here, after, seen)
-            }
-          } else {
-            continue(i + 1, before, after, seen)
+            continue(i + 1, here, after, seen)
           }
+        } else {
+          continue(i + 1, before, after, seen)
         }
       }
     } else {

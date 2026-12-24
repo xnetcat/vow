@@ -6,9 +6,7 @@
 fn low32(x: i64) -> i64 { i64.and(x, 4294967295) }
 
 // A 32-bit word rotated right by `n`, for `0 < n < 32`.
-fn rotr(x: i64, n: i64) -> i64 {
-  i64.or(i64.shr_u(x, n), low32(i64.shl(x, 32 - n)))
-}
+fn rotr(x: i64, n: i64) -> i64 { i64.or(i64.shr_u(x, n), low32(i64.shl(x, 32 - n))) }
 
 fn xor3(a: i64, b: i64, c: i64) -> i64 { i64.xor(i64.xor(a, b), c) }
 
@@ -66,9 +64,7 @@ fn constants() -> Array(i64, 64) {
 }
 
 // The hash so far: eight words.
-type Hash {
-  mk(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64),
-}
+type Hash { mk(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) }
 
 // The square roots of the first eight primes, in the same way.
 fn Hash.start() -> Hash {
@@ -78,8 +74,7 @@ fn Hash.start() -> Hash {
 }
 
 // The big-endian word at `i`.
-fn word(n: i64, ref m: Bytes(n), i: i64) -> i64
-  where 0 <= i, i < n - 3 {
+fn word(n: i64, ref m: Bytes(n), i: i64) -> i64 where 0 <= i, i < n - 3 {
   let b0 = i64.shl(m[i], 24);
   let b1 = i64.shl(m[i + 1], 16);
   let b2 = i64.shl(m[i + 2], 8);
@@ -87,8 +82,7 @@ fn word(n: i64, ref m: Bytes(n), i: i64) -> i64
 }
 
 // The message schedule of the 64-byte block at `at`.
-proc schedule(n: i64, ref m: Bytes(n), at: i64) -> Array(i64, 64)
-  where 0 <= at, at <= n - 64 {
+proc schedule(n: i64, ref m: Bytes(n), at: i64) -> Array(i64, 64) where 0 <= at, at <= n - 64 {
   loop (t: i64 = 0, w: Array(i64, 64) = Array.new(64, 0)) -> Array(i64, 64) where 0 <= t {
     if t < 16 {
       continue(t + 1, Array.set(w, t, word(m, at + 4 * t)))
@@ -133,9 +127,7 @@ proc rounds(ref k: Array(i64, 64), ref w: Array(i64, 64), s: Hash) -> Hash {
 }
 
 // `s` padded to whole blocks: a byte 128, zeros, and the length in bits in eight bytes.
-type Padded : Own {
-  mk(n: i64, m: Bytes(n)),
-}
+type Padded : Own { mk(n: i64, m: Bytes(n)) }
 
 proc pad(ref s: Str) -> Padded where Str.len(s) < 1152921504606846976 {
   let len = Str.len(s);

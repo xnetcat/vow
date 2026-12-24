@@ -3,17 +3,13 @@
 import "std/text.vow";
 
 // What a class at a place comes to: whether it has the byte, and where it ends; -1 if it does not end.
-type glob.Class {
-  class(has: Bool, next: i64),
-}
+type glob.Class { class(has: Bool, next: i64) }
 
 // The members of a class from `i` on. `first`: a `]` here is a member.
-fn glob.class_from(
-  ref p: Str, i: i64, x: i64, first: Bool, has: Bool, ghost lo: Eq(Bool, 0 <= i, true)
-) -> glob.Class
-  decreases Str.len(p) - i {
+fn glob.class_from(ref p: Str, i: i64, x: i64, first: Bool, has: Bool) -> glob.Class
+  where 0 <= i decreases Str.len(p) - i {
   if i < Str.len(p) {
-    let c = Str.byte(p, i);
+    let c = p[i];
     if c == ']' && !first {
       glob.Class.class(has, i + 1)
     } else {

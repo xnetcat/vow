@@ -10,48 +10,42 @@ import "std/crypto/hmac.vow";
 // Where things stand in the workspace, behind the point G at 160: a point at 184, then numbers.
 
 // Loads a hash as a number: its first bytes, as many as a coordinate has.
-proc ecdsa.load_hash(
-  w: Array(i64, 1280), c: ec.Curve, r: i64, ref hash: Str, ghost cf: Eq(Bool, ec.sound(c), true),
-  ghost rf: Eq(Bool, ec.number(r), true)
-) -> Array(i64, 1280) {
+proc ecdsa.load_hash(w: Array(i64, 1280), c: ec.Curve, r: i64, ref hash: Str) -> Array(i64, 1280)
+  where ec.sound(c), ec.number(r) {
   let size = ec.size(c.bits);
   if Str.len(hash) < size {
-    mont.load(1280, w, c.n.k, r, hash, 0, Str.len(hash))
+    mont.load(w, c.n.k, r, hash, 0, Str.len(hash))
   } else {
-    mont.load(1280, w, c.n.k, r, hash, 0, size)
+    mont.load(w, c.n.k, r, hash, 0, size)
   }
 }
 
 // -1 if the number at `a` is from 1 to n - 1.
-proc ecdsa.in_range(
-  ref w: Array(i64, 1280), c: ec.Curve, a: i64, ghost cf: Eq(Bool, ec.sound(c), true),
-  ghost af: Eq(Bool, ec.number(a), true)
-) -> i64 {
-  i64.and(mont.below(1280, w, c.n.k, a, c.n.at), i64.xor(mont.is_zero(1280, w, c.n.k, a), -1))
+proc ecdsa.in_range(ref w: Array(i64, 1280), c: ec.Curve, a: i64) -> i64
+  where ec.sound(c), ec.number(a) {
+  i64.and(mont.below(w, c.n.k, a, c.n.at), i64.xor(mont.is_zero(w, c.n.k, a), -1))
 }
 
 type ecdsa.Checked : Own { mk(w: Array(i64, 1280), ok: Bool) }
 
 // Checks the numbers r at 208 and s at 216 for the hash at 224 and the point at 184.
-proc ecdsa.check(
-  w: Array(i64, 1280), c: ec.Curve, ghost cf: Eq(Bool, ec.sound(c), true)
-) -> ecdsa.Checked {
+proc ecdsa.check(w: Array(i64, 1280), c: ec.Curve) -> ecdsa.Checked where ec.sound(c) {
   let n = c.n;
   if i64.and(ecdsa.in_range(w, c, 208), ecdsa.in_range(w, c, 216)) == -1 {
     // 1 / s at 240, then the hash and r divided by s at 224 and 232.
-    let w = mont.enter(1280, w, n, 232, 216);
+    let w = mont.enter(w, n, 232, 216);
     let w = ec.inverse(w, n, c.bits, 240, 232);
-    let w = mont.reduce(1280, ec.mul(w, n, 224, 224, 240), n, 224);
-    let w = mont.reduce(1280, ec.mul(w, n, 232, 208, 240), n, 232);
+    let w = mont.reduce(ec.mul(w, n, 224, 224, 240), n, 224);
+    let w = mont.reduce(ec.mul(w, n, 232, 208, 240), n, 232);
     let w = ec.multiples(w, c.p, 512, 160);
     let w = ec.multiples(w, c.p, 896, 184);
     let w = ec.two_times(w, c, 160, 224, 512, 232, 896);
     // Not at infinity, and with x equal to r modulo n.
-    let w = mont.leave(1280, w, c.p, 248, 176, 56);
-    let some = mont.is_zero(1280, w, c.p.k, 248) == 0;
+    let w = mont.leave(w, c.p, 248, 176, 56);
+    let some = mont.is_zero(w, c.p.k, 248) == 0;
     let w = ec.affine(w, c, 184, 160);
-    let w = mont.reduce(1280, w, n, 184);
-    let ok = if some { mont.same(1280, w, n.k, 184, 208) == -1 } else { false };
+    let w = mont.reduce(w, n, 184);
+    let ok = if some { mont.same(w, n.k, 184, 208) == -1 } else { false };
     ecdsa.Checked.mk(w, ok)
   } else {
     ecdsa.Checked.mk(w, false)
@@ -66,14 +60,14 @@ proc ecdsa.verify(bits: i64, ref point: Str, ref hash: Str, ref sig: Str) -> Boo
   if Str.len(sig) == 2 * size {
     match ec.read(ec.space(bits), c, 184, point) {
       ok(w) => {
-        let w = mont.load(1280, w, c.n.k, 208, sig, 0, size);
-        let w = mont.load(1280, w, c.n.k, 216, sig, size, size);
+        let w = mont.load(w, c.n.k, 208, sig, 0, size);
+        let w = mont.load(w, c.n.k, 216, sig, size, size);
         let mk(w, ok) = ecdsa.check(ecdsa.load_hash(w, c, 224, hash), c);
-        Array.drop(i64, 1280, w);
+        Array.drop(w);
         ok
       },
       bad(w) => {
-        Array.drop(i64, 1280, w);
+        Array.drop(w);
         false
       },
     }
@@ -98,27 +92,27 @@ proc ecdsa.sign_with(bits: i64, ref key: Str, ref hash: Str, ref k: Str) -> ecds
   let size = ec.size(bits);
   if Str.len(key) == size && Str.len(k) == size {
     let w = ec.space(bits);
-    let w = mont.load(1280, w, n.k, 208, key, 0, size);
-    let w = mont.load(1280, w, n.k, 216, k, 0, size);
+    let w = mont.load(w, n.k, 208, key, 0, size);
+    let w = mont.load(w, n.k, 216, k, 0, size);
     let w = ecdsa.load_hash(w, c, 224, hash);
     let fit = i64.and(ecdsa.in_range(w, c, 208), ecdsa.in_range(w, c, 216));
     if fit == -1 {
       let w = ec.multiples(w, c.p, 512, 160);
       let w = ec.affine(ec.times(w, c, 160, 216, 512), c, 184, 160);
       // r at 184; then the hash plus r times the key at 240, and 1 / k at 232.
-      let w = mont.reduce(1280, w, n, 184);
-      let w = mont.enter(1280, w, n, 240, 208);
+      let w = mont.reduce(w, n, 184);
+      let w = mont.enter(w, n, 240, 208);
       let w = ec.mul(w, n, 240, 240, 184);
       let w = ec.add(w, n, 240, 240, 224);
-      let w = mont.enter(1280, w, n, 248, 216);
+      let w = mont.enter(w, n, 248, 216);
       let w = ec.inverse(w, n, bits, 232, 248);
-      let w = mont.reduce(1280, ec.mul(w, n, 240, 240, 232), n, 240);
+      let w = mont.reduce(ec.mul(w, n, 240, 240, 232), n, 240);
       let good = i64.and(ecdsa.in_range(w, c, 184), ecdsa.in_range(w, c, 240));
-      let r = mont.store(1280, w, n.k, 184, size);
-      let s = mont.store(1280, w, n.k, 240, size);
+      let r = mont.store(w, n.k, 184, size);
+      let s = mont.store(w, n.k, 240, size);
       let r = Str.concat(r, s);
       Str.drop(s);
-      ct.wipe_words(1280, w);
+      ct.wipe_words(w);
       if good == -1 {
         ecdsa.Made.ok(r)
       } else {
@@ -126,7 +120,7 @@ proc ecdsa.sign_with(bits: i64, ref key: Str, ref hash: Str, ref k: Str) -> ecds
         ecdsa.Made.no
       }
     } else {
-      ct.wipe_words(1280, w);
+      ct.wipe_words(w);
       ecdsa.Made.no
     }
   } else {
@@ -152,9 +146,9 @@ proc ecdsa.next_value(kind: i64, ref key: Str, v: Str) -> Str {
 // The hash modulo n, as many bytes as n has.
 proc ecdsa.short_hash(bits: i64, ref hash: Str) -> Str {
   let c = ec.curve(bits);
-  let w = mont.reduce(1280, ecdsa.load_hash(ec.space(bits), c, 224, hash), c.n, 224);
-  let r = mont.store(1280, w, c.n.k, 224, ec.size(bits));
-  Array.drop(i64, 1280, w);
+  let w = mont.reduce(ecdsa.load_hash(ec.space(bits), c, 224, hash), c.n, 224);
+  let r = mont.store(w, c.n.k, 224, ec.size(bits));
+  Array.drop(w);
   r
 }
 
@@ -179,9 +173,9 @@ proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Sign
   let c = ec.curve(bits);
   let size = ec.size(bits);
   let len = if Str.len(key) == size { size } else { 0 };
-  let w = mont.load(1280, ec.space(bits), c.n.k, 208, key, 0, len);
+  let w = mont.load(ec.space(bits), c.n.k, 208, key, 0, len);
   let fit = ecdsa.in_range(w, c, 208);
-  ct.wipe_words(1280, w);
+  ct.wipe_words(w);
   if fit == -1 {
     let short = ecdsa.short_hash(bits, hash);
     let seed = text.append(
@@ -233,15 +227,15 @@ proc ecdsa.public(bits: i64, ref key: Str) -> ecdsa.Public {
   let c = ec.curve(bits);
   let size = ec.size(bits);
   let len = if Str.len(key) == size { size } else { 0 };
-  let w = mont.load(1280, ec.space(bits), c.n.k, 208, key, 0, len);
+  let w = mont.load(ec.space(bits), c.n.k, 208, key, 0, len);
   if ecdsa.in_range(w, c, 208) == -1 {
     let w = ec.multiples(w, c.p, 512, 160);
     let w = ec.affine(ec.times(w, c, 160, 208, 512), c, 184, 160);
     let s = ec.write(w, c, 184);
-    ct.wipe_words(1280, w);
+    ct.wipe_words(w);
     ecdsa.Public.ok(s)
   } else {
-    ct.wipe_words(1280, w);
+    ct.wipe_words(w);
     ecdsa.Public.bad_key
   }
 }

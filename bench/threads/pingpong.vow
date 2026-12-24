@@ -3,15 +3,18 @@
 
 import "std/chan.vow";
 
-proc answer(questions: chan.Receiver(i64), answers: chan.Sender(i64)) -> Unit {
+proc answer(questions: chan.Receiver(i64), answers: chan.Sender(i64)) {
   loop () -> Unit {
-    match chan.recv(i64, questions) {
-      got(n) => match chan.send(i64, answers, n + 1) { sent => continue(), refused(n) => break(Unit.unit) },
+    match chan.recv(questions) {
+      got(n) => match chan.send(answers, n + 1) {
+        sent => continue(),
+        refused(n) => break(Unit.unit),
+      },
       closed => break(Unit.unit),
     }
   }
-  chan.close(i64, answers);
-  chan.drop(i64, questions)
+  chan.close(answers);
+  chan.drop(questions)
 }
 
 proc main() -> i64 {
@@ -21,13 +24,21 @@ proc main() -> i64 {
         spawn answer(questions, answers);
         let last = loop (round: i64 = 0, n: i64 = 0) -> i64 {
           if round < 100000 {
-            match chan.send(i64, ask, n) { sent => Unit.unit, refused(n) => Unit.unit };
-            match chan.recv(i64, hear) { got(n) => continue(round + 1, n), closed => break(-1) }
-          } else { break(n) }
+            match chan.send(ask, n) {
+              sent => Unit.unit,
+              refused(n) => Unit.unit,
+            }
+            match chan.recv(hear) {
+              got(n) => continue(round + 1, n),
+              closed => break(-1),
+            }
+          } else {
+            break(n)
+          }
         };
         io.print_i64(last);
-        chan.close(i64, ask);
-        chan.drop(i64, hear);
+        chan.close(ask);
+        chan.drop(hear);
         0
       },
     },

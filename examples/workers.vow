@@ -8,10 +8,7 @@ import "std/chan.vow";
 
 // What the workers count, and what can be asked about it. A question carries the channel
 // for its answer.
-type Message : Own {
-  counted(name: Str, amount: i64),
-  total(reply: chan.Sender(i64)),
-}
+type Message : Own { counted(name: Str, amount: i64), total(reply: chan.Sender(i64)) }
 
 proc forget(m: Message) {
   match m {

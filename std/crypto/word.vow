@@ -5,17 +5,12 @@
 
 // The number whose eight bytes are those of `b` from `i` on, the lowest first. Safe: the proofs
 // put all eight inside `b` (`n` is at least 0, `Bytes.len_nonneg`, so `n - 8` does not wrap).
-builtin fn word.load(
-  ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, i <= n - 8, true)
-) -> i64;
+builtin fn word.load(ghost n: i64, ref b: Bytes(n), i: i64) -> i64 where 0 <= i, i <= n - 8;
 
 // Stores `x` in the eight bytes of `b` from `i` on, the lowest first. Safe: as above. No law says
 // what the buffer then holds, so no proof depends on it.
-builtin fn word.store(
-  ghost n: i64, b: Bytes(n), i: i64, x: i64, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, i <= n - 8, true)
-) -> Bytes(n);
+builtin fn word.store(ghost n: i64, b: Bytes(n), i: i64, x: i64) -> Bytes(n)
+  where 0 <= i, i <= n - 8;
 
 // ----- Turning and swapping -----
 
@@ -29,9 +24,7 @@ fn word.turn32(x: i64, k: i64) -> i64 {
 }
 
 // `x` with its bits turned right by `k`, for `0 < k < 64`.
-fn word.turn(x: i64, k: i64) -> i64 {
-  i64.or(i64.shr_u(x, k), i64.shl(x, 64 - k))
-}
+fn word.turn(x: i64, k: i64) -> i64 { i64.or(i64.shr_u(x, k), i64.shl(x, 64 - k)) }
 
 // The number whose bytes are those of `x` in the opposite order.
 fn word.swap(x: i64) -> i64 {
@@ -45,33 +38,23 @@ fn word.swap(x: i64) -> i64 {
 }
 
 // The eight bytes of `b` from `i` on as a number, the highest first.
-fn word.load_high(
-  ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, i <= n - 8, true)
-) -> i64 {
-  word.swap(word.load(n, b, i))
+fn word.load_high(ghost n: i64, ref b: Bytes(n), i: i64) -> i64 where 0 <= i, i <= n - 8 {
+  word.swap(word.load(b, i))
 }
 
-fn word.store_high(
-  ghost n: i64, b: Bytes(n), i: i64, x: i64, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, i <= n - 8, true)
-) -> Bytes(n) {
-  word.store(n, b, i, word.swap(x))
+fn word.store_high(ghost n: i64, b: Bytes(n), i: i64, x: i64) -> Bytes(n) where 0 <= i, i <= n - 8 {
+  word.store(b, i, word.swap(x))
 }
 
 // ----- Parts of buffers -----
 
 // Copies the `len` bytes of `s` from `from` on to `b`, from `at` on.
-proc word.put_text(
-  ghost n: i64, b: Bytes(n), at: i64, ref s: Str, from: i64, len: i64,
-  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
-  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
-  ghost fhi: Eq(Bool, len <= Str.len(s) - from, true)
-) -> Bytes(n) {
-  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+proc word.put_text(ghost n: i64, b: Bytes(n), at: i64, ref s: Str, from: i64, len: i64) -> Bytes(n)
+  where 0 <= at, 0 <= from, 0 <= len, len <= n - at, len <= Str.len(s) - from {
+  loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
     if i < len {
-      ghost let _ = Bytes.len_nonneg(n, b);
-      continue(i + 1, Bytes.set(n, b, at + i, Str.byte(s, from + i)))
+      ghost let _ = Bytes.len_nonneg(b);
+      continue(i + 1, Bytes.set(b, at + i, s[from + i]))
     } else {
       break(b)
     }
@@ -80,16 +63,14 @@ proc word.put_text(
 
 // Copies the `len` bytes of `c` from `from` on to `b`, from `at` on.
 proc word.put_bytes(
-  ghost n: i64, b: Bytes(n), at: i64, ghost m: i64, ref c: Bytes(m), from: i64, len: i64,
-  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
-  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
-  ghost fhi: Eq(Bool, len <= m - from, true)
-) -> Bytes(n) {
-  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+  ghost n: i64, b: Bytes(n), at: i64, ghost m: i64, ref c: Bytes(m), from: i64, len: i64
+) -> Bytes(n)
+  where 0 <= at, 0 <= from, 0 <= len, len <= n - at, len <= m - from {
+  loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
     if i < len {
-      ghost let _ = Bytes.len_nonneg(n, b);
-      ghost let _ = Bytes.len_nonneg(m, c);
-      continue(i + 1, Bytes.set(n, b, at + i, Bytes.get(m, c, from + i)))
+      ghost let _ = Bytes.len_nonneg(b);
+      ghost let _ = Bytes.len_nonneg(c);
+      continue(i + 1, Bytes.set(b, at + i, c[from + i]))
     } else {
       break(b)
     }
@@ -97,15 +78,12 @@ proc word.put_bytes(
 }
 
 // Sets the `len` bytes of `b` from `at` on to `x`.
-proc word.fill(
-  ghost n: i64, b: Bytes(n), at: i64, len: i64, x: i64, ghost alo: Eq(Bool, 0 <= at, true),
-  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
-  ghost xlo: Eq(Bool, 0 <= x, true), ghost xhi: Eq(Bool, x < 256, true)
-) -> Bytes(n) {
-  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+proc word.fill(ghost n: i64, b: Bytes(n), at: i64, len: i64, x: i64) -> Bytes(n)
+  where 0 <= at, 0 <= len, len <= n - at, 0 <= x, x < 256 {
+  loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
     if i < len {
-      ghost let _ = Bytes.len_nonneg(n, b);
-      continue(i + 1, Bytes.set(n, b, at + i, x))
+      ghost let _ = Bytes.len_nonneg(b);
+      continue(i + 1, Bytes.set(b, at + i, x))
     } else {
       break(b)
     }
@@ -117,23 +95,16 @@ proc word.fill(
 // A byte that is not zero is in front of the zero at `end`. So a loop over text that ends with a
 // zero needs no test of its place: that the byte it looked at was a letter proves that there is
 // a next one.
-fn word.before_zero(
-  ghost n: i64, ghost b: Bytes(n), i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, i <= end, true), ghost inside: Eq(Bool, end < n, true),
-  ghost zero: Eq(i64, Bytes.get(n, b, end), 0), ghost some: Eq(Bool, Bytes.get(n, b, i) == 0, false)
-) -> Eq(Bool, i < end, true) {
+fn word.before_zero(ghost n: i64, ghost b: Bytes(n), i: i64, end: i64) -> i < end
+  where 0 <= i, i <= end, end < n, Eq(i64, b[end], 0), Eq(Bool, b[i] == 0, false) {
   if i < end {
     auto
   } else {
     ghost let at: Eq(i64, end, i) = auto;
     ghost let same = std.subst(
-      i64,
-      fn(j: i64) => (ghost l: Eq(Bool, 0 <= j, true)) -> (ghost h: Eq(Bool, j < n, true))
-        -> Eq(i64, Bytes.get(n, b, j, l, h), Bytes.get(n, b, end)),
-      end, i, at,
-      fn(ghost l: Eq(Bool, 0 <= end, true), ghost h: Eq(Bool, end < n, true)) => Bytes.get_irrel(
-        n, b, end, l, h, auto, auto
-      ),
+      fn(j: i64) => (ghost l: 0 <= j) -> (ghost h: j < n)
+        -> Eq(i64, Bytes.get(n, b, j, l, h), b[end]),
+      end, i, at, fn(ghost l, ghost h) => Bytes.get_irrel(n, b, end, l, h, auto, auto)
     );
     ghost let _ = same(auto, auto);
     auto

@@ -37,21 +37,15 @@ fn log.level_name(level: log.Level) -> Str {
 // The level with this name, in any case: for an option or a variable of the environment.
 fn log.parse_level(ref s: Str) -> option.Option(log.Level) {
   if text.same_ignoring_case(s, "debug") {
-    option.Option.some(log.Level, log.Level.debug)
+    option.Option.some(log.Level.debug)
+  } else if text.same_ignoring_case(s, "info") {
+    option.Option.some(log.Level.info)
+  } else if text.same_ignoring_case(s, "warn") || text.same_ignoring_case(s, "warning") {
+    option.Option.some(log.Level.warn)
+  } else if text.same_ignoring_case(s, "error") {
+    option.Option.some(log.Level.error)
   } else {
-    if text.same_ignoring_case(s, "info") {
-      option.Option.some(log.Level, log.Level.info)
-    } else {
-      if text.same_ignoring_case(s, "warn") || text.same_ignoring_case(s, "warning") {
-        option.Option.some(log.Level, log.Level.warn)
-      } else {
-        if text.same_ignoring_case(s, "error") {
-          option.Option.some(log.Level, log.Level.error)
-        } else {
-          option.Option.none(log.Level)
-        }
-      }
-    }
+    option.Option.none()
   }
 }
 
@@ -87,12 +81,10 @@ fn log.push_hidden(out: Str, c: i64) -> Str {
 }
 
 // The characters of `s` from `i` on; those from `from` on are still to be appended.
-fn log.quoted_from(
-  out: Str, ref s: Str, from: i64, i: i64, ghost ok: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn log.quoted_from(out: Str, ref s: Str, from: i64, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     let n = if b < 128 { 1 } else { text.utf8_at(s, i) };
     if n <= 0 {
       let out = Str.concat(text.append_range(out, s, from, i), "\u{fffd}");
@@ -109,15 +101,12 @@ fn log.quoted_from(
         } else {
           out
         }
+      } else if b == 34 || b == 92 {
+        log.quoted_from(
+          text.push_byte(text.push_byte(text.append_range(out, s, from, i), 92), b), s, i + 1, i + 1
+        )
       } else {
-        if b == 34 || b == 92 {
-          log.quoted_from(
-            text.push_byte(text.push_byte(text.append_range(out, s, from, i), 92), b), s, i + 1,
-            i + 1
-          )
-        } else {
-          if n <= 4 { log.quoted_from(out, s, from, i + n) } else { out }
-        }
+        if n <= 4 { log.quoted_from(out, s, from, i + n) } else { out }
       }
     }
   } else {
@@ -131,10 +120,9 @@ fn log.push_quoted(out: Str, ref s: Str) -> Str {
 }
 
 // Whether `s` from `i` on has only visible characters of ASCII that mean nothing in a line of text.
-fn log.is_plain(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Bool
-  decreases Str.len(s) - i {
+fn log.is_plain(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     if 32 < b && b < 127 && b != 34 && b != 61 && b != 92 { log.is_plain(s, i + 1) } else { false }
   } else {
     true
@@ -149,9 +137,7 @@ fn log.push_word(out: Str, ref s: Str) -> Str {
 // ----- Events -----
 
 // A line that is being put together. `on`: whether it will be written.
-type log.Event : Own {
-  mk(on: Bool, json: Bool, out: Str),
-}
+type log.Event : Own { mk(on: Bool, json: Bool, out: Str) }
 
 fn log.push_name(json: Bool, out: Str, ref name: Str) -> Str {
   if json {
@@ -214,11 +200,11 @@ fn log.event_at(form: log.Form, ns: i64, level: log.Level, ref message: Str) -> 
   let name = log.level_name(level);
   let e = match form {
     text => {
-      let e = log.Event.mk(true, false, Str.concat("time=", at));
+      let e = log.Event.mk(true, false, $"time={at}");
       log.str(log.str(e, "level", name), "msg", message)
     },
     json => {
-      let e = log.Event.mk(true, true, Str.push(Str.concat("{\"time\":\"", at), 34));
+      let e = log.Event.mk(true, true, Str.push($"{{\"time\":\"{at}", 34));
       log.str(log.str(e, "level", name), "msg", message)
     },
   };
@@ -236,9 +222,7 @@ fn log.line(e: log.Event) -> Str {
 // ----- Logs -----
 
 // Where the lines go, from which level on, and the fields that all of them have.
-type log.Log : Own {
-  mk(h: io.Handle, form: log.Form, least: log.Level, fields: Str),
-}
+type log.Log : Own { mk(h: io.Handle, form: log.Form, least: log.Level, fields: Str) }
 
 // Writes to `h` the events from `least` on. `io.stderr()` is the usual handle.
 fn log.start(h: io.Handle, form: log.Form, least: log.Level) -> log.Log {
@@ -267,9 +251,7 @@ fn log.always(l: log.Log, ref name: Str, ref value: Str) -> log.Log {
 }
 
 // Whether events of this level are written: to leave out work that only the log needs.
-fn log.takes(ref l: log.Log, level: log.Level) -> Bool {
-  log.rank(l.least) <= log.rank(level)
-}
+fn log.takes(ref l: log.Log, level: log.Level) -> Bool { log.rank(l.least) <= log.rank(level) }
 
 // An event of now. Add fields to it and give it to `log.send`.
 proc log.event(ref l: log.Log, level: log.Level, ref message: Str) -> log.Event {
@@ -315,18 +297,28 @@ proc log.send(ref l: log.Log, e: log.Event) -> io.Done {
 
 // An event of now for the standard error, as text; those of the level `debug` are left out.
 proc log.event_now(level: log.Level, ref message: Str) -> log.Event {
-  if log.rank(level) < log.rank(log.Level.info) { log.Event.mk(false, false, "") }
-  else { log.event_at(log.Form.text, time.now(), level, message) }
+  if log.rank(level) < log.rank(log.Level.info) {
+    log.Event.mk(false, false, "")
+  } else {
+    log.event_at(log.Form.text, time.now(), level, message)
+  }
 }
 
 // Writes the line of `e` to the standard error.
 proc log.send_now(e: log.Event) -> io.Done {
   let s = log.line(e);
-  if Str.len(s) == 0 { Str.drop(s); io.Done.ok } else {
+  if Str.len(s) == 0 {
+    Str.drop(s);
+    io.Done.ok
+  } else {
     let s = std.push_newline(s);
     let r = match io.stderr() {
       error(code) => io.Done.error(code),
-      ok(h) => { let r = io.write_all(h, s); io.close(h); r },
+      ok(h) => {
+        let r = io.write_all(h, s);
+        io.close(h);
+        r
+      },
     };
     Str.drop(s);
     r

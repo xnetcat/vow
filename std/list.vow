@@ -7,23 +7,17 @@
 
 import "std/vec.vow";
 
-type list.List(T: Own) : Own {
-  nil,
-  cons(head: T, tail: list.List(T)),
-}
+type list.List(T: Own) : Own { nil, cons(head: T, tail: list.List(T)) }
 
-fn list.push(ghost T: Own, l: list.List(T), x: T) -> list.List(T) { list.List.cons(T, x, l) }
+fn list.push(ghost T: Own, l: list.List(T), x: T) -> list.List(T) { list.List.cons(x, l) }
 
 // The first element, if there is one, and the rest.
-type list.Popped(T: Own) : Own {
-  empty,
-  popped(head: T, tail: list.List(T)),
-}
+type list.Popped(T: Own) : Own { empty, popped(head: T, tail: list.List(T)) }
 
 fn list.pop(ghost T: Own, l: list.List(T)) -> list.Popped(T) {
   match l {
-    nil => list.Popped.empty(T),
-    cons(head, tail) => list.Popped.popped(T, head, tail),
+    nil => list.Popped.empty(),
+    cons(head, tail) => list.Popped.popped(head, tail),
   }
 }
 
@@ -38,51 +32,58 @@ fn list.is_empty(ghost T: Own, ref l: list.List(T)) -> Bool {
 fn list.len_from(ghost T: Own, ref l: list.List(T), n: i64) -> i64 {
   match l {
     nil => n,
-    cons(head, tail) => list.len_from(T, tail, n + 1),
+    cons(head, tail) => list.len_from(tail, n + 1),
   }
 }
 
-fn list.len(ghost T: Own, ref l: list.List(T)) -> i64 { list.len_from(T, l, 0) }
+fn list.len(ghost T: Own, ref l: list.List(T)) -> i64 { list.len_from(l, 0) }
 
 // The elements of `l`, last one first, and then those of `onto`.
 fn list.reverse_onto(ghost T: Own, l: list.List(T), onto: list.List(T)) -> list.List(T) {
   match l {
     nil => onto,
-    cons(head, tail) => list.reverse_onto(T, tail, list.List.cons(T, head, onto)),
+    cons(head, tail) => list.reverse_onto(tail, list.List.cons(head, onto)),
   }
 }
 
-fn list.reverse(ghost T: Own, l: list.List(T)) -> list.List(T) { list.reverse_onto(T, l, list.List.nil(T)) }
+fn list.reverse(ghost T: Own, l: list.List(T)) -> list.List(T) {
+  list.reverse_onto(l, list.List.nil())
+}
 
 // The elements of `a` and then those of `b`.
 fn list.append(ghost T: Own, a: list.List(T), b: list.List(T)) -> list.List(T) {
   match a {
     nil => b,
-    cons(head, tail) => list.List.cons(T, head, list.append(T, tail, b)),
+    cons(head, tail) => list.List.cons(head, list.append(tail, b)),
   }
 }
 
 // What `f` makes of each element, in the same order.
 fn list.map(ghost T: Own, ghost U: Own, l: list.List(T), f: (x: T) -> U) -> list.List(U) {
   match l {
-    nil => list.List.nil(U),
-    cons(head, tail) => list.List.cons(U, f(head), list.map(T, U, tail, f)),
+    nil => list.List.nil(),
+    cons(head, tail) => list.List.cons(f(head), list.map(tail, f)),
   }
 }
 
 // `f(.. f(f(start, x0), x1) .., xn)`.
-fn list.fold(ghost T: Own, ghost A: Own, ref l: list.List(T), start: A, f: (acc: A, ref x: T) -> A) -> A {
+fn list.fold(
+  ghost T: Own, ghost A: Own, ref l: list.List(T), start: A, f: (acc: A, ref x: T) -> A
+) -> A {
   match l {
     nil => start,
-    cons(head, tail) => list.fold(T, A, tail, f(start, head), f),
+    cons(head, tail) => list.fold(tail, f(start, head), f),
   }
 }
 
 // Calls `run` for each element, first one first.
-proc list.each(ghost T: Own, ref l: list.List(T), run: proc(ref x: T) -> Unit) -> Unit {
+proc list.each(ghost T: Own, ref l: list.List(T), run: proc(ref x: T)) {
   match l {
     nil => Unit.unit,
-    cons(head, tail) => { run(head); list.each(T, tail, run) },
+    cons(head, tail) => {
+      run(head);
+      list.each(tail, run)
+    },
   }
 }
 
@@ -90,7 +91,10 @@ proc list.each(ghost T: Own, ref l: list.List(T), run: proc(ref x: T) -> Unit) -
 fn list.free_all(ghost T: Own, l: list.List(T), drop: (x: T) -> Unit) -> Unit {
   match l {
     nil => Unit.unit,
-    cons(head, tail) => { let u = drop(head); list.free_all(T, tail, drop) },
+    cons(head, tail) => {
+      let u = drop(head);
+      list.free_all(tail, drop)
+    },
   }
 }
 
@@ -98,75 +102,114 @@ fn list.free_all(ghost T: Own, l: list.List(T), drop: (x: T) -> Unit) -> Unit {
 fn list.into_vec(ghost T: Own, l: list.List(T), v: vec.Vec(T)) -> vec.Vec(T) {
   match l {
     nil => v,
-    cons(head, tail) => list.into_vec(T, tail, vec.push(T, v, head)),
+    cons(head, tail) => list.into_vec(tail, vec.push(v, head)),
   }
 }
 
-fn list.to_vec(ghost T: Own, l: list.List(T)) -> vec.Vec(T) { list.into_vec(T, l, vec.new(T)) }
+fn list.to_vec(ghost T: Own, l: list.List(T)) -> vec.Vec(T) { list.into_vec(l, vec.new()) }
 
 // The elements of `v` in the same order, and then those of `onto`.
-fn list.of_vec_onto(ghost T: Own, v: vec.Vec(T), onto: list.List(T)) -> list.List(T) decreases vec.len(T, v) {
-  if 0 < vec.len(T, v) {
-    let removed(rest, x) = vec.take_last(T, v);
-    list.of_vec_onto(T, rest, list.List.cons(T, x, onto))
-  } else { let u = vec.free(T, v); onto }
+fn list.of_vec_onto(ghost T: Own, v: vec.Vec(T), onto: list.List(T)) -> list.List(T)
+  decreases vec.len(v) {
+  if 0 < vec.len(v) {
+    let removed(rest, x) = vec.take_last(v);
+    list.of_vec_onto(rest, list.List.cons(x, onto))
+  } else {
+    let u = vec.free(v);
+    onto
+  }
 }
 
-fn list.of_vec(ghost T: Own, v: vec.Vec(T)) -> list.List(T) { list.of_vec_onto(T, v, list.List.nil(T)) }
+fn list.of_vec(ghost T: Own, v: vec.Vec(T)) -> list.List(T) { list.of_vec_onto(v, list.List.nil()) }
 
 // ----- What `derive` calls (LANGUAGE.md 5.8) -----
 //
 // Each function comes with one for elements, and again as `.._with` for a proc.
 
 // Gives every element to `run`, first one first, and frees the list.
-proc list.drain(ghost T: Own, l: list.List(T), run: proc(x: T) -> Unit) -> Unit {
+proc list.drain(ghost T: Own, l: list.List(T), run: proc(x: T)) {
   match l {
     nil => Unit.unit,
-    cons(head, tail) => { run(head); list.drain(T, tail, run) },
+    cons(head, tail) => {
+      run(head);
+      list.drain(tail, run)
+    },
   }
 }
 
 fn list.clone(ghost T: Own, ref l: list.List(T), clone: (ref x: T) -> T) -> list.List(T) {
-  list.reverse(T, list.fold(T, list.List(T), l, list.List.nil(T), fn(out: list.List(T), ref x: T) => list.List.cons(T, clone(x), out)))
+  list.reverse(
+    list.fold(T, list.List(T), l, list.List.nil(), fn(out, ref x) => list.List.cons(clone(x), out))
+  )
 }
 
-proc list.clone_onto(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T, out: list.List(T)) -> list.List(T) {
+proc list.clone_onto(
+  ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T, out: list.List(T)
+) -> list.List(T) {
   match l {
-    nil => list.reverse(T, out),
-    cons(head, tail) => list.clone_onto(T, tail, clone, list.List.cons(T, clone(head), out)),
+    nil => list.reverse(out),
+    cons(head, tail) => list.clone_onto(tail, clone, list.List.cons(clone(head), out)),
   }
 }
 
-proc list.clone_with(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T) -> list.List(T) {
-  list.clone_onto(T, l, clone, list.List.nil(T))
+proc list.clone_with(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) -> T) -> list.List(
+  T
+) {
+  list.clone_onto(l, clone, list.List.nil())
 }
 
-fn list.eq(ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: (ref a: T, ref b: T) -> Bool) -> Bool {
+fn list.eq(
+  ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: (ref a: T, ref b: T) -> Bool
+) -> Bool {
   match a {
-    nil => list.is_empty(T, b),
-    cons(x, a) => match b { nil => false, cons(y, b) => if eq(x, y) { list.eq(T, a, b, eq) } else { false } },
+    nil => list.is_empty(b),
+    cons(x, a) => match b {
+      nil => false,
+      cons(y, b) => if eq(x, y) { list.eq(a, b, eq) } else { false },
+    },
   }
 }
 
-proc list.eq_with(ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: proc(ref a: T, ref b: T) -> Bool) -> Bool {
+proc list.eq_with(
+  ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: proc(ref a: T, ref b: T) -> Bool
+) -> Bool {
   match a {
-    nil => list.is_empty(T, b),
-    cons(x, a) => match b { nil => false, cons(y, b) => if eq(x, y) { list.eq_with(T, a, b, eq) } else { false } },
+    nil => list.is_empty(b),
+    cons(x, a) => match b {
+      nil => false,
+      cons(y, b) => if eq(x, y) { list.eq_with(a, b, eq) } else { false },
+    },
   }
 }
 
 // By the first elements that differ: -1, 0 or 1 as in `std.cmp_int`. A list comes after its beginnings.
-fn list.cmp(ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: (ref a: T, ref b: T) -> i64) -> i64 {
+fn list.cmp(
+  ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: (ref a: T, ref b: T) -> i64
+) -> i64 {
   match a {
-    nil => if list.is_empty(T, b) { 0 } else { -1 },
-    cons(x, a) => match b { nil => 1, cons(y, b) => { let r = cmp(x, y); if r == 0 { list.cmp(T, a, b, cmp) } else { r } } },
+    nil => if list.is_empty(b) { 0 } else { -1 },
+    cons(x, a) => match b {
+      nil => 1,
+      cons(y, b) => {
+        let r = cmp(x, y);
+        if r == 0 { list.cmp(a, b, cmp) } else { r }
+      },
+    },
   }
 }
 
-proc list.cmp_with(ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: proc(ref a: T, ref b: T) -> i64) -> i64 {
+proc list.cmp_with(
+  ghost T: Own, ref a: list.List(T), ref b: list.List(T), cmp: proc(ref a: T, ref b: T) -> i64
+) -> i64 {
   match a {
-    nil => if list.is_empty(T, b) { 0 } else { -1 },
-    cons(x, a) => match b { nil => 1, cons(y, b) => { let r = cmp(x, y); if r == 0 { list.cmp_with(T, a, b, cmp) } else { r } } },
+    nil => if list.is_empty(b) { 0 } else { -1 },
+    cons(x, a) => match b {
+      nil => 1,
+      cons(y, b) => {
+        let r = cmp(x, y);
+        if r == 0 { list.cmp_with(a, b, cmp) } else { r }
+      },
+    },
   }
 }
 
@@ -174,14 +217,18 @@ fn list.show_sep(out: Str) -> Str { if 1 < Str.len(out) { Str.concat(out, ", ") 
 
 // `[1, 2, 3]`, with what `show` makes of each element.
 fn list.show(ghost T: Own, ref l: list.List(T), show: (ref x: T) -> Str) -> Str {
-  Str.push(list.fold(T, Str, l, "[", fn(out: Str, ref x: T) => std.append(list.show_sep(out), show(x))), ']')
+  Str.push(list.fold(l, "[", fn(out, ref x) => std.append(list.show_sep(out), show(x))), ']')
 }
 
-proc list.show_onto(ghost T: Own, out: Str, ref l: list.List(T), show: proc(ref x: T) -> Str) -> Str {
+proc list.show_onto(
+  ghost T: Own, out: Str, ref l: list.List(T), show: proc(ref x: T) -> Str
+) -> Str {
   match l {
     nil => Str.push(out, ']'),
-    cons(head, tail) => list.show_onto(T, std.append(list.show_sep(out), show(head)), tail, show),
+    cons(head, tail) => list.show_onto(std.append(list.show_sep(out), show(head)), tail, show),
   }
 }
 
-proc list.show_with(ghost T: Own, ref l: list.List(T), show: proc(ref x: T) -> Str) -> Str { list.show_onto(T, "[", l, show) }
+proc list.show_with(ghost T: Own, ref l: list.List(T), show: proc(ref x: T) -> Str) -> Str {
+  list.show_onto("[", l, show)
+}

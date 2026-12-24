@@ -6,13 +6,7 @@ import "std/hash.vow";
 import "std/model.vow";
 
 // `drowsy`: it saw that the lock is held and is about to sleep.
-type Thread {
-  ready,
-  drowsy,
-  asleep,
-  inside,
-  done,
-} derive (eq, hash, show)
+type Thread { ready, drowsy, asleep, inside, done } derive (eq, hash, show)
 
 type State { state(held: Bool, a: Thread, b: Thread, c: Thread) } derive (eq, hash, show, free)
 

@@ -33,8 +33,7 @@ proc angle(ref one: bigint.Int, x: i64) -> bigint.Int {
 }
 
 // 10^digits times pi, by Machin: pi / 4 = 4 angle(5) - angle(239). Ten more digits are calculated than are shown.
-proc pi(digits: i64) -> bigint.Int
-  where 0 <= digits && digits <= 1000000 {
+proc pi(digits: i64) -> bigint.Int where 0 <= digits && digits <= 1000000 {
   let ten = bigint.of(10);
   let one = bigint.pow(ten, digits + 10);
   let a = step(angle(one, 5), 16, bigint.mul);
@@ -48,8 +47,7 @@ proc pi(digits: i64) -> bigint.Int
 }
 
 // Whether 2^p - 1 is a prime, for a prime p > 2 (Lucas and Lehmer).
-proc is_prime(p: i64) -> Bool
-  where 0 <= p {
+proc is_prime(p: i64) -> Bool where 0 <= p {
   let two = bigint.of(2);
   let m = step(bigint.pow(two, p), 1, bigint.sub);
   bigint.free(two);

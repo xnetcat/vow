@@ -7,22 +7,22 @@ fn next(x: i64) -> i64 { i64.and(x * 1103515245 + 12345, 2147483647) }
 fn larger(x: i64, y: i64) -> Bool { y <= x }
 
 proc drain(n: i64) -> i64 {
-  let v = loop (i: i64 = 0, x: i64 = 5, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
-    if i < n { continue(i + 1, next(x), vec.push(i64, v, x)) } else { break(v) }
+  let v = loop (i: i64 = 0, x: i64 = 5, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if i < n { continue(i + 1, next(x), vec.push(v, x)) } else { break(v) }
   };
-  loop (h: heap.Heap(i64, larger) = heap.of_vec(i64, larger, v), sum: i64 = 0) -> i64 {
+  loop (h: heap.Heap(i64, larger) = heap.of_vec(larger, v), sum: i64 = 0) -> i64 {
     if 0 < heap.len(i64, larger, h) {
       let popped(h, x) = heap.pop(i64, larger, h);
       continue(h, i64.xor(sum * 3, x))
     } else {
-      heap.free(i64, larger, h, fn(x: i64) => Unit.unit);
+      heap.free(i64, larger, h, fn(x) => Unit.unit);
       break(sum)
     }
   }
 }
 
 proc events(n: i64, size: i64) -> i64 {
-  let h = loop (i: i64 = 0, h: heap.Heap(i64, larger) = heap.new(i64, larger)) -> heap.Heap(
+  let h = loop (i: i64 = 0, h: heap.Heap(i64, larger) = heap.new(larger)) -> heap.Heap(
     i64, larger
   ) {
     if i < size { continue(i + 1, heap.push(i64, larger, h, -i)) } else { break(h) }
@@ -33,14 +33,13 @@ proc events(n: i64, size: i64) -> i64 {
       let x = next(x);
       continue(i + 1, x, i64.xor(sum * 3, t), heap.push(i64, larger, h, t - i64.shr_u(x, 14)))
     } else {
-      heap.free(i64, larger, h, fn(x: i64) => Unit.unit);
+      heap.free(i64, larger, h, fn(x) => Unit.unit);
       break(sum)
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   io.print_i64(drain(3000000));
   io.print_i64(events(5000000, 100000));
-  0
 }

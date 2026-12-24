@@ -2,28 +2,34 @@
 import "std/vec.vow";
 import "std/fun.vow";
 
-fn nothing(k: i64) -> Unit { Unit.unit }
-proc make(k: i64, call: proc(ref k: i64, a: i64) -> i64) -> fun.Proc(i64, i64) { fun.new(i64, i64, i64, k, call, nothing) }
+fn nothing(k: i64) -> Unit {}
+proc make(k: i64, call: proc(ref k: i64, a: i64) -> i64) -> fun.Proc(i64, i64) {
+  fun.new(k, call, nothing)
+}
 
-proc main() -> i64 {
+proc main() {
   let t = vec.new(fun.Proc(i64, i64));
-  let t = vec.push(fun.Proc(i64, i64), t, make(3, proc(ref k: i64, a: i64) => a + k));
-  let t = vec.push(fun.Proc(i64, i64), t, make(5, proc(ref k: i64, a: i64) => i64.xor(a, k)));
-  let t = vec.push(fun.Proc(i64, i64), t, make(7, proc(ref k: i64, a: i64) => a * k));
-  let t = vec.push(fun.Proc(i64, i64), t, make(9, proc(ref k: i64, a: i64) => a - k));
-  let t = vec.push(fun.Proc(i64, i64), t, make(11, proc(ref k: i64, a: i64) => a * 2 + k));
-  let t = vec.push(fun.Proc(i64, i64), t, make(13, proc(ref k: i64, a: i64) => i64.xor(i64.shr_u(a, 1), k)));
-  let t = vec.push(fun.Proc(i64, i64), t, make(15, proc(ref k: i64, a: i64) => a * 3 + k));
-  let t = vec.push(fun.Proc(i64, i64), t, make(17, proc(ref k: i64, a: i64) => i64.and(a, k) + a));
+  let t = vec.push(t, make(3, proc(ref k, a) => a + k));
+  let t = vec.push(t, make(5, proc(ref k, a) => i64.xor(a, k)));
+  let t = vec.push(t, make(7, proc(ref k, a) => a * k));
+  let t = vec.push(t, make(9, proc(ref k, a) => a - k));
+  let t = vec.push(t, make(11, proc(ref k, a) => a * 2 + k));
+  let t = vec.push(t, make(13, proc(ref k, a) => i64.xor(i64.shr_u(a, 1), k)));
+  let t = vec.push(t, make(15, proc(ref k, a) => a * 3 + k));
+  let t = vec.push(t, make(17, proc(ref k, a) => i64.and(a, k) + a));
   let s = loop (i: i64 = 0, x: i64 = 1, s: i64 = 0) -> i64 {
     if i < 100000000 {
       let x = x * 6364136223846793005 + 1442695040888963407;
       let j = i64.shr_u(x, 61);
-      if 0 <= j && j < vec.len(fun.Proc(i64, i64), t) { continue(i + 1, x, s + fun.call(i64, i64, vec.at(fun.Proc(i64, i64), t, j), i64.xor(s, i))) }
-      else { break(-1) }
-    } else { break(s) }
+      if 0 <= j && j < vec.len(t) {
+        continue(i + 1, x, s + fun.call(t[j], i64.xor(s, i)))
+      } else {
+        break(-1)
+      }
+    } else {
+      break(s)
+    }
   };
   io.print_i64(s);
-  vec.drain(fun.Proc(i64, i64), t, proc(f: fun.Proc(i64, i64)) => fun.drop(i64, i64, f));
-  0
+  vec.drain(t, proc(f) => fun.drop(f));
 }

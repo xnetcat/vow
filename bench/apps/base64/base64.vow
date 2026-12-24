@@ -12,8 +12,7 @@ fn bytes(i: i64, x: i64, r: Str) -> Str decreases i {
   }
 }
 
-fn sum(ref s: Str, i: i64, h: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s)
-  - i {
+fn sum(ref s: Str, i: i64, h: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 { sum(s, i + 8, (h + text.word(s, i)) * 31) } else { h }
 }
 
@@ -28,7 +27,7 @@ fn decoded(d: encoding.Decoded, h: i64) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let s = bytes(1048573, 1, "");
   let h = loop (k: i64 = 0, h: i64 = 0) -> i64 {
     if k < 200 {
@@ -42,5 +41,4 @@ proc main() -> i64 {
   };
   Str.drop(s);
   io.print_i64(h);
-  0
 }

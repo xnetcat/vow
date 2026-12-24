@@ -19,9 +19,7 @@ import "std/net.vow";
 import "std/vec.vow";
 
 // The bytes from `from` up to and without `to`; from 0 to 0 when something is not there.
-type x509.Range {
-  mk(from: i64, to: i64),
-}
+type x509.Range { mk(from: i64, to: i64) }
 
 // What the extensions say.
 type x509.Extensions {
@@ -358,9 +356,7 @@ proc x509.is_repeated(ref s: Str, from: i64, at: i64, a: i64, b: i64) -> Bool {
 }
 
 // How many extensions a certificate may have: each is compared with all before it. Ten or so are usual.
-fn x509.most_extensions() -> i64 {
-  64
-}
+fn x509.most_extensions() -> i64 { 64 }
 
 // Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { OBJECT IDENTIFIER, BOOLEAN DEFAULT FALSE, OCTET STRING }
 //
@@ -486,18 +482,16 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
 // ----- Many -----
 
 // Certificates, and the string that their ranges are in.
-type x509.Pool : Own {
-  mk(s: Str, certs: vec.Vec(x509.Cert)),
-}
+type x509.Pool : Own { mk(s: Str, certs: vec.Vec(x509.Cert)) }
 
-fn x509.empty() -> x509.Pool { x509.Pool.mk("", vec.new(x509.Cert)) }
+fn x509.empty() -> x509.Pool { x509.Pool.mk("", vec.new()) }
 
-fn x509.count(ref p: x509.Pool) -> i64 { vec.len(x509.Cert, p.certs) }
+fn x509.count(ref p: x509.Pool) -> i64 { vec.len(p.certs) }
 
 fn x509.drop(p: x509.Pool) -> Unit {
   let mk(s, certs) = p;
   Str.drop(s);
-  vec.drop(x509.Cert, certs)
+  vec.drop(certs)
 }
 
 type x509.Added : Own { ok(p: x509.Pool), bad(p: x509.Pool) }
@@ -508,7 +502,7 @@ proc x509.add(p: x509.Pool, ref der: Str) -> x509.Added {
   let from = Str.len(s);
   let s = Str.concat(s, der);
   match x509.read(s, from, Str.len(s)) {
-    ok(c) => x509.Added.ok(x509.Pool.mk(s, vec.push(x509.Cert, certs, c))),
+    ok(c) => x509.Added.ok(x509.Pool.mk(s, vec.push(certs, c))),
     bad => x509.Added.bad(x509.Pool.mk(text.truncate(s, from), certs)),
   }
 }
@@ -609,7 +603,7 @@ proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str, dot: i64) -> Bo
     false
   } else if text.byte_at(s, from) == '*' && text.byte_at(s, from + 1) == '.' {
     // What is behind the star is the host from its first dot on, and has another one that is not its end.
-    let second = option.or(i64, text.find_byte(host, '.', dot + 1), n);
+    let second = option.or(text.find_byte(host, '.', dot + 1), n);
     0 < dot && second < n - 1 && n - dot == to - (from + 1)
       && x509.same_name(s, from + 1, host, dot, n)
   } else {
@@ -621,7 +615,7 @@ proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str, dot: i64) -> Bo
 proc x509.is_for(ref s: Str, c: x509.Cert, ref host: x509.Host) -> Bool {
   let names = c.more.names;
   let dot = match host {
-    name(n) => option.or(i64, text.find_byte(n, '.', 0), -1),
+    name(n) => option.or(text.find_byte(n, '.', 0), -1),
     _ => -1,
   };
   loop (at: i64 = names.from) -> Bool {
@@ -936,13 +930,9 @@ proc x509.same_range(ref s: Str, a: x509.Range, ref t: Str, b: x509.Range) -> Bo
 
 fn x509.cert(ref p: x509.Pool, i: i64) -> option.Option(x509.Cert) {
   if 0 <= i {
-    if i < vec.len(x509.Cert, p.certs) {
-      option.Option.some(x509.Cert, vec.at(x509.Cert, p.certs, i))
-    } else {
-      option.Option.none(x509.Cert)
-    }
+    if i < vec.len(p.certs) { option.Option.some(p.certs[i]) } else { option.Option.none() }
   } else {
-    option.Option.none(x509.Cert)
+    option.Option.none()
   }
 }
 
@@ -966,9 +956,7 @@ proc x509.is_on(p: x509.Path, i: i64) -> Bool {
 // the whole search and not for each step: so many signatures, and so many bytes of limits on names, of which
 // each limit counts 32 more than it has, every time that a name is compared with it. A certificate of a hundred
 // names under one with five hundred limits takes a third of it.
-type x509.Budget {
-  mk(signatures: i64, work: i64),
-}
+type x509.Budget { mk(signatures: i64, work: i64) }
 
 fn x509.budget() -> x509.Budget { x509.Budget.mk(20, 8388608) }
 

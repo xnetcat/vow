@@ -14,9 +14,7 @@ import "std/time.vow";
 // ----- Days -----
 
 // `month` from 1 to 12, `day` from 1 on.
-type calendar.Date {
-  date(year: i64, month: i64, day: i64),
-}
+type calendar.Date { date(year: i64, month: i64, day: i64) }
 
 fn calendar.is_leap(year: i64) -> Bool {
   i64.rem(year, 4) == 0 && (i64.rem(year, 100) != 0 || i64.rem(year, 400) == 0)
@@ -26,12 +24,10 @@ fn calendar.is_leap(year: i64) -> Bool {
 fn calendar.days_in(year: i64, month: i64) -> i64 {
   if month < 1 || 12 < month {
     0
+  } else if month == 2 {
+    if calendar.is_leap(year) { 29 } else { 28 }
   } else {
-    if month == 2 {
-      if calendar.is_leap(year) { 29 } else { 28 }
-    } else {
-      if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
-    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
   }
 }
 
@@ -43,8 +39,7 @@ fn calendar.is_date(d: calendar.Date) -> Bool {
 // and month 13 the first of the next year.
 fn calendar.day(d: calendar.Date) -> i64 {
   // Years begin in March here, so that the day that a leap year adds is the last one. 146097 days are 400 years.
-  let months = d.month
-    - 3;
+  let months = d.month - 3;
   let year = d.year + time.floor_div(months, 12);
   let month = months - 12 * time.floor_div(months, 12);
   let era = time.floor_div(year, 400);
@@ -98,9 +93,9 @@ fn calendar.of_ns(ns: i64, offset: i64) -> calendar.Moment {
 // Its nanoseconds since 1970; none before the year 1678 and after 2261, where they do not fit into an `i64`.
 fn calendar.ns(m: calendar.Moment) -> option.Option(i64) {
   if -9223372036 < m.seconds && m.seconds < 9223372036 {
-    option.Option.some(i64, m.seconds * 1000000000 + m.nanosecond)
+    option.Option.some(m.seconds * 1000000000 + m.nanosecond)
   } else {
-    option.Option.none(i64)
+    option.Option.none()
   }
 }
 
@@ -161,8 +156,7 @@ fn calendar.push_date(out: Str, d: calendar.Date) -> Str {
 fn calendar.date_text(d: calendar.Date) -> Str { calendar.push_date("", d) }
 
 // The digits of `n` below `unit`, without the zeros at the end.
-fn calendar.push_fraction(out: Str, n: i64, unit: i64) -> Str
-  decreases unit {
+fn calendar.push_fraction(out: Str, n: i64, unit: i64) -> Str decreases unit {
   if 0 < n && 0 < unit {
     calendar.push_fraction(
       text.push_byte(out, 48 + i64.div(n, unit)), i64.rem(n, unit), i64.div(unit, 10)
@@ -196,8 +190,7 @@ fn calendar.push(out: Str, m: calendar.Moment) -> Str {
 fn calendar.text(m: calendar.Moment) -> Str { calendar.push("", m) }
 
 // The number in the `n` digits from `i` on, or -1.
-fn calendar.digits(ref s: Str, i: i64, n: i64, x: i64) -> i64
-  decreases n {
+fn calendar.digits(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
   if 0 < n {
     let b = text.byte_at(s, i);
     if text.is_digit(b) { calendar.digits(s, i + 1, n - 1, x * 10 + b - 48) } else { -1 }
@@ -213,14 +206,14 @@ fn calendar.date_at(ref s: Str, i: i64) -> option.Option(calendar.Date) {
   );
   if 0 <= d.year && text.byte_at(s, i + 4) == '-' && text.byte_at(s, i + 7) == '-'
     && calendar.is_date(d) {
-    option.Option.some(calendar.Date, d)
+    option.Option.some(d)
   } else {
-    option.Option.none(calendar.Date)
+    option.Option.none()
   }
 }
 
 fn calendar.parse_date(ref s: Str) -> option.Option(calendar.Date) {
-  if Str.len(s) == 10 { calendar.date_at(s, 0) } else { option.Option.none(calendar.Date) }
+  if Str.len(s) == 10 { calendar.date_at(s, 0) } else { option.Option.none() }
 }
 
 // The second of the day in `23:59:59` from `i` on, or -1; 86400 for `23:59:60`.
@@ -237,16 +230,12 @@ fn calendar.clock_at(ref s: Str, i: i64) -> i64 {
 }
 
 // The nanoseconds in the digits from `i` on, of which those after the ninth do not count. `unit`: what the next one is worth.
-type calendar.Fraction {
-  fraction(nanosecond: i64, end: i64),
-}
+type calendar.Fraction { fraction(nanosecond: i64, end: i64) }
 
-fn calendar.fraction_at(
-  ref s: Str, i: i64, n: i64, unit: i64, ghost ok: Eq(Bool, 0 <= i, true)
-) -> calendar.Fraction
-  decreases Str.len(s) - i {
+fn calendar.fraction_at(ref s: Str, i: i64, n: i64, unit: i64) -> calendar.Fraction
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     if text.is_digit(b) {
       calendar.fraction_at(s, i + 1, n + (b - 48) * unit, i64.div(unit, 10))
     } else {
@@ -299,7 +288,6 @@ fn calendar.parse(ref s: Str) -> option.Option(calendar.Moment) {
       if (mark == 'T' || mark == 't' || mark == ' ') && 0 <= clock && end != 20 && offset != 10000
         && (if leap { calendar.ends_month(seconds) } else { true }) {
         option.Option.some(
-          calendar.Moment,
           calendar.Moment.moment(seconds, if leap { 0 } else { nanosecond }, offset)
         )
       } else {
@@ -361,11 +349,9 @@ fn calendar.http_parts(good: Bool, year: i64, month: i64, day: i64, clock: i64) 
 ) {
   let d = calendar.Date.date(year, month + 1, day);
   if good && 0 <= year && calendar.is_date(d) && 0 <= clock {
-    option.Option.some(
-      calendar.Moment, calendar.Moment.moment(calendar.day(d) * 86400 + clock, 0, 0)
-    )
+    option.Option.some(calendar.Moment.moment(calendar.day(d) * 86400 + clock, 0, 0))
   } else {
-    option.Option.none(calendar.Moment)
+    option.Option.none()
   }
 }
 

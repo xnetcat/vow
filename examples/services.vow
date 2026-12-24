@@ -15,9 +15,7 @@ import "std/text.vow";
 import "std/time.vow";
 
 // In whole seconds since 1970.
-proc remind.now() -> i64 needs time.Clock {
-  i64.div(time.Clock.now(), 1000000000)
-}
+proc remind.now() -> i64 needs time.Clock { i64.div(time.Clock.now(), 1000000000) }
 
 proc remind.add(ref file: Str, seconds: i64, ref what: Str) -> io.Done needs fs.Files, time.Clock {
   let line = std.push_newline(
@@ -29,9 +27,7 @@ proc remind.add(ref file: Str, seconds: i64, ref what: Str) -> io.Done needs fs.
 }
 
 // The texts of the reminders that are due, and the lines of the others.
-type remind.Parts : Own {
-  parts(due: Str, later: Str),
-}
+type remind.Parts : Own { parts(due: Str, later: Str) }
 
 // A line without a time is due at once: nobody would find it otherwise.
 proc remind.split(ref s: Str, now: i64) -> remind.Parts {

@@ -8,14 +8,12 @@
 // - A `proc` without a result type gives nothing back; for `main` that is exit code 0.
 
 // Books the seat `at`.
-fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n)
-  where 0 <= at, at < n {
+fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <= at, at < n {
   Array.set(seats, at, 1)
 }
 
 // Prints one of four rows of ten seats.
-proc show_row(ref seats: Array(i64, 40), row: i64)
-  where 0 <= row, row < 4 {
+proc show_row(ref seats: Array(i64, 40), row: i64) where 0 <= row, row < 4 {
   print($"row {row}: ");
   loop (i: i64 = 0) -> Unit where 0 <= i {
     if i < 10 {

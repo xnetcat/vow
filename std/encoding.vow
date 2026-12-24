@@ -21,9 +21,7 @@ type encoding.Decoded : Own {
 }
 
 // A string of `n` bytes, unless `n` is negative: a length of 2^62, doubled, would not be a number.
-type encoding.Text(n: i64) : Own {
-  text(s: Str, ghost len: Eq(Bool, n < 0 || Str.len(s) == n, true)),
-}
+type encoding.Text(n: i64) : Own { text(s: Str) where len: n < 0 || Str.len(s) == n }
 
 // Text that is thrown away because of what stands at `at`.
 fn encoding.wrong(s: Str, at: i64) -> encoding.Decoded {
@@ -34,12 +32,12 @@ fn encoding.wrong(s: Str, at: i64) -> encoding.Decoded {
 // `s`, which has `n` bytes. That is asked once, at run time, instead of being proved for each byte.
 fn encoding.sized(s: Str, n: i64) -> encoding.Text(n) {
   if n < 0 || Str.len(s) == n {
-    encoding.Text.text(n, s)
+    encoding.Text.text(s)
   } else {
     // It does not come to this.
     let u = Str.drop(s);
-    ghost let _ = Bytes.to_str_len(n, Bytes.new(n, 0));
-    encoding.Text.text(n, Bytes.to_str(n, Bytes.new(n, 0)))
+    ghost let _ = Bytes.to_str_len(Bytes.new(n, 0));
+    encoding.Text.text(Bytes.to_str(Bytes.new(n, 0)))
   }
 }
 
@@ -59,9 +57,7 @@ fn encoding.at_least(x: i64, k: i64) -> i64 {
 // ----- Hexadecimal digits -----
 
 // The digit for `n`, from 0 to 15.
-fn encoding.nibble(n: i64) -> i64 {
-  if n < 10 { n + 48 } else { n + 87 }
-}
+fn encoding.nibble(n: i64) -> i64 { if n < 10 { n + 48 } else { n + 87 } }
 
 // The number that a digit stands for, or -1.
 fn encoding.nibble_value(c: i64) -> i64 {
@@ -76,16 +72,13 @@ fn encoding.nibble_value(c: i64) -> i64 {
   }
 }
 
-fn encoding.nibble_back(n: i64, ghost ok: Eq(Bool, 0 <= n && n < 16, true)) -> Eq(
-  i64, encoding.nibble_value(encoding.nibble(n)), n
-) {
+fn encoding.nibble_back(n: i64) -> Eq(i64, encoding.nibble_value(encoding.nibble(n)), n)
+  where 0 <= n && n < 16 {
   auto
 }
 
 // The digits for eight numbers from 0 to 15.
-fn encoding.nibbles(x: i64) -> i64 {
-  x + encoding.all(48) + encoding.at_least(x, 10) * 39
-}
+fn encoding.nibbles(x: i64) -> i64 { x + encoding.all(48) + encoding.at_least(x, 10) * 39 }
 
 // The eight digits of the four low bytes of `x`.
 fn encoding.hex_word(x: i64) -> i64 {
@@ -96,10 +89,9 @@ fn encoding.hex_word(x: i64) -> i64 {
   )
 }
 
-fn encoding.hex_rest(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases Str.len(s) - i {
+fn encoding.hex_rest(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     let r = text.push_byte(r, encoding.nibble(i64.shr_u(b, 4)));
     encoding.hex_rest(s, i + 1, text.push_byte(r, encoding.nibble(i64.and(b, 15))))
   } else {
@@ -107,8 +99,7 @@ fn encoding.hex_rest(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true
   }
 }
 
-fn encoding.hex_from(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases Str.len(s) - i {
+fn encoding.hex_from(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 {
     let x = text.word(s, i);
     let r = text.push_word(r, encoding.hex_word(i64.and(x, 4294967295)));
@@ -119,25 +110,21 @@ fn encoding.hex_from(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true
 }
 
 // The bytes of `s` as hexadecimal digits, two for each, in small letters.
-fn encoding.hex(ref s: Str) -> Str {
-  encoding.hex_from(s, 0, text.with_capacity(Str.len(s) * 2))
-}
+fn encoding.hex(ref s: Str) -> Str { encoding.hex_from(s, 0, text.with_capacity(Str.len(s) * 2)) }
 
 // The same with its length.
 fn encoding.hex_sized(ref s: Str) -> encoding.Text(Str.len(s) * 2) {
   encoding.sized(encoding.hex(s), Str.len(s) * 2)
 }
 
-fn encoding.unhex_rest(
-  ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> encoding.Decoded
-  decreases Str.len(s) - i {
+fn encoding.unhex_rest(ref s: Str, i: i64, r: Str) -> encoding.Decoded
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let high = encoding.nibble_value(Str.byte(s, i));
+    let high = encoding.nibble_value(s[i]);
     if high < 0 {
       encoding.wrong(r, i)
     } else if i < Str.len(s) - 1 {
-      let low = encoding.nibble_value(Str.byte(s, i + 1));
+      let low = encoding.nibble_value(s[i + 1]);
       if low < 0 {
         encoding.wrong(r, i + 1)
       } else {
@@ -168,10 +155,8 @@ fn encoding.unhex_word(c: i64) -> i64 {
   }
 }
 
-fn encoding.unhex_from(
-  ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> encoding.Decoded
-  decreases Str.len(s) - i {
+fn encoding.unhex_from(ref s: Str, i: i64, r: Str) -> encoding.Decoded
+  where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 16 {
     let a = encoding.unhex_word(text.word(s, i));
     let b = encoding.unhex_word(text.word(s, i + 8));
@@ -228,9 +213,10 @@ fn encoding.sextet_value(c: i64, web: Bool) -> i64 {
   }
 }
 
-fn encoding.sextet_back(n: i64, web: Bool, ghost ok: Eq(Bool, 0 <= n && n < 64, true)) -> Eq(
-  i64, encoding.sextet_value(encoding.sextet(n, web), web), n
-) {
+fn encoding.sextet_back(
+  n: i64, web: Bool
+) -> Eq(i64, encoding.sextet_value(encoding.sextet(n, web), web), n)
+  where 0 <= n && n < 64 {
   match web {
     true => auto,
     false => auto,
@@ -265,15 +251,13 @@ fn encoding.base64_len(n: i64, pad: Bool) -> i64 {
   i64.div(n, 3) * 4 + (if rest == 0 { 0 } else if pad { 4 } else { rest + 1 })
 }
 
-fn encoding.base64_rest(
-  ref s: Str, i: i64, r: Str, web: Bool, pad: Bool, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn encoding.base64_rest(ref s: Str, i: i64, r: Str, web: Bool, pad: Bool) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let left = Str.len(s) - i;
-    let a = Str.byte(s, i);
-    let b = if 1 < left { Str.byte(s, i + 1) } else { 0 };
-    let c = if 2 < left { Str.byte(s, i + 2) } else { 0 };
+    let a = s[i];
+    let b = if 1 < left { s[i + 1] } else { 0 };
+    let c = if 2 < left { s[i + 2] } else { 0 };
     let r = text.push_byte(r, encoding.sextet(i64.shr_u(a, 2), web));
     let r = text.push_byte(
       r, encoding.sextet(i64.or(i64.shl(i64.and(a, 3), 4), i64.shr_u(b, 4)), web)
@@ -298,10 +282,8 @@ fn encoding.base64_rest(
   }
 }
 
-fn encoding.base64_from(
-  ref s: Str, i: i64, r: Str, web: Bool, pad: Bool, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn encoding.base64_from(ref s: Str, i: i64, r: Str, web: Bool, pad: Bool) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 {
     let r = text.push_word(r, encoding.sextets(encoding.spread(text.word(s, i)), web));
     encoding.base64_from(s, i + 6, r, web, pad)
@@ -315,15 +297,11 @@ fn encoding.base64_as(ref s: Str, web: Bool, pad: Bool) -> Str {
 }
 
 // The bytes of `s` in base64 with the alphabet `A-Z a-z 0-9 + /` and `=` at the end (RFC 4648, 4).
-fn encoding.base64(ref s: Str) -> Str {
-  encoding.base64_as(s, false, true)
-}
+fn encoding.base64(ref s: Str) -> Str { encoding.base64_as(s, false, true) }
 
 // In base64 with the alphabet for addresses and file names, `A-Z a-z 0-9 - _` (RFC 4648, 5), with `=` at
 // the end if `pad`.
-fn encoding.base64url(ref s: Str, pad: Bool) -> Str {
-  encoding.base64_as(s, true, pad)
-}
+fn encoding.base64url(ref s: Str, pad: Bool) -> Str { encoding.base64_as(s, true, pad) }
 
 // Base64 with its length.
 fn encoding.base64_sized(ref s: Str, web: Bool, pad: Bool) -> encoding.Text(
@@ -368,17 +346,14 @@ fn encoding.pack(x: i64) -> i64 {
 }
 
 // The last characters, from `i` on up to `end`, where the `=` begin.
-fn encoding.unbase64_rest(
-  ref s: Str, i: i64, end: i64, r: Str, web: Bool, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, end <= Str.len(s), true)
-) -> encoding.Decoded
-  decreases end - i {
+fn encoding.unbase64_rest(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> encoding.Decoded
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if i < end {
     let left = end - i;
-    let a = encoding.sextet_value(Str.byte(s, i), web);
-    let b = if 1 < left { encoding.sextet_value(Str.byte(s, i + 1), web) } else { 0 };
-    let c = if 2 < left { encoding.sextet_value(Str.byte(s, i + 2), web) } else { 0 };
-    let d = if 3 < left { encoding.sextet_value(Str.byte(s, i + 3), web) } else { 0 };
+    let a = encoding.sextet_value(s[i], web);
+    let b = if 1 < left { encoding.sextet_value(s[i + 1], web) } else { 0 };
+    let c = if 2 < left { encoding.sextet_value(s[i + 2], web) } else { 0 };
+    let d = if 3 < left { encoding.sextet_value(s[i + 3], web) } else { 0 };
     // The bits that a missing character would continue are 0.
     if a < 0 {
       encoding.wrong(r, i)
@@ -404,11 +379,8 @@ fn encoding.unbase64_rest(
   }
 }
 
-fn encoding.unbase64_from(
-  ref s: Str, i: i64, end: i64, r: Str, web: Bool, ghost lo: Eq(Bool, 0 <= i, true),
-  ghost hi: Eq(Bool, end <= Str.len(s), true)
-) -> encoding.Decoded
-  decreases end - i {
+fn encoding.unbase64_from(ref s: Str, i: i64, end: i64, r: Str, web: Bool) -> encoding.Decoded
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if 32 <= end && i <= end - 32 {
     let a = encoding.sextet_word(text.word(s, i), web);
     let b = encoding.sextet_word(text.word(s, i + 8), web);
@@ -453,9 +425,7 @@ fn encoding.unbase64_as(ref s: Str, web: Bool, pad: Bool) -> encoding.Decoded {
 }
 
 // The bytes that `s` stands for, in base64 with `=` at the end.
-fn encoding.unbase64(ref s: Str) -> encoding.Decoded {
-  encoding.unbase64_as(s, false, true)
-}
+fn encoding.unbase64(ref s: Str) -> encoding.Decoded { encoding.unbase64_as(s, false, true) }
 
 // The same with the alphabet for addresses and file names. `pad`: whether there must be `=` at the end,
 // or must not.
@@ -473,12 +443,10 @@ fn encoding.in_set(low: i64, high: i64, c: i64) -> Bool {
 }
 
 // The set of the characters of `s` and those of the set given, one half of it.
-fn encoding.set_of(
-  ref s: Str, i: i64, set: i64, high: Bool, ghost lo: Eq(Bool, 0 <= i, true)
-) -> i64
-  decreases Str.len(s) - i {
+fn encoding.set_of(ref s: Str, i: i64, set: i64, high: Bool) -> i64
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let c = Str.byte(s, i);
+    let c = s[i];
     let here = if high { 64 <= c && c < 128 } else { c < 64 };
     encoding.set_of(
       s, i + 1, if here { i64.or(set, i64.shl(1, i64.and(c, 63))) } else { set }, high
@@ -489,16 +457,12 @@ fn encoding.set_of(
 }
 
 // `n` from 0 to 15 as a digit with a capital letter, as RFC 3986 wants them.
-fn encoding.capital(n: i64) -> i64 {
-  if n < 10 { n + 48 } else { n + 55 }
-}
+fn encoding.capital(n: i64) -> i64 { if n < 10 { n + 48 } else { n + 55 } }
 
-fn encoding.percent_from(
-  ref s: Str, low: i64, high: i64, plus: Bool, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn encoding.percent_from(ref s: Str, low: i64, high: i64, plus: Bool, i: i64, r: Str) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let c = Str.byte(s, i);
+    let c = s[i];
     let r = if encoding.in_set(low, high, c) {
       text.push_byte(r, c)
     } else if plus && c == ' ' {
@@ -537,12 +501,10 @@ fn encoding.form(ref s: Str) -> Str {
   )
 }
 
-fn encoding.unpercent_from(
-  ref s: Str, plus: Bool, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> encoding.Decoded
-  decreases Str.len(s) - i {
+fn encoding.unpercent_from(ref s: Str, plus: Bool, i: i64, r: Str) -> encoding.Decoded
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let c = Str.byte(s, i);
+    let c = s[i];
     if c != '%' {
       encoding.unpercent_from(
         s, plus, i + 1, text.push_byte(r, if plus && c == '+' { ' ' } else { c })
@@ -581,31 +543,29 @@ type encoding.Char(left: i64) {
   // The character `code`, a number that Unicode has given out for characters, in `size` bytes.
   char(
     code: i64, size: i64,
-    ghost real: Eq(Bool, 0 <= code && code < 1114112 && (code < 55296 || 57344 <= code), true),
-    ghost fits: Eq(Bool, 0 < size && size <= 4 && size <= left, true)
+    ghost real: 0 <= code && code < 1114112 && (code < 55296 || 57344 <= code),
+    ghost fits: 0 < size && size <= 4 && size <= left
   ),
   // No UTF-8: the first `size` bytes are the beginning of a character, or one byte that is none. Unicode
   // puts one U+FFFD in place of them (3.9, "maximal subpart").
-  bad(size: i64, ghost fits: Eq(Bool, 0 < size && size <= 3 && size <= left, true)),
+  bad(size: i64) where fits: 0 < size && size <= 3 && size <= left,
   // The text ends here.
-  done(ghost none: Eq(Bool, left <= 0, true)),
+  done(ghost none: left <= 0),
 }
 
 // The character of `s` that starts with byte `i`.
-fn encoding.char_at(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> encoding.Char(
-  Str.len(s) - i
-) {
+fn encoding.char_at(ref s: Str, i: i64) -> encoding.Char(Str.len(s) - i) where 0 <= i {
   let left = Str.len(s) - i;
   if left <= 0 {
     encoding.Char.done(left)
   } else {
-    let a = Str.byte(s, i);
+    let a = s[i];
     if a < 128 {
       encoding.Char.char(left, a, 1)
     } else if a < 194 || 244 < a || left < 2 {
       encoding.Char.bad(left, 1)
     } else {
-      let b = Str.byte(s, i + 1);
+      let b = s[i + 1];
       // Not every second byte can follow: a longer form than needed, U+D800 to U+DFFF, above U+10FFFF.
       let least = if a == 224 { 160 } else if a == 240 { 144 } else { 128 };
       let most = if a == 237 { 159 } else if a == 244 { 143 } else { 191 };
@@ -616,7 +576,7 @@ fn encoding.char_at(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> enc
       } else if left < 3 {
         encoding.Char.bad(left, 2)
       } else {
-        let c = Str.byte(s, i + 2);
+        let c = s[i + 2];
         if c < 128 || 191 < c {
           encoding.Char.bad(left, 2)
         } else if a < 240 {
@@ -624,7 +584,7 @@ fn encoding.char_at(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> enc
         } else if left < 4 {
           encoding.Char.bad(left, 3)
         } else {
-          let d = Str.byte(s, i + 3);
+          let d = s[i + 3];
           if d < 128 || 191 < d {
             encoding.Char.bad(left, 3)
           } else {
@@ -638,8 +598,7 @@ fn encoding.char_at(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> enc
   }
 }
 
-fn encoding.utf8_from(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
+fn encoding.utf8_from(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i <= Str.len(s) - 8 && i64.and(text.word(s, i), -9187201950435737472) == 0 {
     encoding.utf8_from(s, i + 8)
   } else {
@@ -656,59 +615,45 @@ fn encoding.utf8_from(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i
 fn encoding.utf8_end(ref s: Str) -> i64 { encoding.utf8_from(s, 0) }
 
 // Is all of `s` UTF-8?
-fn encoding.is_utf8(ref s: Str) -> Bool {
-  encoding.utf8_from(s, 0) == Str.len(s)
-}
+fn encoding.is_utf8(ref s: Str) -> Bool { encoding.utf8_from(s, 0) == Str.len(s) }
 
 // Calls `f` with each character and what came of the ones before it. What is not UTF-8 is U+FFFD.
-fn encoding.fold_from(
-  ghost A: Own, ref s: Str, i: i64, r: A, f: (acc: A, c: i64) -> A, ghost lo: Eq(Bool, 0 <= i, true)
-) -> A
-  decreases Str.len(s) - i {
+fn encoding.fold_from(ghost A: Own, ref s: Str, i: i64, r: A, f: (acc: A, c: i64) -> A) -> A
+  where 0 <= i decreases Str.len(s) - i {
   match encoding.char_at(s, i) {
-    char(code, size) => encoding.fold_from(A, s, i + size, f(r, code), f),
-    bad(size) => encoding.fold_from(A, s, i + size, f(r, 65533), f),
+    char(code, size) => encoding.fold_from(s, i + size, f(r, code), f),
+    bad(size) => encoding.fold_from(s, i + size, f(r, 65533), f),
     done => r,
   }
 }
 
 fn encoding.fold(ghost A: Own, ref s: Str, r: A, f: (acc: A, c: i64) -> A) -> A {
-  encoding.fold_from(A, s, 0, r, f)
+  encoding.fold_from(s, 0, r, f)
 }
 
 // The characters of `s`, with U+FFFD for what is not UTF-8.
 fn encoding.chars(ref s: Str) -> vec.Vec(i64) {
-  encoding.fold(vec.Vec(i64), s, vec.new(i64), fn(v: vec.Vec(i64), c: i64) => vec.push(i64, v, c))
+  encoding.fold(vec.Vec(i64), s, vec.new(), fn(v, c) => vec.push(v, c))
 }
 
 // How many characters `s` has.
-fn encoding.count(ref s: Str) -> i64 {
-  encoding.fold(i64, s, 0, fn(n: i64, _: i64) => n + 1)
-}
+fn encoding.count(ref s: Str) -> i64 { encoding.fold(s, 0, fn(n, _) => n + 1) }
 
 // `s` in UTF-8: itself, but with U+FFFD for what was not.
 fn encoding.repaired(s: Str) -> Str {
   if encoding.is_utf8(s) {
     s
   } else {
-    let r = encoding.fold(Str, s, text.with_capacity(Str.len(s) + 2), text.push_char);
+    let r = encoding.fold(s, text.with_capacity(Str.len(s) + 2), text.push_char);
     let u = Str.drop(s);
     r
   }
 }
 
-fn encoding.of_chars_from(
-  ref v: vec.Vec(i64), i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases vec.len(i64, v) - i {
-  if i < vec.len(i64, v) {
-    encoding.of_chars_from(v, i + 1, text.push_char(r, vec.at(i64, v, i)))
-  } else {
-    r
-  }
+fn encoding.of_chars_from(ref v: vec.Vec(i64), i: i64, r: Str) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { encoding.of_chars_from(v, i + 1, text.push_char(r, v[i])) } else { r }
 }
 
 // The characters of `v` in UTF-8, with U+FFFD for a number that is no character.
-fn encoding.of_chars(ref v: vec.Vec(i64)) -> Str {
-  encoding.of_chars_from(v, 0, "")
-}
+fn encoding.of_chars(ref v: vec.Vec(i64)) -> Str { encoding.of_chars_from(v, 0, "") }

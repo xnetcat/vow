@@ -1,7 +1,5 @@
 // A run-time value: the checker knows nothing about a proc result.
-proc input() -> i64 {
-  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
-}
+proc input() -> i64 { loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } } }
 
 type Found { none, some(age: i64) }
 

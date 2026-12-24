@@ -4,19 +4,13 @@
 // for an arbitrary `b`. In the `else` branch of `if b == 0` there is, and the compiler finds
 // it; to give it by hand, write `if b == 0 with h { .. } else { i64.div(a, b, h) }`.
 
-fn safe_div(a: i64, b: i64) -> i64 {
-  if b == 0 { 0 } else { i64.div(a, b) }
-}
+fn safe_div(a: i64, b: i64) -> i64 { if b == 0 { 0 } else { i64.div(a, b) } }
 
 // The remainder with the same guard; i64.rem truncates toward zero like i64.div.
-fn safe_rem(a: i64, b: i64) -> i64 {
-  if b == 0 { a } else { i64.rem(a, b) }
-}
+fn safe_rem(a: i64, b: i64) -> i64 { if b == 0 { a } else { i64.rem(a, b) } }
 
 // The average of two numbers; that 2 is not 0 is found by computing `2 == 0`.
-fn average(a: i64, b: i64) -> i64 {
-  i64.div(a + b, 2)
-}
+fn average(a: i64, b: i64) -> i64 { i64.div(a + b, 2) }
 
 proc main() -> i64 {
   io.print_i64(safe_div(7, 2));

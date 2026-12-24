@@ -15,7 +15,7 @@ import "std/option.vow";
 import "std/text.vow";
 
 type decimal.Dec : Own {
-  dec(units: bigint.Int, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)),
+  dec(units: bigint.Int, scale: i64) where ok: 0 <= scale && scale <= 1000000000,
 }
 
 type decimal.Rounding {
@@ -31,15 +31,12 @@ type decimal.Rounding {
 }
 
 // `n` divided by 10 to the `scale`: `decimal.of(1999, 2)` is 19.99.
-fn decimal.of(
-  n: i64, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
-) -> decimal.Dec {
+fn decimal.of(n: i64, scale: i64) -> decimal.Dec where 0 <= scale && scale <= 1000000000 {
   decimal.Dec.dec(bigint.of(n), scale)
 }
 
-fn decimal.of_int(
-  n: bigint.Int, scale: i64, ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
-) -> decimal.Dec {
+fn decimal.of_int(n: bigint.Int, scale: i64) -> decimal.Dec
+  where 0 <= scale && scale <= 1000000000 {
   decimal.Dec.dec(n, scale)
 }
 
@@ -93,9 +90,7 @@ fn decimal.sum(ref a: decimal.Dec, ref b: decimal.Dec, minus: Bool) -> decimal.D
 }
 
 // The scale is the larger one of both.
-fn decimal.add(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec {
-  decimal.sum(a, b, false)
-}
+fn decimal.add(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec { decimal.sum(a, b, false) }
 
 fn decimal.sub(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec { decimal.sum(a, b, true) }
 
@@ -186,10 +181,8 @@ fn decimal.lowered(ref x: bigint.Int, n: i64, how: decimal.Rounding) -> bigint.I
 }
 
 // `a` with `scale` digits after the point.
-fn decimal.round(
-  ref a: decimal.Dec, scale: i64, how: decimal.Rounding,
-  ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
-) -> decimal.Dec {
+fn decimal.round(ref a: decimal.Dec, scale: i64, how: decimal.Rounding) -> decimal.Dec
+  where 0 <= scale && scale <= 1000000000 {
   if a.scale <= scale {
     decimal.Dec.dec(decimal.shifted(a.units, scale - a.scale), scale)
   } else {
@@ -212,11 +205,11 @@ fn decimal.mul(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec {
 
 // `a / b` with `scale` digits after the point; `none` if `b` is 0.
 fn decimal.div(
-  ref a: decimal.Dec, ref b: decimal.Dec, scale: i64, how: decimal.Rounding,
-  ghost ok: Eq(Bool, 0 <= scale && scale <= 1000000000, true)
-) -> option.Owned(decimal.Dec) {
+  ref a: decimal.Dec, ref b: decimal.Dec, scale: i64, how: decimal.Rounding
+) -> option.Owned(decimal.Dec)
+  where 0 <= scale && scale <= 1000000000 {
   if bigint.is_zero(b.units) {
-    option.Owned.none(decimal.Dec)
+    option.Owned.none()
   } else {
     let more = scale + b.scale - a.scale;
     let x = decimal.shifted(a.units, more);
@@ -224,7 +217,7 @@ fn decimal.div(
     let q = decimal.quotient(x, y, how);
     let _ = bigint.free(x);
     let _ = bigint.free(y);
-    option.Owned.some(decimal.Dec, decimal.Dec.dec(q, scale))
+    option.Owned.some(decimal.Dec.dec(q, scale))
   }
 }
 
@@ -252,13 +245,8 @@ fn decimal.text(ref a: decimal.Dec) -> Str {
 }
 
 // The end of the digits that start at `i`.
-fn decimal.digits(ref s: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    if text.is_digit(Str.byte(s, i)) { decimal.digits(s, i + 1) } else { i }
-  } else {
-    i
-  }
+fn decimal.digits(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { if text.is_digit(s[i]) { decimal.digits(s, i + 1) } else { i } } else { i }
 }
 
 // The number that `s` is: `12`, `-0.50`, `+3.0`, with a digit on both sides of a point, and nothing else. The scale is the number
@@ -274,21 +262,20 @@ fn decimal.parse(ref s: Str) -> option.Owned(decimal.Dec) {
   };
   let scale = if point { end - mid - 1 } else { 0 };
   if mid <= start || end != Str.len(s) || (point && scale <= 0) || scale < 0 || 1000000000 < scale {
-    option.Owned.none(decimal.Dec)
+    option.Owned.none()
   } else {
     let t = text.append_range(text.slice(s, 0, mid), s, if point { mid + 1 } else { mid }, end);
     let n = bigint.parse(t);
     let _ = Str.drop(t);
     match n {
-      none => option.Owned.none(decimal.Dec),
-      some(units) => option.Owned.some(decimal.Dec, decimal.Dec.dec(units, scale)),
+      none => option.Owned.none(),
+      some(units) => option.Owned.some(decimal.Dec.dec(units, scale)),
     }
   }
 }
 
 // `n` and how many zeros stand before `end`, but not more than `most`.
-fn decimal.zeros(ref s: Str, end: i64, most: i64, n: i64, ghost ok: Eq(Bool, 0 <= n, true)) -> i64
-  decreases most - n {
+fn decimal.zeros(ref s: Str, end: i64, most: i64, n: i64) -> i64 where 0 <= n decreases most - n {
   if n < most && text.byte_at(s, end - 1) == '0' {
     decimal.zeros(s, end - 1, most, n + 1)
   } else {

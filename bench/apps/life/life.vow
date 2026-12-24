@@ -4,14 +4,15 @@
 fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
 
 // A value that fits in a byte.
-type Byte { mk(v: i64, ghost lo: Eq(Bool, 0 <= v, true), ghost hi: Eq(Bool, v < 256, true)) }
+type Byte { mk(v: i64, ghost lo: 0 <= v, ghost hi: v < 256) }
 
 proc random() -> Bytes(262144) {
-  loop (i: i64 = 0, x: i64 = 42, g: Bytes(262144) = Bytes.new(262144, 0), ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(262144) {
+  loop (i: i64 = 0, x: i64 = 42, g: Bytes(262144) = Bytes.new(262144, 0)) -> Bytes(262144)
+    where 0 <= i {
     if i < 262144 {
       let y = next(x);
       let mk(v) = (if y < 200000 { Byte.mk(1) } else { Byte.mk(0) });
-      continue(i + 1, y, Bytes.set(262144, g, i, v))
+      continue(i + 1, y, Bytes.set(g, i, v))
     } else {
       break(g)
     }
@@ -20,40 +21,23 @@ proc random() -> Bytes(262144) {
 
 // The new value of the cell in column `x` of row `m` (rows `u` above, `d` below; each is
 // the index of the row's first cell), whose neighbours are in columns `l` and `r`.
-proc cell(
-  ref g: Bytes(262144), u: i64, m: i64, d: i64, l: i64, x: i64, r: i64,
-  ghost u1: Eq(Bool, 0 <= u, true), ghost u2: Eq(Bool, u <= 261632, true),
-  ghost m1: Eq(Bool, 0 <= m, true), ghost m2: Eq(Bool, m <= 261632, true),
-  ghost d1: Eq(Bool, 0 <= d, true), ghost d2: Eq(Bool, d <= 261632, true),
-  ghost l1: Eq(Bool, 0 <= l, true), ghost l2: Eq(Bool, l < 512, true),
-  ghost x1: Eq(Bool, 0 <= x, true), ghost x2: Eq(Bool, x < 512, true),
-  ghost r1: Eq(Bool, 0 <= r, true), ghost r2: Eq(Bool, r < 512, true),
-) -> Byte {
-  let n = Bytes.get(262144, g, u + l) + Bytes.get(262144, g, u + x)
-    + Bytes.get(262144, g, u + r) + Bytes.get(262144, g, m + l)
-    + Bytes.get(262144, g, m + r) + Bytes.get(262144, g, d + l)
-    + Bytes.get(262144, g, d + x) + Bytes.get(262144, g, d + r);
-  if n == 3 { Byte.mk(1) } else if n == 2 {
-    Byte.mk(Bytes.get(262144, g, m + x))
-  } else {
-    Byte.mk(0)
-  }
+proc cell(ref g: Bytes(262144), u: i64, m: i64, d: i64, l: i64, x: i64, r: i64) -> Byte
+  where 0 <= u, u <= 261632, 0 <= m, m <= 261632, 0 <= d, d <= 261632, 0 <= l, l < 512, 0 <= x,
+    x < 512, 0 <= r, r < 512 {
+  let n = g[u + l] + g[u + x] + g[u + r] + g[m + l] + g[m + r] + g[d + l] + g[d + x] + g[d + r];
+  if n == 3 { Byte.mk(1) } else if n == 2 { Byte.mk(g[m + x]) } else { Byte.mk(0) }
 }
 
-proc row(
-  ref g: Bytes(262144), h: Bytes(262144), u: i64, m: i64, d: i64,
-  ghost u1: Eq(Bool, 0 <= u, true), ghost u2: Eq(Bool, u <= 261632, true),
-  ghost m1: Eq(Bool, 0 <= m, true), ghost m2: Eq(Bool, m <= 261632, true),
-  ghost d1: Eq(Bool, 0 <= d, true), ghost d2: Eq(Bool, d <= 261632, true),
-) -> Bytes(262144) {
+proc row(ref g: Bytes(262144), h: Bytes(262144), u: i64, m: i64, d: i64) -> Bytes(262144)
+  where 0 <= u, u <= 261632, 0 <= m, m <= 261632, 0 <= d, d <= 261632 {
   let mk(first) = cell(g, u, m, d, 511, 0, 1);
   let mk(last) = cell(g, u, m, d, 510, 511, 0);
-  let h1 = Bytes.set(262144, h, m, first);
-  let h2 = Bytes.set(262144, h1, m + 511, last);
-  loop (x: i64 = 1, k: Bytes(262144) = h2, ghost lo: Eq(Bool, 1 <= x, true)) -> Bytes(262144) {
+  let h1 = Bytes.set(h, m, first);
+  let h2 = Bytes.set(h1, m + 511, last);
+  loop (x: i64 = 1, k: Bytes(262144) = h2) -> Bytes(262144) where 1 <= x {
     if x < 511 {
       let mk(v) = cell(g, u, m, d, x - 1, x, x + 1);
-      continue(x + 1, Bytes.set(262144, k, m + x, v))
+      continue(x + 1, Bytes.set(k, m + x, v))
     } else {
       break(k)
     }
@@ -62,18 +46,18 @@ proc row(
 
 // The index of a row's first cell. (`auto` learns nothing from the arms of an `if`, so the
 // bounds travel in the result.)
-type Row { mk(at: i64, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= 261632, true)) }
+type Row { mk(at: i64, ghost lo: 0 <= at, ghost hi: at <= 261632) }
 
-fn above(y: i64, ghost lo: Eq(Bool, 0 <= y, true), ghost hi: Eq(Bool, y < 512, true)) -> Row {
+fn above(y: i64) -> Row where 0 <= y, y < 512 {
   if y == 0 { Row.mk(261632) } else { Row.mk((y - 1) * 512) }
 }
 
-fn below(y: i64, ghost lo: Eq(Bool, 0 <= y, true), ghost hi: Eq(Bool, y < 512, true)) -> Row {
+fn below(y: i64) -> Row where 0 <= y, y < 512 {
   if y == 511 { Row.mk(0) } else { Row.mk((y + 1) * 512) }
 }
 
 proc step(ref g: Bytes(262144), h: Bytes(262144)) -> Bytes(262144) {
-  loop (y: i64 = 0, k: Bytes(262144) = h, ghost lo: Eq(Bool, 0 <= y, true)) -> Bytes(262144) {
+  loop (y: i64 = 0, k: Bytes(262144) = h) -> Bytes(262144) where 0 <= y {
     if y < 512 {
       let mk(u) = above(y);
       let mk(d) = below(y);
@@ -85,22 +69,18 @@ proc step(ref g: Bytes(262144), h: Bytes(262144)) -> Bytes(262144) {
 }
 
 proc population(ref g: Bytes(262144)) -> i64 {
-  loop (i: i64 = 0, n: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < 262144 { continue(i + 1, n + Bytes.get(262144, g, i)) } else { break(n) }
+  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < 262144 { continue(i + 1, n + g[i]) } else { break(n) }
   }
 }
 
 proc checksum(ref g: Bytes(262144)) -> i64 {
-  loop (i: i64 = 0, h: i64 = 7, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < 262144 {
-      continue(i + 1, i64.rem(h * 31 + Bytes.get(262144, g, i), 1000003))
-    } else {
-      break(h)
-    }
+  loop (i: i64 = 0, h: i64 = 7) -> i64 where 0 <= i {
+    if i < 262144 { continue(i + 1, i64.rem(h * 31 + g[i], 1000003)) } else { break(h) }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   loop (t: i64 = 1, g: Bytes(262144) = random(), h: Bytes(262144) = Bytes.new(262144, 0)) -> Unit {
     if t <= 200 {
       let k = step(g, h);
@@ -108,9 +88,8 @@ proc main() -> i64 {
       continue(t + 1, k, g)
     } else {
       io.print_i64(checksum(g));
-      Bytes.drop(262144, h);
-      break(Bytes.drop(262144, g))
+      Bytes.drop(h);
+      break(Bytes.drop(g))
     }
   }
-  0
 }

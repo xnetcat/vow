@@ -5,16 +5,24 @@ fn eq.sym(ghost A: Own, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
 }
 
-fn eq.trans(ghost A: Own, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)) -> Eq(A, a, c) {
-  Eq.elim(A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
-    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a)))
+fn eq.trans(
+  ghost A: Own, ghost a: A, ghost b: A, ghost c: A, ghost h1: Eq(A, a, b), ghost h2: Eq(A, b, c)
+) -> Eq(A, a, c) {
+  Eq.elim(
+    A, b, c, fn(y: A, e: Eq(A, b, y)) => Eq(A, a, y), h2,
+    Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, a, y), h1, refl(A, a))
+  )
 }
 
-fn eq.cong(ghost A: Own, ghost B: Own, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(B, f(a), f(b)) {
+fn eq.cong(
+  ghost A: Own, ghost B: Own, ghost f: A -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)
+) -> Eq(B, f(a), f(b)) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
 }
 
 // Rewrites the type of `x` along `h`. `x` is a runtime value; only its type changes.
-fn eq.subst(ghost A: Own, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)) -> P(b) {
+fn eq.subst(
+  ghost A: Own, ghost P: A -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), x: P(a)
+) -> P(b) {
   Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => P(y), h, x)
 }

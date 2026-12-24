@@ -4,17 +4,12 @@ import "std/env.vow";
 import "std/gzip.vow";
 
 // Lines of words that follow each other as if by chance, some more often than others.
-fn words(n: i64, x: i64, ref v: vec.Vec(Str), out: Str) -> Str
-  decreases n {
+fn words(n: i64, x: i64, ref v: vec.Vec(Str), out: Str) -> Str decreases n {
   if 0 < n {
     let x = i64.and(x * 1103515245 + 12345, 2147483647);
     let y = i64.shr_u(x, 8);
     let i = i64.rem(i64.and(y, 1023) * i64.and(i64.shr_u(y, 10), 1023), 97);
-    let out = if 0 <= i && i < vec.len(Str, v) {
-      Str.concat(out, vec.at(Str, v, i))
-    } else {
-      std.push_i64(out, y)
-    };
+    let out = if 0 <= i && i < vec.len(v) { Str.concat(out, v[i]) } else { std.push_i64(out, y) };
     words(n - 1, x, v, Str.push(out, if i64.and(y, 15) == 0 { '\n' } else { ' ' }))
   } else {
     out
@@ -35,7 +30,7 @@ proc main() -> i64 {
   text.drop_list(names);
   let v = list();
   let s = words(1200000, 7, v, "");
-  vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  vec.free_all(v, fn(s) => Str.drop(s));
   let packs = if Str.eq(part, "all") || Str.eq(part, "pack") { 3 } else { 1 };
   let unpacks = if Str.eq(part, "all") || Str.eq(part, "unpack") { 10 } else { 1 };
   Str.drop(part);

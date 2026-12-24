@@ -47,8 +47,7 @@ proc fraction(s: Str, n: i64, d: i64) -> Str {
 
 // Prints "num/den = n/d" with `n/d` in lowest terms. The bounds on `num` and `den` are
 // checked once here, because `gcd` needs them as proofs.
-proc show(num: i64, den: i64)
-  where 0 < num, 0 < den {
+proc show(num: i64, den: i64) where 0 < num, 0 < den {
   if num < 1000000000 && den < 1000000000 {
     let mk(g, ka, kb) = gcd(num, den);
     let s = Str.concat(fraction("", num, den), " = ");

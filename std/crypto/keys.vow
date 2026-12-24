@@ -21,7 +21,7 @@ fn keys.clone(ref k: keys.Key) -> keys.Key {
   }
 }
 
-proc keys.drop(k: keys.Key) -> Unit {
+proc keys.drop(k: keys.Key) {
   match k {
     ec(bits, d) => ct.wipe_text(d),
     rsa(k) => rsa.drop_key(k),
@@ -39,7 +39,7 @@ type keys.Read : Own {
 proc keys.part(ref s: Str, from: i64, to: i64) -> Str {
   let n = to - from;
   if 0 <= from && from <= to && to <= Str.len(s) && 0 <= n {
-    Bytes.to_str(n, word.put_text(n, Bytes.new(n, 0), 0, s, from, n))
+    Bytes.to_str(word.put_text(Bytes.new(n, 0), 0, s, from, n))
   } else {
     ""
   }
@@ -85,7 +85,7 @@ proc keys.next(ref s: Str, at: i64, end: i64) -> keys.Next {
   }
 }
 
-proc keys.wipe_list(l: text.List) -> Unit {
+proc keys.wipe_list(l: text.List) {
   loop (l: text.List = l) -> Unit {
     match l {
       nil => break(Unit.unit),

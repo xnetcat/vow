@@ -66,8 +66,7 @@ proc fill(n: i64) -> Array(i64, n) where 0 <= n {
 
 // The result of `search` carries `a[i] == key`. With 0 <= key < 256, that proves the
 // element is a byte, which `Str.push` requires: no runtime check of the value is needed.
-proc letter(s: Str, n: i64, ref a: Array(i64, n), key: i64) -> Str
-  where 0 <= key, key < 256 {
+proc letter(s: Str, n: i64, ref a: Array(i64, n), key: i64) -> Str where 0 <= key, key < 256 {
   match search(a, key) {
     found(i) => Str.push(s, a[i]),
     missing => Str.push(s, '?'),

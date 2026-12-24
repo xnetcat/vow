@@ -165,7 +165,7 @@
  },
  {
   "program": "import \"std/simd.vow\";\n\nfn first(n: i64, ref a: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)) -> i64 {\n  simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)\n}",
-  "message": "prog.vow:4:42: error[E2035]: the arithmetic solver could not prove `hi`, argument 5 of `simd.u8x16.load`, which was left out\n  |\n4 |   simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)\n  |                                          ^\n  = goal: i <= n - 16\n  = fact: lo: 0 <= i\n  = fact: hi: i < n\n  = fact: Bytes.len_nonneg: 0 <= n\n  = the goal is false, and the facts hold, when i = 0, n = 1\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 5"
+  "message": "prog.vow:4:42: error[E2035]: the arithmetic solver could not prove `i <= n - 16`, argument 5 of `simd.u8x16.load`, which was left out\n  |\n4 |   simd.u8x16.lane(simd.u8x16.load(n, a, i), 0)\n  |                                          ^\n  = goal: i <= n - 16\n  = fact: lo: 0 <= i\n  = fact: hi: i < n\n  = fact: Bytes.len_nonneg: 0 <= n\n  = the goal is false, and the facts hold, when i = 0, n = 1\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 5"
  },
  {
   "program": "type Tally : Own { tally(words: Str) }\n\nexport fn both(a: Tally, ref b: Tally) -> Tally { a }",

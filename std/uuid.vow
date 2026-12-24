@@ -19,14 +19,10 @@ type uuid.Made { ok(id: uuid.Uuid), error(code: i64) }
 fn uuid.nil() -> uuid.Uuid { uuid.Uuid.mk(0, 0) }
 
 // 1 to 15: how the identifier was made.
-fn uuid.version(id: uuid.Uuid) -> i64 {
-  i64.and(i64.shr_u(id.high, 12), 15)
-}
+fn uuid.version(id: uuid.Uuid) -> i64 { i64.and(i64.shr_u(id.high, 12), 15) }
 
 // Whether the bits have the layout of RFC 9562. `nil` has not, and neither have some old identifiers of Microsoft.
-fn uuid.is_standard(id: uuid.Uuid) -> Bool {
-  i64.shr_u(id.low, 62) == 2
-}
+fn uuid.is_standard(id: uuid.Uuid) -> Bool { i64.shr_u(id.low, 62) == 2 }
 
 // Unsigned, the order of the texts, too: -1, 0 or 1.
 fn uuid.compare(a: uuid.Uuid, b: uuid.Uuid) -> i64 {
@@ -68,36 +64,26 @@ fn uuid.random_ones(a: i64, b: i64) -> Eq(i64, uuid.version(uuid.of_random(a, b)
 
 fn uuid.timed_ones(ns: i64, b: i64) -> Eq(i64, uuid.version(uuid.of_time(ns, b)), 7) { auto }
 
-fn uuid.random_standard(a: i64, b: i64) -> Eq(Bool, uuid.is_standard(uuid.of_random(a, b)), true) {
-  auto
-}
+fn uuid.random_standard(a: i64, b: i64) -> uuid.is_standard(uuid.of_random(a, b)) { auto }
 
-fn uuid.timed_standard(ns: i64, b: i64) -> Eq(Bool, uuid.is_standard(uuid.of_time(ns, b)), true) {
-  auto
-}
+fn uuid.timed_standard(ns: i64, b: i64) -> uuid.is_standard(uuid.of_time(ns, b)) { auto }
 
 // Eight bytes from `from` on.
-fn uuid.word(
-  ref b: Bytes(16), from: i64, i: i64, ghost ok: Eq(Bool, 0 <= i && 0 <= from && from <= 8, true)
-) -> i64
-  decreases 8 - i {
-  if i < 8 {
-    i64.or(i64.shl(Bytes.get(16, b, from + i), 8 * i), uuid.word(b, from, i + 1))
-  } else {
-    0
-  }
+fn uuid.word(ref b: Bytes(16), from: i64, i: i64) -> i64
+  where 0 <= i && 0 <= from && from <= 8 decreases 8 - i {
+  if i < 8 { i64.or(i64.shl(b[from + i], 8 * i), uuid.word(b, from, i + 1)) } else { 0 }
 }
 
 // An identifier of version 4.
 proc uuid.v4() -> uuid.Made {
-  match random.fill(16, Bytes.new(16, 0)) {
+  match random.fill(Bytes.new(16, 0)) {
     error(b, code) => {
-      Bytes.drop(16, b);
+      Bytes.drop(b);
       uuid.Made.error(code)
     },
     ok(b) => {
       let id = uuid.of_random(uuid.word(b, 0, 0), uuid.word(b, 8, 0));
-      Bytes.drop(16, b);
+      Bytes.drop(b);
       uuid.Made.ok(id)
     },
   }
@@ -112,17 +98,16 @@ proc uuid.v7() -> uuid.Made {
 // The time in an identifier of version 7, in milliseconds since 1970.
 fn uuid.milliseconds(id: uuid.Uuid) -> option.Option(i64) {
   if uuid.version(id) == 7 && uuid.is_standard(id) {
-    option.Option.some(i64, i64.shr_u(id.high, 16))
+    option.Option.some(i64.shr_u(id.high, 16))
   } else {
-    option.Option.none(i64)
+    option.Option.none()
   }
 }
 
 // ----- Text -----
 
 // The digits of `x` from bit `left` down to bit `to`.
-fn uuid.push_digits(out: Str, x: i64, left: i64, to: i64) -> Str
-  decreases left {
+fn uuid.push_digits(out: Str, x: i64, left: i64, to: i64) -> Str decreases left {
   if 4 <= left && to < left {
     uuid.push_digits(
       text.push_byte(out, text.hex_byte(i64.and(i64.shr_u(x, left - 4), 15))), x, left - 4, to
@@ -144,30 +129,27 @@ fn uuid.push(out: Str, id: uuid.Uuid) -> Str {
 fn uuid.text(id: uuid.Uuid) -> Str { uuid.push("", id) }
 
 // The identifier in `s`: 36 characters, digits in any case. Any version and variant.
-fn uuid.parse_from(
-  ref s: Str, i: i64, high: i64, low: i64, ghost ok: Eq(Bool, 0 <= i, true)
-) -> option.Option(uuid.Uuid) decreases 36 - i {
+fn uuid.parse_from(ref s: Str, i: i64, high: i64, low: i64) -> option.Option(uuid.Uuid)
+  where 0 <= i decreases 36 - i {
   if i < 36 {
     let b = text.byte_at(s, i);
     if i == 8 || i == 13 || i == 18 || i == 23 {
-      if b == '-' { uuid.parse_from(s, i + 1, high, low) } else { option.Option.none(uuid.Uuid) }
+      if b == '-' { uuid.parse_from(s, i + 1, high, low) } else { option.Option.none() }
     } else {
       let d = text.hex_value(b);
       if d < 0 {
-        option.Option.none(uuid.Uuid)
+        option.Option.none()
+      } else if i < 18 {
+        uuid.parse_from(s, i + 1, high * 16 + d, low)
       } else {
-        if i < 18 {
-          uuid.parse_from(s, i + 1, high * 16 + d, low)
-        } else {
-          uuid.parse_from(s, i + 1, high, low * 16 + d)
-        }
+        uuid.parse_from(s, i + 1, high, low * 16 + d)
       }
     }
   } else {
-    option.Option.some(uuid.Uuid, uuid.Uuid.mk(high, low))
+    option.Option.some(uuid.Uuid.mk(high, low))
   }
 }
 
 fn uuid.parse(ref s: Str) -> option.Option(uuid.Uuid) {
-  if Str.len(s) == 36 { uuid.parse_from(s, 0, 0, 0) } else { option.Option.none(uuid.Uuid) }
+  if Str.len(s) == 36 { uuid.parse_from(s, 0, 0, 0) } else { option.Option.none() }
 }

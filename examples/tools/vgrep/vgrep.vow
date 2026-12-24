@@ -22,17 +22,14 @@ import "std/sort.vow";
 import "std/time.vow";
 
 // `show`: 0 lines, 1 only names, 2 how many lines, 3 JSON. `names`: with the name of the file.
-type vgrep.Options {
-  options(show: i64, numbers: Bool, names: Bool, before: i64, after: i64),
-}
+type vgrep.Options { options(show: i64, numbers: Bool, names: Bool, before: i64, after: i64) }
 
 // ----- Lines -----
 
 // Where the line that has the place `i` begins; not before `lo`.
-fn vgrep.line_start(ref s: Str, i: i64, lo: i64) -> i64
-  decreases i - lo {
+fn vgrep.line_start(ref s: Str, i: i64, lo: i64) -> i64 decreases i - lo {
   if 0 <= lo && lo < i && i <= Str.len(s) {
-    if Str.byte(s, i - 1) == 10 { i } else { vgrep.line_start(s, i - 1, lo) }
+    if s[i - 1] == 10 { i } else { vgrep.line_start(s, i - 1, lo) }
   } else {
     i
   }
@@ -47,20 +44,17 @@ fn vgrep.line_end(ref s: Str, i: i64) -> i64 {
 }
 
 // The beginning of the line `n` lines before the one that begins at `i`; not before `lo`.
-fn vgrep.lines_before(ref s: Str, i: i64, n: i64, lo: i64) -> i64
-  decreases n {
+fn vgrep.lines_before(ref s: Str, i: i64, n: i64, lo: i64) -> i64 decreases n {
   if 0 < n && lo < i { vgrep.lines_before(s, vgrep.line_start(s, i - 1, lo), n - 1, lo) } else { i }
 }
 
 // ----- JSON as ripgrep writes it -----
 
 // `s` from `from` on, in the form that it has in quotes. There is nothing to change before `i`.
-fn vgrep.push_plain(
-  out: Str, ref s: Str, from: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn vgrep.push_plain(out: Str, ref s: Str, from: i64, i: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let b = Str.byte(s, i);
+    let b = s[i];
     if b < 32 || b == '"' || b == '\\' {
       let out = text.append_range(out, s, from, i);
       let out = if b == '"' {
@@ -225,7 +219,7 @@ fn vgrep.take(o: vgrep.Options, x: vgrep.Out, ref s: Str, from: i64, to: i64) ->
   let n = Str.len(s);
   if from == n && (n == 0 || text.byte_at(s, n - 1) == 10) {
     // Behind the last line feed there is no line.
-    regex.On.on(vgrep.Out, x, -1)
+    regex.On.on(x, -1)
   } else if o.show == 3 {
     let same = x.from <= x.to && from <= x.to;
     let x = if same { x } else { vgrep.flush(o, x, s) };
@@ -236,7 +230,6 @@ fn vgrep.take(o: vgrep.Options, x: vgrep.Out, ref s: Str, from: i64, to: i64) ->
     let parts = vgrep.put_named(vgrep.put_text(parts, s, from, to), ",\"start\":", from - a);
     let parts = Str.push(vgrep.put_named(parts, ",\"end\":", to - a), '}');
     regex.On.on(
-      vgrep.Out,
       vgrep.Out.out(
         out, name, number, counted, done, owed, if same { lines } else { lines + 1 }, matches + 1,
         a, b, parts
@@ -253,7 +246,6 @@ fn vgrep.take(o: vgrep.Options, x: vgrep.Out, ref s: Str, from: i64, to: i64) ->
     let x = if o.show == 0 { vgrep.found(o, x, s, start, end) } else { x };
     let out(out, name, number, counted, done, owed, lines, matches, a, b, parts) = x;
     regex.On.on(
-      vgrep.Out,
       vgrep.Out.out(out, name, number, counted, done, owed, lines + 1, matches + 1, a, b, parts),
       if o.show == 1 || end == n { -1 } else { end + 1 }
     )
@@ -279,20 +271,18 @@ fn vgrep.both(a: vgrep.Stats, b: vgrep.Stats) -> vgrep.Stats {
 
 // `out`: the texts to print, one after the other. `apart`: when lines come before them, `--` stands between. `errors`: what
 // went wrong, in lines.
-type vgrep.Result : Own {
-  result(out: vec.Vec(Str), apart: Bool, errors: Str, stats: vgrep.Stats),
-}
+type vgrep.Result : Own { result(out: vec.Vec(Str), apart: Bool, errors: Str, stats: vgrep.Stats) }
 
-fn vgrep.empty() -> vgrep.Result { vgrep.Result.result(vec.new(Str), false, "", vgrep.no_stats()) }
+fn vgrep.empty() -> vgrep.Result { vgrep.Result.result(vec.new(), false, "", vgrep.no_stats()) }
 
-fn vgrep.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(Str, v, fn(s: Str) => Str.drop(s)) }
+fn vgrep.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
 
 // The texts of `from` behind those of `to`.
 proc vgrep.pour(from: vec.Vec(Str), to: vec.Vec(Str)) -> vec.Vec(Str) {
   loop (i: i64 = 0, from: vec.Vec(Str) = from, to: vec.Vec(Str) = to) -> vec.Vec(Str) {
-    if 0 <= i && i < vec.len(Str, from) {
-      let taken(from, s) = vec.swap(Str, from, i, "");
-      continue(i + 1, from, vec.push(Str, to, s))
+    if 0 <= i && i < vec.len(from) {
+      let taken(from, s) = vec.swap(from, i, "");
+      continue(i + 1, from, vec.push(to, s))
     } else {
       vgrep.free_texts(from);
       break(to)
@@ -306,22 +296,22 @@ proc vgrep.join(a: vgrep.Result, b: vgrep.Result) -> vgrep.Result {
   let result(out2, apart2, errors2, stats2) = b;
   let errors = json.push_all(errors, errors2);
   let stats = vgrep.both(stats, stats2);
-  if vec.len(Str, out2) == 0 {
+  if vec.len(out2) == 0 {
     vgrep.free_texts(out2);
     vgrep.Result.result(out, apart, errors, stats)
-  } else if vec.len(Str, out) == 0 {
+  } else if vec.len(out) == 0 {
     vgrep.free_texts(out);
     vgrep.Result.result(out2, apart2, errors, stats)
   } else {
-    let out = if apart2 { vec.push(Str, out, "--\n") } else { out };
+    let out = if apart2 { vec.push(out, "--\n") } else { out };
     vgrep.Result.result(vgrep.pour(out2, out), apart, errors, stats)
   }
 }
 
 proc vgrep.failed(ref name: Str, code: i64) -> vgrep.Result {
-  let line = Str.concat("vgrep: ", name);
+  let line = $"vgrep: {name}";
   let line = Str.push(json.push_all(json.push_all(line, ": "), io.message(code)), 10);
-  vgrep.Result.result(vec.new(Str), false, line, vgrep.no_stats())
+  vgrep.Result.result(vec.new(), false, line, vgrep.no_stats())
 }
 
 // ----- Files -----
@@ -370,8 +360,7 @@ proc vgrep.in_text(
 ) -> vgrep.Result {
   let start = if o.show == 3 { time.monotonic() } else { 0 };
   let x = regex.each(
-    vgrep.Out, r, s, vgrep.nothing(Str.clone(name)),
-    fn(x: vgrep.Out, ref s: Str, from: i64, to: i64) => vgrep.take(o, x, s, from, to)
+    r, s, vgrep.nothing(Str.clone(name)), fn(x, ref s, from, to) => vgrep.take(o, x, s, from, to)
   );
   let zero = if x.lines == 0 {
     -1
@@ -387,7 +376,7 @@ proc vgrep.in_text(
     Str.drop(out);
     Str.drop(name);
     Str.drop(parts);
-    vgrep.Result.result(vec.new(Str), false, "", vgrep.no_stats())
+    vgrep.Result.result(vec.new(), false, "", vgrep.no_stats())
   } else {
     let x = vgrep.flush(o, x, s);
     let x = vgrep.pay(o, x, s, Str.len(s), o.after);
@@ -422,7 +411,7 @@ proc vgrep.in_text(
     };
     Str.drop(name);
     vgrep.Result.result(
-      vec.push(Str, vec.new(Str), out), o.show == 0 && zero < 0 && 0 < o.before + o.after, "", t
+      vec.push(Str, vec.new(), out), o.show == 0 && zero < 0 && 0 < o.before + o.after, "", t
     )
   }
 }
@@ -443,27 +432,23 @@ proc vgrep.in_file(
 // ----- Directories -----
 
 // `kind` as in `fs.Metadata`; 0 if the file system does not say.
-type vgrep.Entry : Own {
-  entry(name: Str, kind: i64),
-}
+type vgrep.Entry : Own { entry(name: Str, kind: i64) }
 
 // Puts the entries in the first `count` bytes of `b` behind `v`. Their form is that of `fs.entry_names`.
 proc vgrep.entries_in(
-  ref b: Bytes(32768), count: i64, v: vec.Vec(vgrep.Entry), ghost some: Eq(Bool, 0 <= count, true),
-  ghost hi: Eq(Bool, count <= 32768, true)
-) -> vec.Vec(vgrep.Entry) {
-  loop (at: i64 = 0, v: vec.Vec(vgrep.Entry) = v, ghost lo: Eq(Bool, 0 <= at, true)) -> vec.Vec(
-    vgrep.Entry
-  ) {
+  ref b: Bytes(32768), count: i64, v: vec.Vec(vgrep.Entry)
+) -> vec.Vec(vgrep.Entry)
+  where 0 <= count, count <= 32768 {
+  loop (at: i64 = 0, v: vec.Vec(vgrep.Entry) = v) -> vec.Vec(vgrep.Entry) where 0 <= at {
     if at < count - 19 {
-      let size = fs.number(32768, b, at + 16, at + 18, 0);
-      let kind = Bytes.get(32768, b, at + 18);
+      let size = fs.number(b, at + 16, at + 18, 0);
+      let kind = b[at + 18];
       let name = fs.entry_name(b, at + 19, count);
       let v = if fs.is_dots(name) {
         Str.drop(name);
         v
       } else {
-        vec.push(vgrep.Entry, v, vgrep.Entry.entry(name, kind))
+        vec.push(v, vgrep.Entry.entry(name, kind))
       };
       if 0 < size && size < 65536 { continue(at + size, v) } else { break(v) }
     } else {
@@ -476,7 +461,7 @@ type vgrep.Listed : Own { ok(v: vec.Vec(vgrep.Entry)), error(code: i64) }
 
 fn vgrep.free_entries(v: vec.Vec(vgrep.Entry)) -> Unit {
   vec.free_all(
-    vgrep.Entry, v, fn(e: vgrep.Entry) => {
+    v, fn(e) => {
       let entry(name, _) = e;
       Str.drop(name)
     },
@@ -488,25 +473,18 @@ proc vgrep.entries(ref path: Str) -> vgrep.Listed {
   // 65536: the path must lead to a directory.
   let ok(h) = fs.open_with(path, 65536, 0) else { error(code) => vgrep.Listed.error(code) };
   let r = loop (
-    b: Bytes(32768) = Bytes.new(32768, 0), v: vec.Vec(vgrep.Entry) = vec.new(vgrep.Entry)
+    b: Bytes(32768) = Bytes.new(32768, 0), v: vec.Vec(vgrep.Entry) = vec.new()
   ) -> vgrep.Listed {
-    match fs.entries_once(32768, h, b, 32768) {
+    match fs.entries_once(h, b, 32768) {
       error(b, code) => {
-        Bytes.drop(32768, b);
+        Bytes.drop(b);
         vgrep.free_entries(v);
         break(vgrep.Listed.error(code))
       },
       ok(b, count) => {
         if count == 0 {
-          Bytes.drop(32768, b);
-          break(
-            vgrep.Listed.ok(
-              sort.vec(
-                vgrep.Entry, v,
-                fn(ref a: vgrep.Entry, ref b: vgrep.Entry) => sort.str_le(a.name, b.name)
-              ),
-            )
-          )
+          Bytes.drop(b);
+          break(vgrep.Listed.ok(sort.vec(v, fn(ref a, ref b) => sort.str_le(a.name, b.name))))
         } else {
           let v = vgrep.entries_in(b, count, v);
           continue(b, v)
@@ -565,7 +543,7 @@ proc vgrep.rules_in(
 ) -> ignore.Rules {
   let rules(own, plain, old, repository) = r;
   let old = if git {
-    vec.free_all(ignore.Rule, old, ignore.free_rule);
+    vec.free_all(old, ignore.free_rule);
     vgrep.more_rules(vgrep.user_rules(base), dir, ".git/info/exclude", base, above)
   } else {
     old
@@ -577,12 +555,10 @@ proc vgrep.rules_in(
   )
 }
 
-fn vgrep.has_entry(
-  ref v: vec.Vec(vgrep.Entry), name: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Bool
-  decreases vec.len(vgrep.Entry, v) - i {
-  if i < vec.len(vgrep.Entry, v) {
-    if Str.eq(vec.at(vgrep.Entry, v, i).name, name) {
+fn vgrep.has_entry(ref v: vec.Vec(vgrep.Entry), name: Str, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if Str.eq(v[i].name, name) {
       let _ = Str.drop(name);
       true
     } else {
@@ -618,11 +594,11 @@ rec {
         let x = if git || vgrep.has_entry(v, ".gitignore", 0) || vgrep.has_entry(v, ".ignore", 0)
           || vgrep.has_entry(v, ".rgignore", 0) {
           let rules = vgrep.rules_in(ignore.copy(rules), place, vgrep.base_of(path), "", git);
-          let x = vgrep.in_entries(r, o, rules, path, v, 0, vec.len(vgrep.Entry, v));
+          let x = vgrep.in_entries(r, o, rules, path, v, 0, vec.len(v));
           ignore.free(rules);
           x
         } else {
-          vgrep.in_entries(r, o, rules, path, v, 0, vec.len(vgrep.Entry, v))
+          vgrep.in_entries(r, o, rules, path, v, 0, vec.len(v))
         };
         Str.drop(place);
         vgrep.free_entries(v);
@@ -637,10 +613,8 @@ rec {
     ref v: vec.Vec(vgrep.Entry), lo: i64, hi: i64
   ) -> vgrep.Result {
     if par.whole(lo, hi, 1) {
-      if 0 <= lo && lo < hi && lo < vec.len(vgrep.Entry, v) {
-        vgrep.in_entry(
-          r, o, rules, path, vec.at(vgrep.Entry, v, lo).name, vec.at(vgrep.Entry, v, lo).kind
-        )
+      if 0 <= lo && lo < hi && lo < vec.len(v) {
+        vgrep.in_entry(r, o, rules, path, v[lo].name, v[lo].kind)
       } else {
         vgrep.empty()
       }
@@ -683,7 +657,7 @@ rec {
 // The place of the last `/` before `n`, or 0.
 fn vgrep.last_slash(ref s: Str, n: i64) -> i64 decreases n {
   if 0 < n && n <= Str.len(s) {
-    if Str.byte(s, n - 1) == '/' { n - 1 } else { vgrep.last_slash(s, n - 1) }
+    if s[n - 1] == '/' { n - 1 } else { vgrep.last_slash(s, n - 1) }
   } else {
     0
   }
@@ -797,7 +771,7 @@ fn vgrep.with_names(o: vgrep.Options, names: Bool) -> vgrep.Options {
 }
 
 proc vgrep.in_paths(ref r: regex.Regex, o: vgrep.Options, ref paths: vec.Vec(Str)) -> vgrep.Result {
-  let n = vec.len(Str, paths);
+  let n = vec.len(paths);
   if n == 0 {
     if vgrep.has_input() {
       vgrep.in_input(r, vgrep.with_names(o, false))
@@ -806,8 +780,8 @@ proc vgrep.in_paths(ref r: regex.Regex, o: vgrep.Options, ref paths: vec.Vec(Str
     }
   } else {
     loop (i: i64 = 0, x: vgrep.Result = vgrep.empty()) -> vgrep.Result {
-      if 0 <= i && i < n && i < vec.len(Str, paths) {
-        let path = Str.clone(vec.at(Str, paths, i));
+      if 0 <= i && i < n && i < vec.len(paths) {
+        let path = Str.clone(paths[i]);
         let y = if Str.len(path) == 1 && text.byte_at(path, 0) == '-' {
           vgrep.in_input(r, vgrep.with_names(o, 1 < n))
         } else {
@@ -851,7 +825,7 @@ fn vgrep.summary(t: vgrep.Stats, ns: i64) -> Str {
 proc vgrep.finish(o: vgrep.Options, x: vgrep.Result, start: i64) -> i64 {
   let result(out, _, errors, stats) = x;
   let out = if o.show == 3 {
-    vec.push(Str, out, vgrep.summary(stats, time.monotonic() - start))
+    vec.push(out, vgrep.summary(stats, time.monotonic() - start))
   } else {
     out
   };
@@ -860,11 +834,7 @@ proc vgrep.finish(o: vgrep.Options, x: vgrep.Result, start: i64) -> i64 {
     error(code) => code,
     ok(h) => {
       let w = loop (i: i64 = 0, w: io.Writer = io.writer(h)) -> io.Writer {
-        if 0 <= i && i < vec.len(Str, out) {
-          continue(i + 1, io.put(w, vec.at(Str, out, i)))
-        } else {
-          break(w)
-        }
+        if 0 <= i && i < vec.len(out) { continue(i + 1, io.put(w, out[i])) } else { break(w) }
       };
       match io.finish(w) {
         ok => 0,
@@ -930,10 +900,7 @@ proc main() -> i64 {
       let status = match regex.compile_with(what, fold, true) {
         bad(at, why) => {
           io.eprint_line(
-            json.push_all(
-              Str.push(std.push_i64("vgrep: the expression is wrong at byte ", at), ':'),
-              Str.concat(" ", why)
-            ),
+            json.push_all(Str.push($"vgrep: the expression is wrong at byte {at}", ':'), $" {why}")
           );
           Str.drop(why);
           2

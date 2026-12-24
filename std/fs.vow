@@ -12,8 +12,8 @@ import "std/io.vow";
 // fields say where the zero byte is.
 type fs.Path : Own {
   ok(
-    path: Str, ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-    ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
+    path: Str, ghost last: i64, ghost lo: 0 <= last, ghost hi: last < Str.len(path),
+    ghost zero: Str.byte(path, last, lo, hi) == 0
   ),
   bad,
 }
@@ -26,10 +26,21 @@ proc fs.path(ref path: Str) -> fs.Path {
       let last = Str.len(p) - 1;
       if 0 <= last with lo {
         if last < Str.len(p) with hi {
-          if Str.byte(p, last, lo, hi) == 0 { fs.Path.ok(p, last, lo, hi) } else { Str.drop(p); fs.Path.bad }
-        } else { Str.drop(p); fs.Path.bad }
-      } else { Str.drop(p); fs.Path.bad }
-    }
+          if Str.byte(p, last, lo, hi) == 0 {
+            fs.Path.ok(p, last, lo, hi)
+          } else {
+            Str.drop(p);
+            fs.Path.bad
+          }
+        } else {
+          Str.drop(p);
+          fs.Path.bad
+        }
+      } else {
+        Str.drop(p);
+        fs.Path.bad
+      }
+    },
   }
 }
 
@@ -40,25 +51,16 @@ proc fs.path(ref path: Str) -> fs.Path {
 // flags, modes and positions, the kernel checks them and touches no other memory.
 
 // `open(path, flags, mode)`
-builtin proc fs.open_once(
-  ref path: Str, flags: i64, mode: i64,
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Open;
+builtin proc fs.open_once(ref path: Str, flags: i64, mode: i64, ghost last: i64) -> io.Open
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
 // `stat(path, struct stat)`: 144 bytes.
-builtin proc fs.stat_once(
-  ref path: Str, b: Bytes(144),
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Filled(144);
+builtin proc fs.stat_once(ref path: Str, b: Bytes(144), ghost last: i64) -> io.Filled(144)
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
 // The same for a symbolic link itself.
-builtin proc fs.lstat_once(
-  ref path: Str, b: Bytes(144),
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Filled(144);
+builtin proc fs.lstat_once(ref path: Str, b: Bytes(144), ghost last: i64) -> io.Filled(144)
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
 builtin proc fs.fstat_once(ref h: io.Handle, b: Bytes(144)) -> io.Filled(144);
 
@@ -68,37 +70,27 @@ builtin proc fs.seek_once(ref h: io.Handle, offset: i64, whence: i64) -> io.Valu
 builtin proc fs.sync_once(ref h: io.Handle) -> io.Done;
 
 builtin proc fs.rename_once(
-  ref from: Str, ref to: Str,
-  ghost flast: i64, ghost flo: Eq(Bool, 0 <= flast, true), ghost fhi: Eq(Bool, flast < Str.len(from), true),
-  ghost fzero: Eq(Bool, Str.byte(from, flast, flo, fhi) == 0, true),
-  ghost tlast: i64, ghost tlo: Eq(Bool, 0 <= tlast, true), ghost thi: Eq(Bool, tlast < Str.len(to), true),
-  ghost tzero: Eq(Bool, Str.byte(to, tlast, tlo, thi) == 0, true),
-) -> io.Done;
+  ref from: Str, ref to: Str, ghost flast: i64, ghost flo: 0 <= flast,
+  ghost fhi: flast < Str.len(from), ghost fzero: Str.byte(from, flast, flo, fhi) == 0,
+  ghost tlast: i64
+) -> io.Done
+  where tlo: 0 <= tlast, thi: tlast < Str.len(to), Str.byte(to, tlast, tlo, thi) == 0;
 
-builtin proc fs.mkdir_once(
-  ref path: Str, mode: i64,
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Done;
+builtin proc fs.mkdir_once(ref path: Str, mode: i64, ghost last: i64) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
-builtin proc fs.rmdir_once(
-  ref path: Str,
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Done;
+builtin proc fs.rmdir_once(ref path: Str, ghost last: i64) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
-builtin proc fs.unlink_once(
-  ref path: Str,
-  ghost last: i64, ghost lo: Eq(Bool, 0 <= last, true), ghost hi: Eq(Bool, last < Str.len(path), true),
-  ghost zero: Eq(Bool, Str.byte(path, last, lo, hi) == 0, true),
-) -> io.Done;
+builtin proc fs.unlink_once(ref path: Str, ghost last: i64) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
 // `getdents64`: the next entries of a directory, at most `len` bytes of them. Safe: the
 // first `len` bytes of `b` exist.
 builtin proc fs.entries_once(
-  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64,
-  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n, true),
-) -> io.Read(n, len);
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n;
 
 // ----- Opening -----
 
@@ -146,22 +138,25 @@ fn fs.character_device() -> i64 { 2 }
 fn fs.block_device() -> i64 { 6 }
 
 // The number in the `count` bytes of `b` that end before `end`, the lowest byte first.
-fn fs.number(ghost n: i64, ref b: Bytes(n), from: i64, at: i64, more: i64,
-  ghost lo: Eq(Bool, 0 <= from, true), ghost mid: Eq(Bool, from <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> i64
-  decreases at {
-  if from < at {
-    fs.number(n, b, from, at - 1, more * 256 + Bytes.get(n, b, at - 1))
-  } else { more }
+fn fs.number(ghost n: i64, ref b: Bytes(n), from: i64, at: i64, more: i64) -> i64
+  where 0 <= from, from <= at, at <= n decreases at {
+  if from < at { fs.number(b, from, at - 1, more * 256 + b[at - 1]) } else { more }
 }
 
 // The fields of a `struct stat`.
 fn fs.metadata_of(ref b: Bytes(144)) -> fs.Metadata {
-  let mode = fs.number(144, b, 24, 28, 0);
-  let size = fs.number(144, b, 48, 56, 0);
-  let seconds = fs.number(144, b, 88, 96, 0);
-  let nanoseconds = fs.number(144, b, 96, 104, 0);
+  let mode = fs.number(b, 24, 28, 0);
+  let size = fs.number(b, 48, 56, 0);
+  let seconds = fs.number(b, 88, 96, 0);
+  let nanoseconds = fs.number(b, 96, 104, 0);
   // Anyone can give a file a time that is further away than 292 years: it counts as the last one there is.
-  let modified = if 9223372035 < seconds { 9223372036854775807 } else if seconds < -9223372036 { -9223372036854775808 } else { seconds * 1000000000 + nanoseconds };
+  let modified = if 9223372035 < seconds {
+    9223372036854775807
+  } else if seconds < -9223372036 {
+    -9223372036854775808
+  } else {
+    seconds * 1000000000 + nanoseconds
+  };
   fs.Metadata.ok(i64.and(i64.shr_u(mode, 12), 15), size, i64.and(mode, 4095), modified)
 }
 
@@ -169,8 +164,15 @@ fn fs.stat_buffer() -> Bytes(144) { Bytes.new(144, 0) }
 
 proc fs.metadata_from(r: io.Filled(144)) -> fs.Metadata {
   match r {
-    ok(b) => { let m = fs.metadata_of(b); Bytes.drop(144, b); m },
-    error(b, code) => { Bytes.drop(144, b); fs.Metadata.error(code) }
+    ok(b) => {
+      let m = fs.metadata_of(b);
+      Bytes.drop(b);
+      m
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      fs.Metadata.error(code)
+    },
   }
 }
 
@@ -190,12 +192,17 @@ proc fs.link_metadata(ref path: Str) -> fs.Metadata {
   m
 }
 
-proc fs.metadata_of_handle(ref h: io.Handle) -> fs.Metadata { fs.metadata_from(fs.fstat_once(h, fs.stat_buffer())) }
+proc fs.metadata_of_handle(ref h: io.Handle) -> fs.Metadata {
+  fs.metadata_from(fs.fstat_once(h, fs.stat_buffer()))
+}
 
 // Whether the path leads to something. An error (no permission to look, say) is `false`: use
 // `fs.metadata` where that matters.
 proc fs.exists(ref path: Str) -> Bool {
-  match fs.metadata(path) { ok(kind, size, mode, modified) => true, error(code) => false }
+  match fs.metadata(path) {
+    ok(kind, size, mode, modified) => true,
+    error(code) => false,
+  }
 }
 
 // ----- Whole files -----
@@ -203,10 +210,16 @@ proc fs.exists(ref path: Str) -> Bool {
 // All bytes of a file, however long it says it is: files in /proc say 0.
 proc fs.read(ref path: Str) -> io.Text {
   let h = fs.open(path)?;
-  let size = match fs.metadata_of_handle(h) { ok(kind, size, mode, modified) => size, error(code) => 0 };
+  let size = match fs.metadata_of_handle(h) {
+    ok(kind, size, mode, modified) => size,
+    error(code) => 0,
+  };
   let r = match io.read_onto(h, "", if size == 0 { 4095 } else { size }) {
     ok(s, count) => io.Text.ok(s),
-    error(s, code) => { Str.drop(s); io.Text.error(code) }
+    error(s, code) => {
+      Str.drop(s);
+      io.Text.error(code)
+    },
   };
   io.close(h);
   r
@@ -217,7 +230,10 @@ proc fs.write_and_close(opened: io.Open, ref s: Str) -> io.Done {
   let h = opened?;
   match io.write_all(h, s) {
     ok => io.close(h),
-    error(code) => { io.close(h); io.Done.error(code) }
+    error(code) => {
+      io.close(h);
+      io.Done.error(code)
+    },
   }
 }
 
@@ -232,13 +248,22 @@ proc fs.append_text(ref path: Str, ref s: Str) -> io.Done { fs.write_and_close(f
 proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
   let b = Bytes.new(65536, 0);
   loop (b: Bytes(65536) = b, total: i64 = 0) -> io.Value {
-    let ok(b, count) = io.read(65536, from, b, 0, 65536) else {
-      error(b, code) => { Bytes.drop(65536, b); break(io.Value.error(code)) }
+    let ok(b, count) = io.read(from, b, 0, 65536) else {
+      error(b, code) => {
+        Bytes.drop(b);
+        break(io.Value.error(code))
+      },
     };
-    if count == 0 { Bytes.drop(65536, b); break(io.Value.ok(total)) } else {
-      match io.write(65536, to, b, 0, count) {
+    if count == 0 {
+      Bytes.drop(b);
+      break(io.Value.ok(total))
+    } else {
+      match io.write(to, b, 0, count) {
         ok => continue(b, total + count),
-        error(code) => { Bytes.drop(65536, b); break(io.Value.error(code)) }
+        error(code) => {
+          Bytes.drop(b);
+          break(io.Value.error(code))
+        },
       }
     }
   }
@@ -247,10 +272,15 @@ proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
 type fs.Identity { error(code: i64), some(device: i64, number: i64) }
 
 proc fs.identity(r: io.Filled(144)) -> fs.Identity {
-  let ok(b) = r else { error(b, code) => { Bytes.drop(144, b); fs.Identity.error(code) } };
-  let device = fs.number(144, b, 0, 8, 0);
-  let number = fs.number(144, b, 8, 16, 0);
-  Bytes.drop(144, b);
+  let ok(b) = r else {
+    error(b, code) => {
+      Bytes.drop(b);
+      fs.Identity.error(code)
+    },
+  };
+  let device = fs.number(b, 0, 8, 0);
+  let number = fs.number(b, 8, 16, 0);
+  Bytes.drop(b);
   fs.Identity.some(device, number)
 }
 
@@ -259,12 +289,22 @@ proc fs.identity(r: io.Filled(144)) -> fs.Identity {
 proc fs.leads_elsewhere(ref path: Str, ref h: io.Handle) -> io.Done {
   let there = match fs.path(path) {
     bad => fs.Identity.error(io.invalid()),
-    ok(p, last, lo, hi) => { let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi)); Str.drop(p); i },
+    ok(p, last, lo, hi) => {
+      let i = fs.identity(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      i
+    },
   };
-  let some(device, number) = there else { error(code) => if code == io.not_found() { io.Done.ok } else { io.Done.error(code) } };
+  let some(device, number) = there else {
+    error(code) => if code == io.not_found() { io.Done.ok } else { io.Done.error(code) },
+  };
   match fs.identity(fs.fstat_once(h, fs.stat_buffer())) {
     error(code) => io.Done.error(code),
-    some(device2, number2) => if device == device2 && number == number2 { io.Done.error(io.exists()) } else { io.Done.ok },
+    some(device2, number2) => if device == device2 && number == number2 {
+      io.Done.error(io.exists())
+    } else {
+      io.Done.ok
+    },
   }
 }
 
@@ -277,12 +317,20 @@ proc fs.copy(ref from: Str, ref to: Str) -> io.Value {
     ok => fs.create(to),
     error(code) => io.Open.error(if code == io.exists() { io.invalid() } else { code }),
   };
-  let ok(target) = opened else { error(code) => { io.close(source); io.Value.error(code) } };
+  let ok(target) = opened else {
+    error(code) => {
+      io.close(source);
+      io.Value.error(code)
+    },
+  };
   let r = fs.copy_all(source, target);
   io.close(source);
   match io.close(target) {
     ok => r,
-    error(code) => match r { ok(n) => io.Value.error(code), error(first) => io.Value.error(first) },
+    error(code) => match r {
+      ok(n) => io.Value.error(code),
+      error(first) => io.Value.error(first),
+    },
   }
 }
 
@@ -311,43 +359,56 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
 proc fs.create_dir(ref path: Str) -> io.Done {
   match fs.path(path) {
     bad => io.Done.error(io.invalid()),
-    ok(p, last, lo, hi) => { let r = fs.mkdir_once(p, 511, last, lo, hi); Str.drop(p); r }
+    ok(p, last, lo, hi) => {
+      let r = fs.mkdir_once(p, 511, last, lo, hi);
+      Str.drop(p);
+      r
+    },
   }
 }
 
 // Makes the directory and those above it that are missing. `ok` when it is there already.
 proc fs.create_dir_all(ref path: Str) -> io.Done {
   // Nothing is made for a path that is wrong further on.
-  if option.is_some(i64, text.find_byte(path, 0, 0)) { io.Done.error(io.invalid()) } else {
-  loop (from: i64 = 1) -> io.Done {
-    // The path up to the next `/`, or all of it.
-    let end = option.or(i64, text.find_byte(path, '/', from), Str.len(path));
-    let part = text.slice(path, 0, end);
-    let made = fs.create_dir(part);
-    let there = match made {
-      ok => io.Done.ok,
-      error(code) => {
-        match fs.metadata(part) {
-          ok(kind, size, mode, modified) => if kind == fs.directory() { io.Done.ok } else {
-            io.Done.error(if end < Str.len(path) { io.not_directory() } else { code })
-          },
-          error(other) => io.Done.error(code),
-        }
+  if option.is_some(text.find_byte(path, 0, 0)) {
+    io.Done.error(io.invalid())
+  } else {
+    loop (from: i64 = 1) -> io.Done {
+      // The path up to the next `/`, or all of it.
+      let end = option.or(text.find_byte(path, '/', from), Str.len(path));
+      let part = text.slice(path, 0, end);
+      let made = fs.create_dir(part);
+      let there = match made {
+        ok => io.Done.ok,
+        error(code) => {
+          match fs.metadata(part) {
+            ok(kind, size, mode, modified) => if kind == fs.directory() {
+              io.Done.ok
+            } else {
+              io.Done.error(if end < Str.len(path) { io.not_directory() } else { code })
+            },
+            error(other) => io.Done.error(code),
+          }
+        },
+      };
+      Str.drop(part);
+      match there {
+        error(code) => break(io.Done.error(code)),
+        ok => if end < Str.len(path) { continue(end + 1) } else { break(io.Done.ok) },
       }
-    };
-    Str.drop(part);
-    match there {
-      error(code) => break(io.Done.error(code)),
-      ok => if end < Str.len(path) { continue(end + 1) } else { break(io.Done.ok) },
     }
-  }}
+  }
 }
 
 // Removes a file or a symbolic link.
 proc fs.remove(ref path: Str) -> io.Done {
   match fs.path(path) {
     bad => io.Done.error(io.invalid()),
-    ok(p, last, lo, hi) => { let r = fs.unlink_once(p, last, lo, hi); Str.drop(p); r }
+    ok(p, last, lo, hi) => {
+      let r = fs.unlink_once(p, last, lo, hi);
+      Str.drop(p);
+      r
+    },
   }
 }
 
@@ -355,7 +416,11 @@ proc fs.remove(ref path: Str) -> io.Done {
 proc fs.remove_dir(ref path: Str) -> io.Done {
   match fs.path(path) {
     bad => io.Done.error(io.invalid()),
-    ok(p, last, lo, hi) => { let r = fs.rmdir_once(p, last, lo, hi); Str.drop(p); r }
+    ok(p, last, lo, hi) => {
+      let r = fs.rmdir_once(p, last, lo, hi);
+      Str.drop(p);
+      r
+    },
   }
 }
 
@@ -369,25 +434,21 @@ proc fs.rename(ref from: Str, ref to: Str) -> io.Done {
       let r = fs.rename_once(f, t, flast, flo, fhi, fzero, tlast, tlo, thi);
       Str.drop(t);
       r
-    }
+    },
   };
   Str.drop(f);
   r
 }
 
-type fs.Names : Own {
-  ok(names: text.List),
-  error(code: i64),
-}
+type fs.Names : Own { ok(names: text.List), error(code: i64) }
 
 // The bytes from `from` to the next zero byte.
-proc fs.entry_name(ref b: Bytes(32768), from: i64, count: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, count <= 32768, true)) -> Str {
-  loop (i: i64 = from, name: Str = "", ghost ilo: Eq(Bool, 0 <= i, true)) -> Str {
+proc fs.entry_name(ref b: Bytes(32768), from: i64, count: i64) -> Str
+  where 0 <= from, count <= 32768 {
+  loop (i: i64 = from, name: Str = "") -> Str where 0 <= i {
     if i < count {
-      let x = Bytes.get(32768, b, i);
-      if x == 0 { break(name) } else {
-        continue(i + 1, Str.push(name, x))
-      }
+      let x = b[i];
+      if x == 0 { break(name) } else { continue(i + 1, Str.push(name, x)) }
     } else {
       break(name)
     }
@@ -396,21 +457,29 @@ proc fs.entry_name(ref b: Bytes(32768), from: i64, count: i64, ghost lo: Eq(Bool
 
 // Whether a name is `.` or `..`.
 fn fs.is_dots(ref name: Str) -> Bool {
-  text.byte_at(name, 0) == '.' && (Str.len(name) == 1 || text.byte_at(name, 1) == '.' && Str.len(name) == 2)
+  text.byte_at(name, 0) == '.'
+    && (Str.len(name) == 1 || text.byte_at(name, 1) == '.' && Str.len(name) == 2)
 }
 
 // Puts the names of the entries in the first `count` bytes of `b` before `names`. An entry
 // is: inode number (8 bytes), position (8), size of the entry (2), kind (1), name, zero byte.
-proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List,
-  ghost some: Eq(Bool, 0 <= count, true), ghost hi: Eq(Bool, count <= 32768, true)) -> text.List {
-  loop (at: i64 = 0, names: text.List = names, ghost lo: Eq(Bool, 0 <= at, true)) -> text.List {
+proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List) -> text.List
+  where 0 <= count, count <= 32768 {
+  loop (at: i64 = 0, names: text.List = names) -> text.List where 0 <= at {
     if at < count - 19 {
-      let size = fs.number(32768, b, at + 16, at + 18, 0);
+      let size = fs.number(b, at + 16, at + 18, 0);
       let name = fs.entry_name(b, at + 19, count);
-      let names = if fs.is_dots(name) { Str.drop(name); names } else { text.List.cons(name, names) };
+      let names = if fs.is_dots(name) {
+        Str.drop(name);
+        names
+      } else {
+        text.List.cons(name, names)
+      };
       if 0 < size {
         if size < 65536 { continue(at + size, names) } else { break(names) }
-      } else { break(names) }
+      } else {
+        break(names)
+      }
     } else {
       break(names)
     }
@@ -423,11 +492,15 @@ proc fs.list(ref path: Str) -> fs.Names {
   let h = fs.open_with(path, 65536, 0)?;
   let b = Bytes.new(32768, 0);
   let r = loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
-    let ok(b, count) = fs.entries_once(32768, h, b, 32768) else {
-      error(b, code) => { Bytes.drop(32768, b); text.drop_list(names); break(fs.Names.error(code)) }
+    let ok(b, count) = fs.entries_once(h, b, 32768) else {
+      error(b, code) => {
+        Bytes.drop(b);
+        text.drop_list(names);
+        break(fs.Names.error(code))
+      },
     };
     if count == 0 {
-      Bytes.drop(32768, b);
+      Bytes.drop(b);
       break(fs.Names.ok(text.sort(names)))
     } else {
       let more = fs.entry_names(b, count, names);
@@ -443,7 +516,9 @@ proc fs.list(ref path: Str) -> fs.Names {
 // `dir` and `name` with one `/` between them.
 fn fs.join(ref dir: Str, ref name: Str) -> Str {
   let n = Str.len(dir);
-  if n == 0 { Str.clone(name) } else {
+  if n == 0 {
+    Str.clone(name)
+  } else {
     let s = Str.clone(dir);
     let s = if text.byte_at(dir, n - 1) == '/' { s } else { Str.push(s, '/') };
     Str.concat(s, name)

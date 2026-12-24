@@ -12,11 +12,9 @@ import "std/text.vow";
 import "std/crypto/word.vow";
 import "std/simd.vow";
 
-type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 proc lit(s: Str, t: Str) -> Str {
   let r = Str.concat(s, t);
@@ -25,26 +23,21 @@ proc lit(s: Str, t: Str) -> Str {
 }
 
 // 4 to 11 letters, sometimes with escapes.
-proc name(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
+proc name(s: Str, x: i64) -> Str where 0 <= x {
   let n = 4 + i64.rem(x, 8);
-  let r = loop (i: i64 = 0, y: i64 = x, o: Str = s, ghost y_lo: Eq(Bool, 0 <= y, true)) -> Str {
+  let r = loop (i: i64 = 0, y: i64 = x, o: Str = s) -> Str where 0 <= y {
     if i < n { continue(i + 1, i64.div(y, 3), Str.push(o, 97 + i64.rem(y, 26))) } else { break(o) }
   };
   if i64.rem(x, 16) == 3 { lit(r, "\\n\\\"\\u00e9") } else { r }
 }
 
-proc repeat(
-  s: Str, b: i64, n: i64, ghost lo: Eq(Bool, 0 <= b, true), ghost hi: Eq(Bool, b < 256, true)
-) -> Str {
+proc repeat(s: Str, b: i64, n: i64) -> Str where 0 <= b, b < 256 {
   loop (i: i64 = 0, o: Str = s) -> Str {
     if i < n { continue(i + 1, Str.push(o, b)) } else { break(o) }
   }
 }
 
-proc record(
-  s: Str, id: i64, x: i64, y: i64, ghost x1: Eq(Bool, 0 <= x, true),
-  ghost y1: Eq(Bool, 0 <= y, true)
-) -> Str {
+proc record(s: Str, id: i64, x: i64, y: i64) -> Str where 0 <= x, 0 <= y {
   let a = std.push_i64(lit(s, "{\"id\": "), id);
   let b = name(lit(a, ", \"name\": \""), x);
   let c = lit(b, "\", \"score\": ");
@@ -62,10 +55,7 @@ proc record(
 }
 
 proc document(records: i64) -> Str {
-  let body = loop (
-    i: i64 = 0, x: i64 = 9, s: Str = "[\n", ghost lo: Eq(Bool, 0 <= x, true),
-    ghost hi: Eq(Bool, x < 714025, true)
-  ) -> Str {
+  let body = loop (i: i64 = 0, x: i64 = 9, s: Str = "[\n") -> Str where 0 <= x, x < 714025 {
     if i < records {
       let mk(y) = next(x);
       let mk(z, z1, z2) = next(y);
@@ -80,43 +70,33 @@ proc document(records: i64) -> Str {
 // The text: `end` bytes, and behind them at least 16 more, of which the first is zero.
 type Doc : Own {
   mk(
-    n: i64, data: Bytes(n), end: i64, ghost lo: Eq(Bool, 0 <= end, true),
-    ghost hi: Eq(Bool, end <= n - 16, true), ghost n_lo: Eq(Bool, 16 <= n, true),
-    ghost zero: Eq(i64, Bytes.get(n, data, end), 0)
+    n: i64, data: Bytes(n), end: i64, ghost lo: 0 <= end, ghost hi: end <= n - 16,
+    ghost n_lo: 16 <= n, ghost zero: Eq(i64, data[end], 0)
   ),
 }
 
 // A byte of the text that is not zero is in front of its end.
-fn inside(
-  ref d: Doc, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true),
-  ghost some: Eq(Bool, Bytes.get(d.n, d.data, i) == 0, false)
-) -> Eq(Bool, i < d.end, true) {
-  word.before_zero(d.n, d.data, i, d.end)
+fn inside(ref d: Doc, i: i64) -> i < d.end
+  where 0 <= i, i <= d.end, Eq(Bool, d.data[i] == 0, false) {
+  word.before_zero(d.data, i, d.end)
 }
 
 // The parsing functions return the position after what they read, or a negative number on a
 // syntax error.
-type Pos(end: i64) { at(i: i64, ghost hi: Eq(Bool, i <= end, true)) }
+type Pos(end: i64) { at(i: i64) where hi: i <= end }
 
 // A position that is one.
-type At(end: i64) {
-  at(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= end, true)),
-}
+type At(end: i64) { at(i: i64, ghost lo: 0 <= i, ghost hi: i <= end) }
 
 fn is_blank(c: i64) -> Bool { c <= ' ' && (c == ' ' || c == '\n' || c == '\r' || c == '\t') }
 
-proc blanks(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> At(d.end) {
-  loop (
-    i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
-  ) -> At(d.end) {
-    if is_blank(Bytes.get(d.n, d.data, i)) {
+proc blanks(ref d: Doc, from: i64) -> At(d.end) where lo: 0 <= from, hi: from <= d.end {
+  loop (i: i64 = from) -> At(d.end) where 0 <= i, i <= d.end {
+    if is_blank(d.data[i]) {
       ghost let _ = inside(d, i);
       continue(i + 1)
     } else {
-      break(At.at(d.end, i))
+      break(At.at(i))
     }
   }
 }
@@ -130,39 +110,30 @@ fn is_escape(c: i64) -> Bool {
 }
 
 // Four hexadecimal digits.
-proc hex4(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Pos(d.end) {
-  loop (
-    k: i64 = 0, i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true),
-    ghost hi: Eq(Bool, i <= d.end, true)
-  ) -> Pos(d.end) {
+proc hex4(ref d: Doc, from: i64) -> Pos(d.end) where lo: 0 <= from, hi: from <= d.end {
+  loop (k: i64 = 0, i: i64 = from) -> Pos(d.end) where 0 <= i, i <= d.end {
     if k == 4 {
-      break(Pos.at(d.end, i))
-    } else if is_hex(Bytes.get(d.n, d.data, i)) {
+      break(Pos.at(i))
+    } else if is_hex(d.data[i]) {
       ghost let _ = inside(d, i);
       continue(k + 1, i + 1)
     } else {
-      break(Pos.at(d.end, -1))
+      break(Pos.at(-1))
     }
   }
 }
 
 // What follows a backslash.
-proc escape(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Pos(d.end) {
-  let c = Bytes.get(d.n, d.data, from);
+proc escape(ref d: Doc, from: i64) -> Pos(d.end) where 0 <= from, from <= d.end {
+  let c = d.data[from];
   if is_escape(c) {
     ghost let _ = inside(d, from);
-    Pos.at(d.end, from + 1)
+    Pos.at(from + 1)
   } else if c == 'u' {
     ghost let _ = inside(d, from);
     hex4(d, from + 1)
   } else {
-    Pos.at(d.end, -1)
+    Pos.at(-1)
   }
 }
 
@@ -177,139 +148,111 @@ fn special(v: simd.u8x16) -> i64 {
 }
 
 // A place in sixteen bytes.
-type Place {
-  at(k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 16, true)),
-}
+type Place { at(k: i64, ghost lo: 0 <= k, ghost hi: k < 16) }
 
 // The lowest bit of `hit` that is set, of 16.
-proc first_bit(hit: i64) -> Place {
-  Place.at(i64.and(i64.ctz(hit), 15))
-}
+proc first_bit(hit: i64) -> Place { Place.at(i64.and(i64.ctz(hit), 15)) }
 
 // A string after its opening quote.
-proc string(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Pos(d.end) {
-  loop (
-    i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
-  ) -> Pos(d.end) {
-    let hit = special(simd.u8x16.load(d.n, d.data, i));
+proc string(ref d: Doc, from: i64) -> Pos(d.end) where lo: 0 <= from, hi: from <= d.end {
+  loop (i: i64 = from) -> Pos(d.end) where 0 <= i, i <= d.end {
+    let hit = special(simd.u8x16.load(d.data, i));
     // RUNTIME CHECKS: no law says what a vector holds, so the proof does not see that a string
     // without an end meets the zeros behind the text.
     if hit == 0 {
-      if i <= d.end - 16 { continue(i + 16) } else { break(Pos.at(d.end, -1)) }
+      if i <= d.end - 16 { continue(i + 16) } else { break(Pos.at(-1)) }
     } else {
       let at(k) = first_bit(hit);
       let q = i + k;
-      let c = Bytes.get(d.n, d.data, q);
+      let c = d.data[q];
       if d.end <= q {
-        break(Pos.at(d.end, -1))
+        break(Pos.at(-1))
       } else if c == '"' {
-        break(Pos.at(d.end, q + 1))
+        break(Pos.at(q + 1))
       } else if c == '\\' {
         let at(j) = escape(d, q + 1);
-        if j < 0 { break(Pos.at(d.end, -1)) } else { continue(j) }
+        if j < 0 { break(Pos.at(-1)) } else { continue(j) }
       } else {
-        break(Pos.at(d.end, -1))
+        break(Pos.at(-1))
       }
     }
   }
 }
 
 // A number and the position after it, or a negative one.
-type Num(end: i64) {
-  mk(i: i64, v: i64, ghost hi: Eq(Bool, i <= end, true)),
-}
+type Num(end: i64) { mk(i: i64, v: i64) where hi: i <= end }
 
 // Digits, at least one, as a number.
-proc digits(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Num(d.end) {
-  let first = Bytes.get(d.n, d.data, from);
+proc digits(ref d: Doc, from: i64) -> Num(d.end) where lo: 0 <= from, hi: from <= d.end {
+  let first = d.data[from];
   if is_digit(first) {
     ghost let _ = inside(d, from);
-    loop (
-      i: i64 = from + 1, v: i64 = first - 48, ghost lo: Eq(Bool, 0 <= i, true),
-      ghost hi: Eq(Bool, i <= d.end, true)
-    ) -> Num(d.end) {
-      let c = Bytes.get(d.n, d.data, i);
+    loop (i: i64 = from + 1, v: i64 = first - 48) -> Num(d.end) where 0 <= i, i <= d.end {
+      let c = d.data[i];
       if is_digit(c) {
         ghost let _ = inside(d, i);
         continue(i + 1, v * 10 + (c - 48))
       } else {
-        break(Num.mk(d.end, i, v))
+        break(Num.mk(i, v))
       }
     }
   } else {
-    Num.mk(d.end, -1, 0)
+    Num.mk(-1, 0)
   }
 }
 
 // The digits after a point, at least one, in hundredths.
-proc fraction(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Num(d.end) {
-  let first = Bytes.get(d.n, d.data, from);
+proc fraction(ref d: Doc, from: i64) -> Num(d.end) where lo: 0 <= from, hi: from <= d.end {
+  let first = d.data[from];
   if is_digit(first) {
     ghost let _ = inside(d, from);
-    let second = Bytes.get(d.n, d.data, from + 1);
+    let second = d.data[from + 1];
     if is_digit(second) {
       ghost let _ = inside(d, from + 1);
       let v = 10 * (first - 48) + (second - 48);
-      loop (
-        i: i64 = from + 2, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= d.end, true)
-      ) -> Num(d.end) {
-        if is_digit(Bytes.get(d.n, d.data, i)) {
+      loop (i: i64 = from + 2) -> Num(d.end) where 0 <= i, i <= d.end {
+        if is_digit(d.data[i]) {
           ghost let _ = inside(d, i);
           continue(i + 1)
         } else {
-          break(Num.mk(d.end, i, v))
+          break(Num.mk(i, v))
         }
       }
     } else {
-      Num.mk(d.end, from + 1, 10 * (first - 48))
+      Num.mk(from + 1, 10 * (first - 48))
     }
   } else {
-    Num.mk(d.end, -1, 0)
+    Num.mk(-1, 0)
   }
 }
 
 // An optional exponent after a number worth `v`: checked, not applied.
-proc exponent(
-  ref d: Doc, from: i64, v: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Num(d.end) {
-  let c = Bytes.get(d.n, d.data, from);
+proc exponent(ref d: Doc, from: i64, v: i64) -> Num(d.end) where 0 <= from, from <= d.end {
+  let c = d.data[from];
   if c == 'e' || c == 'E' {
     ghost let _ = inside(d, from);
-    let s = Bytes.get(d.n, d.data, from + 1);
+    let s = d.data[from + 1];
     if s == '+' || s == '-' {
       ghost let _ = inside(d, from + 1);
-      Num.mk(d.end, digits(d, from + 2).i, v)
+      Num.mk(digits(d, from + 2).i, v)
     } else {
-      Num.mk(d.end, digits(d, from + 1).i, v)
+      Num.mk(digits(d, from + 1).i, v)
     }
   } else {
-    Num.mk(d.end, from, v)
+    Num.mk(from, v)
   }
 }
 
 // A number without its sign, in hundredths.
-proc number(
-  ref d: Doc, from: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Num(d.end) {
+proc number(ref d: Doc, from: i64) -> Num(d.end) where 0 <= from, from <= d.end {
   let mk(i, v) = digits(d, from);
   // A leading zero stands alone.
-  if i < 0 || (Bytes.get(d.n, d.data, from) == '0' && i != from + 1) {
-    Num.mk(d.end, -1, 0)
-  } else if Bytes.get(d.n, d.data, i) == '.' {
+  if i < 0 || (d.data[from] == '0' && i != from + 1) {
+    Num.mk(-1, 0)
+  } else if d.data[i] == '.' {
     ghost let _ = inside(d, i);
     let mk(j, f) = fraction(d, i + 1);
-    if j < 0 { Num.mk(d.end, -1, 0) } else { exponent(d, j, v * 100 + f) }
+    if j < 0 { Num.mk(-1, 0) } else { exponent(d, j, v * 100 + f) }
   } else {
     exponent(d, i, v * 100)
   }
@@ -317,108 +260,89 @@ proc number(
 
 // The statistics: 0 objects, 1 arrays, 2 strings, 3 keys, 4 numbers, 5 true, 6 false,
 // 7 null, 8 deepest nesting, 9 sum of the numbers, 10 bytes in strings and keys.
-proc bump(
-  a: Array(i64, 11), k: i64, by: i64, ghost lo: Eq(Bool, 0 <= k, true),
-  ghost hi: Eq(Bool, k < 11, true)
-) -> Array(i64, 11) {
-  let v = Array.get(i64, 11, a, k);
-  Array.set(i64, 11, a, k, v + by)
+proc bump(a: Array(i64, 11), k: i64, by: i64) -> Array(i64, 11) where 0 <= k, k < 11 {
+  let v = a[k];
+  Array.set(a, k, v + by)
 }
 
 proc deepest(a: Array(i64, 11), depth: i64) -> Array(i64, 11) {
-  if Array.get(i64, 11, a, 8) < depth { Array.set(i64, 11, a, 8, depth) } else { a }
+  if a[8] < depth { Array.set(a, 8, depth) } else { a }
 }
 
 // Where parsing stands (negative after a syntax error), with the statistics so far.
-type Parse(end: i64) : Own {
-  mk(i: i64, stats: Array(i64, 11), ghost hi: Eq(Bool, i <= end, true)),
-}
+type Parse(end: i64) : Own { mk(i: i64, stats: Array(i64, 11)) where hi: i <= end }
 
 // Is the word `w` of `len` letters at `from`?
-proc keyword(
-  ref d: Doc, from: i64, w: i64, len: i64, stats: Array(i64, 11),
-  ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= d.end, true),
-  ghost l1: Eq(Bool, 1 <= len, true), ghost l2: Eq(Bool, len < 8, true)
-) -> Parse(d.end) {
-  let here = i64.and(word.load(d.n, d.data, from), i64.shl(1, 8 * len) - 1);
+proc keyword(ref d: Doc, from: i64, w: i64, len: i64, stats: Array(i64, 11)) -> Parse(d.end)
+  where 0 <= from, from <= d.end, 1 <= len, len < 8 {
+  let here = i64.and(word.load(d.data, from), i64.shl(1, 8 * len) - 1);
   // RUNTIME CHECK: no law says what `word.load` gives, so the proof does not see that there is no
   // zero in the word.
-  if here == w && from <= d.end - len {
-    Parse.mk(d.end, from + len, stats)
-  } else {
-    Parse.mk(d.end, -1, stats)
-  }
+  if here == w && from <= d.end - len { Parse.mk(from + len, stats) } else { Parse.mk(-1, stats) }
 }
 
 // A key, its colon and the blanks around it.
-proc key(
-  ref d: Doc, from: i64, stats: Array(i64, 11), ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Parse(d.end) {
-  if Bytes.get(d.n, d.data, from) == '"' {
+proc key(ref d: Doc, from: i64, stats: Array(i64, 11)) -> Parse(d.end)
+  where 0 <= from, from <= d.end {
+  if d.data[from] == '"' {
     ghost let _ = inside(d, from);
     let at(i) = string(d, from + 1);
     if i < 0 {
-      Parse.mk(d.end, -1, stats)
+      Parse.mk(-1, stats)
     } else {
       let at(j) = blanks(d, i);
-      if Bytes.get(d.n, d.data, j) == ':' {
+      if d.data[j] == ':' {
         ghost let _ = inside(d, j);
         let at(k) = blanks(d, j + 1);
-        Parse.mk(d.end, k, bump(bump(stats, 3, 1), 10, i - from - 2))
+        Parse.mk(k, bump(bump(stats, 3, 1), 10, i - from - 2))
       } else {
-        Parse.mk(d.end, -1, stats)
+        Parse.mk(-1, stats)
       }
     }
   } else {
-    Parse.mk(d.end, -1, stats)
+    Parse.mk(-1, stats)
   }
 }
 
 // The value at `from`, which is `depth` levels deep. Nesting is limited to 1,000 levels.
-proc value(
-  ref d: Doc, from: i64, depth: i64, stats: Array(i64, 11), ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= d.end, true)
-) -> Parse(d.end) {
-  let c = Bytes.get(d.n, d.data, from);
+proc value(ref d: Doc, from: i64, depth: i64, stats: Array(i64, 11)) -> Parse(d.end)
+  where lo: 0 <= from, hi: from <= d.end {
+  let c = d.data[from];
   if c == '"' {
     ghost let _ = inside(d, from);
     let at(i) = string(d, from + 1);
-    Parse.mk(d.end, i, bump(bump(stats, 2, 1), 10, i - from - 2))
+    Parse.mk(i, bump(bump(stats, 2, 1), 10, i - from - 2))
   } else if c == '{' {
     ghost let _ = inside(d, from);
     if 1000 <= depth {
-      Parse.mk(d.end, -1, stats)
+      Parse.mk(-1, stats)
     } else {
       let st = deepest(bump(stats, 0, 1), depth + 1);
       let at(first) = blanks(d, from + 1);
-      if Bytes.get(d.n, d.data, first) == 125 {
+      if d.data[first] == 125 {
         ghost let _ = inside(d, first);
-        Parse.mk(d.end, first + 1, st)
+        Parse.mk(first + 1, st)
       } else {
-        loop (
-          i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true),
-          ghost hi: Eq(Bool, i <= d.end, true)
-        ) -> Parse(d.end) {
+        loop (i: i64 = first, s: Array(i64, 11) = st) -> Parse(d.end) where 0 <= i, i <= d.end {
           let mk(j, s) = key(d, i, s);
           if j < 0 {
-            break(Parse.mk(d.end, -1, s))
+            break(Parse.mk(-1, s))
           } else {
             let mk(k, s) = value(d, j, depth + 1, s);
             if k < 0 {
-              break(Parse.mk(d.end, -1, s))
+              break(Parse.mk(-1, s))
             } else {
               let at(l) = blanks(d, k);
-              let sep = Bytes.get(d.n, d.data, l);
+              let sep = d.data[l];
               if sep == ',' {
                 ghost let _ = inside(d, l);
                 let at(m) = blanks(d, l + 1);
                 continue(m, s)
               } else if sep == 125 {
                 ghost let _ = inside(d, l);
-                break(Parse.mk(d.end, l + 1, s))
+                break(Parse.mk(l + 1, s))
               } else {
-                break(Parse.mk(d.end, -1, s))
+                break(Parse.mk(-1, s))
               }
             }
           }
@@ -428,33 +352,30 @@ proc value(
   } else if c == '[' {
     ghost let _ = inside(d, from);
     if 1000 <= depth {
-      Parse.mk(d.end, -1, stats)
+      Parse.mk(-1, stats)
     } else {
       let st = deepest(bump(stats, 1, 1), depth + 1);
       let at(first) = blanks(d, from + 1);
-      if Bytes.get(d.n, d.data, first) == 93 {
+      if d.data[first] == 93 {
         ghost let _ = inside(d, first);
-        Parse.mk(d.end, first + 1, st)
+        Parse.mk(first + 1, st)
       } else {
-        loop (
-          i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true),
-          ghost hi: Eq(Bool, i <= d.end, true)
-        ) -> Parse(d.end) {
+        loop (i: i64 = first, s: Array(i64, 11) = st) -> Parse(d.end) where 0 <= i, i <= d.end {
           let mk(k, s) = value(d, i, depth + 1, s);
           if k < 0 {
-            break(Parse.mk(d.end, -1, s))
+            break(Parse.mk(-1, s))
           } else {
             let at(l) = blanks(d, k);
-            let sep = Bytes.get(d.n, d.data, l);
+            let sep = d.data[l];
             if sep == ',' {
               ghost let _ = inside(d, l);
               let at(m) = blanks(d, l + 1);
               continue(m, s)
             } else if sep == 93 {
               ghost let _ = inside(d, l);
-              break(Parse.mk(d.end, l + 1, s))
+              break(Parse.mk(l + 1, s))
             } else {
-              break(Parse.mk(d.end, -1, s))
+              break(Parse.mk(-1, s))
             }
           }
         }
@@ -469,10 +390,10 @@ proc value(
   } else if c == '-' {
     ghost let _ = inside(d, from);
     let mk(i, v) = number(d, from + 1);
-    Parse.mk(d.end, i, bump(bump(stats, 4, 1), 9, -v))
+    Parse.mk(i, bump(bump(stats, 4, 1), 9, -v))
   } else {
     let mk(i, v) = number(d, from);
-    Parse.mk(d.end, i, bump(bump(stats, 4, 1), 9, v))
+    Parse.mk(i, bump(bump(stats, 4, 1), 9, v))
   }
 }
 
@@ -481,16 +402,16 @@ proc parse(ref d: Doc, stats: Array(i64, 11)) -> Parse(d.end) {
   let at(first) = blanks(d, 0);
   let mk(i, s) = value(d, first, 0, stats);
   if i < 0 {
-    Parse.mk(d.end, -1, s)
+    Parse.mk(-1, s)
   } else {
     let at(e) = blanks(d, i);
-    if e == d.end { Parse.mk(d.end, e, s) } else { Parse.mk(d.end, -1, s) }
+    if e == d.end { Parse.mk(e, s) } else { Parse.mk(-1, s) }
   }
 }
 
 // Reads the document 30 times and prints the statistics.
-proc run(ref d: Doc) -> Unit {
-  let stats = loop (pass: i64 = 0, s: Array(i64, 11) = Array.new(i64, 11, 0)) -> Array(i64, 11) {
+proc run(ref d: Doc) {
+  let stats = loop (pass: i64 = 0, s: Array(i64, 11) = Array.new(11, 0)) -> Array(i64, 11) {
     if pass < 30 {
       let mk(i, s) = parse(d, s);
       if i < 0 {
@@ -503,15 +424,15 @@ proc run(ref d: Doc) -> Unit {
       break(s)
     }
   };
-  loop (k: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> Unit {
+  loop (k: i64 = 0) -> Unit where 0 <= k {
     if k < 11 {
-      io.print_i64(Array.get(i64, 11, stats, k));
+      io.print_i64(stats[k]);
       continue(k + 1)
     } else {
       break(Unit.unit)
     }
   }
-  Array.drop(i64, 11, stats)
+  Array.drop(stats)
 }
 
 proc main() -> i64 {
@@ -527,7 +448,7 @@ proc main() -> i64 {
     );
     run(d);
     let mk(n, data, end) = d;
-    Bytes.drop(n, data);
+    Bytes.drop(data);
     0
   } else {
     Bytes.drop(n, b);

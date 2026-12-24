@@ -10,13 +10,13 @@ type Msg { run, more, add, update, clear, swap, select(id: i64), remove(id: i64)
 
 fn free_row(r: Row) -> Unit { match r { row(id, label) => Str.drop(label) } }
 
-fn free_rows(rows: vec.Vec(Row)) -> Unit { vec.free_all(Row, rows, fn(r: Row) => free_row(r)) }
+fn free_rows(rows: vec.Vec(Row)) -> Unit { vec.free_all(rows, fn(r) => free_row(r)) }
 
 // ----- Random labels -----
 
 proc word(ref words: Str, n: i64) -> Str {
   loop (from: i64 = 0, n: i64 = n) -> Str {
-    let end = option.or(i64, text.find_byte(words, 32, from), Str.len(words));
+    let end = option.or(text.find_byte(words, 32, from), Str.len(words));
     if n == 0 { break(text.slice(words, from, end)) } else { continue(end + 1, n - 1) }
   }
 }
@@ -46,7 +46,7 @@ proc create(rows: vec.Vec(Row), n: i64, next: i64, seed: i64, selected: i64) -> 
   loop (i: i64 = 0, rows: vec.Vec(Row) = rows, seed: i64 = seed) -> Model {
     if i < n {
       let seed = random(random(random(seed)));
-      continue(i + 1, vec.push(Row, rows, Row.row(next + i, label(seed))), seed)
+      continue(i + 1, vec.push(rows, Row.row(next + i, label(seed))), seed)
     } else {
       break(Model.model(rows, selected, next + n, seed))
     }
@@ -56,17 +56,14 @@ proc create(rows: vec.Vec(Row), n: i64, next: i64, seed: i64, selected: i64) -> 
 // ----- Changes -----
 
 proc update_every_tenth(rows: vec.Vec(Row)) -> vec.Vec(Row) {
-  loop (i: i64 = 0, rows: vec.Vec(Row) = rows, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> vec.Vec(
-    Row
-  ) {
-    if i < vec.len(Row, rows) with hi {
+  loop (i: i64 = 0, rows: vec.Vec(Row) = rows) -> vec.Vec(Row) where lo: 0 <= i {
+    if i < vec.len(rows) with hi {
       match vec.update(
         Row, rows, i,
-        fn(r: Row) => match r { row(id, label) => Row.row(id, html.push_all(label, " !!!")) }, lo,
-        hi
+        fn(r) => match r { row(id, label) => Row.row(id, html.push_all(label, " !!!")) }, lo, hi
       ) {
         sized(rows, len) => if i < 9223372036854775000 with small {
-          continue(i + 10, rows, auto)
+          continue(i + 10, rows)
         } else {
           break(rows)
         },
@@ -78,20 +75,16 @@ proc update_every_tenth(rows: vec.Vec(Row)) -> vec.Vec(Row) {
 }
 
 fn swap(rows: vec.Vec(Row)) -> vec.Vec(Row) {
-  if 998 < vec.len(Row, rows) with some {
-    vec.exchange(Row, rows, 1, 998, auto, auto, auto, auto)
-  } else {
-    rows
-  }
+  if 998 < vec.len(rows) with some { vec.exchange(rows, 1, 998) } else { rows }
 }
 
 // Without the row `id`, in the same order.
 proc without(rows: vec.Vec(Row), id: i64) -> vec.Vec(Row) {
-  let n = vec.len(Row, rows);
-  let at = loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true) = auto) -> i64 {
-    if i < vec.len(Row, rows) with hi {
+  let n = vec.len(rows);
+  let at = loop (i: i64 = 0) -> i64 where lo: 0 <= i {
+    if i < vec.len(rows) with hi {
       match vec.at(Row, rows, i, lo, hi) {
-        row(id2, label) => if id == id2 { break(i) } else { continue(i + 1, auto) },
+        row(id2, label) => if id == id2 { break(i) } else { continue(i + 1) },
       }
     } else {
       break(0 - 1)
@@ -101,22 +94,20 @@ proc without(rows: vec.Vec(Row), id: i64) -> vec.Vec(Row) {
     rows
   } else {
     loop (i: i64 = at, rows: vec.Vec(Row) = rows) -> vec.Vec(Row) {
-      let last = vec.len(Row, rows) - 1;
-      ghost let nonneg = vec.len_nonneg(Row, rows);
+      let last = vec.len(rows) - 1;
+      ghost let nonneg = vec.len_nonneg(rows);
       if 0 <= i with lo {
         if i < last with hi {
-          continue(i + 1, vec.exchange(Row, rows, i, i + 1, lo, auto, auto, auto))
-        } else {
-          if 0 < vec.len(Row, rows) with some {
-            match vec.pop(Row, rows, some) {
-              taken(rows, r) => {
-                free_row(r);
-                break(rows)
-              },
-            }
-          } else {
-            break(rows)
+          continue(i + 1, vec.exchange(Row, rows, i, i + 1, lo))
+        } else if 0 < vec.len(rows) with some {
+          match vec.pop(Row, rows, some) {
+            taken(rows, r) => {
+              free_row(r);
+              break(rows)
+            },
           }
+        } else {
+          break(rows)
         }
       } else {
         break(rows)
@@ -128,20 +119,20 @@ proc without(rows: vec.Vec(Row), id: i64) -> vec.Vec(Row) {
 proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
   match s {
     model(rows, selected, next, seed) => ui.done(
-      Model, Msg, match m {
+      match m {
         run => {
           free_rows(rows);
-          create(vec.new(Row), 1000, next, seed, 0)
+          create(vec.new(), 1000, next, seed, 0)
         },
         more => {
           free_rows(rows);
-          create(vec.new(Row), 10000, next, seed, 0)
+          create(vec.new(), 10000, next, seed, 0)
         },
         add => create(rows, 1000, next, seed, selected),
         update => Model.model(update_every_tenth(rows), selected, next, seed),
         clear => {
           free_rows(rows);
-          Model.model(vec.new(Row), 0, next, seed)
+          Model.model(vec.new(), 0, next, seed)
         },
         swap => Model.model(swap(rows), selected, next, seed),
         select(id) => Model.model(rows, id, next, seed),
@@ -154,70 +145,57 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
 // ----- What it looks like -----
 
 fn cell(class: Str, e: html.Node(Msg)) -> html.Node(Msg) {
-  html.add(Msg, html.class(Msg, html.el(Msg, "td"), class), e)
+  html.add(html.class(Msg, html.el("td"), class), e)
 }
 
 fn show_row(ref r: Row, selected: i64) -> html.Node(Msg) {
-  let e = html.key(Msg, html.el(Msg, "tr"), r.id);
-  let e = if r.id == selected { html.class(Msg, e, "danger") } else { e };
-  let e = html.add(Msg, e, html.number(Msg, html.class(Msg, html.el(Msg, "td"), "col-md-1"), r.id));
+  let e = html.key(Msg, html.el("tr"), r.id);
+  let e = if r.id == selected { html.class(e, "danger") } else { e };
+  let e = html.add(e, html.number(html.class(Msg, html.el("td"), "col-md-1"), r.id));
   let e = html.add(
-    Msg, e,
-    cell(
-      "col-md-4",
-      html.on(Msg, html.show(Msg, html.el(Msg, "a"), r.label), "click", Msg.select(r.id))
-    ),
+    e, cell("col-md-4", html.on(html.show(Msg, html.el("a"), r.label), "click", Msg.select(r.id)))
   );
   let icon = html.attr(
-    Msg, html.class(Msg, html.el(Msg, "span"), "glyphicon glyphicon-remove"), "aria-hidden", "true"
+    html.class(Msg, html.el("span"), "glyphicon glyphicon-remove"), "aria-hidden", "true"
   );
   let e = html.add(
-    Msg, e,
-    cell(
-      "col-md-1", html.on(Msg, html.add(Msg, html.el(Msg, "a"), icon), "click", Msg.remove(r.id))
-    ),
+    e, cell("col-md-1", html.on(html.add(Msg, html.el("a"), icon), "click", Msg.remove(r.id)))
   );
-  html.add(Msg, e, html.class(Msg, html.el(Msg, "td"), "col-md-6"))
+  html.add(e, html.class(Msg, html.el("td"), "col-md-6"))
 }
 
 fn button(id: Str, label: Str, m: Msg) -> html.Node(Msg) {
   html.on(
-    Msg,
-    html.attr(Msg, html.attr(Msg, html.label(Msg, "button", label), "type", "button"), "id", id),
-    "click", m
+    html.attr(html.attr(Msg, html.label("button", label), "type", "button"), "id", id), "click", m
   )
 }
 
 fn view(ref s: Model) -> html.Node(Msg) {
-  let bar = html.class(Msg, html.el(Msg, "div"), "jumbotron");
-  let bar = html.add(Msg, bar, button("run", "Create 1,000 rows", Msg.run));
-  let bar = html.add(Msg, bar, button("runlots", "Create 10,000 rows", Msg.more));
-  let bar = html.add(Msg, bar, button("add", "Append 1,000 rows", Msg.add));
-  let bar = html.add(Msg, bar, button("update", "Update every 10th row", Msg.update));
-  let bar = html.add(Msg, bar, button("clear", "Clear", Msg.clear));
-  let bar = html.add(Msg, bar, button("swaprows", "Swap Rows", Msg.swap));
+  let bar = html.class(Msg, html.el("div"), "jumbotron");
+  let bar = html.add(bar, button("run", "Create 1,000 rows", Msg.run));
+  let bar = html.add(bar, button("runlots", "Create 10,000 rows", Msg.more));
+  let bar = html.add(bar, button("add", "Append 1,000 rows", Msg.add));
+  let bar = html.add(bar, button("update", "Update every 10th row", Msg.update));
+  let bar = html.add(bar, button("clear", "Clear", Msg.clear));
+  let bar = html.add(bar, button("swaprows", "Swap Rows", Msg.swap));
   let selected = s.selected;
-  let rows = html.each(
-    Msg, Row, html.el(Msg, "tbody"), s.rows, fn(i: i64, ref r: Row) => show_row(r, selected)
-  );
-  let table = html.add(Msg, html.class(Msg, html.el(Msg, "table"), "table"), rows);
-  html.add(Msg, html.add(Msg, html.class(Msg, html.el(Msg, "div"), "container"), bar), table)
+  let rows = html.each(Msg, Row, html.el("tbody"), s.rows, fn(i, ref r) => show_row(r, selected));
+  let table = html.add(html.class(Msg, html.el("table"), "table"), rows);
+  html.add(html.add(html.class(Msg, html.el("div"), "container"), bar), table)
 }
 
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.done(Model, Msg, Model.model(vec.new(Row), 0, 1, 42))
+  ui.done(Model.model(vec.new(), 0, 1, 42))
 }
 
-export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) {
-  ui.start(Model, Msg, data, url, init)
-}
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
 
 export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
-  ui.step(Model, Msg, p, event, update, view)
+  ui.step(p, event, update, view)
 }
 
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit {
-  ui.stop(Model, Msg, p, fn(s: Model) => match s { model(rows, a, b, c) => free_rows(rows) })
+export proc page.stop(p: ui.Page(Model, Msg)) {
+  ui.stop(p, fn(s) => match s { model(rows, a, b, c) => free_rows(rows) })
 }
 
-proc main() -> i64 { 0 }
+proc main() {}

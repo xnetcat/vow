@@ -32,9 +32,9 @@ extern proc work.host_tell(channel: i64, over: Bool, ref text: Str) -> Bool = "v
 // ----- The effect -----
 
 // Passes on what comes out of `r`, for as long as the page wants it.
-proc work.forward(channel: i64, r: chan.Receiver(Str)) -> Unit {
+proc work.forward(channel: i64, r: chan.Receiver(Str)) {
   loop () -> Unit {
-    match chan.recv(Str, r) {
+    match chan.recv(r) {
       closed => {
         let none = "";
         let heard = work.host_tell(channel, true, none);
@@ -47,8 +47,8 @@ proc work.forward(channel: i64, r: chan.Receiver(Str)) -> Unit {
         if wanted { continue() } else { break(Unit.unit) }
       },
     }
-  };
-  chan.finish(Str, r, proc(s: Str) => Str.drop(s))
+  }
+  chan.finish(r, proc(s) => Str.drop(s))
 }
 
 // `m` comes with each text that is sent into the channel, in `input.text`, in the order in which they were sent, and `ended`
@@ -59,9 +59,9 @@ proc work.forward(channel: i64, r: chan.Receiver(Str)) -> Unit {
 // send that nobody wants their work. So a thread that is to be cancelled has to send something now and then. After
 // `ended` the effect still has its name, as one of `ui.every` has, until it is cancelled or the name is used again.
 proc work.receive(
-  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, r: chan.Receiver(Str), m: M, ended: M,
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, r: chan.Receiver(Str), m: M, ended: M
 ) -> ui.Step(S, M) {
   let channel = work.host_channel();
   spawn work.forward(channel, r);
-  ui.start_effect(S, M, s, 4, channel, name, "", "", "", ui.answers(M, m, ended))
+  ui.start_effect(s, 4, channel, name, "", "", "", ui.answers(m, ended))
 }

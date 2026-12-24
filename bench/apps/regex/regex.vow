@@ -57,31 +57,28 @@ proc lines(n: i64) -> Str {
   }
 }
 
-proc count(ref s: Str, p: Str) -> Unit {
+proc count(ref s: Str, p: Str) {
   match regex.compile(p) {
     bad(at, why) => std.print_line(why),
     ok(r) => {
       let sum = loop (k: i64 = 0, sum: i64 = 0) -> i64 {
         if k < 5 {
           let v = regex.find_all(r, s);
-          let sum = vec.fold(
-            regex.Span, i64, v, sum + vec.len(regex.Span, v),
-            fn(n: i64, x: regex.Span) => n * 31 + x.from + x.to
-          );
-          vec.drop(regex.Span, v);
+          let sum = vec.fold(v, sum + vec.len(v), fn(n, x) => n * 31 + x.from + x.to);
+          vec.drop(v);
           continue(k + 1, sum)
         } else {
           break(sum)
         }
       };
-      std.print_line(std.push_i64("", sum));
+      std.print_line($"{sum}");
       regex.free(r)
     },
   }
   Str.drop(p)
 }
 
-proc main() -> i64 {
+proc main() {
   let s = lines(80000);
   let all = "dates words mail errors ending names";
   let which = match env.args() {
@@ -92,22 +89,13 @@ proc main() -> i64 {
     },
     error(_) => Str.clone(all),
   };
-  if text.contains(which, "dates") {
-    count(s, "([0-9]{4})-([0-9]{2})-([0-9]{2})")
-  } else {
-    Unit.unit
-  }
-  if text.contains(which, "words") { count(s, "\\w+") } else { Unit.unit }
-  if text.contains(which, "mail") {
-    count(s, "[a-z0-9.]+@[a-z0-9]+\\.(com|org)")
-  } else {
-    Unit.unit
-  }
-  if text.contains(which, "errors") { count(s, "(?m)^.*ERROR.*$") } else { Unit.unit }
-  if text.contains(which, "ending") { count(s, "[a-z]+ing\\b") } else { Unit.unit }
-  if text.contains(which, "names") { count(s, "timeout|cache|request [a-z]+") } else { Unit.unit }
+  if text.contains(which, "dates") { count(s, "([0-9]{4})-([0-9]{2})-([0-9]{2})") }
+  if text.contains(which, "words") { count(s, "\\w+") }
+  if text.contains(which, "mail") { count(s, "[a-z0-9.]+@[a-z0-9]+\\.(com|org)") }
+  if text.contains(which, "errors") { count(s, "(?m)^.*ERROR.*$") }
+  if text.contains(which, "ending") { count(s, "[a-z]+ing\\b") }
+  if text.contains(which, "names") { count(s, "timeout|cache|request [a-z]+") }
   Str.drop(which);
   Str.drop(all);
   Str.drop(s);
-  0
 }

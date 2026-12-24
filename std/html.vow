@@ -71,18 +71,27 @@ type html.Node(M: Type) : Own {
   // `body`: the tag, the attributes and the frames of the children. `head`: the bytes of tag and
   // attributes, `tag` of the tag. `own`: the handlers of the element itself. `last`: where the last
   // child begins, when it is text, else -1. `flags`, `key`: as above.
-  unchecked(body: Str, msgs: vec.Vec(M), tag: i64, head: i64, own: i64, last: i64, flags: i64, key: i64),
+  unchecked(
+    body: Str, msgs: vec.Vec(M), tag: i64, head: i64, own: i64, last: i64, flags: i64, key: i64
+  ),
 }
 
 // The word of 8 bytes at `i`, or 0 when it is not all inside `s`.
 fn html.word(ref s: Str, i: i64) -> i64 {
-  if 0 <= i with lo { if i <= Str.len(s) - 8 with hi { text.word(s, i, lo, hi) } else { 0 } } else { 0 }
+  if 0 <= i with lo {
+    if i <= Str.len(s) - 8 with hi { text.word(s, i, lo, hi) } else { 0 }
+  } else {
+    0
+  }
 }
 
 fn html.low(w: i64) -> i64 { i64.and(w, 4294967295) }
 
 // The size of the frame that begins with `w`: at least 8, so that going from one to the next ends.
-fn html.size(w: i64) -> i64 { let n = html.low(w); if n < 8 { 8 } else { n } }
+fn html.size(w: i64) -> i64 {
+  let n = html.low(w);
+  if n < 8 { 8 } else { n }
+}
 
 fn html.handlers(w: i64) -> i64 { i64.and(i64.shr_u(w, 32), 16777215) }
 
@@ -91,14 +100,19 @@ fn html.flags(w: i64) -> i64 { i64.shr_u(w, 56) }
 fn html.has(flags: i64, one: i64) -> Bool { if i64.and(flags, one) == 0 { false } else { true } }
 
 // Where the tag of the element at `at` begins.
-fn html.tag_at(at: i64, w: i64) -> i64 { if html.has(html.flags(w), 2) { at + 24 } else { at + 16 } }
+fn html.tag_at(at: i64, w: i64) -> i64 {
+  if html.has(html.flags(w), 2) { at + 24 } else { at + 16 }
+}
 
 fn html.frame_word(size: i64, handlers: i64, flags: i64) -> i64 {
   i64.or(html.low(size), i64.or(i64.shl(i64.and(handlers, 16777215), 32), i64.shl(flags, 56)))
 }
 
 fn html.attr_word(kind: i64, flags: i64, name: i64, value: i64) -> i64 {
-  i64.or(html.low(value), i64.or(i64.shl(i64.and(name, 65535), 32), i64.or(i64.shl(flags, 48), i64.shl(kind, 56))))
+  i64.or(
+    html.low(value),
+    i64.or(i64.shl(i64.and(name, 65535), 32), i64.or(i64.shl(flags, 48), i64.shl(kind, 56)))
+  )
 }
 
 fn html.attr_name(w: i64) -> i64 { i64.and(i64.shr_u(w, 32), 65535) }
@@ -108,7 +122,10 @@ fn html.attr_flags(w: i64) -> i64 { i64.and(i64.shr_u(w, 48), 255) }
 fn html.attr_kind(w: i64) -> i64 { i64.shr_u(w, 56) }
 
 // `i`, or the end of `s` when `i` is beyond it: a string that is no tree is walked through in few steps too.
-fn html.within(ref s: Str, i: i64) -> i64 { let n = Str.len(s); if n < i { n } else { i } }
+fn html.within(ref s: Str, i: i64) -> i64 {
+  let n = Str.len(s);
+  if n < i { n } else { i }
+}
 
 fn html.attr_size(w: i64) -> i64 { 8 + html.attr_name(w) + html.low(w) }
 
@@ -121,7 +138,9 @@ fn html.pack(ref s: Str, from: i64, n: i64) -> i64 decreases n {
     let rest = html.pack(s, from, n - 1);
     let b = text.byte_at(s, from + (n - 1));
     if b < 0 { rest } else { i64.or(rest, i64.shl(text.lower_byte(b), (n - 1) * 8)) }
-  } else { 0 }
+  } else {
+    0
+  }
 }
 
 // A name as it is written: its first 8 letters as `html.pack` gives them, whether it is a name at all, and whether
@@ -129,98 +148,192 @@ fn html.pack(ref s: Str, from: i64, n: i64) -> i64 decreases n {
 type html.Name { name(word: i64, ok: Bool, dash: Bool) }
 
 // The bytes from `i` on, after those that made `w`. `more`: `_`, `:` and `.` are allowed.
-fn html.name_from(ref s: Str, i: i64, more: Bool, w: i64, dash: Bool, ghost lo: Eq(Bool, 0 <= i, true)) -> html.Name
-  decreases Str.len(s) - i {
+fn html.name_from(ref s: Str, i: i64, more: Bool, w: i64, dash: Bool) -> html.Name
+  where lo: 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with hi {
     let b = Str.byte(s, i, lo, hi);
     let l = i64.or(b, 32);
     let w = if i < 8 { i64.or(w, i64.shl(l, i * 8)) } else { w };
     let letter = if l < 97 { false } else { if l < 123 { b < 128 } else { false } };
-    if letter { html.name_from(s, i + 1, more, w, dash, auto) } else {
-      let other = if i == 0 { false } else { if text.is_digit(b) { true } else { if b == 45 { true } else {
-        if more { if b == 58 { true } else { b == 46 } } else { false } } } };
+    if letter {
+      html.name_from(s, i + 1, more, w, dash)
+    } else {
+      let other = if i == 0 {
+        false
+      } else if text.is_digit(b) {
+        true
+      } else if b == 45 {
+        true
+      } else {
+        if more { if b == 58 { true } else { b == 46 } } else { false }
+      };
       let other = if b == 95 { more } else { other };
-      if other { html.name_from(s, i + 1, more, w, if b == 45 { true } else { dash }, auto) } else { html.Name.name(w, false, dash) }
+      if other {
+        html.name_from(s, i + 1, more, w, if b == 45 { true } else { dash })
+      } else {
+        html.Name.name(w, false, dash)
+      }
     }
-  } else { html.Name.name(w, if i == 0 { false } else { i < 256 }, dash) }
+  } else {
+    html.Name.name(w, if i == 0 { false } else { i < 256 }, dash)
+  }
 }
 
-fn html.name(ref s: Str, more: Bool) -> html.Name { html.name_from(s, 0, more, 0, false, refl(Bool, true)) }
+fn html.name(ref s: Str, more: Bool) -> html.Name {
+  html.name_from(s, 0, more, 0, false, refl(Bool, true))
+}
 
 // `br`, `hr`, `img`, `input`, `link`, `meta`, `source`, `track`, `wbr`, `area`, `base`, `col`, `embed`:
 // no children and no end tag.
 fn html.is_void(w: i64) -> Bool {
-  if w == 29282 { true } else { if w == 29288 { true } else { if w == 6778217 { true } else {
-  if w == 500186508905 { true } else { if w == 1802398060 { true } else { if w == 1635018093 { true } else {
-  if w == 111477796466547 { true } else { if w == 461228831348 { true } else { if w == 7496311 { true } else {
-  if w == 1634038369 { true } else { if w == 1702060386 { true } else { if w == 7106403 { true } else {
-  w == 431197678949 }}}}}}}}}}}}
+  if w == 29282 {
+    true
+  } else if w == 29288 {
+    true
+  } else if w == 6778217 {
+    true
+  } else if w == 500186508905 {
+    true
+  } else if w == 1802398060 {
+    true
+  } else if w == 1635018093 {
+    true
+  } else if w == 111477796466547 {
+    true
+  } else if w == 461228831348 {
+    true
+  } else if w == 7496311 {
+    true
+  } else if w == 1634038369 {
+    true
+  } else if w == 1702060386 {
+    true
+  } else {
+    if w == 7106403 { true } else { w == 431197678949 }
+  }
 }
 
 // `input`, `textarea`, `select`, `option`, `video`, `audio`, `iframe`, `canvas`, `object`, `embed`,
 // `details`, `dialog`: a browser keeps something for them that no attribute shows.
 fn html.is_live(w: i64) -> Bool {
-  if w == 500186508905 { true } else { if w == 7018141357218227572 { true } else { if w == 127970252186995 { true } else {
-  if w == 121424789663855 { true } else { if w == 478442449270 { true } else { if w == 478509561185 { true } else {
-  if w == 111520460727913 { true } else { if w == 126862435967331 { true } else { if w == 127970252055151 { true } else {
-  if w == 431197678949 { true } else { if w == 32488822184109412 { true } else { w == 113728257354084 }}}}}}}}}}}
+  if w == 500186508905 {
+    true
+  } else if w == 7018141357218227572 {
+    true
+  } else if w == 127970252186995 {
+    true
+  } else if w == 121424789663855 {
+    true
+  } else if w == 478442449270 {
+    true
+  } else if w == 478509561185 {
+    true
+  } else if w == 111520460727913 {
+    true
+  } else if w == 126862435967331 {
+    true
+  } else if w == 127970252055151 {
+    true
+  } else if w == 431197678949 {
+    true
+  } else {
+    if w == 32488822184109412 { true } else { w == 113728257354084 }
+  }
 }
 
 fn html.tag_flags(w: i64, dash: Bool) -> i64 {
   // `div`, `span`, `td`, `tr`, `a`, `p`, `li`: nothing special, and most of a page.
-  let usual = if w == 7760228 { true } else { if w == 1851879539 { true } else { if w == 25716 { true } else { if w == 29300 { true } else {
-    if w == 97 { true } else { if w == 112 { true } else { w == 26988 } } } } } };
-  if usual { 1 } else {
-  let live = if html.is_live(w) { 4 } else { if dash { 4 } else { 0 } };
-  let void = if html.is_void(w) { 24 } else { 0 };
-  let line = if w == 7018141357218227572 { 32 } else { if w == 6648432 { 32 } else { if w == 29113321805539692 { 32 } else { 0 } } };
-  let raw = if w == 435611595891 { 64 } else { 0 };
-  1 + live + void + line + raw
+  let usual = if w == 7760228 {
+    true
+  } else if w == 1851879539 {
+    true
+  } else if w == 25716 {
+    true
+  } else if w == 29300 {
+    true
+  } else {
+    if w == 97 { true } else { if w == 112 { true } else { w == 26988 } }
+  };
+  if usual {
+    1
+  } else {
+    let live = if html.is_live(w) { 4 } else { if dash { 4 } else { 0 } };
+    let void = if html.is_void(w) { 24 } else { 0 };
+    let line = if w == 7018141357218227572 {
+      32
+    } else {
+      if w == 6648432 { 32 } else { if w == 29113321805539692 { 32 } else { 0 } }
+    };
+    let raw = if w == 435611595891 { 64 } else { 0 };
+    1 + live + void + line + raw
   }
 }
 
 // `script` and `plaintext`, which cannot be ended.
 fn html.tag_refused(ref tag: Str, w: i64) -> Bool {
-  if w == 128026154263411 { true } else { if w == 8675468274762345584 { Str.len(tag) == 9 } else { false } }
+  if w == 128026154263411 {
+    true
+  } else {
+    if w == 8675468274762345584 { Str.len(tag) == 9 } else { false }
+  }
 }
 
 // ----- Text -----
 
-fn html.plain_from(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool decreases Str.len(s) - i {
+fn html.plain_from(ref s: Str, i: i64) -> Bool where lo: 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with more {
     if i <= Str.len(s) - 8 with eight {
       let w = text.word(s, i, lo, eight);
-      if i64.and(i64.or(w, w - 72340172838076673), -9187201950435737472) == 0 { html.plain_from(s, i + 8, auto) } else { false }
+      if i64.and(i64.or(w, w - 72340172838076673), -9187201950435737472) == 0 {
+        html.plain_from(s, i + 8)
+      } else {
+        false
+      }
     } else {
       let b = Str.byte(s, i, lo, more);
-      if b == 0 { false } else { if b < 128 { html.plain_from(s, i + 1, auto) } else { false } }
+      if b == 0 { false } else { if b < 128 { html.plain_from(s, i + 1) } else { false } }
     }
-  } else { true }
+  } else {
+    true
+  }
 }
 
 // Whether every byte of `s` is an ASCII character other than 0.
 fn html.is_plain(ref s: Str) -> Bool { html.plain_from(s, 0, refl(Bool, true)) }
 
-fn html.push_clean_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+fn html.push_clean_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with more {
     let n = text.utf8_at(s, i);
     if 0 < n with some {
-      let out = if n == 1 { if text.byte_at(s, i) == 0 { Str.concat(out, "\u{fffd}") } else { text.push_byte(out, text.byte_at(s, i)) } }
-        else { text.append_range(out, s, i, i + n) };
-      if n <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + n, auto) } else { out }
+      let out = if n == 1 {
+        if text.byte_at(s, i) == 0 {
+          Str.concat(out, "\u{fffd}")
+        } else {
+          text.push_byte(out, text.byte_at(s, i))
+        }
+      } else {
+        text.append_range(out, s, i, i + n)
+      };
+      if n <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + n) } else { out }
     } else {
       let out = Str.concat(out, "\u{fffd}");
       let k = 0 - n;
       if 0 < k with some {
-        if k <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + k, auto) } else { out }
-      } else { out }
+        if k <= Str.len(s) - i with fits { html.push_clean_from(out, s, i + k) } else { out }
+      } else {
+        out
+      }
     }
-  } else { out }
+  } else {
+    out
+  }
 }
 
 // `s` with U+FFFD in place of what is not UTF-8 and of the byte 0.
 fn html.clean(s: Str) -> Str {
-  if html.is_plain(s) { s } else {
+  if html.is_plain(s) {
+    s
+  } else {
     let out = html.push_clean_from("", s, 0, refl(Bool, true));
     Str.drop(s);
     out
@@ -237,26 +350,46 @@ fn html.push_all(out: Str, s: Str) -> Str {
 
 type html.Attr { attr(at: i64, word: i64) }
 
-fn html.same_name(ref s: Str, at: i64, ref name: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool decreases Str.len(name) - i {
+fn html.same_name(ref s: Str, at: i64, ref name: Str, i: i64) -> Bool
+  where lo: 0 <= i decreases Str.len(name) - i {
   if i < Str.len(name) with hi {
-    if text.lower_byte(Str.byte(name, i, lo, hi)) == text.lower_byte(text.byte_at(s, at + i)) { html.same_name(s, at, name, i + 1, auto) }
-    else { false }
-  } else { true }
+    if text.lower_byte(Str.byte(name, i, lo, hi)) == text.lower_byte(text.byte_at(s, at + i)) {
+      html.same_name(s, at, name, i + 1)
+    } else {
+      false
+    }
+  } else {
+    true
+  }
 }
 
 fn html.find_from(ref s: Str, at: i64, end: i64, ref name: Str) -> html.Attr decreases end - at {
   if at < end with more {
     let w = html.word(s, at);
     let here = if html.attr_kind(w) < 4 {
-      if html.attr_name(w) == Str.len(name) { html.same_name(s, at + 8, name, 0, refl(Bool, true)) } else { false }
-    } else { false };
+      if html.attr_name(w) == Str.len(name) {
+        html.same_name(s, at + 8, name, 0, refl(Bool, true))
+      } else {
+        false
+      }
+    } else {
+      false
+    };
     let n = html.attr_size(w);
-    if here { html.Attr.attr(at, w) } else {
-      if 0 < n with some {
-        if n <= end - at with fits { html.find_from(s, at + n, end, name) } else { html.Attr.attr(at, 0) }
-      } else { html.Attr.attr(at, 0) }
+    if here {
+      html.Attr.attr(at, w)
+    } else if 0 < n with some {
+      if n <= end - at with fits {
+        html.find_from(s, at + n, end, name)
+      } else {
+        html.Attr.attr(at, 0)
+      }
+    } else {
+      html.Attr.attr(at, 0)
     }
-  } else { html.Attr.attr(at, 0) }
+  } else {
+    html.Attr.attr(at, 0)
+  }
 }
 
 // The attribute `name` of one of the kinds 1 to 3 among those from `at` to `end`. A `word` of 0: none.
@@ -269,12 +402,20 @@ fn html.find_content(ref s: Str, at: i64, end: i64) -> html.Attr decreases end -
   if at < end with more {
     let w = html.word(s, at);
     let n = html.attr_size(w);
-    if html.attr_kind(w) == 6 { html.Attr.attr(at, w) } else {
-      if 0 < n with some {
-        if n <= end - at with fits { html.find_content(s, at + n, end) } else { html.Attr.attr(at, 0) }
-      } else { html.Attr.attr(at, 0) }
+    if html.attr_kind(w) == 6 {
+      html.Attr.attr(at, w)
+    } else if 0 < n with some {
+      if n <= end - at with fits {
+        html.find_content(s, at + n, end)
+      } else {
+        html.Attr.attr(at, 0)
+      }
+    } else {
+      html.Attr.attr(at, 0)
     }
-  } else { html.Attr.attr(at, 0) }
+  } else {
+    html.Attr.attr(at, 0)
+  }
 }
 
 // `e` without the attribute at `at` with the word `w`.
@@ -284,13 +425,17 @@ fn html.cut_attr(ghost M: Type, e: html.Node(M), at: i64, w: i64) -> html.Node(M
       let n = html.attr_size(w);
       let new = text.append_range(text.slice(body, 0, at), body, at + n, Str.len(body));
       Str.drop(body);
-      html.Node.unchecked(M, new, msgs, tag, head - n, own, if last < 0 { last } else { last - n }, flags, key)
-    }
+      html.Node.unchecked(
+        new, msgs, tag, head - n, own, if last < 0 { last } else { last - n }, flags, key
+      )
+    },
   }
 }
 
 // Appends an attribute to the head, after those that are there. Name and value are what they should be.
-fn html.put_attr(ghost M: Type, e: html.Node(M), kind: i64, on: i64, ref name: Str, value: Str) -> html.Node(M) {
+fn html.put_attr(
+  ghost M: Type, e: html.Node(M), kind: i64, on: i64, ref name: Str, value: Str
+) -> html.Node(M) {
   match e {
     unchecked(body, msgs, tag, head, own, last, flags, key) => {
       let w = html.attr_word(kind, on, Str.len(name), Str.len(value));
@@ -299,36 +444,42 @@ fn html.put_attr(ghost M: Type, e: html.Node(M), kind: i64, on: i64, ref name: S
         let body = Str.concat(Str.concat(text.push_word(body, w), name), value);
         let head = Str.len(body);
         Str.drop(value);
-        html.Node.unchecked(M, body, msgs, tag, head, own, last, flags, key)
+        html.Node.unchecked(body, msgs, tag, head, own, last, flags, key)
       } else {
         let new = Str.concat(Str.concat(text.push_word(text.slice(body, 0, head), w), name), value);
         let longer = Str.len(new);
         let new = text.append_range(new, body, head, n);
         Str.drop(value);
         Str.drop(body);
-        html.Node.unchecked(M, new, msgs, tag, longer, own, if last < 0 { last } else { last + (longer - head) }, flags, key)
+        html.Node.unchecked(
+          new, msgs, tag, longer, own, if last < 0 { last } else { last + (longer - head) }, flags,
+          key
+        )
       }
-    }
+    },
   }
 }
 
 // The same in place of an attribute with the same name.
-fn html.set_attr(ghost M: Type, e: html.Node(M), kind: i64, on: i64, name: Str, value: Str) -> html.Node(M) {
+fn html.set_attr(
+  ghost M: Type, e: html.Node(M), kind: i64, on: i64, name: Str, value: Str
+) -> html.Node(M) {
   let old = html.find_attr(e.body, e.tag, e.head, name);
-  let e = match old { attr(at, w) => if w == 0 { e } else { html.cut_attr(M, e, at, w) } };
-  let e = html.put_attr(M, e, kind, on, name, value);
+  let e = match old { attr(at, w) => if w == 0 { e } else { html.cut_attr(e, at, w) } };
+  let e = html.put_attr(e, kind, on, name, value);
   Str.drop(name);
   e
 }
 
 fn html.refuse(ghost M: Type, e: html.Node(M), what: Str) -> html.Node(M) {
-  html.set_attr(M, e, 1, 0, "data-refused", html.clean(what))
+  html.set_attr(e, 1, 0, "data-refused", html.clean(what))
 }
 
 fn html.set_flag(ghost M: Type, e: html.Node(M), flag: i64) -> html.Node(M) {
   match e {
-    unchecked(body, msgs, tag, head, own, last, flags, key) =>
-      html.Node.unchecked(M, body, msgs, tag, head, own, last, i64.or(flags, flag), key),
+    unchecked(body, msgs, tag, head, own, last, flags, key) => html.Node.unchecked(
+      body, msgs, tag, head, own, last, i64.or(flags, flag), key
+    ),
   }
 }
 
@@ -336,24 +487,47 @@ fn html.set_flag(ghost M: Type, e: html.Node(M), flag: i64) -> html.Node(M) {
 
 type html.Scheme { none, some(name: i64) }
 
-fn html.scheme_from(ref s: Str, i: i64, n: i64, w: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> html.Scheme decreases Str.len(s) - i {
+fn html.scheme_from(ref s: Str, i: i64, n: i64, w: i64) -> html.Scheme
+  where lo: 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with hi {
     let b = Str.byte(s, i, lo, hi);
     let l = i64.or(b, 32);
-    if b == 58 { if n == 0 { html.Scheme.none } else { html.Scheme.some(w) } } else {
-    if b == 9 { html.scheme_from(s, i + 1, n, w, auto) } else {
-    if b == 10 { html.scheme_from(s, i + 1, n, w, auto) } else {
-    if b == 13 { html.scheme_from(s, i + 1, n, w, auto) } else {
+    if b == 58 {
+      if n == 0 { html.Scheme.none } else { html.Scheme.some(w) }
+    } else if b == 9 {
+      html.scheme_from(s, i + 1, n, w)
+    } else if b == 10 {
+      html.scheme_from(s, i + 1, n, w)
+    } else if b == 13 {
+      html.scheme_from(s, i + 1, n, w)
+    } else {
       let letter = if l < 97 { false } else { if l < 123 { b < 128 } else { false } };
-      let more = if letter { true } else { if n == 0 { false } else {
-        if text.is_digit(b) { true } else { if b == 43 { true } else { if b == 45 { true } else { b == 46 } } } } };
-      if more { html.scheme_from(s, i + 1, n + 1, if n < 7 { i64.or(w, i64.shl(l, n * 8)) } else { 0 - 1 }, auto) } else { html.Scheme.none }
-    }}}}
-  } else { html.Scheme.none }
+      let more = if letter {
+        true
+      } else if n == 0 {
+        false
+      } else if text.is_digit(b) {
+        true
+      } else {
+        if b == 43 { true } else { if b == 45 { true } else { b == 46 } }
+      };
+      if more {
+        html.scheme_from(s, i + 1, n + 1, if n < 7 { i64.or(w, i64.shl(l, n * 8)) } else { 0 - 1 })
+      } else {
+        html.Scheme.none
+      }
+    }
+  } else {
+    html.Scheme.none
+  }
 }
 
-fn html.lead_from(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(s) - i {
-  if i < Str.len(s) with hi { if Str.byte(s, i, lo, hi) < 33 { html.lead_from(s, i + 1, auto) } else { i } } else { i }
+fn html.lead_from(ref s: Str, i: i64) -> i64 where lo: 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) with hi {
+    if Str.byte(s, i, lo, hi) < 33 { html.lead_from(s, i + 1) } else { i }
+  } else {
+    i
+  }
 }
 
 // The scheme that a browser finds in the address `s`: it passes over control characters and spaces at the
@@ -368,52 +542,106 @@ fn html.scheme(ref s: Str) -> html.Scheme {
 fn html.is_safe_url(ref s: Str, image: Bool) -> Bool {
   match html.scheme(s) {
     none => true,
-    some(w) =>
-      if w == 1886680168 { true } else { if w == 495807919208 { true } else {
-      if w == 122545825735021 { true } else { if w == 7103860 { true } else {
-      if image { if w == 1651469410 { true } else {
-        if w == 1635017060 {
-          let start = "data:image/";
-          let r = text.matches_at(s, start, 0);
-          Str.drop(start);
-          r
-        } else { false } } }
-      else { false } }}}},
+    some(w) => if w == 1886680168 {
+      true
+    } else if w == 495807919208 {
+      true
+    } else if w == 122545825735021 {
+      true
+    } else if w == 7103860 {
+      true
+    } else if image {
+      if w == 1651469410 {
+        true
+      } else if w == 1635017060 {
+        let start = "data:image/";
+        let r = text.matches_at(s, start, 0);
+        Str.drop(start);
+        r
+      } else {
+        false
+      }
+    } else {
+      false
+    },
   }
 }
 
 // `href`, `src`, `action`, `cite`, `data`, `poster`, `ping`, `formaction`, `background`, `xlink:href`,
 // `longdesc`, `manifest`, `profile`, `classid`, `codebase`, `archive`, `usemap`, `lowsrc`, `dynsrc`, `icon`.
 fn html.is_url_name(ref name: Str, w: i64) -> Bool {
-  if w == 1717924456 { true } else { if w == 6517363 { true } else { if w == 121424789660513 { true } else {
-  if w == 1702127971 { true } else { if w == 1635017060 { true } else { if w == 125780070985584 { true } else {
-  if w == 1735289200 { true } else { if w == 7166182913983016812 { true } else { if w == 8391162021251277165 { true } else {
-  if w == 28548172593721968 { true } else { if w == 28263442248985699 { true } else { if w == 7310293695388217187 { true } else {
-  if w == 28559167742767713 { true } else { if w == 123563749503861 { true } else { if w == 109343214628716 { true } else {
-  if w == 109343214041444 { true } else { if w == 1852793705 { true } else {
+  if w == 1717924456 {
+    true
+  } else if w == 6517363 {
+    true
+  } else if w == 121424789660513 {
+    true
+  } else if w == 1702127971 {
+    true
+  } else if w == 1635017060 {
+    true
+  } else if w == 125780070985584 {
+    true
+  } else if w == 1735289200 {
+    true
+  } else if w == 7166182913983016812 {
+    true
+  } else if w == 8391162021251277165 {
+    true
+  } else if w == 28548172593721968 {
+    true
+  } else if w == 28263442248985699 {
+    true
+  } else if w == 7310293695388217187 {
+    true
+  } else if w == 28559167742767713 {
+    true
+  } else if w == 123563749503861 {
+    true
+  } else if w == 109343214628716 {
+    true
+  } else if w == 109343214041444 {
+    true
+  } else if w == 1852793705 {
+    true
+  } else {
     let v = html.pack(name, 8, 8);
-    if w == 7598807741380063078 { v == 28271 } else {
-    if w == 8462108013361324386 { v == 25710 } else {
-    if w == 8243903350990007416 { v == 26213 } else { false } }}
-  }}}}}}}}}}}}}}}}}
+    if w == 7598807741380063078 {
+      v == 28271
+    } else if w == 8462108013361324386 {
+      v == 25710
+    } else {
+      if w == 8243903350990007416 { v == 26213 } else { false }
+    }
+  }
 }
 
 fn html.contains_href(ref s: Str, i: i64) -> Bool decreases i {
-  if 0 < i with some { if html.pack(s, i - 1, 4) == 1717924456 { true } else { html.contains_href(s, i - 1) } } else { false }
+  if 0 < i with some {
+    if html.pack(s, i - 1, 4) == 1717924456 { true } else { html.contains_href(s, i - 1) }
+  } else {
+    false
+  }
 }
 
 // Whether an attribute with this name and value would hold script or change the page's address:
 // `on..`, `srcdoc`, `http-equiv="refresh"`, and in SVG `attributeName="href"`.
 fn html.is_refused(ref name: Str, w: i64, ref value: Str) -> Bool {
-  if i64.and(w, 65535) == 28271 { true } else {
-  if w == 109330076758643 { true } else {
-  if w == 8462656420640486504 {
+  if i64.and(w, 65535) == 28271 {
+    true
+  } else if w == 109330076758643 {
+    true
+  } else if w == 8462656420640486504 {
     if html.pack(name, 8, 8) == 30313 { html.pack(value, 0, 8) == 29400277126112626 } else { false }
+  } else if w == 8391721685706110049 {
+    if i64.and(html.pack(value, 0, 2), 65535) == 28271 {
+      true
+    } else {
+      html.contains_href(value, Str.len(value))
+    }
   } else {
-  if w == 8391721685706110049 {
-    if i64.and(html.pack(value, 0, 2), 65535) == 28271 { true } else { html.contains_href(value, Str.len(value)) }
-  } else { false }
-  }}}
+    false
+  }
 }
 
 // ----- Elements -----
@@ -422,20 +650,26 @@ fn html.start(ghost M: Type, tag: Str, flags: i64) -> html.Node(M) {
   let n = Str.len(tag);
   let body = Str.concat(text.with_capacity(104), tag);
   Str.drop(tag);
-  html.Node.unchecked(M, body, vec.new(M), n, n, 0, 0 - 1, flags, 0)
+  html.Node.unchecked(M, body, vec.new(), n, n, 0, 0 - 1, flags, 0)
 }
 
-fn html.no_tag(ghost M: Type, tag: Str) -> html.Node(M) { html.refuse(M, html.start(M, "refused-tag", 1), tag) }
+fn html.no_tag(ghost M: Type, tag: Str) -> html.Node(M) {
+  html.refuse(M, html.start("refused-tag", 1), tag)
+}
 
 // The element `<tag>` without attributes and children.
 fn html.el(ghost M: Type, tag: Str) -> html.Node(M) {
   match html.name(tag, false) {
     name(w, ok, dash) => if ok {
-      if html.tag_refused(tag, w) { html.no_tag(M, tag) } else {
+      if html.tag_refused(tag, w) {
+        html.no_tag(tag)
+      } else {
         let flags = html.tag_flags(if Str.len(tag) < 9 { w } else { 0 }, dash);
-        html.start(M, tag, flags)
+        html.start(tag, flags)
       }
-    } else { html.no_tag(M, tag) },
+    } else {
+      html.no_tag(tag)
+    },
   }
 }
 
@@ -448,26 +682,38 @@ fn html.attr(ghost M: Type, e: html.Node(M), name: Str, value: Str) -> html.Node
   let n = html.name(name, true);
   let w = n.word;
   if n.ok {
-    if html.is_refused(name, w, value) { Str.drop(value); html.refuse(M, e, name) } else {
+    if html.is_refused(name, w, value) {
+      Str.drop(value);
+      html.refuse(e, name)
+    } else {
       let value = html.clean(value);
       let safe = if html.is_url_name(name, w) {
-        html.is_safe_url(value, if w == 6517363 { html.is_img(M, e) } else { false })
-      } else { true };
-      if safe { html.set_attr(M, e, 1, 0, name, value) } else {
+        html.is_safe_url(value, if w == 6517363 { html.is_img(e) } else { false })
+      } else {
+        true
+      };
+      if safe {
+        html.set_attr(e, 1, 0, name, value)
+      } else {
         Str.drop(value);
-        html.set_attr(M, e, 1, 0, name, "about:invalid#refused")
+        html.set_attr(e, 1, 0, name, "about:invalid#refused")
       }
     }
-  } else { Str.drop(value); html.refuse(M, e, name) }
+  } else {
+    Str.drop(value);
+    html.refuse(e, name)
+  }
 }
 
 // `e` with the attribute `name` without a value when `on`, and without the attribute otherwise:
 // `disabled`, `hidden`, `required`, ..
 fn html.flag(ghost M: Type, e: html.Node(M), name: Str, on: Bool) -> html.Node(M) {
-  if on { html.attr(M, e, name, "") } else {
+  if on {
+    html.attr(e, name, "")
+  } else {
     let old = html.find_attr(e.body, e.tag, e.head, name);
     Str.drop(name);
-    match old { attr(at, w) => if w == 0 { e } else { html.cut_attr(M, e, at, w) } }
+    match old { attr(at, w) => if w == 0 { e } else { html.cut_attr(e, at, w) } }
   }
 }
 
@@ -480,8 +726,8 @@ fn html.first_class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) 
       let body = Str.concat(text.truncate(text.push_word(body, 495857003619), end), names);
       Str.drop(names);
       let head = Str.len(body);
-      html.Node.unchecked(M, body, msgs, tag, head, own, last, flags, key)
-    }
+      html.Node.unchecked(body, msgs, tag, head, own, last, flags, key)
+    },
   }
 }
 
@@ -489,21 +735,25 @@ fn html.more_class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
   let class = "class";
   let old = html.find_attr(e.body, e.tag, e.head, class);
   match old {
-    attr(at, w) =>
-      if w == 0 { html.set_attr(M, e, 1, 0, class, names) } else {
-        let all = text.slice(e.body, at + 13, at + 13 + html.low(w));
-        let all = Str.concat(text.push_byte(all, 32), names);
-        Str.drop(names);
-        html.set_attr(M, e, 1, 0, class, all)
-      },
+    attr(at, w) => if w == 0 {
+      html.set_attr(e, 1, 0, class, names)
+    } else {
+      let all = text.slice(e.body, at + 13, at + 13 + html.low(w));
+      let all = Str.concat(text.push_byte(all, 32), names);
+      Str.drop(names);
+      html.set_attr(e, 1, 0, class, all)
+    },
   }
 }
 
 // Adds the classes in `names`, which are separated by spaces, to those that `e` has.
 fn html.class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
   let names = html.clean(names);
-  if e.head == e.tag { if e.head == Str.len(e.body) { html.first_class(M, e, names) } else { html.more_class(M, e, names) } }
-  else { html.more_class(M, e, names) }
+  if e.head == e.tag {
+    if e.head == Str.len(e.body) { html.first_class(e, names) } else { html.more_class(e, names) }
+  } else {
+    html.more_class(e, names)
+  }
 }
 
 // What tells `e` from the other children of its parent when they are put in another order, taken away
@@ -512,15 +762,16 @@ fn html.class(ghost M: Type, e: html.Node(M), names: Str) -> html.Node(M) {
 // but lose that advantage: of those, only the first can be matched with the first of the old ones.
 fn html.key(ghost M: Type, e: html.Node(M), key: i64) -> html.Node(M) {
   match e {
-    unchecked(body, msgs, tag, head, own, last, flags, old) =>
-      html.Node.unchecked(M, body, msgs, tag, head, own, last, i64.or(flags, 2), key),
+    unchecked(body, msgs, tag, head, own, last, flags, old) => html.Node.unchecked(
+      body, msgs, tag, head, own, last, i64.or(flags, 2), key
+    ),
   }
 }
 
 // The same with a text as the key: its hash in the maps, SipHash with the secret of the process, so that
 // no one who chooses texts and does not know the secret can make two of them the same key.
 fn html.key_text(ghost M: Type, e: html.Node(M), ref key: Str) -> html.Node(M) {
-  html.key(M, e, table.hash_str(key))
+  html.key(e, table.hash_str(key))
 }
 
 // ----- State of form elements -----
@@ -531,124 +782,163 @@ fn html.key_text(ghost M: Type, e: html.Node(M), ref key: Str) -> html.Node(M) {
 fn html.value(ghost M: Type, e: html.Node(M), value: Str) -> html.Node(M) {
   let w = if e.tag < 9 { html.pack(e.body, 0, e.tag) } else { 0 };
   let kind = if w == 500186508905 { 2 } else { if w == 7018141357218227572 { 2 } else { 1 } };
-  html.set_attr(M, e, kind, 0, "value", html.clean(value))
+  html.set_attr(e, kind, 0, "value", html.clean(value))
 }
 
 // Whether a checkbox or radio button is checked, now and after every update.
 fn html.checked(ghost M: Type, e: html.Node(M), on: Bool) -> html.Node(M) {
-  html.set_attr(M, e, 3, if on { 1 } else { 0 }, "checked", "")
+  html.set_attr(e, 3, if on { 1 } else { 0 }, "checked", "")
 }
 
 // Whether an `option` is the chosen one of its `select`, now and after every update.
 fn html.selected(ghost M: Type, e: html.Node(M), on: Bool) -> html.Node(M) {
-  html.set_attr(M, e, 3, if on { 1 } else { 0 }, "selected", "")
+  html.set_attr(e, 3, if on { 1 } else { 0 }, "selected", "")
 }
 
 // ----- Events -----
 
 fn html.put_down(ghost M: Type, msgs: vec.Vec(M), i: i64, to: i64) -> vec.Vec(M) decreases i {
-  if 0 <= to with zero { if to < i with more {
-    if i < vec.len(M, msgs) with hi {
-      ghost let same = vec.len_exchange(M, msgs, i, i - 1, auto, hi, auto, auto);
-      html.put_down(M, vec.exchange(M, msgs, i, i - 1, auto, hi, auto, auto), i - 1, to)
-    } else { msgs }
-  } else { msgs } } else { msgs }
+  if 0 <= to with zero {
+    if to < i with more {
+      if i < vec.len(msgs) with hi {
+        ghost let same = vec.len_exchange(M, msgs, i, i - 1, auto, hi);
+        html.put_down(vec.exchange(M, msgs, i, i - 1, auto, hi), i - 1, to)
+      } else {
+        msgs
+      }
+    } else {
+      msgs
+    }
+  } else {
+    msgs
+  }
 }
 
-fn html.handler(ghost M: Type, e: html.Node(M), event: Str, key: Str, prevent: i64, msg: M) -> html.Node(M) {
+fn html.handler(
+  ghost M: Type, e: html.Node(M), event: Str, key: Str, prevent: i64, msg: M
+) -> html.Node(M) {
   if html.name(event, true).ok {
-    let e = html.put_attr(M, e, 4, prevent, event, html.clean(key));
+    let e = html.put_attr(e, 4, prevent, event, html.clean(key));
     Str.drop(event);
     match e {
       unchecked(body, msgs, tag, head, own, last, flags, k) => {
-        let n = vec.len(M, msgs);
-        html.Node.unchecked(M, body, html.put_down(M, vec.push(M, msgs, msg), n, own), tag, head, own + 1, last, flags, k)
-      }
+        let n = vec.len(msgs);
+        html.Node.unchecked(
+          body, html.put_down(vec.push(msgs, msg), n, own), tag, head, own + 1, last, flags, k
+        )
+      },
     }
-  } else { Str.drop(key); html.refuse(M, e, event) }
+  } else {
+    Str.drop(key);
+    html.refuse(e, event)
+  }
 }
 
 // When `event` happens on `e` or inside it, the message `msg` is sent: "click", "input", "change",
 // "focusin", .. (the names of the browser's events). The nearest element around the place that handles
 // the event gets it, and no other. "submit" does not load another page.
 fn html.on(ghost M: Type, e: html.Node(M), event: Str, msg: M) -> html.Node(M) {
-  let prevent = if Str.len(event) == 6 { if html.pack(event, 0, 6) == 127996155557235 { 1 } else { 0 } } else { 0 };
-  html.handler(M, e, event, "", prevent, msg)
+  let prevent = if Str.len(event) == 6 {
+    if html.pack(event, 0, 6) == 127996155557235 { 1 } else { 0 }
+  } else {
+    0
+  };
+  html.handler(e, event, "", prevent, msg)
 }
 
 // The same instead of what the browser does by itself, such as following a link. A click with a
 // modifier key or another button than the first on a link is left to the browser.
 fn html.instead(ghost M: Type, e: html.Node(M), event: Str, msg: M) -> html.Node(M) {
-  html.handler(M, e, event, "", 1, msg)
+  html.handler(e, event, "", 1, msg)
 }
 
 // When the key is pressed in `e`, `msg` is sent instead of what the browser does. `key` is the browser's
 // name for it, after the modifiers in this order: "Enter", "Escape", "ArrowUp", "a", "Ctrl+Enter",
 // "Alt+ArrowUp", "Ctrl+Alt+Shift+Meta+k".
 fn html.on_key(ghost M: Type, e: html.Node(M), key: Str, msg: M) -> html.Node(M) {
-  html.handler(M, e, "keydown", key, 1, msg)
+  html.handler(e, "keydown", key, 1, msg)
 }
 
 // ----- Children -----
 
-fn html.take_msgs(ghost M: Type, to: vec.Vec(M), ref from: vec.Vec(M), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> vec.Vec(M)
-  decreases vec.len(M, from) - i {
-  if i < vec.len(M, from) with hi { html.take_msgs(M, vec.push(M, to, vec.at(M, from, i, lo, hi)), from, i + 1, auto) } else { to }
+fn html.take_msgs(ghost M: Type, to: vec.Vec(M), ref from: vec.Vec(M), i: i64) -> vec.Vec(M)
+  where lo: 0 <= i decreases vec.len(from) - i {
+  if i < vec.len(from) with hi {
+    html.take_msgs(M, vec.push(to, vec.at(M, from, i, lo, hi)), from, i + 1)
+  } else {
+    to
+  }
 }
 
 fn html.free(ghost M: Type, e: html.Node(M)) -> Unit {
-  match e { unchecked(body, msgs, tag, head, own, last, flags, key) => { Str.drop(body); vec.drop(M, msgs) } }
+  match e {
+    unchecked(body, msgs, tag, head, own, last, flags, key) => {
+      Str.drop(body);
+      vec.drop(msgs)
+    },
+  }
 }
 
 // Appends the frame of `child` to the string `s`.
-fn html.push_frame(s: Str, ref body: Str, handlers: i64, tag: i64, head: i64, flags: i64, key: i64) -> Str {
+fn html.push_frame(
+  s: Str, ref body: Str, handlers: i64, tag: i64, head: i64, flags: i64, key: i64
+) -> Str {
   let n = Str.len(body);
   let words = i64.or(html.low(head), i64.shl(tag, 32));
   let s = if html.has(flags, 2) {
-    text.push_word(text.push_word(text.push_word(s, html.frame_word(n + 24, handlers, flags)), words), key)
-  } else { text.push_word(text.push_word(s, html.frame_word(n + 16, handlers, flags)), words) };
+    text.push_word(
+      text.push_word(text.push_word(s, html.frame_word(n + 24, handlers, flags)), words), key
+    )
+  } else {
+    text.push_word(text.push_word(s, html.frame_word(n + 16, handlers, flags)), words)
+  };
   Str.concat(s, body)
 }
 
 // `parent` with `child` as its last child. An element that cannot have children (`br`, `input`, one with
 // `html.unchecked_html`, ..) does not get it.
 fn html.add(ghost M: Type, parent: html.Node(M), child: html.Node(M)) -> html.Node(M) {
-  if html.has(parent.flags, 8) { html.free(M, child); html.refuse(M, parent, "child") } else {
+  if html.has(parent.flags, 8) {
+    html.free(child);
+    html.refuse(parent, "child")
+  } else {
     match parent {
       unchecked(body, msgs, tag, head, own, last, flags, key) => {
         match child {
           unchecked(body2, msgs2, tag2, head2, own2, last2, flags2, key2) => {
-            let body = html.push_frame(body, body2, vec.len(M, msgs2), tag2, head2, flags2, key2);
+            let body = html.push_frame(body, body2, vec.len(msgs2), tag2, head2, flags2, key2);
             Str.drop(body2);
             let flags = i64.or(flags, i64.and(flags2, 4));
-            if vec.len(M, msgs) == 0 {
-              vec.drop(M, msgs);
-              html.Node.unchecked(M, body, msgs2, tag, head, own, 0 - 1, flags, key)
+            if vec.len(msgs) == 0 {
+              vec.drop(msgs);
+              html.Node.unchecked(body, msgs2, tag, head, own, 0 - 1, flags, key)
             } else {
               let msgs = html.take_msgs(M, msgs, msgs2, 0, refl(Bool, true));
-              vec.drop(M, msgs2);
-              html.Node.unchecked(M, body, msgs, tag, head, own, 0 - 1, flags, key)
+              vec.drop(msgs2);
+              html.Node.unchecked(body, msgs, tag, head, own, 0 - 1, flags, key)
             }
-          }
+          },
         }
-      }
+      },
     }
   }
 }
 
 // A `<` that could begin a tag or a comment, and one at the end, written as CSS writes a character by its number.
-fn html.css_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+fn html.css_from(out: Str, ref s: Str, i: i64) -> Str where lo: 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with hi {
     let b = Str.byte(s, i, lo, hi);
     let c = text.byte_at(s, i + 1);
     let out = if b == 60 {
       let free = if c == 61 { true } else { if c == 32 { true } else { text.is_digit(c) } };
-      if free { text.push_byte(out, 60) } else {
-        html.push_all(out, "\\3c ")
-      }
-    } else { text.push_byte(out, b) };
-    html.css_from(out, s, i + 1, auto)
-  } else { out }
+      if free { text.push_byte(out, 60) } else { html.push_all(out, "\\3c ") }
+    } else {
+      text.push_byte(out, b)
+    };
+    html.css_from(out, s, i + 1)
+  } else {
+    out
+  }
 }
 
 fn html.add_css(ghost M: Type, e: html.Node(M), ref css: Str) -> html.Node(M) {
@@ -656,36 +946,40 @@ fn html.add_css(ghost M: Type, e: html.Node(M), ref css: Str) -> html.Node(M) {
   match html.find_content(e.body, if e.tag < 0 { 0 } else { e.tag }, html.within(e.body, e.head)) {
     attr(at, w) => {
       let old = if w == 0 { "" } else { text.slice(e.body, at + 8, at + 8 + html.low(w)) };
-      let e = if w == 0 { e } else { html.cut_attr(M, e, at, w) };
-      let e = html.put_attr(M, e, 6, 0, name, html.css_from(old, css, 0, refl(Bool, true)));
+      let e = if w == 0 { e } else { html.cut_attr(e, at, w) };
+      let e = html.put_attr(e, 6, 0, name, html.css_from(old, css, 0, refl(Bool, true)));
       Str.drop(name);
       e
-    }
+    },
   }
 }
 
 // `s` must be clean.
 fn html.add_text(ghost M: Type, e: html.Node(M), ref s: Str) -> html.Node(M) {
-  if Str.len(s) == 0 { e } else {
-    if html.has(e.flags, 8) { html.refuse(M, e, "text") } else {
-      if html.has(e.flags, 64) { html.add_css(M, e, s) } else {
-        match e {
-          unchecked(body, msgs, tag, head, own, last, flags, key) => {
-            let n = Str.len(body);
-            if last < 0 {
-              let body = Str.concat(text.push_word(body, html.frame_word(8 + Str.len(s), 0, 0)), s);
-              html.Node.unchecked(M, body, msgs, tag, head, own, n, flags, key)
-            } else {
-              // Two texts side by side are one in a page that a browser has read, so they are one here.
-              let old = text.slice(body, last + 8, n);
-              let body = text.push_word(text.truncate(body, last), html.frame_word((8 + Str.len(old)) + Str.len(s), 0, 0));
-              let body = Str.concat(Str.concat(body, old), s);
-              Str.drop(old);
-              html.Node.unchecked(M, body, msgs, tag, head, own, last, flags, key)
-            }
-          }
+  if Str.len(s) == 0 {
+    e
+  } else if html.has(e.flags, 8) {
+    html.refuse(e, "text")
+  } else if html.has(e.flags, 64) {
+    html.add_css(e, s)
+  } else {
+    match e {
+      unchecked(body, msgs, tag, head, own, last, flags, key) => {
+        let n = Str.len(body);
+        if last < 0 {
+          let body = Str.concat(text.push_word(body, html.frame_word(8 + Str.len(s), 0, 0)), s);
+          html.Node.unchecked(body, msgs, tag, head, own, n, flags, key)
+        } else {
+          // Two texts side by side are one in a page that a browser has read, so they are one here.
+          let old = text.slice(body, last + 8, n);
+          let body = text.push_word(
+            text.truncate(body, last), html.frame_word((8 + Str.len(old)) + Str.len(s), 0, 0)
+          );
+          let body = Str.concat(Str.concat(body, old), s);
+          Str.drop(old);
+          html.Node.unchecked(body, msgs, tag, head, own, last, flags, key)
         }
-      }
+      },
     }
   }
 }
@@ -695,34 +989,43 @@ fn html.add_text(ghost M: Type, e: html.Node(M), ref s: Str) -> html.Node(M) {
 // write a comparison in a media query with a space after it.
 fn html.text(ghost M: Type, e: html.Node(M), s: Str) -> html.Node(M) {
   let s = html.clean(s);
-  let e = html.add_text(M, e, s);
+  let e = html.add_text(e, s);
   Str.drop(s);
   e
 }
 
 // The same for a text that is only borrowed, such as a field of the application's state.
 fn html.show(ghost M: Type, e: html.Node(M), ref s: Str) -> html.Node(M) {
-  if html.is_plain(s) { html.add_text(M, e, s) } else { html.text(M, e, Str.clone(s)) }
+  if html.is_plain(s) { html.add_text(e, s) } else { html.text(e, Str.clone(s)) }
 }
 
-fn html.number(ghost M: Type, e: html.Node(M), n: i64) -> html.Node(M) { html.text(M, e, Str.from_i64(n)) }
+fn html.number(ghost M: Type, e: html.Node(M), n: i64) -> html.Node(M) {
+  html.text(e, Str.from_i64(n))
+}
 
 // The element `<tag>` with a text in it.
-fn html.label(ghost M: Type, tag: Str, s: Str) -> html.Node(M) { html.text(M, html.el(M, tag), s) }
+fn html.label(ghost M: Type, tag: Str, s: Str) -> html.Node(M) { html.text(M, html.el(tag), s) }
 
 fn html.each_from(
-  ghost M: Type, ghost T: Own, e: html.Node(M), ref v: vec.Vec(T), i: i64, show: (i: i64, ref x: T) -> html.Node(M),
-  ghost lo: Eq(Bool, 0 <= i, true),
-) -> html.Node(M) decreases vec.len(T, v) - i {
-  if i < vec.len(T, v) with hi { html.each_from(M, T, html.add(M, e, show(i, vec.at(T, v, i, lo, hi))), v, i + 1, show, auto) }
-  else { e }
+  ghost M: Type, ghost T: Own, e: html.Node(M), ref v: vec.Vec(T), i: i64,
+  show: (i: i64, ref x: T) -> html.Node(M)
+) -> html.Node(M)
+  where lo: 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) with hi {
+    html.each_from(html.add(e, show(i, vec.at(T, v, i, lo, hi))), v, i + 1, show, auto)
+  } else {
+    e
+  }
 }
 
 // `parent` with a child for each element of `v`, in their order. Give the children keys (`html.key`) when the
 // order can change or elements in the middle come and go.
 fn html.each(
-  ghost M: Type, ghost T: Own, parent: html.Node(M), ref v: vec.Vec(T), show: (i: i64, ref x: T) -> html.Node(M),
-) -> html.Node(M) { html.each_from(M, T, parent, v, 0, show, refl(Bool, true)) }
+  ghost M: Type, ghost T: Own, parent: html.Node(M), ref v: vec.Vec(T),
+  show: (i: i64, ref x: T) -> html.Node(M)
+) -> html.Node(M) {
+  html.each_from(parent, v, 0, show, refl(Bool, true))
+}
 
 // ----- Exceptions to the promise -----
 
@@ -730,38 +1033,59 @@ fn html.each(
 // `e` must have no children, and takes none afterwards.
 fn html.unchecked_html(ghost M: Type, e: html.Node(M), markup: Str) -> html.Node(M) {
   if Str.len(e.body) == e.head {
-    if html.has(e.flags, 72) { Str.drop(markup); html.refuse(M, e, "html") } else {
+    if html.has(e.flags, 72) {
+      Str.drop(markup);
+      html.refuse(e, "html")
+    } else {
       let name = "";
-      let e = html.put_attr(M, e, 5, 0, name, html.clean(markup));
+      let e = html.put_attr(e, 5, 0, name, html.clean(markup));
       Str.drop(name);
-      html.set_flag(M, e, 12)
+      html.set_flag(e, 12)
     }
-  } else { Str.drop(markup); html.refuse(M, e, "html") }
+  } else {
+    Str.drop(markup);
+    html.refuse(e, "html")
+  }
 }
 
 // `e` with the attribute `name` without any rule for its value, which is still escaped: for `onclick`, `srcdoc`
 // or an address with another scheme.
 fn html.unchecked_attr(ghost M: Type, e: html.Node(M), name: Str, value: Str) -> html.Node(M) {
-  if html.name(name, true).ok { html.set_attr(M, e, 1, 0, name, html.clean(value)) } else { Str.drop(value); html.refuse(M, e, name) }
+  if html.name(name, true).ok {
+    html.set_attr(e, 1, 0, name, html.clean(value))
+  } else {
+    Str.drop(value);
+    html.refuse(e, name)
+  }
 }
 
-fn html.js_from(out: Str, ref s: Str, i: i64, data: Bool, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+fn html.js_from(out: Str, ref s: Str, i: i64, data: Bool) -> Str
+  where lo: 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) with hi {
     let b = Str.byte(s, i, lo, hi);
     let out = if b == 60 {
-      if data { html.push_all(out, "\\u003c") } else {
+      if data {
+        html.push_all(out, "\\u003c")
+      } else {
         let next = html.pack(s, i + 1, 3);
         let ends = if i64.and(next, 65535) == 29487 { true } else { next == 2960673 };
         if ends { html.push_all(out, "<\\") } else { text.push_byte(out, b) }
       }
-    } else { text.push_byte(out, b) };
-    html.js_from(out, s, i + 1, data, auto)
-  } else { out }
+    } else {
+      text.push_byte(out, b)
+    };
+    html.js_from(out, s, i + 1, data)
+  } else {
+    out
+  }
 }
 
 fn html.script_with(ghost M: Type, ref code: Str, data: Bool) -> html.Node(M) {
   let name = "";
-  let e = html.put_attr(M, html.start(M, "script", 77), 6, 0, name, html.clean(html.js_from("", code, 0, data, refl(Bool, true))));
+  let e = html.put_attr(
+    M, html.start("script", 77), 6, 0, name,
+    html.clean(html.js_from("", code, 0, data, refl(Bool, true)))
+  );
   Str.drop(name);
   e
 }
@@ -782,23 +1106,39 @@ fn html.unchecked_script(ghost M: Type, code: Str) -> html.Node(M) {
 fn html.data(ghost M: Type, id: Str, json: Str) -> html.Node(M) {
   let e = html.script_with(M, json, true);
   Str.drop(json);
-  html.attr(M, html.attr(M, e, "type", "application/json"), "id", id)
+  html.attr(html.attr(e, "type", "application/json"), "id", id)
 }
 
 // ----- As text -----
 
 fn html.escape_byte(out: Str, b: i64) -> Str {
-  if b == 60 { html.push_all(out, "&lt;") } else {
-  if b == 62 { html.push_all(out, "&gt;") } else {
-  if b == 38 { html.push_all(out, "&amp;") } else {
-  if b == 34 { html.push_all(out, "&quot;") } else {
-  if b == 39 { html.push_all(out, "&#39;") } else {
-  if b == 13 { html.push_all(out, "&#13;") } else { text.push_byte(out, b) }}}}}}
+  if b == 60 {
+    html.push_all(out, "&lt;")
+  } else if b == 62 {
+    html.push_all(out, "&gt;")
+  } else if b == 38 {
+    html.push_all(out, "&amp;")
+  } else if b == 34 {
+    html.push_all(out, "&quot;")
+  } else if b == 39 {
+    html.push_all(out, "&#39;")
+  } else {
+    if b == 13 { html.push_all(out, "&#13;") } else { text.push_byte(out, b) }
+  }
 }
 
 fn html.is_special(b: i64) -> Bool {
-  if 62 < b { false } else { if b == 60 { true } else { if b == 62 { true } else { if b == 38 { true } else {
-  if b == 34 { true } else { if b == 39 { true } else { b == 13 }}}}}}
+  if 62 < b {
+    false
+  } else if b == 60 {
+    true
+  } else if b == 62 {
+    true
+  } else if b == 38 {
+    true
+  } else {
+    if b == 34 { true } else { if b == 39 { true } else { b == 13 } }
+  }
 }
 
 // Appends the bytes of `s` from `from` to `end` escaped.
@@ -807,9 +1147,14 @@ proc html.escape_range(out: Str, ref s: Str, from: i64, end: i64) -> Str {
   loop (out: Str = out, from: i64 = from, i: i64 = from) -> Str {
     if i < end {
       let b = text.byte_at(s, i);
-      if html.is_special(b) { continue(html.escape_byte(text.append_range(out, s, from, i), b), i + 1, i + 1) }
-      else { continue(out, from, i + 1) }
-    } else { break(text.append_range(out, s, from, end)) }
+      if html.is_special(b) {
+        continue(html.escape_byte(text.append_range(out, s, from, i), b), i + 1, i + 1)
+      } else {
+        continue(out, from, i + 1)
+      }
+    } else {
+      break(text.append_range(out, s, from, end))
+    }
   }
 }
 
@@ -823,24 +1168,37 @@ type html.Content { content(from: i64, to: i64, raw: Bool) }
 type html.Head : Own { head(out: Str, content: html.Content) }
 
 proc html.write_attrs(out: Str, ref s: Str, at: i64, end: i64, area: Bool) -> html.Head {
-  loop (out: Str = out, at: i64 = at, content: html.Content = html.Content.content(0, 0, false)) -> html.Head {
+  loop (
+    out: Str = out, at: i64 = at, content: html.Content = html.Content.content(0, 0, false)
+  ) -> html.Head {
     if at < end {
       let w = html.word(s, at);
       let kind = html.attr_kind(w);
       let value = at + 8 + html.attr_name(w);
       let next = at + html.attr_size(w);
-      if 4 < kind { continue(out, next, html.Content.content(value, next, true)) } else {
-      if kind == 4 { continue(out, next, content) } else {
-        let shown = if kind == 3 { html.has(html.attr_flags(w), 1) } else { if kind == 2 { std.not(area) } else { true } };
+      if 4 < kind {
+        continue(out, next, html.Content.content(value, next, true))
+      } else if kind == 4 {
+        continue(out, next, content)
+      } else {
+        let shown = if kind == 3 {
+          html.has(html.attr_flags(w), 1)
+        } else {
+          if kind == 2 { std.not(area) } else { true }
+        };
         if shown {
           let out = text.append_range(text.push_byte(out, 32), s, at + 8, value);
           let out = html.escape_range(html.push_all(out, "=\""), s, value, next);
           continue(text.push_byte(out, 34), next, content)
         } else {
-          continue(out, next, if kind == 2 { html.Content.content(value, next, false) } else { content })
+          continue(
+            out, next, if kind == 2 { html.Content.content(value, next, false) } else { content }
+          )
         }
-      }}
-    } else { break(html.Head.head(out, content)) }
+      }
+    } else {
+      break(html.Head.head(out, content))
+    }
   }
 }
 
@@ -850,50 +1208,63 @@ proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
       let w = html.word(s, at);
       let next = at + html.size(w);
       let flags = html.flags(w);
-      if flags == 0 { continue(html.escape_range(out, s, at + 8, next), next) } else {
+      if flags == 0 {
+        continue(html.escape_range(out, s, at + 8, next), next)
+      } else {
         let words = html.word(s, at + 8);
         let tag = html.tag_at(at, w);
         let attrs = tag + i64.shr_u(words, 32);
         let inside = tag + html.low(words);
-        match html.write_attrs(text.append_range(text.push_byte(out, 60), s, tag, attrs), s, attrs, html.within(s, inside), html.has(flags, 32)) {
+        match html.write_attrs(
+          text.append_range(text.push_byte(out, 60), s, tag, attrs), s, attrs,
+          html.within(s, inside), html.has(flags, 32)
+        ) {
           head(out, content) => {
             let out = text.push_byte(out, 62);
-            if html.has(flags, 16) { continue(out, next) } else {
+            if html.has(flags, 16) {
+              continue(out, next)
+            } else {
               let out = if html.has(flags, 32) { text.push_byte(out, 10) } else { out };
               let out: Str = match content {
-                content(from, to, raw) => if raw { text.append_range(out, s, from, to) } else { html.escape_range(out, s, from, to) },
+                content(from, to, raw) => if raw {
+                  text.append_range(out, s, from, to)
+                } else {
+                  html.escape_range(out, s, from, to)
+                },
               };
               let out = html.write_children(out, s, inside, html.within(s, next));
               let out = text.append_range(html.push_all(out, "</"), s, tag, attrs);
               continue(text.push_byte(out, 62), next)
             }
-          }
+          },
         }
       }
-    } else { break(out) }
+    } else {
+      break(out)
+    }
   }
 }
 
 // The whole tree as one frame.
 fn html.frame(ghost M: Type, ref e: html.Node(M)) -> Str {
-  html.push_frame("", e.body, vec.len(M, e.msgs), e.tag, e.head, e.flags, e.key)
+  html.push_frame("", e.body, vec.len(e.msgs), e.tag, e.head, e.flags, e.key)
 }
 
 // Appends `e` as HTML.
 proc html.render_onto(ghost M: Type, out: Str, ref e: html.Node(M)) -> Str {
-  let s = html.frame(M, e);
+  let s = html.frame(e);
   let out = html.write_children(out, s, 0, Str.len(s));
   Str.drop(s);
   out
 }
 
 // `e` as HTML, for an answer with the type `text/html; charset=utf-8`.
-proc html.render(ghost M: Type, ref e: html.Node(M)) -> Str { html.render_onto(M, "", e) }
+proc html.render(ghost M: Type, ref e: html.Node(M)) -> Str { html.render_onto("", e) }
 
 // A whole document: `e` is the element `html`. Frees `e`.
 proc html.document(ghost M: Type, e: html.Node(M)) -> Str {
-  let out = html.render_onto(M, "<!doctype html>\n", e);
-  html.free(M, e);
+  let out = html.render_onto("<!doctype html>\n", e);
+  html.free(e);
   out
 }
 
@@ -905,13 +1276,20 @@ proc html.form_text(ref s: Str, from: i64, to: i64) -> Str {
   loop (i: i64 = from, out: Str = "") -> Str {
     if i < to {
       let b = text.byte_at(s, i);
-      if b == 43 { continue(i + 1, text.push_byte(out, 32)) } else {
+      if b == 43 {
+        continue(i + 1, text.push_byte(out, 32))
+      } else {
         let high = if b == 37 { text.hex_value(text.byte_at(s, i + 1)) } else { 0 - 1 };
         let low = if i + 2 < to { text.hex_value(text.byte_at(s, i + 2)) } else { 0 - 1 };
-        if (if high < 0 { true } else { low < 0 }) { continue(i + 1, text.push_byte(out, b)) }
-        else { continue(i + 3, text.push_byte(out, (high * 16) + low)) }
+        if (if high < 0 { true } else { low < 0 }) {
+          continue(i + 1, text.push_byte(out, b))
+        } else {
+          continue(i + 3, text.push_byte(out, (high * 16) + low))
+        }
       }
-    } else { break(out) }
+    } else {
+      break(out)
+    }
   }
 }
 
@@ -919,14 +1297,20 @@ proc html.form_text(ref s: Str, from: i64, to: i64) -> Str {
 // that a browser sends for a form with `method` "post" when no script runs. `none`: there is no such field.
 proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
   let found = loop (at: i64 = 0) -> option.Owned(Str) {
-    if Str.len(form) <= at { break(option.Owned.none(Str)) } else {
-      let end = option.or(i64, text.find_byte(form, 38, at), Str.len(form));
-      let equals = option.or(i64, text.find_byte(form, 61, at), end);
+    if Str.len(form) <= at {
+      break(option.Owned.none())
+    } else {
+      let end = option.or(text.find_byte(form, 38, at), Str.len(form));
+      let equals = option.or(text.find_byte(form, 61, at), end);
       let equals = if equals < end { equals } else { end };
       let key = html.form_text(form, at, equals);
       let same = if at < end { text.compare(key, name) == 0 } else { false };
       Str.drop(key);
-      if same { break(option.Owned.some(Str, html.form_text(form, equals + 1, end))) } else { continue(end + 1) }
+      if same {
+        break(option.Owned.some(html.form_text(form, equals + 1, end)))
+      } else {
+        continue(end + 1)
+      }
     }
   };
   Str.drop(name);
@@ -940,15 +1324,26 @@ fn html.hex_digit(d: i64) -> i64 { if d < 10 { 48 + d } else { 55 + d } }
 proc html.put_form_text(out: Str, ref s: Str) -> Str {
   loop (i: i64 = 0, out: Str = out) -> Str {
     let b = text.byte_at(s, i);
-    if b < 0 { break(out) } else {
+    if b < 0 {
+      break(out)
+    } else {
       let c = text.lower_byte(b);
-      let plain = if (if 97 <= c { c < 123 } else { text.is_digit(b) }) { true } else {
-        if b == 42 { true } else { if b == 45 { true } else { if b == 46 { true } else { b == 95 } } }
+      let plain = if (if 97 <= c { c < 123 } else { text.is_digit(b) }) {
+        true
+      } else if b == 42 {
+        true
+      } else {
+        if b == 45 { true } else { if b == 46 { true } else { b == 95 } }
       };
-      let out = if plain { text.push_byte(out, b) } else {
-        if b == 32 { text.push_byte(out, 43) } else {
-          text.push_byte(text.push_byte(text.push_byte(out, 37), html.hex_digit(i64.shr_u(b, 4))), html.hex_digit(i64.and(b, 15)))
-        }
+      let out = if plain {
+        text.push_byte(out, b)
+      } else if b == 32 {
+        text.push_byte(out, 43)
+      } else {
+        text.push_byte(
+          text.push_byte(text.push_byte(out, 37), html.hex_digit(i64.shr_u(b, 4))),
+          html.hex_digit(i64.and(b, 15))
+        )
       };
       continue(i + 1, out)
     }
@@ -958,7 +1353,11 @@ proc html.put_form_text(out: Str, ref s: Str) -> Str {
 // `form` with one more field at its end, for an address or the body of a request: start with "" or with a path and `?`.
 proc html.put_field(form: Str, name: Str, value: Str) -> Str {
   let last = text.byte_at(form, Str.len(form) - 1);
-  let form = if (if last < 0 { true } else { last == 63 }) { form } else { text.push_byte(form, 38) };
+  let form = if (if last < 0 { true } else { last == 63 }) {
+    form
+  } else {
+    text.push_byte(form, 38)
+  };
   let form = html.put_form_text(text.push_byte(html.put_form_text(form, name), 61), value);
   Str.drop(name);
   Str.drop(value);

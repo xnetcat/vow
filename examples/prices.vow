@@ -7,9 +7,7 @@ import "std/sort.vow";
 import "std/float.vow";
 
 // A record with a float, a string and a flag, kept in vectors and maps.
-type Item : Own {
-  mk(name: Str, price: f64, count: i64, hot: Bool),
-} derive (free)
+type Item : Own { mk(name: Str, price: f64, count: i64, hot: Bool) } derive (free)
 
 fn cheaper(ref a: Item, ref b: Item) -> Bool { a.price <=. b.price }
 

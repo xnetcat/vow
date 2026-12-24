@@ -3,19 +3,23 @@ import "std/vec.vow";
 
 proc call(k: i64, a: i64) -> i64 { i64.xor(a, k) }
 
-proc main() -> i64 {
-  let t = loop (k: i64 = 3, t: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
-    if k < 19 { continue(k + 2, vec.push(i64, t, k)) } else { break(t) }
+proc main() {
+  let t = loop (k: i64 = 3, t: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
+    if k < 19 { continue(k + 2, vec.push(t, k)) } else { break(t) }
   };
   let s = loop (i: i64 = 0, x: i64 = 1, s: i64 = 0) -> i64 {
     if i < 100000000 {
       let x = x * 6364136223846793005 + 1442695040888963407;
       let j = i64.shr_u(x, 61);
-      if 0 <= j && j < vec.len(i64, t) { continue(i + 1, x, s + call(vec.at(i64, t, j), i64.xor(s, i))) }
-      else { break(-1) }
-    } else { break(s) }
+      if 0 <= j && j < vec.len(t) {
+        continue(i + 1, x, s + call(t[j], i64.xor(s, i)))
+      } else {
+        break(-1)
+      }
+    } else {
+      break(s)
+    }
   };
   io.print_i64(s);
-  vec.drop(i64, t);
-  0
+  vec.drop(t);
 }

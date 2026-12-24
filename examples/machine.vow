@@ -6,16 +6,12 @@ import "std/fun.vow";
 type Counts { counts(words: i64, comments: i64) }
 
 // What was counted so far, and what to do with the next byte.
-type State : Own {
-  state(c: Counts, next: fun.Once(i64, State)),
-}
+type State : Own { state(c: Counts, next: fun.Once(i64, State)) }
 
 fn nothing(e: Unit) -> Unit { e }
 
 // What comes after a comment is a function that the state inside it owns.
-fn After() -> Own {
-  fun.Once(Counts, State)
-}
+fn After() -> Own { fun.Once(Counts, State) }
 
 proc forget(a: After()) { fun.drop_once(a) }
 

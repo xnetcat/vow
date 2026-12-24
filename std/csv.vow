@@ -15,28 +15,22 @@ import "std/text.vow";
 import "std/vec.vow";
 
 // The fields of a record one after the other, and where each one ends.
-type csv.Row : Own {
-  row(text: Str, ends: vec.Vec(i64)),
-}
+type csv.Row : Own { row(text: Str, ends: vec.Vec(i64)) }
 
-fn csv.no_row() -> csv.Row { csv.Row.row("", vec.new(i64)) }
+fn csv.no_row() -> csv.Row { csv.Row.row("", vec.new()) }
 
 fn csv.free_row(x: csv.Row) -> Unit {
   let row(s, ends) = x;
   let _ = Str.drop(s);
-  vec.drop(i64, ends)
+  vec.drop(ends)
 }
 
 // The number of fields.
-fn csv.count(ref x: csv.Row) -> i64 { vec.len(i64, x.ends) }
+fn csv.count(ref x: csv.Row) -> i64 { vec.len(x.ends) }
 
 // Where field `i` ends; 0 for one before the first.
 fn csv.end_of(ref x: csv.Row, i: i64) -> i64 {
-  if 0 <= i && i < vec.len(i64, x.ends) {
-    vec.at(i64, x.ends, i)
-  } else {
-    if i < 0 { 0 } else { Str.len(x.text) }
-  }
+  if 0 <= i && i < vec.len(x.ends) { x.ends[i] } else { if i < 0 { 0 } else { Str.len(x.text) } }
 }
 
 // Field `i`, from 0 on; an empty text if there is none.
@@ -47,13 +41,13 @@ fn csv.field(ref x: csv.Row, i: i64) -> Str {
 // Whether field `i` is `s`.
 fn csv.is(ref x: csv.Row, i: i64, ref s: Str) -> Bool {
   let from = csv.end_of(x, i - 1);
-  0 <= i && i < vec.len(i64, x.ends) && csv.end_of(x, i) - from == Str.len(s)
+  0 <= i && i < vec.len(x.ends) && csv.end_of(x, i) - from == Str.len(s)
     && text.matches_at(x.text, s, from)
 }
 
-fn csv.place_from(ref x: csv.Row, ref name: Str, i: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
-  decreases vec.len(i64, x.ends) - i {
-  if i < vec.len(i64, x.ends) {
+fn csv.place_from(ref x: csv.Row, ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(x.ends) - i {
+  if i < vec.len(x.ends) {
     if csv.is(x, i, name) { i } else { csv.place_from(x, name, i + 1) }
   } else {
     -1
@@ -61,22 +55,15 @@ fn csv.place_from(ref x: csv.Row, ref name: Str, i: i64, ghost ok: Eq(Bool, 0 <=
 }
 
 // The number of the first field that is `name`, for a record with the names of the columns; -1 if there is none.
-fn csv.place(ref x: csv.Row, ref name: Str) -> i64 {
-  csv.place_from(x, name, 0)
-}
+fn csv.place(ref x: csv.Row, ref name: Str) -> i64 { csv.place_from(x, name, 0) }
 
-fn csv.fields_from(
-  ref x: csv.Row, i: i64, v: vec.Vec(Str), ghost ok: Eq(Bool, 0 <= i, true)
-) -> vec.Vec(Str) decreases vec.len(i64, x.ends) - i {
-  if i < vec.len(i64, x.ends) {
-    csv.fields_from(x, i + 1, vec.push(Str, v, csv.field(x, i)))
-  } else {
-    v
-  }
+fn csv.fields_from(ref x: csv.Row, i: i64, v: vec.Vec(Str)) -> vec.Vec(Str)
+  where 0 <= i decreases vec.len(x.ends) - i {
+  if i < vec.len(x.ends) { csv.fields_from(x, i + 1, vec.push(v, csv.field(x, i))) } else { v }
 }
 
 // All fields.
-fn csv.fields(ref x: csv.Row) -> vec.Vec(Str) { csv.fields_from(x, 0, vec.new(Str)) }
+fn csv.fields(ref x: csv.Row) -> vec.Vec(Str) { csv.fields_from(x, 0, vec.new()) }
 
 // ----- Reading -----
 //
@@ -89,45 +76,36 @@ fn csv.fields(ref x: csv.Row) -> vec.Vec(Str) { csv.fields_from(x, 0, vec.new(St
 // Errors are the modes from 10 on.
 
 type csv.Scan(from: i64, end: i64) : Own {
-  scan(
-    i: i64, text: Str, ends: vec.Vec(i64), mode: i64,
-    ghost ok: Eq(Bool, from <= i && i <= end, true)
-  ),
+  scan(i: i64, text: Str, ends: vec.Vec(i64), mode: i64) where ok: from <= i && i <= end,
 }
 
-type csv.Place(from: i64, end: i64) {
-  place(i: i64, ghost ok: Eq(Bool, from <= i && i <= end, true)),
-}
+type csv.Place(from: i64, end: i64) { place(i: i64) where ok: from <= i && i <= end }
 
 // The first byte from `i` on that ends a field without quotes or is wrong in it, or `end`.
 fn csv.plain_end(
-  ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64, separator: i64,
-  ghost ok: Eq(Bool, 0 <= i && from <= i && i <= end && end <= n, true)
-) -> csv.Place(from, end) decreases end - i {
+  ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64, separator: i64
+) -> csv.Place(from, end)
+  where 0 <= i && from <= i && i <= end && end <= n decreases end - i {
   if i < end {
-    let c = Bytes.get(n, b, i);
+    let c = b[i];
     if c == separator || c == '\n' || c == '"' || c == '\r' {
-      csv.Place.place(from, end, i)
+      csv.Place.place(i)
     } else {
-      csv.plain_end(n, b, from, i + 1, end, separator)
+      csv.plain_end(b, from, i + 1, end, separator)
     }
   } else {
-    csv.Place.place(from, end, i)
+    csv.Place.place(i)
   }
 }
 
 fn csv.quote(
-  ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64,
-  ghost ok: Eq(Bool, 0 <= i && from <= i && i <= end && end <= n, true)
-) -> csv.Place(from, end) decreases end - i {
+  ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64
+) -> csv.Place(from, end)
+  where 0 <= i && from <= i && i <= end && end <= n decreases end - i {
   if i < end {
-    if Bytes.get(n, b, i) == '"' {
-      csv.Place.place(from, end, i)
-    } else {
-      csv.quote(n, b, from, i + 1, end)
-    }
+    if b[i] == '"' { csv.Place.place(i) } else { csv.quote(b, from, i + 1, end) }
   } else {
-    csv.Place.place(from, end, i)
+    csv.Place.place(i)
   }
 }
 
@@ -145,85 +123,85 @@ fn csv.marks(s: Str, mode: i64) -> Str {
 // Reads the bytes from `i` up to `end`, or up to the end of the record. `most`: how many bytes and fields one may have.
 fn csv.scan(
   ghost n: i64, ref b: Bytes(n), ghost from: i64, i: i64, end: i64, separator: i64, most: i64,
-  s: Str, ends: vec.Vec(i64), mode: i64,
-  ghost ok: Eq(Bool, 0 <= i && from <= i && i <= end && end <= n, true),
-  ghost fits: Eq(Bool, n <= 1000000000000000000, true)
-) -> csv.Scan(from, end) decreases 3 * (end - i)
-  + (if mode < 0 { 2 } else if mode == 0 { 1 } else { 0 }) {
+  s: Str, ends: vec.Vec(i64), mode: i64
+) -> csv.Scan(from, end)
+  where 0 <= i && from <= i && i <= end && end <= n,
+    n <= 1000000000000000000 decreases 3 * (end - i)
+      + (if mode < 0 { 2 } else if mode == 0 { 1 } else { 0 }) {
   let size = Str.len(s);
-  let count = vec.len(i64, ends);
+  let count = vec.len(ends);
   if end <= i || 6 <= mode {
-    csv.Scan.scan(from, end, i, s, ends, mode)
+    csv.Scan.scan(i, s, ends, mode)
   } else if most < size || most - size < count {
-    csv.Scan.scan(from, end, i, s, ends, 14)
+    csv.Scan.scan(i, s, ends, 14)
   } else if mode == 1 || mode == 2 {
     let place(j) = if mode == 1 {
-      csv.plain_end(n, b, i, i, end, separator)
+      csv.plain_end(b, i, i, end, separator)
     } else {
-      csv.quote(n, b, i, i, end)
+      csv.quote(b, i, i, end)
     };
     if most - size < j - i {
-      csv.Scan.scan(from, end, i, s, ends, 14)
+      csv.Scan.scan(i, s, ends, 14)
     } else {
       let s = text.append_bytes(s, n, b, i, j - i);
       if end <= j {
-        csv.Scan.scan(from, end, j, s, ends, mode)
+        csv.Scan.scan(j, s, ends, mode)
       } else if mode == 2 {
-        csv.scan(n, b, from, j + 1, end, separator, most, s, ends, 3)
+        csv.scan(b, from, j + 1, end, separator, most, s, ends, 3)
       } else {
-        let c = Bytes.get(n, b, j);
+        let c = b[j];
         let size = Str.len(s);
         if c == separator {
-          csv.scan(n, b, from, j + 1, end, separator, most, s, vec.push(i64, ends, size), 0)
+          csv.scan(b, from, j + 1, end, separator, most, s, vec.push(ends, size), 0)
         } else if c == '\n' {
           if size == 0 && count == 0 {
-            csv.Scan.scan(from, end, j + 1, s, ends, 7)
+            csv.Scan.scan(j + 1, s, ends, 7)
           } else {
-            csv.Scan.scan(from, end, j + 1, s, vec.push(i64, ends, size), 6)
+            csv.Scan.scan(j + 1, s, vec.push(ends, size), 6)
           }
         } else {
-          csv.scan(n, b, from, j + 1, end, separator, most, s, ends, if c == '\r' { 4 } else { 10 })
+          csv.scan(b, from, j + 1, end, separator, most, s, ends, if c == '\r' { 4 } else { 10 })
         }
       }
     }
   } else {
-    let c = Bytes.get(n, b, i);
+    let c = b[i];
     if mode == 0 {
       if c == '"' {
-        csv.scan(n, b, from, i + 1, end, separator, most, s, ends, 2)
+        csv.scan(b, from, i + 1, end, separator, most, s, ends, 2)
       } else {
-        csv.scan(n, b, from, i, end, separator, most, s, ends, 1)
+        csv.scan(b, from, i, end, separator, most, s, ends, 1)
       }
     } else if mode == 3 {
       if c == '"' {
-        csv.scan(n, b, from, i + 1, end, separator, most, Str.push(s, '"'), ends, 2)
+        csv.scan(b, from, i + 1, end, separator, most, Str.push(s, '"'), ends, 2)
       } else if c == separator {
-        csv.scan(n, b, from, i + 1, end, separator, most, s, vec.push(i64, ends, size), 0)
+        csv.scan(b, from, i + 1, end, separator, most, s, vec.push(ends, size), 0)
       } else if c == '\n' {
-        csv.Scan.scan(from, end, i + 1, s, vec.push(i64, ends, size), 6)
+        csv.Scan.scan(i + 1, s, vec.push(ends, size), 6)
       } else {
-        csv.scan(n, b, from, i + 1, end, separator, most, s, ends, if c == '\r' { 5 } else { 11 })
+        csv.scan(b, from, i + 1, end, separator, most, s, ends, if c == '\r' { 5 } else { 11 })
       }
     } else if 4 <= mode {
       if c != '\n' {
-        csv.Scan.scan(from, end, i, s, ends, 12)
+        csv.Scan.scan(i, s, ends, 12)
       } else if mode == 4 && size == 0 && count == 0 {
-        csv.Scan.scan(from, end, i + 1, s, ends, 7)
+        csv.Scan.scan(i + 1, s, ends, 7)
       } else {
-        csv.Scan.scan(from, end, i + 1, s, vec.push(i64, ends, size), 6)
+        csv.Scan.scan(i + 1, s, vec.push(ends, size), 6)
       }
     } else if mode == -1 {
       if c == 239 {
-        csv.scan(n, b, from, i + 1, end, separator, most, s, ends, -2)
+        csv.scan(b, from, i + 1, end, separator, most, s, ends, -2)
       } else {
-        csv.scan(n, b, from, i, end, separator, most, s, ends, 0)
+        csv.scan(b, from, i, end, separator, most, s, ends, 0)
       }
     } else if mode == -2 && c == 187 {
-      csv.scan(n, b, from, i + 1, end, separator, most, s, ends, -3)
+      csv.scan(b, from, i + 1, end, separator, most, s, ends, -3)
     } else if mode == -3 && c == 191 {
-      csv.scan(n, b, from, i + 1, end, separator, most, s, ends, 0)
+      csv.scan(b, from, i + 1, end, separator, most, s, ends, 0)
     } else {
-      csv.scan(n, b, from, i, end, separator, most, csv.marks(s, mode), ends, 1)
+      csv.scan(b, from, i, end, separator, most, csv.marks(s, mode), ends, 1)
     }
   }
 }
@@ -240,10 +218,10 @@ fn csv.last(s: Str, ends: vec.Vec(i64), mode: i64) -> csv.Last {
     csv.Last.last(s, ends, 13)
   } else if 4 <= mode {
     csv.Last.last(s, ends, 12)
-  } else if size == 0 && vec.len(i64, ends) == 0 && mode != 3 {
+  } else if size == 0 && vec.len(ends) == 0 && mode != 3 {
     csv.Last.last(s, ends, 7)
   } else {
-    csv.Last.last(s, vec.push(i64, ends, size), 6)
+    csv.Last.last(s, vec.push(ends, size), 6)
   }
 }
 
@@ -261,13 +239,8 @@ fn csv.why(mode: i64) -> Str {
   }
 }
 
-fn csv.newlines(ref s: Str, i: i64, n: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    csv.newlines(s, i + 1, if Str.byte(s, i) == '\n' { n + 1 } else { n })
-  } else {
-    n
-  }
+fn csv.newlines(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { csv.newlines(s, i + 1, if s[i] == '\n' { n + 1 } else { n }) } else { n }
 }
 
 // Records from an input.
@@ -308,7 +281,7 @@ type csv.Next : Own {
 proc csv.next(x: csv.Reader) -> csv.Next {
   let mk(r, separator, most, row, line, mode) = x;
   let row(s, ends) = row;
-  let ends = vec.truncate(i64, ends, 0, fn(x: i64) => Unit.unit);
+  let ends = vec.truncate(ends, 0, fn(x) => Unit.unit);
   if 6 <= mode {
     csv.Next.end(csv.Reader.mk(r, separator, most, csv.Row.row(text.clear(s), ends), line, mode))
   } else {
@@ -331,9 +304,7 @@ proc csv.next(x: csv.Reader) -> csv.Next {
         match io.fill(r) {
           some(r) => {
             let mk(h, b, at, end, ended) = r;
-            let scan(i, s, ends, mode) = csv.scan(
-              65536, b, at, at, end, separator, most, s, ends, mode
-            );
+            let scan(i, s, ends, mode) = csv.scan(b, at, at, end, separator, most, s, ends, mode);
             continue(io.Reader.mk(h, b, i, end, ended), s, ends, line, mode)
           },
           end(r) => {
@@ -359,16 +330,15 @@ type csv.Parsed : Own {
   bad(line: i64, why: Str),
 }
 
-fn csv.free_rows(rows: vec.Vec(csv.Row)) -> Unit { vec.free_all(csv.Row, rows, csv.free_row) }
+fn csv.free_rows(rows: vec.Vec(csv.Row)) -> Unit { vec.free_all(rows, csv.free_row) }
 
 fn csv.parse_from(
   ghost n: i64, ref b: Bytes(n), i: i64, end: i64, separator: i64, line: i64, mode: i64,
-  rows: vec.Vec(csv.Row), left: i64,
-  ghost ok: Eq(Bool, 0 <= i && i <= end && end <= n && n <= 1000000000000000000, true)
+  rows: vec.Vec(csv.Row), left: i64
 ) -> csv.Parsed
-  decreases left {
+  where 0 <= i && i <= end && end <= n && n <= 1000000000000000000 decreases left {
   let scan(j, s, ends, mode) = csv.scan(
-    n, b, i, i, end, separator, 2000000000000000000, "", vec.new(i64), mode
+    b, i, i, end, separator, 2000000000000000000, "", vec.new(), mode
   );
   let last(s, ends, mode) = if mode < 6 {
     csv.last(s, ends, mode)
@@ -377,9 +347,9 @@ fn csv.parse_from(
   };
   let next = line + 1 + csv.newlines(s, 0, 0);
   if mode == 6 {
-    let rows = vec.push(csv.Row, rows, csv.Row.row(s, ends));
+    let rows = vec.push(rows, csv.Row.row(s, ends));
     if j < end && 0 < left {
-      csv.parse_from(n, b, j, end, separator, next, 0, rows, left - 1)
+      csv.parse_from(b, j, end, separator, next, 0, rows, left - 1)
     } else {
       csv.Parsed.ok(rows)
     }
@@ -389,7 +359,7 @@ fn csv.parse_from(
       let _ = csv.free_rows(rows);
       csv.Parsed.bad(line, csv.why(mode))
     } else if j < end && 0 < left {
-      csv.parse_from(n, b, j, end, separator, line + 1, 0, rows, left - 1)
+      csv.parse_from(b, j, end, separator, line + 1, 0, rows, left - 1)
     } else {
       csv.Parsed.ok(rows)
     }
@@ -402,9 +372,9 @@ fn csv.parse(ref s: Str, separator: i64) -> csv.Parsed {
   let n = Str.len(c);
   let b = Str.to_bytes(c);
   let r = if n <= 1000000000000000000 {
-    csv.parse_from(n, b, 0, n, separator, 1, -1, vec.new(csv.Row), n)
+    csv.parse_from(n, b, 0, n, separator, 1, -1, vec.new(), n)
   } else {
-    csv.Parsed.ok(vec.new(csv.Row))
+    csv.Parsed.ok(vec.new())
   };
   let _ = Bytes.drop(n, b);
   r
@@ -413,10 +383,9 @@ fn csv.parse(ref s: Str, separator: i64) -> csv.Parsed {
 // ----- Writing -----
 
 // Whether `s` has a byte that needs quotes around it.
-fn csv.is_plain(ref s: Str, i: i64, separator: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Bool
-  decreases Str.len(s) - i {
+fn csv.is_plain(ref s: Str, i: i64, separator: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let c = Str.byte(s, i);
+    let c = s[i];
     if c == separator || c == '"' || c == '\n' || c == '\r' {
       false
     } else {
@@ -428,10 +397,10 @@ fn csv.is_plain(ref s: Str, i: i64, separator: i64, ghost ok: Eq(Bool, 0 <= i, t
 }
 
 // Doubles the quotes of `s`.
-fn csv.doubled(out: Str, ref s: Str, i: i64, from: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Str
-  decreases Str.len(s) - i {
+fn csv.doubled(out: Str, ref s: Str, i: i64, from: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    if Str.byte(s, i) == '"' {
+    if s[i] == '"' {
       csv.doubled(text.append_range(out, s, from, i + 1), s, i + 1, i)
     } else {
       csv.doubled(out, s, i + 1, from)
@@ -450,14 +419,12 @@ fn csv.push_field(out: Str, ref s: Str, separator: i64) -> Str {
   }
 }
 
-fn csv.push_from(
-  out: Str, ref fields: vec.Vec(Str), i: i64, separator: i64, ghost ok: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases vec.len(Str, fields) - i {
-  if i < vec.len(Str, fields) {
+fn csv.push_from(out: Str, ref fields: vec.Vec(Str), i: i64, separator: i64) -> Str
+  where 0 <= i decreases vec.len(fields) - i {
+  if i < vec.len(fields) {
     csv.push_from(
       csv.push_field(
-        if 0 < i { text.push_byte(out, separator) } else { out }, vec.at(Str, fields, i), separator
+        if 0 < i { text.push_byte(out, separator) } else { out }, fields[i], separator
       ),
       fields, i + 1, separator
     )
@@ -471,10 +438,6 @@ fn csv.push_from(
 fn csv.push(out: Str, ref fields: vec.Vec(Str), separator: i64) -> Str {
   let n = Str.len(out);
   let out = csv.push_from(out, fields, 0, separator);
-  let out = if Str.len(out) == n && 0 < vec.len(Str, fields) {
-    Str.concat(out, "\"\"")
-  } else {
-    out
-  };
+  let out = if Str.len(out) == n && 0 < vec.len(fields) { Str.concat(out, "\"\"") } else { out };
   Str.concat(out, "\r\n")
 }

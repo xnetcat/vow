@@ -1,7 +1,5 @@
 // Days between two dates, and the day of the week, in the Gregorian calendar.
-type Date {
-  date(year: i64, month: i64, day: i64),
-}
+type Date { date(year: i64, month: i64, day: i64) }
 
 fn leap(y: i64) -> Bool { i64.rem(y, 4) == 0 && (i64.rem(y, 100) != 0 || i64.rem(y, 400) == 0) }
 
@@ -17,9 +15,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 }
 
 // No month is shorter than 28 days or longer than 31.
-fn days_in_month_lo(y: i64, m: i64) -> 28 <= days_in_month(y, m) {
-  auto
-}
+fn days_in_month_lo(y: i64, m: i64) -> 28 <= days_in_month(y, m) { auto }
 fn days_in_month_hi(y: i64, m: i64) -> days_in_month(y, m) <= 31 { auto }
 
 // The number of days since 1970-01-01, by counting years that start in March.

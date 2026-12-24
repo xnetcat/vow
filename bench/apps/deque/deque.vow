@@ -11,9 +11,9 @@ type Window : Own { window(d: deque.Deque(Entry)) }
 // Drops the entries at the end that are not larger than `x`.
 proc smaller(d: deque.Deque(Entry), x: i64) -> deque.Deque(Entry) {
   loop (d: deque.Deque(Entry) = d) -> deque.Deque(Entry) {
-    let n = deque.len(Entry, d);
-    if 0 < n && deque.get(Entry, d, n - 1).x <= x {
-      let popped(d, e) = deque.pop_back(Entry, d);
+    let n = deque.len(d);
+    if 0 < n && deque.get(d, n - 1).x <= x {
+      let popped(d, e) = deque.pop_back(d);
       continue(d)
     } else {
       break(d)
@@ -22,14 +22,14 @@ proc smaller(d: deque.Deque(Entry), x: i64) -> deque.Deque(Entry) {
 }
 
 proc sliding(n: i64, width: i64) -> i64 {
-  loop (i: i64 = 0, x: i64 = 5, sum: i64 = 0, d: deque.Deque(Entry) = deque.new(Entry)) -> i64 {
+  loop (i: i64 = 0, x: i64 = 5, sum: i64 = 0, d: deque.Deque(Entry) = deque.new()) -> i64 {
     if i < n {
       let x = next(x);
-      let d = deque.push_back(Entry, smaller(d, x), Entry.entry(i, x));
-      if 0 < deque.len(Entry, d) {
-        let first = deque.get(Entry, d, 0);
+      let d = deque.push_back(smaller(d, x), Entry.entry(i, x));
+      if 0 < deque.len(d) {
+        let first = deque.get(d, 0);
         if first.at <= i - width {
-          let popped(d, e) = deque.pop_front(Entry, d);
+          let popped(d, e) = deque.pop_front(d);
           continue(i + 1, x, sum + first.x, d)
         } else {
           continue(i + 1, x, sum + first.x, d)
@@ -38,30 +38,29 @@ proc sliding(n: i64, width: i64) -> i64 {
         continue(i + 1, x, sum, d)
       }
     } else {
-      deque.free(Entry, d, fn(e: Entry) => Unit.unit);
+      deque.free(d, fn(e) => Unit.unit);
       break(sum)
     }
   }
 }
 
 proc walk(steps: i64, size: i64) -> i64 {
-  let d = loop (i: i64 = 0, d: deque.Deque(i64) = deque.new(i64)) -> deque.Deque(i64) {
-    if i < size { continue(i + 1, deque.push_back(i64, d, i)) } else { break(d) }
+  let d = loop (i: i64 = 0, d: deque.Deque(i64) = deque.new()) -> deque.Deque(i64) {
+    if i < size { continue(i + 1, deque.push_back(d, i)) } else { break(d) }
   };
   loop (i: i64 = 0, sum: i64 = 0, d: deque.Deque(i64) = d) -> i64 {
-    if i < steps && 0 < deque.len(i64, d) {
-      let popped(d, x) = deque.pop_front(i64, d);
-      continue(i + 1, i64.xor(sum * 3, x), deque.push_back(i64, d, x + i))
+    if i < steps && 0 < deque.len(d) {
+      let popped(d, x) = deque.pop_front(d);
+      continue(i + 1, i64.xor(sum * 3, x), deque.push_back(d, x + i))
     } else {
-      deque.free(i64, d, fn(x: i64) => Unit.unit);
+      deque.free(d, fn(x) => Unit.unit);
       break(sum)
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   io.print_i64(sliding(20000000, 1000));
   io.print_i64(walk(50000000, 1000));
   io.print_i64(walk(20000000, 1000000));
-  0
 }

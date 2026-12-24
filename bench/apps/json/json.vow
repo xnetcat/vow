@@ -3,11 +3,9 @@
 // the bytes in strings and the sum of the numbers in hundredths (an exponent is checked
 // but not applied). Prints the length and the statistics summed over the ten passes.
 
-type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 proc lit(s: Str, t: Str) -> Str {
   let r = Str.concat(s, t);
@@ -16,23 +14,21 @@ proc lit(s: Str, t: Str) -> Str {
 }
 
 // 4 to 11 letters, sometimes with escapes.
-proc name(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
+proc name(s: Str, x: i64) -> Str where 0 <= x {
   let n = 4 + i64.rem(x, 8);
-  let r = loop (i: i64 = 0, y: i64 = x, o: Str = s, ghost y_lo: Eq(Bool, 0 <= y, true)) -> Str {
-    if i < n {
-      continue(i + 1, i64.div(y, 3), Str.push(o, 97 + i64.rem(y, 26)))
-    } else {
-      break(o)
-    }
+  let r = loop (i: i64 = 0, y: i64 = x, o: Str = s) -> Str where 0 <= y {
+    if i < n { continue(i + 1, i64.div(y, 3), Str.push(o, 97 + i64.rem(y, 26))) } else { break(o) }
   };
   if i64.rem(x, 16) == 3 { lit(r, "\\n\\\"\\u00e9") } else { r }
 }
 
-proc repeat(s: Str, b: i64, n: i64, ghost lo: Eq(Bool, 0 <= b, true), ghost hi: Eq(Bool, b < 256, true)) -> Str {
-  loop (i: i64 = 0, o: Str = s) -> Str { if i < n { continue(i + 1, Str.push(o, b)) } else { break(o) } }
+proc repeat(s: Str, b: i64, n: i64) -> Str where 0 <= b, b < 256 {
+  loop (i: i64 = 0, o: Str = s) -> Str {
+    if i < n { continue(i + 1, Str.push(o, b)) } else { break(o) }
+  }
 }
 
-proc record(s: Str, id: i64, x: i64, y: i64, ghost x1: Eq(Bool, 0 <= x, true), ghost y1: Eq(Bool, 0 <= y, true)) -> Str {
+proc record(s: Str, id: i64, x: i64, y: i64) -> Str where 0 <= x, 0 <= y {
   let a = std.push_i64(lit(s, "{\"id\": "), id);
   let b = name(lit(a, ", \"name\": \""), x);
   let c = lit(b, "\", \"score\": ");
@@ -50,7 +46,7 @@ proc record(s: Str, id: i64, x: i64, y: i64, ghost x1: Eq(Bool, 0 <= x, true), g
 }
 
 proc document(records: i64) -> Str {
-  let body = loop (i: i64 = 0, x: i64 = 9, s: Str = "[\n", ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
+  let body = loop (i: i64 = 0, x: i64 = 9, s: Str = "[\n") -> Str where 0 <= x, x < 714025 {
     if i < records {
       let mk(y) = next(x);
       let mk(z, z1, z2) = next(y);
@@ -63,35 +59,57 @@ proc document(records: i64) -> Str {
 }
 
 // A position in the text.
-type At(t: Str) { mk(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) }
+type At(t: Str) { mk(i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(t)) }
 
-proc blanks(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> At(t) {
-  loop (i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> At(t) {
+proc blanks(ref t: Str, from: i64) -> At(t) where 0 <= from, from <= Str.len(t) {
+  loop (i: i64 = from) -> At(t) where 0 <= i, i <= Str.len(t) {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
-      if 32 < c { break(At.mk(t, i)) } else if c == ' ' || c == '\n' || c == '\r' || c == '\t' { continue(i + 1) } else { break(At.mk(t, i)) }
+      let c = t[i];
+      if 32 < c {
+        break(At.mk(i))
+      } else if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+        continue(i + 1)
+      } else {
+        break(At.mk(i))
+      }
     } else {
-      break(At.mk(t, i))
+      break(At.mk(i))
     }
   }
 }
 
 // The end of a token and a number about it, or a syntax error at a position.
 type Token(t: Str) {
-  ok(i: i64, value: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)),
+  ok(i: i64, value: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(t)),
   bad(at: i64),
 }
 
 fn is_hex(c: i64) -> Bool {
-  if c < 48 { false } else if c <= 57 { true } else if c < 65 { false } else if c <= 70 { true } else if c < 97 { false } else { c <= 102 }
+  if c < 48 {
+    false
+  } else if c <= 57 {
+    true
+  } else if c < 65 {
+    false
+  } else if c <= 70 {
+    true
+  } else if c < 97 {
+    false
+  } else {
+    c <= 102
+  }
 }
 
 // Four hexadecimal digits.
-proc hex4(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  loop (k: i64 = 0, i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Token(t) {
-    if k == 4 { break(Token.ok(t, i, 0)) } else if i < Str.len(t) {
-      if is_hex(Str.byte(t, i)) { continue(k + 1, i + 1) } else { break(Token.bad(t, i)) }
-    } else { break(Token.bad(t, i)) }
+proc hex4(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  loop (k: i64 = 0, i: i64 = from) -> Token(t) where 0 <= i, i <= Str.len(t) {
+    if k == 4 {
+      break(Token.ok(i, 0))
+    } else if i < Str.len(t) {
+      if is_hex(t[i]) { continue(k + 1, i + 1) } else { break(Token.bad(i)) }
+    } else {
+      break(Token.bad(i))
+    }
   }
 }
 
@@ -100,89 +118,129 @@ fn is_escape(c: i64) -> Bool {
 }
 
 // A string after its opening quote; the value is its length in the source.
-proc string(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  loop (i: i64 = from, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Token(t) {
+proc string(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  loop (i: i64 = from) -> Token(t) where 0 <= i, i <= Str.len(t) {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
-      if c == '"' { break(Token.ok(t, i + 1, i - from)) } else if c == '\\' {
+      let c = t[i];
+      if c == '"' {
+        break(Token.ok(i + 1, i - from))
+      } else if c == '\\' {
         if i + 1 < Str.len(t) {
-          let e = Str.byte(t, i + 1);
+          let e = t[i + 1];
           if e == 'u' {
-            match hex4(t, i + 2) { ok(j, v) => continue(j), bad(at) => break(Token.bad(t, at)) }
-          } else if is_escape(e) { continue(i + 2) } else { break(Token.bad(t, i)) }
-        } else { break(Token.bad(t, i)) }
-      } else if c < 32 { break(Token.bad(t, i)) } else { continue(i + 1) }
-    } else { break(Token.bad(t, i)) }
+            match hex4(t, i + 2) {
+              ok(j, v) => continue(j),
+              bad(at) => break(Token.bad(at)),
+            }
+          } else if is_escape(e) {
+            continue(i + 2)
+          } else {
+            break(Token.bad(i))
+          }
+        } else {
+          break(Token.bad(i))
+        }
+      } else if c < 32 {
+        break(Token.bad(i))
+      } else {
+        continue(i + 1)
+      }
+    } else {
+      break(Token.bad(i))
+    }
   }
 }
 
 fn is_digit(c: i64) -> Bool { if c < 48 { false } else { c <= 57 } }
 
 // Digits, at least one, as a number.
-proc digits(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  loop (i: i64 = from, v: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Token(t) {
+proc digits(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  loop (i: i64 = from, v: i64 = 0) -> Token(t) where 0 <= i, i <= Str.len(t) {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
-      if is_digit(c) { continue(i + 1, v * 10 + (c - 48)) } else {
-        break(if i == from { Token.bad(t, i) } else { Token.ok(t, i, v) })
+      let c = t[i];
+      if is_digit(c) {
+        continue(i + 1, v * 10 + (c - 48))
+      } else {
+        break(if i == from { Token.bad(i) } else { Token.ok(i, v) })
       }
     } else {
-      break(if i == from { Token.bad(t, i) } else { Token.ok(t, i, v) })
+      break(if i == from { Token.bad(i) } else { Token.ok(i, v) })
     }
   }
 }
 
 // The digits after a point, at least one, in hundredths.
-proc fraction(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  loop (i: i64 = from, v: i64 = 0, unit: i64 = 10, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Token(t) {
+proc fraction(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  loop (i: i64 = from, v: i64 = 0, unit: i64 = 10) -> Token(t) where 0 <= i, i <= Str.len(t) {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
-      if is_digit(c) { continue(i + 1, v + unit * (c - 48), i64.div(unit, 10)) } else {
-        break(if i == from { Token.bad(t, i) } else { Token.ok(t, i, v) })
+      let c = t[i];
+      if is_digit(c) {
+        continue(i + 1, v + unit * (c - 48), i64.div(unit, 10))
+      } else {
+        break(if i == from { Token.bad(i) } else { Token.ok(i, v) })
       }
     } else {
-      break(if i == from { Token.bad(t, i) } else { Token.ok(t, i, v) })
+      break(if i == from { Token.bad(i) } else { Token.ok(i, v) })
     }
   }
 }
 
 // An optional exponent after a number worth `v`: checked, not applied.
-proc exponent(ref t: Str, from: i64, v: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
+proc exponent(ref t: Str, from: i64, v: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
   if from < Str.len(t) {
-    let c = Str.byte(t, from);
+    let c = t[from];
     if c == 'e' || c == 'E' {
       if from + 1 < Str.len(t) {
-        let e = Str.byte(t, from + 1);
+        let e = t[from + 1];
         let r = if e == '+' || e == '-' { digits(t, from + 2) } else { digits(t, from + 1) };
-        match r { ok(i, x) => Token.ok(t, i, v), bad(at) => Token.bad(t, at) }
-      } else { Token.bad(t, from) }
-    } else { Token.ok(t, from, v) }
-  } else { Token.ok(t, from, v) }
+        match r {
+          ok(i, x) => Token.ok(i, v),
+          bad(at) => Token.bad(at),
+        }
+      } else {
+        Token.bad(from)
+      }
+    } else {
+      Token.ok(from, v)
+    }
+  } else {
+    Token.ok(from, v)
+  }
 }
 
 // A number without its sign, in hundredths.
-proc number(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  let ok(i, v) = digits(t, from) else { bad(at) => Token.bad(t, at) };
+proc number(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  let ok(i, v) = digits(t, from) else { bad(at) => Token.bad(at) };
   // A leading zero stands alone. (`from < i` always holds here, but the token does not say so.)
-  let zero = from < Str.len(t) && Str.byte(t, from) == '0' && from + 1 < i;
-  if zero { Token.bad(t, from) } else if i < Str.len(t) {
-    if Str.byte(t, i) == '.' {
+  let zero = from < Str.len(t) && t[from] == '0' && from + 1 < i;
+  if zero {
+    Token.bad(from)
+  } else if i < Str.len(t) {
+    if t[i] == '.' {
       match fraction(t, i + 1) {
         ok(j, f) => exponent(t, j, v * 100 + f),
-        bad(at) => Token.bad(t, at),
+        bad(at) => Token.bad(at),
       }
-    } else { exponent(t, i, v * 100) }
-  } else { Token.ok(t, i, v * 100) }
+    } else {
+      exponent(t, i, v * 100)
+    }
+  } else {
+    Token.ok(i, v * 100)
+  }
 }
 
 // Is `w` at position `from`?
-proc keyword(ref t: Str, from: i64, w: Str, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
-  let r = loop (i: i64 = from, k: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true), ghost k_lo: Eq(Bool, 0 <= k, true)) -> Token(t) {
+proc keyword(ref t: Str, from: i64, w: Str) -> Token(t) where 0 <= from, from <= Str.len(t) {
+  let r = loop (i: i64 = from, k: i64 = 0) -> Token(t) where 0 <= i, i <= Str.len(t), 0 <= k {
     if k < Str.len(w) {
       if i < Str.len(t) {
-        if Str.byte(t, i) == Str.byte(w, k) { continue(i + 1, k + 1) } else { break(Token.bad(t, i)) }
-      } else { break(Token.bad(t, i)) }
-    } else { break(Token.ok(t, i, 0)) }
+        if t[i] == w[k] { continue(i + 1, k + 1) } else { break(Token.bad(i)) }
+      } else {
+        break(Token.bad(i))
+      }
+    } else {
+      break(Token.ok(i, 0))
+    }
   };
   Str.drop(w);
   r
@@ -190,148 +248,177 @@ proc keyword(ref t: Str, from: i64, w: Str, ghost f1: Eq(Bool, 0 <= from, true),
 
 // The statistics: 0 objects, 1 arrays, 2 strings, 3 keys, 4 numbers, 5 true, 6 false,
 // 7 null, 8 deepest nesting, 9 sum of the numbers, 10 bytes in strings and keys.
-proc bump(a: Array(i64, 11), k: i64, by: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 11, true)) -> Array(i64, 11) {
-  let v = Array.get(i64, 11, a, k);
-  Array.set(i64, 11, a, k, v + by)
+proc bump(a: Array(i64, 11), k: i64, by: i64) -> Array(i64, 11) where 0 <= k, k < 11 {
+  let v = a[k];
+  Array.set(a, k, v + by)
 }
 
 proc deepest(a: Array(i64, 11), depth: i64) -> Array(i64, 11) {
-  if Array.get(i64, 11, a, 8) < depth { Array.set(i64, 11, a, 8, depth) } else { a }
+  if a[8] < depth { Array.set(a, 8, depth) } else { a }
 }
 
 // Where parsing stands, with the statistics so far.
 type Parse(t: Str) : Own {
-  ok(i: i64, stats: Array(i64, 11), ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)),
+  ok(i: i64, stats: Array(i64, 11), ghost lo: 0 <= i, ghost hi: i <= Str.len(t)),
   bad(at: i64, stats: Array(i64, 11)),
 }
 
 fn finish(ghost t: Str, r: Token(t), stats: Array(i64, 11)) -> Parse(t) {
-  match r { ok(i, v) => Parse.ok(t, i, stats), bad(at) => Parse.bad(t, at, stats) }
+  match r {
+    ok(i, v) => Parse.ok(i, stats),
+    bad(at) => Parse.bad(at, stats),
+  }
 }
 
 // A key, its colon and the blanks around it; the value is the length of the key.
-proc key(ref t: Str, from: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Token(t) {
+proc key(ref t: Str, from: i64) -> Token(t) where 0 <= from, from <= Str.len(t) {
   if from < Str.len(t) {
-    if Str.byte(t, from) == '"' {
-      let ok(i, n) = string(t, from + 1) else { bad(at) => Token.bad(t, at) };
+    if t[from] == '"' {
+      let ok(i, n) = string(t, from + 1) else { bad(at) => Token.bad(at) };
       let mk(j) = blanks(t, i);
       if j < Str.len(t) {
-        if Str.byte(t, j) == ':' {
+        if t[j] == ':' {
           let mk(k) = blanks(t, j + 1);
-          Token.ok(t, k, n)
-        } else { Token.bad(t, j) }
-      } else { Token.bad(t, j) }
-    } else { Token.bad(t, from) }
-  } else { Token.bad(t, from) }
+          Token.ok(k, n)
+        } else {
+          Token.bad(j)
+        }
+      } else {
+        Token.bad(j)
+      }
+    } else {
+      Token.bad(from)
+    }
+  } else {
+    Token.bad(from)
+  }
 }
 
 // What follows an element: a comma (and the position of the next element) or the end.
 type Separator(t: Str) {
-  next(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)),
-  end(i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)),
+  next(i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(t)),
+  end(i: i64, ghost lo: 0 <= i, ghost hi: i <= Str.len(t)),
   bad(at: i64),
 }
 
-proc separator(ref t: Str, from: i64, closing: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Separator(t) {
+proc separator(ref t: Str, from: i64, closing: i64) -> Separator(t)
+  where 0 <= from, from <= Str.len(t) {
   let mk(i) = blanks(t, from);
   if i < Str.len(t) {
-    let c = Str.byte(t, i);
+    let c = t[i];
     if c == ',' {
       let mk(j) = blanks(t, i + 1);
-      Separator.next(t, j)
-    } else if c == closing { Separator.end(t, i + 1) } else { Separator.bad(t, i) }
-  } else { Separator.bad(t, i) }
+      Separator.next(j)
+    } else if c == closing {
+      Separator.end(i + 1)
+    } else {
+      Separator.bad(i)
+    }
+  } else {
+    Separator.bad(i)
+  }
 }
 
 // Is the object or array that was just opened empty? `end` is after its closing byte,
 // `next` stays at its first element.
-proc closing(ref t: Str, from: i64, byte: i64, ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Separator(t) {
+proc closing(ref t: Str, from: i64, byte: i64) -> Separator(t) where 0 <= from, from <= Str.len(t) {
   if from < Str.len(t) {
-    if Str.byte(t, from) == byte { Separator.end(t, from + 1) } else { Separator.next(t, from) }
-  } else { Separator.next(t, from) }
+    if t[from] == byte { Separator.end(from + 1) } else { Separator.next(from) }
+  } else {
+    Separator.next(from)
+  }
 }
 
 // The value at `from`, which is `depth` levels deep. Nesting is limited to 1,000 levels.
-proc value(ref t: Str, from: i64, depth: i64, stats: Array(i64, 11), ghost f1: Eq(Bool, 0 <= from, true), ghost f2: Eq(Bool, from <= Str.len(t), true)) -> Parse(t) {
+proc value(ref t: Str, from: i64, depth: i64, stats: Array(i64, 11)) -> Parse(t)
+  where 0 <= from, from <= Str.len(t) {
   if from < Str.len(t) {
-    let c = Str.byte(t, from);
+    let c = t[from];
     if c == '"' {
       match string(t, from + 1) {
-        ok(i, n) => Parse.ok(t, i, bump(bump(stats, 2, 1), 10, n)),
-        bad(at) => Parse.bad(t, at, stats),
+        ok(i, n) => Parse.ok(i, bump(bump(stats, 2, 1), 10, n)),
+        bad(at) => Parse.bad(at, stats),
       }
     } else if c == '{' {
-      if 1000 <= depth { Parse.bad(t, from, stats) } else {
+      if 1000 <= depth {
+        Parse.bad(from, stats)
+      } else {
         let st = deepest(bump(stats, 0, 1), depth + 1);
         let mk(b) = blanks(t, from + 1);
         match closing(t, b, 125) {
-          end(e) => Parse.ok(t, e, st),
-          bad(at) => Parse.bad(t, at, st),
-          next(first) =>
-          loop (i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Parse(t) {
-            let ok(j, n) = key(t, i) else { bad(at) => break(Parse.bad(t, at, s)) };
+          end(e) => Parse.ok(e, st),
+          bad(at) => Parse.bad(at, st),
+          next(first) => loop (i: i64 = first, s: Array(i64, 11) = st) -> Parse(t) where 0 <= i,
+          i <= Str.len(t) {
+            let ok(j, n) = key(t, i) else { bad(at) => break(Parse.bad(at, s)) };
             let ok(k, s1) = value(t, j, depth + 1, bump(bump(s, 3, 1), 10, n)) else {
-              bad(at, s1) => break(Parse.bad(t, at, s1)),
+              bad(at, s1) => break(Parse.bad(at, s1)),
             };
             match separator(t, k, 125) {
               next(l) => continue(l, s1),
-              end(l) => break(Parse.ok(t, l, s1)),
-              bad(at) => break(Parse.bad(t, at, s1)),
+              end(l) => break(Parse.ok(l, s1)),
+              bad(at) => break(Parse.bad(at, s1)),
             }
-          }
+          },
         }
       }
     } else if c == '[' {
-      if 1000 <= depth { Parse.bad(t, from, stats) } else {
+      if 1000 <= depth {
+        Parse.bad(from, stats)
+      } else {
         let st = deepest(bump(stats, 1, 1), depth + 1);
         let mk(b) = blanks(t, from + 1);
         match closing(t, b, 93) {
-          end(e) => Parse.ok(t, e, st),
-          bad(at) => Parse.bad(t, at, st),
-          next(first) =>
-          loop (i: i64 = first, s: Array(i64, 11) = st, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= Str.len(t), true)) -> Parse(t) {
-            let ok(k, s1) = value(t, i, depth + 1, s) else { bad(at, s1) => break(Parse.bad(t, at, s1)) };
+          end(e) => Parse.ok(e, st),
+          bad(at) => Parse.bad(at, st),
+          next(first) => loop (i: i64 = first, s: Array(i64, 11) = st) -> Parse(t) where 0 <= i,
+          i <= Str.len(t) {
+            let ok(k, s1) = value(t, i, depth + 1, s) else {
+              bad(at, s1) => break(Parse.bad(at, s1)),
+            };
             match separator(t, k, 93) {
               next(l) => continue(l, s1),
-              end(l) => break(Parse.ok(t, l, s1)),
-              bad(at) => break(Parse.bad(t, at, s1)),
+              end(l) => break(Parse.ok(l, s1)),
+              bad(at) => break(Parse.bad(at, s1)),
             }
-          }
+          },
         }
       }
     } else if c == 't' {
-      finish(t, keyword(t, from, "true"), bump(stats, 5, 1))
+      finish(keyword(t, from, "true"), bump(stats, 5, 1))
     } else if c == 'f' {
-      finish(t, keyword(t, from, "false"), bump(stats, 6, 1))
+      finish(keyword(t, from, "false"), bump(stats, 6, 1))
     } else if c == 'n' {
-      finish(t, keyword(t, from, "null"), bump(stats, 7, 1))
+      finish(keyword(t, from, "null"), bump(stats, 7, 1))
     } else {
       let r = if c == '-' { number(t, from + 1) } else { number(t, from) };
       match r {
-        ok(i, v) => Parse.ok(t, i, bump(bump(stats, 4, 1), 9, if c == '-' { -v } else { v })),
-        bad(at) => Parse.bad(t, at, stats),
+        ok(i, v) => Parse.ok(i, bump(bump(stats, 4, 1), 9, if c == '-' { -v } else { v })),
+        bad(at) => Parse.bad(at, stats),
       }
     }
-  } else { Parse.bad(t, from, stats) }
+  } else {
+    Parse.bad(from, stats)
+  }
 }
 
 // The whole document: one value and nothing after it.
 proc parse(ref t: Str, stats: Array(i64, 11)) -> Parse(t) {
   let mk(b) = blanks(t, 0);
-  let ok(i, s) = value(t, b, 0, stats) else { bad(at, s) => Parse.bad(t, at, s) };
+  let ok(i, s) = value(t, b, 0, stats) else { bad(at, s) => Parse.bad(at, s) };
   let mk(e) = blanks(t, i);
-  if e == Str.len(t) { Parse.ok(t, e, s) } else { Parse.bad(t, e, s) }
+  if e == Str.len(t) { Parse.ok(e, s) } else { Parse.bad(e, s) }
 }
 
-proc main() -> i64 {
+proc main() {
   let t = document(20000);
   io.print_i64(Str.len(t));
-  let stats = loop (pass: i64 = 0, s: Array(i64, 11) = Array.new(i64, 11, 0)) -> Array(i64, 11) {
+  let stats = loop (pass: i64 = 0, s: Array(i64, 11) = Array.new(11, 0)) -> Array(i64, 11) {
     if pass < 30 {
       match parse(t, s) {
         ok(i, s1) => continue(pass + 1, s1),
         bad(at, s1) => {
-          std.print_line(std.push_i64("syntax error at ", at));
+          std.print_line($"syntax error at {at}");
           break(s1)
         },
       }
@@ -339,15 +426,14 @@ proc main() -> i64 {
       break(s)
     }
   };
-  loop (k: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> Unit {
+  loop (k: i64 = 0) -> Unit where 0 <= k {
     if k < 11 {
-      io.print_i64(Array.get(i64, 11, stats, k));
+      io.print_i64(stats[k]);
       continue(k + 1)
     } else {
       break(Unit.unit)
     }
   }
-  Array.drop(i64, 11, stats);
+  Array.drop(stats);
   Str.drop(t);
-  0
 }

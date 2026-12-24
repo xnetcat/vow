@@ -4,9 +4,7 @@
 import "std/crypto/hmac.vow";
 
 // One key of `sha2.size(kind)` bytes from a secret that need not be evenly distributed.
-proc hkdf.extract(kind: i64, ref salt: Str, ref secret: Str) -> Str {
-  hmac.of(kind, salt, secret)
-}
+proc hkdf.extract(kind: i64, ref salt: Str, ref secret: Str) -> Str { hmac.of(kind, salt, secret) }
 
 // `len` bytes from the key that `hkdf.extract` gave, different ones for every `info`. At most 255
 // times the size of the hash can be had: for a greater `len` the result is shorter.
@@ -15,9 +13,8 @@ proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
   let len = if len < 0 { 0 } else if most < len { most } else { len };
   if 0 <= len {
     let b = loop (
-      i: i64 = 1, last: Str = "", at: i64 = 0, b: Bytes(len) = Bytes.new(len, 0),
-      ghost lo: Eq(Bool, 0 <= at && at <= len, true)
-    ) -> Bytes(len) {
+      i: i64 = 1, last: Str = "", at: i64 = 0, b: Bytes(len) = Bytes.new(len, 0)
+    ) -> Bytes(len) where 0 <= at && at <= len {
       if at < len {
         let m = hmac.add(hmac.add(hmac.new(kind, key), last), info);
         ct.wipe_text(last);
@@ -26,7 +23,7 @@ proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
         Str.drop(count);
         let n = if len - at < Str.len(t) { len - at } else { Str.len(t) };
         if 0 < n {
-          let b = word.put_text(len, b, at, t, 0, n);
+          let b = word.put_text(b, at, t, 0, n);
           continue(i + 1, t, at + n, b)
         } else {
           Str.drop(t);
@@ -37,7 +34,7 @@ proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
         break(b)
       }
     };
-    Bytes.to_str(len, b)
+    Bytes.to_str(b)
   } else {
     ""
   }

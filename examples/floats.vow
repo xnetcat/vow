@@ -14,9 +14,7 @@ import "std/float.vow";
 import "std/math.vow";
 
 // The count, the mean and the sum of the squares of the distances from it.
-type Stats {
-  stats(n: i64, mean: f64, squares: f64),
-}
+type Stats { stats(n: i64, mean: f64, squares: f64) }
 
 // The statistics of the numbers seen so far and `x`, without keeping the numbers
 // (Welford's method).

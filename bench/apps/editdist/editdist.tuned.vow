@@ -7,24 +7,15 @@
 // dependent minima and vectorises; the distances fit in 14 bits.
 
 // The generator's state, with the bound that `letter` needs.
-type Seed {
-  mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)),
-}
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 // Appends a letter a..d.
-proc letter(s: Str, x: i64, ghost lo: Eq(Bool, 0 <= x, true)) -> Str {
-  Str.push(s, 97 + i64.rem(i64.div(x, 7), 4))
-}
+proc letter(s: Str, x: i64) -> Str where 0 <= x { Str.push(s, 97 + i64.rem(i64.div(x, 7), 4)) }
 
 proc original(n: i64) -> Str {
-  loop (
-    i: i64 = 0, x: i64 = 1, s: Str = "", ghost lo: Eq(Bool, 0 <= x, true),
-    ghost hi: Eq(Bool, x < 714025, true)
-  ) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, s: Str = "") -> Str where 0 <= x, x < 714025 {
     if i < n {
       let mk(y, ylo, yhi) = next(x);
       continue(i + 1, y, letter(s, y), ylo, yhi)
@@ -37,11 +28,8 @@ proc original(n: i64) -> Str {
 // The same letters, but of 20 one is dropped, one is replaced and one gets a new letter
 // behind it.
 proc mutated(n: i64) -> Str {
-  loop (
-    i: i64 = 0, x: i64 = 1, y: i64 = 2, s: Str = "", ghost x_lo: Eq(Bool, 0 <= x, true),
-    ghost x_hi: Eq(Bool, x < 714025, true), ghost y_lo: Eq(Bool, 0 <= y, true),
-    ghost y_hi: Eq(Bool, y < 714025, true)
-  ) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, y: i64 = 2, s: Str = "") -> Str
+    where 0 <= x, x < 714025, 0 <= y, y < 714025 {
     if i < n {
       let mk(x1, xl, xh) = next(x);
       let mk(y1, yl, yh) = next(y);
@@ -63,82 +51,64 @@ proc mutated(n: i64) -> Str {
 
 fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 
-proc reversed(
-  m: i64, ref b: Str, ghost nonneg: Eq(Bool, 0 <= m, true),
-  ghost fits: Eq(Bool, m <= Str.len(b), true)
-) -> Bytes(m) {
-  loop (j: i64 = 0, r: Bytes(m) = Bytes.new(m, 0), ghost lo: Eq(Bool, 0 <= j, true)) -> Bytes(m) {
-    if j < m { continue(j + 1, Bytes.set(m, r, j, Str.byte(b, m - 1 - j))) } else { break(r) }
+proc reversed(m: i64, ref b: Str) -> Bytes(m) where 0 <= m, m <= Str.len(b) {
+  loop (j: i64 = 0, r: Bytes(m) = Bytes.new(m, 0)) -> Bytes(m) where 0 <= j {
+    if j < m { continue(j + 1, Bytes.set(r, j, b[m - 1 - j])) } else { break(r) }
   }
 }
 
 // A distance, of which no more than 14 bits are ever used: the compiler then knows that one more
 // has 16 bits as well, and works with twice as many at once.
-proc cell(
-  n: i64, ref d: I16s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)
-) -> i64 {
-  i64.and(I16s.get(n, d, i), 16383)
-}
+proc cell(n: i64, ref d: I16s(n), i: i64) -> i64 where 0 <= i, i < n { i64.and(d[i], 16383) }
 
 // The cells of diagonal `k` in the rows `i ..= to`. The cell of row `i` is in column `k - i`; the one
 // to the left of it is number `i` of the last diagonal and the one above it number `i - 1`. `old` is
 // the diagonal before that one, and what is written over the one before that.
 proc diagonal(
   n: i64, m: i64, d: I16s(n), ref last: I16s(n), ref old: I16s(n), ref a: Str, ref r: Bytes(m),
-  k: i64, from: i64, to: i64, ghost f1: Eq(Bool, 1 <= from, true),
-  ghost f2: Eq(Bool, k - m <= from, true), ghost t1: Eq(Bool, to < n, true),
-  ghost t2: Eq(Bool, to < k, true), ghost k1: Eq(Bool, 0 <= k, true),
-  ghost k2: Eq(Bool, k <= 1000000000, true), ghost m1: Eq(Bool, 0 <= m, true),
-  ghost m2: Eq(Bool, m <= 1000000000, true), ghost fits: Eq(Bool, n <= Str.len(a) + 1, true)
-) -> I16s(n) {
-  loop (
-    i: i64 = from, d: I16s(n) = d, ghost lo: Eq(Bool, 1 <= i, true),
-    ghost lo2: Eq(Bool, k - m <= i, true)
-  ) -> I16s(n) {
+  k: i64, from: i64, to: i64
+) -> I16s(n)
+  where 1 <= from, k - m <= from, to < n, to < k, 0 <= k, k <= 1000000000, 0 <= m, m
+    <= 1000000000, n <= Str.len(a) + 1 {
+  loop (i: i64 = from, d: I16s(n) = d) -> I16s(n) where 1 <= i, k - m <= i {
     if i <= to {
-      let change = cell(n, old, i - 1)
-        + (if Str.byte(a, i - 1) == Bytes.get(m, r, m - k + i) { 0 } else { 1 });
-      let gap = min(cell(n, last, i - 1), cell(n, last, i)) + 1;
-      continue(i + 1, I16s.set(n, d, i, i64.and(min(change, gap), 32767)))
+      let change = cell(old, i - 1) + (if a[i - 1] == r[m - k + i] { 0 } else { 1 });
+      let gap = min(cell(last, i - 1), cell(last, i)) + 1;
+      continue(i + 1, I16s.set(d, i, i64.and(min(change, gap), 32767)))
     } else {
       break(d)
     }
   }
 }
 
-proc zeros(n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> I16s(n) { I16s.new(n, 0) }
+proc zeros(n: i64) -> I16s(n) where 0 <= n { I16s.new(n, 0) }
 
 // Element `i` of diagonal `k` is the cell in row `i` and column `k - i` (0 <= i < n, 0 <= k - i <= m).
-proc distance(
-  n: i64, m: i64, ref a: Str, ref r: Bytes(m), ghost n1: Eq(Bool, 1 <= n, true),
-  ghost n2: Eq(Bool, n <= 20000, true), ghost m1: Eq(Bool, 0 <= m, true),
-  ghost m2: Eq(Bool, m <= 20000, true), ghost fits: Eq(Bool, n <= Str.len(a) + 1, true)
-) -> i64 {
-  loop (
-    k: i64 = 1, d: I16s(n) = zeros(n), last: I16s(n) = zeros(n), old: I16s(n) = zeros(n),
-    ghost lo: Eq(Bool, 1 <= k, true)
-  ) -> i64 {
+proc distance(n: i64, m: i64, ref a: Str, ref r: Bytes(m)) -> i64
+  where 1 <= n, n <= 20000, 0 <= m, m <= 20000, n <= Str.len(a) + 1 {
+  loop (k: i64 = 1, d: I16s(n) = zeros(n), last: I16s(n) = zeros(n), old: I16s(n) = zeros(n)) -> i64
+    where 1 <= k {
     if k < n + m {
       // The cells that are in rows and columns from 1 on.
       let from = if k - m < 1 { 1 } else { k - m };
       let to = if k < n { k - 1 } else { n - 1 };
-      let d = diagonal(n, m, d, last, old, a, r, k, from, to);
-      let d = if k <= m { I16s.set(n, d, 0, i64.and(k, 32767)) } else { d };
-      let d = if k < n { I16s.set(n, d, k, i64.and(k, 32767)) } else { d };
+      let d = diagonal(d, last, old, a, r, k, from, to);
+      let d = if k <= m { I16s.set(d, 0, i64.and(k, 32767)) } else { d };
+      let d = if k < n { I16s.set(d, k, i64.and(k, 32767)) } else { d };
       // The last column.
-      if k > m { if i64.rem(k - m, 2500) == 0 { io.print_i64(I16s.get(n, d, k - m)) } }
+      if k > m { if i64.rem(k - m, 2500) == 0 { io.print_i64(d[k - m]) } }
       continue(k + 1, old, d, last)
     } else {
-      let x = I16s.get(n, last, n - 1);
-      I16s.drop(n, d);
-      I16s.drop(n, last);
-      I16s.drop(n, old);
+      let x = last[n - 1];
+      I16s.drop(d);
+      I16s.drop(last);
+      I16s.drop(old);
       break(x)
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let a = original(10000);
   let b = mutated(10000);
   let n = Str.len(a);
@@ -150,10 +120,9 @@ proc main() -> i64 {
     if m <= 20000 {
       let r = reversed(m, b);
       io.print_i64(distance(n + 1, m, a, r));
-      Bytes.drop(m, r)
+      Bytes.drop(r)
     }
   }
   Str.drop(a);
   Str.drop(b);
-  0
 }

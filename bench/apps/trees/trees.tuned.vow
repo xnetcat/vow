@@ -5,10 +5,7 @@
 // Tuned: the walks carry what they have counted along, and so call themselves for the left
 // child only; the call for the right one is a jump.
 
-type Tree : Own {
-  leaf,
-  node(left: Tree, right: Tree),
-}
+type Tree : Own { leaf, node(left: Tree, right: Tree) }
 
 proc make(depth: i64) -> Tree {
   if depth == 0 { Tree.leaf } else { Tree.node(make(depth - 1), make(depth - 1)) }
@@ -22,7 +19,7 @@ proc count(ref t: Tree, n: i64) -> i64 {
   }
 }
 
-proc free(t: Tree) -> Unit {
+proc free(t: Tree) {
   match t {
     leaf => Unit.unit,
     node(l, r) => {
@@ -32,13 +29,13 @@ proc free(t: Tree) -> Unit {
   }
 }
 
-proc show(label: Str, depth: i64, nodes: i64) -> Unit {
+proc show(label: Str, depth: i64, nodes: i64) {
   let a = std.push_i64(label, depth);
   std.print_line(std.push_i64(Str.push(a, ' '), nodes))
 }
 
 // `iterations` halves twice as the depth grows by two.
-proc rounds(max: i64) -> Unit {
+proc rounds(max: i64) {
   loop (depth: i64 = 4, iterations: i64 = 65536) -> Unit {
     if depth <= max {
       let nodes = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
@@ -59,7 +56,7 @@ proc rounds(max: i64) -> Unit {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let stretch = make(17);
   show("stretch tree of depth ", 17, count(stretch, 0));
   free(stretch);
@@ -67,5 +64,4 @@ proc main() -> i64 {
   rounds(16);
   show("long lived tree of depth ", 16, count(long, 0));
   free(long);
-  0
 }

@@ -21,9 +21,7 @@ proc pages.name(ref name: Str) -> option.Owned(Str) {
 }
 
 // Whether an address leads to another file next to this one.
-fn pages.is_near(ref to: Str) -> Bool {
-  !text.contains(to, "/") && !text.contains(to, ":")
-}
+fn pages.is_near(ref to: Str) -> Bool { !text.contains(to, "/") && !text.contains(to, ":") }
 
 // Links to `b.md` and `b.md#part` go to `b.html`, and each heading is a link to itself.
 proc pages.node(out: Str, ref n: md.Node) -> md.Took {

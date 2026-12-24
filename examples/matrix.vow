@@ -1,8 +1,6 @@
 // The product of two matrices held in flat arrays: element (r, c) of an h by w matrix is
 // element r * w + c of the array. Every index is proved in bounds.
-fn cell(w: i64, r: i64, c: i64) -> i64 {
-  r * w + c
-}
+fn cell(w: i64, r: i64, c: i64) -> i64 { r * w + c }
 
 // The dot product of row `r` of `a` and column `c` of `b`.
 proc dot(

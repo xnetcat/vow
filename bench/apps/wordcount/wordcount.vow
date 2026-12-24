@@ -1,20 +1,18 @@
 // Word frequencies: generates about 12 MB of text, counts its words in an open-addressing
 // hash table with linear probing, and prints the ten most frequent.
 
-type Seed { mk(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) }
+type Seed { mk(x: i64, ghost lo: 0 <= x, ghost hi: x < 714025) }
 
-fn next(x: i64, ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Seed {
-  Seed.mk(i64.rem(x * 1366 + 150889, 714025))
-}
+fn next(x: i64) -> Seed where 0 <= x, x < 714025 { Seed.mk(i64.rem(x * 1366 + 150889, 714025)) }
 
 // A consonant-like letter b..u and one of a..e, for 0 <= k < 100.
-proc syllable(s: Str, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 100, true)) -> Str {
+proc syllable(s: Str, k: i64) -> Str where 0 <= k, k < 100 {
   let s1 = Str.push(s, 98 + i64.div(k, 5));
   Str.push(s1, 97 + i64.rem(k, 5))
 }
 
 // Word number `id` (below 30,000): two syllables, or three from 10,000 on.
-proc word(s: Str, id: i64, ghost lo: Eq(Bool, 0 <= id, true), ghost hi: Eq(Bool, id < 30000, true)) -> Str {
+proc word(s: Str, id: i64) -> Str where 0 <= id, id < 30000 {
   let s1 = syllable(s, i64.rem(id, 100));
   let rest = i64.div(id, 100);
   let s2 = syllable(s1, i64.rem(rest, 100));
@@ -23,12 +21,18 @@ proc word(s: Str, id: i64, ghost lo: Eq(Bool, 0 <= id, true), ghost hi: Eq(Bool,
 
 // Half of the words are among 100, three in ten among 3,000, the rest among 30,000.
 proc text(words: i64) -> Str {
-  loop (i: i64 = 0, x: i64 = 5, s: Str = "", ghost lo: Eq(Bool, 0 <= x, true), ghost hi: Eq(Bool, x < 714025, true)) -> Str {
+  loop (i: i64 = 0, x: i64 = 5, s: Str = "") -> Str where 0 <= x, x < 714025 {
     if i < words {
       let mk(y) = next(x);
       let mk(z, z1, z2) = next(y);
       let kind = i64.rem(y, 10);
-      let s1 = if kind < 5 { word(s, i64.rem(z, 100)) } else if kind < 8 { word(s, i64.rem(z, 3000)) } else { word(s, i64.rem(z, 30000)) };
+      let s1 = if kind < 5 {
+        word(s, i64.rem(z, 100))
+      } else if kind < 8 {
+        word(s, i64.rem(z, 3000))
+      } else {
+        word(s, i64.rem(z, 30000))
+      };
       let s2 = if i64.rem(i, 12) == 11 { Str.push(s1, '\n') } else { Str.push(s1, ' ') };
       continue(i + 1, z, s2, z1, z2)
     } else {
@@ -41,17 +45,16 @@ proc text(words: i64) -> Str {
 // 0 is an empty slot. The proof that the word lies inside the text cannot be stored with it,
 // because the element type of an array may not mention a run-time value (E3009).
 type Slot {
-  mk(start: i64, len: i64, hash: i64, count: i64, ghost lo: Eq(Bool, 0 <= start, true), ghost ln: Eq(Bool, 0 <= len, true)),
+  mk(start: i64, len: i64, hash: i64, count: i64, ghost lo: 0 <= start, ghost ln: 0 <= len),
 }
 
 fn empty() -> Slot { Slot.mk(0, 0, 0, 0) }
 
-proc same(ref t: Str, a: i64, b: i64, len: i64,
-          ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a <= Str.len(t) - len, true),
-          ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b <= Str.len(t) - len, true)) -> Bool {
-  loop (k: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> Bool {
+proc same(ref t: Str, a: i64, b: i64, len: i64) -> Bool
+  where 0 <= a, a <= Str.len(t) - len, 0 <= b, b <= Str.len(t) - len {
+  loop (k: i64 = 0) -> Bool where 0 <= k {
     if k < len {
-      if Str.byte(t, a + k) == Str.byte(t, b + k) { continue(k + 1) } else { break(false) }
+      if t[a + k] == t[b + k] { continue(k + 1) } else { break(false) }
     } else {
       break(true)
     }
@@ -59,21 +62,28 @@ proc same(ref t: Str, a: i64, b: i64, len: i64,
 }
 
 // Counts the word of `len` bytes at `start`.
-proc add(ref t: Str, table: Array(Slot, 65536), start: i64, len: i64, hash: i64,
-         ghost lo: Eq(Bool, 0 <= start, true), ghost ln: Eq(Bool, 0 <= len, true), ghost hi: Eq(Bool, start <= Str.len(t) - len, true)) -> Array(Slot, 65536) {
-  loop (i: i64 = i64.and(hash, 65535), a: Array(Slot, 65536) = table, ghost i1: Eq(Bool, 0 <= i, true), ghost i2: Eq(Bool, i < 65536, true)) -> Array(Slot, 65536) {
-    let mk(s, l, h, c) = Array.get(Slot, 65536, a, i);
+proc add(
+  ref t: Str, table: Array(Slot, 65536), start: i64, len: i64, hash: i64
+) -> Array(Slot, 65536)
+  where 0 <= start, 0 <= len, start <= Str.len(t) - len {
+  loop (i: i64 = i64.and(hash, 65535), a: Array(Slot, 65536) = table) -> Array(Slot, 65536)
+    where 0 <= i, i < 65536 {
+    let mk(s, l, h, c) = a[i];
     if c == 0 {
-      break(Array.set(Slot, 65536, a, i, Slot.mk(start, len, hash, 1)))
+      break(Array.set(a, i, Slot.mk(start, len, hash, 1)))
     } else {
       let hit = if h == hash {
         if l == len {
           // RUNTIME CHECK: the slot cannot carry the proof that its word is inside `t`.
           if s <= Str.len(t) - l { same(t, start, s, len) } else { false }
-        } else { false }
-      } else { false };
+        } else {
+          false
+        }
+      } else {
+        false
+      };
       if hit {
-        break(Array.set(Slot, 65536, a, i, Slot.mk(s, l, h, c + 1)))
+        break(Array.set(a, i, Slot.mk(s, l, h, c + 1)))
       } else {
         continue(i64.and(i + 1, 65535), a)
       }
@@ -85,24 +95,26 @@ fn is_letter(c: i64) -> Bool { if c < 97 { false } else { c <= 122 } }
 
 // The end of the word that begins at `start`, and its hash.
 type End(t: Str, start: i64) {
-  mk(at: i64, hash: i64, ghost lo: Eq(Bool, start < at, true), ghost hi: Eq(Bool, at <= Str.len(t), true)),
+  mk(at: i64, hash: i64, ghost lo: start < at, ghost hi: at <= Str.len(t)),
 }
 
-proc word_end(ref t: Str, start: i64, first: i64, ghost lo: Eq(Bool, 0 <= start, true), ghost hi: Eq(Bool, start < Str.len(t), true)) -> End(t, start) {
-  loop (i: i64 = start + 1, h: i64 = first, ghost i1: Eq(Bool, start < i, true), ghost i2: Eq(Bool, i <= Str.len(t), true)) -> End(t, start) {
+proc word_end(ref t: Str, start: i64, first: i64) -> End(t, start)
+  where 0 <= start, start < Str.len(t) {
+  loop (i: i64 = start + 1, h: i64 = first) -> End(t, start) where start < i, i <= Str.len(t) {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
-      if is_letter(c) { continue(i + 1, h * 31 + c) } else { break(End.mk(t, start, i, h)) }
+      let c = t[i];
+      if is_letter(c) { continue(i + 1, h * 31 + c) } else { break(End.mk(i, h)) }
     } else {
-      break(End.mk(t, start, i, h))
+      break(End.mk(i, h))
     }
   }
 }
 
 proc count(ref t: Str) -> Array(Slot, 65536) {
-  loop (i: i64 = 0, a: Array(Slot, 65536) = Array.new(Slot, 65536, empty()), ghost lo: Eq(Bool, 0 <= i, true)) -> Array(Slot, 65536) {
+  loop (i: i64 = 0, a: Array(Slot, 65536) = Array.new(65536, empty())) -> Array(Slot, 65536)
+    where 0 <= i {
     if i < Str.len(t) {
-      let c = Str.byte(t, i);
+      let c = t[i];
       if is_letter(c) {
         let mk(at, h) = word_end(t, i, c);
         continue(at, add(t, a, i, at - i, h))
@@ -117,37 +129,42 @@ proc count(ref t: Str) -> Array(Slot, 65536) {
 
 // Prints the most frequent word after the one with `count` occurrences first seen at
 // `start` (earlier words first among equals), and so on, `left` times.
-proc top(ref t: Str, ref a: Array(Slot, 65536), left: i64) -> Unit {
+proc top(ref t: Str, ref a: Array(Slot, 65536), left: i64) {
   loop (n: i64 = left, limit: i64 = 1000000000, after: i64 = -1) -> Unit {
-    if n <= 0 { break(Unit.unit) } else {
-      let best = loop (i: i64 = 0, best: Slot = empty(), ghost lo: Eq(Bool, 0 <= i, true)) -> Slot {
+    if n <= 0 {
+      break(Unit.unit)
+    } else {
+      let best = loop (i: i64 = 0, best: Slot = empty()) -> Slot where 0 <= i {
         if i < 65536 {
-          let slot = Array.get(Slot, 65536, a, i);
-          let better = match slot returns Bool {
-            mk(s, l, h, c) =>
-              if c == 0 { false } else if (if c == limit { after < s } else { c < limit }) {
-                match best returns Bool { mk(s0, l0, h0, c0) => if c == c0 { s < s0 } else { c0 < c } }
+          let slot = a[i];
+          let better = match slot
+            returns Bool {
+              mk(s, l, h, c) => if c == 0 {
+                false
+              } else if (if c == limit { after < s } else { c < limit }) {
+                match best
+                  returns Bool { mk(s0, l0, h0, c0) => if c == c0 { s < s0 } else { c0 < c } }
               } else {
                 false
               },
-          };
+            };
           continue(i + 1, if better { slot } else { best })
         } else {
           break(best)
         }
       };
       let mk(s, l, h, c) = best;
-      if c == 0 { break(Unit.unit) } else {
+      if c == 0 {
+        break(Unit.unit)
+      } else {
         // RUNTIME CHECK: the slot cannot carry the proof that its word is inside `t`.
         let line = if s <= Str.len(t) - l {
-          loop (k: i64 = 0, o: Str = "", ghost lo: Eq(Bool, 0 <= k, true)) -> Str {
-            if k < l {
-              continue(k + 1, Str.push(o, Str.byte(t, s + k)))
-            } else {
-              break(o)
-            }
+          loop (k: i64 = 0, o: Str = "") -> Str where 0 <= k {
+            if k < l { continue(k + 1, Str.push(o, t[s + k])) } else { break(o) }
           }
-        } else { "" };
+        } else {
+          ""
+        };
         std.print_line(std.push_i64(Str.push(line, ' '), c));
         continue(n - 1, c, s)
       }
@@ -157,21 +174,25 @@ proc top(ref t: Str, ref a: Array(Slot, 65536), left: i64) -> Unit {
 
 type Totals { mk(words: i64, distinct: i64) }
 
-proc main() -> i64 {
+proc main() {
   let t = text(2000000);
   io.print_i64(Str.len(t));
   let a = count(t);
-  let totals = loop (i: i64 = 0, words: i64 = 0, distinct: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Totals {
+  let totals = loop (i: i64 = 0, words: i64 = 0, distinct: i64 = 0) -> Totals where 0 <= i {
     if i < 65536 {
-      let mk(s, l, h, c) = Array.get(Slot, 65536, a, i);
+      let mk(s, l, h, c) = a[i];
       continue(i + 1, words + c, if c == 0 { distinct } else { distinct + 1 })
     } else {
       break(Totals.mk(words, distinct))
     }
   };
-  match totals { mk(words, distinct) => { io.print_i64(words); io.print_i64(distinct) } }
+  match totals {
+    mk(words, distinct) => {
+      io.print_i64(words);
+      io.print_i64(distinct)
+    },
+  }
   top(t, a, 10);
-  Array.drop(Slot, 65536, a);
+  Array.drop(a);
   Str.drop(t);
-  0
 }

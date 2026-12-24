@@ -19,18 +19,22 @@ builtin type fun.Once(A: Own, R: Own) : Own;
 
 // A stored function that calls `call` with the environment and the argument. `free` gets the
 // environment in the end. Both may use the variables around them that may be copied.
-builtin proc fun.new(ghost Env: Own, ghost A: Own, ghost R: Own, env: Env,
-                     call: proc(ref e: Env, a: A) -> R, free: proc(e: Env) -> Unit) -> fun.Proc(A, R);
+builtin proc fun.new(
+  ghost Env: Own, ghost A: Own, ghost R: Own, env: Env, call: proc(ref e: Env, a: A) -> R,
+  free: proc(e: Env)
+) -> fun.Proc(A, R);
 
 builtin proc fun.call(ghost A: Own, ghost R: Own, ref f: fun.Proc(A, R), a: A) -> R;
 
 // Gives the environment to the `free` of `fun.new`.
-builtin proc fun.drop(ghost A: Own, ghost R: Own, f: fun.Proc(A, R)) -> Unit;
+builtin proc fun.drop(ghost A: Own, ghost R: Own, f: fun.Proc(A, R));
 
 // The same for one call, which takes the environment apart. `free` gets it when there is none.
-builtin proc fun.once(ghost Env: Own, ghost A: Own, ghost R: Own, env: Env,
-                      run: proc(e: Env, a: A) -> R, free: proc(e: Env) -> Unit) -> fun.Once(A, R);
+builtin proc fun.once(
+  ghost Env: Own, ghost A: Own, ghost R: Own, env: Env, run: proc(e: Env, a: A) -> R,
+  free: proc(e: Env)
+) -> fun.Once(A, R);
 
 builtin proc fun.run(ghost A: Own, ghost R: Own, f: fun.Once(A, R), a: A) -> R;
 
-builtin proc fun.drop_once(ghost A: Own, ghost R: Own, f: fun.Once(A, R)) -> Unit;
+builtin proc fun.drop_once(ghost A: Own, ghost R: Own, f: fun.Once(A, R));

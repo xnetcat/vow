@@ -10,18 +10,12 @@ import "std/text.vow";
 import "std/vec.vow";
 
 // `kind` is one of the letters above or `i` for a name. Punctuation is its own first byte, but `=>` is `a`.
-type press.Token {
-  token(kind: i64, from: i64, to: i64),
-}
+type press.Token { token(kind: i64, from: i64, to: i64) }
 
 fn press.is_name_byte(b: i64) -> Bool { md.is_word(b) || b == '_' }
 
 fn press.token_at(ref v: vec.Vec(press.Token), i: i64) -> press.Token {
-  if 0 <= i && i < vec.len(press.Token, v) {
-    vec.at(press.Token, v, i)
-  } else {
-    press.Token.token(0, 0, 0)
-  }
+  if 0 <= i && i < vec.len(v) { v[i] } else { press.Token.token(0, 0, 0) }
 }
 
 // The end of the literal whose quote is at `i`.
@@ -91,10 +85,7 @@ fn press.is_keyword(ref w: Str) -> Bool {
 }
 
 // The texts with values, `$"..{e}.."`, around a place: how many `{` are open in the value of each, inner ones first.
-type press.Values : Own {
-  none,
-  some(open: i64, around: press.Values),
-} derive (free)
+type press.Values : Own { none, some(open: i64, around: press.Values) } derive (free)
 
 // The end of a part of such a text that begins at `i`: behind the `{` of the next value or the last quote.
 proc press.part_end(ref s: Str, i: i64) -> i64 {
@@ -119,8 +110,7 @@ fn press.behind_part(ref s: Str, end: i64, around: press.Values) -> press.Values
 
 proc press.tokens(ref s: Str) -> vec.Vec(press.Token) {
   loop (
-    v: vec.Vec(press.Token) = vec.new(press.Token), i: i64 = 0,
-    around: press.Values = press.Values.none
+    v: vec.Vec(press.Token) = vec.new(), i: i64 = 0, around: press.Values = press.Values.none
   ) -> vec.Vec(press.Token) {
     let b = text.byte_at(s, i);
     if b < 0 {
@@ -150,7 +140,7 @@ proc press.tokens(ref s: Str) -> vec.Vec(press.Token) {
     } else if md.is_gap(b) {
       continue(v, i + 1, around)
     } else if b == '/' && text.byte_at(s, i + 1) == '/' {
-      let end = option.or(i64, text.find_byte(s, '\n', i), Str.len(s));
+      let end = option.or(text.find_byte(s, '\n', i), Str.len(s));
       continue(vec.push(v, press.Token.token('c', i, end)), end, around)
     } else if b == '"' || b == '\'' {
       let end = press.literal_end(s, i);
@@ -257,9 +247,7 @@ fn press.is_scalar(ref w: Str) -> Bool {
 }
 
 // The colours of a name: `owner` for the parts before the last one, `last` for the last; 0 for none.
-type press.Look {
-  look(owner: i64, last: i64),
-}
+type press.Look { look(owner: i64, last: i64) }
 
 // How a name looks. `whole` is all of it, `owner` the last part but one or empty. `pattern`: whether it stands where a
 // constructor is taken apart or declared.
@@ -355,9 +343,7 @@ proc press.is_small_word(ref s: Str, ref v: vec.Vec(press.Token), i: i64) -> Boo
     press.is_text(s, next, "let")
   } else if press.is_text(s, t, "where") {
     // Behind a type, a parameter or a constructor, and before a condition.
-    (
-      before == ')' || before == 'i' || before == 'k'
-    )
+    (before == ')' || before == 'i' || before == 'k')
       && (
         next.kind == 'i' || next.kind == 'n' || next.kind == 'k' || next.kind == '(' || next.kind
           == '!' || next.kind == '-'
@@ -581,7 +567,7 @@ proc press.push_painted(out: Str, ref s: Str) -> Str {
       continue(out, i + 1, at, inside, body, deep, member)
     }
   };
-  vec.drop(press.Token, v);
+  vec.drop(v);
   set.free(names);
   out
 }

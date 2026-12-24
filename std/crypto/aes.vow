@@ -15,26 +15,21 @@ import "std/crypto/chacha.vow";
 
 // Sets element `i` to the low 32 bits of `v`. (A `proc`, so that proofs do not look at `v`,
 // which is a long formula where this is used.)
-proc aes.put(
-  n: i64, x: I32s(n), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < n, true)
-) -> I32s(n) {
-  I32s.set(n, x, i, chacha.fit(v))
+proc aes.put(n: i64, x: I32s(n), i: i64, v: i64) -> I32s(n) where 0 <= i, i < n {
+  I32s.set(x, i, chacha.fit(v))
 }
 
 // Swaps the bits in `mask` of the `len` numbers from `b` on with those of the numbers from `a` on that
 // stand `k` higher.
-proc aes.swap(
-  x: I32s(1024), len: i64, a: i64, b: i64, mask: i64, k: i64, ghost alo: Eq(Bool, 0 <= a, true),
-  ghost ahi: Eq(Bool, a <= 1024 - len, true), ghost blo: Eq(Bool, 0 <= b, true),
-  ghost bhi: Eq(Bool, b <= 1024 - len, true)
-) -> I32s(1024) {
-  loop (j: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(1024) {
+proc aes.swap(x: I32s(1024), len: i64, a: i64, b: i64, mask: i64, k: i64) -> I32s(1024)
+  where 0 <= a, a <= 1024 - len, 0 <= b, b <= 1024 - len {
+  loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
     if j < len {
-      let u = I32s.get(1024, x, a + j);
-      let v = I32s.get(1024, x, b + j);
+      let u = x[a + j];
+      let v = x[b + j];
       let t = i64.and(i64.xor(i64.shr_u(word.low32(u), k), v), mask);
-      let x = aes.put(1024, x, a + j, i64.xor(u, i64.shl(t, k)));
-      continue(j + 1, aes.put(1024, x, b + j, i64.xor(v, t)))
+      let x = aes.put(x, a + j, i64.xor(u, i64.shl(t, k)));
+      continue(j + 1, aes.put(x, b + j, i64.xor(v, t)))
     } else {
       break(x)
     }
@@ -58,7 +53,7 @@ proc aes.slice(x: I32s(1024)) -> I32s(1024) {
   let x = aes.swap(x, 128, 512, 640, 1431655765, 1);
   let x = aes.swap(x, 128, 768, 896, 1431655765, 1);
   // The rows: the third and fourth with the first and second, then the second of both with the first.
-  loop (p: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= p, true)) -> I32s(1024) {
+  loop (p: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= p {
     if p < 8 {
       let x = aes.swap(x, 64, 128 * p, 128 * p + 64, 65535, 16);
       let x = aes.swap(x, 32, 128 * p, 128 * p + 32, 16711935, 8);
@@ -74,20 +69,17 @@ proc aes.slice(x: I32s(1024)) -> I32s(1024) {
 // The S-box on row `r`, but for the constant 99 at its end, which is in the round keys. In `y` every
 // row has its four columns twice, so that it is turned by reading from another column on: bit `p` in
 // row `r` and column `c` is at `256 * p + 64 * r + 8 * c`, for `c` up to 7.
-proc aes.sub(
-  ref x: I32s(1024), y: I32s(2048), r: i64, ghost rlo: Eq(Bool, 0 <= r, true),
-  ghost rhi: Eq(Bool, r <= 3, true)
-) -> I32s(2048) {
-  loop (j: i64 = 0, y: I32s(2048) = y, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(2048) {
+proc aes.sub(ref x: I32s(1024), y: I32s(2048), r: i64) -> I32s(2048) where 0 <= r, r <= 3 {
+  loop (j: i64 = 0, y: I32s(2048) = y) -> I32s(2048) where 0 <= j {
     if j < 32 {
-      let x0 = I32s.get(1024, x, 896 + 32 * r + j);
-      let x1 = I32s.get(1024, x, 768 + 32 * r + j);
-      let x2 = I32s.get(1024, x, 640 + 32 * r + j);
-      let x3 = I32s.get(1024, x, 512 + 32 * r + j);
-      let x4 = I32s.get(1024, x, 384 + 32 * r + j);
-      let x5 = I32s.get(1024, x, 256 + 32 * r + j);
-      let x6 = I32s.get(1024, x, 128 + 32 * r + j);
-      let x7 = I32s.get(1024, x, 32 * r + j);
+      let x0 = x[896 + 32 * r + j];
+      let x1 = x[768 + 32 * r + j];
+      let x2 = x[640 + 32 * r + j];
+      let x3 = x[512 + 32 * r + j];
+      let x4 = x[384 + 32 * r + j];
+      let x5 = x[256 + 32 * r + j];
+      let x6 = x[128 + 32 * r + j];
+      let x7 = x[32 * r + j];
       // The first linear part.
       let y14 = i64.xor(x3, x5);
       let y13 = i64.xor(x0, x6);
@@ -206,22 +198,22 @@ proc aes.sub(
       let s5 = i64.xor(t47, t65);
       let s1 = i64.xor(t64, s3);
       let s2 = i64.xor(t55, t67);
-      let y = aes.put(2048, y, 1792 + 64 * r + j, s0);
-      let y = aes.put(2048, y, 1824 + 64 * r + j, s0);
-      let y = aes.put(2048, y, 1536 + 64 * r + j, s1);
-      let y = aes.put(2048, y, 1568 + 64 * r + j, s1);
-      let y = aes.put(2048, y, 1280 + 64 * r + j, s2);
-      let y = aes.put(2048, y, 1312 + 64 * r + j, s2);
-      let y = aes.put(2048, y, 1024 + 64 * r + j, s3);
-      let y = aes.put(2048, y, 1056 + 64 * r + j, s3);
-      let y = aes.put(2048, y, 768 + 64 * r + j, s4);
-      let y = aes.put(2048, y, 800 + 64 * r + j, s4);
-      let y = aes.put(2048, y, 512 + 64 * r + j, s5);
-      let y = aes.put(2048, y, 544 + 64 * r + j, s5);
-      let y = aes.put(2048, y, 256 + 64 * r + j, s6);
-      let y = aes.put(2048, y, 288 + 64 * r + j, s6);
-      let y = aes.put(2048, y, 64 * r + j, s7);
-      continue(j + 1, aes.put(2048, y, 32 + 64 * r + j, s7))
+      let y = aes.put(y, 1792 + 64 * r + j, s0);
+      let y = aes.put(y, 1824 + 64 * r + j, s0);
+      let y = aes.put(y, 1536 + 64 * r + j, s1);
+      let y = aes.put(y, 1568 + 64 * r + j, s1);
+      let y = aes.put(y, 1280 + 64 * r + j, s2);
+      let y = aes.put(y, 1312 + 64 * r + j, s2);
+      let y = aes.put(y, 1024 + 64 * r + j, s3);
+      let y = aes.put(y, 1056 + 64 * r + j, s3);
+      let y = aes.put(y, 768 + 64 * r + j, s4);
+      let y = aes.put(y, 800 + 64 * r + j, s4);
+      let y = aes.put(y, 512 + 64 * r + j, s5);
+      let y = aes.put(y, 544 + 64 * r + j, s5);
+      let y = aes.put(y, 256 + 64 * r + j, s6);
+      let y = aes.put(y, 288 + 64 * r + j, s6);
+      let y = aes.put(y, 64 * r + j, s7);
+      continue(j + 1, aes.put(y, 32 + 64 * r + j, s7))
     } else {
       break(y)
     }
@@ -233,73 +225,80 @@ fn aes.turned(r: i64) -> i64 { if r < 4 { 72 * r } else { 72 * (r - 4) } }
 
 // Row `r` after the columns of the turned rows are mixed, combined with the round key from `from` on.
 proc aes.mix(
-  x: I32s(1024), ref y: I32s(2048), r: i64, ref key: I32s(15360), from: i64,
-  ghost rlo: Eq(Bool, 0 <= r, true), ghost rhi: Eq(Bool, r <= 3, true),
-  ghost klo: Eq(Bool, 0 <= from, true), ghost khi: Eq(Bool, from <= 14336, true)
-) -> I32s(1024) {
+  x: I32s(1024), ref y: I32s(2048), r: i64, ref key: I32s(15360), from: i64
+) -> I32s(1024)
+  where 0 <= r, r <= 3, 0 <= from, from <= 14336 {
   let a = aes.turned(r);
   let b = aes.turned(r + 1);
   let c = aes.turned(r + 2);
   let d = aes.turned(r + 3);
   let to = from + 32 * r;
-  loop (j: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(1024) {
+  loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
     if j < 32 {
-      let a0 = I32s.get(2048, y, a + j);
-      let b0 = I32s.get(2048, y, b + j);
-      let c0 = I32s.get(2048, y, c + j);
-      let d0 = I32s.get(2048, y, d + j);
+      let a0 = y[a + j];
+      let b0 = y[b + j];
+      let c0 = y[c + j];
+      let d0 = y[d + j];
       let t0 = i64.xor(a0, b0);
-      let a1 = I32s.get(2048, y, 256 + a + j);
-      let b1 = I32s.get(2048, y, 256 + b + j);
-      let c1 = I32s.get(2048, y, 256 + c + j);
-      let d1 = I32s.get(2048, y, 256 + d + j);
+      let a1 = y[256 + a + j];
+      let b1 = y[256 + b + j];
+      let c1 = y[256 + c + j];
+      let d1 = y[256 + d + j];
       let t1 = i64.xor(a1, b1);
-      let a2 = I32s.get(2048, y, 512 + a + j);
-      let b2 = I32s.get(2048, y, 512 + b + j);
-      let c2 = I32s.get(2048, y, 512 + c + j);
-      let d2 = I32s.get(2048, y, 512 + d + j);
+      let a2 = y[512 + a + j];
+      let b2 = y[512 + b + j];
+      let c2 = y[512 + c + j];
+      let d2 = y[512 + d + j];
       let t2 = i64.xor(a2, b2);
-      let a3 = I32s.get(2048, y, 768 + a + j);
-      let b3 = I32s.get(2048, y, 768 + b + j);
-      let c3 = I32s.get(2048, y, 768 + c + j);
-      let d3 = I32s.get(2048, y, 768 + d + j);
+      let a3 = y[768 + a + j];
+      let b3 = y[768 + b + j];
+      let c3 = y[768 + c + j];
+      let d3 = y[768 + d + j];
       let t3 = i64.xor(a3, b3);
-      let a4 = I32s.get(2048, y, 1024 + a + j);
-      let b4 = I32s.get(2048, y, 1024 + b + j);
-      let c4 = I32s.get(2048, y, 1024 + c + j);
-      let d4 = I32s.get(2048, y, 1024 + d + j);
+      let a4 = y[1024 + a + j];
+      let b4 = y[1024 + b + j];
+      let c4 = y[1024 + c + j];
+      let d4 = y[1024 + d + j];
       let t4 = i64.xor(a4, b4);
-      let a5 = I32s.get(2048, y, 1280 + a + j);
-      let b5 = I32s.get(2048, y, 1280 + b + j);
-      let c5 = I32s.get(2048, y, 1280 + c + j);
-      let d5 = I32s.get(2048, y, 1280 + d + j);
+      let a5 = y[1280 + a + j];
+      let b5 = y[1280 + b + j];
+      let c5 = y[1280 + c + j];
+      let d5 = y[1280 + d + j];
       let t5 = i64.xor(a5, b5);
-      let a6 = I32s.get(2048, y, 1536 + a + j);
-      let b6 = I32s.get(2048, y, 1536 + b + j);
-      let c6 = I32s.get(2048, y, 1536 + c + j);
-      let d6 = I32s.get(2048, y, 1536 + d + j);
+      let a6 = y[1536 + a + j];
+      let b6 = y[1536 + b + j];
+      let c6 = y[1536 + c + j];
+      let d6 = y[1536 + d + j];
       let t6 = i64.xor(a6, b6);
-      let a7 = I32s.get(2048, y, 1792 + a + j);
-      let b7 = I32s.get(2048, y, 1792 + b + j);
-      let c7 = I32s.get(2048, y, 1792 + c + j);
-      let d7 = I32s.get(2048, y, 1792 + d + j);
+      let a7 = y[1792 + a + j];
+      let b7 = y[1792 + b + j];
+      let c7 = y[1792 + c + j];
+      let d7 = y[1792 + d + j];
       let t7 = i64.xor(a7, b7);
-      let k0 = I32s.get(15360, key, to + j);
-      let x = aes.put(1024, x, 32 * r + j, i64.xor(i64.xor(i64.xor(b0, i64.xor(c0, d0)), t7), k0));
-      let k1 = I32s.get(15360, key, 128 + to + j);
-      let x = aes.put(1024, x, 128 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b1, i64.xor(c1, d1)), t0), t7), k1));
-      let k2 = I32s.get(15360, key, 256 + to + j);
-      let x = aes.put(1024, x, 256 + 32 * r + j, i64.xor(i64.xor(i64.xor(b2, i64.xor(c2, d2)), t1), k2));
-      let k3 = I32s.get(15360, key, 384 + to + j);
-      let x = aes.put(1024, x, 384 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b3, i64.xor(c3, d3)), t2), t7), k3));
-      let k4 = I32s.get(15360, key, 512 + to + j);
-      let x = aes.put(1024, x, 512 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b4, i64.xor(c4, d4)), t3), t7), k4));
-      let k5 = I32s.get(15360, key, 640 + to + j);
-      let x = aes.put(1024, x, 640 + 32 * r + j, i64.xor(i64.xor(i64.xor(b5, i64.xor(c5, d5)), t4), k5));
-      let k6 = I32s.get(15360, key, 768 + to + j);
-      let x = aes.put(1024, x, 768 + 32 * r + j, i64.xor(i64.xor(i64.xor(b6, i64.xor(c6, d6)), t5), k6));
-      let k7 = I32s.get(15360, key, 896 + to + j);
-      continue(j + 1, aes.put(1024, x, 896 + 32 * r + j, i64.xor(i64.xor(i64.xor(b7, i64.xor(c7, d7)), t6), k7)))
+      let k0 = key[to + j];
+      let x = aes.put(x, 32 * r + j, i64.xor(i64.xor(i64.xor(b0, i64.xor(c0, d0)), t7), k0));
+      let k1 = key[128 + to + j];
+      let x = aes.put(
+        x, 128 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b1, i64.xor(c1, d1)), t0), t7), k1)
+      );
+      let k2 = key[256 + to + j];
+      let x = aes.put(x, 256 + 32 * r + j, i64.xor(i64.xor(i64.xor(b2, i64.xor(c2, d2)), t1), k2));
+      let k3 = key[384 + to + j];
+      let x = aes.put(
+        x, 384 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b3, i64.xor(c3, d3)), t2), t7), k3)
+      );
+      let k4 = key[512 + to + j];
+      let x = aes.put(
+        x, 512 + 32 * r + j, i64.xor(i64.xor(i64.xor(i64.xor(b4, i64.xor(c4, d4)), t3), t7), k4)
+      );
+      let k5 = key[640 + to + j];
+      let x = aes.put(x, 640 + 32 * r + j, i64.xor(i64.xor(i64.xor(b5, i64.xor(c5, d5)), t4), k5));
+      let k6 = key[768 + to + j];
+      let x = aes.put(x, 768 + 32 * r + j, i64.xor(i64.xor(i64.xor(b6, i64.xor(c6, d6)), t5), k6));
+      let k7 = key[896 + to + j];
+      continue(
+        j + 1, aes.put(x, 896 + 32 * r + j, i64.xor(i64.xor(i64.xor(b7, i64.xor(c7, d7)), t6), k7))
+      )
     } else {
       break(x)
     }
@@ -308,29 +307,28 @@ proc aes.mix(
 
 // The same in the last round, which does not mix.
 proc aes.end(
-  x: I32s(1024), ref y: I32s(2048), r: i64, ref key: I32s(15360), from: i64,
-  ghost rlo: Eq(Bool, 0 <= r, true), ghost rhi: Eq(Bool, r <= 3, true),
-  ghost klo: Eq(Bool, 0 <= from, true), ghost khi: Eq(Bool, from <= 14336, true)
-) -> I32s(1024) {
+  x: I32s(1024), ref y: I32s(2048), r: i64, ref key: I32s(15360), from: i64
+) -> I32s(1024)
+  where 0 <= r, r <= 3, 0 <= from, from <= 14336 {
   let to = from + 32 * r;
-  loop (j: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(1024) {
+  loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
     if j < 32 {
-      let v = i64.xor(I32s.get(2048, y, 72 * r + j), I32s.get(15360, key, to + j));
-      let x = aes.put(1024, x, 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 256 + 72 * r + j), I32s.get(15360, key, 128 + to + j));
-      let x = aes.put(1024, x, 128 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 512 + 72 * r + j), I32s.get(15360, key, 256 + to + j));
-      let x = aes.put(1024, x, 256 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 768 + 72 * r + j), I32s.get(15360, key, 384 + to + j));
-      let x = aes.put(1024, x, 384 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 1024 + 72 * r + j), I32s.get(15360, key, 512 + to + j));
-      let x = aes.put(1024, x, 512 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 1280 + 72 * r + j), I32s.get(15360, key, 640 + to + j));
-      let x = aes.put(1024, x, 640 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 1536 + 72 * r + j), I32s.get(15360, key, 768 + to + j));
-      let x = aes.put(1024, x, 768 + 32 * r + j, v);
-      let v = i64.xor(I32s.get(2048, y, 1792 + 72 * r + j), I32s.get(15360, key, 896 + to + j));
-      continue(j + 1, aes.put(1024, x, 896 + 32 * r + j, v))
+      let v = i64.xor(y[72 * r + j], key[to + j]);
+      let x = aes.put(x, 32 * r + j, v);
+      let v = i64.xor(y[256 + 72 * r + j], key[128 + to + j]);
+      let x = aes.put(x, 128 + 32 * r + j, v);
+      let v = i64.xor(y[512 + 72 * r + j], key[256 + to + j]);
+      let x = aes.put(x, 256 + 32 * r + j, v);
+      let v = i64.xor(y[768 + 72 * r + j], key[384 + to + j]);
+      let x = aes.put(x, 384 + 32 * r + j, v);
+      let v = i64.xor(y[1024 + 72 * r + j], key[512 + to + j]);
+      let x = aes.put(x, 512 + 32 * r + j, v);
+      let v = i64.xor(y[1280 + 72 * r + j], key[640 + to + j]);
+      let x = aes.put(x, 640 + 32 * r + j, v);
+      let v = i64.xor(y[1536 + 72 * r + j], key[768 + to + j]);
+      let x = aes.put(x, 768 + 32 * r + j, v);
+      let v = i64.xor(y[1792 + 72 * r + j], key[896 + to + j]);
+      continue(j + 1, aes.put(x, 896 + 32 * r + j, v))
     } else {
       break(x)
     }
@@ -341,7 +339,7 @@ proc aes.end(
 
 // The bits of the round keys, for all blocks: `1024` numbers for a round, as in the state.
 type aes.Key : Own {
-  mk(rounds: i64, bits: I32s(15360), ghost lo: Eq(Bool, 1 <= rounds, true), ghost hi: Eq(Bool, rounds <= 14, true)),
+  mk(rounds: i64, bits: I32s(15360), ghost lo: 1 <= rounds, ghost hi: rounds <= 14),
 }
 
 // Room for the state.
@@ -350,32 +348,39 @@ type aes.Work : Own { mk(x: I32s(1024), y: I32s(2048)) }
 fn aes.work() -> aes.Work { aes.Work.mk(I32s.new(1024, 0), I32s.new(2048, 0)) }
 
 // Overwrites an array with zeros and frees it.
-proc aes.wipe(n: i64, a: I32s(n)) -> Unit {
-  let a = loop (i: i64 = 0, a: I32s(n) = a, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(n) {
-    if i < n { continue(i + 1, I32s.set(n, a, i, 0)) } else { break(a) }
+proc aes.wipe(n: i64, a: I32s(n)) {
+  let a = loop (i: i64 = 0, a: I32s(n) = a) -> I32s(n) where 0 <= i {
+    if i < n { continue(i + 1, I32s.set(a, i, 0)) } else { break(a) }
   };
-  I32s.drop(n, a)
+  I32s.drop(a)
 }
 
-proc aes.end_work(w: aes.Work) -> Unit { match w { mk(x, y) => { aes.wipe(1024, x); aes.wipe(2048, y) } } }
+proc aes.end_work(w: aes.Work) {
+  match w {
+    mk(x, y) => {
+      aes.wipe(x);
+      aes.wipe(y)
+    },
+  }
+}
 
 type aes.Word : Own { mk(s: aes.Work, w: i64) }
 
 // The S-box on the four bytes of a word: they take the places of four blocks.
 proc aes.sub_word(s: aes.Work, w: i64) -> aes.Word {
   let mk(x, y) = s;
-  let x = loop (i: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(1024) {
+  let x = loop (i: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= i {
     if i < 32 {
       let to = 128 * i64.and(i, 7) + i64.shr_u(i, 3);
-      continue(i + 1, I32s.set(1024, x, to, i64.and(i64.shr_u(w, i), 1)))
+      continue(i + 1, I32s.set(x, to, i64.and(i64.shr_u(w, i), 1)))
     } else {
       break(x)
     }
   };
   let y = aes.sub(x, y, 0);
-  let w = loop (i: i64 = 0, w: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+  let w = loop (i: i64 = 0, w: i64 = 0) -> i64 where 0 <= i {
     if i < 32 {
-      let bit = I32s.get(2048, y, 256 * i64.and(i, 7) + i64.shr_u(i, 3));
+      let bit = y[256 * i64.and(i, 7) + i64.shr_u(i, 3)];
       continue(i + 1, i64.or(w, i64.shl(i64.and(bit, 1), i)))
     } else {
       break(w)
@@ -388,16 +393,12 @@ type aes.Words : Own { mk(s: aes.Work, w: I32s(60)) }
 
 // The first `end` words of the round keys from those of the key, `size` of them (4 or 8), at the
 // start of `w`.
-proc aes.expand(
-  s: aes.Work, w: I32s(60), size: i64, end: i64, ghost some: Eq(Bool, 1 <= size, true),
-  ghost most: Eq(Bool, end <= 60, true)
-) -> aes.Words {
-  loop (
-    i: i64 = size, w: I32s(60) = w, s: aes.Work = s, part: i64 = 0, round: i64 = 1,
-    ghost lo: Eq(Bool, size <= i, true)
-  ) -> aes.Words {
+proc aes.expand(s: aes.Work, w: I32s(60), size: i64, end: i64) -> aes.Words
+  where 1 <= size, end <= 60 {
+  loop (i: i64 = size, w: I32s(60) = w, s: aes.Work = s, part: i64 = 0, round: i64 = 1) -> aes.Words
+    where size <= i {
     if i < end {
-      let last = I32s.get(60, w, i - 1);
+      let last = w[i - 1];
       let mk(s, t) = if part == 0 {
         aes.sub_word(s, word.turn32(last, 8))
       } else if part == 4 {
@@ -407,9 +408,13 @@ proc aes.expand(
       };
       let t = if part == 0 { i64.xor(t, round) } else { t };
       // 2, 4, .. in the field of AES, of which no more than ten are used.
-      let round = if part == 0 { if round == 128 { 27 } else { i64.and(2 * round, 255) } } else { round };
-      let y = chacha.fit(i64.xor(t, I32s.get(60, w, i - size)));
-      continue(i + 1, I32s.set(60, w, i, y), s, if part + 1 == size { 0 } else { part + 1 }, round)
+      let round = if part == 0 {
+        if round == 128 { 27 } else { i64.and(2 * round, 255) }
+      } else {
+        round
+      };
+      let y = chacha.fit(i64.xor(t, w[i - size]));
+      continue(i + 1, I32s.set(w, i, y), s, if part + 1 == size { 0 } else { part + 1 }, round)
     } else {
       break(aes.Words.mk(s, w))
     }
@@ -417,23 +422,19 @@ proc aes.expand(
 }
 
 // The bits of round key `round`, each for all blocks.
-proc aes.spread(
-  bits: I32s(15360), ref w: I32s(60), round: i64, ghost rlo: Eq(Bool, 0 <= round, true),
-  ghost rhi: Eq(Bool, round <= 14, true)
-) -> I32s(15360) {
+proc aes.spread(bits: I32s(15360), ref w: I32s(60), round: i64) -> I32s(15360)
+  where 0 <= round, round <= 14 {
   // What the S-box leaves out: 99 in every byte. Mixing does not change that.
   let extra = if round == 0 { 0 } else { 1667457891 };
-  loop (i: i64 = 0, bits: I32s(15360) = bits, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(15360) {
+  loop (i: i64 = 0, bits: I32s(15360) = bits) -> I32s(15360) where 0 <= i {
     if i < 128 {
       let c = i64.and(i, 3);
       let q = i64.shr_u(i, 2);
-      let v = i64.xor(I32s.get(60, w, 4 * round + c), extra);
+      let v = i64.xor(w[4 * round + c], extra);
       let v = 0 - i64.and(i64.shr_u(v, q), 1);
       let to = 1024 * round + 128 * i64.and(q, 7) + 32 * i64.shr_u(q, 3) + 8 * c;
-      let bits = loop (
-        j: i64 = 0, bits: I32s(15360) = bits, ghost jlo: Eq(Bool, 0 <= j, true)
-      ) -> I32s(15360) {
-        if j < 8 { continue(j + 1, I32s.set(15360, bits, to + j, v)) } else { break(bits) }
+      let bits = loop (j: i64 = 0, bits: I32s(15360) = bits) -> I32s(15360) where 0 <= j {
+        if j < 8 { continue(j + 1, I32s.set(bits, to + j, v)) } else { break(bits) }
       };
       continue(i + 1, bits)
     } else {
@@ -447,29 +448,27 @@ proc aes.spread(
 proc aes.key(size: i64, ref s: Str) -> aes.Key {
   let size = if size == 32 { 8 } else { 4 };
   let n = Str.len(s);
-  let b = word.put_text(32, Bytes.new(32, 0), 0, s, 0, if n < 32 { n } else { 32 });
-  let w = loop (i: i64 = 0, w: I32s(60) = I32s.new(60, 0), ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(60) {
+  let b = word.put_text(Bytes.new(32, 0), 0, s, 0, if n < 32 { n } else { 32 });
+  let w = loop (i: i64 = 0, w: I32s(60) = I32s.new(60, 0)) -> I32s(60) where 0 <= i {
     if i < 4 {
-      let v = word.load(32, b, 8 * i);
-      continue(i + 1, I32s.set(60, I32s.set(60, w, 2 * i, chacha.fit(v)), 2 * i + 1, i64.shr_s(v, 32)))
+      let v = word.load(b, 8 * i);
+      continue(i + 1, I32s.set(I32s.set(w, 2 * i, chacha.fit(v)), 2 * i + 1, i64.shr_s(v, 32)))
     } else {
       break(w)
     }
   };
-  ct.wipe(32, b);
+  ct.wipe(b);
   let rounds = if size == 8 { 14 } else { 10 };
   let mk(s, w) = aes.expand(aes.work(), w, size, 4 * rounds + 4);
   aes.end_work(s);
-  let bits = loop (
-    r: i64 = 0, bits: I32s(15360) = I32s.new(15360, 0), ghost lo: Eq(Bool, 0 <= r, true)
-  ) -> I32s(15360) {
+  let bits = loop (r: i64 = 0, bits: I32s(15360) = I32s.new(15360, 0)) -> I32s(15360) where 0 <= r {
     if r <= rounds { continue(r + 1, aes.spread(bits, w, r)) } else { break(bits) }
   };
-  aes.wipe(60, w);
+  aes.wipe(w);
   aes.Key.mk(rounds, bits)
 }
 
-proc aes.drop(k: aes.Key) -> Unit { match k { mk(rounds, bits) => aes.wipe(15360, bits) } }
+proc aes.drop(k: aes.Key) { match k { mk(rounds, bits) => aes.wipe(bits) } }
 
 // ----- Counter mode -----
 
@@ -487,14 +486,14 @@ proc aes.fill(x: I32s(1024), nonce: chacha.Nonce, count: i64) -> I32s(1024) {
   let a = chacha.fit(nonce.first);
   let b = chacha.fit(nonce.rest);
   let c = i64.shr_s(nonce.rest, 32);
-  loop (i: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(1024) {
+  loop (i: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= i {
     if i < 32 {
-      let x = loop (j: i64 = 0, x: I32s(1024) = x, ghost jlo: Eq(Bool, 0 <= j, true)) -> I32s(1024) {
+      let x = loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
         if j < 8 {
-          let x = I32s.set(1024, x, 32 * i + j, a);
-          let x = I32s.set(1024, x, 32 * i + 8 + j, b);
-          let x = I32s.set(1024, x, 32 * i + 16 + j, c);
-          continue(j + 1, I32s.set(1024, x, 32 * i + 24 + j, aes.big(count + 8 * i + j)))
+          let x = I32s.set(x, 32 * i + j, a);
+          let x = I32s.set(x, 32 * i + 8 + j, b);
+          let x = I32s.set(x, 32 * i + 16 + j, c);
+          continue(j + 1, I32s.set(x, 32 * i + 24 + j, aes.big(count + 8 * i + j)))
         } else {
           break(x)
         }
@@ -511,22 +510,26 @@ proc aes.stream(s: aes.Work, ref key: aes.Key, nonce: chacha.Nonce, count: i64) 
   let mk(rounds, bits, klo, khi) = key;
   let mk(x, y) = s;
   let x = aes.slice(aes.fill(x, nonce, count));
-  let x = loop (j: i64 = 0, x: I32s(1024) = x, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(1024) {
+  let x = loop (j: i64 = 0, x: I32s(1024) = x) -> I32s(1024) where 0 <= j {
     if j < 1024 {
-      let v = i64.xor(I32s.get(1024, x, j), I32s.get(15360, bits, j));
-      continue(j + 1, aes.put(1024, x, j, v))
+      let v = i64.xor(x[j], bits[j]);
+      continue(j + 1, aes.put(x, j, v))
     } else {
       break(x)
     }
   };
-  loop (r: i64 = 1, x: I32s(1024) = x, y: I32s(2048) = y, ghost rlo: Eq(Bool, 1 <= r, true)) -> aes.Work {
+  loop (r: i64 = 1, x: I32s(1024) = x, y: I32s(2048) = y) -> aes.Work where 1 <= r {
     let y = aes.sub(x, aes.sub(x, aes.sub(x, aes.sub(x, y, 0), 1), 2), 3);
     let k = 1024 * r;
     if r < rounds {
-      let x = aes.mix(aes.mix(aes.mix(aes.mix(x, y, 0, bits, k), y, 1, bits, k), y, 2, bits, k), y, 3, bits, k);
+      let x = aes.mix(
+        aes.mix(aes.mix(aes.mix(x, y, 0, bits, k), y, 1, bits, k), y, 2, bits, k), y, 3, bits, k
+      );
       continue(r + 1, x, y)
     } else if r <= 14 {
-      let x = aes.end(aes.end(aes.end(aes.end(x, y, 0, bits, k), y, 1, bits, k), y, 2, bits, k), y, 3, bits, k);
+      let x = aes.end(
+        aes.end(aes.end(aes.end(x, y, 0, bits, k), y, 1, bits, k), y, 2, bits, k), y, 3, bits, k
+      );
       break(aes.Work.mk(aes.slice(x), y))
     } else {
       break(aes.Work.mk(x, y))
@@ -535,10 +538,8 @@ proc aes.stream(s: aes.Work, ref key: aes.Key, nonce: chacha.Nonce, count: i64) 
 }
 
 // The lower and the upper half (`h` 0 or 1) of block `b` of a key stream.
-fn aes.half(
-  ref s: aes.Work, b: i64, h: i64, ghost hlo: Eq(Bool, 0 <= h, true), ghost hhi: Eq(Bool, h < 2, true)
-) -> i64 {
+fn aes.half(ref s: aes.Work, b: i64, h: i64) -> i64 where 0 <= h, h < 2 {
   let mk(x, y) = s;
   let at = aes.place(b) + 16 * h;
-  i64.or(word.low32(I32s.get(1024, x, at)), i64.shl(I32s.get(1024, x, at + 8), 32))
+  i64.or(word.low32(x[at]), i64.shl(x[at + 8], 32))
 }

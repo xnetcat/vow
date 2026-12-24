@@ -21,9 +21,7 @@ import "std/html.vow";
 type site.File : Own { file(name: Str, body: Str) }
 
 // `index.html` in pieces: up to its title, the title (as HTML), up to the page, and after it.
-type site.Shell : Own {
-  shell(head: Str, title: Str, top: Str, end: Str),
-}
+type site.Shell : Own { shell(head: Str, title: Str, top: Str, end: Str) }
 
 type site.Site : Own { site(files: vec.Vec(site.File), shell: site.Shell) }
 
@@ -53,7 +51,7 @@ fn site.free(s: site.Site) -> Unit {
   match s {
     site(files, shell) => {
       site.free_shell(shell);
-      vec.free_all(site.File, files, fn(f: site.File) => site.free_file(f))
+      vec.free_all(files, fn(f) => site.free_file(f))
     },
   }
 }
@@ -63,7 +61,7 @@ fn site.free(s: site.Site) -> Unit {
 // Where the first `what` in `s` from `from` on ends, or -1.
 proc site.after(ref s: Str, what: Str, from: i64) -> i64 {
   let n = Str.len(what);
-  let at = option.or(i64, text.find(s, what, from), 0 - 1 - n);
+  let at = option.or(text.find(s, what, from), 0 - 1 - n);
   Str.drop(what);
   at + n
 }
@@ -81,14 +79,13 @@ proc site.shell(ref page: Str) -> option.Owned(site.Shell) {
   };
   if all {
     option.Owned.some(
-      site.Shell,
       site.Shell.shell(
         text.slice(page, 0, title), text.slice(page, title, title_end - 8),
         text.slice(page, title_end - 8, top), text.slice(page, end, Str.len(page))
       ),
     )
   } else {
-    option.Owned.none(site.Shell)
+    option.Owned.none()
   }
 }
 
@@ -154,7 +151,7 @@ proc site.open(ref dir: Str) -> site.Opened {
         site.Opened.failed(io.message(code))
       },
       ok(names) => loop (
-        names: text.List = names, s: site.Site = site.Site.site(vec.new(site.File), shell)
+        names: text.List = names, s: site.Site = site.Site.site(vec.new(), shell)
       ) -> site.Opened {
         match names {
           nil => break(site.Opened.ok(s)),
@@ -175,7 +172,7 @@ proc site.open(ref dir: Str) -> site.Opened {
             },
             ok(body) => match s {
               site(files, shell) => continue(
-                names, site.Site.site(vec.push(site.File, files, site.File.file(name, body)), shell)
+                names, site.Site.site(vec.push(files, site.File.file(name, body)), shell)
               ),
             },
           },
@@ -200,14 +197,14 @@ proc site.kind(ref name: Str) -> Str {
   };
   let end = text.slice(name, dot, Str.len(name));
   let kinds = " html text/html; js text/javascript; mjs text/javascript; css text/css; txt text/plain; wasm application/wasm; json application/json; map application/json; webmanifest application/manifest+json; svg image/svg+xml; png image/png; jpg image/jpeg; jpeg image/jpeg; gif image/gif; webp image/webp; avif image/avif; ico image/x-icon; woff2 font/woff2; mp3 audio/mpeg; mp4 video/mp4; pdf application/pdf;";
-  let what = Str.concat(" ", end);
+  let what = $" {end}";
   let what = text.push_byte(what, 32);
-  let at = if Str.len(end) == 0 { 0 - 1 } else { option.or(i64, text.find(kinds, what, 0), 0 - 1) };
+  let at = if Str.len(end) == 0 { 0 - 1 } else { option.or(text.find(kinds, what, 0), 0 - 1) };
   let kind = if at < 0 {
     "application/octet-stream"
   } else {
     let from = at + Str.len(what);
-    text.slice(kinds, from, option.or(i64, text.find_byte(kinds, 59, from), from))
+    text.slice(kinds, from, option.or(text.find_byte(kinds, 59, from), from))
   };
   Str.drop(what);
   Str.drop(kinds);
@@ -220,8 +217,8 @@ proc site.kind(ref name: Str) -> Str {
 
 // Whether `vow build` put a hash of the content into the name: `app.0123456789abcdef.js`.
 proc site.has_hash(ref name: Str) -> Bool {
-  let from = option.or(i64, text.find_byte(name, 46, 0), 0) + 1;
-  let end = option.or(i64, text.find_byte(name, 46, from), 0);
+  let from = option.or(text.find_byte(name, 46, 0), 0) + 1;
+  let end = option.or(text.find_byte(name, 46, from), 0);
   if end == from + 16 {
     loop (i: i64 = from) -> Bool {
       if i < end {
@@ -246,7 +243,7 @@ proc site.has_threads(ref s: site.Site) -> Bool {
   let worker = "worker.";
   let r = loop (i: i64 = 0) -> Bool {
     if 0 <= i with lo {
-      if i < vec.len(site.File, s.files) with hi {
+      if i < vec.len(s.files) with hi {
         if (
           if text.starts_with(vec.at(site.File, s.files, i, lo, hi).name, worker) {
             site.has_hash(vec.at(site.File, s.files, i, lo, hi).name)
@@ -284,7 +281,7 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
   let name = text.slice(path, 1, Str.len(path));
   let r = loop (i: i64 = 0) -> option.Owned(http.Response) {
     if 0 <= i with lo {
-      if i < vec.len(site.File, s.files) with hi {
+      if i < vec.len(s.files) with hi {
         if (
           if text.byte_at(path, 0) == 47 {
             text.compare(vec.at(site.File, s.files, i, lo, hi).name, name) == 0
@@ -304,7 +301,6 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
           let hs = if site.has_threads(s) { site.isolated(hs) } else { hs };
           break(
             option.Owned.some(
-              http.Response,
               http.Response.mk(200, hs, Str.clone(vec.at(site.File, s.files, i, lo, hi).body))
             )
           )
@@ -312,10 +308,10 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
           continue(i + 1)
         }
       } else {
-        break(option.Owned.none(http.Response))
+        break(option.Owned.none())
       }
     } else {
-      break(option.Owned.none(http.Response))
+      break(option.Owned.none())
     }
   };
   Str.drop(name);
@@ -361,16 +357,16 @@ proc site.page(
     html.escape(out, title)
   };
   Str.drop(title);
-  let out = html.render_onto(M, Str.concat(out, s.shell.top), view);
-  html.free(M, view);
+  let out = html.render_onto(Str.concat(out, s.shell.top), view);
+  html.free(view);
   let out = http.put(out, "</div>");
   let out = if Str.len(data) == 0 {
     Str.drop(data);
     out
   } else {
     let d = html.data(M, "vow-data", data);
-    let out = html.render_onto(M, text.push_byte(out, 10), d);
-    html.free(M, d);
+    let out = html.render_onto(text.push_byte(out, 10), d);
+    html.free(d);
     out
   };
   let hs = http.add(

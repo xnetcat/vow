@@ -27,7 +27,7 @@ proc place(all: i64, cols: i64, up: i64, down: i64) -> i64 {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   loop (n: i64 = 4) -> Unit {
     if n <= 13 {
       io.print_i64(place(i64.shl(1, n) - 1, 0, 0, 0));
@@ -36,5 +36,4 @@ proc main() -> i64 {
       break(Unit.unit)
     }
   }
-  0
 }

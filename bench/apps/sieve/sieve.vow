@@ -2,24 +2,19 @@
 // Prints how many there are, the largest, and their sum modulo 1,000,000,007.
 
 // Crosses out sq, sq + p, sq + 2p, ... below n.
-proc cross(n: i64, a: Array(Bool, n), p: i64, sq: i64, ghost p_lo: Eq(Bool, 0 < p, true), ghost p_hi: Eq(Bool, p < 100000000, true), ghost sq_lo: Eq(Bool, 0 <= sq, true), ghost n_hi: Eq(Bool, n <= 100000000, true)) -> Array(Bool, n) {
-  loop (j: i64 = sq, b: Array(Bool, n) = a, ghost lo: Eq(Bool, 0 <= j, true)) -> Array(Bool, n) {
-    if j < n { continue(j + p, Array.set(Bool, n, b, j, true)) } else { break(b) }
+proc cross(n: i64, a: Array(Bool, n), p: i64, sq: i64) -> Array(Bool, n)
+  where 0 < p, p < 100000000, 0 <= sq, n <= 100000000 {
+  loop (j: i64 = sq, b: Array(Bool, n) = a) -> Array(Bool, n) where 0 <= j {
+    if j < n { continue(j + p, Array.set(b, j, true)) } else { break(b) }
   }
 }
 
 // `sq` is p * p, kept by (p + 1)^2 = p^2 + 2p + 1 so that its sign is provable.
-proc sieve(n: i64, a: Array(Bool, n), ghost n_hi: Eq(Bool, n <= 100000000, true)) -> Array(Bool, n) {
-  loop (
-    p: i64 = 2,
-    sq: i64 = 4,
-    b: Array(Bool, n) = a,
-    ghost p_lo: Eq(Bool, 2 <= p, true),
-    ghost sq_lo: Eq(Bool, p <= sq, true),
-  ) -> Array(Bool, n) {
+proc sieve(n: i64, a: Array(Bool, n)) -> Array(Bool, n) where n <= 100000000 {
+  loop (p: i64 = 2, sq: i64 = 4, b: Array(Bool, n) = a) -> Array(Bool, n) where 2 <= p, p <= sq {
     if sq < n {
-      let composite = Array.get(Bool, n, b, p);
-      let c = if composite { b } else { cross(n, b, p, sq) };
+      let composite = b[p];
+      let c = if composite { b } else { cross(b, p, sq) };
       continue(p + 1, sq + p + p + 1, c)
     } else {
       break(b)
@@ -27,15 +22,11 @@ proc sieve(n: i64, a: Array(Bool, n), ghost n_hi: Eq(Bool, n <= 100000000, true)
   }
 }
 
-proc main() -> i64 {
-  let a = sieve(20000000, Array.new(Bool, 20000000, false));
-  let r = loop (i: i64 = 2, count: i64 = 0, last: i64 = 0, sum: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Unit {
+proc main() {
+  let a = sieve(Array.new(20000000, false));
+  let r = loop (i: i64 = 2, count: i64 = 0, last: i64 = 0, sum: i64 = 0) -> Unit where 0 <= i {
     if i < 20000000 {
-      if Array.get(Bool, 20000000, a, i) {
-        continue(i + 1, count, last, sum)
-      } else {
-        continue(i + 1, count + 1, i, sum + i)
-      }
+      if a[i] { continue(i + 1, count, last, sum) } else { continue(i + 1, count + 1, i, sum + i) }
     } else {
       io.print_i64(count);
       io.print_i64(last);
@@ -43,6 +34,5 @@ proc main() -> i64 {
       break(Unit.unit)
     }
   };
-  Array.drop(Bool, 20000000, a);
-  0
+  Array.drop(a);
 }

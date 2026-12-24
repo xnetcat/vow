@@ -17,8 +17,7 @@ proc rule_bit(rule: i64, idx: i64) -> i64 {
 
 // The first generation: one live cell in the middle when `seed` is 0, otherwise a
 // pseudo-random row drawn from `seed` with a linear congruential generator.
-proc first_row(w: i64, seed: i64) -> Array(i64, w)
-  where 0 <= w {
+proc first_row(w: i64, seed: i64) -> Array(i64, w) where 0 <= w {
   loop (
     i: i64 = 0, x: i64 = i64.rem(seed, 2147483648), arr: Array(i64, w) = Array.new(w, 0)
   ) -> Array(i64, w) where 0 <= i {

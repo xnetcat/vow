@@ -30,12 +30,11 @@ proc total(counts: Array(i64, 4)) -> i64 {
       break(n)
     }
   };
-  Array.drop(i64, 4, counts);
+  Array.drop(counts);
   n
 }
-proc main() -> i64 {
+proc main() {
   par let a = work(Array.new(i64, 4, 0, refl(Bool, true))),
     b = work(Array.new(i64, 4, 0, refl(Bool, true)));
   io.print_i64(total(a) + total(b));
-  0
 }

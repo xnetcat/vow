@@ -25,58 +25,78 @@ proc crawl.fail(what: Str, code: i64) -> i64 {
 // The address that `link` means on the page `base`, without what is after a `#`; empty when it is none.
 proc crawl.address(ref base: Str, ref link: Str) -> Str {
   let ok(b) = url.parse(base) else { bad(at) => "" };
-  let ok(r) = url.parse(link) else { bad(at) => { url.free(b); "" } };
+  let ok(r) = url.parse(link) else {
+    bad(at) => {
+      url.free(b);
+      ""
+    },
+  };
   let u = url.resolve(b, r);
   url.free(b);
   let whole = url.text(u);
   url.free(u);
-  let end = option.or(i64, text.find_byte(whole, '#', 0), Str.len(whole));
+  let end = option.or(text.find_byte(whole, '#', 0), Str.len(whole));
   text.truncate(whole, end)
 }
 
 // One more job, unless the address leads away from `site` or is known already.
-proc crawl.follow(ref site: Str, ref c: shared.Cell(crawl.Seen), ref q: task.Queue(crawl.Page), ref on: Str, ref link: Str) -> Unit {
+proc crawl.follow(
+  ref site: Str, ref c: shared.Cell(crawl.Seen), ref q: task.Queue(crawl.Page), ref on: Str,
+  ref link: Str
+) {
   let to = crawl.address(on, link);
-  let new = text.starts_with(to, site) && shared.use(crawl.Seen, Unit, Bool, c, Unit.unit, proc(s: crawl.Seen, u: Unit) => {
-    let seen(known, pages, broken) = s;
-    let new = !set.has(known, to);
-    shared.Did.did(crawl.Seen, Bool, crawl.Seen.seen(set.add(known, to), pages, broken), new)
-  });
-  if new { task.add(crawl.Page, q, crawl.Page.page(to, Str.clone(on))) } else { Str.drop(to) }
+  let new = text.starts_with(to, site) && shared.use(
+    c, Unit.unit, proc(s, u) => {
+      let seen(known, pages, broken) = s;
+      let new = !set.has(known, to);
+      shared.Did.did(crawl.Seen.seen(set.add(known, to), pages, broken), new)
+    },
+  );
+  if new { task.add(q, crawl.Page.page(to, Str.clone(on))) } else { Str.drop(to) }
 }
 
 // Whatever stands in `href="..."`.
-proc crawl.links(ref body: Str, run: proc(ref link: Str) -> Unit) -> Unit {
+proc crawl.links(ref body: Str, run: proc(ref link: Str)) {
   loop (at: i64 = 0) -> Unit {
     match text.find(body, "href=\"", at) {
       none => break(Unit.unit),
       some(at) => {
         let from = at + 6;
-        let end = option.or(i64, text.find_byte(body, '"', from), Str.len(body));
+        let end = option.or(text.find_byte(body, '"', from), Str.len(body));
         let link = text.slice(body, from, end);
         run(link);
         Str.drop(link);
         continue(end)
-      }
+      },
     }
   }
 }
 
-proc crawl.count(ref c: shared.Cell(crawl.Seen), page: i64, why: Str) -> Unit {
-  shared.use(crawl.Seen, Str, Unit, c, why, proc(s: crawl.Seen, why: Str) => {
-    let seen(known, pages, broken) = s;
-    let broken = if Str.len(why) == 0 { Str.drop(why); broken } else { vec.push(Str, broken, why) };
-    shared.Did.did(crawl.Seen, Unit, crawl.Seen.seen(known, pages + page, broken), Unit.unit)
-  })
+proc crawl.count(ref c: shared.Cell(crawl.Seen), page: i64, why: Str) {
+  shared.use(
+    c, why, proc(s, why) => {
+      let seen(known, pages, broken) = s;
+      let broken = if Str.len(why) == 0 {
+        Str.drop(why);
+        broken
+      } else {
+        vec.push(broken, why)
+      };
+      shared.Did.did(crawl.Seen.seen(known, pages + page, broken), Unit.unit)
+    },
+  )
 }
 
 // `404 http://here/lost, on http://here/`
-proc crawl.lost(ref c: shared.Cell(crawl.Seen), ref p: crawl.Page, why: Str) -> Unit {
+proc crawl.lost(ref c: shared.Cell(crawl.Seen), ref p: crawl.Page, why: Str) {
   let line = Str.concat(http.put(Str.concat(Str.push(why, ' '), p.address), ", on "), p.on);
   crawl.count(c, 0, line)
 }
 
-proc crawl.read(ref site: Str, ref s: task.Stop, ref c: shared.Cell(crawl.Seen), ref q: task.Queue(crawl.Page), p: crawl.Page) -> Unit {
+proc crawl.read(
+  ref site: Str, ref s: task.Stop, ref c: shared.Cell(crawl.Seen), ref q: task.Queue(crawl.Page),
+  p: crawl.Page
+) {
   match http.fetch_until(p.address, http.limits(), s) {
     // When it was stopped nobody knows whether the page is there.
     error(code) => if code != io.stopped() { crawl.lost(c, p, tls.message(code)) },
@@ -84,15 +104,17 @@ proc crawl.read(ref site: Str, ref s: task.Stop, ref c: shared.Cell(crawl.Seen),
       let mk(status, headers, body) = r;
       if status < 300 {
         crawl.count(c, 1, "");
-        crawl.links(body, proc(ref link: Str) => crawl.follow(site, c, q, p.address, link))
+        crawl.links(body, proc(ref link) => crawl.follow(site, c, q, p.address, link))
       } else if status < 400 {
         let place = http.get(headers, "location", "");
         crawl.follow(site, c, q, p.address, place);
         Str.drop(place)
-      } else { crawl.lost(c, p, Str.from_i64(status)) }
+      } else {
+        crawl.lost(c, p, Str.from_i64(status))
+      }
       http.drop_headers(headers);
       Str.drop(body)
-    }
+    },
   }
   crawl.Page.free(p)
 }
@@ -101,72 +123,97 @@ proc crawl.read(ref site: Str, ref s: task.Stop, ref c: shared.Cell(crawl.Seen),
 // or the time was too short.
 proc crawl.all(start: Str, limit: i64, ref s: task.Stop) -> i64 {
   // `http://host:port/`: after the first slash behind the two.
-  let end = option.or(i64, text.find_byte(start, '/', 8), Str.len(start) - 1);
+  let end = option.or(text.find_byte(start, '/', 8), Str.len(start) - 1);
   let site = text.slice(start, 0, end + 1);
   let known = set.add(set.new(), start);
-  let c = shared.new(crawl.Seen, crawl.Seen.seen(known, 0, vec.new(Str)));
-  let first = vec.push(crawl.Page, vec.new(crawl.Page), crawl.Page.page(start, "the command line"));
-  task.jobs(crawl.Page, first, limit, s, proc(p: crawl.Page, ref q: task.Queue(crawl.Page)) => crawl.read(site, s, c, q, p), crawl.Page.free);
+  let c = shared.new(crawl.Seen.seen(known, 0, vec.new()));
+  let first = vec.push(crawl.Page, vec.new(), crawl.Page.page(start, "the command line"));
+  task.jobs(first, limit, s, proc(p, ref q) => crawl.read(site, s, c, q, p), crawl.Page.free);
   Str.drop(site);
   let whole = !task.stopped(s);
-  let good = shared.read(crawl.Seen, Bool, Bool, c, whole, proc(ref s: crawl.Seen, whole: Bool) => {
-    let lines = sort.vec(Str, vec.clone(Str, s.broken, Str.clone), sort.str_le);
-    vec.each(Str, lines, proc(i: i64, ref line: Str) => std.print_line(Str.clone(line)));
-    vec.free_all(Str, lines, Str.drop);
-    let line = std.push_i64(http.put(Str.from_i64(s.pages), " pages, broken links: "), vec.len(Str, s.broken));
-    std.print_line(if whole { line } else { http.put(line, ", and not everything was read") });
-    whole && vec.len(Str, s.broken) == 0
-  });
-  shared.drop(crawl.Seen, c, crawl.Seen.free);
+  let good = shared.read(
+    c, whole, proc(ref s, whole) => {
+      let lines = sort.vec(vec.clone(s.broken, Str.clone), sort.str_le);
+      vec.each(lines, proc(i, ref line) => std.print_line(Str.clone(line)));
+      vec.free_all(lines, Str.drop);
+      let line = std.push_i64(
+        http.put(Str.from_i64(s.pages), " pages, broken links: "), vec.len(s.broken)
+      );
+      std.print_line(if whole { line } else { http.put(line, ", and not everything was read") });
+      whole && vec.len(s.broken) == 0
+    },
+  );
+  shared.drop(c, crawl.Seen.free);
   if good { 0 } else { 1 }
 }
 
 // ----- A small site -----
 
 proc crawl.page(ref path: Str) -> http.Response {
-  let body = if Str.eq(path, "/") { "<a href=\"/news\">News</a> <a href=\"about/\">About</a> <a href=\"https://example.com/\">Elsewhere</a>" }
-    else if Str.eq(path, "/news") { "<a href=\"/news/1#top\">One</a> <a href=\"/news/2\">Two</a> <a href=\"/\">Back</a>" }
-    else if Str.eq(path, "/news/1") { "<a href=\"2\">Next</a>" }
-    else if Str.eq(path, "/news/2") { "<a href=\"1\">Before</a> <a href=\"3\">Next</a>" }
-    else if Str.eq(path, "/about/") { "<a href=\"../news\">News</a> <a href=\"map\">The way</a>" }
-    else { "" };
+  let body = if Str.eq(path, "/") {
+    "<a href=\"/news\">News</a> <a href=\"about/\">About</a> <a href=\"https://example.com/\">Elsewhere</a>"
+  } else if Str.eq(path, "/news") {
+    "<a href=\"/news/1#top\">One</a> <a href=\"/news/2\">Two</a> <a href=\"/\">Back</a>"
+  } else if Str.eq(path, "/news/1") {
+    "<a href=\"2\">Next</a>"
+  } else if Str.eq(path, "/news/2") {
+    "<a href=\"1\">Before</a> <a href=\"3\">Next</a>"
+  } else if Str.eq(path, "/about/") {
+    "<a href=\"../news\">News</a> <a href=\"map\">The way</a>"
+  } else {
+    ""
+  };
   http.text(if Str.len(body) == 0 { 404 } else { 200 }, body)
 }
 
 // The server and the crawler at the same time. The server ends when the crawler has.
 proc crawl.show(limit: i64, ref s: task.Stop) -> i64 {
   let ok(l) = net.listen(net.local(0)) else { error(code) => crawl.fail("listening: ", code) };
-  let port = match net.listener_address(l) { ok(a) => net.port(a), error(code) => 0 };
+  let port = match net.listener_address(l) {
+    ok(a) => net.port(a),
+    error(code) => 0,
+  };
   let ends(give, take) = chan.new(net.Listener, 1);
-  task.give(net.Listener, give, l);
+  task.give(give, l);
   let served = task.child(s);
-  let results = task.all(i64, 2, 2, proc(i: i64) => if i == 0 {
-    match chan.recv(net.Listener, take) {
-      closed => 0,
-      got(l) => match http.serve_until(l, limit, http.limits(), served, 1000000000, proc(w: http.Waiting, q: http.Request) => {
-        let path = http.path(q.target);
-        http.drop_request(q);
-        let r = crawl.page(path);
-        Str.drop(path);
-        http.Step.go(http.respond(w, r))
-      }) { ok => 0, error(code) => crawl.fail("accepting: ", code) },
-    }
-  } else {
-    let r = crawl.all(Str.push(std.push_i64("http://127.0.0.1:", port), '/'), limit, s);
-    task.stop(served);
-    r
-  });
+  let results = task.all(
+    2, 2, proc(i) => if i == 0 {
+      match chan.recv(take) {
+        closed => 0,
+        got(l) => match http.serve_until(
+          l, limit, http.limits(), served, 1000000000, proc(w, q) => {
+            let path = http.path(q.target);
+            http.drop_request(q);
+            let r = crawl.page(path);
+            Str.drop(path);
+            http.Step.go(http.respond(w, r))
+          },
+        ) {
+          ok => 0,
+          error(code) => crawl.fail("accepting: ", code),
+        },
+      }
+    } else {
+      let r = crawl.all(Str.push(std.push_i64("http://127.0.0.1:", port), '/'), limit, s);
+      task.stop(served);
+      r
+    },
+  );
   task.drop(served);
-  chan.close(net.Listener, give);
-  chan.finish(net.Listener, take, proc(l: net.Listener) => { net.close_listener(l); Unit.unit });
-  let status = vec.fold(i64, i64, results, 0, fn(a: i64, ref x: i64) => i64.or(a, x));
-  vec.drop(i64, results);
+  chan.close(give);
+  chan.finish(
+    take, proc(l) => {
+      net.close_listener(l);
+    },
+  );
+  let status = vec.fold(results, 0, fn(a, ref x) => i64.or(a, x));
+  vec.drop(results);
   status
 }
 
 proc crawl.number(ref args: text.List, i: i64, other: i64) -> i64 {
   let s = text.nth(args, i, "");
-  let n = option.or(i64, text.parse_i64(s), other);
+  let n = option.or(text.parse_i64(s), other);
   Str.drop(s);
   if n < 1 { other } else { n }
 }
@@ -175,13 +222,24 @@ proc main() -> i64 {
   let all = task.new();
   // Before anything else starts a thread.
   let heard = task.on_signals(all);
-  let ok(args) = env.args() else { error(code) => { task.drop(all); crawl.fail("the arguments: ", code) } };
+  let ok(args) = env.args() else {
+    error(code) => {
+      task.drop(all);
+      crawl.fail("the arguments: ", code)
+    },
+  };
   let start = text.nth(args, 0, "");
   let limit = crawl.number(args, 1, 4);
   let seconds = crawl.number(args, 2, 60);
   text.drop_list(args);
-  let result = task.within(i64, 1000000000 * seconds, all, proc(ref s: task.Stop) =>
-    if Str.len(start) == 0 { crawl.show(limit, s) } else { crawl.all(Str.clone(start), limit, s) });
+  let result = task.within(
+    1000000000 * seconds, all,
+    proc(ref s) => if Str.len(start) == 0 {
+      crawl.show(limit, s)
+    } else {
+      crawl.all(Str.clone(start), limit, s)
+    },
+  );
   Str.drop(start);
   task.drop(all);
   result

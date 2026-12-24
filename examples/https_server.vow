@@ -14,9 +14,7 @@ import "std/http.vow";
 import "std/env.vow";
 
 // How many clients are served at the same time, each on a thread of its own.
-fn secure.threads() -> i64 {
-  8
-}
+fn secure.threads() -> i64 { 8 }
 
 proc secure.answer(w: http.Waiting, q: http.Request) -> http.Step {
   let mk(method, target, minor, headers, body) = q;

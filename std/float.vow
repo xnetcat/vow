@@ -167,7 +167,9 @@ fn float.power(k: i64) -> float.Pair {
   if w2 < 0 {
     float.Pair.mk(w2, w1)
   } else {
-    float.Pair.mk(i64.or(i64.shl(w2, 1), i64.shr_u(w1, 63)), i64.or(i64.shl(w1, 1), i64.shr_u(w0, 63)))
+    float.Pair.mk(
+      i64.or(i64.shl(w2, 1), i64.shr_u(w1, 63)), i64.or(i64.shl(w1, 1), i64.shr_u(w0, 63))
+    )
   }
 }
 
@@ -194,7 +196,7 @@ fn float.shortest(c: i64, q: i64, power: Bool) -> float.Decimal {
   let k = i64.shr_s(q * 1262611 - if power { 524031 } else { 0 }, 22);
   let h = q + i64.shr_s((-k) * 1741647, 19) + 1;
   let mk(high, floor) = float.power(-k);
-      // Rounded up; the powers 5^0 to 5^55 are exact.
+  // Rounded up; the powers 5^0 to 5^55 are exact.
   let low = floor + if std.and(-55 <= k, k <= 0) { 0 } else { 1 };
   let high = high + float.carry(low, floor);
   let odd = i64.and(c, 1);
@@ -214,7 +216,9 @@ fn float.shortest(c: i64, q: i64, power: Bool) -> float.Decimal {
     let half = 4 * s + 2;
     let up = if float.same(s_in, r_in) {
       if mid == half { i64.and(s, 1) == 1 } else { half < mid }
-    } else { r_in };
+    } else {
+      r_in
+    };
     float.Decimal.mk(if up { s + 1 } else { s }, k)
   }
 }
@@ -228,8 +232,8 @@ fn float.point(v: i64) -> i64 { v * 1441151881 }
 // Appends the digits `i..to` that are at `from` or after it, of a number of 18 digits.
 // `t` holds digit `i` and those after it in the same half, as a fixed point number below
 // 10 with 57 bits after the point; `next` is the lower half.
-fn float.digits(s: Str, t: i64, next: i64, i: i64, from: i64, to: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases to - i {
+fn float.digits(s: Str, t: i64, next: i64, i: i64, from: i64, to: i64) -> Str
+  where 0 <= i decreases to - i {
   if i < to {
     let s = if i < from { s } else { Str.push(s, 48 + i64.shr_u(t, 57)) };
     if i == 8 {
@@ -260,7 +264,11 @@ fn float.push_zeros(s: Str, n: i64) -> Str decreases n {
 
 // Appends `inf`, `-inf` or `NaN`, from the bits.
 fn float.push_special(s: Str, bits: i64) -> Str {
-  let word = if i64.and(bits, 4503599627370495) == 0 { if bits < 0 { "-inf" } else { "inf" } } else { "NaN" };
+  let word = if i64.and(bits, 4503599627370495) == 0 {
+    if bits < 0 { "-inf" } else { "inf" }
+  } else {
+    "NaN"
+  };
   let r = Str.concat(s, word);
   Str.drop(word);
   r
@@ -281,11 +289,7 @@ fn float.wide(d: i64, exp: i64) -> float.Decimal {
 
 // How many of the `n` digits of `v` are left without the zeros at its end (at least one).
 fn float.trim(v: i64, n: i64) -> i64 decreases n {
-  if 1 < n {
-    if i64.rem(v, 10) == 0 { float.trim(i64.div(v, 10), n - 1) } else { n }
-  } else {
-    n
-  }
+  if 1 < n { if i64.rem(v, 10) == 0 { float.trim(i64.div(v, 10), n - 1) } else { n } } else { n }
 }
 
 // The same for a number of 18 digits.
@@ -310,7 +314,7 @@ fn float.mask(k: i64) -> i64 { i64.shl(1, k) - 1 }
 // digits.
 fn float.decimal(bits: i64) -> float.Decimal {
   let mk(c, q) = float.binary(bits);
-      // A whole number below 2^53 is its own shortest text.
+  // A whole number below 2^53 is its own shortest text.
   let whole = std.and(q <= 0, -52 <= q) && i64.and(c, float.mask(-q)) == 0;
   if whole {
     float.wide(i64.shr_u(c, -q), 0)
@@ -351,47 +355,37 @@ fn float.push(s: Str, x: f64) -> Str decreases 0 {
 }
 
 // The shortest text that reads back as `x`.
-fn float.to_str(x: f64) -> Str { float.push("", x) }
+fn float.to_str(x: f64) -> Str { $"{x}" }
 
 // Prints `x` and a newline.
-proc float.print(x: f64) -> Unit { std.print_line(float.to_str(x)) }
+proc float.print(x: f64) { std.print_line(float.to_str(x)) }
 
 // ----- Large numbers -----
 
 // A natural number in base 10^9, lowest digit first: `n` digits, and zeros after them.
 // 96 digits are more than the exact text of any value needs: an `f64`, or a number halfway
 // between two, is a whole number with at most 767 decimal digits times a power of ten.
-type float.Big : Own {
-  mk(a: Array(i64, 96), n: i64, ghost some: Eq(Bool, 0 < n, true), ghost fits: Eq(Bool, n <= 96, true)),
-}
+type float.Big : Own { mk(a: Array(i64, 96), n: i64, ghost some: 0 < n, ghost fits: n <= 96) }
 
 fn float.big(v: i64) -> float.Big {
-  let a = Array.new(i64, 96, 0);
-  let b = Array.set(i64, 96, a, 0, i64.rem(v, 1000000000));
-  let c = Array.set(i64, 96, b, 1, i64.div(v, 1000000000));
+  let a = Array.new(96, 0);
+  let b = Array.set(a, 0, i64.rem(v, 1000000000));
+  let c = Array.set(b, 1, i64.div(v, 1000000000));
   float.Big.mk(c, 2)
 }
 
 // Multiplies the digits from `i` on by `by`, at most 2^32, and adds `carry` at `i`.
-fn float.times(
-  a: Array(i64, 96), n: i64, i: i64, carry: i64, by: i64,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= n, true),
-  ghost some: Eq(Bool, 0 < n, true), ghost fits: Eq(Bool, n <= 96, true),
-) -> float.Big
-  decreases 96 - n + (96 - i) {
+fn float.times(a: Array(i64, 96), n: i64, i: i64, carry: i64, by: i64) -> float.Big
+  where 0 <= i, i <= n, 0 < n, n <= 96 decreases 96 - n + (96 - i) {
   if i < n {
-    let t = Array.get(i64, 96, a, i) * by + carry;
-    let b = Array.set(i64, 96, a, i, i64.rem(t, 1000000000));
+    let t = a[i] * by + carry;
+    let b = Array.set(a, i, i64.rem(t, 1000000000));
     float.times(b, n, i + 1, i64.div(t, 1000000000), by)
   } else if carry == 0 {
     float.Big.mk(a, n)
   } else {
     // The other branch is never taken, for the reason above.
-    if n < 96 {
-      float.times(a, n + 1, i, carry, by)
-    } else {
-      float.Big.mk(a, n)
-    }
+    if n < 96 { float.times(a, n + 1, i, carry, by) } else { float.Big.mk(a, n) }
   }
 }
 
@@ -402,11 +396,19 @@ fn float.multiply(x: float.Big, by: i64) -> float.Big {
 
 // `x * 2^k` and `x * 5^k`, for `k` at least 0.
 fn float.times_two(x: float.Big, k: i64) -> float.Big decreases k {
-  if 32 <= k { float.times_two(float.multiply(x, 4294967296), k - 32) } else { float.multiply(x, i64.shl(1, k)) }
+  if 32 <= k {
+    float.times_two(float.multiply(x, 4294967296), k - 32)
+  } else {
+    float.multiply(x, i64.shl(1, k))
+  }
 }
 
 fn float.times_five(x: float.Big, k: i64) -> float.Big decreases k {
-  if 13 <= k { float.times_five(float.multiply(x, 1220703125), k - 13) } else { float.multiply(x, float.five(k)) }
+  if 13 <= k {
+    float.times_five(float.multiply(x, 1220703125), k - 13)
+  } else {
+    float.multiply(x, float.five(k))
+  }
 }
 
 // The whole number `c * 2^q * 10^float.places(q)`, for `c` below 10^18: all digits of
@@ -423,7 +425,7 @@ fn float.over(a: i64, b: i64) -> i64 { if b == 0 { 0 } else { i64.div(a, b) } }
 fn float.digit(ref a: Array(i64, 96), i: i64) -> i64 {
   if 0 <= i {
     if i < 864 {
-      let v = Array.get(i64, 96, a, i64.div(i, 9));
+      let v = a[i64.div(i, 9)];
       i64.rem(float.over(v, float.ten(i64.rem(i, 9))), 10)
     } else {
       0
@@ -462,7 +464,11 @@ fn float.quotient(high: i64, low: i64, k: i64, odd: i64) -> i64 {
       let q = i64.shr_u(high, k - 64);
       let rest = i64.and(high, float.mask(k - 64));
       let half = i64.shl(1, k - 65);
-      let up = if rest == half { if low == 0 { i64.and(q + odd, 1) == 1 } else { true } } else { half < rest };
+      let up = if rest == half {
+        if low == 0 { i64.and(q + odd, 1) == 1 } else { true }
+      } else {
+        half < rest
+      };
       if up { q + 1 } else { q }
     } else {
       0
@@ -480,22 +486,26 @@ fn float.push_whole(s: Str, v: i64) -> Str {
 }
 
 // Appends the point and `n` zeros, or nothing when `n` is 0.
-fn float.push_none(s: Str, n: i64) -> Str { if 0 < n { float.push_zeros(float.push_point(s), n) } else { s } }
+fn float.push_none(s: Str, n: i64) -> Str {
+  if 0 < n { float.push_zeros(float.push_point(s), n) } else { s }
+}
 
 // Appends `whole + part / 10^n`, with `n` decimals, at most 18.
 fn float.push_parts(s: Str, whole: i64, part: i64, n: i64) -> Str {
   let one = float.ten(n);
   let s = float.push_whole(s, if part == one { whole + 1 } else { whole });
   if 0 < n {
-    float.push_digits(float.push_point(s), if part == one { 0 } else { part * float.ten(18 - n) }, 0, n)
+    float.push_digits(
+      float.push_point(s), if part == one { 0 } else { part * float.ten(18 - n) }, 0, n
+    )
   } else {
     s
   }
 }
 
 // Appends the digits of `a` from position `i` down to `to`, with a point after `point`.
-fn float.push_places(s: Str, ref a: Array(i64, 96), i: i64, to: i64, point: i64, ghost lo: Eq(Bool, 0 <= to, true)) -> Str
-  decreases i {
+fn float.push_places(s: Str, ref a: Array(i64, 96), i: i64, to: i64, point: i64) -> Str
+  where 0 <= to decreases i {
   if to <= i {
     let t = Str.push(s, 48 + i64.rem(float.digit(a, i), 10));
     let u = if std.and(i == point, to < i) { float.push_point(t) } else { t };
@@ -511,13 +521,13 @@ fn float.zeros_below(ref a: Array(i64, 96), i: i64) -> Bool decreases i {
 }
 
 // Adds `v`, less than 10^9, at the digit `i` of base 10^9.
-fn float.add(a: Array(i64, 96), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, 96) decreases 96 - i {
+fn float.add(a: Array(i64, 96), i: i64, v: i64) -> Array(i64, 96) where 0 <= i decreases 96 - i {
   if i < 96 {
-    let t = Array.get(i64, 96, a, i) + v;
+    let t = a[i] + v;
     if t < 1000000000 {
-      Array.set(i64, 96, a, i, t)
+      Array.set(a, i, t)
     } else {
-      float.add(Array.set(i64, 96, a, i, t - 1000000000), i + 1, 1)
+      float.add(Array.set(a, i, t - 1000000000), i + 1, 1)
     }
   } else {
     a
@@ -526,37 +536,35 @@ fn float.add(a: Array(i64, 96), i: i64, v: i64, ghost lo: Eq(Bool, 0 <= i, true)
 
 // Rounds `a` to a multiple of `10^i`, to nearest and a tie to the even one, for `0 < i`;
 // the digits below `i` are left as they are.
-fn float.round_at(a: Array(i64, 96), i: i64, ghost lo: Eq(Bool, 0 < i, true)) -> Array(i64, 96) {
+fn float.round_at(a: Array(i64, 96), i: i64) -> Array(i64, 96) where 0 < i {
   let h = float.digit(a, i - 1);
   let up = if h == 5 {
     if float.zeros_below(a, i - 1) { i64.and(float.digit(a, i), 1) == 1 } else { true }
-  } else { 5 < h };
-  if up {
-    float.add(a, i64.div(i, 9), float.ten(i64.rem(i, 9)))
   } else {
-    a
-  }
+    5 < h
+  };
+  if up { float.add(a, i64.div(i, 9), float.ten(i64.rem(i, 9))) } else { a }
 }
 
 // `c * 2^q` with `n` decimals, from all its digits.
-fn float.push_exact(s: Str, c: i64, q: i64, n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> Str {
+fn float.push_exact(s: Str, c: i64, q: i64, n: i64) -> Str where 0 <= n {
   let point = float.places(q);
   let mk(a, len) = float.exact(c, q);
   let cut = point - n;
   if 0 < cut {
     let b = float.round_at(a, cut);
     let r = float.push_places(s, b, std.max(float.first(b, 863), point), cut, point);
-    Array.drop(i64, 96, b);
+    Array.drop(b);
     r
   } else {
     let r = float.push_places(s, a, std.max(float.first(a, 863), point), 0, point);
-    Array.drop(i64, 96, a);
+    Array.drop(a);
     if point == 0 { float.push_none(r, n) } else { float.push_zeros(r, -cut) }
   }
 }
 
 // The same for at most 18 decimals, without large numbers when the value is below 2^63.
-fn float.push_short(s: Str, c: i64, q: i64, n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> Str {
+fn float.push_short(s: Str, c: i64, q: i64, n: i64) -> Str where 0 <= n {
   if 10 < q {
     float.push_exact(s, c, q, n)
   } else if 0 <= q {
@@ -583,7 +591,11 @@ fn float.push_fixed(s: Str, x: f64, decimals: i64) -> Str decreases 0 {
     let s = if bits < 0 { float.push_minus(s) } else { s };
     let mk(c, q) = float.binary(bits);
     if 0 <= decimals {
-      if 18 < decimals { float.push_exact(s, c, q, decimals) } else { float.push_short(s, c, q, decimals) }
+      if 18 < decimals {
+        float.push_exact(s, c, q, decimals)
+      } else {
+        float.push_short(s, c, q, decimals)
+      }
     } else {
       float.push_short(s, c, q, 0)
     }
@@ -597,18 +609,15 @@ fn float.to_fixed(x: f64, decimals: i64) -> Str { float.push_fixed("", x, decima
 
 // What the digits of a number said so far: the value is `m * 10^e`, plus less than one
 // unit of `m` when `more`, and `n` is the number of digits of `m`, at most 18.
-type float.Read {
-  mk(i: i64, m: i64, n: i64, e: i64, more: Bool, ghost lo: Eq(Bool, 0 <= i, true)),
-}
+type float.Read { mk(i: i64, m: i64, n: i64, e: i64, more: Bool) where lo: 0 <= i }
 
 // Reads digits from `i` on; `place` is 1 after the point and 0 before it.
 fn float.read(
-  ref s: Str, i: i64, end: i64, place: i64, m: i64, n: i64, e: i64, more: Bool,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
+  ref s: Str, i: i64, end: i64, place: i64, m: i64, n: i64, e: i64, more: Bool
 ) -> float.Read
-  decreases end - i {
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if i < end {
-    let d = Str.byte(s, i) - 48;
+    let d = s[i] - 48;
     if std.and(0 <= d, d <= 9) {
       if n < 18 {
         let k = 10 * m + d;
@@ -653,29 +662,34 @@ fn float.ten_float(k: i64) -> f64 {
 // Compares the number written in `s` from `i` to `end` (digits and a point, starting with
 // a digit other than zero) with the digits of `a` from position `j` down: -1, 0 or 1. Both
 // have the point at the same place.
-fn float.compare(
-  ref s: Str, i: i64, end: i64, ref a: Array(i64, 96), j: i64,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> i64
-  decreases end - i {
+fn float.compare(ref s: Str, i: i64, end: i64, ref a: Array(i64, 96), j: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if i < end {
-    let d = Str.byte(s, i) - 48;
+    let d = s[i] - 48;
     if d == -2 {
       float.compare(s, i + 1, end, a, j)
     } else {
       let x = float.digit(a, j);
       if d == x {
         float.compare(s, i + 1, end, a, std.max(j - 1, -1))
-      } else if d < x { -1 } else { 1 }
+      } else if d < x {
+        -1
+      } else {
+        1
+      }
     }
-  } else if float.zeros_below(a, j + 1) { 0 } else { -1 }
+  } else if float.zeros_below(a, j + 1) {
+    0
+  } else {
+    -1
+  }
 }
 
 // The index of the first digit from 1 to 9.
-fn float.skip(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true)) -> float.Read
-  decreases end - i {
+fn float.skip(ref s: Str, i: i64, end: i64) -> float.Read
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if i < end {
-    if Str.byte(s, i) <= 48 { float.skip(s, i + 1, end) } else { float.Read.mk(i, 0, 0, 0, false) }
+    if s[i] <= 48 { float.skip(s, i + 1, end) } else { float.Read.mk(i, 0, 0, 0, false) }
   } else {
     float.Read.mk(i, 0, 0, 0, false)
   }
@@ -684,10 +698,8 @@ fn float.skip(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true), gh
 // The nearest value to the number written in `s` from `i` to `end`, which lies between the
 // values with the bits `low` and `low + 1`: compares all digits with those of the number
 // halfway. `point` is the place of the decimal point, counted from the first digit.
-fn float.decide(
-  ref s: Str, i: i64, end: i64, point: i64, low: i64,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> i64 {
+fn float.decide(ref s: Str, i: i64, end: i64, point: i64, low: i64) -> i64
+  where 0 <= i, end <= Str.len(s) {
   let mk(c, q) = float.binary(low);
   let mk(a, n) = float.exact(2 * c + 1, q - 1);
   let first = float.first(a, 863);
@@ -695,24 +707,26 @@ fn float.decide(
   let order = if point == place {
     let mk(i, m, n, e, more) = float.skip(s, i, end);
     float.compare(s, i, end, a, first)
-  } else if point < place { -1 } else { 1 };
-  Array.drop(i64, 96, a);
+  } else if point < place {
+    -1
+  } else {
+    1
+  };
+  Array.drop(a);
   if order < 0 { low } else if 0 < order { low + 1 } else { low + i64.and(low, 1) }
 }
 
 // The bits of the value nearest to `m * 10^e` (and a part of a unit when `more`), which is
 // written in `s` from `i` to `end`.
-fn float.nearest(
-  ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> i64 {
+fn float.nearest(ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool) -> i64
+  where 0 <= i, end <= Str.len(s) {
   // `w` is `m` with its first bit at the top of the word: `m * 2^shift`.
   let guess = 1086 - i64.shr_u(f64.to_bits(f64.from_i64(m)), 52);
   let shift = if i64.shl(m, guess) < 0 { guess } else { guess + 1 };
   let w = i64.shl(m, shift);
   let mk(g1, g0) = float.power(e);
-      // `w * g` in three words. The exact product of `w` and the power of ten is in
-      // `p .. p + w`, and is `p` for the powers that `g` holds exactly.
+  // `w * g` in three words. The exact product of `w` and the power of ten is in
+  // `p .. p + w`, and is `p` for the powers that `g` holds exactly.
   let p0 = w * g0;
   let x = w * g1;
   let p1 = x + float.high(w, g0);
@@ -730,14 +744,16 @@ fn float.nearest(
 
 // The magnitude of the number that `float.read` read from `i` to `end`, with its exponent
 // added to `e`.
-fn float.value(
-  ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> f64 {
+fn float.value(ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool) -> f64
+  where 0 <= i, end <= Str.len(s) {
   let small = std.and(m <= 9007199254740992, std.not(more));
   if std.and(small, std.and(-22 <= e, e <= 22)) {
     // Both numbers are exact, so one operation rounds once.
-    if e < 0 { f64.from_i64(m) /. float.ten_float(-e) } else { f64.from_i64(m) *. float.ten_float(e) }
+    if e < 0 {
+      f64.from_i64(m) /. float.ten_float(-e)
+    } else {
+      f64.from_i64(m) *. float.ten_float(e)
+    }
   } else {
     // Below 10^18 * 10^-343 is less than half the smallest value; from 10^309 on is
     // infinite.
@@ -760,13 +776,10 @@ fn float.value(
 
 // Reads the digits of an exponent; from 10^15 on more digits change nothing, since no text
 // is long enough to make up for it. -1 when something else follows.
-fn float.exponent(
-  ref s: Str, i: i64, end: i64, x: i64,
-  ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> i64
-  decreases end - i {
+fn float.exponent(ref s: Str, i: i64, end: i64, x: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
   if i < end {
-    let d = Str.byte(s, i) - 48;
+    let d = s[i] - 48;
     if std.and(0 <= d, d <= 9) {
       float.exponent(s, i + 1, end, if x < 1000000000000000 { 10 * x + d } else { x })
     } else {
@@ -778,74 +791,78 @@ fn float.exponent(
 }
 
 // The lower case letters `i..end` as a number in base 256 (of the last eight).
-fn float.word(ref s: Str, i: i64, end: i64, x: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true)) -> i64
-  decreases end - i {
-  if i < end {
-    float.word(s, i + 1, end, i64.or(i64.shl(x, 8), i64.or(Str.byte(s, i), 32)))
-  } else {
-    x
-  }
+fn float.word(ref s: Str, i: i64, end: i64, x: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end { float.word(s, i + 1, end, i64.or(i64.shl(x, 8), i64.or(s[i], 32))) } else { x }
 }
 
 // `inf`, `infinity` and `nan`, in any mix of cases.
-fn float.name(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true)) -> option.Option(f64) {
+fn float.name(ref s: Str, i: i64, end: i64) -> option.Option(f64) where 0 <= i, end <= Str.len(s) {
   let n = end - i;
   let w = float.word(s, i, end, 0);
   if std.or(std.and(n == 3, w == 6909542), std.and(n == 8, w == 7597122224430609529)) {
-    option.Option.some(f64, float.inf())
-  } else if std.and(n == 3, w == 7233902) { option.Option.some(f64, float.nan()) } else { option.Option.none(f64) }
+    option.Option.some(float.inf())
+  } else if std.and(n == 3, w == 7233902) {
+    option.Option.some(float.nan())
+  } else {
+    option.Option.none()
+  }
 }
 
 // The exponent after the `e`: a sign or none, and digits up to `end`.
-fn float.power_of_ten(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true)) -> option.Option(i64) {
+fn float.power_of_ten(ref s: Str, i: i64, end: i64) -> option.Option(i64)
+  where 0 <= i, end <= Str.len(s) {
   if i < end {
-    let b = Str.byte(s, i);
+    let b = s[i];
     let j = if std.or(b == '+', b == '-') { i + 1 } else { i };
     if j < end {
       if i <= j {
         let x = float.exponent(s, j, end, 0);
-        if x < 0 { option.Option.none(i64) } else { option.Option.some(i64, if b == '-' { -x } else { x }) }
+        if x < 0 { option.Option.none() } else { option.Option.some(if b == '-' { -x } else { x }) }
       } else {
-        option.Option.none(i64)
+        option.Option.none()
       }
     } else {
-      option.Option.none(i64)
+      option.Option.none()
     }
   } else {
-    option.Option.none(i64)
+    option.Option.none()
   }
 }
 
 // A number without a sign, in `s` from `i` to `end`.
-fn float.magnitude(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, end <= Str.len(s), true)) -> option.Option(f64) {
+fn float.magnitude(ref s: Str, i: i64, end: i64) -> option.Option(f64)
+  where 0 <= i, end <= Str.len(s) {
   let mk(j, m, n, e, more) = float.read(s, i, end, 0, 0, 0, 0, false);
-  let dot = j < end && Str.byte(s, j) == '.';
+  let dot = j < end && s[j] == '.';
   let from = if dot { j + 1 } else { j };
   if 0 <= from {
-    let mk(k, m, n, e, more) = (if dot { float.read(s, from, end, 1, m, n, e, more) } else { float.Read.mk(j, m, n, e, more) });
+    let mk(k, m, n, e, more) = (
+      if dot { float.read(s, from, end, 1, m, n, e, more) } else { float.Read.mk(j, m, n, e, more) }
+    );
     if std.and(j == i, k == from) {
       // No digits.
-      if dot { option.Option.none(f64) } else { float.name(s, i, end) }
+      if dot { option.Option.none() } else { float.name(s, i, end) }
     } else if k < end {
-      if i64.or(Str.byte(s, k), 32) == 101 {
+      if i64.or(s[k], 32) == 101 {
         match float.power_of_ten(s, k + 1, end) {
-          none => option.Option.none(f64),
+          none => option.Option.none(),
           some(x) => {
             if k <= end {
-              option.Option.some(f64, float.value(s, i, k, m, n, e + x, more))
+              option.Option.some(float.value(s, i, k, m, n, e + x, more))
             } else {
-              option.Option.none(f64)
+              option.Option.none()
             }
           },
         }
       } else {
-        option.Option.none(f64)
+        option.Option.none()
       }
     } else {
-      option.Option.some(f64, float.value(s, i, end, m, n, e, more))
+      option.Option.some(float.value(s, i, end, m, n, e, more))
     }
   } else {
-    option.Option.none(f64)
+    option.Option.none()
   }
 }
 
@@ -853,24 +870,24 @@ fn float.magnitude(ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true
 // or `none` when it is not a number: a sign or none; digits with a point among, before or
 // after them, or none; and an exponent or none (`12`, `-0.5`, `.5`, `5.`, `+1.5E-7`). Also
 // `inf`, `infinity` and `nan`. Too large a number is infinite, too small a one is zero.
-fn float.parse_part(
-  ref s: Str, start: i64, end: i64,
-  ghost lo: Eq(Bool, 0 <= start, true), ghost hi: Eq(Bool, end <= Str.len(s), true),
-) -> option.Option(f64) decreases 0 {
+fn float.parse_part(ref s: Str, start: i64, end: i64) -> option.Option(f64)
+  where 0 <= start, end <= Str.len(s) decreases 0 {
   if start < end {
-    let b = Str.byte(s, start);
+    let b = s[start];
     if b == '-' {
       match float.magnitude(s, start + 1, end) {
-        none => option.Option.none(f64),
-        some(x) => option.Option.some(f64, f64.neg(x)),
+        none => option.Option.none(),
+        some(x) => option.Option.some(f64.neg(x)),
       }
-    } else if b == '+' { float.magnitude(s, start + 1, end) } else { float.magnitude(s, start, end) }
+    } else if b == '+' {
+      float.magnitude(s, start + 1, end)
+    } else {
+      float.magnitude(s, start, end)
+    }
   } else {
-    option.Option.none(f64)
+    option.Option.none()
   }
 }
 
 // The value of all of `s`.
-fn float.parse(ref s: Str) -> option.Option(f64) {
-  float.parse_part(s, 0, Str.len(s))
-}
+fn float.parse(ref s: Str) -> option.Option(f64) { float.parse_part(s, 0, Str.len(s)) }

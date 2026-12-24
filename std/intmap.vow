@@ -28,83 +28,117 @@ import "std/table.vow";
 
 fn intmap.Map(V: Own) -> Own { table.Table(i64, V) }
 
-fn intmap.new(ghost V: Own) -> intmap.Map(V) { table.new(i64, V) }
+fn intmap.new(ghost V: Own) -> intmap.Map(V) { table.new() }
 
-fn intmap.len(ghost V: Own, ref m: intmap.Map(V)) -> i64 { table.len(i64, V, m) }
+fn intmap.len(ghost V: Own, ref m: intmap.Map(V)) -> i64 { table.len(m) }
 
 // Where `key` is: `absent`, or `at(i, lo, khi, vhi, same)`, and then the value is the place
 // `vec.at(V, m.values, i, lo, vhi)`.
-fn intmap.find(ghost V: Own, ref m: intmap.Map(V), key: i64) -> table.Place(i64, V, table.same, m, key) {
-  table.find(i64, V, table.same, m, key, table.mix(key))
+fn intmap.find(ghost V: Own, ref m: intmap.Map(V), key: i64) -> table.Place(
+  i64, V, table.same, m, key
+) {
+  table.find(table.same, m, key, table.mix(key))
 }
 
 fn intmap.has(ghost V: Own, ref m: intmap.Map(V), key: i64) -> Bool {
-  match intmap.find(V, m, key) { absent => false, at(i) => true }
+  match intmap.find(m, key) {
+    absent => false,
+    at(i) => true,
+  }
 }
 
 // The value at `key`, or `other` when there is none.
 fn intmap.get(ghost V: Type, ref m: intmap.Map(V), key: i64, other: V) -> V {
-  match intmap.find(V, m, key) { absent => other, at(i) =>
-    vec.at(V, m.values, i) }
+  match intmap.find(m, key) {
+    absent => other,
+    at(i) => m.values[i],
+  }
 }
 
 // What `f` makes of the value at `key`, or `other` when there is none.
-fn intmap.look(ghost V: Own, ghost A: Type, ref m: intmap.Map(V), key: i64, other: A, f: (ref value: V) -> A)
-    -> A {
-  match intmap.find(V, m, key) { absent => other, at(i) =>
-    f(vec.at(V, m.values, i)) }
+fn intmap.look(
+  ghost V: Own, ghost A: Type, ref m: intmap.Map(V), key: i64, other: A, f: (ref value: V) -> A
+) -> A {
+  match intmap.find(m, key) {
+    absent => other,
+    at(i) => f(m.values[i]),
+  }
 }
 
 fn intmap.set(ghost V: Type, m: intmap.Map(V), key: i64, value: V) -> intmap.Map(V) {
-  table.set(i64, V, table.mix, table.same, table.id, m, key, value)
+  table.set(table.mix, table.same, table.id, m, key, value)
 }
 
-fn intmap.update(ghost V: Type, m: intmap.Map(V), key: i64, start: V, f: (value: V) -> V) -> intmap.Map(V) {
-  table.update(i64, V, table.mix, table.same, table.id, m, key, start, f)
+fn intmap.update(
+  ghost V: Type, m: intmap.Map(V), key: i64, start: V, f: (value: V) -> V
+) -> intmap.Map(V) {
+  table.update(table.mix, table.same, table.id, m, key, start, f)
 }
 
-fn intmap.change(ghost V: Own, m: intmap.Map(V), key: i64, f: (old: option.Owned(V)) -> V) -> intmap.Map(V) {
-  table.change(i64, V, table.mix, table.same, table.id, m, key, f)
+fn intmap.change(
+  ghost V: Own, m: intmap.Map(V), key: i64, f: (old: option.Owned(V)) -> V
+) -> intmap.Map(V) {
+  table.change(table.mix, table.same, table.id, m, key, f)
 }
 
 fn intmap.insert(ghost V: Own, m: intmap.Map(V), key: i64, value: V) -> table.Inserted(i64, V) {
-  table.insert(i64, V, table.mix, table.same, table.done, m, key, value)
+  table.insert(table.mix, table.same, table.done, m, key, value)
 }
 
 fn intmap.remove(ghost V: Own, m: intmap.Map(V), key: i64) -> table.Removed(i64, V) {
-  table.remove(i64, V, table.mix, table.same, m, key)
+  table.remove(table.mix, table.same, m, key)
 }
 
-fn intmap.fold(ghost V: Own, ghost A: Own, ref m: intmap.Map(V), start: A, f: (acc: A, key: i64, ref value: V)
-    -> A) -> A {
-  table.fold(i64, V, A, m, start, f)
+fn intmap.fold(
+  ghost V: Own, ghost A: Own, ref m: intmap.Map(V), start: A,
+  f: (acc: A, key: i64, ref value: V) -> A
+) -> A {
+  table.fold(m, start, f)
 }
 
-proc intmap.each(ghost V: Own, ref m: intmap.Map(V), run: proc(key: i64, ref value: V) -> Unit) -> Unit {
-  table.each(i64, V, m, run) }
+proc intmap.each(ghost V: Own, ref m: intmap.Map(V), run: proc(key: i64, ref value: V)) {
+  table.each(m, run)
+}
 
 // Frees the map and its keys, and gives every value to `drop`.
 fn intmap.free(ghost V: Own, m: intmap.Map(V), drop: (value: V) -> Unit) -> Unit {
-    table.free(i64, V, m, table.done, drop) }
+  table.free(m, table.done, drop)
+}
 
 // ----- What `derive` calls (LANGUAGE.md 5.8) -----
 
 // `intmap.free` with a proc for the values.
-proc intmap.drain(ghost V: Own, m: intmap.Map(V), run: proc(value: V) -> Unit) -> Unit { table.drain(i64, V, m, table.done, run) }
+proc intmap.drain(ghost V: Own, m: intmap.Map(V), run: proc(value: V)) {
+  table.drain(m, table.done, run)
+}
 
-fn intmap.clone(ghost V: Own, ref m: intmap.Map(V), clone: (ref x: V) -> V) -> intmap.Map(V) { table.clone(i64, V, m, table.id, clone) }
+fn intmap.clone(ghost V: Own, ref m: intmap.Map(V), clone: (ref x: V) -> V) -> intmap.Map(V) {
+  table.clone(m, table.id, clone)
+}
 
 // Whether both have the same keys with the same values, in whatever order.
-fn intmap.eq(ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: (ref a: V, ref b: V) -> Bool) -> Bool {
-  table.eq(i64, V, table.mix, table.same, eq, a, b)
+fn intmap.eq(
+  ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: (ref a: V, ref b: V) -> Bool
+) -> Bool {
+  table.eq(table.mix, table.same, eq, a, b)
 }
 
-fn intmap.show(ghost V: Own, ref m: intmap.Map(V), show: (ref x: V) -> Str) -> Str { table.show(i64, V, m, Str.from_i64, show) }
-
-proc intmap.clone_with(ghost V: Own, ref m: intmap.Map(V), clone: proc(ref x: V) -> V) -> intmap.Map(V) { table.clone_with(i64, V, m, table.id, clone) }
-
-proc intmap.eq_with(ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: proc(ref a: V, ref b: V) -> Bool) -> Bool {
-  table.eq_with(i64, V, table.mix, table.same, eq, a, b)
+fn intmap.show(ghost V: Own, ref m: intmap.Map(V), show: (ref x: V) -> Str) -> Str {
+  table.show(m, Str.from_i64, show)
 }
 
-proc intmap.show_with(ghost V: Own, ref m: intmap.Map(V), show: proc(ref x: V) -> Str) -> Str { table.show_with(i64, V, m, Str.from_i64, show) }
+proc intmap.clone_with(
+  ghost V: Own, ref m: intmap.Map(V), clone: proc(ref x: V) -> V
+) -> intmap.Map(V) {
+  table.clone_with(m, table.id, clone)
+}
+
+proc intmap.eq_with(
+  ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: proc(ref a: V, ref b: V) -> Bool
+) -> Bool {
+  table.eq_with(table.mix, table.same, eq, a, b)
+}
+
+proc intmap.show_with(ghost V: Own, ref m: intmap.Map(V), show: proc(ref x: V) -> Str) -> Str {
+  table.show_with(m, Str.from_i64, show)
+}

@@ -19,18 +19,23 @@ proc iterations(cx: f64, cy: f64) -> i64 {
 
 type Totals { mk(inside: i64, sum: i64, hash: i64) }
 
-proc main() -> i64 {
+proc main() {
   let t = loop (row: i64 = 0, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7) -> Totals {
     if row < 1000 {
       let cy = f64.from_i64(row) /. 400.0 -. 1.25;
       match loop (col: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash) -> Totals {
         if col < 1600 {
           let n = iterations(f64.from_i64(col) /. 500.0 -. 2.2, cy);
-          continue(col + 1, if n == 200 { inside + 1 } else { inside }, sum + n, i64.rem(hash * 31 + n, 1000003))
+          continue(
+            col + 1, if n == 200 { inside + 1 } else { inside }, sum + n,
+            i64.rem(hash * 31 + n, 1000003)
+          )
         } else {
           break(Totals.mk(inside, sum, hash))
         }
-      } { mk(inside, sum, hash) => continue(row + 1, inside, sum, hash) }
+      } {
+        mk(inside, sum, hash) => continue(row + 1, inside, sum, hash),
+      }
     } else {
       break(Totals.mk(inside, sum, hash))
     }
@@ -39,5 +44,4 @@ proc main() -> i64 {
   io.print_i64(inside);
   io.print_i64(sum);
   io.print_i64(hash);
-  0
 }

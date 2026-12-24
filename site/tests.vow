@@ -8,9 +8,7 @@ import "press/find.vow";
 // Whether `got`, which is freed, is `want`. Shows both when it is not.
 proc press.is(got: Str, want: Str) -> Bool {
   let same = Str.eq(got, want);
-  if !same {
-    io.eprint_line(Str.concat(Str.concat(Str.concat("got:\n", got), "\nwanted:\n"), want))
-  }
+  if !same { io.eprint_line($"got:\n{got}\nwanted:\n{want}") }
   Str.drop(got);
   Str.drop(want);
   same
@@ -25,7 +23,7 @@ proc press.unpainted(ref s: Str) -> Str {
     if b < 0 {
       break(out)
     } else if b == '<' {
-      continue(out, option.or(i64, text.find_byte(s, '>', i), Str.len(s)) + 1)
+      continue(out, option.or(text.find_byte(s, '>', i), Str.len(s)) + 1)
     } else if text.matches_at(s, "&amp;", i) {
       continue(Str.push(out, '&'), i + 5)
     } else if text.matches_at(s, "&lt;", i) {
@@ -179,15 +177,15 @@ proc test.painting_a_type_of_one_letter() -> Bool {
 proc press.show_sections(ref s: Str) -> Str {
   let v = press.sections(s);
   let out = vec.fold(
-    press.Section, Str, v, "",
-    fn(out: Str, ref x: press.Section) => Str.push(
+    v, "",
+    fn(out, ref x) => Str.push(
       Str.concat(
         Str.concat(Str.concat(Str.concat(Str.concat(out, x.number), "|"), x.title), "|"), x.anchor
       ),
       '\n'
     ),
   );
-  vec.free_all(press.Section, v, press.Section.free);
+  vec.free_all(v, press.Section.free);
   out
 }
 
@@ -224,10 +222,8 @@ proc press.sample() -> press.Plan {
 proc press.sample_page(page: i64) -> Str {
   let x = press.sample();
   let draft(out, wrong) = press.markdown(x, page);
-  let out = vec.fold(
-    Str, Str, wrong, out, fn(out: Str, ref why: Str) => Str.concat(Str.concat(out, "WRONG "), why)
-  );
-  vec.free_all(Str, wrong, Str.drop);
+  let out = vec.fold(wrong, out, fn(out, ref why) => Str.concat(Str.concat(out, "WRONG "), why));
+  vec.free_all(wrong, Str.drop);
   press.Plan.free(x);
   out
 }
@@ -252,12 +248,12 @@ proc press.try_link(link: Str) -> Str {
   let t = std.append(Str.concat("a [b](", link), ") c\n");
   Str.drop(link);
   let draft(out, wrong) = press.push_prose(
-    press.Draft.draft("", vec.new(Str)), x, press.Here.here(0, 0), t, 0, Str.len(t)
+    press.Draft.draft("", vec.new()), x, press.Here.here(0, 0), t, 0, Str.len(t)
   );
   Str.drop(t);
   press.Plan.free(x);
-  let out = Str.push(std.push_i64(out, vec.len(Str, wrong)), '\n');
-  vec.free_all(Str, wrong, Str.drop);
+  let out = Str.push(std.push_i64(out, vec.len(wrong)), '\n');
+  vec.free_all(wrong, Str.drop);
   out
 }
 
@@ -301,7 +297,7 @@ proc press.html_of(ref markdown: Str, ref program: Str, message: Str) -> Str {
   let m = press.put(map.new(Str), Str.clone(program), message);
   let w = press.world(press.sample(), m);
   let body(html, heads) = press.body(w, markdown);
-  vec.free_all(md.Heading, heads, md.Heading.free);
+  vec.free_all(heads, md.Heading.free);
   press.World.free(w);
   html
 }
@@ -348,9 +344,9 @@ proc test.a_program_with_fakes_is_not_run_in_a_page() -> Bool {
 // A file of messages that cannot be read is an error, not a file without messages.
 proc test.a_broken_list_of_messages_is_an_error() -> Bool {
   let messages(all, wrong) = press.messages("[{\"program\": 1}]");
-  let n = vec.len(Str, wrong);
-  map.free(Str, all, Str.drop);
-  vec.free_all(Str, wrong, Str.drop);
+  let n = vec.len(wrong);
+  map.free(all, Str.drop);
+  vec.free_all(wrong, Str.drop);
   n == 1
 }
 
@@ -365,12 +361,10 @@ proc test.what_the_search_shows_is_short() -> Bool {
 
 // The entries for a page, one on a line, as `name|text|url`.
 proc press.entries_of(ref markdown: Str) -> Str {
-  let page = press.Page.page("Group", "Title", "page", "About.", "", vec.new(Str));
-  let v = press.of_page(vec.new(press.Entry), page, markdown);
+  let page = press.Page.page("Group", "Title", "page", "About.", "", vec.new());
+  let v = press.of_page(vec.new(), page, markdown);
   press.Page.free(page);
-  let out = vec.fold(
-    v, "", fn(out: Str, ref e: press.Entry) => std.append(out, $"{e.name}|{e.text}|{e.url}\n")
-  );
+  let out = vec.fold(v, "", fn(out, ref e) => std.append(out, $"{e.name}|{e.text}|{e.url}\n"));
   vec.free_all(v, press.Entry.free);
   out
 }

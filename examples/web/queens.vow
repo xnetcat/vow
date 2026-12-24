@@ -63,12 +63,10 @@ proc deal(n: i64, parts: chan.Sender(i64)) {
   loop (i: i64 = 0) -> Unit {
     if n * 16 <= i {
       break(Unit.unit)
+    } else if (if is_part(n, i) { chan.put(parts, i) } else { true }) {
+      continue(i + 1)
     } else {
-      if (if is_part(n, i) { chan.put(parts, i) } else { true }) {
-        continue(i + 1)
-      } else {
-        break(Unit.unit)
-      }
+      break(Unit.unit)
     }
   }
   chan.close(parts)
@@ -107,9 +105,7 @@ type Count : Own {
 }
 
 // `n`, `threads`: what is chosen for the next one.
-type Model : Own {
-  model(n: i64, threads: i64, count: Count),
-}
+type Model : Own { model(n: i64, threads: i64, count: Count) }
 
 type Msg { queens, threads, start, cancel, part, finished }
 
@@ -155,9 +151,7 @@ fn put(v: vec.Vec(i64), i: i64, x: i64) -> vec.Vec(i64) {
 }
 
 // What the parts that are done have together. `all`: how many parts there are.
-type Sum {
-  sum(ways: i64, most: i64, done: i64, all: i64),
-}
+type Sum { sum(ways: i64, most: i64, done: i64, all: i64) }
 
 proc sum(ref c: Count) -> Sum {
   loop (i: i64 = 0, ways: i64 = 0, most: i64 = 0, done: i64 = 0, all: i64 = 0) -> Sum {
@@ -177,9 +171,7 @@ proc sum(ref c: Count) -> Sum {
 
 // ----- What happens -----
 
-proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  ui.done(first())
-}
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(first()) }
 
 // Starts the threads for `m.n` queens. Nothing here waits for them.
 proc start(m: Model) -> ui.Step(Model, Msg) {

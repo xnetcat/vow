@@ -2,35 +2,34 @@
 // Prints the count for every size from 4 to 13.
 
 // The three "taken" tables (columns and both diagonals) with the number of solutions.
-type State : Own { mk(count: i64, cols: Array(Bool, 13), up: Array(Bool, 25), down: Array(Bool, 25)) }
+type State : Own {
+  mk(count: i64, cols: Array(Bool, 13), up: Array(Bool, 25), down: Array(Bool, 25)),
+}
 
 proc place(
-  n: i64, row: i64, count: i64, cols: Array(Bool, 13), up: Array(Bool, 25), down: Array(Bool, 25),
-  ghost n_hi: Eq(Bool, n <= 13, true), ghost r_lo: Eq(Bool, 0 <= row, true), ghost r_hi: Eq(Bool, row <= n, true),
-) -> State {
+  n: i64, row: i64, count: i64, cols: Array(Bool, 13), up: Array(Bool, 25), down: Array(Bool, 25)
+) -> State
+  where n <= 13, 0 <= row, row <= n {
   if row < n {
     loop (
-      c: i64 = 0, k: i64 = count,
-      cs: Array(Bool, 13) = cols, us: Array(Bool, 25) = up, ds: Array(Bool, 25) = down,
-      ghost c_lo: Eq(Bool, 0 <= c, true),
-    ) -> State {
+      c: i64 = 0, k: i64 = count, cs: Array(Bool, 13) = cols, us: Array(Bool, 25) = up,
+      ds: Array(Bool, 25) = down
+    ) -> State where 0 <= c {
       if c < n {
-        if Array.get(Bool, 13, cs, c) {
+        if cs[c] {
           continue(c + 1, k, cs, us, ds)
-        } else if Array.get(Bool, 25, us, row + c) {
+        } else if us[row + c] {
           continue(c + 1, k, cs, us, ds)
-        } else if Array.get(Bool, 25, ds, row - c + 12) {
+        } else if ds[row - c + 12] {
           continue(c + 1, k, cs, us, ds)
         } else {
-          let cs1 = Array.set(Bool, 13, cs, c, true);
-          let us1 = Array.set(Bool, 25, us, row + c, true);
-          let ds1 = Array.set(Bool, 25, ds, row - c + 12, true);
+          let cs1 = Array.set(cs, c, true);
+          let us1 = Array.set(us, row + c, true);
+          let ds1 = Array.set(ds, row - c + 12, true);
           let mk(k2, cs2, us2, ds2) = place(n, row + 1, k, cs1, us1, ds1);
           continue(
-            c + 1, k2,
-            Array.set(Bool, 13, cs2, c, false),
-            Array.set(Bool, 25, us2, row + c, false),
-            Array.set(Bool, 25, ds2, row - c + 12, false),
+            c + 1, k2, Array.set(cs2, c, false), Array.set(us2, row + c, false),
+            Array.set(ds2, row - c + 12, false)
           )
         }
       } else {
@@ -42,21 +41,19 @@ proc place(
   }
 }
 
-proc main() -> i64 {
-  loop (n: i64 = 4, ghost lo: Eq(Bool, 0 <= n, true)) -> Unit {
+proc main() {
+  loop (n: i64 = 4) -> Unit where 0 <= n {
     if n <= 13 {
       let mk(count, cols, up, down) = place(
-        n, 0, 0,
-        Array.new(Bool, 13, false), Array.new(Bool, 25, false), Array.new(Bool, 25, false),
+        n, 0, 0, Array.new(13, false), Array.new(25, false), Array.new(25, false)
       );
-      Array.drop(Bool, 13, cols);
-      Array.drop(Bool, 25, up);
-      Array.drop(Bool, 25, down);
+      Array.drop(cols);
+      Array.drop(up);
+      Array.drop(down);
       io.print_i64(count);
       continue(n + 1)
     } else {
       break(Unit.unit)
     }
   }
-  0
 }

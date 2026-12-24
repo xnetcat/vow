@@ -14,9 +14,7 @@ type pem.Bytes : Own {
 }
 
 // -1 if `lo <= c <= hi`, else 0, for small numbers.
-fn pem.within(c: i64, lo: i64, hi: i64) -> i64 {
-  i64.shr_s(i64.and(lo - 1 - c, c - hi - 1), 63)
-}
+fn pem.within(c: i64, lo: i64, hi: i64) -> i64 { i64.shr_s(i64.and(lo - 1 - c, c - hi - 1), 63) }
 
 // The number from 0 to 63 that a character stands for, or -1.
 fn pem.value(c: i64) -> i64 {
@@ -39,11 +37,10 @@ proc pem.decode(ref s: Str, from: i64, to: i64) -> pem.Bytes {
     // stored yet; `wrong` is below 0 once a character was none of the 64.
     loop (
       i: i64 = from, b: Bytes(n) = Bytes.new(n, 0), at: i64 = 0, x: i64 = 0, have: i64 = 0,
-      fill: i64 = 0, wrong: i64 = 0, ghost ilo: Eq(Bool, 0 <= i, true),
-      ghost alo: Eq(Bool, 0 <= at, true)
-    ) -> pem.Bytes {
+      fill: i64 = 0, wrong: i64 = 0
+    ) -> pem.Bytes where 0 <= i, 0 <= at {
       if i < to {
-        let c = Str.byte(s, i);
+        let c = s[i];
         if text.is_space(c) {
           continue(i + 1, b, at, x, have, fill, wrong)
         } else {
@@ -53,11 +50,9 @@ proc pem.decode(ref s: Str, from: i64, to: i64) -> pem.Bytes {
           let wrong = if 0 < fill && c != '=' { -1 } else { i64.or(wrong, v) };
           let x = i64.or(i64.shl(x, 6), i64.and(v, 63));
           if i64.and(have, 3) == 3 && at <= n - 3 {
-            let b = Bytes.set(n, b, at, i64.and(i64.shr_u(x, 16), 255));
-            let b = Bytes.set(n, b, at + 1, i64.and(i64.shr_u(x, 8), 255));
-            continue(
-              i + 1, Bytes.set(n, b, at + 2, i64.and(x, 255)), at + 3, 0, have + 1, fill, wrong
-            )
+            let b = Bytes.set(b, at, i64.and(i64.shr_u(x, 16), 255));
+            let b = Bytes.set(b, at + 1, i64.and(i64.shr_u(x, 8), 255));
+            continue(i + 1, Bytes.set(b, at + 2, i64.and(x, 255)), at + 3, 0, have + 1, fill, wrong)
           } else {
             continue(i + 1, b, at, x, have + 1, fill, wrong)
           }
@@ -69,11 +64,11 @@ proc pem.decode(ref s: Str, from: i64, to: i64) -> pem.Bytes {
         let rest = if fill == 0 || at < 3 {
           0
         } else if at <= n {
-          i64.or(Bytes.get(n, b, at - 1), if fill == 2 { Bytes.get(n, b, at - 2) } else { 0 })
+          i64.or(b[at - 1], if fill == 2 { b[at - 2] } else { 0 })
         } else {
           0
         };
-        let all = Bytes.to_str(n, b);
+        let all = Bytes.to_str(b);
         if i64.and(have, 3) == 0 && fill <= 2 && 0 <= wrong && rest == 0 && 0 <= size {
           break(pem.Bytes.ok(text.truncate(all, size)))
         } else {

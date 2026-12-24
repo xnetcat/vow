@@ -5,10 +5,7 @@
 
 import "std/crypto/gcm.vow";
 
-type aead.Key : Own {
-  chacha(k: Bytes(32)),
-  gcm(k: gcm.Key),
-}
+type aead.Key : Own { chacha(k: Bytes(32)), gcm(k: gcm.Key) }
 
 fn aead.is_known(suite: i64) -> Bool { 4865 <= suite && suite <= 4867 }
 
@@ -22,7 +19,7 @@ fn aead.hash(suite: i64) -> i64 { if suite == 4866 { 384 } else { 256 } }
 proc aead.key(suite: i64, s: Str) -> aead.Key {
   if suite == 4867 {
     let n = Str.len(s);
-    let b = word.put_text(32, Bytes.new(32, 0), 0, s, 0, if n < 32 { n } else { 32 });
+    let b = word.put_text(Bytes.new(32, 0), 0, s, 0, if n < 32 { n } else { 32 });
     ct.wipe_text(s);
     aead.Key.chacha(b)
   } else {
@@ -32,29 +29,34 @@ proc aead.key(suite: i64, s: Str) -> aead.Key {
   }
 }
 
-proc aead.drop(k: aead.Key) -> Unit { match k { chacha(k) => ct.wipe(32, k), gcm(k) => gcm.drop(k) } }
+proc aead.drop(k: aead.Key) {
+  match k {
+    chacha(k) => ct.wipe(k),
+    gcm(k) => gcm.drop(k),
+  }
+}
 
 // Encrypts the `len` bytes of `b` from `from` on and puts the tag of 16 bytes behind them. The tag also
 // covers `ad`. A nonce must never come twice with the same key.
 proc aead.seal(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: aead.Key,
-  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
-  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
-) -> Bytes(n) {
+  nonce: chacha.Nonce
+) -> Bytes(n)
+  where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
   match key {
-    chacha(k) => chacha.seal(n, b, from, len, ad, k, nonce),
-    gcm(k) => gcm.seal(n, b, from, len, ad, k, nonce),
+    chacha(k) => chacha.seal(b, from, len, ad, k, nonce),
+    gcm(k) => gcm.seal(b, from, len, ad, k, nonce),
   }
 }
 
 // Checks the tag behind the `len` bytes and decrypts them if it is right.
 proc aead.open(
   ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: aead.Key,
-  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
-  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
-) -> chacha.Opened(n) {
+  nonce: chacha.Nonce
+) -> chacha.Opened(n)
+  where 0 <= from, 0 <= len, from <= n && len <= n - from - 16 {
   match key {
-    chacha(k) => chacha.open(n, b, from, len, ad, k, nonce),
-    gcm(k) => gcm.open(n, b, from, len, ad, k, nonce),
+    chacha(k) => chacha.open(b, from, len, ad, k, nonce),
+    gcm(k) => gcm.open(b, from, len, ad, k, nonce),
   }
 }

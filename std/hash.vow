@@ -18,33 +18,62 @@ fn hash.of_bool(b: Bool) -> i64 { if b { 1 } else { 0 } }
 fn hash.of_float(x: f64) -> i64 { f64.to_bits(x +. 0.0) }
 
 fn hash.of_vec(ghost T: Own, ref v: vec.Vec(T), hash: (ref x: T) -> i64) -> i64 {
-  vec.fold(T, i64, v, vec.len(T, v), fn(h: i64, ref x: T) => hash.add(h, hash(x)))
+  vec.fold(v, vec.len(v), fn(h, ref x) => hash.add(h, hash(x)))
 }
 
 proc hash.of_vec_with(ghost T: Own, ref v: vec.Vec(T), hash: proc(ref x: T) -> i64) -> i64 {
-  loop (i: i64 = 0, h: i64 = vec.len(T, v), ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-    if i < vec.len(T, v) { continue(i + 1, hash.add(h, hash(vec.at(T, v, i)))) } else { break(h) }
+  loop (i: i64 = 0, h: i64 = vec.len(v)) -> i64 where 0 <= i {
+    if i < vec.len(v) { continue(i + 1, hash.add(h, hash(v[i]))) } else { break(h) }
   }
 }
 
 fn hash.of_list(ghost T: Own, ref l: list.List(T), hash: (ref x: T) -> i64) -> i64 {
-  list.fold(T, i64, l, 0, fn(h: i64, ref x: T) => hash.add(h, hash(x)))
+  list.fold(l, 0, fn(h, ref x) => hash.add(h, hash(x)))
 }
 
-proc hash.of_list_onto(ghost T: Own, h: i64, ref l: list.List(T), hash: proc(ref x: T) -> i64) -> i64 {
-  match l { nil => h, cons(head, tail) => hash.of_list_onto(T, hash.add(h, hash(head)), tail, hash) }
+proc hash.of_list_onto(
+  ghost T: Own, h: i64, ref l: list.List(T), hash: proc(ref x: T) -> i64
+) -> i64 {
+  match l {
+    nil => h,
+    cons(head, tail) => hash.of_list_onto(hash.add(h, hash(head)), tail, hash),
+  }
 }
 
-proc hash.of_list_with(ghost T: Own, ref l: list.List(T), hash: proc(ref x: T) -> i64) -> i64 { hash.of_list_onto(T, 0, l, hash) }
+proc hash.of_list_with(ghost T: Own, ref l: list.List(T), hash: proc(ref x: T) -> i64) -> i64 {
+  hash.of_list_onto(0, l, hash)
+}
 
-fn hash.of_option(ghost T: Type, o: option.Option(T), hash: (x: T) -> i64) -> i64 { match o { none => 0, some(x) => hash.add(1, hash(x)) } }
+fn hash.of_option(ghost T: Type, o: option.Option(T), hash: (x: T) -> i64) -> i64 {
+  match o {
+    none => 0,
+    some(x) => hash.add(1, hash(x)),
+  }
+}
 
 proc hash.of_option_with(ghost T: Type, o: option.Option(T), hash: proc(x: T) -> i64) -> i64 {
-  match o { none => 0, some(x) => { let h = hash(x); hash.add(1, h) } }
+  match o {
+    none => 0,
+    some(x) => {
+      let h = hash(x);
+      hash.add(1, h)
+    },
+  }
 }
 
-fn hash.of_owned(ghost T: Own, ref o: option.Owned(T), hash: (ref x: T) -> i64) -> i64 { match o { none => 0, some(x) => hash.add(1, hash(x)) } }
+fn hash.of_owned(ghost T: Own, ref o: option.Owned(T), hash: (ref x: T) -> i64) -> i64 {
+  match o {
+    none => 0,
+    some(x) => hash.add(1, hash(x)),
+  }
+}
 
 proc hash.of_owned_with(ghost T: Own, ref o: option.Owned(T), hash: proc(ref x: T) -> i64) -> i64 {
-  match o { none => 0, some(x) => { let h = hash(x); hash.add(1, h) } }
+  match o {
+    none => 0,
+    some(x) => {
+      let h = hash(x);
+      hash.add(1, h)
+    },
+  }
 }

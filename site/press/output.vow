@@ -8,16 +8,13 @@ type press.Site : Own { site(out: Str, files: i64, bytes: i64, wrong: vec.Vec(St
 
 proc press.fail(x: press.Site, why: Str) -> press.Site {
   let site(out, files, bytes, wrong) = x;
-  press.Site.site(out, files, bytes, vec.push(Str, wrong, why))
+  press.Site.site(out, files, bytes, vec.push(wrong, why))
 }
 
 proc press.fail_all(x: press.Site, all: vec.Vec(Str)) -> press.Site {
   let site(out, files, bytes, wrong) = x;
-  let wrong = vec.fold(
-    Str, vec.Vec(Str), all, wrong,
-    fn(v: vec.Vec(Str), ref why: Str) => vec.push(Str, v, Str.clone(why))
-  );
-  vec.free_all(Str, all, Str.drop);
+  let wrong = vec.fold(all, wrong, fn(v, ref why) => vec.push(v, Str.clone(why)));
+  vec.free_all(all, Str.drop);
   press.Site.site(out, files, bytes, wrong)
 }
 
@@ -55,7 +52,7 @@ proc press.make_dir(x: press.Site, ref name: Str) -> press.Site {
 
 // Copies a file of site/ to the same place in the site.
 proc press.copy(x: press.Site, ref name: Str) -> press.Site {
-  let from = Str.concat("site/", name);
+  let from = $"site/{name}";
   let to = path.join(x.out, name);
   let x = match fs.copy(from, to) {
     ok(size) => press.after(x, from, io.Done.ok, size),
@@ -68,7 +65,7 @@ proc press.copy(x: press.Site, ref name: Str) -> press.Site {
 
 // Copies the files of a directory of site/. What begins with a point stays: editors leave such files.
 proc press.copy_dir(x: press.Site, ref name: Str) -> press.Site {
-  let from = Str.concat("site/", name);
+  let from = $"site/{name}";
   let x = press.make_dir(x, name);
   let x = match fs.list(from) {
     error(code) => press.after(x, from, io.Done.error(code), 0),

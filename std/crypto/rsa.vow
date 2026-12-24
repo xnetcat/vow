@@ -20,18 +20,18 @@ proc rsa.recovered(ref n: Str, ref e: Str, ref sig: Str) -> Str {
   let fit = 2048 <= bits && bits <= 4096 && 8 * size < bits + 8 && Str.len(sig) == size && odd
     && Str.len(e) <= 4 && 1 < mont.bits(e);
   if fit && 0 < k && k <= 80 && bits <= 52 * k && size <= 1000 {
-    let w = mont.load(480, Array.new(i64, 480, 0), k, 0, n, 0, size);
-    let w = mont.load(480, w, k, 240, sig, 0, if Str.len(sig) == size { size } else { 0 });
-    if mont.below(480, w, k, 240, 0) == -1 {
-      let mk(w, inv) = mont.prepare(480, w, 0, k, bits);
+    let w = mont.load(Array.new(480, 0), k, 0, n, 0, size);
+    let w = mont.load(w, k, 240, sig, 0, if Str.len(sig) == size { size } else { 0 });
+    if mont.below(w, k, 240, 0) == -1 {
+      let mk(w, inv) = mont.prepare(w, 0, k, bits);
       let m = mont.Mod.mk(0, k, inv);
-      let w = mont.enter(480, w, m, 240, 240);
-      let w = mont.leave(480, mont.power(480, w, m, 320, 240, e), m, 320, 320, 400);
-      let r = mont.store(480, w, k, 320, size);
-      Array.drop(i64, 480, w);
+      let w = mont.enter(w, m, 240, 240);
+      let w = mont.leave(mont.power(w, m, 320, 240, e), m, 320, 320, 400);
+      let r = mont.store(w, k, 320, size);
+      Array.drop(w);
       r
     } else {
-      Array.drop(i64, 480, w);
+      Array.drop(w);
       ""
     }
   } else {
@@ -90,12 +90,12 @@ proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
       let h = sha2.finish(sha2.add(sha2.add(sha2.new(kind), seed), count));
       Str.drop(count);
       let some = Str.len(h);
-      let b = loop (j: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= j, true)) -> Bytes(n) {
+      let b = loop (j: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= j {
         if j < some && at + j < len {
           let t = from + at + j;
           let b = if 0 <= t && t < n {
-            let x = i64.xor(Bytes.get(n, b, t), Str.byte(h, j));
-            Bytes.set(n, b, t, i64.and(x, 255))
+            let x = i64.xor(b[t], h[j]);
+            Bytes.set(b, t, i64.and(x, 255))
           } else {
             b
           };
@@ -110,7 +110,7 @@ proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
       break(b)
     }
   };
-  Bytes.to_str(n, r)
+  Bytes.to_str(r)
 }
 
 // The hash of 8 zeros, the hash of the message and the salt.
@@ -130,14 +130,12 @@ proc rsa.first(s: Str, mask: i64) -> Str {
   } else {
     b
   };
-  Bytes.to_str(n, b)
+  Bytes.to_str(b)
 }
 
 // The first byte of a block for PSS may have one bit less than the modulus, so that it is smaller. If the
 // modulus has a bit in a byte of its own, that byte is 0 and not part of the block.
-fn rsa.mask(bits: i64) -> i64 {
-  i64.shr_u(255, i64.and(8 - i64.and(bits - 1, 7), 7))
-}
+fn rsa.mask(bits: i64) -> i64 { i64.shr_u(255, i64.and(8 - i64.and(bits - 1, 7), 7)) }
 
 // Whether `sig` is a PSS signature of `hash`, with a salt as long as the hash.
 proc rsa.verify_pss(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: Str) -> Bool {
@@ -177,18 +175,16 @@ proc rsa.verify_pss(kind: i64, ref n: Str, ref e: Str, ref hash: Str, ref sig: S
 
 // A secret key as PKCS #1 has it: the modulus, the public exponent, two primes, of which the second has no
 // more bits than the first, the secret exponent modulo each of them less 1, and 1 / q modulo p.
-type rsa.Key : Own {
-  mk(n: Str, e: Str, p: Str, q: Str, dp: Str, dq: Str, qinv: Str),
-}
+type rsa.Key : Own { mk(n: Str, e: Str, p: Str, q: Str, dp: Str, dq: Str, qinv: Str) }
 
 fn rsa.clone_key(ref k: rsa.Key) -> rsa.Key {
   rsa.Key.mk(
-    Str.clone(k.n), Str.clone(k.e), Str.clone(k.p), Str.clone(k.q), Str.clone(k.dp), Str.clone(k.dq),
-    Str.clone(k.qinv)
+    Str.clone(k.n), Str.clone(k.e), Str.clone(k.p), Str.clone(k.q), Str.clone(k.dp),
+    Str.clone(k.dq), Str.clone(k.qinv)
   )
 }
 
-proc rsa.drop_key(k: rsa.Key) -> Unit {
+proc rsa.drop_key(k: rsa.Key) {
   let mk(n, e, p, q, dp, dq, qinv) = k;
   Str.drop(n);
   Str.drop(e);
@@ -204,28 +200,21 @@ proc rsa.drop_key(k: rsa.Key) -> Unit {
 
 // The number at 720, with parts beyond the `k` that a prime has, to the power `e` modulo the prime
 // at `at`, at `r`.
-proc rsa.part(
-  w: Array(i64, 2640), m: mont.Mod, r: i64, ref e: Str,
-  ghost mf: Eq(Bool, mont.fits(2640, m), true), ghost few: Eq(Bool, m.k <= 40, true),
-  ghost rf: Eq(Bool, 0 <= r && r <= 1120, true)
-) -> Array(i64, 2640) {
+proc rsa.part(w: Array(i64, 2640), m: mont.Mod, r: i64, ref e: Str) -> Array(i64, 2640)
+  where mont.fits(2640, m), m.k <= 40, 0 <= r && r <= 1120 {
   // The number is a + b R; times R it is `enter(a) + enter(enter(b))`.
-  let w = mont.enter(2640, w, m, 1040, 720 + m.k);
-  let w = mont.enter(2640, w, m, 1040, 1040);
-  let w = mont.enter(2640, w, m, 960, 720);
-  let w = mont.add(2640, w, m.k, 960, 960, 1040);
-  mont.leave(2640, mont.secret_power(2640, w, m, r, 960, 1200, e), m, r, r, 1120)
+  let w = mont.enter(w, m, 1040, 720 + m.k);
+  let w = mont.enter(w, m, 1040, 1040);
+  let w = mont.enter(w, m, 960, 720);
+  let w = mont.add(w, m.k, 960, 960, 1040);
+  mont.leave(mont.secret_power(w, m, r, 960, 1200, e), m, r, r, 1120)
 }
 
 // Sets the parts from `l` up to `k` of the number at `r` to 0.
-proc rsa.widened(
-  w: Array(i64, 2640), l: i64, k: i64, r: i64, ghost lo: Eq(Bool, 0 <= l && k <= 80, true),
-  ghost rf: Eq(Bool, 0 <= r && r <= 2560, true)
-) -> Array(i64, 2640) {
-  loop (i: i64 = l, w: Array(i64, 2640) = w, ghost ilo: Eq(Bool, l <= i, true)) -> Array(
-    i64, 2640
-  ) {
-    if i < k { continue(i + 1, Array.set(i64, 2640, w, r + i, 0)) } else { break(w) }
+proc rsa.widened(w: Array(i64, 2640), l: i64, k: i64, r: i64) -> Array(i64, 2640)
+  where 0 <= l && k <= 80, 0 <= r && r <= 2560 {
+  loop (i: i64 = l, w: Array(i64, 2640) = w) -> Array(i64, 2640) where l <= i {
+    if i < k { continue(i + 1, Array.set(w, r + i, 0)) } else { break(w) }
   }
 }
 
@@ -253,32 +242,32 @@ proc rsa.secret(ref key: rsa.Key, ref block: Str) -> rsa.Signed {
     < other && other <= half && half + other - 1 <= bits && bits <= half + other;
   if fit && 0 < k && k <= 80 && bits <= 52 * k && 0 < l && l <= 40 && half <= 52 * l && other <= 52
     * l && size <= 1000 && 0 < half && 0 < other {
-    let w = Array.new(i64, 2640, 0);
-    let w = mont.load(2640, w, k, 0, key.n, 0, Str.len(key.n));
-    let w = mont.load(2640, w, l, 240, key.p, 0, Str.len(key.p));
-    let w = mont.load(2640, w, l, 480, key.q, 0, Str.len(key.q));
-    let mk(w, ninv) = mont.prepare(2640, w, 0, k, bits);
-    let mk(w, pinv) = mont.prepare(2640, w, 240, l, half);
-    let mk(w, qinv) = mont.prepare(2640, w, 480, l, other);
+    let w = Array.new(2640, 0);
+    let w = mont.load(w, k, 0, key.n, 0, Str.len(key.n));
+    let w = mont.load(w, l, 240, key.p, 0, Str.len(key.p));
+    let w = mont.load(w, l, 480, key.q, 0, Str.len(key.q));
+    let mk(w, ninv) = mont.prepare(w, 0, k, bits);
+    let mk(w, pinv) = mont.prepare(w, 240, l, half);
+    let mk(w, qinv) = mont.prepare(w, 480, l, other);
     let n = mont.Mod.mk(0, k, ninv);
     let p = mont.Mod.mk(240, l, pinv);
     let q = mont.Mod.mk(480, l, qinv);
-    let w = mont.load(2640, w, 80, 720, block, 0, Str.len(block));
+    let w = mont.load(w, 80, 720, block, 0, Str.len(block));
     let w = rsa.part(w, p, 800, key.dp);
     let w = rsa.part(w, q, 880, key.dq);
     // (m1 - m2) / q modulo p at 960; q is below 2 p, since it has no more bits.
-    let w = mont.sub(2640, w, p, 1, 960, 800, 880);
-    let w = mont.load(2640, w, l, 1040, key.qinv, 0, Str.len(key.qinv));
-    let w = mont.enter(2640, w, p, 1040, 1040);
-    let w = mont.reduce(2640, mont.mul(2640, w, p, 960, 960, 1040), p, 960);
+    let w = mont.sub(w, p, 1, 960, 800, 880);
+    let w = mont.load(w, l, 1040, key.qinv, 0, Str.len(key.qinv));
+    let w = mont.enter(w, p, 1040, 1040);
+    let w = mont.reduce(mont.mul(w, p, 960, 960, 1040), p, 960);
     // Times q, plus m2: below n, so it does not matter that it is computed modulo n.
     let w = rsa.widened(rsa.widened(w, l, k, 960), l, k, 880);
-    let w = mont.load(2640, w, k, 1040, key.q, 0, Str.len(key.q));
-    let w = mont.enter(2640, w, n, 1040, 1040);
-    let w = mont.reduce(2640, mont.mul(2640, w, n, 960, 960, 1040), n, 960);
-    let w = mont.add(2640, w, k, 960, 960, 880);
-    let s = mont.store(2640, w, k, 960, size);
-    ct.wipe_words(2640, w);
+    let w = mont.load(w, k, 1040, key.q, 0, Str.len(key.q));
+    let w = mont.enter(w, n, 1040, 1040);
+    let w = mont.reduce(mont.mul(w, n, 960, 960, 1040), n, 960);
+    let w = mont.add(w, k, 960, 960, 880);
+    let s = mont.store(w, k, 960, size);
+    ct.wipe_words(w);
     let back = rsa.recovered(key.n, key.e, s);
     let same = ct.same_text(back, block);
     ct.wipe_text(back);

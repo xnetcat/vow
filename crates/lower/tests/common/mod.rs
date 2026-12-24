@@ -29,7 +29,7 @@ pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
     let mut env = Env::new();
     let builtins = std::fs::read_to_string(repo().join("std/builtins.vow")).expect("std/builtins.vow");
     let std = std::fs::read_to_string(repo().join("std/std.vow")).expect("std/std.vow");
-    let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, false)];
+    let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, true)];
     // The modules use the lemmas of this one.
     let eq = files.iter().any(|f| f.starts_with("std/")).then_some("std/eq.vow");
     all.extend(eq.iter().chain(files).map(|f| match f.strip_prefix("std/") {

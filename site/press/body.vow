@@ -38,9 +38,9 @@ proc press.codes_in(ref t: Str, codes: set.Set) -> set.Set {
 }
 
 proc press.all_codes(ref docs: vec.Vec(press.Document)) -> set.Set {
-  loop (codes: set.Set = set.new(), i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> set.Set {
-    if i < vec.len(press.Document, docs) {
-      continue(press.codes_in(vec.at(press.Document, docs, i).text, codes), i + 1)
+  loop (codes: set.Set = set.new(), i: i64 = 0) -> set.Set where 0 <= i {
+    if i < vec.len(docs) {
+      continue(press.codes_in(docs[i].text, codes), i + 1)
     } else {
       break(codes)
     }
@@ -50,39 +50,28 @@ proc press.all_codes(ref docs: vec.Vec(press.Document)) -> set.Set {
 // The codes with which a heading of a page begins.
 proc press.all_explained(ref x: press.Plan) -> set.Set {
   intmap.fold(
-    Str, set.Set, x.anchors, set.new(),
-    fn(all: set.Set, key: i64, ref anchor: Str) => if press.is_code_at(anchor, 0) {
-      set.add(all, anchor)
-    } else {
-      all
-    },
+    x.anchors, set.new(),
+    fn(all, key, ref anchor) => if press.is_code_at(anchor, 0) { set.add(all, anchor) } else { all }
   )
 }
 
 type press.Message : Own { message(program: Str, message: Str) } derive (free, json)
 
 // The messages by their programs, and what is wrong with the file.
-type press.Messages : Own {
-  messages(all: map.Map(Str), wrong: vec.Vec(Str)),
-}
+type press.Messages : Own { messages(all: map.Map(Str), wrong: vec.Vec(Str)) }
 
 proc press.messages(ref s: Str) -> press.Messages {
-  match json.read(
-    vec.Vec(press.Message), s,
-    proc(ref v: json.Value) => json.read_vec(
-      press.Message, v, press.Message.from_json, press.Message.free
-    ),
-  ) {
+  match json.read(s, proc(ref v) => json.read_vec(v, press.Message.from_json, press.Message.free)) {
     error(why) => press.Messages.messages(
-      map.new(Str), vec.push(Str, vec.new(Str), press.join("site/messages.json: ", why))
+      map.new(Str), vec.push(Str, vec.new(), press.join("site/messages.json: ", why))
     ),
     ok(all) => loop (
       all: vec.Vec(press.Message) = all, m: map.Map(Str) = map.new(Str)
     ) -> press.Messages {
-      if 0 < vec.len(press.Message, all) {
-        let taken(all, last) = vec.pop(press.Message, all);
+      if 0 < vec.len(all) {
+        let taken(all, last) = vec.pop(all);
         let message(program, message) = last;
-        let m = match map.insert(Str, m, program, message) {
+        let m = match map.insert(m, program, message) {
           fresh(m) => m,
           replaced(m, old) => {
             Str.drop(old);
@@ -91,8 +80,8 @@ proc press.messages(ref s: Str) -> press.Messages {
         };
         continue(all, m)
       } else {
-        vec.free_all(press.Message, all, press.Message.free);
-        break(press.Messages.messages(m, vec.new(Str)))
+        vec.free_all(all, press.Message.free);
+        break(press.Messages.messages(m, vec.new()))
       }
     },
   }
@@ -102,7 +91,7 @@ proc press.messages(ref s: Str) -> press.Messages {
 
 // The address in HTML for one in Markdown: `types.md#equality` is `types.html#equality`.
 proc press.to_html(ref to: Str) -> Str {
-  let hash = option.or(i64, text.find_byte(to, '#', 0), Str.len(to));
+  let hash = option.or(text.find_byte(to, '#', 0), Str.len(to));
   if text.contains(to, "://") || !text.matches_at(to, ".md", hash - 3) {
     Str.clone(to)
   } else {
@@ -113,7 +102,7 @@ proc press.to_html(ref to: Str) -> Str {
 proc press.bare(ref w: press.World, out: Str, ref n: md.Node) -> md.Took { md.Took.usual(out) }
 
 proc press.push_inside(out: Str, ref w: press.World, ref inner: vec.Vec(md.Node)) -> Str {
-  md.push_nodes(press.World, out, inner, false, md.safe(), w, press.bare)
+  md.push_nodes(out, inner, false, md.safe(), w, press.bare)
 }
 
 proc press.push_code_link(out: Str, ref code: Str) -> Str {
@@ -298,7 +287,7 @@ proc press.push_program(out: Str, ref w: press.World, ref t: Str, wrong: Bool) -
   Str.drop(use);
   let out = Str.concat(press.push_painted(out, shown), "\n</pre>");
   let answer = if wrong {
-    match map.find(Str, w.messages, shown) {
+    match map.find(w.messages, shown) {
       absent => "",
       at(i, lo, khi, vhi, same) => Str.clone(vec.at(Str, w.messages.values, i, lo, vhi)),
     }
@@ -325,10 +314,10 @@ proc press.push_program(out: Str, ref w: press.World, ref t: Str, wrong: Bool) -
 // The code with which the first cell of a row begins, or nothing.
 proc press.row_code(ref row: md.Node) -> Str {
   match row {
-    row(cells) => if 0 < vec.len(md.Node, cells) {
-      match vec.at(md.Node, cells, 0) {
-        cell(inner) => if 0 < vec.len(md.Node, inner) {
-          match vec.at(md.Node, inner, 0) {
+    row(cells) => if 0 < vec.len(cells) {
+      match cells[0] {
+        cell(inner) => if 0 < vec.len(inner) {
+          match inner[0] {
             code(t) => if Str.len(t) == 5 && press.is_code_at(t, 0) { Str.clone(t) } else { "" },
             _ => "",
           }
@@ -350,9 +339,9 @@ proc press.push_codes(out: Str, ref w: press.World, ref rows: vec.Vec(md.Node)) 
     md.fresh_line(out),
     "<div class=\"table\"><table class=\"codes\">\n<thead><tr><th>Code</th><th>What it means</th></tr></thead>\n<tbody>\n",
   );
-  let out = loop (out: Str = out, i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(md.Node, rows) {
-      let code = press.row_code(vec.at(md.Node, rows, i));
+  let out = loop (out: Str = out, i: i64 = 1) -> Str where 0 <= i {
+    if i < vec.len(rows) {
+      let code = press.row_code(rows[i]);
       let out = if set.has(w.explained, code) {
         let out = press.push_code_link(Str.concat(out, "<tr><td><code>"), code);
         Str.concat(out, "</code></td>")
@@ -361,13 +350,11 @@ proc press.push_codes(out: Str, ref w: press.World, ref rows: vec.Vec(md.Node)) 
         Str.concat(Str.concat(out, code), "</code></td>")
       };
       Str.drop(code);
-      let out = match vec.at(md.Node, rows, i) {
-        row(cells) => if 1 < vec.len(md.Node, cells) {
-          match vec.at(md.Node, cells, 1) {
+      let out = match rows[i] {
+        row(cells) => if 1 < vec.len(cells) {
+          match cells[1] {
             cell(inner) => Str.concat(
-              md.push_nodes(
-                press.World, Str.concat(out, "<td>"), inner, false, md.safe(), w, press.inline
-              ),
+              md.push_nodes(Str.concat(out, "<td>"), inner, false, md.safe(), w, press.inline),
               "</td>"
             ),
             _ => out,
@@ -387,9 +374,9 @@ proc press.push_codes(out: Str, ref w: press.World, ref rows: vec.Vec(md.Node)) 
 
 // The anchor of a heading: that of std/md.vow, but `E2035` where the heading begins with that code.
 fn press.anchor_id(ref id: Str) -> Str {
-  let upper = Str.concat("E", id);
+  let upper = $"E{id}";
   let rest = text.slice(upper, 2, Str.len(upper));
-  let code = Str.concat("E", rest);
+  let code = $"E{rest}";
   Str.drop(rest);
   Str.drop(upper);
   // `code` is `id` with a large first letter.
@@ -420,11 +407,7 @@ proc press.block(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
       }
     },
     table(columns, rows) => {
-      let code = if 1 < vec.len(md.Node, rows) {
-        press.row_code(vec.at(md.Node, rows, 1))
-      } else {
-        ""
-      };
+      let code = if 1 < vec.len(rows) { press.row_code(rows[1]) } else { "" };
       let codes = 0 < Str.len(code);
       Str.drop(code);
       if codes {
@@ -454,12 +437,12 @@ proc press.block(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
 
 // Whether node `i` is the message of the wrong program before it. The page shows that message under the program.
 proc press.is_shown(ref v: vec.Vec(md.Node), i: i64) -> Bool {
-  if 0 < i && i < vec.len(md.Node, v) {
-    let after = match vec.at(md.Node, v, i - 1) {
+  if 0 < i && i < vec.len(v) {
+    let after = match v[i - 1] {
       code_block(info, t) => Str.eq(info, "vow-error"),
       _ => false,
     };
-    after && match vec.at(md.Node, v, i) {
+    after && match v[i] {
       code_block(info, t) => Str.eq(info, "text") && text.contains(t, ": error[E"),
       _ => false,
     }
@@ -473,17 +456,12 @@ type press.Body : Own { body(html: Str, heads: vec.Vec(md.Heading)) } derive (fr
 proc press.body(ref w: press.World, ref markdown: Str) -> press.Body {
   let d = md.parse(markdown);
   let heads = md.headings(d);
-  let html = loop (out: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-    if i < vec.len(md.Node, d.nodes) {
+  let html = loop (out: Str = "", i: i64 = 0) -> Str where 0 <= i {
+    if i < vec.len(d.nodes) {
       if press.is_shown(d.nodes, i) {
         continue(out, i + 1)
       } else {
-        continue(
-          md.push_node(
-            press.World, out, vec.at(md.Node, d.nodes, i), false, md.safe(), w, press.block
-          ),
-          i + 1
-        )
+        continue(md.push_node(out, d.nodes[i], false, md.safe(), w, press.block), i + 1)
       }
     } else {
       break(out)
@@ -509,8 +487,7 @@ proc press.check_text(ref w: press.World, ref url: Str, ref t: Str, wrong: vec.V
         wrong
       } else {
         vec.push(
-          Str, wrong,
-          Str.concat(Str.concat(Str.clone(url), ".md: the reference has no code "), code)
+          wrong, Str.concat(Str.concat(Str.clone(url), ".md: the reference has no code "), code)
         )
       };
       Str.drop(code);
@@ -520,11 +497,9 @@ proc press.check_text(ref w: press.World, ref url: Str, ref t: Str, wrong: vec.V
     }
   };
   let d = md.parse(t);
-  let wrong = loop (
-    wrong: vec.Vec(Str) = wrong, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
-  ) -> vec.Vec(Str) {
-    if i < vec.len(md.Node, d.nodes) {
-      let missing = match vec.at(md.Node, d.nodes, i) {
+  let wrong = loop (wrong: vec.Vec(Str) = wrong, i: i64 = 0) -> vec.Vec(Str) where 0 <= i {
+    if i < vec.len(d.nodes) {
+      let missing = match d.nodes[i] {
         code_block(info, t) => if Str.eq(info, "vow-error") {
           let shown = press.shown(t);
           let r = !map.has(Str, w.messages, shown);
@@ -537,7 +512,7 @@ proc press.check_text(ref w: press.World, ref url: Str, ref t: Str, wrong: vec.V
       };
       let wrong = if missing {
         vec.push(
-          Str, wrong,
+          wrong,
           Str.concat(
             Str.clone(url),
             ".md: site/messages.json lacks a program; run `python3 ci/site.py --update`"

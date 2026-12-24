@@ -4,9 +4,7 @@ import "money.vow";
 
 // The largest balance, one trillion cents. Every amount is at most this, so a sum of two
 // amounts cannot overflow, and `auto` can prove the new balance stays in range.
-fn Account.limit() -> i64 {
-  1000000000000
-}
+fn Account.limit() -> i64 { 1000000000000 }
 
 type Account { mk(cents: i64, ghost lo: 0 <= cents, ghost hi: cents <= Account.limit()) }
 
@@ -15,10 +13,7 @@ fn Account.empty() -> Account { Account.mk(0) }
 fn Account.cents(a: Account) -> i64 { a.cents }
 
 // The result of an operation that can be refused: the account either way.
-type Outcome {
-  done(a: Account),
-  refused(a: Account),
-}
+type Outcome { done(a: Account), refused(a: Account) }
 
 fn Account.deposit(a: Account, amount: i64) -> Outcome
   where 0 <= amount, amount <= Account.limit() {

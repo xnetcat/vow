@@ -4,13 +4,13 @@ import "filter.vow";
 
 // ----- The memory -----
 
-fn run.height(ref m: value.Memory) -> i64 { vec.len(i64, m.stack) }
+fn run.height(ref m: value.Memory) -> i64 { vec.len(m.stack) }
 
 fn run.get(ref m: value.Memory, i: i64) -> i64 { read.stacked(m.stack, i) }
 
 // Takes away the values on the stack from `base` up to `from`, and moves those above down.
 fn run.close_gap(v: vec.Vec(i64), to: i64, from: i64, left: i64) -> vec.Vec(i64) decreases left {
-  if from < vec.len(i64, v) && 0 < left {
+  if from < vec.len(v) && 0 < left {
     let x = read.stacked(v, from);
     run.close_gap(read.put(v, to, x), to + 1, from + 1, left - 1)
   } else {
@@ -23,7 +23,7 @@ fn run.drop_under(m: value.Memory, base: i64, from: i64) -> value.Memory {
     m
   } else {
     let memory(pool, tape, stack, error) = m;
-    let n = vec.len(i64, stack);
+    let n = vec.len(stack);
     value.Memory.memory(pool, tape, run.close_gap(stack, base, from, n), error)
   }
 }
@@ -46,8 +46,7 @@ fn run.push_made(x: value.Made) -> value.Memory {
 // ----- What is wrong -----
 
 // The first byte of the character that has the byte at `i`.
-fn run.character_start(ref s: Str, i: i64) -> i64
-  decreases i {
+fn run.character_start(ref s: Str, i: i64) -> i64 decreases i {
   if 0 < i && text.is_tail(text.byte_at(s, i)) { run.character_start(s, i - 1) } else { i }
 }
 
@@ -86,8 +85,7 @@ proc run.fail_loop(ref src: Str, m: value.Memory, v: i64) -> value.Memory {
 // ----- The order of values -----
 
 // The bits of the first seven bytes of a text.
-fn run.first_bytes(ref s: Str, i: i64, to: i64, left: i64, x: i64) -> i64
-  decreases left {
+fn run.first_bytes(ref s: Str, i: i64, to: i64, left: i64, x: i64) -> i64 decreases left {
   if 0 < left {
     let b = if i < to { text.byte_at(s, i) } else { 0 };
     run.first_bytes(s, i + 1, to, left - 1, 256 * x + b)
@@ -123,11 +121,11 @@ fn run.rank(ref src: Str, ref m: value.Memory, v: i64) -> i64 {
 }
 
 proc run.ranks(ref src: Str, ref m: value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(i64) {
-  let n = vec.len(i64, keys);
-  loop (i: i64 = 0, r: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+  let n = vec.len(keys);
+  loop (i: i64 = 0, r: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
     if i < n {
       let x = run.rank(src, m, read.stacked(keys, i));
-      continue(i + 1, vec.push(i64, r, x))
+      continue(i + 1, vec.push(r, x))
     } else {
       break(r)
     }
@@ -135,7 +133,7 @@ proc run.ranks(ref src: Str, ref m: value.Memory, ref keys: vec.Vec(i64)) -> vec
 }
 
 fn run.numbers(v: vec.Vec(i64), i: i64, n: i64) -> vec.Vec(i64) decreases n - i {
-  if 0 <= i && i < n { run.numbers(vec.push(i64, v, i), i + 1, n) } else { v }
+  if 0 <= i && i < n { run.numbers(vec.push(v, i), i + 1, n) } else { v }
 }
 
 // A name on the tape, and where its value is.
@@ -143,16 +141,14 @@ fn run.names_of(ref m: value.Memory, v: i64, i: i64, out: vec.Vec(i64), left: i6
   decreases left {
   if 0 < left {
     let x = value.on_tape(m, i);
-    run.names_of(m, v, i + 2, vec.push(i64, out, x), left - 1)
+    run.names_of(m, v, i + 2, vec.push(out, x), left - 1)
   } else {
     out
   }
 }
 
 // How many elements or members an array or an object has.
-fn run.size(ref m: value.Memory, v: i64) -> i64 {
-  value.on_tape(m, value.rest(v))
-}
+fn run.size(ref m: value.Memory, v: i64) -> i64 { value.on_tape(m, value.rest(v)) }
 
 fn run.element(ref m: value.Memory, v: i64, i: i64) -> i64 {
   value.on_tape(m, value.rest(v) + 1 + i)
@@ -189,8 +185,8 @@ rec {
       // The names in their order, and then the values.
       let n = run.size(m, a);
       let l = run.size(m, b);
-      let x = run.names_of(m, a, value.rest(a) + 1, vec.with_capacity(i64, n), n);
-      let y = run.names_of(m, b, value.rest(b) + 1, vec.with_capacity(i64, l), l);
+      let x = run.names_of(m, a, value.rest(a) + 1, vec.with_capacity(n), n);
+      let y = run.names_of(m, b, value.rest(b) + 1, vec.with_capacity(l), l);
       let p = run.order(src, m, x);
       let q = run.order(src, m, y);
       let c = loop (i: i64 = 0) -> i64 {
@@ -218,25 +214,25 @@ rec {
           }
         }
       };
-      vec.drop(i64, x);
-      vec.drop(i64, y);
-      vec.drop(i64, p);
-      vec.drop(i64, q);
+      vec.drop(x);
+      vec.drop(y);
+      vec.drop(p);
+      vec.drop(q);
       c
     }
   }
 
   // The numbers of `keys` in the order of their values; equal ones stay in the order in which they are.
   proc run.order(ref src: Str, ref m: value.Memory, ref keys: vec.Vec(i64)) -> vec.Vec(i64) {
-    let n = vec.len(i64, keys);
+    let n = vec.len(keys);
     let ranks = run.ranks(src, m, keys);
     // Sorted pieces of `width` are merged two by two, from `v` to `w`.
     let r = loop (
-      width: i64 = 1, v: vec.Vec(i64) = run.numbers(vec.with_capacity(i64, n), 0, n),
-      w: vec.Vec(i64) = vec.with_capacity(i64, n)
+      width: i64 = 1, v: vec.Vec(i64) = run.numbers(vec.with_capacity(n), 0, n),
+      w: vec.Vec(i64) = vec.with_capacity(n)
     ) -> vec.Vec(i64) {
       if n <= width {
-        vec.drop(i64, w);
+        vec.drop(w);
         break(v)
       } else {
         let w = loop (lo: i64 = 0, w: vec.Vec(i64) = w) -> vec.Vec(i64) {
@@ -257,14 +253,14 @@ rec {
                   run.compare(src, m, read.stacked(keys, x), read.stacked(keys, y)) <= 0
                 };
                 if first {
-                  continue(i + 1, j, vec.push(i64, w, x))
+                  continue(i + 1, j, vec.push(w, x))
                 } else {
-                  continue(i, j + 1, vec.push(i64, w, y))
+                  continue(i, j + 1, vec.push(w, y))
                 }
               } else if i < mid {
-                continue(i + 1, j, vec.push(i64, w, x))
+                continue(i + 1, j, vec.push(w, x))
               } else if j < hi {
-                continue(i, j + 1, vec.push(i64, w, y))
+                continue(i, j + 1, vec.push(w, y))
               } else {
                 break(w)
               }
@@ -275,7 +271,7 @@ rec {
         continue(2 * width, w, read.cut(v, 0))
       }
     };
-    vec.drop(i64, ranks);
+    vec.drop(ranks);
     r
   }
 }
@@ -283,10 +279,9 @@ rec {
 // ----- Parts of values -----
 
 // The number of characters from `i` to `to`.
-fn run.characters(ref s: Str, i: i64, to: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases to - i {
+fn run.characters(ref s: Str, i: i64, to: i64, n: i64) -> i64 where 0 <= i decreases to - i {
   if i < to && i < Str.len(s) {
-    run.characters(s, i + 1, to, if text.is_tail(Str.byte(s, i)) { n } else { n + 1 })
+    run.characters(s, i + 1, to, if text.is_tail(s[i]) { n } else { n + 1 })
   } else {
     n
   }
@@ -304,12 +299,9 @@ fn run.characters_of(ref src: Str, ref m: value.Memory, v: i64) -> i64 {
 }
 
 // The place behind `n` characters from `i` on; not behind `to`.
-fn run.after_characters(
-  ref s: Str, i: i64, to: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> i64
-  decreases to - i {
+fn run.after_characters(ref s: Str, i: i64, to: i64, n: i64) -> i64 where 0 <= i decreases to - i {
   if i < to && i < Str.len(s) {
-    if text.is_tail(Str.byte(s, i)) {
+    if text.is_tail(s[i]) {
       run.after_characters(s, i + 1, to, n)
     } else if n <= 0 {
       i
@@ -854,14 +846,14 @@ proc run.keys(ref src: Str, m: value.Memory, v: i64, sorted: Bool) -> value.Made
     let n = run.size(m, v);
     let base = run.height(m);
     let names = if t == 5 {
-      run.numbers(vec.new(i64), 0, n)
+      run.numbers(vec.new(), 0, n)
     } else {
-      run.names_of(m, v, value.rest(v) + 1, vec.with_capacity(i64, n), n)
+      run.names_of(m, v, value.rest(v) + 1, vec.with_capacity(n), n)
     };
     let order = if t == 6 && sorted {
       run.order(src, m, names)
     } else {
-      run.numbers(vec.new(i64), 0, n)
+      run.numbers(vec.new(), 0, n)
     };
     let m = loop (i: i64 = 0, m: value.Memory = m) -> value.Memory {
       if i < n {
@@ -871,8 +863,8 @@ proc run.keys(ref src: Str, m: value.Memory, v: i64, sorted: Bool) -> value.Made
         break(m)
       }
     };
-    vec.drop(i64, names);
-    vec.drop(i64, order);
+    vec.drop(names);
+    vec.drop(order);
     read.pack(m, base, false)
   }
 }
@@ -1224,10 +1216,10 @@ proc run.with_value(ref src: Str, m: value.Memory, op: i64, x: i64, y: i64) -> v
 // What `sort_by` and its like make of the elements on the stack from `base` to `end`, whose keys follow them.
 proc run.arrange(ref src: Str, m: value.Memory, op: i64, base: i64, end: i64) -> value.Made {
   let n = end - base;
-  let keys = loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(i64, n)) -> vec.Vec(i64) {
+  let keys = loop (i: i64 = 0, v: vec.Vec(i64) = vec.with_capacity(n)) -> vec.Vec(i64) {
     if i < n {
       let x = run.get(m, end + i);
-      continue(i + 1, vec.push(i64, v, x))
+      continue(i + 1, vec.push(v, x))
     } else {
       break(v)
     }
@@ -1271,10 +1263,10 @@ proc run.arrange(ref src: Str, m: value.Memory, op: i64, base: i64, end: i64) ->
         }
       }
     };
-    vec.drop(i64, order);
+    vec.drop(order);
     read.pack(m, top, false)
   };
-  vec.drop(i64, keys);
+  vec.drop(keys);
   value.Made.made(read.cut_stack(m, base), r)
 }
 
@@ -1477,13 +1469,13 @@ rec {
       },
       object(parts) => {
         let base = run.height(m);
-        let n = vec.len(filter.Filter, parts);
+        let n = vec.len(parts);
         let m = run.product(parts, src, run.reserve(m, n), x, 0, base, true);
         run.drop_under(m, base, base + n)
       },
       text(parts) => {
         let base = run.height(m);
-        let n = vec.len(filter.Filter, parts);
+        let n = vec.len(parts);
         let m = run.product(parts, src, run.reserve(m, n), x, n - 1, base, false);
         run.drop_under(m, base, base + n)
       },
@@ -1761,9 +1753,9 @@ rec {
     ref parts: vec.Vec(filter.Filter), ref src: Str, m: value.Memory, x: i64, i: i64, slots: i64,
     object: Bool
   ) -> value.Memory {
-    if 0 <= i && i < vec.len(filter.Filter, parts) {
+    if 0 <= i && i < vec.len(parts) {
       let from = run.height(m);
-      let m = run.filter(vec.at(filter.Filter, parts, i), src, m, x);
+      let m = run.filter(parts[i], src, m, x);
       let end = run.height(m);
       let next = if object { i + 1 } else { i - 1 };
       let named = object && i64.and(i, 1) == 1;
@@ -1790,7 +1782,7 @@ rec {
         run.drop_under(if m.error == 0 { run.with_error(m, e) } else { m }, from, end)
       }
     } else {
-      let n = vec.len(filter.Filter, parts);
+      let n = vec.len(parts);
       run.put_together(src, m, slots, n, object)
     }
   }

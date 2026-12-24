@@ -25,27 +25,26 @@ type ignore.Rules : Own {
   ),
 }
 
-fn ignore.nothing() -> ignore.Rules {
-  ignore.Rules.rules(vec.new(ignore.Rule), vec.new(ignore.Rule), vec.new(ignore.Rule), false)
-}
+fn ignore.nothing() -> ignore.Rules { ignore.Rules.rules(vec.new(), vec.new(), vec.new(), false) }
 
 fn ignore.free(r: ignore.Rules) -> Unit {
   let rules(a, b, c, _) = r;
-  let _ = vec.free_all(ignore.Rule, a, ignore.free_rule);
-  let _ = vec.free_all(ignore.Rule, b, ignore.free_rule);
-  vec.free_all(ignore.Rule, c, ignore.free_rule)
+  let _ = vec.free_all(a, ignore.free_rule);
+  let _ = vec.free_all(b, ignore.free_rule);
+  vec.free_all(c, ignore.free_rule)
 }
 
 fn ignore.copy_from(
-  ref v: vec.Vec(ignore.Rule), i: i64, r: vec.Vec(ignore.Rule), ghost lo: Eq(Bool, 0 <= i, true)
-) -> vec.Vec(ignore.Rule) decreases vec.len(ignore.Rule, v) - i {
-  if i < vec.len(ignore.Rule, v) {
-    let x = match vec.at(ignore.Rule, v, i) {
+  ref v: vec.Vec(ignore.Rule), i: i64, r: vec.Vec(ignore.Rule)
+) -> vec.Vec(ignore.Rule)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let x = match v[i] {
       rule(p, kind, base, above, keeps, dirs) => ignore.Rule.rule(
         Str.clone(p), kind, base, Str.clone(above), keeps, dirs
       ),
     };
-    ignore.copy_from(v, i + 1, vec.push(ignore.Rule, r, x))
+    ignore.copy_from(v, i + 1, vec.push(r, x))
   } else {
     r
   }
@@ -53,15 +52,13 @@ fn ignore.copy_from(
 
 fn ignore.copy(ref r: ignore.Rules) -> ignore.Rules {
   ignore.Rules.rules(
-    ignore.copy_from(r.own, 0, vec.new(ignore.Rule)),
-    ignore.copy_from(r.plain, 0, vec.new(ignore.Rule)),
-    ignore.copy_from(r.git, 0, vec.new(ignore.Rule)), r.repository
+    ignore.copy_from(r.own, 0, vec.new()), ignore.copy_from(r.plain, 0, vec.new()),
+    ignore.copy_from(r.git, 0, vec.new()), r.repository
   )
 }
 
 // Whether the bytes of `s` from `i` up to `end` all stand for themselves.
-fn ignore.is_literal(ref s: Str, i: i64, end: i64) -> Bool
-  decreases end - i {
+fn ignore.is_literal(ref s: Str, i: i64, end: i64) -> Bool decreases end - i {
   if 0 <= i && i < end {
     let c = text.byte_at(s, i);
     c != '*' && c != '?' && c != '[' && c != '\\' && ignore.is_literal(s, i + 1, end)
@@ -75,8 +72,7 @@ fn ignore.has_slash(ref s: Str, i: i64, end: i64) -> Bool decreases end - i {
 }
 
 // The end of the line up to `end` without white space, but with a space that has a backslash before it.
-fn ignore.line_end(ref s: Str, from: i64, end: i64) -> i64
-  decreases end - from {
+fn ignore.line_end(ref s: Str, from: i64, end: i64) -> i64 decreases end - from {
   if 0 <= from && from < end {
     let c = text.byte_at(s, end - 1);
     if (c == ' ' || c == 9 || c == 13) && text.byte_at(s, end - 2) != '\\' {
@@ -113,10 +109,7 @@ fn ignore.add_line(
     if end <= i {
       v
     } else if rooted || ignore.has_slash(s, i, end) {
-      vec.push(
-        ignore.Rule, v,
-        ignore.Rule.rule(text.slice(s, i, end), 3, base, Str.clone(above), keeps, dirs)
-      )
+      vec.push(v, ignore.Rule.rule(text.slice(s, i, end), 3, base, Str.clone(above), keeps, dirs))
     } else {
       let kind = if ignore.is_literal(s, i, end) {
         0
@@ -126,7 +119,7 @@ fn ignore.add_line(
         2
       };
       vec.push(
-        ignore.Rule, v,
+        v,
         ignore.Rule.rule(
           text.slice(s, if kind == 1 { i + 1 } else { i }, end), kind, base, "", keeps, dirs
         ),
@@ -137,9 +130,9 @@ fn ignore.add_line(
 
 // Adds the rules in the text `s` of a file from byte `i` on.
 fn ignore.add(
-  v: vec.Vec(ignore.Rule), ref s: Str, i: i64, base: i64, ref above: Str,
-  ghost lo: Eq(Bool, 0 <= i, true)
-) -> vec.Vec(ignore.Rule) decreases Str.len(s) - i {
+  v: vec.Vec(ignore.Rule), ref s: Str, i: i64, base: i64, ref above: Str
+) -> vec.Vec(ignore.Rule)
+  where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let end = match text.find_byte(s, 10, i) {
       some(k) => k,
@@ -176,14 +169,11 @@ fn ignore.fits(ref r: ignore.Rule, ref path: Str, name: i64, dir: Bool) -> Bool 
 }
 
 // What the last rule that fits says: 1 the path is left out, 2 it is kept; 0 if none fits.
-fn ignore.last(
-  ref v: vec.Vec(ignore.Rule), i: i64, ref path: Str, name: i64, dir: Bool,
-  ghost hi: Eq(Bool, i <= vec.len(ignore.Rule, v), true)
-) -> i64
-  decreases i {
+fn ignore.last(ref v: vec.Vec(ignore.Rule), i: i64, ref path: Str, name: i64, dir: Bool) -> i64
+  where i <= vec.len(v) decreases i {
   if 0 < i {
-    if ignore.fits(vec.at(ignore.Rule, v, i - 1), path, name, dir) {
-      if vec.at(ignore.Rule, v, i - 1).keeps { 2 } else { 1 }
+    if ignore.fits(v[i - 1], path, name, dir) {
+      if v[i - 1].keeps { 2 } else { 1 }
     } else {
       ignore.last(v, i - 1, path, name, dir)
     }
@@ -194,14 +184,10 @@ fn ignore.last(
 
 // Whether the search leaves out `path`, whose last name begins at `name`: by a rule, or as a hidden name that no rule keeps.
 fn ignore.leaves_out(ref r: ignore.Rules, ref path: Str, name: i64, dir: Bool) -> Bool {
-  let a = ignore.last(r.own, vec.len(ignore.Rule, r.own), path, name, dir);
-  let b = if a == 0 {
-    ignore.last(r.plain, vec.len(ignore.Rule, r.plain), path, name, dir)
-  } else {
-    a
-  };
+  let a = ignore.last(r.own, vec.len(r.own), path, name, dir);
+  let b = if a == 0 { ignore.last(r.plain, vec.len(r.plain), path, name, dir) } else { a };
   let c = if b == 0 && r.repository {
-    ignore.last(r.git, vec.len(ignore.Rule, r.git), path, name, dir)
+    ignore.last(r.git, vec.len(r.git), path, name, dir)
   } else {
     b
   };

@@ -9,9 +9,7 @@ import "std/crypto/ct.vow";
 import "std/text.vow";
 
 // The hash so far: eight words, of 32 bits for SHA-256 and 64 for the others.
-type sha2.State {
-  mk(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64),
-}
+type sha2.State { mk(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) }
 
 // The first 32 or 64 bits of the fractional parts of the square roots of the first eight primes,
 // and for SHA-384 of the next eight.
@@ -34,16 +32,10 @@ fn sha2.start(kind: i64) -> sha2.State {
 }
 
 // Word `t` of the schedule.
-fn sha2.at(
-  ref w: Array(i64, 80), t: i64, ghost lo: Eq(Bool, 0 <= t, true), ghost hi: Eq(Bool, t < 80, true)
-) -> i64 {
-  Array.get(i64, 80, w, t)
-}
+fn sha2.at(ref w: Array(i64, 80), t: i64) -> i64 where 0 <= t, t < 80 { w[t] }
 
 // Bit by bit, `b` where `a` is 1 and `c` where it is 0; and what at least two of the three have.
-fn sha2.choice(a: i64, b: i64, c: i64) -> i64 {
-  i64.xor(c, i64.and(a, i64.xor(b, c)))
-}
+fn sha2.choice(a: i64, b: i64, c: i64) -> i64 { i64.xor(c, i64.and(a, i64.xor(b, c))) }
 fn sha2.most(a: i64, b: i64, c: i64) -> i64 { i64.or(i64.and(a, b), i64.and(c, i64.or(a, b))) }
 
 // ----- Words of 32 bits -----
@@ -52,7 +44,8 @@ fn sha2.most(a: i64, b: i64, c: i64) -> i64 { i64.or(i64.and(a, b), i64.and(c, i
 // What a round adds to `d`, and what it adds to that to make the new `a`. `x` is the word of the
 // message and the constant of the round.
 fn sha2.first256(e: i64, f: i64, g: i64, h: i64, x: i64) -> i64 {
-  h + x + sha2.choice(e, f, g) + i64.xor(i64.xor(word.turn32(e, 6), word.turn32(e, 11)), word.turn32(e, 25))
+  h + x + sha2.choice(e, f, g)
+    + i64.xor(i64.xor(word.turn32(e, 6), word.turn32(e, 11)), word.turn32(e, 25))
 }
 
 fn sha2.second256(a: i64, b: i64, c: i64) -> i64 {
@@ -145,29 +138,25 @@ proc sha2.rounds256(ref w: Array(i64, 80), start: sha2.State) -> sha2.State {
 }
 
 // The words of the 64 bytes of `b` from `from` on, and those made of them.
-proc sha2.schedule256(
-  ref b: Bytes(128), from: i64, w: Array(i64, 80), ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, from <= 64, true)
-) -> Array(i64, 80) {
-  let w = loop (i: i64 = 0, w: Array(i64, 80) = w, ghost ilo: Eq(Bool, 0 <= i, true)) -> Array(
-    i64, 80
-  ) {
+proc sha2.schedule256(ref b: Bytes(128), from: i64, w: Array(i64, 80)) -> Array(i64, 80)
+  where 0 <= from, from <= 64 {
+  let w = loop (i: i64 = 0, w: Array(i64, 80) = w) -> Array(i64, 80) where 0 <= i {
     if i < 8 {
-      let x = word.load_high(128, b, from + 8 * i);
-      let w = Array.set(i64, 80, w, 2 * i, i64.shr_u(x, 32));
-      continue(i + 1, Array.set(i64, 80, w, 2 * i + 1, word.low32(x)))
+      let x = word.load_high(b, from + 8 * i);
+      let w = Array.set(w, 2 * i, i64.shr_u(x, 32));
+      continue(i + 1, Array.set(w, 2 * i + 1, word.low32(x)))
     } else {
       break(w)
     }
   };
-  loop (t: i64 = 16, w: Array(i64, 80) = w, ghost tlo: Eq(Bool, 16 <= t, true)) -> Array(i64, 80) {
+  loop (t: i64 = 16, w: Array(i64, 80) = w) -> Array(i64, 80) where 16 <= t {
     if t < 64 {
       let x = sha2.at(w, t - 15);
       let y = sha2.at(w, t - 2);
       let s0 = i64.xor(i64.xor(word.turn32(x, 7), word.turn32(x, 18)), i64.shr_u(x, 3));
       let s1 = i64.xor(i64.xor(word.turn32(y, 17), word.turn32(y, 19)), i64.shr_u(y, 10));
       let x = word.low32(s0 + s1 + sha2.at(w, t - 16) + sha2.at(w, t - 7));
-      continue(t + 1, Array.set(i64, 80, w, t, x))
+      continue(t + 1, Array.set(w, t, x))
     } else {
       break(w)
     }
@@ -289,23 +278,17 @@ proc sha2.rounds512(ref w: Array(i64, 80), start: sha2.State) -> sha2.State {
 }
 
 proc sha2.schedule512(ref b: Bytes(128), w: Array(i64, 80)) -> Array(i64, 80) {
-  let w = loop (i: i64 = 0, w: Array(i64, 80) = w, ghost ilo: Eq(Bool, 0 <= i, true)) -> Array(
-    i64, 80
-  ) {
-    if i < 16 {
-      continue(i + 1, Array.set(i64, 80, w, i, word.load_high(128, b, 8 * i)))
-    } else {
-      break(w)
-    }
+  let w = loop (i: i64 = 0, w: Array(i64, 80) = w) -> Array(i64, 80) where 0 <= i {
+    if i < 16 { continue(i + 1, Array.set(w, i, word.load_high(b, 8 * i))) } else { break(w) }
   };
-  loop (t: i64 = 16, w: Array(i64, 80) = w, ghost tlo: Eq(Bool, 16 <= t, true)) -> Array(i64, 80) {
+  loop (t: i64 = 16, w: Array(i64, 80) = w) -> Array(i64, 80) where 16 <= t {
     if t < 80 {
       let x = sha2.at(w, t - 15);
       let y = sha2.at(w, t - 2);
       let s0 = i64.xor(i64.xor(word.turn(x, 1), word.turn(x, 8)), i64.shr_u(x, 7));
       let s1 = i64.xor(i64.xor(word.turn(y, 19), word.turn(y, 61)), i64.shr_u(y, 6));
       let x = s0 + s1 + sha2.at(w, t - 16) + sha2.at(w, t - 7);
-      continue(t + 1, Array.set(i64, 80, w, t, x))
+      continue(t + 1, Array.set(w, t, x))
     } else {
       break(w)
     }
@@ -319,33 +302,25 @@ proc sha2.schedule512(ref b: Bytes(128), w: Array(i64, 80)) -> Array(i64, 80) {
 type sha2.Hasher : Own {
   mk(
     kind: i64, s: sha2.State, b: Bytes(128), w: Array(i64, 80), have: i64, total: i64,
-    ghost lo: Eq(Bool, 0 <= have, true), ghost hi: Eq(Bool, have < 128, true)
+    ghost lo: 0 <= have, ghost hi: have < 128
   ),
 }
 
 fn sha2.new(kind: i64) -> sha2.Hasher {
-  sha2.Hasher.mk(kind, sha2.start(kind), Bytes.new(128, 0), Array.new(i64, 80, 0), 0, 0)
+  sha2.Hasher.mk(kind, sha2.start(kind), Bytes.new(128, 0), Array.new(80, 0), 0, 0)
 }
 
 // How many bytes a hash has.
-fn sha2.size(kind: i64) -> i64 {
-  if kind == 256 { 32 } else if kind == 384 { 48 } else { 64 }
-}
+fn sha2.size(kind: i64) -> i64 { if kind == 256 { 32 } else if kind == 384 { 48 } else { 64 } }
 
 // The size of a block: 64 or 128 bytes.
-fn sha2.block(kind: i64) -> i64 {
-  if kind == 256 { 64 } else { 128 }
-}
+fn sha2.block(kind: i64) -> i64 { if kind == 256 { 64 } else { 128 } }
 
 // What the rounds work on: the hash so far, a block or two of the message, and the schedule.
-type sha2.Work : Own {
-  mk(s: sha2.State, b: Bytes(128), w: Array(i64, 80)),
-}
+type sha2.Work : Own { mk(s: sha2.State, b: Bytes(128), w: Array(i64, 80)) }
 
 // The hash after the 64 bytes of the buffer from `from` on, for SHA-256.
-proc sha2.mix_half(
-  k: sha2.Work, from: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= 64, true)
-) -> sha2.Work {
+proc sha2.mix_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
   let mk(s, b, w) = k;
   let w = sha2.schedule256(b, from, w);
   let s = sha2.rounds256(w, s);
@@ -365,23 +340,19 @@ proc sha2.mix(kind: i64, k: sha2.Work) -> sha2.Work {
 }
 
 // The hasher after the `len` bytes of `t` from `from` on.
-proc sha2.add_part(
-  h: sha2.Hasher, ref t: Str, from: i64, len: i64, ghost flo: Eq(Bool, 0 <= from, true),
-  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= Str.len(t) - from, true)
-) -> sha2.Hasher {
+proc sha2.add_part(h: sha2.Hasher, ref t: Str, from: i64, len: i64) -> sha2.Hasher
+  where 0 <= from, 0 <= len, len <= Str.len(t) - from {
   let mk(kind, s, b, w, have, total) = h;
   loop (
     s: sha2.State = s, b: Bytes(128) = b, w: Array(i64, 80) = w, have: i64 = have, at: i64 = from,
-    left: i64 = len, ghost hlo: Eq(Bool, 0 <= have, true), ghost hhi: Eq(Bool, have < 128, true),
-    ghost alo: Eq(Bool, 0 <= at, true), ghost llo: Eq(Bool, 0 <= left, true),
-    ghost lhi: Eq(Bool, left <= Str.len(t) - at, true)
-  ) -> sha2.Hasher {
+    left: i64 = len
+  ) -> sha2.Hasher where 0 <= have, have < 128, 0 <= at, 0 <= left, left <= Str.len(t) - at {
     if left < 128 - have {
-      let b = word.put_text(128, b, have, t, at, left);
+      let b = word.put_text(b, have, t, at, left);
       break(sha2.Hasher.mk(kind, s, b, w, have + left, total + len))
     } else {
       let n = 128 - have;
-      let b = word.put_text(128, b, have, t, at, n);
+      let b = word.put_text(b, have, t, at, n);
       let mk(s, b, w) = sha2.mix(kind, sha2.Work.mk(s, b, w));
       continue(s, b, w, 0, at + n, left - n)
     }
@@ -414,25 +385,25 @@ proc sha2.finish(h: sha2.Hasher) -> Str {
   let mk(kind, s, b, w, have, total) = h;
   // A byte 128, zeros, and the length in bits at the end of a block. SHA-512 has 16 bytes for
   // the length, of which the first 8 are always 0 here.
-  let b = word.fill(128, Bytes.set(128, b, have, 128), have + 1, 127 - have, 0);
+  let b = word.fill(Bytes.set(b, have, 128), have + 1, 127 - have, 0);
   let k = sha2.Work.mk(s, b, w);
   let short = kind == 256;
   let over = if short { 119 < have } else { 111 < have };
   let k = if over {
     let mk(s, b, w) = sha2.mix(kind, k);
-    let b = word.fill(128, b, 0, 128, 0);
+    let b = word.fill(b, 0, 128, 0);
     sha2.Work.mk(s, b, w)
   } else {
     k
   };
   let mk(s, b, w) = k;
   let mk(s, b, w) = if (if short { over || have < 56 } else { false }) {
-    sha2.mix_half(sha2.Work.mk(s, word.store_high(128, b, 56, 8 * total), w), 0)
+    sha2.mix_half(sha2.Work.mk(s, word.store_high(b, 56, 8 * total), w), 0)
   } else {
-    sha2.mix(kind, sha2.Work.mk(s, word.store_high(128, b, 120, 8 * total), w))
+    sha2.mix(kind, sha2.Work.mk(s, word.store_high(b, 120, 8 * total), w))
   };
-  ct.wipe(128, b);
-  ct.wipe_words(80, w);
+  ct.wipe(b);
+  ct.wipe_words(w);
   sha2.digest(kind, s)
 }
 
@@ -440,20 +411,18 @@ proc sha2.finish(h: sha2.Hasher) -> Str {
 proc sha2.so_far(ref h: sha2.Hasher) -> Str {
   match h {
     mk(kind, s, b, w, have, total) => {
-      let copy = word.put_bytes(128, Bytes.new(128, 0), 0, 128, b, 0, 128);
-      sha2.finish(sha2.Hasher.mk(kind, s, copy, Array.new(i64, 80, 0), have, total))
+      let copy = word.put_bytes(Bytes.new(128, 0), 0, 128, b, 0, 128);
+      sha2.finish(sha2.Hasher.mk(kind, s, copy, Array.new(80, 0), have, total))
     },
   }
 }
 
 // The hash of a string: 32, 48 or 64 bytes.
-proc sha2.of(kind: i64, ref t: Str) -> Str {
-  sha2.finish(sha2.add(sha2.new(kind), t))
-}
+proc sha2.of(kind: i64, ref t: Str) -> Str { sha2.finish(sha2.add(sha2.new(kind), t)) }
 
 // Frees a hasher whose hash nobody wants.
-proc sha2.drop(h: sha2.Hasher) -> Unit {
+proc sha2.drop(h: sha2.Hasher) {
   let mk(kind, s, b, w, have, total) = h;
-  ct.wipe(128, b);
-  ct.wipe_words(80, w)
+  ct.wipe(b);
+  ct.wipe_words(w)
 }

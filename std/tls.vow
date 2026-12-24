@@ -26,9 +26,7 @@ import "std/time.vow";
 // An alert is a number below 256 by which one side tells the other what is wrong before it ends the
 // connection. 2000 and an alert: we sent it. 3000 and an alert: we got it.
 
-fn tls.unexpected() -> i64 {
-  2010
-}
+fn tls.unexpected() -> i64 { 2010 }
 fn tls.bad_record() -> i64 { 2020 }
 fn tls.too_long() -> i64 { 2022 }
 fn tls.no_match() -> i64 { 2040 }
@@ -42,13 +40,9 @@ fn tls.unasked() -> i64 { 2110 }
 fn tls.no_protocol() -> i64 { 2120 }
 
 // The connection ended although the other side had not said that it would: something may be missing.
-fn tls.cut_off() -> i64 {
-  5000
-}
+fn tls.cut_off() -> i64 { 5000 }
 // The files given for a server do not hold a certificate and its key.
-fn tls.bad_identity() -> i64 {
-  5001
-}
+fn tls.bad_identity() -> i64 { 5001 }
 // No certificates that are trusted were found.
 fn tls.no_roots() -> i64 { 5002 }
 
@@ -184,9 +178,7 @@ fn tls.message(code: i64) -> Str {
 
 // ----- Writing messages -----
 
-fn tls.push16(s: Str, x: i64) -> Str {
-  text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x)
-}
+fn tls.push16(s: Str, x: i64) -> Str { text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x) }
 fn tls.push24(s: Str, x: i64) -> Str { tls.push16(text.push_byte(s, i64.shr_u(x, 16)), x) }
 
 // `body`, which is freed, with its length before it in 1, 2 or 3 bytes.
@@ -207,15 +199,11 @@ fn tls.put(s: Str, width: i64, body: Str) -> Str {
 fn tls.extension(s: Str, kind: i64, body: Str) -> Str { tls.put(tls.push16(s, kind), 2, body) }
 
 // A handshake message.
-fn tls.framed(kind: i64, body: Str) -> Str {
-  tls.put(text.push_byte("", kind), 3, body)
-}
+fn tls.framed(kind: i64, body: Str) -> Str { tls.put(text.push_byte("", kind), 3, body) }
 
 // ----- Reading messages -----
 
-fn tls.get16(ref s: Str, at: i64) -> i64 {
-  256 * text.byte_at(s, at) + text.byte_at(s, at + 1)
-}
+fn tls.get16(ref s: Str, at: i64) -> i64 { 256 * text.byte_at(s, at) + text.byte_at(s, at + 1) }
 
 type tls.Span { ok(from: i64, to: i64), bad }
 
@@ -338,7 +326,7 @@ type tls.Keys : Own {
   over(code: i64),
 }
 
-proc tls.drop_keys(k: tls.Keys) -> Unit {
+proc tls.drop_keys(k: tls.Keys) {
   match k {
     open => Unit.unit,
     shut(suite, key, iv, seq, secret) => {
@@ -355,9 +343,9 @@ proc tls.keys(suite: i64, secret: Str) -> tls.Keys {
   let s = hkdf.label(kind, secret, "iv", "", 12);
   let n = Str.len(s);
   let b = Bytes.new(12, 0);
-  let b = if n == 12 { word.put_text(12, b, 0, s, 0, n) } else { b };
-  let iv = chacha.Nonce.mk(word.low32(word.load(12, b, 0)), word.load(12, b, 4));
-  ct.wipe(12, b);
+  let b = if n == 12 { word.put_text(b, 0, s, 0, n) } else { b };
+  let iv = chacha.Nonce.mk(word.low32(word.load(b, 0)), word.load(b, 4));
+  ct.wipe(b);
   ct.wipe_text(s);
   tls.Keys.shut(suite, key, iv, 0, secret)
 }
@@ -409,8 +397,8 @@ type tls.State : Own {
     owed: Str,
     // Whether the handshake is over, and whether we are the server.
     done: Bool,
-    server: Bool, spare: tls.Spare, ghost lo: Eq(Bool, 0 <= from, true),
-    ghost mid: Eq(Bool, from <= to, true), ghost hi: Eq(Bool, to <= 65536, true)
+    server: Bool, spare: tls.Spare, ghost lo: 0 <= from, ghost mid: from <= to,
+    ghost hi: to <= 65536
   ),
 }
 
@@ -418,7 +406,7 @@ fn tls.start(server: Bool) -> tls.State {
   tls.State.mk(tls.Keys.open, tls.Keys.open, 0, 0, "", "", false, server, tls.Spare.mk(0, 0))
 }
 
-proc tls.drop_state(t: tls.State) -> Unit {
+proc tls.drop_state(t: tls.State) {
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   tls.drop_keys(in);
   tls.drop_keys(out);
@@ -429,43 +417,37 @@ proc tls.drop_state(t: tls.State) -> Unit {
 // ----- Sending -----
 
 // The five bytes before a record: its kind, a version that never changes, and how long it is.
-fn tls.record_head(
-  ghost n: i64, b: Bytes(n), at: i64, kind: i64, len: i64, ghost alo: Eq(Bool, 0 <= at, true),
-  ghost fits: Eq(Bool, 0 <= n && at <= n - 5, true)
-) -> Bytes(n) {
-  let b = Bytes.set(n, Bytes.set(n, b, at, i64.and(kind, 255)), at + 1, 3);
-  let b = Bytes.set(n, Bytes.set(n, b, at + 2, 3), at + 3, i64.and(i64.shr_u(len, 8), 255));
-  Bytes.set(n, b, at + 4, i64.and(len, 255))
+fn tls.record_head(ghost n: i64, b: Bytes(n), at: i64, kind: i64, len: i64) -> Bytes(n)
+  where 0 <= at, 0 <= n && at <= n - 5 {
+  let b = Bytes.set(Bytes.set(b, at, i64.and(kind, 255)), at + 1, 3);
+  let b = Bytes.set(Bytes.set(b, at + 2, 3), at + 3, i64.and(i64.shr_u(len, 8), 255));
+  Bytes.set(b, at + 4, i64.and(len, 255))
 }
 
 // The same for an encrypted record as a string: the tag covers it.
-fn tls.record_ad(len: i64) -> Str {
-  tls.push16("\x17\x03\x03", len)
-}
+fn tls.record_ad(len: i64) -> Str { tls.push16("\x17\x03\x03", len) }
 
 type tls.Packed(n: i64) : Own { mk(b: Bytes(n), out: tls.Keys) }
 
 // Puts one record of the kind `kind` (20 to 23) with the `len` bytes of `s` from `from` on into `b` at `at`.
 // Encrypted it takes 22 bytes more than its content, else 5.
 proc tls.pack(
-  ghost n: i64, b: Bytes(n), at: i64, out: tls.Keys, kind: i64, ref s: Str, from: i64, len: i64,
-  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
-  ghost some: Eq(Bool, 0 <= len && len <= 16384, true),
-  ghost fits: Eq(Bool, at <= n && len <= n - at - 22, true),
-  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
-) -> tls.Packed(n) {
-  ghost let _ = Bytes.len_nonneg(n, b);
-  let b = word.put_text(n, b, at + 5, s, from, len);
+  ghost n: i64, b: Bytes(n), at: i64, out: tls.Keys, kind: i64, ref s: Str, from: i64, len: i64
+) -> tls.Packed(n)
+  where 0 <= at, 0 <= from, 0 <= len && len <= 16384, at <= n && len <= n - at - 22,
+    len <= Str.len(s) - from {
+  ghost let _ = Bytes.len_nonneg(b);
+  let b = word.put_text(b, at + 5, s, from, len);
   match out {
-    open => tls.Packed.mk(n, tls.record_head(n, b, at, kind, len), tls.Keys.open),
-    over(code) => tls.Packed.mk(n, b, tls.Keys.over(code)),
+    open => tls.Packed.mk(tls.record_head(b, at, kind, len), tls.Keys.open),
+    over(code) => tls.Packed.mk(b, tls.Keys.over(code)),
     shut(suite, key, iv, seq, secret) => {
-      let b = Bytes.set(n, b, at + 5 + len, i64.and(kind, 255));
-      let b = tls.record_head(n, b, at, 23, len + 17);
+      let b = Bytes.set(b, at + 5 + len, i64.and(kind, 255));
+      let b = tls.record_head(b, at, 23, len + 17);
       let ad = tls.record_ad(len + 17);
-      let b = aead.seal(n, b, at + 5, len + 1, ad, key, tls.nonce(iv, seq));
+      let b = aead.seal(b, at + 5, len + 1, ad, key, tls.nonce(iv, seq));
       Str.drop(ad);
-      tls.Packed.mk(n, b, tls.Keys.shut(suite, key, iv, seq + 1, secret))
+      tls.Packed.mk(b, tls.Keys.shut(suite, key, iv, seq + 1, secret))
     },
   }
 }
@@ -497,11 +479,8 @@ fn tls.why_over(ref k: tls.Keys) -> i64 {
 
 // `before` and then the `len` bytes of `s` from `from` on, as records of the kind `kind`. Nothing is added
 // when nothing may be sent any more.
-proc tls.seal(
-  out: tls.Keys, before: Str, kind: i64, ref s: Str, from: i64, len: i64,
-  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len && len <= 65536, true),
-  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
-) -> tls.Sealed {
+proc tls.seal(out: tls.Keys, before: Str, kind: i64, ref s: Str, from: i64, len: i64) -> tls.Sealed
+  where 0 <= from, 0 <= len && len <= 65536, len <= Str.len(s) - from {
   let count = if len == 0 {
     0
   } else if len <= 16384 {
@@ -520,14 +499,12 @@ proc tls.seal(
   } else {
     loop (
       b: Bytes(n) = Bytes.new(n, 0), at: i64 = 0, out: tls.Keys = out, before: Str = before,
-      i: i64 = from, left: i64 = len, more: i64 = count, ghost alo: Eq(Bool, 0 <= at, true),
-      ghost ilo: Eq(Bool, from <= i && left == from + len - i, true),
-      ghost llo: Eq(Bool, 0 <= left, true), ghost mlo: Eq(Bool, 0 <= more && more <= 4, true),
-      ghost lhi: Eq(Bool, left <= 16384 * more, true),
-      ghost room: Eq(Bool, at <= n - left - 22 * more, true)
-    ) -> tls.Sealed {
+      i: i64 = from, left: i64 = len, more: i64 = count
+    ) -> tls.Sealed
+      where 0 <= at, from <= i && left == from + len - i, 0 <= left, 0 <= more && more <= 4,
+        left <= 16384 * more, at <= n - left - 22 * more {
       if left == 0 {
-        let all = text.truncate(Bytes.to_str(n, b), at);
+        let all = text.truncate(Bytes.to_str(b), at);
         break(
           tls.Sealed.mk(
             if Str.len(before) == 0 {
@@ -541,7 +518,7 @@ proc tls.seal(
         )
       } else {
         let k = if left < 16384 { left } else { 16384 };
-        let mk(b, out) = tls.pack(n, b, at, out, kind, s, i, k);
+        let mk(b, out) = tls.pack(b, at, out, kind, s, i, k);
         continue(b, at + k + over, out, before, i + k, left - k, more - 1)
       }
     }
@@ -561,10 +538,7 @@ proc tls.seal_alert(out: tls.Keys, alert: i64) -> tls.Sealed {
 
 type tls.Inner : Own {
   // The content stands from `from + 5` up to and without `end`.
-  ok(
-    b: Bytes(65536), in: tls.Keys, kind: i64, end: i64,
-    ghost hi: Eq(Bool, 0 <= end && end <= 65536, true)
-  ),
+  ok(b: Bytes(65536), in: tls.Keys, kind: i64, end: i64) where hi: 0 <= end && end <= 65536,
   // It is data that was sent before the handshake was over, with a key that we do not have.
   skipped(b: Bytes(65536), in: tls.Keys),
   error(b: Bytes(65536), in: tls.Keys, code: i64),
@@ -573,38 +547,25 @@ type tls.Inner : Own {
 // A client that has talked to this name before may send data with its hello, and this server never takes it
 // up (RFC 8446, 4.2.10). It has to pass over what it cannot decrypt then, but not without end: others take
 // 16 KB of such data. This is for all the records of it, with their tags.
-fn tls.most_early() -> i64 {
-  65536
-}
+fn tls.most_early() -> i64 { 65536 }
 
 // The last byte that is not 0 of `b` between `from` and `end`, or -1: zeros may stand behind the content.
-proc tls.last(
-  ref b: Bytes(65536), from: i64, end: i64, ghost lo: Eq(Bool, 0 <= from && 0 <= end, true),
-  ghost hi: Eq(Bool, end <= 65536, true)
-) -> i64 {
-  loop (i: i64 = end - 1, ghost ihi: Eq(Bool, i < 65536, true)) -> i64 {
-    if from <= i {
-      if Bytes.get(65536, b, i) == 0 { continue(i - 1) } else { break(i) }
-    } else {
-      break(-1)
-    }
+proc tls.last(ref b: Bytes(65536), from: i64, end: i64) -> i64
+  where 0 <= from && 0 <= end, end <= 65536 {
+  loop (i: i64 = end - 1) -> i64 where i < 65536 {
+    if from <= i { if b[i] == 0 { continue(i - 1) } else { break(i) } } else { break(-1) }
   }
 }
 
 // Opens the record whose head stands at `from` and that has `len` bytes behind it. `early`: so many bytes may still
 // be skipped.
 proc tls.open_record(
-  b: Bytes(65536), in: tls.Keys, from: i64, len: i64, done: Bool, early: i64,
-  ghost flo: Eq(Bool, 0 <= from, true), ghost llo: Eq(Bool, 0 <= len, true),
-  ghost hi: Eq(Bool, from <= 65531 && len <= 65531 - from, true)
-) -> tls.Inner {
-  let kind = Bytes.get(65536, b, from);
+  b: Bytes(65536), in: tls.Keys, from: i64, len: i64, done: Bool, early: i64
+) -> tls.Inner
+  where 0 <= from, 0 <= len, from <= 65531 && len <= 65531 - from {
+  let kind = b[from];
   // One byte 1 of the kind 20 means nothing and comes for the sake of old machines on the way.
-  let empty = if len == 1 {
-    kind == 20 && !done && Bytes.get(65536, b, from + 5) == 1
-  } else {
-    false
-  };
+  let empty = if len == 1 { kind == 20 && !done && b[from + 5] == 1 } else { false };
   if empty {
     tls.Inner.ok(b, in, 20, from + 6)
   } else {
@@ -629,11 +590,11 @@ proc tls.open_record(
         tls.Inner.error(b, tls.Keys.shut(suite, key, iv, seq, secret), tls.unexpected())
       }
       // The tag covers the head, too, which has to say what a sender writes there.
-      else if len < 17 || Bytes.get(65536, b, from + 1) != 3 || Bytes.get(65536, b, from + 2) != 3 {
+      else if len < 17 || b[from + 1] != 3 || b[from + 2] != 3 {
         tls.Inner.error(b, tls.Keys.shut(suite, key, iv, seq, secret), tls.bad_record())
       } else {
         let ad = tls.record_ad(len);
-        let r = aead.open(65536, b, from + 5, len - 16, ad, key, tls.nonce(iv, seq));
+        let r = aead.open(b, from + 5, len - 16, ad, key, tls.nonce(iv, seq));
         Str.drop(ad);
         match r {
           // What was not for this key does not count: the first that is has the number 0.
@@ -648,7 +609,7 @@ proc tls.open_record(
             if last < 0 || 65536 <= last {
               tls.Inner.error(b, in, tls.unexpected())
             } else {
-              let kind = Bytes.get(65536, b, last);
+              let kind = b[last];
               if 16401 < len {
                 tls.Inner.error(b, in, tls.too_long())
               } else if kind == 20 {
@@ -667,8 +628,8 @@ proc tls.open_record(
 type tls.Record : Own {
   // The content of a record stands in the reader's buffer from `at` up to and without `end`.
   some(
-    r: io.Reader, t: tls.State, kind: i64, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
-    ghost hi: Eq(Bool, end <= 65536, true)
+    r: io.Reader, t: tls.State, kind: i64, at: i64, end: i64, ghost lo: 0 <= at,
+    ghost hi: end <= 65536
   ),
   // More was read, and it is still less than a record; or a record was skipped.
   none(r: io.Reader, t: tls.State),
@@ -678,14 +639,12 @@ type tls.Record : Own {
 }
 
 // Moves the bytes from `from` to `to` to the beginning.
-proc tls.to_front(
-  b: Bytes(65536), from: i64, to: i64, ghost lo: Eq(Bool, 0 <= from, true),
-  ghost hi: Eq(Bool, to <= 65536, true)
-) -> Bytes(65536) {
-  loop (i: i64 = from, b: Bytes(65536) = b, ghost ilo: Eq(Bool, from <= i, true)) -> Bytes(65536) {
+proc tls.to_front(b: Bytes(65536), from: i64, to: i64) -> Bytes(65536)
+  where 0 <= from, to <= 65536 {
+  loop (i: i64 = from, b: Bytes(65536) = b) -> Bytes(65536) where from <= i {
     if i < to {
-      let x = Bytes.get(65536, b, i);
-      continue(i + 1, Bytes.set(65536, b, i - from, x))
+      let x = b[i];
+      continue(i + 1, Bytes.set(b, i - from, x))
     } else {
       break(b)
     }
@@ -697,12 +656,8 @@ proc tls.to_front(
 proc tls.record(r: io.Reader, t: tls.State) -> tls.Record {
   let mk(h, b, at, end, ended) = r;
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
-  let len = if 5 <= to - from {
-    256 * Bytes.get(65536, b, from + 3) + Bytes.get(65536, b, from + 4)
-  } else {
-    0
-  };
-  let kind = if from < to { Bytes.get(65536, b, from) } else { 20 };
+  let len = if 5 <= to - from { 256 * b[from + 3] + b[from + 4] } else { 0 };
+  let kind = if from < to { b[from] } else { 20 };
   if kind < 20 || 23 < kind || 16640 < len {
     // This is not the beginning of a record, or of one that is too long: more of it helps nothing.
     tls.Record.error(
@@ -743,7 +698,7 @@ proc tls.record(r: io.Reader, t: tls.State) -> tls.Record {
     let b = if far { tls.to_front(b, from, to) } else { b };
     let to = if far { to - from } else { to };
     let from = if far { 0 } else { from };
-    match io.read(65536, h, b, to, 65536 - to) {
+    match io.read(h, b, to, 65536 - to) {
       ok(b, count) => tls.Record.none(
         io.Reader.mk(h, b, 0, 0, count == 0),
         tls.State.mk(in, out, from, to + count, part, owed, done, server, spare)
@@ -760,29 +715,28 @@ proc tls.record(r: io.Reader, t: tls.State) -> tls.Record {
 proc tls.reads(ref r: io.Reader, ref t: tls.State) -> Bool {
   let mk(h, b, at, end, ended) = r;
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
-  let kind = if from < to { Bytes.get(65536, b, from) } else { 20 };
-  if ended || kind < 20 || 23 < kind { false } else if 5 <= to - from {
-    let len = 256 * Bytes.get(65536, b, from + 3) + Bytes.get(65536, b, from + 4);
+  let kind = if from < to { b[from] } else { 20 };
+  if ended || kind < 20 || 23 < kind {
+    false
+  } else if 5 <= to - from {
+    let len = 256 * b[from + 3] + b[from + 4];
     len <= 16640 && to - from - 5 < len
-  } else { true }
+  } else {
+    true
+  }
 }
 
 // `s` with the content of a record appended.
-proc tls.with_content(
-  s: Str, ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
-  ghost hi: Eq(Bool, end <= 65536, true)
-) -> Str {
+proc tls.with_content(s: Str, ref r: io.Reader, at: i64, end: i64) -> Str
+  where 0 <= at, end <= 65536 {
   let mk(h, b, a, e, ended) = r;
   if at <= end { text.append_bytes(s, 65536, b, at, end - at) } else { s }
 }
 
 // The alert in the content of a record: which one it is, or -1.
-proc tls.alert_in(
-  ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
-  ghost hi: Eq(Bool, end <= 65536, true)
-) -> i64 {
+proc tls.alert_in(ref r: io.Reader, at: i64, end: i64) -> i64 where 0 <= at, end <= 65536 {
   let mk(h, b, a, e, ended) = r;
-  if at <= end && end - at == 2 { Bytes.get(65536, b, at + 1) } else { -1 }
+  if at <= end && end - at == 2 { b[at + 1] } else { -1 }
 }
 
 // ----- Secrets of a handshake -----
@@ -790,15 +744,15 @@ proc tls.alert_in(
 type tls.Random : Own { ok(s: Str), error(code: i64) }
 
 // `n` random bytes from the system.
-proc tls.random(n: i64, ghost lo: Eq(Bool, 0 <= n, true)) -> tls.Random {
-  match random.fill(n, Bytes.new(n, 0)) {
+proc tls.random(n: i64) -> tls.Random where 0 <= n {
+  match random.fill(Bytes.new(n, 0)) {
     ok(b) => {
       let s = text.append_bytes("", n, b, 0, n);
-      ct.wipe(n, b);
+      ct.wipe(b);
       tls.Random.ok(s)
     },
     error(b, code) => {
-      Bytes.drop(n, b);
+      Bytes.drop(b);
       tls.Random.error(code)
     },
   }
@@ -812,9 +766,9 @@ type tls.Drawn : Own { ok(k: tls.Secret, public: Str), error(code: i64) }
 fn tls.x25519() -> i64 { 29 }
 fn tls.p256() -> i64 { 23 }
 
-proc tls.drop_secret(k: tls.Secret) -> Unit {
+proc tls.drop_secret(k: tls.Secret) {
   match k {
-    x25519(k) => ct.wipe(32, k),
+    x25519(k) => ct.wipe(k),
     p256(d) => ct.wipe_text(d),
   }
 }
@@ -830,13 +784,13 @@ fn tls.group_of(ref k: tls.Secret) -> i64 {
 // A new secret of the group 29 or 23, and what the other side is sent.
 proc tls.new_secret(group: i64) -> tls.Drawn {
   if group == 29 {
-    match random.fill(32, Bytes.new(32, 0)) {
+    match random.fill(Bytes.new(32, 0)) {
       ok(k) => {
         let public = x25519.public(k);
         tls.Drawn.ok(tls.Secret.x25519(k), public)
       },
       error(b, code) => {
-        Bytes.drop(32, b);
+        Bytes.drop(b);
         tls.Drawn.error(code)
       },
     }
@@ -889,7 +843,7 @@ type tls.Middle : Own {
   ),
 }
 
-proc tls.drop_middle(m: tls.Middle) -> Unit {
+proc tls.drop_middle(m: tls.Middle) {
   let mk(suite, log, master, client, server) = m;
   sha2.drop(log);
   ct.wipe_text(master);
@@ -999,7 +953,7 @@ type tls.Client : Own {
   finished(m: tls.Middle, asked: Bool),
 }
 
-proc tls.drop_client(c: tls.Client) -> Unit {
+proc tls.drop_client(c: tls.Client) {
   match c {
     hello(k, session, log, suite, again) => {
       tls.drop_secret(k);
@@ -1037,7 +991,7 @@ proc tls.client_hello(
   ref host: Str, ref protocol: Str, ref random: Str, ref session: Str, group: i64, ref public: Str,
   ref cookie: Str
 ) -> Str {
-  let s = Str.concat("\x03\x03", random);
+  let s = $"\x03\x03{random}";
   let s = tls.put(s, 1, Str.clone(session));
   // The ways to encrypt: the first is the one that is fastest here.
   let s = tls.put(s, 2, "\x13\x03\x13\x01\x13\x02");
@@ -1506,15 +1460,14 @@ proc tls.until(wait: i64) -> i64 {
 }
 
 // How long something may take: `wait` nanoseconds for each read and write (0: any time), and all of it until then.
-type tls.Limit {
-  mk(wait: i64, until: i64),
-}
+type tls.Limit { mk(wait: i64, until: i64) }
 
 proc tls.limit(wait: i64, total: i64) -> tls.Limit { tls.Limit.mk(wait, tls.until(total)) }
 
 // Before a read or write of `h`, which then waits as long as it may. `ready` is `net.limit`, or `net.limit_until` with a token.
 proc tls.set_limit(
-  ref h: io.Handle, writing: Bool, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+  ref h: io.Handle, writing: Bool, l: tls.Limit,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> io.Done {
   let mk(wait, until) = l;
   let left = if until == 0 { 0 } else { until - time.monotonic() };
@@ -1527,16 +1480,17 @@ proc tls.set_limit(
 
 // Writes all of `s`.
 proc tls.send(
-  ref h: io.Handle, ref s: Str, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+  ref h: io.Handle, ref s: Str, l: tls.Limit,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> io.Done {
   let n = Str.len(s);
-  loop (
-    at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)
-  ) -> io.Done {
+  loop (at: i64 = 0) -> io.Done where 0 <= at, at <= n {
     if at == n {
       break(io.Done.ok)
     } else {
-      let ok() = tls.set_limit(h, true, l, ready) else { error(code) => break(io.Done.error(code)) };
+      let ok() = tls.set_limit(h, true, l, ready) else {
+        error(code) => break(io.Done.error(code)),
+      };
       match io.write_text_once(h, s, at, n - at) {
         ok(count) => if count == 0 {
           break(io.Done.error(io.failed()))
@@ -1554,7 +1508,8 @@ proc tls.send(
 }
 
 proc tls.send_to(
-  ref r: io.Reader, ref s: Str, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+  ref r: io.Reader, ref s: Str, l: tls.Limit,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> io.Done {
   let mk(h, b, at, end, ended) = r;
   tls.send(h, s, l, ready)
@@ -1590,18 +1545,14 @@ proc tls.take_message(t: tls.State) -> tls.Taken {
 }
 
 // With the content of a record at the end of what is there of a message.
-proc tls.more_part(
-  t: tls.State, ref r: io.Reader, at: i64, end: i64, ghost lo: Eq(Bool, 0 <= at, true),
-  ghost hi: Eq(Bool, end <= 65536, true)
-) -> tls.State {
+proc tls.more_part(t: tls.State, ref r: io.Reader, at: i64, end: i64) -> tls.State
+  where 0 <= at, end <= 65536 {
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   tls.State.mk(in, out, from, to, tls.with_content(part, r, at, end), owed, done, server, spare)
 }
 
 // Whether a message has begun and not ended.
-fn tls.in_part(ref t: tls.State) -> Bool {
-  0 < Str.len(t.part)
-}
+fn tls.in_part(ref t: tls.State) -> Bool { 0 < Str.len(t.part) }
 
 type tls.Got : Own {
   some(r: io.Reader, t: tls.State, m: Str),
@@ -1610,7 +1561,8 @@ type tls.Got : Own {
 
 // Waits for the next message of the handshake. `first`: it is the first of all.
 proc tls.next_message(
-  r: io.Reader, t: tls.State, l: tls.Limit, first: Bool, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+  r: io.Reader, t: tls.State, l: tls.Limit, first: Bool,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> tls.Got {
   loop (r: io.Reader = r, t: tls.State = t) -> tls.Got {
     match tls.take_message(t) {
@@ -1658,13 +1610,13 @@ proc tls.linger(r: io.Reader) -> io.Done {
   net.set_timeouts(h, 200000000, 0);
   let until = time.monotonic() + 1000000000;
   loop (h: io.Handle = h, b: Bytes(65536) = b) -> io.Done {
-    match io.read(65536, h, b, 0, 65536) {
+    match io.read(h, b, 0, 65536) {
       error(b, code) => {
-        Bytes.drop(65536, b);
+        Bytes.drop(b);
         break(io.close(h))
       },
       ok(b, count) => if (if count == 0 { true } else { until < time.monotonic() }) {
-        Bytes.drop(65536, b);
+        Bytes.drop(b);
         break(io.close(h))
       } else {
         continue(h, b)
@@ -1726,10 +1678,8 @@ proc tls.add_message(t: tls.State, ref m: Str, bare: Bool) -> tls.State {
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   let owed = if bare { Str.concat(owed, "\x14\x03\x03\x00\x01\x01") } else { owed };
   let n = Str.len(m);
-  let mk(owed, out) = loop (
-    owed: Str = owed, out: tls.Keys = out, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true),
-    ghost hi: Eq(Bool, at <= n, true)
-  ) -> tls.Sealed {
+  let mk(owed, out) = loop (owed: Str = owed, out: tls.Keys = out, at: i64 = 0) -> tls.Sealed
+    where 0 <= at, at <= n {
     if at == n {
       break(tls.Sealed.mk(owed, out))
     } else {
@@ -1743,7 +1693,8 @@ proc tls.add_message(t: tls.State, ref m: Str, bare: Bool) -> tls.State {
 
 // Sends what has to be sent.
 proc tls.flush(
-  ref r: io.Reader, t: tls.State, l: tls.Limit, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+  ref r: io.Reader, t: tls.State, l: tls.Limit,
+  ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
 ) -> tls.Sent {
   let mk(in, out, from, to, part, owed, done, server, spare) = t;
   let sent = tls.send_to(r, owed, l, ready);
@@ -1897,7 +1848,7 @@ proc tls.connect_until(
 ) -> tls.Opened {
   tls.connect_by(
     h, host, protocol, roots, wait, total,
-    proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns)
+    proc(ref h, writing, ns) => net.limit_until(s, h, writing, ns)
   )
 }
 
@@ -1913,9 +1864,7 @@ proc tls.set_timeouts(ref c: tls.Conn, reading: i64, writing: i64) -> io.Done {
 type tls.Coded : Own { mk(t: tls.State, s: Str) }
 
 // A message that says that our next records have the next key.
-fn tls.update(asks: Bool) -> Str {
-  tls.framed(24, if asks { "\x01" } else { "\x00" })
-}
+fn tls.update(asks: Bool) -> Str { tls.framed(24, if asks { "\x01" } else { "\x00" }) }
 
 // After so many records with one key the next is used: AES in this mode must not go on for ever (RFC
 // 8446, 5.5).
@@ -1928,11 +1877,8 @@ fn tls.many(ref k: tls.Keys) -> Bool {
 }
 
 // The `len` bytes of `s` from `from` on as records, after what else had to be sent. The caller writes them.
-proc tls.encode(
-  t: tls.State, ref s: Str, from: i64, len: i64, ghost flo: Eq(Bool, 0 <= from, true),
-  ghost some: Eq(Bool, 0 <= len && len <= 65536, true),
-  ghost there: Eq(Bool, len <= Str.len(s) - from, true)
-) -> tls.Coded {
+proc tls.encode(t: tls.State, ref s: Str, from: i64, len: i64) -> tls.Coded
+  where 0 <= from, 0 <= len && len <= 65536, len <= Str.len(s) - from {
   let mk(in, out, start, stop, part, owed, done, server, spare) = t;
   let mk(r, out) = tls.seal(out, owed, 23, s, from, len);
   if tls.many(out) {
@@ -2012,9 +1958,7 @@ proc tls.pull_error(r: io.Reader, t: tls.State, code: i64) -> tls.Pulled {
 
 // How many records in a row may have no data in them: empty ones, new keys, tickets, parts of these. A server may
 // send a few after the handshake; more of them would keep whoever waits for data busy without end.
-fn tls.most_idle() -> i64 {
-  32
-}
+fn tls.most_idle() -> i64 { 32 }
 
 // After a record without data, or with some.
 proc tls.counted(r: io.Reader, t: tls.State, data: Bool) -> tls.Pulled {
@@ -2126,10 +2070,7 @@ proc tls.write(c: tls.Conn, ref s: Str) -> tls.Written {
     let code = tls.why_over(t.out);
     tls.Written.error(tls.Conn.mk(r, t), code)
   } else {
-    loop (
-      r: io.Reader = r, t: tls.State = t, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true),
-      ghost hi: Eq(Bool, at <= n, true)
-    ) -> tls.Written {
+    loop (r: io.Reader = r, t: tls.State = t, at: i64 = 0) -> tls.Written where 0 <= at, at <= n {
       if at == n {
         break(tls.Written.ok(tls.Conn.mk(r, t)))
       } else {
@@ -2213,13 +2154,11 @@ proc tls.system_roots() -> tls.Roots {
 // ----- The server -----
 
 // Who a server is: its certificates as they are sent, and the key of the first.
-type tls.Identity : Own {
-  mk(list: Str, key: keys.Key),
-}
+type tls.Identity : Own { mk(list: Str, key: keys.Key) }
 
 type tls.Identified : Own { ok(i: tls.Identity), error(code: i64) }
 
-proc tls.drop_identity(i: tls.Identity) -> Unit {
+proc tls.drop_identity(i: tls.Identity) {
   let mk(list, key) = i;
   Str.drop(list);
   keys.drop(key)
@@ -2360,7 +2299,7 @@ type tls.Server : Own {
   finished(m: tls.Middle, in: tls.Keys),
 }
 
-proc tls.drop_server(s: tls.Server) -> Unit {
+proc tls.drop_server(s: tls.Server) {
   match s {
     hello(log, suite, group) => Str.drop(log),
     finished(m, in) => {
@@ -2393,10 +2332,7 @@ type tls.Offer {
 }
 
 // Where the key for a group is in a client's list, which must be well formed.
-type tls.Shares {
-  ok(x25519: tls.Span, p256: tls.Span),
-  bad,
-}
+type tls.Shares { ok(x25519: tls.Span, p256: tls.Span), bad }
 
 proc tls.shares(ref m: Str, from: i64, to: i64) -> tls.Shares {
   loop (at: i64 = from, x: tls.Span = tls.Span.bad, p: tls.Span = tls.Span.bad) -> tls.Shares {
@@ -2545,7 +2481,7 @@ proc tls.read_offer(
 // Our hello, or with other bytes in place of `random` the wish for another of the client's. `share`: the
 // content of the extension with our key.
 fn tls.server_hello(ref random: Str, ref session: Str, suite: i64, share: Str) -> Str {
-  let s = tls.put(Str.concat("\x03\x03", random), 1, Str.clone(session));
+  let s = tls.put($"\x03\x03{random}", 1, Str.clone(session));
   let s = text.push_byte(tls.push16(s, suite), 0);
   tls.framed(2, tls.put(s, 2, tls.extension(tls.extension("", 43, "\x03\x04"), 51, share)))
 }
@@ -2784,7 +2720,6 @@ proc tls.accept_until(
   h: io.Handle, ref id: tls.Identity, ref protocol: Str, wait: i64, total: i64, ref s: task.Stop
 ) -> tls.Opened {
   tls.accept_by(
-    h, id, protocol, wait, total,
-    proc(ref h: io.Handle, writing: Bool, ns: i64) => net.limit_until(s, h, writing, ns)
+    h, id, protocol, wait, total, proc(ref h, writing, ns) => net.limit_until(s, h, writing, ns)
   )
 }

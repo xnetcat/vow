@@ -15,9 +15,7 @@ import "std/text.vow";
 type f25519.Fe { mk(a: i64, b: i64, c: i64, d: i64, e: i64) }
 
 // The product divided by 2^51, for `a < 2^56` and `b < 2^59`.
-fn f25519.high(a: i64, b: i64) -> i64 {
-  i64.mul_high(i64.shl(a, 8), i64.shl(b, 5))
-}
+fn f25519.high(a: i64, b: i64) -> i64 { i64.mul_high(i64.shl(a, 8), i64.shl(b, 5)) }
 
 // A small number from the five columns of a product.
 fn f25519.carried(
@@ -139,15 +137,13 @@ proc f25519.inverse(x: f25519.Fe) -> f25519.Fe {
 }
 
 // The 32 bytes of `b` from `at` on as a number, the lowest byte first, without the highest bit.
-fn f25519.load(
-  ghost n: i64, ref b: Bytes(n), at: i64, ghost lo: Eq(Bool, 0 <= at, true),
-  ghost hi: Eq(Bool, 32 <= n && at <= n - 32, true)
-) -> f25519.Fe {
+fn f25519.load(ghost n: i64, ref b: Bytes(n), at: i64) -> f25519.Fe
+  where 0 <= at, 32 <= n && at <= n - 32 {
   let m = 2251799813685247;
-  let w0 = word.load(n, b, at);
-  let w1 = word.load(n, b, at + 8);
-  let w2 = word.load(n, b, at + 16);
-  let w3 = word.load(n, b, at + 24);
+  let w0 = word.load(b, at);
+  let w1 = word.load(b, at + 8);
+  let w2 = word.load(b, at + 16);
+  let w3 = word.load(b, at + 24);
   f25519.Fe.mk(
     i64.and(w0, m), i64.and(i64.or(i64.shr_u(w0, 51), i64.shl(w1, 13)), m),
     i64.and(i64.or(i64.shr_u(w1, 38), i64.shl(w2, 26)), m),

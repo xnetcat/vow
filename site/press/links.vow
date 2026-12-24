@@ -10,49 +10,33 @@ import "paint.vow";
 import "std/path.vow";
 
 // A text that is being written, and what was wrong on the way.
-type press.Draft : Own {
-  draft(out: Str, wrong: vec.Vec(Str)),
-}
+type press.Draft : Own { draft(out: Str, wrong: vec.Vec(Str)) }
 
 // Where a text stands: on which page, and from which document.
-type press.Here {
-  here(page: i64, doc: i64),
-}
+type press.Here { here(page: i64, doc: i64) }
 
 // ----- Addresses -----
 
 fn press.page_title(ref x: press.Plan, i: i64) -> Str {
-  if 0 <= i && i < vec.len(press.Page, x.pages) {
-    Str.clone(vec.at(press.Page, x.pages, i).title)
-  } else {
-    ""
-  }
+  if 0 <= i && i < vec.len(x.pages) { Str.clone(x.pages[i].title) } else { "" }
 }
 
 fn press.page_url(ref x: press.Plan, i: i64) -> Str {
-  if 0 <= i && i < vec.len(press.Page, x.pages) {
-    Str.clone(vec.at(press.Page, x.pages, i).url)
-  } else {
-    ""
-  }
+  if 0 <= i && i < vec.len(x.pages) { Str.clone(x.pages[i].url) } else { "" }
 }
 
 fn press.path_of(ref x: press.Plan, doc: i64) -> Str {
-  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
-    Str.clone(vec.at(press.Document, x.docs, doc).path)
-  } else {
-    ""
-  }
+  if 0 <= doc && doc < vec.len(x.docs) { Str.clone(x.docs[doc].path) } else { "" }
 }
 
 // The page that has a section, or -1.
 fn press.page_with(ref x: press.Plan, doc: i64, section: i64) -> i64 {
-  press.part_at(x.parts, intmap.get(i64, x.owners, press.key(doc, section), -1)).page
+  press.part_at(x.parts, intmap.get(x.owners, press.key(doc, section), -1)).page
 }
 
 // The anchor of a section on its page; empty where the section is the page.
 proc press.anchor_of(ref x: press.Plan, doc: i64, section: i64) -> Str {
-  match intmap.find(Str, x.anchors, press.key(doc, section)) {
+  match intmap.find(x.anchors, press.key(doc, section)) {
     absent => "",
     at(i, lo, khi, vhi, same) => Str.clone(vec.at(Str, x.anchors.values, i, lo, vhi)),
   }
@@ -66,9 +50,9 @@ proc press.name_of(ref x: press.Plan, doc: i64, section: i64) -> Str {
   Str.drop(anchor);
   if whole {
     press.page_title(x, page)
-  } else if 0 <= doc && doc < vec.len(press.Document, x.docs) && 0 <= section && section
-    < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
-    Str.clone(vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, section).title)
+  } else if 0 <= doc && doc < vec.len(x.docs) && 0 <= section && section
+    < vec.len(x.docs[doc].sections) {
+    Str.clone(x.docs[doc].sections[section].title)
   } else {
     ""
   }
@@ -80,13 +64,10 @@ proc press.address(ref x: press.Plan, page: i64, doc: i64, section: i64) -> Str 
   if there < 0 {
     // A part of a document that is not on the site, such as the README.
     let out = press.join(Str.concat(Str.clone(x.code), "blob/main/"), press.path_of(x, doc));
-    if section <= 0 || !(0 <= doc && doc < vec.len(press.Document, x.docs)) {
+    if section <= 0 || !(0 <= doc && doc < vec.len(x.docs)) {
       out
-    } else if section < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
-      Str.concat(
-        Str.push(out, '#'),
-        vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, section).anchor
-      )
+    } else if section < vec.len(x.docs[doc].sections) {
+      Str.concat(Str.push(out, '#'), x.docs[doc].sections[section].anchor)
     } else {
       out
     }
@@ -105,11 +86,11 @@ proc press.address(ref x: press.Plan, page: i64, doc: i64, section: i64) -> Str 
 
 // The section of a document that stands for the whole of it: the first one that is on the site.
 proc press.main_section(ref x: press.Plan, doc: i64) -> i64 {
-  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
+  if 0 <= doc && doc < vec.len(x.docs) {
     loop (i: i64 = 0) -> i64 {
       if 0 <= press.page_with(x, doc, i) {
         break(i)
-      } else if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
+      } else if i < vec.len(x.docs[doc].sections) {
         continue(i + 1)
       } else {
         break(0)
@@ -122,16 +103,11 @@ proc press.main_section(ref x: press.Plan, doc: i64) -> i64 {
 
 // The section with the number in the bytes from `from` to `to` of `t`, or -1.
 proc press.numbered(ref x: press.Plan, doc: i64, ref t: Str, from: i64, to: i64) -> i64 {
-  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
-    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-      if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
-        let n = Str.len(
-          vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).number
-        );
-        if 0 < n && n == to - from
-          && text.matches_at(
-            t, vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).number, from
-          ) {
+  if 0 <= doc && doc < vec.len(x.docs) {
+    loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(x.docs[doc].sections) {
+        let n = Str.len(x.docs[doc].sections[i].number);
+        if 0 < n && n == to - from && text.matches_at(t, x.docs[doc].sections[i].number, from) {
           break(i)
         } else {
           continue(i + 1)
@@ -147,16 +123,10 @@ proc press.numbered(ref x: press.Plan, doc: i64, ref t: Str, from: i64, to: i64)
 
 // The section with the anchor `anchor`, or -1.
 proc press.anchored(ref x: press.Plan, doc: i64, ref anchor: Str) -> i64 {
-  if 0 <= doc && doc < vec.len(press.Document, x.docs) {
-    loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
-      if i < vec.len(press.Section, vec.at(press.Document, x.docs, doc).sections) {
-        if Str.eq(
-          vec.at(press.Section, vec.at(press.Document, x.docs, doc).sections, i).anchor, anchor
-        ) {
-          break(i)
-        } else {
-          continue(i + 1)
-        }
+  if 0 <= doc && doc < vec.len(x.docs) {
+    loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(x.docs[doc].sections) {
+        if Str.eq(x.docs[doc].sections[i].anchor, anchor) { break(i) } else { continue(i + 1) }
       } else {
         break(-1)
       }
@@ -175,10 +145,7 @@ proc press.push_reference(out: Str, ref x: press.Plan, page: i64, doc: i64, sect
 // ----- Links in a text -----
 
 // `[text](to)`, with the places of its parts, up to `end`.
-type press.Link {
-  none,
-  link(close: i64, to: i64, to_end: i64, end: i64),
-}
+type press.Link { none, link(close: i64, to: i64, to_end: i64, end: i64) }
 
 // The end of the span of code whose first backtick is at `i`; when it is none, the end of the backticks.
 proc press.code_end(ref t: Str, i: i64, end: i64) -> i64 {
@@ -258,9 +225,7 @@ proc press.said_before(ref t: Str, i: i64, from: i64) -> i64 {
 }
 
 // A name of a file in the text: from `from` to `to`, and `at` with a quote before it. -1 for none.
-type press.File {
-  file(at: i64, from: i64, to: i64),
-}
+type press.File { file(at: i64, from: i64, to: i64) }
 
 // The name of a file before the number at `i`, as in "LANGUAGE.md 5.4" and "`IO.md`, section 2".
 proc press.file_before(ref t: Str, i: i64, from: i64) -> press.File {
@@ -315,10 +280,10 @@ proc press.goes_on(ref t: Str, from: i64, i: i64) -> Bool {
   r
 }
 
-fn press.line_number(ref t: Str, to: i64, i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(t) - i {
+fn press.line_number(ref t: Str, to: i64, i: i64, n: i64) -> i64
+  where 0 <= i decreases Str.len(t) - i {
   if i < to && i < Str.len(t) {
-    press.line_number(t, to, i + 1, if Str.byte(t, i) == '\n' { n + 1 } else { n })
+    press.line_number(t, to, i + 1, if t[i] == '\n' { n + 1 } else { n })
   } else {
     n
   }
@@ -374,7 +339,7 @@ proc press.push_link(
       };
       let r = if 0 <= doc && section < 0 {
         let why = Str.concat(press.at_line(x, doc, t, i), "there is no heading for the link to ");
-        press.Step.step(out, vec.push(Str, wrong, text.append_range(why, t, to, to_end)), after)
+        press.Step.step(out, vec.push(wrong, text.append_range(why, t, to, to_end)), after)
       } else if 0 <= doc {
         // `[1 types](#1-types)` and a bare name of a file get the name of the page or section.
         let first = press.number_at(t, i + 1);
@@ -396,7 +361,7 @@ proc press.push_link(
             let why = Str.concat(
               press.at_line(x, here.doc, t, i), "there is no file for the link to "
             );
-            press.Step.step(out, vec.push(Str, wrong, text.append_range(why, t, to, to_end)), after)
+            press.Step.step(out, vec.push(wrong, text.append_range(why, t, to, to_end)), after)
           },
           ok(kind, _, _, _) => {
             let out = Str.concat(text.append_range(out, t, i, to), x.code);
@@ -429,7 +394,7 @@ proc press.relink(
     none => press.Step.step(text.append_range(out, t, i, i + 1), wrong, i + 1),
     link(close, to, to_end, after) => {
       let target = text.slice(t, to, to_end);
-      let hash = option.or(i64, text.find_byte(target, '#', 0), Str.len(target));
+      let hash = option.or(text.find_byte(target, '#', 0), Str.len(target));
       let own = hash == 0;
       if text.contains(target, "://") || text.starts_with(target, "mailto:") {
         Str.drop(target);
@@ -537,7 +502,7 @@ proc press.push_prose(
         // "section 9" of a document that has none.
         let wrong = if 0 <= word && 0 <= doc {
           let why = Str.concat(press.at_line(x, here.doc, t, i), "there is no section ");
-          vec.push(Str, wrong, text.append_range(why, t, i, stop))
+          vec.push(wrong, text.append_range(why, t, i, stop))
         } else {
           wrong
         };
@@ -564,15 +529,14 @@ proc press.push_hashes(out: Str, n: i64) -> Str {
 proc press.push_part(d: press.Draft, ref x: press.Plan, p: i64) -> press.Draft {
   let part = press.part_at(x.parts, p);
   let here = press.Here.here(part.page, part.doc);
-  if 0 <= part.doc && part.doc < vec.len(press.Document, x.docs) {
+  if 0 <= part.doc && part.doc < vec.len(x.docs) {
     let title = press.is_title(x.pages, x.docs, x.parts, p);
     // Under the title of the page the headings begin with `##`.
-    let shift = (if title { 1 } else { 2 })
-      - press.level_of(vec.at(press.Document, x.docs, part.doc), part.section);
-    loop (d: press.Draft = d, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> press.Draft {
-      if i < vec.len(press.Section, vec.at(press.Document, x.docs, part.doc).sections) {
-        let mine = intmap.get(i64, x.owners, press.key(part.doc, i), -1) == p
-          && !press.is_left_out(vec.at(press.Document, x.docs, part.doc), x.owners, part.doc, i);
+    let shift = (if title { 1 } else { 2 }) - press.level_of(x.docs[part.doc], part.section);
+    loop (d: press.Draft = d, i: i64 = 0) -> press.Draft where 0 <= i {
+      if i < vec.len(x.docs[part.doc].sections) {
+        let mine = intmap.get(x.owners, press.key(part.doc, i), -1) == p
+          && !press.is_left_out(x.docs[part.doc], x.owners, part.doc, i);
         if !mine {
           continue(d, i + 1)
         } else {
@@ -580,28 +544,20 @@ proc press.push_part(d: press.Draft, ref x: press.Plan, p: i64) -> press.Draft {
           let out = if title && i == part.section {
             out
           } else {
-            let level = vec.at(
-              press.Section, vec.at(press.Document, x.docs, part.doc).sections, i
-            ).level
-              + shift;
+            let level = x.docs[part.doc].sections[i].level + shift;
             let out = Str.push(press.push_hashes(out, std.max(2, level)), ' ');
-            let out = Str.concat(
-              out, vec.at(press.Section, vec.at(press.Document, x.docs, part.doc).sections, i).title
-            );
+            let out = Str.concat(out, x.docs[part.doc].sections[i].title);
             Str.push(out, '\n')
           };
-          let body = vec.at(
-            press.Section, vec.at(press.Document, x.docs, part.doc).sections, i
-          ).body;
-          let end = press.section_end(vec.at(press.Document, x.docs, part.doc), i);
+          let body = x.docs[part.doc].sections[i].body;
+          let end = press.section_end(x.docs[part.doc], i);
           let from = if title && i == part.section {
-            md.skip(vec.at(press.Document, x.docs, part.doc).text, body, end)
+            md.skip(x.docs[part.doc].text, body, end)
           } else {
             body
           };
           let d = press.push_prose(
-            press.Draft.draft(out, wrong), x, here, vec.at(press.Document, x.docs, part.doc).text,
-            from, end
+            press.Draft.draft(out, wrong), x, here, x.docs[part.doc].text, from, end
           );
           let draft(out, wrong) = d;
           // A blank line before the next heading, also where the document ends.
@@ -622,8 +578,8 @@ proc press.push_part(d: press.Draft, ref x: press.Plan, p: i64) -> press.Draft {
 // The text of page number `page` in Markdown.
 proc press.markdown(ref x: press.Plan, page: i64) -> press.Draft {
   let head = Str.concat(press.join("# ", press.page_title(x, page)), "\n\n");
-  let d = loop (d: press.Draft = press.Draft.draft(head, vec.new(Str)), p: i64 = 0) -> press.Draft {
-    if p >= vec.len(press.Part, x.parts) {
+  let d = loop (d: press.Draft = press.Draft.draft(head, vec.new()), p: i64 = 0) -> press.Draft {
+    if p >= vec.len(x.parts) {
       break(d)
     } else if press.part_at(x.parts, p).page == page {
       continue(press.push_part(d, x, p), p + 1)

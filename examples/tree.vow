@@ -11,10 +11,7 @@
 // - `Tree.free`, which `derive (free)` writes, consumes the tree. Forgetting to free it, or
 //   freeing it twice, is an ownership error at compile time (see examples/rejected/).
 
-type Tree : Own {
-  leaf,
-  node(left: Tree, key: i64, right: Tree),
-} derive (free)
+type Tree : Own { leaf, node(left: Tree, key: i64, right: Tree) } derive (free)
 
 proc insert(t: Tree, k: i64) -> Tree {
   match t {

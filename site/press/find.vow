@@ -30,7 +30,7 @@ proc press.push_entry(
   v: vec.Vec(press.Entry), name: Str, ref page: press.Page, ref id: Str, line: Str
 ) -> vec.Vec(press.Entry) {
   vec.push(
-    press.Entry, v,
+    v,
     press.Entry.entry(
       name, Str.clone(page.title), press.entry_url(page.url, id), press.short(line, 140)
     ),
@@ -41,10 +41,10 @@ proc press.push_entry(
 proc press.of_row(
   v: vec.Vec(press.Entry), ref cells: vec.Vec(md.Node), ref page: press.Page, ref id: Str
 ) -> vec.Vec(press.Entry) {
-  if 1 < vec.len(md.Node, cells) {
-    let line = loop (line: Str = "", i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
-      if i < vec.len(md.Node, cells) {
-        let cell = match vec.at(md.Node, cells, i) {
+  if 1 < vec.len(cells) {
+    let line = loop (line: Str = "", i: i64 = 1) -> Str where 0 <= i {
+      if i < vec.len(cells) {
+        let cell = match cells[i] {
           cell(inner) => md.line_of(inner),
           _ => "",
         };
@@ -54,12 +54,11 @@ proc press.of_row(
         break(line)
       }
     };
-    let v = match vec.at(md.Node, cells, 0) {
-      cell(inner) => loop (
-        v: vec.Vec(press.Entry) = v, i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
-      ) -> vec.Vec(press.Entry) {
-        if i < vec.len(md.Node, inner) {
-          let v = match vec.at(md.Node, inner, i) {
+    let v = match cells[0] {
+      cell(inner) => loop (v: vec.Vec(press.Entry) = v, i: i64 = 0) -> vec.Vec(press.Entry)
+        where 0 <= i {
+        if i < vec.len(inner) {
+          let v = match inner[i] {
             code(t) => if Str.len(t) == 5 && press.is_code_at(t, 0) {
               press.push_entry(v, Str.clone(t), page, t, Str.clone(line))
             } else {
@@ -98,7 +97,7 @@ proc press.of_list(
         -1
       };
       let line = text.slice(t, i, end);
-      let note = option.or(i64, text.find(line, "  // ", 0), -1);
+      let note = option.or(text.find(line, "  // ", 0), -1);
       let v = if from < 0 || note < 0 {
         v
       } else {
@@ -119,11 +118,10 @@ proc press.of_page(v: vec.Vec(press.Entry), ref page: press.Page, ref markdown: 
   let v = press.push_entry(v, Str.clone(page.title), page, "", Str.clone(page.about));
   let d = md.parse(markdown);
   // `id`: the anchor of the heading above.
-  let v = loop (
-    v: vec.Vec(press.Entry) = v, id: Str = "", i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)
-  ) -> vec.Vec(press.Entry) {
-    if i < vec.len(md.Node, d.nodes) {
-      match vec.at(md.Node, d.nodes, i) {
+  let v = loop (v: vec.Vec(press.Entry) = v, id: Str = "", i: i64 = 0) -> vec.Vec(press.Entry)
+    where 0 <= i {
+    if i < vec.len(d.nodes) {
+      match d.nodes[i] {
         heading(level, own, inner) => if level == 1 {
           continue(v, id, i + 1)
         } else {
@@ -132,12 +130,11 @@ proc press.of_page(v: vec.Vec(press.Entry), ref page: press.Page, ref markdown: 
           continue(press.push_entry(v, md.line_of(inner), page, id, ""), id, i + 1)
         },
         table(_, rows) => {
-          let v = loop (
-            v: vec.Vec(press.Entry) = v, k: i64 = 1, ghost lk: Eq(Bool, 0 <= k, true)
-          ) -> vec.Vec(press.Entry) {
-            if k < vec.len(md.Node, rows) {
+          let v = loop (v: vec.Vec(press.Entry) = v, k: i64 = 1) -> vec.Vec(press.Entry)
+            where 0 <= k {
+            if k < vec.len(rows) {
               continue(
-                match vec.at(md.Node, rows, k) {
+                match rows[k] {
                   row(cells) => press.of_row(v, cells, page, id),
                   _ => v,
                 },

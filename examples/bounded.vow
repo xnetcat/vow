@@ -4,9 +4,7 @@
 // building one must prove them. Here the compiler does, from the conditions of the `if`s
 // and from the ghost fields of the values that are read, so none is written.
 
-type Percent {
-  mk(value: i64, ghost lo: 0 <= value, ghost hi: value <= 100),
-}
+type Percent { mk(value: i64, ghost lo: 0 <= value, ghost hi: value <= 100) }
 
 fn Percent.value(p: Percent) -> i64 { p.value }
 
@@ -22,9 +20,7 @@ fn Percent.cap(p: Percent, x: i64) -> Percent {
 
 // A value below a bound that is a runtime value. Below(n) has the same layout for every
 // n: value arguments of a type never change its representation.
-type Below(bound: i64) {
-  mk(value: i64) where ok: value < bound,
-}
+type Below(bound: i64) { mk(value: i64) where ok: value < bound }
 
 // When a == b, a Below(a) is a Below(b): std.subst rewrites the type along the
 // equation that std.eq_true derives from the runtime test `a == b`.

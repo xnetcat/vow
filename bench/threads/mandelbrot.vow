@@ -31,7 +31,10 @@ proc line(row: i64) -> Totals {
   loop (col: i64 = 0, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7) -> Totals {
     if col < 1600 {
       let n = iterations((f64.from_i64(col) /. 500.0) -. 2.2, cy);
-      continue(col + 1, if n == 200 { inside + 1 } else { inside }, sum + n, i64.rem((hash * 31) + n, 1000003, refl(Bool, false)))
+      continue(
+        col + 1, if n == 200 { inside + 1 } else { inside }, sum + n,
+        i64.rem((hash * 31) + n, 1000003, refl(Bool, false))
+      )
     } else {
       break(Totals.mk(inside, sum, hash))
     }
@@ -40,12 +43,12 @@ proc line(row: i64) -> Totals {
 
 proc main() -> i64 {
   let all = Unit.unit;
-  match par.fold(Unit, Totals, all, 0, 4000, 16, Totals.mk(0, 0, 0), proc(ref all: Unit, row: i64) => line(row), plus) {
+  match par.fold(all, 0, 4000, 16, Totals.mk(0, 0, 0), proc(ref all, row) => line(row), plus) {
     mk(inside, sum, hash) => {
       io.print_i64(inside);
       io.print_i64(sum);
       io.print_i64(hash);
       0
-    }
+    },
   }
 }

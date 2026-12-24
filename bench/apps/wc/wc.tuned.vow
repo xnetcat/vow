@@ -10,16 +10,12 @@ import "std/env.vow";
 type wc.State { mk(lines: i64, words: i64) }
 
 // Counts in the bytes 1..count of `b`.
-proc wc.piece(
-  ref b: Bytes(65537), count: i64, lines: i64, words: i64,
-  ghost fits: Eq(Bool, count <= 65536, true)
-) -> wc.State {
-  loop (
-    i: i64 = 0, lines: i64 = lines, words: i64 = words, ghost lo: Eq(Bool, 0 <= i, true)
-  ) -> wc.State {
+proc wc.piece(ref b: Bytes(65537), count: i64, lines: i64, words: i64) -> wc.State
+  where count <= 65536 {
+  loop (i: i64 = 0, lines: i64 = lines, words: i64 = words) -> wc.State where 0 <= i {
     if i < count {
-      let x = Bytes.get(65537, b, i + 1);
-      let starts = text.is_space(Bytes.get(65537, b, i)) && !text.is_space(x);
+      let x = b[i + 1];
+      let starts = text.is_space(b[i]) && !text.is_space(x);
       continue(
         i + 1, if x == '\n' { lines + 1 } else { lines }, if starts { words + 1 } else { words }
       )
@@ -34,15 +30,15 @@ proc wc.count(h: io.Handle) -> i64 {
   loop (
     h: io.Handle = h, b: Bytes(65537) = b, lines: i64 = 0, words: i64 = 0, bytes: i64 = 0
   ) -> i64 {
-    let ok(b, count) = io.read(65537, h, b, 1, 65536) else {
+    let ok(b, count) = io.read(h, b, 1, 65536) else {
       error(b, code) => {
-        Bytes.drop(65537, b);
+        Bytes.drop(b);
         io.close(h);
         break(1)
       },
     };
     if count == 0 {
-      Bytes.drop(65537, b);
+      Bytes.drop(b);
       io.close(h);
       io.print_i64(lines);
       io.print_i64(words);
@@ -50,8 +46,8 @@ proc wc.count(h: io.Handle) -> i64 {
       break(0)
     } else {
       let mk(lines, words) = wc.piece(b, count, lines, words);
-      let last = Bytes.get(65537, b, count);
-      continue(h, Bytes.set(65537, b, 0, last), lines, words, bytes + count)
+      let last = b[count];
+      continue(h, Bytes.set(b, 0, last), lines, words, bytes + count)
     }
   }
 }

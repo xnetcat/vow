@@ -7,6 +7,6 @@ proc main() -> i64 {
     } else {
       break(io.print_i64(sum))
     }
-  };
+  }
   0
 }

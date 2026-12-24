@@ -5,40 +5,47 @@ import "std/io.vow";
 
 // `getrandom`: fills at most `len` bytes of `b` from `from` on, at least one if `len` is
 // positive. They are fit for keys. Safe: the range lies in `b`.
-builtin proc random.fill_once(
-  ghost n: i64, b: Bytes(n), from: i64, len: i64,
-  ghost lo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
-) -> io.Read(n, len);
+builtin proc random.fill_once(ghost n: i64, b: Bytes(n), from: i64, len: i64) -> io.Read(n, len)
+  where 0 <= from, 0 <= len, len <= n - from;
 
 // Fills all of `b` with random bytes from the system.
 proc random.fill(n: i64, b: Bytes(n)) -> io.Filled(n) {
-  loop (
-    b: Bytes(n) = b,
-    at: i64 = 0,
-    ghost lo: Eq(Bool, 0 <= at, true),
-    ghost hi: Eq(Bool, at <= n, true),
-  ) -> io.Filled(n) {
-    if at == n { break(io.Filled.ok(n, b)) } else {
-      match random.fill_once(n, b, at, n - at) {
-        ok(b, count) => if count == 0 { break(io.Filled.error(n, b, io.failed())) } else { continue(b, at + count) },
-        error(b, code) => if code == io.interrupted() { continue(b, at) } else { break(io.Filled.error(n, b, code)) },
+  loop (b: Bytes(n) = b, at: i64 = 0) -> io.Filled(n) where 0 <= at, at <= n {
+    if at == n {
+      break(io.Filled.ok(b))
+    } else {
+      match random.fill_once(b, at, n - at) {
+        ok(b, count) => if count == 0 {
+          break(io.Filled.error(b, io.failed()))
+        } else {
+          continue(b, at + count)
+        },
+        error(b, code) => if code == io.interrupted() {
+          continue(b, at)
+        } else {
+          break(io.Filled.error(b, code))
+        },
       }
     }
   }
 }
 
-fn random.word(ref b: Bytes(8), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i <= 8, true)) -> i64
-  decreases 8 - i {
-  if i < 8 {
-    i64.or(i64.shl(Bytes.get(8, b, i), 8 * i), random.word(b, i + 1))
-  } else { 0 }
+fn random.word(ref b: Bytes(8), i: i64) -> i64 where 0 <= i, i <= 8 decreases 8 - i {
+  if i < 8 { i64.or(i64.shl(b[i], 8 * i), random.word(b, i + 1)) } else { 0 }
 }
 
 // A random number from the system: a seed for `random.from`.
 proc random.seed() -> io.Value {
-  match random.fill(8, Bytes.new(8, 0)) {
-    ok(b) => { let x = random.word(b, 0); Bytes.drop(8, b); io.Value.ok(x) },
-    error(b, code) => { Bytes.drop(8, b); io.Value.error(code) }
+  match random.fill(Bytes.new(8, 0)) {
+    ok(b) => {
+      let x = random.word(b, 0);
+      Bytes.drop(b);
+      io.Value.ok(x)
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Value.error(code)
+    },
   }
 }
 
@@ -62,17 +69,19 @@ fn random.next(rng: random.Rng) -> random.Next {
 }
 
 type random.Below(n: i64) {
-  mk(value: i64, rng: random.Rng, ghost lo: Eq(Bool, 0 <= value, true), ghost hi: Eq(Bool, value < n, true)),
+  mk(value: i64, rng: random.Rng, ghost lo: 0 <= value, ghost hi: value < n),
 }
 
 // A number in `0 .. n - 1`. It is the remainder of a number of 63 bits: small numbers are
 // more likely than large ones by less than one part in 2^63 / n.
-fn random.below(n: i64, rng: random.Rng, ghost pos: Eq(Bool, 0 < n, true)) -> random.Below(n) {
+fn random.below(n: i64, rng: random.Rng) -> random.Below(n) where 0 < n {
   let mk(x, rng) = random.next(rng);
   let r = i64.rem(i64.shr_u(x, 1), n);
   if 0 <= r {
-    if r < n { random.Below.mk(n, r, rng) } else { random.Below.mk(n, 0, rng) }
-  } else { random.Below.mk(n, 0, rng) }
+    if r < n { random.Below.mk(r, rng) } else { random.Below.mk(0, rng) }
+  } else {
+    random.Below.mk(0, rng)
+  }
 }
 
 // ----- As a service (LANGUAGE.md 5.10) -----

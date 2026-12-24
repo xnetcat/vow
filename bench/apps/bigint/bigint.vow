@@ -15,7 +15,7 @@ fn power(x: i64, n: i64, more: i64) -> bigint.Int {
   r
 }
 
-proc show(a: bigint.Int, sum: i64) -> Unit {
+proc show(a: bigint.Int, sum: i64) {
   let s = bigint.text(a);
   std.print_line(std.push_i64(Str.push(text.slice(s, 0, 40), ' '), sum));
   Str.drop(s);
@@ -26,7 +26,7 @@ proc show(a: bigint.Int, sum: i64) -> Unit {
 proc repeat(
   times: i64, ref x: bigint.Int, ref y: bigint.Int,
   f: (ref x: bigint.Int, ref y: bigint.Int) -> bigint.Int
-) -> Unit {
+) {
   let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
     if i < times {
       let r = f(x, y);
@@ -40,7 +40,7 @@ proc repeat(
   show(f(x, y), sum)
 }
 
-proc main() -> i64 {
+proc main() {
   let all = "mul long div text parse powmod gcd";
   let which = match env.args() {
     ok(l) => {
@@ -53,22 +53,18 @@ proc main() -> i64 {
   Str.drop(all);
   let x = power(3, 2000, 1);
   let y = power(7, 1100, 2);
-  if text.contains(which, "mul") { repeat(20000, x, y, bigint.mul) } else { Unit.unit }
+  if text.contains(which, "mul") { repeat(20000, x, y, bigint.mul) }
   if text.contains(which, "long") {
     let a = power(3, 200000, 1);
     let b = power(7, 100000, 2);
     repeat(4, a, b, bigint.mul);
     bigint.free(a);
     bigint.free(b)
-  } else {
-    Unit.unit
   }
   if text.contains(which, "div") {
     let a = bigint.mul(x, y);
     repeat(20000, a, y, bigint.div);
     bigint.free(a)
-  } else {
-    Unit.unit
   }
   if text.contains(which, "text") {
     let a = power(3, 20000, 1);
@@ -83,8 +79,6 @@ proc main() -> i64 {
       }
     };
     show(a, sum)
-  } else {
-    Unit.unit
   }
   if text.contains(which, "parse") {
     let a = power(3, 20000, 1);
@@ -109,8 +103,6 @@ proc main() -> i64 {
     };
     Str.drop(s);
     show(bigint.of(sum), sum)
-  } else {
-    Unit.unit
   }
   if text.contains(which, "powmod") {
     let m = power(3, 1291, 2);
@@ -138,8 +130,6 @@ proc main() -> i64 {
     }
     bigint.free(m);
     bigint.free(e)
-  } else {
-    Unit.unit
   }
   if text.contains(which, "gcd") {
     let z = power(5, 300, 4);
@@ -149,11 +139,8 @@ proc main() -> i64 {
     bigint.free(a);
     bigint.free(b);
     bigint.free(z)
-  } else {
-    Unit.unit
   }
   bigint.free(x);
   bigint.free(y);
   Str.drop(which);
-  0
 }

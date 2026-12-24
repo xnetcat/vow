@@ -9,20 +9,29 @@ proc make(depth: i64) -> Tree {
 }
 
 proc check(ref t: Tree) -> i64 {
-  match t { leaf => 1, node(l, r) => check(l) + check(r) + 1 }
+  match t {
+    leaf => 1,
+    node(l, r) => check(l) + check(r) + 1,
+  }
 }
 
-proc free(t: Tree) -> Unit {
-  match t { leaf => Unit.unit, node(l, r) => { free(l); free(r) } }
+proc free(t: Tree) {
+  match t {
+    leaf => Unit.unit,
+    node(l, r) => {
+      free(l);
+      free(r)
+    },
+  }
 }
 
-proc show(label: Str, depth: i64, nodes: i64) -> Unit {
+proc show(label: Str, depth: i64, nodes: i64) {
   let a = std.push_i64(label, depth);
   std.print_line(std.push_i64(Str.push(a, ' '), nodes))
 }
 
 // `iterations` halves twice as the depth grows by two.
-proc rounds(max: i64) -> Unit {
+proc rounds(max: i64) {
   loop (depth: i64 = 4, iterations: i64 = 65536) -> Unit {
     if depth <= max {
       let nodes = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
@@ -43,7 +52,7 @@ proc rounds(max: i64) -> Unit {
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let stretch = make(17);
   show("stretch tree of depth ", 17, check(stretch));
   free(stretch);
@@ -51,5 +60,4 @@ proc main() -> i64 {
   rounds(16);
   show("long lived tree of depth ", 16, check(long));
   free(long);
-  0
 }

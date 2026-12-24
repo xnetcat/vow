@@ -1,14 +1,13 @@
 // A run-time value: the checker knows nothing about a proc result.
-proc input() -> i64 {
-  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
-}
-proc main() -> i64 {
+proc input() -> i64 { loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } } }
+proc main() {
   let a = Array.new(i64, 4, 0, refl(Bool, true));
   let i = input();
   let b = if 0 <= i with lo {
     if i < 4 with hi { Array.set(i64, 4, a, i, 999, lo, hi) } else { a }
-  } else { a };
+  } else {
+    a
+  };
   io.print_i64(Array.get(i64, 4, b, 0, refl(Bool, true), refl(Bool, true)));
-  Array.drop(i64, 4, b);
-  0
+  Array.drop(b);
 }

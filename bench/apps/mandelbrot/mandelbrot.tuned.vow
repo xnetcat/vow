@@ -9,9 +9,9 @@
 // Six numbers for each of the 16 points, those of one kind next to each other: x, y, their
 // squares, 1.0 while the point has not left, and how many steps it stayed.
 proc start(s: Array(f64, 96)) -> Array(f64, 96) {
-  loop (k: i64 = 0, s: Array(f64, 96) = s, ghost lo: Eq(Bool, 0 <= k, true)) -> Array(f64, 96) {
+  loop (k: i64 = 0, s: Array(f64, 96) = s) -> Array(f64, 96) where 0 <= k {
     if k < 96 {
-      continue(k + 1, Array.set(f64, 96, s, k, if i64.div(k, 16) == 4 { 1.0 } else { 0.0 }))
+      continue(k + 1, Array.set(s, k, if i64.div(k, 16) == 4 { 1.0 } else { 0.0 }))
     } else {
       break(s)
     }
@@ -19,19 +19,17 @@ proc start(s: Array(f64, 96)) -> Array(f64, 96) {
 }
 
 // Four steps of z = z^2 + c for the points whose real parts are at `col` in `cx`.
-proc steps(
-  s: Array(f64, 96), ref cx: Array(f64, 1600), col: i64, cy: f64,
-  ghost lo: Eq(Bool, 0 <= col, true), ghost hi: Eq(Bool, col <= 1584, true)
-) -> Array(f64, 96) {
-  loop (k: i64 = 0, s: Array(f64, 96) = s, ghost lo: Eq(Bool, 0 <= k, true)) -> Array(f64, 96) {
+proc steps(s: Array(f64, 96), ref cx: Array(f64, 1600), col: i64, cy: f64) -> Array(f64, 96)
+  where lo: 0 <= col, col <= 1584 {
+  loop (k: i64 = 0, s: Array(f64, 96) = s) -> Array(f64, 96) where 0 <= k {
     if k < 16 {
-      let c = Array.get(f64, 1600, cx, col + k);
-      let x = Array.get(f64, 96, s, k);
-      let y = Array.get(f64, 96, s, k + 16);
-      let xx = Array.get(f64, 96, s, k + 32);
-      let yy = Array.get(f64, 96, s, k + 48);
-      let alive = Array.get(f64, 96, s, k + 64);
-      let count = Array.get(f64, 96, s, k + 80);
+      let c = cx[col + k];
+      let x = s[k];
+      let y = s[k + 16];
+      let xx = s[k + 32];
+      let yy = s[k + 48];
+      let alive = s[k + 64];
+      let count = s[k + 80];
       let y = (2.0 *. x) *. y +. cy;
       let x = xx -. yy +. c;
       let xx = x *. x;
@@ -56,12 +54,12 @@ proc steps(
       let yy = y *. y;
       let alive = if xx +. yy <=. 4.0 { alive } else { 0.0 };
       let count = count +. alive;
-      let s = Array.set(f64, 96, s, k, x);
-      let s = Array.set(f64, 96, s, k + 16, y);
-      let s = Array.set(f64, 96, s, k + 32, xx);
-      let s = Array.set(f64, 96, s, k + 48, yy);
-      let s = Array.set(f64, 96, s, k + 64, alive);
-      continue(k + 1, Array.set(f64, 96, s, k + 80, count))
+      let s = Array.set(s, k, x);
+      let s = Array.set(s, k + 16, y);
+      let s = Array.set(s, k + 32, xx);
+      let s = Array.set(s, k + 48, yy);
+      let s = Array.set(s, k + 64, alive);
+      continue(k + 1, Array.set(s, k + 80, count))
     } else {
       break(s)
     }
@@ -70,19 +68,13 @@ proc steps(
 
 // How many of the sixteen have not left.
 proc left(ref s: Array(f64, 96)) -> i64 {
-  loop (k: i64 = 0, n: i64 = 0, ghost lo: Eq(Bool, 0 <= k, true)) -> i64 {
-    if k < 16 {
-      continue(k + 1, if 0.0 <. Array.get(f64, 96, s, k + 64) { n + 1 } else { n })
-    } else {
-      break(n)
-    }
+  loop (k: i64 = 0, n: i64 = 0) -> i64 where 0 <= k {
+    if k < 16 { continue(k + 1, if 0.0 <. s[k + 64] { n + 1 } else { n }) } else { break(n) }
   }
 }
 
-proc iterations(
-  s: Array(f64, 96), ref cx: Array(f64, 1600), col: i64, cy: f64,
-  ghost lo: Eq(Bool, 0 <= col, true), ghost hi: Eq(Bool, col <= 1584, true)
-) -> Array(f64, 96) {
+proc iterations(s: Array(f64, 96), ref cx: Array(f64, 1600), col: i64, cy: f64) -> Array(f64, 96)
+  where 0 <= col, col <= 1584 {
   loop (n: i64 = 0, s: Array(f64, 96) = start(s)) -> Array(f64, 96) {
     if n < 200 {
       let s = steps(s, cx, col, cy);
@@ -94,12 +86,10 @@ proc iterations(
 }
 
 proc columns() -> Array(f64, 1600) {
-  loop (
-    col: i64 = 0, cx: Array(f64, 1600) = Array.new(f64, 1600, 0.0),
-    ghost lo: Eq(Bool, 0 <= col, true)
-  ) -> Array(f64, 1600) {
+  loop (col: i64 = 0, cx: Array(f64, 1600) = Array.new(1600, 0.0)) -> Array(f64, 1600)
+    where 0 <= col {
     if col < 1600 {
-      continue(col + 1, Array.set(f64, 1600, cx, col, f64.from_i64(col) /. 500.0 -. 2.2))
+      continue(col + 1, Array.set(cx, col, f64.from_i64(col) /. 500.0 -. 2.2))
     } else {
       break(cx)
     }
@@ -108,24 +98,21 @@ proc columns() -> Array(f64, 1600) {
 
 type Totals { mk(inside: i64, sum: i64, hash: i64) }
 
-proc main() -> i64 {
+proc main() {
   let cx = columns();
-  let s = Array.new(f64, 96, 0.0);
-  loop (
-    at: i64 = 0, s: Array(f64, 96) = s, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7,
-    ghost lo: Eq(Bool, 0 <= at, true)
-  ) -> Unit {
+  let s = Array.new(96, 0.0);
+  loop (at: i64 = 0, s: Array(f64, 96) = s, inside: i64 = 0, sum: i64 = 0, hash: i64 = 7) -> Unit
+    where lo: 0 <= at {
     // Sixteen points of row `at / 100`.
     if at < 100000 {
       let s = iterations(
         s, cx, i64.rem(at, 100) * 16, f64.from_i64(i64.div(at, 100)) /. 400.0 -. 1.25
       );
       let mk(inside, sum, hash) = loop (
-        k: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash,
-        ghost lo: Eq(Bool, 0 <= k, true)
-      ) -> Totals {
+        k: i64 = 0, inside: i64 = inside, sum: i64 = sum, hash: i64 = hash
+      ) -> Totals where 0 <= k {
         if k < 16 {
-          let n = f64.to_i64(Array.get(f64, 96, s, k + 80));
+          let n = f64.to_i64(s[k + 80]);
           continue(
             k + 1, if n == 200 { inside + 1 } else { inside }, sum + n,
             i64.rem(hash * 31 + n, 1000003)
@@ -139,9 +126,8 @@ proc main() -> i64 {
       io.print_i64(inside);
       io.print_i64(sum);
       io.print_i64(hash);
-      break(Array.drop(f64, 96, s))
+      break(Array.drop(s))
     }
   }
-  Array.drop(f64, 1600, cx);
-  0
+  Array.drop(cx);
 }

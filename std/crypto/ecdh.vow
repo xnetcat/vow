@@ -15,21 +15,21 @@ proc ecdh.shared(bits: i64, ref key: Str, ref theirs: Str) -> ecdh.Shared {
   let size = ec.size(bits);
   match ec.read(ec.space(bits), c, 184, theirs) {
     bad(w) => {
-      Array.drop(i64, 1280, w);
+      Array.drop(w);
       ecdh.Shared.refused
     },
     ok(w) => {
       let len = if Str.len(key) == size { size } else { 0 };
-      let w = mont.load(1280, w, c.n.k, 208, key, 0, len);
+      let w = mont.load(w, c.n.k, 208, key, 0, len);
       if ecdsa.in_range(w, c, 208) == -1 {
         // The order of the curve is a prime, so the product is never at infinity.
         let w = ec.multiples(w, c.p, 512, 184);
         let w = ec.affine(ec.times(w, c, 160, 208, 512), c, 184, 160);
-        let s = mont.store(1280, w, c.p.k, 184, size);
-        ct.wipe_words(1280, w);
+        let s = mont.store(w, c.p.k, 184, size);
+        ct.wipe_words(w);
         ecdh.Shared.ok(s)
       } else {
-        ct.wipe_words(1280, w);
+        ct.wipe_words(w);
         ecdh.Shared.refused
       }
     },

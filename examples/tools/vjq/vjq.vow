@@ -29,10 +29,7 @@ type vjq.Options { options(raw: Bool, lines: Bool) }
 // ----- Output -----
 
 // Where the text goes: it is kept, or written now and then.
-type vjq.Sink : Own {
-  keep,
-  write(h: io.Handle),
-}
+type vjq.Sink : Own { keep, write(h: io.Handle) }
 
 // `status`: that of the last value. `feeds`: how many line feeds there are before `counted`. `lost`: why it cannot be written any more, or 0.
 type vjq.Out : Own {
@@ -88,11 +85,7 @@ proc vjq.complain(o: vjq.Out, ref src: Str, ref name: Str, at: i64, why: Str) ->
 }
 
 fn vjq.column(ref s: Str, at: i64, n: i64) -> i64 decreases at {
-  if 0 < at && at <= Str.len(s) && Str.byte(s, at - 1) != 10 {
-    vjq.column(s, at - 1, n + 1)
-  } else {
-    n
-  }
+  if 0 < at && at <= Str.len(s) && s[at - 1] != 10 { vjq.column(s, at - 1, n + 1) } else { n }
 }
 
 // The place of a byte as people count, behind what is wrong there.
@@ -173,9 +166,7 @@ proc vjq.emit(
 }
 
 // What was read of a text: up to `at`. `wrong`: that is not JSON.
-type vjq.Ran : Own {
-  ran(m: value.Memory, o: vjq.Out, at: i64, wrong: Bool),
-}
+type vjq.Ran : Own { ran(m: value.Memory, o: vjq.Out, at: i64, wrong: Bool) }
 
 // Runs the filter for each value from `from` on that begins before `to`. If what is there is not JSON, it says so, unless it is only `tried`.
 proc vjq.run(
@@ -214,9 +205,7 @@ proc vjq.run(
 // ----- Pieces -----
 
 // What a piece of a text gave. `whole`: it ended where the next piece begins, and all of it was JSON.
-type vjq.Piece : Own {
-  piece(text: Str, errors: Str, status: i64, whole: Bool),
-}
+type vjq.Piece : Own { piece(text: Str, errors: Str, status: i64, whole: Bool) }
 
 fn vjq.free_piece(p: vjq.Piece) -> Unit {
   let piece(s, errors, _, _) = p;
@@ -270,28 +259,28 @@ proc vjq.try_pieces(
   if par.whole(lo, hi, 1) {
     let from = if lo == 0 { start } else { vjq.line_after(src, start + lo * size) };
     let to = vjq.line_after(src, start + (lo + 1) * size);
-    vec.push(vjq.Piece, vec.new(vjq.Piece), vjq.try_piece(f, how, src, name, pool, from, to))
+    vec.push(vjq.Piece, vec.new(), vjq.try_piece(f, how, src, name, pool, from, to))
   } else {
     let mid = par.middle(lo, hi);
     par let a = vjq.try_pieces(f, how, src, name, pool, start, size, lo, mid),
       b = vjq.try_pieces(f, how, src, name, pool, start, size, mid, hi);
-    let r = loop (
-      b: vec.Vec(vjq.Piece) = b, back: vec.Vec(vjq.Piece) = vec.new(vjq.Piece)
-    ) -> vec.Vec(vjq.Piece) {
-      if 0 < vec.len(vjq.Piece, b) {
-        let taken(b, x) = vec.pop(vjq.Piece, b);
-        continue(b, vec.push(vjq.Piece, back, x))
+    let r = loop (b: vec.Vec(vjq.Piece) = b, back: vec.Vec(vjq.Piece) = vec.new()) -> vec.Vec(
+      vjq.Piece
+    ) {
+      if 0 < vec.len(b) {
+        let taken(b, x) = vec.pop(b);
+        continue(b, vec.push(back, x))
       } else {
-        vec.free(vjq.Piece, b);
+        vec.free(b);
         break(back)
       }
     };
     loop (a: vec.Vec(vjq.Piece) = a, back: vec.Vec(vjq.Piece) = r) -> vec.Vec(vjq.Piece) {
-      if 0 < vec.len(vjq.Piece, back) {
-        let taken(back, x) = vec.pop(vjq.Piece, back);
-        continue(vec.push(vjq.Piece, a, x), back)
+      if 0 < vec.len(back) {
+        let taken(back, x) = vec.pop(back);
+        continue(vec.push(a, x), back)
       } else {
-        vec.free(vjq.Piece, back);
+        vec.free(back);
         break(a)
       }
     }
@@ -327,28 +316,20 @@ proc vjq.text(
       let v = vjq.try_pieces(f, how, src, name, m.pool, at, size, 0, hi);
       // Takes the pieces in their order, up to the first that is not whole.
       let done = loop (i: i64 = 0) -> i64 {
-        if 0 <= i && i < vec.len(vjq.Piece, v) && vec.at(vjq.Piece, v, i).whole {
-          continue(i + 1)
-        } else {
-          break(i)
-        }
+        if 0 <= i && i < vec.len(v) && v[i].whole { continue(i + 1) } else { break(i) }
       };
       let o = loop (i: i64 = 0, o: vjq.Out = o) -> vjq.Out {
-        if 0 <= i && i < done && i < vec.len(vjq.Piece, v) {
+        if 0 <= i && i < done && i < vec.len(v) {
           let out(s, errors, sink, status, feeds, counted, lost) = o;
-          let s = Str.concat(s, vec.at(vjq.Piece, v, i).text);
-          let errors = Str.concat(errors, vec.at(vjq.Piece, v, i).errors);
-          let status = if vec.at(vjq.Piece, v, i).status < 0 {
-            status
-          } else {
-            vec.at(vjq.Piece, v, i).status
-          };
+          let s = Str.concat(s, v[i].text);
+          let errors = Str.concat(errors, v[i].errors);
+          let status = if v[i].status < 0 { status } else { v[i].status };
           continue(i + 1, vjq.flush(vjq.Out.out(s, errors, sink, status, feeds, counted, lost)))
         } else {
           break(o)
         }
       };
-      vec.drain(vjq.Piece, v, proc(p: vjq.Piece) => vjq.free_piece(p));
+      vec.drain(v, proc(p) => vjq.free_piece(p));
       let next = if done == 0 { at } else { vjq.line_after(src, at + done * size) };
       if o.lost != 0 || n <= next {
         break(vjq.Both.both(m, o))
@@ -367,7 +348,7 @@ proc vjq.file(
   match fs.read(path) {
     error(code) => {
       let line = json.push_all(
-        json.push_all(Str.concat("vjq: error: could not open ", path), ": "), io.message(code)
+        json.push_all($"vjq: error: could not open {path}", ": "), io.message(code)
       );
       let o = vjq.flush(o);
       io.eprint_line(line);
@@ -399,7 +380,7 @@ proc main() -> i64 {
       args.free_result(a);
       let got(m, f, at, wrong) = filter.parse(s, value.new(""));
       let status = if 0 < Str.len(wrong) {
-        let line = Str.push(std.push_i64("vjq: error in the filter at byte ", at), ':');
+        let line = Str.push($"vjq: error in the filter at byte {at}", ':');
         io.eprint_line(Str.concat(Str.push(line, ' '), wrong));
         value.free(m);
         3
@@ -412,7 +393,7 @@ proc main() -> i64 {
           },
           ok(h) => {
             let o = vjq.new_out(vjq.Sink.write(h));
-            let n = vec.len(Str, files);
+            let n = vec.len(files);
             let both(m, o) = if n == 0 {
               match io.read_stdin() {
                 error(code) => {
@@ -431,11 +412,10 @@ proc main() -> i64 {
                 i: i64 = 0, x: vjq.Both = vjq.Both.both(m, o), missing: Bool = false
               ) -> vjq.Both {
                 let both(m, o) = x;
-                if 0 <= i && i < vec.len(Str, files) {
+                if 0 <= i && i < vec.len(files) {
                   let out(s, errors, sink, status, _, _, lost) = o;
                   let both(m, o) = vjq.file(
-                    f, how, vec.at(Str, files, i), m,
-                    vjq.Out.out(s, errors, sink, status, 0, 0, lost)
+                    f, how, files[i], m, vjq.Out.out(s, errors, sink, status, 0, 0, lost)
                   );
                   let missing = missing || o.status == 2;
                   continue(i + 1, vjq.Both.both(m, o), missing)
@@ -469,7 +449,7 @@ proc main() -> i64 {
       filter.Filter.free(f);
       Str.drop(wrong);
       Str.drop(s);
-      vec.free_all(Str, files, fn(s: Str) => Str.drop(s));
+      vec.free_all(files, fn(s) => Str.drop(s));
       status
     },
   }

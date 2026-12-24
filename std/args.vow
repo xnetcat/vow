@@ -48,7 +48,7 @@ type args.Number { number(i: i64) }
 type args.Added(K: Type) : Own { added(p: args.Program, key: K) }
 
 fn args.program(name: Str, about: Str) -> args.Program {
-  args.Program.program(name, about, vec.new(args.Spec))
+  args.Program.program(name, about, vec.new())
 }
 
 fn args.free_spec(s: args.Spec) -> Unit {
@@ -57,22 +57,22 @@ fn args.free_spec(s: args.Spec) -> Unit {
   let _ = Str.drop(short);
   let _ = Str.drop(what);
   let _ = Str.drop(help);
-  option.free(Str, preset, Str.drop)
+  option.free(preset, Str.drop)
 }
 
 fn args.free(p: args.Program) -> Unit {
   let program(name, about, specs) = p;
   let _ = Str.drop(name);
   let _ = Str.drop(about);
-  vec.free_all(args.Spec, specs, args.free_spec)
+  vec.free_all(specs, args.free_spec)
 }
 
 fn args.add(p: args.Program, s: args.Spec) -> args.Program {
   let program(name, about, specs) = p;
-  args.Program.program(name, about, vec.push(args.Spec, specs, s))
+  args.Program.program(name, about, vec.push(specs, s))
 }
 
-fn args.size(ref p: args.Program) -> i64 { vec.len(args.Spec, p.specs) }
+fn args.size(ref p: args.Program) -> i64 { vec.len(p.specs) }
 
 // ----- Declaring -----
 
@@ -80,9 +80,9 @@ fn args.size(ref p: args.Program) -> i64 { vec.len(args.Spec, p.specs) }
 fn args.flag(p: args.Program, name: Str, short: Str, help: Str) -> args.Added(args.Flag) {
   let i = args.size(p);
   let s = args.Spec.spec(
-    args.Kind.flag, false, name, short, "", help, false, true, option.Owned.none(Str)
+    args.Kind.flag, false, name, short, "", help, false, true, option.Owned.none()
   );
-  args.Added.added(args.Flag, args.add(p, s), args.Flag.flag(i))
+  args.Added.added(args.add(p, s), args.Flag.flag(i))
 }
 
 // `--name WHAT`, an option with any text.
@@ -91,9 +91,9 @@ fn args.option(p: args.Program, name: Str, short: Str, what: Str, help: Str) -> 
 ) {
   let i = args.size(p);
   let s = args.Spec.spec(
-    args.Kind.text, false, name, short, what, help, false, false, option.Owned.none(Str)
+    args.Kind.text, false, name, short, what, help, false, false, option.Owned.none()
   );
-  args.Added.added(args.Text, args.add(p, s), args.Text.text(i))
+  args.Added.added(args.add(p, s), args.Text.text(i))
 }
 
 // `--name WHAT`, an option with a whole number from `least` to `most`.
@@ -102,19 +102,18 @@ fn args.number(
 ) -> args.Added(args.Number) {
   let i = args.size(p);
   let s = args.Spec.spec(
-    args.Kind.number(least, most), false, name, short, what, help, false, false,
-    option.Owned.none(Str)
+    args.Kind.number(least, most), false, name, short, what, help, false, false, option.Owned.none()
   );
-  args.Added.added(args.Number, args.add(p, s), args.Number.number(i))
+  args.Added.added(args.add(p, s), args.Number.number(i))
 }
 
 // An argument without a name of its own; they are taken in the order of their declarations. It has to be there.
 fn args.positional(p: args.Program, what: Str, help: Str) -> args.Added(args.Text) {
   let i = args.size(p);
   let s = args.Spec.spec(
-    args.Kind.text, true, "", "", what, help, true, false, option.Owned.none(Str)
+    args.Kind.text, true, "", "", what, help, true, false, option.Owned.none()
   );
-  args.Added.added(args.Text, args.add(p, s), args.Text.text(i))
+  args.Added.added(args.add(p, s), args.Text.text(i))
 }
 
 // The same with a whole number from `least` to `most`.
@@ -123,9 +122,9 @@ fn args.positional_number(
 ) -> args.Added(args.Number) {
   let i = args.size(p);
   let s = args.Spec.spec(
-    args.Kind.number(least, most), true, "", "", what, help, true, false, option.Owned.none(Str)
+    args.Kind.number(least, most), true, "", "", what, help, true, false, option.Owned.none()
   );
-  args.Added.added(args.Number, args.add(p, s), args.Number.number(i))
+  args.Added.added(args.add(p, s), args.Number.number(i))
 }
 
 // Changes the last declaration.
@@ -133,79 +132,70 @@ fn args.change(
   p: args.Program, needed: Bool, many: Bool, other: option.Owned(Str)
 ) -> args.Program {
   let program(name, about, specs) = p;
-  if 0 < vec.len(args.Spec, specs) {
-    let taken(specs, s) = vec.pop(args.Spec, specs);
+  if 0 < vec.len(specs) {
+    let taken(specs, s) = vec.pop(specs);
     let spec(kind, positional, n, short, what, help, _, was, preset) = s;
-    let preset = if option.has(Str, other) {
-      let _ = option.free(Str, preset, Str.drop);
+    let preset = if option.has(other) {
+      let _ = option.free(preset, Str.drop);
       other
     } else {
-      let _ = option.free(Str, other, Str.drop);
+      let _ = option.free(other, Str.drop);
       preset
     };
     let s = args.Spec.spec(kind, positional, n, short, what, help, needed, many || was, preset);
-    args.Program.program(name, about, vec.push(args.Spec, specs, s))
+    args.Program.program(name, about, vec.push(specs, s))
   } else {
-    let _ = option.free(Str, other, Str.drop);
+    let _ = option.free(other, Str.drop);
     args.Program.program(name, about, specs)
   }
 }
 
 // What was declared last has to be there.
 fn args.required(p: args.Program) -> args.Program {
-  args.change(p, true, false, option.Owned.none(Str))
+  args.change(p, true, false, option.Owned.none())
 }
 
 // What was declared last may be missing. Options may be, unless something else is said.
 fn args.optional(p: args.Program) -> args.Program {
-  args.change(p, false, false, option.Owned.none(Str))
+  args.change(p, false, false, option.Owned.none())
 }
 
 // What was declared last may come any number of times, also never. A positional argument takes all that are left.
-fn args.many(p: args.Program) -> args.Program {
-  args.change(p, false, true, option.Owned.none(Str))
-}
+fn args.many(p: args.Program) -> args.Program { args.change(p, false, true, option.Owned.none()) }
 
 // What was declared last is `value` when it is missing, as if that had been written.
 fn args.preset(p: args.Program, value: Str) -> args.Program {
-  args.change(p, false, false, option.Owned.some(Str, value))
+  args.change(p, false, false, option.Owned.some(value))
 }
 
 // ----- Finding a declaration -----
 
-fn args.by_name(
-  ref v: vec.Vec(args.Spec), ref name: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> i64
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    if !vec.at(args.Spec, v, i).positional && Str.eq(vec.at(args.Spec, v, i).name, name) {
-      i
-    } else {
-      args.by_name(v, name, i + 1)
-    }
+fn args.by_name(ref v: vec.Vec(args.Spec), ref name: Str, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if !v[i].positional && Str.eq(v[i].name, name) { i } else { args.by_name(v, name, i + 1) }
   } else {
     -1
   }
 }
 
-fn args.by_short(
-  ref v: vec.Vec(args.Spec), c: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> i64 decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    if text.byte_at(vec.at(args.Spec, v, i).short, 0) == c { i } else { args.by_short(v, c, i + 1) }
+fn args.by_short(ref v: vec.Vec(args.Spec), c: i64, i: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if text.byte_at(v[i].short, 0) == c { i } else { args.by_short(v, c, i + 1) }
   } else {
     -1
   }
 }
 
 fn args.is_needed(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
-  if 0 <= i && i < vec.len(args.Spec, v) { vec.at(args.Spec, v, i).needed } else { false }
+  if 0 <= i && i < vec.len(v) { v[i].needed } else { false }
 }
 
 fn args.preset_of(ref s: args.Spec) -> option.Owned(Str) {
   match s.preset {
-    none => option.Owned.none(Str),
-    some(t) => option.Owned.some(Str, Str.clone(t)),
+    none => option.Owned.none(),
+    some(t) => option.Owned.some(Str.clone(t)),
   }
 }
 
@@ -220,13 +210,8 @@ fn args.free_list(l: text.List) -> Unit {
 }
 
 // The next positional argument from declaration `i` on.
-fn args.next(ref v: vec.Vec(args.Spec), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    if vec.at(args.Spec, v, i).positional { i } else { args.next(v, i + 1) }
-  } else {
-    -1
-  }
+fn args.next(ref v: vec.Vec(args.Spec), i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i].positional { i } else { args.next(v, i + 1) } } else { -1 }
 }
 
 // ----- The help text -----
@@ -236,25 +221,18 @@ fn args.spaces(s: Str, n: i64) -> Str decreases n {
 }
 
 // How many characters `s` has from byte `i` on, and `n`.
-fn args.width(ref s: Str, i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    args.width(s, i + 1, if text.is_tail(Str.byte(s, i)) { n } else { n + 1 })
-  } else {
-    n
-  }
+fn args.width(ref s: Str, i: i64, n: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { args.width(s, i + 1, if text.is_tail(s[i]) { n } else { n + 1 }) } else { n }
 }
 
 // Appends the words of `s` from byte `i` on, in lines of 80 characters, or longer ones for a long word. The line
 // has `at` characters, and the next one starts with `margin` spaces.
-fn args.wrapped(
-  r: Str, ref s: Str, i: i64, at: i64, margin: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases Str.len(s) - i {
+fn args.wrapped(r: Str, ref s: Str, i: i64, at: i64, margin: i64) -> Str
+  where 0 <= i decreases Str.len(s) - i {
   if Str.len(s) <= i {
     r
   } else {
-    let end = option.or(i64, text.find_byte(s, ' ', i), Str.len(s));
+    let end = option.or(text.find_byte(s, ' ', i), Str.len(s));
     let word = text.slice(s, i, end);
     let n = args.width(word, 0, 0);
     let turn = margin < at && 79 < at + n;
@@ -319,22 +297,13 @@ fn args.entry(r: Str, left: Str, right: Str, margin: i64) -> Str {
   Str.push(r, '\n')
 }
 
-fn args.entries(
-  ref v: vec.Vec(args.Spec), i: i64, positional: Bool, margin: i64, r: Str,
-  ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    let here = if vec.at(args.Spec, v, i).positional { positional } else { !positional };
+fn args.entries(ref v: vec.Vec(args.Spec), i: i64, positional: Bool, margin: i64, r: Str) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let here = if v[i].positional { positional } else { !positional };
     args.entries(
       v, i + 1, positional, margin,
-      if here {
-        args.entry(
-          r, args.left(vec.at(args.Spec, v, i)), args.right(vec.at(args.Spec, v, i)), margin
-        )
-      } else {
-        r
-      },
+      if here { args.entry(r, args.left(v[i]), args.right(v[i]), margin) } else { r }
     )
   } else {
     r
@@ -342,10 +311,10 @@ fn args.entries(
 }
 
 // Where the second column starts: two characters after the longest name, but not after character 30.
-fn args.margin(ref v: vec.Vec(args.Spec), i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    let left = args.left(vec.at(args.Spec, v, i));
+fn args.margin(ref v: vec.Vec(args.Spec), i: i64, n: i64) -> i64
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let left = args.left(v[i]);
     let k = args.width(left, 0, 4);
     let _ = Str.drop(left);
     args.margin(v, i + 1, if n < k && k <= 30 { k } else { n })
@@ -367,12 +336,10 @@ fn args.usage_of(ref s: args.Spec, positional: Bool, r: Str) -> Str {
 }
 
 // What has to be written, for the line `Usage:`.
-fn args.usage(
-  ref v: vec.Vec(args.Spec), i: i64, positional: Bool, r: Str, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Str
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    let r = args.usage_of(vec.at(args.Spec, v, i), positional, r);
+fn args.usage(ref v: vec.Vec(args.Spec), i: i64, positional: Bool, r: Str) -> Str
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let r = args.usage_of(v[i], positional, r);
     args.usage(v, i + 1, positional, r)
   } else {
     r
@@ -405,20 +372,18 @@ fn args.help(ref p: args.Program) -> Str {
 // ----- Reading -----
 
 // The values of one declaration, and how often it was there.
-type args.Got : Own {
-  got(count: i64, values: vec.Vec(Str)),
-}
+type args.Got : Own { got(count: i64, values: vec.Vec(Str)) }
 
 fn args.free_got(g: args.Got) -> Unit {
   let got(_, v) = g;
-  vec.free_all(Str, v, Str.drop)
+  vec.free_all(v, Str.drop)
 }
 
 type args.Result : Own { result(got: vec.Vec(args.Got)) }
 
 fn args.free_result(r: args.Result) -> Unit {
   let result(v) = r;
-  vec.free_all(args.Got, v, args.free_got)
+  vec.free_all(v, args.free_got)
 }
 
 type args.Parsed : Own {
@@ -439,15 +404,14 @@ type args.Step : Own {
 }
 
 fn args.stop(got: vec.Vec(args.Got), s: Str) -> args.Step {
-  let _ = vec.free_all(args.Got, got, args.free_got);
+  let _ = vec.free_all(got, args.free_got);
   args.Step.wrong(s)
 }
 
 // `s` between quotation marks, with `?` for what a terminal would obey.
-fn args.push_quoted(r: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases Str.len(s) - i {
+fn args.push_quoted(r: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    let c = Str.byte(s, i);
+    let c = s[i];
     args.push_quoted(text.push_byte(r, if c < 32 || c == 127 { '?' } else { c }), s, i + 1)
   } else {
     Str.push(r, '"')
@@ -457,22 +421,22 @@ fn args.push_quoted(r: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
 fn args.quoted(r: Str, ref s: Str) -> Str { args.push_quoted(Str.push(r, '"'), s, 0) }
 
 fn args.count_at(ref got: vec.Vec(args.Got), i: i64) -> i64 {
-  if 0 <= i && i < vec.len(args.Got, got) { vec.at(args.Got, got, i).count } else { 0 }
+  if 0 <= i && i < vec.len(got) { got[i].count } else { 0 }
 }
 
 // One more for declaration `i`, with its value, if it has one.
 fn args.put(got: vec.Vec(args.Got), i: i64, value: option.Owned(Str)) -> vec.Vec(args.Got) {
-  if 0 <= i && i < vec.len(args.Got, got) {
-    let taken(rest, g) = vec.swap(args.Got, got, i, args.Got.got(0, vec.new(Str)));
+  if 0 <= i && i < vec.len(got) {
+    let taken(rest, g) = vec.swap(got, i, args.Got.got(0, vec.new()));
     let got(n, v) = g;
     let g = args.Got.got(
       n + 1, match value {
         none => v,
-        some(s) => vec.push(Str, v, s),
+        some(s) => vec.push(v, s),
       },
     );
-    if i < vec.len(args.Got, rest) {
-      let taken(rest, old) = vec.swap(args.Got, rest, i, g);
+    if i < vec.len(rest) {
+      let taken(rest, old) = vec.swap(rest, i, g);
       let _ = args.free_got(old);
       rest
     } else {
@@ -480,7 +444,7 @@ fn args.put(got: vec.Vec(args.Got), i: i64, value: option.Owned(Str)) -> vec.Vec
       rest
     }
   } else {
-    let _ = option.free(Str, value, Str.drop);
+    let _ = option.free(value, Str.drop);
     got
   }
 }
@@ -516,15 +480,15 @@ fn args.take(ref s: args.Spec, i: i64, got: vec.Vec(args.Got), name: Str, value:
     )
   } else {
     let _ = Str.drop(name);
-    args.Step.next(args.put(got, i, option.Owned.some(Str, value)))
+    args.Step.next(args.put(got, i, option.Owned.some(value)))
   }
 }
 
 fn args.take_at(
   ref v: vec.Vec(args.Spec), i: i64, got: vec.Vec(args.Got), name: Str, value: Str
 ) -> args.Step {
-  if 0 <= i && i < vec.len(args.Spec, v) {
-    args.take(vec.at(args.Spec, v, i), i, got, name, value)
+  if 0 <= i && i < vec.len(v) {
+    args.take(v[i], i, got, name, value)
   } else {
     let _ = Str.drop(name);
     let _ = Str.drop(value);
@@ -533,8 +497,8 @@ fn args.take_at(
 }
 
 fn args.is_flag(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
-  if 0 <= i && i < vec.len(args.Spec, v) {
-    match vec.at(args.Spec, v, i).kind {
+  if 0 <= i && i < vec.len(v) {
+    match v[i].kind {
       flag => true,
       text => false,
       number(_, _) => false,
@@ -546,7 +510,7 @@ fn args.is_flag(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
 
 // The argument `a`, which begins with `--`.
 fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> args.Step {
-  let end = option.or(i64, text.find_byte(a, '=', 0), Str.len(a));
+  let end = option.or(text.find_byte(a, '=', 0), Str.len(a));
   let name = text.slice(a, 2, end);
   let i = args.by_name(v, name, 0);
   let help = i < 0 && end == Str.len(a) && Str.eq(name, "help");
@@ -554,7 +518,7 @@ fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> a
   let shown = text.slice(a, 0, end);
   if help {
     let _ = Str.drop(shown);
-    let _ = vec.free_all(args.Got, got, args.free_got);
+    let _ = vec.free_all(got, args.free_got);
     args.Step.help
   } else if i < 0 {
     let r = args.quoted("unknown option ", shown);
@@ -565,7 +529,7 @@ fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> a
       args.stop(got, args.two(shown, " takes no value"))
     } else {
       let _ = Str.drop(shown);
-      args.Step.next(args.put(got, i, option.Owned.none(Str)))
+      args.Step.next(args.put(got, i, option.Owned.none()))
     }
   } else if end < Str.len(a) {
     args.take_at(v, i, got, shown, text.slice(a, end + 1, Str.len(a)))
@@ -575,18 +539,15 @@ fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> a
 }
 
 // The letters of `a` from byte `j` on.
-fn args.letters(
-  ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str, j: i64,
-  ghost lo: Eq(Bool, 0 <= j, true)
-) -> args.Step
-  decreases Str.len(a) - j {
+fn args.letters(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str, j: i64) -> args.Step
+  where 0 <= j decreases Str.len(a) - j {
   if Str.len(a) <= j {
     args.Step.next(got)
   } else {
-    let c = Str.byte(a, j);
+    let c = a[j];
     let i = args.by_short(v, c, 0);
     if i < 0 && c == 'h' {
-      let _ = vec.free_all(args.Got, got, args.free_got);
+      let _ = vec.free_all(got, args.free_got);
       args.Step.help
     } else if i < 0 {
       let one = text.push_byte("-", c);
@@ -594,7 +555,7 @@ fn args.letters(
       let _ = Str.drop(one);
       args.stop(got, if Str.len(a) == 2 { r } else { args.quoted(args.two(r, " in "), a) })
     } else if args.is_flag(v, i) {
-      args.letters(v, args.put(got, i, option.Owned.none(Str)), a, j + 1)
+      args.letters(v, args.put(got, i, option.Owned.none()), a, j + 1)
     } else {
       let shown = text.push_byte("-", c);
       if j < Str.len(a) - 1 {
@@ -607,9 +568,7 @@ fn args.letters(
 }
 
 // Is it an option: `-` and something after it?
-fn args.is_option(ref a: Str) -> Bool {
-  1 < Str.len(a) && text.byte_at(a, 0) == '-'
-}
+fn args.is_option(ref a: Str) -> Bool { 1 < Str.len(a) && text.byte_at(a, 0) == '-' }
 
 // Reads `l`. `only`: all that comes is positional. `at`: the declaration from which on the next positional
 // argument is looked for.
@@ -624,16 +583,14 @@ fn args.each(
         args.each(v, rest, true, at, got)
       } else if only || !args.is_option(a) {
         let i = if 0 <= at { args.next(v, at) } else { -1 };
-        if i < 0 || vec.len(args.Spec, v) <= i {
+        if i < 0 || vec.len(v) <= i {
           let r = args.quoted("one argument too many: ", a);
           let _ = Str.drop(a);
           let _ = args.free_list(rest);
           args.stop(got, r)
-        } else if 0 <= i && i < vec.len(args.Spec, v) {
-          let next = if vec.at(args.Spec, v, i).many { i } else { i + 1 };
-          match args.take(
-            vec.at(args.Spec, v, i), i, got, Str.clone(vec.at(args.Spec, v, i).what), a
-          ) {
+        } else if 0 <= i && i < vec.len(v) {
+          let next = if v[i].many { i } else { i + 1 };
+          match args.take(v[i], i, got, Str.clone(v[i].what), a) {
             next(got) => args.each(v, rest, only, next, got),
             value(got, i, name) => {
               let _ = args.free_list(rest);
@@ -702,19 +659,17 @@ fn args.name_of(ref s: args.Spec) -> Str {
 }
 
 // Puts in what is preset for what is missing, from declaration `i` on.
-fn args.complete(
-  ref v: vec.Vec(args.Spec), i: i64, got: vec.Vec(args.Got), ghost lo: Eq(Bool, 0 <= i, true)
-) -> args.Step
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
+fn args.complete(ref v: vec.Vec(args.Spec), i: i64, got: vec.Vec(args.Got)) -> args.Step
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
     if 0 < args.count_at(got, i) {
       args.complete(v, i + 1, got)
-    } else if vec.at(args.Spec, v, i).needed {
-      args.stop(got, args.two(args.name_of(vec.at(args.Spec, v, i)), " is missing"))
+    } else if v[i].needed {
+      args.stop(got, args.two(args.name_of(v[i]), " is missing"))
     } else {
-      match args.preset_of(vec.at(args.Spec, v, i)) {
+      match args.preset_of(v[i]) {
         none => args.complete(v, i + 1, got),
-        some(s) => args.complete(v, i + 1, args.put(got, i, option.Owned.some(Str, s))),
+        some(s) => args.complete(v, i + 1, args.put(got, i, option.Owned.some(s))),
       }
     }
   } else {
@@ -723,7 +678,7 @@ fn args.complete(
 }
 
 fn args.nothing(n: i64, v: vec.Vec(args.Got)) -> vec.Vec(args.Got) decreases n {
-  if 0 < n { args.nothing(n - 1, vec.push(args.Got, v, args.Got.got(0, vec.new(Str)))) } else { v }
+  if 0 < n { args.nothing(n - 1, vec.push(v, args.Got.got(0, vec.new()))) } else { v }
 }
 
 // What is wrong with declaration `s`, number `i`, or an empty text. `v` has all of them.
@@ -739,7 +694,7 @@ fn args.fault(ref v: vec.Vec(args.Spec), ref s: args.Spec, i: i64) -> Str {
   if bad {
     args.two(args.name_of(s), " has a preset value that it cannot have")
   } else if s.positional {
-    let after = if 0 <= i && i < vec.len(args.Spec, v) { args.next(v, i + 1) } else { -1 };
+    let after = if 0 <= i && i < vec.len(v) { args.next(v, i + 1) } else { -1 };
     if after < 0 {
       ""
     } else if s.many {
@@ -760,10 +715,9 @@ fn args.fault(ref v: vec.Vec(args.Spec), ref s: args.Spec, i: i64) -> Str {
   }
 }
 
-fn args.faults(ref v: vec.Vec(args.Spec), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
-  decreases vec.len(args.Spec, v) - i {
-  if i < vec.len(args.Spec, v) {
-    let s = args.fault(v, vec.at(args.Spec, v, i), i);
+fn args.faults(ref v: vec.Vec(args.Spec), i: i64) -> Str where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    let s = args.fault(v, v[i], i);
     if 0 < Str.len(s) {
       s
     } else {
@@ -786,9 +740,7 @@ fn args.parse(ref p: args.Program, l: text.List) -> args.Parsed {
     args.Parsed.error(r)
   } else {
     let _ = Str.drop(fault);
-    let step = match args.each(
-      p.specs, l, false, 0, args.nothing(args.size(p), vec.new(args.Got))
-    ) {
+    let step = match args.each(p.specs, l, false, 0, args.nothing(args.size(p), vec.new())) {
       next(got) => args.complete(p.specs, 0, got),
       value(got, i, name) => args.Step.value(got, i, name),
       help => args.Step.help,
@@ -818,7 +770,7 @@ proc args.read(p: args.Program) -> args.Read {
   match env.args() {
     error(code) => {
       args.free(p);
-      io.eprint_line(std.push_i64("cannot read the arguments: error ", code));
+      io.eprint_line($"cannot read the arguments: error {code}");
       args.Read.stop(2)
     },
     ok(l) => {
@@ -853,25 +805,21 @@ proc args.read(p: args.Program) -> args.Read {
 // ----- What was read -----
 
 // How often a flag was there.
-fn args.count(ref r: args.Result, key: args.Flag) -> i64 {
-  args.count_at(r.got, key.i)
-}
+fn args.count(ref r: args.Result, key: args.Flag) -> i64 { args.count_at(r.got, key.i) }
 
 // Whether it was.
-fn args.has(ref r: args.Result, key: args.Flag) -> Bool {
-  0 < args.count_at(r.got, key.i)
-}
+fn args.has(ref r: args.Result, key: args.Flag) -> Bool { 0 < args.count_at(r.got, key.i) }
 
 // Value `j` of declaration `i`.
 fn args.value_at(ref got: vec.Vec(args.Got), i: i64, j: i64) -> option.Owned(Str) {
-  if 0 <= i && i < vec.len(args.Got, got) {
-    if 0 <= j && j < vec.len(Str, vec.at(args.Got, got, i).values) {
-      option.Owned.some(Str, Str.clone(vec.at(Str, vec.at(args.Got, got, i).values, j)))
+  if 0 <= i && i < vec.len(got) {
+    if 0 <= j && j < vec.len(got[i].values) {
+      option.Owned.some(Str.clone(got[i].values[j]))
     } else {
-      option.Owned.none(Str)
+      option.Owned.none()
     }
   } else {
-    option.Owned.none(Str)
+    option.Owned.none()
   }
 }
 
@@ -896,21 +844,21 @@ fn args.texts_from(
   } else {
     match args.value_at(got, i, j) {
       none => v,
-      some(s) => args.texts_from(got, i, j + 1, vec.push(Str, v, s), left - 1),
+      some(s) => args.texts_from(got, i, j + 1, vec.push(v, s), left - 1),
     }
   }
 }
 
 // All values, in their order.
 fn args.texts(ref r: args.Result, key: args.Text) -> vec.Vec(Str) {
-  args.texts_from(r.got, key.i, 0, vec.new(Str), args.count_at(r.got, key.i))
+  args.texts_from(r.got, key.i, 0, vec.new(), args.count_at(r.got, key.i))
 }
 
 fn args.number_of(s: option.Owned(Str), other: i64) -> i64 {
   match s {
     none => other,
     some(s) => {
-      let n = option.or(i64, text.parse_i64(s), other);
+      let n = option.or(text.parse_i64(s), other);
       let _ = Str.drop(s);
       n
     },
@@ -929,12 +877,12 @@ fn args.ints_from(
     v
   } else {
     args.ints_from(
-      got, i, j + 1, vec.push(i64, v, args.number_of(args.value_at(got, i, j), 0)), left - 1
+      got, i, j + 1, vec.push(v, args.number_of(args.value_at(got, i, j), 0)), left - 1
     )
   }
 }
 
 // All numbers, in their order.
 fn args.ints(ref r: args.Result, key: args.Number) -> vec.Vec(i64) {
-  args.ints_from(r.got, key.i, 0, vec.new(i64), args.count_at(r.got, key.i))
+  args.ints_from(r.got, key.i, 0, vec.new(), args.count_at(r.got, key.i))
 }

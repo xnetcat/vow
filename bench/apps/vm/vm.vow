@@ -4,17 +4,31 @@
 // interpreter checks nothing.
 
 type Insn {
-  ldi(a: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true)),
-  add(a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost c1: Eq(Bool, 0 <= c, true), ghost c2: Eq(Bool, c < 16, true)),
-  sub(a: i64, b: i64, c: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost c1: Eq(Bool, 0 <= c, true), ghost c2: Eq(Bool, c < 16, true)),
-  addi(a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true)),
-  modi(a: i64, b: i64, imm: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost nz: Eq(Bool, imm == 0, false)),
-  jlt(a: i64, b: i64, to: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true), ghost b1: Eq(Bool, 0 <= b, true), ghost b2: Eq(Bool, b < 16, true), ghost t1: Eq(Bool, 0 <= to, true)),
-  out(a: i64, ghost a1: Eq(Bool, 0 <= a, true), ghost a2: Eq(Bool, a < 16, true)),
+  ldi(a: i64, imm: i64, ghost a1: 0 <= a, ghost a2: a < 16),
+  add(
+    a: i64, b: i64, c: i64, ghost a1: 0 <= a, ghost a2: a < 16, ghost b1: 0 <= b, ghost b2: b < 16,
+    ghost c1: 0 <= c, ghost c2: c < 16
+  ),
+  sub(
+    a: i64, b: i64, c: i64, ghost a1: 0 <= a, ghost a2: a < 16, ghost b1: 0 <= b, ghost b2: b < 16,
+    ghost c1: 0 <= c, ghost c2: c < 16
+  ),
+  addi(
+    a: i64, b: i64, imm: i64, ghost a1: 0 <= a, ghost a2: a < 16, ghost b1: 0 <= b, ghost b2: b < 16
+  ),
+  modi(
+    a: i64, b: i64, imm: i64, ghost a1: 0 <= a, ghost a2: a < 16, ghost b1: 0 <= b,
+    ghost b2: b < 16, ghost nz: Eq(Bool, imm == 0, false)
+  ),
+  jlt(
+    a: i64, b: i64, to: i64, ghost a1: 0 <= a, ghost a2: a < 16, ghost b1: 0 <= b, ghost b2: b < 16,
+    ghost t1: 0 <= to
+  ),
+  out(a: i64, ghost a1: 0 <= a, ghost a2: a < 16),
 }
 
-proc put(p: Array(Insn, 24), i: i64, insn: Insn, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < 24, true)) -> Array(Insn, 24) {
-  Array.set(Insn, 24, p, i, insn)
+proc put(p: Array(Insn, 24), i: i64, insn: Insn) -> Array(Insn, 24) where 0 <= i, i < 24 {
+  Array.set(p, i, insn)
 }
 
 // The program:
@@ -27,7 +41,7 @@ proc put(p: Array(Insn, 24), i: i64, insn: Insn, ghost lo: Eq(Bool, 0 <= i, true
 //   }
 //   print sum, count, x
 proc program() -> Array(Insn, 24) {
-  let p = Array.new(Insn, 24, Insn.ldi(0, 0));
+  let p = Array.new(24, Insn.ldi(0, 0));
   let p1 = put(p, 1, Insn.ldi(1, 1000));
   let p2 = put(p1, 2, Insn.ldi(3, 10000));
   let p3 = put(p2, 3, Insn.ldi(4, 1));
@@ -53,46 +67,45 @@ proc program() -> Array(Insn, 24) {
   put(p22, 23, Insn.out(4))
 }
 
-proc run(ref code: Array(Insn, 24)) -> Unit {
-  loop (
-    pc: i64 = 0, r: Array(i64, 16) = Array.new(i64, 16, 0),
-    ghost lo: Eq(Bool, 0 <= pc, true),
-  ) -> Unit {
+proc run(ref code: Array(Insn, 24)) {
+  loop (pc: i64 = 0, r: Array(i64, 16) = Array.new(16, 0)) -> Unit where 0 <= pc {
     if pc < 24 {
-      match Array.get(Insn, 24, code, pc) {
-        ldi(a, imm) => continue(pc + 1, Array.set(i64, 16, r, a, imm)),
+      match code[pc] {
+        ldi(a, imm) => continue(pc + 1, Array.set(r, a, imm)),
         add(a, b, c) => {
-          let v = Array.get(i64, 16, r, b) + Array.get(i64, 16, r, c);
-          continue(pc + 1, Array.set(i64, 16, r, a, v))
+          let v = r[b] + r[c];
+          continue(pc + 1, Array.set(r, a, v))
         },
         sub(a, b, c) => {
-          let v = Array.get(i64, 16, r, b) - Array.get(i64, 16, r, c);
-          continue(pc + 1, Array.set(i64, 16, r, a, v))
+          let v = r[b] - r[c];
+          continue(pc + 1, Array.set(r, a, v))
         },
         addi(a, b, imm) => {
-          let v = Array.get(i64, 16, r, b) + imm;
-          continue(pc + 1, Array.set(i64, 16, r, a, v))
+          let v = r[b] + imm;
+          continue(pc + 1, Array.set(r, a, v))
         },
         modi(a, b, imm) => {
-          let v = i64.rem(Array.get(i64, 16, r, b), imm);
-          continue(pc + 1, Array.set(i64, 16, r, a, v))
+          let v = i64.rem(r[b], imm);
+          continue(pc + 1, Array.set(r, a, v))
         },
-        jlt(a, b, to, a1, a2, b1, b2, t1) =>
-          if Array.get(i64, 16, r, a) < Array.get(i64, 16, r, b) { continue(to, r, t1) } else { continue(pc + 1, r) },
+        jlt(a, b, to, a1, a2, b1, b2, t1) => if r[a] < r[b] {
+          continue(to, r, t1)
+        } else {
+          continue(pc + 1, r)
+        },
         out(a) => {
-          io.print_i64(Array.get(i64, 16, r, a));
+          io.print_i64(r[a]);
           continue(pc + 1, r)
         },
       }
     } else {
-      break(Array.drop(i64, 16, r))
+      break(Array.drop(r))
     }
   }
 }
 
-proc main() -> i64 {
+proc main() {
   let code = program();
   run(code);
-  Array.drop(Insn, 24, code);
-  0
+  Array.drop(code);
 }

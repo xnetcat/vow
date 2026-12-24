@@ -1,9 +1,5 @@
 // A turnstile as a state machine: a coin lets one person through, a kick breaks it.
-type State {
-  locked,
-  open(left: i64),
-  broken,
-}
+type State { locked, open(left: i64), broken }
 type Event { coin, push, kick }
 
 fn step(s: State, e: Event) -> State {

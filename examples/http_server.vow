@@ -79,9 +79,7 @@ proc server.route(w: http.Waiting, ref q: http.Request, ref path: Str, visits: i
 }
 
 // What each thread has: a handle to the number of requests.
-fn server.Visits() -> Own {
-  shared.Cell(i64)
-}
+fn server.Visits() -> Own { shared.Cell(i64) }
 
 proc server.answer(visits: server.Visits(), w: http.Waiting, q: http.Request) -> http.Turn(
   server.Visits()

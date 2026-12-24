@@ -5,11 +5,14 @@
 import "std/http.vow";
 import "std/env.vow";
 
-proc bench.serve(h: io.Handle) -> Unit {
+proc bench.serve(h: io.Handle) {
   loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
     match http.next(c) {
       closed(why) => break(Unit.unit),
-      request(w, q) => { http.drop_request(q); continue(http.respond(w, http.text(200, "Hello, world\n"))) },
+      request(w, q) => {
+        http.drop_request(q);
+        continue(http.respond(w, http.text(200, "Hello, world\n")))
+      },
     }
   }
 }
@@ -20,7 +23,7 @@ proc main() -> i64 {
     ok(args) => {
       let s = text.nth(args, 0, "1");
       text.drop_list(args);
-      let n = option.or(i64, text.parse_i64(s), 1);
+      let n = option.or(text.parse_i64(s), 1);
       Str.drop(s);
       n
     },
@@ -28,15 +31,27 @@ proc main() -> i64 {
   match net.listen(net.local(0)) {
     error(code) => code,
     ok(l) => {
-      match net.listener_address(l) { ok(a) => io.print_i64(net.port(a)), error(code) => Unit.unit };
+      match net.listener_address(l) {
+        ok(a) => io.print_i64(net.port(a)),
+        error(code) => Unit.unit,
+      }
       loop (l: net.Listener = l, left: i64 = count) -> i64 {
-        if left == 0 { net.close_listener(l); break(0) } else {
+        if left == 0 {
+          net.close_listener(l);
+          break(0)
+        } else {
           match net.accept(l) {
-            ok(h) => { bench.serve(h); continue(l, left - 1) },
-            error(code) => { net.close_listener(l); break(code) },
+            ok(h) => {
+              bench.serve(h);
+              continue(l, left - 1)
+            },
+            error(code) => {
+              net.close_listener(l);
+              break(code)
+            },
           }
         }
       }
-    }
+    },
   }
 }

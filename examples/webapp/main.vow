@@ -72,10 +72,7 @@ proc board.copy(ref b: Board) -> json.As(Board) {
 }
 
 // `failed`: the change could not be written down, and the server does not have it either.
-type Changed : Own {
-  ok(s: Server),
-  failed(s: Server, why: Str),
-}
+type Changed : Own { ok(s: Server), failed(s: Server, why: Str) }
 
 proc server.change(s: Server, c: Change) -> Changed {
   let ok(copy) = board.copy(s.board) else {
@@ -101,9 +98,7 @@ proc server.change(s: Server, c: Change) -> Changed {
 // ----- Answers -----
 
 // The server after a request, and what it answers.
-fn Answer() -> Own {
-  shared.Did(Server, http.Response)
-}
+fn Answer() -> Own { shared.Did(Server, http.Response) }
 
 fn answer(s: Server, r: http.Response) -> Answer() { shared.Did.did(s, r) }
 

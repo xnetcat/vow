@@ -1,11 +1,6 @@
 // A run-time value: the checker knows nothing about a proc result.
-proc input() -> i64 {
-  loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } }
-}
-fn walk(i: i64, n: i64) -> i64
-  decreases n - i {
-  if i == n { i } else { walk(i + 2, n) }
-}
+proc input() -> i64 { loop (i: i64 = 0) -> i64 { if i < 4 { continue(i + 1) } else { break(i) } } }
+fn walk(i: i64, n: i64) -> i64 decreases n - i { if i == n { i } else { walk(i + 2, n) } }
 
 proc main() -> i64 {
   io.print_i64(walk(0, input() + 1));

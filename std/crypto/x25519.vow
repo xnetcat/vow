@@ -10,9 +10,7 @@
 import "std/crypto/f25519.vow";
 
 // Two points on the way: `x2 / z2` and `x3 / z3`.
-type x25519.Pair {
-  mk(x2: f25519.Fe, z2: f25519.Fe, x3: f25519.Fe, z3: f25519.Fe),
-}
+type x25519.Pair { mk(x2: f25519.Fe, z2: f25519.Fe, x3: f25519.Fe, z3: f25519.Fe) }
 
 // The two exchanged where the mask has ones.
 fn x25519.exchanged(mask: i64, p: x25519.Pair) -> x25519.Pair {
@@ -43,12 +41,11 @@ proc x25519.times(ref k: Bytes(32), x1: f25519.Fe) -> f25519.Fe {
   let zero = f25519.Fe.mk(0, 0, 0, 0, 0);
   let one = f25519.Fe.mk(1, 0, 0, 0, 0);
   let start = x25519.Pair.mk(one, zero, x1, one);
-  let mk(x2, z2, x3, z3) = loop (
-    i: i64 = 254, p: x25519.Pair = start, last: i64 = 0, ghost hi: Eq(Bool, i < 255, true)
-  ) -> x25519.Pair {
+  let mk(x2, z2, x3, z3) = loop (i: i64 = 254, p: x25519.Pair = start, last: i64 = 0) -> x25519.Pair
+    where i < 255 {
     if 0 <= i {
       // Bit `i` of the key: bit 254 is always 1, bits 0 to 2 always 0.
-      let b = i64.and(i64.shr_u(Bytes.get(32, k, i64.shr_u(i, 3)), i64.and(i, 7)), 1);
+      let b = i64.and(i64.shr_u(k[i64.shr_u(i, 3)], i64.and(i, 7)), 1);
       let b = if i == 254 { 1 } else if i < 3 { 0 } else { b };
       let mask = 0 - b;
       continue(i - 1, x25519.step(x25519.exchanged(i64.xor(mask, last), p), x1), mask)
@@ -73,9 +70,9 @@ type x25519.Shared : Own {
 // The shared secret of 32 bytes.
 proc x25519.shared(ref k: Bytes(32), ref theirs: Str) -> x25519.Shared {
   if Str.len(theirs) == 32 {
-    let u = word.put_text(32, Bytes.new(32, 0), 0, theirs, 0, 32);
-    let r = x25519.times(k, f25519.load(32, u, 0));
-    Bytes.drop(32, u);
+    let u = word.put_text(Bytes.new(32, 0), 0, theirs, 0, 32);
+    let r = x25519.times(k, f25519.load(u, 0));
+    Bytes.drop(u);
     let w = f25519.words(r);
     if i64.or(i64.or(w.a, w.b), i64.or(w.c, w.d)) == 0 {
       x25519.Shared.refused
