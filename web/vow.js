@@ -574,7 +574,9 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     5: (h, addr) => {
       const f = file(h);
       if (f.kind === "file" || f.kind === "dir") return stat(addr, need().fstatSync(f.fd, { bigint: true }));
-      // Streams look like pipes, and what is shown at /proc like an empty file, as on Linux.
+      // The input of Node is what it is: a file, a pipe or a terminal.
+      if (f.kind === "stdin" && node) return stat(addr, node.fstatSync(0, { bigint: true }));
+      // Other streams look like pipes, and what is shown at /proc like an empty file, as on Linux.
       return stat(addr, { mode: f.kind === "bytes" && f !== input ? 0o100444n : 0o010600n });
     },
     6: (p, addr) => stat(addr, need().lstatSync(named(p), { bigint: true })),
