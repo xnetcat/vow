@@ -183,6 +183,8 @@ proc build.skill(x: press.Site, ref plan: press.Plan, ref guide: press.Document)
 proc build.for_agents(x: press.Site, ref plan: press.Plan, ref texts: vec.Vec(Str)) -> press.Site {
   let got(x, template) = build.read(x, "site/templates/llms.txt");
   let x = press.write(x, "llms.txt", press.llms(template, plan));
+  // The same under the other name that agents and people try.
+  let x = press.write(x, "agents.txt", press.llms(template, plan));
   Str.drop(template);
   let x = press.write(x, "llms-full.txt", press.llms_full(plan, texts));
   let guide = build.guide_of(plan, texts, "agent-guide");

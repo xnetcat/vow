@@ -47,11 +47,11 @@ The same command brings a newer version. To remove the skill, delete the directo
 
 The directories are those that the documentation of each agent gave in December 2026. Claude Code 2.1.354 and Codex 0.178.0 were
 tried, with the skill in a project: both list it. OpenCode 2.6.6 gave no clear answer, because it listed other skills each time
-it was asked, and never this one. Cursor was not tried. The commands need the repository to be public.
+it was asked, and never this one. Cursor was not tried.
 
 ## A text by its address
 
-An agent that can read the web but not run `vow` begins with [llms.txt](https://xnetcat.github.io/vow/llms.txt), a short list of the
+An agent that can read the web but not run `vow` begins with [llms.txt](https://xnetcat.github.io/vow/llms.txt) (`agents.txt` is the same), a short list of the
 documents with when to read which. [llms-full.txt](https://xnetcat.github.io/vow/llms-full.txt) has guide, reference and library in one
 file. Each page of the site is there as Markdown, too: write `.md` for `.html` in its address.
 

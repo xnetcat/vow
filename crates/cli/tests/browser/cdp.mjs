@@ -114,7 +114,15 @@ export class Browser {
     this.kill();
     await gone;
     process.off("exit", this.kill);
-    rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 });
+    // The processes that it started end a little later than itself, and may write a file into a directory that is being removed.
+    for (let left = 100; ; left--) {
+      try {
+        return rmSync(this.dir, { recursive: true, force: true });
+      } catch (e) {
+        if (left === 0) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
   }
 }
 
