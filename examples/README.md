@@ -48,7 +48,7 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `grep.vow` | prints the lines with a word in them; the statuses 0, 1 and 2 of `grep` |
 | `copy.vow` | copies a file, reads both back and compares them byte by byte |
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
-| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time |
+| `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time, with a count that its threads share (`std/shared.vow`) |
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |

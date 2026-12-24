@@ -630,11 +630,11 @@ proc main() -> i64 {
 }
 ```
 
-`http.serve(l, threads, http.limits(), answer)` uses several threads, with
-`answer(w: http.Waiting, q: http.Request) -> http.Step` returning `http.Step.go(http.respond(w, r))`
-(or `stop(..)`); `answer` can hold **no state** (a lambda cannot capture a channel). For state
-with threads, write your own accept loop over `net.share_listener`, one per `spawn`ed thread, and
-send messages to a thread that owns the state. Client: `http.fetch(url, http.limits())`.
+`http.serve(l, threads, http.limits(), answer)` uses several threads, with `answer(w, q) -> http.Step` returning
+`http.Step.go(http.respond(w, r))` or `stop(..)`. State that requests share goes into a cell (see Threads), with a
+handle for each thread: `http.serve_with(C, S, l, threads, limits, c, make, answer, free)` gives each thread the state
+`make(c)`, and `answer(s, w, q)` returns `http.Turn.go(S, s, http.respond(w, r))`, as in `examples/http_server.vow`.
+Client: `http.fetch(url, http.limits())`.
 
 HTTPS: `http.fetch` takes `https://` addresses and checks the certificate; `tls.message(code)` instead of
 `io.message(code)` has the texts of its errors. A server: `match tls.identity(chain_file, key_file) { ok(id) =>
@@ -693,37 +693,38 @@ Effects (requests, timers, storage, addresses) are added to the step: `ui.fetch`
 
 ## Threads
 
-`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two
-`let`s in order (proc calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`, and what one borrows no
-other consumes.
-`spawn f(owned, args);` starts a `proc` that returns `Unit` and does not wait; threads talk over
-channels. `std/par.vow` has parallel folds, maps and sorting over vectors. In WebAssembly `par let`
-runs in order; `spawn` and channels do not build (E3050). Deadlock with channels is possible.
+`par let a = f(x), b = g(y);` runs the calls at the same time and waits; it means the two `let`s in order (proc
+calls inside the arguments come first). A branch may not use an earlier result, not even a proof through `auto`,
+and what one borrows no other consumes. `spawn f(owned, args);` starts a `proc` that returns `Unit` and does not
+wait. Threads talk over channels (`std/chan.vow`) or use one value in turn (`std/shared.vow`); `std/par.vow` has
+parallel folds, maps and sorting. In WebAssembly `par let` runs in order; `spawn` and channels do not build (E3050).
+Deadlock is possible: never use a cell inside a `shared.use` of the same cell, and take several in one order.
 
 ```vow
 // native only
-import "std/chan.vow";
+import "std/shared.vow";
 
-proc square(n: i64, s: chan.Sender(i64)) -> Unit {
-  chan.put(i64, s, n * n);                 // `chan.put`: copyable values; else `chan.send`
-  chan.close(i64, s)
+proc square(n: i64, sum: shared.Cell(i64), done: chan.Sender(i64)) -> Unit {
+  // The function gets the value and `n * n`, and returns the new value and a result. It captures nothing linear.
+  let before = shared.use(i64, i64, i64, sum, n * n, proc(s: i64, x: i64) => shared.Did.did(i64, i64, s + x, s));
+  shared.drop(i64, sum, proc(s: i64) => Unit.unit);
+  chan.put(i64, done, n);                  // `chan.put`: copyable values; else `chan.send`
+  chan.close(i64, done)
 }
 
 proc main() -> i64 {
-  match chan.new(i64, 4) {
-    ends(s, r) => {
-      spawn square(3, chan.clone_sender(i64, s));
-      spawn square(4, s);
-      let sum = loop (n: i64 = 0) -> i64 {
-        match chan.recv(i64, r) { got(x) => continue(n + x), closed => break(n) }
-      };
-      chan.drop(i64, r);
-      io.print_i64(sum);
-      0
-    }
-  }
+  let sum = shared.new(i64, 0);
+  let ends(done, all) = chan.new(i64, 4);
+  spawn square(3, shared.clone(i64, sum), chan.clone_sender(i64, done));
+  spawn square(4, shared.clone(i64, sum), done);
+  // `closed`: every sender is closed.
+  let n = loop (n: i64 = 0) -> i64 { match chan.recv(i64, all) { got(x) => continue(n + x), closed => break(n) } };
+  chan.drop(i64, all);
+  io.print_i64(shared.read(i64, i64, i64, sum, n, proc(ref s: i64, n: i64) => s * 10 + n));
+  shared.drop(i64, sum, proc(s: i64) => Unit.unit);
+  0
 }
-// prints: 25
+// prints: 257
 ```
 
 ## Tests and packages

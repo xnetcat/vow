@@ -144,8 +144,16 @@ pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
 impl Program {
     /// Runs `main` in the interpreter, in the world that `setup` makes.
     pub fn interpret_raw(&self, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, Exit) {
+        self.interpret_order(None, setup)
+    }
+
+    /// The same, with its threads in the order that belongs to this number.
+    pub fn interpret_order(&self, order: Option<u64>, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, Exit) {
         let mut it = Interpreter::new(&self.ir).expect("valid program");
         it.set_fuel(4_000_000_000);
+        if let Some(seed) = order {
+            it.set_schedule(seed);
+        }
         setup(it.world_mut());
         let exit = it.run_main().unwrap_or_else(|e| panic!("{}: {e}", self.path.display()));
         (it, exit)
@@ -153,7 +161,12 @@ impl Program {
 
     /// The same; the program must return, and then have neither a heap block nor a handle.
     pub fn interpret(&self, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
-        let (it, exit) = self.interpret_raw(setup);
+        self.interpret_in(None, setup)
+    }
+
+    /// Both together.
+    pub fn interpret_in(&self, order: Option<u64>, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
+        let (it, exit) = self.interpret_order(order, setup);
         let Exit::Return(result) = exit else { panic!("{}: {exit:?}", self.path.display()) };
         if let Some(live) = it.memory().get(16..24) {
             let live = i64::from_le_bytes(live.try_into().expect("8 bytes"));

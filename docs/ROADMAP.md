@@ -29,8 +29,6 @@ links. The order within a part is not a schedule.
 
 - **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
   type for its environment in the logic, and has not been needed.
-- **`http.serve` gives its handler no state.** A server whose requests share data writes its own
-  accept loop.
 - **`fn`s that call each other.** Procs do so in a group, `rec { .. }`. For `fn`s it needs one measure for all of them; one
   function with a parameter that says which one is meant does the same today.
 - **Tail calls between procs** may grow the stack; only a proc's tail calls to itself are loops for certain.

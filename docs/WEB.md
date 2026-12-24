@@ -520,7 +520,7 @@ import "std/ui.vow";
 import "std/json.vow";
 import "std/site.vow";
 import "std/env.vow";
-import "std/chan.vow";
+import "std/shared.vow";
 
 // ----- Both sides: what there is, its rules, its form in JSON -----
 
@@ -624,21 +624,27 @@ export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, M
 
 // ----- The server -----
 
-type Answer : Own { answer(book: vec.Vec(Entry), r: http.Response) }
+// What the threads of the server share.
+type Shelf : Own { shelf(site: site.Site, book: vec.Vec(Entry)) }
+
+proc drop_shelf(s: Shelf) -> Unit { match s { shelf(site, book) => { site.free(site); vec.free_all(Entry, book, Entry.free) } } }
+
+// The shelf after a request, and what it answers.
+fn Answer() -> Own { shared.Did(Shelf, http.Response) }
+
+fn answer(s: Shelf, r: http.Response) -> Answer() { shared.Did.did(Shelf, http.Response, s, r) }
 
 // The page with the book as it is.
-proc show_page(ref s: site.Site, book: vec.Vec(Entry), status: i64, note: Str) -> Answer {
+proc show_page(s: Shelf, status: i64, note: Str) -> Answer() {
+  let shelf(site, book) = s;
   let data = write_book(book);
   let m = Model.model(book, "", "", note);
-  let page = site.page(Msg, s, "", view(m), data);
-  match m {
-    model(book, name, words, note) => {
-      Str.drop(name);
-      Str.drop(words);
-      Str.drop(note);
-      match page { mk(ok, headers, body) => Answer.answer(book, http.Response.mk(status, headers, body)) }
-    },
-  }
+  let mk(ok, headers, body) = site.page(Msg, site, "", view(m), data);
+  let model(book, name, words, note) = m;
+  Str.drop(name);
+  Str.drop(words);
+  Str.drop(note);
+  answer(Shelf.shelf(site, book), http.Response.mk(status, headers, body))
 }
 
 // One field of a form, without the space around it.
@@ -646,155 +652,87 @@ proc field(ref form: Str, name: Str) -> Str {
   match html.field(form, name) { none => "", some(s) => { let t = text.trim(s); Str.drop(s); t } }
 }
 
-type Added : Own { ok(book: vec.Vec(Entry)), refused(book: vec.Vec(Entry), why: Str) }
+type Added : Own { ok(s: Shelf), refused(s: Shelf, why: Str) }
 
-fn add(book: vec.Vec(Entry), e: Entry) -> Added {
+fn add(s: Shelf, e: Entry) -> Added {
   let why = problem(e.name, e.words);
-  if Str.len(why) == 0 { Str.drop(why); Added.ok(vec.push(Entry, book, e)) } else {
-    Entry.free(e);
-    Added.refused(book, why)
-  }
+  if Str.len(why) == 0 {
+    let shelf(site, book) = s;
+    Str.drop(why);
+    Added.ok(Shelf.shelf(site, vec.push(Entry, book, e)))
+  } else { Entry.free(e); Added.refused(s, why) }
 }
 
 // The form as a browser sends it itself: without scripts, or before they run.
-proc take_form(ref s: site.Site, book: vec.Vec(Entry), ref body: Str) -> Answer {
-  match add(book, Entry.entry(field(body, "name"), field(body, "words"))) {
-    ok(book) => Answer.answer(book, http.Response.mk(303, http.add(http.Headers.nil, "location", "/"), "")),
-    refused(book, why) => show_page(s, book, 422, why),
+proc take_form(s: Shelf, ref body: Str) -> Answer() {
+  match add(s, Entry.entry(field(body, "name"), field(body, "words"))) {
+    ok(s) => answer(s, http.Response.mk(303, http.add(http.Headers.nil, "location", "/"), "")),
+    refused(s, why) => show_page(s, 422, why),
   }
 }
 
 // An entry as JSON, from the program in the browser. The answer is the whole book.
-proc take_json(book: vec.Vec(Entry), ref body: Str) -> Answer {
-  match json.read(Entry, body, Entry.from_json) {
-    error(why) => Answer.answer(book, http.text(400, why)),
-    ok(e) => match add(book, e) {
-      ok(book) => { let r = http.text(200, write_book(book)); Answer.answer(book, r) },
-      refused(book, why) => Answer.answer(book, http.text(422, why)),
-    },
+proc take_json(s: Shelf, ref body: Str) -> Answer() {
+  let ok(e) = json.read(Entry, body, Entry.from_json) else { error(why) => answer(s, http.text(400, why)) };
+  match add(s, e) {
+    ok(s) => { let r = http.text(200, write_book(s.book)); answer(s, r) },
+    refused(s, why) => answer(s, http.text(422, why)),
   }
 }
 
-fn is(ref s: Str, what: Str) -> Bool { let r = Str.eq(s, what); Str.drop(what); r }
-
-proc answer(ref s: site.Site, book: vec.Vec(Entry), ref q: http.Request) -> Answer {
-  let path = http.path(q.target);
-  let home = is(path, "/");
-  let r = if is(q.method, "GET") {
-    if home { show_page(s, book, 200, "") } else {
-      match site.file(s, path) {
-        some(file) => Answer.answer(book, file),
-        none => Answer.answer(book, http.text(404, "There is nothing here.")),
-      }
+proc route(s: Shelf, ref q: http.Request, ref path: Str) -> Answer() {
+  if Str.eq(q.method, "GET") {
+    if Str.eq(path, "/") { show_page(s, 200, "") } else {
+      let r = match site.file(s.site, path) { some(file) => file, none => http.text(404, "There is nothing here.") };
+      answer(s, r)
     }
-  } else {
-    // Only from a page of this server: any other site could make a browser send a form here.
-    if if is(q.method, "POST") { site.is_own(q) } else { false } {
-      if home { take_form(s, book, q.body) } else {
-        if is(path, "/entries") { take_json(book, q.body) } else { Answer.answer(book, http.text(404, "")) }
-      }
-    } else { Answer.answer(book, http.text(403, "This is only for the page of this server.")) }
-  };
-  Str.drop(path);
-  r
-}
-
-// A request, and where its answer goes.
-type Ask : Own { ask(q: http.Request, to: chan.Sender(http.Response)) }
-
-proc drop_ask(a: Ask) -> Unit { match a { ask(q, to) => { http.drop_request(q); chan.close(http.Response, to) } } }
-
-// The answer of the thread that has the book.
-proc ask(ref asks: chan.Sender(Ask), q: http.Request) -> http.Response {
-  match chan.new(http.Response, 1) {
-    ends(to, from) => {
-      match chan.send(Ask, asks, Ask.ask(q, to)) { sent => Unit.unit, refused(a) => drop_ask(a) }
-      let r = match chan.recv(http.Response, from) { got(r) => r, closed => http.text(503, "") };
-      chan.finish(http.Response, from, http.drop_response);
-      r
-    },
   }
+  // Only from a page of this server: any other site could make a browser send a form here.
+  else if !(Str.eq(q.method, "POST") && site.is_own(q)) { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if Str.eq(path, "/") { take_form(s, q.body) }
+  else if Str.eq(path, "/entries") { take_json(s, q.body) }
+  else { answer(s, http.text(404, "")) }
 }
+
+// Each thread has a handle to the shelf.
+fn Handle() -> Own { shared.Cell(Shelf) }
 
 // The answer is the last one of its connection, so that no page keeps a thread.
-fn last(r: http.Response) -> http.Response {
-  match r { mk(status, hs, body) => http.Response.mk(status, http.Headers.cons("connection", "close", hs), body) }
+proc turn(h: Handle(), w: http.Waiting, q: http.Request) -> http.Turn(Handle()) {
+  let r = shared.use(Shelf, http.Request, http.Response, h, q, proc(s: Shelf, q: http.Request) => {
+    let path = http.path(q.target);
+    let r = route(s, q, path);
+    Str.drop(path);
+    http.drop_request(q);
+    r
+  });
+  let mk(status, hs, body) = r;
+  http.Turn.go(Handle(), h, http.respond(w, http.Response.mk(status, http.Headers.cons("connection", "close", hs), body)))
 }
 
-// One connection after the other. A browser opens some before it needs them: that keeps only this thread waiting.
-proc serve(l: net.Listener, asks: chan.Sender(Ask)) -> Unit {
-  let code = loop () -> i64 {
-    match net.accept(l) {
-      error(code) => break(code),
-      ok(h) => {
-        loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
-          match http.next(c) {
-            closed(why) => break(Unit.unit),
-            request(w, q) => continue(http.respond(w, last(ask(asks, q)))),
-          }
-        }
-        continue()
-      },
-    }
-  };
-  io.eprint_line(io.message(code));
-  net.close_listener(l);
-  chan.close(Ask, asks)
-}
+proc leave(h: Handle()) -> Unit { shared.drop(Shelf, h, drop_shelf) }
 
-// Sixteen threads read requests and write answers; this one has the book, and answers one request after the other.
+// Sixteen threads read requests and write answers, and use the shelf in turn.
 proc run(s: site.Site, l: net.Listener) -> i64 {
-  match chan.new(Ask, 16) {
-    ends(asks, taken) => {
-      loop (n: i64 = 1) -> Unit {
-        if 16 <= n { break(Unit.unit) } else {
-          match net.share_listener(l) {
-            error(code) => break(Unit.unit),
-            ok(other) => { spawn serve(other, chan.clone_sender(Ask, asks)); continue(n + 1) },
-          }
-        }
-      }
-      spawn serve(l, asks);
-      loop (book: vec.Vec(Entry) = vec.new(Entry), s: site.Site = s) -> Unit {
-        match chan.recv(Ask, taken) {
-          closed => { vec.free_all(Entry, book, Entry.free); site.free(s); break(Unit.unit) },
-          got(a) => match a {
-            ask(q, to) => match answer(s, book, q) {
-              answer(book, r) => {
-                http.drop_request(q);
-                match chan.send(http.Response, to, r) { sent => Unit.unit, refused(r) => http.drop_response(r) }
-                chan.close(http.Response, to);
-                continue(book, s)
-              },
-            },
-          },
-        }
-      }
-      chan.finish(Ask, taken, drop_ask);
-      1
-    },
-  }
+  let h = shared.new(Shelf, Shelf.shelf(s, vec.new(Entry)));
+  let r = http.serve_with(Handle(), Handle(), l, 16, http.limits(), h, proc(ref h: Handle()) => shared.clone(Shelf, h), turn, leave);
+  leave(h);
+  match r { ok => 0, error(code) => { io.eprint_line(io.message(code)); 1 } }
 }
 
 proc main() -> i64 {
-  match env.args() {
-    error(code) => code,
-    ok(args) => {
-      let dir = text.nth(args, 0, "book-site");
-      let port = text.nth(args, 1, "8080");
-      text.drop_list(args);
-      let n = option.or(i64, text.parse_i64(port), -1);
-      let r = match site.open(dir) {
-        failed(why) => { std.print_line(why); 1 },
-        ok(s) => match net.listen(net.local(n)) {
-          error(code) => { site.free(s); std.print_line(io.message(code)); 1 },
-          ok(l) => { std.print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
-        },
-      };
-      Str.drop(dir);
-      Str.drop(port);
-      r
-    },
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "book-site");
+  let port = text.nth(args, 1, "8080");
+  text.drop_list(args);
+  let n = option.or(i64, text.parse_i64(port), -1);
+  Str.drop(port);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let ok(s) = opened else { failed(why) => { std.print_line(why); 1 } };
+  match net.listen(net.local(n)) {
+    error(code) => { site.free(s); std.print_line(io.message(code)); 1 },
+    ok(l) => { std.print_line(std.push_i64("Open http://127.0.0.1:", n)); run(s, l) },
   }
 }
 // prints: There is no index.html made by `vow build --target web`.
@@ -809,9 +747,8 @@ proc main() -> i64 {
   that changes something.
 - The page has a `content-security-policy` that allows scripts only from files of this server. If
   something got into the page all the same, it would not run.
-- One thread has the book and answers one request after the other. The others wait for the clients, as many at a time as
-  there are threads: with a single thread for both, a connection on which nothing comes would hold up everyone, and a
-  short limit for it would cut off a client that is only slow.
+- The book is in a cell (`std/shared.vow`), and one request after the other is answered with it. Waiting for the clients is
+  outside of that, for as many at a time as there are threads: a connection on which nothing comes holds up nobody.
 
 In a larger application put the shared part, the page and the server into files of their own, as `examples/webapp/` does: a
 module of types and rules, one with the state and `view`, which the other two import.

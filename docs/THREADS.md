@@ -187,7 +187,7 @@ to start one, the program ends like one that runs out of memory (status 134), wi
 ## 3. Channels: `std/chan.vow`
 
 A channel carries values from one thread to another, linear ones too. It is the only way for a
-thread that was spawned to reach the rest of the program.
+thread that was spawned to reach the rest of the program; the cells of section 4 are channels.
 
 | Name | |
 |---|---|
@@ -331,38 +331,111 @@ proc main() -> i64 {
   slower than `sort.vec`, by the merging, so choose a large grain, such as the length divided by the
   number of processors.
 
+### `std/shared.vow`
+
+A `shared.Cell(S)` is a handle to one value of any type `S: Own` that several threads use in turn.
+
+| Name | |
+|---|---|
+| `shared.new(S, s) -> shared.Cell(S)` | a cell with the value `s` |
+| `shared.clone(S, ref c) -> shared.Cell(S)` | one more handle to the same value, for another thread |
+| `shared.use(S, A, R, ref c, a, f) -> R` | `f(s, a)` with the value itself; it returns `shared.Did.did(S, R, s, r)`: the value for the cell and the result |
+| `shared.read(S, A, R, ref c, a, f) -> R` | `f(s, a)` with the value borrowed |
+| `shared.drop(S, c, free)` | gives a handle back; the last one gives the value to `free` |
+
+```vow
+// native only
+import "std/shared.vow";
+import "std/vec.vow";
+
+type Log : Own { log(lines: vec.Vec(Str), bytes: i64) } derive (free)
+
+proc write(c: shared.Cell(Log), name: Str, done: chan.Sender(Unit)) -> Unit {
+  let bytes = shared.use(Log, Str, i64, c, name, proc(l: Log, line: Str) => {
+    let log(lines, bytes) = l;
+    let bytes = bytes + Str.len(line);
+    shared.Did.did(Log, i64, Log.log(vec.push(Str, lines, line), bytes), bytes)
+  });
+  shared.drop(Log, c, Log.free);
+  chan.close(Unit, done)
+}
+
+proc main() -> i64 {
+  let c = shared.new(Log, Log.log(vec.new(Str), 0));
+  let ends(done, all) = chan.new(Unit, 1);
+  spawn write(shared.clone(Log, c), "one", chan.clone_sender(Unit, done));
+  spawn write(shared.clone(Log, c), "three", done);
+  match chan.recv(Unit, all) { closed => Unit.unit, got(u) => u }      // when both are done
+  chan.drop(Unit, all);
+  io.print_i64(shared.read(Log, i64, i64, c, 100, proc(ref l: Log, k: i64) => vec.len(Str, l.lines) * k + l.bytes));
+  shared.drop(Log, c, Log.free);
+  0
+}
+// prints: 208
+```
+
+- **What it is.** A channel with room for one value, written in this language: `use` takes the value out, and who comes
+  meanwhile finds the channel empty and waits. So all that `f` does happens at once for everybody else. The value
+  cannot stay out: `f` has to return one.
+- **What `f` can reach** is the value and `a`. It is a function that is passed as an argument, so it captures only what may be copied. What
+  else it needs, a request or a line of text, is `a`; several things are one value of a data type.
+- **Deadlock.** While `f` runs, the cell is empty. *A use of a cell inside of a use of the same cell waits for itself, for ever.* The
+  types make that hard to write by accident, because a cell cannot be captured: it takes a handle for the cell in `a` or in the value.
+  Do not put one there. With two cells, one use inside of the other, every thread must take them in the same order.
+- **Keep it short.** Everybody else waits as long as `f` takes. Read from the network before, write to it after.
+- **`read` waits, too**: two readers do not read at the same time. For a value that seldom changes, give each thread a copy.
+- A cell whose value has a handle to the same cell is never freed, as a receiver in its own channel is not (section 3, rule 6).
+- A `use` costs what a send and a receive do: about 20 ns when nobody else wants the cell, some hundred when several threads do, and a
+  system call when a thread that sleeps has to be woken.
+
 ### Servers: `http.serve`
 
 `http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads and answers the
 requests of each with `answer`, which returns `http.Step.go(c)` or, to end the server, `http.Step.stop(c)`.
+`http.serve_with` gives each thread something of its own as well:
 
 ```vow
 import "std/http.vow";
+import "std/shared.vow";
 
-proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+// What each thread has: a handle to the number of requests.
+fn Count() -> Own { shared.Cell(i64) }
+
+proc answer(count: Count(), w: http.Waiting, q: http.Request) -> http.Turn(Count()) {
   http.drop_request(q);
-  http.Step.stop(http.respond(w, http.text(200, "hello, and good bye\n")))
+  let n = shared.use(i64, Unit, i64, count, Unit.unit, proc(n: i64, u: Unit) => shared.Did.did(i64, i64, n + 1, n + 1));
+  http.Turn.go(Count(), count, http.respond(w, http.text(200, std.push_i64("request ", n))))
 }
 
+proc leave(count: Count()) -> Unit { shared.drop(i64, count, proc(n: i64) => Unit.unit) }
+
 proc run(l: net.Listener) -> i64 {
-  match http.serve(l, 16, http.limits(), answer) { ok => 0, error(code) => code }
+  let count = shared.new(i64, 0);
+  let r = http.serve_with(Count(), Count(), l, 16, http.limits(), count,
+    proc(ref c: Count()) => shared.clone(i64, c), answer, leave);
+  leave(count);
+  match r { ok => 0, error(code) => code }
 }
 ```
 
+- **`http.serve_with(C, S, l, threads, limits, c, make, answer, free)`** calls `make(c)` once for each thread, in the calling thread and
+  before the new one starts. `answer(s, w, q)` gets what the thread has and gives it back in `http.Turn.go(S, s, c)` or
+  `http.Turn.stop(S, s, c)`, as it was or changed. At the end `free(s)` is called in each thread, before `http.serve_with` returns,
+  so that what the caller still holds is then the last handle.
+- **What a thread can have.** A handle to a cell, for what all requests share. A connection to a database, made from its address
+  in `c`; when making one can fail, `S` is an `option.Owned` of it, and `answer` tries again. A cache of its own, which nobody has to wait for. Several of
+  these are one data type.
+- **`http.serve`** is the same for a server that keeps nothing. `http.serve_secure` and `http.serve_secure_with` are both with TLS.
 - **A client that is slow holds one thread**, for as long as `limits` lets it, and nobody else waits for it while
   another thread is free. So `threads` is the number of clients that are served at once: choose it
   for them, not for the processors. When all threads are busy, connections wait in the queue
   of the system, and the memory of the server stays within what `threads` requests need.
-- **The threads share nothing.** `answer` gets the connection and the request and, being a function, holds
-  nothing else: a lambda that captured a `chan.Sender` would be refused (E2509). A server whose requests
-  change one state, or ask another thread for it, is a loop of your own around `net.share_listener`,
-  `net.accept` and `http.converse`, in which the state or a sender is a value of the loop.
 - **After `stop`** no connection is accepted; those that are open are served until their client is done
   or a limit is reached, and then `http.serve` returns.
 
 ## 5. Limits
 
-- Deadlock is possible with channels (section 3). It is not with `par let` alone.
+- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 1008 bytes (large arrays, long strings) are allocated and freed under one lock. A program whose

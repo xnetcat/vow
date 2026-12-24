@@ -14,7 +14,7 @@ own document:
 | [`LIBRARY.md`](LIBRARY.md) | vectors, lists, maps, sorting |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
-| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/par.vow`, and why they are sound |
+| [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/shared.vow`, `std/par.vow`, servers, and why they are sound |
 | [`VECTORS.md`](VECTORS.md) | which loops become vector loops, arrays of narrow numbers |
 | [`WEB.md`](WEB.md) | pages in the browser, JSON, the server's part |
 | [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
@@ -723,7 +723,9 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    provable: for a type without parameters whose fields are `i64`, `Bool`, `Unit`, `T` itself and types that have such a lemma,
    up to twelve constructors. It cannot hold for `f64`, where `-0.0` is equal to `0.0` (and a NaN to a NaN, so that every value is
    equal to itself), and strings and other linear types have no equation to prove.
-5. **Ghost fields** are kept by `clone` and are not part of what the others see. `from_json` has to make the proof: a field
+5. **Ghost fields** are kept by `clone` and are not part of what the others see. A proof about a field that is copied, such as a
+   string, says nothing about the copy (there is no law that `Str.clone(s)` is equal to `s`), so `clone` of such a type is
+   a type error: write that one by hand, with a test. `from_json` has to make the proof: a field
    `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
    to `auto`, and a ghost field that is none is `E1043`.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are

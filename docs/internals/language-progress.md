@@ -19,10 +19,13 @@ stored function; B `derive`; C procs that call each other; D `std/shared.vow`, s
   E2540, E2660. Attacks: `crates/kernel/tests/{groups,nested}.rs`, `crates/recheck/tests/{groups,types}.rs`,
   `crates/lower/tests/groups.rs`. Example: `examples/script.vow`.
 
+- **D.** `std/shared.vow` (nothing trusted; `shared.use`, because `with` is a keyword), `http.serve_with` and
+  `http.serve_secure_with` with a state for each thread. THREADS.md section 4. Tests: `crates/lower/tests/shared.rs`,
+  `crates/cli/tests/http.rs` with `outside/states.vow`. `examples/webapp/main.vow` has 358 lines instead of 534.
+
 ## Next
 
-- D `std/shared.vow` (`shared.use`, because `with` is a keyword), `http.serve_with` with a state for each thread. At the end: whole
-  suite, delete this file.
+- The whole suite, clippy, examples; then delete this file.
 
 ## Ruled out
 
@@ -31,3 +34,4 @@ stored function; B `derive`; C procs that call each other; D `std/shared.vow`, s
 - C: signatures read ahead in a file (declarations would need another order than the one written).
 - C: parameters of types with proofs about their containers, such as `table.Table`, as carried ones (needs an argument about each
   function in the proof).
+- D: `derive (clone)` for the jobs of the webapp (a proof about a string says nothing about its copy).
