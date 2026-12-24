@@ -52,6 +52,7 @@ mod host;
 mod narrow;
 mod par;
 mod rt;
+mod simd;
 mod stored;
 mod sys;
 mod term;
@@ -1216,6 +1217,7 @@ impl<'e> Lowerer<'e> {
                 }
                 (BYTES, 1) => return Ok(Some(Ty::I64)),
                 (I32S | I16S | F32S, 1) => return Ok(Some(Ty::I64)),
+                (_, 0) if self.vector_type(name).is_some() => return Ok(self.vector_type(name)),
                 // The elements are looked at by the operations that touch one: the type of
                 // the elements may be a data type whose fields are being laid out now.
                 (VEC, 1) if self.is_vec(name) => {
@@ -1654,6 +1656,8 @@ impl<'e> Lowerer<'e> {
             Some(Ty::Bool) => "Bool".into(),
             Some(Ty::Unit) => "Unit".into(),
             Some(Ty::F64) => "f64".into(),
+            Some(Ty::V128) => "a vector of 16 bytes".into(),
+            Some(Ty::V256) => "a vector of 32 bytes".into(),
             Some(Ty::Data(t)) => self.types.get(t.0 as usize).map_or_else(|| "?".into(), |d| d.name.clone()),
         }
     }
@@ -1781,6 +1785,7 @@ impl<'e> Lowerer<'e> {
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("fun.") => self.lower_stored(cx, &e, &args, want, span),
                     Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),
+                    Link::Builtin if simd::is_operation(&name) => self.lower_simd(cx, &e, &args, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
                         None => self.lower_builtin(cx, &e, &args, span),

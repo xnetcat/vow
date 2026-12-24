@@ -1,0 +1,249 @@
+// Vectors: 16 bytes in one register, and operations on all lanes of it at once.
+// `import "std/simd.vow";`
+//
+// `simd.u8x16` has 16 lanes that are numbers from 0 to 255, and so on. A vector is copied like a number, and can be a
+// loop variable, a field, an argument and a result. Each function is one instruction or a few of them, on x86-64, ARM64
+// and in WebAssembly, and gives the same everywhere. docs/VECTORS.md says what each one does, and std/search.vow uses them.
+//
+//   load store        from and to an array, from element `i` on, with a proof that all lanes are in it
+//   splat lane with_lane   one number in every lane; lane `k`; the same with another number in lane `k`
+//   add sub mul div min max   lane by lane; whole numbers keep the low bits, `add_sat` and `sub_sat` the nearest that fits
+//   eq lt le          a mask: all bits of a lane are 1 where it holds, else 0. Nothing is equal to a NaN or less than one
+//   select            the lane of `a` where the highest bit of the lane of `mask` is 1, else that of `b`
+//   and or xor not    bit by bit
+//   shl shr_u shr_s   every lane by the same number of bits, which is taken modulo the bits of a lane; `shr_s` keeps the sign
+//   bits              the highest bit of each lane, that of lane 0 as the lowest bit of an `i64`
+//   shuffle           `v[at[k]]` in lane `k`, or 0 where `at[k]` is above 15
+//   narrow            the lanes of `a`, then those of `b`, in lanes half as large: the nearest number that fits
+//   widen_lo widen_hi the lower or the upper half of the lanes, in lanes twice as large
+//   bytes of_bytes    the same 16 bytes, the lowest byte of a number first
+//
+// Trusted: that they do what docs/VECTORS.md says. Nothing is assumed about them in proofs, so what a program computes with
+// vectors is tested and not proved; that it stays within its arrays is proved.
+
+builtin type simd.u8x16 : Type;
+builtin type simd.i16x8 : Type;
+builtin type simd.i32x4 : Type;
+builtin type simd.i64x2 : Type;
+builtin type simd.f32x4 : Type;
+builtin type simd.f64x2 : Type;
+
+// ----- u8x16: 16 numbers from 0 to 255 -----
+
+builtin fn simd.u8x16.load(
+  ghost n: i64, ref a: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 16, true)
+) -> simd.u8x16;
+builtin fn simd.u8x16.load_str(
+  ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= Str.len(s) - 16, true)
+) -> simd.u8x16;
+builtin fn simd.u8x16.store(
+  ghost n: i64, a: Bytes(n), i: i64, v: simd.u8x16, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 16, true)
+) -> Bytes(n);
+builtin fn simd.u8x16.splat(x: i64) -> simd.u8x16;
+builtin fn simd.u8x16.lane(
+  v: simd.u8x16, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 16, true)
+) -> i64;
+builtin fn simd.u8x16.with_lane(
+  v: simd.u8x16, k: i64, x: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 16, true)
+) -> simd.u8x16;
+builtin fn simd.u8x16.add(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.sub(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.add_sat(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.sub_sat(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.min(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.max(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.eq(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.lt(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.select(mask: simd.u8x16, a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.and(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.or(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.xor(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.not(v: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.shl(v: simd.u8x16, by: i64) -> simd.u8x16;
+builtin fn simd.u8x16.shr_u(v: simd.u8x16, by: i64) -> simd.u8x16;
+builtin fn simd.u8x16.bits(v: simd.u8x16) -> i64;
+builtin fn simd.u8x16.shuffle(v: simd.u8x16, at: simd.u8x16) -> simd.u8x16;
+builtin fn simd.u8x16.narrow(a: simd.i16x8, b: simd.i16x8) -> simd.u8x16;
+
+// ----- i16x8: 8 numbers from -32768 to 32767 -----
+
+builtin fn simd.i16x8.load(
+  ghost n: i64, ref a: I16s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> simd.i16x8;
+builtin fn simd.i16x8.store(
+  ghost n: i64, a: I16s(n), i: i64, v: simd.i16x8, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> I16s(n);
+builtin fn simd.i16x8.splat(x: i64) -> simd.i16x8;
+builtin fn simd.i16x8.lane(
+  v: simd.i16x8, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 8, true)
+) -> i64;
+builtin fn simd.i16x8.with_lane(
+  v: simd.i16x8, k: i64, x: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 8, true)
+) -> simd.i16x8;
+builtin fn simd.i16x8.add(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.sub(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.add_sat(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.sub_sat(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.mul(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.min(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.max(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.eq(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.lt(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.select(mask: simd.i16x8, a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.and(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.or(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.xor(a: simd.i16x8, b: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.not(v: simd.i16x8) -> simd.i16x8;
+builtin fn simd.i16x8.shl(v: simd.i16x8, by: i64) -> simd.i16x8;
+builtin fn simd.i16x8.shr_u(v: simd.i16x8, by: i64) -> simd.i16x8;
+builtin fn simd.i16x8.shr_s(v: simd.i16x8, by: i64) -> simd.i16x8;
+builtin fn simd.i16x8.bits(v: simd.i16x8) -> i64;
+builtin fn simd.i16x8.narrow(a: simd.i32x4, b: simd.i32x4) -> simd.i16x8;
+builtin fn simd.i16x8.widen_lo(v: simd.u8x16) -> simd.i16x8;
+builtin fn simd.i16x8.widen_hi(v: simd.u8x16) -> simd.i16x8;
+builtin fn simd.i16x8.of_bytes(v: simd.u8x16) -> simd.i16x8;
+builtin fn simd.i16x8.bytes(v: simd.i16x8) -> simd.u8x16;
+
+// ----- i32x4: 4 numbers from -2147483648 to 2147483647 -----
+
+builtin fn simd.i32x4.load(
+  ghost n: i64, ref a: I32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 4, true)
+) -> simd.i32x4;
+builtin fn simd.i32x4.store(
+  ghost n: i64, a: I32s(n), i: i64, v: simd.i32x4, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 4, true)
+) -> I32s(n);
+builtin fn simd.i32x4.splat(x: i64) -> simd.i32x4;
+builtin fn simd.i32x4.lane(
+  v: simd.i32x4, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 4, true)
+) -> i64;
+builtin fn simd.i32x4.with_lane(
+  v: simd.i32x4, k: i64, x: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 4, true)
+) -> simd.i32x4;
+builtin fn simd.i32x4.add(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.sub(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.mul(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.min(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.max(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.eq(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.lt(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.select(mask: simd.i32x4, a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.and(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.or(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.xor(a: simd.i32x4, b: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.not(v: simd.i32x4) -> simd.i32x4;
+builtin fn simd.i32x4.shl(v: simd.i32x4, by: i64) -> simd.i32x4;
+builtin fn simd.i32x4.shr_u(v: simd.i32x4, by: i64) -> simd.i32x4;
+builtin fn simd.i32x4.shr_s(v: simd.i32x4, by: i64) -> simd.i32x4;
+builtin fn simd.i32x4.bits(v: simd.i32x4) -> i64;
+builtin fn simd.i32x4.widen_lo(v: simd.i16x8) -> simd.i32x4;
+builtin fn simd.i32x4.widen_hi(v: simd.i16x8) -> simd.i32x4;
+builtin fn simd.i32x4.of_bytes(v: simd.u8x16) -> simd.i32x4;
+builtin fn simd.i32x4.bytes(v: simd.i32x4) -> simd.u8x16;
+
+// ----- i64x2: 2 numbers of 64 bits -----
+
+builtin fn simd.i64x2.load(
+  ghost n: i64, ref a: Array(i64, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 2, true)
+) -> simd.i64x2;
+builtin fn simd.i64x2.store(
+  ghost n: i64, a: Array(i64, n), i: i64, v: simd.i64x2, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 2, true)
+) -> Array(i64, n);
+builtin fn simd.i64x2.splat(x: i64) -> simd.i64x2;
+builtin fn simd.i64x2.make(a: i64, b: i64) -> simd.i64x2;
+builtin fn simd.i64x2.lane(
+  v: simd.i64x2, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 2, true)
+) -> i64;
+builtin fn simd.i64x2.with_lane(
+  v: simd.i64x2, k: i64, x: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 2, true)
+) -> simd.i64x2;
+builtin fn simd.i64x2.add(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.sub(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.eq(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.lt(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.select(mask: simd.i64x2, a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.and(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.or(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.xor(a: simd.i64x2, b: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.not(v: simd.i64x2) -> simd.i64x2;
+builtin fn simd.i64x2.shl(v: simd.i64x2, by: i64) -> simd.i64x2;
+builtin fn simd.i64x2.shr_u(v: simd.i64x2, by: i64) -> simd.i64x2;
+builtin fn simd.i64x2.bits(v: simd.i64x2) -> i64;
+builtin fn simd.i64x2.widen_lo(v: simd.i32x4) -> simd.i64x2;
+builtin fn simd.i64x2.widen_hi(v: simd.i32x4) -> simd.i64x2;
+builtin fn simd.i64x2.of_bytes(v: simd.u8x16) -> simd.i64x2;
+builtin fn simd.i64x2.bytes(v: simd.i64x2) -> simd.u8x16;
+
+// ----- f32x4: 4 floats of 32 bits, which are `f64`s outside -----
+
+builtin fn simd.f32x4.load(
+  ghost n: i64, ref a: F32s(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 4, true)
+) -> simd.f32x4;
+builtin fn simd.f32x4.store(
+  ghost n: i64, a: F32s(n), i: i64, v: simd.f32x4, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 4, true)
+) -> F32s(n);
+builtin fn simd.f32x4.splat(x: f64) -> simd.f32x4;
+builtin fn simd.f32x4.lane(
+  v: simd.f32x4, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 4, true)
+) -> f64;
+builtin fn simd.f32x4.with_lane(
+  v: simd.f32x4, k: i64, x: f64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 4, true)
+) -> simd.f32x4;
+builtin fn simd.f32x4.add(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.sub(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.mul(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.div(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.min(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.max(a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.neg(v: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.abs(v: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.sqrt(v: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.eq(a: simd.f32x4, b: simd.f32x4) -> simd.i32x4;
+builtin fn simd.f32x4.lt(a: simd.f32x4, b: simd.f32x4) -> simd.i32x4;
+builtin fn simd.f32x4.le(a: simd.f32x4, b: simd.f32x4) -> simd.i32x4;
+builtin fn simd.f32x4.select(mask: simd.i32x4, a: simd.f32x4, b: simd.f32x4) -> simd.f32x4;
+builtin fn simd.f32x4.narrow(a: simd.f64x2, b: simd.f64x2) -> simd.f32x4;
+builtin fn simd.f32x4.of_ints(v: simd.i32x4) -> simd.f32x4;
+
+// ----- f64x2: 2 floats of 64 bits -----
+
+builtin fn simd.f64x2.load(
+  ghost n: i64, ref a: Array(f64, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 2, true)
+) -> simd.f64x2;
+builtin fn simd.f64x2.store(
+  ghost n: i64, a: Array(f64, n), i: i64, v: simd.f64x2, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 2, true)
+) -> Array(f64, n);
+builtin fn simd.f64x2.splat(x: f64) -> simd.f64x2;
+builtin fn simd.f64x2.lane(
+  v: simd.f64x2, k: i64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 2, true)
+) -> f64;
+builtin fn simd.f64x2.with_lane(
+  v: simd.f64x2, k: i64, x: f64, ghost lo: Eq(Bool, 0 <= k, true), ghost hi: Eq(Bool, k < 2, true)
+) -> simd.f64x2;
+builtin fn simd.f64x2.add(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.sub(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.mul(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.div(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.min(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.max(a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.neg(v: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.abs(v: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.sqrt(v: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.eq(a: simd.f64x2, b: simd.f64x2) -> simd.i64x2;
+builtin fn simd.f64x2.lt(a: simd.f64x2, b: simd.f64x2) -> simd.i64x2;
+builtin fn simd.f64x2.le(a: simd.f64x2, b: simd.f64x2) -> simd.i64x2;
+builtin fn simd.f64x2.select(mask: simd.i64x2, a: simd.f64x2, b: simd.f64x2) -> simd.f64x2;
+builtin fn simd.f64x2.widen_lo(v: simd.f32x4) -> simd.f64x2;
+builtin fn simd.f64x2.widen_hi(v: simd.f32x4) -> simd.f64x2;

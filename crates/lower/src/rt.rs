@@ -152,7 +152,7 @@ mod vec;
 use std::collections::HashMap;
 
 use crate::types::Types;
-use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeId};
+use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
 
 use crate::narrow::Narrow;
 
@@ -1347,6 +1347,7 @@ impl FnTable {
                 let f = self.store_fn(types, t);
                 call(f, vec![addr, v])
             }
+            Ty::V128 | Ty::V256 => prim(PrimOp::Simd(Simd { op: SimdOp::Store, lanes: Lanes::I64, wide: ty == Ty::V256 }), vec![addr, v]),
         }
     }
 
@@ -1361,6 +1362,7 @@ impl FnTable {
                 let f = self.load_fn(types, t);
                 call(f, vec![addr])
             }
+            Ty::V128 | Ty::V256 => prim(PrimOp::Simd(Simd { op: SimdOp::Load, lanes: Lanes::I64, wide: ty == Ty::V256 }), vec![addr]),
         }
     }
 
