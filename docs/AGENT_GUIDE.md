@@ -9,7 +9,7 @@ check`, and its `// prints:` lines are its exact output; a `vow-error` block fai
 vow run prog.vow -- ARG...     # check, build natively, run; exit status is main's result mod 256
 vow check prog.vow [--json]    # check only; --json: diagnostics[i].code .line .col .message .notes
 vow build prog.vow -o prog     # for this machine; or --target wasm, or web (a page, below), ...
-vow test                       # every `proc test.NAME() -> Bool` of the package
+vow test                       # every `proc test.NAME(..) -> Bool` of the package
 vow fmt prog.vow               # the one layout
 vow query prog.vow --at 7:3    # type, goal and scope at a place; --symbols: what a file declares
 ```
@@ -225,11 +225,7 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
 
 ```vow-error
 // expect: E2503
-proc main() -> i64 {
-  let s = Str.from_i64(42);
-  io.print_str(s);
-  0
-}
+proc main() -> i64 { let s = Str.from_i64(42); io.print_str(s); 0 }
 ```
 
 ## Proofs: what `auto` does for you
@@ -716,11 +712,15 @@ proc main() -> i64 {
 
 ## Tests and packages
 
-A test is a `proc` with no parameters returning `Bool` (`true` passes). `vow test FILE...` runs the
-`test.*` of each file (without files: those of the current package), each in its own process.
+A test is a `proc test.NAME(..) -> Bool` (`true` passes). `vow test FILE...` runs those of each file (without files: of the
+current package), each in its own process; one that passed and can only pass again is `(unchanged)` (`--rerun` runs it). With parameters it has
+to hold for all values: 200 are made, and the smallest that fails is shown, with a line to run it again. Prefer that where you can.
 
 ```vow
 import "std/fake.vow";
+import "std/gen.vow";
+type Even { even(n: i64, ghost h: Eq(i64, i64.rem(n, 2), 0)) } derive (show, gen)   // a linear type: `free` too
+proc test.half(e: Even, ghost h: Eq(Bool, 0 <= e.n, true)) -> Bool { 2 * i64.div(e.n, 2) == e.n }
 
 proc save(ref path: Str, ref s: Str) -> io.Done needs fs.Files {
   fs.Files.write(path, s)?;
@@ -730,28 +730,26 @@ proc test.full_disk() -> Bool {
   let f = fake.files.new();
   fake.files.fail(f, "a", io.no_space());
   let r = provide fs.Files = fake.files(f) { save("a", "text") };
-  let logged = fake.files.exists(f, "log");
   fake.files.drop(f);
-  match r { ok => false, error(code) => code == io.no_space() && !logged }
+  match r { ok => false, error(code) => code == io.no_space() }
 }
 ```
 
-**Services.** `needs S` after the result type says what a proc asks of the world: `fs.Files`, `time.Clock`, `random.Random`, `env.Env`,
-`log.Logger`, `http.Web`, or your own `service S { op(x: i64) -> i64 = real }`. Its callers need `S` too (E1050), up to a `provide`, or to `main`,
-which gets the real operations. `std/fake.vow` has a fake of each (`http.Web`: `std/fake_http.vow`); `provide S { op(x) => e } { .. }` writes one in place.
+**Services.** `needs S` after the result type says what a proc asks of the world: `fs.Files`, `time.Clock`, `random.Random`, `env.Env`, `log.Logger`,
+`http.Web`, or your own `service S { op(x: i64) -> i64 = real }`. Its callers need `S` too (E1050), up to a `provide`, or to `main`, which gets the
+real operations. `std/fake.vow` has fakes (`http.Web`: `std/fake_http.vow`); `provide S { op(x) => e } { .. }` writes one in place.
 
 ```sh
 vow new app                        # vow.pkg, app.vow, main.vow, tests.vow
 vow add geom --path ../geom        # or --git https://host/geom.git --rev <40 hex digits>
 vow fetch                          # after editing vow.pkg by hand
+vow effects main.vow               # what it and each package reach: files, network, clock, ..
 ```
 
-`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a
-dependency. All names share one flat namespace (write `geom.area`); every name a package declares
-starts with the package's name. Details in [`LANGUAGE.md`](LANGUAGE.md).
-
-`extern proc p(a: i64, ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly
-only); `export fn`/`export proc` is callable by the host.
+`allow output clock` after `version` in `vow.pkg` refuses a program that reaches more; after a `dep` it limits that package.
+`import "other.vow";` is relative to the importing file; `import "pkg:NAME/file.vow";` names a dependency. All names share
+one flat namespace (write `geom.area`); every name a package declares starts with the package's name. `extern proc p(a: i64,
+ref s: Str) -> Unit = "module" "name";` imports a host function (WebAssembly only); the host can call `export fn`/`export proc`.
 
 ## The library
 
@@ -801,7 +799,9 @@ float,math float.print to_str to_fixed parse;  math.exp log pow sin cos atan2 pi
 
 These have a table of their functions and an example each in [`LIBRARY.md`](LIBRARY.md): `deque`, `heap`, `set`, `intset`,
 `ordmap` (containers); `encoding` (hex, base64), `url`, `regex`, `csv`, `toml`, `md` (Markdown), `diff`, `gzip`; `bigint`,
-`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs).
+`decimal`, `calendar` (numbers and dates); `args` (command lines with `--help`), `log`, `path`, `uuid`, `semver` (programs);
+`gen` (values for tests, when `derive (gen)` does not make the right ones), `model` (goes through every state of a protocol:
+`model.check` says whether something holds in all, `model.reaches` whether one is reached, with a shortest way there).
 
 **Axioms and laws.** The check report names `axioms used` (your own assumptions: aim for none, a false one proves
 anything) and `library laws used` (trusted facts about builtins such as `Array.get_set_same`, `Bytes.get_hi`,
@@ -838,13 +838,13 @@ anything) and `library laws used` (trusted facts about builtins such as `Array.g
 
 ## What Vow cannot do
 
-- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove
-  it), an endless loop or recursion in a `proc`, deadlock, too deep non-tail recursion (`stack
-  overflow`; memory instead under a constructor). Proofs prove what you state and all indexes.
-- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods, stored
-  pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), universe polymorphism,
-  `fn`s that call each other (procs can, in `rec { .. }`).
-- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower);
-  strings are bytes; keys of hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
-- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly;
-  sockets only natively; TLS is 1.3 only, and its cryptography has had no outside audit.
+- **Not caught by the checker:** overflow that only makes a number wrong (state a bound and prove it), an endless loop or
+  recursion in a `proc`, too deep non-tail recursion (the program stops with `stack overflow`), deadlock (`std/model.vow` finds
+  one in a model). Proofs prove what you state, and every index, divisor and free.
+- No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods, stored pure functions
+  (`fun.Proc` stores procs; `derive` stands in for some traits), `fn`s that call each other (procs can, in `rec { .. }`),
+  universe polymorphism.
+- Only `i64` and `f64` numbers (none unsigned; `std/bigint.vow` and `std/decimal.vow` are slower); strings are bytes; keys of
+  hash maps are `Str` or `i64`, those of `std/ordmap.vow` anything.
+- Native code is for Linux (x86-64, ARM64) and macOS (ARM64); `extern` works only in WebAssembly; sockets only natively; TLS
+  is 1.3 only, and its cryptography has had no outside audit.

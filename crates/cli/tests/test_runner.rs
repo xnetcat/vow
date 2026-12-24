@@ -1,5 +1,6 @@
 //! `vow test`: which declarations are tests, one process each, and every way a test can
-//! fail: `false`, a crash, a hang, a stack overflow, running out of memory.
+//! fail: `false`, a crash, a hang, a stack overflow, running out of memory. Tests with parameters
+//! are in `properties.rs`.
 
 mod common;
 use common::*;
@@ -7,9 +8,10 @@ use common::*;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Every test runs: what is remembered is in `remembered.rs`.
 fn run_in(dir: &TempDir, args: &[&str]) -> Out {
     let mut c = Command::new(vow_bin());
-    c.arg("test").args(args).current_dir(&dir.0);
+    c.args(["test", "--rerun"]).args(args).current_dir(&dir.0);
     run_cmd(&mut c, Duration::from_secs(120))
 }
 
@@ -89,7 +91,8 @@ fn filters_files_and_exit_status() {
 fn what_is_under_test_dot_must_be_a_test() {
     let dir = TempDir::new("runner-shape");
     for decl in [
-        "proc test.a(n: i64) -> Bool { true }",
+        "proc test.a(n: i64) -> i64 { n }",
+        "fn test.a(n: i64) -> Bool { true }",
         "fn test.a() -> Bool { true }",
         "proc test.a() -> i64 { 0 }",
         "proc test.a() -> Unit { Unit.unit }",
@@ -145,8 +148,8 @@ fn a_whole_package() {
 #[test]
 fn killing_vow_test_kills_its_tests() {
     let dir = TempDir::new("runner-kill");
-    let source = "proc spin(n: i64) -> Unit { if n == 0 { spin(1) } else { spin(0) } }\n\
-                  proc test.first() -> Bool { spin(0); true }\nproc test.second() -> Bool { spin(1); true }\n";
+    let source = "import \"std/gen.vow\";\nproc spin(n: i64) -> Unit { if n == 0 { spin(1) } else { spin(0) } }\n\
+                  proc test.first() -> Bool { spin(0); true }\nproc test.second(n: i64) -> Bool { spin(n); true }\n";
     std::fs::write(dir.path("t.vow"), source).expect("write");
     // The processes there are, as (number, that of the parent, name).
     let processes = || -> Vec<(u32, u32, String)> {

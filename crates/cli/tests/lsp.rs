@@ -532,7 +532,7 @@ fn derived_functions() {
         found.get("items").items().iter().map(|i| i.get("label").as_str().expect("a label").to_string()).collect::<Vec<_>>()
     };
     assert_eq!(labels("(eq, cmp, show)", "(|)"), vow_syntax::DERIVE_WORDS);
-    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json"]);
+    assert_eq!(labels("(eq, cmp, show)", "(eq, |, show)"), ["free", "clone", "cmp", "hash", "json", "gen"]);
     assert_eq!(labels("(eq, cmp, show)", "(eq, s|"), ["show"]);
     let functions = labels("Point.eq(p, Point.point(1, 2))", "Point.|");
     assert_eq!(functions.iter().filter(|f| ["eq", "cmp", "show", "point"].contains(&f.as_str())).count(), 4, "{functions:?}");
@@ -916,6 +916,44 @@ fn places_in_other_files() {
     assert!(c.diagnostics(&copy).is_empty());
     let symbols = c.request("workspace/symbol", r#"{"query":"area"}"#).expect("symbols");
     assert!(!symbols.items().is_empty() && symbols.items().iter().all(|s| s.get("name").as_str().is_some_and(|n| n.contains("area"))), "{symbols:?}");
+    c.shut_down();
+}
+
+/// What a `vow.pkg` does not allow is shown where the program reaches it, as `vow check` says it, and the
+/// file numbers of the session, which has other files open, do not matter.
+#[test]
+fn what_a_package_does_not_allow() {
+    let folder = directory("allowed").canonicalize().expect("a directory");
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        std::fs::write(&path, text).expect("a file");
+        path
+    };
+    write("dep/vow.pkg", "package dep\nversion 0.1.0\n");
+    write("dep/dep.vow", "import \"std/time.vow\";\nproc dep.now() -> i64 { time.now() }\nproc dep.say() -> Unit { io.print_i64(1) }\n");
+    write("app/vow.pkg", "package app\nversion 0.1.0\nallow output\ndep dep path \"../dep\" allow none\n");
+    write("app/vow.lock", "// Written by `vow fetch`. Do not edit.\nlock 1\npath dep \"../dep\" version 0.1.0 deps\n");
+    let other = write("app/other.vow", "import \"std/list.vow\";\nfn app.f(l: list.List(i64)) -> i64 { 1 }\n");
+    let main = write("app/main.vow", "import \"pkg:dep/dep.vow\";\nimport \"std/option.vow\";\nproc main() -> i64 { dep.now() }\n");
+    let mut c = Client::start(&folder.join("app"), ALL, &[]);
+    c.open(&other, &std::fs::read_to_string(&other).expect("a file"));
+    let text = std::fs::read_to_string(&main).expect("a file");
+    let uri = c.open(&main, &text);
+    let mut open = HashMap::from([(main.clone(), text.clone())]);
+    let want = shown(&text, &main, fresh(&main, &main.to_string_lossy(), &open, true));
+    assert_eq!(want.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["package `app` reaches `clock`, which is not allowed"]);
+    let found = c.diagnostics(&uri);
+    assert_eq!(said(&c, &main, &text, &found), want);
+    assert_eq!(&text[want[0].range.0 as usize..want[0].range.1 as usize], "dep.now()");
+    // What the dependency may not do is said at the dependency's own text; here at the start of the file.
+    let text = text.replace("dep.now()", "let u = dep.say(); 0");
+    c.set(&uri, &text);
+    let found = c.diagnostics(&uri);
+    open.insert(main.clone(), text.clone());
+    assert_eq!(said(&c, &main, &text, &found), shown(&text, &main, fresh(&main, &main.to_string_lossy(), &open, true)));
+    c.set(&uri, &text.replace("let u = dep.say(); 0", "io.print_i64(2); 0"));
+    assert!(c.diagnostics(&uri).is_empty());
     c.shut_down();
 }
 

@@ -1,4 +1,4 @@
-//! `type T { .. } derive (free, clone, eq, cmp, hash, show, json)` (docs/LANGUAGE.md 5.8).
+//! `type T { .. } derive (free, clone, eq, cmp, hash, show, json, gen)` (docs/LANGUAGE.md 5.8).
 //!
 //! A word stands for declarations that follow from the constructors of the type. They are written
 //! here as text, which goes through the lexer, the parser, both checkers and lowering like the text
@@ -24,6 +24,11 @@ use crate::ast::{self, Expr, ExprKind, Param};
 use crate::codes;
 use crate::lexer::{self, Tok};
 use crate::{Globals, Vis};
+
+mod making;
+mod property;
+pub use property::CASE;
+pub(crate) use property::property;
 
 /// How the values of a parameter of a type are used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +72,8 @@ pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
     Some((&name.name, TypeInfo { linear, params: param_sorts(params) }))
 }
 
-/// The words, in the order in which their declarations are written: `json` uses `free`.
-pub const WORDS: [&str; 7] = ["free", "clone", "eq", "cmp", "hash", "show", "json"];
+/// The words, in the order in which their declarations are written: `json` and `gen` use `free`.
+pub const WORDS: [&str; 8] = ["free", "clone", "eq", "cmp", "hash", "show", "json", "gen"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -80,6 +85,7 @@ enum Op {
     Show,
     ToJson,
     FromJson,
+    Gen,
 }
 
 impl Op {
@@ -94,6 +100,7 @@ impl Op {
             Op::Show => "show",
             Op::ToJson => "to_json",
             Op::FromJson => "from_json",
+            Op::Gen => "gen",
         }
     }
 
@@ -102,6 +109,7 @@ impl Op {
         match self {
             Op::Eq | Op::Cmp => &["a", "b"],
             Op::FromJson => &["v"],
+            Op::Gen => &["t"],
             _ => &["x"],
         }
     }
@@ -116,6 +124,34 @@ impl Op {
             Op::Show => "Str".into(),
             Op::ToJson => "json.Value".into(),
             Op::FromJson => format!("json.As({ty})"),
+            Op::Gen => format!("gen.Of({ty})"),
+        }
+    }
+
+    /// What a function for this gets instead of a value of the type: the operand is borrowed.
+    fn source(self) -> Option<&'static str> {
+        match self {
+            Op::FromJson => Some("json.Value"),
+            Op::Gen => Some("gen.Tape"),
+            _ => None,
+        }
+    }
+
+    /// What the function for this of a type parameter `A` is called, without the `_A`.
+    fn prefix(self) -> &'static str {
+        match self {
+            Op::ToJson => "to",
+            Op::FromJson => "from",
+            _ => self.name(),
+        }
+    }
+
+    /// The word that stands for it after `derive`.
+    fn word(self) -> &'static str {
+        if self.is_json() {
+            "json"
+        } else {
+            self.name()
         }
     }
 
@@ -152,6 +188,7 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         ("Str", Op::Show) => one("std.show_str"),
         ("Str", Op::ToJson) => one("json.of_str"),
         ("Str", Op::FromJson) => one("json.read_str"),
+        ("Str", Op::Gen) => one("gen.str"),
         ("chan.Sender", Op::Clone) => one("chan.clone_sender"),
         ("chan.Receiver", Op::Clone) => one("chan.clone_receiver"),
         ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
@@ -161,6 +198,7 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
             one(&format!("{}.compare", module_of(head)?))
         }
         _ if module.is_empty() => None,
+        (_, Op::Gen) => one(&format!("gen.{module}")),
         (_, Op::ToJson) => one(&format!("json.of_{module}")),
         (_, Op::FromJson) => one(&format!("json.read_{module}")),
         (_, Op::Hash) => Some((format!("hash.of_{module}"), format!("hash.of_{module}_with"))),
@@ -172,8 +210,8 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
 /// The module that a program imports for the name of the library `name`.
 fn module_of(name: &str) -> Option<&str> {
     let module = name.split('.').next()?;
-    const MODULES: [&str; 31] = [
-        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "hash", "heap", "html", "http", "intmap", "intset", "io",
+    const MODULES: [&str; 32] = [
+        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http", "intmap", "intset", "io",
         "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid", "vec",
     ];
     MODULES.contains(&module).then_some(module)
@@ -230,6 +268,17 @@ fn is_proof(ty: &Expr) -> bool {
     head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
 }
 
+/// `cond` and `value` when the arguments of an `Eq` are those of `Eq(Bool, cond, value)`, with `value` written out.
+fn condition<'e>(args: &[&'e Expr]) -> Option<(&'e Expr, bool)> {
+    match args {
+        [ty, cond, value] if head(ty).is_some_and(|(h, _)| h == "Bool") => match value.kind {
+            ExprKind::Bool(b) => Some((cond, b)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether the name `name` occurs in `text`.
 fn mentions(text: &str, name: &str) -> bool {
     let is_name = |t: &lexer::Token| matches!(&t.tok, Tok::Ident(n) if n == name);
@@ -263,6 +312,8 @@ struct Gen<'a> {
     /// the value in a call that starts it. The type inside itself is a call of this one, because a
     /// declaration cannot mention one that comes after it.
     start: Option<(&'static str, String, String)>,
+    /// The test that this is written for, when it is not for a type (`property`).
+    test: Option<&'a str>,
     diags: Vec<Diag>,
 }
 
@@ -302,6 +353,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         with: false,
         must_be_proc: false,
         start: None,
+        test: None,
         diags: Vec::new(),
     };
     let ops: &[Op] = match word {
@@ -311,6 +363,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
         "cmp" => &[Op::Cmp],
         "hash" => &[Op::Hash],
         "show" => &[Op::Show],
+        "gen" => &[Op::Gen],
         _ => &[Op::ToJson, Op::FromJson],
     };
     let mut out = String::new();
@@ -329,7 +382,7 @@ impl<'a> Gen<'a> {
         self.op = op;
         self.start = None;
         self.with = false;
-        self.procs = op.is_json();
+        self.procs = op.is_json() || op == Op::Gen;
         self.must_be_proc = false;
         let first = self.body();
         if self.must_be_proc && !self.procs {
@@ -347,6 +400,19 @@ impl<'a> Gen<'a> {
             out += &self.body();
         }
         out
+    }
+
+    /// What an error says cannot be done.
+    fn cannot(&self) -> String {
+        match self.test {
+            Some(test) => format!("`{test}` cannot be tested"),
+            None => format!("cannot derive `{}` for `{}`", self.op.name(), self.data),
+        }
+    }
+
+    /// The field `f`, or the parameter of a test.
+    fn field(&self, f: &Field) -> String {
+        format!("{} `{}`", if self.test.is_some() { "parameter" } else { "field" }, f.name)
     }
 
     fn error(&mut self, code: &'static str, span: Span, message: String, note: String) {
@@ -422,19 +488,14 @@ impl<'a> Gen<'a> {
         for (p, _, sort) in &self.params {
             let proc = if self.procs { "proc" } else { "" };
             let mut one = |op: Op| {
-                let prefix = match op {
-                    Op::ToJson => "to",
-                    Op::FromJson => "from",
-                    _ => op.name(),
-                };
-                out.push((self.var(&format!("{prefix}_{p}")), format!("{proc}{} -> {}", self.binders(op, p, *sort == ParamSort::Owned), op.result(p))));
+                out.push((self.var(&format!("{}_{p}", op.prefix())), format!("{proc}{} -> {}", self.binders(op, p, *sort == ParamSort::Owned), op.result(p))));
             };
             match sort {
                 ParamSort::Value => {}
                 ParamSort::Copied if op.nothing_to_do() => {}
                 _ => one(op),
             }
-            if op == Op::FromJson && *sort == ParamSort::Owned {
+            if op.source().is_some() && *sort == ParamSort::Owned {
                 one(Op::Free);
             }
         }
@@ -443,8 +504,8 @@ impl<'a> Gen<'a> {
 
     /// `ref a: T` and `ref b: T`.
     fn binder_list(&self, op: Op, ty: &str, linear: bool) -> Vec<String> {
-        let of = if op == Op::FromJson { "json.Value" } else { ty };
-        let by = self.borrowed(op, linear || op == Op::FromJson);
+        let of = op.source().unwrap_or(ty);
+        let by = self.borrowed(op, linear || op.source().is_some());
         op.operands().iter().map(|x| format!("{by}{}: {of}", self.var(x))).collect()
     }
 
@@ -455,7 +516,9 @@ impl<'a> Gen<'a> {
 
     /// `fn T.name(ghost A: Own, FIRST, clone_A: ..) -> RET {\n`.
     fn header(&self, name: &str, first: &[String], ret: &str) -> String {
-        let ghosts = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}"));
+        // A generator tests what the type says of its parameters, so it needs their values.
+        let there = |sort: ParamSort| self.op == Op::Gen && sort == ParamSort::Value;
+        let ghosts = self.params.iter().map(|(p, ty, sort)| format!("{}{p}: {ty}", if there(*sort) { "" } else { "ghost " }));
         let functions = self.takes(self.op).into_iter().map(|(n, ty)| format!("{n}: {ty}"));
         let all: Vec<String> = ghosts.chain(first.iter().cloned()).chain(functions).collect();
         format!("{} {}.{name}{}({}) -> {ret} {{\n", if self.procs { "proc" } else { "fn" }, self.data, self.suffix(), all.join(", "))
@@ -515,14 +578,10 @@ impl<'a> Gen<'a> {
     fn needed(&mut self, f: Option<&Field>, name: &str) -> Option<GlobalKind> {
         let kind = self.globals.visible_kind(name, self.vis);
         if kind.is_none() {
-            let who = f.map_or("it".to_string(), |f| format!("field `{}`", f.name));
+            let who = f.map_or("it".to_string(), |f| self.field(f));
             let import = module_of(name).map_or(String::new(), |m| format!("add `import \"std/{m}.vow\";`"));
-            self.error(
-                codes::DERIVE_FUNCTION,
-                f.map_or(self.word, |f| f.span),
-                format!("cannot derive `{}` for `{}`: {who} needs `{name}`, which this file does not see", self.op.name(), self.data),
-                import,
-            );
+            let message = format!("{}: {who} needs `{name}`, which this file does not see", self.cannot());
+            self.error(codes::DERIVE_FUNCTION, f.map_or(self.word, |f| f.span), message, import);
         }
         kind
     }
@@ -542,18 +601,17 @@ impl<'a> Gen<'a> {
             self.error(
                 codes::DERIVE_FIELD,
                 f.span,
-                format!("cannot derive `{}` for `{}`: the type of field `{}` has no name", op.name(), self.data, f.name),
+                format!("{}: the type of {} has no name", self.cannot(), self.field(f)),
                 "a field with a type such as a function type has no derived functions; write the function by hand".into(),
             );
             return None;
         };
         if self.params.iter().any(|p| p.0 == h) {
-            let prefix = match op {
-                Op::ToJson => "to",
-                Op::FromJson => "from",
-                _ => op.name(),
-            };
-            return Some(Piece { text: format!("{prefix}_{h}({args})"), proc: self.procs });
+            return Some(Piece { text: format!("{}_{h}({args})", op.prefix()), proc: self.procs });
+        }
+        if let (Op::Gen, Some(make)) = (op, making::plain(h)) {
+            self.needed(Some(f), make)?;
+            return Some(Piece { text: format!("gen.Of.made({h}, {make}({args}))"), proc: true });
         }
         let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
         let leaf = match (h, op) {
@@ -580,6 +638,7 @@ impl<'a> Gen<'a> {
             ("Unit", Op::Show) => Some("\"unit\"".into()),
             ("Unit", Op::ToJson) => Some("json.Value.null".into()),
             ("Unit", Op::FromJson) => Some(format!("json.read_unit({x})")),
+            ("Unit", Op::Gen) => return Some(Piece { text: "gen.Of.made(Unit, Unit.unit)".into(), proc: true }),
             _ => None,
         };
         if let Some(text) = leaf {
@@ -627,7 +686,7 @@ impl<'a> Gen<'a> {
                 ParamSort::Copied if op.nothing_to_do() => {}
                 _ => one(self, op)?,
             }
-            if op == Op::FromJson && *sort == ParamSort::Owned {
+            if op.source().is_some() && *sort == ParamSort::Owned {
                 one(self, Op::Free)?;
             }
         }
@@ -660,17 +719,20 @@ impl<'a> Gen<'a> {
                     Some(m) if !self.sees_module(m) => ("which this file does not see", format!("add `import \"std/{m}.vow\";`")),
                     Some(_) => ("which does not exist", format!("write the function for `{}` by hand", self.data)),
                     None if self.globals.kind(&name).is_some() => ("which this file does not see", format!("import the file that declares `{name}`")),
+                    None if matches!(h, "Array" | "Bytes" | "I32s" | "I16s" | "F32s") => (
+                        "which does not exist",
+                        match self.test {
+                            Some(_) => format!("`{h}` is built in; test with a type of your own around it, and write its functions by hand"),
+                            None => format!("`{h}` is built in; write the function for `{}` by hand", self.data),
+                        },
+                    ),
                     None => (
                         "which does not exist",
-                        format!("write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`", self.data, if op.is_json() { "json" } else { op.name() }),
+                        format!("write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`", self.test.unwrap_or(self.data), op.word()),
                     ),
                 };
-                self.error(
-                    codes::DERIVE_FUNCTION,
-                    f.span,
-                    format!("cannot derive `{}` for `{}`: field `{}` needs `{name}`, {what}", self.op.name(), self.data, f.name),
-                    note,
-                );
+                let message = format!("{}: {} needs `{name}`, {what}", self.cannot(), self.field(f));
+                self.error(codes::DERIVE_FUNCTION, f.span, message, note);
                 return None;
             }
         };
@@ -678,7 +740,7 @@ impl<'a> Gen<'a> {
             self.error(
                 codes::DERIVE_FUNCTION,
                 f.span,
-                format!("cannot derive `{}` for `{}`: field `{}` needs `{name}` with {} parameters, found {params}", self.op.name(), self.data, f.name, given + functions),
+                format!("{}: {} needs `{name}` with {} parameters, found {params}", self.cannot(), self.field(f), given + functions),
                 "the parameters are those of the type, the values, and one function for each type argument".into(),
             );
             return None;
@@ -721,6 +783,7 @@ impl<'a> Gen<'a> {
             Op::Show => self.show(&ctors),
             Op::ToJson => self.write_json(&ctors),
             Op::FromJson => self.read_json(&ctors),
+            Op::Gen => self.make(&ctors),
         };
         self.ctors = ctors;
         out
@@ -986,40 +1049,41 @@ impl<'a> Gen<'a> {
         self.header("from_json", &first, &result) + &format!("  {text}\n}}\n")
     }
 
-    /// Reads the fields of `c` from the `i`-th on and builds the value. `held` frees what was read before.
+    /// Reads the fields of `c` from the `i`-th on, from JSON or from a tape, and builds the value.
+    /// `held` frees what was read before.
     fn read(&mut self, c: &Ctor, i: usize, held: &mut Vec<String>, names: &mut Names) -> String {
         let (v, whole, why) = (self.var("v"), self.whole(), self.var("why"));
+        let making = self.op == Op::Gen;
         let failed = |held: &[String], why: &str| {
             let frees: String = held.iter().map(|h| format!("{h}; ")).collect();
-            format!("{{ {frees}json.As.error({whole}, {why}) }}")
+            match making {
+                true => format!("{{ {frees}gen.Of.refused({whole}) }}"),
+                false => format!("{{ {frees}json.As.error({whole}, {why}) }}"),
+            }
         };
         let Some(f) = c.fields.get(i) else {
             let fields: Vec<String> = c.fields.iter().map(|f| if f.ghost || is_proof(f.ty) { "auto".into() } else { self.field_var("x", f.name) }).collect();
-            return format!("  json.As.ok({whole}, {})", self.build(self.data, c.name, &fields));
+            return format!("  {}({whole}, {})", if making { "gen.Of.made" } else { "json.As.ok" }, self.build(self.data, c.name, &fields));
         };
         if f.ghost || is_proof(f.ty) {
             let Some((SPECIAL_EQ, args)) = head(f.ty) else {
                 self.error(
                     codes::DERIVE_PROOF,
                     f.span,
-                    format!("cannot derive `from_json` for `{}`: the ghost field `{}` is no equation that `auto` could prove", self.data, f.name),
-                    "JSON text brings no proofs; write `to_json` and `from_json` by hand".into(),
+                    format!("{}: the ghost field `{}` is no equation that `auto` could prove", self.cannot(), f.name),
+                    match making {
+                        true => format!("random choices bring no proofs; write `{}.gen` by hand", self.data),
+                        false => "JSON text brings no proofs; write `to_json` and `from_json` by hand".into(),
+                    },
                 );
                 return String::new();
             };
             // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
-            let bool_fact = match args.as_slice() {
-                [ty, cond, value] if head(ty).is_some_and(|(h, _)| h == "Bool") => match value.kind {
-                    ExprKind::Bool(b) => Some((*cond, b)),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let Some((cond, value)) = bool_fact else { return self.read(c, i + 1, held, names) };
-            let shown = self.ty(cond, &Names::new()).replace('\\', "\\\\").replace('"', "\\\"");
+            let Some((shown, value)) = self.tested(&args, &Names::new()) else { return self.read(c, i + 1, held, names) };
+            let shown = shown.replace('\\', "\\\\").replace('"', "\\\"");
             let not = if value { "" } else { "not " };
             let no = failed(held, &format!("\"this does not hold: {not}{shown}\""));
-            let test = self.ty(cond, names);
+            let test = self.tested(&args, names).map_or(String::new(), |t| t.0);
             let rest = self.read(c, i + 1, held, names);
             return match value {
                 true => format!("  if {test} {{\n{rest}\n  }} else {no}"),
@@ -1027,10 +1091,14 @@ impl<'a> Gen<'a> {
             };
         }
         let var = self.field_var("x", f.name);
-        let ty = self.ty(f.ty, names);
-        let Some(read) = self.func(Op::FromJson, f, f.ty, names) else { return String::new() };
         let no = failed(held, &why);
-        let text = format!("  let ok({var}) = json.field({ty}, {v}, \"{}\", {}) else {{ error({why}) => {no} }};\n", f.name, read.text);
+        let text = if making {
+            self.make_field(f, &var, names, &no)
+        } else {
+            let ty = self.ty(f.ty, names);
+            let Some(read) = self.func(Op::FromJson, f, f.ty, names) else { return String::new() };
+            format!("  let ok({var}) = json.field({ty}, {v}, \"{}\", {}) else {{ error({why}) => {no} }};\n", f.name, read.text)
+        };
         if self.is_linear(f.ty) {
             held.push(self.one(Op::Free, f, names, &["x"]).text);
         }

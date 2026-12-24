@@ -125,7 +125,8 @@ vow check FILE                      type-check, prove, and list what the program
 vow run FILE [-- ARG...]            build a native executable and run it
 vow build FILE [--target TARGET] [-o OUT]
                                     an executable, a WebAssembly module or a page
-vow test [FILE...]                  run every `proc test.NAME() -> Bool`
+vow test [FILE...]                  run every `proc test.NAME(..) -> Bool`
+vow effects FILE                    what the program and its dependencies reach: files, network, clock, ..
 vow fmt FILE... [--check]           the one canonical layout
 vow expand FILE                     what each `derive` of the file wrote
 vow new NAME, vow add NAME .., vow fetch
@@ -191,7 +192,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,300 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 69 | 46 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions), 2 on `i64.ctz` |
-| trusted `builtin`s in `std/` | 131 functions, 13 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 133 functions, 13 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever

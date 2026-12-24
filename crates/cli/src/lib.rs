@@ -3,6 +3,7 @@
 
 pub mod codes;
 pub mod commands;
+pub mod effects;
 pub mod files;
 pub mod fmt;
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,8 +11,10 @@ pub mod host;
 pub use vow_lsp::{disk, json};
 pub mod load;
 pub mod pkg;
+pub mod remember;
 pub mod render;
 pub mod say;
+pub mod shrink;
 pub mod web;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -107,6 +110,8 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("diff.vow", include_str!("../../../std/diff.vow")),
     ("fake.vow", include_str!("../../../std/fake.vow")),
     ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
+    ("gen.vow", include_str!("../../../std/gen.vow")),
+    ("model.vow", include_str!("../../../std/model.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -211,15 +216,18 @@ pub fn new_checker(no_cache: bool, recheck: bool) -> Box<dyn DeclChecker> {
     new_checker_with(no_cache, second)
 }
 
+/// The directory for what `vow` remembers: checked declarations and results of tests.
+pub fn cache_dir() -> std::path::PathBuf {
+    let set = std::env::var_os(CACHE_DIR_VAR).filter(|v| !v.is_empty());
+    set.map_or_else(|| DEFAULT_CACHE_DIR.into(), std::path::PathBuf::from)
+}
+
 /// [`new_checker`] with any second checker: the seam that lets tests substitute one.
 pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::SecondChecker>>) -> Box<dyn DeclChecker> {
     if no_cache {
         return Box::new(vow_cache::CachedEnv::with_second_checker(None, second));
     }
-    let dir = std::env::var_os(CACHE_DIR_VAR)
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CACHE_DIR));
+    let dir = cache_dir();
     match vow_cache::Cache::open(&dir) {
         Ok(cache) => Box::new(vow_cache::CachedEnv::with_second_checker(Some(cache), second)),
         Err(e) => {
@@ -255,6 +263,8 @@ pub struct Checked {
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
+    /// What `derive` made in the user's files.
+    pub derived: HashSet<vow_core::Name>,
 }
 
 /// The unchecked statements and host functions one dependency brings.
@@ -290,6 +300,7 @@ pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> C
                 files: Vec::new(),
                 order: Vec::new(),
                 diags: Vec::new(),
+                limits: Vec::new(),
             });
             c.diags.push(Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, format!("cannot load {path}: {e}")));
             c
@@ -312,6 +323,12 @@ pub struct Parsed {
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
 /// an error.
 pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
+    parse_for(loaded, false)
+}
+
+/// The same, where `tests` says whether the tests with parameters in the first file get what
+/// runs them.
+fn parse_for(loaded: &load::Loaded, tests: bool) -> Parsed {
     let mut sources: Vec<Source> =
         STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
@@ -330,6 +347,9 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
+        if tests {
+            globals.run_tests_of(loaded.first_file);
+        }
         for &file in &loaded.order {
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
@@ -357,12 +377,33 @@ pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
 /// Parses the standard library and the loaded files, then checks every declaration in
 /// order. Nothing is checked when loading or parsing reported an error. When every
 /// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
-/// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
-pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
-    let Parsed { sources, mut diags, decls, derived, packages } = parse_loaded(loaded);
+/// and `export`s are checked too (`E3002`, `E3014`, `E3015`), and what the packages of the program
+/// reach is compared with what their `vow.pkg`s allow (`E5050`).
+pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    let mut checked = check_without_limits(checker, loaded);
+    if checked.ok() {
+        checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
+    }
+    checked
+}
+
+/// [`check_loaded`] without a look at what is allowed.
+pub fn check_without_limits(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    check_parsed(checker, parse_loaded(loaded))
+}
+
+/// [`check_loaded`] for `vow test`: with the declarations that make values for the tests of the
+/// first file that have parameters ([`Globals::run_tests_of`]).
+pub fn check_tests(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    check_parsed(checker, parse_for(loaded, true))
+}
+
+fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
+    let Parsed { sources, mut diags, decls, derived, packages } = parsed;
     let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
+    let mut made = HashSet::new();
     if diags.is_empty() {
         let mut refused = HashSet::new();
         for (user, decl) in &decls {
@@ -388,6 +429,9 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
                 }
             };
             if *user {
+                if from.is_some() {
+                    made.extend(elaborated.names().cloned());
+                }
                 user_decls.push(elaborated);
             }
         }
@@ -400,7 +444,7 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
     }
     let (axioms, laws) = axioms_used(checker.env(), &user_decls);
     let packages = packages.into_values().collect();
-    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages }
+    Checked { checker, sources, diags, declarations, axioms, laws, user_decls, packages, derived: made }
 }
 
 /// `E4027` if `name`, declared at `span` in an imported file of package `p`, is outside the

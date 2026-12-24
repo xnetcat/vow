@@ -1,22 +1,25 @@
-//! `vow test`: every `proc test.NAME() -> Bool` of the given files is built into an
+//! `vow test`: every `proc test.NAME(..) -> Bool` of the given files is built into an
 //! executable of its own and run in its own process, with limits on time and memory and
-//! its output captured.
+//! its output captured. One with parameters is run for many values (`property.rs`). One that
+//! passed before and can only pass again is not run (`remember.rs`).
 
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use vow_core::{Decl, Diag, FnDecl, FnKind, Term};
+use vow_syntax::PROPERTY;
 
-use super::Failure;
+use super::{property, Failure};
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
 use crate::host::{self, Watch};
-use crate::{build_test, check_loaded, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
+use crate::remember::{Contents, Key, Passed, Store};
+use crate::{build_test, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
 /// so that a program that stops in some other way never counts as a verdict.
@@ -32,12 +35,38 @@ struct Args {
     files: Vec<String>,
     json: bool,
     filter: Option<String>,
-    seconds: u64,
+    /// `--timeout`; without it a test with parameters gets less for each case than one without gets.
+    seconds: Option<u64>,
     memory: u64,
     jobs: usize,
     no_cache: bool,
     no_recheck: bool,
     no_opt: bool,
+    cases: u64,
+    seed: u64,
+    shrink: u64,
+    replay: Option<Vec<u64>>,
+    rerun: bool,
+}
+
+impl Args {
+    /// How many seconds a test, or a case of one with parameters, may take.
+    fn limit(&self, property: bool) -> u64 {
+        self.seconds.unwrap_or(if property { property::DEFAULT_SECONDS } else { DEFAULT_SECONDS })
+    }
+}
+
+/// The choices after `--replay`, as [`choices_text`] writes them.
+fn choices(text: &str) -> Result<Vec<u64>, Failure> {
+    let bad = |_| Failure::Usage(format!("--replay needs the numbers that a failed test printed, with commas between them, not `{text}`"));
+    text.split(',').map(|n| n.parse().map_err(bad)).collect()
+}
+
+fn choices_text(tape: &[u64]) -> String {
+    match tape {
+        [] => "0".into(),
+        t => t.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
+    }
 }
 
 fn parse(argv: &[String]) -> Result<Args, Failure> {
@@ -46,34 +75,45 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         files: Vec::new(),
         json: false,
         filter: None,
-        seconds: DEFAULT_SECONDS,
+        seconds: None,
         memory: DEFAULT_MEMORY_MIB,
         jobs: cpus.clamp(1, 4),
         no_cache: false,
         no_recheck: false,
         no_opt: false,
+        cases: property::DEFAULT_CASES,
+        seed: 0,
+        shrink: property::DEFAULT_SHRINK,
+        replay: None,
+        rerun: false,
     };
     let mut it = argv.iter();
     let value = |it: &mut std::slice::Iter<String>, opt: &str| {
         it.next().cloned().ok_or_else(|| Failure::Usage(format!("{opt} needs a value")))
     };
-    let number = |it: &mut std::slice::Iter<String>, opt: &str, max: u64| {
+    let from = |it: &mut std::slice::Iter<String>, opt: &str, min: u64, max: u64| {
         let v = value(it, opt)?;
         v.parse::<u64>()
             .ok()
-            .filter(|n| (1..=max).contains(n))
-            .ok_or_else(|| Failure::Usage(format!("{opt} needs a number from 1 to {max}, not `{v}`")))
+            .filter(|n| (min..=max).contains(n))
+            .ok_or_else(|| Failure::Usage(format!("{opt} needs a number from {min} to {max}, not `{v}`")))
     };
+    let number = |it: &mut std::slice::Iter<String>, opt: &str, max: u64| from(it, opt, 1, max);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => a.json = true,
             "--no-cache" => a.no_cache = true,
             "--no-recheck" => a.no_recheck = true,
             "--no-opt" => a.no_opt = true,
+            "--rerun" => a.rerun = true,
             "--filter" => a.filter = Some(value(&mut it, arg)?),
-            "--timeout" => a.seconds = number(&mut it, arg, 86_400)?,
+            "--timeout" => a.seconds = Some(number(&mut it, arg, 86_400)?),
             "--memory" => a.memory = number(&mut it, arg, 1 << 20)?,
             "--jobs" => a.jobs = number(&mut it, arg, 256)? as usize,
+            "--cases" => a.cases = number(&mut it, arg, 1_000_000_000)?,
+            "--seed" => a.seed = from(&mut it, arg, 0, i64::MAX as u64)?,
+            "--shrink" => a.shrink = from(&mut it, arg, 0, 86_400)?,
+            "--replay" => a.replay = Some(choices(&value(&mut it, arg)?)?),
             s if s.starts_with('-') => return Err(Failure::Usage(format!("unknown option `{s}`"))),
             s => a.files.push(s.to_string()),
         }
@@ -113,30 +153,53 @@ fn package_tests(dir: &Path) -> Result<Vec<String>, Failure> {
     Ok(found)
 }
 
+/// A test of a file.
+struct Test {
+    name: String,
+    /// Whether it has parameters, for which values are made.
+    property: bool,
+}
+
 /// The tests of the root file of `checked`, in source order, and the diagnostics for
 /// declarations under `test.` that are not tests.
-fn tests_of(checked: &Checked) -> (Vec<String>, Vec<Diag>) {
+fn tests_of(checked: &Checked) -> (Vec<Test>, Vec<Diag>) {
     let env = checked.checker.env();
-    let mut tests = Vec::new();
+    let mut tests: Vec<Test> = Vec::new();
     let mut wrong = Vec::new();
-    let is_test = |f: &FnDecl| {
+    let gives_bool = |f: &FnDecl| {
         let is_bool = |t: &Term| matches!(t, Term::Global { name, .. } if &**name == vow_core::builtins::BOOL);
-        f.kind == FnKind::Proc && f.params.is_empty() && is_bool(&env.normalize(&f.ret))
+        f.kind == FnKind::Proc && is_bool(&env.normalize(&f.ret))
     };
     for d in checked.user_decls.iter().filter(|d| matches!(d, Decl::Fn(_) | Decl::Rec(_) | Decl::Extern(_))) {
         for (name, span) in d.named().filter(|(name, span)| span.file == FIRST_USER_FILE && name.starts_with("test.")) {
-            if d.fns().any(|f| f.name == *name && is_test(f)) {
-                tests.push(name.to_string());
+            // What was written for a test with parameters.
+            let of = name.rsplit_once('.').and_then(|(case, _)| case.strip_suffix(PROPERTY)?.strip_suffix('.'));
+            if of.is_some_and(|of| tests.iter().any(|t| t.property && t.name == of)) {
                 continue;
             }
-            wrong.push(Diag::new(
+            let test = d.fns().find(|f| f.name == *name && gives_bool(f));
+            if let Some(f) = test.filter(|f| f.params.is_empty() || env.decl(&driver(&f.name)).is_some()) {
+                tests.push(Test { name: name.to_string(), property: !f.params.is_empty() });
+                continue;
+            }
+            let d = Diag::new(
                 codes::E_NOT_A_TEST,
                 span,
-                format!("`{name}` is not a test: a test is `proc {name}() -> Bool`; name a helper outside `test.`"),
-            ));
+                format!("`{name}` is not a test: a test is `proc {name}(..) -> Bool`; name a helper outside `test.`"),
+            );
+            wrong.push(match test {
+                // What makes its values is written before anything is computed.
+                Some(_) => d.note("a test with parameters has to have the result `Bool` in this very word"),
+                None => d,
+            });
         }
     }
     (tests, wrong)
+}
+
+/// The proc that answers `vow test` for the test `name`, which has parameters.
+fn driver(name: &str) -> String {
+    format!("{name}.{PROPERTY}.serve")
 }
 
 /// The result of one test.
@@ -148,12 +211,34 @@ struct Outcome {
     stdout: String,
     stderr: String,
     millis: u64,
+    /// For a test with parameters.
+    property: Option<property::Report>,
+    /// Whether it did not run, because it passed before and nothing changed.
+    unchanged: bool,
 }
 
 struct Job {
     file: usize,
     name: String,
-    exe: PathBuf,
+    property: bool,
+    /// What the result is remembered under, if it can be.
+    key: Option<Key>,
+    what: What,
+}
+
+/// What there is to do for a test.
+enum What {
+    Run(PathBuf),
+    /// It passed before.
+    Known(Passed),
+}
+
+/// Everything besides the program that the result of a test depends on.
+fn conditions(args: &Args, checked: &Checked, target: Target, options: &vow_backend::Options, property: bool) -> String {
+    let limits = (args.memory, options.most_memory, host::inherited_limits());
+    let cases = property.then_some((args.cases, args.seed));
+    // Every option by name and value, and the checks that `build_test` adds.
+    format!("{} {options:?} {} {limits:?} {:?} {cases:?} {PASS} {FAIL}", target.name(), checked.declares_axioms(), args.limit(property))
 }
 
 /// A directory for the executables, removed when dropped.
@@ -196,12 +281,13 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let scratch = Scratch::new()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
     let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
+    let store = (!args.no_cache && args.replay.is_none()).then(|| Store::open(&cache_dir())).flatten();
     let mut jobs = Vec::new();
     let mut broken: Vec<(String, Checked, Vec<Diag>)> = Vec::new();
     let mut filtered = 0;
     for (index, file) in args.files.iter().enumerate() {
         let loaded = load::load(file, None, FIRST_USER_FILE).map_err(|e| Failure::Io(format!("cannot read {file}: {e}")))?;
-        let checked = check_loaded(new_checker(args.no_cache, !args.no_recheck), &loaded);
+        let checked = check_tests(new_checker(args.no_cache, !args.no_recheck), &loaded);
         if !checked.ok() {
             let diags = checked.diags.clone();
             broken.push((file.clone(), checked, diags));
@@ -209,33 +295,48 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
         }
         let (tests, wrong) = tests_of(&checked);
         let mut diags = wrong;
-        for name in tests {
-            if args.filter.as_ref().is_some_and(|f| !name.contains(f.as_str())) {
+        // A line to replay a case names one test, though the name may be a part of others.
+        let contents = Contents::new(&checked, &loaded);
+        let exactly = args.replay.is_some() && tests.iter().any(|t| Some(&t.name) == args.filter.as_ref());
+        for Test { name, property } in tests {
+            if args.filter.as_ref().is_some_and(|f| if exactly { name != *f } else { !name.contains(f.as_str()) }) {
                 filtered += 1;
                 continue;
             }
-            match build_test(&checked, target, &name, (PASS, FAIL), &options) {
+            let entry = if property { driver(&name) } else { name.clone() };
+            let key = store.as_ref().and_then(|_| contents.key(&entry, property, &conditions(&args, &checked, target, &options, property)));
+            let known = store.as_ref().zip(key.as_ref()).filter(|_| !args.rerun).and_then(|(s, k)| s.get(k));
+            if let Some(passed) = known.filter(|p| p.cases.is_some() == property) {
+                jobs.push(Job { file: index, name, property, key, what: What::Known(passed) });
+                continue;
+            }
+            match build_test(&checked, target, &entry, (PASS, FAIL), &options) {
                 Ok(bytes) => {
                     let exe = scratch.0.join(format!("t{}", jobs.len()));
                     crate::files::write_file(&exe, &bytes, 0o700)
                         .map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())))?;
-                    jobs.push(Job { file: index, name, exe });
+                    jobs.push(Job { file: index, name, property, key, what: What::Run(exe) });
                 }
                 Err(ds) => {
                     diags.extend(ds.into_iter().map(|d| d.note(format!("while building the test `{name}`"))));
                 }
             }
         }
+        drop(contents);
         if !diags.is_empty() {
             broken.push((file.clone(), checked, diags));
         }
     }
-    let outcomes = run_all(&jobs, &args);
+    if args.replay.is_some() && broken.is_empty() && !(jobs.len() == 1 && jobs[0].property) {
+        return Err(Failure::Usage("--replay runs one test with parameters: name it with --filter".into()));
+    }
+    let _numbers = property::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
+    let outcomes = run_all(&jobs, &args, store.as_ref());
     Ok(report(&args, &outcomes, &broken, filtered))
 }
 
 /// Runs the jobs, `args.jobs` at a time; the results are in the order of the jobs.
-fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
+fn run_all(jobs: &[Job], args: &Args, store: Option<&Store>) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
     let watch = Watch::new();
@@ -244,7 +345,13 @@ fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(job) = jobs.get(i) else { break };
-                let outcome = run_one(job, args, &watch);
+                let outcome = match &job.what {
+                    What::Known(passed) => known(job, passed),
+                    What::Run(exe) => run_one(job, exe, args, &watch),
+                };
+                if let (Some(store), Some(key), false) = (store, &job.key, outcome.unchanged) {
+                    keep(store, key, &outcome);
+                }
                 if let Ok(mut d) = done.lock() {
                     d.push((i, outcome));
                 }
@@ -256,8 +363,32 @@ fn run_all(jobs: &[Job], args: &Args) -> Vec<Outcome> {
     done.into_iter().map(|(_, o)| o).collect()
 }
 
+/// The outcome of a test that does not have to run.
+fn known(job: &Job, passed: &Passed) -> Outcome {
+    let report = |[cases, without, refused]: [u64; 3]| property::Report { cases, without, refused, failed: None };
+    Outcome {
+        file: job.file,
+        name: job.name.clone(),
+        failure: None,
+        stdout: passed.stdout.clone(),
+        stderr: passed.stderr.clone(),
+        millis: 0,
+        property: passed.cases.map(report),
+        unchanged: true,
+    }
+}
+
+/// Remembers a test that passed, and forgets one that did not.
+fn keep(store: &Store, key: &Key, o: &Outcome) {
+    if o.failure.is_some() {
+        return store.forget(key);
+    }
+    let cases = o.property.as_ref().map(|r| [r.cases, r.without, r.refused]);
+    store.put(key, &Passed { stdout: o.stdout.clone(), stderr: o.stderr.clone(), cases });
+}
+
 /// Reads a stream to its end, keeping the first [`MAX_OUTPUT`] bytes.
-fn capture(mut stream: impl Read) -> String {
+pub fn capture(mut stream: impl Read) -> String {
     let mut kept = Vec::new();
     let mut total = 0;
     let mut buffer = [0; 8192];
@@ -280,11 +411,45 @@ fn capture(mut stream: impl Read) -> String {
     text
 }
 
-fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
+/// Starts a program that was just written.
+pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            // Another thread's child may hold the file open for writing for a moment.
+            Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn run_property(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
     let start = Instant::now();
-    let mut command = Command::new(&job.exe);
+    let settings = property::Settings {
+        cases: args.cases,
+        seed: args.seed,
+        shrink: Duration::from_secs(args.shrink),
+        limit: Duration::from_secs(args.limit(true)),
+        memory: args.memory.saturating_mul(1 << 20),
+        replay: args.replay.clone(),
+    };
+    let property::Outcome { failure, stdout, stderr, report } = property::run(exe, &settings, watch);
+    let millis = start.elapsed().as_millis() as u64;
+    Outcome { file: job.file, name: job.name.clone(), failure, stdout, stderr, millis, property: Some(report), unchanged: false }
+}
+
+fn run_one(job: &Job, exe: &Path, args: &Args, watch: &Watch) -> Outcome {
+    if job.property {
+        return run_property(job, exe, args, watch);
+    }
+    let start = Instant::now();
+    let seconds = args.limit(false);
+    let mut command = Command::new(exe);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    host::limit(&mut command, args.memory.saturating_mul(1 << 20), args.seconds);
+    host::limit(&mut command, args.memory.saturating_mul(1 << 20), seconds);
     let outcome = |failure: Option<String>, stdout, stderr| Outcome {
         file: job.file,
         name: job.name.clone(),
@@ -292,25 +457,19 @@ fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
         stdout,
         stderr,
         millis: start.elapsed().as_millis() as u64,
+        property: None,
+        unchanged: false,
     };
-    let mut tries = 0;
-    let mut child = loop {
-        match command.spawn() {
-            Ok(c) => break c,
-            // Another thread's child may hold the file open for writing for a moment.
-            Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => return outcome(Some(format!("cannot be started: {e}")), String::new(), String::new()),
-        }
+    let mut child = match spawn(&mut command) {
+        Ok(c) => c,
+        Err(e) => return outcome(Some(format!("cannot be started: {e}")), String::new(), String::new()),
     };
     watch.started(child.id());
     let (out, err) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         let out = scope.spawn(move || out.map(capture).unwrap_or_default());
         let err = scope.spawn(move || err.map(capture).unwrap_or_default());
-        let limit = Duration::from_secs(args.seconds);
+        let limit = Duration::from_secs(seconds);
         let mut pause = Duration::from_micros(200);
         let status = loop {
             match child.try_wait() {
@@ -318,7 +477,7 @@ fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
                 Ok(None) if start.elapsed() >= limit => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err(format!("timed out after {} s", args.seconds));
+                    break Err(format!("timed out after {seconds} s"));
                 }
                 Ok(None) => {
                     std::thread::sleep(pause);
@@ -338,7 +497,7 @@ fn run_one(job: &Job, args: &Args, watch: &Watch) -> Outcome {
 }
 
 /// Why a test process that ended this way failed, or `None` if it passed.
-fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<String> {
+pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<String> {
     // The messages the optimised program writes first; with `--no-opt` there are none, but a
     // program that checks has no other way to end like this.
     let overflow = stderr.contains("stack overflow");
@@ -356,9 +515,100 @@ fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<Strin
     })
 }
 
+/// The shell command that runs the case that failed again.
+fn again(args: &Args, file: &str, name: &str, f: &property::Failed) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,=".contains(c);
+    let quoted = if file.chars().all(plain) && !file.starts_with('-') { file.to_string() } else { format!("'{}'", file.replace('\'', "'\\''")) };
+    let mut line = format!("vow test {quoted} --filter {name}");
+    match &f.tape {
+        Some(t) => line.push_str(&format!(" --replay {}", choices_text(t))),
+        // Without its choices, the case is only one of all.
+        None => line.push_str(&format!(" --cases {} --seed {}", args.cases, args.seed)),
+    }
+    if let Some(s) = args.seconds {
+        line.push_str(&format!(" --timeout {s}"));
+    }
+    if args.memory != DEFAULT_MEMORY_MIB {
+        line.push_str(&format!(" --memory {}", args.memory));
+    }
+    if args.no_opt {
+        line.push_str(" --no-opt");
+    }
+    line
+}
+
+/// How many cases a test that passed was run for, and what is odd about them.
+fn cases_text(args: &Args, r: &property::Report) -> String {
+    if args.replay.is_some() {
+        return "the case of these choices".into();
+    }
+    let mut text = format!("{} case{}", r.cases, if r.cases == 1 { "" } else { "s" });
+    if r.without > 0 {
+        text.push_str(&format!("; {} more had no values, because the conditions refused all that were made", r.without));
+    } else if r.refused >= 9 * r.cases {
+        text.push_str(&format!("; the conditions refused {} values", r.refused));
+    }
+    text
+}
+
+fn failed_lines(args: &Args, file: &str, name: &str, f: &property::Failed) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, value) in &f.values {
+        let mut parts = value.split('\n');
+        lines.push(format!("{name} = {}", parts.next().unwrap_or_default()));
+        lines.extend(parts.map(|p| format!("    {p}")));
+    }
+    if let Some(case) = f.case {
+        let shrunk = if f.tries > 0 || f.stopped { format!("; {}", shrunk_text(f)) } else { String::new() };
+        lines.push(format!("case {} of {} with seed {}{shrunk}", case + 1, args.cases, args.seed));
+    }
+    lines.extend(f.notes.iter().cloned());
+    lines.push(format!("again: {}", again(args, file, name, f)));
+    lines
+}
+
+fn shrunk_text(f: &property::Failed) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let mut text = match f.steps {
+        0 => format!("no smaller values fail ({} tried", f.tries),
+        n => format!("made smaller in {n} step{} ({} tried", s(n), f.tries),
+    };
+    text.push_str(&format!(" in {:.1} s)", f.shrinking.as_secs_f64()));
+    if f.stopped {
+        text.push_str(", and stopped there for lack of time (--shrink SECONDS)");
+    }
+    text
+}
+
+fn property_json(args: &Args, file: &str, name: &str, r: &property::Report) -> Json {
+    let count = |n: u64| Json::Num(n.min(i64::MAX as u64) as i64);
+    let failed = r.failed.as_ref().map_or(Json::Null, |f| {
+        let value = |(n, v): &(String, String)| Json::Obj(vec![("name", Json::str(n.clone())), ("value", Json::str(v.clone()))]);
+        Json::Obj(vec![
+            ("case", f.case.map_or(Json::Null, |c| count(c + 1))),
+            ("values", Json::Arr(f.values.iter().map(value).collect())),
+            ("steps", count(f.steps as u64)),
+            ("tried", count(f.tries as u64)),
+            ("millis", count(f.shrinking.as_millis() as u64)),
+            ("stopped", Json::Bool(f.stopped)),
+            ("notes", Json::Arr(f.notes.iter().map(|n| Json::str(n.clone())).collect())),
+            ("replay", f.tape.as_ref().map_or(Json::Null, |t| Json::str(choices_text(t)))),
+            ("again", Json::str(again(args, file, name, f))),
+        ])
+    });
+    Json::Obj(vec![
+        ("cases", count(r.cases)),
+        ("without_values", count(r.without)),
+        ("refused", count(r.refused)),
+        ("seed", count(args.seed)),
+        ("failed", failed),
+    ])
+}
+
 fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Diag>)], filtered: usize) -> u8 {
     let failed = outcomes.iter().filter(|o| o.failure.is_some()).count();
     let passed = outcomes.len() - failed;
+    let unchanged = outcomes.iter().filter(|o| o.unchanged).count();
     let ok = failed == 0 && broken.is_empty();
     let file = |i: usize| args.files.get(i).map_or("", String::as_str);
     let mut out = std::io::stdout().lock();
@@ -374,6 +624,8 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
                     ("stdout", Json::str(o.stdout.clone())),
                     ("stderr", Json::str(o.stderr.clone())),
                     ("millis", Json::Num(o.millis as i64)),
+                    ("unchanged", Json::Bool(o.unchanged)),
+                    ("property", o.property.as_ref().map_or(Json::Null, |r| property_json(args, file(o.file), &o.name, r))),
                 ])
             })
             .collect();
@@ -390,6 +642,7 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
             ("ok", Json::Bool(ok)),
             ("passed", Json::Num(passed as i64)),
             ("failed", Json::Num(failed as i64)),
+            ("unchanged", Json::Num(unchanged as i64)),
             ("filtered", Json::Num(filtered as i64)),
             ("tests", Json::Arr(tests)),
             ("errors", Json::Arr(errors)),
@@ -407,10 +660,17 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
     for o in outcomes {
         match &o.failure {
             None => {
-                let _ = writeln!(out, "ok   {}: {}", file(o.file), o.name);
+                let cases = o.property.as_ref().map_or(String::new(), |r| format!(" ({})", cases_text(args, r)));
+                let same = if o.unchanged { " (unchanged)" } else { "" };
+                let _ = writeln!(out, "ok   {}: {}{cases}{same}", file(o.file), o.name);
             }
             Some(why) => {
                 let _ = writeln!(out, "FAIL {}: {}: {why}", file(o.file), o.name);
+                if let Some(f) = o.property.as_ref().and_then(|r| r.failed.as_ref()) {
+                    for line in failed_lines(args, file(o.file), &o.name, f) {
+                        let _ = writeln!(out, "  {line}");
+                    }
+                }
                 for (label, text) in [("stdout", &o.stdout), ("stderr", &o.stderr)] {
                     if !text.is_empty() {
                         let _ = writeln!(out, "  {label}:");
@@ -423,6 +683,9 @@ fn report(args: &Args, outcomes: &[Outcome], broken: &[(String, Checked, Vec<Dia
         }
     }
     let mut summary = format!("{passed} passed, {failed} failed");
+    if unchanged > 0 {
+        summary.push_str(&format!(", {unchanged} unchanged"));
+    }
     if filtered > 0 {
         summary.push_str(&format!(", {filtered} filtered out"));
     }

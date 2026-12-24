@@ -1,6 +1,6 @@
 # The library
 
-Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5) and programs (section 6). `vow check` proves everything
+Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
 in these modules except the laws of vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
 How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
@@ -1055,7 +1055,134 @@ proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text"
 `provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
 because it needs all of HTTP and TLS.
 
-## 7. Limits
+## 7. Tests
+
+### `std/gen.vow`
+
+Makes values for tests with parameters ([`LANGUAGE.md`](LANGUAGE.md) 10, `vow test`). A generator is a proc
+`T.gen(ref t: gen.Tape) -> gen.Of(T)`, which gives `gen.Of.made(T, x)`, or `gen.Of.refused(T)` when there is no value for these choices.
+`derive (gen)` writes one; write it by hand when it should make other values, or when most values fail a condition:
+
+```vow
+import "std/gen.vow";
+import "std/vec.vow";
+
+// Text as it stands in a file of settings, and two numbers of which the second is larger.
+type Entry : Own { entry(name: Str, text: Str) } derive (free, show)
+
+type Span { span(from: i64, to: i64, ghost h: Eq(Bool, from <= to, true)) } derive (show)
+
+proc Entry.gen(ref t: gen.Tape) -> gen.Of(Entry) {
+  gen.Of.made(Entry, Entry.entry(gen.str_of(t, "abcxyz_"), gen.utf8(t)))
+}
+
+proc Span.gen(ref t: gen.Tape) -> gen.Of(Span) {
+  let a = gen.between(t, 0, 1000);
+  let b = gen.between(t, a, 1000);
+  if a <= b { gen.Of.made(Span, Span.span(a, b)) } else { gen.Of.refused(Span) }
+}
+
+proc test.nothing_is_negative(ref entries: vec.Vec(Entry), s: Span) -> Bool {
+  match s { span(from, to) => 0 <= to - from && 0 <= vec.len(Entry, entries) }
+}
+
+proc main() -> i64 { 0 }
+```
+
+| Generator | What it makes, and what is simplest |
+|---|---|
+| `gen.int(t)` | Any `i64`: mostly small ones, and often the extremes, powers of two and their neighbours. 0, 1, -1, 2, -2, .. |
+| `gen.between(t, lo, hi)`, `gen.below(t, n)` | One of `lo .. hi`, with both, or of `0 .. n - 1`. What is nearest to 0 comes first. |
+| `gen.bool(t)`, `gen.float(t)` | `false` first. Whole floats first, then fractions, then `-0.0`, the infinities, a NaN and the like, then any bits. |
+| `gen.ascii(t)`, `gen.str_of(t, alphabet)` | Letters first; the bytes of `alphabet` in its order. |
+| `gen.utf8(t)`, `gen.str(t)` | Characters of all planes, `é` first after ASCII. `gen.str` makes any bytes, which is what a `Str` is, and is what is taken for a `Str`. |
+| `gen.vec(T, t, make, free)`, `gen.list`, `gen.map`, `gen.intmap` | Containers of what `make` makes. The keys of a map are any strings or numbers. |
+| `gen.option(T, t, make)`, `gen.owned(T, t, make, free)` | `none` first. |
+| `gen.one_of(T, t, choices, clone)` | A copy of an element of a vector, the first one first. |
+| `gen.either(T, t, first, second)` | What one of two generators makes. |
+| `gen.such_that(T, t, make, test, free)` | What `make` makes and `test` accepts. It tries up to 1000 times for a case, so `test` should accept a good part. |
+| `gen.again(T, t, once)` | The same for a generator that finds out in the middle that it must refuse. |
+| `gen.check(T, seed, cases, make, run)` | Runs `run` for so many values in a program of your own, also in a browser, and gives the number of the first case that fails, or -1. It does not look for smaller values. |
+
+A generator of your own decides by these, or by `gen.choose(t, n, wish)`, one of `0 .. n - 1`: `wish` is what a random tape takes, from
+`gen.random(t)` and `gen.size(t)`, and a tape with given choices ignores it. So the value may depend only on what is chosen.
+`gen.open(t, what)` and `gen.close(t)` go round a part that contains others of its kind, such as a tree with its subtrees; `vow test`
+then tries the part inside in place of the whole. `what` is any number but 0.
+
+### `std/model.vow`
+
+Goes through every state that a system can reach: a protocol, a lock, a game. A state is a value of a type of yours, with `derive (eq, hash, show, free)`,
+and a proc or `fn` gives the steps that are possible from a state, each with its name and the state after it. When something does not hold in a state, a shortest way
+to it is printed:
+
+```vow
+import "std/hash.vow";
+import "std/model.vow";
+
+// Two threads that add 1 to a number: each reads it and then writes what it read, plus 1.
+type Thread {
+  start,
+  has(n: i64),
+  done,
+} derive (eq, hash, show)
+
+type State { state(number: i64, a: Thread, b: Thread) } derive (eq, hash, show, free)
+
+fn next(s: State, out: model.Steps(State)) -> model.Steps(State) {
+  let state(x, a, b) = s;
+  let out = match a {
+    start => model.step(State, out, "a reads", State.state(x, Thread.has(x), b)),
+    has(n) => model.step(State, out, "a writes", State.state(n + 1, Thread.done, b)),
+    done => out,
+  };
+  match b {
+    start => model.step(State, out, "b reads", State.state(x, a, Thread.has(x))),
+    has(n) => model.step(State, out, "b writes", State.state(n + 1, a, Thread.done)),
+    done => out,
+  }
+}
+
+fn right(s: State) -> Bool {
+  match s {
+    state(x, done(), done()) => x == 2,
+    _ => true,
+  }
+}
+
+// prints: does not hold after 4 steps:
+// prints:   start: state(0, start, start)
+// prints:   1. b reads: state(0, start, has(0))
+// prints:   2. a reads: state(0, has(0), has(0))
+// prints:   3. b writes: state(1, has(0), done)
+// prints:   4. a writes: state(1, done, done)
+proc main() -> i64 {
+  let l = model.may_end(model.at_most(1000));
+  let ok = model.check(
+    State, State.eq, State.hash, State.show, State.free, State.state(0, Thread.start, Thread.start),
+    next, right, l
+  );
+  if ok { 1 } else { 0 }
+}
+```
+
+| Name | |
+|---|---|
+| `model.check(S, eq, hash, show, free, start, next, holds, l)` | Whether `holds` holds in every state and each has a next one. Prints how many states there are, or the way to the one that is wrong. |
+| `model.reaches(S, eq, hash, show, free, start, next, wanted, l)` | Whether there is a state for which `wanted` holds. Prints the way. |
+| `model.search(S, eq, hash, free, start, next, wanted, l)` | What both use: a `model.Result(S)` with how it ended (`all`, `found`, `stuck`, `more`), the number of states, the largest distance and the way. Prints nothing. |
+| `model.step(S, out, name, state)`, `model.step_by(S, out, who, name, state)` | One more step, for `next`. Texts for names are only made for the way that is printed, so give parts to `step_by` rather than a text that is built each time. |
+| `model.at_most(n)`, `model.to_depth(l, n)` | How many states there may be, and how many steps from the start. When there are more, that is said, and `check` and `reaches` are `false`: it is not known. |
+| `model.may_end(l)` | A state without a next one (a deadlock) is not an error. When only some may be the last, leave it out and give those a step to themselves. |
+
+A test is `proc test.lock() -> Bool { model.check(..) }`, and `vow test` runs it again only when the model changes. With several states to start from, begin with one whose steps lead
+to them. All that `next` uses is in the state, since a function value cannot hold a borrowed variable; numbers and other values that may be copied can also come from outside,
+as `repaired` in `examples/lock.vow`.
+
+States may own memory, such as a vector of messages; then `next` borrows the state (`ref s: S`) and builds new ones. Small states are fast: on one core of a busy server about three
+million states of three numbers in a second, and 600,000 of eight fields with seven steps from each. A state takes the words of its fields (LANGUAGE.md 9.3) and 20 to 40 bytes. That the search misses nothing is tested against
+another algorithm on random graphs, but not proved.
+
+## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.

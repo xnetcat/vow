@@ -38,6 +38,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--timeout", "--timeout SECONDS  stop a test after this time"),
     ("--memory", "--memory MIB       the most memory that a test may take"),
     ("--jobs", "--jobs N           run so many tests at the same time"),
+    ("--rerun", "--rerun            run also the tests that passed and have not changed since"),
+    ("--cases", "--cases N          make so many values for a test with parameters, not 200"),
+    ("--seed", "--seed N           make other values"),
+    ("--shrink", "--shrink SECONDS   look for smaller values that fail for at most this time, not 20 seconds"),
+    ("--replay", "--replay CHOICES   run one case again, with the choices that a failure printed"),
     ("--check", "--check       write nothing; exit with 1 when a file is not in the layout"),
     ("--at", "--at LINE:COL what is at this place: its type, the goal, a name's signature and comment, what is in scope"),
     ("--symbols", "--symbols     every declaration of the file, without the bodies"),
@@ -100,10 +105,15 @@ CLAUDE.md, which tell coding agents how to work there.",
     Command {
         name: "test",
         usage: "  vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
-           [--no-cache] [--no-recheck] [--no-opt]",
-        about: "Runs every `proc test.NAME() -> Bool` of the files, without files those of the package here, each in a process of its
-own. `true` passes. Exit status: 0 all passed, 1 one failed or a file does not check, 2 usage or IO error.",
-        options: &["--filter", "--timeout", "--memory", "--jobs", "--json", "--no-cache", "--no-recheck", "--no-opt"],
+           [--cases N] [--seed N] [--shrink SECONDS] [--replay CHOICES]
+           [--rerun] [--no-cache] [--no-recheck] [--no-opt]",
+        about: "Runs every `proc test.NAME(..) -> Bool` of the files, without files those of the package here, each in a process of its
+own. `true` passes. One with parameters has to hold for all values: it runs with many, and the smallest that fail are printed.
+One that passed and cannot end otherwise is not run again. Exit status: 0 all passed, 1 one failed or a file does not check,
+2 usage or IO error.",
+        options: &[
+            "--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--replay", "--rerun", "--json", "--no-cache", "--no-recheck", "--no-opt",
+        ],
         example: "vow test --filter parse",
     },
     Command {
@@ -119,6 +129,14 @@ own. `true` passes. Exit status: 0 all passed, 1 one failed or a file does not c
         about: "Prints the functions that each `derive` of the file stands for.",
         options: &[],
         example: "vow expand prog.vow",
+    },
+    Command {
+        name: "effects",
+        usage: "  vow effects FILE [--json]",
+        about: "Says what a program reaches of the system (files, the network, the clock, threads, ..), with a shortest way to each,
+and what of it each dependency reaches. `allow` in vow.pkg sets limits that `vow check` and `vow build` enforce.",
+        options: &["--json"],
+        example: "vow effects prog.vow",
     },
     Command {
         name: "query",

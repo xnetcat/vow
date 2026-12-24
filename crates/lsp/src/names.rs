@@ -50,6 +50,7 @@ pub fn derived(word: &str) -> &'static [(&'static str, bool)] {
         "hash" => &[("hash", true), ("hash_with", false)],
         "show" => &[("show", true), ("show_with", false)],
         "json" => &[("to_json", true), ("from_json", true)],
+        "gen" => &[("gen", true)],
         _ => &[],
     }
 }
