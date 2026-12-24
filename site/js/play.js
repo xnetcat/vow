@@ -54,6 +54,22 @@ el.found.addEventListener("click", (e) => {
   if (b) { editor.field.focus(); editor.field.setSelectionRange(+b.dataset.from, +b.dataset.to); }
 });
 
+// Threads share memory, which the browser allows only with headers that this host may not send. A service worker adds
+// them (shared-memory.js), and then the page has to be loaded once more. False when that did not help or is not possible.
+async function shareMemory() {
+  if (crossOriginIsolated || !navigator.serviceWorker || sessionStorage.again) return false;
+  const script = new URL("../shared-memory.js", import.meta.url);
+  for (const scope of ["../play/", "../compiler/"]) {
+    const r = await navigator.serviceWorker.register(script, { scope: new URL(scope, import.meta.url) });
+    const it = r.installing ?? r.waiting;
+    if (it) await new Promise((resolve) => { it.onstatechange = () => { if (["activated", "redundant"].includes(it.state)) resolve(); }; });
+  }
+  sessionStorage.again = "run";
+  history.replaceState(null, "", `#p=${await pack(editor.text)}`);
+  location.reload();
+  return true;
+}
+
 let page; // the page that runs
 async function run() {
   const text = editor.text;
@@ -70,7 +86,11 @@ async function run() {
       if (!page.ok) end("Not run: it does not check, or it has neither a main nor a view.");
     } else {
       const r = await vow.run(text, { onOutput: (t) => { el.out.textContent += t; el.out.scrollTop = el.out.scrollHeight; } });
-      if (r.code === 125) end("Not run: it does not check.");
+      if (r.code === 126 && /share memory/.test(r.errors)) {
+        el.out.textContent = "";
+        if (await shareMemory()) return end("This program has threads. The page is loaded again so that they can share memory.");
+        end("Not run: this program has threads, and your browser does not let them share memory here. It runs with `vow run`.");
+      } else if (r.code === 125) end("Not run: it does not check.");
       else if (r.stopped === "time") end("Stopped after 10 seconds.");
       else if (r.stopped) end("Stopped: that is a lot of output.");
       else end(`(status ${r.code}, ${Math.round(r.ran)} ms)`);
@@ -107,3 +127,4 @@ const given = /^#p=(.+)$/.exec(location.hash)?.[1];
 editor.text = (given && (await unpack(given).catch(() => null))) || examples[0].text;
 count();
 check();
+if (sessionStorage.again === "run") { sessionStorage.again = "done"; run(); }
