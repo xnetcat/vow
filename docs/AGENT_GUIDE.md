@@ -138,6 +138,45 @@ proc main() -> i64 {
   types only, `T: Own` for any.
 - A `match` or `if` whose type is not known from context may need `let n: i64 = ..`.
 
+**Do not write `free`, `clone`, `eq`, `show` or JSON by hand.** `derive` after a type writes them, for its fields by name:
+
+```vow
+import "std/map.vow";
+import "std/hash.vow";
+import "std/json.vow";
+
+type Tag { red, green, other(n: i64) } derive (eq, cmp, hash, show, json)
+
+type Note : Own {
+  note(title: Str, tags: vec.Vec(Tag), by: map.Map(Str), stars: i64, ghost ok: Eq(Bool, 0 <= stars, true)),
+} derive (free, clone, eq, show, json)
+
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, show)
+
+proc main() -> i64 {
+  let n = Note.note("a \"b\"", vec.push(Tag, vec.new(Tag), Tag.other(3)), map.new(Str), 5, auto);
+  std.print_line(Note.show(n));
+  let s = json.write(Note, n, Note.to_json);
+  match json.read(Note, s, Note.from_json) {             // checks the proofs too: `0 <= stars` is tested
+    ok(m) => { io.print_i64(if Note.eq(m, n) { 1 } else { 0 }); Note.free(m) },
+    error(why) => std.print_line(why),                   // such as `.tags[0]: ..`
+  };
+  Str.drop(s);
+  let p = Pair.pair(Note, Str, n, "x");                  // one function for each type parameter, after the values
+  std.print_line(Pair.show(Note, Str, p, Note.show, std.show_str));
+  Pair.free(Note, Str, p, Note.free, Str.drop);
+  0
+}
+// prints: note("a \"b\"", [other(3)], {}, 5)
+// prints: 1
+// prints: pair(note("a \"b\"", [other(3)], {}, 5), "x")
+```
+
+`cmp` gives -1, 0 or 1; `hash` needs `std/hash.vow` and `json` needs `std/json.vow`. A type of one constructor is a JSON object, of
+several `{"other": {"n": 3}}` or `"red"`. E1041 names the field and the function that is missing: add the word to that
+type's `derive`, or write the function under that name. `vow expand FILE` prints what was written. `T.eq_true(a, b, h)` turns a true
+`T.eq(a, b)` into `Eq(T, a, b)` when the fields are numbers, truth values and such types.
+
 ## Ownership in one page
 
 `Str`, `Array`, `Bytes`, `vec.Vec`, maps, `io.Handle`, channel ends and every `: Own` type are
@@ -733,6 +772,7 @@ net        local(port) any(port) listen(a) accept(l) dial(host, port, wait_ns) s
 http       limits() open(h, limits) next(c) respond(w, r) text(status, body) add(headers, name, value)
            path(target) query(target, name) drop_headers(hs) drop_request(q) fetch(url, limits) serve(..)
 json       parse(s) to_str(v) int/num/bool/str(v, name, other) items(T, v, name, read) object() put_str
+hash       add(h, x)  of_bool  of_float  of_vec(T, v, f)  .. (for `derive (hash)`)
 html, ui   el label attr text show number add each on render (WEB.md)
 chan       new(T, room) send(T, ref s, x) recv(T, ref r) put clone_sender(T, ref s) close(T, s) drop(T, r)
 par        fold(C, T, ref c, lo, hi, grain, start, fn(ref c: C, i: i64) => .., fn(a: T, b: T) => ..)
@@ -755,6 +795,7 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
 | E0100, E0102 | grammar; `a < b < c` | two comparisons: `a < b && b < c` |
 | E1001 | unknown name | declare it earlier, or `import` its file; `Type.ctor`; a module function needs its import |
 | E1010, E2014 | proc call in a `fn`, type or ghost position | make the caller a `proc`; pass `fn` not `proc` to `free_all` and `update` |
+| E1041 | `derive` misses a function for a field | add the word to the `derive` of that field's type, or write `T.eq` before |
 | E2001 | a hole `?` | write a term of the `goal` type |
 | E2002 | type mismatch | compare `expected`/`actual`: missing type argument, or `Type` vs `Own` (`chan.put` vs `send`) |
 | E2011, E2037 | recursion not shown to end | recurse on a part, add `decreases`, or use a `proc` |
@@ -779,7 +820,7 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
   it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
   with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
-  stored pure functions (`fun.Proc` stores procs), mutual recursion, universe polymorphism.
+  stored pure functions (`fun.Proc` stores procs; `derive` stands in for some traits), mutual recursion, universe polymorphism.
 - Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
   `Str` or `i64`.
 - Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads

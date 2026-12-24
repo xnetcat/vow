@@ -187,6 +187,27 @@ that is in the map is found is tested (against a model, with keys that collide a
 around the end of the index), not proved. A map holds at most 3221225472 keys; one more ends the
 program like running out of memory.
 
+### What `derive` uses
+
+`derive` ([`LANGUAGE.md`](LANGUAGE.md) 5.8) writes functions such as `Job.clone` that call one for each field. Those for containers are
+there for any program:
+
+| Function | What it does |
+|---|---|
+| `vec.clone(T, v, f)`, `list.clone`, `map.clone`, `intmap.clone` | A copy, with what `f: (ref x: T) -> T` makes of each element or value. |
+| `vec.eq(T, a, b, f)`, `list.eq`, `map.eq`, `intmap.eq` | Whether both have equal elements by `f: (ref a: T, ref b: T) -> Bool`; two maps are equal when they have the same keys with equal values, in any order. |
+| `vec.cmp(T, a, b, f)`, `list.cmp` | -1, 0 or 1 by the first elements that differ; what is shorter comes first. |
+| `vec.show(T, v, f)`, `list.show`, `map.show`, `intmap.show` | `[1, 2]` or `{"a": 1}`, with the text that `f` makes of each. |
+| `list.drain(T, l, run)`, `map.drain`, `intmap.drain` | Like `vec.drain`. |
+
+Each has another one that ends in `_with` and takes a proc. `option.Option` and `option.Owned` have `option.Option.eq`,
+`option.Owned.clone` and so on, which `derive` wrote.
+
+`std/hash.vow` has the hashes: `hash.add(h, x)` is the hash of what gave `h` and then the number `x`, and `hash.of_bool`, `of_float`,
+`of_vec`, `of_list`, `of_option` and `of_owned` those of values; a string has `table.hash_str`. They are made for keys of
+`table.Table(K, V)`, with `K.eq` and `K.hash` of a type `K` of your own, and depend on the secret of the process, so they are no use in
+a file. There is none for a map.
+
 ### `std/sort.vow`
 
 `sort.vec(T, v, le)` sorts a vector and `sort.array(T, n, a, le)` an `Array(T, n)`, in place, with a

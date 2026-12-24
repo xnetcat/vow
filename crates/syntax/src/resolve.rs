@@ -8,12 +8,14 @@
 use crate::ast::{self, Arm as SArm, BinOp, Expr, ExprKind, Param as SParam, Stmt};
 use crate::codes;
 use crate::depth::{self, MAX_CORE_DEPTH};
+use crate::derive;
 use crate::hoist;
 use crate::implied;
-use crate::parser::{Header, HeaderKind, Item};
+use crate::lexer;
+use crate::parser::{self, Header, HeaderKind, Item};
 use crate::habits::instead_of_name;
 use crate::similar::similar;
-use crate::{Globals, Lookup, Vis};
+use crate::{Derived, Globals, Lookup, Vis};
 use std::collections::HashSet;
 use std::rc::Rc;
 use vow_core::builtins::*;
@@ -93,14 +95,23 @@ fn not(scrut: TermRef, span: Span) -> TermRef {
 /// No expression can mention it; `auto` finds it by its type.
 const UNNAMED: &str = "_";
 
-pub fn resolve_items(
+/// The text of a file and what it may mention.
+#[derive(Clone, Copy)]
+pub(crate) struct File<'a> {
+    pub src: &'a str,
+    pub vis: Vis<'a>,
+    pub allow_builtin: bool,
+}
+
+pub(crate) fn resolve_items(
     globals: &mut Globals,
     items: Vec<Item>,
-    vis: Vis,
-    allow_builtin: bool,
+    file: File,
     written: &mut Vec<Span>,
+    derived: &mut Vec<Derived>,
     diags: &mut Vec<Diag>,
 ) -> Vec<Decl> {
+    let File { src, vis, allow_builtin } = file;
     let mut out = Vec::new();
     let mut later: HashSet<String> = items.iter().flat_map(declared).collect();
     for item in items {
@@ -112,6 +123,11 @@ pub fn resolve_items(
             Item::Failed(None) => {}
             Item::Decl(mut d) => {
                 let before = diags.len();
+                let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
+                let words = match &*d {
+                    ast::Decl::Data { derives, .. } if !derives.is_empty() => Some((d.clone(), derives.clone())),
+                    _ => None,
+                };
                 let own = implied::of_decl(&d);
                 implied::complete(&mut d, &own, globals, vis, written);
                 let mut r = Resolver {
@@ -131,6 +147,33 @@ pub fn resolve_items(
                 }
                 for (n, i) in own {
                     globals.insert_implied(n, i);
+                }
+                if let Some((n, i)) = ty {
+                    globals.insert_type(n, i);
+                }
+                if let Some((d, words)) = words.filter(|_| diags.len() == before) {
+                    // Each word sees what the ones before it declared, so one at a time.
+                    let sorted = derive::WORDS.iter().filter_map(|w| words.iter().find(|x| x.name == *w));
+                    for word in sorted {
+                        let text = match derive::expand(&d, &word.name, word.span, src, globals, vis) {
+                            Ok(text) => text,
+                            Err(e) => {
+                                diags.extend(e);
+                                continue;
+                            }
+                        };
+                        let before = diags.len();
+                        let mut tokens = lexer::lex(vis.file, &text, diags);
+                        tokens.iter_mut().for_each(|t| t.span = word.span);
+                        let items = parser::parse(&tokens, diags);
+                        out.extend(resolve_items(globals, items, File { src: &text, ..file }, &mut Vec::new(), &mut Vec::new(), diags));
+                        for x in &mut diags[before..] {
+                            x.notes.push(crate::derived_note(&word.name));
+                        }
+                        if let ast::Decl::Data { name, .. } = &*d {
+                            derived.push(Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text });
+                        }
+                    }
                 }
             }
         }
@@ -329,6 +372,7 @@ impl<'a> Resolver<'a> {
                 params,
                 sort,
                 ctors,
+                derives: _,
                 span,
             } => {
                 let ok = self.decl_name_ok(&id);

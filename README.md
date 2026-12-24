@@ -125,6 +125,7 @@ vow run FILE [-- ARG...]            build a native executable and run it
 vow build FILE --target wasm|linux-x86_64|web [-o OUT]
 vow test [FILE...]                  run every `proc test.NAME() -> Bool`
 vow fmt FILE... [--check]           the one canonical layout
+vow expand FILE                     what each `derive` of the file wrote
 vow new NAME, vow add NAME .., vow fetch
                                     packages, from paths or git commits, locked by SHA-256
 ```

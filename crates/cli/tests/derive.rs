@@ -1,0 +1,207 @@
+//! `vow expand`, and `derive` through the command line: both checkers, `vow fmt` and the errors.
+
+mod common;
+use common::*;
+
+const PROGRAM: &str = r#"import "std/hash.vow";
+import "std/json.vow";
+import "std/list.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+type Point { point(x: i64, y: i64) } derive (free, clone, eq, cmp, hash, show, json)
+
+// A comment that stays.
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) } derive (free, clone, eq, cmp, hash, show, json)
+
+type Tree : Own {
+  leaf,
+  node(name: Str, at: Point, kids: vec.Vec(Tree), next: Tree),
+} derive (free, clone, eq, cmp, hash, show, json)
+
+type Low { low(n: i64, ghost h: Eq(Bool, 0 <= n, true)) } derive (free, clone, eq, cmp, hash, show, json)
+
+type Use : Own {
+  use(p: Pair(Str, Tree), by: map.Map(option.Owned(Str)), l: list.List(Str), low: Low),
+} derive (free, clone, eq, show, json)
+
+proc main() -> i64 {
+  let kid = Tree.node("kid", Point.point(3, 4), vec.new(Tree), Tree.leaf);
+  let tree = Tree.node("a", Point.point(1, 2), vec.push(Tree, vec.new(Tree), kid), Tree.leaf);
+  let by = map.change(option.Owned(Str), map.new(option.Owned(Str)), "k", fn(old: option.Owned(option.Owned(Str))) => {
+    option.Owned.free(option.Owned(Str), old, fn(x: option.Owned(Str)) => option.Owned.free(Str, x, Str.drop));
+    option.Owned.some(Str, "v")
+  });
+  let u = Use.use(Pair.pair(Str, Tree, "p", tree), by, list.List.cons(Str, "l", list.List.nil(Str)), Low.low(5, auto));
+  let j = json.write(Use, u, Use.to_json);
+  io.print_str(j);
+  io.print_str("\n");
+  match json.read(Use, j, Use.from_json) {
+    ok(v) => {
+      io.print_i64(if Use.eq(u, v) { 1 } else { 0 });
+      let s = Use.show(v);
+      io.print_str(s);
+      Str.drop(s);
+      Use.free(v)
+    },
+    error(why) => { io.print_str(why); Str.drop(why) },
+  };
+  Str.drop(j);
+  Use.free(u);
+  0
+}
+"#;
+
+const OUTPUT: &str = "{\"p\":{\"a\":\"p\",\"b\":{\"node\":{\"name\":\"a\",\"at\":{\"x\":1,\"y\":2},\"kids\":[{\"node\":{\"name\":\"kid\",\"at\":{\"x\":3,\"y\":4},\"kids\":[],\"next\":\"leaf\"}}],\"next\":\"leaf\"}}},\"by\":{\"k\":\"v\"},\"l\":[\"l\"],\"low\":{\"n\":5}}
+1
+use(pair(\"p\", node(\"a\", point(1, 2), [node(\"kid\", point(3, 4), [], leaf)], leaf)), {\"k\": some(\"v\")}, [\"l\"], low(5))";
+
+fn run(dir: &TempDir, name: &str, text: &str) {
+    let file = dir.path(name);
+    std::fs::write(&file, text).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!((o.status, o.stdout.trim_end()), (Some(0), OUTPUT), "{}", o.stderr);
+}
+
+/// What `vow expand` prints is a program: put in the place of the `derive`s, it is the same one.
+#[test]
+fn what_expand_prints_can_stand_in_the_file() {
+    let dir = TempDir::new("expand");
+    run(&dir, "a.vow", PROGRAM);
+    let o = vow(&["expand", s(&dir.path("a.vow"))]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    // The comments name the word and the type, in the order of the file.
+    let first = |ty: &str| o.stdout.find(&format!("// `free` of `{ty}`\n")).unwrap_or_else(|| panic!("{ty}: {}", o.stdout));
+    let types = ["Point", "Pair", "Tree", "Low", "Use"];
+    let starts: Vec<usize> = types.iter().map(|t| first(t)).collect();
+    assert!(starts.is_sorted() && starts[0] == 0, "{starts:?}");
+    let mut plain = String::new();
+    let mut rest = PROGRAM;
+    for (n, _) in types.iter().enumerate() {
+        let (before, after) = rest.split_once(" derive (").expect("a derive");
+        let end = starts.get(n + 1).copied().unwrap_or(o.stdout.len());
+        plain += &format!("{before}\n{}", &o.stdout[starts[n]..end]);
+        rest = after.split_once(")\n").expect("its end").1;
+    }
+    plain += rest;
+    assert!(!plain.contains("derive ("), "{plain}");
+    run(&dir, "b.vow", &plain);
+    // It has the layout of `vow fmt`.
+    let laid_out = dir.path("c.vow");
+    std::fs::write(&laid_out, &o.stdout).expect("write");
+    let o = vow(&["fmt", "--check", s(&laid_out)]);
+    assert_eq!((o.status, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+}
+
+#[test]
+fn expand_prints_only_what_the_file_derives() {
+    let dir = TempDir::new("expand");
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path(name), text).expect("write");
+        dir.path(name)
+    };
+    write("other.vow", "type Other { other } derive (eq)\n");
+    let file = write("a.vow", "import \"std/option.vow\";\nimport \"other.vow\";\nfn f(x: Other) -> Other { x }\n");
+    let o = vow(&["expand", s(&file)]);
+    assert_eq!((o.status, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+    let file = write("b.vow", "import \"other.vow\";\ntype B { b(x: Other) } derive (eq)\n");
+    let o = vow(&["expand", s(&file)]);
+    let text = "// `eq` of `B`
+fn B.eq(a: B, b: B) -> Bool {
+  match a { b(a_x) => match b { b(b_x) => Other.eq(a_x, b_x) } }
+}
+";
+    assert!(o.status == Some(0) && o.stdout.starts_with(text), "{}{}", o.stdout, o.stderr);
+    // A program with an error, one that cannot be read, and bad arguments.
+    let file = write("c.vow", "type C { c(x: Missing) } derive (eq)\n");
+    let o = vow(&["expand", s(&file)]);
+    assert!(o.status == Some(1) && o.stdout.is_empty() && o.stderr.contains("E1001"), "{}", o.stderr);
+    assert_eq!(vow(&["expand", s(&dir.path("none.vow"))]).status, Some(2));
+    assert_eq!(vow(&["expand"]).status, Some(2));
+    assert_eq!(vow(&["expand", s(&file), s(&file)]).status, Some(2));
+    assert_eq!(vow(&["expand", "--json"]).status, Some(2));
+}
+
+#[test]
+fn errors_point_at_the_field_or_the_word() {
+    let dir = TempDir::new("derive-errors");
+    let check = |text: &str| {
+        let file = dir.path("a.vow");
+        std::fs::write(&file, text).expect("write");
+        let o = vow(&["check", s(&file)]);
+        assert_eq!(o.status, Some(1), "{}", o.stdout);
+        let errors = o.stderr.matches("error[").count();
+        (errors, o.stderr)
+    };
+    // The module is not imported.
+    let (n, text) = check("type A { a(x: i64) } derive (hash)\n");
+    assert!(n == 1 && text.contains("a.vow:1:30: error[E1041]: cannot derive `hash` for `A`: it needs `hash.add`"), "{text}");
+    assert!(text.contains("add `import \"std/hash.vow\";`"), "{text}");
+    // Of a file that is not imported.
+    std::fs::write(dir.path("t.vow"), "type T { t }\nfn T.eq(a: T, b: T) -> Bool { true }\n").expect("write");
+    std::fs::write(dir.path("u.vow"), "import \"t.vow\";\ntype U { u(x: T) }\n").expect("write");
+    let (n, text) = check("import \"u.vow\";\ntype A { a(x: U) } derive (eq)\n");
+    assert!(n == 1 && text.contains("a.vow:2:12: error[E1041]") && text.contains("field `x` needs `U.eq`, which does not exist"), "{text}");
+    // Errors that the kernel finds in what was written name the word, and `vow expand`.
+    let (n, text) = check("import \"std/json.vow\";\ntype A { a(x: i64, ghost h: Eq(i64, x, 0)) } derive (json)\n");
+    assert!(n == 1 && text.contains("a.vow:2:54: error[E2035]"), "{text}");
+    assert!(text.contains("this is in what `derive` wrote for `json`; `vow expand` prints it"), "{text}");
+    // A type that is refused is one error, not one for each function derived for it.
+    let (n, text) = check("type A { no(f: (A) -> i64) } derive (free, clone)\ntype B { b(s: Str) } derive (free, clone, show)\n");
+    assert!(n == 2 && text.contains("error[E2010]") && text.contains("error[E2028]"), "{text}");
+}
+
+/// `derive (` is laid out after the `}`, and its words over lines when they do not fit.
+#[test]
+fn fmt_lays_out_a_derive() {
+    let dir = TempDir::new("derive-fmt");
+    let file = dir.path("a.vow");
+    let before = "type A{a(x:i64),b}derive(eq,cmp ,
+  show)
+type Long:Own{long(first:Str,second:Str,third:Str,fourth:Str),short}derive(free,clone,eq,show) // here
+fn derive(x: i64) -> i64 { x }
+fn f(x: i64) -> i64 { let a = if x == 0 { 1 } else { 2 }; derive(a) }
+";
+    let after = "type A { a(x: i64), b } derive (eq, cmp, show)
+type Long : Own {
+  long(first: Str, second: Str, third: Str, fourth: Str),
+  short,
+} derive (free, clone, eq, show) // here
+fn derive(x: i64) -> i64 { x }
+fn f(x: i64) -> i64 {
+  let a = if x == 0 { 1 } else { 2 };
+  derive(a)
+}
+";
+    std::fs::write(&file, before).expect("write");
+    let o = vow(&["fmt", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), after);
+    assert_eq!(vow(&["fmt", "--check", s(&file)]).status, Some(0));
+}
+
+/// The types of the library whose functions have names of their own.
+#[test]
+fn types_of_the_library() {
+    let dir = TempDir::new("derive-library");
+    let file = dir.path("a.vow");
+    let imports = "import \"std/table.vow\";\nimport \"std/html.vow\";\nimport \"std/site.vow\";\nimport \"std/http.vow\";\nimport \"std/tls.vow\";\nimport \"std/fun.vow\";\nimport \"std/chan.vow\";\nimport \"std/json.vow\";\n";
+    let text = "type A : Own {
+  a(
+    t: table.Table(Str, vec.Vec(Str)), n: html.Node(i64), s: site.Site, q: http.Request, r: http.Response, h: http.Headers,
+    i: tls.Identity, f: fun.Proc(i64, i64), o: fun.Once(Str, Str), c: chan.Sender(Str), v: json.Value, b: Bytes(8), w: Array(i64, 4),
+  ),
+} derive (free)
+type B : Own { b(t: table.Table(Str, Str), i: tls.Identity, c: chan.Sender(Str)) } derive (clone)
+type C : Own { c(t: table.Table(Str, Str)) } derive (show)
+";
+    std::fs::write(&file, format!("{imports}{text}")).expect("write");
+    let o = vow(&["check", s(&file)]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    // What closes a handle says whether it worked, so it is not for `derive` to throw that away.
+    std::fs::write(&file, format!("{imports}type A : Own {{ a(h: io.Handle) }} derive (free)")).expect("write");
+    let o = vow(&["check", s(&file)]);
+    assert!(o.status == Some(1) && o.stderr.contains("field `h` needs `io.Handle.free`, which does not exist"), "{}", o.stderr);
+}

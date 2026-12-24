@@ -55,7 +55,7 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
   digits, one byte). Every other character stands for its UTF-8 bytes.
 - Keywords: `type fn proc axiom builtin extern export import ghost ref let match with as returns
   if else loop continue break auto decreases true false Type Own`. `par` and `spawn` are words
-  with a meaning only where 3.2 puts them.
+  with a meaning only where 3.2 puts them, and `derive` is one only after a type (3.1).
 - Punctuation: `( ) { } , ; : . -> => = == != < <= > >= + - * ! && || ? ` and the float operators
   `+. -. *. /. ==. !=. <. <=. >. >=.`.
 
@@ -69,7 +69,7 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
 file     := import* decl*
 import   := "import" STRING ";"
 decl     := type_decl | fn_decl | axiom_decl | extern_decl | builtin_decl
-type_decl    := "type" path params? (":" sort)? "{" ctor,* "}"
+type_decl    := "type" path params? (":" sort)? "{" ctor,* "}" ("derive" "(" IDENT,+ ")")?
 ctor         := IDENT ("(" param,+ ")")?
 sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := "export"? ("fn" | "proc") path "(" param,* ")" "->" expr ("decreases" expr)? block
@@ -291,7 +291,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -632,6 +632,79 @@ The price is that ownership no longer runs downward only. A stored function or a
 message with the receiver of a channel can be sent into this channel, and when no other end is left, nobody can
 receive it. What is in there is never freed. That is a leak, which is safe, and it takes a type that contains
 itself through a handle.
+
+### 5.8 Functions that are written for you
+
+`derive (words)` after a type writes functions for it, each a declaration that could have been written by hand:
+
+```vow
+import "std/vec.vow";
+import "std/hash.vow";
+import "std/json.vow";
+
+type Point { point(x: i64, y: i64) } derive (eq, cmp, hash, show, json)
+
+type Shape : Own {
+  dot(at: Point),
+  path(name: Str, points: vec.Vec(Point), closed: Bool),
+} derive (free, clone, eq, show, json)
+
+// prints: path("a", [point(1, 2)], true)
+// prints: {"path":{"name":"a","points":[{"x":1,"y":2}],"closed":true}}
+// prints: .path.points[0].y: a whole number is expected
+proc main() -> i64 {
+  let a = Shape.path("a", vec.push(Point, vec.new(Point), Point.point(1, 2)), true);
+  let b = Shape.clone(a);
+  std.print_line(Shape.show(b));
+  std.print_line(json.write(Shape, b, Shape.to_json));
+  match json.read(Shape, "{\"path\": {\"name\": \"\", \"points\": [{\"x\": 1, \"y\": \"2\"}]}}", Shape.from_json) {
+    ok(c) => Shape.free(c),
+    error(why) => std.print_line(why),
+  };
+  let same = Shape.eq(a, b);
+  Shape.free(a);
+  Shape.free(b);
+  if same { 0 } else { 1 }
+}
+```
+
+| Word | Functions of a type `T` |
+|---|---|
+| `free` | `T.free(x) -> Unit` frees all that a value owns |
+| `clone` | `T.clone(ref x) -> T`, a copy that shares nothing |
+| `eq` | `T.eq(ref a, ref b) -> Bool`; for some types also the lemma `T.eq_true` (4 below) |
+| `cmp` | `T.cmp(ref a, ref b) -> i64`: -1, 0 or 1, by the constructors in their order and then by the fields in theirs |
+| `hash` | `T.hash(ref x) -> i64`, the same for values that are equal; it needs `std/hash.vow` and is another one in every process |
+| `show` | `T.show(ref x) -> Str`, the value as the language writes it, without type arguments |
+| `json` | `T.to_json(ref x) -> json.Value` and `T.from_json(ref v: json.Value) -> json.As(T)`; it needs `std/json.vow` |
+
+`ref` is there when `T` is linear. `vow expand FILE` prints what is written for the types of a file. It is checked by
+both checkers like the rest of the program, so nothing about `derive` has to be trusted.
+
+1. **By name.** Nothing is looked up: a field of a type `D` calls `D.eq`, whoever wrote it, and the error `E1041` names the
+   field and the function when there is none. For the types of the library it is the function that the module
+   has, such as `vec.eq`, `map.clone` or `Str.drop`. A field of a function type cannot be compared, hashed or shown (`E1042`).
+2. **Type parameters become arguments**, one function for each, after the values:
+   `type Pair(A: Own, B: Own) : Own { .. } derive (eq)` gives
+   `Pair.eq(A, B, ref a, ref b, eq_A: (ref a: A, ref b: A) -> Bool, eq_B: ..)`. `free` and `clone` have none for a parameter
+   of sort `Type`, and `from_json` has `from_A` and, for one of sort `Own`, `free_A`.
+3. **`fn` or `proc`.** The functions are `fn`s. `T.to_json` and `T.from_json` are procs, and so is a function that calls one,
+   or one for a type that contains itself inside another type (`kids: vec.Vec(Tree)`). For a type with parameters there is
+   also `T.eq_with` and so on, a proc that takes procs.
+4. **`eq` and `Eq`.** `T.eq_true(a, b, ghost h: Eq(Bool, T.eq(a, b), true)) -> Eq(T, a, b)` is derived where it is
+   provable: for a type without parameters whose fields are `i64`, `Bool`, `Unit`, `T` itself and types that have such a lemma,
+   up to twelve constructors. It cannot hold for `f64`, where `-0.0` is equal to `0.0` (and a NaN to a NaN, so that every value is
+   equal to itself), and strings and other linear types have no equation to prove.
+5. **Ghost fields** are kept by `clone` and are not part of what the others see. `from_json` has to make the proof: a field
+   `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
+   to `auto`, and a ghost field that is none is `E1043`.
+6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
+   loops along it, so a list of millions is no problem; `clone` uses a second list for that, `T.Spine`. A tree uses the stack for its
+   depth. So does JSON, whose text may be 256 levels deep.
+7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
+   another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
+   an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
+   an error, unless it is an option. The error says where, as in the program above.
 
 ## 6. Terms and typing
 
@@ -1234,6 +1307,7 @@ vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] 
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
+vow expand FILE
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
 vow --version
 ```
@@ -1277,6 +1351,11 @@ a row, kept only between declarations, statements, arms, constructors and around
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and
 the result must parse to the same program with the same comments, or nothing is written.
+
+### `vow expand`
+
+Prints the declarations that each `derive` of the file stands for (5.8), in the layout of `vow fmt`, for reading what a derived
+function does or as a start for one written by hand.
 
 ## 11. Diagnostics
 
@@ -1338,6 +1417,10 @@ code is missing here):
 | `E1014` | Continue with the wrong number of arguments |
 | `E1015` | A global declared in a file that is not imported |
 | `E1016` | A `proc(..) => ..` as the value of a `let` without a type |
+| `E1040` | A word after `derive` that is none of `free`, `clone`, `eq`, `cmp`, `hash`, `show` and `json`, or one that comes twice |
+| `E1041` | A function that a derived one would call and that is not there, or has other parameters |
+| `E1042` | A field whose type has no name to call a function by, such as a function type |
+| `E1043` | `derive (json)` for a type with a ghost field that reading could not prove |
 | `E2001` | A hole `?`; lists the goal and the variables in scope |
 | `E2002` | Type mismatch; notes give the expected and actual types in normal form |
 | `E2003` | A de Bruijn index outside the variables in scope |
@@ -1624,6 +1707,23 @@ fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
 proc std.print_line(s: Str) -> Unit  // prints `s` and a newline, frees `s`
+fn std.eq_bool(a: Bool, b: Bool) -> Bool  // whether both are the same truth value
+fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b)  // the next one, as a function of the proof
+fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b)  // a true `std.eq_bool` gives the equation
+fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b)  // there is one value of type `Unit`
+fn std.impossible(ghost A: Type, ghost h: Eq(Bool, false, true)) -> A  // from `false == true`, anything
+fn std.eq_float(a: f64, b: f64) -> Bool  // equal as keys: a NaN is equal to a NaN, `-0.0` to `0.0`
+fn std.cmp_int(a: i64, b: i64) -> i64  // -1 when `a` comes first, 1 when `b` does, 0 when they are equal
+fn std.cmp_bool(a: Bool, b: Bool) -> i64  // the same; `false` comes first
+fn std.cmp_float(a: f64, b: f64) -> i64  // the same; a NaN comes last
+fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i  // the next one, from byte `i` on
+fn std.cmp_str(ref a: Str, ref b: Str) -> i64  // the same, by the values of the bytes
+fn std.append(out: Str, s: Str) -> Str  // `out` and then `s`, which is freed
+fn std.close(out: Str, n: i64) -> Str decreases n  // appends `n` closing brackets
+fn std.show_bool(b: Bool) -> Str  // `true` or `false`
+fn std.show_digit(out: Str, d: i64) -> Str  // appends the last hexadecimal digit of `d`
+fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i  // the next one, from byte `i` on
+fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with its quotes
 ```
 
 ### Floats (`std/builtins.vow`)

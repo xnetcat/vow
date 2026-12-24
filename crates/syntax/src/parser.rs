@@ -9,6 +9,7 @@
 
 use crate::ast::*;
 use crate::codes;
+use crate::derive;
 use crate::habits;
 use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
@@ -447,13 +448,34 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Tok::RBrace, "`,` or `}`")?;
-        Ok(Decl::Data {
-            name,
-            params,
-            sort,
-            ctors,
-            span: self.since(start),
-        })
+        let span = self.since(start);
+        // Not a keyword: nothing but a declaration can stand here, and none starts with a name.
+        let derives = if self.at_word("derive") { self.derives()? } else { Vec::new() };
+        Ok(Decl::Data { name, params, sort, ctors, derives, span })
+    }
+
+    /// `"derive" "(" IDENT ("," IDENT)* ","? ")"`.
+    fn derives(&mut self) -> P<Vec<Ident>> {
+        self.bump();
+        self.expect(Tok::LParen, "`(`")?;
+        let mut words: Vec<Ident> = Vec::new();
+        while !(self.at(&Tok::RParen) && !words.is_empty()) {
+            let word = self.ident("a word such as `free` or `eq`")?;
+            let known = derive::WORDS.contains(&word.name.as_str());
+            if !known || words.iter().any(|w| w.name == word.name) {
+                let found = if known { "again" } else { "" };
+                self.diags.push(
+                    Diag::new(codes::DERIVE_WORD, word.span, format!("cannot derive this: expected each of the words once, found `{}` {found}", word.name).trim_end())
+                        .note(format!("the words are {}", derive::WORDS.map(|w| format!("`{w}`")).join(", "))),
+                );
+            }
+            words.push(word);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        Ok(words)
     }
 
     fn ctor(&mut self) -> P<Ctor> {

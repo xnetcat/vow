@@ -133,3 +133,88 @@ proc std.print_line(s: Str) -> Unit {
   io.print_str(line);
   Str.drop(line)
 }
+
+// ----- What `derive` builds on (LANGUAGE.md 5.8) -----
+
+// Equal truth values.
+fn std.eq_bool(a: Bool, b: Bool) -> Bool { if a { b } else { !b } }
+
+fn std.eq_bool_at(a: Bool, b: Bool) -> (ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) {
+  if a {
+    if b { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, true) } else { fn(ghost h: Eq(Bool, false, true)) => auto }
+  } else {
+    if b { fn(ghost h: Eq(Bool, false, true)) => auto } else { fn(ghost h: Eq(Bool, true, true)) => refl(Bool, false) }
+  }
+}
+
+fn std.eq_bool_true(a: Bool, b: Bool, ghost h: Eq(Bool, std.eq_bool(a, b), true)) -> Eq(Bool, a, b) { std.eq_bool_at(a, b)(h) }
+
+fn std.unit_same(a: Unit, b: Unit) -> Eq(Unit, a, b) { match a { unit => match b { unit => refl(Unit, Unit.unit) } } }
+
+// `false` is not `true`, so anything follows.
+fn std.impossible(ghost A: Type, ghost h: Eq(Bool, false, true)) -> A {
+  std.absurd(A, Eq.elim(Bool, false, true, fn(y: Bool, e: Eq(Bool, false, y)) => if y { std.Empty } else { Unit }, h, Unit.unit))
+}
+
+// Numbers as keys: a NaN is equal to a NaN, and `-0.0` to `0.0`. So everything is equal to itself.
+fn std.eq_float(a: f64, b: f64) -> Bool { a ==. b || (a !=. a && b !=. b) }
+
+// Which comes first: -1 for `a`, 1 for `b`, 0 when they are equal.
+fn std.cmp_int(a: i64, b: i64) -> i64 { if a < b { -1 } else if b < a { 1 } else { 0 } }
+
+fn std.cmp_bool(a: Bool, b: Bool) -> i64 { if a { if b { 0 } else { 1 } } else { if b { -1 } else { 0 } } }
+
+// A NaN comes after every number.
+fn std.cmp_float(a: f64, b: f64) -> i64 {
+  if a <. b { -1 } else if b <. a { 1 } else if a ==. b { 0 } else { std.cmp_bool(a !=. a, b !=. b) }
+}
+
+fn std.cmp_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 decreases Str.len(a) - i {
+  if i < Str.len(a) {
+    if i < Str.len(b) {
+      let x = Str.byte(a, i);
+      let y = Str.byte(b, i);
+      if x == y { std.cmp_str_from(a, b, i + 1) } else { std.cmp_int(x, y) }
+    } else { 1 }
+  } else { if i < Str.len(b) { -1 } else { 0 } }
+}
+
+// By the values of the bytes: a string comes after its beginnings.
+fn std.cmp_str(ref a: Str, ref b: Str) -> i64 { std.cmp_str_from(a, b, 0) }
+
+// `out` and then `s`, which is freed.
+fn std.append(out: Str, s: Str) -> Str {
+  let r = Str.concat(out, s);
+  Str.drop(s);
+  r
+}
+
+// `n` times `)`.
+fn std.close(out: Str, n: i64) -> Str decreases n { if 0 < n { std.close(Str.push(out, ')'), n - 1) } else { out } }
+
+fn std.show_bool(b: Bool) -> Str { if b { "true" } else { "false" } }
+
+fn std.show_digit(out: Str, d: i64) -> Str {
+  let d = i64.and(d, 15);
+  if 0 <= d && d < 10 { Str.push(out, d + '0') } else if 10 <= d && d < 16 { Str.push(out, d + 87) } else { out }
+}
+
+fn std.show_from(out: Str, ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Str decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    let out = match b {
+      '"' => Str.concat(out, "\\\""),
+      '\\' => Str.concat(out, "\\\\"),
+      '\n' => Str.concat(out, "\\n"),
+      '\t' => Str.concat(out, "\\t"),
+      '\r' => Str.concat(out, "\\r"),
+      '\0' => Str.concat(out, "\\0"),
+      _ => if b < 32 || b == 127 { std.show_digit(std.show_digit(Str.concat(out, "\\x"), i64.shr_u(b, 4)), b) }
+           else { Str.push(out, b, Str.byte_lo(s, i, auto, auto), Str.byte_hi(s, i, auto, auto)) },
+    };
+    std.show_from(out, s, i + 1)
+  } else { Str.push(out, '"') }
+}
+
+// `s` as a literal of the language, with its quotes.
+fn std.show_str(ref s: Str) -> Str { std.show_from("\"", s, 0) }

@@ -1,0 +1,1168 @@
+//! `type T { .. } derive (free, clone, eq, cmp, hash, show, json)` (docs/LANGUAGE.md 5.8).
+//!
+//! A word stands for declarations that follow from the constructors of the type. They are written
+//! here as text, which goes through the lexer, the parser, both checkers and lowering like the text
+//! of a person: nothing in this module is trusted, and `vow expand` prints what it wrote. Every
+//! token gets the position of the word, so that is where a diagnostic about the text points.
+//!
+//! What to do with a field is decided by the name at the head of its type: a type `N` has `N.eq` or
+//! has it not. There is no search and no table of instances. The library keeps some of these
+//! functions under other names ([`library`]). A type argument `A` becomes one more argument, the
+//! function for `A`; so a derived function of a type with type parameters takes one function for
+//! each of them, after its other parameters.
+//!
+//! A derived function is a `fn` when it can be one. It is a `proc` when a function it calls is, and
+//! when the type contains itself inside another type: a `fn` would have to show that it ends. For a
+//! type with type parameters there is a second one, `T.eq_with`, that takes procs.
+
+use std::collections::{HashMap, HashSet};
+
+use vow_core::builtins::{GlobalKind, SPECIAL_EQ};
+use vow_core::{Diag, Mult, Sort, Span};
+
+use crate::ast::{self, Expr, ExprKind, Param};
+use crate::codes;
+use crate::lexer::{self, Tok};
+use crate::{Globals, Vis};
+
+/// How the values of a parameter of a type are used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParamSort {
+    /// `T: Type`: a type whose values may be copied.
+    Copied,
+    /// `T: Own`.
+    Owned,
+    /// No type.
+    Value,
+}
+
+/// What derived code has to know about a type: whether its values are linear, and its parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeInfo {
+    pub linear: bool,
+    pub params: Vec<ParamSort>,
+}
+
+fn param_sorts(params: &[Param]) -> Vec<ParamSort> {
+    let sort = |p: &Param| match p.ty.kind {
+        ExprKind::Own => ParamSort::Owned,
+        ExprKind::Type(_) => ParamSort::Copied,
+        _ => ParamSort::Value,
+    };
+    params.iter().map(sort).collect()
+}
+
+/// What is known about the type that `d` declares, if it declares one. A `fn` whose result is a
+/// sort is a name for a type.
+pub(crate) fn type_info(d: &ast::Decl) -> Option<(&str, TypeInfo)> {
+    let (name, params, linear) = match d {
+        ast::Decl::Data { name, params, sort, .. } | ast::Decl::TypeConst { name, params, sort, .. } => (name, params, *sort == Sort::Own),
+        ast::Decl::Fn { name, params, ret, .. } => match ret.kind {
+            ExprKind::Own => (name, params, true),
+            ExprKind::Type(_) => (name, params, false),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((&name.name, TypeInfo { linear, params: param_sorts(params) }))
+}
+
+/// The words, in the order in which their declarations are written: `json` uses `free`.
+pub const WORDS: [&str; 7] = ["free", "clone", "eq", "cmp", "hash", "show", "json"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Free,
+    Clone,
+    Eq,
+    Cmp,
+    Hash,
+    Show,
+    ToJson,
+    FromJson,
+}
+
+impl Op {
+    /// The last part of the name of the function.
+    fn name(self) -> &'static str {
+        match self {
+            Op::Free => "free",
+            Op::Clone => "clone",
+            Op::Eq => "eq",
+            Op::Cmp => "cmp",
+            Op::Hash => "hash",
+            Op::Show => "show",
+            Op::ToJson => "to_json",
+            Op::FromJson => "from_json",
+        }
+    }
+
+    /// Its arguments, as variables.
+    fn operands(self) -> &'static [&'static str] {
+        match self {
+            Op::Eq | Op::Cmp => &["a", "b"],
+            Op::FromJson => &["v"],
+            _ => &["x"],
+        }
+    }
+
+    /// The result for a value of the type `ty`.
+    fn result(self, ty: &str) -> String {
+        match self {
+            Op::Free => "Unit".into(),
+            Op::Clone => ty.into(),
+            Op::Eq => "Bool".into(),
+            Op::Cmp | Op::Hash => "i64".into(),
+            Op::Show => "Str".into(),
+            Op::ToJson => "json.Value".into(),
+            Op::FromJson => format!("json.As({ty})"),
+        }
+    }
+
+    /// Whether a value that may be copied needs no function for this.
+    fn nothing_to_do(self) -> bool {
+        matches!(self, Op::Free | Op::Clone)
+    }
+
+    fn is_json(self) -> bool {
+        matches!(self, Op::ToJson | Op::FromJson)
+    }
+}
+
+/// The function of the library for `op` on the type `head`, and the one that takes procs for the
+/// elements, where they are not `head.op` and `head.op_with`.
+fn library(head: &str, op: Op) -> Option<(String, String)> {
+    let one = |n: &str| Some((n.to_string(), n.to_string()));
+    let module = match head {
+        "vec.Vec" => "vec",
+        "list.List" => "list",
+        "map.Map" => "map",
+        "intmap.Map" => "intmap",
+        "option.Option" => "option",
+        "option.Owned" => "owned",
+        "table.Table" if matches!(op, Op::Free | Op::Clone | Op::Show) => "table",
+        _ => "",
+    };
+    match (head, op) {
+        ("Str", Op::Free) => one("Str.drop"),
+        ("Str", Op::Clone) => one("Str.clone"),
+        ("Str", Op::Eq) => one("Str.eq"),
+        ("Str", Op::Cmp) => one("std.cmp_str"),
+        ("Str", Op::Hash) => one("table.hash_str"),
+        ("Str", Op::Show) => one("std.show_str"),
+        ("Str", Op::ToJson) => one("json.of_str"),
+        ("Str", Op::FromJson) => one("json.read_str"),
+        ("Array" | "Bytes" | "I32s" | "I16s" | "F32s", Op::Free) => Some((format!("{head}.drop"), format!("{head}.drop"))),
+        ("fun.Proc", Op::Free) => one("fun.drop"),
+        ("fun.Once", Op::Free) => one("fun.drop_once"),
+        ("chan.Sender", Op::Free) => one("chan.close"),
+        ("chan.Sender", Op::Clone) => one("chan.clone_sender"),
+        ("chan.Receiver", Op::Free) => one("chan.finish"),
+        ("chan.Receiver", Op::Clone) => one("chan.clone_receiver"),
+        ("json.Value", Op::Free) => one("json.free"),
+        ("html.Node", Op::Free) => one("html.free"),
+        ("site.Site", Op::Free) => one("site.free"),
+        ("http.Headers", Op::Free) => one("http.drop_headers"),
+        ("http.Request", Op::Free) => one("http.drop_request"),
+        ("http.Response", Op::Free) => one("http.drop_response"),
+        ("tls.Identity", Op::Free) => one("tls.drop_identity"),
+        ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
+        ("vec.Vec", Op::Free) => Some(("vec.free_all".into(), "vec.drain".into())),
+        ("list.List", Op::Free) => Some(("list.free_all".into(), "list.drain".into())),
+        ("map.Map" | "intmap.Map" | "table.Table", Op::Free) => Some((format!("{module}.free"), format!("{module}.drain"))),
+        _ if module.is_empty() => None,
+        (_, Op::ToJson) => one(&format!("json.of_{module}")),
+        (_, Op::FromJson) => one(&format!("json.read_{module}")),
+        (_, Op::Hash) => Some((format!("hash.of_{module}"), format!("hash.of_{module}_with"))),
+        ("option.Option" | "option.Owned", _) => None,
+        _ => Some((format!("{module}.{}", op.name()), format!("{module}.{}_with", op.name()))),
+    }
+}
+
+/// The module that a program imports for the name of the library `name`.
+fn module_of(name: &str) -> Option<&str> {
+    let module = name.split('.').next()?;
+    const MODULES: [&str; 18] = [
+        "chan", "float", "fs", "fun", "hash", "html", "http", "intmap", "io", "json", "list", "map", "net", "option", "site", "table", "tls",
+        "vec",
+    ];
+    MODULES.contains(&module).then_some(module)
+}
+
+/// The text for an operation on one value, or a function for it, and whether it has effects.
+struct Piece {
+    text: String,
+    proc: bool,
+}
+
+struct Field<'a> {
+    name: &'a str,
+    ghost: bool,
+    ty: &'a Expr,
+    span: Span,
+}
+
+struct Ctor<'a> {
+    name: &'a str,
+    fields: Vec<Field<'a>>,
+}
+
+impl Ctor<'_> {
+    /// The position of the last field of the type `data` itself.
+    fn last_self(&self, data: &str) -> Option<usize> {
+        self.fields.iter().rposition(|f| !f.ghost && head(f.ty).is_some_and(|(h, _)| h == data))
+    }
+
+    /// Whether nothing of a value is there at run time but its constructor.
+    fn is_bare(&self) -> bool {
+        self.fields.iter().all(|f| f.ghost || is_proof(f.ty))
+    }
+}
+
+/// The name at the head of a type and its arguments.
+fn head(ty: &Expr) -> Option<(&str, Vec<&Expr>)> {
+    match &ty.kind {
+        ExprKind::Name(n) => Some((n, Vec::new())),
+        ExprKind::Call { callee, groups } => match &callee.kind {
+            ExprKind::Name(n) => Some((n, groups.iter().flat_map(|g| &g.args).collect())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `ty` is written as the type of a function or a proc, whose values are never linear.
+fn is_function(ty: &Expr) -> bool {
+    matches!(ty.kind, ExprKind::Pi { .. })
+}
+
+fn is_proof(ty: &Expr) -> bool {
+    head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
+}
+
+/// Whether the name `name` occurs in `text`.
+fn mentions(text: &str, name: &str) -> bool {
+    let is_name = |t: &lexer::Token| matches!(&t.tok, Tok::Ident(n) if n == name);
+    lexer::lex(0, text, &mut Vec::new()).iter().any(is_name)
+}
+
+/// The names that stand for the fields of a value.
+type Names = HashMap<String, String>;
+
+struct Gen<'a> {
+    data: &'a str,
+    linear: bool,
+    params: Vec<(&'a str, String, ParamSort)>,
+    /// The names that the type is written with, up to the first dot: its own, those of its
+    /// parameters, and those in the types of its fields.
+    taken: HashSet<String>,
+    ctors: Vec<Ctor<'a>>,
+    src: &'a str,
+    globals: &'a Globals,
+    vis: Vis<'a>,
+    /// The function that is written, and where its word is.
+    op: Op,
+    word: Span,
+    /// It is a proc and so are the functions it takes.
+    procs: bool,
+    /// It is the second one of its kind.
+    with: bool,
+    /// It has to be a proc after all.
+    must_be_proc: bool,
+    /// The loop inside the function, when it has one: its name, and what stands before and after
+    /// the value in a call that starts it. The type inside itself is a call of this one, because a
+    /// declaration cannot mention one that comes after it.
+    start: Option<(&'static str, String, String)>,
+    diags: Vec<Diag>,
+}
+
+/// The declarations for `word`, one of [`WORDS`], of the type `d` with the source text `src`.
+pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: &Globals, vis: Vis) -> Result<String, Vec<Diag>> {
+    let ast::Decl::Data { name, params, sort, ctors, .. } = d else { return Ok(String::new()) };
+    let slice = |s: Span| src.get(s.start as usize..s.end as usize).unwrap_or("").to_string();
+    let mut taken = HashSet::from([name.name.split('.').next().unwrap_or_default().to_string()]);
+    taken.extend(params.iter().map(|p| p.name.name.clone()));
+    for ty in params.iter().map(|p| &p.ty).chain(ctors.iter().flat_map(|c| c.fields.iter().map(|f| &f.ty))) {
+        let mut after_dot = false;
+        for t in lexer::lex(0, &slice(ty.span), &mut Vec::new()) {
+            if let (Tok::Ident(n), false) = (&t.tok, after_dot) {
+                taken.insert(n.to_string());
+            }
+            after_dot = t.tok == Tok::Dot;
+        }
+    }
+    let mut g = Gen {
+        data: &name.name,
+        linear: *sort == Sort::Own,
+        taken,
+        params: params.iter().zip(param_sorts(params)).map(|(p, s)| (p.name.name.as_str(), slice(p.ty.span), s)).collect(),
+        ctors: ctors
+            .iter()
+            .map(|c| Ctor {
+                name: &c.name.name,
+                fields: c.fields.iter().map(|f| Field { name: &f.name.name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
+            })
+            .collect(),
+        src,
+        globals,
+        vis,
+        op: Op::Free,
+        word: span,
+        procs: false,
+        with: false,
+        must_be_proc: false,
+        start: None,
+        diags: Vec::new(),
+    };
+    let ops: &[Op] = match word {
+        "free" => &[Op::Free],
+        "clone" => &[Op::Clone],
+        "eq" => &[Op::Eq],
+        "cmp" => &[Op::Cmp],
+        "hash" => &[Op::Hash],
+        "show" => &[Op::Show],
+        _ => &[Op::ToJson, Op::FromJson],
+    };
+    let mut out = String::new();
+    for op in ops {
+        out += &g.function(*op);
+        if !g.diags.is_empty() {
+            return Err(g.diags);
+        }
+    }
+    Ok(out)
+}
+
+impl<'a> Gen<'a> {
+    /// The function for `op`, and for a type with type parameters the one that takes procs.
+    fn function(&mut self, op: Op) -> String {
+        self.op = op;
+        self.start = None;
+        self.with = false;
+        self.procs = op.is_json();
+        self.must_be_proc = false;
+        let first = self.body();
+        if self.must_be_proc && !self.procs {
+            self.diags.clear();
+            self.procs = true;
+            return self.body();
+        }
+        let mut out = first;
+        if op == Op::Eq && self.diags.is_empty() {
+            out += &self.lemma().unwrap_or_default();
+        }
+        if !self.procs && !self.takes(op).is_empty() && self.diags.is_empty() {
+            self.procs = true;
+            self.with = true;
+            out += &self.body();
+        }
+        out
+    }
+
+    fn error(&mut self, code: &'static str, span: Span, message: String, note: String) {
+        if self.diags.iter().all(|d| d.span != span) {
+            self.diags.push(Diag::new(code, span, message).note(note));
+        }
+    }
+
+    // ----- Names -----
+
+    /// A variable that hides none of the names that the type is written with.
+    fn var(&self, base: &str) -> String {
+        let mut v = base.to_string();
+        while self.taken.contains(&v) {
+            v.push('_');
+        }
+        v
+    }
+
+    fn field_var(&self, operand: &str, field: &str) -> String {
+        self.var(&format!("{operand}_{field}"))
+    }
+
+    fn names(&self, c: &Ctor, operand: &str) -> Names {
+        c.fields.iter().map(|f| (f.name.to_string(), self.field_var(operand, f.name))).collect()
+    }
+
+    /// The text of the type `ty`, with the names of the fields before it replaced.
+    fn ty(&self, ty: &Expr, names: &Names) -> String {
+        let text = self.src.get(ty.span.start as usize..ty.span.end as usize).unwrap_or("");
+        let mut out = String::new();
+        let mut at = 0;
+        let mut after_dot = false;
+        for t in lexer::lex(0, text, &mut Vec::new()) {
+            if t.tok == Tok::Eof {
+                break;
+            }
+            // What lies between tokens, comments among it, is one space at most.
+            let (start, end) = (t.span.start as usize, t.span.end as usize);
+            if at < start && at > 0 {
+                out.push(' ');
+            }
+            match &t.tok {
+                Tok::Ident(n) if !after_dot && names.contains_key(n) => out += &names[n],
+                _ => out += &text[start..end],
+            }
+            after_dot = t.tok == Tok::Dot;
+            at = end;
+        }
+        out
+    }
+
+    /// The type itself, applied to its parameters.
+    fn whole(&self) -> String {
+        match self.params.is_empty() {
+            true => self.data.to_string(),
+            false => format!("{}({})", self.data, self.params.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
+    /// `ref ` in front of a parameter of a linear type that is only looked at.
+    fn borrowed(&self, op: Op, linear: bool) -> &'static str {
+        if linear && op != Op::Free {
+            "ref "
+        } else {
+            ""
+        }
+    }
+
+    /// The functions that one for `op` takes: name, and type with the `proc` in front.
+    fn takes(&self, op: Op) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (p, _, sort) in &self.params {
+            let proc = if self.procs { "proc" } else { "" };
+            let mut one = |op: Op| {
+                let prefix = match op {
+                    Op::ToJson => "to",
+                    Op::FromJson => "from",
+                    _ => op.name(),
+                };
+                out.push((self.var(&format!("{prefix}_{p}")), format!("{proc}{} -> {}", self.binders(op, p, *sort == ParamSort::Owned), op.result(p))));
+            };
+            match sort {
+                ParamSort::Value => {}
+                ParamSort::Copied if op.nothing_to_do() => {}
+                _ => one(op),
+            }
+            if op == Op::FromJson && *sort == ParamSort::Owned {
+                one(Op::Free);
+            }
+        }
+        out
+    }
+
+    /// `ref a: T` and `ref b: T`.
+    fn binder_list(&self, op: Op, ty: &str, linear: bool) -> Vec<String> {
+        let of = if op == Op::FromJson { "json.Value" } else { ty };
+        let by = self.borrowed(op, linear || op == Op::FromJson);
+        op.operands().iter().map(|x| format!("{by}{}: {of}", self.var(x))).collect()
+    }
+
+    /// `(ref a: T, ref b: T)`.
+    fn binders(&self, op: Op, ty: &str, linear: bool) -> String {
+        format!("({})", self.binder_list(op, ty, linear).join(", "))
+    }
+
+    /// `fn T.name(ghost A: Own, FIRST, clone_A: ..) -> RET {\n`.
+    fn header(&self, name: &str, first: &[String], ret: &str) -> String {
+        let ghosts = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}"));
+        let functions = self.takes(self.op).into_iter().map(|(n, ty)| format!("{n}: {ty}"));
+        let all: Vec<String> = ghosts.chain(first.iter().cloned()).chain(functions).collect();
+        format!("{} {}.{name}{}({}) -> {ret} {{\n", if self.procs { "proc" } else { "fn" }, self.data, self.suffix(), all.join(", "))
+    }
+
+    fn suffix(&self) -> &'static str {
+        if self.with {
+            "_with"
+        } else {
+            ""
+        }
+    }
+
+    /// A call of the function `name` of this type with `operands`.
+    fn own_call(&self, name: &str, operands: &[&str]) -> String {
+        let args = self.params.iter().map(|p| p.0.to_string()).chain(operands.iter().map(|o| o.to_string()));
+        let args: Vec<String> = args.chain(self.takes(self.op).into_iter().map(|(n, _)| n)).collect();
+        format!("{}.{name}{}({})", self.data, self.suffix(), args.join(", "))
+    }
+
+    /// `T.c(A, x, y)`, or `T.c`.
+    fn build(&self, ty: &str, c: &str, fields: &[String]) -> String {
+        let args: Vec<String> = self.params.iter().map(|p| p.0.to_string()).chain(fields.iter().cloned()).collect();
+        match args.is_empty() {
+            true => format!("{ty}.{c}"),
+            false => format!("{ty}.{c}({})", args.join(", ")),
+        }
+    }
+
+    /// The pattern for `c` with a variable for each field that `used` holds of.
+    fn pattern(&self, c: &Ctor, operand: &str, used: impl Fn(usize, &Field) -> bool) -> String {
+        if c.fields.is_empty() {
+            return c.name.to_string();
+        }
+        let binder = |(i, f): (usize, &Field)| if used(i, f) { self.field_var(operand, f.name) } else { "_".into() };
+        format!("{}({})", c.name, c.fields.iter().enumerate().map(binder).collect::<Vec<_>>().join(", "))
+    }
+
+    // ----- One value -----
+
+    fn is_linear(&self, ty: &Expr) -> bool {
+        let Some((h, _)) = head(ty) else { return false };
+        match self.params.iter().find(|p| p.0 == h) {
+            Some((_, _, sort)) => *sort == ParamSort::Owned,
+            None if h == self.data => self.linear,
+            None => self.globals.type_info(h).is_some_and(|i| i.linear),
+        }
+    }
+
+    /// Whether the file sees something of the module `m`, so that it has imported it.
+    fn sees_module(&self, m: &str) -> bool {
+        self.globals.visible_names(self.vis).any(|n| n.split_once('.').is_some_and(|(first, _)| first == m))
+    }
+
+    /// The function `name` of the library, for the field `f` or for the type itself. A program has
+    /// to import its module.
+    fn needed(&mut self, f: Option<&Field>, name: &str) -> Option<GlobalKind> {
+        let kind = self.globals.visible_kind(name, self.vis);
+        if kind.is_none() {
+            let who = f.map_or("it".to_string(), |f| format!("field `{}`", f.name));
+            let import = module_of(name).map_or(String::new(), |m| format!("add `import \"std/{m}.vow\";`"));
+            self.error(
+                codes::DERIVE_FUNCTION,
+                f.map_or(self.word, |f| f.span),
+                format!("cannot derive `{}` for `{}`: {who} needs `{name}`, which this file does not see", self.op.name(), self.data),
+                import,
+            );
+        }
+        kind
+    }
+
+    /// `op` of a value of the type `ty` that `operands` name, for the field `f`. `None` after an error, and
+    /// an empty text when there is nothing to do.
+    fn apply(&mut self, op: Op, f: &Field, ty: &Expr, names: &Names, operands: &[String]) -> Option<Piece> {
+        let pure = |text: String| Some(Piece { text, proc: false });
+        let args = operands.join(", ");
+        if is_proof(ty) {
+            return pure(if op == Op::Clone { args } else { String::new() });
+        }
+        if op.nothing_to_do() && (is_function(ty) || !self.is_linear(ty) && head(ty).is_some()) {
+            return pure(if op == Op::Clone { args } else { String::new() });
+        }
+        let Some((h, type_args)) = head(ty) else {
+            self.error(
+                codes::DERIVE_FIELD,
+                f.span,
+                format!("cannot derive `{}` for `{}`: the type of field `{}` has no name", op.name(), self.data, f.name),
+                "a field with a type such as a function type has no derived functions; write the function by hand".into(),
+            );
+            return None;
+        };
+        if self.params.iter().any(|p| p.0 == h) {
+            let prefix = match op {
+                Op::ToJson => "to",
+                Op::FromJson => "from",
+                _ => op.name(),
+            };
+            return Some(Piece { text: format!("{prefix}_{h}({args})"), proc: self.procs });
+        }
+        let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
+        let leaf = match (h, op) {
+            ("i64", Op::Eq) => Some(format!("{x} == {y}")),
+            ("i64", Op::Cmp) => Some(format!("std.cmp_int({args})")),
+            ("i64", Op::Hash) => Some(x),
+            ("i64", Op::Show) => Some(format!("Str.from_i64({x})")),
+            ("i64", Op::ToJson) => Some(format!("json.Value.int({x})")),
+            ("i64", Op::FromJson) => Some(format!("json.read_int({x})")),
+            ("Bool", Op::Eq) => Some(format!("std.eq_bool({args})")),
+            ("Bool", Op::Cmp) => Some(format!("std.cmp_bool({args})")),
+            ("Bool", Op::Hash) => Some(format!("hash.of_bool({x})")),
+            ("Bool", Op::Show) => Some(format!("std.show_bool({x})")),
+            ("Bool", Op::ToJson) => Some(format!("json.Value.bool({x})")),
+            ("Bool", Op::FromJson) => Some(format!("json.read_bool({x})")),
+            ("f64", Op::Eq) => Some(format!("std.eq_float({args})")),
+            ("f64", Op::Cmp) => Some(format!("std.cmp_float({args})")),
+            ("f64", Op::Hash) => Some(format!("hash.of_float({x})")),
+            ("f64", Op::Show) => Some(format!("float.to_str({x})")),
+            ("f64", Op::ToJson) => Some(format!("json.Value.num({x})")),
+            ("f64", Op::FromJson) => Some(format!("json.read_num({x})")),
+            ("Unit", Op::Eq) => Some("true".into()),
+            ("Unit", Op::Cmp | Op::Hash) => Some("0".into()),
+            ("Unit", Op::Show) => Some("\"unit\"".into()),
+            ("Unit", Op::ToJson) => Some("json.Value.null".into()),
+            ("Unit", Op::FromJson) => Some(format!("json.read_unit({x})")),
+            _ => None,
+        };
+        if let Some(text) = leaf {
+            let callee = text.split_once('(').map(|(c, _)| c.to_string());
+            let kind = match callee {
+                Some(c) => self.needed(Some(f), &c)?,
+                None => GlobalKind::Const,
+            };
+            let proc = matches!(kind, GlobalKind::Proc { .. });
+            self.must_be_proc |= proc;
+            return Some(Piece { text, proc });
+        }
+        let itself = h == self.data && op == self.op;
+        let (name, before, after) = self.start.clone().filter(|_| itself).unwrap_or((op.name(), String::new(), String::new()));
+        let values = std::iter::once(before).chain(operands.iter().cloned()).chain([after]).filter(|v| !v.is_empty());
+        let given: Vec<String> = type_args.iter().map(|a| self.ty(a, names)).chain(values).collect();
+        // Elements that may be copied are not visited one by one.
+        if h == "vec.Vec" && op == Op::Free && type_args.first().is_some_and(|a| !self.is_linear(a)) {
+            return pure(format!("vec.drop({})", given.join(", ")));
+        }
+        // The functions for the type arguments, unless the function for this type wants none.
+        let mut sorts = match h == self.data {
+            true => self.params.iter().map(|p| p.2).collect(),
+            false => self.globals.type_info(h).map(|i| i.params.clone()).unwrap_or_default(),
+        };
+        if h != self.data {
+            let name = library(h, op).map_or_else(|| format!("{h}.{}", op.name()), |n| n.0);
+            if let Some(GlobalKind::Fn { params } | GlobalKind::Proc { params }) = self.globals.visible_kind(&name, self.vis) {
+                if params as usize == given.len() {
+                    sorts.clear();
+                }
+            }
+        }
+        let mut functions = Vec::new();
+        let mut procs = false;
+        for (arg, sort) in type_args.iter().zip(&sorts) {
+            let mut one = |g: &mut Self, op: Op| {
+                let p = g.func(op, f, arg, names)?;
+                procs |= p.proc;
+                functions.push(p.text);
+                Some(())
+            };
+            match sort {
+                ParamSort::Value => {}
+                ParamSort::Copied if op.nothing_to_do() => {}
+                _ => one(self, op)?,
+            }
+            if op == Op::FromJson && *sort == ParamSort::Owned {
+                one(self, Op::Free)?;
+            }
+        }
+        let (callee, proc, takes) = if itself {
+            (format!("{h}.{name}{}", self.suffix()), self.procs, true)
+        } else {
+            self.callee(op, f, h, procs, given.len(), functions.len())?
+        };
+        self.must_be_proc |= proc;
+        let args: Vec<String> = given.into_iter().chain(functions.into_iter().filter(|_| takes)).collect();
+        Some(Piece { text: format!("{callee}({})", args.join(", ")), proc })
+    }
+
+    /// The function for `op` of the type `h`: its name, whether it is a proc, and whether it takes the
+    /// `functions` for the type arguments besides the `given` arguments.
+    fn callee(&mut self, op: Op, f: &Field, h: &str, procs: bool, given: usize, functions: usize) -> Option<(String, bool, bool)> {
+        let default = || (format!("{h}.{}", op.name()), format!("{h}.{}_with", op.name()));
+        let (plain, with) = library(h, op).unwrap_or_else(default);
+        let kind = |g: &Self, n: &str| g.globals.visible_kind(n, g.vis);
+        let is_proc = |k: Option<GlobalKind>| matches!(k, Some(GlobalKind::Proc { .. }));
+        let name = match procs && functions > 0 && (kind(self, &with).is_some() || !is_proc(kind(self, &plain))) {
+            true => with,
+            false => plain,
+        };
+        let known = kind(self, &name);
+        let params = match known {
+            Some(GlobalKind::Fn { params } | GlobalKind::Proc { params }) => params as usize,
+            _ => {
+                let (what, note) = match module_of(&name) {
+                    Some(m) if !self.sees_module(m) => ("which this file does not see", format!("add `import \"std/{m}.vow\";`")),
+                    Some(_) => ("which does not exist", format!("write the function for `{}` by hand", self.data)),
+                    None if self.globals.kind(&name).is_some() => ("which this file does not see", format!("import the file that declares `{name}`")),
+                    None => (
+                        "which does not exist",
+                        format!("write `{name}` before `{}`, or add `{}` to the `derive` of `{h}`", self.data, if op.is_json() { "json" } else { op.name() }),
+                    ),
+                };
+                self.error(
+                    codes::DERIVE_FUNCTION,
+                    f.span,
+                    format!("cannot derive `{}` for `{}`: field `{}` needs `{name}`, {what}", self.op.name(), self.data, f.name),
+                    note,
+                );
+                return None;
+            }
+        };
+        if params != given && params != given + functions {
+            self.error(
+                codes::DERIVE_FUNCTION,
+                f.span,
+                format!("cannot derive `{}` for `{}`: field `{}` needs `{name}` with {} parameters, found {params}", self.op.name(), self.data, f.name, given + functions),
+                "the parameters are those of the type, the values, and one function for each type argument".into(),
+            );
+            return None;
+        }
+        Some((name, is_proc(known), params != given || functions == 0))
+    }
+
+    /// A function for `op` of values of the type `ty`.
+    fn func(&mut self, op: Op, f: &Field, ty: &Expr, names: &Names) -> Option<Piece> {
+        if head(ty).is_some_and(|(h, _)| h == self.data) {
+            // A function that hands itself to another one: only a proc may.
+            self.must_be_proc = true;
+        }
+        let operands: Vec<String> = op.operands().iter().map(|x| self.var(x)).collect();
+        let p = self.apply(op, f, ty, names, &operands)?;
+        let args = format!("({})", operands.join(", "));
+        if p.text == "a == b" {
+            return Some(Piece { text: "i64.eq".into(), proc: false });
+        }
+        if let Some(name) = p.text.strip_suffix(&args) {
+            if name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_')) {
+                return Some(Piece { text: name.into(), proc: p.proc });
+            }
+        }
+        let body = if p.text.is_empty() { "Unit.unit" } else { &p.text };
+        let binders = self.binders(op, &self.ty(ty, names), self.is_linear(ty));
+        Some(Piece { text: format!("{}{binders} => {body}", if p.proc { "proc" } else { "fn" }), proc: p.proc })
+    }
+
+    // ----- The functions -----
+
+    fn body(&mut self) -> String {
+        let ctors = std::mem::take(&mut self.ctors);
+        let out = match self.op {
+            Op::Free => self.free(&ctors),
+            Op::Clone => self.clone(&ctors),
+            Op::Eq => self.eq(&ctors),
+            Op::Cmp => self.cmp(&ctors),
+            Op::Hash => self.hash(&ctors),
+            Op::Show => self.show(&ctors),
+            Op::ToJson => self.write_json(&ctors),
+            Op::FromJson => self.read_json(&ctors),
+        };
+        self.ctors = ctors;
+        out
+    }
+
+    /// The parameters for the operands of the function itself.
+    fn first(&self) -> Vec<String> {
+        self.binder_list(self.op, &self.whole(), self.linear)
+    }
+
+    fn one(&mut self, op: Op, f: &Field, names: &Names, operands: &[&str]) -> Piece {
+        let operands: Vec<String> = operands.iter().map(|o| self.field_var(o, f.name)).collect();
+        self.apply(op, f, f.ty, names, &operands).unwrap_or(Piece { text: String::new(), proc: false })
+    }
+
+    fn free(&mut self, ctors: &[Ctor]) -> String {
+        let x = self.var("x");
+        let mut out = self.header("free", &self.first(), "Unit");
+        if !self.linear {
+            return out + "  Unit.unit\n}\n";
+        }
+        out += &format!("  match {x} {{\n");
+        for c in ctors {
+            let names = self.names(c, "x");
+            let mut calls: Vec<(usize, String)> = Vec::new();
+            for (i, f) in c.fields.iter().enumerate().filter(|(_, f)| !f.ghost) {
+                let p = self.one(Op::Free, f, &names, &["x"]);
+                if !p.text.is_empty() {
+                    calls.push((i, p.text));
+                }
+            }
+            let pattern = self.pattern(c, "x", |i, _| calls.iter().any(|(j, _)| i == *j));
+            // The value inside comes last, so that this is a loop.
+            if let Some(at) = c.last_self(self.data).and_then(|l| calls.iter().position(|(i, _)| *i == l)) {
+                let last = calls.remove(at);
+                calls.push(last);
+            }
+            out += &match calls.len() {
+                0 => format!("    {pattern} => Unit.unit,\n"),
+                1 => format!("    {pattern} => {},\n", calls[0].1),
+                _ => format!("    {pattern} => {{ {} }},\n", calls.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join("; ")),
+            };
+        }
+        out + "  }\n}\n"
+    }
+
+    fn clone(&mut self, ctors: &[Ctor]) -> String {
+        let (x, whole) = (self.var("x"), self.whole());
+        let selves = |c: &Ctor| c.fields.iter().filter(|f| !f.ghost && head(f.ty).is_some_and(|(h, _)| h == self.data)).count();
+        if !self.linear {
+            return self.header("clone", &self.first(), &whole) + &format!("  {x}\n}}\n");
+        }
+        let chain = ctors.iter().any(|c| selves(c) == 1) && ctors.iter().all(|c| selves(c) <= 1);
+        let onto = self.var("onto");
+        let spine = format!("{}.Spine", self.data);
+        let mut end = "end".to_string();
+        while ctors.iter().any(|c| c.name == end) {
+            end.push('_');
+        }
+        let start = self.build(&spine, &end, &[]);
+        self.start = chain.then(|| ("clone_onto", String::new(), start.clone()));
+        let mut arms = String::new();
+        for c in ctors {
+            let names = self.names(c, "x");
+            let mut fields = Vec::new();
+            for f in &c.fields {
+                let var = self.field_var("x", f.name);
+                fields.push(if f.ghost { var } else { self.one(Op::Clone, f, &names, &["x"]).text });
+            }
+            let pattern = self.pattern(c, "x", |_, _| true);
+            arms += &match c.last_self(self.data).filter(|_| chain) {
+                None if chain => {
+                    let end = self.build(self.data, c.name, &fields);
+                    let args: Vec<String> = self.params.iter().map(|p| p.0.to_string()).chain([onto.clone(), end]).collect();
+                    format!("    {pattern} => {}.clone_back({}),\n", self.data, args.join(", "))
+                }
+                Some(last) => {
+                    let tail = self.field_var("x", c.fields[last].name);
+                    fields[last] = onto.clone();
+                    let onto = self.build(&spine, c.name, &fields);
+                    format!("    {pattern} => {},\n", self.own_call("clone_onto", &[&tail, &onto]))
+                }
+                None => format!("    {pattern} => {},\n", self.build(self.data, c.name, &fields)),
+            };
+        }
+        if !chain {
+            return self.header("clone", &self.first(), &whole) + &format!("  match {x} {{\n{arms}  }}\n}}\n");
+        }
+        // A chain is copied by a loop: what is above the end is kept in a `Spine`, the end of the
+        // chain outermost, and put back around the copy of the end.
+        let params = self.params.iter().map(|(p, ty, _)| format!("{p}: {ty}")).collect::<Vec<_>>().join(", ");
+        let list = if params.is_empty() { String::new() } else { format!("({params})") };
+        let spine_whole = format!("{spine}{}", &whole[self.data.len()..]);
+        let mut out = String::new();
+        if !self.with {
+            out += &format!("type {spine}{list} : Own {{\n  {end},\n");
+            let mut back = String::new();
+            for c in ctors {
+                let Some(last) = c.last_self(self.data) else { continue };
+                let none = Names::new();
+                let field = |(i, f): (usize, &Field)| {
+                    let ty = if i == last { spine_whole.clone() } else { self.ty(f.ty, &none) };
+                    format!("{}{}: {ty}", if f.ghost { "ghost " } else { "" }, f.name)
+                };
+                out += &format!("  {}({}),\n", c.name, c.fields.iter().enumerate().map(field).collect::<Vec<_>>().join(", "));
+                let mut fields: Vec<String> = c.fields.iter().map(|f| self.field_var("s", f.name)).collect();
+                let rest = std::mem::replace(&mut fields[last], x.clone());
+                let args: Vec<String> = self.params.iter().map(|p| p.0.to_string()).chain([rest, self.build(self.data, c.name, &fields)]).collect();
+                back += &format!("    {} => {}.clone_back({}),\n", self.pattern(c, "s", |_, _| true), self.data, args.join(", "));
+            }
+            let ghosts: String = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}, ")).collect();
+            let s = self.var("s");
+            out += &format!("}}\nfn {}.clone_back({ghosts}{s}: {spine_whole}, {x}: {whole}) -> {whole} {{\n  match {s} {{\n    {end} => {x},\n{back}  }}\n}}\n", self.data);
+        }
+        let mut first = self.first();
+        first.push(format!("{onto}: {spine_whole}"));
+        out += &(self.header("clone_onto", &first, &whole) + &format!("  match {x} {{\n{arms}  }}\n}}\n"));
+        out + &self.header("clone", &self.first(), &whole) + &format!("  {}\n}}\n", self.own_call("clone_onto", &[&x, &start]))
+    }
+
+    /// `match a { c(..) => match b { c(..) => SAME, _ => OTHER }, .. }`.
+    fn both(&mut self, ctors: &[Ctor], other: &str, mut same: impl FnMut(&mut Self, &Ctor, &Names) -> String) -> String {
+        let (a, b) = (self.var("a"), self.var("b"));
+        let mut out = format!("  match {a} {{\n");
+        for c in ctors {
+            let names = self.names(c, "a");
+            let body = same(self, c, &names);
+            let used = |operand: &'static str| {
+                let var = |f: &Field| self.field_var(operand, f.name);
+                let used: Vec<bool> = c.fields.iter().map(|f| mentions(&body, &var(f))).collect();
+                move |i: usize, _: &Field| used[i]
+            };
+            let rest = if ctors.len() > 1 { format!(", _ => {other}") } else { String::new() };
+            out += &format!("    {} => match {b} {{ {} => {body}{rest} }},\n", self.pattern(c, "a", used("a")), self.pattern(c, "b", used("b")));
+        }
+        out + "  }\n}\n"
+    }
+
+    fn eq(&mut self, ctors: &[Ctor]) -> String {
+        let out = self.header("eq", &self.first(), "Bool");
+        out + &self.both(ctors, "false", |g, c, names| {
+            let last = c.last_self(g.data);
+            let mut parts = Vec::new();
+            for (i, f) in c.fields.iter().enumerate().filter(|(_, f)| !f.ghost) {
+                let p = g.one(Op::Eq, f, names, &["a", "b"]).text;
+                // The value inside is compared last, so that this is a loop.
+                if !p.is_empty() && p != "true" {
+                    parts.push((Some(i) == last, p));
+                }
+            }
+            parts.sort_by_key(|p| p.0);
+            match parts.is_empty() {
+                true => "true".into(),
+                false => parts.into_iter().map(|p| p.1).collect::<Vec<_>>().join(" && "),
+            }
+        })
+    }
+
+    fn cmp(&mut self, ctors: &[Ctor]) -> String {
+        let mut out = String::new();
+        let mut other = String::new();
+        if ctors.len() > 1 {
+            self.needed(None, "std.cmp_int");
+            let tag = |g: &Self, x: &str| {
+                let args: Vec<&str> = g.params.iter().map(|p| p.0).chain([x]).collect();
+                format!("{}.which({})", g.data, args.join(", "))
+            };
+            other = format!("std.cmp_int({}, {})", tag(self, &self.var("a")), tag(self, &self.var("b")));
+            if !self.with {
+                let ghosts: String = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}, ")).collect();
+                let x = self.var("x");
+                out += &format!("fn {}.which({ghosts}{}{x}: {}) -> i64 {{\n  match {x} {{\n", self.data, self.borrowed(Op::Cmp, self.linear), self.whole());
+                for (i, c) in ctors.iter().enumerate() {
+                    out += &format!("    {} => {i},\n", self.pattern(c, "x", |_, _| false));
+                }
+                out += "  }\n}\n";
+            }
+        }
+        out += &self.header("cmp", &self.first(), "i64");
+        out + &self.both(ctors, &other, |g, c, names| {
+            let fields: Vec<&Field> = c.fields.iter().filter(|f| !f.ghost).collect();
+            let parts: Vec<String> = fields.iter().map(|f| g.one(Op::Cmp, f, names, &["a", "b"]).text).filter(|p| !p.is_empty() && p != "0").collect();
+            let r = g.var("r");
+            parts.into_iter().rev().reduce(|rest, p| format!("{{ let {r} = {p}; if {r} == 0 {{ {rest} }} else {{ {r} }} }}")).unwrap_or_else(|| "0".into())
+        })
+    }
+
+    fn hash(&mut self, ctors: &[Ctor]) -> String {
+        let (x, h) = (self.var("x"), self.var("h"));
+        self.needed(None, "hash.add");
+        let chain = ctors.iter().any(|c| c.last_self(self.data).is_some());
+        self.start = chain.then(|| ("hash_onto", "0".to_string(), String::new()));
+        let mut arms = String::new();
+        for (n, c) in ctors.iter().enumerate() {
+            let names = self.names(c, "x");
+            let last = c.last_self(self.data);
+            let mut steps = Vec::new();
+            for (i, f) in c.fields.iter().enumerate().filter(|(i, f)| !f.ghost && Some(*i) != last) {
+                let p = self.one(Op::Hash, f, &names, &["x"]).text;
+                if !p.is_empty() && p != "0" {
+                    steps.push((i, format!("let {h} = hash.add({h}, {p}); ")));
+                }
+            }
+            let text: String = steps.iter().map(|s| s.1.as_str()).collect();
+            let pattern = self.pattern(c, "x", |i, _| Some(i) == last || steps.iter().any(|s| s.0 == i));
+            let start = if chain { format!("hash.add({h}, {n})") } else { n.to_string() };
+            let end = match last {
+                Some(l) => self.own_call("hash_onto", &[&h, &self.field_var("x", c.fields[l].name)]),
+                None => h.clone(),
+            };
+            arms += &format!("    {pattern} => {{ let {h} = {start}; {text}{end} }},\n");
+        }
+        let first = self.first();
+        if !chain {
+            return self.header("hash", &first, "i64") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
+        }
+        let onto: Vec<String> = [format!("{h}: i64")].into_iter().chain(first.iter().cloned()).collect();
+        let out = self.header("hash_onto", &onto, "i64") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
+        out + &self.header("hash", &first, "i64") + &format!("  {}\n}}\n", self.own_call("hash_onto", &["0", &x]))
+    }
+
+    fn show(&mut self, ctors: &[Ctor]) -> String {
+        let (x, out_var, open) = (self.var("x"), self.var("out"), self.var("open"));
+        self.needed(None, "std.append");
+        // Only a last field can be the rest of a loop, which then writes the `)` of all.
+        let tail = |g: &Self, c: &Ctor| c.last_self(g.data).filter(|l| c.fields[l + 1..].iter().all(|f| f.ghost || is_proof(f.ty)));
+        let chain = ctors.iter().any(|c| tail(self, c).is_some());
+        self.start = chain.then(|| ("show_onto", "\"\"".to_string(), "0".to_string()));
+        let mut arms = String::new();
+        for c in ctors {
+            let names = self.names(c, "x");
+            let last = tail(self, c);
+            let mut text = String::new();
+            let mut used = Vec::new();
+            for (i, f) in c.fields.iter().enumerate().filter(|(_, f)| !f.ghost && !is_proof(f.ty)) {
+                if !used.is_empty() {
+                    text += &format!("let {out_var} = Str.concat({out_var}, \", \"); ");
+                }
+                used.push(i);
+                if Some(i) != last {
+                    let p = self.one(Op::Show, f, &names, &["x"]).text;
+                    text += &format!("let {out_var} = std.append({out_var}, {p}); ");
+                }
+            }
+            let pattern = self.pattern(c, "x", |i, f| used.contains(&i) && mentions(&text, &self.field_var("x", f.name)) || Some(i) == last);
+            let name = if c.is_bare() { c.name.to_string() } else { format!("{}(", c.name) };
+            arms += &match (chain, last) {
+                (false, _) if c.is_bare() => format!("    {pattern} => \"{name}\",\n"),
+                (false, _) => format!("    {pattern} => {{ let {out_var} = \"{name}\"; {text}Str.push({out_var}, ')') }},\n"),
+                (true, Some(l)) => {
+                    let rest = self.own_call("show_onto", &[&out_var, &self.field_var("x", c.fields[l].name), &format!("{open} + 1")]);
+                    format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}{rest} }},\n")
+                }
+                (true, None) => {
+                    let more = if c.is_bare() { "" } else { " + 1" };
+                    format!("    {pattern} => {{ let {out_var} = Str.concat({out_var}, \"{name}\"); {text}std.close({out_var}, {open}{more}) }},\n")
+                }
+            };
+        }
+        let first = self.first();
+        if !chain {
+            return self.header("show", &first, "Str") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
+        }
+        let onto: Vec<String> = [format!("{out_var}: Str")].into_iter().chain(first.iter().cloned()).chain([format!("{open}: i64")]).collect();
+        let out = self.header("show_onto", &onto, "Str") + &format!("  match {x} {{\n{arms}  }}\n}}\n");
+        out + &self.header("show", &first, "Str") + &format!("  {}\n}}\n", self.own_call("show_onto", &["\"\"", &x, "0"]))
+    }
+
+    // ----- JSON -----
+
+    fn write_json(&mut self, ctors: &[Ctor]) -> String {
+        let (x, v) = (self.var("x"), self.var("v"));
+        self.needed(None, "json.put");
+        let mut arms = String::new();
+        for c in ctors {
+            let names = self.names(c, "x");
+            let mut text = format!("let {v} = json.object(); ");
+            for f in c.fields.iter().filter(|f| !f.ghost && !is_proof(f.ty)) {
+                let p = self.one(Op::ToJson, f, &names, &["x"]).text;
+                text += &format!("let {v} = json.put({v}, \"{}\", {p}); ", f.name);
+            }
+            let pattern = self.pattern(c, "x", |_, f| mentions(&text, &self.field_var("x", f.name)));
+            arms += &match (ctors.len(), c.is_bare()) {
+                (1, _) => format!("    {pattern} => {{ {text}{v} }},\n"),
+                (_, true) => format!("    {pattern} => json.Value.text(\"{}\"),\n", c.name),
+                _ => format!("    {pattern} => {{ {text}json.put(json.object(), \"{}\", {v}) }},\n", c.name),
+            };
+        }
+        self.header("to_json", &self.first(), "json.Value") + &format!("  match {x} {{\n{arms}  }}\n}}\n")
+    }
+
+    fn read_json(&mut self, ctors: &[Ctor]) -> String {
+        let (v, whole) = (self.var("v"), self.whole());
+        let result = Op::FromJson.result(&whole);
+        let first = self.first();
+        if let [c] = ctors {
+            let text = self.read(c, 0, &mut Vec::new(), &mut Names::new());
+            return self.header("from_json", &first, &result) + &format!("{text}\n}}\n");
+        }
+        let mut text = format!("json.As.error({whole}, \"no constructor of `{}` is here\")", self.data);
+        for c in ctors.iter().rev() {
+            text = if c.fields.is_empty() {
+                format!("if json.is_text({v}, \"{}\") {{ json.As.ok({whole}, {}) }}\n  else {{ {text} }}", c.name, self.build(self.data, c.name, &[]))
+            } else {
+                let read = self.read(c, 0, &mut Vec::new(), &mut Names::new());
+                format!("if json.has({v}, \"{0}\") {{ json.field({whole}, {v}, \"{0}\", proc(ref {v}: json.Value) => {{\n{read}\n  }}) }}\n  else {{ {text} }}", c.name)
+            };
+        }
+        self.header("from_json", &first, &result) + &format!("  {text}\n}}\n")
+    }
+
+    /// Reads the fields of `c` from the `i`-th on and builds the value. `held` frees what was read before.
+    fn read(&mut self, c: &Ctor, i: usize, held: &mut Vec<String>, names: &mut Names) -> String {
+        let (v, whole, why) = (self.var("v"), self.whole(), self.var("why"));
+        let failed = |held: &[String], why: &str| {
+            let frees: String = held.iter().map(|h| format!("{h}; ")).collect();
+            format!("{{ {frees}json.As.error({whole}, {why}) }}")
+        };
+        let Some(f) = c.fields.get(i) else {
+            let fields: Vec<String> = c.fields.iter().map(|f| if f.ghost || is_proof(f.ty) { "auto".into() } else { self.field_var("x", f.name) }).collect();
+            return format!("  json.As.ok({whole}, {})", self.build(self.data, c.name, &fields));
+        };
+        if f.ghost || is_proof(f.ty) {
+            let Some((SPECIAL_EQ, args)) = head(f.ty) else {
+                self.error(
+                    codes::DERIVE_PROOF,
+                    f.span,
+                    format!("cannot derive `from_json` for `{}`: the ghost field `{}` is no equation that `auto` could prove", self.data, f.name),
+                    "JSON text brings no proofs; write `to_json` and `from_json` by hand".into(),
+                );
+                return String::new();
+            };
+            // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
+            let bool_fact = match args.as_slice() {
+                [ty, cond, value] if head(ty).is_some_and(|(h, _)| h == "Bool") => match value.kind {
+                    ExprKind::Bool(b) => Some((*cond, b)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((cond, value)) = bool_fact else { return self.read(c, i + 1, held, names) };
+            let shown = self.ty(cond, &Names::new()).replace('\\', "\\\\").replace('"', "\\\"");
+            let not = if value { "" } else { "not " };
+            let no = failed(held, &format!("\"this does not hold: {not}{shown}\""));
+            let test = self.ty(cond, names);
+            let rest = self.read(c, i + 1, held, names);
+            return match value {
+                true => format!("  if {test} {{\n{rest}\n  }} else {no}"),
+                false => format!("  if {test} {no} else {{\n{rest}\n  }}"),
+            };
+        }
+        let var = self.field_var("x", f.name);
+        let ty = self.ty(f.ty, names);
+        let Some(read) = self.func(Op::FromJson, f, f.ty, names) else { return String::new() };
+        let no = failed(held, &why);
+        let text = format!("  let ok({var}) = json.field({ty}, {v}, \"{}\", {}) else {{ error({why}) => {no} }};\n", f.name, read.text);
+        if self.is_linear(f.ty) {
+            held.push(self.one(Op::Free, f, names, &["x"]).text);
+        }
+        names.insert(f.name.to_string(), var);
+        text + &self.read(c, i + 1, held, names)
+    }
+
+    // ----- The lemma of `eq` -----
+
+    /// `T.eq_true(a, b, h) -> Eq(T, a, b)`, when all fields may be copied, none is a proof or depends
+    /// on another, and equality of each is known to say that they are the same.
+    fn lemma(&self) -> Option<String> {
+        // Every pair of constructors has an arm of its own.
+        if self.linear || self.params.iter().any(|p| p.2 != ParamSort::Value) || self.ctors.len() > 12 {
+            return None;
+        }
+        let whole = self.whole();
+        let pargs: String = self.params.iter().map(|p| format!("{}, ", p.0)).collect();
+        let ghosts: String = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}, ")).collect();
+        let (a, b, h, y) = (self.var("a"), self.var("b"), self.var("h"), self.var("y"));
+        let mut arms = String::new();
+        for c in &self.ctors {
+            let left: Vec<String> = c.fields.iter().map(|f| self.field_var("a", f.name)).collect();
+            let right: Vec<String> = c.fields.iter().map(|f| self.field_var("b", f.name)).collect();
+            let built = |fields: &[String]| self.build(self.data, c.name, fields);
+            arms += &format!("    {} => match {b} {{\n", self.pattern(c, "a", |_, _| true));
+            for d in &self.ctors {
+                if d.name != c.name {
+                    let other: Vec<String> = d.fields.iter().map(|f| self.field_var("b", f.name)).collect();
+                    let goal = format!("Eq({whole}, {}, {})", built(&left), self.build(self.data, d.name, &other));
+                    arms += &format!("      {} => fn(ghost {h}: Eq(Bool, false, true)) => std.impossible({goal}, {h}),\n", self.pattern(d, "b", |_, _| true));
+                    continue;
+                }
+                // One field after the other, from the last: a step rewrites field `i` where the
+                // fields before it are those of `b` already.
+                let mut proof = String::new();
+                for (i, f) in c.fields.iter().enumerate().rev() {
+                    let names: Names = Names::new();
+                    let ty = self.ty(f.ty, &names);
+                    if f.ghost || is_proof(f.ty) || c.fields[..i].iter().any(|g| mentions(&ty, g.name)) {
+                        return None;
+                    }
+                    let (l, r) = (&left[i], &right[i]);
+                    let same = match head(f.ty)? {
+                        ("i64", _) => "auto".to_string(),
+                        ("Unit", _) => format!("std.unit_same({l}, {r})"),
+                        ("Bool", _) => format!("std.eq_bool_true({l}, {r}, auto)"),
+                        (n, _) if n == self.data => format!("{n}.eq_same({pargs}{l}, {r})(auto)"),
+                        (n, args) => {
+                            self.globals.visible_kind(&format!("{n}.eq_true"), self.vis)?;
+                            let args: String = args.iter().map(|x| self.ty(x, &names) + ", ").collect();
+                            format!("{n}.eq_true({args}{l}, {r}, auto)")
+                        }
+                    };
+                    let at = |with: &str| {
+                        let fields: Vec<String> = (0..left.len()).map(|j| if j < i { right[j].clone() } else if j == i { with.to_string() } else { left[j].clone() }).collect();
+                        built(&fields)
+                    };
+                    let step = format!("std.cong({ty}, {whole}, fn({y}: {ty}) => {}, {l}, {r}, {same})", at(&y));
+                    proof = match proof.is_empty() {
+                        true => step,
+                        false => format!("std.trans({whole}, {}, {}, {}, {step}, {proof})", at(l), at(r), built(&right)),
+                    };
+                }
+                if proof.is_empty() {
+                    proof = format!("refl({whole}, {})", built(&left));
+                }
+                let fact = format!("Eq(Bool, {}.eq({pargs}{}, {}), true)", self.data, built(&left), built(&right));
+                arms += &format!("      {} => fn(ghost {h}: {fact}) => {proof},\n", self.pattern(d, "b", |_, _| true));
+            }
+            arms += "    },\n";
+        }
+        let fact = format!("Eq(Bool, {}.eq({pargs}{a}, {b}), true)", self.data);
+        Some(format!(
+            "fn {0}.eq_same({ghosts}{a}: {whole}, {b}: {whole}) -> (ghost {h}: {fact}) -> Eq({whole}, {a}, {b}) {{\n  match {a} {{\n{arms}  }}\n}}\nfn {0}.eq_true({ghosts}{a}: {whole}, {b}: {whole}, ghost {h}: {fact}) -> Eq({whole}, {a}, {b}) {{ {0}.eq_same({pargs}{a}, {b})({h}) }}\n",
+            self.data
+        ))
+    }
+}

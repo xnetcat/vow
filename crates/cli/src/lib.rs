@@ -12,11 +12,11 @@ pub mod render;
 pub mod say;
 pub mod web;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use vow_core::{Decl, Diag, Link, Span};
 use vow_kernel::Env;
-use vow_syntax::{parse_file, Globals, ParseOptions};
+use vow_syntax::{derived_note, parse_file, parse_file_expanding, Derived, Globals, ParseOptions};
 
 /// The standard library's builtin declarations (LANGUAGE.md 5.6), file 0.
 pub const STD_BUILTINS_SOURCE: &str = include_str!("../../../std/builtins.vow");
@@ -78,6 +78,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
     ("tls.vow", include_str!("../../../std/tls.vow")),
     ("fun.vow", include_str!("../../../std/fun.vow")),
+    ("hash.vow", include_str!("../../../std/hash.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -268,14 +269,25 @@ pub fn check_program(checker: Box<dyn DeclChecker>, path: &str, text: &str) -> C
     }
 }
 
-/// Parses the standard library and the loaded files, then checks every declaration in
-/// order. Nothing is checked when loading or parsing reported an error. When every
-/// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
-/// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
-pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+/// The declarations of a program, not checked yet.
+pub struct Parsed {
+    /// Every file, by file number: the standard library, then the loaded ones.
+    pub sources: Vec<Source>,
+    pub diags: Vec<Diag>,
+    /// In order, each with whether it is the user's.
+    pub decls: Vec<(bool, Decl)>,
+    /// What each `derive` stands for, in the files' order.
+    pub derived: Vec<Derived>,
+    packages: BTreeMap<String, PackageAssumptions>,
+}
+
+/// Parses the standard library and the loaded files. Nothing is parsed when loading reported
+/// an error.
+pub fn parse_loaded(loaded: &load::Loaded) -> Parsed {
     let mut sources: Vec<Source> =
         STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
+    let mut derived = Vec::new();
     let mut globals = Globals::with_builtins();
     let mut diags = loaded.diags.clone();
     let mut decls: Vec<(bool, Decl)> = Vec::new();
@@ -294,8 +306,9 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             let Some(f) = loaded.file(file) else { continue };
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
-            match parse_file(&mut globals, file, &f.text, &options) {
-                Ok(ds) => {
+            match parse_file_expanding(&mut globals, file, &f.text, &options) {
+                Ok((ds, texts)) => {
+                    derived.extend(texts);
                     if let Some(p) = &f.package {
                         if file != loaded.first_file {
                             diags.extend(ds.iter().filter_map(|d| outside_package(p, d)));
@@ -310,17 +323,39 @@ pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) ->
             }
         }
     }
+    Parsed { sources, diags, decls, derived, packages }
+}
+
+/// Parses the standard library and the loaded files, then checks every declaration in
+/// order. Nothing is checked when loading or parsing reported an error. When every
+/// declaration checks, the type of `main` (if there is one) and the signatures of `extern`s
+/// and `export`s are checked too (`E3002`, `E3014`, `E3015`).
+pub fn check_loaded(mut checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Checked {
+    let Parsed { sources, mut diags, decls, derived, packages } = parse_loaded(loaded);
+    let derived: HashMap<Span, Derived> = derived.into_iter().map(|d| (d.span, d)).collect();
     let mut declarations = 0;
     let mut user_decls = Vec::new();
     if diags.is_empty() {
+        let mut refused = HashSet::new();
         for (user, decl) in &decls {
             declarations += 1;
+            // What was derived for a type that is refused would only repeat its error.
+            let from = derived.get(&decl.span());
+            if from.is_some_and(|d| refused.contains(&d.data)) {
+                continue;
+            }
             // The only call to the checker.
             let checked = checker.check_decl(decl);
             let elaborated = match checked {
                 Ok(d) => d,
                 Err(ds) => {
-                    diags.extend(ds);
+                    if let Decl::Data(d) = decl {
+                        refused.insert(d.name.to_string());
+                    }
+                    diags.extend(ds.into_iter().map(|d| match from {
+                        Some(from) => d.note(derived_note(&from.word)),
+                        None => d,
+                    }));
                     decl.clone()
                 }
             };

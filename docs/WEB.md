@@ -490,6 +490,10 @@ proc main() -> i64 {
 // prints: line 1, column 10: a name in quotes is expected here
 ```
 
+- `derive (json)` after a type ([`LANGUAGE.md`](LANGUAGE.md) 5.8) writes `Job.to_json` and `Job.from_json`, and `json.write(Job, j, Job.to_json)`
+  and `json.read(Job, s, Job.from_json)` go from a value to the text and back. `json.read` gives `ok(value)` or `error(why)`, with the
+  place, such as `.tags[2]: a string is expected`. Read by hand, as here, where the text may leave things out or comes
+  in another form.
 - `json.int`, `json.num`, `json.bool`, `json.str` and `json.items` look for a member of an object and take what to give
   when it is missing or of another kind. `json.maybe_int` and the others tell the difference; `json.member` reads a
   member with a function of the program.
@@ -520,11 +524,8 @@ import "std/chan.vow";
 
 // ----- Both sides: what there is, its rules, its form in JSON -----
 
-type Entry : Own { entry(name: Str, words: Str) }
-
-fn free_entry(e: Entry) -> Unit { match e { entry(name, words) => { Str.drop(name); Str.drop(words) } } }
-
-fn free_book(b: vec.Vec(Entry)) -> Unit { vec.free_all(Entry, b, fn(e: Entry) => free_entry(e)) }
+// `derive` writes `Entry.free`, `Entry.to_json` and `Entry.from_json`.
+type Entry : Own { entry(name: Str, words: Str) } derive (free, json)
 
 // Why nobody can write this, or "".
 fn problem(ref name: Str, ref words: Str) -> Str {
@@ -535,36 +536,17 @@ fn problem(ref name: Str, ref words: Str) -> Str {
   }
 }
 
-proc write_entry(ref e: Entry) -> json.Value {
-  json.put_str(json.put_str(json.object(), "name", Str.clone(e.name)), "words", Str.clone(e.words))
-}
+proc write_book(ref b: vec.Vec(Entry)) -> Str { json.to_str(json.of_vec(Entry, b, Entry.to_json)) }
 
-fn read_entry(ref v: json.Value) -> Entry { Entry.entry(json.str(v, "name", ""), json.str(v, "words", "")) }
-
-proc write_book(ref b: vec.Vec(Entry)) -> Str {
-  json.to_str(json.list_of(Entry, b, proc(ref e: Entry) => write_entry(e)))
-}
-
-proc read_book(ref s: Str) -> option.Owned(vec.Vec(Entry)) {
-  match json.parse(s) {
-    error(e) => option.Owned.none(vec.Vec(Entry)),
-    ok(v) => {
-      let b = json.as_items(Entry, v, fn(ref x: json.Value) => read_entry(x));
-      json.free(v);
-      option.Owned.some(vec.Vec(Entry), b)
-    },
-  }
+proc read_book(ref s: Str) -> json.As(vec.Vec(Entry)) {
+  json.read(vec.Vec(Entry), s, proc(ref v: json.Value) => json.read_vec(Entry, v, Entry.from_json, Entry.free))
 }
 
 // ----- Both sides: what it looks like -----
 
-type Model : Own { model(book: vec.Vec(Entry), name: Str, words: Str, note: Str) }
+type Model : Own { model(book: vec.Vec(Entry), name: Str, words: Str, note: Str) } derive (free)
 
 type Msg { name, words, send, saved, refused }
-
-fn free_model(s: Model) -> Unit {
-  match s { model(book, name, words, note) => { free_book(book); Str.drop(name); Str.drop(words); Str.drop(note) } }
-}
 
 fn labelled(id: Str, label: Str, field: html.Node(Msg)) -> html.Node(Msg) {
   let field = html.attr(Msg, html.attr(Msg, field, "id", Str.clone(id)), "name", Str.clone(id));
@@ -594,7 +576,7 @@ fn view(ref s: Model) -> html.Node(Msg) {
 
 // `data`: what the server put into the page, and made the elements from that are there.
 proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
-  let book = match read_book(data) { some(b) => b, none => vec.new(Entry) };
+  let book = match read_book(data) { ok(b) => b, error(why) => { Str.drop(why); vec.new(Entry) } };
   ui.done(Model, Msg, Model.model(book, "", "", ""))
 }
 
@@ -604,8 +586,8 @@ proc send(book: vec.Vec(Entry), name: Str, words: Str) -> ui.Step(Model, Msg) {
   let why = problem(who, what);
   let ok = Str.len(why) == 0;
   let e = Entry.entry(who, what);
-  let body = json.to_str(write_entry(e));
-  free_entry(e);
+  let body = json.write(Entry, e, Entry.to_json);
+  Entry.free(e);
   let s = ui.done(Model, Msg, Model.model(book, name, words, why));
   if ok { ui.fetch(Model, Msg, s, "send", "POST", "/entries", body, Msg.saved, Msg.refused) } else { Str.drop(body); s }
 }
@@ -619,12 +601,12 @@ proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
         words => { Str.drop(words); ui.done(Model, Msg, Model.model(book, name, Str.clone(input.text), "")) },
         send => send(book, name, words),
         saved => match read_book(input.text) {
-          some(new) => {
-            free_book(book);
+          ok(new) => {
+            vec.free_all(Entry, book, Entry.free);
             Str.drop(words);
             ui.focus(Model, Msg, ui.done(Model, Msg, Model.model(new, name, "", "Thank you.")), "words")
           },
-          none => ui.done(Model, Msg, Model.model(book, name, words, "The answer makes no sense.")),
+          error(why) => ui.done(Model, Msg, Model.model(book, name, words, why)),
         },
         refused => ui.done(Model, Msg, Model.model(book, name, words, Str.concat("Not saved: ", input.text))),
       }
@@ -638,7 +620,7 @@ export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg)
   ui.step(Model, Msg, p, event, update, view)
 }
 
-export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, free_model) }
+export proc page.stop(p: ui.Page(Model, Msg)) -> Unit { ui.stop(Model, Msg, p, Model.free) }
 
 // ----- The server -----
 
@@ -669,7 +651,7 @@ type Added : Own { ok(book: vec.Vec(Entry)), refused(book: vec.Vec(Entry), why: 
 fn add(book: vec.Vec(Entry), e: Entry) -> Added {
   let why = problem(e.name, e.words);
   if Str.len(why) == 0 { Str.drop(why); Added.ok(vec.push(Entry, book, e)) } else {
-    free_entry(e);
+    Entry.free(e);
     Added.refused(book, why)
   }
 }
@@ -684,15 +666,11 @@ proc take_form(ref s: site.Site, book: vec.Vec(Entry), ref body: Str) -> Answer 
 
 // An entry as JSON, from the program in the browser. The answer is the whole book.
 proc take_json(book: vec.Vec(Entry), ref body: Str) -> Answer {
-  match json.parse(body) {
-    error(e) => Answer.answer(book, http.text(400, json.message(body, e))),
-    ok(v) => {
-      let e = read_entry(v);
-      json.free(v);
-      match add(book, e) {
-        ok(book) => { let r = http.text(200, write_book(book)); Answer.answer(book, r) },
-        refused(book, why) => Answer.answer(book, http.text(422, why)),
-      }
+  match json.read(Entry, body, Entry.from_json) {
+    error(why) => Answer.answer(book, http.text(400, why)),
+    ok(e) => match add(book, e) {
+      ok(book) => { let r = http.text(200, write_book(book)); Answer.answer(book, r) },
+      refused(book, why) => Answer.answer(book, http.text(422, why)),
     },
   }
 }
@@ -779,7 +757,7 @@ proc run(s: site.Site, l: net.Listener) -> i64 {
       spawn serve(l, asks);
       loop (book: vec.Vec(Entry) = vec.new(Entry), s: site.Site = s) -> Unit {
         match chan.recv(Ask, taken) {
-          closed => { free_book(book); site.free(s); break(Unit.unit) },
+          closed => { vec.free_all(Entry, book, Entry.free); site.free(s); break(Unit.unit) },
           got(a) => match a {
             ask(q, to) => match answer(s, book, q) {
               answer(book, r) => {

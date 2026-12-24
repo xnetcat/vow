@@ -22,7 +22,8 @@ links. The order within a part is not a schedule.
   written by hand, which is where an agent loses the most turns.
 - **A `match` does not rewrite facts already in scope.** It takes `match .. with h` and a lemma,
   which is more text than the fact is worth.
-- **No equality or order for every type.** Containers and sorting take comparison functions.
+- **No equality or order for every type.** `derive` writes them for a type, and containers and sorting take them as arguments; no
+  code can ask for "the" equality of a type parameter.
 
 ## The language
 

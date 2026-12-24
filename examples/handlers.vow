@@ -3,13 +3,12 @@
 import "std/vec.vow";
 import "std/fun.vow";
 
-type Request : Own { request(path: Str, user: i64) }
+type Request : Own { request(path: Str, user: i64) } derive (free)
 type Reply : Own { reply(status: i64, body: Str) }
 
 fn Handler() -> Own { fun.Proc(Request, Reply) }
 
 fn nothing(e: Unit) -> Unit { e }
-proc free_request(r: Request) -> Unit { match r { request(path, _) => Str.drop(path) } }
 proc drop_handler(h: Handler()) -> Unit { fun.drop(Request, Reply, h) }
 
 // ----- Middleware: a handler that holds the next one -----
@@ -20,7 +19,7 @@ proc only(least: i64, next: Handler()) -> Handler() {
     Handler(), Request, Reply, next, proc(ref next: Handler(), r: Request) => if least <= r.user {
       fun.call(Request, Reply, next, r)
     } else {
-      free_request(r);
+      Request.free(r);
       Reply.reply(403, "not for you")
     },
     drop_handler
@@ -52,7 +51,7 @@ proc handler(run: proc(r: Request) -> Reply) -> Handler() {
 }
 
 proc hello(r: Request) -> Reply {
-  free_request(r);
+  Request.free(r);
   Reply.reply(200, "hello")
 }
 
@@ -60,7 +59,7 @@ proc hello(r: Request) -> Reply {
 proc text(s: Str) -> Handler() {
   fun.new(
     Str, Request, Reply, s, proc(ref s: Str, r: Request) => {
-      free_request(r);
+      Request.free(r);
       Reply.reply(200, Str.clone(s))
     },
     Str.drop
@@ -83,7 +82,7 @@ proc answer(ref t: vec.Vec(Route), r: Request) -> Reply {
         continue(i + 1, r)
       }
     } else {
-      free_request(r);
+      Request.free(r);
       break(Reply.reply(404, "no such page"))
     }
   }

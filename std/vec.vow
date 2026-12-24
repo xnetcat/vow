@@ -341,3 +341,105 @@ fn vec.fold_from(
 fn vec.fold(ghost T: Own, ghost A: Own, ref v: vec.Vec(T), start: A, f: (acc: A, ref x: T) -> A) -> A {
   vec.fold_from(T, A, v, 0, start, f)
 }
+
+// ----- What `derive` calls (LANGUAGE.md 5.8) -----
+//
+// Each function comes with one for elements, and again as `.._with` for a proc.
+
+fn vec.clone_onto(ghost T: Own, ref v: vec.Vec(T), out: vec.Vec(T), clone: (ref x: T) -> T,
+    ghost le: Eq(Bool, vec.len(T, out) <= vec.len(T, v), true)) -> vec.Sized(T, vec.len(T, v))
+    decreases vec.len(T, v) - vec.len(T, out) {
+  ghost let lo = vec.len_nonneg(T, out);
+  if vec.len(T, out) < vec.len(T, v) {
+    let x = clone(vec.at(T, v, vec.len(T, out)));
+    ghost let more = vec.len_push(T, out, x);
+    vec.clone_onto(T, v, vec.push(T, out, x), clone)
+  } else { vec.Sized.sized(T, vec.len(T, v), out) }
+}
+
+// The same number of elements, each made by `clone`.
+fn vec.clone_sized(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Sized(T, vec.len(T, v)) {
+  ghost let none = vec.len_new(T);
+  ghost let nonneg = vec.len_nonneg(T, v);
+  vec.clone_onto(T, v, vec.new(T), clone)
+}
+
+fn vec.clone(ghost T: Own, ref v: vec.Vec(T), clone: (ref x: T) -> T) -> vec.Vec(T) {
+  let sized(out) = vec.clone_sized(T, v, clone);
+  out
+}
+
+proc vec.clone_sized_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Sized(T, vec.len(T, v)) {
+  ghost let none = vec.len_new(T);
+  ghost let nonneg = vec.len_nonneg(T, v);
+  loop (out: vec.Vec(T) = vec.new(T), ghost le: Eq(Bool, vec.len(T, out) <= vec.len(T, v), true)) -> vec.Sized(T, vec.len(T, v)) {
+    ghost let lo = vec.len_nonneg(T, out);
+    if vec.len(T, out) < vec.len(T, v) {
+      let x = clone(vec.at(T, v, vec.len(T, out)));
+      ghost let more = vec.len_push(T, out, x);
+      continue(vec.push(T, out, x))
+    } else { break(vec.Sized.sized(T, vec.len(T, v), out)) }
+  }
+}
+
+proc vec.clone_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Vec(T) {
+  let sized(out) = vec.clone_sized_with(T, v, clone);
+  out
+}
+
+fn vec.eq_from(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), eq: (ref a: T, ref b: T) -> Bool, i: i64, ghost lo: Eq(Bool, 0 <= i, true))
+    -> Bool decreases vec.len(T, a) - i {
+  if i < vec.len(T, a) && i < vec.len(T, b) {
+    if eq(vec.at(T, a, i), vec.at(T, b, i)) { vec.eq_from(T, a, b, eq, i + 1) } else { false }
+  } else { true }
+}
+
+fn vec.eq(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), eq: (ref a: T, ref b: T) -> Bool) -> Bool {
+  if vec.len(T, a) == vec.len(T, b) { vec.eq_from(T, a, b, eq, 0) } else { false }
+}
+
+proc vec.eq_with(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), eq: proc(ref a: T, ref b: T) -> Bool) -> Bool {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool {
+    if i < vec.len(T, a) && i < vec.len(T, b) {
+      if eq(vec.at(T, a, i), vec.at(T, b, i)) { continue(i + 1) } else { break(false) }
+    } else { break(vec.len(T, a) == vec.len(T, b)) }
+  }
+}
+
+fn vec.cmp_from(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), cmp: (ref a: T, ref b: T) -> i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true))
+    -> i64 decreases vec.len(T, a) - i {
+  if i < vec.len(T, a) && i < vec.len(T, b) {
+    let r = cmp(vec.at(T, a, i), vec.at(T, b, i));
+    if r == 0 { vec.cmp_from(T, a, b, cmp, i + 1) } else { r }
+  } else { std.cmp_int(vec.len(T, a), vec.len(T, b)) }
+}
+
+// By the first elements that differ: -1, 0 or 1 as in `std.cmp_int`. A vector comes after its beginnings.
+fn vec.cmp(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), cmp: (ref a: T, ref b: T) -> i64) -> i64 {
+  vec.cmp_from(T, a, b, cmp, 0)
+}
+
+proc vec.cmp_with(ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), cmp: proc(ref a: T, ref b: T) -> i64) -> i64 {
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < vec.len(T, a) && i < vec.len(T, b) {
+      let r = cmp(vec.at(T, a, i), vec.at(T, b, i));
+      if r == 0 { continue(i + 1) } else { break(r) }
+    } else { break(std.cmp_int(vec.len(T, a), vec.len(T, b))) }
+  }
+}
+
+// `[1, 2, 3]`, with what `show` makes of each element.
+fn vec.show(ghost T: Own, ref v: vec.Vec(T), show: (ref x: T) -> Str) -> Str {
+  let out = vec.fold(T, Str, v, "[", fn(out: Str, ref x: T) =>
+    std.append(if 1 < Str.len(out) { Str.concat(out, ", ") } else { out }, show(x)));
+  Str.push(out, ']')
+}
+
+proc vec.show_with(ghost T: Own, ref v: vec.Vec(T), show: proc(ref x: T) -> Str) -> Str {
+  loop (i: i64 = 0, out: Str = "[", ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+    if i < vec.len(T, v) {
+      let x = show(vec.at(T, v, i));
+      continue(i + 1, std.append(if 0 < i { Str.concat(out, ", ") } else { out }, x))
+    } else { break(Str.push(out, ']')) }
+  }
+}

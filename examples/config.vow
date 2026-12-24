@@ -2,14 +2,9 @@
 import "std/text.vow";
 import "std/map.vow";
 
-type Config : Own { config(host: Str, port: i64, verbose: Bool) }
+type Config : Own { config(host: Str, port: i64, verbose: Bool) } derive (free)
 
 type Parsed : Own { ok(value: Config), bad(line: i64, why: Str) }
-
-fn free(c: Config) -> Unit {
-  let config(host, port, verbose) = c;
-  Str.drop(host)
-}
 
 proc setting(c: Config, ref key: Str, value: Str, line: i64) -> Parsed {
   let config(host, port, verbose) = c;
@@ -62,7 +57,7 @@ proc parse(ref s: Str) -> Parsed {
         none => {
           Str.drop(line);
           text.drop_list(rest);
-          free(c);
+          Config.free(c);
           break(Parsed.bad(n, "expected key = value"))
         },
       };
@@ -92,7 +87,7 @@ proc show(ref s: Str) -> Unit {
       io.print_str(c.host);
       io.print_str(if c.verbose { " (verbose) " } else { " " });
       io.print_i64(c.port);
-      free(c)
+      Config.free(c)
     },
     bad(line, why) => {
       let m = Str.concat(std.push_i64("line ", line), ": ");

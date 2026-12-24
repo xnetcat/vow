@@ -86,3 +86,25 @@ proc intmap.each(ghost V: Own, ref m: intmap.Map(V), run: proc(key: i64, ref val
 // Frees the map and its keys, and gives every value to `drop`.
 fn intmap.free(ghost V: Own, m: intmap.Map(V), drop: (value: V) -> Unit) -> Unit {
     table.free(i64, V, m, table.done, drop) }
+
+// ----- What `derive` calls (LANGUAGE.md 5.8) -----
+
+// `intmap.free` with a proc for the values.
+proc intmap.drain(ghost V: Own, m: intmap.Map(V), run: proc(value: V) -> Unit) -> Unit { table.drain(i64, V, m, table.done, run) }
+
+fn intmap.clone(ghost V: Own, ref m: intmap.Map(V), clone: (ref x: V) -> V) -> intmap.Map(V) { table.clone(i64, V, m, table.id, clone) }
+
+// Whether both have the same keys with the same values, in whatever order.
+fn intmap.eq(ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: (ref a: V, ref b: V) -> Bool) -> Bool {
+  table.eq(i64, V, table.mix, table.same, eq, a, b)
+}
+
+fn intmap.show(ghost V: Own, ref m: intmap.Map(V), show: (ref x: V) -> Str) -> Str { table.show(i64, V, m, Str.from_i64, show) }
+
+proc intmap.clone_with(ghost V: Own, ref m: intmap.Map(V), clone: proc(ref x: V) -> V) -> intmap.Map(V) { table.clone_with(i64, V, m, table.id, clone) }
+
+proc intmap.eq_with(ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: proc(ref a: V, ref b: V) -> Bool) -> Bool {
+  table.eq_with(i64, V, table.mix, table.same, eq, a, b)
+}
+
+proc intmap.show_with(ghost V: Own, ref m: intmap.Map(V), show: proc(ref x: V) -> Str) -> Str { table.show_with(i64, V, m, Str.from_i64, show) }

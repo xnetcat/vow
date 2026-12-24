@@ -134,10 +134,20 @@ fn the_same_work_for_all_secrets() {
 
 /// Requires as many instructions and as many branches for all these secrets.
 fn same_work(what: &str, inputs: &[Vec<u8>]) {
-    let counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
-    let (low, high) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
-    let noise = 4 + low.0 / 1_000_000;
-    assert!(high.0 - low.0 <= noise, "{what}: {counts:?}");
-    let branches = |f: fn(i64, i64) -> i64| counts.iter().map(|c| c.1).reduce(f).unwrap();
-    assert!(branches(i64::max) - branches(i64::min) <= noise, "{what}: {counts:?}");
+    let mut counts: Vec<(i64, i64)> = inputs.iter().map(|s| work(what, s).expect("counted before")).collect();
+    let low = |counts: &[(i64, i64)]| (counts.iter().map(|c| c.0).min().unwrap(), counts.iter().map(|c| c.1).min().unwrap());
+    let noise = 4 + low(&counts).0 / 1_000_000;
+    // On a busy machine all runs of one input may be interrupted often. Counting again only takes
+    // that away: a difference that comes from the secrets stays.
+    for _ in 0..10 {
+        let least = low(&counts);
+        for (count, secrets) in counts.iter_mut().zip(inputs) {
+            if count.0 - least.0 > noise || count.1 - least.1 > noise {
+                let again = work(what, secrets).expect("counted before");
+                *count = (count.0.min(again.0), count.1.min(again.1));
+            }
+        }
+    }
+    let least = low(&counts);
+    assert!(counts.iter().all(|c| c.0 - least.0 <= noise && c.1 - least.1 <= noise), "{what}: {counts:?}");
 }

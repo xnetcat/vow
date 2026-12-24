@@ -546,6 +546,22 @@ fn par_let_errors() {
     only("E0100", "proc t() -> i64 { par let = q(), b = q(); a }");
 }
 
+/// What each message says is tested where the derived functions are (`vow-lower`).
+#[test]
+fn derive_errors() {
+    only("E1040", "type A { a } derive (copy)");
+    only("E1040", "type A { a } derive (free, free)");
+    for (code, src) in [
+        ("E1041", "type B { b } type A { a(x: B) } derive (eq)"),
+        ("E1042", "type A { a(x: (Nat) -> Nat) } derive (eq)"),
+        ("E1043", "type json.Value { int(n: i64) } fn json.put(v: json.Value) -> json.Value { v } type A { a(ghost m: i64) } derive (json)"),
+    ] {
+        let diags = errs(&format!("{PRELUDE}\n{src}"));
+        assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
+        SEEN.lock().unwrap().insert(code);
+    }
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -565,6 +581,7 @@ fn every_code_is_exercised() {
     not_visible_error();
     pattern_errors();
     par_let_errors();
+    derive_errors();
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

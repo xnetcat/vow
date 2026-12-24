@@ -22,31 +22,21 @@ import "view.vow";
 // `seat`: the last one that was given to a page.
 type Server : Own {
   server(site: site.Site, board: Board, file: Str, port: i64, seat: i64),
-}
-
-fn server.free(s: Server) -> Unit {
-  match s {
-    server(site, board, file, port, seat) => {
-      site.free(site);
-      board.free(board);
-      Str.drop(file)
-    },
-  }
-}
+} derive (free)
 
 // ----- The file -----
 
 // The jobs in `file`; none when it does not exist. A file that is there and cannot be read is not an empty one: the next
 // change would write over it.
-proc board.load(ref file: Str) -> board.Read {
+proc board.load(ref file: Str) -> json.As(Board) {
   match fs.read(file) {
     error(code) => if code == io.not_found() {
-      board.Read.ok(board.empty())
+      json.As.ok(Board, board.empty())
     } else {
-      board.Read.failed(io.message(code))
+      json.As.error(Board, io.message(code))
     },
     ok(s) => {
-      let r = board.parse(s);
+      let r = json.read(Board, s, Board.from_json);
       Str.drop(s);
       r
     },
@@ -57,7 +47,7 @@ proc board.load(ref file: Str) -> board.Read {
 // file or the new one, and never a part.
 proc board.save(ref b: Board, ref file: Str) -> io.Done {
   let new = html.push_all(Str.clone(file), ".new");
-  let s = text.push_byte(json.to_str(board.write(b)), 10);
+  let s = text.push_byte(json.to_str(Board.to_json(b)), 10);
   let r = match fs.create(new) {
     error(code) => io.Done.error(code),
     ok(h) => {
@@ -93,10 +83,10 @@ proc server.change(s: Server, c: Change) -> Changed {
       match board.save(board, file) {
         ok => Changed.ok(Server.server(site, board, file, port, seat)),
         error(code) => {
-          board.free(board);
+          Board.free(board);
           match board.load(file) {
             ok(old) => Changed.failed(Server.server(site, old, file, port, seat), code),
-            failed(why) => {
+            error(why) => {
               site.free(site);
               Str.drop(file);
               Changed.lost(why)
@@ -120,7 +110,7 @@ proc show_board(ref b: Board) -> http.Response {
   let hs = http.add(
     http.add(http.Headers.nil, "content-type", "application/json"), "cache-control", "no-store"
   );
-  http.Response.mk(200, hs, json.to_str(board.write(b)))
+  http.Response.mk(200, hs, json.to_str(Board.to_json(b)))
 }
 
 proc with_status(r: http.Response, status: i64) -> http.Response {
@@ -145,11 +135,11 @@ proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer 
       let r = with_status(site.page(Msg, site, "", view(m), model.data(m)), status);
       match m {
         model(board, entry, editing, edit, filter, net, note, drag) => {
-          entry.free(entry);
-          entry.free(edit);
-          filter.free(filter);
-          net.free(net);
-          note.free(note);
+          Entry.free(entry);
+          Entry.free(edit);
+          Filter.free(filter);
+          Net.free(net);
+          Note.free(note);
           Answer.answer(Server.server(site, board, file, port, seat), r)
         },
       }
@@ -202,7 +192,7 @@ proc take_change(s: Server, ref body: Str) -> Answer {
     ok(c) => {
       let full = board.is_full(s.board, c);
       if full {
-        change.free(c);
+        Change.free(c);
         Answer.answer(s, plain(422, board.no_room()))
       } else {
         match server.change(s, c) {
@@ -439,12 +429,12 @@ proc answer_all(s: Server, ref asks: chan.Receiver(Ask)) -> Stopped {
   loop (s: Server = s) -> Stopped {
     match chan.recv(Ask, asks) {
       closed => {
-        server.free(s);
+        Server.free(s);
         break(Stopped.stopped("accepting: ", io.message(io.failed())))
       },
       got(a) => match a {
         failed(code) => {
-          server.free(s);
+          Server.free(s);
           break(Stopped.stopped("accepting: ", io.message(code)))
         },
         ask(q, to) => {
@@ -473,7 +463,7 @@ proc run(s: Server, l: net.Listener) -> i64 {
       let r = if code == 0 {
         answer_all(s, taken)
       } else {
-        server.free(s);
+        Server.free(s);
         Stopped.stopped("the threads: ", io.message(code))
       };
       finish(l, taken);
@@ -484,21 +474,21 @@ proc run(s: Server, l: net.Listener) -> i64 {
 
 proc start(site: site.Site, file: Str, port: i64) -> i64 {
   match board.load(file) {
-    failed(why) => {
+    error(why) => {
       site.free(site);
       fail(http.put(file, ": "), why)
     },
     ok(board) => match net.listen(net.local(port)) {
       error(code) => {
         site.free(site);
-        board.free(board);
+        Board.free(board);
         Str.drop(file);
         fail("listening: ", io.message(code))
       },
       ok(l) => match net.listener_address(l) {
         error(code) => {
           site.free(site);
-          board.free(board);
+          Board.free(board);
           Str.drop(file);
           net.close_listener(l);
           fail("the address: ", io.message(code))

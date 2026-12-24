@@ -13,6 +13,8 @@ The first version that is meant to be published.
 - `auto`, an arithmetic solver that proves bounds and shows values when it cannot.
 - Data types, pattern matching, generics over copied and linear values, functions passed as
   arguments, functions that are stored and returned (`std/fun.vow`), `f64`.
+- `derive (free, clone, eq, cmp, hash, show, json)` after a type writes these functions for it as ordinary declarations,
+  which both checkers check, and `vow expand` prints them.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
   leave out.
 
@@ -22,7 +24,7 @@ The first version that is meant to be published.
   toolchain and no runtime library.
 - An optimiser for both targets, tested against a reference interpreter, with loops turned into
   vector instructions.
-- `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
+- `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by
   SHA-256. Checked declarations are cached.
 
 ### The standard library
