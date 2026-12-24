@@ -632,6 +632,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Term::Field { span, .. } => self.internal(*span, "a field access that was not elaborated"),
+            Term::LeftOut { span } | Term::ByType { span, .. } => self.internal(*span, "a short form that was not elaborated"),
             Term::Loop { vars, body, span, .. } => {
                 self.tasks.push(Task::LoopEnter { vars, body, span: *span });
                 for v in vars.iter().rev() {

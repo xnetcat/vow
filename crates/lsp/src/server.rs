@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use vow_core::shown::conditions;
 use vow_kernel::sha256;
 
 use crate::complete;
@@ -22,7 +23,7 @@ use crate::json::{Json, Value};
 use crate::names::SiteKind;
 use crate::paint::{self, KINDS};
 use crate::rpc::{self, Incoming};
-use crate::session::{Place, Session, Stop, Stopped, Symbol};
+use crate::session::{Hover, Place, Session, Stop, Stopped, Symbol};
 use crate::text::{Encoding, Lines, Place as Position};
 
 /// Bytes of messages that wait. The client waits too when there are more.
@@ -690,7 +691,9 @@ impl<W: Write> Server<'_, W> {
         match method {
             "textDocument/hover" => {
                 let hover = self.session.hover(&path, at()?, stop)?;
-                Ok(hover.map_or(Json::Null, |h| obj(vec![("contents", markup(&self.client, &h.code, &h.comment)), ("range", range(&h.range))])))
+                // A declaration is shown as it is written.
+                let code = |h: &Hover| if h.declaration { h.code.clone() } else { conditions(&h.code) };
+                Ok(hover.map_or(Json::Null, |h| obj(vec![("contents", markup(&self.client, &code(&h), &h.comment)), ("range", range(&h.range))])))
             }
             "textDocument/definition" => {
                 let places = self.session.definition(&path, at()?, stop)?;

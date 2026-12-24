@@ -156,6 +156,7 @@ impl<'g> Machine<'g> {
             | Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
+            | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
@@ -234,6 +235,10 @@ impl<'g> Machine<'g> {
             }
             Term::Break { value, .. } => sub(value, 0)?,
             Term::Field { scrut, .. } => sub(scrut, 0)?,
+            Term::ByType { args: [a, b], .. } => {
+                sub(a, 0)?;
+                sub(b, 0)?;
+            }
             _ => {}
         }
         self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
@@ -268,6 +273,7 @@ impl<'g> Machine<'g> {
             | Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
+            | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
@@ -332,6 +338,7 @@ impl<'g> Machine<'g> {
             }
             Term::Break { value, span } => Term::Break { value: f(value, 0)?, span: *span },
             Term::Field { scrut, field, span } => Term::Field { scrut: f(scrut, 0)?, field: field.clone(), span: *span },
+            Term::ByType { form, args: [a, b], span } => Term::ByType { form: *form, args: [f(a, 0)?, f(b, 0)?], span: *span },
         };
         Ok(Rc::new(out))
     }
@@ -355,6 +362,7 @@ impl<'g> Machine<'g> {
             | Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
+            | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
@@ -413,6 +421,7 @@ impl<'g> Machine<'g> {
             }
             Term::Break { value, .. } => f(value, 0)?,
             Term::Field { scrut, .. } => f(scrut, 0)?,
+            Term::ByType { args: [a, b], .. } => f(a, 0)? || f(b, 0)?,
         })
     }
 
@@ -918,6 +927,7 @@ impl<'g> Machine<'g> {
             | Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
+            | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }

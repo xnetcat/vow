@@ -18,6 +18,7 @@
     },
     "strings": {
       "patterns": [
+        { "include": "#texts" },
         {
           "name": "string.quoted.double.vow",
           "begin": "\"",
@@ -32,6 +33,30 @@
         }
       ]
     },
+    "texts": {
+      "patterns": [
+        {
+          "name": "string.interpolated.vow",
+          "begin": "\\$\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#escapes" },
+            { "name": "constant.character.escape.vow", "match": "\\{\\{|\\}\\}" },
+            {
+              "name": "meta.embedded.expression.vow",
+              "begin": "\\{",
+              "end": "\\}|$",
+              "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.vow" } },
+              "endCaptures": { "0": { "name": "punctuation.section.embedded.end.vow" } },
+              "patterns": [{ "include": "#braces" }, { "include": "$self" }]
+            }
+          ]
+        }
+      ]
+    },
+    "braces": {
+      "patterns": [{ "begin": "\\{", "end": "\\}|$", "patterns": [{ "include": "#braces" }, { "include": "$self" }] }]
+    },
     "escapes": {
       "patterns": [
         { "name": "constant.character.escape.vow", "match": "\\\\(?:[ntr0\\\\\"']|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\})" },
@@ -41,6 +66,7 @@
     "numbers": {
       "patterns": [
         { "name": "constant.numeric.float.vow", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?\\b" },
+        { "name": "constant.numeric.integer.hexadecimal.vow", "match": "\\b0x[0-9A-Fa-f][0-9A-Fa-f_]*\\b" },
         { "name": "constant.numeric.integer.vow", "match": "\\b[0-9][0-9_]*\\b" }
       ]
     },
@@ -81,7 +107,8 @@
     },
     "contextual": {
       "patterns": [
-        { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" }
+        { "name": "keyword.control.concurrency.vow", "match": "\\bpar(?=\\s+let\\b)|\\bspawn(?=\\s+[A-Za-z_])" },
+        { "name": "keyword.control.where.vow", "match": "(?<!let\\s)(?<=[\\w)\\]\"]\\s)where(?=\\s)|^\\s*where(?=\\s)" }
       ]
     },
     "names": {
@@ -101,6 +128,7 @@
         { "name": "keyword.operator.arithmetic.vow", "match": "\\+|-|\\*" },
         { "name": "keyword.operator.assignment.vow", "match": "=" },
         { "name": "keyword.operator.hole.vow", "match": "\\?" },
+        { "name": "punctuation.bracket.vow", "match": "\\[|\\]" },
         { "name": "punctuation.vow", "match": "[(){},;:.]" }
       ]
     }

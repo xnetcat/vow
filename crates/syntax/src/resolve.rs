@@ -12,6 +12,7 @@ use crate::derive;
 use crate::hoist;
 use crate::implied;
 use crate::lexer;
+use crate::notes::Noted;
 use crate::parser::{self, Header, HeaderKind, Item};
 use crate::habits::instead_of_name;
 use crate::similar::similar;
@@ -20,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Link, LoopVar,
+    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Diag, ExternDecl, FnDecl, FnKind, Form, Link, LoopVar,
     Motive, Mult, Name, Param, RecDecl, Run, Span, Term, TermRef, TypeConstDecl,
 };
 
@@ -118,7 +119,7 @@ pub(crate) fn resolve_items(
     globals: &mut Globals,
     items: Vec<Item>,
     file: File,
-    written: &mut Vec<Span>,
+    notes: &mut Noted,
     derived: &mut Vec<Derived>,
     diags: &mut Vec<Diag>,
 ) -> Vec<Decl> {
@@ -134,9 +135,8 @@ pub(crate) fn resolve_items(
             Item::Failed(None) => {}
             Item::Group(mut members, span) => {
                 let before = diags.len();
-                let own: Vec<_> = members.iter().flat_map(implied::of_decl).collect();
-                members.iter_mut().for_each(|d| implied::complete(d, &own, globals, vis, written));
-                let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), later: &later, diags };
+                let own = implied::complete(&mut members.iter_mut().collect::<Vec<_>>(), globals, vis, &later, notes.at(src), diags);
+                let mut r = Resolver { globals, vis, allow_builtin, locals: Vec::new(), aliases: Vec::new(), loops: Vec::new(), size: false, later: &later, diags };
                 // Every member is declared before the first body is read. A signature that
                 // mentions one is refused by the kernel, which checks them with none declared.
                 let declared: Vec<bool> = members.iter().map(|d| r.declare_function(d)).collect();
@@ -152,12 +152,11 @@ pub(crate) fn resolve_items(
             Item::Decl(mut d) => {
                 let before = diags.len();
                 let ty = derive::type_info(&d).map(|(n, i)| (n.to_string(), i));
+                let own = implied::complete(&mut [&mut *d], globals, vis, &later, notes.at(src), diags);
                 let words = match &*d {
                     ast::Decl::Data { derives, .. } if !derives.is_empty() => Some((d.clone(), derives.clone())),
                     _ => None,
                 };
-                let own = implied::of_decl(&d);
-                implied::complete(&mut d, &own, globals, vis, written);
                 let mut r = Resolver {
                     globals,
                     vis,
@@ -165,6 +164,7 @@ pub(crate) fn resolve_items(
                     locals: Vec::new(),
                     aliases: Vec::new(),
                     loops: Vec::new(),
+                    size: false,
                     later: &later,
                     diags,
                 };
@@ -194,7 +194,7 @@ pub(crate) fn resolve_items(
                         let mut tokens = lexer::lex(vis.file, &text, diags);
                         tokens.iter_mut().for_each(|t| t.span = word.span);
                         let items = parser::parse(&tokens, diags);
-                        out.extend(resolve_items(globals, items, File { src: &text, ..file }, &mut Vec::new(), &mut Vec::new(), diags));
+                        out.extend(resolve_items(globals, items, File { src: &text, ..file }, &mut Noted::default(), &mut Vec::new(), diags));
                         for x in &mut diags[before..] {
                             x.notes.push(crate::derived_note(&word.name));
                         }
@@ -281,7 +281,7 @@ fn register_header(globals: &mut Globals, h: Header, file: u32) {
         } => {
             let unfold = unfold_name(&h.name);
             // The types are not known, so a call that gives fewer arguments is no error.
-            globals.insert_implied(h.name.clone(), implied::Implied { params, facts: params });
+            globals.insert_implied(h.name.clone(), implied::Implied { params, facts: params, ..implied::Implied::default() });
             globals.insert(h.name, fn_kind(kind, params), file);
             if decreases && !globals.is_taken(&unfold) {
                 globals.insert(unfold, GlobalKind::Fn { params }, file);
@@ -317,6 +317,9 @@ struct Resolver<'a> {
     /// The enclosing loops, innermost last, with their number of variables. A lambda
     /// pushes `None`: `continue` and `break` cannot reach through it.
     loops: Vec<Option<usize>>,
+    /// Whether the place is an argument in the type of a parameter, where an unknown name is most
+    /// likely a size.
+    size: bool,
     /// The names that this file declares after the current declaration.
     later: &'a HashMap<String, bool>,
     diags: &'a mut Vec<Diag>,
@@ -708,7 +711,9 @@ impl<'a> Resolver<'a> {
         params
             .iter()
             .map(|p| {
+                self.size = p.mult != Mult::Ghost && matches!(p.ty.kind, ExprKind::Call { .. });
                 let ty = self.expr(&p.ty);
+                self.size = false;
                 self.locals.push(p.name.name.clone());
                 Param {
                     mult: p.mult,
@@ -771,6 +776,8 @@ impl<'a> Resolver<'a> {
     }
 
     fn unknown_error(&mut self, path: &str, span: Span) {
+        // Once for each declaration: the first place says what to do.
+        let size = std::mem::take(&mut self.size);
         self.error(
             codes::UNKNOWN_NAME,
             span,
@@ -785,6 +792,8 @@ impl<'a> Resolver<'a> {
             format!("`{path}` is declared further down in this file; move its declaration up, before this one{group}")
         } else if let Some(hint) = instead_of_name(path) {
             hint.to_string()
+        } else if size && !path.contains('.') {
+            format!("hint: a size or a type that the parameters mention is a parameter itself, before them: `ghost {path}: i64`; a call leaves it out")
         } else {
             let known = self.locals.iter().map(String::as_str).chain(self.globals.visible_names(self.vis));
             let names: Vec<String> = similar(path, known.filter(|n| !n.contains('%'))).iter().map(|n| format!("`{n}`")).collect();
@@ -847,7 +856,11 @@ impl<'a> Resolver<'a> {
     }
 
     /// The field access `path`, whose first name is the local variable `idx`.
-    fn field_access(&self, idx: u32, path: &str, span: Span) -> TermRef {
+    fn field_access(&mut self, idx: u32, path: &str, span: Span) -> TermRef {
+        if has_underscore_segment(path) {
+            self.underscore_error(span);
+            return hole(span);
+        }
         let var = Rc::new(Term::Var { idx, span });
         path.split('.').skip(1).fold(var, |scrut, f| Rc::new(Term::Field { scrut, field: name(f), span }))
     }
@@ -916,7 +929,10 @@ impl<'a> Resolver<'a> {
                 self.apply(hole(span), rest, None)
             }
             Head::Local(idx) => self.apply(Rc::new(Term::Var { idx, span }), groups, None),
-            Head::Field(idx) => self.apply(self.field_access(idx, path, span), groups, None),
+            Head::Field(idx) => {
+                let head = self.field_access(idx, path, span);
+                self.apply(head, groups, None)
+            }
             Head::Special(form, arity) => {
                 let a = self.args(&g0.args);
                 let head = if a.len() != arity {
@@ -1023,6 +1039,26 @@ impl<'a> Resolver<'a> {
             ExprKind::Own => Rc::new(Term::Own { span }),
             ExprKind::Float(bits) => Rc::new(Term::Float { bits: *bits, span }),
             ExprKind::Auto => Rc::new(Term::Auto { span }),
+            ExprKind::LeftOut => Rc::new(Term::LeftOut { span }),
+            ExprKind::Global(name) => global(name, span),
+            ExprKind::Condition(e) | ExprKind::Holds(e) => {
+                Rc::new(Term::Eq { ty: global(BOOL, span), lhs: self.expr(e), rhs: boolean(true, span), span })
+            }
+            ExprKind::At { base, index } => {
+                let args = [self.expr(base), self.expr(index)];
+                Rc::new(Term::ByType { form: Form::At, args, span })
+            }
+            ExprKind::Text(parts) => {
+                let mut acc: Option<TermRef> = None;
+                for p in parts {
+                    let x = self.expr(p);
+                    acc = Some(match acc {
+                        Some(text) => Rc::new(Term::ByType { form: Form::Show, args: [text, x], span: Span::new(span.file, span.start, p.span.end) }),
+                        None => x,
+                    });
+                }
+                acc.unwrap_or_else(|| hole(span))
+            }
             ExprKind::Loop { vars, ret, body } => self.loop_expr(vars, ret, body, span),
             ExprKind::Continue { args } => {
                 let args = self.args(args);
@@ -1059,6 +1095,10 @@ impl<'a> Resolver<'a> {
             ExprKind::Call { callee, groups } => self.call(callee, groups),
             ExprKind::Field { scrut, field } => {
                 let scrut = self.expr(scrut);
+                if field.name == "_" {
+                    self.underscore_error(field.span);
+                    return hole(span);
+                }
                 Rc::new(Term::Field { scrut, field: name(&field.name), span })
             }
             ExprKind::Binary { ops, operands } => {

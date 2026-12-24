@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::builtins::{GlobalKind, SPECIAL_EQ};
+use vow_core::builtins::{GlobalKind, BOOL, SPECIAL_EQ};
 use vow_core::{Diag, Mult, Sort, Span};
 
 use crate::ast::{self, Expr, ExprKind, Param};
@@ -247,7 +247,13 @@ fn is_function(ty: &Expr) -> bool {
 }
 
 fn is_proof(ty: &Expr) -> bool {
-    head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
+    matches!(ty.kind, ExprKind::Holds(_)) || head(ty).is_some_and(|(h, _)| h == SPECIAL_EQ)
+}
+
+/// The name of a field in the names of variables. The condition of a `where` that has none
+/// must not have that of a field `_`.
+fn field_name(f: &ast::Param) -> &str {
+    if f.name.name == "_" && f.name.span.start == f.name.span.end { "_where" } else { &f.name.name }
 }
 
 /// Whether the name `name` occurs in `text`.
@@ -310,7 +316,7 @@ pub(crate) fn expand(d: &ast::Decl, word: &str, span: Span, src: &str, globals: 
             .iter()
             .map(|c| Ctor {
                 name: &c.name.name,
-                fields: c.fields.iter().map(|f| Field { name: &f.name.name, ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
+                fields: c.fields.iter().map(|f| Field { name: field_name(f), ghost: f.mult == Mult::Ghost, ty: &f.ty, span: f.span }).collect(),
             })
             .collect(),
         src,
@@ -394,8 +400,12 @@ impl<'a> Gen<'a> {
         c.fields.iter().map(|f| (f.name.to_string(), self.field_var(operand, f.name))).collect()
     }
 
-    /// The text of the type `ty`, with the names of the fields before it replaced.
+    /// The text of the type `ty`, with the names of the fields before it replaced. A condition is
+    /// written as the equation that it is.
     fn ty(&self, ty: &Expr, names: &Names) -> String {
+        if let ExprKind::Holds(e) = &ty.kind {
+            return format!("{SPECIAL_EQ}({BOOL}, {}, true)", self.ty(e, names));
+        }
         let text = self.src.get(ty.span.start as usize..ty.span.end as usize).unwrap_or("");
         let mut out = String::new();
         let mut at = 0;
@@ -1018,22 +1028,25 @@ impl<'a> Gen<'a> {
             return format!("  json.As.ok({whole}, {})", self.build(self.data, c.name, &fields));
         };
         if f.ghost || is_proof(f.ty) {
-            let Some((SPECIAL_EQ, args)) = head(f.ty) else {
-                self.error(
-                    codes::DERIVE_PROOF,
-                    f.span,
-                    format!("cannot derive `from_json` for `{}`: the ghost field `{}` is no equation that `auto` could prove", self.data, f.name),
-                    "JSON text brings no proofs; write `to_json` and `from_json` by hand".into(),
-                );
-                return String::new();
-            };
             // A condition is tested; `auto` then has it. Any other equation `auto` proves as it is.
-            let bool_fact = match args.as_slice() {
-                [ty, cond, value] if head(ty).is_some_and(|(h, _)| h == "Bool") => match value.kind {
-                    ExprKind::Bool(b) => Some((*cond, b)),
+            let bool_fact = match (&f.ty.kind, head(f.ty)) {
+                (ExprKind::Holds(cond), _) => Some((&**cond, true)),
+                (_, Some((SPECIAL_EQ, args))) => match args.as_slice() {
+                    [ty, cond, value] if head(ty).is_some_and(|(h, _)| h == "Bool") => match value.kind {
+                        ExprKind::Bool(b) => Some((*cond, b)),
+                        _ => None,
+                    },
                     _ => None,
                 },
-                _ => None,
+                _ => {
+                    self.error(
+                        codes::DERIVE_PROOF,
+                        f.span,
+                        format!("cannot derive `from_json` for `{}`: the ghost field `{}` is no equation that `auto` could prove", self.data, f.name),
+                        "JSON text brings no proofs; write `to_json` and `from_json` by hand".into(),
+                    );
+                    return String::new();
+                }
             };
             let Some((cond, value)) = bool_fact else { return self.read(c, i + 1, held, names) };
             let shown = self.ty(cond, &Names::new()).replace('\\', "\\\\").replace('"', "\\\"");

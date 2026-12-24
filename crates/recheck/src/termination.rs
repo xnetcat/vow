@@ -171,6 +171,7 @@ impl Walk<'_, '_> {
             | Term::Type { .. }
             | Term::Int { .. }
             | Term::Hole { .. }
+            | Term::LeftOut { .. }
             | Term::Own { .. }
             | Term::Str { .. }
             | Term::Auto { .. }
@@ -241,6 +242,7 @@ impl Walk<'_, '_> {
             }
             Term::Break { value, .. } => self.ok(value),
             Term::Field { scrut, .. } => self.ok(scrut),
+            Term::ByType { args: [a, b], .. } => Ok(self.ok(a)? && self.ok(b)?),
         }
     }
 }

@@ -24,7 +24,7 @@ use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, STR, STR_LEN};
 use vow_core::{canonical_f64, Arm, Decl, Link, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::globals::{Global, Globals, Kind, Op};
-use crate::look::Watch;
+use crate::look::{Finds, Watch};
 use crate::term_util::{app, global, mk, var};
 
 pub(crate) type V = Rc<Val>;
@@ -145,15 +145,17 @@ pub(crate) struct Budget {
     limit: u64,
     /// The place whose terms `Env::look` notes; `None` in every other check.
     pub watch: Option<Rc<Watch>>,
+    /// Where `Env::found` notes what is left out; `None` in every other check.
+    pub finds: Option<Finds>,
 }
 
 impl Budget {
     pub fn new(limit: u64) -> Rc<Budget> {
-        Budget::watching(limit, None)
+        Budget::watching(limit, None, None)
     }
 
-    pub fn watching(limit: u64, watch: Option<Rc<Watch>>) -> Rc<Budget> {
-        Rc::new(Budget { left: Cell::new(limit), depth: Cell::new(0), spent: Cell::new(false), limit, watch })
+    pub fn watching(limit: u64, watch: Option<Rc<Watch>>, finds: Option<Finds>) -> Rc<Budget> {
+        Rc::new(Budget { left: Cell::new(limit), depth: Cell::new(0), spent: Cell::new(false), limit, watch, finds })
     }
 
     /// Whether the budget ran out (of steps or of depth).
@@ -328,7 +330,7 @@ impl<'g> Ev<'g> {
             Term::Str { bytes, .. } => Rc::new(Val::Str(bytes.clone())),
             Term::Auto { .. } => Rc::new(Val::Neu(Head::Auto, Vec::new())),
             Term::Float { bits, .. } => Rc::new(Val::Float(canonical_f64(*bits))),
-            Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } | Term::Field { .. } => vbad(),
+            Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } | Term::Field { .. } | Term::LeftOut { .. } | Term::ByType { .. } => vbad(),
         }
     }
 

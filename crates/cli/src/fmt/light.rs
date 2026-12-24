@@ -1,0 +1,263 @@
+//! The two ways to write one program (LANGUAGE.md 3.7): `vow fmt --light` puts a short form
+//! wherever a long one says no more, and `vow expand` writes short forms in full.
+//!
+//! The parser proposes changes ([`vow_syntax::Wanted`]). Here a declaration is changed only as
+//! far as the kernel elaborates it to the same core term as before: that is compared for every
+//! change, so a proposal that is wrong costs time and nothing else.
+
+use std::collections::HashSet;
+
+use vow_core::rewrite::{apply, Change};
+use vow_core::{Decl, Diag, Span};
+use vow_kernel::{decl_hash, sha256, Env};
+use vow_syntax::{item_spans, parse_file, parse_file_changing, Globals, ParseOptions, Wanted};
+
+use super::FormatError;
+use crate::{load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
+
+/// What the declarations of a file see: everything before them.
+#[derive(Clone)]
+pub struct Before {
+    globals: Globals,
+    env: Env,
+    file: u32,
+    visible: HashSet<u32>,
+    allow_builtin: bool,
+}
+
+/// The names of declarations with the hashes of their core terms, which do not depend on places,
+/// on the names of variables or on other declarations.
+pub type Meaning = Vec<(String, [u8; 32])>;
+
+impl Before {
+    /// What the root file `path` with the text `src` sees of the library and its imports.
+    pub fn new(path: &str, src: &str, open: load::Open) -> Result<Before, Vec<Diag>> {
+        Before::seen(path, src, open, STD_FILES.len(), false)
+    }
+
+    /// The same for the file `module` of the library itself, like `crypto/sha2.vow`, which may
+    /// declare builtins.
+    pub fn library(module: &str, src: &str) -> Result<Before, Vec<Diag>> {
+        let first = STD_FILES.iter().position(|(path, _)| path.strip_prefix("<std>/") == Some(module));
+        Before::seen(module, src, &|_| None, first.unwrap_or(STD_FILES.len()), true)
+    }
+
+    /// The first `always` files that every program sees, and what `src` imports.
+    fn seen(path: &str, src: &str, open: load::Open, always: usize, allow_builtin: bool) -> Result<Before, Vec<Diag>> {
+        let loaded = load::load_open(path, Some(src.to_string()), FIRST_USER_FILE, open).map_err(|_| Vec::new())?;
+        if !loaded.diags.is_empty() {
+            return Err(loaded.diags);
+        }
+        let mut globals = Globals::with_builtins();
+        let mut decls = Vec::new();
+        for (i, (_, text)) in STD_FILES.iter().enumerate().take(always) {
+            decls.extend(parse_file(&mut globals, i as u32, text, &ParseOptions { allow_builtin: true, visible: None })?);
+        }
+        if always == STD_FILES.len() {
+            globals.reserve_prefix(STD_PREFIX);
+        }
+        let file = loaded.first_file;
+        let sees = |n: u32| (0..FIRST_USER_FILE).chain(loaded.transitive_imports(n)).collect::<HashSet<u32>>();
+        for n in loaded.order.iter().filter(|n| **n != file) {
+            let Some(f) = loaded.file(*n) else { continue };
+            decls.extend(parse_file(&mut globals, *n, &f.text, &ParseOptions { allow_builtin: f.library, visible: Some(&sees(*n)) })?);
+        }
+        let mut checker = new_checker(false, true);
+        for d in &decls {
+            checker.check_decl(d)?;
+        }
+        Ok(Before { globals, env: checker.env().clone(), file, visible: sees(file), allow_builtin })
+    }
+
+    fn options(&self) -> ParseOptions<'_> {
+        ParseOptions { allow_builtin: self.allow_builtin, visible: Some(&self.visible) }
+    }
+
+    fn parse(&self, text: &str) -> Result<Vec<Decl>, Vec<Diag>> {
+        parse_file(&mut self.globals.clone(), self.file, text, &self.options())
+    }
+
+    /// What `text`, declarations that come next, means.
+    pub fn meaning(&self, text: &str) -> Result<Meaning, Vec<Diag>> {
+        self.clone().add(text)
+    }
+
+    /// Adds the declarations of `text` and returns what they mean.
+    fn add(&mut self, text: &str) -> Result<Meaning, Vec<Diag>> {
+        let options = ParseOptions { allow_builtin: self.allow_builtin, visible: Some(&self.visible) };
+        let decls = parse_file(&mut self.globals, self.file, text, &options)?;
+        let named = |n: &str| Some(sha256(n.as_bytes()));
+        decls.iter().map(|d| self.env.check_decl(d).map(|d| (d.name().to_string(), decl_hash(&d, &named)))).collect()
+    }
+
+    fn changes(&self, text: &str, wanted: Wanted) -> Result<(Vec<Decl>, Vec<Change>), Vec<Diag>> {
+        parse_file_changing(&mut self.globals.clone(), self.file, text, &self.options(), wanted)
+    }
+
+    /// `text`, one declaration, with every short form that leaves its `meaning` the same.
+    fn shorter(&self, text: &str, meaning: &Meaning) -> Result<String, Vec<Diag>> {
+        let mut text = text.to_string();
+        // The types of a lambda can say what the arguments before it are, so they go last.
+        for wanted in [Wanted::Forms, Wanted::Arguments, Wanted::Parameters] {
+            let (_, changes) = self.changes(&text, wanted)?;
+            let with = |picked: &[usize]| {
+                let picked: Vec<&Change> = picked.iter().filter_map(|i| changes.get(*i)).collect();
+                apply(&text, whole(&text, self.file), &picked, &|_, _| None).filter(|new| self.meaning(new).is_ok_and(|m| m == *meaning))
+            };
+            let mut made: Vec<usize> = Vec::new();
+            let mut best = None;
+            // All at once, and then the halves of what is not possible at once.
+            let mut open: Vec<Vec<usize>> = vec![(0..changes.len()).collect()];
+            while let Some(mut some) = open.pop() {
+                if some.is_empty() {
+                    continue;
+                }
+                let mut all: Vec<usize> = made.iter().chain(&some).copied().collect();
+                all.sort_unstable();
+                if let Some(new) = with(&all) {
+                    (made, best) = (all, Some(new));
+                } else if some.len() > 1 {
+                    let rest = some.split_off(some.len() / 2);
+                    open.extend([rest, some]);
+                }
+            }
+            if let Some(new) = best {
+                text = new;
+            }
+        }
+        Ok(text)
+    }
+
+    /// `text`, one declaration, without a short form and without comments. `None` when it has no
+    /// short form.
+    fn longer(&self, text: &str) -> Result<Option<Longer>, Vec<Diag>> {
+        let text = &without_comments(text);
+        let (decls, changes) = self.changes(text, Wanted::Full)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let mut env = self.env.clone();
+        let mut found = Vec::new();
+        for d in &decls {
+            found.extend(env.found(d));
+            env.check_decl(d)?;
+        }
+        let all: Vec<&Change> = changes.iter().collect();
+        let known = |at: Span, slot| found.iter().find(|f| f.at == at && f.slot == slot).map(|f| f.text.clone());
+        let name = decls.first().map(|d| d.name().to_string()).unwrap_or_default();
+        let long = apply(text, whole(text, self.file), &all, &known).ok_or_else(Vec::new)?;
+        let exact = self.meaning(text).is_ok_and(|m| self.meaning(&long).is_ok_and(|n| m == n));
+        Ok(Some(Longer { name, text: long, exact, span: Span::NONE }))
+    }
+}
+
+/// A declaration without its short forms.
+pub struct Longer {
+    pub name: String,
+    /// Without comments.
+    pub text: String,
+    /// Whether the text means the same as the short one. It does not when something it has to name
+    /// is hidden by another variable of that name: then it has a number after its name.
+    pub exact: bool,
+    /// The place in the file of what it is the text of.
+    pub span: Span,
+}
+
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut end = 0;
+    for t in vow_syntax::tokens(text) {
+        for (n, line) in text[end..t.span.start as usize].split_inclusive('\n').enumerate() {
+            match line.find("//") {
+                None => out.push_str(line),
+                // Nothing else is on the line.
+                Some(_) if n > 0 => {}
+                Some(at) => {
+                    out.push_str(line[..at].trim_end());
+                    out.push('\n');
+                }
+            }
+        }
+        end = t.span.end as usize;
+        out.push_str(&text[t.span.start as usize..end]);
+    }
+    out
+}
+
+fn whole(text: &str, file: u32) -> Span {
+    Span::new(file, 0, u32::try_from(text.len()).unwrap_or(u32::MAX))
+}
+
+/// `src`, the text of the file `path`, with short forms. It has to be a program that checks.
+pub fn lighten(path: &str, src: &str, open: load::Open) -> Result<String, FormatError> {
+    Before::new(path, src, open).map_err(FormatError::Syntax).and_then(|before| lighten_from(before, src)).map_err(|e| match e {
+        // The file is the only one that is shown.
+        FormatError::Syntax(ds) => FormatError::Syntax(ds.into_iter().map(shown).collect()),
+        e => e,
+    })
+}
+
+/// `d` as a diagnostic of file 0 if it is in the root file.
+fn shown(mut d: Diag) -> Diag {
+    d.span.file = if d.span.file == FIRST_USER_FILE { 0 } else { u32::MAX };
+    d
+}
+
+/// [`lighten`] for a file that sees `start`.
+pub fn lighten_from(start: Before, src: &str) -> Result<String, FormatError> {
+    let items = item_spans(start.file, src).map_err(FormatError::Syntax)?;
+    let (mut before, mut wanted) = (start.clone(), Meaning::new());
+    let mut out = String::with_capacity(src.len());
+    let mut from = 0;
+    for item in &items {
+        let (a, b) = (item.start as usize, item.end as usize);
+        let text = &src[a..b];
+        // A diagnostic is about a place in the declaration.
+        let moved = |ds: Vec<Diag>| FormatError::Syntax(ds.into_iter().map(|d| shifted(d, start.file, item.start)).collect());
+        out.push_str(&src[from..a]);
+        let mut after = before.clone();
+        let meaning = after.add(text).map_err(moved)?;
+        out.push_str(&before.shorter(text, &meaning).map_err(moved)?);
+        wanted.extend(meaning);
+        before = after;
+        from = b;
+    }
+    out.push_str(&src[from..]);
+    // Once more as one file: a declaration can hide a name from those before it.
+    if out != src {
+        let made = start.meaning(&out).map_err(|ds| {
+            let what = ds.first().map(|d| format!(": {}", d.message)).unwrap_or_default();
+            FormatError::Unfaithful(format!("with short forms it does not check{what}"))
+        })?;
+        let other = wanted.iter().enumerate().find(|(i, m)| made.get(*i) != Some(m));
+        if let Some((_, (name, _))) = other {
+            return Err(FormatError::Unfaithful(format!("the short forms change `{name}`")));
+        }
+    }
+    Ok(out)
+}
+
+fn shifted(mut d: Diag, file: u32, by: u32) -> Diag {
+    if d.span.file == file {
+        d.span = Span::new(file, d.span.start + by, d.span.end + by);
+    }
+    d
+}
+
+/// The declarations of `src` that use short forms, without them; for one that does not check, its
+/// name alone.
+pub fn in_full(mut before: Before, src: &str) -> Result<Vec<Result<Longer, String>>, Vec<Diag>> {
+    let mut out = Vec::new();
+    for item in item_spans(before.file, src)? {
+        let text = &src[item.start as usize..item.end as usize];
+        let name = || before.parse(text).ok().and_then(|d| d.first().map(|d| d.name().to_string())).unwrap_or_default();
+        match before.longer(text) {
+            Ok(None) => {}
+            Ok(Some(l)) => out.push(Ok(Longer { span: item, ..l })),
+            Err(_) => out.push(Err(name())),
+        }
+        // The names are known to what comes after it even if it does not check.
+        let _ = before.add(text);
+    }
+    Ok(out)
+}

@@ -127,6 +127,12 @@ fn std.push_newline(s: Str) -> Str {
   Str.push(s, '\n')
 }
 
+// Prints `s` and frees it.
+proc std.print(s: Str) -> Unit {
+  io.print_str(s);
+  Str.drop(s)
+}
+
 // Prints `s` and a newline, and frees `s`.
 proc std.print_line(s: Str) -> Unit {
   let line = std.push_newline(s);

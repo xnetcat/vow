@@ -476,7 +476,12 @@ impl Checker<'_> {
                     Of::Next => format!("argument {} of `continue`{end}", p.position),
                     Of::Start => "which has to hold when the loop starts".to_string(),
                 };
-                format!("the arithmetic solver could not prove `{}`, {place}", p.name)
+                // A condition without a name is what it says.
+                let name = match (&*p.name, &p.of) {
+                    ("_", Of::Call(f)) => self.condition(f, p.position - 1).map_or_else(|| "a condition".to_string(), |c| format!("`{c}`")),
+                    (name, _) => format!("`{name}`"),
+                };
+                format!("the arithmetic solver could not prove {name}, {place}")
             }
             None => "the arithmetic solver could not prove the goal of `auto`".to_string(),
         };

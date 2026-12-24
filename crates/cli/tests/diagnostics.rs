@@ -131,12 +131,12 @@ fn refl_for_an_unknown_comparison_says_what_to_use_instead() {
     let d = diags(
         "proc get(n: i64, ref a: Array(i64, n), i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {\n  Array.get(i64, n, a, i, lo, refl(Bool, true))\n}\nfn div(a: i64, b: i64) -> i64 { i64.div(a, b, refl(Bool, false)) }\n",
     );
-    assert_eq!(d[..3], ["2:31: error[E2002]: type mismatch", "expected: Eq(Bool, i < n, true)", "actual: Eq(Bool, true, true)"]);
+    assert_eq!(d[..3], ["2:31: error[E2002]: type mismatch", "expected: i < n", "actual: true"]);
     assert_eq!(
         d[3],
         "hint: `refl` proves only what computes, and `i < n` depends on a value not known here; use a hypothesis from `if i < n with h { .. } else { .. }` (`h` in the first branch), a ghost parameter or a loop invariant, or write `auto` to prove it from the facts in scope"
     );
-    assert!(d[4].starts_with("argument 6 is for the parameter `ghost hi: Eq(Bool, i < n, true)` of `Array.get("), "{d:#?}");
+    assert!(d[4].starts_with("argument 6 is for the parameter `ghost hi: i < n` of `Array.get("), "{d:#?}");
     assert!(d[8].contains("`b == 0`") && d[8].contains("(`h` in the `else` branch)"), "{d:#?}");
 }
 

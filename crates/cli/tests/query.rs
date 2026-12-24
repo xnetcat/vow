@@ -53,10 +53,10 @@ fn a_hole_has_a_goal_and_a_scope() {
     file("hole.vow", TEXT);
     let (status, out, _) = query(&["hole.vow", "--at", "9:14"]);
     let expected = "hole.vow:9:14: `?`
-goal: Eq(Bool, 0 <= s.n + 1, true)
+goal: 0 <= s.n + 1
 scope:
   s: Size
-  ghost h: Eq(Bool, s.n < 9, true)
+  ghost h: s.n < 9
   m: i64
 ";
     assert_eq!((status, &*out), (0, expected));

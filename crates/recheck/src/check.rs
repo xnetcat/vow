@@ -278,6 +278,8 @@ impl<'g> Checker<'g> {
                 err(E_CANNOT_INFER, *span, "`continue` and `break` need a known type")
             }
             Term::Field { span, .. } => err(E_NOT_ELABORATED, *span, "a field access"),
+            Term::LeftOut { span } => err(E_NOT_ELABORATED, *span, "an argument that is left out"),
+            Term::ByType { span, .. } => err(E_NOT_ELABORATED, *span, "a call without its function"),
         }
     }
 

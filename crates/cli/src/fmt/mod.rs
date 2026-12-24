@@ -19,6 +19,7 @@
 
 mod doc;
 mod implied;
+pub mod light;
 
 use std::cell::RefCell;
 
@@ -60,7 +61,7 @@ struct Source<'a> {
 
 impl<'a> Source<'a> {
     fn new(src: &'a str) -> Source<'a> {
-        let tokens = vow_syntax::tokens(src);
+        let tokens = whole_texts(vow_syntax::tokens(src));
         let mut trivia: Vec<Trivia> = tokens.iter().map(|_| Trivia::default()).collect();
         let mut end = 0;
         for (i, t) in tokens.iter().enumerate() {
@@ -125,6 +126,28 @@ impl<'a> Source<'a> {
     }
 }
 
+/// `tokens` with each text with values, `$"a {x} b"`, as one string: it stands on one line, and
+/// what is in it is printed as written.
+fn whole_texts(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    // How many texts are around the token.
+    let mut depth = 0;
+    for t in tokens {
+        let open = matches!(t.tok, Tok::TextOpen(_));
+        match out.last_mut() {
+            Some(text) if depth > 0 => text.span.end = t.span.end,
+            _ if open => out.push(Token { tok: Tok::Str(Vec::new()), span: t.span }),
+            _ => out.push(t.clone()),
+        }
+        match t.tok {
+            Tok::TextOpen(_) => depth += 1,
+            Tok::TextClose(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A token, or a pair of brackets and what is between them.
 enum Node {
     Tok(usize),
@@ -153,8 +176,8 @@ fn tree(source: &Source) -> Vec<Node> {
     let mut top = Vec::new();
     for i in 0..source.tokens.len() {
         match source.tok(i) {
-            Tok::LParen | Tok::LBrace => stack.push((i, std::mem::take(&mut top))),
-            Tok::RParen | Tok::RBrace => {
+            Tok::LParen | Tok::LBrace | Tok::LBracket => stack.push((i, std::mem::take(&mut top))),
+            Tok::RParen | Tok::RBrace | Tok::RBracket => {
                 if let Some((open, outer)) = stack.pop() {
                     let inside = std::mem::replace(&mut top, outer);
                     top.push(Node::Group { open, close: i, inside });
@@ -183,7 +206,7 @@ fn is_operator(t: &Tok) -> bool {
         t,
         Ident(_) | Int(_) | Float(_) | Str(_) | Type | Fn | Proc | Axiom | Ghost | Let | Match | With | As | Returns | If | Else | True
             | False | Universe | Own | Ref | Loop | Continue | Break | Auto | Import | Extern | Export | Builtin
-            | Decreases | LParen | RParen | LBrace | RBrace | Comma | Semi | Colon | Dot | Question | Error | Eof
+            | Decreases | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | Question | Error | Eof
             | Assign | FatArrow | Bang
     )
 }
@@ -191,7 +214,7 @@ fn is_operator(t: &Tok) -> bool {
 /// Whether an operand can end with this token, so that a `-` after it subtracts.
 fn ends_operand(t: &Tok) -> bool {
     use Tok::*;
-    matches!(t, Ident(_) | Int(_) | Float(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace)
+    matches!(t, Ident(_) | Int(_) | Float(_) | Str(_) | True | False | Auto | Question | Own | Universe | RParen | RBrace | RBracket)
 }
 
 impl Formatter<'_> {
@@ -201,12 +224,18 @@ impl Formatter<'_> {
         use Tok::*;
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
-            (LParen | Dot | Bang, _) | (_, RParen | Comma | Semi | Dot) => false,
+            (LParen | LBracket | Dot | Bang, _) | (_, RParen | LBracket | RBracket | Comma | Semi | Dot) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
-            (Ident(_) | RParen | Universe | Continue | Break | Fn | Proc, LParen) => false,
+            (Ident(_) | RParen | RBracket | Universe | Continue | Break | Fn | Proc, LParen) => false,
             _ => true,
         }
+    }
+
+    /// Whether token `i` after token `prev` is the word that starts conditions: a name never
+    /// follows an operand.
+    fn is_where(&self, prev: usize, i: usize) -> bool {
+        matches!(self.s.tok(i), Tok::Ident(w) if w == "where") && ends_operand(self.s.tok(prev))
     }
 
     /// The comments and the text of one token.
@@ -227,10 +256,12 @@ impl Formatter<'_> {
         }
     }
 
-    /// The segments of `nodes`, broken before each operator: see [`Doc::Fill`].
-    fn sequence(&self, nodes: &[Node], header: bool) -> Vec<Doc> {
+    /// The segments of `nodes`, broken before each operator: see [`Doc::Fill`]. In a head that has a
+    /// `where` after it the brackets of the result type are the last to be broken.
+    fn sequence(&self, nodes: &[Node], header: bool, before_where: bool) -> Vec<Doc> {
         let mut segments: Vec<Vec<Doc>> = vec![Vec::new()];
         let mut i = 0;
+        let mut in_result = false;
         while i < nodes.len() {
             let prev = i.checked_sub(1).map(|p| nodes[p].last());
             let node = &nodes[i];
@@ -242,6 +273,7 @@ impl Formatter<'_> {
                 && matches!(nodes[i - 1], Node::Group { .. })
                 && nodes[..i].iter().any(|n| matches!(n, Node::Tok(t) if matches!(self.s.tok(*t), Tok::Fn | Tok::Proc)))
                 && !nodes[..i].iter().any(|n| matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Arrow));
+            in_result |= result && before_where;
             let break_before = i > 0
                 && !result
                 && match node {
@@ -276,10 +308,12 @@ impl Formatter<'_> {
                 }
                 Node::Tok(t) => self.token(*t, out),
                 Node::Group { .. } => {
-                    let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::Loop | Tok::Continue));
+                    let call = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::Loop | Tok::Continue));
                     let binders = matches!(nodes.get(i + 1), Some(Node::Tok(t)) if *self.s.tok(*t) == Tok::FatArrow);
                     let lambda = prev.is_some_and(|p| matches!(self.s.tok(p), Tok::Fn));
-                    out.push(self.bracket(node, call && !binders && !lambda));
+                    let index = *self.s.tok(here) == Tok::LBracket;
+                    let doc = self.bracket(node, call && !binders && !lambda && !index);
+                    out.push(if in_result && *self.s.tok(here) != Tok::LBrace { Doc::Last(Box::new(doc)) } else { doc });
                 }
             }
             i += 1;
@@ -289,11 +323,36 @@ impl Formatter<'_> {
 
     /// An expression or part of a declaration.
     fn line(&self, nodes: &[Node], header: bool) -> Doc {
-        let mut items = self.sequence(nodes, header);
-        match items.len() {
-            1 => items.pop().unwrap_or(Doc::Concat(Vec::new())),
-            _ => group(Doc::Fill { items, indent: true }),
+        // The conditions after a `where` are on a line of their own when not all fits on one.
+        // Those of a loop are in its head, which is laid out alone.
+        let head = nodes.iter().position(|n| matches!(n, Node::Tok(t) if *self.s.tok(*t) == Tok::Loop)).unwrap_or(nodes.len());
+        let mut starts = 1..head;
+        if let Some(w) = starts.find(|&i| matches!(nodes[i], Node::Tok(t) if self.is_where(nodes[i - 1].last(), t))) {
+            let (head, conditions) = nodes.split_at(w);
+            let conditions = nest(Doc::Concat(vec![Doc::Line, self.conditions(conditions, header)]));
+            return group(Doc::Concat(vec![filled(self.sequence(head, header, true)), conditions]));
         }
+        filled(self.sequence(nodes, header, false))
+    }
+
+    /// `where c, d`, broken between the conditions first.
+    fn conditions(&self, nodes: &[Node], header: bool) -> Doc {
+        let parts = split(&self.s, nodes, &Tok::Comma);
+        let mut items = Vec::new();
+        for (n, (part, comma)) in parts.iter().enumerate() {
+            let mut item = vec![self.line(part, header)];
+            match comma {
+                // One after the last condition says nothing.
+                Some(c) if n + 1 == parts.len() => {
+                    self.s.before(*c, false, &mut item);
+                    self.s.after(*c, &mut item);
+                }
+                Some(c) => self.token(*c, &mut item),
+                None => {}
+            }
+            items.push(Doc::Concat(item));
+        }
+        group(Doc::Fill { items, indent: true })
     }
 
     /// `if c { .. } else if d { .. } else { .. }` from `nodes[start]`: one group, so
@@ -370,7 +429,7 @@ impl Formatter<'_> {
         self.s.before(*close, false, &mut body);
         out.push(nest(Doc::Concat(body)));
         out.push(Doc::Soft);
-        out.push(text(")"));
+        out.push(text(self.s.spelled(*close)));
         self.close(*close, &mut out);
         if inside.is_empty() && self.s.trivia[*close].leading.is_empty() && self.s.trivia[*open].trailing.is_none() {
             let mut out = vec![text("()")];
@@ -499,7 +558,7 @@ impl Formatter<'_> {
     fn goes_on(&self, n: &Node) -> bool {
         match n {
             Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)),
-            Node::Group { open, .. } => *self.s.tok(*open) == Tok::LParen,
+            Node::Group { open, .. } => matches!(self.s.tok(*open), Tok::LParen | Tok::LBracket),
         }
     }
 
@@ -648,6 +707,14 @@ impl Formatter<'_> {
     }
 }
 
+/// The segments of a line that breaks between them.
+fn filled(mut items: Vec<Doc>) -> Doc {
+    match items.len() {
+        1 => items.pop().unwrap_or(Doc::Concat(Vec::new())),
+        _ => group(Doc::Fill { items, indent: true }),
+    }
+}
+
 /// The parts of `nodes` between separators `sep`, each with the separator after it.
 fn split<'n>(source: &Source, nodes: &'n [Node], sep: &Tok) -> Vec<(&'n [Node], Option<usize>)> {
     let mut out = Vec::new();
@@ -678,6 +745,12 @@ fn layout(src: &str) -> String {
 /// arguments that it could leave out.
 pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
     format_open(path, src, &|_| None)
+}
+
+/// [`format_file`] with a short form wherever it leaves the program the same ([`light`]). The file
+/// has to check.
+pub fn format_light(path: &str, src: &str) -> Result<String, FormatError> {
+    format(&light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?)
 }
 
 /// [`format_file`], with the texts of the files that are `open`.

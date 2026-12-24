@@ -172,6 +172,8 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
         Term::Hole { .. } => "?".to_string(),
         Term::Own { .. } => "Own".to_string(),
         Term::Auto { .. } => "auto".to_string(),
+        Term::LeftOut { .. } => "_".to_string(),
+        Term::ByType { form, args: [a, b], .. } => format!("({form:?} {} {})", term(a, names), term(b, names)),
         Term::Str { bytes, .. } => format!("{:?}", String::from_utf8_lossy(bytes)),
         Term::Float { bits, .. } => format!("{:?}", f64::from_bits(*bits)),
         Term::Loop {

@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use vow_core::rewrite::{Found, Slot};
 use vow_core::{Decl, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
@@ -59,6 +60,9 @@ pub struct Look {
     /// The variables in scope, outermost first.
     pub scope: Vec<Variable>,
 }
+
+/// What was found for the things that a declaration leaves out ([`Env::found`]).
+pub(crate) type Finds = Rc<RefCell<Vec<Found>>>;
 
 /// The place looked at and what was seen there so far.
 pub(crate) struct Watch {
@@ -210,6 +214,15 @@ impl Checker<'_> {
         out
     }
 
+    /// Notes what stands for `slot` at `at`, if somebody asks. An arm can be checked several times;
+    /// the first time counts.
+    pub(crate) fn find(&self, at: Span, slot: Slot, text: impl FnOnce(&Self) -> String) {
+        if let Some(finds) = &self.ev.budget.finds {
+            let text = text(self);
+            finds.borrow_mut().push(Found { at, slot, text });
+        }
+    }
+
     fn data_name(&self, ty: &V) -> Option<String> {
         let Val::Neu(Head::Global(n), _) = &**ty else { return None };
         self.ev.g.get(n).and_then(data_decl).filter(|d| d.name == *n).map(|_| n.to_string())
@@ -230,6 +243,19 @@ impl Env {
             let mut all: Vec<_> = new.globals.iter().map(|(name, g)| (name.to_string(), ck.show(&Ctx::default(), &g.ty))).collect();
             all.sort();
             all
+        })
+    }
+
+    /// What `decl`, which this environment accepts and does not have yet, leaves out and the
+    /// kernel finds (LANGUAGE.md 3.7), as the diagnostics write it. The environment stays as it
+    /// is.
+    pub fn found(&self, decl: &Decl) -> Vec<Found> {
+        stack::on_big_stack(|| {
+            let finds = Finds::default();
+            let mut env = self.clone();
+            env.finds = Some(finds.clone());
+            let _ = env.check_decl(decl);
+            finds.take()
         })
     }
 

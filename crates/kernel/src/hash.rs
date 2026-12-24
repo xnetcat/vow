@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use vow_core::{Decl, FnDecl, FnKind, Link, Mult, Name, Param, Sort, Term};
+use vow_core::{Decl, FnDecl, FnKind, Form, Link, Mult, Name, Param, Sort, Term};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -407,6 +407,14 @@ fn ser_term(t: &Term, b: &mut Out) {
             b.push(20);
             ser_term(scrut, b);
             put_str(b, field);
+        }
+        Term::LeftOut { .. } => b.push(21),
+        Term::ByType { form, args, .. } => {
+            b.push(match form {
+                Form::At => 22,
+                Form::Show => 23,
+            });
+            args.iter().for_each(|a| ser_term(a, b));
         }
     }
 }

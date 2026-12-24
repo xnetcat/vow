@@ -23,6 +23,8 @@ pub enum Doc {
     Nest(Box<Doc>),
     /// Printed on one line if it fits, otherwise its own `Line`s and `Soft`s all break.
     Group { docs: Box<Doc>, forced: bool },
+    /// A group that is broken only when nothing before it on its line can be.
+    Last(Box<Doc>),
     /// Text only when the group around is broken (a trailing comma).
     IfBroken(&'static str),
     /// Items separated by a space or, for each item that does not fit, a line break;
@@ -39,7 +41,7 @@ fn forced(d: &Doc) -> bool {
     match d {
         Doc::Hard | Doc::Blank | Doc::Comment { .. } => true,
         Doc::Concat(v) | Doc::Fill { items: v, .. } => v.iter().any(forced),
-        Doc::Nest(d) => forced(d),
+        Doc::Nest(d) | Doc::Last(d) => forced(d),
         Doc::Group { forced, .. } => *forced,
         Doc::Text(_) | Doc::Line | Doc::Soft | Doc::IfBroken(_) => false,
     }
@@ -87,6 +89,7 @@ fn fits(room: usize, first: Cmd, rest: &[Cmd]) -> bool {
                 let mode = if *forced { Mode::Broken } else { mode };
                 todo.push((indent, mode, docs));
             }
+            Doc::Last(d) => todo.push((indent, Mode::Flat, d)),
             Doc::IfBroken(s) => {
                 if mode == Mode::Broken {
                     room -= s.len() as isize;
@@ -225,6 +228,7 @@ fn run<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, base: usize, cmd: Cmd<'a>) {
                 out.closed = true;
             }
             Doc::Concat(v) => todo.extend(v.iter().rev().map(|d| (indent, mode, d))),
+            Doc::Last(d) => todo.push((indent, mode, d)),
             Doc::Nest(d) => todo.push((indent + INDENT, mode, d)),
             Doc::Group { docs, forced } => {
                 let flat = !forced && fits(out.room(), (indent, Mode::Flat, docs), todo);

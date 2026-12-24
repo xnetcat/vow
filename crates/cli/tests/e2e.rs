@@ -218,9 +218,9 @@ fn a_hole_reports_its_goal_and_context_in_text_and_json() {
     let e = &out.stderr;
     assert!(e.contains("hole.vow:12:19: error[E2001]: hole"), "{e}");
     assert!(e.contains("    i64.div(a, b, ?)\n"), "{e}");
-    assert!(e.contains("  = goal: Eq(Bool, b == 0, false)\n  = a: i64\n  = b: i64\n  = ghost h: Eq(Bool, b == 0, false)\n"), "{e}");
+    assert!(e.contains("  = goal: not (b == 0)\n  = a: i64\n  = b: i64\n  = ghost h: not (b == 0)\n"), "{e}");
     assert!(e.contains("error[E2002]: type mismatch"), "{e}");
-    assert!(e.contains("  = expected: Eq(Bool, b == 0, false)\n  = actual: Eq(Bool, false, false)"), "{e}");
+    assert!(e.contains("  = expected: not (b == 0)\n  = actual: not false"), "{e}");
     let j = vow(&["check", s(&p), "--json"]);
     assert_eq!(j.status, Some(1));
     assert_eq!(j.stdout.lines().count(), 1, "one JSON document: {}", j.stdout);

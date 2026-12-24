@@ -16,6 +16,7 @@ mod habits;
 mod hoist;
 mod implied;
 mod lexer;
+mod notes;
 mod par;
 mod parser;
 mod patterns;
@@ -24,14 +25,17 @@ mod similar;
 
 use std::collections::{HashMap, HashSet};
 use derive::TypeInfo;
-use implied::Implied;
-use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
+use implied::{Gives, Implied};
+use notes::Noted;
+use vow_core::rewrite::Change;
+use vow_core::builtins::{GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL};
 use vow_core::Span;
 use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::WORDS as DERIVE_WORDS;
 pub use lexer::{Tok, Token};
+pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
 /// The globals known so far: builtins plus every declaration parsed through this table,
@@ -58,10 +62,12 @@ impl Globals {
             .map(|(n, k)| (n.to_string(), (*k, None)))
             .collect();
         // `i64.div(a, b, nonzero)`.
-        let division = Implied { params: 3, facts: 1 };
+        let division = Implied { params: 3, facts: 1, ..Implied::default() };
+        let comparison = Implied { params: 2, gives: Gives::Bool, ..Implied::default() };
+        let known = [(I64_DIV, division), (I64_REM, division), (I64_EQ, comparison), (I64_LT, comparison), (I64_LE, comparison)];
         Globals {
             map,
-            implied: [I64_DIV, I64_REM].into_iter().map(|n| (n.to_string(), division)).collect(),
+            implied: known.into_iter().map(|(n, i)| (n.to_string(), i)).collect(),
             types: HashMap::new(),
             reserved: Vec::new(),
         }
@@ -145,7 +151,7 @@ impl Globals {
 
     /// Records what calls of `name` may leave out, unless something is known already.
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
-        if implied.facts > 0 {
+        if implied.says_something() {
             self.implied.entry(name).or_insert(implied);
         }
     }
@@ -292,16 +298,65 @@ pub fn parse_file_partly(
     implied: &mut Vec<Span>,
     derived: &mut Vec<Derived>,
 ) -> (Vec<Decl>, Vec<Diag>) {
+    let mut noted = Noted::default();
+    let r = parse_file_noted(globals, file, src, options, &mut noted, derived);
+    implied.append(&mut noted.written);
+    r
+}
+
+/// [`parse_file`], and the changes of a kind that would write the same program in another way
+/// (docs/LANGUAGE.md 3.7). They are proposals: only the core terms tell whether it is the same.
+pub fn parse_file_changing(globals: &mut Globals, file: u32, src: &str, options: &ParseOptions, wanted: Wanted) -> Result<(Vec<Decl>, Vec<Change>), Vec<Diag>> {
+    let mut noted = Noted { wanted, ..Noted::default() };
+    let (decls, diags) = parse_file_noted(globals, file, src, options, &mut noted, &mut Vec::new());
+    if diags.is_empty() {
+        Ok((decls, noted.changes))
+    } else {
+        Err(diags)
+    }
+}
+
+/// Where each declaration of `src` stands, with its `derive`; a group of procs is one.
+pub fn item_spans(file: u32, src: &str) -> Result<Vec<Span>, Vec<Diag>> {
     let mut diags = Vec::new();
     let tokens = lexer::lex(file, src, &mut diags);
-    implied.extend(final_units(&tokens));
-    implied.extend(initial_autos(&tokens));
+    let items = parser::parse(&tokens, &mut diags);
+    if diags.is_empty() {
+        // The span of a type ends before its `derive (..)`.
+        let end = |d: &ast::Decl| match d {
+            ast::Decl::Data { derives, .. } => derives.last().and_then(|w| tokens.iter().find(|t| t.span.start >= w.span.end && t.tok == Tok::RParen)),
+            _ => None,
+        };
+        let span = |i| match i {
+            parser::Item::Decl(d) => Some(end(&d).map_or(d.span(), |t| d.span().to(t.span))),
+            parser::Item::Group(_, span) => Some(span),
+            parser::Item::Failed(_) => None,
+        };
+        Ok(items.into_iter().filter_map(span).collect())
+    } else {
+        diags.sort_by_key(|d| (d.span.start, d.span.end));
+        Err(diags)
+    }
+}
+
+fn parse_file_noted(
+    globals: &mut Globals,
+    file: u32,
+    src: &str,
+    options: &ParseOptions,
+    noted: &mut Noted,
+    derived: &mut Vec<Derived>,
+) -> (Vec<Decl>, Vec<Diag>) {
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(file, src, &mut diags);
+    noted.written.extend(final_units(&tokens));
+    noted.written.extend(initial_autos(&tokens));
     let items = parser::parse(&tokens, &mut diags);
     let vis = Vis {
         file,
         visible: options.visible,
     };
-    let decls = resolve::resolve_items(globals, items, resolve::File { src, vis, allow_builtin: options.allow_builtin }, implied, derived, &mut diags);
+    let decls = resolve::resolve_items(globals, items, resolve::File { src, vis, allow_builtin: options.allow_builtin }, noted, derived, &mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
 }

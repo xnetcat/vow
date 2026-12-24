@@ -32,7 +32,9 @@ pub fn children(t: &Term) -> Vec<TermRef> {
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Float { .. }
-        | Term::Auto { .. } => vec![],
+        | Term::Auto { .. }
+        | Term::LeftOut { .. } => vec![],
+        Term::ByType { args, .. } => args.to_vec(),
         Term::Pi { dom, cod, .. } => vec![dom.clone(), cod.clone()],
         Term::Lam { dom, body, .. } => vec![dom.clone(), body.clone()],
         Term::App { fun, arg, .. } => vec![fun.clone(), arg.clone()],

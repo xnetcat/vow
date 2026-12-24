@@ -5,6 +5,7 @@
 //! message or a note may quote a term or a literal of any size, and a source line may have
 //! any length. Texts are cut by [`bounded`] and source lines by [`excerpt`].
 
+use vow_core::shown::conditions;
 use vow_core::Diag;
 
 use crate::json::Json;
@@ -83,10 +84,20 @@ pub fn notes(d: &Diag, sources: &[Source]) -> Vec<String> {
 
 /// [`notes`], with the text of the file that `d` points into.
 pub fn notes_in(d: &Diag, text: Option<&str>) -> Vec<String> {
-    let Some(text) = text.filter(|_| d.code.starts_with("E25")) else {
-        return d.notes.iter().cloned().map(bounded).collect();
-    };
-    d.notes.iter().map(|n| bounded(ranges_to_positions(n, text))).collect()
+    notes_with(d, text, |n| n)
+}
+
+/// [`notes_in`], each changed by `change` before it is cut.
+fn notes_with(d: &Diag, text: Option<&str>, change: impl Fn(String) -> String) -> Vec<String> {
+    let text = text.filter(|_| d.code.starts_with("E25"));
+    let place = |n: &String| text.map_or_else(|| n.clone(), |text| ranges_to_positions(n, text));
+    d.notes.iter().map(|n| bounded(change(place(n)))).collect()
+}
+
+/// The message and the notes of `d` for people: with conditions in place of the equations that
+/// they stand for ([`conditions`]). `text` is that of the file that `d` points into.
+pub fn readable(d: &Diag, text: Option<&str>) -> (String, Vec<String>) {
+    (bounded(conditions(&d.message)), notes_with(d, text, |n| conditions(&n)))
 }
 
 /// Replaces every `START..END` (two decimal numbers, not part of a longer word) with the
@@ -119,10 +130,11 @@ fn ranges_to_positions(note: &str, text: &str) -> String {
     out
 }
 
-/// The human-readable form of one diagnostic, ending with a newline.
+/// The human-readable form of one diagnostic, ending with a newline. Unlike [`json`] it shows
+/// `Eq(Bool, e, true)` as `e` and `Eq(Bool, e, false)` as `not e`.
 pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
     let (path, pos) = locate(d, sources, fallback);
-    let message = bounded(d.message.clone());
+    let (message, notes) = readable(d, sources.get(d.span.file as usize).map(|s| s.text.as_str()));
     let mut out = String::new();
     match pos {
         Some((start, end)) => {
@@ -143,7 +155,7 @@ pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
         }
         None => out.push_str(&format!("{path}: error[{}]: {}\n", d.code, message)),
     }
-    for n in notes(d, sources) {
+    for n in notes {
         out.push_str(&format!("  = {n}\n"));
     }
     out

@@ -109,6 +109,13 @@ pub const DERIVE_FIELD: &str = "E1042";
 pub const DERIVE_PROOF: &str = "E1043";
 /// A group `rec { .. }` that is empty or holds something other than procs.
 pub const GROUP_MEMBER: &str = "E1044";
+/// A `}` in a text with values that ends no value.
+pub const TEXT_BRACE: &str = "E1070";
+/// A `where` with something that is not a condition.
+pub const WHERE_CONDITION: &str = "E1071";
+/// What follows the condition of a constructor looks like another condition, and would be a
+/// constructor.
+pub const WHERE_LIST: &str = "E1072";
 
 /// Every code with its one-line description.
 pub const ALL: &[(&str, &str)] = &[
@@ -226,4 +233,7 @@ pub const ALL: &[(&str, &str)] = &[
     (DERIVE_FIELD, "`derive` for a field whose type has no name, such as a function type"),
     (DERIVE_PROOF, "`derive (json)` for a ghost field that is not an equation"),
     (GROUP_MEMBER, "a group `rec { .. }` that is empty or holds something other than procs"),
+    (TEXT_BRACE, "a `}` in a text with values `$\"..\"` that ends no value"),
+    (WHERE_CONDITION, "a `where` with something that is not a condition"),
+    (WHERE_LIST, "a second condition after the `where` of a constructor, which would be a constructor"),
 ];

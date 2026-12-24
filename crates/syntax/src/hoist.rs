@@ -396,6 +396,16 @@ impl<'a> Hoister<'a> {
             }
             ExprKind::Break { value } => self.forbid(value, ctx),
             ExprKind::Field { scrut, .. } => self.forbid(scrut, ctx),
+            ExprKind::Condition(e) | ExprKind::Holds(e) => self.forbid(e, ctx),
+            ExprKind::At { base, index } => {
+                self.forbid(base, ctx);
+                self.forbid(index, ctx);
+            }
+            ExprKind::Text(parts) => {
+                for p in parts {
+                    self.forbid(p, ctx);
+                }
+            }
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Name(_)
@@ -404,6 +414,8 @@ impl<'a> Hoister<'a> {
             | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto
+            | ExprKind::LeftOut
+            | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
         }
     }
@@ -642,6 +654,16 @@ impl<'a> Hoister<'a> {
                 scrut: Box::new(self.expr(*scrut, out, Pos::Inner)),
                 field,
             },
+            ExprKind::At { base, index } => ExprKind::At {
+                base: Box::new(self.expr(*base, out, Pos::Inner)),
+                index: Box::new(self.expr(*index, out, Pos::Inner)),
+            },
+            ExprKind::Text(parts) => ExprKind::Text(parts.into_iter().map(|p| self.expr(p, out, Pos::Inner)).collect()),
+            kind @ (ExprKind::Condition(_) | ExprKind::Holds(_)) => {
+                let e = Expr { kind, span };
+                self.forbid(&e, Ctx::Type);
+                return e;
+            }
             kind => kind,
         };
         Expr { kind, span }

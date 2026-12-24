@@ -163,4 +163,37 @@ fn a_proof_is_not_reused_when_its_law_moved_to_another_file() {
     let warm = describe_all(&run(&mut cached(dir.path()), &elsewhere));
     assert!(cold.last().is_some_and(|r| r.contains("E2035")), "{:?}", cold.last());
     eq_lines("moved law", &cold, &warm);
+    // From the file of what it is about, which stays where it is.
+    let with_size = parse_with_std(&[&format!("{SIZE}{LAW}"), "", GOAL]);
+    assert!(run(&mut cached(dir.path()), &with_size).iter().all(|r| r.is_ok()));
+    eq_lines("moved law", &cold, &describe_all(&run(&mut cached(dir.path()), &elsewhere)));
+}
+
+/// So it is with the function that gives the text of a value.
+#[test]
+fn a_text_is_not_reused_when_its_function_changed_or_moved() {
+    const DATA: &str = "type Seat { seat(n: i64) }\n";
+    const SHOW: &str = "fn Seat.show(x: Seat) -> Str { \"a seat\" }\n";
+    const OTHER: &str = "fn Seat.show(x: Seat) -> Str { \"another\" }\n";
+    const NONE: &str = "fn Seat.show(x: Seat) -> i64 { 1 }\n";
+    const TEXT: &str = "fn text(x: Seat) -> Str { $\"{x}\" }\n";
+    let dir = TempDir::new("moved-show");
+    let near = format!("{DATA}{SHOW}");
+    let here = format!("{SHOW}{TEXT}");
+    for (files, accepted) in [
+        ([&near, "", TEXT], true),
+        ([DATA, SHOW, TEXT], false),
+        ([DATA, "", &here], true),
+        ([&format!("{DATA}{OTHER}"), "", TEXT], true),
+        ([&format!("{DATA}{NONE}"), "", TEXT], false),
+        ([DATA, "", TEXT], false),
+    ] {
+        let decls = parse_with_std(&files);
+        let cold = describe_all(&run(&mut CachedEnv::new(None), &decls));
+        for _ in 0..2 {
+            let warm = run(&mut cached(dir.path()), &decls);
+            assert_eq!(warm.last().is_some_and(|r| r.is_ok()), accepted, "{files:?}");
+            eq_lines("a text", &cold, &describe_all(&warm));
+        }
+    }
 }

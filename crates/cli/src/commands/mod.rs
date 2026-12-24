@@ -21,7 +21,7 @@ pub const USAGE: &str = "  vow new NAME
   vow fetch
   vow test [FILE...] [--filter TEXT] [--json] [--timeout SECONDS] [--memory MIB] [--jobs N]
            [--no-cache] [--no-recheck] [--no-opt]
-  vow fmt FILE... [--check]
+  vow fmt FILE... [--light] [--check]
   vow expand FILE
   vow query FILE --at LINE:COL | --symbols [--json]
   vow lsp";

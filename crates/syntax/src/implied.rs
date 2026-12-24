@@ -1,147 +1,425 @@
-//! Final arguments left out (`docs/LANGUAGE.md` 3.6): when the last parameters of a
-//! declaration are ghost and their types are written `Eq(Bool, ..)` or `Eq(i64, ..)`, a call
-//! may leave out arguments from the end of these, and each stands for `auto`.
+//! What a declaration leaves out and the parser fills in (`docs/LANGUAGE.md` 3.6 and 3.7),
+//! before proc calls are hoisted and names resolved.
 //!
-//! This is decided from the text of the declaration and the number of arguments alone, before
-//! names are resolved: a call of a declaration with `n` parameters, of which the last `k` are
-//! such facts, that gives at least `n - k` arguments in its only argument list means the call
-//! with all `n`. So such a call is never a function that waits for its proofs; that is written
-//! `fn(..) => f(..)`. A call with fewer arguments, a call with more than one argument list and
-//! a call of a local variable are what they are without this rule.
+//! **Conditions.** Where a type is expected, an expression that is written as a condition is the
+//! proposition that it is true: `ghost ok: 0 <= i` means `ghost ok: Eq(Bool, 0 <= i, true)`. A
+//! condition is a comparison, `&&`, `||`, `!`, `true`, `false`, a call of a function that is
+//! declared with the result `Bool`, and a variable declared as a `Bool`. None of them could be
+//! a type.
+//!
+//! **Final arguments.** When the last parameters of a declaration are ghost and their types are
+//! conditions or written `Eq(Bool, ..)` or `Eq(i64, ..)`, a call may leave out arguments from the
+//! end of these, and each stands for `auto`.
+//!
+//! **First arguments.** A call may leave out all of the first parameters that follow from the
+//! others: those whose name stands in the type of a later parameter where a value of that type
+//! shows it, and ghost ones that stand so in the result type. Each stands for
+//! [`ExprKind::LeftOut`], which the kernel finds.
+//!
+//! What a call leaves out is decided from the text of the declaration and the number of
+//! arguments alone. Of `n` parameters, let the first `m` follow from the others and the last `k`
+//! be facts. A call with only one argument list that gives `n - k` to `n` arguments leaves out
+//! final ones only. One that gives `n - m - k` to `n - m` leaves out the first `m`, too, unless
+//! the first parameter and the first argument are types: that is a function which waits for the
+//! rest. So a call that leaves out arguments is never a function that waits for its proofs; that
+//! is written `fn(..) => f(..)`. Any other call and a call of a local variable are what they are
+//! without this rule.
 //!
 //! `continue` leaves out the last variables of its loop in the same way.
 //!
-//! An `auto` added here has an empty span, just before the `)`.
+//! **`print`.** Where nothing has the name `print`, `print(x)` writes the text of `x`.
+//!
+//! An `auto` added here has an empty span, just before the `)`, and an argument left out at the
+//! start that of the function.
 
 use crate::ast::*;
+use crate::codes;
+use crate::notes::Notes;
 use crate::{Globals, Vis};
-use vow_core::builtins::{BOOL, I64, SPECIAL_EQ, UNFOLD_SUFFIX};
-use vow_core::{Mult, Span};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use vow_core::builtins::{GlobalKind, BOOL, BOOL_FALSE, BOOL_TRUE, I64, IO_PRINT_STR, PROC, SPECIAL_EQ, STD_PRINT, UNFOLD_SUFFIX, UNIT};
+use vow_core::{Diag, FnKind, Link, Mult, Span};
 
-/// The number of parameters of a declaration and how many of the last ones are facts.
+/// What a function gives when it has all its arguments, or what a variable is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gives {
+    /// A `Bool`, which is a condition where a type is expected.
+    Bool,
+    /// A type.
+    Type,
+    #[default]
+    Other,
+}
+
+/// What is known of the calls of a declaration from its text: the number of its parameters, how
+/// many of the last ones are facts, how many of the first ones follow from the others, whether
+/// the very first one is a type, and what it gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Implied {
     pub params: u32,
     pub facts: u32,
+    pub first: u32,
+    pub first_is_type: bool,
+    pub gives: Gives,
 }
 
 impl Implied {
-    /// How many arguments a call with `given` leaves out, if it may.
-    fn left_out(self, given: usize) -> usize {
-        let (params, facts) = (self.params as usize, self.facts as usize);
+    /// Whether calls differ from those of a function of which nothing is known.
+    pub fn says_something(self) -> bool {
+        self.facts > 0 || self.first > 0 || self.gives != Gives::Other
+    }
+
+    /// How many first and how many final arguments a call with `given` leaves out. `by_type` says
+    /// whether the first argument is a type.
+    fn left_out(self, given: usize, by_type: bool) -> (usize, usize) {
+        let (params, facts, first) = (self.params as usize, self.facts as usize, self.first as usize);
         match params.checked_sub(given) {
-            Some(n) if n <= facts => n,
-            _ => 0,
+            Some(n) if n <= facts => (0, n),
+            Some(n) if first > 0 && !(self.first_is_type && by_type) => match n.checked_sub(first) {
+                Some(rest) if rest <= facts => (first, rest),
+                _ => (0, 0),
+            },
+            _ => (0, 0),
         }
     }
 }
 
-/// Whether `ty` is written as an equation that `auto` proves, where `hidden` tells the names
-/// that do not mean the globals.
-fn is_fact(ty: &Expr, hidden: &dyn Fn(&str) -> bool) -> bool {
-    let ExprKind::Call { callee, groups } = &ty.kind else { return false };
-    let [group] = groups.as_slice() else { return false };
-    let named = |e: &Expr, names: &[&str]| matches!(&e.kind, ExprKind::Name(n) if names.contains(&n.as_str()) && !hidden(n));
-    group.args.len() == 3 && named(callee, &[SPECIAL_EQ]) && named(&group.args[0], &[BOOL, I64])
+/// A parameter: how it is passed, its name and its type.
+type P<'a> = (Mult, &'a str, &'a Expr);
+
+fn listed(params: &[Param]) -> Vec<P<'_>> {
+    params.iter().map(|p| (p.mult, p.name.name.as_str(), &p.ty)).collect()
 }
 
-/// How many of the last of `params`, given as multiplicity, name and type, are facts.
-fn facts_at_end(params: &[(Mult, &str, &Expr)]) -> u32 {
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether `ty` is a condition or written as an equation that `auto` proves, where `hidden` tells
+/// the names that do not mean the globals.
+fn is_fact(ty: &Expr, hidden: &dyn Fn(&str) -> bool) -> bool {
+    let named = |e: &Expr, names: &[&str]| matches!(&e.kind, ExprKind::Name(n) if names.contains(&n.as_str()) && !hidden(n));
+    match &ty.kind {
+        ExprKind::Holds(_) => true,
+        ExprKind::Call { callee, groups } => match groups.as_slice() {
+            [g] => g.args.len() == 3 && named(callee, &[SPECIAL_EQ]) && named(&g.args[0], &[BOOL, I64]),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// How many of the last of `params` are facts.
+fn facts_at_end(params: &[P]) -> usize {
+    // A parameter hides the global with its name from the ones after it.
+    let first = |n: &str| params.iter().position(|(_, p, _)| *p == n).unwrap_or(usize::MAX);
+    let hides = [SPECIAL_EQ, BOOL, I64].map(|n| (n, first(n)));
     let fact = |i: &usize| {
         let (mult, _, ty) = params[*i];
-        mult == Mult::Ghost && is_fact(ty, &|n| params[..*i].iter().any(|(_, p, _)| *p == n))
+        mult == Mult::Ghost && is_fact(ty, &|n| hides.iter().any(|(m, at)| *m == n && at < i))
     };
-    let facts = (0..params.len()).rev().take_while(fact).count();
-    u32::try_from(facts).unwrap_or(0)
+    (0..params.len()).rev().take_while(fact).count()
 }
 
-fn of_params(params: &[Param], before: usize) -> Implied {
-    let list: Vec<_> = params.iter().map(|p| (p.mult, p.name.name.as_str(), &p.ty)).collect();
-    let n = u32::try_from(params.len().saturating_add(before)).unwrap_or(u32::MAX);
-    Implied { params: n, facts: facts_at_end(&list) }
+/// Calls `f` with every variable that a value of the type `ty` shows: one that stands as the type
+/// itself, or as an argument of a data type or a builtin type, a side of an equation or a part of a
+/// function type that is one. An argument of any other function does not count: `2 * n` does not say
+/// what `n` is. `bound` are the variables of the function types around `ty`.
+fn shown<'e>(ty: &'e Expr, is_type: &dyn Fn(&str) -> bool, bound: &mut Vec<&'e str>, f: &mut dyn FnMut(&'e str)) {
+    match &ty.kind {
+        ExprKind::Name(n) if !bound.contains(&n.as_str()) => f(n),
+        // `Eq(Bool, e, true)`.
+        ExprKind::Holds(e) => shown(e, is_type, bound, f),
+        ExprKind::Call { callee, groups } => {
+            let (ExprKind::Name(head), [g]) = (&callee.kind, groups.as_slice()) else { return };
+            if head == SPECIAL_EQ || head == PROC || is_type(head) {
+                g.args.iter().for_each(|a| shown(a, is_type, bound, f));
+            }
+        }
+        ExprKind::Pi { binder, dom, cod } => {
+            shown(dom, is_type, bound, f);
+            let mark = bound.len();
+            bound.extend(binder.as_ref().map(|(_, id)| id.name.as_str()));
+            shown(cod, is_type, bound, f);
+            bound.truncate(mark);
+        }
+        _ => {}
+    }
+}
+
+/// The variables that a value of the type `ty` shows.
+fn all_shown<'e>(ty: &'e Expr, is_type: &dyn Fn(&str) -> bool) -> HashSet<&'e str> {
+    let mut out = HashSet::new();
+    shown(ty, is_type, &mut Vec::new(), &mut |n| {
+        out.insert(n);
+    });
+    out
+}
+
+/// Whether `ty` is the type of types.
+fn is_sort(ty: &Expr) -> bool {
+    matches!(ty.kind, ExprKind::Type(_) | ExprKind::Own)
+}
+
+/// What calls of a declaration with `params` may leave out. `in_result` are the names that the
+/// result type shows. Takes time linear in the size of the types.
+fn of_params(params: &[P], gives: Gives, in_result: &HashSet<&str>, is_type: &dyn Fn(&str) -> bool) -> Implied {
+    let facts = facts_at_end(params);
+    let written = &params[..params.len() - facts];
+    // Of each parameter, the last one after it whose type shows it. One of the same name after it
+    // hides it.
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    let mut last: Vec<Option<usize>> = vec![None; written.len()];
+    // The number after the last type: one that has to be given after the first arguments would
+    // make a call look like one that gives them.
+    let mut types = 0;
+    for (j, (_, name, ty)) in written.iter().enumerate() {
+        shown(ty, is_type, &mut Vec::new(), &mut |n| {
+            if let Some(i) = at.get(n) {
+                last[*i] = Some(j);
+            }
+        });
+        if is_sort(ty) {
+            types = j + 1;
+        }
+        if let Some(hidden) = (*name != "_").then(|| at.insert(name, j)).flatten() {
+            last[hidden] = None;
+        }
+    }
+    // As many as possible, so that there is one way to leave them out: the first `m` follow when
+    // each is shown by one of those from `m` on or, a ghost one, by the result.
+    let (mut first, mut shown_until) = (0, usize::MAX);
+    for (i, (mult, name, _)) in written.iter().enumerate() {
+        let result = *mult == Mult::Ghost && in_result.contains(name) && at.get(name) == Some(&i);
+        shown_until = shown_until.min(if result { usize::MAX } else { last[i].unwrap_or(0) });
+        let m = i + 1;
+        if shown_until >= m && types <= m {
+            first = m;
+        }
+    }
+    Implied {
+        params: count(params.len()),
+        facts: count(facts),
+        first: count(first),
+        first_is_type: params.first().is_some_and(|(_, _, ty)| is_sort(ty)),
+        gives,
+    }
 }
 
 /// What calls of what `d` declares may leave out, by full name: of itself and of `f.unfold`,
-/// or of its constructors.
-pub fn of_decl(d: &Decl) -> Vec<(String, Implied)> {
+/// or of its constructors. The types of `d` are completed.
+fn of_decl(d: &Decl, globals: &Globals, vis: Vis) -> Vec<(String, Implied)> {
+    let own = match d {
+        Decl::Data { name, .. } => Some(name.name.as_str()),
+        _ => None,
+    };
+    let is_type = |n: &str| own == Some(n) || is_type_name(n, globals, vis);
+    let gives = |params: &[P], ty: &Expr| gives(ty, &|n| params.iter().any(|(_, p, _)| *p == n));
     match d {
-        Decl::Fn { name, params, decreases, .. } => {
-            let i = of_params(params, 0);
-            let unfold = decreases.iter().map(|_| (format!("{}{UNFOLD_SUFFIX}", name.name), i));
+        Decl::Fn { name, params, decreases, ret, .. } => {
+            let params = listed(params);
+            let i = of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type);
+            let unfold = decreases.iter().map(|_| {
+                // It has the parameters of the function and gives a proof.
+                (format!("{}{UNFOLD_SUFFIX}", name.name), Implied { first: 0, gives: Gives::Other, ..i })
+            });
             [(name.name.clone(), i)].into_iter().chain(unfold).collect()
         }
-        Decl::Extern { name, params, .. } => vec![(name.name.clone(), of_params(params, 0))],
+        Decl::Extern { name, params, ret, .. } => {
+            let params = listed(params);
+            vec![(name.name.clone(), of_params(&params, gives(&params, ret), &all_shown(ret, &is_type), &is_type))]
+        }
         Decl::Data { name, params, ctors, .. } => ctors
             .iter()
-            .map(|c| (format!("{}.{}", name.name, c.name.name), of_params(&c.fields, params.len())))
+            .map(|c| {
+                let own = params.iter().map(|p| (Mult::Ghost, p.name.name.as_str(), &p.ty));
+                let all: Vec<P> = own.chain(listed(&c.fields)).collect();
+                let in_result = params.iter().map(|p| p.name.name.as_str()).collect();
+                (format!("{}.{}", name.name, c.name.name), of_params(&all, Gives::Other, &in_result, &is_type))
+            })
             .collect(),
         Decl::Axiom { name, ty, .. } => {
-            let mut params = Vec::new();
-            let mut ty = ty;
+            let (mut params, mut ty) = (Vec::new(), ty);
             while let ExprKind::Pi { binder, dom, cod } = &ty.kind {
                 let (mult, id) = binder.as_ref().map_or((Mult::Many, "_"), |(m, id)| (*m, id.name.as_str()));
                 params.push((mult, id, &**dom));
                 ty = cod;
             }
-            let n = u32::try_from(params.len()).unwrap_or(u32::MAX);
-            vec![(name.name.clone(), Implied { params: n, facts: facts_at_end(&params) })]
+            vec![(name.name.clone(), of_params(&params, gives(&params, ty), &all_shown(ty, &is_type), &is_type))]
         }
         Decl::TypeConst { .. } => Vec::new(),
     }
 }
 
-/// Fills in the arguments that `d` leaves out. `own` is what [`of_decl`] says of `d`, which
-/// `globals` need not know yet. The arguments written `auto` that could be left out are added
-/// to `written`: the span from the end of the argument before them, or of the `(`, to the last.
-pub fn complete(d: &mut Decl, own: &[(String, Implied)], globals: &Globals, vis: Vis, written: &mut Vec<Span>) {
-    let mut c = Completer { own, globals, vis, locals: Vec::new(), loops: Vec::new(), written };
-    match d {
-        Decl::Data { params, ctors, .. } => {
-            c.params(params);
-            for ctor in ctors {
-                let mark = c.locals.len();
-                c.params(&mut ctor.fields);
-                c.locals.truncate(mark);
+/// Whether the global `n` is a data type or a builtin type.
+fn is_type_name(n: &str, globals: &Globals, vis: Vis) -> bool {
+    [I64, BOOL].contains(&n) || matches!(globals.visible_kind(n, vis), Some(GlobalKind::Data { .. } | GlobalKind::TypeConst { .. }))
+}
+
+/// What a value of the type `ty` is, where `hidden` tells the names that do not mean the globals.
+fn gives(ty: &Expr, hidden: &dyn Fn(&str) -> bool) -> Gives {
+    match &ty.kind {
+        ExprKind::Name(n) if n == BOOL && !hidden(n) => Gives::Bool,
+        _ if is_sort(ty) => Gives::Type,
+        _ => Gives::Other,
+    }
+}
+
+/// Fills in what the declarations `ds` leave out: one, or the members of a group. `notes` takes
+/// down what they could leave out and what they do. Returns what calls of them may leave out.
+pub fn complete(ds: &mut [&mut Decl], globals: &Globals, vis: Vis, later: &HashMap<String, bool>, notes: Notes, diags: &mut Vec<Diag>) -> Vec<(String, Implied)> {
+    let mut c = Completer { own: Vec::new(), globals, vis, later, locals: Vec::new(), loops: Vec::new(), notes, diags };
+    // No type of theirs mentions one of them, so what may be left out is known before the bodies.
+    for d in ds.iter_mut() {
+        c.locals.clear();
+        match &mut **d {
+            Decl::Data { params, ctors, .. } => {
+                c.params(params);
+                for ctor in ctors {
+                    let mark = c.locals.len();
+                    c.params(&mut ctor.fields);
+                    c.locals.truncate(mark);
+                }
             }
+            Decl::Fn { params, ret, .. } | Decl::Extern { params, ret, .. } => {
+                c.params(params);
+                c.ty(ret);
+            }
+            Decl::TypeConst { params, .. } => c.params(params),
+            Decl::Axiom { ty, .. } => c.ty(ty),
         }
-        Decl::Fn { params, ret, decreases, body, .. } => {
-            c.params(params);
-            c.expr(ret);
+    }
+    let own: Vec<_> = ds.iter().flat_map(|d| of_decl(d, globals, vis)).collect();
+    c.own.clone_from(&own);
+    for d in ds {
+        c.locals.clear();
+        if let Decl::Fn { params, decreases, body, .. } = &mut **d {
+            for p in params.iter() {
+                c.bind(&p.name, &p.ty);
+            }
             if let Some(m) = decreases {
                 c.expr(m);
             }
             c.expr(body);
         }
-        Decl::Extern { params, ret, .. } => {
-            c.params(params);
-            c.expr(ret);
-        }
-        Decl::TypeConst { params, .. } => c.params(params),
-        Decl::Axiom { ty, .. } => c.expr(ty),
+        c.note(d);
     }
+    own
+}
+
+/// `params` with their places.
+fn placed(params: &[Param]) -> Vec<(&Ident, &Expr, Span)> {
+    params.iter().map(|p| (&p.name, &p.ty, p.span)).collect()
+}
+
+/// A name in scope: how many arguments it takes and what it is with them.
+struct Local {
+    name: String,
+    params: usize,
+    gives: Gives,
 }
 
 struct Completer<'a> {
-    own: &'a [(String, Implied)],
+    own: Vec<(String, Implied)>,
     globals: &'a Globals,
     vis: Vis<'a>,
-    locals: Vec<String>,
+    /// The names that the file declares after this declaration.
+    later: &'a HashMap<String, bool>,
+    locals: Vec<Local>,
     /// What `continue` may leave out in the enclosing loops, innermost last.
     loops: Vec<Implied>,
-    written: &'a mut Vec<Span>,
+    notes: Notes<'a>,
+    diags: &'a mut Vec<Diag>,
 }
 
 impl Completer<'_> {
+    /// Takes down how the header of `d`, which is complete, is written.
+    fn note(&mut self, d: &Decl) {
+        self.notes.item = d.span();
+        let hidden = |params: &[Param], n: &str| params.iter().any(|p| p.name.name == n);
+        match d {
+            Decl::Data { ctors, .. } => {
+                for c in ctors {
+                    let facts = facts_at_end(&listed(&c.fields));
+                    self.notes.facts(&placed(&c.fields), if facts == 1 { 1 } else { 0 }, c.name.span.end, c.span.end, None, "");
+                }
+            }
+            Decl::Fn { kind, name, params, ret, body, .. } => {
+                self.notes.facts(&placed(params), facts_at_end(&listed(params)), name.span.end, ret.span.end, Some(d.span()), "");
+                match kind {
+                    FnKind::Proc if name.name == "main" => self.notes.main(ret, body),
+                    FnKind::Proc => self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n))),
+                    FnKind::Total => {}
+                }
+            }
+            Decl::Extern { kind, name, params, ret, link, .. } => {
+                if *link == Link::Builtin {
+                    self.notes.facts(&placed(params), facts_at_end(&listed(params)), name.span.end, ret.span.end, Some(d.span()), "");
+                }
+                if *kind == FnKind::Proc {
+                    self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n)));
+                }
+            }
+            Decl::TypeConst { .. } | Decl::Axiom { .. } => {}
+        }
+    }
+
+    /// Whether `ty` is `Eq(Bool, c, true)` with a `c` that is written as a condition.
+    fn is_equation(&self, ty: &Expr) -> bool {
+        match &ty.kind {
+            ExprKind::Call { groups, .. } => is_fact(ty, &|n| self.local(n).is_some()) && groups.iter().any(|g| g.args.get(1).is_some_and(|c| self.is_condition(c))),
+            _ => false,
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<&Local> {
+        self.locals.iter().rfind(|l| l.name == name)
+    }
+
+    /// Adds the name of a variable of the type `ty`.
+    fn bind(&mut self, name: &Ident, ty: &Expr) {
+        let (mut params, mut ty) = (0, ty);
+        while let ExprKind::Pi { cod, .. } = &ty.kind {
+            params += 1;
+            ty = cod;
+        }
+        let gives = gives(ty, &|n| self.local(n).is_some());
+        self.locals.push(Local { name: name.name.clone(), params, gives });
+    }
+
+    /// Adds a name of which nothing is known.
+    fn unknown(&mut self, name: &Ident) {
+        self.locals.push(Local { name: name.name.clone(), params: 0, gives: Gives::Other });
+    }
+
+    /// Adds the name of a `let`.
+    fn bind_let(&mut self, name: &Ident, ty: Option<&Expr>, val: &Expr) {
+        match ty {
+            Some(ty) => self.bind(name, ty),
+            None => {
+                let gives = if self.is_condition(val) {
+                    Gives::Bool
+                } else if self.is_type(val) {
+                    Gives::Type
+                } else {
+                    Gives::Other
+                };
+                self.locals.push(Local { name: name.name.clone(), params: 0, gives });
+            }
+        }
+    }
+
     fn params(&mut self, params: &mut [Param]) {
         for p in params {
-            self.expr(&mut p.ty);
-            self.locals.push(p.name.name.clone());
+            self.ty(&mut p.ty);
+            self.bind(&p.name, &p.ty);
         }
     }
 
     fn implied(&self, callee: &Expr) -> Implied {
         let ExprKind::Name(path) = &callee.kind else { return Implied::default() };
-        if self.locals.iter().any(|l| l == path) {
+        if self.local(path).is_some() {
             return Implied::default();
         }
         match self.own.iter().find(|(n, _)| n == path) {
@@ -150,24 +428,139 @@ impl Completer<'_> {
         }
     }
 
-    /// Adds the arguments left out of `args`, whose list ends at `end` with its `)`.
-    fn fill(&mut self, args: &mut Vec<Expr>, i: Implied, whole: Span) {
+    /// What `e` is, a name or a call with all arguments, where that is known.
+    fn gives(&self, e: &Expr) -> Gives {
+        let (callee, args) = match &e.kind {
+            ExprKind::Name(_) => (e, 0),
+            ExprKind::Call { callee, groups } => (&**callee, groups.iter().map(|g| g.args.len()).sum()),
+            _ => return Gives::Other,
+        };
+        let ExprKind::Name(path) = &callee.kind else { return Gives::Other };
+        if let Some(l) = self.local(path) {
+            return if l.params == args { l.gives } else { Gives::Other };
+        }
+        if [BOOL_TRUE, BOOL_FALSE].contains(&path.as_str()) {
+            return Gives::Bool;
+        }
+        let i = self.implied(callee);
+        if i.params as usize == args { i.gives } else { Gives::Other }
+    }
+
+    /// Whether `e`, completed, is written as a condition.
+    fn is_condition(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Binary { ops, .. } => ops.iter().any(|(op, _)| op.level() == Level::Comparison),
+            ExprKind::Logic { .. } | ExprKind::Not { .. } | ExprKind::Bool(_) => true,
+            _ => self.gives(e) == Gives::Bool,
+        }
+    }
+
+    /// Whether `e` is written as a type.
+    fn is_type(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Type(_) | ExprKind::Own | ExprKind::Pi { .. } | ExprKind::Holds(_) | ExprKind::Global(_) => true,
+            ExprKind::Name(n) if self.local(n).is_none() && is_type_name(n, self.globals, self.vis) => true,
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Name(n) if self.local(n).is_none() && (n == SPECIAL_EQ || n == PROC || is_type_name(n, self.globals, self.vis)) => true,
+                _ => self.gives(e) == Gives::Type,
+            },
+            _ => self.gives(e) == Gives::Type,
+        }
+    }
+
+    /// Completes `e`, which stands where a type does.
+    fn ty(&mut self, e: &mut Expr) {
+        let span = e.span;
+        if let ExprKind::Condition(cond) = &mut e.kind {
+            let mut cond = std::mem::replace(&mut **cond, Expr { kind: ExprKind::Hole, span });
+            self.expr(&mut cond);
+            *e = if is_fact(&cond, &|n| self.local(n).is_some()) {
+                self.notes.equation(&cond, self.is_equation(&cond));
+                cond
+            } else {
+                self.notes.condition(span);
+                if self.is_type(&cond) {
+                    self.diags.push(
+                        Diag::new(codes::WHERE_CONDITION, span, "expected a condition after `where` (a `Bool`, or an equation of the type `i64` or `Bool`), found another type")
+                            .note("hint: any other proposition is a parameter or a field, `ghost h: P`, and calls give the proof of it"),
+                    );
+                }
+                Expr { kind: ExprKind::Holds(Box::new(cond)), span }
+            };
+            return;
+        }
+        self.expr(e);
+        if self.is_condition(e) {
+            self.notes.condition(span);
+            let cond = std::mem::replace(e, Expr { kind: ExprKind::Hole, span });
+            *e = Expr { kind: ExprKind::Holds(Box::new(cond)), span };
+        } else {
+            self.notes.equation(e, self.is_equation(e));
+        }
+    }
+
+    /// Adds the arguments left out of `args`, a list of `callee` that ends at the end of `whole`
+    /// with its `)`.
+    fn fill(&mut self, args: &mut Vec<Expr>, i: Implied, callee: Span, whole: Span) {
         let autos = args.iter().rev().take(i.facts as usize).take_while(|a| matches!(a.kind, ExprKind::Auto) && a.span.start < a.span.end);
         let autos = if args.len() == i.params as usize { autos.count() } else { 0 };
         if let (Some(last), true) = (args.last(), autos > 0) {
             let from = args.len().checked_sub(autos + 1).and_then(|k| args.get(k)).map(|a| a.span.end);
             let first = args.get(args.len() - autos).map_or(last.span.start, |a| a.span.start);
-            self.written.push(Span::new(last.span.file, from.unwrap_or(first), last.span.end));
+            self.notes.written.push(Span::new(last.span.file, from.unwrap_or(first), last.span.end));
         }
+        let (first, last) = i.left_out(args.len(), args.first().is_some_and(|a| self.is_type(a)));
+        args.splice(0..0, (0..first).map(|_| Expr { kind: ExprKind::LeftOut, span: callee }));
         let at = whole.end.saturating_sub(1);
-        for _ in 0..i.left_out(args.len()) {
-            args.push(Expr { kind: ExprKind::Auto, span: Span::new(whole.file, at, at) });
-        }
+        args.extend((0..last).map(|_| Expr { kind: ExprKind::Auto, span: Span::new(whole.file, at, at) }));
+        self.notes.arguments(args, callee, (first, last), i.first as usize, whole.end);
     }
 
-    fn scoped(&mut self, names: impl IntoIterator<Item = String>, e: &mut Expr) {
+    /// Writes the call that `print(x)` or `print_line(x)` stands for in its place, where nothing has
+    /// that name. Returns whether it is one of these.
+    fn print(&mut self, callee: &mut Expr, groups: &mut [ArgGroup]) -> bool {
+        let ExprKind::Name(name) = &callee.kind else { return false };
+        let line = name == "print_line";
+        if !line && name != "print" {
+            return false;
+        }
+        let known = self.local(name).is_some()
+            || self.later.contains_key(name)
+            || self.own.iter().any(|(n, _)| n == name)
+            || self.globals.visible_kind(name, self.vis).is_some();
+        let [ArgGroup { args, .. }] = groups else { return false };
+        if known || args.len() != 1 {
+            return false;
+        }
+        let Some(x) = args.pop() else { return false };
+        let at = x.span;
+        let one = matches!(x.kind, ExprKind::Str(_)).then(|| x.clone());
+        let mut parts = match x.kind {
+            ExprKind::Text(parts) => parts,
+            ExprKind::Str(_) => vec![x],
+            _ => vec![Expr { kind: ExprKind::Str(Rc::from([])), span: Span::new(at.file, at.start, at.start) }, x],
+        };
+        if line {
+            match parts.last_mut() {
+                Some(Expr { kind: ExprKind::Str(bytes), .. }) => *bytes = bytes.iter().copied().chain(*b"\n").collect(),
+                _ => parts.push(Expr { kind: ExprKind::Str(Rc::from(*b"\n")), span: Span::new(at.file, at.end, at.end) }),
+            }
+        }
+        let (f, arg) = match <[Expr; 1]>::try_from(parts) {
+            Ok([literal]) => (IO_PRINT_STR, literal),
+            Err(parts) => (STD_PRINT, Expr { kind: ExprKind::Text(parts), span: at }),
+        };
+        self.notes.print(callee.span, f, one.as_ref(), at, line);
+        args.push(arg);
+        callee.kind = ExprKind::Name(f.to_string());
+        true
+    }
+
+    fn scoped<'i>(&mut self, names: impl IntoIterator<Item = &'i Ident>, e: &mut Expr) {
         let mark = self.locals.len();
-        self.locals.extend(names);
+        for name in names {
+            self.unknown(name);
+        }
         self.expr(e);
         self.locals.truncate(mark);
     }
@@ -180,26 +573,35 @@ impl Completer<'_> {
             | ExprKind::Name(_)
             | ExprKind::Type(_)
             | ExprKind::Hole
-            | ExprKind::Str(_)
             | ExprKind::Own
             | ExprKind::Auto
+            | ExprKind::LeftOut
+            | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
+            ExprKind::Str(_) => self.notes.string(span),
+            ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
             ExprKind::Loop { vars, ret, body } => {
                 for v in vars.iter_mut() {
                     self.expr(&mut v.init);
                 }
-                self.expr(ret);
+                self.ty(ret);
                 let mark = self.locals.len();
                 for v in vars.iter_mut() {
-                    self.expr(&mut v.ty);
-                    self.locals.push(v.name.name.clone());
+                    self.ty(&mut v.ty);
+                    self.bind(&v.name, &v.ty);
                 }
                 let facts = {
                     let list: Vec<_> = vars.iter().map(|v| (if v.ghost { Mult::Ghost } else { Mult::Many }, v.name.name.as_str(), &v.ty)).collect();
-                    let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x == n));
-                    if [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed) { 0 } else { facts_at_end(&list) }
+                    let shadowed = |n: &str| self.locals.get(..mark).is_some_and(|l| l.iter().any(|x| x.name == n));
+                    let shadowed = [SPECIAL_EQ, BOOL, I64].into_iter().any(shadowed);
+                    // What is written as a condition is one whatever those names are.
+                    let holds = list.iter().rev().take_while(|(m, _, ty)| *m == Mult::Ghost && matches!(ty.kind, ExprKind::Holds(_))).count();
+                    if shadowed { holds } else { facts_at_end(&list) }
                 };
-                self.loops.push(Implied { params: u32::try_from(vars.len()).unwrap_or(u32::MAX), facts });
+                let all: Vec<_> = vars.iter().map(|v| (&v.name, &v.ty, v.span)).collect();
+                let starts = vars.iter().rev().take(facts).take_while(|v| matches!(v.init.kind, ExprKind::Auto)).count();
+                self.notes.facts(&all, starts, span.start + 4, ret.span.end, Some(span), " = auto");
+                self.loops.push(Implied { params: count(vars.len()), facts: count(facts), ..Implied::default() });
                 self.expr(body);
                 self.loops.pop();
                 self.locals.truncate(mark);
@@ -209,33 +611,79 @@ impl Completer<'_> {
                     self.expr(a);
                 }
                 let i = self.loops.last().copied().unwrap_or_default();
-                self.fill(args, i, span);
+                let word = Span::new(span.file, span.start, span.start + 8);
+                self.fill(args, i, word, span);
             }
             ExprKind::Break { value } => self.expr(value),
             ExprKind::Call { callee, groups } => {
+                let print = self.print(callee, groups);
                 self.expr(callee);
                 for a in groups.iter_mut().flat_map(|g| &mut g.args) {
                     self.expr(a);
                 }
-                let i = self.implied(callee);
-                if let [g] = groups.as_mut_slice() {
-                    self.fill(&mut g.args, i, g.span);
+                if print {
+                    return;
                 }
+                let i = self.implied(callee);
+                match groups.as_mut_slice() {
+                    // The result of a proc type.
+                    [g] if matches!(&callee.kind, ExprKind::Name(n) if n == PROC) => {
+                        for a in &mut g.args {
+                            self.notes.result(a, matches!(&a.kind, ExprKind::Name(n) if n == UNIT && self.local(n).is_none()));
+                            if !self.is_condition(a) {
+                                self.notes.equation(a, self.is_equation(a));
+                                continue;
+                            }
+                            self.notes.condition(a.span);
+                            let cond = std::mem::replace(a, Expr { kind: ExprKind::Hole, span: a.span });
+                            *a = Expr { span: cond.span, kind: ExprKind::Holds(Box::new(cond)) };
+                        }
+                    }
+                    [g] => self.fill(&mut g.args, i, callee.span, g.span),
+                    _ => {}
+                }
+                self.notes.call(e, &|n| self.locals.iter().all(|l| l.name != n));
             }
             ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => {
                 for o in operands {
                     self.expr(o);
                 }
             }
+            ExprKind::Text(parts) => {
+                for p in parts.iter_mut() {
+                    self.expr(p);
+                }
+                self.notes.parts(span, parts);
+            }
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.expr(operand),
             ExprKind::Field { scrut, .. } => self.expr(scrut),
+            ExprKind::At { base, index } => {
+                self.expr(base);
+                self.expr(index);
+                self.notes.element(span, base, index);
+            }
             ExprKind::Pi { binder, dom, cod } => {
-                self.expr(dom);
-                self.scoped(binder.iter().map(|(_, id)| id.name.clone()), cod);
+                self.ty(dom);
+                let mark = self.locals.len();
+                if let Some((_, name)) = binder {
+                    self.bind(name, dom);
+                }
+                self.ty(cod);
+                self.locals.truncate(mark);
+                if let ExprKind::Pi { binder: Some((Mult::Ghost, name)), dom: cond, cod: ret } = &cod.kind {
+                    // The last parameter of a proc type.
+                    if let (ExprKind::Call { callee, groups }, true) = (&ret.kind, is_fact(cond, &|n| self.local(n).is_some())) {
+                        if let (true, Some(ret)) = (matches!(&callee.kind, ExprKind::Name(n) if n == PROC), groups.first().and_then(|g| g.args.first())) {
+                            self.notes.proc_type(dom, name, cond, ret);
+                        }
+                    }
+                }
             }
             ExprKind::Lam { params, body, .. } => {
                 let mark = self.locals.len();
                 self.params(params);
+                self.notes.lambda(params);
+                params.iter().filter(|p| matches!(p.ty.kind, ExprKind::LeftOut)).for_each(|p| self.notes.untyped(&p.name));
                 let loops = std::mem::take(&mut self.loops);
                 self.expr(body);
                 self.loops = loops;
@@ -247,20 +695,22 @@ impl Completer<'_> {
                     match s {
                         Stmt::Let { name, ty, val, .. } => {
                             if let Some(ty) = ty {
-                                self.expr(ty);
+                                self.ty(ty);
                             }
                             self.expr(val);
-                            self.locals.push(name.name.clone());
+                            self.bind_let(name, ty.as_ref(), val);
                         }
                         Stmt::Expr { expr, .. } | Stmt::Spawn { call: expr, .. } => self.expr(expr),
                         Stmt::Par { branches, .. } => {
                             for b in branches.iter_mut() {
                                 if let Some(ty) = &mut b.ty {
-                                    self.expr(ty);
+                                    self.ty(ty);
                                 }
                                 self.expr(&mut b.val);
                             }
-                            self.locals.extend(branches.iter().map(|b| b.name.name.clone()));
+                            for b in branches.iter() {
+                                self.bind_let(&b.name, b.ty.as_ref(), &b.val);
+                            }
                         }
                     }
                 }
@@ -270,20 +720,47 @@ impl Completer<'_> {
             ExprKind::Match(m) => {
                 self.expr(&mut m.scrut);
                 if let Some(r) = &mut m.returns {
-                    self.scoped(m.as_name.iter().map(|id| id.name.clone()), r);
+                    let mark = self.locals.len();
+                    if let Some(name) = &m.as_name {
+                        self.unknown(name);
+                    }
+                    self.ty(r);
+                    self.locals.truncate(mark);
                 }
                 for arm in &mut m.arms {
-                    let names = arm.binders.iter().chain(&m.with_name).map(|id| id.name.clone());
-                    self.scoped(names, &mut arm.body);
+                    self.scoped(arm.binders.iter().chain(&m.with_name), &mut arm.body);
                 }
             }
-            ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id.name.clone()), body),
+            ExprKind::Rename { names, body } => self.scoped(names.iter().map(|(id, _)| id), body),
             ExprKind::If { cond, with_name, then_, else_ } => {
                 self.expr(cond);
                 for e in [then_, else_] {
-                    self.scoped(with_name.iter().map(|id| id.name.clone()), e);
+                    self.scoped(with_name.iter(), e);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(params: u32, facts: u32, first: u32) -> Implied {
+        Implied { params, facts, first, first_is_type: true, gives: Gives::Other }
+    }
+
+    #[test]
+    fn counting_decides_what_a_call_leaves_out() {
+        // `Array.get(T, n, a, i, lo, hi)`.
+        let get = call(6, 2, 2);
+        let short = |given| get.left_out(given, false);
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7].map(short), [(0, 0), (0, 0), (2, 2), (2, 1), (0, 2), (0, 1), (0, 0), (0, 0)]);
+        // With a type first it is a function that waits for the rest.
+        assert_eq!([2, 3].map(|n| get.left_out(n, true)), [(0, 0), (0, 0)]);
+        // `Option.none(T)`.
+        assert_eq!([0, 1].map(|n| call(1, 0, 1).left_out(n, false)), [(1, 0), (0, 0)]);
+        // Nothing follows: as in 3.6.
+        assert_eq!([0, 1, 2, 3].map(|n| call(3, 2, 0).left_out(n, false)), [(0, 0), (0, 2), (0, 1), (0, 0)]);
     }
 }

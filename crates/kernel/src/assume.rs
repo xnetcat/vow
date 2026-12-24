@@ -77,6 +77,8 @@ fn unelaborated(t: &Term) -> Option<&'static str> {
                 Some("a `match` arm without its multiplicities")
             }
             Term::Field { .. } => Some("a field access"),
+            Term::LeftOut { .. } => Some("an argument that is left out"),
+            Term::ByType { .. } => Some("a call without its function"),
             _ => None,
         };
     });

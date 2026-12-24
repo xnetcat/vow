@@ -97,6 +97,17 @@ impl Checker<'_> {
         r
     }
 
+    /// `proc_body` where the type of the result is not known: it is what the body gives.
+    pub(crate) fn infer_proc_body(&mut self, ctx: &mut Ctx, body: &Term, mode: Mode, span: Span) -> R<(TermRef, V)> {
+        self.proc_value(mode, span, "a function for a `proc` parameter")?;
+        let depth = std::mem::take(&mut self.lam_depth);
+        let loops = std::mem::take(&mut self.loops);
+        let r = self.infer(ctx, body, Mode::Runtime, Pos::Stmt);
+        self.lam_depth = depth;
+        self.loops = loops;
+        r
+    }
+
     /// The lambda that calls `arg`, when `dom` is a proc type and `arg` a function that is
     /// not of a proc type itself: a proc or fn, possibly applied to its ghost arguments, or
     /// a variable.

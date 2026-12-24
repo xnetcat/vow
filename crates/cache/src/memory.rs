@@ -22,14 +22,27 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::UNFOLD_SUFFIX;
+use vow_core::builtins::{FLOAT_PUSH, INDEXED, STD_APPEND, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT, UNFOLD_SUFFIX};
 use vow_core::{Decl, Diag, FnDecl, Name, RecDecl, Span, Term};
 use vow_kernel::sha256;
 
 use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
-/// What the names of the laws end with that `auto` looks for (LANGUAGE.md 8.1).
+/// What the names end with that the kernel looks for without a declaration mentioning them: those
+/// of the laws of `auto` (LANGUAGE.md 8.1) and of the functions that `a[i]` and `$"..{x}.."` find
+/// by a type (3.7). All of them are called laws here.
 const LAW_SUFFIXES: [&str; 5] = ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"];
+const SHOW_SUFFIX: &str = ".show";
+const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
+
+/// What the law or the function `name`, which is found by its name, is about.
+pub(crate) fn about(name: &str) -> Option<&str> {
+    LAW_SUFFIXES.iter().chain([&SHOW_SUFFIX]).find_map(|s| name.strip_suffix(s))
+}
+
+fn is_law(name: &str) -> bool {
+    about(name).is_some() || BY_TYPE.contains(&name) || INDEXED.iter().any(|(_, f)| *f == name)
+}
 
 /// The results of earlier checks, shared by every [`CachedEnv`] they are given to.
 #[derive(Clone)]
@@ -293,7 +306,7 @@ impl CachedEnv {
     /// in its file.
     fn added(&mut self, names: &[Name], decl: &Decl) -> Hash {
         let mut b = self.revisions(names).0.to_vec();
-        b.extend(names.iter().map(|n| u8::from(self.is_in_file(n, decl.span().file))));
+        b.extend(names.iter().map(|n| u8::from(self.is_found_in(n, decl.span().file))));
         sha256(&b)
     }
 
@@ -450,7 +463,7 @@ impl CachedEnv {
             self.owe(d);
         }
         let Some(r) = &mut self.recall else { return };
-        for name in decl.names().filter(|n| LAW_SUFFIXES.iter().any(|s| n.ends_with(s))) {
+        for name in decl.names().filter(|n| is_law(n)) {
             r.laws.push((name.clone(), decl.span().file, text));
         }
         for n in declared(decl) {

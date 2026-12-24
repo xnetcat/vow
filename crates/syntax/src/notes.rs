@@ -1,0 +1,640 @@
+//! Where a text writes in full what has a short form, and where it uses one (docs/LANGUAGE.md
+//! 3.6 and 3.7): the changes that `vow fmt --light` and `vow expand` make. [`crate::implied`]
+//! completes a declaration and calls this for every form that it meets.
+//!
+//! A change noted here is a proposal. Whoever makes it compares the core terms: what is written
+//! here never decides what a program means.
+
+use crate::ast::*;
+use vow_core::builtins::{BOOL, FLOAT_PUSH, INDEXED, IO_PRINT_STR, SPECIAL_EQ, STD_APPEND, STD_PRINT, STD_PUSH_I64, STD_SHOW_BOOL, STR_CONCAT};
+use vow_core::rewrite::{Change, Piece, Slot};
+use vow_core::Span;
+
+/// Which changes of a text to look for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wanted {
+    #[default]
+    Nothing,
+    /// Long forms that have a short one: conditions, `where`, `a[i]`, texts, `print` and procs
+    /// without a result.
+    Forms,
+    /// First arguments that follow from the others.
+    Arguments,
+    /// The types of a lambda's parameters.
+    Parameters,
+    /// Every short form, to be written in full.
+    Full,
+}
+
+/// What is noted of a file.
+#[derive(Default)]
+pub(crate) struct Noted {
+    pub wanted: Wanted,
+    pub written: Vec<Span>,
+    pub changes: Vec<Change>,
+}
+
+impl Noted {
+    /// To note things in the text `src`.
+    pub fn at<'a>(&'a mut self, src: &'a str) -> Notes<'a> {
+        Notes { src, wanted: self.wanted, written: &mut self.written, changes: &mut self.changes, item: Span::NONE, lines: Vec::new() }
+    }
+}
+
+pub(crate) struct Notes<'a> {
+    pub src: &'a str,
+    pub wanted: Wanted,
+    /// The arguments written `auto` that could be left out: from the end of the argument before
+    /// them, or of the `(`, to the last.
+    pub written: &'a mut Vec<Span>,
+    pub changes: &'a mut Vec<Change>,
+    /// The bytes of the declaration.
+    pub item: Span,
+    /// The texts with values that `print_line` added a line feed to.
+    lines: Vec<Span>,
+}
+
+/// A condition as a ghost parameter: its name, its type and all of it.
+type Fact<'e> = (&'e Ident, &'e Expr, Span);
+
+fn calls(e: &Expr) -> Option<(&str, &Expr, &[Expr])> {
+    let ExprKind::Call { callee, groups } = &e.kind else { return None };
+    let (ExprKind::Name(f), [g]) = (&callee.kind, groups.as_slice()) else { return None };
+    Some((f, callee, &g.args))
+}
+
+fn written(e: &Expr) -> bool {
+    e.span.start < e.span.end
+}
+
+/// `text`, the inside of a string, as that of a text with values.
+fn doubled(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match c {
+            '\\' => {
+                let escape = chars.next();
+                out.extend(escape);
+                if escape == Some('u') {
+                    for c in chars.by_ref() {
+                        out.push(c);
+                        if c == '}' {
+                            break;
+                        }
+                    }
+                }
+            }
+            '{' | '}' => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The inside of a part of a text as that of a string.
+fn undoubled(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        // The second one, or what `\` protects.
+        let next = matches!(c, '\\' | '{' | '}').then(|| chars.next()).flatten();
+        out.extend(next.filter(|_| c == '\\'));
+        if c == '\\' && next == Some('u') {
+            for c in chars.by_ref() {
+                out.push(c);
+                if c == '}' {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+impl Notes<'_> {
+    fn short(&self) -> bool {
+        self.wanted == Wanted::Forms
+    }
+
+    fn full(&self) -> bool {
+        self.wanted == Wanted::Full
+    }
+
+    fn text(&self, start: u32, end: u32) -> &str {
+        self.src.get(start as usize..end as usize).unwrap_or("")
+    }
+
+    fn of(&self, span: Span) -> &str {
+        self.text(span.start, span.end)
+    }
+
+    fn is_word(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+
+    /// Whether the declaration uses `name` within `span` more often than where it is declared.
+    fn is_used(&self, name: &str, span: Span) -> bool {
+        let text = self.of(span);
+        let whole = |at: &usize| {
+            let (before, after) = (text[..*at].chars().next_back(), text[at + name.len()..].chars().next());
+            !before.is_some_and(|c| Self::is_word(c) || c == '.') && !after.is_some_and(Self::is_word)
+        };
+        text.match_indices(name).map(|m| m.0).filter(whole).count() > 1
+    }
+
+    /// Adds `c` unless it would take a comment away.
+    fn add(&mut self, c: Change) {
+        if !c.edits.iter().any(|e| self.of(e.span).contains("//")) {
+            self.changes.push(c);
+        }
+    }
+
+    /// The byte after `(` or `,` and space from `at`, if one of `wanted` comes next.
+    fn next(&self, at: u32, wanted: char) -> Option<u32> {
+        let rest = self.src.get(at as usize..)?;
+        let space = rest.len() - rest.trim_start().len();
+        rest.trim_start().starts_with(wanted).then(|| at + space as u32 + 1)
+    }
+
+    // ---- conditions ----
+
+    /// The type `ty`. If it is `Eq(Bool, c, true)`, `condition` tells whether `c` alone means that.
+    pub fn equation(&mut self, ty: &Expr, condition: bool) {
+        if !self.short() || !condition || !written(ty) {
+            return;
+        }
+        let Some((SPECIAL_EQ, _, [b, c, t])) = calls(ty) else { return };
+        if matches!(&b.kind, ExprKind::Name(n) if n == BOOL) && matches!(t.kind, ExprKind::Bool(true)) {
+            let (file, mut change) = (ty.span.file, Change::default());
+            change.replace(ty.span.start, c.span.start, file, vec![]).replace(c.span.end, ty.span.end, file, vec![]);
+            self.add(change);
+        }
+    }
+
+    /// The condition at `span`, which stands for an equation.
+    pub fn condition(&mut self, span: Span) {
+        if self.full() && span.start < span.end {
+            let mut change = Change::default();
+            change.before(span.start, span.file, vec![format!("{SPECIAL_EQ}({BOOL}, ").as_str().into()]).after(span.end, span.file, vec![", true)".into()]);
+            self.add(change);
+        }
+    }
+
+    /// The conditions among `facts`, the parameters of something: those written after its `where`.
+    /// Returns the number of the first and the first byte of the word.
+    fn conditions(&self, spans: &[Span]) -> Option<(usize, u32)> {
+        spans.iter().enumerate().find_map(|(i, s)| {
+            let before = self.src.get(..s.start as usize)?.trim_end().strip_suffix("where")?;
+            (!before.ends_with(Self::is_word) && written_span(*s)).then_some((i, before.len() as u32))
+        })
+    }
+
+    /// `ghost a: T` for each of `facts`, for the end of a list that is not empty.
+    fn parameters(&self, facts: &[Fact], value: &str) -> Vec<Piece> {
+        facts.iter().flat_map(|(name, ty, _)| [format!(", ghost {}: ", name.name).as_str().into(), Piece::Source(ty.span), value.into()]).collect()
+    }
+
+    /// ` where c, name: c` for `facts`. A name that is `used` nowhere is left out.
+    fn wheres(&self, facts: &[Fact], used: impl Fn(&str) -> bool) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for (i, (name, ty, _)) in facts.iter().enumerate() {
+            out.push(if i == 0 { " where ".into() } else { ", ".into() });
+            if name.name != "_" && used(&name.name) {
+                out.push(format!("{}: ", name.name).as_str().into());
+            }
+            out.push(Piece::Source(ty.span));
+        }
+        out
+    }
+
+    /// The parameters `all` of a function, a constructor or a loop, of which the last `facts` are
+    /// conditions. The list starts after byte `open`, and `end` is where the `where` belongs.
+    /// `scope` is where the names can be used; without it they are kept. `value` is what follows
+    /// each in the list.
+    pub fn facts(&mut self, all: &[Fact], facts: usize, open: u32, end: u32, scope: Option<Span>, value: &str) {
+        let file = self.item.file;
+        let mut change = Change::default();
+        if self.full() {
+            let spans: Vec<Span> = all.iter().map(|f| f.2).collect();
+            let Some((first, word)) = self.conditions(&spans) else { return };
+            let (Some(facts), Some(last)) = (all.get(first..), all.last()) else { return };
+            let mut new = self.parameters(facts, value);
+            match first.checked_sub(1).and_then(|i| all.get(i)) {
+                Some(before) => change.after_all(before.2, new),
+                None => {
+                    if let Some(Piece::Text(first)) = new.first_mut() {
+                        *first = first.trim_start_matches(", ").to_string();
+                    }
+                    // A constructor without fields has no brackets.
+                    match self.next(open, '(') {
+                        Some(inside) => change.after(inside, file, new),
+                        None => {
+                            new.insert(0, "(".into());
+                            new.push(")".into());
+                            change.after(open, file, new)
+                        }
+                    }
+                }
+            };
+            // After the one condition of a constructor a comma ends the constructor.
+            let comma = self.next(last.2.end, ',').filter(|_| scope.is_some()).unwrap_or(last.2.end);
+            change.replace(word, comma, file, vec![]);
+            self.add(change);
+            return;
+        }
+        let first = all.len() - facts;
+        let (Some(from), Some(last)) = (all.get(first), all.last()) else { return };
+        // There can be only one `where`.
+        if !self.short() || facts == 0 || last.2.start >= end {
+            return;
+        }
+        let new = self.wheres(&all[first..], |n| scope.is_none_or(|s| self.is_used(n, s)));
+        match first.checked_sub(1).and_then(|i| all.get(i)) {
+            Some(before) => change.replace(before.2.end, last.2.end, file, vec![]),
+            None => {
+                let close = self.next(last.2.end, ',').unwrap_or(last.2.end);
+                change.replace(from.2.start, close, file, vec![])
+            }
+        };
+        change.after(end, file, new);
+        self.add(change);
+    }
+
+    // ---- procs without a result ----
+
+    /// The result type `ret` of a proc, where `is_unit` says that it is `Unit`.
+    pub fn result(&mut self, ret: &Expr, is_unit: bool) {
+        let mut change = Change::default();
+        match &ret.kind {
+            ExprKind::Global(name) if self.full() && !written(ret) => {
+                change.after(ret.span.start, ret.span.file, vec![format!(" -> {name}").as_str().into()]);
+            }
+            ExprKind::Name(_) if self.short() && is_unit && written(ret) => {
+                let Some(arrow) = self.src.get(..ret.span.start as usize).and_then(|s| s.trim_end().strip_suffix("->")) else { return };
+                change.replace(arrow.trim_end().len() as u32, ret.span.end, ret.span.file, vec![]);
+            }
+            _ => return,
+        }
+        self.add(change);
+    }
+
+    /// `proc main`, whose result `ret` is the exit code. Without it the code is 0.
+    pub fn main(&mut self, ret: &Expr, body: &Expr) {
+        let mut ends = Vec::new();
+        let (file, mut change) = (body.span.file, Change::default());
+        if self.full() && !written(ret) {
+            exits(body, true, &mut ends);
+            let mut seen = Vec::new();
+            for (e, _) in ends {
+                let ExprKind::Block(b) = &e.kind else { continue };
+                // A pattern can put an arm in several places.
+                let at = b.tail.span.start;
+                if !matches!(b.tail.kind, ExprKind::Int(0)) || written(&b.tail) || seen.contains(&at) {
+                    continue;
+                }
+                seen.push(at);
+                // The parser made the last expression a statement.
+                match b.stmts.last() {
+                    Some(Stmt::Let { name, val, .. }) if name.name == "_" && name.span == val.span => {
+                        if e.span == val.span {
+                            change.before(val.span.start, file, vec!["{ ".into()]).after(val.span.end, file, vec!["; 0 }".into()]);
+                        } else {
+                            change.after(val.span.end, file, vec!["; 0".into()]);
+                        }
+                    }
+                    _ => {
+                        change.before(at, file, vec![" 0 ".into()]);
+                    }
+                }
+            }
+            change.after(ret.span.start, file, vec![" -> i64".into()]);
+        } else if self.short() && written(ret) {
+            exits(body, true, &mut ends);
+            for (e, in_block) in ends {
+                let value = match &e.kind {
+                    ExprKind::Block(b) => &b.tail,
+                    _ => e,
+                };
+                if !matches!(value.kind, ExprKind::Int(0)) || self.of(value.span) != "0" {
+                    return;
+                }
+                if in_block {
+                    let from = self.text(0, value.span.start).trim_end().len() as u32;
+                    change.replace(from, value.span.end, file, vec![]);
+                } else {
+                    change.replace(value.span.start, value.span.end, file, vec!["{}".into()]);
+                }
+            }
+            let Some(arrow) = self.src.get(..ret.span.start as usize).and_then(|s| s.trim_end().strip_suffix("->")) else { return };
+            change.replace(arrow.trim_end().len() as u32, ret.span.end, file, vec![]);
+        } else {
+            return;
+        }
+        self.add(change);
+    }
+
+    // ---- calls ----
+
+    /// The arguments `args` of the function at `at`, of which the first `first` and the last `last` were left
+    /// out, and the first `could` could be. `end` is the byte after the `)`.
+    pub fn arguments(&mut self, args: &[Expr], at: Span, (first, last): (usize, usize), could: usize, end: u32) {
+        let file = at.file;
+        let given = args.get(first..args.len().saturating_sub(last)).unwrap_or(&[]);
+        let mut change = Change::default();
+        if self.full() && first + last > 0 {
+            let Some(inside) = self.next(at.end, '(') else { return };
+            let mut new = Vec::new();
+            for k in 0..first {
+                let comma = k > 0;
+                new.extend(comma.then(|| Piece::from(", ")));
+                new.push(Piece::Found(at, Slot::Argument(k)));
+            }
+            if !new.is_empty() {
+                new.extend((!given.is_empty() || last > 0).then(|| Piece::from(", ")));
+                change.after(inside, file, new);
+            }
+            if last > 0 {
+                let autos = vec!["auto"; last].join(", ");
+                match given.last() {
+                    Some(g) => change.after(g.span.end, file, vec![format!(", {autos}").as_str().into()]),
+                    None => change.before(end - 1, file, vec![autos.as_str().into()]),
+                };
+            }
+        } else if self.wanted == Wanted::Arguments && first == 0 && could > 0 && could <= given.len() {
+            // Up to the next argument, or to the `)`.
+            let to = given.get(could).map_or(end - 1, |a| a.span.start);
+            change.replace(given[0].span.start, to, file, vec![]);
+        } else {
+            return;
+        }
+        self.add(change);
+    }
+
+    /// `e`, a call that is complete, where `global` tells whether a name means a global.
+    pub fn call(&mut self, e: &Expr, global: &dyn Fn(&str) -> bool) {
+        if !self.short() || !written(e) {
+            return;
+        }
+        let Some((f, callee, args)) = calls(e) else { return };
+        if !global(f) {
+            return;
+        }
+        let (file, mut change) = (e.span.file, Change::default());
+        if INDEXED.iter().any(|(_, get)| *get == f) {
+            // `T, n, a, i, lo, hi`.
+            let given = args.iter().take_while(|a| !matches!(a.kind, ExprKind::Auto)).count();
+            let (Some([a, i]), true) = (given.checked_sub(2).and_then(|k| args.get(k..given)), args[given..].iter().all(|a| matches!(a.kind, ExprKind::Auto))) else {
+                return;
+            };
+            let atom = matches!(a.kind, ExprKind::Name(_) | ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::At { .. });
+            if atom && written(a) && written(i) {
+                change.replace(e.span.start, a.span.start, file, vec![]).replace(a.span.end, i.span.start, file, vec!["[".into()]);
+                change.replace(i.span.end, e.span.end, file, vec!["]".into()]);
+                self.add(change);
+            }
+            return;
+        }
+        if let (IO_PRINT_STR, [x]) = (f, args) {
+            let inside = self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+            if let (ExprKind::Str(bytes), Some(inside)) = (&x.kind, inside) {
+                let line = bytes.len() > 1 && inside.ends_with("\\n") && bytes.ends_with(b"\n");
+                change.replace(callee.span.start, callee.span.end, file, vec![if line { "print_line" } else { "print" }.into()]);
+                if line {
+                    change.replace(x.span.end - 3, x.span.end - 1, file, vec![]);
+                }
+                self.add(change);
+            }
+            return;
+        }
+        if let (STD_PRINT, [_]) = (f, args) {
+            change.replace(callee.span.start, callee.span.end, file, vec!["print".into()]);
+            self.add(change);
+            return;
+        }
+        self.chain(e, global);
+    }
+
+    /// `e` when it adds values to a string, one after another: `$"..{x}.."`.
+    fn chain(&mut self, e: &Expr, global: &dyn Fn(&str) -> bool) {
+        // What is added, the last one first: a value, or a string as it is written.
+        let mut parts: Vec<Result<&Expr, &str>> = Vec::new();
+        let mut inner = Vec::new();
+        let mut at = e;
+        let literal = |x: &Expr| self.of(x.span).strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| matches!(x.kind, ExprKind::Str(_)));
+        let start = loop {
+            if let Some(start) = literal(at) {
+                break start;
+            }
+            let Some((f, _, [to, x])) = calls(at) else { return };
+            if !global(f) || ![STR_CONCAT, STD_APPEND, STD_PUSH_I64, FLOAT_PUSH].contains(&f) || !written(x) {
+                return;
+            }
+            parts.push(match (f, literal(x), calls(x)) {
+                (STR_CONCAT, Some(s), _) => Err(s),
+                (STD_APPEND, _, Some((show, _, args))) if global(show) && (show == STD_SHOW_BOOL || show.ends_with(".show")) => {
+                    Ok(args.last().filter(|a| written(a)).unwrap_or(x))
+                }
+                _ => Ok(x),
+            });
+            inner.push(at.span);
+            at = to;
+        };
+        parts.reverse();
+        let values: Vec<&Expr> = parts.iter().filter_map(|p| p.ok()).collect();
+        if values.is_empty() || values.iter().any(|v| self.of(v.span).contains('\n')) {
+            return;
+        }
+        let (file, mut change) = (e.span.file, Change::default());
+        let mut between = format!("$\"{}", doubled(start));
+        let mut from = e.span.start;
+        for p in &parts {
+            match p {
+                Err(s) => between.push_str(&doubled(s)),
+                Ok(v) => {
+                    between.push('{');
+                    change.replace(from, v.span.start, file, vec![between.as_str().into()]);
+                    (from, between) = (v.span.end, "}".into());
+                }
+            }
+        }
+        between.push('"');
+        change.replace(from, e.span.end, file, vec![between.as_str().into()]);
+        // The texts that this one starts with were noted before.
+        self.changes.retain(|c| !(inner.iter().any(|s| s.start == c.start() && c.edits.last().is_some_and(|l| l.span.end == s.end)) && is_text(c)));
+        self.add(change);
+    }
+
+    // ---- short forms, to be written in full ----
+
+    /// `a[i]` at `span`.
+    pub fn element(&mut self, span: Span, a: &Expr, i: &Expr) {
+        if self.full() {
+            let (file, mut change) = (span.file, Change::default());
+            change.before(span.start, file, vec![Piece::Found(span, Slot::Element)]);
+            change.replace(a.span.end, i.span.start, file, vec![", ".into()]);
+            change.replace(i.span.end, span.end, file, vec![", auto, auto)".into()]);
+            self.add(change);
+        }
+    }
+
+    /// The parameter `name` of a lambda, which has no type.
+    pub fn untyped(&mut self, name: &Ident) {
+        if self.full() {
+            let mut change = Change::default();
+            change.after(name.span.end, name.span.file, vec![": ".into(), Piece::Found(name.span, Slot::Parameter)]);
+            self.add(change);
+        }
+    }
+
+    /// The type of a proc, `proc(.., ghost NAME: C) -> R`, with the type `dom` of the parameter
+    /// before the last one and the result `ret`; `cond` is `C`, which is after the `where` if there
+    /// is one.
+    pub fn proc_type(&mut self, dom: &Expr, name: &Ident, cond: &Expr, ret: &Expr) {
+        let (file, mut change) = (dom.span.file, Change::default());
+        let facts = [(name, cond, cond.span)];
+        if self.full() {
+            let start = if written_span(name.span) { name.span } else { cond.span };
+            let Some((_, word)) = self.conditions(&[start]) else { return };
+            change.after(dom.span.end, file, self.parameters(&facts, "")).replace(word, cond.span.end, file, vec![]);
+        } else if self.short() && cond.span.end <= ret.span.start {
+            let end = self.next(cond.span.end, ',').unwrap_or(cond.span.end);
+            change.replace(dom.span.end, end, file, vec![]).after(ret.span.end, file, self.wheres(&facts, |_| false));
+        } else {
+            return;
+        }
+        self.add(change);
+    }
+
+    /// The parameters of a lambda, whose types may follow from what it is passed to.
+    pub fn lambda(&mut self, params: &[Param]) {
+        if self.wanted == Wanted::Parameters {
+            let mut change = Change::default();
+            for p in params.iter().filter(|p| written(&p.ty)) {
+                change.replace(p.name.span.end, p.ty.span.end, p.span.file, vec![]);
+            }
+            if !change.edits.is_empty() {
+                self.add(change);
+            }
+        }
+    }
+
+    /// `print(..)` or `print_line(..)`: `callee` stands for `f`, whose argument is the string `one`
+    /// or a text with values. `line`: with a line feed after it.
+    pub fn print(&mut self, callee: Span, f: &str, one: Option<&Expr>, of: Span, line: bool) {
+        if self.full() {
+            if line {
+                self.lines.push(of);
+            }
+            let mut change = Change::default();
+            change.replace(callee.start, callee.end, callee.file, vec![f.into()]);
+            if let Some(x) = one.filter(|x| line && !self.of(x.span).starts_with('$')) {
+                change.after(x.span.end - 1, x.span.file, vec!["\\n".into()]);
+            }
+            self.add(change);
+        }
+    }
+
+    /// The string at `span`: `$".."` without a value is one, too.
+    pub fn string(&mut self, span: Span) {
+        let inside = self.of(span).strip_prefix("$\"").and_then(|s| s.strip_suffix('"')).filter(|_| self.full());
+        if let Some(inside) = inside {
+            let end = if self.lines.contains(&span) { "\\n" } else { "" };
+            let mut change = Change::default();
+            change.replace(span.start, span.end, span.file, vec![format!("\"{}{end}\"", undoubled(inside)).as_str().into()]);
+            self.add(change);
+        }
+    }
+
+    /// The text with values at `span`.
+    pub fn parts(&mut self, span: Span, parts: &[Expr]) {
+        if !self.full() {
+            return;
+        }
+        let line = self.lines.contains(&span);
+        let (file, mut change) = (span.file, Change::default());
+        // A string with quotes, if the part is not a value.
+        let literal = |i: usize| -> Option<String> {
+            let p = parts.get(i)?;
+            let ExprKind::Str(bytes) = &p.kind else { return None };
+            let text = self.of(p.span);
+            let Some(last) = text.len().checked_sub(1) else {
+                return Some(if bytes.is_empty() { "\"\"" } else { "\"\\n\"" }.to_string());
+            };
+            let inside = match text.strip_prefix("$\"") {
+                Some(_) => text.get(2..last),
+                None if text.starts_with('}') => text.get(1..last),
+                None => return None,
+            }?;
+            let end = if line && i + 1 == parts.len() { "\\n" } else { "" };
+            Some(format!("\"{}{end}\"", undoubled(inside)))
+        };
+        // The place of part `i` as the kernel knows it: the text up to its end.
+        let place = |i: usize| parts.get(i).map(|p| Span::new(file, span.start, p.span.end));
+        // A string between values is added by the function for a string that is lent.
+        let adds = |i: usize| if literal(i).is_some() { Some(STR_CONCAT.into()) } else { place(i).map(|s| Piece::Found(s, Slot::Adds)) };
+        let mut between: Vec<Piece> = (1..parts.len()).rev().filter_map(adds).flat_map(|f| [f, "(".into()]).collect();
+        let mut from = span.start;
+        // What closes the value before.
+        for (i, part) in parts.iter().enumerate() {
+            match (literal(i), place(i)) {
+                (Some(s), _) if i == 0 => between.push(s.as_str().into()),
+                (Some(s), _) => between.push(format!(", {s})").as_str().into()),
+                (None, Some(s)) => {
+                    between.extend([", ".into(), Piece::Found(s, Slot::Shows)]);
+                    let value = part.span;
+                    if from == value.start {
+                        change.before(from, file, std::mem::take(&mut between));
+                    } else {
+                        change.replace(from, value.start, file, std::mem::take(&mut between));
+                    }
+                    from = value.end;
+                    between.extend([Piece::Found(s, Slot::Closes), ")".into()]);
+                }
+                (None, None) => return,
+            }
+        }
+        if from == span.end {
+            change.after(from, file, between);
+        } else {
+            change.replace(from, span.end, file, between);
+        }
+        self.add(change);
+    }
+}
+
+/// The ends of the body `e` of a proc: the blocks without a `let` with a pattern at their end, and
+/// the arms after the `else` of one, with whether it is a block.
+fn exits<'e>(e: &'e Expr, block: bool, out: &mut Vec<(&'e Expr, bool)>) {
+    match &e.kind {
+        ExprKind::Block(b) if matches!(b.tail.kind, ExprKind::Match(_) | ExprKind::If { .. } | ExprKind::Rename { .. }) => exits(&b.tail, false, out),
+        ExprKind::Match(m) => m.arms.iter().for_each(|a| exits(&a.body, false, out)),
+        ExprKind::If { then_, else_, .. } => [then_, else_].into_iter().for_each(|e| exits(e, false, out)),
+        ExprKind::Rename { body, .. } => exits(body, false, out),
+        kind => out.push((e, block || matches!(kind, ExprKind::Block(_)))),
+    }
+}
+
+fn written_span(s: Span) -> bool {
+    s.start < s.end
+}
+
+/// Whether `c` writes a text with values.
+fn is_text(c: &Change) -> bool {
+    matches!(c.edits.first().map(|e| e.by.as_slice()), Some([Piece::Text(t)]) if t.starts_with("$\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn braces_and_escapes_of_a_text() {
+        for (string, text) in [("a{b}", "a{{b}}"), (r"\u{41}{", r"\u{41}{{"), (r"\\{", r"\\{{"), (r#"\"}"#, r#"\"}}"#), ("", "")] {
+            assert_eq!(doubled(string), text);
+            assert_eq!(undoubled(text), string);
+        }
+    }
+}

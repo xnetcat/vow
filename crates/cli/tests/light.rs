@@ -1,0 +1,631 @@
+//! The short forms of LANGUAGE.md 3.7 in whole programs: each is the same core term as the long
+//! form, over every example and the whole library too, and none of them gets a program accepted
+//! that is refused in full. `vow fmt --light` and `vow expand` go from one to the other.
+
+mod common;
+use common::*;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use vow_cli::fmt::light::{in_full, lighten_from, Before, Meaning};
+use vow_cli::STD_MODULES;
+
+/// Both checkers, with a cache of their verdicts for the library.
+fn checker() -> Box<dyn vow_cli::DeclChecker> {
+    let cache = vow_cache::Cache::open(cache_dir()).expect("a cache");
+    Box::new(vow_cache::CachedEnv::with_second_checker(Some(cache), Some(Box::new(vow_recheck::Rechecker::new()))))
+}
+
+/// The names of the declarations of `src` with the hashes of their core terms, after both checkers
+/// accepted them.
+#[track_caller]
+fn meaning(src: &str) -> Meaning {
+    let checked = vow_cli::check_program(checker(), "p.vow", src);
+    let said: Vec<String> = checked.diags.iter().map(|d| format!("{} {} {}", d.code, d.message, d.notes.join("; "))).collect();
+    assert!(checked.ok(), "{src}\n{}", said.join("\n"));
+    let named = |n: &str| Some(vow_kernel::sha256(n.as_bytes()));
+    checked.user_decls.iter().map(|d| (d.name().to_string(), vow_kernel::decl_hash(d, &named))).collect()
+}
+
+/// Both texts are the same declarations.
+#[track_caller]
+fn same(short: &str, long: &str) {
+    let (a, b) = (meaning(short), meaning(long));
+    let differ: Vec<&String> = a.iter().zip(&b).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
+    assert!(a.len() == b.len() && differ.is_empty(), "{differ:?} of\n{short}");
+}
+
+/// The codes and messages of `src`, which has to be refused.
+#[track_caller]
+fn refused(src: &str) -> Vec<(&'static str, String)> {
+    let checked = vow_cli::check_program(checker(), "p.vow", src);
+    assert!(!checked.ok(), "accepted:\n{src}");
+    checked.diags.iter().map(|d| (d.code, format!("{} | {}", d.message, d.notes.join(" | ")))).collect()
+}
+
+/// The only diagnostic of `src` has the code `code`; its message and notes.
+#[track_caller]
+fn one(code: &str, src: &str) -> String {
+    let d = refused(src);
+    assert!(d.len() == 1 && d[0].0 == code, "{src}\n{d:#?}");
+    d[0].1.clone()
+}
+
+/// Runs `src` with and without the optimiser and returns what it prints. Its status is 0.
+#[track_caller]
+fn prints(src: &str) -> String {
+    let dir = TempDir::new("light");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, src).expect("write");
+    let out = vow(&["run", s(&file), "--no-cache"]);
+    let plain = vow(&["run", s(&file), "--no-cache", "--no-opt"]);
+    assert_eq!((out.status, &out.stdout), (plain.status, &plain.stdout), "{}", out.stderr);
+    assert_eq!(out.status, Some(0), "{src}\n{}", out.stderr);
+    out.stdout
+}
+
+// ----- the same core terms -----------------------------------------------------------------
+
+#[test]
+fn the_program_of_the_guide() {
+    let short = "fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <= at && at < n {
+  Array.set(seats, at, 1)
+}
+proc main() {
+  let seats = book(Array.new(40, 0), 12);
+  print($\"seat 12: {seats[12]}\\n\");
+  Array.drop(seats);
+}
+";
+    let long = "fn book(ghost n: i64, seats: Array(i64, n), at: i64, ghost ok: Eq(Bool, 0 <= at && at < n, true)) -> Array(i64, n) {
+  Array.set(i64, n, seats, at, 1, auto, auto)
+}
+proc main() -> i64 {
+  let seats = book(40, Array.new(i64, 40, 0, auto), 12, auto);
+  std.print(Str.concat(std.push_i64(\"seat 12: \", Array.get(i64, 40, seats, 12, auto, auto)), \"\\n\"));
+  Array.drop(i64, 40, seats);
+  0
+}
+";
+    same(short, long);
+    assert_eq!(prints(short), "seat 12: 1\n");
+}
+
+#[test]
+fn what_a_call_leaves_out_is_what_the_long_one_says() {
+    let lib = "import \"std/vec.vow\";\nimport \"std/option.vow\";\nimport \"std/list.vow\";\n";
+    for (short, long) in [
+        // From an argument, from two of them, and from the type that is expected.
+        ("fn t(ref v: vec.Vec(i64)) -> i64 { vec.len(v) }", "fn t(ref v: vec.Vec(i64)) -> i64 { vec.len(i64, v) }"),
+        ("fn t(v: vec.Vec(i64)) -> vec.Vec(i64) { vec.push(v, 1) }", "fn t(v: vec.Vec(i64)) -> vec.Vec(i64) { vec.push(i64, v, 1) }"),
+        ("fn t() -> vec.Vec(i64) { vec.new() }", "fn t() -> vec.Vec(i64) { vec.new(i64) }"),
+        ("fn t() -> option.Option(i64) { option.Option.none() }", "fn t() -> option.Option(i64) { option.Option.none(i64) }"),
+        ("fn t() -> option.Option(i64) { option.Option.some(3) }", "fn t() -> option.Option(i64) { option.Option.some(i64, 3) }"),
+        // A lambda without types.
+        ("fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(acc, ref x) => acc + x) }", "fn t(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(acc: i64, ref x: i64) => acc + x) }"),
+        ("fn t(v: list.List(i64)) -> list.List(i64) { list.map(v, fn(x) => x + 1) }", "fn t(v: list.List(i64)) -> list.List(i64) { list.map(i64, i64, v, fn(x: i64) => x + 1) }"),
+        ("fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x) => x * 2) }", "fn t(f: i64 -> i64) -> i64 { f(1) } fn u() -> i64 { t(fn(x: i64) => x * 2) }"),
+        // Equations show their parts.
+        ("fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(h) }", "fn t(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b)) -> Eq(i64, b, a) { std.sym(i64, a, b, h) }"),
+        // A type parameter of the declaration itself.
+        ("fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(v, x) }", "fn t(ghost T: Own, v: vec.Vec(T), x: T) -> vec.Vec(T) { vec.push(T, v, x) }"),
+    ] {
+        same(&format!("{lib}{short}"), &format!("{lib}{long}"));
+    }
+}
+
+/// A size that is there at run time is the variable that has it, not the way it was computed.
+#[test]
+fn a_size_is_not_computed_again() {
+    let f = "fn len(n: i64, ref a: Array(i64, n)) -> i64 { n }
+fn slow(n: i64) -> i64 decreases n { if 0 < n { slow(n - 1) + slow(n - 1) } else { 1 } }
+proc make(n: i64) -> Array(i64, n) where 0 <= n { Array.new(n, 0) }\n";
+    let proc = |call: &str| format!("{f}proc t(k: i64) {{ let n = slow(k); if 0 <= n {{ let a = make(n); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    same(&proc("len(a)"), &proc("len(n, a)"));
+    let proc = |call: &str| format!("{f}proc t(k: i64) {{ if 0 <= slow(k) {{ let a = make(slow(k)); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    meaning(&proc("len(slow(k), a)"));
+    let said = one("E2070", &proc("len(a)"));
+    assert!(said.contains("`n` and would compute it again: `slow(k)`") && said.contains("`len(n, a)`"), "{said}");
+    // Arithmetic and fields are what they cost.
+    let proc = |call: &str| format!("{f}type P {{ mk(w: i64, h: i64) }}\nproc t(p: P) {{ if 0 <= p.w * p.h {{ let a = make(p.w * p.h); print({call}); Array.drop(a); }} else {{ Unit.unit }} }}");
+    meaning(&proc("len(p.w * p.h, a)"));
+}
+
+#[test]
+fn elements_by_number() {
+    let lib = "import \"std/vec.vow\";\n";
+    same(
+        &format!("{lib}fn t(ghost n: i64, ref a: Array(i64, n), ref v: vec.Vec(i64), ref b: Bytes(4), ref s: Str) -> i64 where 1 < n, 0 < vec.len(v), 2 < Str.len(s) {{ a[1] + v[0] + b[3] + s[2] }}"),
+        &format!("{lib}fn t(ghost n: i64, ref a: Array(i64, n), ref v: vec.Vec(i64), ref b: Bytes(4), ref s: Str, ghost _: Eq(Bool, 1 < n, true), ghost _: Eq(Bool, 0 < vec.len(i64, v), true), ghost _: Eq(Bool, 2 < Str.len(s), true)) -> i64 {{ Array.get(i64, n, a, 1, auto, auto) + vec.at(i64, v, 0, auto, auto) + Bytes.get(4, b, 3, auto, auto) + Str.byte(s, 2, auto, auto) }}"),
+    );
+    // An element that owns something is lent.
+    let own = "type D : Own { mk(name: Str, n: i64) } derive (free)\n";
+    let t = |ret: &str, body: &str| format!("{lib}{own}fn t(ref v: vec.Vec(D), ghost h: 1 < vec.len(D, v)) -> {ret} {{ {body} }}");
+    same(&t("i64", "Str.len(v[1].name) + v[0].n"), &t("i64", "Str.len(vec.at(D, v, 1, auto, auto).name) + vec.at(D, v, 0, auto, auto).n"));
+    for body in ["v[1]", "{ let d = v[1]; d }", "{ D.free(v[1]); D.mk(\"\", 1) }"] {
+        let long = body.replace("v[1]", "vec.at(D, v, 1, auto, auto)");
+        let codes = |body: &str| refused(&t("D", body)).into_iter().map(|d| d.0).collect::<Vec<_>>();
+        assert_eq!(codes(body), codes(&long), "{body}");
+    }
+    // The proofs are asked for as in the long form.
+    for i in ["2", "-1", "i"] {
+        let short = refused(&format!("fn t(ref a: Array(i64, 2), i: i64) -> i64 {{ a[{i}] }}"));
+        let long = refused(&format!("fn t(ref a: Array(i64, 2), i: i64) -> i64 {{ Array.get(i64, 2, a, {i}, auto, auto) }}"));
+        assert_eq!(short.iter().map(|d| d.0).collect::<Vec<_>>(), long.iter().map(|d| d.0).collect::<Vec<_>>());
+    }
+    let said = one("E2072", "fn t(n: i64) -> i64 { n[0] }");
+    assert!(said.contains("actual: i64") && said.contains("`Array`"), "{said}");
+}
+
+#[test]
+fn texts() {
+    let lib = "import \"std/float.vow\";\n";
+    let head = "type T { a(n: i64), b } derive (show)\n";
+    same(
+        &format!("{lib}{head}fn t(n: i64, x: f64, b: Bool, ref s: Str, y: T) -> Str {{ $\"n {{n}} {{x}}{{b}}, {{s}} {{y}}.\" }}"),
+        &format!(
+            "{lib}{head}fn t(n: i64, x: f64, b: Bool, ref s: Str, y: T) -> Str {{ Str.concat(std.append(Str.concat(Str.concat(Str.concat(std.append(float.push(Str.concat(std.push_i64(\"n \", n), \" \"), x), std.show_bool(b)), \", \"), s), \" \"), T.show(y)), \".\") }}"
+        ),
+    );
+    // What a call gives is freed after it was added.
+    same("fn f(n: i64) -> Str { \"x\" } fn t() -> Str { $\"{f(1)}\" }", "fn f(n: i64) -> Str { \"x\" } fn t() -> Str { std.append(\"\", f(1)) }");
+    same("proc t(ref s: Str, n: i64) { print(n); print_line(n); print(s); print_line($\"{n}\") }", "proc t(ref s: Str, n: i64) -> Unit { std.print(std.push_i64(\"\", n)); std.print(Str.concat(std.push_i64(\"\", n), \"\\n\")); std.print(Str.concat(\"\", s)); std.print(Str.concat(std.push_i64(\"\", n), \"\\n\")) }");
+}
+
+#[test]
+fn what_texts_print() {
+    let out = prints(
+        r#"import "std/float.vow";
+type P : Own { mk(name: Str, n: i64) } derive (free, show)
+type Box(ghost T: Type) { mk(x: T, n: i64) }
+fn Box.show(ghost T: Type, b: Box(T)) -> Str { $"box {b.n}" }
+proc next(x: i64) -> i64 { print($"<{x}>"); x }
+proc main() {
+  let p = P.mk(Str.concat("a", "b"), 3);
+  print_line($"{p.name} {p.n} {p.name} {p}");
+  print_line($"{next(1)}{next(2)}{next(3) + next(4)}");
+  print_line($"{{}} {1.5} {-0x10} {1 < 2 && 2 < 1} {if 1 < 2 { "yes" } else { "no" }} {$"in {$"side {1}"}"}");
+  print_line(Box.mk(true, 7));
+  print_line("{p}");
+  print_line($"");
+  print($"{'a'}\n");
+  P.free(p);
+}
+"#,
+    );
+    assert_eq!(out, "ab 3 ab mk(\"ab\", 3)\n<1><2><3><4>127\n{} 1.5 -16 false yes in side 1\nbox 7\n{p}\n\n97\n");
+}
+
+/// Texts that are printed, or built and dropped, leave nothing behind.
+#[test]
+fn texts_leak_nothing() {
+    let src = "type T { a(n: i64), b } derive (show)
+proc main() -> i64 {
+  loop (i: i64 = 0, k: i64 = 0) -> i64 {
+    if i < 300000 {
+      let s = $\"{T.a(i)} {i} {Str.concat(\"0123456789012345678901234567890123456789\", \"x\")} {i < 7}\";
+      let n = Str.len(s);
+      Str.drop(s);
+      continue(i + 1, k + n)
+    } else { print_line(k); break(0) }
+  }
+}";
+    let dir = TempDir::new("light");
+    let (file, exe) = (dir.path("p.vow"), dir.path("p"));
+    std::fs::write(&file, src).expect("write");
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let limit = limited(&file, &exe, true, 32 << 10);
+    let out = run_cmd(std::process::Command::new("sh").arg("-c").arg(format!("{limit}exec {}", s(&exe))), std::time::Duration::from_secs(60));
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+}
+
+// ----- every file ----------------------------------------------------------------------------
+
+/// Calls `f` with each of `all`, a few at a time.
+fn each<T: Sync>(all: &[T], f: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(x) = all.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    f(x);
+                }
+            });
+        }
+    });
+}
+
+/// `src` with short forms, and that without short forms again: always the same core terms. Returns
+/// the text with short forms. `hidden` gets the declarations whose text in full has a variable that
+/// another one hides.
+fn both_ways(what: &str, before: &Before, src: &str, hidden: &mut Vec<String>) -> String {
+    let wanted = before.meaning(src).unwrap_or_else(|d| panic!("{what}: {d:?}"));
+    let short = lighten_from(before.clone(), src).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    assert!(before.meaning(&short).is_ok_and(|m| m == wanted), "{what}: the short forms are another program");
+    let mut long = short.clone();
+    for l in in_full(before.clone(), &short).unwrap_or_else(|d| panic!("{what}: {d:?}")).into_iter().rev() {
+        let l = l.unwrap_or_else(|name| panic!("{what}: `{name}` has no text in full"));
+        if l.exact {
+            long.replace_range(l.span.start as usize..l.span.end as usize, &l.text);
+        } else {
+            hidden.push(format!("{what}: {}", l.name));
+        }
+    }
+    let now = before.meaning(&long).unwrap_or_else(|d| panic!("{what}: in full it does not check: {:?}\n{}", d[0], around(&long, d[0].span)));
+    let differ: Vec<&String> = now.iter().zip(&wanted).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
+    assert!(now.len() == wanted.len() && differ.is_empty(), "{what}: in full {differ:?} are other declarations");
+    let left = in_full(before.clone(), &long).unwrap_or_default();
+    assert!(left.iter().flatten().all(|l| !l.exact), "{what}: a short form is left");
+    short
+}
+
+/// The text of `src` near `span`.
+fn around(src: &str, span: vow_core::Span) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let line = src.bytes().take(span.start as usize).filter(|b| *b == b'\n').count();
+    lines[line.saturating_sub(3)..lines.len().min(line + 3)].join("\n")
+}
+
+fn vow_files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vow_files(dir);
+    for d in std::fs::read_dir(dir).expect("a directory").flatten().filter(|e| e.path().is_dir()) {
+        out.extend(vow_files_under(&d.path()));
+    }
+    out
+}
+
+#[test]
+fn every_example_both_ways() {
+    let rejected = root().join("examples/rejected");
+    let files: Vec<PathBuf> = vow_files_under(&root().join("examples")).into_iter().filter(|p| !p.starts_with(&rejected)).collect();
+    assert!(files.len() > 50, "{}", files.len());
+    let hidden = Mutex::new(Vec::new());
+    each(&files, |p| {
+        let src = std::fs::read_to_string(p).expect("read");
+        let before = Before::new(s(p), &src, &|_| None).unwrap_or_else(|d| panic!("{}: {d:?}", p.display()));
+        let mut here = Vec::new();
+        let short = both_ways(s(p), &before, &src, &mut here);
+        hidden.lock().expect("no panic").extend(here);
+        assert_eq!(lighten_from(before, &short).ok().as_ref(), Some(&short), "{}: not done at once", p.display());
+    });
+    assert_eq!(hidden.into_inner().expect("no panic"), [""; 0]);
+}
+
+#[test]
+fn every_module_of_the_library_both_ways() {
+    let own = [("std.vow", vow_cli::STD_SOURCE)];
+    let files: Vec<(&str, &str)> = STD_MODULES.iter().chain(&own).copied().collect();
+    let hidden = Mutex::new(Vec::new());
+    each(&files, |(name, src)| {
+        let before = Before::library(name, src).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let mut here = Vec::new();
+        both_ways(name, &before, src, &mut here);
+        hidden.lock().expect("no panic").extend(here);
+    });
+    let hidden = hidden.into_inner().expect("no panic");
+    assert!(hidden.len() < 12, "{hidden:#?}");
+}
+
+/// Writes the modules of `std/` with short forms, for a time when nobody else changes them:
+/// `cargo test -p vow-cli --test light -- --ignored write_the_library`. It leaves out `builtins.vow` and
+/// `std.vow`, whose signatures docs/LANGUAGE.md lists.
+#[test]
+#[ignore = "changes the files of std/"]
+fn write_the_library() {
+    each(STD_MODULES, |(name, src)| {
+        let before = Before::library(name, src).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let short = lighten_from(before, src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let text = vow_cli::fmt::format(&short).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        std::fs::write(root().join("std").join(name), text).expect("write");
+    });
+}
+
+// ----- attacks ---------------------------------------------------------------------------------
+
+/// The names of the language in a short form are those of the language, whatever they mean around it.
+#[test]
+fn short_forms_capture_nothing() {
+    let f = "fn f(ghost n: i64, i: i64) -> i64 where 0 <= i, i < n { i }\n";
+    for name in ["Bool", "Eq", "i64", "Unit", "Str", "std", "auto_", "_n"] {
+        let t = |x: &str| format!("fn t({x}: i64, n: i64, ref s: Str) -> Str where 0 <= n, 1 <= n && n < {x} {{ $\"{{n}} {{s}} {{n < {x}}}\" }}");
+        // A type of the header would be the parameter.
+        if !["i64", "Str"].contains(&name) {
+            same(&t(name), &t("other"));
+        }
+        let t = |x: &str| format!("proc t({x}: i64) {{ print({x}); print_line($\"{{{x}}}\"); }}");
+        same(&t(name), &t("other"));
+    }
+    // A condition without a name is not the variable before it, nor that of the caller.
+    same(&format!("{f}fn t(a: i64) -> i64 where 0 <= a, a < 9 {{ f(9, a) }}"), &format!("{f}fn t(a: i64, ghost x: Eq(Bool, 0 <= a, true), ghost y: Eq(Bool, a < 9, true)) -> i64 {{ f(9, a, auto, auto) }}"));
+    // Two conditions, two facts: none of them hides the other.
+    meaning("fn t(a: i64, b: i64) -> i64 < 3 where 0 <= a, a < b, b < 3 { auto }".replace("i64 < 3", "a < 3").as_str());
+}
+
+/// `print` is the program's when it declares one, before or after.
+#[test]
+fn a_print_of_the_program_is_its_own() {
+    let own = "fn print(n: i64) -> i64 { n + 1 }\n";
+    assert_eq!(prints(&format!("{own}proc main() {{ print_line(print(1)); }}")), "2\n");
+    assert_eq!(refused(&format!("fn t() -> i64 {{ print(1) }}\n{own}"))[0].0, "E1001");
+    same("fn t(print: i64 -> i64) -> i64 { print(1) }", "fn t(f: i64 -> i64) -> i64 { f(1) }");
+    assert!(refused("proc t() { print(1, 2); }").iter().all(|d| d.0 == "E1001"));
+}
+
+/// Each of these is wrong in full, and as wrong in short.
+#[test]
+fn nothing_wrong_gets_in() {
+    let book = "fn book(ghost n: i64, seats: Array(i64, n), at: i64) -> Array(i64, n) where 0 <= at, at < n { Array.set(seats, at, 1) }\n";
+    let twice = "type Two(ghost T: Type) { mk(a: T, b: T) }\nfn twice(ghost T: Type, x: T) -> Two(T) { Two.mk(x, x) }\n";
+    let sized = "type Box(ghost n: i64) { mk(i: i64) }\nfn both(ghost n: i64, a: Box(n), b: Box(n)) -> i64 { 0 }\nfn len(n: i64, b: Box(n)) -> i64 { n }\n";
+    for (head, short, long) in [
+        // Conditions that do not hold.
+        (book, "proc t() { let a = book(Array.new(40, 0), 40); Array.drop(a); }", "proc t() { let a = book(40, Array.new(i64, 40, 0, auto), 40, auto, auto); Array.drop(i64, 40, a); }"),
+        ("type T { mk(n: i64) where 0 <= n }\n", "fn t(n: i64) -> T { T.mk(n) }", "fn t(n: i64) -> T { T.mk(n, auto) }"),
+        ("", "proc t(n: i64) -> i64 { loop (i: i64 = n) -> i64 where 0 <= i { break(i) } }", "proc t(n: i64) -> i64 { loop (i: i64 = n, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { break(i) } }"),
+        ("", "proc t() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { continue(i - 1) } }", "proc t() -> i64 { loop (i: i64 = 0, ghost l: Eq(Bool, 0 <= i, true) = auto) -> i64 { continue(i - 1, auto) } }"),
+        ("", "fn t(n: i64) -> 0 < n where 0 <= n { auto }", "fn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> Eq(Bool, 0 < n, true) { auto }"),
+        // Something that owns memory as a value that may be copied.
+        (twice, "fn t(s: Str) -> i64 { let p = twice(s); 0 }", "fn t(s: Str) -> i64 { let p = twice(Str, s); 0 }"),
+        // Two sizes for one, and a size that is not the one shown.
+        (sized, "fn t(a: Box(1), b: Box(2)) -> i64 { both(a, b) }", "fn t(a: Box(1), b: Box(2)) -> i64 { both(1, a, b) }"),
+        // What exists only while a program is checked, at run time.
+        (sized, "fn t(ghost n: i64, b: Box(n)) -> i64 { len(b) }", "fn t(ghost n: i64, b: Box(n)) -> i64 { len(n, b) }"),
+        // A recursive call that does not get smaller.
+        (sized, "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(b) } else { 0 } }", "fn t(n: i64, b: Box(n)) -> i64 decreases n { if 0 < n { t(n, b) } else { 0 } }"),
+        // Effects, moves and leaks inside a text.
+        ("proc p() -> i64 { 1 }\n", "fn t() -> Str { $\"{p()}\" }", "fn t() -> Str { std.push_i64(\"\", p()) }"),
+        ("", "proc t(s: Str) { print($\"{s}\"); print($\"{Str.concat(s, \"\")}{s}\"); }", "proc t(s: Str) -> Unit { io.print_str(s); std.print(Str.concat(std.append(\"\", Str.concat(s, \"\")), s)); }"),
+        ("", "proc t(s: Str) { print($\"{s}\"); }", "proc t(s: Str) -> Unit { io.print_str(s); }"),
+        ("", "proc t(s: Str) { Str.drop(s); print(s); }", "proc t(s: Str) -> Unit { Str.drop(s); io.print_str(s); }"),
+        ("", "proc t() { let s = Str.concat(\"a\", \"b\"); print(s); }", "proc t() -> Unit { let s = Str.concat(\"a\", \"b\"); io.print_str(s); }"),
+        // A lambda that takes what it may only look at.
+        ("import \"std/vec.vow\";\n", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, ref x) => { Str.drop(x); n }) }", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, ref x: Str) => { Str.drop(x); n }) }"),
+        ("import \"std/vec.vow\";\n", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(v, 0, fn(n, x) => n) }", "fn t(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, i64, v, 0, fn(n: i64, x: Str) => n) }"),
+    ] {
+        let codes = |text: &str| refused(&format!("{head}{text}")).into_iter().map(|d| d.0).collect::<Vec<_>>();
+        assert_eq!(codes(short), codes(long), "{short}");
+    }
+}
+
+/// A call never takes a value that it leaves out.
+#[test]
+fn what_is_given_away_is_written() {
+    let head = "type Wrap(ghost s: Str) { mk(n: i64) }\nproc eat(s: Str, w: Wrap(s)) -> i64 { Str.drop(s); w.n }\nproc t() -> i64 { let s = Str.concat(\"a\", \"b\"); let w: Wrap(s) = Wrap.mk(3); ";
+    meaning(&format!("{head}eat(s, w) }}"));
+    let said = one("E2070", &format!("{head}eat(w) }}"));
+    assert!(said.contains("this call would take") && said.contains("`eat(s, w)`"), "{said}");
+}
+
+/// What follows from nothing is an error that names what to write; nothing is tried.
+#[test]
+fn what_does_not_follow_is_an_error() {
+    let lib = "import \"std/vec.vow\";\n";
+    let said = one("E2070", &format!("{lib}fn t() -> i64 {{ let v = vec.new(); 0 }}"));
+    assert!(said.contains("cannot tell `T`") && said.contains("`vec.new(T)`") && said.contains("let x: T = .."), "{said}");
+    // The first argument would follow from what is expected, but only its own type may say it.
+    let said = one("E2070", &format!("{lib}fn t() -> vec.Vec(i64) {{ vec.push(vec.new(), 1) }}"));
+    assert!(said.contains("cannot tell `T`"), "{said}");
+    let said = one("E2071", "fn t() -> i64 { let f = fn(x) => x; f(1) }");
+    assert!(said.contains("the type of `x` is not known here"), "{said}");
+    // A number of arguments that is neither all nor all but the first ones.
+    let said = one("E2002", &format!("{lib}fn t(ref v: vec.Vec(i64)) -> i64 {{ vec.fold(v, 0) }}"));
+    assert!(said.contains("gives 2 of 5 arguments"), "{said}");
+    let said = one("E2002", &format!("{lib}fn t(ref v: vec.Vec(i64)) -> i64 {{ vec.fold(i64, v, 0, fn(a: i64, ref x: i64) => a) }}"));
+    assert!(said.contains("gives 4 of 5 arguments"), "{said}");
+}
+
+/// Which text a value has does not depend on what else a program contains.
+#[test]
+fn a_text_comes_from_the_file_of_the_type_or_this_one() {
+    let dir = TempDir::new("light");
+    let write = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    write("a.vow", "type D { d(n: i64) }\n");
+    write("b.vow", "import \"a.vow\";\nexport fn D.show(x: D) -> Str { \"from b\" }\n");
+    write("c.vow", "import \"a.vow\";\nimport \"b.vow\";\nproc main() { print_line(D.d(1)); }\n");
+    let out = vow(&["check", s(&dir.path("c.vow")), "--no-cache"]);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E2073]"), "{}", out.stderr);
+    write("c.vow", "import \"a.vow\";\nfn D.show(x: D) -> Str { \"from c\" }\nproc main() { print_line(D.d(1)); }\n");
+    let out = vow(&["run", s(&dir.path("c.vow")), "--no-cache"]);
+    assert_eq!((out.status, out.stdout.as_str()), (Some(0), "from c\n"), "{}", out.stderr);
+}
+
+#[test]
+fn functions_that_are_no_text() {
+    for show in [
+        "fn D.show(x: D) -> i64 { 1 }",
+        "fn D.show(x: D) -> Str where 1 < 0 { \"\" }",
+        "fn D.show(n: i64, x: D) -> Str { \"\" }",
+        "proc D.show(x: D) -> Str { \"\" }",
+        "fn D.show(ghost x: D) -> Str { \"\" }",
+    ] {
+        let said = one("E2073", &format!("type D {{ d }}\n{show}\nfn t(x: D) -> Str {{ $\"{{x}}\" }}"));
+        assert!(said.contains("actual: D") && said.contains("derive (show)"), "{said}");
+    }
+    assert!(one("E2073", "fn t(x: f64) -> Str { $\"{x}\" }").contains("import \"std/float.vow\";"));
+    assert!(one("E2073", "fn t(ghost T: Type, x: T) -> Str { $\"{x}\" }").contains("actual: T"));
+}
+
+// ----- what people read -----------------------------------------------------------------------
+
+/// A condition without a name is called what it says, and people read conditions, while `--json` has
+/// the propositions.
+#[test]
+fn conditions_in_diagnostics() {
+    let dir = TempDir::new("light");
+    let file = dir.path("p.vow");
+    let check = |src: &str| {
+        std::fs::write(&file, src).expect("write");
+        let out = vow(&["check", s(&file), "--no-cache"]);
+        assert_eq!(out.status, Some(1), "{}", out.stdout);
+        let json = vow(&["check", s(&file), "--no-cache", "--json"]);
+        (out.stderr, json.stdout)
+    };
+    let (text, json) = check("fn f(n: i64) -> i64 where 0 <= n, n < 9 { n }\nfn t(n: i64) -> i64 where 0 <= n { f(n) }\n");
+    assert!(text.contains("could not prove `n < 9`, argument 3 of `f`, which was left out") && text.contains("goal: n < 9"), "{text}");
+    assert!(json.contains("could not prove `Eq(Bool, n < 9, true)`") && json.contains("goal: Eq(Bool, n < 9, true)"), "{json}");
+    let (text, _) = check("proc t(n: i64) -> i64 { loop (i: i64 = n) -> i64 where 0 <= i { continue(i - 1) } }\n");
+    assert!(text.contains("could not prove `0 <= i`, which has to hold when the loop starts"), "{text}");
+    let (text, _) = check("proc t(f: proc(i: i64) where 0 <= i, n: i64) { f(n, auto) }\n");
+    assert!(text.contains("could not prove a condition, argument 2 of `f`"), "{text}");
+    let (text, json) = check("fn t(n: i64, ghost h: Eq(Bool, 0 <= n, false)) -> i64 { ghost let x: Eq(i64, n, 1) = h; 0 }\n");
+    assert!(text.contains("actual: not 0 <= n") || text.contains("actual: not (0 <= n)"), "{text}");
+    assert!(json.contains("actual: Eq(Bool, 0 <= n, false)"), "{json}");
+}
+
+// ----- the commands ------------------------------------------------------------------------------
+
+const LONG: &str = "// Seats.
+import \"std/vec.vow\";
+
+// Marks one.
+fn book( // where
+  ghost n: i64, seats: Array(i64, n), at: i64,
+  ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at < n, true)
+) -> Array(i64, n) {
+  // In bounds by `lo` and `hi`.
+  Array.set(i64, n, seats, at, 1, lo, hi)
+}
+
+fn kept(
+  n: i64, // the number
+  ghost lo: Eq(Bool, 0 <= n, true)
+) -> i64 {
+  n
+}
+
+fn sum(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, i64, v, 0, fn(acc: i64, ref x: i64) => acc + x) }
+
+proc main() -> i64 {
+  let seats = book(40, Array.new(i64, 40, 0, auto), 12, auto, auto);
+  io.print_str(\"seat 12: \"); // the first
+  std.print_line(std.push_i64(\"\", Array.get(i64, 40, seats, 12, auto, auto)));
+  Array.drop(i64, 40, seats);
+  0
+}
+";
+
+#[test]
+fn the_commands() {
+    let dir = TempDir::new("light");
+    let file = dir.path("p.vow");
+    let cmd = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.push(s(&file));
+        vow(&all)
+    };
+    let read = || std::fs::read_to_string(&file).expect("read");
+    std::fs::write(&file, LONG).expect("write");
+    let out = cmd(&["fmt", "--light", "--check"]);
+    assert_eq!((out.status, read().as_str()), (Some(1), LONG), "{}", out.stderr);
+    assert_eq!(cmd(&["fmt", "--light"]).status, Some(0));
+    let short = read();
+    same(&short, LONG);
+    for line in [
+        "// Marks one.",
+        "// where",
+        "// In bounds by `lo` and `hi`.",
+        "where lo: 0 <= at, hi: at < n {",
+        // Whoever gives the proofs gives everything.
+        "  Array.set(i64, n, seats, at, 1, lo, hi)",
+        // A comment stands in the way.
+        "  n: i64, // the number\n  ghost lo: 0 <= n\n)",
+        "vec.fold(v, 0, fn(acc, ref x) => acc + x)",
+        "proc main() {",
+        "book(Array.new(40, 0), 12)",
+        "// the first",
+        "seats[12]",
+        "  Array.drop(seats)",
+    ] {
+        assert!(short.contains(line), "no {line:?} in\n{short}");
+    }
+    // Once is enough, and `vow fmt` writes neither form for the other.
+    assert_eq!(cmd(&["fmt", "--light", "--check"]).status, Some(0));
+    for text in [short.as_str(), LONG] {
+        std::fs::write(&file, text).expect("write");
+        assert_eq!(cmd(&["fmt"]).status, Some(0));
+        let kept = read();
+        assert_eq!(kept.contains(" where "), text == short, "{kept}");
+        assert_eq!(kept.contains("Eq(Bool"), text != short, "{kept}");
+    }
+    // In full again.
+    std::fs::write(&file, &short).expect("write");
+    let out = cmd(&["expand"]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    same(&format!("import \"std/vec.vow\";\n{}", out.stdout), LONG);
+    assert!(!out.stdout.contains(" where ") && out.stdout.contains("// `book` in full\n"), "{}", out.stdout);
+    // What does not check stays as it is, and the diagnostic is about its own text.
+    let wrong = "fn a() -> i64 { 1 }\nfn t(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> i64 { true }\n";
+    std::fs::write(&file, wrong).expect("write");
+    let out = cmd(&["fmt", "--light"]);
+    assert_eq!((out.status, read().as_str()), (Some(1), wrong));
+    assert!(out.stderr.contains("p.vow:2:56: error[E2002]"), "{}", out.stderr);
+    // An import that does not check is named.
+    std::fs::write(dir.path("q.vow"), wrong).expect("write");
+    std::fs::write(&file, "import \"q.vow\";\nproc main() {}\n").expect("write");
+    let out = cmd(&["fmt", "--light"]);
+    assert!(out.status == Some(1) && out.stderr.contains("E2002"), "{}", out.stderr);
+}
+
+/// `vow expand` names a declaration that does not check, and still shows the others.
+#[test]
+fn expand_of_what_does_not_check() {
+    let dir = TempDir::new("light");
+    let file = dir.path("p.vow");
+    std::fs::write(&file, "fn a(n: i64) -> i64 where 0 <= n { n }\nfn b(n: i64) -> i64 { a(n) }\nfn c(n: i64) -> i64 where 1 <= n { a(n) }\ntype D { d } derive (show)\n").expect("write");
+    let out = vow(&["expand", s(&file)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for text in ["// `show` of `D`", "// `a` in full\nfn a(n: i64, ghost _: Eq(Bool, 0 <= n, true))", "// `b` uses short forms and does not check", "{ a(n, auto) }"] {
+        assert!(out.stdout.contains(text), "no {text:?} in\n{}", out.stdout);
+    }
+    // A name that another one hides.
+    std::fs::write(&file, "type Box(ghost n: i64) { mk(i: i64) }\nfn len(n: i64, b: Box(n)) -> i64 { n }\nfn t(n: i64, b: Box(n)) -> i64 { let n = 3; len(b) + n }\n").expect("write");
+    let out = vow(&["expand", s(&file)]);
+    assert!(out.stdout.contains("has a number after its name"), "{}", out.stdout);
+}
+
+/// Comments between any two tokens are in nobody's way, whatever they say.
+#[test]
+fn comments_in_short_forms() {
+    let src = r#"// c0
+fn f( // where
+  n: i64, // a
+  // b "x
+  m: i64 // c
+) -> // d
+  i64 // e
+  // f
+  where // g
+  // h
+  lo: 0 <= n, // i
+  n < m // j
+{ // k
+  // l "http://a"
+  let a = $"http://{n}//{m}"; // m
+  // n
+  let k = Str.len(a);
+  Str.drop(a);
+  k // o
+  // p
+}
+proc // where
+main // x
+( // y
+) // z
+{ print_line // a
+  ( // b
+   f // c
+   ( // d
+    1 // e
+    , 2 // f
+   ) // g
+  ) // h
+}
+"#;
+    let before = Before::new("p.vow", src, &|_| None).expect("no imports");
+    let mut hidden = Vec::new();
+    let short = both_ways("comments", &before, src, &mut hidden);
+    assert_eq!((short.matches("//").count(), hidden.len()), (src.matches("//").count(), 0), "{short}");
+}

@@ -966,6 +966,25 @@ fn auto_on_equal_sides_of_bool_is_accepted() {
     assert!(s.rc.add(&Decl::Fn(d)).is_err());
 }
 
+/// The kernel writes out what a call leaves out and what `a[i]` and a text stand for. None of it is
+/// anything to this checker, also where the kernel would find it.
+#[test]
+fn short_forms_are_not_elaborated_terms() {
+    let left_out = || mk(Term::LeftOut { span: Span::NONE });
+    let same = "fn same(ghost n: i64, h: Eq(i64, n, n)) -> i64 { 1 }\n";
+    mutant(same, "fn f(a: i64) -> i64 { same(a, refl(i64, a)) }", |d| {
+        let call = |fun, arg| mk(Term::App { fun, arg, span: Span::NONE });
+        with_body(d, call(call(gl("same"), left_out()), mk(Term::Refl { ty: gl("i64"), val: var(0), span: Span::NONE })))
+    }, "E2621", Kernel::Recomputes);
+    let shown = |d: &Decl| {
+        let args = [mk(Term::Str { bytes: (*b"a").into(), span: Span::NONE }), var(0)];
+        with_body(d, mk(Term::ByType { form: vow_core::Form::Show, args, span: Span::NONE }))
+    };
+    mutant("", "fn f(a: i64) -> Str { std.push_i64(\"a\", a) }", shown, "E2621", Kernel::Recomputes);
+    let element = |d: &Decl| with_body(d, mk(Term::ByType { form: vow_core::Form::At, args: [var(0), mk(Term::Int { value: 1, span: Span::NONE })], span: Span::NONE }));
+    mutant("", "fn f(ref a: Array(i64, 3)) -> i64 { Array.get(i64, 3, a, 1, auto, auto) }", element, "E2621", Kernel::Recomputes);
+}
+
 #[test]
 fn unused_params_helpers_compile() {
     // Keeps helper imports used in every configuration.

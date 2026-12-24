@@ -26,10 +26,11 @@ fn constructs_of_other_languages() {
         ("type P { x: i64, y: i64 }", "a type lists its constructors"),
         ("use std.vec;", "`import \"std/vec.vow\";`"),
         ("fn f<T>(a: T) -> T { a }", "`fn f(ghost T: Type, x: T) -> T`"),
-        ("proc f(a: i64) { io.print_i64(a) }", "`-> Unit`"),
+        ("fn f(a: i64) { a }", "`fn f(..) -> T { .. }`"),
         ("proc f(a: i64) -> () { io.print_i64(a) }", "`Unit.unit`"),
         ("fn f(a: i64) -> (i64, i64) { a }", "there are no tuples"),
-        ("fn f(a: i64) -> i64 requires 0 < a { a }", "`ghost h: Eq(Bool, 0 < n, true)`"),
+        ("fn f(a: i64) -> i64 requires 0 < a { a }", "`-> i64 where 0 < n`"),
+        ("fn f(a: i64) where 0 < a -> i64 { a }", "after the result type"),
         ("fn f(a: i64) -> i64 { let mut x = a; x }", "a variable never changes"),
         ("fn f(a: i64) -> i64 { let x = 0; x = 3; x }", "a variable never changes"),
         ("fn f(a: i64) -> i64 { let x = 0; x += 3; x }", "a variable never changes"),
@@ -54,7 +55,7 @@ fn constructs_of_other_languages() {
         ("fn f(a: i64) -> i64 { a / 2 }", "`i64.div(a, b)`"),
         ("fn f(a: i64) -> i64 { a % 2 }", "`i64.rem(a, b)`"),
         ("fn f() -> Str { 'abc' }", "a string stands in double quotes"),
-        ("fn f(ref a: Array(i64, 3)) -> i64 { a[0] }", "`Array.get(T, n, a, i)`"),
+        ("import \"std/list.vow\"; fn f(ref a: list.List(i64)) -> i64 { a[0] }", "the types that have them: `Array`, `vec.Vec`"),
         ("fn f(ref a: Str) -> Bool { a == \"x\" }", "`Str.eq(a, b)`"),
         ("fn f(a: f64) -> f64 { a * 2.0 }", "`+.` and `<.`"),
     ] {
@@ -67,7 +68,7 @@ fn constructs_of_other_languages() {
     let src = "import \"std/vec.vow\";\nimport \"std/map.vow\";\nimport \"std/intmap.vow\";\nimport \"std/option.vow\";\n\
         type Pair { pair(a: i64, b: i64) }\ntype Colour { red, green }\n\
         fn first(ghost T: Type, x: T) -> T { x }\n\
-        fn part(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { ghost let _: Eq(Bool, 1 <= n, true) = auto; i64.div(100, n) + i64.rem(100, n) }\n\
+        fn part(n: i64) -> i64 where 0 < n { ghost let _: 1 <= n = auto; i64.div(100, n) + i64.rem(100, n) }\n\
         fn at(ref v: vec.Vec(i64), i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < vec.len(i64, v), true)) -> i64 { vec.at(i64, v, i) }\n\
         fn bits(a: i64, n: i64) -> i64 { i64.shl(a, n) + i64.shr_s(a, n) + i64.shr_u(a, n) + i64.xor(a, -1) }\n\
         fn some(x: i64) -> option.Option(i64) { if x < 0 { option.Option.none(i64) } else { option.Option.some(i64, x) } }\n\
@@ -86,7 +87,7 @@ fn names_that_do_not_exist() {
          fn helper(n: i64) -> i64 { n }\ntype Colour { red, green }\n",
     );
     for (name, says) in [
-        ("io.print", "hint: did you mean `io.print_i64` or `io.print_str`?"),
+        ("io.print", "hint: did you mean `std.print` or `io.print_i64` or `io.print_str`?"),
         ("vec.new", "`vec.new` is in the standard library; add `import \"std/vec.vow\";` to use it"),
         ("option.Option.some", "add `import \"std/option.vow\";` to use it"),
         ("Str.length", "hint: did you mean `Str.len`?"),
@@ -108,11 +109,11 @@ fn names_that_do_not_exist() {
 fn arguments_of_a_call() {
     const HALF: &str = "fn half(n: i64, d: i64, ghost ok: Eq(Bool, 0 < d, true)) -> i64 { i64.div(n, d) }\n";
     for (src, says) in [
-        ("fn f(n: i64) -> i64 { half(n) }", "it has 1 argument and needs 3, next `d: i64`, of `half(n: i64, d: i64, ghost ok: Eq(Bool, 0 < d, true)) -> i64`"),
+        ("fn f(n: i64) -> i64 { half(n) }", "it has 1 argument and needs 3, next `d: i64`, of `half(n: i64, d: i64, ghost ok: 0 < d) -> i64`"),
         ("proc f() -> Unit { io.print_i64(half) }", "it has no arguments and needs 3, next `n: i64`"),
         ("fn f() -> i64 { half(4, 2, auto, 3) }", "too many arguments for `half`: expected 3, found 4"),
         ("fn f() -> i64 { half(\"a\", 2) }", "argument 1 is for the parameter `n: i64` of `half("),
-        ("fn f(ref a: Array(i64, 4)) -> i64 { Array.get(a, 0) }", "argument 1 is for the parameter `ghost T: Type` of `Array.get("),
+        ("fn f(ref a: Array(i64, 4)) -> i64 { Array.get(a, 4, a, 0) }", "argument 1 is for the parameter `ghost T: Type` of `Array.get("),
         ("type Box(T: Type) { box(value: T) } fn f() -> Box(i64) { Box.box(i64, 1, 2) }", "too many arguments for `Box.box`: expected 2, found 3"),
     ] {
         let e = refused(&format!("{HALF}{src}"));

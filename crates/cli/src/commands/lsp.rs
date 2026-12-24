@@ -146,7 +146,7 @@ impl Host for Driver {
     }
 
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>) {
-        (render::bounded(d.message.clone()), render::notes_in(d, text))
+        render::readable(d, text)
     }
 
     fn library_dir(&self) -> Option<PathBuf> {

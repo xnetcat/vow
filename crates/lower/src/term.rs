@@ -49,6 +49,7 @@ pub(crate) fn free_vars(t: &Term, k: u32, f: &mut dyn FnMut(u32)) {
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -72,6 +73,7 @@ pub(crate) fn free_vars(t: &Term, k: u32, f: &mut dyn FnMut(u32)) {
         }
         Term::Break { value, .. } => free_vars(value, k, f),
         Term::Field { scrut, .. } => free_vars(scrut, k, f),
+        Term::ByType { args, .. } => args.iter().for_each(|a| free_vars(a, k, f)),
         Term::App { fun, arg, .. } => {
             free_vars(fun, k, f);
             free_vars(arg, k, f);
@@ -134,6 +136,7 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -151,6 +154,9 @@ pub(crate) fn map_free(t: &TermRef, k: u32, f: &mut dyn FnMut(u32, u32) -> TermR
         Term::Break { value, span } => mk(Term::Break { value: go(value, k, f), span: *span }),
         Term::Field { scrut, field, span } => {
             mk(Term::Field { scrut: go(scrut, k, f), field: field.clone(), span: *span })
+        }
+        Term::ByType { form, args: [a, b], span } => {
+            mk(Term::ByType { form: *form, args: [go(a, k, f), go(b, k, f)], span: *span })
         }
         Term::Pi { mult, name, dom, cod, span } => mk(Term::Pi {
             mult: *mult,
@@ -265,6 +271,11 @@ fn key_into(t: &Term, out: &mut String) {
             let _ = write!(out, "i{value} ");
         }
         Term::Hole { .. } => out.push_str("? "),
+        Term::LeftOut { .. } => out.push_str("_ "),
+        Term::ByType { form, args, .. } => {
+            out.push_str(&format!("{form:?} "));
+            args.iter().for_each(|a| key_into(a, out));
+        }
         Term::Own { .. } => out.push_str("O "),
         Term::Auto { .. } => out.push_str("U "),
         Term::Float { bits, .. } => {

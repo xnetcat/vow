@@ -8,6 +8,8 @@ pub mod builtins;
 pub mod decl;
 pub mod diag;
 pub mod sha256;
+pub mod rewrite;
+pub mod shown;
 pub mod stack;
 pub mod term;
 
@@ -15,4 +17,4 @@ pub use decl::{
     AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, FnKind, Link, Param, RecDecl, Sort, TypeConstDecl,
 };
 pub use diag::{Diag, Span};
-pub use term::{canonical_f64, Arm, LoopVar, Motive, Mult, Name, Run, Term, TermRef, CANONICAL_NAN};
+pub use term::{canonical_f64, Arm, Form, LoopVar, Motive, Mult, Name, Run, Term, TermRef, CANONICAL_NAN};

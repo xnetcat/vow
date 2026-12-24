@@ -5,9 +5,11 @@
 mod common;
 use common::*;
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use vow_cli::fmt::{format, FormatError};
+use vow_syntax::Tok;
 
 fn repository_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -64,6 +66,25 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
     assert!(formatted > 70, "{formatted} of {}", files.len());
 }
 
+/// The places of the tokens of `src`. A text with values is one: it is on one line, with no comment.
+fn pieces(src: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut open = 0;
+    for t in vow_syntax::tokens(src) {
+        let (start, end) = (t.span.start as usize, t.span.end as usize);
+        match out.last_mut() {
+            Some(text) if open > 0 => text.end = end,
+            _ => out.push(start..end),
+        }
+        match t.tok {
+            Tok::TextOpen(_) => open += 1,
+            Tok::TextClose(_) => open -= 1,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Where a comment may stand: everywhere a line may end. One file at a time gets a
 /// comment after each token in turn, and one gets comments between all of them.
 #[test]
@@ -73,7 +94,7 @@ fn comments_anywhere_are_kept() {
         if format(&src).is_err() {
             continue;
         }
-        let ends: Vec<usize> = vow_syntax::tokens(&src).iter().map(|t| t.span.end as usize).collect();
+        let ends: Vec<usize> = pieces(&src).iter().map(|p| p.end).collect();
         let what = p.display().to_string();
         let inject = |which: &dyn Fn(usize) -> Option<&'static str>| {
             let mut out = String::new();
@@ -109,9 +130,7 @@ fn the_input_s_spacing_does_not_matter() {
         if format(&src).is_err() {
             continue;
         }
-        let tokens = vow_syntax::tokens(&src);
-        let words: Vec<&str> =
-            tokens.iter().map(|t| &src[t.span.start as usize..t.span.end as usize]).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = pieces(&src).into_iter().map(|p| &src[p]).filter(|w| !w.is_empty()).collect();
         let what = p.display().to_string();
         let spaced = stable(&what, &words.join(" ")).expect("parses");
         assert_eq!(stable(&what, &words.join("\n")).expect("parses"), spaced, "{what}");
@@ -175,6 +194,42 @@ fn the_layout() {
     // A comment before it does not change where it begins.
     let commented = "proc f() -> i64 {\n  // c\n  par let a = f(), // d\n    // e\n    b = f();\n  a\n}\n";
     assert_eq!(stable("par after a comment", commented).expect("parses"), commented);
+}
+
+/// The short forms of LANGUAGE.md 3.7 stay what they are.
+#[test]
+fn the_layout_of_short_forms() {
+    let conditions = "0 <= argument_number , argument_number < another_argument , 0 <= another_argument";
+    for (input, want) in [
+        ("fn f(n:i64,ghost h:0<=n)->n<9{h}", "fn f(n: i64, ghost h: 0 <= n) -> n < 9 { h }\n".to_string()),
+        ("fn f(n:i64)->i64 where 0<=n,hi:n<9,{n}", "fn f(n: i64) -> i64 where 0 <= n, hi: n < 9 { n }\n".to_string()),
+        ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n {\n  n\n}\n".to_string()),
+        ("fn f(n:i64)->i64 where 0<=n decreases n{n}", "fn f(n: i64) -> i64 where 0 <= n decreases n { n }\n".to_string()),
+        ("type T{a(n:i64)where 0<=n,b where ok:1<2,c}", "type T { a(n: i64) where 0 <= n, b where ok: 1 < 2, c }\n".to_string()),
+        ("proc p(f:proc(i:i64)where 0<=i){f(1,auto)}", "proc p(f: proc(i: i64) where 0 <= i) { f(1, auto) }\n".to_string()),
+        ("proc main(){}", "proc main() {}\n".to_string()),
+        ("proc main(){print(1);}", "proc main() {\n  print(1);\n}\n".to_string()),
+        ("fn f(a:A)->i64{a [ 0 ] [i+1].x[a[0]]}", "fn f(a: A) -> i64 { a[0][i + 1].x[a[0]] }\n".to_string()),
+        ("fn f()->i64{g(fn(a,ref x)=>a+0xFF)}", "fn f() -> i64 { g(fn(a, ref x) => a + 0xFF) }\n".to_string()),
+        // The text between values is a string, the values are not touched either.
+        ("fn f(n:i64)->Str{$\"a  {n+1}{{ {$\"{ n }\"}\"}", "fn f(n: i64) -> Str { $\"a  {n+1}{{ {$\"{ n }\"}\" }\n".to_string()),
+        (
+            "proc f()->i64{loop(i:i64=0)->i64 where 0<=i{break(i)}}",
+            "proc f() -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i { break(i) } }\n".to_string(),
+        ),
+        (
+            &format!("fn some_function(argument_number:i64,another_argument:i64)->i64 where {conditions}{{1}}"),
+            format!("fn some_function(argument_number: i64, another_argument: i64) -> i64\n  where {} {{\n  1\n}}\n", conditions.replace(" ,", ",")),
+        ),
+        // Before the brackets of the result type those of the parameters are broken.
+        (
+            "proc some_product(h:i64,k:i64,w:i64,ref a:Array(i64,h*k),ref b:Array(i64,k*w))->Array(i64,h*w) where 0<=h{x}",
+            "proc some_product(\n  h: i64, k: i64, w: i64, ref a: Array(i64, h * k), ref b: Array(i64, k * w)\n) -> Array(i64, h * w)\n  where 0 <= h {\n  x\n}\n".to_string(),
+        ),
+    ] {
+        let got = stable(input, input).unwrap_or_else(|| panic!("{input} does not parse"));
+        assert_eq!(got, want, "{input}");
+    }
 }
 
 /// An `auto` that a call can leave out is dropped, one that it cannot stays; the names decide,

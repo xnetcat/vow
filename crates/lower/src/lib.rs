@@ -1628,6 +1628,7 @@ impl<'e> Lowerer<'e> {
                 .note(format!("term: {}", pretty(t, &cx.names())))),
             Term::Hole { .. } => Err(internal(span, "a hole reached lowering")),
             Term::Field { .. } => Err(internal(span, "a field access reached lowering")),
+            Term::LeftOut { .. } | Term::ByType { .. } => Err(internal(span, "a short form reached lowering")),
             Term::Auto { .. } => Err(internal(span, "`auto` (a proof) used as a runtime value")),
             Term::Type { .. } | Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } | Term::Own { .. } => {
                 Err(err(E_TYPE_VALUE, span, "a type or proof cannot be a runtime value here")
@@ -2243,6 +2244,7 @@ fn walk_globals_but(t: &Term, skip: &dyn Fn(&str) -> bool, f: &mut dyn FnMut(&st
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -2271,6 +2273,7 @@ fn walk_globals_but(t: &Term, skip: &dyn Fn(&str) -> bool, f: &mut dyn FnMut(&st
             walk_globals(value, f)
         }
         Term::Field { scrut, .. } => walk_globals(scrut, f),
+        Term::ByType { args, .. } => args.iter().for_each(|a| walk_globals(a, f)),
         Term::App { fun, arg, .. } => {
             walk_globals(fun, f);
             let mut head = fun;

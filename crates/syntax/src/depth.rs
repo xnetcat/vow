@@ -15,6 +15,10 @@ use crate::ast::{Block, Expr, ExprKind, Stmt};
 /// The deepest core term a declaration may produce.
 pub const MAX_CORE_DEPTH: u64 = 4000;
 
+/// The nodes around an argument of a form whose function follows from a type: that function has at
+/// most six parameters.
+const BY_TYPE: u64 = 6;
+
 /// An upper bound on the number of nodes on the longest root-to-leaf path of the core
 /// term resolved from `e`.
 pub fn bound(e: &Expr) -> u64 {
@@ -26,6 +30,8 @@ pub fn bound(e: &Expr) -> u64 {
         | ExprKind::Str(_)
         | ExprKind::Own
         | ExprKind::Auto
+        | ExprKind::LeftOut
+        | ExprKind::Global(_)
         | ExprKind::Float(_) => 1,
         // Each field access of `x.f.g` is one more level.
         ExprKind::Name(path) => 1 + path.bytes().filter(|b| *b == b'.').count() as u64,
@@ -70,6 +76,15 @@ pub fn bound(e: &Expr) -> u64 {
             operands.iter().enumerate().map(|(i, o)| bound(o).saturating_add(i as u64 + 1)).max().unwrap_or(1)
         }
         ExprKind::Not { operand, .. } => bound(operand).saturating_add(1),
+        // `Eq(Bool, e, true)`.
+        ExprKind::Condition(e) | ExprKind::Holds(e) => bound(e).saturating_add(1),
+        // `f(T, n, a, i, auto, auto)`: the arguments of the type are found by the kernel.
+        ExprKind::At { base, index } => bound(base).max(bound(index)).saturating_add(BY_TYPE),
+        // Each part is added to the ones before it.
+        ExprKind::Text(parts) => {
+            let n = parts.len() as u64;
+            parts.iter().enumerate().map(|(i, p)| bound(p).saturating_add(BY_TYPE * (n - i as u64))).max().unwrap_or(1)
+        }
         ExprKind::Rename { body, .. } => bound(body),
         // `-a` is `App(App(i64.sub, 0), a)`.
         ExprKind::Neg { operand, .. } => bound(operand).saturating_add(2),

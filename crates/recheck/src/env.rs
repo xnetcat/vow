@@ -195,6 +195,7 @@ pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, us
         | Term::Type { .. }
         | Term::Int { .. }
         | Term::Hole { .. }
+        | Term::LeftOut { .. }
         | Term::Own { .. }
         | Term::Str { .. }
         | Term::Auto { .. }
@@ -255,6 +256,7 @@ pub(crate) fn for_children_under<'a>(t: &'a Term, f: &mut dyn FnMut(&'a Term, us
         }
         Term::Break { value, .. } => f(value, 0),
         Term::Field { scrut, .. } => f(scrut, 0),
+        Term::ByType { args, .. } => args.iter().for_each(|a| f(a, 0)),
     }
 }
 

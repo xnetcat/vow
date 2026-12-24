@@ -48,14 +48,15 @@ pub(crate) fn instead(toks: &[Token], at: usize, expected: &str) -> Option<&'sta
     }
     match here {
         Tok::Lt if expected == "`(`" => return Some("hint: a type is a parameter like any other: `fn f(ghost T: Type, x: T) -> T`"),
-        Tok::LBrace if expected == "`->`" => return Some("hint: every function has a result type; `-> Unit` for one that gives nothing"),
+        Tok::LBrace if expected == "`->`" => return Some("hint: a `fn` has a result type, `fn f(..) -> T { .. }`; only a `proc` may give nothing"),
         Tok::Comma if expected == "`)`" => return Some("hint: there are no tuples; declare a type such as `type Pair { pair(a: i64, b: i64) }`"),
         Tok::Colon if expected == "`,` or `}`" => return Some(TYPE_DECL),
         Tok::Arrow if expected.contains("`=>`") => return Some("hint: an arm is `pattern => value`"),
         Tok::If if expected.contains("`=>`") => return Some("hint: a pattern has no condition; test it with `if` in the arm"),
         Tok::FatArrow if expected.starts_with("`->`") => return Some("hint: a function value is `fn(x: A) => e`, or `proc(x: A) => e` when it has effects"),
-        Tok::Ident(n) if matches!(n.as_str(), "requires" | "ensures" | "where") => {
-            return Some("hint: a condition on the arguments is a parameter: `ghost h: Eq(Bool, 0 < n, true)`; one on the result is a lemma, a `fn` that returns a proof")
+        Tok::Ident(n) if n == "where" => return Some("hint: `where 0 < n` stands after the result type of a `fn`, a `proc` or a `loop`, or after the fields of a constructor"),
+        Tok::Ident(n) if matches!(n.as_str(), "requires" | "ensures") => {
+            return Some("hint: a condition on the arguments stands after the result type, `-> i64 where 0 < n`; one on the result is a lemma, a `fn` that returns a proof")
         }
         _ => {}
     }
@@ -92,7 +93,7 @@ pub(crate) fn instead_of_char(c: char) -> &'static str {
         '%' => "; `i64.rem(a, b)` is the remainder",
         '^' => "; `i64.xor(a, b)` is the exclusive or",
         '~' => "; `i64.xor(a, -1)` flips the bits of a number",
-        '[' | ']' => "; an element is `Array.get(T, n, a, i)`, or `vec.at(T, v, i)` of std/vec.vow",
+        '$' => "; a text with values is `$\"n is {n}\"`",
         '#' => "; `//` starts a comment",
         _ => "",
     }
@@ -110,7 +111,7 @@ pub(crate) fn instead_of_name(name: &str) -> Option<&'static str> {
         "Vec" | "Vector" | "List" | "list" | "array" | "vector" => "hint: a list that grows is a `vec.Vec(T)` of std/vec.vow; one of fixed length an `Array(T, n)`",
         "Map" | "HashMap" | "Dict" | "dict" | "map" => "hint: a map from strings is a `map.Map(V)` of std/map.vow, one from numbers an `intmap.Map(V)` of std/intmap.vow",
         "Option" | "Maybe" | "Some" | "some" | "none" => "hint: a value that may be missing is an `option.Option(T)` of std/option.vow, with the constructors `option.Option.some(T, x)` and `option.Option.none(T)`",
-        "println" | "printf" | "puts" | "print" => "hint: `io.print_str(s)` writes a string, `io.print_i64(n)` a number and a line feed",
+        "println" | "printf" | "puts" | "print" => "hint: `print(x)` writes one text, number or other value that has a text, as in `print($\"{a}, {b}\")`, and `print_line(x)` a line feed after it",
         "assert" => "hint: `ghost let _: Eq(Bool, c, true) = auto;` makes the compiler prove `c`",
         "not" => "hint: `!a` is \"not\"",
         _ => return None,
