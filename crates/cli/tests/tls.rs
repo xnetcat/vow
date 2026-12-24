@@ -6,6 +6,15 @@ mod outside;
 use outside::*;
 use std::process::Command;
 
+/// Whether the programs here can run: they need threads.
+fn threads() -> bool {
+    let some = vow_backend::Target::host().is_some_and(vow_backend::Target::threads);
+    if !some {
+        println!("skipped: programs for this machine have no threads yet");
+    }
+    some
+}
+
 fn peer(mode: &str) -> String {
     let dir = Dir::new("tls");
     let ran = program("crates/cli/tests/tls/peer.vow").run(Target::Native, &[mode], b"", &dir.0);
@@ -22,16 +31,25 @@ fn all_well(text: &str, count: usize) {
 
 #[test]
 fn secrets_of_rfc_8448() {
+    if !threads() {
+        return;
+    }
     all_well(&peer("known"), 11);
 }
 
 #[test]
 fn after_the_handshake() {
+    if !threads() {
+        return;
+    }
     all_well(&peer("late"), 1057);
 }
 
 /// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
 fn talk(parts: &str, seed: u64, step: usize, size: usize) {
+    if !threads() {
+        return;
+    }
     let dir = Dir::new("talk");
     let exe = program("crates/cli/tests/tls/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
