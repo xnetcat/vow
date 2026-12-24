@@ -110,10 +110,11 @@ pub enum Form {
     /// `a[i]`, the element `i` of `a`: `Array.get`, `vec.at`, `Str.byte` and so on, by the type of `a`.
     At,
     /// `buf` with the text of a value after it, by the type of the value: a part of `$"..{x}.."`.
-    Show,
+    /// `floats` says whether its file sees the function of the library for an `f64`.
+    Show { floats: bool },
     /// [`Form::Show`] for a value that was computed for this and that nothing else has: a call of a
     /// proc, which the parser moved before the text. It is used up, not lent.
-    Take,
+    Take { floats: bool },
 }
 
 /// The bits of the one NaN that a program can see (LANGUAGE.md 2 and FLOATS.md).

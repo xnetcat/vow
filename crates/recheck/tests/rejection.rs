@@ -978,7 +978,7 @@ fn short_forms_are_not_elaborated_terms() {
     }, "E2621", Kernel::Recomputes);
     let shown = |d: &Decl| {
         let args = [mk(Term::Str { bytes: (*b"a").into(), span: Span::NONE }), var(0)];
-        with_body(d, mk(Term::ByType { form: vow_core::Form::Show, args, span: Span::NONE }))
+        with_body(d, mk(Term::ByType { form: vow_core::Form::Show { floats: true }, args, span: Span::NONE }))
     };
     mutant("", "fn f(a: i64) -> Str { std.push_i64(\"a\", a) }", shown, "E2621", Kernel::Recomputes);
     let element = |d: &Decl| with_body(d, mk(Term::ByType { form: vow_core::Form::At, args: [var(0), mk(Term::Int { value: 1, span: Span::NONE })], span: Span::NONE }));

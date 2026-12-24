@@ -5,7 +5,7 @@ mod common;
 use common::*;
 
 use vow_core::Span;
-use vow_syntax::{item_spans, parse_file_changing, Globals, ParseOptions, Wanted};
+use vow_syntax::{item_spans, parse_file, parse_file_changing, Globals, ParseOptions, Wanted};
 
 /// Both texts are the same declarations.
 #[track_caller]
@@ -310,6 +310,24 @@ fn texts_with_values() {
     assert_eq!(t(r#"$"a{$"b{n}"}c""#), r#"(Show (Show "a" (Show "b" n@1)) "c")"#);
     // Without the `$` nothing changes.
     assert_eq!(t(r#""{n}""#), r#""{n}""#);
+}
+
+/// A text says whether its file sees what the library has for an `f64`, not a function of the program
+/// with that name nor one that the file does not import.
+#[test]
+fn texts_know_whether_there_is_one_of_a_float() {
+    let float = "fn float.push(s: Str, x: f64) -> Str { s }";
+    let of = |library: bool, sees: bool| {
+        let mut globals = Globals::with_builtins();
+        let builtins = "builtin type Str : Own; builtin type f64 : Type;";
+        for (file, src, allow_builtin) in [(0, builtins, true), (1, float, library)] {
+            parse_file(&mut globals, file, src, &ParseOptions { allow_builtin, visible: None }).expect(src);
+        }
+        let visible = if sees { [0, 1].into() } else { [0].into() };
+        let decls = parse_file(&mut globals, 2, "fn t(x: f64) -> Str { $\"{x}\" }", &ParseOptions { allow_builtin: false, visible: Some(&visible) });
+        decl(&decls.expect("parses")[0]).contains("ShowAll")
+    };
+    assert_eq!([of(true, true), of(true, false), of(false, true)], [true, false, false]);
 }
 
 #[test]

@@ -271,6 +271,7 @@ impl Checker<'_> {
         } else {
             let (ae, ty) = match given {
                 Some((ae, ty)) => {
+                    // Nothing that a short form calls today takes what it is only lent.
                     if pos != Pos::Place && am == Mode::Runtime && self.borrows(ctx, &ae) && self.is_linear(ctx, &ty) {
                         let d = Diag::new(E_NOT_PLACE, arg.span(), "this still belongs to the value it is part of")
                             .note(format!("its type is linear: {}", self.show(ctx, &ty)));
@@ -438,8 +439,8 @@ impl Checker<'_> {
     pub(crate) fn by_type(&mut self, ctx: &mut Ctx, form: Form, args: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         match form {
             Form::At => self.element(ctx, args, span, mode, pos),
-            Form::Show => self.shown_value(ctx, args, false, span, mode, pos),
-            Form::Take => self.shown_value(ctx, args, true, span, mode, pos),
+            Form::Show { floats } => self.shown_value(ctx, args, (false, floats), span, mode, pos),
+            Form::Take { floats } => self.shown_value(ctx, args, (true, floats), span, mode, pos),
         }
     }
 
@@ -478,8 +479,9 @@ impl Checker<'_> {
     }
 
     /// `buf` with the text of the value `x` after it. With `take`, `x` is a variable that is used only
-    /// here: what it owns is used up.
-    fn shown_value(&mut self, ctx: &mut Ctx, [buf, x]: &[TermRef; 2], take: bool, span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    /// here: what it owns is used up. An `f64` has a text only with `floats`: which function a value
+    /// has must never depend on that another one is missing, because nothing remembers that.
+    fn shown_value(&mut self, ctx: &mut Ctx, [buf, x]: &[TermRef; 2], (take, floats): (bool, bool), span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let be = self.check(ctx, buf, &vglobal(STR), mode, Pos::Other)?;
         // What a block or a branch gives is a value of its own, never a place.
         let place = if matches!(&**x, Term::Let { .. } | Term::Match { .. }) { Pos::Other } else { Pos::Place };
@@ -493,7 +495,8 @@ impl Checker<'_> {
         };
         let f = match head.as_deref() {
             Some(I64) => STD_PUSH_I64,
-            Some(F64) if self.ev.g.contains_key(FLOAT_PUSH) => FLOAT_PUSH,
+            Some(F64) if floats => FLOAT_PUSH,
+            Some(F64) => return self.no_text(ctx, &xty, x.span()),
             Some(STR) if mode == Mode::Ghost || if take { self.borrows(ctx, &xe) } else { self.may_lend(ctx, &xe) } => STR_CONCAT,
             // A text that nothing owns is freed after it was added.
             Some(STR) => STD_APPEND,

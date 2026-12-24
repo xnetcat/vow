@@ -16,6 +16,8 @@ proc p(x: i64) -> i64 { x }
 proc q() -> i64 { 1 }
 fn five() -> i64 { 5 }";
 
+const LIBRARY: ParseOptions = ParseOptions { allow_builtin: true, visible: None };
+
 /// Asserts that `src` (after the prelude) fails with exactly `code`, every message says
 /// what was expected and what was found, and records the code as covered.
 fn only(code: &'static str, src: &str) -> String {
@@ -575,7 +577,9 @@ fn derive_errors() {
         ("E1042", "type A { a(x: (Nat) -> Nat) } derive (eq)"),
         ("E1043", "type json.Value { int(n: i64) } fn json.put(v: json.Value) -> json.Value { v } type A { a(ghost m: i64) } derive (json)"),
     ] {
-        let diags = errs(&format!("{PRELUDE}\n{src}"));
+        // As a file of the library, whose functions derived code calls.
+        let src = format!("{PRELUDE}\n{src}");
+        let diags = parse_file(&mut Globals::with_builtins(), 0, &src, &LIBRARY).expect_err(&src);
         assert!(diags.iter().any(|d| d.code == code), "expected {code} for {src:?}, got:\n{}", render(&diags));
         SEEN.lock().unwrap().insert(code);
     }
@@ -585,7 +589,8 @@ fn derive_errors() {
 /// for `vow test`: to all others such a test is a proc like any.
 #[test]
 fn property_errors() {
-    let diags = errs("fn gen.open() -> i64 { 1 } type A : Own { a(x: A) } derive (gen)");
+    let src = "fn gen.open() -> i64 { 1 } type A : Own { a(x: A) } derive (gen)";
+    let diags = parse_file(&mut Globals::with_builtins(), 0, src, &LIBRARY).expect_err(src);
     assert!(diags.iter().any(|d| d.code == "E1060" && d.message.contains("no value of `A` ever ends")), "{}", render(&diags));
     SEEN.lock().unwrap().insert("E1060");
     for (params, why) in [

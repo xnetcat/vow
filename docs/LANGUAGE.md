@@ -370,7 +370,7 @@ writes an element, and none for a part of an array.
 an expression whose type has a text: `Str`, `i64`, `Bool`, `f64` with `import "std/float.vow";`, and
 every type `D` with a function `D.show(ref x: D) -> Str`, such as the one `derive (show)` writes. It
 must be in the file of `D` or of the text, so that what a text says depends on nothing else in a program
-(`E2073`). The values are computed from left to right and are only lent; a `Str` that a value makes is freed. A `?` in
+(`E2073`); that of an `f64` is always the one of the library. The values are computed from left to right and are only lent; a `Str` that a value makes is freed. A `?` in
 one (6.9) leaves the function before anything of the text is made.
 Everything is appended to one string: `$"a{n}b"` is `Str.concat(std.push_i64("a", n), "b")`. `{{` and `}}`
 are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are ordinary bytes.

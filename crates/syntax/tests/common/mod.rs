@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashSet;
-use vow_core::{Decl, Diag, Link, Mult, Param, Sort, Term};
+use vow_core::{Decl, Diag, Form, Link, Mult, Param, Sort, Term};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// The standard library's builtin declarations.
@@ -173,7 +173,16 @@ pub fn term(t: &Term, names: &mut Vec<String>) -> String {
         Term::Own { .. } => "Own".to_string(),
         Term::Auto { .. } => "auto".to_string(),
         Term::LeftOut { .. } => "_".to_string(),
-        Term::ByType { form, args: [a, b], .. } => format!("({form:?} {} {})", term(a, names), term(b, names)),
+        Term::ByType { form, args: [a, b], .. } => {
+            let form = match form {
+                Form::At => "At",
+                Form::Show { floats: false } => "Show",
+                Form::Show { floats: true } => "ShowAll",
+                Form::Take { floats: false } => "Take",
+                Form::Take { floats: true } => "TakeAll",
+            };
+            format!("({form} {} {})", term(a, names), term(b, names))
+        }
         Term::Str { bytes, .. } => format!("{:?}", String::from_utf8_lossy(bytes)),
         Term::Float { bits, .. } => format!("{:?}", f64::from_bits(*bits)),
         Term::Loop {

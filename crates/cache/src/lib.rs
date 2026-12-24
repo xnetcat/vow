@@ -100,7 +100,7 @@ pub use memory::{about, Memory};
 pub use store::Cache;
 
 /// Version of the key derivation and entry format. Bump with `store::FORMAT_DIR`.
-const FORMAT_VERSION: &str = "vow-cache/9";
+const FORMAT_VERSION: &str = "vow-cache/10";
 
 /// The version of `vow-recheck` this crate is built with: a fingerprint of its source.
 pub const RECHECK_VERSION: &str = concat!("vow-recheck/", env!("VOW_RECHECK_FINGERPRINT"));

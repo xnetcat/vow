@@ -240,7 +240,8 @@ proc test.count() -> Bool {
         if i < from + size && i < Str.len(s) { continue(i + 1, if text.byte_at(s, i) == 'a' { n + 1 } else { n }) } else { break(n) }
       };
       let ok = search.count(s, 'a', from, from + size) == one && search.count(s, 'a', from, from) == 0
-        && search.count(s, 'a', -5, n + 5) == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n);
+        && search.count(s, 'a', -5, n + 5) == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n)
+        && search.count(s, 'a' + 256, 0, n) == 0 && search.count(s, 'a' - 256, 0, n) == 0;
       Str.drop(s);
       if ok { continue(r + 1, rng) } else { break(false) }
     } else {
