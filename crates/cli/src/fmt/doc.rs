@@ -141,14 +141,20 @@ impl Out {
             self.column = indent;
             self.blank = false;
             self.closed = false;
+            // The space before a token is not needed where a comment has sent that to a new line.
+            if s == " " {
+                return;
+            }
         }
         self.text.push_str(s);
         self.column += s.chars().count();
     }
 
-    /// The columns left on the line the next text goes on.
-    fn room(&self) -> usize {
-        WIDTH.saturating_sub(self.pending.unwrap_or(self.column))
+    /// The columns left on the line the next text goes on, which is a new one after a comment: that has
+    /// the `indent` of the text.
+    fn room(&self, indent: usize) -> usize {
+        let column = if self.closed { indent } else { self.column };
+        WIDTH.saturating_sub(self.pending.unwrap_or(column))
     }
 }
 
@@ -175,7 +181,7 @@ fn fill<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, indent: usize, mode: Mode, i
         return;
     }
     let base = todo.len();
-    let flat_first = !forced(first) && fits(out.room(), (indent, Mode::Flat, first), if rest.is_empty() { todo } else { &[] });
+    let flat_first = !forced(first) && fits(out.room(indent), (indent, Mode::Flat, first), if rest.is_empty() { todo } else { &[] });
     run(out, todo, base, (indent, if flat_first { Mode::Flat } else { Mode::Broken }, first));
     let mut broke = !flat_first;
     let inner = if step { indent + INDENT } else { indent };
@@ -188,7 +194,7 @@ fn fill<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, indent: usize, mode: Mode, i
         let same_line = !out.closed
             && out.pending.is_none()
             && (!broke || out.text.ends_with(')'))
-            && fits(out.room().saturating_sub(1), (inner, mode, item), after);
+            && fits(out.room(inner).saturating_sub(1), (inner, mode, item), after);
         if same_line {
             out.write(" ", indent);
             run(out, todo, base, (indent, mode, item));
@@ -196,7 +202,7 @@ fn fill<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, indent: usize, mode: Mode, i
         } else {
             out.newline(inner);
             let after: &[Cmd] = if i + 1 == rest.len() { todo } else { &[] };
-            let flat = !forced(item) && fits(out.room(), (inner, Mode::Flat, item), after);
+            let flat = !forced(item) && fits(out.room(inner), (inner, Mode::Flat, item), after);
             run(out, todo, base, (inner, if flat { Mode::Flat } else { Mode::Broken }, item));
             broke = !flat;
         }
@@ -231,7 +237,7 @@ fn run<'a>(out: &mut Out, todo: &mut Vec<Cmd<'a>>, base: usize, cmd: Cmd<'a>) {
             Doc::Last(d) => todo.push((indent, mode, d)),
             Doc::Nest(d) => todo.push((indent + INDENT, mode, d)),
             Doc::Group { docs, forced } => {
-                let flat = !forced && fits(out.room(), (indent, Mode::Flat, docs), todo);
+                let flat = !forced && fits(out.room(indent), (indent, Mode::Flat, docs), todo);
                 todo.push((indent, if flat { Mode::Flat } else { Mode::Broken }, docs));
             }
             Doc::IfBroken(s) => {

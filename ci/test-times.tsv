@@ -45,6 +45,7 @@ vow-recheck:test:forms	30
 vow-cli:test:passing	27
 vow-arith:test:compare	26
 vow-cli:test:fmt	25
+vow-cli:test:fmt_comments	25
 vow-cli:test:v1	25
 vow-lower:test:stress	25
 vow-syntax:test:laws	23

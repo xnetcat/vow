@@ -1815,9 +1815,7 @@ type Percent { percent(n: i64) where ok: 0 <= n && n <= 100 } derive (show, gen)
 
 fn part(p: Percent, of: i64) -> i64 { match p { percent(n) => i64.div(of * n, 100) } }
 
-proc test.a_part_is_not_more(p: Percent, of: i64) -> Bool
-  where 0 <= of && of <= 1000000000
-{
+proc test.a_part_is_not_more(p: Percent, of: i64) -> Bool where 0 <= of && of <= 1000000000 {
   part(p, of) <= of
 }
 
@@ -1880,7 +1878,7 @@ the procs. Each step of a way has the place where the step before mentions it, t
 
 One layout: two spaces; a construct is on one line when it fits in 100 columns, except that a block
 with statements and a `match` with several arms are broken; a list that does not fit is indented and
-filled, with a trailing comma where the grammar allows one; comments stay; at most one empty line in
+filled, with a trailing comma where the grammar allows one; comments stay, one before a `,` or `;` behind it; at most one empty line in
 a row, kept only between declarations, statements, arms, constructors and around comments. It drops
 what need not be written: a final argument `auto`, `= auto` of a ghost loop variable, a final
 `Unit.unit`, an `else {}`, and the `;` after a statement that is a block. Nothing else changes, and

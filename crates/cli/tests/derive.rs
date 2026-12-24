@@ -123,9 +123,7 @@ fn expand_prints_only_what_the_file_derives() {
     let file = write("b.vow", "import \"other.vow\";\ntype B { b(x: Other) } derive (eq)\n");
     let o = vow(&["expand", s(&file)]);
     let text = "// `eq` of `B`
-fn B.eq(a: B, b: B) -> Bool {
-  match a { b(a_x) => match b { b(b_x) => Other.eq(a_x, b_x) } }
-}
+fn B.eq(a: B, b: B) -> Bool { match a { b(a_x) => match b { b(b_x) => Other.eq(a_x, b_x) } } }
 ";
     assert!(o.status == Some(0) && o.stdout.starts_with(text), "{}{}", o.stdout, o.stderr);
     // A program with an error, one that cannot be read, and bad arguments.

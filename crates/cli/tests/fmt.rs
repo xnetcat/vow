@@ -203,6 +203,15 @@ fn the_layout() {
             "proc f(o:O)->i64{match o{a=>provide A=m(1),B=n{4} b=>provide A=m,B=n{4}+1,c=>provide}}",
             "proc f(o: O) -> i64 {\n  match o {\n    a => provide A = m(1), B = n { 4 },\n    b => provide A = m, B = n { 4 } + 1,\n    c => provide,\n  }\n}\n",
         ),
+        // A comment before a separator goes behind it, and a second one to the line below.
+        ("fn f()->i64{g(x\n// c\n,1)}", "fn f() -> i64 {\n  g(\n    x,\n    // c\n    1,\n  )\n}\n"),
+        ("fn f()->i64{g(x // c\n // d\n, // e\n1)}", "fn f() -> i64 {\n  g(\n    x, // c\n    // d\n    // e\n    1,\n  )\n}\n"),
+        (
+            "proc f(a:i64)->i64 where 0<a // c\n,a<3 // d\n,{g(a) // e\n;\n\n a}",
+            "proc f(a: i64) -> i64\n  where 0 < a, // c\n    a < 3 // d\n{\n  g(a); // e\n\n  a\n}\n",
+        ),
+        ("fn f\n// c\n()->i64{1}", "fn f\n// c\n() -> i64 {\n  1\n}\n"),
+        ("fn f()->i64{if x // c\n{1} else // d\n{2}}", "fn f() -> i64 {\n  if x // c\n  {\n    1\n  } else // d\n  {\n    2\n  }\n}\n"),
         ("// only a comment", "// only a comment\n"),
         ("", ""),
         ("fn f()->Str{\"a // not a comment\"} // one", "fn f() -> Str { \"a // not a comment\" } // one\n"),
@@ -211,6 +220,9 @@ fn the_layout() {
         let got = stable(input, input).unwrap_or_else(|| panic!("{input} does not parse"));
         assert_eq!(got, want, "{input}");
     }
+    // How long a comment is does not matter to what is below it.
+    let below = format!("// {}\nfn f(a: i64) -> i64 {{ a + 1 }}\n", "c".repeat(120));
+    assert_eq!(stable("below", &below).expect("parses"), below);
     let long = format!("proc f() -> i64 {{ g({}) }}", ["argument_number"; 12].join(", "));
     let got = stable("long", &long).expect("parses");
     assert!(got.lines().all(|l| l.len() <= 100) && got.contains("argument_number\n  )\n}"), "{got}");
@@ -231,7 +243,7 @@ fn the_layout_of_short_forms() {
     for (input, want) in [
         ("fn f(n:i64,ghost h:0<=n)->n<9{h}", "fn f(n: i64, ghost h: 0 <= n) -> n < 9 { h }\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n,hi:n<9,{n}", "fn f(n: i64) -> i64 where 0 <= n, hi: n < 9 { n }\n".to_string()),
-        ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n {\n  n\n}\n".to_string()),
+        ("fn f(n:i64)->i64 where 0<=n, // c\n{n}", "fn f(n: i64) -> i64\n  where 0 <= n // c\n{\n  n\n}\n".to_string()),
         ("fn f(n:i64)->i64 where 0<=n decreases n{n}", "fn f(n: i64) -> i64 where 0 <= n decreases n { n }\n".to_string()),
         // The services come after the conditions, below them when both do not fit on a line.
         ("proc f(n:i64)where 0<=n,n<9 needs A,b.C(Str){}", "proc f(n: i64) where 0 <= n, n < 9 needs A, b.C(Str) {}\n".to_string()),
