@@ -789,76 +789,30 @@ impl<'a> Gen<'a> {
 
     fn clone(&mut self, ctors: &[Ctor]) -> String {
         let (x, whole) = (self.var("x"), self.whole());
-        let selves = |c: &Ctor| c.fields.iter().filter(|f| !f.ghost && head(f.ty).is_some_and(|(h, _)| h == self.data)).count();
-        if !self.linear {
-            return self.header("clone", &self.first(), &whole) + &format!("  {x}\n}}\n");
-        }
-        let chain = ctors.iter().any(|c| selves(c) == 1) && ctors.iter().all(|c| selves(c) <= 1);
-        let onto = self.var("onto");
-        let spine = format!("{}.Spine", self.data);
-        let mut end = "end".to_string();
-        while ctors.iter().any(|c| c.name == end) {
-            end.push('_');
-        }
-        let start = self.build(&spine, &end, &[]);
-        self.start = chain.then(|| ("clone_onto", String::new(), start.clone()));
-        let mut arms = String::new();
+        // `T.cons(clone(x), T.clone(rest))` is a loop (LANGUAGE.md 9.1) when what stands behind the
+        // last value inside of the value is there before: then the others get names first.
+        let mut out = self.header("clone", &self.first(), &whole) + &format!("  match {x} {{\n");
         for c in ctors {
             let names = self.names(c, "x");
-            let mut fields = Vec::new();
+            let last = c.last_self(self.data);
+            let (mut fields, mut plain) = (Vec::new(), Vec::new());
             for f in &c.fields {
                 let var = self.field_var("x", f.name);
-                fields.push(if f.ghost { var } else { self.one(Op::Clone, f, &names, &["x"]).text });
+                fields.push(if f.ghost { var.clone() } else { self.one(Op::Clone, f, &names, &["x"]).text });
+                plain.push(fields[fields.len() - 1] == var);
             }
-            let pattern = self.pattern(c, "x", |_, _| true);
-            arms += &match c.last_self(self.data).filter(|_| chain) {
-                None if chain => {
-                    let end = self.build(self.data, c.name, &fields);
-                    let args: Vec<String> = self.params.iter().map(|p| p.0.to_string()).chain([onto.clone(), end]).collect();
-                    format!("    {pattern} => {}.clone_back({}),\n", self.data, args.join(", "))
+            let mut before = String::new();
+            if last.is_some_and(|l| plain[l + 1..].contains(&false)) {
+                for i in (0..fields.len()).filter(|i| Some(*i) != last && !plain[*i]) {
+                    let copy = self.field_var("y", c.fields[i].name);
+                    before += &format!("let {copy} = {}; ", std::mem::replace(&mut fields[i], copy.clone()));
                 }
-                Some(last) => {
-                    let tail = self.field_var("x", c.fields[last].name);
-                    fields[last] = onto.clone();
-                    let onto = self.build(&spine, c.name, &fields);
-                    format!("    {pattern} => {},\n", self.own_call("clone_onto", &[&tail, &onto]))
-                }
-                None => format!("    {pattern} => {},\n", self.build(self.data, c.name, &fields)),
-            };
-        }
-        if !chain {
-            return self.header("clone", &self.first(), &whole) + &format!("  match {x} {{\n{arms}  }}\n}}\n");
-        }
-        // A chain is copied by a loop: what is above the end is kept in a `Spine`, the end of the
-        // chain outermost, and put back around the copy of the end.
-        let params = self.params.iter().map(|(p, ty, _)| format!("{p}: {ty}")).collect::<Vec<_>>().join(", ");
-        let list = if params.is_empty() { String::new() } else { format!("({params})") };
-        let spine_whole = format!("{spine}{}", &whole[self.data.len()..]);
-        let mut out = String::new();
-        if !self.with {
-            out += &format!("type {spine}{list} : Own {{\n  {end},\n");
-            let mut back = String::new();
-            for c in ctors {
-                let Some(last) = c.last_self(self.data) else { continue };
-                let none = Names::new();
-                let field = |(i, f): (usize, &Field)| {
-                    let ty = if i == last { spine_whole.clone() } else { self.ty(f.ty, &none) };
-                    format!("{}{}: {ty}", if f.ghost { "ghost " } else { "" }, f.name)
-                };
-                out += &format!("  {}({}),\n", c.name, c.fields.iter().enumerate().map(field).collect::<Vec<_>>().join(", "));
-                let mut fields: Vec<String> = c.fields.iter().map(|f| self.field_var("s", f.name)).collect();
-                let rest = std::mem::replace(&mut fields[last], x.clone());
-                let args: Vec<String> = self.params.iter().map(|p| p.0.to_string()).chain([rest, self.build(self.data, c.name, &fields)]).collect();
-                back += &format!("    {} => {}.clone_back({}),\n", self.pattern(c, "s", |_, _| true), self.data, args.join(", "));
             }
-            let ghosts: String = self.params.iter().map(|(p, ty, _)| format!("ghost {p}: {ty}, ")).collect();
-            let s = self.var("s");
-            out += &format!("}}\nfn {}.clone_back({ghosts}{s}: {spine_whole}, {x}: {whole}) -> {whole} {{\n  match {s} {{\n    {end} => {x},\n{back}  }}\n}}\n", self.data);
+            let made = self.build(self.data, c.name, &fields);
+            let made = if before.is_empty() { made } else { format!("{{ {before}{made} }}") };
+            out += &format!("    {} => {made},\n", self.pattern(c, "x", |_, _| true));
         }
-        let mut first = self.first();
-        first.push(format!("{onto}: {spine_whole}"));
-        out += &(self.header("clone_onto", &first, &whole) + &format!("  match {x} {{\n{arms}  }}\n}}\n"));
-        out + &self.header("clone", &self.first(), &whole) + &format!("  {}\n}}\n", self.own_call("clone_onto", &[&x, &start]))
+        out + "  }\n}\n"
     }
 
     /// `match a { c(..) => match b { c(..) => SAME, _ => OTHER }, .. }`.

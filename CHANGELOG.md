@@ -24,6 +24,7 @@ The first version that is meant to be published.
 
 - Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
   browser pages, from every system, with no external toolchain and no runtime library.
+- Recursion under a constructor, `cons(x, f(rest))`, is a loop on every target, with or without the optimiser.
 - An optimiser for both targets, tested against a reference interpreter, with loops turned into
   vector instructions.
 - `vow check`, `build`, `run`, `test`, `fmt`, `expand`, and packages from paths or git commits, locked by

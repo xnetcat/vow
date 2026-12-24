@@ -308,6 +308,11 @@ pub fn validate(program: &Program) -> Result<(), BackendError> {
     on_big_stack(|| check::validate(program).map(|_| ()))
 }
 
+/// The type of the result of `op`.
+pub fn prim_result(op: vow_ir::PrimOp) -> vow_ir::Ty {
+    check::prim_signature(op).1
+}
+
 /// [`validate`], plus what `target` cannot do: a program with any import is rejected for the
 /// native ones with [`ErrorKind::Unsupported`], and one that starts threads for those that have
 /// none. If this accepts a program,

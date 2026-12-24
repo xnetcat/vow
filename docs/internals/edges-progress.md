@@ -1,0 +1,24 @@
+# Progress of the rough edges (temporary: deleted at the end)
+
+Order: A1, B2-B6, C7-C9 of the task.
+
+## Done
+
+- A1a: `app.main()` of `web/vow.js` already gives the native message and status 139 in Node, Bun, Deno and Chromium;
+  test `a_stack_overflow_ends_a_program_as_natively` in `crates/cli/tests/ui.rs`. No change of `web/`.
+- A1b: `crates/lower/src/holes.rs`, tests `crates/lower/tests/holes.rs`; used in `std/list.vow` and in `derive`'s `clone`.
+  Instructions against the base: `trees` -15 %, tree insert -25 %, list map/append/clone -29 %.
+- A1c: a paragraph in the guide. A note in `vow check` would have false alarms (a tree looks like a list).
+
+## Next
+
+- B2.
+
+## Ruled out
+
+- There is no reference-counted or copied recursive data at run time (E3005), so A1b is about linear data only.
+- A push onto the result of the call cannot be filled in: the elements would come in the wrong order.
+
+## Tools (in `target/tmp`, not in git)
+
+- `tt.sh PKG TARGET [JOBS] [FILTER]` runs each test of a target in its own process; `vow-base` is the compiler of fc82604.

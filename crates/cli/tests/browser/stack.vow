@@ -1,0 +1,4 @@
+// For stack.mjs: a recursion that no optimiser makes a loop.
+proc deep(n: i64) -> i64 { let d = deep(n + 1); i64.xor(d + n, 5) }
+
+proc main() -> i64 { io.print_i64(1); deep(3) }

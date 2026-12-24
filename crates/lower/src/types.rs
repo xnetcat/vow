@@ -48,6 +48,11 @@ impl Types {
         self.slots(ty, |s| s.memory) as i64
     }
 
+    /// The number of slots a value of `ty` takes in the program.
+    pub(crate) fn value_slots(&self, ty: Ty) -> u64 {
+        self.slots(ty, |s| s.value)
+    }
+
     fn slots(&self, ty: Ty, size: fn(Size) -> u64) -> u64 {
         match ty {
             Ty::I64 | Ty::Bool | Ty::F64 => 1,

@@ -730,7 +730,7 @@ both checkers like the rest of the program, so nothing about `derive` has to be 
    `ghost h: Eq(Bool, e, true)` is tested, and a value for which `e` is false is an error of the text; any other equation is left
    to `auto`, and a ghost field that is none is `E1043`.
 6. **The stack.** When the last field of a constructor is of the type itself, `free`, `clone`, `eq`, `cmp`, `hash` and `show` are
-   loops along it, so a list of millions is no problem; `clone` uses a second list for that, `T.Spine`. A tree uses the stack for its
+   loops along it, so a list of millions is no problem. A tree uses the stack for its
    depth. So does JSON, whose text may be 256 levels deep.
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
@@ -756,7 +756,7 @@ proc main() -> i64 { let b = even(10); if b { 0 } else { 1 } }
    argument (`E1010`), and nothing is known about a result besides its type.
 4. Members may have type parameters. At run time each gets the instances that it is called at; members that call each other at ever larger
    types are `E3013`.
-5. Of the calls in a group none is guaranteed not to grow the stack, except one of a proc to itself in tail position (9.1). A state
+5. Of the calls in a group none is guaranteed not to grow the stack, except those of a proc to itself that 9.1 lists. A state
    machine that has to run for ever is one proc with the state as a parameter, not one proc for each state.
 
 It is written as a group, and not found out from the calls, so that the order of the declarations keeps its meaning: what is not
@@ -1245,12 +1245,28 @@ values of the types of `std/fun.vow` (5.7).
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
-Only a call in tail position to the enclosing function itself is guaranteed not to grow the
-stack, so such loops may run for any number of iterations. Any other recursion, a tail call to another proc of the
+Two kinds of recursive calls are guaranteed not to grow the stack, so they may run for any number of iterations:
+
+1. A call in tail position to the enclosing function itself.
+2. A call to the enclosing function whose result goes straight into a constructor in tail position: `cons(x, f(rest))`, also
+   through several constructors, `cons(x, cons(y, f(rest)))`. The value is made first, with room for the rest, and `f` goes on as a loop that
+   fills it. In detail:
+   - The value has to be of the type that `f` returns. If several fields have such a call, `node(f(l), x, f(r))`, the last one is a
+     loop, and the others are calls like any other: a tree takes stack for its depth to the left.
+   - What stands after the call in the constructor would run after it. The call is a loop when that is only variables, numbers, constructors and
+     arithmetic of these (a division only by a number); else give it a name before the call: `let y = g(x); cons(f(rest), y)`.
+   - `let r = f(rest); cons(x, r)` is the same, if what stands between the two is of this kind, and so is `if c { r } else { cons(x, r) }` after it.
+   - A function with a body of more than 100,000 nodes, or near a limit of the backends (`E3012`), stays as it is.
+
+   Nothing else changes: a program has no name for the value that is not complete yet, so no part of it, no other thread and no
+   `extern proc` can look at it, and if the memory runs out in the middle the program ends as it always does.
+
+Any other recursion, a call whose result a function gets (`vec.push(T, f(rest), x)`, `1 + f(n - 1)`) and a tail call to another proc of the
 same group (5.9) included, may use stack space,
 as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
-standard error and is killed by `SIGSEGV`, and a WebAssembly engine raises its own error. Neither
+standard error and is killed by `SIGSEGV` (status 139 in a shell). `web/vow.js` prints the same and gives the status 139 for `main` in every WebAssembly
+engine; an overflow in an `export` is the engine's own error. Neither
 is detected at compile time. Running out of memory ends the program with status 134.
 
 ### 9.2 Erasure and instantiation

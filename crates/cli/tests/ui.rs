@@ -55,6 +55,22 @@ fn pages_change_as_told() {
 }
 
 #[test]
+fn a_stack_overflow_ends_a_program_as_natively() {
+    let wasm = build("stack");
+    script("stack", &[&wasm], 120);
+    let file = root().join("crates/cli/tests/browser/stack.mjs");
+    for (engine, args) in [("bun", &[][..]), ("deno", &["run", "--quiet", "--no-lock", "-A"])] {
+        if !Command::new(engine).arg("--version").output().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipping: {engine} is not installed");
+            continue;
+        }
+        let res = run_cmd(Command::new(engine).args(args).arg(&file).arg(&wasm), Duration::from_secs(60));
+        assert!(res.status == Some(0) && !res.timed_out, "{engine}: {}{}", res.stdout, res.stderr);
+    }
+    let _ = std::fs::remove_file(wasm);
+}
+
+#[test]
 fn json_agrees_with_node() {
     let wasm = build("json");
     script("json", &[&wasm], 300);

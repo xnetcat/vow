@@ -14,9 +14,8 @@ vow test                       # every `proc test.NAME() -> Bool` of the package
 vow fmt prog.vow               # the one layout
 ```
 
-Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot
-start). Write a little, check, fix the **first** diagnostic first. Write `?` for a term you do not
-know: error E2001 shows the type it needs and everything in scope.
+Exit status: 0 ok, 1 diagnostics, 2 usage or IO error (`vow run`: 125 does not check, 126 cannot start). Write a little,
+check, fix the **first** diagnostic first. For a term you do not know write `?`: E2001 shows its type and what is in scope.
 
 ## A program
 
@@ -52,12 +51,10 @@ proc main() -> i64 {                        // always this signature
 - Declarations are checked **in order**: define before use. A `fn` or `proc` may call itself; procs that call each
   other go in one `rec { .. }` (below); two `fn`s cannot.
 - `fn` cannot call a `proc` or contain a `loop` (E1010, E2014). `proc` calls may be nested in expressions.
-- No implicit arguments: type arguments are written (`vec.push(Item, v, x)`,
-  `Array.get(i64, n, a, i)`). No overloading, no methods, no traits.
-- A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a
-  statement has value `Unit.unit`. `if`, `match`, `loop` as statements need no `;`.
-- There is **no mutation** (no assignment) and no `return`, `while`, `for`. State goes in
-  loop variables and `continue(new values)`.
+- No implicit arguments: type arguments are written (`vec.push(Item, v, x)`). No overloading, no methods, no traits.
+- A block is `{ stmt* expr }`. Statements: `let x = e;`, `let x: T = e;`, `e;`. A block ending in a statement has value
+  `Unit.unit`. `if`, `match`, `loop` as statements need no `;`.
+- There is **no mutation** (no assignment) and no `return`, `while`, `for`: state goes in loop variables.
 
 ## Types and operators
 
@@ -212,11 +209,9 @@ type's `derive`, or write the function under that name. `vow expand FILE` prints
   string literal. Anything else, a call's result or `Unit.unit`, must be bound with `let` first.
 - A `ref` parameter can only be read or matched (the arms' bindings are then borrowed too):
   never returned, stored or bound (E2505). Return `Str.clone(x)`.
-- `vec.at(T, v, i)` of a linear `T` can only be lent or matched in place, not `let`-bound (E2050).
-  To take it out: `vec.swap`, `vec.pop`, `vec.remove`.
+- `vec.at(T, v, i)` of a linear `T` is lent or matched in place, not `let`-bound (E2050); `vec.remove` takes it out.
 - All arms of an `if`/`match` consume the same outer variables (E2504).
-- A loop body may read an outer linear variable but not consume it (E2508): carry it as a loop
-  variable and hand it out with `break`.
+- A loop body may read an outer linear variable, not consume it (E2508): carry it as a loop variable, `break` with it.
 - A lambda cannot use a linear or borrowed variable from around it (E2509): pass it as an argument.
 - One call cannot borrow and consume the same variable: `Str.concat(s, s)` is E2507.
 
@@ -242,8 +237,7 @@ of the call, and the compiler proves each with `auto`. So `Array.get(i64, n, a, 
 `f`. It decides all that follows about `+ - *` (modulo 2^64), division by literals and positive divisors, `min` and
 `max` written as `if`, bit masks and shifts.
 
-It does **not**: use induction, open recursive functions, or know anything about the result of a
-`proc` or loop beyond its type.
+It does **not** use induction, open recursive functions, or know of the result of a `proc` or loop more than its type.
 
 ### When it fails, four patterns
 
@@ -339,8 +333,14 @@ the stack. A loop keeps **no facts between rounds except the ghost variables you
 initial value (then `= auto`), and `continue` leaves them out. Each is proved at entry and at every `continue`. After
 the loop nothing is known but the type `R`: put a conclusion in a result type.
 
-The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`,
-`lo <= hi`, `hi <= n` for two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
+**Recursion and the stack.** Two kinds of recursion are loops as well: a call of the function itself in tail position, and
+one directly under a constructor, `cons(x, f(rest))` (or `let r = f(rest); cons(x, r)`). Any other takes stack for its
+depth: a few hundred thousand calls natively, about ten thousand in WebAssembly. That is plenty for a tree, but not for
+a recursion as deep as the input is long. There, pass along what is built: `f(rest, vec.push(T, out, x))` instead of
+`vec.push(T, f(rest), x)`, `f(rest, sum + x)` instead of `x + f(rest)`; or write a `loop`.
+
+The usual invariants: `0 <= i` for an index going up; `i <= n` to know the end; `0 <= lo`, `lo <= hi`, `hi <= n` for
+two ends; `Eq(i64, vec.len(T, v), n)` when a vector is rebuilt.
 
 ```vow
 type Found(n: i64) { at(i: i64, ghost ok: Eq(Bool, 0 <= i && i < n, true)), missing }
