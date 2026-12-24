@@ -1082,7 +1082,7 @@ pub(crate) fn emit_plain(program: &Program, validated: &Validated, way: Way) -> 
     mopt::start_checks();
     let records = Records::new(program, &validated.layout);
     let functions = program.funcs.iter().enumerate().map(|(i, func)| {
-        let mut f = mir::build_any(program, &validated.layout, &records, FuncId(i as u32), func, true).map_err(|e| in_func(program, i, e))?;
+        let mut f = mir::build_plain(program, &validated.layout, &records, FuncId(i as u32), func).map_err(|e| in_func(program, i, e))?;
         mopt::compact(&mut f);
         a64low::pointers(&mut f);
         a64low::legalize(&mut f);

@@ -1,5 +1,5 @@
-//! The middle representation of the optimising backends, x86-64 (`x86opt.rs`) and Wasm
-//! (`wasmopt.rs`): a control-flow graph in SSA form.
+//! The middle representation of the optimising backends, x86-64 (`x86opt.rs`), ARM64
+//! (`a64opt.rs`) and Wasm (`wasmopt.rs`): a control-flow graph in SSA form.
 //!
 //! A function is a list of basic blocks over virtual registers (`V`), one 64-bit vreg per
 //! slot of a value (see `layout`). Every vreg has one definition: a function parameter, a
@@ -1003,20 +1003,27 @@ pub(crate) fn build(
     func: &Func,
     bounds_checks: bool,
 ) -> Result<Fun, BackendError> {
-    build_within(MAX_INSTS, program, layout, records, fid, func, bounds_checks)
+    let mut f = build_within(MAX_INSTS, program, layout, records, fid, func, bounds_checks)?;
+    if layout.slots(func.ret) == 1 {
+        accumulate(&mut f, fid.0, HEADER);
+    }
+    Ok(f)
 }
 
-/// The same for a function of any size, for a backend that has no other one behind it.
-pub(crate) fn build_any(
+/// The graph of a function of any size as the program has it, with every check: no recursion but
+/// a tail call becomes a loop (LANGUAGE.md 9.5). For a backend that has no other one behind it.
+pub(crate) fn build_plain(
     program: &Program,
     layout: &Layout,
     records: &Records,
     fid: FuncId,
     func: &Func,
-    bounds_checks: bool,
 ) -> Result<Fun, BackendError> {
-    build_within(usize::MAX, program, layout, records, fid, func, bounds_checks)
+    build_within(usize::MAX, program, layout, records, fid, func, true)
 }
+
+/// The block where a function starts again after a tail call to itself.
+const HEADER: B = 1;
 
 fn build_within(
     most: usize,
@@ -1035,7 +1042,7 @@ fn build_within(
         f: Fun::default(),
         cur: 0,
         env: vec![Vec::new(); func.locals.len()],
-        header: 1,
+        header: HEADER,
         bounds_checks,
         insts: 0,
         most,
@@ -1043,7 +1050,7 @@ fn build_within(
     let params = &func.locals[..func.params as usize];
     b.f.params = params.iter().flat_map(|t| b.fresh(*t)).collect();
     let entry_args = b.f.params.iter().map(|v| Op::V(*v)).collect();
-    b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: 1, args: entry_args }));
+    b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: HEADER, args: entry_args }));
     // The loop header; `simplify` removes it from a function that is no loop.
     let loop_params: Vec<V> = params.iter().flat_map(|t| b.fresh(*t)).collect();
     b.cur = b.block(loop_params.clone());
@@ -1054,9 +1061,6 @@ fn build_within(
         next += n;
     }
     b.eval(&func.body, true)?;
-    if layout.slots(func.ret) == 1 {
-        accumulate(&mut b.f, fid.0, b.header);
-    }
     Ok(b.f)
 }
 

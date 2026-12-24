@@ -232,7 +232,8 @@ impl Target {
 pub struct Options {
     /// Run the IR optimiser (`opt.rs`) before either emitter, and on x86-64 use the
     /// register-allocating code generator (`x86opt.rs`). `false` gives the straightforward
-    /// code of `wasm.rs` and `x86.rs` exactly.
+    /// code of `wasm.rs` and `x86.rs` exactly, and on ARM64 that of `a64opt.rs` for the program
+    /// as it is.
     pub optimize: bool,
     /// Compare every address with the size of the memory before a load or store in
     /// optimised x86-64 code, and stop with `SIGILL` when it lies outside. A program that
