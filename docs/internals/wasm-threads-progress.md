@@ -30,11 +30,17 @@ This file is deleted at the end of the work.
   `std/work.vow`, the headers in `std/site.vow`. `crates/cli/tests/parallel.rs` runs every program as WebAssembly, too,
   in Node, Bun and Deno.
 
+- `crates/cli/tests/wasm_threads.{rs,mjs,vow}`: the host with `loadVow` in Node, Bun and Deno, and mutants of the host. Found by it:
+  Deno never ends a worker that sleeps, so the module now tells the host where a thread is about to sleep
+  (`vow.sleeping`), and the host wakes it at the end; Bun does not exit after terminating a worker that is in a loop, so there
+  workers are asked to leave.
+- `examples/web/queens.vow` with its server, `crates/cli/tests/browser/queens.mjs`.
+- `docs/internals/threads.md`, `THREADS`, `LANGUAGE`, `ROADMAP`, `AGENT_GUIDE`.
+
 ## Next
 
-- `crates/cli/tests/wasm_threads.rs`: the host itself (`loadVow` with threads), with mutants of the host.
-- The example in `examples/web/`, tested in the browser; the headers in a browser.
-- Measurements; docs (`THREADS`, `WEB`, `LANGUAGE`, `ROADMAP`, `AGENT_GUIDE`, `internals/threads.md`, `internals/wasm.md`).
+- `docs/WEB.md` ("Threads", "Work in the background"), `docs/IO.md`, `internals/wasm.md`.
+- Measurements. All suites, clippy, the comparison of all examples with the outputs from before.
 
 ## Ruled out
 
@@ -42,4 +48,6 @@ This file is deleted at the end of the work.
 - The whole memory from the start instead of growing it (commit charge).
 - Runtime words in the program's memory, kept free by the lowering: the backend's own promise about memory would depend on it.
 - `Worker` of Deno itself: it does not end one that sleeps, and the process then waits for ever. `node:worker_threads` does.
+- Bun 1.4 standing still in `new WebAssembly.Memory` when several programs start and end at once: neither ending workers in
+  another way, nor a smaller memory, nor waiting for programs that are ending avoids it, and no JavaScript runs meanwhile.
 - A change of `std/ui.vow` for `std/work.vow`: every page would get another module.

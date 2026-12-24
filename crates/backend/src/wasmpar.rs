@@ -26,6 +26,9 @@
 //!   with [`SPINS_FOR_LOCK`] from time to time while it waits for a lock that another thread holds
 //!   for a moment, and the call returns; with [`WOULD_SLEEP`] when the program waits there, and
 //!   with [`NO_THREAD`] when there is no room for another thread, and the call must not return.
+//! - `sleeping (i32)`: the thread is about to sleep until the word at this address of the memory changes, or for a
+//!   while. So a host whose program is over can wake the threads that sleep; they then come here again, and it
+//!   can end them. Not every host is able to end a thread that sleeps.
 //!
 //! The custom section `vow.threads` tells the host, as JSON, what it needs before there is an
 //! instance: `base`, `initial` and `maximum`, the last two in pages.
@@ -224,6 +227,7 @@ pub(crate) struct Threads {
     pub(crate) first: u32,
     pub(crate) thread_spawn: u32,
     pub(crate) cannot: u32,
+    pub(crate) sleeping: u32,
     pub(crate) abort: u32,
     pub(crate) sleeps: u32,
     pub(crate) processors: u32,
@@ -256,6 +260,7 @@ impl Threads {
             first: none,
             thread_spawn: none,
             cannot: none,
+            sleeping: none,
             abort: none,
             sleeps: none,
             processors: none,
@@ -454,6 +459,17 @@ impl Threads {
         }
     }
 
+    /// Before a wait for the word at `offset` from the address in local `l`, or from 0. Whoever is woken looks at the
+    /// word again and comes here if it is as before.
+    fn sleeping(&self, a: &mut Asm, l: Option<u32>, offset: i32) {
+        a.i32(offset);
+        if let Some(l) = l {
+            a.get(l);
+            a.op(op::I32_ADD);
+        }
+        a.call(self.sleeping);
+    }
+
     // ----- Locks: 0 is free, 1 taken, 2 taken and someone may sleep -----
 
     fn raw_lock(&self, a: &mut Asm) {
@@ -497,6 +513,7 @@ impl Threads {
             a.i32(2);
             a.atomic(atomic::I32_XCHG, 0);
             a.when(|a| {
+                self.sleeping(a, Some(0), 0);
                 a.get(0);
                 a.i32(2);
                 a.i64(-1);
@@ -544,6 +561,7 @@ impl Threads {
         a.global(self.sleeps);
         a.op(op::I32_EQZ);
         a.when(|a| self.cannot(a, WOULD_SLEEP));
+        self.sleeping(a, Some(at), 0);
         a.get(at);
         a.get(SEEN);
         a.i64(-1);
@@ -605,6 +623,7 @@ impl Threads {
                     a.when(|a| {
                         a.global(self.sleeps);
                         a.when(|a| {
+                            self.sleeping(a, None, STATE);
                             a.i32(0);
                             a.i32(1);
                             a.i64(-1);
@@ -787,6 +806,7 @@ impl Threads {
                 a.tee(job);
                 a.op(op::I32_EQZ);
                 a.when(|a| {
+                    self.sleeping(a, Some(BLOCK), JOB);
                     a.get(BLOCK);
                     a.i32(0);
                     a.i64(-1);
@@ -1107,6 +1127,7 @@ impl Threads {
                 a.i32(DONE);
                 a.op(op::I32_EQ);
                 a.branch_if(1);
+                self.sleeping(a, Some(r), STATUS);
                 a.get(r);
                 a.i32(OWNER_SLEEPS);
                 a.get(nap);
@@ -1269,6 +1290,7 @@ impl Threads {
                 a.tee(t);
                 a.op(op::I32_EQZ);
                 a.when(|a| {
+                    self.sleeping(a, None, TOKENS);
                     a.i32(0);
                     a.i32(0);
                     a.i64(-1);

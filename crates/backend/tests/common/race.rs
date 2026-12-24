@@ -369,11 +369,13 @@ pub struct Host {
     /// How many pages the program's memory may have.
     pub pages: usize,
     pub steps: u64,
+    /// Whether now and then a thread wakes for no reason, as a host may wake them when it ends the program.
+    pub wakes: bool,
 }
 
 impl Default for Host {
     fn default() -> Host {
-        Host { seed: 0, sleeps: true, processors: 4, threads: 64, pages: 64, steps: 50_000_000 }
+        Host { seed: 0, sleeps: true, processors: 4, threads: 64, pages: 64, steps: 50_000_000, wakes: false }
     }
 }
 
@@ -414,6 +416,8 @@ struct Thread {
     /// What to call after the start function.
     entry: Option<(u32, Vec<u64>)>,
     sleeps: bool,
+    /// Where it said that it is about to sleep.
+    about: Option<u64>,
     /// The host called it, and gets the result.
     returns: bool,
 }
@@ -574,7 +578,7 @@ impl<'m> Machine<'m> {
         let n = self.threads.len();
         let mut clock = vec![0; n + 1];
         clock[n] = 1;
-        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, returns };
+        let mut t = Thread { state: State::Runs, frames: vec![], stack: vec![], labels: vec![], globals, clock, entry: Some(entry), sleeps, about: None, returns };
         if let Some(f) = self.module.start {
             enter(self.module, &mut t, f as usize - self.module.imports.len());
         }
@@ -591,6 +595,15 @@ impl<'m> Machine<'m> {
             let from = if runs.is_empty() || !timed.is_empty() && self.next(64) == 0 { &timed } else { &runs };
             if from.is_empty() {
                 return Err(End::Deadlock);
+            }
+            if self.host.wakes && self.next(64) == 0 {
+                let waits: Vec<usize> = (0..self.threads.len()).filter(|t| matches!(self.threads[*t].state, State::Waits { .. })).collect();
+                if !waits.is_empty() {
+                    let t = waits[self.next(waits.len() as u64) as usize];
+                    self.threads[t].stack.push(0);
+                    self.threads[t].state = State::Runs;
+                    continue;
+                }
             }
             let mut t = from[self.next(from.len() as u64) as usize];
             if t == self.slow && self.next(32) != 0 {
@@ -1104,6 +1117,7 @@ impl<'m> Machine<'m> {
                 if !self.threads[t].sleeps {
                     return trap("Atomics.wait cannot be called in this context");
                 }
+                assert_eq!(self.threads[t].about.take(), Some(at as u64), "`vow.sleeping` comes before");
                 if !weak {
                     self.atomic(t, at, n, true, false)?;
                 }
@@ -1154,6 +1168,7 @@ impl<'m> Machine<'m> {
                 1 => return trap("would sleep"),
                 _ => return trap("no thread"),
             },
+            "vow.sleeping" => self.threads[t].about = Some(args[0] as u32 as u64),
             "vow.sys" if args[0] == 1 && args[1] == 1 => {
                 self.print(t, args[2], args[3])?;
                 self.threads[t].stack.push(args[3]);

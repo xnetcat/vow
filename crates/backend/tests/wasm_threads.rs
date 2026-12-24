@@ -95,7 +95,7 @@ fn the_interface() {
     assert_eq!(
         face(&a_par(), true),
         of(
-            "vow.print_i64:function,vow.cannot:function,wasi.thread-spawn:function,vow.sleeps:global,vow.processors:global,vow.memory:memory",
+            "vow.print_i64:function,vow.cannot:function,vow.sleeping:function,wasi.thread-spawn:function,vow.sleeps:global,vow.processors:global,vow.memory:memory",
             "main:function,memory:memory,wasi_thread_start:function"
         )
     );
@@ -103,11 +103,11 @@ fn the_interface() {
         assert_eq!(
             face(&spawns(2), threads),
             of(
-                "vow.print_i64:function,vow.cannot:function,wasi.thread-spawn:function,vow.sleeps:global,vow.memory:memory",
+                "vow.print_i64:function,vow.cannot:function,vow.sleeping:function,wasi.thread-spawn:function,vow.sleeps:global,vow.memory:memory",
                 "main:function,memory:memory,wasi_thread_start:function"
             )
         );
-        assert_eq!(face(&a_lock(), threads), of("vow.print_i64:function,vow.cannot:function,vow.sleeps:global,vow.memory:memory", "main:function,memory:memory"));
+        assert_eq!(face(&a_lock(), threads), of("vow.print_i64:function,vow.cannot:function,vow.sleeping:function,vow.sleeps:global,vow.memory:memory", "main:function,memory:memory"));
     }
     // To be asked for threads changes nothing in a program that has no use for them.
     let mut pb = ProgramBuilder::new();

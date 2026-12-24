@@ -599,6 +599,7 @@ const thread = ({ mod, memory, base, shared, job, block, id }) => {
     memory,
     sleeps: job.sleeps === false ? 0 : 1,
     processors: job.processors ?? 4,
+    sleeping: () => {},
     cannot: (what) => { if (what !== 0) throw new Error(what === 1 ? 'would sleep' : 'no thread'); },
   });
   const spawn = (block) => {

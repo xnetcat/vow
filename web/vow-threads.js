@@ -11,15 +11,19 @@
  *   OVER    1 when a worker has ended the program, and 2 when it has written why: LENGTH bytes of JSON at WHY
  *   THREADS the number of threads that were started
  *   LOCK    held by who writes output, for a whole text: 0 free, 1 held, 2 held and somebody sleeps for it
- *   CLOSED  1 when it is held for ever
+ *   CLOSED  1 when it is held for ever: the program is over, and no thread is to go on
  *   HEAD    how many bytes were ever put into the ring, which has RING bytes and ends `common`;
  *   TAIL    and how many were taken out of it
  *   TOLD    1 when the keeper was told that there is something in the ring
  * The ring has pieces of output: a word with the length * 4 + the stream, and the bytes up to a multiple of 4.
  *
  * Who ends the program takes LOCK for ever, so that nothing is written after that, and what was being written is whole.
+ * Deno cannot end a worker that sleeps, and a program may start and end many times. So the threads that sleep then are woken
+ * and leave the program: `answer`, 32-bit words that only a worker and the keeper use, has at 1 the address in the memory
+ * of what it sleeps for there. All else for which it sleeps is in `common`, and the first word of `answer`.
  *
  * Messages to a worker: first `start`, then `{ thread, argument }`, once, or `{ call, args, main }`, any number.
+ * `{ leave }` ends it.
  * From it: `{ output }`, `{ thread, argument }` starts one, `{ ask, args }` calls an import, whose result goes to
  * the memory `answer` of the worker, `{ result }` of a call, and `{ over }` when the program has ended.
  */
@@ -114,6 +118,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
       result = undefined;
       error = state.over.error = e;
     }
+    Atomics.store(common, CLOSED, 1);
     const workers = [...all], waiting = [...calls].map((w) => w.call);
     all.clear();
     calls.clear();
@@ -121,7 +126,10 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     // Bun and Deno do not end a worker that is in a loop of WebAssembly before the process ends, so nobody waits for that.
     let late;
     const time = new Promise((resolve) => { late = setTimeout(resolve, 1000); });
-    closing = Promise.race([Promise.all(workers.map((w) => w.terminate())), time]).then(() => { clearTimeout(late); });
+    const wake = () => { for (const w of workers) w.wake(); };
+    wake();
+    // Again after that, for a thread that was about to sleep.
+    closing = Promise.race([Promise.all(workers.map((w) => w.terminate())), time]).then(() => { clearTimeout(late); wake(); });
     const main = running;
     running = null;
     if (main) closing.then(() => (result === undefined ? main.reject(error) : main.resolve(result)));
@@ -187,7 +195,19 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
       // The process does not go on because of a worker, but because of a call that has not returned.
       hold: (yes) => (yes ? w.ref?.() : w.unref?.()),
       send: (message) => w.postMessage(message),
-      terminate: () => w.terminate(),
+      // Bun does not end when one of its workers was terminated while it was in a loop, but does not wait for one that was
+      // not. So there a worker is asked to leave, and does that when it is not in one.
+      terminate: () => {
+        if (!globalThis.Bun) return w.terminate();
+        self.send({ leave: true });
+        return new Promise((resolve) => { w.on("exit", resolve); });
+      },
+      wake: () => {
+        const at = Atomics.load(self.answer, 1) >>> 0;
+        Atomics.notify(new Int32Array(buffer(at + 4 - base)), at >>> 2);
+        Atomics.notify(self.answer, 0);
+        for (const word of [LOCK, TAIL, CLOSED]) Atomics.notify(common, word);
+      },
     };
     const hear = (m) => {
       if (state.over) return;
@@ -254,7 +274,7 @@ export function gather({ module, layout, put, processors, state, ended, VowAbort
     },
     // What the module imports for its threads. `cannot`: see crates/backend/src/wasmpar.rs.
     imports: {
-      memory, sleeps: 0, processors,
+      memory, sleeps: 0, processors, sleeping: () => {},
       cannot: (what) => {
         if (what === 2) throw noThread("there is no room for another thread");
         if (what === 1) {

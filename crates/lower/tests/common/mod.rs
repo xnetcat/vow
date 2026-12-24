@@ -453,7 +453,7 @@ pub fn race_runs(p: &Program, orders: u64) -> Vec<(race::End, String, i64, i64)>
                     return runs;
                 }
                 let module = &modules[seed as usize % modules.len()];
-                let mut m = race::Machine::new(module, race::Host { seed, ..race::Host::default() });
+                let mut m = race::Machine::new(module, race::Host { seed, wakes: seed % 3 == 1, ..race::Host::default() });
                 let end = m.main();
                 let output = String::from_utf8_lossy(&m.output).into_owned();
                 runs.push((seed, (end, output, m.word(LIVE_BLOCKS), m.word(LIVE_BYTES))));

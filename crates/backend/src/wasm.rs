@@ -435,6 +435,7 @@ pub(crate) fn assemble(
     if let Some(t) = &mut threads {
         t.abort = abort;
         t.cannot = builtin(true, "cannot", vec![op::I32], vec![], &mut imports);
+        t.sleeping = builtin(true, "sleeping", vec![op::I32], vec![], &mut imports);
         if t.starts() {
             t.thread_spawn = imports.len() as u32;
             imports.push((THREAD_IMPORT.0, THREAD_IMPORT.1, types.index_of(vec![op::I32], vec![op::I32])));

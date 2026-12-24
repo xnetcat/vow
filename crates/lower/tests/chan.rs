@@ -181,7 +181,7 @@ proc main() -> i64 {
     assert_eq!(careless.len(), 1);
     let modules = [0, 2].map(|i| race_modules(&p).swap_remove(i));
     for seed in 0..100 {
-        let mut m = Machine::new(&modules[seed as usize % 2], Host { seed, ..Host::default() });
+        let mut m = Machine::new(&modules[seed as usize % 2], Host { seed, wakes: seed % 3 == 1, ..Host::default() });
         m.careless = careless.clone();
         assert_eq!((m.main(), &m.output[..]), (End::Returned(0), &b""[..]), "order {seed} in WebAssembly");
     }

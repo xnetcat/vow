@@ -1,6 +1,6 @@
 /**
  * vow.js: loads a WebAssembly module built by `vow build --target wasm`, in a browser
- * or in Node 22. No dependencies.
+ * or in Node 22, Bun and Deno. No dependencies.
  *
  *   import { loadVow } from "./vow.js";
  *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response or Promise of one
@@ -98,7 +98,7 @@ const SECRET = /^secret[0-4]$/;
 const TYPES = new Set(["i64", "big", "bool", "str", "unit", "f64", "bytes", "view", "handle"]);
 const TEXT = new Set(["str", "bytes", "view"]);
 // What only a module with threads imports from `vow`.
-const FOR_THREADS = new Set(["memory", "sleeps", "processors", "cannot"]);
+const FOR_THREADS = new Set(["memory", "sleeps", "processors", "cannot", "sleeping"]);
 
 const OUT_OF_MEMORY = 134;
 
@@ -387,9 +387,10 @@ const oserr = (name) => Object.assign(new Error(name), { code: name });
  *   base                           this one on, and `end` is the first one that is not needed
  *   output: (stream, bytes) => {}  what is written to stream 1 or 2; it may throw an Error with a `code`
  *   stdin, args, env               as for `loadVow`
+ *   nap: (ms) => {}                sleeps; `false` when this thread is to do nothing more
  *   origin                         where the monotonic clock starts in a browser, so that all threads have the same
  */
-export function systemCalls({ memory, base = 0, output, stdin, args = [], env, origin = performance.timeOrigin }) {
+export function systemCalls({ memory, base = 0, output, stdin, args = [], env, origin = performance.timeOrigin, nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   const node = typeof process === "object" ? process.getBuiltinModule?.("node:fs") : undefined;
   const utf8 = new TextEncoder();
   const bytesOf = (v) => (typeof v === "string" ? utf8.encode(v) : v);
@@ -431,11 +432,13 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     return h;
   };
   const wait = (ms) => {
+    let on;
     try {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      on = nap(ms);
     } catch {
       throw oserr("ENOSYS"); // the main thread of a page must not wait
     }
+    if (on === false) throw oserr("EINTR");
   };
 
   const read = (h, to) => {

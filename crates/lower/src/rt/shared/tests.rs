@@ -288,7 +288,7 @@ fn modules(p: &Program) -> [Module; 4] {
 fn race(p: &Program, threads: i64, seeds: std::ops::Range<u64>) {
     let modules = modules(p);
     for seed in seeds {
-        let host = Host { seed, pages: 1024, ..Host::default() };
+        let host = Host { seed, pages: 1024, wakes: seed % 3 == 1, ..Host::default() };
         let mut m = Machine::new(&modules[seed as usize % modules.len()], host);
         let end = m.main();
         assert_eq!(end, End::Returned(0), "seed {seed}");

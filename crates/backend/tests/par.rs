@@ -360,7 +360,7 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
             if seed > 0 {
                 module.hurry();
             }
-            let mut m = Machine::new(&module, Host { seed: seed + 10 * *i as u64, ..Host::default() });
+            let mut m = Machine::new(&module, Host { seed: seed + 10 * *i as u64, wakes: seed == 2, ..Host::default() });
             let end = m.main();
             assert!((end.clone(), &m.output) == (End::Returned(want.value()), &want.output), "{name} (optimize {optimize}), order {seed}: {end:?} for {}, {:?} for {:?}", want.value(), String::from_utf8_lossy(&m.output), String::from_utf8_lossy(&want.output));
         }
