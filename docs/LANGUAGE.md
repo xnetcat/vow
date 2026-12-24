@@ -1815,9 +1815,7 @@ type Percent { percent(n: i64) where ok: 0 <= n && n <= 100 } derive (show, gen)
 
 fn part(p: Percent, of: i64) -> i64 { match p { percent(n) => i64.div(of * n, 100) } }
 
-proc test.a_part_is_not_more(p: Percent, of: i64) -> Bool
-  where 0 <= of && of <= 1000000000
-{
+proc test.a_part_is_not_more(p: Percent, of: i64) -> Bool where 0 <= of && of <= 1000000000 {
   part(p, of) <= of
 }
 

@@ -128,6 +128,16 @@ fn what_was_proved_follows_the_text() {
     assert_eq!(proved(&mut play, &format!("{other}{rest}"))[0].1, "-1 < x");
     let not = half.replace("0 <= n", "5 <= n");
     assert_eq!(proved(&mut play, &format!("{not}{rest}")), first[1..], "`f` is wrong, and `main` has its type");
+    // In the short forms: at the number of an element, and at a call that leaves out more than the facts.
+    let short = "fn low(n: i64) -> i64 where 0 <= n, n < 9 { n }\nfn f(n: i64, ref a: Array(i64, n), i: i64) -> i64 where 0 <= i && i < n && i < 5 { a[i] + low(i) }\n\
+        proc g(k: i64) -> i64 where 0 <= k { loop (i: i64 = k) -> i64 where 0 <= i { if i < 3 { continue(i + 1) } else { break(i) } } }\n";
+    let whole = "loop (i: i64 = k) -> i64 where 0 <= i { if i < 3 { continue(i + 1) } else { break(i) } }";
+    let facts = own(&[("i", "0 <= i", "`lo` of `Array.get`"), ("i", "i < n", "`hi` of `Array.get`"), ("low(i)", "0 <= i", "`0 <= n` of `low`"),
+        ("low(i)", "i < 9", "`n < 9` of `low`"), (whole, "0 <= k", "`0 <= i` when the loop starts"), ("continue(i + 1)", "0 <= i + 1", "`0 <= i` of `continue`")]);
+    assert_eq!(proved(&mut play, short), facts);
+    let said = check(&mut play, &format!("{short}fn wrong() -> i64 {{ low(9) }}\n"));
+    let message = text(list(said.get("diagnostics"))[0].get("message"));
+    assert!(message.contains("could not prove `n < 9`, argument 3 of `low`, which was left out"), "{message}");
     // What is derived is not in the text.
     assert_eq!(proved(&mut play, "type Color { red, green } derive(eq, show)\n"), []);
 }
@@ -146,7 +156,9 @@ fn what_was_proved_in_the_examples() {
                 assert!(goal.starts_with(&place), "{name}: {place}: {goal}");
             } else {
                 facts += 1;
-                assert!(place == "auto" || place.ends_with([')', '}']), "{name}: {place}: {goal} {by}");
+                // `auto`, a call that leaves it out, or the number in `a[i]`.
+                let there = place == "auto" || place.ends_with([')', '}']) || program.contains(&format!("[{place}]"));
+                assert!(there, "{name}: {place}: {goal} {by}");
             }
         }
     }
