@@ -1,5 +1,6 @@
 // `std/regex.vow`: what expressions match, errors, groups, replacing, splitting, and hostile expressions and texts.
 // `peer/regex.mjs` compares it with Node on random expressions.
+import "std/random.vow";
 import "std/regex.vow";
 
 fn is(s: Str, ref want: Str) -> Bool {
@@ -16,7 +17,7 @@ fn made(ref p: Str) -> regex.Regex {
       let u = Str.drop(why);
       regex.Regex.regex(
         vec.new(regex.Inst), vec.new(regex.Range), vec.new(regex.Name), 0, false, false,
-        vec.new(i64), vec.new(i64), vec.new(i64), regex.nothing()
+        vec.new(i64), vec.new(i64), vec.new(i64), regex.nothing(), vec.new(regex.Words)
       )
     },
   }
@@ -339,4 +340,309 @@ proc test.a_long_text() -> Bool {
   regex.free(r);
   Str.drop(s);
   good
+}
+
+// ----- With the words that every match has, and without them -----
+
+// The same expression, for which the whole text is read.
+fn without_words(r: regex.Regex) -> regex.Regex {
+  let regex(code, ranges, names, groups, empty, looks, first, sources, runs, all, words) = r;
+  let u = vec.free_all(regex.Words, words, regex.free_words);
+  regex.Regex.regex(
+    code, ranges, names, groups, empty, looks, first, sources, runs, all, vec.new(regex.Words)
+  )
+}
+
+type Random : Own { random(s: Str, rng: random.Rng) }
+
+fn pick(rng: random.Rng, n: i64) -> random.Next {
+  if 0 < n {
+    let mk(k, rng) = random.below(n, rng);
+    random.Next.mk(k, rng)
+  } else {
+    random.Next.mk(0, rng)
+  }
+}
+
+// How many spaces are in `s`, and the place after the one with number `k`.
+fn spaces(ref s: Str, i: i64, n: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if i < Str.len(s) { spaces(s, i + 1, if Str.byte(s, i) == ' ' { n + 1 } else { n }) } else { n }
+}
+fn after_space(ref s: Str, i: i64, k: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(s) - i {
+  if 0 < k && i < Str.len(s) {
+    after_space(s, i + 1, if Str.byte(s, i) == ' ' { k - 1 } else { k })
+  } else {
+    i
+  }
+}
+
+// `s` with one of the parts of `of` after it, which stand between spaces.
+proc one_of(s: Str, ref of: Str, rng: random.Rng) -> Random {
+  let mk(k, rng) = pick(rng, spaces(of, 0, 1));
+  let from = after_space(of, 0, k);
+  let to = after_space(of, 0, k + 1);
+  let part = text.slice(
+    of, from, if to < Str.len(of) || text.byte_at(of, to - 1) == ' ' { to - 1 } else { to }
+  );
+  let s = Str.concat(s, part);
+  Str.drop(part);
+  Random.random(s, rng)
+}
+
+// `s` with a random expression after it.
+proc expression(s: Str, rng: random.Rng, depth: i64) -> Random {
+  let mk(n, rng) = pick(rng, 4);
+  loop (i: i64 = 0, s: Str = s, rng: random.Rng = rng) -> Random {
+    if n < i {
+      break(Random.random(s, rng))
+    } else {
+      let mk(what, rng) = pick(rng, 12);
+      let random(s, rng) = if what < 5 {
+        one_of(s, "ab abA aab_ x1 bA_a ab_x1 b _ (?i:ab) (?i:x_b) a\\nb \u{e9}a", rng)
+      } else if what < 8 {
+        one_of(s, "[ab] \\w \\s \\d [^a] . [^b\\n] [a-z] [_1] (?s:.) [^\\s\\S]", rng)
+      } else if what == 8 {
+        one_of(s, "^ $ \\b \\B \\z \\A (?m:^) (?m:$)", rng)
+      } else if 0 < depth {
+        let random(s, rng) = expression(Str.push(s, '('), rng, depth - 1);
+        let mk(more, rng) = pick(rng, 3);
+        let random(s, rng) = if more == 0 {
+          Random.random(s, rng)
+        } else {
+          expression(Str.push(s, '|'), rng, depth - 1)
+        };
+        Random.random(Str.push(s, ')'), rng)
+      } else {
+        one_of(s, "ab ba aA", rng)
+      };
+      let mk(again, rng) = pick(rng, 5);
+      let random(s, rng) = if again == 0 && what != 8 {
+        one_of(s, "* + ? *? +? {2} {1,3} {0,2}?", rng)
+      } else {
+        Random.random(s, rng)
+      };
+      continue(i + 1, s, rng)
+    }
+  }
+}
+
+// `n` parts of words, so that one of them often stands there.
+proc random_text(rng: random.Rng, n: i64) -> Random {
+  loop (i: i64 = 0, s: Str = "", rng: random.Rng = rng) -> Random {
+    if i < n {
+      let random(s, rng) = one_of(s, "a b A B _ x 1 ab aab x1 bA_ \u{e9} \u{e9}a - - -", rng);
+      let mk(k, rng) = pick(rng, 12);
+      continue(
+        i + 1, if k == 0 { Str.push(s, ' ') } else if k == 1 { Str.push(s, 10) } else { s }, rng
+      )
+    } else {
+      break(Random.random(s, rng))
+    }
+  }
+}
+
+proc same_spans(v: vec.Vec(regex.Span), w: vec.Vec(regex.Span)) -> Bool {
+  let ok = vec.len(regex.Span, v) == vec.len(regex.Span, w) && loop (i: i64 = 0) -> Bool {
+    if 0 <= i && i < vec.len(regex.Span, v) && i < vec.len(regex.Span, w) {
+      let a = vec.at(regex.Span, v, i);
+      let b = vec.at(regex.Span, w, i);
+      if a.from == b.from && a.to == b.to { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  vec.drop(regex.Span, v);
+  vec.drop(regex.Span, w);
+  ok
+}
+
+proc same_numbers(v: vec.Vec(i64), w: vec.Vec(i64)) -> Bool {
+  let ok = vec.len(i64, v) == vec.len(i64, w)
+    && loop (i: i64 = 0) -> Bool {
+      if 0 <= i && i < vec.len(i64, v) && i < vec.len(i64, w) {
+        if vec.at(i64, v, i) == vec.at(i64, w, i) { continue(i + 1) } else { break(false) }
+      } else {
+        break(true)
+      }
+    };
+  vec.drop(i64, v);
+  vec.drop(i64, w);
+  ok
+}
+
+// Whether both find the same matches and groups in `s`: all of them, and the first one from some places on.
+proc agree(ref r: regex.Regex, ref plain: regex.Regex, ref s: Str) -> Bool {
+  same_spans(regex.find_all(r, s), regex.find_all(plain, s))
+    && (if regex.is_match(r, s) { 1 } else { 0 }) == (if regex.is_match(plain, s) { 1 } else { 0 })
+    && loop (i: i64 = 0) -> Bool {
+      if i <= Str.len(s) {
+        if same_numbers(regex.captures(r, s, i), regex.captures(plain, s, i)) {
+          continue(i + 1 + i64.shr_u(Str.len(s), 3))
+        } else {
+          break(false)
+        }
+      } else {
+        break(true)
+      }
+    }
+}
+
+// `rounds` expressions, each on some texts of up to `size` parts. Many of them have words.
+proc with_and_without_words(seed: i64, rounds: i64, size: i64) -> Bool {
+  loop (k: i64 = 0, some: i64 = 0, rng: random.Rng = random.from(seed)) -> Bool {
+    if k < rounds {
+      let random(p, rng) = expression("", rng, 2);
+      let c = regex.compile(p);
+      let d = regex.compile(p);
+      match c {
+        bad(_, why) => {
+          Str.drop(why);
+          match d {
+            bad(_, why) => Str.drop(why),
+            ok(d) => regex.free(d),
+          }
+          Str.drop(p);
+          continue(k + 1, some, rng)
+        },
+        ok(r) => {
+          let ok(d) = d else {
+            bad(_, why) => {
+              Str.drop(why);
+              Str.drop(p);
+              regex.free(r);
+              break(false)
+            },
+          };
+          let plain = without_words(d);
+          let has = 0 < vec.len(regex.Words, r.words);
+          let good = loop (t: i64 = 0, rng2: random.Rng = rng) -> Bool {
+            if t < 6 && has {
+              let mk(n, rng2) = pick(rng2, size);
+              let random(s, rng2) = random_text(rng2, n);
+              let ok = agree(r, plain, s);
+              if !ok {
+                io.print_str(p);
+                io.print_str("\n");
+                io.print_str(s);
+                io.print_str("\n")
+              }
+              Str.drop(s);
+              if ok { continue(t + 1, rng2) } else { break(false) }
+            } else {
+              break(true)
+            }
+          };
+          regex.free(r);
+          regex.free(plain);
+          Str.drop(p);
+          if good { continue(k + 1, if has { some + 1 } else { some }, rng) } else { break(false) }
+        },
+      }
+    } else {
+      break(rounds < 4 * some)
+    }
+  }
+}
+
+proc test.with_and_without_words() -> Bool { with_and_without_words(1, 1500, 60) }
+proc test.with_and_without_words_in_longer_texts() -> Bool { with_and_without_words(2, 200, 1500) }
+
+// Where the search gives up looking around a word: 4000 bytes without one that ends every match, windows of 10000 bytes, and
+// matches of more than 2000.
+proc apart(p: Str) -> Bool {
+  let r = made(p);
+  let plain = without_words(made(p));
+  Str.drop(p);
+  let has = 0 < vec.len(regex.Words, r.words);
+  let ok = has && loop (k: i64 = 0) -> Bool {
+    if k < 36 {
+      let far = fn(k: i64) => if k == 0 {
+        0
+      } else if k == 1 {
+        1998
+      } else if k == 2 {
+        3999
+      } else if k == 3 {
+        4000
+      } else if k == 4 {
+        4001
+      } else {
+        9995
+      };
+      let gap = times("-", far(i64.rem(k, 6)));
+      let gap2 = times("-", far(i64.div(k, 6)));
+      let s = Str.concat(
+        Str.concat(Str.concat(Str.concat("\n-_", gap), "ab-1"), gap2), "ab1\n--ab_"
+      );
+      Str.drop(gap);
+      Str.drop(gap2);
+      let ok = agree(r, plain, s);
+      Str.drop(s);
+      if ok { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  regex.free(r);
+  regex.free(plain);
+  ok
+}
+proc test.words_far_apart() -> Bool { apart(".*ab.*") && apart("_-*(ab)") && apart("(-*)ab.*1$") }
+
+// The longest matches that count as such with a bound, and the first ones without.
+proc long(p: Str, n: i64) -> Bool {
+  let r = made(p);
+  let plain = without_words(made(p));
+  Str.drop(p);
+  let few = times("-", n - 1);
+  let dashes = times("-", n);
+  let s = Str.concat(Str.concat(Str.concat(Str.concat(few, "ab-"), dashes), "ab"), dashes);
+  Str.drop(dashes);
+  let v = regex.find_all(r, s);
+  let one = 0 < vec.len(regex.Words, r.words) && vec.len(regex.Span, v) == 1;
+  let ok = same_spans(v, regex.find_all(plain, s)) && one;
+  Str.drop(s);
+  regex.free(r);
+  regex.free(plain);
+  ok
+}
+proc test.long_matches() -> Bool { long("-{1998}ab", 1998) && long("-{1999}ab", 1999) }
+
+// Expressions for lines: nothing takes a line feed, and `^` and `$` are at lines.
+fn lines(ref p: Str, ref s: Str) -> Str {
+  match regex.compile_with(p, true, true) {
+    bad(at, why) => {
+      let r = Str.concat(Str.push(std.push_i64("bad ", at), 32), why);
+      let u = Str.drop(why);
+      r
+    },
+    ok(r) => {
+      let out = regex.each(
+        Str, r, s, "", fn(out: Str, ref s: Str, from: i64, to: i64) => {
+          let part = text.slice(s, from, to);
+          let out = Str.push(Str.concat(out, part), '|');
+          let u = Str.drop(part);
+          // On to the next line.
+          let next = match text.find_byte(s, 10, to) {
+            some(k) => k + 1,
+            none => -1,
+          };
+          regex.On.on(Str, out, next)
+        },
+      );
+      let u = regex.free(r);
+      out
+    },
+  }
+}
+proc test.lines() -> Bool {
+  is(lines("a\\s*b?", "a \nb\nxA  b a\n\na"), "a |A  b|a|")
+    && is(lines("[^x]+", "ab\ncx\nx"), "ab|c|") && is(lines("^a$", "a\nba\na"), "a|a|")
+    && is(lines("(?-m:a$)", "a\na"), "a|") && is(lines("(?s:.+)", "ab\nc"), "ab|c|")
+    && is(lines("a(?-i:B)", "ab\naB\nAB"), "aB|AB|")
+    && is(lines("a\\nb", "a\nb"), "bad 2 there is no line feed in a line")
+    && is(lines("\\W", "\n \n-"), " |-|")
+    && is(lines("a[\\n]", ""), "bad 4 there is no line feed in a line")
 }
