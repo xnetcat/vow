@@ -1061,7 +1061,8 @@ impl<'a> Resolver<'a> {
             }),
             ExprKind::Bool(b) => boolean(*b, span),
             // `services` has replaced it.
-            ExprKind::Hole | ExprKind::Provide(_) => hole(span),
+            // The last two are gone here, but for errors.
+            ExprKind::Hole | ExprKind::Provide(_) | ExprKind::Try { .. } => hole(span),
             ExprKind::Str(bytes) => Rc::new(Term::Str {
                 bytes: bytes.clone(),
                 span,

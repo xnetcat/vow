@@ -629,6 +629,12 @@ fn hover_and_signatures() {
     // A hole, and an `auto` that proves nothing.
     assert_eq!(hover("fn f(n: i64, ghost h: Eq(Bool, 0 < n, true)) -> i64 { let m = n + 1; |? }"), "goal: i64\nn: i64\nghost h: Eq(Bool, 0 < n, true)\nm: i64");
     assert_eq!(hover("fn f(n: i64) -> Eq(Bool, n < 3, true) { a|uto }"), "goal: Eq(Bool, n < 3, true)\nn: i64");
+    // What a `?` that passes a failure on does.
+    let passes = |body: &str| format!("type R {{ ok(n: i64), error(code: i64) }}\nfn r(n: i64) -> R {{ R.ok(n) }}\nfn f(s: Str) -> R {{ {body} }}");
+    assert_eq!(hover(&passes("let a = r(1)|?; Str.drop(s); R.ok(a)")), "error(code) => { Str.drop(s); R.error(code) }");
+    assert_eq!(hover(&passes("let |a = r(1)?; Str.drop(s); R.ok(a)")), "a: i64");
+    assert_eq!(hover(&passes("let a = r(1)?; Str.drop(s); R.ok(|a)")), "a: i64");
+    assert_eq!(hover(&passes("let k = loop (i: i64 = 0) -> R { break(r(|i)) }?; Str.drop(s); R.ok(k)")), "");
     // What the compiler has of itself.
     assert_eq!(hover("proc f() -> Unit { io.pr|int_i64(1) }"), "io.print_i64: i64 -> Unit");
     // The error in the call does not hide what is known around it.
@@ -1268,7 +1274,7 @@ fn semantic_tokens() {
     let dir = directory("tokens");
     let mut c = Client::start(&dir, "{}", &[]);
     let text = "// é\ntype T { t(x: i64) } derive (eq)\nproc f(a: T) -> i64 { let b = a.x; g.h(b) + 1 }\nrec { proc r() -> Unit { r() } }\n\
-                service S { op(n: i64) -> T = r }\nproc s(needs: i64) -> i64 needs S { provide S { op(n) => S.op(needs) } { 1 } }\n";
+                service S { op(n: i64) -> T = r }\nproc s(needs: i64) -> i64 needs S { provide S { op(n) => S.op(needs) } { 1 } }\nfn q() -> T { op(1)? + ? }\n";
     let uri = c.open(&dir.join("a.vow"), text);
     let found = c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("an answer");
     let lines: Vec<&str> = text.lines().collect();
@@ -1285,7 +1291,8 @@ fn semantic_tokens() {
                     rec:keyword proc:keyword r:function! ->:operator r:function \
                     service:keyword S:namespace! op:function! n:parameter! ->:operator T:type =:operator r:function \
                     proc:keyword s:function! needs:parameter! ->:operator needs:keyword S:namespace \
-                    provide:keyword S:namespace op:function n:parameter! =>:operator S:namespace op:function needs:parameter 1:number";
+                    provide:keyword S:namespace op:function n:parameter! =>:operator S:namespace op:function needs:parameter 1:number \
+                    fn:keyword q:function! ->:operator T:type 1:number ?:operator +:operator ?:macro";
     assert_eq!(words.join(" "), expected);
     assert_eq!(c.encoding, Encoding::Utf16);
     c.shut_down();

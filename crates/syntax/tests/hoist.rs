@@ -242,3 +242,143 @@ fn known_ghost_arguments_reject_proc_calls() {
         "(let t0 = q. (let b = (Box.mk 1 t0@0). 0))"
     );
 }
+
+// `e?`: the rest of the function is the first arm of a match on `e` (`vow_core::passing`).
+
+const TRY: &str = "type C { ok(n: i64), error(code: i64) }
+type S { s(a: i64, b: i64) }
+type D { d(a: C, b: i64) }
+proc c(x: i64) -> C { C.ok(x) }
+fn d(x: i64) -> C { C.ok(x) }
+fn f(x: i64, y: i64) -> i64 { x }
+fn pair(x: i64) -> S { S.s(x, x) }
+proc p(x: i64) -> i64 { x }
+proc ap(g: proc(x: i64) -> i64, x: i64) -> i64 { g(x) }";
+/// Calls before a `?` run before it and calls after it only when it is a success. In a loop, the other
+/// arm ends the loop.
+#[test]
+fn passing_on() {
+    for (params, body, want) in [
+        (
+            "",
+            "let a = c(1)?; a",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(a) => a@1 | %! => ?))",
+        ),
+        (
+            "",
+            "c(1)?",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(t1) => t1@1 | %! => ?))",
+        ),
+        (
+            "",
+            "c(1)?; 2",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(t1) => (let _ = t1@1. 2) | %! => ?))",
+        ),
+        (
+            "",
+            "f(p(1), c(2)?) + p(3)",
+            "(let t0 = (p 1). (let t1 = (c 2). (match t1@0 with _ | %?(t2) => (let t3 = (p 3). (i64.add (f t0@4 t2@2) t3@0)) | %! => ?)))",
+        ),
+        (
+            "",
+            "f(c(1)?, c(2)?)",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(t1) => (let t2 = (c 2). (match t2@0 with _ | %?(t3) => (f t1@4 t3@1) | %! => ?)) | %! => ?))",
+        ),
+        (
+            "n: C",
+            "let a: i64 = n?; let b = p(a); b",
+            "(match n@0 with _ | %?(t0) => (let a: i64 = t0@1. (let b = (p a@0). b@0)) | %! => ?)",
+        ),
+        (
+            "n: C",
+            "let a = p(1); if n? < a { c(a)? } else { let b = c(1)?; b }",
+            "(let a = (p 1). (match n@1 with _ | %?(t0) => (match (i64.lt t0@1 a@2) with _ | true => (let t1 = (c a@3). (match t1@0 with _ | %?(t2) => t2@1 | %! => ?)) | false => (let t3 = (c 1). (match t3@0 with _ | %?(b) => b@1 | %! => ?))) | %! => ?))",
+        ),
+        (
+            "",
+            "par let a = c(1)?, b = p(2), d = c(3)?; f(a, b)",
+            "(let t0 = (c 1). (let b = (p 2). (let t1 = (c 3). (match t0@2 with _ | %?(a) => (match t1@2 with _ | %?(d) => (f a@3 b@5) | %! => ?) | %! => ?))))",
+        ),
+        (
+            "",
+            "loop (i: i64 = c(1)?) -> i64 { let a = c(i)?; if a < 3 { continue(p(a)) } else { break(c(a)?) } }",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(t1) => (loop (i: i64 = t1@1) -> i64. (let t2 = (c i@0). (match t2@0 with _ | %?(a) => (match (i64.lt a@1 3) with _ | true => (let t3 = (p a@2). (continue t3@0)) | false => (let t4 = (c a@2). (match t4@0 with _ | %?(t5) => (break t5@1) | %! => (break ?)))) | %! => (break ?)))) | %! => ?))",
+        ),
+        (
+            "",
+            "let x = loop (i: i64 = 0) -> C { let a = c(i)?; break(c(a)) }?; x",
+            "(let t2 = (loop (i: i64 = 0) -> C. (let t0 = (c i@0). (match t0@0 with _ | %?(a) => (let t1 = (c a@1). (break t1@0)) | %! => (break ?)))). (match t2@0 with _ | %?(x) => x@1 | %! => ?))",
+        ),
+        (
+            "",
+            "let g = fn(x: i64) => f(d(x)?, 1); p(g(c(1)?))",
+            "(let g = (lam x: i64. (match (d x@0) | %?(t0) => (f t0@0 1) | %! => ?)). (let t1 = (c 1). (match t1@0 with _ | %?(t2) => (p (g@3 t2@1)) | %! => ?)))",
+        ),
+        (
+            "n: C",
+            "ap(proc(x: i64) => { let a = p(x); let b = c(a)?; p(b) }, n?)",
+            "(match n@0 with _ | %?(t1) => (ap (lam x: i64. (let a = (p x@0). (let t0 = (c a@0). (match t0@0 with _ | %?(b) => (p b@1) | %! => ?)))) t1@1) | %! => ?)",
+        ),
+        (
+            "n: C",
+            "let ok(a) = c(n?) else { error(b) => b }; a",
+            "(match n@0 with _ | %?(t0) => (let t1 = (c t0@1). (match t1@0 with _ | ok(a) => a@1 | error(b) => b@1)) | %! => ?)",
+        ),
+        (
+            "n: C",
+            "let s(a, b) = pair(c(1)?); a",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(t1) => (match (pair t1@1) | s(a, b) => a@1) | %! => ?))",
+        ),
+        (
+            "n: D",
+            "n.a?.b.c? + p(1)",
+            "(match (. n@0 a) | %?(t0) => (match (. (. t0@0 b) c) | %?(t1) => (let t2 = (p 1). (i64.add t1@1 t2@0)) | %! => ?) | %! => ?)",
+        ),
+        (
+            "n: C",
+            "match c(1)? { 1 => c(2)?, _ => p(3) }",
+            "(let t0 = (c 1). (match t0@0 with _ | %?(matched) => (match (i64.eq matched@1 1) with _ | true => (let t1 = (c 2). (match t1@0 with _ | %?(t2) => t2@1 | %! => ?)) | false => (p 3)) | %! => ?))",
+        ),
+    ] {
+        assert_eq!(proc_body(TRY, params, body), want, "{body}");
+    }
+}
+
+/// Alone it is a hole, also after a block that ends a statement.
+#[test]
+fn a_hole_is_no_question() {
+    assert_eq!(proc_body(TRY, "", "?"), "?");
+    assert_eq!(proc_body(TRY, "", "f(?, 1)"), "(f ? 1)");
+    assert_eq!(proc_body(TRY, "n: C", "match n { ok(a) => Unit.unit, error(b) => Unit.unit }\n?"), "(let _ = (match n@0 with _ | ok(a) => Unit.unit | error(b) => Unit.unit). ?)");
+}
+
+/// Where no rest of the function follows, a `?` is `E1058`, with what to write.
+#[test]
+fn passing_on_from_nowhere() {
+    for (body, found) in [
+        ("let a = if x < 1 { c(1)? } else { 2 }; a", "a branch or block whose value is used"),
+        ("let a = match c(1) { ok(n) => c(n)?, error(n) => n }; a", "a branch or block whose value is used"),
+        ("let a = { let b = c(1)?; b }; a", "a branch or block whose value is used"),
+        ("p({ let b = d(1)?; b })", "a branch or block whose value is used"),
+        ("if (if x < 1 { d(1)? } else { 2 }) < 3 { 1 } else { 2 }", "a branch or block whose value is used"),
+        ("if x < 1 { c(1)?; } 1", "a branch or block whose value is used"),
+        ("if 1 < x && d(1)? < 3 { 1 } else { 2 }", "after `&&` or `||`"),
+        ("if 1 < x || c(1)? < 3 { 1 } else { 2 }", "after `&&` or `||`"),
+        ("let a = loop (i: i64 = 0) -> i64 { break(c(i)?) }; a", "a loop whose value is used"),
+        ("p(loop (i: i64 = 0) -> i64 { let a = c(i)?; break(a) })", "a loop whose value is used"),
+        // The outer loop does not end with the inner one.
+        ("loop (i: i64 = 0) -> i64 { let a = loop (j: i64 = 0) -> i64 { break(c(i)?) }; break(a) }", "a loop whose value is used"),
+        ("let a = if x < 1 { loop (i: i64 = 0) -> C { let b = c(1)?; break(c(b)) }? } else { 2 }; a", "a branch or block whose value is used"),
+        ("ghost let a = d(1)?; 1", "the value of a `ghost let`"),
+        ("let a: Eq(i64, d(1)?, 1) = ?; 1", "a type"),
+        ("spawn u(1)?; 1", "a `spawn`"),
+    ] {
+        let src = format!("{TRY}\nproc u(n: i64) -> Unit {{ Unit.unit }}\nproc t(x: i64) -> i64 {{ {body} }}");
+        let d = errs(&src);
+        assert!(!d.is_empty() && d.iter().all(|d| d.code == "E1058"), "{body}: {d:?}");
+        assert!(d[0].message.contains(found) && !d[0].notes.is_empty(), "{body}: {d:?}");
+    }
+    // Written apart it is no part of the expression before it.
+    let d = errs(&format!("{TRY}\nproc t(x: i64) -> i64 {{ let a = c(1) ?; a }}"));
+    assert!(d.iter().any(|d| d.notes.iter().any(|n| n.contains("`f(x)?`"))), "{d:?}");
+}

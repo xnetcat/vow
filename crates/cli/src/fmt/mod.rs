@@ -92,6 +92,10 @@ impl<'a> Source<'a> {
         &self.tokens[i].tok
     }
 
+    fn passes_on(&self, i: usize) -> bool {
+        vow_syntax::passes_on(&self.tokens, i)
+    }
+
     fn spelled(&self, i: usize) -> &str {
         let s = self.tokens[i].span;
         &self.src[s.start as usize..s.end as usize]
@@ -202,6 +206,8 @@ impl Formatter<'_> {
         let (x, y) = (self.s.tok(a), self.s.tok(b));
         match (x, y) {
             (LParen | Dot | Bang, _) | (_, RParen | Comma | Semi | Dot) => false,
+            (_, Question) if self.s.passes_on(b) => false,
+            (Question, LParen) if self.s.passes_on(a) => false,
             (_, Colon) => header,
             (Minus, _) if a == 0 || !ends_operand(self.s.tok(a - 1)) => false,
             (Ident(_) | RParen | Universe | Continue | Break | Fn | Proc, LParen) => false,
@@ -549,7 +555,7 @@ impl Formatter<'_> {
     /// Whether an expression goes on with `n` after a `}`.
     fn goes_on(&self, n: &Node) -> bool {
         match n {
-            Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)),
+            Node::Tok(i) => *self.s.tok(*i) == Tok::Dot || is_operator(self.s.tok(*i)) || self.s.passes_on(*i),
             Node::Group { open, .. } => *self.s.tok(*open) == Tok::LParen,
         }
     }

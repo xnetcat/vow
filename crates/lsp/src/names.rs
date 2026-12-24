@@ -596,6 +596,7 @@ impl Scan<'_> {
                 Tok::RParen | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof | Tok::Assign | Tok::FatArrow | Tok::Decreases => break,
                 Tok::With | Tok::As | Tok::Returns | Tok::Else | Tok::Let | Tok::Colon => break,
                 Tok::LBrace if head && !expect => break,
+                Tok::Question if !expect && vow_syntax::passes_on(self.tokens, self.i) => self.i += 1,
                 // A second operand starts the next statement or arm.
                 Tok::Ident(_) | Tok::Int(_) | Tok::Str(_) | Tok::Float(_) | Tok::True | Tok::False if !expect => break,
                 Tok::Universe | Tok::Own | Tok::Auto | Tok::Question | Tok::LBrace | Tok::Match | Tok::If | Tok::Loop if !expect => break,

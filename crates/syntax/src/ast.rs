@@ -181,6 +181,12 @@ pub enum ExprKind {
         names: Vec<(Ident, String)>,
         body: Box<Expr>,
     },
+    /// `value?`: the value of its success, and otherwise the function is left. `at` is the `?`.
+    /// [`crate::hoist`] turns it into a match with the marked arms of [`vow_core::passing`].
+    Try {
+        value: Box<Expr>,
+        at: Span,
+    },
     /// `provide S { .. }, .. { body }`. [`crate::services`] turns it into a block before proc
     /// calls are hoisted; nothing after that meets one.
     Provide(Box<Provide>),

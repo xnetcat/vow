@@ -83,6 +83,7 @@ pub fn words(view: &View) -> Vec<Word> {
             Tok::LParen | Tok::RParen | Tok::LBrace | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot => continue,
             Tok::Int(_) | Tok::Float(_) => Kind::Number,
             Tok::Str(_) => Kind::Str,
+            Tok::Question if vow_syntax::passes_on(&names.tokens, i) => Kind::Operator,
             Tok::Question => Kind::Hole,
             _ if names.text[at.clone()].starts_with(|c: char| c.is_ascii_alphabetic()) => Kind::Keyword,
             _ => Kind::Operator,

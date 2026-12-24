@@ -33,6 +33,8 @@ pub mod codes;
 mod holds;
 mod par;
 
+use std::collections::HashSet;
+
 use codes::*;
 use holds::{For, Held, Lambda};
 use vow_core::builtins::{ARRAY, ARRAY_DROP, BYTES, BYTES_DROP, F32S, I16S, I32S, IO_CLOSE, IO_HANDLE, STR, STR_DROP};
@@ -73,13 +75,31 @@ pub fn check_decl(decl: &Decl, sigs: &dyn Signatures) -> Vec<Diag> {
 /// [`check_decl`] of one function.
 pub fn check_fn(f: &FnDecl, sigs: &dyn Signatures) -> Vec<Diag> {
     let mut c = Checker::new(sigs);
-    for p in &f.params {
-        c.push_binder(p.mult, p.name.clone(), p.span, Origin::Named(Some(&p.ty)));
-    }
-    c.tasks.push(Task::Eval(&f.body, false));
-    c.run();
-    c.close_scope(f.params.len(), f.body.span(), "the body");
+    c.walk(f);
     c.diags
+}
+
+/// What is owned and alive at a place in a body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alive {
+    /// The place: the span of a match.
+    pub span: Span,
+    /// The variables in scope, outermost first.
+    pub names: Vec<Name>,
+    /// Those of them, by position, that must still be consumed when a function or a loop ends here,
+    /// without those that the first arm of the match does not consume either: that is an error of
+    /// its own.
+    pub levels: Vec<usize>,
+}
+
+/// What is alive where each match of `f` at one of the `places` takes its first arm, in the order
+/// of the walk: the linear variables of the innermost lambda and loop around it that nothing has
+/// consumed. The kernel asks this to free them where a `?` leaves the function; no rule depends on it.
+pub fn alive_at(f: &FnDecl, sigs: &dyn Signatures, places: &HashSet<Span>) -> Vec<Alive> {
+    let mut c = Checker::new(sigs);
+    c.places = Some(places);
+    c.walk(f);
+    c.alive
 }
 
 /// Whether a binder has been consumed on the current path.
@@ -155,6 +175,8 @@ struct MatchRec<'a> {
     next: usize,
     /// For each arm that falls through: its index and the state of the outer binders.
     results: Vec<(usize, Vec<Status>)>,
+    /// What `Checker::alive` has about this match.
+    noted: Option<usize>,
 }
 
 /// What a place that is not a variable is a part of.
@@ -200,6 +222,7 @@ enum Task<'a> {
         of: Option<For>,
     },
     MatchStart {
+        span: Span,
         arms: &'a [Arm],
         scrut_ty: Option<&'a Term>,
         eq_name: Option<&'a Name>,
@@ -260,6 +283,9 @@ struct Checker<'a> {
     /// The `par let`s whose branches are being walked, innermost last.
     pars: Vec<par::Group>,
     diags: Vec<Diag>,
+    /// The matches of which `alive` tells what is alive there.
+    places: Option<&'a HashSet<Span>>,
+    alive: Vec<Alive>,
 }
 
 const HINT_REF: &str = "hint: pass it as a `ref` argument to read it without consuming it";
@@ -342,7 +368,31 @@ impl<'a> Checker<'a> {
             tasks: Vec::new(),
             pars: Vec::new(),
             diags: Vec::new(),
+            places: None,
+            alive: Vec::new(),
         }
+    }
+
+    fn walk(&mut self, f: &'a FnDecl) {
+        for p in &f.params {
+            self.push_binder(p.mult, p.name.clone(), p.span, Origin::Named(Some(&p.ty)));
+        }
+        self.tasks.push(Task::Eval(&f.body, false));
+        self.run();
+        self.close_scope(f.params.len(), f.body.span(), "the body");
+    }
+
+    /// Notes what is alive where the match at `span` takes an arm, if [`alive_at`] wants to know.
+    fn note_alive(&mut self, span: Span) -> Option<usize> {
+        self.places.filter(|p| p.contains(&span))?;
+        let depth = self.loops.last().filter(|l| l.frame == self.frame).map_or(0, |l| l.depth);
+        let alive = |&l: &usize| {
+            let b = &self.binders[l];
+            self.reachable && b.mult == Mult::Linear && b.depth >= depth && matches!(self.status[l], Status::Unconsumed)
+        };
+        let levels = (self.frame..self.binders.len()).filter(alive).collect();
+        self.alive.push(Alive { span, names: self.binders.iter().map(|b| b.name.clone()).collect(), levels });
+        Some(self.alive.len() - 1)
     }
 
     fn push_binder(&mut self, mult: Mult, name: Name, span: Span, origin: Origin<'a>) {
@@ -510,7 +560,8 @@ impl<'a> Checker<'a> {
                     self.hold(of, held);
                 }
             }
-            Task::MatchStart { arms, scrut_ty, eq_name, borrowed, owner, tail } => {
+            Task::MatchStart { span, arms, scrut_ty, eq_name, borrowed, owner, tail } => {
+                let noted = self.note_alive(span);
                 self.matches.push(MatchRec {
                     arms,
                     scrut_ty,
@@ -523,6 +574,7 @@ impl<'a> Checker<'a> {
                     snap_reachable: self.reachable,
                     next: 0,
                     results: Vec::new(),
+                    noted,
                 });
                 self.tasks.push(Task::NextArm);
             }
@@ -534,6 +586,9 @@ impl<'a> Checker<'a> {
                 self.close_scope(n, span, &what);
                 if self.reachable {
                     if let Some(m) = self.matches.last_mut() {
+                        if let (0, Some(a)) = (arm, m.noted.and_then(|i| self.alive.get_mut(i))) {
+                            a.levels.retain(|&l| matches!(self.status[l], Status::Consumed { .. }));
+                        }
                         let base = m.base;
                         m.results.push((arm, self.status[..base].to_vec()));
                     }
@@ -647,6 +702,7 @@ impl<'a> Checker<'a> {
                 let borrowed = *borrow || borrowed_var;
                 let root = if borrowed { self.root(scrut).and_then(|(l, s)| Some((self.owner(l)?, s))) } else { None };
                 self.tasks.push(Task::MatchStart {
+                    span: *span,
                     arms,
                     scrut_ty: scrut_ty.as_deref(),
                     eq_name: eq_name.as_ref(),

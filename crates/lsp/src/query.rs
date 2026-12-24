@@ -104,6 +104,11 @@ pub fn at(session: &mut Session, path: &Path, shown: &str, line: usize, column: 
         out.push_str(&format!("goal: {goal}\n"));
     }
     json.push(("goal", or_null(goal.as_ref())));
+    let failure = look.as_ref().map(|l| &l.passed[..]).unwrap_or_default();
+    if !failure.is_empty() {
+        failure.iter().for_each(|arm| out.push_str(&format!("failure: {arm}\n")));
+        json.push(("failure", Json::Arr(failure.iter().map(|arm| Json::str(arm.as_str())).collect())));
+    }
     if let Some(h) = hover.filter(|h| h.declaration || ty.is_none() && goal.is_none()) {
         out.push_str(&format!("name: {}\n", h.code.replace('\n', "\n      ")));
         json.push(("name", Json::str(h.code.as_str())));

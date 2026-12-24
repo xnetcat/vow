@@ -244,10 +244,13 @@ impl Session {
 
     pub fn hover(&mut self, path: &Path, at: usize, stop: Stop) -> Result<Option<Hover>, Stopped> {
         let Some(names) = self.engine.text(path).cloned().map(|t| self.names(&t)) else { return Ok(None) };
-        let hole = names.tokens.iter().find(|t| matches!(t.tok, Tok::Question | Tok::Auto) && range(t).contains(&at));
-        if let Some(t) = hole {
-            let look = self.look(path, range(t), stop)?;
-            return Ok(look.and_then(|l| Some(Hover { range: range(t), code: goal(&l)?, declaration: false, comment: String::new() })));
+        let hole = names.tokens.iter().position(|t| matches!(t.tok, Tok::Question | Tok::Auto) && range(t).contains(&at));
+        if let Some(i) = hole {
+            let place = range(&names.tokens[i]);
+            let look = self.look(path, place.clone(), stop)?;
+            // One that passes a failure on: what it does then.
+            let code = look.and_then(|l| if vow_syntax::passes_on(&names.tokens, i) { (!l.passed.is_empty()).then(|| l.passed.join("\n")) } else { goal(&l) });
+            return Ok(code.map(|code| Hover { range: place, code, declaration: false, comment: String::new() }));
         }
         let Some((view, found)) = self.named(path, at, stop)? else {
             let own = names.use_at(at).filter(|(u, _)| matches!(u.kind, UseKind::Path { variable: None }));

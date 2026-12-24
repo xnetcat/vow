@@ -25,8 +25,8 @@ use crate::value::{vvar, Val, V};
 const REST: &str = "_";
 const REST_IF_ANY: &str = "%_";
 
-/// Nodes that the arms `_` of one declaration may add to it.
-const MAX_COPIED: u64 = 200_000;
+/// Nodes that the arms `_` of one declaration may add to it, and values that its `?` may free.
+pub(crate) const MAX_COPIED: u64 = 200_000;
 
 /// How deep the constructors of a proposition may be nested in each other.
 const MAX_PROPOSITION: u32 = 2;
@@ -148,7 +148,7 @@ impl Checker<'_> {
 
     /// The first field of the constructor `i` that is linear in a value of `data` applied to
     /// `args`.
-    fn linear_field(&mut self, ctx: &mut Ctx, data: &DataDecl, i: usize, args: &[V]) -> Option<Name> {
+    pub(crate) fn linear_field(&mut self, ctx: &mut Ctx, data: &DataDecl, i: usize, args: &[V]) -> Option<Name> {
         let mut env: Vec<V> = args.to_vec();
         let base = ctx.depth();
         let mut found = None;

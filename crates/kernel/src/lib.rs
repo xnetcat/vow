@@ -7,6 +7,7 @@
 //!   `decreases` obligations;
 //! - `auto`: translation of normal forms into the facts of the arithmetic solver;
 //! - `place`: borrowing a part of a value, and field access;
+//! - `rest`, `passing`: what an arm `_` and an `e?` stand for, written out before it is checked;
 //! - `procs`: functions with effects as arguments;
 //! - `signature`: what a diagnostic about a call says of the function;
 //! - `look`: what the checker knows at a place in the text, for editors;
@@ -22,6 +23,7 @@ mod globals;
 mod hash;
 mod laws;
 mod look;
+mod passing;
 mod place;
 mod pretty;
 mod procs;
@@ -44,12 +46,14 @@ use vow_core::{
 use check::{level, Checker, Ctx, Mode, Pos, RecInfo};
 use codes::*;
 use globals::{Global, Globals, Kind, Op};
+use passing::Alive;
 use term_util::{app, global, mk, pi, pis, var};
 use value::{vglobal, vvar, Budget, Ev, Val, V, STEP_LIMIT};
 
 pub use auto::facts as arith_facts;
 pub use hash::{decl_hash, deps, sha256, KERNEL_VERSION};
 pub use look::{Look, Shown, Variable};
+pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
 pub use stack::with_big_stack;
 
@@ -575,17 +579,56 @@ impl Env {
 
     /// The body of a function that is registered. Not whether it terminates.
     fn check_body(&self, open: Open) -> Result<FnDecl, Vec<Diag>> {
-        let Open { sig: f, mut ctx, ret } = open;
+        let Open { sig: f, ctx, ret } = open;
+        let shown = self.watch.as_ref().map(|w| w.passed.borrow().len());
+        let (body, taken) = self.check_body_with(&f, ctx.clone(), &ret, None, self.budget.clone())?;
+        if taken.is_empty() {
+            return Ok(FnDecl { body, ..f });
+        }
+        // What `?` frees was a guess.
+        let elab = FnDecl { body, ..f.clone() };
+        let alive = self.alive(&elab, &taken);
+        if alive.iter().all(|(k, levels)| taken.get(k) == Some(levels)) {
+            return Ok(elab);
+        }
+        if let (Some(w), Some(n)) = (&self.watch, shown) {
+            w.passed.borrow_mut().truncate(n);
+        }
+        let budget = Budget::watching(STEP_LIMIT, None);
+        let checked = self.check_body_with(&f, ctx, &ret, Some(alive), budget.clone());
+        if budget.spent() {
+            return Err(gave_up(&budget, f.span));
+        }
+        Ok(FnDecl { body: checked?.0, ..f })
+    }
+
+    /// What the ownership checker's walk finds alive at each `?` of `elab`, which are those of `taken`.
+    fn alive(&self, elab: &FnDecl, taken: &Alive) -> Alive {
+        let places: HashSet<Span> = taken.keys().map(|k| k.0).collect();
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vow_linear::alive_at(elab, &Sigs { env: self, current: elab }, &places)
+        }));
+        // `check_ownership`, which walks the same way, reports a failure.
+        found.unwrap_or_default().into_iter().map(|a| ((a.span, a.names), a.levels)).collect()
+    }
+
+    /// The elaborated body of `f`, and what its `?` free: what is `alive`, or a guess.
+    fn check_body_with(&self, f: &FnDecl, mut ctx: Ctx, ret: &V, alive: Option<Alive>, budget: Rc<Budget>) -> Result<(TermRef, Alive), Vec<Diag>> {
         let is_proc = f.kind == FnKind::Proc;
-        let mut ck = Checker::with_budget(&self.globals, is_proc, self.budget.clone());
+        let mut ck = Checker::with_budget(&self.globals, is_proc, budget);
+        ck.passing.known = alive;
+        ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
         ck.rec = f.decreases.clone().map(|measure| Rc::new(RecInfo { name: f.name.clone(), arity: f.params.len(), measure }));
         let pos = if is_proc { Pos::Stmt } else { Pos::Other };
-        let body = ck.check(&mut ctx, &f.body, &ret, Mode::Runtime, pos);
+        let body = ck.check(&mut ctx, &f.body, ret, Mode::Runtime, pos);
+        if let (Some(w), Some(shown)) = (&self.watch, ck.passing.shown.take()) {
+            w.passed.borrow_mut().extend(shown);
+        }
         if body.is_err() {
-            ck.show_false_fact(&ctx, &f.body, &ret, &ctx.env, &f.ret);
+            ck.show_false_fact(&ctx, &f.body, ret, &ctx.env, &f.ret);
         }
         match body {
-            Ok(body) if ck.diags.is_empty() => Ok(FnDecl { body, ..f }),
+            Ok(body) if ck.diags.is_empty() => Ok((body, ck.passing.taken)),
             _ => Err(failed(ck.diags, f.span)),
         }
     }

@@ -44,7 +44,9 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
             p.expr(body);
         }
         ExprKind::Continue { args } => args.iter_mut().for_each(|a| p.expr(a)),
-        ExprKind::Break { value: e } | ExprKind::Neg { operand: e, .. } | ExprKind::Not { operand: e, .. } | ExprKind::Field { scrut: e, .. } => p.expr(e),
+        ExprKind::Break { value: e } | ExprKind::Neg { operand: e, .. } | ExprKind::Not { operand: e, .. } | ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => {
+            p.expr(e);
+        }
         ExprKind::Call { callee, groups } => {
             p.expr(callee);
             groups.iter_mut().flat_map(|g| &mut g.args).for_each(|a| p.expr(a));

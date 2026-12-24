@@ -239,7 +239,7 @@ impl Completer<'_> {
                 }
             }
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => self.expr(operand),
-            ExprKind::Field { scrut, .. } => self.expr(scrut),
+            ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => self.expr(e),
             ExprKind::Pi { binder, dom, cod } => {
                 self.expr(dom);
                 self.scoped(binder.iter().map(|(_, id)| id.name.clone()), cod);

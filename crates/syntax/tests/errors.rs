@@ -745,6 +745,8 @@ fn every_code_is_exercised() {
     group_errors();
     service_errors();
     service_syntax_and_name_errors();
+    // Its places are tested in `tests/hoist.rs`.
+    only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

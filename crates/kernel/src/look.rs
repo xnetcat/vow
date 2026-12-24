@@ -16,6 +16,7 @@ use vow_core::{Decl, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, SHOW_LIMIT, TOO_LARGE, R};
 use crate::globals::data_decl;
+use crate::passing::Passed;
 use crate::pretty::{mult_prefix, render_in, unique_names};
 use crate::stack;
 use crate::term_util::{mk, spine};
@@ -58,12 +59,16 @@ pub struct Look {
     pub types: Vec<Shown>,
     /// The variables in scope, outermost first.
     pub scope: Vec<Variable>,
+    /// What a `?` at this place does with a failure, as in [`Passed::arms`].
+    pub passed: Vec<String>,
 }
 
 /// The place looked at and what was seen there so far.
 pub(crate) struct Watch {
     at: Span,
     seen: RefCell<Option<Seen>>,
+    /// What each `?` of the declaration stands for.
+    pub passed: RefCell<Vec<Passed>>,
 }
 
 struct Seen {
@@ -239,21 +244,36 @@ impl Env {
     /// declaration is accepted is not told.
     pub fn look(&self, decl: &Decl, at: Span) -> Option<Look> {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch { at, seen: RefCell::new(None) });
+            let watch = Rc::new(Watch { at, seen: RefCell::new(None), passed: RefCell::default() });
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let _ = env.check_decl(decl);
             let seen = watch.seen.borrow_mut().take()?;
             let ck = Checker::new(&env.globals, false);
+            let passed = watch.passed.take().into_iter().find(|p| p.span == at).map_or_else(Vec::new, |p| p.arms);
             let types = seen.ctx.tys.iter().map(|t| ck.data_name(t));
             let scope = ck.scope(&seen.ctx).into_iter().zip(types).zip(&seen.ctx.names);
             let scope = scope.map(|(((name, mult, text), data), written)| Variable { name, written: written.to_string(), mult, ty: Shown { text, data } });
             Some(Look {
                 span: seen.span,
                 goal: seen.goal.as_ref().map(|g| ck.shown(&seen.ctx, g)),
-                types: seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect(),
+                // What frees something has its place at the `?` too, and says nothing about it.
+                types: if passed.is_empty() { seen.types.iter().map(|t| ck.shown(&seen.ctx, t)).collect() } else { Vec::new() },
                 scope: scope.collect(),
+                passed,
             })
+        })
+    }
+
+    /// What each `?` in `decl`, a declaration that this environment does not have yet, stands for, in the
+    /// order in which they are checked. As with [`Env::look`], whether it is accepted is not told.
+    pub fn passed(&self, decl: &Decl) -> Vec<Passed> {
+        stack::on_big_stack(|| {
+            let watch = Rc::new(Watch { at: Span::NONE, seen: RefCell::new(None), passed: RefCell::default() });
+            let mut env = self.clone();
+            env.watch = Some(watch.clone());
+            let _ = env.check_decl(decl);
+            watch.passed.take()
         })
     }
 }

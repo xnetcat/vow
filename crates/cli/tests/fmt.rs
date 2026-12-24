@@ -161,6 +161,11 @@ fn the_layout() {
             "service a.Store(T:Own){get(ref s:Str)->T, // one\n// two\nput(own_:T)->i64}",
             "service a.Store(T: Own) {\n  get(ref s: Str) -> T, // one\n  // two\n  put(own_: T) -> i64,\n}\n",
         ),
+        (
+            "proc f()->N{let x=g(1)?;g(x)? .y;a? (1);-g(x)?+g(x)?*2}",
+            "proc f() -> N {\n  let x = g(1)?;\n  g(x)?.y;\n  a?(1);\n  -g(x)? + g(x)? * 2\n}\n",
+        ),
+        ("fn f()->N{g(?,1)}", "fn f() -> N { g(?, 1) }\n"),
         // These words are names elsewhere.
         (
             "proc f(needs:i64)->i64 needs a.Store(Str) , B{let service=needs;provide(service)-needs}",
@@ -278,6 +283,10 @@ fn statements_that_are_blocks() {
          "loop (i: i64 = 0, ghost a: Eq(Bool, i < (i + 1), true), ghost b: Eq(i64, n, n)) -> Unit {\n    break({})\n  }\n  let p: Eq(i64, n, n) = auto;"),
         ("f('a' - '\\n');", "f('a' - '\\n');"),
         ("match n { _ => f } (1);", "match n { _ => f } (1);"),
+        // Directly behind a block it passes on what the block gives.
+        ("if n < 1 { f(n) } else { f(1) }?; match n { _ => f(n) }?; loop (i: i64 = 0) -> Unit { break(f(i)) }?; { f(n) }?;",
+         "if n < 1 { f(n) } else { f(1) }?;\n  match n { _ => f(n) }?;\n  loop (i: i64 = 0) -> Unit { break(f(i)) }?;\n  { f(n) }?;"),
+        ("if n < 1 { f(n); } else {} f(?);", "if n < 1 {\n    f(n);\n  }\n  f(?);"),
     ] {
         std::fs::write(&main, format!("{head}  {from} 0\n}}\n")).expect("write");
         let out = vow(&["fmt", s(&main)]);

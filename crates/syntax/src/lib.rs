@@ -34,7 +34,7 @@ use vow_core::{Decl, Diag};
 
 pub use depth::MAX_CORE_DEPTH;
 pub use derive::WORDS as DERIVE_WORDS;
-pub use lexer::{Tok, Token};
+pub use lexer::{passes_on, Tok, Token};
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
 /// The globals known so far: builtins plus every declaration parsed through this table,

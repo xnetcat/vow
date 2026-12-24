@@ -79,6 +79,8 @@ struct Parser<'a> {
     prev_end: u32,
     /// Where the last `if`, `match`, `loop` or block that was read starts and ends.
     closed: (usize, usize),
+    /// The number of `e?` in the innermost block so far. The rest of the block is nested in each.
+    passed: u32,
     diags: &'a mut Vec<Diag>,
     nesting: u32,
     header: Option<Header>,
@@ -176,6 +178,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             prev_end: 0,
             closed: (0, 0),
+            passed: 0,
             diags,
             nesting: 0,
             header: None,
@@ -299,6 +302,10 @@ impl<'a> Parser<'a> {
         let span = self.span();
         let mut d = Diag::new(codes::UNEXPECTED_TOKEN, span, format!("expected {expected}, found {found}"));
         d.notes.extend(habits::instead(self.toks, self.pos, expected).map(str::to_string));
+        let after_value = self.pos.checked_sub(1).is_some_and(|i| matches!(self.toks[i].tok, Tok::Ident(_) | Tok::RParen | Tok::RBrace));
+        if self.at(&Tok::Question) && after_value && self.prev_end < span.start {
+            d = d.note("hint: a `?` that passes an error on stands directly behind the value: `f(x)?`");
+        }
         self.diags.push(d);
     }
 
@@ -384,6 +391,7 @@ impl<'a> Parser<'a> {
     fn whole_decl(&mut self) -> Result<Decl, Option<Header>> {
         let start = self.pos;
         self.nesting = 0;
+        self.passed = 0;
         self.header = None;
         self.spent = Spent::default();
         self.decl().map_err(|()| {
@@ -1263,6 +1271,12 @@ impl<'a> Parser<'a> {
                 let field = self.ident("a field name after `.`")?;
                 let kind = ExprKind::Field { scrut: Box::new(e), field };
                 e = Expr { kind, span: self.since(start) };
+            } else if self.at(&Tok::Question) && self.span().start == self.prev_end {
+                // Directly behind the expression: alone it is a hole. What follows is nested in it.
+                self.enter()?;
+                self.passed += 1;
+                let at = self.bump();
+                e = Expr { kind: ExprKind::Try { value: Box::new(e), at }, span: self.since(start) };
             } else {
                 return Ok(e);
             }
@@ -1430,6 +1444,15 @@ impl<'a> Parser<'a> {
     }
 
     fn block(&mut self) -> P<Expr> {
+        let passed = std::mem::take(&mut self.passed);
+        let e = self.block_with()?;
+        for _ in 0..std::mem::replace(&mut self.passed, passed) {
+            self.leave();
+        }
+        Ok(e)
+    }
+
+    fn block_with(&mut self) -> P<Expr> {
         let start = self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         // The statements before each `let` with a pattern, and that `let`: what follows it is
