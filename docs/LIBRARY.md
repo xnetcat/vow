@@ -494,6 +494,62 @@ proc main() -> i64 {
 }
 ```
 
+### `std/toml.vow`
+
+TOML 1.0 to a tree and back. Looking into the tree goes as with `std/json.vow`.
+
+| Function | What it does |
+|---|---|
+| `toml.parse(s)`, `toml.free(v)` | `ok(v)`, a `toml.Value`; or `error(e)`. |
+| `toml.message(s, e)` | The error in words: `line 2, column 7: a value is expected here`. The column counts bytes. |
+| `toml.int(v, name, other)`, `toml.num`, `toml.bool`, `toml.str` | What the table `v` has as `name`; `other` when it is missing or of another kind. |
+| `toml.member(R, v, name, read)`, `toml.items(T, v, name, read)`, `toml.has(v, name)` | What `read` makes of a value, or of each element of a list; whether there is one. |
+| `toml.maybe_int(v)`, `maybe_num`, `maybe_bool`, `maybe_str`, `maybe_moment`, `maybe_date`; `toml.as_int(v, other)`, `as_num`, `as_bool`, `as_str`, `as_items(T, v, read)` | The same for a value itself: an option, or with `other`. |
+| `toml.table()`, `toml.put(v, name, value)`, `toml.put_int`, `put_num`, `put_bool`, `put_str`, `toml.list_of(T, v, write)` | Build one. `put` replaces the value that has the name. |
+| `toml.to_str(v)`, `toml.push_value(out, v)` | The table as a text with headers; one value on one line. |
+
+A date and time with an offset is a `calendar.Moment`: `moment(m)`. One without is no moment, so it is `local(date, time)`, `date(d)` or
+`time(t)`, with a `calendar.Date` and a `toml.Time.time(hour, minute, second, nanosecond)`.
+
+What the specification calls invalid is an error. So are whole numbers beyond an `i64`, decimal ones beyond an `f64`, and more than 256 tables and
+lists inside each other. Comments and the form of the text are not kept. `ci/toml_test.py` runs the test suite of TOML.
+
+```vow
+import "std/toml.vow";
+
+// prints: 0.0.0.0 has 2 ports
+// prints: line 2, column 8: a value is expected here
+// prints: name = "tea"
+// prints: 
+// prints: [server]
+// prints: port = 80
+proc main() -> i64 {
+  let s = "ports = [8081, 8082]\n[server]\nhost = '0.0.0.0'\n";
+  match toml.parse(s) {
+    error(e) => std.print_line(toml.message(s, e)),
+    ok(v) => {
+      let ports = toml.items(i64, v, "ports", fn(ref p: toml.Value) => toml.as_int(p, 0));
+      let host = toml.member(Str, v, "server", fn(ref x: toml.Value) => toml.str(x, "host", "localhost"));
+      let line = Str.concat(match host { some(host) => host, none => "localhost" }, " has ");
+      std.print_line(Str.concat(std.push_i64(line, vec.len(i64, ports)), " ports"));
+      vec.drop(i64, ports);
+      toml.free(v)
+    },
+  };
+  Str.drop(s);
+  let bad = "a = 1\nport = \n";
+  match toml.parse(bad) { ok(v) => toml.free(v), error(e) => std.print_line(toml.message(bad, e)) };
+  Str.drop(bad);
+  let v = toml.put(toml.table(), "server", toml.put_int(toml.table(), "port", 80));
+  let written = toml.to_str(toml.put_str(v, "name", "tea"));
+  io.print_str(written);
+  Str.drop(written);
+  0
+}
+```
+
+`examples/toml2json.vow` makes JSON of a file.
+
 ### `std/md.vow`
 
 Markdown to a tree, and the tree to HTML or plain text: CommonMark 0.31 with what GitHub adds (tables, `~~strikethrough~~`, task

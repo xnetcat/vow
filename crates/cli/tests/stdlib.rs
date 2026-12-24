@@ -54,7 +54,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -152,4 +152,22 @@ fn the_example_that_makes_pages() {
     );
     assert_eq!(page("a.html"), format!("{start}{want}"));
     assert_eq!(page("b.html"), format!("{start}b.html</title>\n<nav>\n<ul>\n</ul>\n</nav>\n<main>\n<p>no heading</p>\n</main>\n</html>\n"));
+}
+
+/// `examples/toml2json.vow`: the JSON of a file with each kind of value, and an error with its place.
+#[test]
+fn the_example_that_makes_json_of_toml() {
+    let dir = TempDir::new("toml2json");
+    let (exe, good, bad) = (dir.path("toml2json"), dir.path("good.toml"), dir.path("bad.toml"));
+    let built = vow(&["build", s(&root().join("examples/toml2json.vow")), "--target", native(), "-o", s(&exe)]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    std::fs::write(&good, "a = [1, 2.5, true, nan]\n[[b.c]]\nd = 1979-05-27\n[[b.c]]\n'e\"' = 07:32:00.5\n").expect("write");
+    std::fs::write(&bad, "a = 1\n[b\n").expect("write");
+    let convert = |file: &std::path::Path| run_cmd(Command::new(&exe).arg(file), Duration::from_secs(60));
+    let run = convert(&good);
+    assert_eq!((run.status, run.stderr.as_str()), (Some(0), ""));
+    assert_eq!(run.stdout, "{\"a\":[1,2.5,true,null],\"b\":{\"c\":[{\"d\":\"1979-05-27\"},{\"e\\\"\":\"07:32:00.5\"}]}}\n");
+    let run = convert(&bad);
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert!(run.stderr.ends_with("bad.toml: line 2, column 3: a `]` is expected here\n"), "{}", run.stderr);
 }
