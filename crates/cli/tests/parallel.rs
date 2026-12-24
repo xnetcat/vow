@@ -279,8 +279,7 @@ proc main() -> i64 {
 }
 
 /// Runs both executables until they end with `status`, as a shell gives it, after printing 7 and
-/// saying `message` once. (Executables of the plain emitter end without one when memory runs out,
-/// with or without threads.)
+/// saying `message` once.
 fn ends(name: &str, src: &str, status: i32, message: &str) {
     let b = built(name, src);
     for mode in MODES {
@@ -293,8 +292,7 @@ fn ends(name: &str, src: &str, status: i32, message: &str) {
                 let what = format!("{name} ({mode}, processors {cpus}, run {i})");
                 assert!(!out.timed_out, "{what} hangs");
                 assert_eq!((out.status, &*out.stdout), (Some(status), "7\n"), "{what}: {}", out.stderr);
-                let said = (mode == "fast" || status == 139) as usize;
-                assert_eq!(out.stderr.matches(message).count(), said, "{what}: {}", out.stderr);
+                assert_eq!(out.stderr.matches(message).count(), 1, "{what}: {}", out.stderr);
             }
         }
     }

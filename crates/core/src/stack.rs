@@ -16,8 +16,13 @@ use std::cell::{Cell, RefCell};
 /// The stack of a big-stack thread. Only the pages actually touched are committed.
 pub const STACK_SIZE: usize = 1 << 30;
 
+/// Where address space is limited (`ulimit -v`), a big-stack thread gets half as much, or a
+/// quarter, and so on down to this, so that at least as much is left for everything else.
+/// Only terms nested thousands deep need more.
+const LEAST_STACK_SIZE: usize = 1 << 26;
+
 thread_local! {
-    /// Set on threads started by this module, whose stack is `STACK_SIZE`.
+    /// Set on threads started by this module.
     static ON_BIG_STACK: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -70,27 +75,37 @@ pub unsafe fn on_big_stack<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Runs `f` on a fresh marked thread with a `STACK_SIZE` stack and returns its result.
-/// If the thread cannot be created, `f` runs on the current thread. A panic in `f` is
-/// resumed on the current thread.
+/// Runs `f` on a fresh marked thread with a `STACK_SIZE` stack, or the largest there is room
+/// for, and returns its result. If not even the least can be had, `f` runs on the current
+/// thread. A panic in `f` is resumed on the current thread.
 fn spawn_big<R>(f: impl FnOnce() -> R) -> R {
     let slot = RefCell::new(Some(f));
     let out: RefCell<Option<R>> = RefCell::new(None);
-    let shared = AssertSend((&slot, &out));
     let joined = std::thread::scope(|s| {
-        let spawned = std::thread::Builder::new().stack_size(STACK_SIZE).spawn_scoped(s, move || {
-            let (slot, out) = shared.into_inner();
-            ON_BIG_STACK.with(|b| b.set(true));
-            let job = slot.borrow_mut().take();
-            if let Some(job) = job {
-                let r = job();
-                *out.borrow_mut() = Some(r);
+        let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
+        for size in sizes {
+            // Reserved and never touched, to see that the stack leaves as much again.
+            let mut rest = Vec::<u8>::new();
+            if rest.try_reserve_exact(size).is_err() {
+                continue;
             }
-        });
-        match spawned {
-            Ok(h) => h.join(),
-            Err(_) => Ok(()),
+            std::hint::black_box(&rest); // or the optimiser takes it out
+            let shared = AssertSend((&slot, &out));
+            let spawned = std::thread::Builder::new().stack_size(size).spawn_scoped(s, move || {
+                let (slot, out) = shared.into_inner();
+                ON_BIG_STACK.with(|b| b.set(true));
+                let job = slot.borrow_mut().take();
+                if let Some(job) = job {
+                    let r = job();
+                    *out.borrow_mut() = Some(r);
+                }
+            });
+            drop(rest);
+            if let Ok(h) = spawned {
+                return h.join();
+            }
         }
+        Ok(())
     });
     if let Err(payload) = joined {
         std::panic::resume_unwind(payload);

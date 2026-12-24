@@ -106,9 +106,15 @@ fn the_second_operand_is_evaluated_only_when_needed() {
     assert!(d.iter().any(|d| d.code == "E1010"), "{:?}", d.iter().map(|d| d.code).collect::<Vec<_>>());
 }
 
-/// A long chain nests, so it has a limit, and it is reported instead of overflowing.
+/// A long chain nests, so it has a limit, and it is reported instead of overflowing the stack
+/// that the compiler runs on. (A term near the limit is printed here, which takes more
+/// than the stack of a test's thread.)
 #[test]
 fn long_chains() {
+    vow_core::stack::with_big_stack(chains);
+}
+
+fn chains() {
     let chain = |n: usize, op: &str| format!("fn t(p: Bool) -> Bool {{ p{} }}", format!(" {op} p").repeat(n));
     for op in ["&&", "||"] {
         last(&chain(3900, op));

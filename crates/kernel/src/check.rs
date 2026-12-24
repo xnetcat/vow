@@ -10,7 +10,7 @@ use vow_core::{canonical_f64, Arm, DataDecl, Decl, Diag, LoopVar, Motive, Mult, 
 use crate::auto::{self, Atoms};
 use crate::codes::*;
 use crate::globals::{Globals, Kind};
-use crate::laws::{extended, under_laws, Law, Of, Param, GOAL_FALSE};
+use crate::laws::{extended, needed, under_laws, Law, Of, Param, GOAL_FALSE};
 use crate::procs::proc_result;
 use crate::signature::is_no_value;
 use crate::pretty::{mult_prefix, render as pretty, render_in, unique_names};
@@ -1368,14 +1368,18 @@ impl<'g> Checker<'g> {
     /// short form of a value is not unique, so two unknowns may be one; then the proof may
     /// need the normal forms.
     pub(crate) fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
-        self.folding(ctx, || {
-            let mut atoms = Atoms::new(self.ev.g);
-            let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
-                return false;
-            };
-            let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
-            auto::prove(&facts, &goal)
-        })
+        self.folding(ctx, || self.proved_computed(ctx, goal))
+    }
+
+    /// Whether the facts in scope prove `goal` when all are in normal form (outside of
+    /// `folding`): a call of a function that is not recursive is then what its body computes to.
+    fn proved_computed(&self, ctx: &Ctx, goal: &V) -> bool {
+        let mut atoms = Atoms::new(self.ev.g);
+        let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
+            return false;
+        };
+        let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
+        auto::prove(&facts, &goal)
     }
 
     /// `auto` against `goal` (section 8.1).
@@ -1405,7 +1409,7 @@ impl<'g> Checker<'g> {
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), span);
         let known = extended(ctx, &laws);
-        if let Some(laws) = self.proved_with(ctx, goal, laws) {
+        if let Some(laws) = needed(ctx, &laws, |ctx| self.proved_shortly(ctx, goal)) {
             return Ok(under_laws(&laws, e, span));
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
@@ -1423,10 +1427,14 @@ impl<'g> Checker<'g> {
             return Ok(e);
         }
         // Two sides that are equal by definition can have different normal forms.
-        match self.by_refl(ctx, goal, span) {
-            Some(e) => e,
-            None => self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument),
+        if let Some(e) = self.by_refl(ctx, goal, span) {
+            return e;
         }
+        // A law about `n` may be what decides the tests in the body of a call `f(n)`.
+        if let Some(laws) = needed(ctx, &laws, |ctx| self.proved_computed(ctx, goal)) {
+            return Ok(under_laws(&laws, e, span));
+        }
+        self.unproved(&known, self.auto_failed(ctx, &argument, goal, span), goal, &argument)
     }
 
     /// `refl` for `goal`, an equation, when its two sides are equal by definition.
@@ -1483,6 +1491,9 @@ impl<'g> Checker<'g> {
             _ => Some(0),
         };
         let Some(failed) = failed.and_then(|i| goals.get(i)) else { return Ok(Vec::new()) };
+        if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g)) {
+            return Ok(laws);
+        }
         let d = Diag::new(
             E_DECREASES_UNPROVED,
             span,

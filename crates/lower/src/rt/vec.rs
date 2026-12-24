@@ -17,7 +17,7 @@ const FIRST_CAP: i64 = 4;
 const UNROLLED: i64 = 16;
 
 /// The bytes from one element to the next.
-pub(super) fn vec_stride(types: &[TypeDef], elem: Ty) -> i64 {
+pub(super) fn vec_stride(types: &Types, elem: Ty) -> i64 {
     8 * slots(types, elem).max(1)
 }
 
@@ -46,7 +46,7 @@ impl FnTable {
     }
 
     /// `vec.with_capacity(n)`.
-    pub(crate) fn vec_with_capacity(&mut self, types: &[TypeDef], elem: Ty) -> FuncId {
+    pub(crate) fn vec_with_capacity(&mut self, types: &Types, elem: Ty) -> FuncId {
         let stride = vec_stride(types, elem);
         let name = format!("Vec.with_capacity.{stride}");
         self.memo(&name.clone(), |t, _| {
@@ -86,7 +86,7 @@ impl FnTable {
     }
 
     /// `vec.push(v, x)`.
-    pub(crate) fn vec_push(&mut self, types: &[TypeDef], elem: Ty) -> FuncId {
+    pub(crate) fn vec_push(&mut self, types: &Types, elem: Ty) -> FuncId {
         let name = format!("Vec.push({elem:?})");
         let stride = vec_stride(types, elem);
         self.memo(&name.clone(), |t, _| {
@@ -106,17 +106,17 @@ impl FnTable {
     }
 
     /// `vec.at(v, i)`: the element is loaded; `v` and `i` are expressions without effects.
-    pub(crate) fn vec_load(&mut self, types: &[TypeDef], elem: Ty, v: Expr, i: Expr) -> Expr {
+    pub(crate) fn vec_load(&mut self, types: &Types, elem: Ty, v: Expr, i: Expr) -> Expr {
         self.load_val(types, elem, at(v, i, vec_stride(types, elem)))
     }
 
     /// Stores `x` as element `i` of `v`; all are expressions without effects.
-    pub(crate) fn vec_store(&mut self, types: &[TypeDef], elem: Ty, v: Expr, i: Expr, x: Expr) -> Expr {
+    pub(crate) fn vec_store(&mut self, types: &Types, elem: Ty, v: Expr, i: Expr, x: Expr) -> Expr {
         self.store_val(types, elem, at(v, i, vec_stride(types, elem)), x)
     }
 
     /// Exchanges the elements `i` and `j` of `v`.
-    pub(crate) fn vec_exchange(&mut self, types: &[TypeDef], elem: Ty) -> FuncId {
+    pub(crate) fn vec_exchange(&mut self, types: &Types, elem: Ty) -> FuncId {
         let stride = vec_stride(types, elem);
         let name = format!("Vec.exchange.{stride}");
         self.memo(&name.clone(), |t, _| {

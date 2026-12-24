@@ -392,7 +392,7 @@ fn output_survives_every_way_to_end() {
         ("abort", printing(1000, |fb| fb.seq(abort(int(5)), int(0))), Some(5), ""),
         ("no memory", printing(1000, |_| mem_grow(int(i64::MAX))), Some(134), "out of memory"),
         ("outside", printing(1000, |_| load64(int(i64::MAX))), None, ""),
-        ("full stack", overflow, None, ""),
+        ("full stack", overflow, None, "stack overflow"),
     ];
     for (name, p, status, message) in &programs {
         for mode in NATIVE_MODES {
@@ -404,7 +404,7 @@ fn output_survives_every_way_to_end() {
             let err = String::from_utf8_lossy(&got.stderr);
             assert!(got.stdout == countdown(1000), "{} {:?}: {} bytes, {:?}", name, mode, got.stdout.len(), got.status);
             assert_eq!(got.status.code(), *status, "{} {:?}: {}", name, mode, err);
-            assert!(err.contains(message) || !mode.0, "{} {:?}: {}", name, mode, err);
+            assert!(err.contains(message), "{} {:?}: {}", name, mode, err);
             if status.is_none() {
                 let signal = got.status.signal();
                 assert!(matches!(signal, Some(4 | 11)), "{} {:?}: {:?}", name, mode, signal);
@@ -787,7 +787,52 @@ fn a_duplicate_is_never_a_standard_stream() {
     }
 }
 
-/// Programs that only print keep the usual `SIGPIPE`; those that write elsewhere ignore it.
+/// A program says why it ends when it has no routines for output, too.
+#[test]
+fn a_program_that_prints_nothing_says_why_it_ends() {
+    let mut b = ProgramBuilder::new();
+    let deep = b.declare("deep", &[Ty::I64], Ty::I64);
+    b.define(deep, |_, a| prim(PrimOp::Xor, vec![call(deep, vec![add(a[0].clone(), int(1))]), a[0].clone()]));
+    let main = b.func("main", &[], Ty::I64, |_, _| call(deep, vec![int(1)]));
+    let overflow = b.finish(main);
+    let grow = main_only(|_| mem_grow(int(i64::MAX)));
+    let gives_up = main_only(|fb| {
+        let end = fb.seq(abort(int(134)), int(0));
+        if_(lt(mem_grow(int(64)), int(0)), int(0), end, Ty::I64)
+    });
+    for (name, p, status, message) in [
+        ("full stack", overflow, None, "stack overflow: the recursion is too deep\n"),
+        ("no memory", grow, Some(134), "out of memory\n"),
+        ("abort", gives_up, Some(134), "out of memory\n"),
+    ] {
+        for mode in NATIVE_MODES {
+            let program = install(&p, mode);
+            let got = output(&mut Command::new(&program.0));
+            assert_eq!(String::from_utf8_lossy(&got.stderr), message, "{} {:?}", name, mode);
+            assert_eq!((got.status.code(), got.stdout.len()), (status, 0), "{} {:?}", name, mode);
+        }
+    }
+}
+
+/// A reader that went away ends a program that prints with status 1 and nothing said, whatever
+/// else the program can do: not with `SIGPIPE`, which a shell shows as 141.
+#[test]
+fn printing_to_a_closed_pipe_ends_with_status_1() {
+    let mut s = Steps::new();
+    s.quietly(SysOp::Dup, &[1, 1030, 3]);
+    (0..3).for_each(|i| s.push(print(int(i))));
+    for p in [printing(3, |_| int(0)), printing(100_000, |_| int(0)), s.program(int(0))] {
+        for mode in NATIVE_MODES {
+            let (reader, writer) = std::io::pipe().expect("pipe");
+            drop(reader);
+            let program = install(&p, mode);
+            let got = spawn(Command::new(&program.0).stdout(writer).stderr(Stdio::piped())).wait_with_output().expect("wait");
+            assert_eq!(got.status.code(), Some(1), "{:?} {:?}", mode, got.status);
+            assert_eq!(String::from_utf8_lossy(&got.stderr), "", "{:?}", mode);
+        }
+    }
+}
+
 #[test]
 fn writing_to_a_closed_pipe_is_an_error_value() {
     let mut s = Steps::new();

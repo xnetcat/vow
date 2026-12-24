@@ -6,7 +6,7 @@ use std::path::Path;
 use super::Failure;
 use crate::files::write_file;
 use crate::fmt::{format_file, FormatError};
-use crate::{render, Source};
+use crate::{complain, render, say, Source};
 
 /// Formats each file, or with `--check` only says which would change. Status 1 when a
 /// file does not parse, or with `--check` is not in the canonical layout.
@@ -34,14 +34,14 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
             Err(FormatError::Syntax(diags)) => {
                 let sources = [Source { path: file.clone(), text }];
                 for d in &diags {
-                    eprint!("{}", render::human(d, &sources, file));
+                    complain!("{}", render::human(d, &sources, file).trim_end_matches('\n'));
                 }
-                eprintln!("{file}: {} error(s), not formatted", diags.len());
+                complain!("{file}: {} error(s), not formatted", diags.len());
                 status = 1;
                 continue;
             }
             Err(FormatError::Unfaithful(why)) => {
-                eprintln!("vow: {file} is left as it is: {why} (a bug in `vow fmt`)");
+                complain!("vow: {file} is left as it is: {why} (a bug in `vow fmt`)");
                 status = 1;
                 continue;
             }
@@ -50,7 +50,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
             continue;
         }
         if check {
-            println!("{file}");
+            say!("{file}");
             status = 1;
             continue;
         }
@@ -58,7 +58,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
         let target = std::fs::canonicalize(path).map_err(io)?;
         let mode = std::fs::metadata(&target).map_err(io)?.permissions().mode() & 0o7777;
         write_file(&target, out.as_bytes(), mode).map_err(|e| Failure::Io(format!("cannot write {file}: {e}")))?;
-        println!("formatted {file}");
+        say!("formatted {file}");
     }
     Ok(status)
 }

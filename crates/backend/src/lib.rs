@@ -223,22 +223,16 @@ impl Default for Options {
     }
 }
 
-/// Stack for the thread every entry point runs on. The passes recurse once per nested
-/// expression (at most `MAX_NESTING`) and the interpreter once per nested expression or
-/// call (at most `interp::MAX_EVAL_DEPTH`). The memory is reserved, not committed, until
-/// used.
-const STACK_BYTES: usize = 1 << 30;
+/// The stack of a thread of the interpreted program, as large as that of the entry points.
+const STACK_BYTES: usize = vow_core::stack::STACK_SIZE;
 
-/// Runs `f` on a fresh thread with `STACK_BYTES` of stack, so that callers on small
-/// stacks (such as 2 MiB test threads) never overflow.
+/// Runs `f` with a large stack: on this thread if it has one (`vow_core::stack`, so that a
+/// compiler that made one needs no second), else on a new one. The passes recurse once per
+/// nested expression (at most `MAX_NESTING`) and the interpreter once per nested expression
+/// or call (at most `interp::MAX_EVAL_DEPTH`).
 fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T, BackendError> + Send) -> Result<T, BackendError> {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("vow-backend".into())
-            .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, f)
-            .map_err(|e| BackendError::new(format!("cannot start the backend thread: {}", e)))?
-            .join()
+    vow_core::stack::with_big_stack(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
             .unwrap_or_else(|_| Err(BackendError::new("internal error: the backend panicked")))
     })
 }
