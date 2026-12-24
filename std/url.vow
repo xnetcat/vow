@@ -1,0 +1,767 @@
+// Addresses, as RFC 3986 defines them: taken apart, put together, resolved against another one; and the
+// fields of a query, as forms send them. `import "std/url.vow";`
+//
+// `url.parse` is strict. It takes what the grammar of RFC 3986 allows and nothing else: no space, no
+// backslash, no character above ASCII, no `%` without two digits. Browsers follow another text (the URL
+// Standard of the WHATWG), which repairs such addresses, and which reads some names as numbers: for a
+// browser `http://0x7f.1/` is 127.0.0.1, here `0x7f.1` is a name. Whoever decides by the host where a
+// program may connect to should look at the address that the name leads to.
+//
+// The parts stay as they are written, with their `%`, because `a%2Fb` is one segment of a path and `a/b`
+// two; `url.segments` and `url.fields` decode. What is proved: no access is out of bounds, and every
+// function ends. That printing gives back what was parsed, and the examples of the RFC, are tested. The
+// time is linear in the length.
+
+import "std/encoding.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+type url.Url : Own {
+  url(
+    // `http`, without the colon. An address without one is relative.
+    scheme: option.Owned(Str),
+    // `name:password`, before the `@`.
+    user: option.Owned(Str),
+    // A name, an IPv4 address, or an IPv6 address in brackets.
+    host: option.Owned(Str),
+    // From 0 to 65535.
+    port: option.Option(i64),
+    path: Str,
+    // After the `?`.
+    query: option.Owned(Str),
+    // After the `#`.
+    fragment: option.Owned(Str),
+  ),
+}
+
+type url.Parsed : Own {
+  ok(u: url.Url),
+  // The position of the first character that is wrong; the length of the text when it ends too early.
+  bad(at: i64),
+}
+
+fn url.free_part(p: option.Owned(Str)) -> Unit { option.free(Str, p, Str.drop) }
+
+fn url.free(u: url.Url) -> Unit {
+  let url(scheme, user, host, port, path, query, fragment) = u;
+  let _ = url.free_part(scheme);
+  let _ = url.free_part(user);
+  let _ = url.free_part(host);
+  let _ = Str.drop(path);
+  let _ = url.free_part(query);
+  url.free_part(fragment)
+}
+
+fn url.copy_part(ref p: option.Owned(Str)) -> option.Owned(Str) {
+  match p {
+    none => option.Owned.none(Str),
+    some(s) => option.Owned.some(Str, Str.clone(s)),
+  }
+}
+
+// ----- Taking an address apart -----
+
+// A position from `from` to `end`.
+type url.At(from: i64, end: i64) {
+  at(i: i64, ghost lo: Eq(Bool, from <= i, true), ghost hi: Eq(Bool, i <= end, true)),
+}
+
+// Has `s` two hexadecimal digits from `i` on?
+fn url.pair(ref s: Str, i: i64) -> Bool {
+  0 <= encoding.nibble_value(text.byte_at(s, i)) && 0
+    <= encoding.nibble_value(text.byte_at(s, i + 1))
+}
+
+fn url.scan_from(
+  ghost from: i64, ref s: Str, low: i64, high: i64, i: i64, end: i64,
+  ghost before: Eq(Bool, from <= i, true), ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.At(from, end) decreases end - i {
+  if i < end {
+    let c = Str.byte(s, i);
+    let n = if encoding.in_set(low, high, c) {
+      1
+    } else if c == '%' && i < end - 2 && url.pair(s, i + 1) {
+      3
+    } else {
+      0
+    };
+    if 0 < n { url.scan_from(from, s, low, high, i + n, end) } else { url.At.at(from, end, i) }
+  } else {
+    url.At.at(from, end, end)
+  }
+}
+
+// The first position from `i` on, before `end`, with a character that is not in the set (`encoding.in_set`)
+// and not the beginning of `%` and two digits; else `end`.
+fn url.scan(
+  ref s: Str, low: i64, high: i64, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.At(i, end) {
+  url.scan_from(i, s, low, high, i, end)
+}
+
+fn url.up_to_from(
+  ghost from: i64, ref s: Str, b: i64, i: i64, end: i64, ghost before: Eq(Bool, from <= i, true),
+  ghost lo: Eq(Bool, 0 <= i, true), ghost mid: Eq(Bool, i <= end, true),
+  ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.At(from, end) decreases end - i {
+  if i < end {
+    if Str.byte(s, i) == b {
+      url.At.at(from, end, i)
+    } else {
+      url.up_to_from(from, s, b, i + 1, end)
+    }
+  } else {
+    url.At.at(from, end, end)
+  }
+}
+
+// The first position from `i` on, before `end`, with the byte `b`; else `end`.
+fn url.up_to(
+  ref s: Str, b: i64, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.At(i, end) {
+  url.up_to_from(i, s, b, i, end)
+}
+
+// `n` and how many hexadecimal digits there are from `i` on, before `end`; `left` at most.
+fn url.digits(ref s: Str, i: i64, end: i64, left: i64, n: i64) -> i64
+  decreases left {
+  if 0 < left && i < end && 0 <= encoding.nibble_value(text.byte_at(s, i)) {
+    url.digits(s, i + 1, end, left - 1, n + 1)
+  } else {
+    n
+  }
+}
+
+// Is what stands from `i` to `end` a number from 0 to 255 without needless zeros?
+fn url.is_octet(ref s: Str, i: i64, end: i64) -> Bool {
+  let a = text.byte_at(s, i) - '0';
+  let b = text.byte_at(s, i + 1) - '0';
+  let c = text.byte_at(s, i + 2) - '0';
+  let digits = 0 <= a && a < 10 && (end < i + 2 || (0 <= b && b < 10))
+    && (end < i + 3 || (0 <= c && c < 10));
+  if end == i + 1 {
+    digits
+  } else if end == i + 2 {
+    digits && 0 < a
+  } else {
+    end == i + 3 && digits && 0 < a && a * 100 + b * 10 + c < 256
+  }
+}
+
+// Whether `left` numbers from 0 to 255 stand from `i` to `end`, with points between them.
+fn url.is_ipv4(
+  ref s: Str, i: i64, end: i64, left: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> Bool
+  decreases end - i {
+  let at(point) = url.up_to(s, '.', i, end);
+  if !url.is_octet(s, i, point) {
+    false
+  } else if left == 1 {
+    point == end
+  } else {
+    if point < end { url.is_ipv4(s, point + 1, end, left - 1) } else { false }
+  }
+}
+
+// Whether the rest of an IPv6 address stands from `i` to `end` (RFC 3986, 3.2.2), after `groups` groups.
+// `gap`: there was a `::`; `more`: a group has to follow.
+fn url.is_ipv6(
+  ref s: Str, i: i64, end: i64, groups: i64, gap: Bool, more: Bool,
+  ghost lo: Eq(Bool, 0 <= i, true), ghost mid: Eq(Bool, i <= end, true),
+  ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> Bool
+  decreases end - i {
+  if i == end {
+    !more && (if gap { groups < 8 } else { groups == 8 })
+  } else if 7 < groups {
+    false
+  } else if Str.byte(s, i) == ':' {
+    // A `::`. The colon after a group is taken with the group, unless it is the first one of two.
+    if !gap && i < end - 1 && text.byte_at(s, i + 1) == ':' {
+      url.is_ipv6(s, i + 2, end, groups, true, false)
+    } else {
+      false
+    }
+  } else {
+    let n = url.digits(s, i, end, 5, 0);
+    if n < 1 || 4 < n || end - i < n {
+      false
+    } else {
+      let next = if i + n < end { text.byte_at(s, i + n) } else { -1 };
+      if next < 0 {
+        url.is_ipv6(s, end, end, groups + 1, gap, false)
+      } else if next == '.' {
+        url.is_ipv4(s, i, end, 4) && (if gap { groups < 6 } else { groups == 6 })
+      } else if next != ':' {
+        false
+      } else if i + n < end - 1 && text.byte_at(s, i + n + 1) == ':' {
+        url.is_ipv6(s, i + n, end, groups + 1, gap, false)
+      } else if i + n < end {
+        url.is_ipv6(s, i + n + 1, end, groups + 1, gap, true)
+      } else {
+        false
+      }
+    }
+  }
+}
+
+// Whether what stands from `i` to `end` can be in brackets: an IPv6 address; or `v`, a number, a point and
+// an address of a kind that is still to be invented.
+fn url.in_brackets(
+  ref s: Str, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> Bool {
+  if i == end || i64.or(text.byte_at(s, i), 32) != 'v' {
+    url.is_ipv6(s, i, end, 0, false, true)
+  } else {
+    let at(point) = url.up_to(s, '.', i, end);
+    let at(percent) = url.up_to(s, '%', i, end);
+    if point < end {
+      let at(wrong) = url.scan(s, 3458623578763689984, 5188146764422578174, point + 1, end);
+      i + 1 < point && url.digits(s, i + 1, point, end - i, 0) == point - i - 1 && point < end - 1
+        && wrong == end && percent == end
+    } else {
+      false
+    }
+  }
+}
+
+// The number from `i` to `end`, up to 65535; or `-1 - p` for the position `p` of what is wrong.
+fn url.port_at(
+  ref s: Str, i: i64, end: i64, value: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> i64
+  decreases end - i {
+  if i < end {
+    let c = Str.byte(s, i);
+    let more = value * 10 + (c - '0');
+    if c < '0' || '9' < c || 65535 < more { -1 - i } else { url.port_at(s, i + 1, end, more) }
+  } else {
+    value
+  }
+}
+
+// What stands from `from` to `to`, if `there`.
+fn url.part(ref s: Str, there: Bool, from: i64, to: i64) -> option.Owned(Str) {
+  if there { option.Owned.some(Str, text.slice(s, from, to)) } else { option.Owned.none(Str) }
+}
+
+// What stands between `//` and the path.
+type url.Authority : Own {
+  ok(user: option.Owned(Str), host: option.Owned(Str), port: option.Option(i64)),
+  bad(at: i64),
+}
+
+// The host and the port from `i` to `end`, after the user, which ends before `i`.
+fn url.host(
+  ref s: Str, user: Bool, from: i64, i: i64, end: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost mid: Eq(Bool, i <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.Authority {
+  let bracket = i < end && text.byte_at(s, i) == '[';
+  let at(close) = url.up_to(s, if bracket { ']' } else { ':' }, i, end);
+  // Where the host ends: after the bracket, or before the colon.
+  let stop = if bracket && close < end { close + 1 } else { close };
+  let at(wrong) = url.scan(s, 3170393202611978240, 5188146764422578174, i, close);
+  let good = if !bracket {
+    wrong == close
+  } else if i < close && close < end {
+    url.in_brackets(s, i + 1, close)
+  } else {
+    false
+  };
+  if !good {
+    url.Authority.bad(if bracket { i + 1 } else { wrong })
+  } else if stop < end && text.byte_at(s, stop) != ':' {
+    url.Authority.bad(stop)
+  } else {
+    let port = if stop < end { url.port_at(s, stop + 1, end, 0) } else { 0 };
+    if port < 0 {
+      url.Authority.bad(-1 - port)
+    } else {
+      url.Authority.ok(
+        url.part(s, user, from, i - 1), url.part(s, true, i, stop),
+        if stop < end - 1 { option.Option.some(i64, port) } else { option.Option.none(i64) }
+      )
+    }
+  }
+}
+
+// The user, the host and the port from `from` to `end`.
+fn url.authority(
+  ref s: Str, from: i64, end: i64, ghost lo: Eq(Bool, 0 <= from, true),
+  ghost mid: Eq(Bool, from <= end, true), ghost hi: Eq(Bool, end <= Str.len(s), true)
+) -> url.Authority {
+  let at(at) = url.up_to(s, '@', from, end);
+  if at < end {
+    let at(wrong) = url.scan(s, 3458623578763689984, 5188146764422578174, from, at);
+    if wrong < at { url.Authority.bad(wrong) } else { url.host(s, true, from, at + 1, end) }
+  } else {
+    url.host(s, false, from, from, end)
+  }
+}
+
+// The part before the path is known: `a`. The scheme has `scheme` bytes, or there is none; the path starts
+// at `path`, the `?` stands at `query` and the `#` at `hash`.
+fn url.after(
+  ref s: Str, scheme: i64, a: url.Authority, path: i64, query: i64, hash: i64,
+  ghost lo: Eq(Bool, 0 <= path, true), ghost h1: Eq(Bool, path <= query, true),
+  ghost h2: Eq(Bool, query <= hash, true), ghost h3: Eq(Bool, hash <= Str.len(s), true)
+) -> url.Parsed {
+  let n = Str.len(s);
+  let at(p) = url.scan(s, 3458764316252045312, 5188146764422578175, path, query);
+  let q = if query < hash {
+    let at(q) = url.scan(s, -5764607720602730496, 5188146764422578175, query + 1, hash);
+    q
+  } else {
+    hash
+  };
+  let f = if hash < n {
+    let at(f) = url.scan(s, -5764607720602730496, 5188146764422578175, hash + 1, n);
+    f
+  } else {
+    n
+  };
+  match a {
+    bad(at) => url.Parsed.bad(at),
+    ok(user, host, port) => {
+      if p == query && q == hash && f == n {
+        url.Parsed.ok(
+          url.Url.url(
+            url.part(s, 0 < scheme, 0, scheme), user, host, port, text.slice(s, path, query),
+            url.part(s, query < hash, query + 1, hash), url.part(s, hash < n, hash + 1, n)
+          ),
+        )
+      } else {
+        let _ = url.free_part(user);
+        let _ = url.free_part(host);
+        url.Parsed.bad(if p < query { p } else if q < hash { q } else { f })
+      }
+    },
+  }
+}
+
+// The parts of the address `s`, with a scheme or relative to another address.
+fn url.parse(ref s: Str) -> url.Parsed {
+  let at(hash) = url.up_to(s, '#', 0, Str.len(s));
+  let at(query) = url.up_to(s, '?', 0, hash);
+  let at(slash) = url.up_to(s, '/', 0, query);
+  // A colon in the first segment ends the scheme.
+  let at(colon) = url.up_to(s, ':', 0, slash);
+  let at(wrong) = url.scan(s, 288063250384289792, 576460743847706622, 0, colon);
+  let first = i64.or(text.byte_at(s, 0), 32);
+  let at(percent) = url.up_to(s, '%', 0, colon);
+  if colon < slash && (first < 97 || 122 < first) {
+    url.Parsed.bad(0)
+  } else if colon < slash && (wrong < colon || percent < colon) {
+    url.Parsed.bad(if wrong < percent { wrong } else { percent })
+  } else {
+    let start = if colon < slash { colon + 1 } else { 0 };
+    if start < query - 1 && text.byte_at(s, start) == '/' && text.byte_at(s, start + 1) == '/' {
+      let at(path) = url.up_to(s, '/', start + 2, query);
+      url.after(s, start - 1, url.authority(s, start + 2, path), path, query, hash)
+    } else {
+      let none = url.Authority.ok(
+        option.Owned.none(Str), option.Owned.none(Str), option.Option.none(i64)
+      );
+      url.after(s, start - 1, none, start, query, hash)
+    }
+  }
+}
+
+// ----- Putting one together -----
+
+fn url.has_colon(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = Str.byte(s, i);
+    if c == ':' { true } else if c == '/' { false } else { url.has_colon(s, i + 1) }
+  } else {
+    false
+  }
+}
+
+fn url.push_part(r: Str, ref before: Str, ref p: option.Owned(Str), ref after: Str) -> Str {
+  match p {
+    none => r,
+    some(s) => Str.concat(Str.concat(Str.concat(r, before), s), after),
+  }
+}
+
+// The address as text: what was parsed, but without the colon of an empty port, and without needless zeros in
+// a port. A path that would read as something else, because parts were changed, gets a `/`, `./` or `/.` in front.
+fn url.text(ref u: url.Url) -> Str {
+  let url(scheme, user, host, port, path, query, fragment) = u;
+  let r = url.push_part("", "", scheme, ":");
+  let named = option.has(Str, host);
+  let r = if named {
+    let r = url.push_part(Str.concat(r, "//"), "", user, "@");
+    let r = url.push_part(r, "", host, "");
+    let r = match port {
+      none => r,
+      some(n) => std.push_i64(Str.push(r, ':'), n),
+    };
+    if 0 < Str.len(path) && text.byte_at(path, 0) != '/' { Str.push(r, '/') } else { r }
+  } else if text.starts_with(path, "//") {
+    Str.concat(r, "/.")
+  } else if !option.has(Str, scheme) && url.has_colon(path, 0) {
+    Str.concat(r, "./")
+  } else {
+    r
+  };
+  url.push_part(url.push_part(Str.concat(r, path), "?", query, ""), "#", fragment, "")
+}
+
+// ----- An address relative to another -----
+
+// `r` without its last segment and the `/` before it. The last `/` is before byte `i`.
+fn url.without_last(r: Str, i: i64) -> Str
+  decreases i {
+  if i <= 0 {
+    text.clear(r)
+  } else if text.byte_at(r, i - 1) == '/' {
+    text.truncate(r, i - 1)
+  } else {
+    url.without_last(r, i - 1)
+  }
+}
+
+// Appends the path `p`, from byte `i` on, to `r`: `.` as a segment is nothing, and `..` takes away the segment before it.
+fn url.dots_from(ref p: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(p) - i {
+  let left = Str.len(p) - i;
+  if left <= 0 {
+    r
+  } else {
+    let c = Str.byte(p, i);
+    if c != '/' || text.byte_at(p, i + 1) != '.' {
+      url.dots_from(p, i + 1, text.push_byte(r, c))
+    } else if left == 2 {
+      Str.push(r, '/')
+    } else if text.byte_at(p, i + 2) == '/' {
+      if 2 < left { url.dots_from(p, i + 2, r) } else { r }
+    } else if text.byte_at(p, i + 2) != '.' || (3 < left && text.byte_at(p, i + 3) != '/') {
+      url.dots_from(p, i + 1, text.push_byte(r, c))
+    } else {
+      let n = Str.len(r);
+      let r = url.without_last(r, n);
+      if left <= 3 { Str.push(r, '/') } else { url.dots_from(p, i + 3, r) }
+    }
+  }
+}
+
+// How many bytes of `p` are `./` and `../` at its beginning, or `.` or `..` and nothing more.
+fn url.leading_dots(ref p: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(p) - i {
+  let left = Str.len(p) - i;
+  if left <= 0 || text.byte_at(p, i) != '.' {
+    i
+  } else {
+    let n = if left == 1 || text.byte_at(p, i + 1) == '/' {
+      1
+    } else if text.byte_at(p, i + 1) == '.' && (left == 2 || text.byte_at(p, i + 2) == '/') {
+      2
+    } else {
+      0
+    };
+    if n == 0 {
+      i
+    } else if left <= n {
+      i + n
+    } else if n + 1 <= left {
+      url.leading_dots(p, i + n + 1)
+    } else {
+      i
+    }
+  }
+}
+
+// The path without the segments `.` and `..` (RFC 3986, 5.2.4). There are never more `..` than segments.
+fn url.without_dots(p: Str) -> Str {
+  let start = url.leading_dots(p, 0);
+  let r = if 0 <= start { url.dots_from(p, start, text.with_capacity(Str.len(p))) } else { "" };
+  let _ = Str.drop(p);
+  r
+}
+
+// The position after the last `/` before byte `i`, or 0.
+fn url.last_segment(ref p: Str, i: i64) -> i64
+  decreases i {
+  if i <= 0 { 0 } else if text.byte_at(p, i - 1) == '/' { i } else { url.last_segment(p, i - 1) }
+}
+
+// What the reference `r` means in a document at `base`, which has a scheme (RFC 3986, 5.2.2). Takes `r`.
+fn url.resolve(ref base: url.Url, r: url.Url) -> url.Url {
+  let url(scheme, user, host, port, path, query, fragment) = r;
+  let url(scheme0, user0, host0, port0, path0, query0, _) = base;
+  if option.has(Str, scheme) {
+    url.Url.url(scheme, user, host, port, url.without_dots(path), query, fragment)
+  } else {
+    let _ = url.free_part(scheme);
+    let scheme = url.copy_part(scheme0);
+    if option.has(Str, host) {
+      url.Url.url(scheme, user, host, port, url.without_dots(path), query, fragment)
+    } else {
+      let _ = url.free_part(user);
+      let _ = url.free_part(host);
+      let same = Str.len(path) == 0;
+      let query = if same && !option.has(Str, query) {
+        let _ = url.free_part(query);
+        url.copy_part(query0)
+      } else {
+        query
+      };
+      let path = if same {
+        let _ = Str.drop(path);
+        Str.clone(path0)
+      } else if text.byte_at(path, 0) == '/' {
+        url.without_dots(path)
+      } else {
+        let front = if option.has(Str, host0) && Str.len(path0) == 0 {
+          "/"
+        } else {
+          text.slice(path0, 0, url.last_segment(path0, Str.len(path0)))
+        };
+        let whole = Str.concat(front, path);
+        let _ = Str.drop(path);
+        url.without_dots(whole)
+      };
+      url.Url.url(scheme, url.copy_part(user0), url.copy_part(host0), port0, path, query, fragment)
+    }
+  }
+}
+
+// ----- One text for one address -----
+
+fn url.lower_from(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    url.lower_from(s, i + 1, text.push_byte(r, text.lower_byte(Str.byte(s, i))))
+  } else {
+    r
+  }
+}
+
+// `s` with the characters that never need a `%` without it, and capital digits after the others.
+fn url.tidy_from(ref s: Str, i: i64, r: Str, ghost lo: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let c = Str.byte(s, i);
+    if c != '%' || Str.len(s) - i < 3 || !url.pair(s, i + 1) {
+      url.tidy_from(s, i + 1, text.push_byte(r, c))
+    } else {
+      let high = encoding.nibble_value(text.byte_at(s, i + 1));
+      let low = encoding.nibble_value(text.byte_at(s, i + 2));
+      let c = high * 16 + low;
+      let r = if encoding.in_set(288054454291267584, 5188146764422578174, c) {
+        text.push_byte(r, c)
+      } else {
+        text.push_byte(
+          text.push_byte(Str.push(r, '%'), encoding.capital(high)), encoding.capital(low)
+        )
+      };
+      if i + 3 <= Str.len(s) { url.tidy_from(s, i + 3, r) } else { r }
+    }
+  } else {
+    r
+  }
+}
+
+fn url.tidy(s: Str) -> Str {
+  let r = url.tidy_from(s, 0, text.with_capacity(Str.len(s)));
+  let _ = Str.drop(s);
+  r
+}
+
+fn url.lower(s: Str) -> Str {
+  let r = url.lower_from(s, 0, text.with_capacity(Str.len(s)));
+  let _ = Str.drop(s);
+  r
+}
+
+fn url.map_part(p: option.Owned(Str), f: (s: Str) -> Str) -> option.Owned(Str) {
+  match p {
+    none => option.Owned.none(Str),
+    some(s) => option.Owned.some(Str, f(s)),
+  }
+}
+
+fn url.port_of(ref scheme: Str) -> i64 {
+  if Str.eq(scheme, "http") || Str.eq(scheme, "ws") {
+    80
+  } else if Str.eq(scheme, "https") || Str.eq(scheme, "wss") {
+    443
+  } else if Str.eq(scheme, "ftp") {
+    21
+  } else {
+    -1
+  }
+}
+
+// The port that an address with this scheme has when none is given, or -1.
+fn url.default_port(ref scheme: option.Owned(Str)) -> i64 {
+  match scheme {
+    none => -1,
+    some(s) => url.port_of(s),
+  }
+}
+
+// The same address in the form that addresses are compared in (RFC 3986, 6.2.2 and 6.2.3): scheme and host in
+// small letters, `%7e` as `~` and `%c3` as `%C3`, no `.` and `..` in the path unless the address is relative, no
+// port that is the one of the scheme, and `/` for an empty path after a host.
+fn url.normal(u: url.Url) -> url.Url {
+  let url(scheme, user, host, port, path, query, fragment) = u;
+  let scheme = url.map_part(scheme, url.lower);
+  let usual = url.default_port(scheme);
+  let host = url.map_part(url.map_part(host, url.lower), url.tidy);
+  let path = url.tidy(path);
+  let path = if option.has(Str, scheme) || option.has(Str, host) {
+    url.without_dots(path)
+  } else {
+    path
+  };
+  let path = if option.has(Str, host) && Str.len(path) == 0 { Str.push(path, '/') } else { path };
+  let port = match port {
+    none => option.Option.none(i64),
+    some(n) => if n == usual { option.Option.none(i64) } else { option.Option.some(i64, n) },
+  };
+  url.Url.url(
+    scheme, url.map_part(user, url.tidy), host, port, path, url.map_part(query, url.tidy),
+    url.map_part(fragment, url.tidy)
+  )
+}
+
+// ----- What the parts say -----
+
+// `s` without its `%`. In a part that `url.parse` gave, each has two digits; one that has not stays.
+fn url.decoded(ref s: Str) -> Str {
+  match encoding.unpercent(s) {
+    ok(r) => r,
+    bad(_) => Str.clone(s),
+  }
+}
+
+fn url.segments_from(
+  ref p: Str, i: i64, v: vec.Vec(Str), ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= Str.len(p), true)
+) -> vec.Vec(Str) decreases Str.len(p) - i {
+  let at(end) = url.up_to(p, '/', i, Str.len(p));
+  let s = text.slice(p, i, end);
+  let v = vec.push(Str, v, url.decoded(s));
+  let _ = Str.drop(s);
+  if end < Str.len(p) { url.segments_from(p, end + 1, v) } else { v }
+}
+
+// The segments of a path, decoded: `/a%2Fb/c/` has `a/b`, `c` and an empty one, and an empty path has none.
+// A segment can hold any byte, also `/` and 0.
+fn url.segments(ref path: Str) -> vec.Vec(Str) {
+  if Str.len(path) == 0 {
+    vec.new(Str)
+  } else {
+    url.segments_from(path, if text.byte_at(path, 0) == '/' { 1 } else { 0 }, vec.new(Str))
+  }
+}
+
+type url.Field : Own { field(name: Str, value: Str) }
+
+fn url.free_field(f: url.Field) -> Unit {
+  let field(name, value) = f;
+  let _ = Str.drop(name);
+  Str.drop(value)
+}
+
+fn url.free_fields(v: vec.Vec(url.Field)) -> Unit { vec.free_all(url.Field, v, url.free_field) }
+
+type url.Fields : Own {
+  ok(fields: vec.Vec(url.Field)),
+  // The position of a `%` without two digits.
+  bad(at: i64),
+}
+
+fn url.fields_from(
+  ref q: Str, i: i64, v: vec.Vec(url.Field), ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= Str.len(q), true)
+) -> url.Fields
+  decreases Str.len(q) - i {
+  let at(end) = url.up_to(q, '&', i, Str.len(q));
+  let at(mid) = url.up_to(q, '=', i, end);
+  let first = text.slice(q, i, mid);
+  let second = text.slice(q, mid + 1, end);
+  let name = encoding.unform(first);
+  let value = encoding.unform(second);
+  let _ = Str.drop(first);
+  let _ = Str.drop(second);
+  match name {
+    bad(at) => {
+      let _ = match value {
+        ok(s) => Str.drop(s),
+        bad(_) => Unit.unit,
+      };
+      let _ = url.free_fields(v);
+      url.Fields.bad(i + at)
+    },
+    ok(name) => match value {
+      bad(at) => {
+        let _ = Str.drop(name);
+        let _ = url.free_fields(v);
+        url.Fields.bad(mid + 1 + at)
+      },
+      ok(value) => {
+        // Nothing between two `&` is no field.
+        let v = if i < end {
+          vec.push(url.Field, v, url.Field.field(name, value))
+        } else {
+          let _ = Str.drop(name);
+          let _ = Str.drop(value);
+          v
+        };
+        if end < Str.len(q) { url.fields_from(q, end + 1, v) } else { url.Fields.ok(v) }
+      },
+    },
+  }
+}
+
+// The fields `name=value` of a query or of a form (`application/x-www-form-urlencoded`), decoded, in their
+// order. A name without `=` has an empty value. One name may come more than once.
+fn url.fields(ref query: Str) -> url.Fields {
+  url.fields_from(query, 0, vec.new(url.Field))
+}
+
+fn url.field_from(
+  ref v: vec.Vec(url.Field), ref name: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
+) -> option.Owned(Str) decreases vec.len(url.Field, v) - i {
+  if i < vec.len(url.Field, v) {
+    if Str.eq(vec.at(url.Field, v, i).name, name) {
+      option.Owned.some(Str, Str.clone(vec.at(url.Field, v, i).value))
+    } else {
+      url.field_from(v, name, i + 1)
+    }
+  } else {
+    option.Owned.none(Str)
+  }
+}
+
+// The value of the first field with this name.
+fn url.field(ref v: vec.Vec(url.Field), ref name: Str) -> option.Owned(Str) {
+  url.field_from(v, name, 0)
+}
+
+// The query `q` with one more field.
+fn url.add_field(q: Str, ref name: Str, ref value: Str) -> Str {
+  let q = if Str.len(q) == 0 { q } else { Str.push(q, '&') };
+  let a = encoding.form(name);
+  let b = encoding.form(value);
+  let q = Str.concat(Str.push(Str.concat(q, a), '='), b);
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  q
+}
+
+// The fields as a query.
+fn url.query_of(ref v: vec.Vec(url.Field)) -> Str {
+  vec.fold(url.Field, Str, v, "", fn(q: Str, ref f: url.Field) => url.add_field(q, f.name, f.value))
+}

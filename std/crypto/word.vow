@@ -1,0 +1,113 @@
+// Numbers in byte buffers, as cryptography and binary formats need them.
+// `import "std/crypto/word.vow";`
+
+// ----- Trusted operations -----
+
+// The number whose eight bytes are those of `b` from `i` on, the lowest first. Safe: the proofs
+// put all eight inside `b` (`n` is at least 0, `Bytes.len_nonneg`, so `n - 8` does not wrap).
+builtin fn word.load(
+  ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> i64;
+
+// Stores `x` in the eight bytes of `b` from `i` on, the lowest first. Safe: as above. No law says
+// what the buffer then holds, so no proof depends on it.
+builtin fn word.store(
+  ghost n: i64, b: Bytes(n), i: i64, x: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> Bytes(n);
+
+// ----- Turning and swapping -----
+
+// The low 32 bits.
+fn word.low32(x: i64) -> i64 { i64.and(x, 4294967295) }
+
+// The low 32 bits of `x`, turned right by `k`, for `0 < k < 32`. (Two of them side by side make
+// turning a shift; on x86-64 it becomes one instruction.)
+fn word.turn32(x: i64, k: i64) -> i64 {
+  word.low32(i64.shr_u(i64.or(word.low32(x), i64.shl(x, 32)), k))
+}
+
+// `x` with its bits turned right by `k`, for `0 < k < 64`.
+fn word.turn(x: i64, k: i64) -> i64 {
+  i64.or(i64.shr_u(x, k), i64.shl(x, 64 - k))
+}
+
+// The number whose bytes are those of `x` in the opposite order.
+fn word.swap(x: i64) -> i64 {
+  let x = i64.or(
+    i64.and(i64.shr_u(x, 8), 71777214294589695), i64.shl(i64.and(x, 71777214294589695), 8)
+  );
+  let x = i64.or(
+    i64.and(i64.shr_u(x, 16), 281470681808895), i64.shl(i64.and(x, 281470681808895), 16)
+  );
+  i64.or(i64.shr_u(x, 32), i64.shl(x, 32))
+}
+
+// The eight bytes of `b` from `i` on as a number, the highest first.
+fn word.load_high(
+  ghost n: i64, ref b: Bytes(n), i: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> i64 {
+  word.swap(word.load(n, b, i))
+}
+
+fn word.store_high(
+  ghost n: i64, b: Bytes(n), i: i64, x: i64, ghost lo: Eq(Bool, 0 <= i, true),
+  ghost hi: Eq(Bool, i <= n - 8, true)
+) -> Bytes(n) {
+  word.store(n, b, i, word.swap(x))
+}
+
+// ----- Parts of buffers -----
+
+// Copies the `len` bytes of `s` from `from` on to `b`, from `at` on.
+proc word.put_text(
+  ghost n: i64, b: Bytes(n), at: i64, ref s: Str, from: i64, len: i64,
+  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
+  ghost fhi: Eq(Bool, len <= Str.len(s) - from, true)
+) -> Bytes(n) {
+  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+    if i < len {
+      ghost let _ = Bytes.len_nonneg(n, b);
+      continue(i + 1, Bytes.set(n, b, at + i, Str.byte(s, from + i)))
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Copies the `len` bytes of `c` from `from` on to `b`, from `at` on.
+proc word.put_bytes(
+  ghost n: i64, b: Bytes(n), at: i64, ghost m: i64, ref c: Bytes(m), from: i64, len: i64,
+  ghost alo: Eq(Bool, 0 <= at, true), ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
+  ghost fhi: Eq(Bool, len <= m - from, true)
+) -> Bytes(n) {
+  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+    if i < len {
+      ghost let _ = Bytes.len_nonneg(n, b);
+      ghost let _ = Bytes.len_nonneg(m, c);
+      continue(i + 1, Bytes.set(n, b, at + i, Bytes.get(m, c, from + i)))
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Sets the `len` bytes of `b` from `at` on to `x`.
+proc word.fill(
+  ghost n: i64, b: Bytes(n), at: i64, len: i64, x: i64, ghost alo: Eq(Bool, 0 <= at, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost ahi: Eq(Bool, len <= n - at, true),
+  ghost xlo: Eq(Bool, 0 <= x, true), ghost xhi: Eq(Bool, x < 256, true)
+) -> Bytes(n) {
+  loop (i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true)) -> Bytes(n) {
+    if i < len {
+      ghost let _ = Bytes.len_nonneg(n, b);
+      continue(i + 1, Bytes.set(n, b, at + i, x))
+    } else {
+      break(b)
+    }
+  }
+}

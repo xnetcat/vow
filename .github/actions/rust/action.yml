@@ -1,0 +1,40 @@
+name: Rust
+description: Installs the pinned Rust toolchain and reuses the build of identical sources.
+inputs:
+  components:
+    description: rustup components, separated by spaces
+    default: ""
+  targets:
+    description: rustup targets, separated by spaces
+    default: ""
+  cache:
+    description: a name for the cache of target/, or empty for none
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Toolchain
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+        for c in $COMPONENTS; do rustup component add --toolchain "$RUST_TOOLCHAIN" "$c"; done
+        for t in $TARGETS; do rustup target add --toolchain "$RUST_TOOLCHAIN" "$t"; done
+        echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+    # Only an exact match is restored: the build of exactly these sources.
+    - name: Cache
+      id: cache
+      if: inputs.cache != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target
+        key: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', 'std/**', 'web/**') }}
+
+    # Cargo compares times, and a fresh checkout is newer than the restored build.
+    - name: Age the sources of a restored build
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: find Cargo.toml Cargo.lock crates std web -exec touch -t 200001010000 {} +

@@ -574,7 +574,7 @@ proc main() -> i64 {{
     let dir = TempDir::new(name);
     let (file, exe) = (dir.path("p.vow"), dir.path("p"));
     std::fs::write(&file, src).expect("write");
-    let built = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}{}", built.stdout, built.stderr);
     let out = Command::new(&exe).stdin(Stdio::null()).output().expect("run");
     assert!(out.status.success() && out.stdout.len() == 24 * n, "{name}: {:?}", out.status);
@@ -648,7 +648,7 @@ fn results(calls: &[String]) -> Vec<f64> {
     let dir = TempDir::new("results");
     let (file, exe) = (dir.path("p.vow"), dir.path("p"));
     std::fs::write(&file, src).expect("write");
-    let built = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}{}", built.stdout, built.stderr);
     let out = Command::new(&exe).stdin(Stdio::null()).output().expect("run");
     assert!(out.status.success() && out.stdout.len() == 8 * calls.len(), "{:?}", out.status);
@@ -787,7 +787,7 @@ proc {name}_hash() -> i64 {{
     std::fs::write(&file, src).expect("write");
     let mut outputs = Vec::new();
     for opt in [&[][..], &["--no-opt"][..]] {
-        for target in ["linux-x86_64", "wasm"] {
+        for target in [native(), "wasm"] {
             let out = dir.path("p.out");
             let built = vow(&[&["build", s(&file), "--target", target, "-o", s(&out)][..], opt].concat());
             assert_eq!(built.status, Some(0), "{}{}", built.stdout, built.stderr);

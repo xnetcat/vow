@@ -1,0 +1,342 @@
+// `std/regex.vow`: what expressions match, errors, groups, replacing, splitting, and hostile expressions and texts.
+// `peer/regex.mjs` compares it with Node on random expressions.
+import "std/regex.vow";
+
+fn is(s: Str, ref want: Str) -> Bool {
+  let r = Str.eq(s, want);
+  let u = Str.drop(s);
+  r
+}
+
+// The expression `p`; one that matches nothing if `p` is wrong.
+fn made(ref p: Str) -> regex.Regex {
+  match regex.compile(p) {
+    ok(r) => r,
+    bad(_, why) => {
+      let u = Str.drop(why);
+      regex.Regex.regex(
+        vec.new(regex.Inst), vec.new(regex.Range), vec.new(regex.Name), 0, false, false,
+        vec.new(i64), vec.new(i64), vec.new(i64), regex.nothing()
+      )
+    },
+  }
+}
+
+// The matches of `p` in `s`: `0-2 5-6`, or where and why `p` is wrong.
+fn spans(ref p: Str, ref s: Str) -> Str {
+  match regex.compile(p) {
+    bad(at, why) => {
+      let r = Str.concat(Str.push(std.push_i64("bad ", at), ' '), why);
+      let u = Str.drop(why);
+      r
+    },
+    ok(r) => {
+      let v = regex.find_all(r, s);
+      let out = vec.fold(
+        regex.Span, Str, v, "",
+        fn(out: Str, x: regex.Span) => std.push_i64(
+          Str.push(
+            std.push_i64(if Str.len(out) == 0 { out } else { Str.push(out, ' ') }, x.from), '-'
+          ),
+          x.to
+        ),
+      );
+      let u = vec.drop(regex.Span, v);
+      let u = regex.free(r);
+      out
+    },
+  }
+}
+
+fn found(ref p: Str, ref s: Str, ref want: Str) -> Bool { is(spans(p, s), want) }
+
+proc test.simple() -> Bool {
+  found("abc", "xabcabc", "1-4 4-7") && found("a|ab|b", "abb", "0-1 1-2 2-3")
+    && found("ab|a", "abba", "0-2 3-4") && found("", "ab", "0-0 1-1 2-2")
+    && found("a.c", "abc a\nc aéc", "0-3 8-12") && found("(?s)a.c", "a\nc", "0-3")
+    && found("x", "abc", "")
+}
+
+proc test.classes() -> Bool {
+  found("[a-c]+", "xabcx", "1-4") && found("[^a-c]+", "abéx€a", "2-8")
+    && found("[]a]+", "a]b", "0-2") && found("[a-]+", "a-b", "0-2")
+    && found("\\d+\\s\\w+", "12 ab_9-", "0-7") && found("[\\d.]+", "v1.22,", "1-5")
+    && found("[\\W]", "aé", "1-3") && found("[é-€]", "aß€x", "3-6")
+    && found("\\x41\\x{e9}\\u20AC\\u{1F600}", "Aé€😀", "0-10") && found("[\\]\\\\]+", "a]\\", "1-3")
+}
+
+proc test.repetition() -> Bool {
+  found("a*", "baac", "0-0 1-3 4-4") && found("a+?", "aaa", "0-1 1-2 2-3")
+    && found("<.+?>", "<a><b>", "0-3 3-6") && found("<.+>", "<a><b>", "0-6")
+    && found("a{2}", "aaaaa", "0-2 2-4") && found("a{2,}", "aaaaa", "0-5")
+    && found("a{1,2}", "aaaaa", "0-2 2-4 4-5") && found("a{1,2}?", "aa", "0-1 1-2")
+    && found("(ab){2}", "ababab", "0-4") && found("(?:a?){3}b", "aaab", "0-4")
+    && found("x{0}y", "xy", "1-2")
+}
+
+proc test.places() -> Bool {
+  found("^a", "a\na", "0-1") && found("(?m)^a", "a\na", "0-1 2-3") && found("a$", "a\na", "2-3")
+    && found("(?m)a$", "a\na", "0-1 2-3") && found("(?m)\\Aa", "a\na", "0-1")
+    && found("(?m)a\\z", "a\na", "2-3") && found("\\bcat\\b", "cat concat cat", "0-3 11-14")
+    && found("\\Bcat", "cat concat", "7-10") && found("$", "ab", "2-2")
+}
+
+proc test.flags() -> Bool {
+  found("(?i)abc", "aBC", "0-3") && found("a(?i)b", "aB AB", "0-2")
+    && found("a(?i:b)c", "aBc aBC", "0-3") && found("(?i)[^a]", "Ab", "1-2")
+    && found("(?i:a(?-i)b)", "Ab AB", "0-2") && found("(?i)É", "é", "")
+}
+
+proc test.what_is_wrong() -> Bool {
+  let starts = fn(ref p: Str, ref want: Str) => {
+    let s = spans(p, "");
+    let r = text.starts_with(s, want);
+    let u = Str.drop(s);
+    r
+  };
+  starts("a(b", "bad 1 ") && starts("a)", "bad 1 ") && starts("*a", "bad 0 ")
+    && starts("a**", "bad 2 ") && starts("[a", "bad 0 ") && starts("[b-a]", "bad ")
+    && starts("a{3,2}", "bad ") && starts("a{", "bad ") && starts("\\q", "bad 0 ")
+    && starts("(?=a)", "bad 0 ") && starts("(?<!a)", "bad 0 ") && starts("(a)\\1", "bad 3 ")
+    && starts("(?<n>a)(?<n>b)", "bad ") && starts("\\", "bad 0 ") && starts("a\xff", "bad 1 ")
+    && starts("(((a{100}){100}){100})", "bad ")
+}
+
+// The texts of the groups of the first match, with `/` after each.
+fn groups(ref p: Str, ref s: Str) -> Str {
+  let r = made(p);
+  let g = regex.captures(r, s, 0);
+  let out = vec.fold(i64, Str, g, "", fn(out: Str, x: i64) => std.push_i64(Str.push(out, ' '), x));
+  let u = vec.drop(i64, g);
+  let u = regex.free(r);
+  out
+}
+
+proc test.groups() -> Bool {
+  is(groups("(a)(b)?", "xa"), " 1 2 1 2 -1 -1") && is(groups("(a|(b))+", "ab"), " 0 2 1 2 1 2")
+    && is(groups("(a*)(a*)", "aa"), " 0 2 0 2 2 2") && is(groups("(a*?)(a*)", "aa"), " 0 2 0 0 0 2")
+    && is(groups("(x)", "a"), "") && is(groups("((a)|(b))*", "ab"), " 0 2 1 2 0 1 1 2")
+}
+
+proc test.names() -> Bool {
+  let r = made("(?<year>\\d{4})-(?P<month>\\d\\d)");
+  let s = "on 2026-12-24";
+  let g = regex.captures(r, s, 0);
+  let good = is(regex.group(s, g, regex.group_number(r, "month")), "12")
+    && is(regex.group(s, g, regex.group_number(r, "year")), "2026") && regex.group_number(r, "day")
+    == -1 && is(regex.group(s, g, 0), "2026-12") && is(regex.group(s, g, 3), "")
+    && is(regex.group(s, g, -1), "");
+  let u = vec.drop(i64, g);
+  let u = Str.drop(s);
+  let u = regex.free(r);
+  good
+}
+
+fn replaced(ref p: Str, ref s: Str, ref by: Str) -> Str {
+  let r = made(p);
+  let out = regex.replace(r, s, by);
+  let u = regex.free(r);
+  out
+}
+
+proc test.replacing() -> Bool {
+  is(replaced("(\\w+)@(?<host>\\w+)", "ann@home, bob@work", "${host}: $1"), "home: ann, work: bob")
+    && is(replaced("a", "banana", ""), "bnn") && is(replaced("x*", "ab", "-"), "-a-b-")
+    && is(replaced("a", "a", "$$1 $ $x ${ ${b} $7 ${0}$0"), "$1 $ $x ${ ${b} $7 aa")
+    && is(replaced("(a)|b", "ab", "[$1]"), "[a][]") && is(replaced("b", "é b €", "ü"), "é ü €")
+}
+
+proc test.replacing_by_a_function() -> Bool {
+  let r = made("\\d+");
+  let out = regex.replace_by(
+    r, "3 and 14", fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => {
+      let t = regex.group(s, g, 0);
+      let n = option.or(i64, text.parse_i64(t), 0);
+      let u = Str.drop(t);
+      std.push_i64(out, 2 * n)
+    },
+  );
+  let u = regex.free(r);
+  is(out, "6 and 28")
+}
+
+fn split(ref p: Str, ref s: Str) -> Str {
+  let r = made(p);
+  let v = regex.split(r, s);
+  let out = vec.fold(
+    Str, Str, v, "", fn(out: Str, ref x: Str) => Str.push(Str.concat(out, x), '/')
+  );
+  let u = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  let u = regex.free(r);
+  out
+}
+
+proc test.splitting() -> Bool {
+  is(split("\\s*,\\s*", "a , b,,c"), "a/b//c/") && is(split(",", ""), "/")
+    && is(split(",", ",a,"), "/a//") && is(split("", "aé"), "/a/é//")
+}
+
+proc test.escaping() -> Bool {
+  let s = "a.b*c[1]{2}(x|y)^$\\ é\n#&~-+?";
+  let p = regex.escape(s);
+  let r = made(p);
+  let good = match regex.find(r, s) {
+    none => false,
+    some(from, to) => from == 0 && to == Str.len(s),
+  };
+  let u = regex.free(r);
+  let u = Str.drop(p);
+  let u = Str.drop(s);
+  good
+}
+
+fn after(ref r: regex.Regex, ref s: Str, i: i64) -> i64 {
+  match regex.find_after(r, s, i) {
+    none => -1,
+    some(from, _) => from,
+  }
+}
+
+proc test.from_a_position() -> Bool {
+  let r = made("a|^b");
+  let e = made("");
+  let good = after(r, "bab", 0) == 0 && after(r, "bab", 1) == 1 && after(r, "bab", 2) == -1
+    && after(r, "bab", 3) == -1 && after(r, "bab", 4) == -1 && after(r, "bab", -1) == -1
+    && after(e, "é", 1) == 2 && after(e, "é", 2) == 2 && after(e, "é", 3) == -1;
+  let u = regex.free(e);
+  let u = regex.free(r);
+  good
+}
+
+proc times(ref what: Str, n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "") -> Str {
+    if i < n { continue(i + 1, Str.concat(s, what)) } else { break(s) }
+  }
+}
+
+// Whether `is_match` and `find` both say `want`.
+proc met(ref p: Str, ref s: Str, want: Bool) -> Bool {
+  let r = made(p);
+  let here = match regex.find(r, s) {
+    none => false,
+    some(_, _) => true,
+  };
+  let good = if want { regex.is_match(r, s) && here } else { !regex.is_match(r, s) && !here };
+  regex.free(r);
+  good
+}
+
+// Expressions for which engines that try one way after the other need exponential or quadratic time.
+proc test.hostile_expressions() -> Bool {
+  let a = times("a", 100000);
+  let b = Str.push(Str.clone(a), 'b');
+  let r = made("a.*c|a");
+  let v = regex.find_all(r, a);
+  let n = vec.len(regex.Span, v);
+  vec.drop(regex.Span, v);
+  regex.free(r);
+  let good = n == 100000 && met("(a+)+$", b, false) && met("(a*)*c", b, false)
+    && met("(a|a)*b", b, true) && met("(a|aa)+$", b, false) && met("(?:a?){50}a{50}", a, true)
+    && met("(.*)(.*)(.*)(.*)(.*)x", b, false) && met("(x+x+)+y|b", b, true);
+  Str.drop(a);
+  Str.drop(b);
+  good
+}
+
+proc refused(p: Str) -> Bool {
+  let bad = match regex.compile(p) {
+    ok(r) => {
+      regex.free(r);
+      false
+    },
+    bad(_, why) => {
+      Str.drop(why);
+      true
+    },
+  };
+  Str.drop(p);
+  bad
+}
+
+proc test.hostile_syntax() -> Bool {
+  let deep = Str.concat(times("(", 2000), "a");
+  let closed = times(")*", 2000);
+  let deep = Str.concat(deep, closed);
+  Str.drop(closed);
+  !refused(deep) && refused(times("(", 300000)) && refused(times("[", 300000))
+    && refused(times("a|", 300000)) && refused(times("(?i", 100000)) && refused(times("\\", 300001))
+    && refused(times("(?:a{9}){9}", 100000)) && refused(times("x{99999}", 1000))
+    && refused(times("[^é]", 100000)) && !refused(times("(?<a>b)", 1))
+}
+
+fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
+
+proc ab(n: i64) -> Str {
+  loop (i: i64 = 0, x: i64 = 7, s: Str = "") -> Str {
+    if i < n {
+      continue(i + 1, next(x), Str.push(s, if i64.rem(x, 2) == 0 { 'a' } else { 'b' }))
+    } else {
+      break(s)
+    }
+  }
+}
+
+fn at(ref v: vec.Vec(regex.Span), k: i64, i: i64) -> Bool {
+  if 0 <= k && k < vec.len(regex.Span, v) {
+    vec.at(regex.Span, v, k).from == i && vec.at(regex.Span, v, k).to == i + 15
+  } else {
+    false
+  }
+}
+
+// More states than are kept: the text is read in blocks. Each `a` with a `b` 14 places later is a match.
+proc test.more_states_than_are_kept() -> Bool {
+  let s = ab(60000);
+  let r = made("a(?:a|b){13}b");
+  let v = regex.find_all(r, s);
+  let good = loop (i: i64 = 0, k: i64 = 0) -> Bool {
+    if i < 60000 {
+      if text.byte_at(s, i) == 'a' && text.byte_at(s, i + 14) == 'b' {
+        if at(v, k, i) { continue(i + 15, k + 1) } else { break(false) }
+      } else {
+        continue(i + 1, k)
+      }
+    } else {
+      break(k == vec.len(regex.Span, v) && 1000 < k)
+    }
+  };
+  vec.drop(regex.Span, v);
+  regex.free(r);
+  Str.drop(s);
+  good
+}
+
+// More text than is noted at once: matches at every place around the ends of blocks, and one over many blocks.
+proc test.a_long_text() -> Bool {
+  let part = Str.concat(times("-", 256), "x");
+  let s = times(part, 33000);
+  Str.drop(part);
+  let r = made("x");
+  let v = regex.find_all(r, s);
+  let good = vec.len(regex.Span, v) == 33000
+    && vec.fold(
+      regex.Span, i64, v, 0,
+      fn(k: i64, x: regex.Span) => if x.from == 257 * k + 256 && x.to == x.from + 1 {
+        k + 1
+      } else {
+        -1
+      },
+    ) == 33000;
+  vec.drop(regex.Span, v);
+  regex.free(r);
+  let r = made("(x)(-*x)+y|(x.*)x");
+  let good = good && (
+    match regex.find(r, s) {
+      none => false,
+      some(from, to) => from == 256 && to == Str.len(s),
+    }
+  ) && regex.is_match(r, s);
+  regex.free(r);
+  Str.drop(s);
+  good
+}

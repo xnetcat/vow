@@ -345,6 +345,9 @@ pub enum PrimOp {
     FStore32,
     /// `() -> I64`: this word of the process's secret, below [`SECRET_WORDS`]
     Secret(u8),
+    /// `(I64, I64) -> I64`: the high 64 bits of the 128-bit product of the two numbers without
+    /// sign
+    MulHigh,
     /// `(addr: I64) -> I64`: as `Load64`, of a word at a multiple of 8 that another thread may
     /// be writing with `StoreWord`
     LoadWord,

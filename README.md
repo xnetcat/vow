@@ -1,13 +1,61 @@
 # Vow
 
+[![CI](https://github.com/xnetcat/vow/actions/workflows/ci.yml/badge.svg)](https://github.com/xnetcat/vow/actions/workflows/ci.yml)
+[![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
+
 Vow is a programming language meant to be written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled. Proofs are ordinary terms of that theory: a precondition
 is a ghost argument whose type is a proposition, an invariant is a ghost field or a ghost loop variable,
 a specification is the result type. An arithmetic solver (`auto`) proves most bounds on its own, and
 says what it could not prove, with values that show why. Memory is managed by linear ownership,
 checked at compile time, so there is no garbage collector. Proofs and types are erased, and the compiler
-emits static x86-64 Linux executables, WebAssembly modules and browser pages itself, with no external
-toolchain and no runtime library.
+emits executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and browser
+pages itself, with no external toolchain and no runtime library.
+
+It is for programs that AI agents write and people have to rely on: an agent gets a precise diagnostic to work
+from, and a program that checks has no access out of bounds, no use of freed memory and no division by zero, as
+far as the checkers and the other [trusted parts](#what-is-trusted) are right.
+
+**State:** young. No outside party has audited it, and you should expect compiler errors. See [Status and limits](#status-and-limits) and [What is trusted](#what-is-trusted).
+
+## Install
+
+A release holds one program, `vow`, with the standard library in it, for Linux and macOS, each on x86-64 and ARM64.
+This puts it into `~/.local/bin`, after checking its SHA-256, without `sudo` ([`install.sh`](install.sh) says what
+else it can be told):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh
+```
+
+Or build it from source with Rust 1.100; there are no dependencies to download:
+
+```sh
+git clone https://github.com/xnetcat/vow && cd vow
+cargo install --path crates/cli
+```
+
+On a Mac with an Intel processor `vow` checks programs and builds for all targets, but `vow run` and `vow test` do
+not work: there is no native target for it.
+
+## A first program
+
+```sh
+cat > hello.vow <<'EOF'
+proc main() -> i64 {
+  let primes = Array.new(i64, 3, 7);
+  io.print_i64(Array.get(i64, 3, primes, 2));
+  Array.drop(i64, 3, primes);
+  0
+}
+EOF
+vow run hello.vow      # prints 7
+```
+
+The index is proved to be in bounds, not tested at run time: write `3` instead of `2` and the program does not
+compile. Next: [how to write Vow](docs/AGENT_GUIDE.md), [the reference](docs/LANGUAGE.md),
+[examples](examples/README.md), [editor support](editors/README.md), [contributing](CONTRIBUTING.md),
+[security](SECURITY.md), [changelog](CHANGELOG.md).
 
 ## A proof that catches a mistake
 
@@ -57,24 +105,26 @@ window.vow:7:66: error[E2035]: the arithmetic solver could not prove `lo`, argum
 the check as `len <= n - from` cannot overflow; the program then checks, has no bounds checks at run time,
 and prints `30` and `-1`.
 
-## Build and use
+## Commands
 
-Vow is built with Cargo and has no dependencies outside this repository. Native programs need x86-64 Linux;
-Wasm modules are run here with Node.
+From a clone, without installing. `vow run`, `vow test` and `vow build` make programs for the machine they run on;
+with `--target` each machine builds for all of them, without an assembler, a linker or `codesign`. Wasm modules are
+run here with Node.
 
 ```sh
 cargo build --release -p vow-cli          # the binary is target/release/vow
 target/release/vow check examples/search.vow
 target/release/vow run examples/strings.vow
 target/release/vow build examples/gcd.vow --target wasm -o gcd.wasm
-target/release/vow build examples/ledger/main.vow --target linux-x86_64 -o ledger
+target/release/vow build examples/ledger/main.vow -o ledger
 target/release/vow check examples/rejected/use_after_move.vow --json
 ```
 
 ```text
 vow check FILE                      type-check, prove, and list what the program assumes
 vow run FILE [-- ARG...]            build a native executable and run it
-vow build FILE --target wasm|linux-x86_64|web [-o OUT]
+vow build FILE [--target TARGET] [-o OUT]
+                                    an executable, a WebAssembly module or a page
 vow test [FILE...]                  run every `proc test.NAME() -> Bool`
 vow fmt FILE... [--check]           the one canonical layout
 vow new NAME, vow add NAME .., vow fetch
@@ -88,11 +138,24 @@ vow new NAME, vow add NAME .., vow fetch
 An agent should read [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), one document with what is needed to write
 Vow, before writing it.
 
+## Targets
+
+| `--target` | makes | threads | vector instructions |
+|---|---|---|---|
+| `linux-x86_64` | a static executable | yes | yes |
+| `linux-arm64` | a static executable | not yet | not yet |
+| `macos-arm64` | an executable that uses only `libSystem`, signed ad hoc | not yet | not yet |
+| `wasm` | a WebAssembly module and nothing else | in workers | yes |
+| `web` | a directory for a web server: the module, its scripts and `index.html` | in workers | yes |
+
+Where there are no threads, `par let` runs in order, and a program that can reach a `spawn` or a channel does
+not build. Everything else is the same: a program prints the same bytes on each of them.
+
 ## What there is
 
 - Integers, `f64`, strings, arrays, growable vectors, lists, hash maps, sorting; data types, pattern matching,
   generics over values that are copied and over linear values.
-- Files, arguments, time, random numbers, TCP and UDP, an HTTP/1.1 server and client, JSON, HTML.
+- Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON, HTML.
 - `par let`, `spawn` and channels, without data races; loops turned into vector instructions.
 - A page in the browser and its server from one program.
 
@@ -106,7 +169,10 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
-- Native code is x86-64 Linux only. There is no TLS. WebAssembly has no sockets.
+- Native code is for x86-64 Linux, ARM64 Linux and ARM64 macOS. On ARM64 there are no threads and no vector
+  instructions yet. WebAssembly has no sockets.
+- The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
+  ([`docs/TLS.md`](docs/TLS.md)).
 
 The full list of what is open is [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -122,10 +188,10 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
-| trusted `builtin`s in `std/` | 122 functions, 11 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 125 functions, 11 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
-of the builtins, the two backends and the optimiser (tested against a reference interpreter), and whoever
+of the builtins, the backends and the optimiser (tested against a reference interpreter), and whoever
 can write to the proof cache (`--no-cache` checks everything again). `--no-recheck` leaves the kernel alone.
 `vow check` lists the library laws a program uses and every axiom its own files declare.
 
@@ -162,7 +228,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 |---|---|
 | [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) | how to write Vow, for an agent |
 | [`docs/LANGUAGE.md`](docs/LANGUAGE.md) | the reference: syntax, types, ownership, proofs, runtime, targets, diagnostics |
-| [`docs/LIBRARY.md`](docs/LIBRARY.md) | vectors, lists, maps, sorting |
+| [`docs/LIBRARY.md`](docs/LIBRARY.md) | the library: containers, text, numbers and dates, programs |
 | [`docs/IO.md`](docs/IO.md), [`docs/WEB.md`](docs/WEB.md) | input and output; pages and servers |
 | [`docs/THREADS.md`](docs/THREADS.md), [`docs/FLOATS.md`](docs/FLOATS.md), [`docs/VECTORS.md`](docs/VECTORS.md) | threads; floating point; vector loops and narrow arrays |
 | [`docs/internals/`](docs/internals) | for work on the compiler: threads, vector pass, Wasm, speed |
@@ -181,4 +247,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
 | `examples/`, `bench/` | programs with expected outputs; benchmarks |
 
-License: Apache-2.0.
+License: [Apache-2.0 WITH LLVM-exception](LICENSE), the licence of LLVM. The compiler puts parts of its runtime and
+standard library into the programs it builds; the exception lets you distribute what was compiled from your source
+without carrying our licence notices. The JavaScript that goes into pages is under [0BSD](web/LICENSE), which asks for
+nothing.

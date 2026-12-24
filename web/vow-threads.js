@@ -26,6 +26,10 @@
  * `{ leave }` ends it.
  * From it: `{ output }`, `{ thread, argument }` starts one, `{ ask, args }` calls an import, whose result goes to
  * the memory `answer` of the worker, `{ result }` of a call, and `{ over }` when the program has ended.
+ *
+ * This file goes into every page with threads that `vow build --target web` makes. You may use, copy and
+ * change it for any purpose, without conditions: web/LICENSE.
+ * SPDX-License-Identifier: 0BSD
  */
 
 export function gather({ module, layout, put, processors, state, ended, VowAbort }) {

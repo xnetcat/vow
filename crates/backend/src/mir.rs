@@ -1,5 +1,5 @@
-//! The middle representation of the optimising backends, x86-64 (`x86opt.rs`) and Wasm
-//! (`wasmopt.rs`): a control-flow graph in SSA form.
+//! The middle representation of the optimising backends, x86-64 (`x86opt.rs`), ARM64
+//! (`a64opt.rs`) and Wasm (`wasmopt.rs`): a control-flow graph in SSA form.
 //!
 //! A function is a list of basic blocks over virtual registers (`V`), one 64-bit vreg per
 //! slot of a value (see `layout`). Every vreg has one definition: a function parameter, a
@@ -22,6 +22,7 @@
 //! [`verify`] checks the invariants (one definition, definitions dominate uses, edge
 //! arities) and runs after every pass in builds with debug assertions.
 
+use crate::a64low::ArmOp;
 use crate::check::prim_signature;
 use crate::float;
 pub(crate) use crate::layout::Class;
@@ -73,6 +74,10 @@ pub(crate) enum BinOp {
     /// Rotation to the left, by the count modulo 64. Only `mopt::lower` makes it, after the
     /// vector passes, which do not know it.
     Rotl,
+    /// Rotation of the low 32 bits to the left, by the count modulo 32; the high 32 bits of the
+    /// result are 0. By 0 it cuts a number to 32 bits. Made as `Rotl`, not for WebAssembly, and only
+    /// by constants.
+    Rotl32,
 }
 
 impl BinOp {
@@ -81,7 +86,7 @@ impl BinOp {
     }
 
     pub(crate) fn is_shift(self) -> bool {
-        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl)
+        matches!(self, BinOp::Shl | BinOp::ShrU | BinOp::ShrS | BinOp::Rotl | BinOp::Rotl32)
     }
 
     pub(crate) fn eval(self, x: i64, y: i64) -> i64 {
@@ -97,6 +102,7 @@ impl BinOp {
             BinOp::ShrU => (x as u64).wrapping_shr(y as u32) as i64,
             BinOp::ShrS => x.wrapping_shr(y as u32),
             BinOp::Rotl => x.rotate_left(y as u32 & 63),
+            BinOp::Rotl32 => i64::from((x as u32).rotate_left(y as u32 & 31)),
         }
     }
 }
@@ -399,6 +405,8 @@ pub(crate) enum Inst {
     Div { rem: bool, dst: V, a: Op, b: Op },
     /// The high 64 bits of the signed 128-bit product `a * k`.
     MulHi { dst: V, a: Op, k: i64 },
+    /// The high 64 bits of the 128-bit product of two numbers without sign (x86-64 only).
+    MulHigh { dst: V, a: Op, b: Op },
     /// The address itself.
     Lea { dst: V, addr: Addr },
     /// 1 if the condition holds, else 0.
@@ -436,6 +444,8 @@ pub(crate) enum Inst {
     Vector { kernel: Rc<Kernel>, args: Vec<Op>, rets: Vec<V> },
     /// A word of the process's secret: a constant whose value nobody knows here. Pure.
     Secret { dst: V, word: u8 },
+    /// An instruction only ARM64 has (`a64low.rs`), of up to four integers. Pure.
+    Arm { op: ArmOp, dst: V, args: [Op; 4] },
 }
 
 /// What a load or store moves.
@@ -507,7 +517,7 @@ impl Inst {
                 let u = if op.commutes() || a == b { Until::Start } else { Until::End };
                 f(*b, u, true);
             }
-            Inst::Div { a, b, .. } => {
+            Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                 f(*a, Until::Start, true);
                 f(*b, Until::Clobber, true);
             }
@@ -565,6 +575,7 @@ impl Inst {
                 addr(m, Until::End, &mut f);
             }
             Inst::Check { addr: a, .. } => f(*a, Until::Start, false),
+            Inst::Arm { args, .. } => args.iter().for_each(|a| f(*a, Until::Start, false)),
             Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => {
                 args.iter().for_each(|a| f(*a, Until::Start, true))
             }
@@ -586,7 +597,7 @@ impl Inst {
             *a = a.normal();
         }
         match self {
-            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -623,6 +634,7 @@ impl Inst {
             }
             Inst::Check { addr: a, .. } => f(a),
             Inst::Call { args, .. } | Inst::Rt { args, .. } | Inst::Vector { args, .. } => args.iter_mut().for_each(f),
+            Inst::Arm { args, .. } => args.iter_mut().for_each(f),
         }
     }
 
@@ -641,6 +653,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
+            | Inst::MulHigh { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -656,6 +669,7 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::Arm { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -672,6 +686,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::MulHi { dst, .. }
+            | Inst::MulHigh { dst, .. }
             | Inst::Lea { dst, .. }
             | Inst::Set { dst, .. }
             | Inst::Select { dst, .. }
@@ -687,6 +702,7 @@ impl Inst {
             | Inst::Own { dst }
             | Inst::Secret { dst, .. }
             | Inst::LoadAs { dst, .. }
+            | Inst::Arm { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. } | Inst::StoreAs { .. } | Inst::Update { .. } | Inst::Check { .. } => {}
             Inst::Call { rets, .. } | Inst::Vector { rets, .. } => rets.iter_mut().for_each(f),
@@ -700,6 +716,7 @@ impl Inst {
         match self {
             Inst::Bin { .. }
             | Inst::MulHi { .. }
+            | Inst::MulHigh { .. }
             | Inst::Lea { .. }
             | Inst::Set { .. }
             | Inst::Select { .. }
@@ -709,6 +726,7 @@ impl Inst {
             | Inst::Conv { .. }
             | Inst::FConst { .. }
             | Inst::Secret { .. }
+            | Inst::Arm { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -930,6 +948,8 @@ struct Builder<'a> {
     header: B,
     bounds_checks: bool,
     insts: usize,
+    /// The most instructions there may be.
+    most: usize,
 }
 
 fn cc_of(op: PrimOp) -> Cc {
@@ -984,8 +1004,39 @@ fn bin_of(op: PrimOp) -> Option<BinOp> {
     })
 }
 
-/// The graph of `func`, function `fid` of `program`.
+/// The graph of `func`, function `fid` of `program`. `Err`: it has over [`MAX_INSTS`] instructions.
 pub(crate) fn build(
+    program: &Program,
+    layout: &Layout,
+    records: &Records,
+    fid: FuncId,
+    func: &Func,
+    bounds_checks: bool,
+) -> Result<Fun, BackendError> {
+    let mut f = build_within(MAX_INSTS, program, layout, records, fid, func, bounds_checks)?;
+    if layout.slots(func.ret) == 1 {
+        accumulate(&mut f, fid.0, HEADER);
+    }
+    Ok(f)
+}
+
+/// The graph of a function of any size as the program has it, with every check: no recursion but
+/// a tail call becomes a loop (LANGUAGE.md 9.5). For a backend that has no other one behind it.
+pub(crate) fn build_plain(
+    program: &Program,
+    layout: &Layout,
+    records: &Records,
+    fid: FuncId,
+    func: &Func,
+) -> Result<Fun, BackendError> {
+    build_within(usize::MAX, program, layout, records, fid, func, true)
+}
+
+/// The block where a function starts again after a tail call to itself.
+const HEADER: B = 1;
+
+fn build_within(
+    most: usize,
     program: &Program,
     layout: &Layout,
     records: &Records,
@@ -1001,14 +1052,15 @@ pub(crate) fn build(
         f: Fun::default(),
         cur: 0,
         env: vec![Vec::new(); func.locals.len()],
-        header: 1,
+        header: HEADER,
         bounds_checks,
         insts: 0,
+        most,
     };
     let params = &func.locals[..func.params as usize];
     b.f.params = params.iter().flat_map(|t| b.fresh(*t)).collect();
     let entry_args = b.f.params.iter().map(|v| Op::V(*v)).collect();
-    b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: 1, args: entry_args }));
+    b.f.add_block(vec![], vec![], Term::Jmp(Edge { to: HEADER, args: entry_args }));
     // The loop header; `simplify` removes it from a function that is no loop.
     let loop_params: Vec<V> = params.iter().flat_map(|t| b.fresh(*t)).collect();
     b.cur = b.block(loop_params.clone());
@@ -1019,9 +1071,6 @@ pub(crate) fn build(
         next += n;
     }
     b.eval(&func.body, true)?;
-    if layout.slots(func.ret) == 1 {
-        accumulate(&mut b.f, fid.0, b.header);
-    }
     Ok(b.f)
 }
 
@@ -1039,6 +1088,7 @@ pub(crate) fn build_run(program: &Program, layout: &Layout, records: &Records) -
         header: NONE,
         bounds_checks: false,
         insts: 0,
+        most: MAX_INSTS,
     };
     let (which, record) = (b.f.fresh(), b.f.fresh());
     b.f.params = vec![which, record];
@@ -1194,7 +1244,7 @@ impl Builder<'_> {
 
     fn push(&mut self, i: Inst) -> Result<(), BackendError> {
         self.insts += 1;
-        if self.insts > MAX_INSTS {
+        if self.insts > self.most {
             return Err(BackendError::limit("function too large for the optimising backend"));
         }
         self.f.blocks[self.cur as usize].insts.push(i);
@@ -1560,6 +1610,7 @@ impl Builder<'_> {
         let inst = match op {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
+            PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
             PrimOp::LoadWord if self.records.wasm => Inst::Rt { f: RtFn::Thread(Routine::LoadWord), args: a, ret: Some(dst) },
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad | PrimOp::LoadWord => {
                 let wide = op != PrimOp::Load8;
@@ -1999,7 +2050,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
     let addr = |a: &Addr| is(&a.base, Int) && is(&a.index, Int);
     let dst = |c: Class| i.dst().is_some_and(|d| f.class(d) == c);
     match i {
-        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
+        Inst::Bin { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => is(a, Int) && is(b, Int) && dst(Int),
         Inst::MulHi { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),
@@ -2014,6 +2065,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::BinMem { a, addr: m, .. } => is(a, Int) && addr(m) && dst(Int),
         Inst::Update { addr: a, val, .. } => addr(a) && is(val, Int),
         Inst::Check { addr: a, .. } => is(a, Int),
+        Inst::Arm { args, .. } => args.iter().all(|a| is(a, Int)) && dst(Int),
         Inst::Call { .. } | Inst::Rt { f: RtFn::Host(_), .. } => true,
         Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),
         Inst::FBin { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),

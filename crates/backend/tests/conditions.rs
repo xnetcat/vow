@@ -292,3 +292,29 @@ fn choices_inside_choices() {
         .collect();
     check_all(&programs);
 }
+
+/// `x % d == 0` for `d` of 1 and -1, which is a test of no bits at all, next to those of
+/// some: as a value, as a choice, added to a number and as a branch.
+#[test]
+fn remainders_of_powers_of_two() {
+    let mut pb = ProgramBuilder::new();
+    let fs: Vec<FuncId> = [1, -1, 2, -8, i64::MIN]
+        .iter()
+        .map(|&d| {
+            pb.func(&format!("by_{d}"), &[Ty::I64, Ty::I64], Ty::I64, |fb, p| {
+                let (x, y) = (p[0].clone(), p[1].clone());
+                let zero = |x: &Expr| eq(rem(x.clone(), int(d)), int(0));
+                let value = if_(zero(&x), int(1), int(0), Ty::I64);
+                let choice = if_(zero(&x), y.clone(), add(y.clone(), int(1)), Ty::I64);
+                let sum = add(y.clone(), if_(zero(&y), int(1), int(0), Ty::I64));
+                let all = add(mul(value, int(100)), add(mul(choice, int(10)), sum));
+                fb.let_(Ty::I64, all, |fb, all| if_(zero(&x), fb.seq(print(int(d)), all.clone()), all, Ty::I64))
+            })
+        })
+        .collect();
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let calls = fs.iter().flat_map(|f| [(0, 1), (1, 0), (8, 3), (-7, 16), (i64::MIN, -1)].map(|(x, y)| call(*f, vec![int(x), int(y)])));
+        calls.fold(int(0), |rest, c| fb.seq(print(c), rest))
+    });
+    check("remainders", pb.finish(main));
+}

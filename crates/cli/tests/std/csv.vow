@@ -1,0 +1,168 @@
+// `std/csv.vow`: records, what is wrong and on which line, writing, and long hostile input.
+// `peer/csv.mjs` compares it with a parser in Node, also in pieces and through a pipe.
+import "std/csv.vow";
+
+fn shown_row(out: Str, ref x: csv.Row) -> Str {
+  let v = csv.fields(x);
+  let out = vec.fold(
+    Str, Str, v, out, fn(out: Str, ref s: Str) => Str.push(Str.concat(Str.push(out, '['), s), ']')
+  );
+  let _ = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  Str.push(out, ';')
+}
+
+// `[a][b];[c];`, or the line and the reason.
+fn shown(ref s: Str, separator: i64) -> Str {
+  match csv.parse(s, separator) {
+    bad(line, why) => {
+      let r = Str.concat(Str.push(std.push_i64("", line), ' '), why);
+      let _ = Str.drop(why);
+      r
+    },
+    ok(rows) => {
+      let r = vec.fold(csv.Row, Str, rows, "", shown_row);
+      let _ = csv.free_rows(rows);
+      r
+    },
+  }
+}
+
+fn reads(ref s: Str, ref want: Str) -> Bool {
+  let r = shown(s, ',');
+  let good = Str.eq(r, want);
+  let _ = Str.drop(r);
+  good
+}
+
+proc test.records() -> Bool {
+  reads("a,b\r\nc,d\r\n", "[a][b];[c][d];") && reads("a,b\nc", "[a][b];[c];") && reads("", "")
+    && reads(",", "[][];") && reads("a,", "[a][];") && reads("\n\r\n\na\n\n", "[a];")
+    && reads("\"\"", "[];") && reads("\"\"\r\n\"\"\n", "[];[];") && reads(" a , b ", "[ a ][ b ];")
+    && reads("\xef\xbb\xbfa,b", "[a][b];") && reads("\xef\xbb\xbf\"a\"", "[a];")
+    && reads("\xef\xbb", "[\xef\xbb];")
+}
+
+proc test.quotes() -> Bool {
+  reads("\"a,b\",\"c\nd\"\r\n\"e\"\"f\"", "[a,b][c\nd];[e\"f];") && reads("\"\"\"\"", "[\"];")
+    && reads("\"a\r\nb\",c", "[a\r\nb][c];")
+}
+
+proc test.mistakes() -> Bool {
+  reads("a\nb,c\"d\n", "2 a quote in a field that does not begin with one")
+    && reads("\"a\"b", "1 something after a closing quote")
+    && reads("a\rb", "1 a carriage return without a line feed")
+    && reads("a\r", "1 a carriage return without a line feed")
+    && reads("\"1\n2\n3\",x\n\ny,\"z", "5 a quote is not closed")
+    && reads("\"a\" ,b", "1 something after a closing quote")
+}
+
+proc test.separators() -> Bool {
+  let r = shown("a;b,c;\"d;e\"", ';');
+  let good = Str.eq(r, "[a][b,c][d;e];");
+  Str.drop(r);
+  let r = shown("a\tb c\t", '\t');
+  let good = Str.eq(r, "[a][b c][];") && good;
+  Str.drop(r);
+  good
+}
+
+fn index(ref r: csv.Row, name: Str) -> i64 {
+  let i = csv.place(r, name);
+  let _ = Str.drop(name);
+  i
+}
+
+proc test.columns() -> Bool {
+  match csv.parse("id,name,\"a, b\"\n7,Ann,", ',') {
+    bad(line, why) => {
+      Str.drop(why);
+      false
+    },
+    ok(rows) => {
+      let n = vec.len(csv.Row, rows);
+      let good = if 1 < n {
+        let i = index(vec.at(csv.Row, rows, 0), "name");
+        let name = csv.field(vec.at(csv.Row, rows, 1), i);
+        let none = csv.field(vec.at(csv.Row, rows, 1), 3);
+        let r = i == 1 && Str.eq(name, "Ann") && Str.len(none) == 0
+          && index(vec.at(csv.Row, rows, 0), "a, b") == 2 && index(vec.at(csv.Row, rows, 0), "nam")
+          == -1 && csv.count(vec.at(csv.Row, rows, 1)) == 3
+          && csv.is(vec.at(csv.Row, rows, 1), 2, "") && !csv.is(vec.at(csv.Row, rows, 1), 3, "");
+        Str.drop(name);
+        Str.drop(none);
+        r
+      } else {
+        false
+      };
+      csv.free_rows(rows);
+      good
+    },
+  }
+}
+
+fn written(v: vec.Vec(Str), ref want: Str) -> Bool {
+  let s = csv.push("", v, ',');
+  let _ = vec.free_all(Str, v, fn(s: Str) => Str.drop(s));
+  let r = Str.eq(s, want);
+  let _ = Str.drop(s);
+  r
+}
+
+proc test.writing() -> Bool {
+  written(
+    vec.push(Str, vec.push(Str, vec.push(Str, vec.new(Str), "a b"), "say \"hi\", you"), ""),
+    "a b,\"say \"\"hi\"\", you\",\r\n"
+  ) && written(vec.push(Str, vec.new(Str), ""), "\"\"\r\n")
+    && written(vec.push(Str, vec.push(Str, vec.new(Str), "\n"), "\r"), "\"\n\",\"\r\"\r\n")
+    && written(vec.new(Str), "\r\n")
+}
+
+fn repeated(s: Str, ref what: Str, n: i64) -> Str decreases n {
+  if 0 < n { repeated(Str.concat(s, what), what, n - 1) } else { s }
+}
+
+proc test.long_input() -> Bool {
+  let commas = repeated("", ",,,,,,,,,,", 30000);
+  let quotes = Str.push(repeated("\"", "\"\"\"\"\"\"\"\"\"\"", 30000), 'x');
+  let lines = repeated("", "\n\r\n\"\"\n", 100000);
+  let good = match csv.parse(commas, ',') {
+    bad(_, why) => {
+      Str.drop(why);
+      false
+    },
+    ok(rows) => {
+      let n = if 0 < vec.len(csv.Row, rows) { csv.count(vec.at(csv.Row, rows, 0)) } else { 0 };
+      csv.free_rows(rows);
+      n == 300001
+    },
+  };
+  let good = (
+    match csv.parse(quotes, ',') {
+      bad(line, why) => {
+        Str.drop(why);
+        line == 1
+      },
+      ok(rows) => {
+        csv.free_rows(rows);
+        false
+      },
+    }
+  ) && good;
+  let good = (
+    match csv.parse(lines, ',') {
+      bad(line, why) => {
+        Str.drop(why);
+        false
+      },
+      ok(rows) => {
+        let n = vec.len(csv.Row, rows);
+        csv.free_rows(rows);
+        n == 100000
+      },
+    }
+  ) && good;
+  Str.drop(commas);
+  Str.drop(quotes);
+  Str.drop(lines);
+  good
+}

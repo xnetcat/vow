@@ -44,6 +44,7 @@
 //! are known to be apart only when they have the same base and index and their
 //! displacements do not overlap.
 
+use crate::a64low;
 use crate::float;
 use crate::mir::{
     min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn, Term, B,
@@ -63,6 +64,8 @@ pub(crate) struct Traits {
     /// Instructions have the operand forms of x86: 32-bit immediates, sums with a scaled
     /// term, operands in memory.
     pub(crate) x86_forms: bool,
+    /// They have those of ARM64 (`a64low.rs`).
+    pub(crate) arm64_forms: bool,
     /// A jump may lead anywhere. Without it the graph has to stay reducible (every loop is
     /// entered at one block), which copies of a dispatch would break.
     pub(crate) free_jumps: bool,
@@ -75,15 +78,20 @@ pub(crate) struct Traits {
 }
 
 impl Traits {
-    pub(crate) fn x86(bounds_checks: bool, registers: usize) -> Traits {
-        Traits { bounds_checks, mul_high: true, x86_forms: true, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
+    pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits {
+        Traits { bounds_checks, mul_high: true, x86_forms: true, arm64_forms: false, free_jumps: true, frame: Some(registers), inline_in_loop: 160 }
+    }
+
+    /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
+    pub(crate) const fn arm64(bounds_checks: bool) -> Traits {
+        Traits { x86_forms: false, arm64_forms: true, ..Traits::x86(bounds_checks, 8) }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
-    pub(crate) fn wasm() -> Traits {
-        Traits { bounds_checks: false, mul_high: false, x86_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
+    pub(crate) const fn wasm() -> Traits {
+        Traits { bounds_checks: false, mul_high: false, x86_forms: false, arm64_forms: false, free_jumps: false, frame: None, inline_in_loop: 60 }
     }
 }
 
@@ -136,7 +144,7 @@ thread_local! {
 /// Builds with debug assertions verify the graph after every pass, for the first
 /// [`MAX_CHECKED`] instructions of a program: enough for every test program, and large
 /// programs still compile in reasonable time.
-fn check(f: &Fun, what: &str) {
+pub(crate) fn check(f: &Fun, what: &str) {
     if cfg!(debug_assertions) {
         let left = UNCHECKED.get().checked_sub(f.size());
         if let Some(left) = left {
@@ -674,6 +682,19 @@ impl Numberer<'_> {
         }
     }
 
+    /// A value with the same low `bits` bits as `op`, before it was masked or its sign repeated.
+    fn low_bits(&self, mut op: Op, bits: i64) -> Op {
+        while let Some(&Inst::Bin { op: outer, a, b: Op::I(k), .. }) = self.def(op) {
+            let mask = (1i64 << bits) - 1;
+            op = match (outer, self.def(a)) {
+                (BinOp::And, _) if k & mask == mask => a,
+                (BinOp::ShrS | BinOp::ShrU, Some(&Inst::Bin { op: BinOp::Shl, a: x, b: Op::I(j), .. })) if j == k && (0..=64 - bits).contains(&k) => x,
+                _ => break,
+            };
+        }
+        op
+    }
+
     /// Whether `op` is 0 or 1.
     fn truth(&self, op: Op, fuel: u32) -> bool {
         match (self.def(op), op) {
@@ -974,6 +995,8 @@ impl Numberer<'_> {
                 _ => Simple::Inst(i.clone()),
             },
             Inst::MulHi { a: Op::I(x), k, .. } => Simple::Is(Op::I(((i128::from(x) * i128::from(k)) >> 64) as i64)),
+            Inst::MulHigh { a: Op::I(x), b: Op::I(y), .. } => Simple::Is(Op::I(crate::wide::mul_high(x, y))),
+            Inst::MulHigh { a: Op::I(0 | 1), .. } | Inst::MulHigh { b: Op::I(0 | 1), .. } => Simple::Is(Op::I(0)),
             Inst::Copy { src, .. } => Simple::Is(src),
             Inst::Set { dst, cond } => {
                 let c = self.cond(cond);
@@ -1024,7 +1047,8 @@ impl Numberer<'_> {
                 // The store rounds.
                 let val = match self.def(val) {
                     Some(Inst::FUn { op: FUnOp::Narrow, a, .. }) if elem == Elem::F32 => *a,
-                    _ => val,
+                    _ if elem == Elem::F32 => val,
+                    _ => self.low_bits(val, 8 * elem.bytes()),
                 };
                 Simple::Inst(Inst::StoreAs { elem, addr: self.plain_addr(addr), val })
             }
@@ -1811,7 +1835,7 @@ fn speculation_cost(i: &Inst) -> Option<u32> {
     Some(match i {
         Inst::Bin { op: BinOp::Mul, .. } => 2,
         Inst::Div { b: Op::I(d), .. } if d.unsigned_abs().is_power_of_two() => 3,
-        Inst::Div { .. } | Inst::MulHi { .. } => 6,
+        Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => 6,
         Inst::Select { .. } | Inst::Set { .. } => 2,
         Inst::Const { .. } | Inst::Copy { .. } => 0,
         Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => 12,
@@ -2421,7 +2445,12 @@ struct Lower<'a> {
     here: u32,
     out: Vec<Inst>,
     mul_high: bool,
+    /// Whether there are instructions on the low 32 bits of a register.
+    half_registers: bool,
 }
+
+/// The mask of the low 32 bits.
+const LOW32: i64 = 0xffff_ffff;
 
 /// The values used by more than addresses and the sums and products that make them up.
 fn needed_values(f: &Fun, cfg: &Cfg) -> Vec<bool> {
@@ -2469,6 +2498,31 @@ impl Lower<'_> {
             ((BinOp::Shl, x, k), (BinOp::ShrU, y, j)) | ((BinOp::ShrU, y, j), (BinOp::Shl, x, k)) if x == y && k + j == 64 => Some((x, k)),
             _ => None,
         }
+    }
+
+    /// `x` and `k` if the low 32 bits of `a` are those of `x`, rotated to the left by `k`: if `a` is
+    /// `(y | x << 32) >> (32 - k)` (unsigned), where `y` is the low 32 bits of `x` and nothing else.
+    fn half_rotation(&self, a: Op) -> Option<(Op, i64)> {
+        let bin = |o: Op| match o {
+            Op::V(v) => match self.def.get(v) {
+                Some(&Inst::Bin { op, a, b, .. }) => Some((op, a, b)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (BinOp::ShrU, both, Op::I(k @ 1..=31)) = bin(a)? else { return None };
+        let (BinOp::Or | BinOp::Xor | BinOp::Add, p, q) = bin(both)? else { return None };
+        [(p, q), (q, p)].into_iter().find_map(|(low, high)| {
+            let (BinOp::Shl, x, Op::I(32)) = bin(high)? else { return None };
+            let cut = match bin(low)? {
+                (BinOp::And, y, Op::I(LOW32)) if y == x => true,
+                // `simplify` takes the mask away where it sees that it does nothing.
+                (BinOp::And, _, Op::I(m)) => low == x && (0..=LOW32).contains(&m),
+                (BinOp::ShrU, _, Op::I(j)) => low == x && (32..64).contains(&j),
+                _ => false,
+            };
+            cut.then_some((x, 32 - k))
+        })
     }
 
     fn emit(&mut self, make: impl FnOnce(V) -> Inst) -> Op {
@@ -2766,7 +2820,7 @@ fn lower(f: &mut Fun, traits: &Traits) {
             def.set(d, i);
         }
     }
-    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high };
+    let mut lo = Lower { def, def_block: crate::mir::def_blocks(f), cfg: &cfg, needed: needed_values(f, &cfg), dividends: dividends(f, &cfg), here: NONE, out: Vec::new(), mul_high: traits.mul_high, half_registers: traits.x86_forms || traits.arm64_forms };
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
         let mut insts = std::mem::take(&mut f.blocks[b as usize].insts);
@@ -2785,6 +2839,14 @@ fn lower(f: &mut Fun, traits: &Traits) {
                 Inst::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, dst, a, b } => {
                     if let Some((x, k)) = lo.rotation(a, b) {
                         i = Inst::Bin { op: BinOp::Rotl, dst, a: x, b: Op::I(k) };
+                    }
+                }
+                Inst::Bin { op: BinOp::And, dst, a, b: Op::I(LOW32) } if lo.half_registers => {
+                    if let Some((x, k)) = lo.half_rotation(a) {
+                        i = Inst::Bin { op: BinOp::Rotl32, dst, a: x, b: Op::I(k) };
+                    } else if traits.x86_forms {
+                        // Such a mask is no immediate of x86-64; ARM64 has it.
+                        i = Inst::Bin { op: BinOp::Rotl32, dst, a, b: Op::I(0) };
                     }
                 }
                 _ => {}
@@ -2887,6 +2949,12 @@ fn legalize(f: &mut Fun) {
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
                 Inst::MulHi { a, .. } => x.register(a),
+                Inst::MulHigh { a, b, .. } => {
+                    if matches!(b, Op::I(_)) {
+                        std::mem::swap(a, b);
+                    }
+                    x.register(b);
+                }
                 Inst::Set { cond, .. } => x.cond(cond),
                 Inst::Select { cond, t, f, .. } => match min_max(*cond, *t, *f) {
                     Some((_, mut a, mut b)) => {
@@ -2946,6 +3014,7 @@ fn legalize(f: &mut Fun) {
                 | Inst::Copy { .. }
                 | Inst::MemSize { .. }
                 | Inst::Own { .. }
+                | Inst::Arm { .. }
                 | Inst::Secret { .. }
                 | Inst::Call { .. }
                 | Inst::Vector { .. }
@@ -2962,7 +3031,7 @@ fn legalize(f: &mut Fun) {
     x.floats.into_iter().for_each(|v| f.set_class(v, Class::Float));
 }
 
-fn count_uses(f: &Fun) -> Vec<u32> {
+pub(crate) fn count_uses(f: &Fun) -> Vec<u32> {
     let mut uses = vec![0u32; f.nv as usize];
     for b in &f.blocks {
         b.insts.iter().for_each(|i| i.uses(|v| uses[v as usize] += 1));
@@ -3247,10 +3316,11 @@ fn split_frame(f: &mut Fun) -> Option<B> {
     let mut copies = Vec::new();
     let mut nv = f.nv;
     let mut olds = Vec::new();
+    let memory = a64low::memory(f);
     for &b in cfg.rpo.iter().filter(|b| inside(**b)) {
         let mut fix = |o: &mut Op| {
             if let Op::V(v) = o {
-                if !inside(def[*v as usize]) {
+                if !inside(def[*v as usize]) && Some(*v) != memory {
                     let old = *v;
                     *v = *names.entry(old).or_insert_with(|| {
                         copies.push(Inst::Copy { dst: nv, src: Op::V(old) });
@@ -3275,7 +3345,7 @@ fn split_frame(f: &mut Fun) -> Option<B> {
 
 /// Afterwards only `Jmp` passes arguments: other edges with arguments go through a new
 /// block, where the moves for them go.
-fn split_edges(f: &mut Fun) {
+pub(crate) fn split_edges(f: &mut Fun) {
     for b in 0..f.blocks.len() {
         if matches!(f.blocks[b].term, Term::Jmp(_)) {
             continue;
@@ -3316,6 +3386,13 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     if traits.x86_forms {
         legalize(f);
     }
+    if traits.arm64_forms {
+        a64low::pointers(f);
+        a64low::legalize(f);
+        check(f, "pointers");
+        // Accesses to one object share a pointer.
+        number_values(f, funcs, true);
+    }
     if !Cfg::new(f).loops.is_empty() {
         hoist(f, funcs, !bounds_checks);
         check(f, "second hoist");
@@ -3326,11 +3403,17 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
     if traits.x86_forms {
         combine(f);
     }
+    if traits.arm64_forms {
+        a64low::combine(f);
+    }
     remove_dead(f);
     check(f, "combine");
     if traits.x86_forms {
         // Merging blocks may have put constants where they do not fit.
         legalize(f);
+    }
+    if traits.arm64_forms {
+        a64low::legalize(f);
     }
     sink(f);
     check(f, "sink");

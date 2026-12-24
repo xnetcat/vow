@@ -225,9 +225,9 @@ fn keys_made_for_a_known_secret_cost_what_other_keys_cost() {
 fn keys_made_for_a_known_secret_are_fast_natively() {
     let src = flood(100_000, 1);
     let env = check_files(&[VEC, OPTION, TABLE, INTMAP, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
-    let linux = vow_lower::lower_for(&env, vow_backend::Target::X86_64Linux).unwrap_or_else(|d| panic!("{d:#?}"));
+    let here = vow_lower::lower_for(&env, host()).unwrap_or_else(|d| panic!("{d:#?}"));
     let start = std::time::Instant::now();
-    let o = native_with(&linux, &vow_backend::Options::default());
+    let o = native_with(&here, &vow_backend::Options::default());
     let took = start.elapsed();
     eprintln!("100000 keys made for the interpreter's secret: {took:?} natively");
     assert_eq!(o.output, b"100000\n");

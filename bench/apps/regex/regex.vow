@@ -1,0 +1,113 @@
+// Six regular expressions over four megabytes of made-up log lines: five times all matches of each, and the sum of where they are.
+import "std/env.vow";
+import "std/io.vow";
+import "std/regex.vow";
+
+fn next(x: i64) -> i64 { i64.rem(x * 1366 + 150889, 714025) }
+
+fn word(s: Str, x: i64) -> Str {
+  let k = i64.rem(x, 8);
+  Str.concat(
+    s,
+    if k == 0 {
+      "request"
+    } else if k == 1 {
+      "running"
+    } else if k == 2 {
+      "timeout"
+    } else if k == 3 {
+      "user"
+    } else if k == 4 {
+      "sending"
+    } else if k == 5 {
+      "cache"
+    } else if k == 6 {
+      "42"
+    } else {
+      "café"
+    },
+  )
+}
+
+fn words(s: Str, x: i64, n: i64) -> Str decreases n {
+  if 0 < n { words(word(Str.push(s, ' '), x), next(x), n - 1) } else { s }
+}
+
+fn two(s: Str, n: i64) -> Str { std.push_i64(if n < 10 { Str.push(s, '0') } else { s }, n) }
+
+proc lines(n: i64) -> Str {
+  loop (i: i64 = 0, x: i64 = 1, s: Str = "") -> Str {
+    if i < n {
+      let s = Str.push(
+        two(Str.push(two(Str.concat(s, "2026-"), 1 + i64.rem(x, 12)), '-'), 1 + i64.rem(x, 28)), ' '
+      );
+      let s = Str.concat(
+        s, if i64.rem(x, 50) == 0 { "ERROR" } else if i64.rem(x, 5) == 0 { "WARN" } else { "INFO" }
+      );
+      let s = words(s, x, 6);
+      let s = if i64.rem(x, 7) == 0 {
+        Str.concat(std.push_i64(Str.concat(s, " from user"), x), "@example.com")
+      } else {
+        s
+      };
+      continue(i + 1, next(x), Str.push(s, '\n'))
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc count(ref s: Str, p: Str) -> Unit {
+  match regex.compile(p) {
+    bad(at, why) => std.print_line(why),
+    ok(r) => {
+      let sum = loop (k: i64 = 0, sum: i64 = 0) -> i64 {
+        if k < 5 {
+          let v = regex.find_all(r, s);
+          let sum = vec.fold(
+            regex.Span, i64, v, sum + vec.len(regex.Span, v),
+            fn(n: i64, x: regex.Span) => n * 31 + x.from + x.to
+          );
+          vec.drop(regex.Span, v);
+          continue(k + 1, sum)
+        } else {
+          break(sum)
+        }
+      };
+      std.print_line(std.push_i64("", sum));
+      regex.free(r)
+    },
+  }
+  Str.drop(p)
+}
+
+proc main() -> i64 {
+  let s = lines(80000);
+  let all = "dates words mail errors ending names";
+  let which = match env.args() {
+    ok(l) => {
+      let w = text.nth(l, 0, Str.clone(all));
+      text.drop_list(l);
+      w
+    },
+    error(_) => Str.clone(all),
+  };
+  if text.contains(which, "dates") {
+    count(s, "([0-9]{4})-([0-9]{2})-([0-9]{2})")
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "words") { count(s, "\\w+") } else { Unit.unit }
+  if text.contains(which, "mail") {
+    count(s, "[a-z0-9.]+@[a-z0-9]+\\.(com|org)")
+  } else {
+    Unit.unit
+  }
+  if text.contains(which, "errors") { count(s, "(?m)^.*ERROR.*$") } else { Unit.unit }
+  if text.contains(which, "ending") { count(s, "[a-z]+ing\\b") } else { Unit.unit }
+  if text.contains(which, "names") { count(s, "timeout|cache|request [a-z]+") } else { Unit.unit }
+  Str.drop(which);
+  Str.drop(all);
+  Str.drop(s);
+  0
+}

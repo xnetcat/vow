@@ -1,0 +1,80 @@
+// A sorted map from numbers to numbers: a million random keys put in, looked up, the first one after a
+// random number found, a range added up, and half of the keys taken out.
+import "std/ordmap.vow";
+
+fn next(x: i64) -> i64 { i64.and(x * 1103515245 + 12345, 2147483647) }
+
+fn up(x: i64, y: i64) -> Bool { x <= y }
+
+type State : Own { state(m: ordmap.Map(i64, i64, up), x: i64, sum: i64) }
+
+proc fill(n: i64) -> State {
+  loop (i: i64 = 0, x: i64 = 5, m: ordmap.Map(i64, i64, up) = ordmap.new(i64, i64, up)) -> State {
+    if i < n {
+      continue(i + 1, next(x), ordmap.set(i64, i64, up, m, i64.shr_u(x, 8), i))
+    } else {
+      break(State.state(m, x, 0))
+    }
+  }
+}
+
+proc look_up(n: i64, s: State) -> State {
+  let state(m, x, sum) = s;
+  loop (i: i64 = 0, x: i64 = x, sum: i64 = sum, m: ordmap.Map(i64, i64, up) = m) -> State {
+    if i < n {
+      let k = i64.shr_u(x, 8);
+      let a = ordmap.get(i64, i64, up, m, k, 0);
+      let b = match ordmap.read(
+        i64, i64, i64, up, m, ordmap.above(i64, i64, up, m, k), fn(k: i64, v: i64) => k
+      ) {
+        none => 0,
+        some(k) => k,
+      };
+      continue(i + 1, next(x), i64.xor(sum * 3, a + b), m)
+    } else {
+      break(State.state(m, x, sum))
+    }
+  }
+}
+
+proc ranges(n: i64, s: State) -> State {
+  let state(m, x, sum) = s;
+  loop (i: i64 = 0, x: i64 = x, sum: i64 = sum, m: ordmap.Map(i64, i64, up) = m) -> State {
+    if i < n {
+      let k = i64.shr_u(x, 8);
+      let to = k + 1000;
+      let a = ordmap.fold_range(
+        i64, i64, i64, up, m, k, to, 0, fn(a: i64, k: i64, v: i64) => a + k + v
+      );
+      continue(i + 1, next(x), i64.xor(sum * 3, a), m)
+    } else {
+      break(State.state(m, x, sum))
+    }
+  }
+}
+
+proc remove(n: i64, s: State) -> State {
+  let state(m, x, sum) = s;
+  loop (i: i64 = 0, x: i64 = 5, sum: i64 = sum, m: ordmap.Map(i64, i64, up) = m) -> State {
+    if i < n {
+      let k = i64.shr_u(x, 8);
+      match ordmap.remove(i64, i64, up, m, k) {
+        missing(m) => continue(i + 1, next(x), sum, m),
+        removed(m, k, v) => continue(i + 1, next(x), sum + v, m),
+      }
+    } else {
+      break(State.state(m, x, sum))
+    }
+  }
+}
+
+proc main() -> i64 {
+  let state(m, x, sum) = remove(500000, ranges(100000, look_up(1000000, fill(1000000))));
+  io.print_i64(sum);
+  io.print_i64(ordmap.len(i64, i64, up, m));
+  io.print_i64(
+    ordmap.fold(i64, i64, i64, up, m, 0, fn(a: i64, k: i64, v: i64) => i64.xor(a * 3, k + v))
+  );
+  ordmap.free(i64, i64, up, m, fn(k: i64) => Unit.unit, fn(v: i64) => Unit.unit);
+  0
+}

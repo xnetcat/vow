@@ -80,29 +80,43 @@ fn bit_operations_and_shifts_with_any_count() {
     ];
     let values = [0, 1, -1, 5, -6, MIN, MAX, 0x0123_4567_89AB_CDEF, -0x7000_0000_0000_1234];
     let counts = [0, 1, 2, 7, 31, 32, 33, 62, 63, 64, 65, 127, 128, -1, -63, -64, MIN, MAX, 1 << 32, (1 << 40) + 3];
-    let pairs: Vec<(i64, i64)> = values.iter().flat_map(|a| counts.iter().map(|b| (*a, *b))).collect();
     for (op, f) in ops {
-        let want: Vec<i64> = pairs.iter().map(|&(a, b)| f(a, b)).collect();
-        // Both operands unknown; then each constant in turn; then both.
-        expect(&format!("{:?}", op), opaque_binop(op, &pairs), &want, 0);
-        let mut pb = ProgramBuilder::new();
-        let right: Vec<FuncId> =
-            counts.iter().map(|b| pb.func("right", &[Ty::I64], Ty::I64, |_, p| prim(op, vec![p[0].clone(), int(*b)]))).collect();
-        let left: Vec<FuncId> =
-            values.iter().map(|a| pb.func("left", &[Ty::I64], Ty::I64, |_, p| prim(op, vec![int(*a), p[0].clone()]))).collect();
-        let mut want = Vec::new();
-        let mut prints = Vec::new();
-        for (i, &a) in values.iter().enumerate() {
-            for (j, &b) in counts.iter().enumerate() {
-                prints.push(call(right[j], vec![int(a)]));
-                prints.push(call(left[i], vec![int(b)]));
-                prints.push(prim(op, vec![int(a), int(b)]));
-                want.extend([f(a, b); 3]);
-            }
-        }
-        let m = pb.func("main", &[], Ty::I64, |fb, _| prints.into_iter().rev().fold(int(0), |body, e| fb.seq(print(e), body)));
-        expect(&format!("{:?} with constants", op), pb.finish(m), &want, 0);
+        every_way(op, f, &values, &counts);
     }
+}
+
+/// `op` of every pair, with both operands unknown, with each constant in turn, and with both.
+fn every_way(op: PrimOp, f: fn(i64, i64) -> i64, values: &[i64], others: &[i64]) {
+    let pairs: Vec<(i64, i64)> = values.iter().flat_map(|a| others.iter().map(|b| (*a, *b))).collect();
+    let want: Vec<i64> = pairs.iter().map(|&(a, b)| f(a, b)).collect();
+    expect(&format!("{:?}", op), opaque_binop(op, &pairs), &want, 0);
+    let mut pb = ProgramBuilder::new();
+    let right: Vec<FuncId> =
+        others.iter().map(|b| pb.func("right", &[Ty::I64], Ty::I64, |_, p| prim(op, vec![p[0].clone(), int(*b)]))).collect();
+    let left: Vec<FuncId> =
+        values.iter().map(|a| pb.func("left", &[Ty::I64], Ty::I64, |_, p| prim(op, vec![int(*a), p[0].clone()]))).collect();
+    let mut want = Vec::new();
+    let mut prints = Vec::new();
+    for (i, &a) in values.iter().enumerate() {
+        for (j, &b) in others.iter().enumerate() {
+            prints.push(call(right[j], vec![int(a)]));
+            prints.push(call(left[i], vec![int(b)]));
+            prints.push(prim(op, vec![int(a), int(b)]));
+            want.extend([f(a, b); 3]);
+        }
+    }
+    let m = pb.func("main", &[], Ty::I64, |fb, _| prints.into_iter().rev().fold(int(0), |body, e| fb.seq(print(e), body)));
+    expect(&format!("{:?} with constants", op), pb.finish(m), &want, 0);
+}
+
+#[test]
+fn the_high_half_of_a_product_of_numbers_without_sign() {
+    let high = |a: i64, b: i64| ((a as u64 as u128 * b as u64 as u128) >> 64) as i64;
+    let values = [
+        0, 1, -1, 2, -2, 3, MIN, MAX, MIN + 1, 0xffff_ffff, 1 << 32, (1 << 32) + 1, -(1 << 32), 0x0123_4567_89AB_CDEF,
+        -0x7000_0000_0000_1234, 0x7fff_ffff_ffff_0001, -0xffff_ffff,
+    ];
+    every_way(PrimOp::MulHigh, high, &values, &values);
 }
 
 #[test]
@@ -451,7 +465,7 @@ fn self_tail_call_loop_50_million_native() {
         eprintln!("50M-iteration loop under Node (incl. startup): {:?}", start.elapsed());
         assert_eq!(out, Ok(Outcome::returned(&[want], want)));
 
-        let elf = emit_elf_x86_64(&p).unwrap();
+        let elf = emit_executable(&p).unwrap();
         let start = std::time::Instant::now();
         let (output, status) = run_elf(&elf).unwrap();
         eprintln!("50M-iteration loop as ELF: {:?}", start.elapsed());
@@ -592,31 +606,40 @@ fn unit_and_bool_values_cross_calls() {
 }
 
 #[test]
-fn emitted_wasm_and_elf_have_the_expected_shape() {
+fn emitted_files_have_the_expected_shape() {
     in_both_modes(|| {
         let p = fib_program(10);
         let wasm = emit_wasm(&p).unwrap();
         assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0");
-        let elf = emit_elf_x86_64(&p).unwrap();
-        assert_eq!(&elf[..4], b"\x7fELF");
-        if std::path::Path::new("/usr/bin/readelf").exists() || which("readelf") {
-            let path = scratch_path("readelf", "elf");
-            std::fs::write(&path, &elf).unwrap();
-            for flag in ["-h", "-l"] {
-                let out = std::process::Command::new("readelf").arg("-W").arg(flag).arg(&path).output().unwrap();
-                let text = String::from_utf8_lossy(&out.stdout);
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert!(out.status.success() && err.trim().is_empty(), "readelf {}: {}", flag, err);
-                if flag == "-h" {
-                    assert!(text.contains("EXEC (Executable file)") && text.contains("X86-64"), "{}", text);
-                } else {
-                    assert!(text.contains("LOAD") && text.contains("GNU_STACK"), "{}", text);
-                    assert!(!text.contains("INTERP") && !text.contains("DYNAMIC"), "{}", text);
-                }
+        let options = Options { optimize: optimize(), ..Options::default() };
+        for (target, machine) in [(Target::X86_64Linux, "X86-64"), (Target::Arm64Linux, "AArch64")] {
+            let elf = vow_backend::emit_native(&p, &options, target).unwrap();
+            assert_eq!(&elf[..4], b"\x7fELF");
+            if which("readelf") {
+                readelf(&elf, machine);
             }
-            let _ = std::fs::remove_file(path);
         }
+        let macos = vow_backend::emit_native(&p, &options, Target::Arm64Macos).unwrap();
+        assert_eq!(&macos[..4], [0xCF, 0xFA, 0xED, 0xFE]); // see `arm64.rs`
     });
+}
+
+fn readelf(elf: &[u8], machine: &str) {
+    let path = scratch_path("readelf", "elf");
+    std::fs::write(&path, elf).unwrap();
+    for flag in ["-h", "-l"] {
+        let out = std::process::Command::new("readelf").arg("-W").arg(flag).arg(&path).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && err.trim().is_empty(), "readelf {}: {}", flag, err);
+        if flag == "-h" {
+            assert!(text.contains("EXEC (Executable file)") && text.contains(machine), "{}", text);
+        } else {
+            assert!(text.contains("LOAD") && text.contains("GNU_STACK"), "{}", text);
+            assert!(!text.contains("INTERP") && !text.contains("DYNAMIC"), "{}", text);
+        }
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 fn which(cmd: &str) -> bool {

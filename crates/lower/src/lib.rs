@@ -41,6 +41,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod built;
 mod chan;
 mod funcs;
 mod host;
@@ -76,6 +77,7 @@ use vow_kernel::{pretty, Binding, Env};
 
 pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 
+use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -98,12 +100,12 @@ pub mod codes {
     pub const E_TOO_MANY_INSTANCES: &str = "E3013";
     pub const E_EXTERN_SIG: &str = "E3014";
     pub const E_EXPORT_SIG: &str = "E3015";
-    // E3016 was a parameter `T: Own` at run time, which version 2 allows, and E3050 a `spawn` or a
-    // channel in a program for WebAssembly. Not to be reused.
+    // E3016 was a parameter `T: Own` at run time, which version 2 allows. Not to be reused.
     pub const E_EXPORT_OPEN_TYPE: &str = "E3055";
     pub const E_EXPORT_HANDLES: &str = "E3056";
     pub const E_EXPORT_NAME: &str = "E3057";
     pub const E_INTERNAL: &str = "E3999";
+    pub const E_NO_THREADS: &str = "E3050";
     pub const E_PAGE_WAITS: &str = "E3060";
 
     /// Every lowering code with a one-line description.
@@ -127,6 +129,7 @@ pub mod codes {
         (E_EXPORT_HANDLES, "an `export` function with more than one linear parameter besides strings"),
         (E_EXPORT_NAME, "an `export` function with a name that belongs to the runtime (`vow.*`)"),
         (E_INTERNAL, "lowering produced an invalid program (a compiler bug)"),
+        (E_NO_THREADS, "`spawn` or a channel in a program for a target without threads, which ARM64 is for now"),
         (E_PAGE_WAITS, "a page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait"),
     ];
 }
@@ -140,14 +143,15 @@ pub fn lower(env: &Env) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Process }, Start::Main))
 }
 
-/// Lowers for one target. On [`Target::X86_64Linux`] `export` has no effect (9.4), so
-/// only what `main` reaches is compiled; an `extern proc` that `main` reaches is still
-/// lowered to an import, which `vow_backend::validate_for` then rejects for Linux.
+/// Lowers for one target. On a native one `export` has no effect (9.4), so only what `main`
+/// reaches is compiled; an `extern proc` that `main` reaches is still lowered to an import,
+/// which `vow_backend::validate_for` then rejects. On a target without threads
+/// ([`Target::threads`]) a `spawn` and the operations of channels are errors where they stand.
 pub fn lower_for(env: &Env, target: Target) -> Result<Program, Vec<Diag>> {
-    match target {
-        Target::Wasm => lower_wasm(env, false),
-        Target::X86_64Linux => on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, Start::Main)),
+    if target == Target::Wasm {
+        return lower_wasm(env, false);
     }
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::of_process(target) }, Start::Main))
 }
 
 /// Lowers for [`Target::Wasm`]. `parallel`: a `par let` may use threads
@@ -165,12 +169,12 @@ pub fn lower_page(env: &Env, parallel: bool) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| lower_here(env, View { exports: true, threads: Threads::Module { parallel } }, Start::Page))
 }
 
-/// Lowers the program that runs one test (`vow test`): its `main` calls `name`, a `proc`
-/// without parameters returning `Bool` in `env`, and returns `pass` or `fail`. The
-/// program's own `main`, if it has one, is not part of it.
-pub fn lower_test(env: &Env, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
+/// Lowers the program that runs one test (`vow test`) on `target`, a native one: its `main`
+/// calls `name`, a `proc` without parameters returning `Bool` in `env`, and returns `pass` or
+/// `fail`. The program's own `main`, if it has one, is not part of it.
+pub fn lower_test(env: &Env, target: Target, name: &str, pass: i64, fail: i64) -> Result<Program, Vec<Diag>> {
     let start = Start::Test(TestEntry { name, pass, fail });
-    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::Process }, start))
+    on_big_stack(|| lower_here(env, View { exports: false, threads: Threads::of_process(target) }, start))
 }
 
 /// Where a program starts.
@@ -198,6 +202,9 @@ enum Threads {
     /// In WebAssembly a `spawn`, or a channel: the host may call one export while another waits.
     /// A `par let` only with `parallel`.
     Module { parallel: bool },
+    /// The target has none ([`Target::threads`]): `spawn` and channels are errors where they stand, and a
+    /// `par let` makes its calls in order.
+    Never,
 }
 
 /// What a lowered program has of the things that threads are for.
@@ -210,10 +217,16 @@ struct Concurrency {
 }
 
 impl Threads {
+    /// For a native target.
+    fn of_process(target: Target) -> Threads {
+        if target.threads() { Threads::Process } else { Threads::Never }
+    }
+
     fn needed(self, has: Concurrency) -> bool {
         match self {
             Threads::Process => has.par || has.spawn,
             Threads::Module { parallel } => has.spawn || has.channel || (parallel && has.par),
+            Threads::Never => false,
         }
     }
 }
@@ -248,19 +261,31 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
-    let (program, has) = lower_with(env, view, start, false)?;
+    let exports: Vec<&str> = match view.exports {
+        true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
+        false => Vec::new(),
+    };
+    let first = match start {
+        Start::Main => Some("main"),
+        Start::Test(t) => Some(t.name),
+        Start::Page => None,
+    };
+    let built = Rc::new(Built::of(env, first, &exports));
+    let (program, has) = lower_with(env, view, start, &built, false)?;
     if view.threads.needed(has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, true).map(|(program, _)| program);
+        return lower_with(env, view, start, &built, true).map(|(program, _)| program);
     }
     Ok(program)
 }
 
 /// The program, and what it has of threads. `threaded`: it allocates as a program must whose
 /// memory threads share.
-fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Program, Concurrency), Vec<Diag>> {
+fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool) -> Result<(Program, Concurrency), Vec<Diag>> {
     let mut l = Lowerer::new(env);
+    l.one_thread = matches!(view.threads, Threads::Never);
     l.fns.threaded = threaded;
+    l.built = Some(built.clone());
     let entry = match start {
         Start::Main => l.main(),
         Start::Test(t) => l.test_main(t),
@@ -500,12 +525,16 @@ struct Lowerer<'e> {
     handle_types: host::HandleTypes,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
+    /// There are no threads: what cannot do without is an error ([`E_NO_THREADS`]).
+    one_thread: bool,
     concurrency: Concurrency,
     /// The function that is being lowered, and the calls that may wait for another thread: the
     /// function, the place and the name of what is called.
     lowering: Option<FuncId>,
     waits: Vec<(FuncId, Span, String)>,
     main_span: Span,
+    /// The constructors that the program can build; `None` when nothing is lowered.
+    built: Option<Rc<Built>>,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -622,6 +651,7 @@ fn prim(name: &str) -> Option<(PrimOp, usize)> {
         F64_FROM_BITS => (PrimOp::FFromBits, 1),
         F64_TO_BITS => (PrimOp::FToBits, 1),
         F32S_ROUND => (PrimOp::FRound32, 1),
+        I64_MUL_HIGH => (PrimOp::MulHigh, 2),
         _ => return None,
     })
 }
@@ -794,10 +824,12 @@ impl<'e> Lowerer<'e> {
             handle_types: HashMap::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
+            one_thread: false,
             concurrency: Concurrency::default(),
             lowering: None,
             waits: Vec::new(),
             main_span: Span::NONE,
+            built: None,
         }
     }
 
@@ -1223,6 +1255,20 @@ impl<'e> Lowerer<'e> {
         Ok(out)
     }
 
+    /// Whether the program can build a value with this constructor ([`Built`]).
+    fn can_build(&self, data: &str, ctor: &str) -> bool {
+        self.built.as_ref().is_none_or(|b| b.has(data, ctor))
+    }
+
+    /// Asked wherever a value is made: see [`Built`] for what the answer protects.
+    fn check_built(&self, ty: TypeId, ctor: usize, span: Span) -> LResult<()> {
+        let inst = &self.insts[ty.0 as usize];
+        match inst.ctor_names.get(ctor) {
+            Some(c) if self.can_build(&inst.data, c) => Ok(()),
+            _ => Err(internal(span, format!("constructor {ctor} of `{}` is built where nothing was expected to build it", inst.data))),
+        }
+    }
+
     fn data_instance(&mut self, d: &DataDecl, args: &[TermRef], at: &Nf, span: Span) -> LResult<TypeId> {
         let shown = || format!("type: {}", at.show());
         if d.ctors.is_empty() {
@@ -1294,6 +1340,7 @@ impl<'e> Lowerer<'e> {
             let mut entries = base.clone();
             let mut rts = Vec::new();
             let mut bx = Vec::new();
+            let built = self.can_build(&d.name, &c.name);
             for f in &c.fields {
                 let b = is_boxed(f);
                 let rt = if f.mult == Mult::Ghost {
@@ -1306,8 +1353,9 @@ impl<'e> Lowerer<'e> {
                     self.rt_of(&entries, &f.ty, fspan, &what)
                         .map_err(|e| e.note(format!("in the data type {}", at.show())))?
                 };
-                rts.push(rt);
-                bx.push(b);
+                // What nobody builds needs no room for its fields.
+                rts.push(rt.filter(|_| built));
+                bx.push(b && built);
                 entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
             }
             let runtime: Vec<Ty> = rts.iter().flatten().copied().collect();
@@ -1705,6 +1753,7 @@ impl<'e> Lowerer<'e> {
                 if inst.data != d.name || inst.ctor_names.get(ci).map(|c| &**c) != Some(bare) {
                     return Err(internal(span, format!("constructor `{name}` built at type {}", self.types[tid.0 as usize].name)));
                 }
+                self.check_built(tid, ci, span)?;
                 let args: Vec<_> = args[np..]
                     .iter()
                     .enumerate()
@@ -2052,6 +2101,10 @@ impl<'e> Lowerer<'e> {
                 let mut out = Vec::new();
                 for (ci, c) in d.ctors.iter().enumerate() {
                     let arm = find(&c.name)?;
+                    if !self.can_build(&d.name, &c.name) {
+                        out.push(MatchArm { binders: Vec::new(), body: rt::call(self.fns.never(result), Vec::new()) });
+                        continue;
+                    }
                     let base = cx.entries.len();
                     let mut binders = Vec::new();
                     // Boxed fields: (pointer local, value local, whether the match owns it).

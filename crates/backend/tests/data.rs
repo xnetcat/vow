@@ -65,7 +65,7 @@ fn invalid_data() {
         let p = with_data(show(&[0]), data);
         let e = vow_backend::validate(&p).expect_err(message);
         assert!(e.kind == kind && e.message.contains(message), "{e:?}");
-        assert!(emit_wasm(&p).is_err() && emit_elf_x86_64(&p).is_err() && Interpreter::new(&p).is_err());
+        assert!(emit_wasm(&p).is_err() && emit_executable(&p).is_err() && Interpreter::new(&p).is_err());
     };
     refused(&[(-1, b"x")], ErrorKind::Invalid, "before the end 0");
     refused(&[(8, b"abc"), (10, b"d")], ErrorKind::Invalid, "piece 1 of the data is at address 10, before the end 11");

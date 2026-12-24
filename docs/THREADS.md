@@ -41,8 +41,8 @@ proc main() -> i64 {
 
 1. **Meaning.** `par let x = f(a), y = g(b); e` means what `let x = f(a); let y = g(b); e` means
    when `a` and `b` call no proc; if they do, those calls come first, all of them (rule 3).
-   A compiler may produce the code of the second for the first, and for WebAssembly this one
-   does unless the program has threads anyway or is built with `--threads` (section 5).
+   A compiler may produce the code of the second for the first. This one does for ARM64, and for WebAssembly
+   unless the program has threads anyway or is built with `--threads` (section 5).
 2. **A branch is a call that can run on its own** (`E2530`): of a `fn` or `proc` declared with a body, or
    of a variable of function type, with all arguments. It is not a constructor, a `builtin` or an
    `extern proc`: write a `fn` that calls it.
@@ -159,7 +159,9 @@ on without waiting. `spawn` has this meaning only in front of a name at the star
 3. The thread runs until its call returns or until the program ends, whichever comes first. The program
    ends when `main` returns, whatever its threads are doing; nothing waits for them. There is no
    handle for a thread and no way to stop one: use a channel to wait for it or to tell it something.
-4. In WebAssembly a thread is a worker, and the module needs a host that starts it (section 5).
+4. `vow build` rejects a program that can reach a `spawn` (`E3050`) for a target without threads, which ARM64 is for
+   now: running the call to its end first would be another program. In WebAssembly a thread is a worker, and the module
+   needs a host that starts it (section 5).
 
 ```vow-error
 // expect: E2533
@@ -246,7 +248,9 @@ proc main() -> i64 {
    the channel is empty. From the first `stop` of the last receiver on, sends are refused, so the
    number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. When the
    program ends while threads still run, what they and their channels hold goes with it.
-5. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
+5. `vow build` rejects a program that can reach a channel (`E3050`) for a target without threads, because an end of it is
+   of no use without a second thread that could be waited for.
+6. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
    `chan.send` or `chan.recv` otherwise than through a `spawn` (`E3060`); `std/work.vow` brings what a
    channel gives to the page as messages ([`WEB.md`](WEB.md), "Work in the background").
 
@@ -357,7 +361,7 @@ proc run(l: net.Listener) -> i64 {
 A program with `spawn` or channels builds with `--target wasm` and `--target web` as it is, and does the same as natively. Each
 thread is an instance of the module in a worker, and all share one memory. `web/vow.js` starts the workers, in browsers, Node, Bun and Deno:
 
-```js
+```text
 import { loadVow } from "./vow.js";
 const app = await loadVow(fetch("workers.wasm"), { output: (stream, bytes) => {} });
 const status = await app.main();

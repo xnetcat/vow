@@ -486,6 +486,7 @@ fn opcode(o: BinOp) -> u8 {
         BinOp::ShrU => op::I64_SHR_U,
         BinOp::ShrS => op::I64_SHR_S,
         BinOp::Rotl => op::I64_ROTL,
+        BinOp::Rotl32 => unreachable!("not made for Wasm"),
     }
 }
 
@@ -918,6 +919,7 @@ impl Select<'_> {
             Inst::MemSize { dst } => self.put(Code::GlobalGet(self.idx.size), Order::Read, vec![], vec![*dst]),
             Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
             Inst::Own { dst } => self.put(Code::GlobalGet(self.idx.threads().own), Order::Read, vec![], vec![*dst]),
+            Inst::Arm { .. } => unreachable!("only made for ARM64"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
                 self.put(Code::Call(self.idx.funcs[*func as usize]), Order::Effect, args, rets.clone());
@@ -986,7 +988,7 @@ impl Select<'_> {
                 self.put(code, Order::Pure, vec![self.wide(*a)], vec![*dst]);
             }
             Inst::FConst { dst, bits } => self.same[*dst as usize] = Some(Op::F(*bits)),
-            Inst::MulHi { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
+            Inst::MulHi { .. } | Inst::MulHigh { .. } | Inst::BinMem { .. } | Inst::Update { .. } | Inst::Check { .. } | Inst::FBinMem { .. } => {
                 unreachable!("not made for Wasm")
             }
         }

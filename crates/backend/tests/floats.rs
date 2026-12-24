@@ -559,7 +559,9 @@ fn a_loop_keeps_its_floats_in_registers() {
         fb.let_(Ty::I64, mem_grow(int(4096)), |fb, _| block(fb, stmts, int(0)))
     });
     let program = pb.finish(m);
-    let (crossed, stack, copied) = moves(&emit_elf_with(&program, true).expect("builds"));
+    // The code for x86-64 is looked at, whatever machine this is.
+    let options = Options { bounds_checks: true, ..Options::default() };
+    let (crossed, stack, copied) = moves(&vow_backend::emit_elf_x86_64(&program, &options).expect("builds"));
     // The bits that are printed, after the loop, are the only ones that leave the class.
     assert_eq!((crossed, stack), (1, 0));
     // One for each operation whose left side is still needed. More mean that the allocator

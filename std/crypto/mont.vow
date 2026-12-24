@@ -1,0 +1,549 @@
+// Arithmetic modulo an odd number of any size, for RSA and elliptic curves: Montgomery's product.
+// `import "std/crypto/mont.vow";`
+//
+// All numbers live in one array, the *workspace*, as `k` parts of 52 bits, the lowest first, from
+// some index on (their *place*). One array instead of many makes the bounds simple, and one wipe
+// at the end reaches everything.
+//
+// With m the modulus and R = 2^(52 k), `mont.mul` gives `a * b / R` modulo m, some number below
+// `a * b / R + m`. If m is below R / 4 and `a` and `b` are below 2 m, so is the result, and no
+// comparison is needed on the way. `mont.reduce` gives the number below m at the end.
+// The time depends on `k` only (and on the exponent where a function says so).
+
+import "std/crypto/ct.vow";
+import "std/text.vow";
+
+// Whether `k` numbers from `a` on lie in an array of `n`.
+fn mont.slot(n: i64, k: i64, a: i64) -> Bool {
+  0 <= k && k <= n && 0 <= a && a <= n - k
+}
+
+// What belongs to a modulus: its place, how many parts it has, and -1 / m modulo 2^52. The two places
+// after it are for R^2 modulo m and for the parts of a product.
+type mont.Mod {
+  mk(at: i64, k: i64, inv: i64),
+}
+
+// Whether the three places of a modulus lie in the array.
+fn mont.fits(n: i64, m: mont.Mod) -> Bool {
+  0 < m.k && m.k <= 80 && n <= 1000000 && 0 <= m.at && m.at <= n - 3 * m.k && 0 <= n
+}
+
+fn mont.square_at(m: mont.Mod) -> i64 { m.at + m.k }
+
+type mont.Sums { mk(l: i64, h: i64) }
+
+// The workspace and what is carried on.
+type mont.Half(n: i64) : Own {
+  mk(w: Array(i64, n), more: i64),
+}
+
+// Adds the products `w[a + i] * w[b + c - i]` and `w[t + i] * w[m + c - i]` for `i` from `from` up
+// to and without `to`. `l` is their sum modulo 2^64 and `h` the sum of their quotients by 2^52, so
+// that `l - h * 2^52` is the sum of the low 52 bits of each: below 2^60 for 160 products.
+proc mont.column(
+  ghost n: i64, ref w: Array(i64, n), a: i64, b: i64, t: i64, m: i64, c: i64, from: i64, to: i64,
+  s: mont.Sums, ghost k: i64, ghost af: Eq(Bool, mont.slot(n, k, a), true),
+  ghost bf: Eq(Bool, mont.slot(n, k, b), true), ghost tf: Eq(Bool, mont.slot(n, k, t), true),
+  ghost mf: Eq(Bool, mont.slot(n, k, m), true),
+  ghost range: Eq(
+    Bool, 0 <= from && to <= k && 0 <= c && to <= c + 1 && c - from < k && c < 1000000, true
+  ),
+) -> mont.Sums {
+  loop (
+    i: i64 = from, l: i64 = s.l, h: i64 = s.h, ghost lo: Eq(Bool, from <= i, true)
+  ) -> mont.Sums {
+    if i < to {
+      let x = Array.get(i64, n, w, a + i);
+      let y = Array.get(i64, n, w, b + (c - i));
+      let p = Array.get(i64, n, w, t + i);
+      let q = Array.get(i64, n, w, m + (c - i));
+      continue(
+        i + 1, l + x * y + p * q,
+        h + i64.mul_high(x, i64.shl(y, 12)) + i64.mul_high(p, i64.shl(q, 12))
+      )
+    } else {
+      break(mont.Sums.mk(l, h))
+    }
+  }
+}
+
+// Puts `w[a ..] * w[b ..] / R` modulo m at `r`, which may be the place `a` or `b`.
+proc mont.mul(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, b: i64,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true), ghost bf: Eq(Bool, mont.slot(n, m.k, b), true)
+) -> Array(i64, n) {
+  let at = m.at;
+  let k = m.k;
+  let t = at + 2 * k;
+  let mask = 4503599627370495;
+  // The lower half: every column is made 0 by a multiple of m, whose factor is kept at `t`.
+  let half = loop (
+    c: i64 = 0, w: Array(i64, n) = w, more: i64 = 0, ghost lo: Eq(Bool, 0 <= c, true)
+  ) -> mont.Half(n) {
+    if c < k {
+      let mk(l, h) = mont.column(n, w, a, b, t, at, c, 0, c, mont.Sums.mk(more, 0), k);
+      let x = Array.get(i64, n, w, a + c);
+      let y = Array.get(i64, n, w, b);
+      let q = Array.get(i64, n, w, at);
+      let l = l + x * y;
+      let h = h + i64.mul_high(x, i64.shl(y, 12));
+      let p = i64.and((l - i64.shl(h, 52)) * m.inv, mask);
+      let l = l + p * q;
+      let h = h + i64.mul_high(p, i64.shl(q, 12));
+      continue(c + 1, Array.set(i64, n, w, t + c, p), h + i64.shr_u(l - i64.shl(h, 52), 52))
+    } else {
+      break(mont.Half.mk(n, w, more))
+    }
+  };
+  let mk(w, more) = half;
+  let half = loop (
+    c: i64 = k, w: Array(i64, n) = w, more: i64 = more, ghost lo: Eq(Bool, k <= c, true)
+  ) -> mont.Half(n) {
+    if c < 2 * k - 1 {
+      let mk(l, h) = mont.column(n, w, a, b, t, at, c, c - k + 1, k, mont.Sums.mk(more, 0), k);
+      let low = l - i64.shl(h, 52);
+      continue(c + 1, Array.set(i64, n, w, r + (c - k), i64.and(low, mask)), h + i64.shr_u(low, 52))
+    } else {
+      break(mont.Half.mk(n, w, more))
+    }
+  };
+  let mk(w, more) = half;
+  Array.set(i64, n, w, r + (k - 1), more)
+}
+
+// ----- Sums, copies, choices -----
+
+// `w[a ..] + w[b ..]` at `r`.
+proc mont.add(
+  ghost n: i64, w: Array(i64, n), k: i64, r: i64, a: i64, b: i64,
+  ghost rf: Eq(Bool, mont.slot(n, k, r), true), ghost af: Eq(Bool, mont.slot(n, k, a), true),
+  ghost bf: Eq(Bool, mont.slot(n, k, b), true)
+) -> Array(i64, n) {
+  loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(
+    i64, n
+  ) {
+    if i < k {
+      let x = Array.get(i64, n, w, a + i) + Array.get(i64, n, w, b + i) + more;
+      continue(i + 1, Array.set(i64, n, w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// `w[a ..] - w[b ..] + 2^s * m` at `r`, for an `s` so great that it is not negative, below 10.
+proc mont.sub(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, s: i64, r: i64, a: i64, b: i64,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true), ghost bf: Eq(Bool, mont.slot(n, m.k, b), true)
+) -> Array(i64, n) {
+  let k = m.k;
+  loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(
+    i64, n
+  ) {
+    if i < k {
+      let x = Array.get(i64, n, w, a + i) - Array.get(i64, n, w, b + i)
+        + i64.shl(Array.get(i64, n, w, m.at + i), s) + more;
+      continue(i + 1, Array.set(i64, n, w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+    } else {
+      break(w)
+    }
+  }
+}
+
+proc mont.copy(
+  ghost n: i64, w: Array(i64, n), k: i64, r: i64, a: i64,
+  ghost rf: Eq(Bool, mont.slot(n, k, r), true), ghost af: Eq(Bool, mont.slot(n, k, a), true)
+) -> Array(i64, n) {
+  loop (i: i64 = 0, w: Array(i64, n) = w, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, n) {
+    if i < k {
+      let x = Array.get(i64, n, w, a + i);
+      continue(i + 1, Array.set(i64, n, w, r + i, x))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// Puts `w[a ..]` at `r` where the mask has ones and leaves what is there where it has zeros.
+proc mont.pick(
+  ghost n: i64, w: Array(i64, n), k: i64, mask: i64, r: i64, a: i64,
+  ghost rf: Eq(Bool, mont.slot(n, k, r), true), ghost af: Eq(Bool, mont.slot(n, k, a), true)
+) -> Array(i64, n) {
+  loop (i: i64 = 0, w: Array(i64, n) = w, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, n) {
+    if i < k {
+      let x = ct.pick(mask, Array.get(i64, n, w, a + i), Array.get(i64, n, w, r + i));
+      continue(i + 1, Array.set(i64, n, w, r + i, x))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// The small number `x`, below 2^52, at `r`.
+proc mont.set(
+  ghost n: i64, w: Array(i64, n), k: i64, r: i64, x: i64,
+  ghost rf: Eq(Bool, mont.slot(n, k, r), true)
+) -> Array(i64, n) {
+  loop (i: i64 = 0, w: Array(i64, n) = w, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(i64, n) {
+    if i < k {
+      continue(i + 1, Array.set(i64, n, w, r + i, if i == 0 { x } else { 0 }))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// -1 if `w[a ..] < w[b ..]`, else 0.
+proc mont.below(
+  ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, b: i64,
+  ghost af: Eq(Bool, mont.slot(n, k, a), true), ghost bf: Eq(Bool, mont.slot(n, k, b), true)
+) -> i64 {
+  loop (i: i64 = 0, more: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < k {
+      continue(
+        i + 1, i64.shr_s(Array.get(i64, n, w, a + i) - Array.get(i64, n, w, b + i) + more, 52)
+      )
+    } else {
+      break(more)
+    }
+  }
+}
+
+// -1 if the number at `a` is 0, else 0.
+proc mont.is_zero(
+  ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, ghost af: Eq(Bool, mont.slot(n, k, a), true)
+) -> i64 {
+  ct.is_zero(
+    loop (i: i64 = 0, all: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+      if i < k { continue(i + 1, i64.or(all, Array.get(i64, n, w, a + i))) } else { break(all) }
+    },
+  )
+}
+
+// -1 if the numbers at `a` and `b` are the same, else 0.
+proc mont.same(
+  ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, b: i64,
+  ghost af: Eq(Bool, mont.slot(n, k, a), true), ghost bf: Eq(Bool, mont.slot(n, k, b), true)
+) -> i64 {
+  ct.is_zero(
+    loop (i: i64 = 0, all: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+      if i < k {
+        continue(
+          i + 1, i64.or(all, i64.xor(Array.get(i64, n, w, a + i), Array.get(i64, n, w, b + i)))
+        )
+      } else {
+        break(all)
+      }
+    },
+  )
+}
+
+// Takes m from the number at `r`, which is below 2 m, if it is not below m.
+proc mont.reduce(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, ghost mf: Eq(Bool, mont.fits(n, m), true),
+  ghost rf: Eq(Bool, mont.slot(n, m.k, r), true)
+) -> Array(i64, n) {
+  let k = m.k;
+  let keep = mont.below(n, w, k, r, m.at);
+  loop (i: i64 = 0, w: Array(i64, n) = w, more: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> Array(
+    i64, n
+  ) {
+    if i < k {
+      let x = Array.get(i64, n, w, r + i)
+        - i64.and(Array.get(i64, n, w, m.at + i), i64.xor(keep, -1)) + more;
+      continue(i + 1, Array.set(i64, n, w, r + i, i64.and(x, 4503599627370495)), i64.shr_s(x, 52))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// ----- In and out -----
+
+// The number whose `len` bytes, the highest first, are those of `s` from `from` on, at `r`. What
+// does not fit in `k` parts is left out.
+proc mont.load(
+  ghost n: i64, w: Array(i64, n), k: i64, r: i64, ref s: Str, from: i64, len: i64,
+  ghost rf: Eq(Bool, mont.slot(n, k, r), true), ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= Str.len(s) - from, true)
+) -> Array(i64, n) {
+  // `at` counts down over the bytes, `x` has `bits` bits that are not stored yet.
+  let part = loop (
+    i: i64 = 0, at: i64 = len - 1, x: i64 = 0, bits: i64 = 0, w: Array(i64, n) = w,
+    ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, at < len, true)
+  ) -> Array(i64, n) {
+    if i < k {
+      if bits < 52 && 0 <= at {
+        // A byte that crosses the end of a part is split: `bits` is at most 51 before it.
+        let b = Str.byte(s, from + at);
+        if bits <= 44 {
+          continue(i, at - 1, i64.or(x, i64.shl(b, bits)), bits + 8, w)
+        } else {
+          let x = i64.or(x, i64.shl(b, bits));
+          continue(
+            i + 1, at - 1, i64.shr_u(x, 52), bits - 44,
+            Array.set(i64, n, w, r + i, i64.and(x, 4503599627370495))
+          )
+        }
+      } else {
+        continue(
+          i + 1, at, i64.shr_u(x, 52), if bits < 52 { 0 } else { bits - 52 },
+          Array.set(i64, n, w, r + i, i64.and(x, 4503599627370495))
+        )
+      }
+    } else {
+      break(w)
+    }
+  };
+  part
+}
+
+// The lowest `len` bytes of the number at `a`, the highest first.
+proc mont.store(
+  ghost n: i64, ref w: Array(i64, n), k: i64, a: i64, len: i64,
+  ghost af: Eq(Bool, mont.slot(n, k, a), true), ghost few: Eq(Bool, k <= 80, true),
+  ghost some: Eq(Bool, 0 <= len && len <= 1000, true)
+) -> Str {
+  let b = loop (
+    at: i64 = 0, b: Bytes(len) = Bytes.new(len, 0), ghost lo: Eq(Bool, 0 <= at, true)
+  ) -> Bytes(len) {
+    if at < len {
+      // Byte `at` from the end: bits `8 * at` to `8 * at + 7`.
+      let i = i64.div(8 * at, 52);
+      let off = 8 * at - 52 * i;
+      let x = if 0 <= i && i < k { i64.shr_u(Array.get(i64, n, w, a + i), off) } else { 0 };
+      let y = if 44 < off && 0 <= i && i < k - 1 {
+        i64.shl(Array.get(i64, n, w, a + i + 1), 52 - off)
+      } else {
+        0
+      };
+      continue(at + 1, Bytes.set(len, b, len - 1 - at, i64.and(i64.or(x, y), 255)))
+    } else {
+      break(b)
+    }
+  };
+  Bytes.to_str(len, b)
+}
+
+// ----- A modulus -----
+
+type mont.Ready(n: i64) : Own { mk(w: Array(i64, n), inv: i64) }
+
+// Doubles the number at `r`, which is below m.
+proc mont.double(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, ghost mf: Eq(Bool, mont.fits(n, m), true),
+  ghost rf: Eq(Bool, mont.slot(n, m.k, r), true)
+) -> Array(i64, n) {
+  mont.reduce(n, mont.add(n, w, m.k, r, r, r), m, r)
+}
+
+// Gets ready for a modulus m that stands at `at` already: it is odd and has exactly `bits` bits, and
+// `bits + 2 <= 52 * k`. Finds the factor and R^2 modulo m. The time depends on `bits` and `k`.
+proc mont.prepare(
+  ghost n: i64, w: Array(i64, n), at: i64, k: i64, bits: i64,
+  ghost mf: Eq(Bool, mont.fits(n, mont.Mod.mk(at, k, 0)), true),
+  ghost some: Eq(Bool, 0 < bits && bits <= 52 * k, true)
+) -> mont.Ready(n) {
+  let x = Array.get(i64, n, w, at);
+  // Every step doubles how many low bits of the inverse are right: 3, 6, 12, 24, 48, 96.
+  let y = x * (2 - x * x);
+  let y = y * (2 - x * y);
+  let y = y * (2 - x * y);
+  let y = y * (2 - x * y);
+  let y = y * (2 - x * y);
+  let inv = i64.and(0 - y, 4503599627370495);
+  let m = mont.Mod.mk(at, k, inv);
+  let r = at + k;
+  // 2^(bits - 1) is below m; doubled `52 * k - bits + 1` times it is R modulo m.
+  let w = mont.set(n, w, k, r, 0);
+  let w = Array.set(i64, n, w, r + i64.div(bits - 1, 52), i64.shl(1, i64.rem(bits - 1, 52)));
+  let w = loop (i: i64 = bits - 1, w: Array(i64, n) = w) -> Array(i64, n) {
+    if i < 52 * k { continue(i + 1, mont.double(n, w, m, r)) } else { break(w) }
+  };
+  // From 2^e R to 2^(2 e) R and 2^(e + 1) R, until e is 52 * k.
+  let w = loop (bit: i64 = 12, w: Array(i64, n) = w) -> Array(i64, n) {
+    if 0 <= bit {
+      let w = mont.reduce(n, mont.mul(n, w, m, r, r, r), m, r);
+      let w = if i64.and(i64.shr_u(52 * k, bit), 1) == 1 { mont.double(n, w, m, r) } else { w };
+      continue(bit - 1, w)
+    } else {
+      break(w)
+    }
+  };
+  mont.Ready.mk(n, w, inv)
+}
+
+// The number at `a` times R modulo m, at `r`: what `mont.mul` works with.
+proc mont.enter(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true)
+) -> Array(i64, n) {
+  mont.mul(n, w, m, r, a, m.at + m.k)
+}
+
+// The number at `a` divided by R modulo m, below m, at `r`: `mont.enter` undone.
+proc mont.leave(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, one: i64,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true), ghost of: Eq(Bool, mont.slot(n, m.k, one), true)
+) -> Array(i64, n) {
+  mont.reduce(n, mont.mul(n, mont.set(n, w, m.k, one, 1), m, r, a, one), m, r)
+}
+
+// ----- Powers -----
+
+// The number at `a` to the power whose bytes, the highest first, are `e`, at `r`; both as `mont.enter`
+// makes them. The time depends on `e`, which has to be public.
+proc mont.power(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, ref e: Str,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true)
+) -> Array(i64, n) {
+  let len = Str.len(e);
+  // Until the first bit that is 1 the power is 1, and there is nothing to compute.
+  loop (
+    i: i64 = 0, bit: i64 = 7, w: Array(i64, n) = mont.enter(n, mont.set(n, w, m.k, r, 1), m, r, r),
+    some: Bool = false, ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Array(i64, n) {
+    if i < len {
+      if 0 <= bit {
+        let w = if some { mont.mul(n, w, m, r, r, r) } else { w };
+        if i64.and(i64.shr_u(Str.byte(e, i), bit), 1) == 1 {
+          continue(i, bit - 1, mont.mul(n, w, m, r, r, a), true)
+        } else {
+          continue(i, bit - 1, w, some)
+        }
+      } else {
+        continue(i + 1, 7, w, some)
+      }
+    } else {
+      break(w)
+    }
+  }
+}
+
+// Whether a table for `mont.secret_power` fits at `t`: 17 numbers, 80 parts from one to the next.
+fn mont.table(n: i64, t: i64) -> Bool {
+  mont.slot(n, 1360, t)
+}
+
+// Number `j` of the table at `t`, at `t + 1280`. Every number of the table is read.
+proc mont.choose(
+  ghost n: i64, w: Array(i64, n), k: i64, t: i64, j: i64,
+  ghost tf: Eq(Bool, mont.table(n, t), true), ghost klo: Eq(Bool, 0 <= k && k <= 80, true)
+) -> Array(i64, n) {
+  loop (
+    i: i64 = 0, w: Array(i64, n) = mont.set(n, w, k, t + 1280, 0), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Array(i64, n) {
+    if i < 16 {
+      let mask = ct.same(i, j);
+      let from = t + 80 * i;
+      let w = loop (at: i64 = 0, w: Array(i64, n) = w, ghost alo: Eq(Bool, 0 <= at, true)) -> Array(
+        i64, n
+      ) {
+        if at < k {
+          let x = i64.or(
+            Array.get(i64, n, w, t + 1280 + at), i64.and(mask, Array.get(i64, n, w, from + at))
+          );
+          continue(at + 1, Array.set(i64, n, w, t + 1280 + at, x))
+        } else {
+          break(w)
+        }
+      };
+      continue(i + 1, w)
+    } else {
+      break(w)
+    }
+  }
+}
+
+// The number at `r` to the power 16, times number `digit` of the table.
+proc mont.window(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, t: i64, digit: i64,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost tf: Eq(Bool, mont.table(n, t), true)
+) -> Array(i64, n) {
+  let w = mont.mul(n, mont.mul(n, w, m, r, r, r), m, r, r, r);
+  let w = mont.mul(n, mont.mul(n, w, m, r, r, r), m, r, r, r);
+  mont.mul(n, mont.choose(n, w, m.k, t, digit), m, r, r, t + 1280)
+}
+
+// As `mont.power`, for a secret `e`: the time depends on its length only. The table at `t` holds
+// powers of the number at `a` afterwards.
+proc mont.secret_power(
+  ghost n: i64, w: Array(i64, n), m: mont.Mod, r: i64, a: i64, t: i64, ref e: Str,
+  ghost mf: Eq(Bool, mont.fits(n, m), true), ghost rf: Eq(Bool, mont.slot(n, m.k, r), true),
+  ghost af: Eq(Bool, mont.slot(n, m.k, a), true), ghost tf: Eq(Bool, mont.table(n, t), true)
+) -> Array(i64, n) {
+  let k = m.k;
+  let len = Str.len(e);
+  let w = mont.enter(n, mont.set(n, w, k, t, 1), m, t, t);
+  let w = loop (i: i64 = 1, w: Array(i64, n) = w, ghost lo: Eq(Bool, 1 <= i, true)) -> Array(
+    i64, n
+  ) {
+    if i < 16 {
+      continue(i + 1, mont.mul(n, w, m, t + 80 * i, t + 80 * (i - 1), a))
+    } else {
+      break(w)
+    }
+  };
+  loop (
+    i: i64 = 0, w: Array(i64, n) = mont.copy(n, w, k, r, t), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Array(i64, n) {
+    if i < len {
+      let b = Str.byte(e, i);
+      let w = mont.window(n, w, m, r, t, i64.shr_u(b, 4));
+      continue(i + 1, mont.window(n, w, m, r, t, i64.and(b, 15)))
+    } else {
+      break(w)
+    }
+  }
+}
+
+// ----- Sizes -----
+
+// How many bits a byte has from its highest 1 on.
+fn mont.byte_bits(b: i64) -> i64 {
+  if 128 <= b {
+    8
+  } else if 64 <= b {
+    7
+  } else if 32 <= b {
+    6
+  } else if 16 <= b {
+    5
+  } else if 8 <= b {
+    4
+  } else if 4 <= b {
+    3
+  } else if 2 <= b {
+    2
+  } else if b == 1 {
+    1
+  } else {
+    0
+  }
+}
+
+// How many bits the number has whose bytes, the highest first, are `s`. The first byte that is not 0
+// is no secret.
+proc mont.bits(ref s: Str) -> i64 {
+  let n = Str.len(s);
+  loop (i: i64 = 0, ghost lo: Eq(Bool, 0 <= i, true)) -> i64 {
+    if i < n {
+      let b = Str.byte(s, i);
+      if b == 0 { continue(i + 1) } else { break(8 * (n - i - 1) + mont.byte_bits(b)) }
+    } else {
+      break(0)
+    }
+  }
+}
+
+// How many parts a modulus of `bits` bits needs, with the two bits that `mont.mul` wants to spare.
+fn mont.parts(bits: i64) -> i64 {
+  i64.div(bits + 53, 52)
+}

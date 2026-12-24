@@ -1,0 +1,221 @@
+# TLS and the cryptography under it
+
+`std/tls.vow` speaks TLS 1.3 (RFC 8446), as a client and as a server. `std/http.vow` uses it for `https://`
+addresses and to serve HTTPS. All of it is written in Vow, the ciphers and signatures too.
+
+**Nobody from outside has looked at this cryptography.** It was written for this library, compared with
+published test vectors and with OpenSSL on many inputs, and attacked by its own tests. That is not an audit.
+Do not rest on it what must not fail; put a proxy with a proven implementation in front of a server that
+matters.
+
+The examples here are checked and built by `crates/cli/tests/guide.rs`, but not run, since tests stay on this
+machine; `crates/cli/tests/tls.rs` tests connections, with servers and clients on it.
+
+## A client
+
+`http.fetch` and `http.request` take `https://` addresses. The server must show a certificate that this
+machine trusts for the name in the address; otherwise nothing is sent and the result is an error.
+
+```vow
+import "std/http.vow";
+
+// not run by the tests: it needs a server elsewhere
+proc main() -> i64 {
+  let url = "https://example.com/";
+  let r = match http.fetch(url, http.limits()) {
+    error(code) => { io.eprint_line(tls.message(code)); 1 },
+    ok(r) => {
+      let mk(status, headers, body) = r;
+      http.drop_headers(headers);
+      std.print_line(body);
+      if status == 200 { 0 } else { 1 }
+    },
+  };
+  Str.drop(url);
+  r
+}
+```
+
+`examples/fetch.vow` writes a document to a file. For several requests on one connection, or for a server
+whose certificate comes from an authority of one's own, use `http.connect_secure` with the certificates to
+trust, from `tls.roots(file)`. For another protocol than HTTP use `std/tls.vow` itself:
+
+```vow
+import "std/tls.vow";
+import "std/net.vow";
+
+// Sends `question` to port `port` of `host` and gives all that comes back.
+proc ask(ref host: Str, port: i64, ref question: Str) -> io.Text {
+  let ok(roots) = tls.system_roots() else { error(code) => io.Text.error(code) };
+  let ok(h) = net.dial(host, port, 5000000000) else {
+    error(code) => { x509.drop(roots); io.Text.error(code) }
+  };
+  let opened = tls.connect(h, host, "", roots, 10000000000);
+  x509.drop(roots);
+  let ok(c) = opened else { error(code) => io.Text.error(code) };
+  tls.set_timeouts(c, 10000000000, 10000000000);
+  let ok(c) = tls.write(c, question) else { error(c, code) => { tls.close(c); io.Text.error(code) } };
+  loop (c: tls.Conn = c, all: Str = "") -> io.Text {
+    match tls.read(c) {
+      some(c, s) => { let all = Str.concat(all, s); Str.drop(s); continue(c, all) },
+      end(c) => { tls.close(c); break(io.Text.ok(all)) },
+      // `tls.cut_off()` too: what came may not be all.
+      error(c, code) => { tls.close(c); Str.drop(all); break(io.Text.error(code)) },
+    }
+  }
+}
+
+// not run by the tests: it needs a server elsewhere
+proc main() -> i64 {
+  let host = "example.com";
+  let r = match ask(host, 443, "GET / HTTP/1.0\r\nhost: example.com\r\n\r\n") {
+    ok(s) => { io.print_str(s); Str.drop(s); 0 },
+    error(code) => { io.eprint_line(tls.message(code)); 1 },
+  };
+  Str.drop(host);
+  r
+}
+```
+
+There is no function and no argument that leaves the check of the certificate out. For a test, trust the
+one certificate that the server has: `tls.roots` takes that file as well.
+
+## A server
+
+`tls.identity(chain, key)` reads two files in PEM form: the certificate of the server followed by those
+between it and the authority, and its key (EC on P-256 or P-384, or RSA from 2048 to 4096 bits; as PKCS #8 or
+in the older forms, without a password). It is an error when the key is not that of the first certificate.
+`http.serve_secure(l, id, threads, limits, answer)` is then what `http.serve` is without TLS, see
+`examples/https_server.vow`. In a loop of one's own, `http.open_secure(h, id, limits)` stands for
+`http.open`, and below that `tls.accept(h, id, protocol, wait)`.
+
+The files are read once. A new certificate needs a new start of the server.
+
+A server that shares a port among threads gives each its own copy of the key (`tls.clone_identity`). A
+connection belongs to one thread: there is no way to read on one and write on another.
+
+## Errors
+
+They are numbers like those of `std/io.vow`, from 2000 on, and `tls.message(code)` gives the text of both.
+
+| Number | Meaning |
+|---|---|
+| 2000 + alert | the other side did something wrong, and was told so with this alert of RFC 8446 |
+| 3000 + alert | the other side ended the connection with this alert |
+| 4000 to 4008 | why the certificate was refused: expired, for another name, from nobody who is trusted, .. |
+| `tls.cut_off()` | the connection ended without the goodbye that TLS has: something may be missing |
+| `tls.bad_identity()` | the files hold no certificate and its key |
+| `tls.no_roots()` | no trusted certificates were found |
+
+An answer of HTTP that ends where the connection ends is only accepted with that goodbye.
+
+## What is spoken
+
+| | |
+|---|---|
+| Version | TLS 1.3 only |
+| Ciphers | ChaCha20-Poly1305 with SHA-256 (preferred: it is the fastest here), AES-128-GCM with SHA-256, AES-256-GCM with SHA-384 |
+| Key exchange | X25519; P-256 when the other side wants it (with a second hello) |
+| Signatures of servers | ECDSA with P-256 and P-384, RSA-PSS |
+| Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512 |
+| Extensions | the server's name (SNI), the protocol (ALPN: `http/1.1` for HTTP), a cookie for the second hello |
+| After the handshake | new keys (KeyUpdate) when asked and after 8,388,608 records; tickets are read and ignored; the goodbye (`close_notify`) in both directions |
+
+Not there: TLS 1.2 and older; resumption and data before the end of the handshake (0-RTT), so every
+connection is a full handshake; certificates of clients; Ed25519; HTTP/2; asking whether a certificate was
+revoked (OCSP, lists), and certificate transparency.
+
+A certificate is accepted when it leads, by at most seven others that were sent, in whatever order, to one
+that is trusted (or is itself trusted), and when for all of them: the signature is right; the time is within their dates; no critical
+extension is unknown; those that sign are authorities whose key may sign certificates and whose limit on
+the length of the chain is kept; the first is for servers; and names are within the limits (name constraints)
+of those above. The name must be in the list of names of the certificate: the common name does not count. A
+star stands for exactly one part, the first, with two more behind it. An address needs an entry for
+addresses. RSA keys below 2048 bits, SHA-1 and MD5 are refused.
+
+Trusted certificates come from the first of `/etc/ssl/certs/ca-certificates.crt`,
+`/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and
+`/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` that has any. `http.request` reads that file every time,
+which takes about 5 milliseconds; keep the result of `tls.system_roots()` for many connections.
+
+## What is proved and what is tested
+
+**Proved**, as everywhere in Vow: no byte outside a buffer is read or written, whatever the other side
+sends or a certificate says; every buffer is freed once; what is there only after a step (the keys, the
+certificate) cannot be used before it, because the states of a handshake are the constructors of
+`tls.Client` and `tls.Server`, and each message is only looked at in the state it belongs to.
+
+**Not proved, only tested:** that the arithmetic is the arithmetic of the standards, that the ciphers are
+these ciphers, that certificates are judged as RFC 5280 wants, and that TLS is TLS. The tests:
+
+- the examples of the standards (FIPS 180-4, RFC 4231, 5869, 7748, 8439, 6979, the GCM specification), and the key
+  schedule of RFC 8448;
+- random and extreme inputs against OpenSSL, for every primitive, natively, without the optimiser and in
+  WebAssembly;
+- certificates that are right or wrong in one way each, and one with every byte changed or missing (every third in
+  one run of the tests);
+- connections with OpenSSL's `s_client` and `s_server`, `curl` and Node, with every cipher and kind of key;
+- a handshake with one byte changed, before and after encryption: it must end in an error, never in a crash, a
+  connection or a wait without end. The usual tests change every 29th byte, a longer one
+  (`cargo test --test tls -- --ignored`) every single one;
+- records cut, merged, repeated and out of order, others that say nothing or one byte at a time, and text that is no TLS.
+
+**Secrets and time.** No branch, no index and no division depends on a secret: AES has no tables, choices
+are made with masks. The compiler could undo that, so `crates/cli/tests/crypto.rs` runs each primitive with
+different keys and demands the same number of instructions and branches. That shows no difference in which
+addresses are read, and says nothing of what a processor does inside. The tests are for x86-64; in
+WebAssembly the engine compiles once more, and nothing is known.
+
+**Secrets in memory.** Keys are overwritten before their memory is freed. What the compiler had in registers
+or on the stack is not, nor what the system wrote to its swap space; and a text that grew may have left a copy
+where it was. `std/crypto/ct.vow` has `ct.wipe` and `ct.wipe_text` for keys of one's own.
+
+**Trusted** beyond the operations of [`IO.md`](IO.md) are three: `i64.mul_high`, `word.load` and
+`word.store`. The last two demand proofs that all eight bytes are inside the buffer.
+
+## The parts
+
+They can be used on their own, but it is easy to use them wrongly; each file says what it asks for.
+
+| Import | Has |
+|---|---|
+| `std/tls.vow` | connections |
+| `std/crypto/sha2.vow`, `hmac.vow`, `hkdf.vow` | SHA-256, SHA-384, SHA-512; HMAC; HKDF |
+| `std/crypto/chacha.vow`, `aes.vow`, `gcm.vow`, `aead.vow` | ChaCha20-Poly1305; AES-GCM; one of them by its number in TLS |
+| `std/crypto/x25519.vow`, `ecdh.vow` | shared secrets with X25519, P-256 and P-384 |
+| `std/crypto/ecdsa.vow`, `rsa.vow` | signatures and checking them |
+| `std/crypto/x509.vow`, `der.vow`, `pem.vow`, `keys.vow` | certificates, their encoding, base64, files of keys |
+| `std/crypto/f25519.vow`, `mont.vow`, `ec.vow` | arithmetic for the above |
+| `std/crypto/word.vow`, `ct.vow` | words in buffers; choices, comparisons and wiping that take the same time |
+
+A key of AES takes 61 KB in memory, one for each direction of a connection: the bits of the round keys are
+kept for 256 blocks side by side.
+
+Checking a program that imports `std/tls.vow` for the first time takes about 3 seconds; after that it comes from
+the cache. A program that does not use TLS has none of it in it, a server with `http.serve` included. Since
+`std/http.vow` can use TLS, such a server is 4 KB larger (of 182) and runs 1.4 % more instructions for a request.
+
+## Speed
+
+Cycles on an AMD EPYC (Zen 3), one core, 16,384 bytes at a time; OpenSSL 3.0.13 on the same machine, as
+installed and with its use of vector and AES instructions turned off.
+
+| | Vow | OpenSSL | OpenSSL without |
+|---|---:|---:|---:|
+| ChaCha20-Poly1305, per byte | 6.6 | 1.7 | 7.8 |
+| AES-128-GCM, per byte | 12.9 | 1.1 | 36.5 |
+| AES-256-GCM, per byte | 14.9 | 1.1 | |
+| SHA-256, per byte | 20.5 | 2.1 | |
+| SHA-384, per byte | 13.6 | 6.1 | |
+| X25519, one secret | 223,000 | 144,000 | |
+| ECDSA P-256, sign | 1,970,000 | 78,000 | |
+| ECDSA P-256, check | 2,640,000 | 330,000 | |
+| ECDSA P-384, sign | 5,420,000 | 5,000,000 | |
+| ECDSA P-384, check | 6,400,000 | 2,700,000 | |
+
+A handshake costs a server 3.3 million cycles with a key on P-256, about 1.3 milliseconds at 2.5 GHz, and
+10.8 million with RSA of 2048 bits. Sending 100 MB takes 6.9 cycles per byte with ChaCha20-Poly1305 and 13.7 with
+AES-128-GCM, and 3 more in the system. Short messages cost more: ChaCha20-Poly1305 makes up to 32 blocks of
+64 bytes at once, and AES always 256 of 16, so that a record of a few bytes takes 6,000 and 28,000 cycles.
+What is left to gain is in the instructions that the processor has for AES and SHA, and in the signatures on
+P-256.

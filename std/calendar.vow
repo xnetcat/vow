@@ -1,0 +1,418 @@
+// Dates, and moments with a fixed distance from UTC: counting with them, and their texts in RFC 3339 and HTTP.
+// `import "std/calendar.vow";`
+//
+// A day is a number, counted from 1 January 1970, so days are added and subtracted as numbers. The calendar is the
+// Gregorian one for all years, also those before it was introduced; the year 0 is 1 BC. There are no time zones with names and no
+// daylight saving: whoever has them knows the distance from UTC. Seconds are those of POSIX: every day has 86400.
+//
+// Tested, against the `Date` of Node and day by day for ten thousand years: that dates and days fit together, and all texts.
+
+import "std/option.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+// ----- Days -----
+
+// `month` from 1 to 12, `day` from 1 on.
+type calendar.Date {
+  date(year: i64, month: i64, day: i64),
+}
+
+fn calendar.is_leap(year: i64) -> Bool {
+  i64.rem(year, 4) == 0 && (i64.rem(year, 100) != 0 || i64.rem(year, 400) == 0)
+}
+
+// The days of a month; 0 if there is no such month.
+fn calendar.days_in(year: i64, month: i64) -> i64 {
+  if month < 1 || 12 < month {
+    0
+  } else {
+    if month == 2 {
+      if calendar.is_leap(year) { 29 } else { 28 }
+    } else {
+      if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+    }
+  }
+}
+
+fn calendar.is_date(d: calendar.Date) -> Bool {
+  1 <= d.day && d.day <= calendar.days_in(d.year, d.month)
+}
+
+// The number of the day. A month or a day outside of its bounds counts on: the 0th of a month is the last day of the one before,
+// and month 13 the first of the next year.
+fn calendar.day(d: calendar.Date) -> i64 {
+  // Years begin in March here, so that the day that a leap year adds is the last one. 146097 days are 400 years.
+  let months = d.month
+    - 3;
+  let year = d.year + time.floor_div(months, 12);
+  let month = months - 12 * time.floor_div(months, 12);
+  let era = time.floor_div(year, 400);
+  let of_era = year - era * 400;
+  let days = 365 * of_era + time.floor_div(of_era, 4) - time.floor_div(of_era, 100);
+  era * 146097 + days + time.floor_div(153 * month + 2, 5) + d.day - 1 - 719468
+}
+
+// The date of a day.
+fn calendar.date_of(day: i64) -> calendar.Date {
+  let z = day + 719468;
+  let era = time.floor_div(z, 146097);
+  let days = z - era * 146097;
+  let year = time.floor_div(
+    days - time.floor_div(days, 1460) + time.floor_div(days, 36524) - time.floor_div(days, 146096),
+    365
+  );
+  let of_year = days - (365 * year + time.floor_div(year, 4) - time.floor_div(year, 100));
+  let month = time.floor_div(5 * of_year + 2, 153);
+  calendar.Date.date(
+    year + era * 400 + (if month < 10 { 0 } else { 1 }),
+    if month < 10 { month + 3 } else { month - 9 }, of_year - time.floor_div(153 * month + 2, 5) + 1
+  )
+}
+
+// 0 is Sunday.
+fn calendar.weekday(day: i64) -> i64 { day + 4 - 7 * time.floor_div(day + 4, 7) }
+
+// The same day `n` months later, or the last one of that month if it is shorter: a month after 31 January is 28 or 29
+// February.
+fn calendar.add_months(d: calendar.Date, n: i64) -> calendar.Date {
+  let months = d.year * 12 + d.month - 1 + n;
+  let year = time.floor_div(months, 12);
+  let month = months - 12 * year + 1;
+  let most = calendar.days_in(year, month);
+  calendar.Date.date(year, month, if most < d.day { most } else { d.day })
+}
+
+// ----- Moments -----
+
+// A moment: `seconds` since 1970 and `nanosecond` from 0 to 999999999, and the place where it is told: `offset` minutes east of
+// UTC.
+type calendar.Moment { moment(seconds: i64, nanosecond: i64, offset: i64) }
+
+// The moment of a time of `time.now()`.
+fn calendar.of_ns(ns: i64, offset: i64) -> calendar.Moment {
+  let seconds = time.floor_div(ns, 1000000000);
+  calendar.Moment.moment(seconds, ns - seconds * 1000000000, offset)
+}
+
+// Its nanoseconds since 1970; none before the year 1678 and after 2261, where they do not fit into an `i64`.
+fn calendar.ns(m: calendar.Moment) -> option.Option(i64) {
+  if -9223372036 < m.seconds && m.seconds < 9223372036 {
+    option.Option.some(i64, m.seconds * 1000000000 + m.nanosecond)
+  } else {
+    option.Option.none(i64)
+  }
+}
+
+// The moment at which clocks `offset` minutes east of UTC show this. Hours, minutes and seconds outside of their bounds count on.
+fn calendar.at(
+  d: calendar.Date, hour: i64, minute: i64, second: i64, offset: i64
+) -> calendar.Moment {
+  calendar.Moment.moment(
+    calendar.day(d) * 86400 + hour * 3600 + (minute - offset) * 60 + second, 0, offset
+  )
+}
+
+fn calendar.add_seconds(m: calendar.Moment, n: i64) -> calendar.Moment {
+  calendar.Moment.moment(m.seconds + n, m.nanosecond, m.offset)
+}
+
+// The same moment told elsewhere.
+fn calendar.with_offset(m: calendar.Moment, offset: i64) -> calendar.Moment {
+  calendar.Moment.moment(m.seconds, m.nanosecond, offset)
+}
+
+// -1, 0 or 1: which one is earlier, wherever they are told.
+fn calendar.compare(a: calendar.Moment, b: calendar.Moment) -> i64 {
+  if a.seconds == b.seconds {
+    if a.nanosecond == b.nanosecond { 0 } else { if a.nanosecond < b.nanosecond { -1 } else { 1 } }
+  } else {
+    if a.seconds < b.seconds { -1 } else { 1 }
+  }
+}
+
+// What the calendar and the clock show at its offset.
+fn calendar.shown(m: calendar.Moment) -> time.Civil {
+  let seconds = m.seconds + m.offset * 60;
+  let day = time.floor_div(seconds, 86400);
+  let rest = seconds - day * 86400;
+  let d = calendar.date_of(day);
+  let hour = i64.div(rest, 3600);
+  let minute = i64.div(rest - hour * 3600, 60);
+  time.Civil.mk(
+    d.year, d.month, d.day, hour, minute, rest - hour * 3600 - minute * 60, m.nanosecond,
+    calendar.weekday(day)
+  )
+}
+
+// ----- RFC 3339 -----
+
+// `2026-01-31`; a year below 0 or above 9999 has a sign or more digits, which RFC 3339 does not know.
+fn calendar.push_date(out: Str, d: calendar.Date) -> Str {
+  let out = if d.year < 0 {
+    time.push_padded(Str.push(out, '-'), -d.year, 4)
+  } else {
+    time.push_padded(out, d.year, 4)
+  };
+  let out = time.push_padded(Str.push(out, '-'), d.month, 2);
+  time.push_padded(Str.push(out, '-'), d.day, 2)
+}
+
+fn calendar.date_text(d: calendar.Date) -> Str { calendar.push_date("", d) }
+
+// The digits of `n` below `unit`, without the zeros at the end.
+fn calendar.push_fraction(out: Str, n: i64, unit: i64) -> Str
+  decreases unit {
+  if 0 < n && 0 < unit {
+    calendar.push_fraction(
+      text.push_byte(out, 48 + i64.div(n, unit)), i64.rem(n, unit), i64.div(unit, 10)
+    )
+  } else {
+    out
+  }
+}
+
+// `2026-01-31T23:59:59.25+01:00`, with as many places of the second as it needs, and `Z` for UTC.
+fn calendar.push(out: Str, m: calendar.Moment) -> Str {
+  let mk(year, month, day, hour, minute, second, nanosecond, weekday) = calendar.shown(m);
+  let out = calendar.push_date(out, calendar.Date.date(year, month, day));
+  let out = time.push_time(Str.push(out, 'T'), hour, minute, second);
+  let out = if 0 < nanosecond {
+    calendar.push_fraction(Str.push(out, '.'), nanosecond, 100000000)
+  } else {
+    out
+  };
+  if m.offset == 0 {
+    Str.push(out, 'Z')
+  } else {
+    let away = if m.offset < 0 { -m.offset } else { m.offset };
+    let out = time.push_padded(
+      Str.push(out, if m.offset < 0 { '-' } else { '+' }), i64.div(away, 60), 2
+    );
+    time.push_padded(Str.push(out, ':'), i64.rem(away, 60), 2)
+  }
+}
+
+fn calendar.text(m: calendar.Moment) -> Str { calendar.push("", m) }
+
+// The number in the `n` digits from `i` on, or -1.
+fn calendar.digits(ref s: Str, i: i64, n: i64, x: i64) -> i64
+  decreases n {
+  if 0 < n {
+    let b = text.byte_at(s, i);
+    if text.is_digit(b) { calendar.digits(s, i + 1, n - 1, x * 10 + b - 48) } else { -1 }
+  } else {
+    x
+  }
+}
+
+// The date `2026-01-31` in `s` from `i` on.
+fn calendar.date_at(ref s: Str, i: i64) -> option.Option(calendar.Date) {
+  let d = calendar.Date.date(
+    calendar.digits(s, i, 4, 0), calendar.digits(s, i + 5, 2, 0), calendar.digits(s, i + 8, 2, 0)
+  );
+  if 0 <= d.year && text.byte_at(s, i + 4) == '-' && text.byte_at(s, i + 7) == '-'
+    && calendar.is_date(d) {
+    option.Option.some(calendar.Date, d)
+  } else {
+    option.Option.none(calendar.Date)
+  }
+}
+
+fn calendar.parse_date(ref s: Str) -> option.Option(calendar.Date) {
+  if Str.len(s) == 10 { calendar.date_at(s, 0) } else { option.Option.none(calendar.Date) }
+}
+
+// The second of the day in `23:59:59` from `i` on, or -1; 86400 for `23:59:60`.
+fn calendar.clock_at(ref s: Str, i: i64) -> i64 {
+  let hour = calendar.digits(s, i, 2, 0);
+  let minute = calendar.digits(s, i + 3, 2, 0);
+  let second = calendar.digits(s, i + 6, 2, 0);
+  if text.byte_at(s, i + 2) == ':' && text.byte_at(s, i + 5) == ':' && 0 <= hour && hour < 24 && 0
+    <= minute && minute < 60 && 0 <= second && second < 61 {
+    hour * 3600 + minute * 60 + second
+  } else {
+    -1
+  }
+}
+
+// The nanoseconds in the digits from `i` on, of which those after the ninth do not count. `unit`: what the next one is worth.
+type calendar.Fraction {
+  fraction(nanosecond: i64, end: i64),
+}
+
+fn calendar.fraction_at(
+  ref s: Str, i: i64, n: i64, unit: i64, ghost ok: Eq(Bool, 0 <= i, true)
+) -> calendar.Fraction
+  decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let b = Str.byte(s, i);
+    if text.is_digit(b) {
+      calendar.fraction_at(s, i + 1, n + (b - 48) * unit, i64.div(unit, 10))
+    } else {
+      calendar.Fraction.fraction(n, i)
+    }
+  } else {
+    calendar.Fraction.fraction(n, i)
+  }
+}
+
+// The offset in minutes that ends `s` from `i` on: `Z`, `+01:00`; 10000 if it is none.
+fn calendar.offset_at(ref s: Str, i: i64) -> i64 {
+  let b = text.byte_at(s, i);
+  if (b == 'Z' || b == 'z') && Str.len(s) == i + 1 {
+    0
+  } else {
+    let hours = calendar.digits(s, i + 1, 2, 0);
+    let minutes = calendar.digits(s, i + 4, 2, 0);
+    if (b == '+' || b == '-') && Str.len(s) == i + 6 && text.byte_at(s, i + 3) == ':' && 0 <= hours
+      && hours < 24 && 0 <= minutes && minutes < 60 {
+      if b == '-' { -(hours * 60 + minutes) } else { hours * 60 + minutes }
+    } else {
+      10000
+    }
+  }
+}
+
+// Whether a leap second can have this number: the last second of a month in UTC.
+fn calendar.ends_month(seconds: i64) -> Bool {
+  i64.rem(seconds, 86400) == 0 && calendar.date_of(time.floor_div(seconds, 86400)).day == 1
+}
+
+// The moment in `s` as RFC 3339 writes it: `2026-01-31T23:59:59.25+01:00`. A space or a small `t` may stand for the `T`, and a
+// small `z` for the `Z`. The leap second `23:59:60` at the end of a month is the same moment as the one after it.
+fn calendar.parse(ref s: Str) -> option.Option(calendar.Moment) {
+  let none = option.Option.none(calendar.Moment);
+  match calendar.date_at(s, 0) {
+    none => none,
+    some(d) => {
+      let mark = text.byte_at(s, 10);
+      let clock = calendar.clock_at(s, 11);
+      let fraction(nanosecond, end) = if text.byte_at(s, 19) == '.' {
+        calendar.fraction_at(s, 20, 0, 100000000)
+      } else {
+        calendar.Fraction.fraction(0, 19)
+      };
+      let offset = calendar.offset_at(s, end);
+      let seconds = calendar.day(d) * 86400 + clock - offset * 60;
+      let leap = text.byte_at(s, 17) == '6';
+      if (mark == 'T' || mark == 't' || mark == ' ') && 0 <= clock && end != 20 && offset != 10000
+        && (if leap { calendar.ends_month(seconds) } else { true }) {
+        option.Option.some(
+          calendar.Moment,
+          calendar.Moment.moment(seconds, if leap { 0 } else { nanosecond }, offset)
+        )
+      } else {
+        none
+      }
+    },
+  }
+}
+
+// ----- HTTP -----
+
+fn calendar.months() -> Str { "JanFebMarAprMayJunJulAugSepOctNovDec" }
+
+fn calendar.days() -> Str { "SunMonTueWedThuFriSat" }
+
+// `Sat, 31 Jan 2026 23:59:59 GMT`; a part of a second is left out.
+fn calendar.push_http(out: Str, m: calendar.Moment) -> Str {
+  let mk(year, month, day, hour, minute, second, nanosecond, weekday) = calendar.shown(
+    calendar.with_offset(m, 0)
+  );
+  let days = calendar.days();
+  let months = calendar.months();
+  let out = text.append_range(out, days, 3 * weekday, 3 * weekday + 3);
+  let out = Str.push(time.push_padded(Str.concat(out, ", "), day, 2), ' ');
+  let out = Str.push(text.append_range(out, months, 3 * month - 3, 3 * month), ' ');
+  let out = Str.push(time.push_padded(out, year, 4), ' ');
+  let _ = Str.drop(days);
+  let _ = Str.drop(months);
+  Str.concat(time.push_time(out, hour, minute, second), " GMT")
+}
+
+fn calendar.http(m: calendar.Moment) -> Str { calendar.push_http("", m) }
+
+// Which of the names of three letters in `names` is in `s` at `i`, from 0 on; -1 if none is.
+fn calendar.name_at(names: Str, ref s: Str, i: i64) -> i64 {
+  let name = text.slice(s, i, i + 3);
+  let at = match text.find(names, name, 0) {
+    none => -1,
+    some(at) => at,
+  };
+  let good = Str.len(name) == 3 && i64.rem(at, 3) == 0;
+  let _ = Str.drop(name);
+  let _ = Str.drop(names);
+  if good { i64.div(at, 3) } else { -1 }
+}
+
+// Whether `s` begins with the whole name of a day and a comma at `end`.
+fn calendar.is_long_day(ref s: Str, end: i64) -> Bool {
+  let name = Str.push(text.append_range(",", s, 0, end), ',');
+  let r = 0 < end
+    && text.contains(",Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday,", name);
+  let _ = Str.drop(name);
+  r
+}
+
+// The parts of a date of HTTP, if all of them are right.
+fn calendar.http_parts(good: Bool, year: i64, month: i64, day: i64, clock: i64) -> option.Option(
+  calendar.Moment
+) {
+  let d = calendar.Date.date(year, month + 1, day);
+  if good && 0 <= year && calendar.is_date(d) && 0 <= clock {
+    option.Option.some(
+      calendar.Moment, calendar.Moment.moment(calendar.day(d) * 86400 + clock, 0, 0)
+    )
+  } else {
+    option.Option.none(calendar.Moment)
+  }
+}
+
+// A year of two digits as the one that is nearest to `year`.
+fn calendar.whole_year(two: i64, year: i64) -> i64 {
+  let y = year - 100 * time.floor_div(year, 100);
+  let near = year - y + two;
+  if year + 50 < near { near - 100 } else { if near < year - 49 { near + 100 } else { near } }
+}
+
+// The moment in a date of HTTP, in any of the three forms that a server has to know:
+// `Sun, 06 Nov 1994 08:49:37 GMT`, `Sunday, 06-Nov-94 08:49:37 GMT` and `Sun Nov  6 08:49:37 1994`. The second has only two
+// digits for the year: `year` is the one it is now. That the day of the week is the right one is not checked.
+fn calendar.parse_http(ref s: Str, year: i64) -> option.Option(calendar.Moment) {
+  let n = Str.len(s);
+  let comma = match text.find_byte(s, ',', 0) {
+    none => -1,
+    some(i) => i,
+  };
+  if comma < 0 {
+    let first = if text.byte_at(s, 8) == ' ' {
+      calendar.digits(s, 9, 1, 0)
+    } else {
+      calendar.digits(s, 8, 2, 0)
+    };
+    let good = n == 24 && 0 <= calendar.name_at(calendar.days(), s, 0) && text.byte_at(s, 3) == ' '
+      && text.byte_at(s, 7) == ' ' && text.byte_at(s, 10) == ' ' && text.byte_at(s, 19) == ' ';
+    calendar.http_parts(
+      good, calendar.digits(s, 20, 4, 0), calendar.name_at(calendar.months(), s, 4), first,
+      calendar.clock_at(s, 11)
+    )
+  } else {
+    let i = comma + 2;
+    let ends = text.byte_at(s, comma + 1) == ' ' && text.ends_with(s, " GMT");
+    let day = calendar.digits(s, i, 2, 0);
+    let month = calendar.name_at(calendar.months(), s, i + 3);
+    if comma == 3 {
+      let good = ends && n == 29 && 0 <= calendar.name_at(calendar.days(), s, 0)
+        && text.byte_at(s, 7) == ' ' && text.byte_at(s, 11) == ' ' && text.byte_at(s, 16) == ' ';
+      calendar.http_parts(good, calendar.digits(s, 12, 4, 0), month, day, calendar.clock_at(s, 17))
+    } else {
+      let two = calendar.digits(s, i + 7, 2, 0);
+      let good = ends && n == i + 22 && calendar.is_long_day(s, comma) && text.byte_at(s, i + 2)
+        == '-' && text.byte_at(s, i + 6) == '-' && text.byte_at(s, i + 9) == ' ' && 0 <= two;
+      calendar.http_parts(
+        good, calendar.whole_year(two, year), month, day, calendar.clock_at(s, i + 10)
+      )
+    }
+  }
+}

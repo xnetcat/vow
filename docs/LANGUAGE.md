@@ -2,8 +2,8 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and x86-64 Linux executables directly, with no external
-toolchain. There is no garbage collector.
+The compiler emits WebAssembly modules and executables for x86-64 Linux, ARM64 Linux and ARM64 macOS
+directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
 write programs, read [`AGENT_GUIDE.md`](AGENT_GUIDE.md) first. Longer material on one area has its
@@ -11,7 +11,7 @@ own document:
 
 | Document | What it has |
 |---|---|
-| [`LIBRARY.md`](LIBRARY.md) | vectors, lists, maps, sorting |
+| [`LIBRARY.md`](LIBRARY.md) | containers and sorting, text and packed data, numbers and dates, programs |
 | [`IO.md`](IO.md) | files, streams, time, random numbers, the network, HTTP |
 | [`FLOATS.md`](FLOATS.md) | `f64`, its text and its functions |
 | [`THREADS.md`](THREADS.md) | `par let`, `spawn`, channels, `std/par.vow`, and why they are sound |
@@ -289,9 +289,10 @@ your own is `./std/fs.vow`; an unknown module is `E4002`). Every name a module `
 declares is `NAME` or starts with `NAME.`, and the prefix `std` is reserved (`E1011`). A module
 may contain `builtin` declarations; its axioms count as library laws.
 
-The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
+The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
+`ordmap`, `encoding`, `url`, `regex`, `csv`, `gzip`, `bigint`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -368,6 +369,7 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `i64.shl`, `i64.shr_u`, `i64.shr_s` | `a` shifted by `b` bits |
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
 | `i64.div`, `i64.rem` | `(a, b, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64` |
+| `i64.mul_high` | `(a: i64) -> (b: i64) -> i64`: the high half of the product, both taken without sign |
 | `io.print_i64` | `proc (x: i64) -> Unit`, prints decimal and a newline |
 
 Division truncates toward zero. `i64.div(MIN, -1)` is `MIN` and `i64.rem(MIN, -1)` is `0`. The bit
@@ -375,7 +377,9 @@ operations act on the two's complement representation. `i64.shl` shifts left and
 zeros, which is wrapping multiplication by a power of two. `i64.shr_u` shifts right and fills with
 zeros (logical); `i64.shr_s` fills with copies of the sign bit (arithmetic), which is division by
 a power of two rounding down. Every shift is defined for every count: the count is taken modulo
-64. The bit operations have no operators. The kernel computes all `i64` functions on literals.
+64. The bit operations have no operators. The kernel computes these `i64` functions on literals, all but
+`i64.mul_high`, of which it knows nothing: `auto` proves no more about it than that equal
+arguments give equal results.
 
 ### 5.3 Data types
 
@@ -993,7 +997,7 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 Only code reachable from `proc main() -> i64` and from the exports is compiled. After ghost erasure
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5).
-`main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
+`main`'s result is the exit status of a native program (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
@@ -1081,17 +1085,23 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|
-| Streams, arguments, environment | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes |
-| Waiting | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | `io.unsupported()` | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | yes | yes |
-| `export` | no effect | yes | yes |
-| `spawn`, channels | yes | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | yes | yes |
+| `export` | no effect | no effect | yes | yes |
+| `spawn`, channels | yes | `E3050` | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | runs in order | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+
+Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
+machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static. One for
+macOS needs macOS 11 or later, uses only `libSystem`, and has an ad-hoc signature, which the system
+demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
+[`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through.
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -1106,7 +1116,7 @@ a recursion needs, because it turns some recursion into loops. One that is too d
 may then give its result, and one without an end may run for ever, where without optimisation it
 ends with a stack overflow. Do not count on either.
 
-Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)), but not yet on ARM64. Optimised code has no bounds
 checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
@@ -1122,12 +1132,13 @@ README lists all that is trusted.
 
 ```sh
 vow check FILE [--json] [--no-cache] [--no-recheck]
-vow build FILE --target wasm|linux-x86_64 [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--threads] [--no-cache] [--no-recheck]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads]
 vow run FILE [--no-opt] [--no-simd] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--json] [--timeout S] [--memory MIB] [--jobs N] [--no-cache] [--no-recheck] [--no-opt]
 vow fmt FILE... [--check]
 vow new NAME | vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
+vow --version
 ```
 
 `FILE` is the root file of the program. `--json` prints one JSON document on stdout instead of
@@ -1140,8 +1151,8 @@ read or the executable cannot be started.
 Without files: every `.vow` file of the current package that declares `test.*`, excluding nested
 packages and hidden directories. The tests of a file are the `proc test.NAME() -> Bool` it declares
 itself, not those it imports; anything else it declares as a function under `test.` is `E4028`.
-Each file is checked on its own, each test is its own linux-x86_64 executable and process (`main`
-is not part of it), with standard input empty, 30 s, 2048 MiB of address space and at most four at
+Each file is checked on its own, each test is its own executable and process (`main` is not part of
+it), with standard input empty, 30 s, 2048 MiB of memory (on Linux of address space) and at most four at
 a time by default; 64 KiB of each output stream is kept. A test fails when it returns `false`, times
 out, overflows the stack, runs out of memory, trips a bounds check or ends in any other way. Exit
 status 1 when a test fails or a file does not check. `--json`: `{"ok", "passed", "failed",
@@ -1351,13 +1362,13 @@ code is missing here):
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
 | `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
-| `E3050` | Not reported any more: it was for `spawn` and channels in a program built for WebAssembly |
+| `E3050` | `spawn` or a channel in a program for a target without threads, which ARM64 is for now |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | An `extern proc` in a program built for linux-x86_64 |
+| `E3900` | An `extern proc` in a program built for a native target |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -1393,12 +1404,13 @@ code is missing here):
   declarations).
 - Closures that are stored or returned; traits, type classes, overloading, methods; tuples;
   mutation, exceptions, early `return`.
-- Integer types other than `i64` (narrow arrays store them narrowly), no unsigned or big integers,
-  no characters (a byte is an `i64`), no Unicode type.
+- Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
+  numbers of any size), no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
-- Native targets other than x86-64 Linux; TLS; sockets in WebAssembly.
+- Native targets other than x86-64 Linux, ARM64 Linux and ARM64 macOS; threads on ARM64; sockets
+  in WebAssembly.
 
 ## Reference: every operator, builtin and form
 
@@ -1426,6 +1438,7 @@ fn i64.lt(a: i64, b: i64) -> Bool  // `a < b`
 fn i64.le(a: i64, b: i64) -> Bool  // `a <= b`
 fn i64.div(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // quotient, toward zero
 fn i64.rem(a: i64, b: i64, ghost nz: Eq(Bool, i64.eq(b, 0), false)) -> i64  // remainder, sign of `a`
+fn i64.mul_high(a: i64, b: i64) -> i64  // the high 64 bits of the product of 128, both without sign
 proc io.print_i64(x: i64) -> Unit  // writes decimal and a newline
 Eq(A, a, b)  // the proposition that `a` equals `b`, both of type `A`
 refl(A, a)  // proof of `Eq(A, a, a)`

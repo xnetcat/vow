@@ -18,6 +18,10 @@
  * The page is a WebAssembly module that computes what to change; this file changes it. Everything that it is told
  * comes as one list of operations, described in std/ui.vow. It listens to each kind of event once, on the element
  * itself, and tells the program where in the page it happened; the program looks up the message.
+ *
+ * This file goes into every page that `vow build --target web` makes. You may use, copy and
+ * change it for any purpose, without conditions: web/LICENSE.
+ * SPDX-License-Identifier: 0BSD
  */
 
 import { loadVow } from "./vow.js";

@@ -46,7 +46,7 @@ proc t.address(a: option.Option(net.Address)) -> Unit {
 proc t.url(u: http.Url) -> Unit {
   match u {
     error(code) => t.number(code),
-    ok(host, port, target) => t.list(text.List.cons(host, text.List.cons(Str.from_i64(port), text.List.cons(target, text.List.nil)))),
+    ok(secure, host, port, target) => t.list(text.List.cons(if secure { "tls" } else { "plain" }, text.List.cons(host, text.List.cons(Str.from_i64(port), text.List.cons(target, text.List.nil))))),
   }
 }
 

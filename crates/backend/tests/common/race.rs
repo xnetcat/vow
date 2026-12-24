@@ -155,10 +155,12 @@ impl Module {
                             }
                             2 => {
                                 assert_eq!(s.byte(), 3, "a shared memory");
-                                (s.uleb(), s.uleb());
+                                s.uleb();
+                                s.uleb();
                             }
                             3 => {
-                                (s.byte(), s.byte());
+                                s.byte();
+                                s.byte();
                                 m.imported_globals.push(name);
                             }
                             kind => panic!("an import of kind {kind}"),
@@ -168,7 +170,8 @@ impl Module {
                 3 => types = (0..s.uleb()).map(|_| s.uleb() as usize).collect(),
                 6 => {
                     for _ in 0..s.uleb() {
-                        (s.byte(), s.byte());
+                        s.byte();
+                        s.byte();
                         let value = match s.byte() {
                             0x41 => s.sleb() as u32 as u64,
                             0x42 => s.sleb() as u64,
@@ -190,9 +193,10 @@ impl Module {
                 }
                 8 => m.start = Some(s.uleb() as u32),
                 10 => {
-                    for i in 0..s.uleb() as usize {
+                    assert_eq!(s.uleb() as usize, types.len(), "a body for each function");
+                    for ty in &types {
                         let mut body = Reader { b: s.bytes(), i: 0 };
-                        let f = m.function(&mut body, types[i]);
+                        let f = m.function(&mut body, *ty);
                         m.functions.push(f);
                     }
                 }
@@ -1087,7 +1091,7 @@ impl<'m> Machine<'m> {
             _ => a = pop(),
         }
         let at = u64::from(pop() as u32) + i.b;
-        if at % n != 0 {
+        if !at.is_multiple_of(n) {
             return trap("unaligned atomic");
         }
         let at = self.range(at, n)?;

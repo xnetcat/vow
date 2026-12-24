@@ -331,6 +331,8 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
     let n: usize = programs.iter().flat_map(|(_, p)| &p.funcs).map(|f| pars(&f.body)).sum();
     assert!(n > programs.len(), "only {n} statements in {} programs", programs.len());
     let want = check_all(&programs);
+    // Without threads every run is the same.
+    let times = if threads() { times } else { 0 };
     for ((name, p), want) in programs.iter().zip(&want) {
         for mode in NATIVE_MODES {
             let elf = emit_native(p, mode).expect("emit");
@@ -369,7 +371,7 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
 
 /// A module for [`Machine`], which has no vectors.
 fn module_for_races(p: &Program, optimize: bool) -> Module {
-    let options = Options { optimize, bounds_checks: true, threads: true, vectors: Vectors::Off };
+    let options = Options { optimize, bounds_checks: true, threads: true, vectors: Vectors::Off, ..Options::default() };
     Module::new(&vow_backend::emit_wasm(p, &options).expect("emit"))
 }
 
@@ -483,6 +485,7 @@ fn nothing_is_hoisted_out_of_a_loop_with_a_par() {
 /// threads, which takes some 2000 bytes.
 #[test]
 fn a_par_that_is_not_worth_it_is_plain_calls() {
+    // The code for x86-64 is looked at, whatever machine this is: ARM64 calls in order.
     let make = |with_par: bool, large: usize| {
         let mut pb = ProgramBuilder::new();
         let (sum, _) = sum_and_put(&mut pb);
@@ -503,7 +506,9 @@ fn a_par_that_is_not_worth_it_is_plain_calls() {
     };
     for mode in NATIVE_MODES {
         for (large, same) in [(0, true), (1, true), (2, false)] {
-            let size = |with_par| emit_native(&make(with_par, large), mode).expect("emit").len() as i64;
+            let options = Options { optimize: mode.0, bounds_checks: mode.1, ..Options::default() };
+            let emit = |p: &Program| vow_backend::emit_native(p, &options, Target::X86_64Linux);
+            let size = |with_par| emit(&make(with_par, large)).expect("emit").len() as i64;
             let more = size(true) - size(false);
             assert_eq!(more < 200, same, "{mode:?}, {large} calls that take long: {more} bytes more");
             assert!(same || more > 1500, "{mode:?}: {more} bytes more");
@@ -512,6 +517,15 @@ fn a_par_that_is_not_worth_it_is_plain_calls() {
 }
 
 // ----- Locks, events and threads -----
+
+/// Whether programs with threads run here. If not, only the interpreter runs them.
+fn threads() -> bool {
+    let some = host().threads();
+    if !some {
+        println!("skipped: programs for {:?} have no threads", host());
+    }
+    some
+}
 
 /// `make(n)` is a program with `Spawn` that prints `printed(n)` whatever its threads do, with work in
 /// proportion to `n`. It runs with little work in the interpreter, in `15 * times` orders, and with
@@ -527,7 +541,7 @@ fn everywhere(name: &str, (few, many): (i64, i64), times: usize, make: impl Fn(i
         assert_eq!((String::from_utf8(it.take_output()).unwrap(), exit), (text(few), Exit::Return(0)), "{name}, order {seed}");
     }
     let p = make(many);
-    for mode in NATIVE_MODES {
+    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..times {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{name} {mode:?} run {i}: {e}"));
@@ -1131,7 +1145,7 @@ fn any_thread_ends_the_program() {
             print(int(6)),
         ]
     });
-    for mode in NATIVE_MODES {
+    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..20 {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));
@@ -1162,7 +1176,7 @@ fn the_last_output_is_written_once() {
         ]
     });
     let want: Vec<String> = (1..=3000).rev().map(|n: i64| n.to_string()).collect();
-    for mode in NATIVE_MODES {
+    for mode in NATIVE_MODES.into_iter().filter(|_| threads()) {
         let elf = emit_native(&p, mode).expect("emit");
         for i in 0..40 {
             let (output, status) = run_elf_bounded(&elf).unwrap_or_else(|e| panic!("{mode:?} run {i}: {e}"));

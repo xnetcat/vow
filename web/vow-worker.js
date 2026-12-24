@@ -1,6 +1,10 @@
 /**
  * vow-worker.js: one thread of a program, in a worker that vow-threads.js started, which describes what the two
  * say to each other. Not to be loaded by anything else.
+ *
+ * This file goes into every page with threads that `vow build --target web` makes. You may use, copy and
+ * change it for any purpose, without conditions: web/LICENSE.
+ * SPDX-License-Identifier: 0BSD
  */
 
 import { systemCalls } from "./vow.js";

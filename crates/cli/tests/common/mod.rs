@@ -15,6 +15,47 @@ pub fn vow_bin() -> &'static str {
     env!("CARGO_BIN_EXE_vow")
 }
 
+/// The name of the target whose programs run here, for `--target`.
+pub fn native() -> &'static str {
+    vow_cli::Target::host().expect("the tests need a machine that a native target is for").name()
+}
+
+/// Whether programs with threads run here. A test that needs them says so if not.
+pub fn threads() -> bool {
+    let some = vow_cli::Target::host().is_some_and(|t| t.threads());
+    if !some {
+        println!("skipped: programs for {} have no threads yet", native());
+    }
+    some
+}
+
+/// Whether `ulimit -v` limits the memory of a process. Where it does not, a program with a limit
+/// is one that was built with it ([`build_limited`]), and `vow` itself has none.
+pub const ULIMIT: bool = cfg!(target_os = "linux");
+
+/// Builds `file` for this machine so that its memory cannot grow over `kib`.
+pub fn build_limited(file: &Path, exe: &Path, optimize: bool, kib: u64) {
+    use std::os::unix::fs::PermissionsExt;
+    let loaded = vow_cli::load::load(s(file), None, vow_cli::FIRST_USER_FILE).expect("read");
+    let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+    let options = vow_backend::Options { optimize, most_memory: Some(kib << 10), ..Default::default() };
+    let bytes = vow_cli::build(&checked, vow_cli::Target::host().expect("a native target"), &options);
+    // Removed first: macOS remembers the signature of a file that was run.
+    let _ = std::fs::remove_file(exe);
+    std::fs::write(exe, bytes.unwrap_or_else(|d| panic!("{d:?}"))).expect("write");
+    std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// A shell command that runs `exe` with at most `kib` of memory. `exe` is built again for that
+/// where the system has no such limit.
+pub fn limited(file: &Path, exe: &Path, optimize: bool, kib: u64) -> String {
+    if ULIMIT {
+        return format!("ulimit -v {kib}; ");
+    }
+    build_limited(file, exe, optimize, kib);
+    String::new()
+}
+
 pub struct Out {
     pub status: Option<i32>,
     pub stdout: String,
@@ -93,7 +134,13 @@ pub fn in_engine(engine: &str, module: &Path) -> Command {
 pub fn engines() -> &'static [&'static str] {
     static FOUND: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
-        let there = |name: &&str| Command::new(name).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        let there = |name: &&str| {
+            let there = Command::new(name).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            if !there {
+                println!("skipped: {name} is not installed, so no program with threads runs there");
+            }
+            there
+        };
         std::iter::once("node").chain(["bun", "deno"].into_iter().filter(there)).collect()
     })
 }

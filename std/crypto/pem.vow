@@ -1,0 +1,124 @@
+// Base64 (RFC 4648) and the files made of it that hold certificates and keys (RFC 7468).
+// `import "std/crypto/pem.vow";`
+//
+// The bytes may be a secret key: reading them has no branch and no table that depends on what they are,
+// only on where spaces and line ends stand.
+
+import "std/crypto/ct.vow";
+import "std/text.vow";
+
+type pem.Bytes : Own {
+  ok(s: Str),
+  // A character that is none of the 64, a length that cannot be, or bits that should be 0.
+  bad,
+}
+
+// -1 if `lo <= c <= hi`, else 0, for small numbers.
+fn pem.within(c: i64, lo: i64, hi: i64) -> i64 {
+  i64.shr_s(i64.and(lo - 1 - c, c - hi - 1), 63)
+}
+
+// The number from 0 to 63 that a character stands for, or -1.
+fn pem.value(c: i64) -> i64 {
+  let v = i64.and(pem.within(c, 65, 90), c - 64);
+  let v = i64.or(v, i64.and(pem.within(c, 97, 122), c - 70));
+  let v = i64.or(v, i64.and(pem.within(c, 48, 57), c + 5));
+  let v = i64.or(v, i64.and(pem.within(c, 43, 43), 63));
+  i64.or(v, i64.and(pem.within(c, 47, 47), 64)) - 1
+}
+
+// The bytes that the characters of `s` from `from` up to and without `to` stand for. Spaces and
+// line ends between them do not count; `=` must fill up the last four.
+proc pem.decode(ref s: Str, from: i64, to: i64) -> pem.Bytes {
+  let from = text.clamp(from, 0, Str.len(s));
+  let to = text.clamp(to, 0, Str.len(s));
+  // Four characters stand for three bytes, and there is room for a few more.
+  let n = to - from + 8;
+  if 8 <= n && 0 <= from && to <= Str.len(s) {
+    // `have` characters were read, of which `fill` were `=`; `x` holds the last ones that are not
+    // stored yet; `wrong` is below 0 once a character was none of the 64.
+    loop (
+      i: i64 = from, b: Bytes(n) = Bytes.new(n, 0), at: i64 = 0, x: i64 = 0, have: i64 = 0,
+      fill: i64 = 0, wrong: i64 = 0, ghost ilo: Eq(Bool, 0 <= i, true),
+      ghost alo: Eq(Bool, 0 <= at, true)
+    ) -> pem.Bytes {
+      if i < to {
+        let c = Str.byte(s, i);
+        if text.is_space(c) {
+          continue(i + 1, b, at, x, have, fill, wrong)
+        } else {
+          let v = if c == '=' { 0 } else { pem.value(c) };
+          let fill = if c == '=' { fill + 1 } else { fill };
+          // Nothing but `=` comes after `=`.
+          let wrong = if 0 < fill && c != '=' { -1 } else { i64.or(wrong, v) };
+          let x = i64.or(i64.shl(x, 6), i64.and(v, 63));
+          if i64.and(have, 3) == 3 && at <= n - 3 {
+            let b = Bytes.set(n, b, at, i64.and(i64.shr_u(x, 16), 255));
+            let b = Bytes.set(n, b, at + 1, i64.and(i64.shr_u(x, 8), 255));
+            continue(
+              i + 1, Bytes.set(n, b, at + 2, i64.and(x, 255)), at + 3, 0, have + 1, fill, wrong
+            )
+          } else {
+            continue(i + 1, b, at, x, have + 1, fill, wrong)
+          }
+        }
+      } else {
+        // With two `=` the last byte alone counts of the last three, with one the first two; what stands
+        // after them must be 0.
+        let size = at - fill;
+        let rest = if fill == 0 || at < 3 {
+          0
+        } else if at <= n {
+          i64.or(Bytes.get(n, b, at - 1), if fill == 2 { Bytes.get(n, b, at - 2) } else { 0 })
+        } else {
+          0
+        };
+        let all = Bytes.to_str(n, b);
+        if i64.and(have, 3) == 0 && fill <= 2 && 0 <= wrong && rest == 0 && 0 <= size {
+          break(pem.Bytes.ok(text.truncate(all, size)))
+        } else {
+          ct.wipe_text(all);
+          break(pem.Bytes.bad)
+        }
+      }
+    }
+  } else {
+    pem.Bytes.bad
+  }
+}
+
+// ----- Files -----
+
+type pem.Found : Own {
+  // The bytes, and where to look for the next.
+  ok(der: Str, next: i64),
+  // It begins, but does not end, or what stands between is not base64.
+  bad,
+  none,
+}
+
+fn pem.line(ref dashes: Str, ref label: Str) -> Str {
+  Str.concat(Str.concat(Str.clone(dashes), label), "-----")
+}
+
+// The first block from `at` on that is labelled `label`: "CERTIFICATE", "PRIVATE KEY" and so on.
+proc pem.find(ref s: Str, ref label: Str, at: i64) -> pem.Found {
+  let first = pem.line("-----BEGIN ", label);
+  let last = pem.line("-----END ", label);
+  let r = match text.find(s, first, at) {
+    none => pem.Found.none,
+    some(i) => {
+      let from = i + Str.len(first);
+      match text.find(s, last, from) {
+        none => pem.Found.bad,
+        some(j) => match pem.decode(s, from, j) {
+          ok(der) => pem.Found.ok(der, j + Str.len(last)),
+          bad => pem.Found.bad,
+        },
+      }
+    },
+  };
+  Str.drop(first);
+  Str.drop(last);
+  r
+}

@@ -1,0 +1,42 @@
+name: Soundness bug
+description: A program is accepted that breaks memory safety or proves something false
+title: "Soundness: "
+labels: [bug, soundness]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If a stranger's input can use this against programs that exist, or if checking a
+        stranger's source is enough, report it privately instead:
+        https://github.com/xnetcat/vow/security/advisories/new
+  - type: textarea
+    id: program
+    attributes:
+      label: The smallest program
+      description: It is accepted by `vow check`, with no false `axiom` of its own.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What is false, or which memory is misused
+      description: With the commands and their output.
+    validations:
+      required: true
+  - type: dropdown
+    id: checkers
+    attributes:
+      label: Which checker accepts it
+      options:
+        - both (`vow check` says ok)
+        - only the kernel (`vow check --no-recheck`)
+        - I do not know
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or release
+    validations:
+      required: true

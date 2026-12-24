@@ -1,0 +1,43 @@
+import "cases.vow";
+import "std/calendar.vow";
+
+fn number(ref s: Str) -> i64 {
+  match text.parse_i64(s) {
+    none => 0,
+    some(n) => n,
+  }
+}
+
+fn text_of(m: option.Option(calendar.Moment)) -> Str {
+  match m {
+    none => "none",
+    some(m) => {
+      let out = std.push_i64(Str.push(calendar.text(m), ' '), m.seconds);
+      Str.push(out, ' ')
+    },
+  }
+}
+
+// `show`: seconds and an offset. `rfc`, `http`: a text. `months`: a day and how many.
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "show") {
+    let m = calendar.Moment.moment(number(a), 0, number(b));
+    let day = calendar.shown(m).weekday;
+    std.push_i64(Str.push(calendar.push_http(Str.push(calendar.text(m), ' '), m), ' '), day)
+  } else {
+    if Str.eq(op, "rfc") {
+      text_of(calendar.parse(a))
+    } else {
+      if Str.eq(op, "http") {
+        text_of(calendar.parse_http(a, 2026))
+      } else {
+        calendar.date_text(calendar.add_months(calendar.date_of(number(a)), number(b)))
+      }
+    }
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

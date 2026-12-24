@@ -66,6 +66,10 @@ impl Lowerer<'_> {
             }
             Ok(Expr::Ctor { ty, ctor: 0, args })
         };
+        // `taken` makes a value; what the others give was in the vector.
+        if let (VEC_POP | VEC_SWAP, Some(Ty::Data(ty))) = (name, want) {
+            self.check_built(ty, 0, span)?;
+        }
         // Those that build their result here use a value more than once.
         let reuse = matches!(name, VEC_AT | VEC_POP | VEC_SWAP | VEC_SET);
         self.with_args(cx, &args, reuse, |l, cx, v| {

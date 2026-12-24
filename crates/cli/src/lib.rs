@@ -5,6 +5,7 @@ pub mod codes;
 pub mod commands;
 pub mod files;
 pub mod fmt;
+pub mod host;
 pub mod json;
 pub mod load;
 pub mod pkg;
@@ -56,8 +57,52 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("site.vow", include_str!("../../../std/site.vow")),
     ("chan.vow", include_str!("../../../std/chan.vow")),
     ("par.vow", include_str!("../../../std/par.vow")),
+    ("crypto/word.vow", include_str!("../../../std/crypto/word.vow")),
+    ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
+    ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
+    ("crypto/hmac.vow", include_str!("../../../std/crypto/hmac.vow")),
+    ("crypto/hkdf.vow", include_str!("../../../std/crypto/hkdf.vow")),
+    ("crypto/chacha.vow", include_str!("../../../std/crypto/chacha.vow")),
+    ("crypto/f25519.vow", include_str!("../../../std/crypto/f25519.vow")),
+    ("crypto/x25519.vow", include_str!("../../../std/crypto/x25519.vow")),
+    ("crypto/mont.vow", include_str!("../../../std/crypto/mont.vow")),
+    ("crypto/ec.vow", include_str!("../../../std/crypto/ec.vow")),
+    ("crypto/ecdsa.vow", include_str!("../../../std/crypto/ecdsa.vow")),
+    ("crypto/rsa.vow", include_str!("../../../std/crypto/rsa.vow")),
+    ("crypto/der.vow", include_str!("../../../std/crypto/der.vow")),
+    ("crypto/pem.vow", include_str!("../../../std/crypto/pem.vow")),
+    ("crypto/x509.vow", include_str!("../../../std/crypto/x509.vow")),
+    ("crypto/aes.vow", include_str!("../../../std/crypto/aes.vow")),
+    ("crypto/gcm.vow", include_str!("../../../std/crypto/gcm.vow")),
+    ("crypto/aead.vow", include_str!("../../../std/crypto/aead.vow")),
+    ("crypto/ecdh.vow", include_str!("../../../std/crypto/ecdh.vow")),
+    ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
+    ("tls.vow", include_str!("../../../std/tls.vow")),
+    ("deque.vow", include_str!("../../../std/deque.vow")),
+    ("heap.vow", include_str!("../../../std/heap.vow")),
+    ("set.vow", include_str!("../../../std/set.vow")),
+    ("intset.vow", include_str!("../../../std/intset.vow")),
+    ("ordmap.vow", include_str!("../../../std/ordmap.vow")),
+    ("encoding.vow", include_str!("../../../std/encoding.vow")),
+    ("url.vow", include_str!("../../../std/url.vow")),
+    ("args.vow", include_str!("../../../std/args.vow")),
+    ("regex.vow", include_str!("../../../std/regex.vow")),
+    ("bigint.vow", include_str!("../../../std/bigint.vow")),
+    ("decimal.vow", include_str!("../../../std/decimal.vow")),
+    ("csv.vow", include_str!("../../../std/csv.vow")),
+    ("log.vow", include_str!("../../../std/log.vow")),
+    ("path.vow", include_str!("../../../std/path.vow")),
+    ("uuid.vow", include_str!("../../../std/uuid.vow")),
+    ("semver.vow", include_str!("../../../std/semver.vow")),
+    ("gzip.vow", include_str!("../../../std/gzip.vow")),
+    ("calendar.vow", include_str!("../../../std/calendar.vow")),
     ("work.vow", include_str!("../../../std/work.vow")),
 ];
+/// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
+pub fn module_name(file: &str) -> &str {
+    let last = file.rsplit('/').next().unwrap_or(file);
+    last.strip_suffix(".vow").unwrap_or(last)
+}
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
 
@@ -442,7 +487,48 @@ fn axioms_used(env: &Env, roots: &[Decl]) -> (Vec<String>, Vec<String>) {
 pub enum Target {
     Wasm,
     LinuxX86_64,
+    LinuxArm64,
+    MacosArm64,
 }
+
+impl Target {
+    /// Every target with the name that `--target` takes.
+    pub const ALL: [(&str, Target); 4] = [
+        ("wasm", Target::Wasm),
+        ("linux-x86_64", Target::LinuxX86_64),
+        ("linux-arm64", Target::LinuxArm64),
+        ("macos-arm64", Target::MacosArm64),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Target::ALL.iter().find(|(_, t)| *t == self).map_or("", |(n, _)| n)
+    }
+
+    /// The native target of the machine and system this runs on, which `vow run` and `vow test`
+    /// build for. `None`: there is none.
+    pub fn host() -> Option<Target> {
+        let host = vow_backend::Target::host()?;
+        Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
+    }
+
+    /// Whether a program can have several threads there: `spawn`, channels, and `par let` on more than one
+    /// processor.
+    pub fn threads(self) -> bool {
+        self.backend().threads()
+    }
+
+    fn backend(self) -> vow_backend::Target {
+        match self {
+            Target::Wasm => vow_backend::Target::Wasm,
+            Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
+            Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
+            Target::MacosArm64 => vow_backend::Target::Arm64Macos,
+        }
+    }
+}
+
+/// What `vow run` and `vow test` say where they cannot build a program.
+pub const NO_HOST: &str = "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64 and macos-arm64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
@@ -459,32 +545,36 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     let env = checked.checker.env();
     let program = match target {
         Target::Wasm => vow_lower::lower_wasm(env, options.threads)?,
-        Target::LinuxX86_64 => vow_lower::lower_for(env, vow_backend::Target::X86_64Linux)?,
+        native => vow_lower::lower_for(env, native.backend())?,
     };
     let mut bytes = emit(checked, &program, target, options)?;
     if target == Target::Wasm {
-        web::describe_exports(&mut bytes, &vow_lower::interface(checked.checker.env()));
+        web::describe_exports(&mut bytes, &vow_lower::interface(env));
     }
     Ok(bytes)
 }
 
-/// Builds the linux-x86_64 executable that runs the test `name` of a checked program
-/// (`vow test`): it exits with `pass` when the test returns `true` and `fail` when it
+/// Builds the executable that runs the test `name` of a checked program (`vow test`) on
+/// `target`, a native one: it exits with `pass` when the test returns `true` and `fail` when it
 /// returns `false`.
-pub fn build_test(checked: &Checked, name: &str, pass: u8, fail: u8, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
+pub fn build_test(
+    checked: &Checked,
+    target: Target,
+    name: &str,
+    (pass, fail): (u8, u8),
+    options: &vow_backend::Options,
+) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let program = vow_lower::lower_test(checked.checker.env(), name, i64::from(pass), i64::from(fail))?;
-    emit(checked, &program, Target::LinuxX86_64, options)
+    let program = vow_lower::lower_test(checked.checker.env(), target.backend(), name, i64::from(pass), i64::from(fail))?;
+    emit(checked, &program, target, options)
 }
 
 /// Emits the lowered program of a checked one.
 fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
-    if target == Target::LinuxX86_64 {
-        if let Some(import) = program.imports.first() {
-            return Err(vec![extern_on_linux(checked, &import.module, &import.name)]);
-        }
+    if let (Some(import), true) = (program.imports.first(), target != Target::Wasm) {
+        return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
     }
     let options = vow_backend::Options {
         bounds_checks: options.bounds_checks || checked.declares_axioms(),
@@ -492,7 +582,7 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
     };
     let bytes = match target {
         Target::Wasm => vow_backend::emit_wasm(program, &options),
-        Target::LinuxX86_64 => vow_backend::emit_elf_x86_64(program, &options),
+        native => vow_backend::emit_native(program, &options, native.backend()),
     };
     bytes.map_err(|e| {
         vec![match e.kind {
@@ -505,7 +595,7 @@ fn emit(checked: &Checked, program: &vow_ir::Program, target: Target, options: &
 }
 
 /// `E3900` at the `extern proc` that is linked to `module` `name`.
-fn extern_on_linux(checked: &Checked, module: &str, name: &str) -> Diag {
+fn extern_without_host(checked: &Checked, target: Target, module: &str, name: &str) -> Diag {
     let decl = checked.user_decls.iter().find(|d| {
         matches!(d, Decl::Extern(e) if matches!(&e.link, Link::Import { module: m, name: n } if **m == *module && **n == *name))
     });
@@ -514,7 +604,7 @@ fn extern_on_linux(checked: &Checked, module: &str, name: &str) -> Diag {
     Diag::new(
         codes::E_UNSUPPORTED_ON_TARGET,
         span,
-        format!("extern proc {what} is reachable at run time, but linux-x86_64 has no host to provide it"),
+        format!("extern proc {what} is reachable at run time, but {} has no host to provide it", target.name()),
     )
     .note("build for wasm, or do not call the extern proc from main")
 }

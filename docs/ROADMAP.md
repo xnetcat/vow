@@ -14,7 +14,8 @@ links. The order within a part is not a schedule.
 - **The laws of arrays, strings and vectors are axioms.** Tests evaluate them in a model; proving them
   from a definition of memory would take them out of the trusted base.
 - **Some properties of the library are only tested.** That a key in a map is found, and that
-  `sort.stable` keeps the order of equal elements, are not proved.
+  `sort.stable` keeps the order of equal elements, are not proved, nor that `heap` and `ordmap` keep
+  their order, that a regex finds the leftmost match, and that unpacking gives back what was packed.
 
 ## Proving
 
@@ -37,6 +38,14 @@ links. The order within a part is not a schedule.
 - **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types
   cover most of its uses.
 
+## The library
+
+- **No time zones by name**, no letters beyond ASCII in the classes `\w` and `(?i)` of `regex`, no exponents in the
+  text of `decimal`, no ranges such as `^1.2` in `semver`.
+- **`gzip` packs and unpacks whole texts.** A stream that does not fit into memory needs a version that
+  goes on from where it stopped, as `csv` does.
+- **`regex` does not look for a literal first**, which makes Rust's eleven times faster where one is rare.
+
 ## Safety
 
 - **Arithmetic wraps.** An overflow that only makes a number wrong is accepted unless the program states
@@ -46,8 +55,15 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **Only x86-64 Linux natively.** Arm servers and other systems need WebAssembly and a host.
-- **No TLS.** A server needs a proxy in front of it, and a client cannot speak HTTPS.
+- **No threads on ARM64.** `par let` runs in order there and `spawn` and channels are refused, so `examples/webapp`
+  and a server with several threads build only for x86-64 Linux. [`internals/arm64.md`](internals/arm64.md) says
+  what it takes.
+- **No vector instructions on ARM64.** Loops over arrays stay scalar, which costs up to a factor of 9 against clang
+  where NEON fits.
+- **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
+  Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
+  of the processor.
 - **No sockets in WebAssembly.**
 - **Threads in WebAssembly need a host that can stop them.** Bun and Deno do not end a worker that computes without ever
   waiting, so such a thread runs on after `app.stop()` until the process ends. The stack of a worker is chosen by the

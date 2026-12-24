@@ -1,0 +1,265 @@
+// Names of files as text: joining, cleaning, taking apart. Nothing here looks at the disk; `std/fs.vow` does.
+// `import "std/path.vow";`
+//
+// A path is a sequence of names with `/` between them, as on Linux and in the Wasm of Vow; `\` is a character like any other.
+// `normal` goes by the text alone: if `a` is a link to elsewhere, `a/..` on the disk is not `.`.
+//
+// Every function takes time linear in the length of its arguments. Proved: that all places are in bounds and that every call
+// ends. Tested, against `path.posix` of Node: what comes out.
+
+import "std/text.vow";
+
+fn path.is_absolute(ref p: Str) -> Bool { text.byte_at(p, 0) == '/' }
+
+// The end of the name that `i` is in: the next `/` or the end of `p`.
+fn path.name_end(ref p: Str, i: i64) -> i64 {
+  match text.find_byte(p, '/', i) {
+    none => Str.len(p),
+    some(j) => j,
+  }
+}
+
+// Where the last name of `p[0 .. i]` begins: after the last `/`.
+fn path.name_start(ref p: Str, i: i64, ghost hi: Eq(Bool, i <= Str.len(p), true)) -> i64
+  decreases i {
+  if 0 < i { if Str.byte(p, i - 1) == '/' { i } else { path.name_start(p, i - 1) } } else { 0 }
+}
+
+// `i` moved back over the `/` before it.
+fn path.before_slashes(ref p: Str, i: i64, ghost hi: Eq(Bool, i <= Str.len(p), true)) -> i64
+  decreases i {
+  if 0 < i { if Str.byte(p, i - 1) == '/' { path.before_slashes(p, i - 1) } else { i } } else { 0 }
+}
+
+// Appends a name after a `/`, if there is something before it.
+fn path.push_name(out: Str, ref p: Str, from: i64, to: i64) -> Str {
+  let n = Str.len(out);
+  let out = if n == 0 || text.byte_at(out, n - 1) == '/' { out } else { Str.push(out, '/') };
+  text.append_range(out, p, from, to)
+}
+
+// `out` without its last name.
+fn path.cut(out: Str) -> Str {
+  let n = Str.len(out);
+  let at = path.name_start(out, n);
+  // The `/` before the name goes, too, unless it is the one in front of everything.
+  text.truncate(out, if 1 < at { at - 1 } else { at })
+}
+
+// `p` from `i` on, appended to the clean path `out`. The first `keep` bytes of `out` stay: `/`, or `../..`.
+fn path.clean(ref p: Str, i: i64, out: Str, keep: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(p) - i {
+  if i < Str.len(p) {
+    let end = path.name_end(p, i);
+    if i < end && end <= Str.len(p) {
+      let n = end - i;
+      let dots = if Str.byte(p, i) == '.' {
+        if n == 1 { 1 } else { if n == 2 && text.byte_at(p, i + 1) == '.' { 2 } else { 0 } }
+      } else {
+        0
+      };
+      if dots == 1 {
+        path.clean(p, end, out, keep)
+      } else {
+        if dots == 0 {
+          path.clean(p, end, path.push_name(out, p, i, end), keep)
+        } else {
+          if keep < Str.len(out) {
+            path.clean(p, end, path.cut(out), keep)
+          } else {
+            if text.byte_at(out, 0) == '/' {
+              path.clean(p, end, out, keep)
+            } else {
+              let out = path.push_name(out, p, i, end);
+              let keep = Str.len(out);
+              path.clean(p, end, out, keep)
+            }
+          }
+        }
+      }
+    } else {
+      path.clean(p, i + 1, out, keep)
+    }
+  } else {
+    out
+  }
+}
+
+fn path.or_dot(s: Str) -> Str { if Str.len(s) == 0 { Str.push(s, '.') } else { s } }
+
+// The shortest path that means the same: no `.`, no name before a `..`, one `/` between names, none at the end. `.` if
+// nothing is left. The parent of `/` is `/`.
+fn path.normal(ref p: Str) -> Str {
+  path.or_dot(if path.is_absolute(p) { path.clean(p, 1, "/", 1) } else { path.clean(p, 0, "", 0) })
+}
+
+// `name` under `dir`, clean. `name` is taken as relative even if it begins with a `/`; `..` in it can lead out of `dir`, so
+// ask `is_local` first when it comes from elsewhere.
+fn path.join(ref dir: Str, ref name: Str) -> Str {
+  if Str.len(dir) == 0 {
+    path.normal(name)
+  } else {
+    let s = text.append_range(Str.push(Str.clone(dir), '/'), name, 0, Str.len(name));
+    let r = path.normal(s);
+    let _ = Str.drop(s);
+    r
+  }
+}
+
+// What `p` means in the directory `dir`: `p` itself if it is absolute, else `join(dir, p)`.
+fn path.resolve(ref dir: Str, ref p: Str) -> Str {
+  if path.is_absolute(p) { path.normal(p) } else { path.join(dir, p) }
+}
+
+// Whether `p`, joined to a directory, stays in it: it is not empty, not absolute, has no `..` that leads out of it, and no
+// byte 0. A link on the disk can still lead elsewhere.
+fn path.is_local(ref p: Str) -> Bool {
+  if Str.len(p) == 0 || path.is_absolute(p) {
+    false
+  } else {
+    let clean = path.normal(p);
+    let out = text.byte_at(clean, 0) == '.' && text.byte_at(clean, 1) == '.'
+      && (Str.len(clean) == 2 || text.byte_at(clean, 2) == '/');
+    let _ = Str.drop(clean);
+    match text.find_byte(p, 0, 0) {
+      none => if out { false } else { true },
+      some(_) => false,
+    }
+  }
+}
+
+// ----- Parts -----
+
+// The end of the last name: `/` at the end of `p` do not count.
+fn path.last_end(ref p: Str) -> i64 {
+  path.before_slashes(p, Str.len(p))
+}
+
+// Where the last name of `p` begins.
+fn path.last_start(ref p: Str) -> i64 {
+  let end = path.last_end(p);
+  if end <= Str.len(p) { path.name_start(p, end) } else { 0 }
+}
+
+// The last name: `c.txt` of `/a/b/c.txt`, `b` of `a/b/`, empty for `/`.
+fn path.name(ref p: Str) -> Str {
+  text.slice(p, path.last_start(p), path.last_end(p))
+}
+
+// All before the last name: `/a/b` of `/a/b/c.txt`, `.` of `c.txt`, `/` of `/` and `/a`.
+fn path.parent(ref p: Str) -> Str {
+  let at = path.last_start(p);
+  if at == 0 {
+    text.slice(if path.is_absolute(p) { "/" } else { "." }, 0, 1)
+  } else {
+    let end = if at <= Str.len(p) { path.before_slashes(p, at) } else { 0 };
+    if end == 0 { Str.clone("/") } else { text.slice(p, 0, end) }
+  }
+}
+
+// The last `.` of `p[from .. i]`, or -1.
+fn path.last_dot(
+  ref p: Str, from: i64, i: i64, ghost ok: Eq(Bool, 0 <= from && i <= Str.len(p), true)
+) -> i64
+  decreases i - from {
+  if from < i {
+    if Str.byte(p, i - 1) == '.' { i - 1 } else { path.last_dot(p, from, i - 1) }
+  } else {
+    -1
+  }
+}
+
+// Where the ending of the last name begins; the end of the name if it has none. A `.` in front, as in `.profile`, begins no
+// ending, and `..` has none.
+fn path.extension_start(ref p: Str) -> i64 {
+  let start = path.last_start(p);
+  let end = path.last_end(p);
+  let dot = if 0 <= start && end <= Str.len(p) { path.last_dot(p, start, end) } else { -1 };
+  let dots = end - start == 2 && text.byte_at(p, start) == '.' && text.byte_at(p, start + 1) == '.';
+  if dot <= start || dots { end } else { dot }
+}
+
+// The ending of the last name with its dot: `.gz` of `a.tar.gz`, `.` of `a.`, empty if it has none.
+fn path.extension(ref p: Str) -> Str {
+  text.slice(p, path.extension_start(p), path.last_end(p))
+}
+
+// The last name without its ending: `a.tar` of `/x/a.tar.gz`.
+fn path.stem(ref p: Str) -> Str {
+  text.slice(p, path.last_start(p), path.extension_start(p))
+}
+
+// `p` with another ending, which is given with its dot, or empty. `p` without a name stays as it is.
+fn path.with_extension(ref p: Str, ref extension: Str) -> Str {
+  let end = path.last_end(p);
+  if path.last_start(p) < end {
+    text.append_range(text.slice(p, 0, path.extension_start(p)), extension, 0, Str.len(extension))
+  } else {
+    Str.clone(p)
+  }
+}
+
+// ----- From one place to another -----
+
+// The length of the names that the clean paths `a` and `b` both begin with. `last`: the same for the names before `i`.
+fn path.shared(ref a: Str, ref b: Str, i: i64, last: i64, ghost ok: Eq(Bool, 0 <= i, true)) -> i64
+  decreases Str.len(a) - i {
+  let y = text.byte_at(b, i);
+  let ends = y == '/' || y == -1;
+  if i < Str.len(a) {
+    let x = Str.byte(a, i);
+    if x == '/' && ends {
+      if y == '/' { path.shared(a, b, i + 1, i) } else { i }
+    } else {
+      if x == y { path.shared(a, b, i + 1, last) } else { last }
+    }
+  } else {
+    if ends { i } else { last }
+  }
+}
+
+// `..` for each name of `a` from `i` on.
+fn path.climb(ref a: Str, i: i64, out: Str, ghost ok: Eq(Bool, 0 <= i, true)) -> Str
+  decreases Str.len(a) - i {
+  if i < Str.len(a) {
+    let end = path.name_end(a, i);
+    if i < end && end <= Str.len(a) {
+      path.climb(a, end, path.push_name(out, "..", 0, 2))
+    } else {
+      path.climb(a, i + 1, out)
+    }
+  } else {
+    out
+  }
+}
+
+// The way from the directory `from` to `to`: `../c` from `/a/b` to `/a/c`, `.` if they are the same. None if one of them is
+// absolute and the other is not, or if it would need the name of a directory above that `from` does not tell.
+fn path.relative(ref from: Str, ref to: Str) -> option.Owned(Str) {
+  let whole = path.is_absolute(from);
+  let other = path.is_absolute(to);
+  if (whole && other) || (if whole { false } else { true } && if other { false } else { true }) {
+    let a = path.normal(from);
+    let b = path.normal(to);
+    // `.` is no name.
+    let a = if Str.eq(a, ".") { text.clear(a) } else { a };
+    let b = if Str.eq(b, ".") { text.clear(b) } else { b };
+    let at = path.shared(a, b, 0, 0);
+    let first = if text.byte_at(a, at) == '/' { at + 1 } else { at };
+    let up = text.byte_at(a, first) == '.' && text.byte_at(a, first + 1) == '.'
+      && (text.byte_at(a, first + 2) == '/' || text.byte_at(a, first + 2) == -1);
+    let out = if 0 <= at { path.climb(a, at, "") } else { "" };
+    let rest = if text.byte_at(b, at) == '/' { at + 1 } else { at };
+    let out = if rest < Str.len(b) { path.push_name(out, b, rest, Str.len(b)) } else { out };
+    let _ = Str.drop(a);
+    let _ = Str.drop(b);
+    if up {
+      let _ = Str.drop(out);
+      option.Owned.none(Str)
+    } else {
+      option.Owned.some(Str, path.or_dot(out))
+    }
+  } else {
+    option.Owned.none(Str)
+  }
+}

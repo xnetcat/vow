@@ -825,6 +825,7 @@ where
             PrimOp::Add => Value::Int(a.wrapping_add(b)),
             PrimOp::Sub => Value::Int(a.wrapping_sub(b)),
             PrimOp::Mul => Value::Int(a.wrapping_mul(b)),
+            PrimOp::MulHigh => Value::Int(crate::wide::mul_high(a, b)),
             // Truncating division; `wrapping_*` gives MIN / -1 = MIN and MIN % -1 = 0.
             PrimOp::Div | PrimOp::Rem if b == 0 => {
                 return Err(BackendError::runtime("division by zero (the IR promises a non-zero divisor)").into())

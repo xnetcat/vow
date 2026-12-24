@@ -81,6 +81,9 @@ enum How {
     /// What is left of the string `args[0]` after its words of eight bytes, as `Word` with zeros
     /// for the bytes that are not there, and the low byte of its length in the highest.
     Tail,
+    /// Stores the number `args[2]` in the eight bytes of the buffer `args[0]` from `args[1]` on,
+    /// lowest first, and gives the buffer back.
+    SetWord,
 }
 
 pub(crate) struct Builtin {
@@ -174,6 +177,8 @@ const BUILTINS: &[Builtin] = &[
     secret("table.secret4", 4),
     Builtin { name: "table.word", params: 4, runtime: 2, how: Word },
     Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
+    Builtin { name: "word.load", params: 5, runtime: 2, how: Word },
+    Builtin { name: "word.store", params: 6, runtime: 3, how: SetWord },
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
@@ -284,6 +289,7 @@ impl Lowerer<'_> {
                     }));
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
+                SetWord => return Ok(cx.seq(store(data(&v[0], v[1].clone()), v[2].clone()), v[0].clone())),
                 How::Secret(k) => return Ok(prim(PrimOp::Secret(k), vec![])),
                 Tail => return Ok(cx.bind(load(v[0].clone()), |_, len| tail(&v[0], &len))),
                 Common => {
@@ -323,7 +329,7 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
-                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail => return Err(internal(span, b.name, "has no result type")),
+                Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord => return Err(internal(span, b.name, "has no result type")),
             })
         })
     }
@@ -342,7 +348,11 @@ impl Lowerer<'_> {
             t.ctors.len() == 2 && is(0, "ok", ok) && is(1, "error", error)
         };
         match want {
-            Some(Ty::Data(ty)) if shape(&self.types[ty.0 as usize]) => Ok(Outcome { ty }),
+            Some(Ty::Data(ty)) if shape(&self.types[ty.0 as usize]) => {
+                self.check_built(ty, 0, span)?;
+                self.check_built(ty, 1, span)?;
+                Ok(Outcome { ty })
+            }
             _ => Err(internal(span, name, "has no implementation for this result type")),
         }
     }

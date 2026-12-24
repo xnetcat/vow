@@ -6,12 +6,16 @@
 //! whose stack is large enough for the deepest term the kernel accepts.
 //!
 //! Such a thread is marked with a thread-local flag. Work started on a marked thread runs
-//! directly; otherwise a big-stack thread is spawned for that one call, which costs about
-//! a millisecond and far more on a loaded machine. This module is the one implementation
-//! every crate shares, so that a marked thread is recognised by all of them: a driver
-//! wraps its whole run in [`with_big_stack`] once and no crate spawns again.
+//! directly. Any other thread starts a big-stack thread at its first call and hands it this
+//! call and all later ones, until it ends itself: starting one for each call took a millisecond,
+//! and far more on a loaded machine. This module is the one implementation every crate shares,
+//! so that a marked thread is recognised by all of them: a driver wraps its whole run in
+//! [`with_big_stack`] once and no crate starts another.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, Sender};
 
 /// The stack of a big-stack thread. Only the pages actually touched are committed.
 pub const STACK_SIZE: usize = 1 << 30;
@@ -24,7 +28,14 @@ const LEAST_STACK_SIZE: usize = 1 << 26;
 thread_local! {
     /// Set on threads started by this module.
     static ON_BIG_STACK: Cell<bool> = const { Cell::new(false) };
+
+    /// The big-stack thread that works for this one, once it has been needed. It ends when this
+    /// thread does, because then nobody can send it anything any more.
+    static WORKER: RefCell<Option<Sender<Job>>> = const { RefCell::new(None) };
 }
+
+/// A call to be made on a big-stack thread.
+type Job = Box<dyn FnOnce() + Send>;
 
 /// Whether the current thread was started by this module.
 pub fn is_big_stack() -> bool {
@@ -34,7 +45,7 @@ pub fn is_big_stack() -> bool {
 /// Runs `f` with a stack large enough for any declaration the kernel accepts.
 ///
 /// On a thread already started by this module, `f` runs directly. Otherwise `f` runs on
-/// a new thread with a large stack, and all term work made inside it, in any crate, runs
+/// a thread with a large stack, and all term work made inside it, in any crate, runs
 /// directly on that thread. A panic in `f` propagates to the caller.
 pub fn with_big_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     // SAFETY: `f` and `R` are `Send`, so `f` may run on any thread.
@@ -44,10 +55,11 @@ pub fn with_big_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// Lets values that are not `Send` (terms use `Rc` throughout) cross to the worker.
 struct AssertSend<T>(T);
 
-// SAFETY: `spawn_big` hands the wrapped references to exactly one other thread and blocks
-// the calling thread until that thread has finished (the scope joins it). Spawning and
-// joining order every access, so nothing the closure captures is touched by two threads
-// at once. What remains is the caller's obligation, stated on `on_big_stack`.
+// SAFETY: `spawn_big` hands the wrapped values to exactly one other thread and blocks the
+// calling thread until that thread is done with them (it waits for the message that is sent
+// after the last use). Sending and receiving order every access, so nothing the closure
+// captures is touched by two threads at once. What remains is the caller's obligation, stated
+// on `on_big_stack`.
 unsafe impl<T> Send for AssertSend<T> {}
 
 impl<T> AssertSend<T> {
@@ -75,47 +87,69 @@ pub unsafe fn on_big_stack<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Runs `f` on a fresh marked thread with a `STACK_SIZE` stack, or the largest there is room
-/// for, and returns its result. If not even the least can be had, `f` runs on the current
-/// thread. A panic in `f` is resumed on the current thread.
+/// Runs `f` on the big-stack thread of this thread and returns its result. If there is no room
+/// for one, `f` runs on the current thread. A panic in `f` is resumed on the current thread.
 fn spawn_big<R>(f: impl FnOnce() -> R) -> R {
-    let slot = RefCell::new(Some(f));
-    let out: RefCell<Option<R>> = RefCell::new(None);
-    let joined = std::thread::scope(|s| {
-        let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
-        for size in sizes {
-            // Reserved and never touched, to see that the stack leaves as much again.
-            let mut rest = Vec::<u8>::new();
-            if rest.try_reserve_exact(size).is_err() {
-                continue;
-            }
-            std::hint::black_box(&rest); // or the optimiser takes it out
-            let shared = AssertSend((&slot, &out));
-            let spawned = std::thread::Builder::new().stack_size(size).spawn_scoped(s, move || {
-                let (slot, out) = shared.into_inner();
-                ON_BIG_STACK.with(|b| b.set(true));
-                let job = slot.borrow_mut().take();
-                if let Some(job) = job {
-                    let r = job();
-                    *out.borrow_mut() = Some(r);
-                }
-            });
-            drop(rest);
-            if let Ok(h) = spawned {
-                return h.join();
-            }
+    // `Err` when this thread is ending and has no thread-local values left.
+    let Ok(Some(worker)) = WORKER.try_with(|w| {
+        let mut w = w.borrow_mut();
+        if w.is_none() {
+            *w = start_worker();
         }
-        Ok(())
+        w.clone()
+    }) else {
+        return f();
+    };
+    let mut result: Option<Result<R, Box<dyn Any + Send>>> = None;
+    let (done, finished) = channel::<()>();
+    let work = AssertSend((f, &mut result));
+    let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+        let (f, result) = work.into_inner();
+        *result = Some(catch_unwind(AssertUnwindSafe(f)));
+        // From here on nothing of the caller is touched. It waits without a time limit, so there is
+        // a receiver.
+        let _ = done.send(());
     });
-    if let Err(payload) = joined {
-        std::panic::resume_unwind(payload);
+    // SAFETY: only the lifetime is changed. The job borrows from this call, which does not return
+    // before the job is over: `finished.recv()` ends when the job has sent, as the last thing it
+    // does, or when `done` is dropped, which is with the job, whether it has run or not. Between
+    // here and there nothing can unwind.
+    let job = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Job>(job) };
+    let sent = worker.send(job);
+    let _ = finished.recv();
+    // The thread waits for work as long as there is a sender, and jobs do not unwind.
+    assert!(sent.is_ok(), "the big-stack thread is gone");
+    match result {
+        Some(Ok(r)) => r,
+        Some(Err(payload)) => resume_unwind(payload),
+        None => unreachable!("the big-stack thread dropped a job"),
     }
-    match (out.into_inner(), slot.into_inner()) {
-        (Some(r), _) => r,
-        (None, Some(job)) => job(),
-        // The job was taken but produced nothing: only a panic does that, resumed above.
-        (None, None) => unreachable!("big-stack thread finished without a result"),
+}
+
+/// Starts a marked thread with a `STACK_SIZE` stack, or the largest there is room for, that does
+/// the jobs it is sent. `None` when not even the least can be had.
+fn start_worker() -> Option<Sender<Job>> {
+    let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
+    for size in sizes {
+        // Reserved and never touched, to see that the stack leaves as much again.
+        let mut rest = Vec::<u8>::new();
+        if rest.try_reserve_exact(size).is_err() {
+            continue;
+        }
+        std::hint::black_box(&rest); // or the optimiser takes it out
+        let (jobs, work) = channel::<Job>();
+        let started = std::thread::Builder::new().stack_size(size).spawn(move || {
+            ON_BIG_STACK.with(|b| b.set(true));
+            while let Ok(job) = work.recv() {
+                job();
+            }
+        });
+        drop(rest);
+        if started.is_ok() {
+            return Some(jobs);
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -140,7 +174,57 @@ mod tests {
     #[test]
     fn a_panic_reaches_the_caller() {
         let r = std::panic::catch_unwind(|| with_big_stack(|| panic!("boom")));
-        assert!(r.is_err());
+        assert_eq!(r.expect_err("a panic").downcast_ref::<&str>(), Some(&"boom"));
+        // And the thread goes on working.
+        assert_eq!(with_big_stack(|| 7), 7);
+    }
+
+    #[test]
+    fn one_thread_does_all_calls_of_another() {
+        let ids: Vec<_> = (0..100).map(|_| with_big_stack(|| std::thread::current().id())).collect();
+        assert!(ids.iter().all(|id| *id == ids[0]));
+        let other = std::thread::spawn(|| with_big_stack(|| std::thread::current().id())).join().expect("no panic");
+        assert_ne!(other, ids[0]);
+    }
+
+    /// Values that are borrowed and not `Send`, changed and dropped on the other side, from many
+    /// threads at once.
+    #[test]
+    fn what_a_call_borrows_comes_back() {
+        std::thread::scope(|s| {
+            for t in 0..8u64 {
+                s.spawn(move || {
+                    let shared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    for i in 0..500 {
+                        let owned = shared.clone();
+                        // SAFETY: an `Rc` is the documented permitted case.
+                        let n = unsafe { on_big_stack(move || {
+                            owned.borrow_mut().push(t * i);
+                            owned.borrow().len()
+                        }) };
+                        assert_eq!((n as u64, std::rc::Rc::strong_count(&shared)), (i + 1, 1));
+                    }
+                    assert_eq!(shared.borrow().iter().sum::<u64>(), t * (499 * 500 / 2));
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_thread_that_ends_can_still_call() {
+        struct Last;
+        impl Drop for Last {
+            fn drop(&mut self) {
+                assert_eq!(with_big_stack(|| 3), 3);
+            }
+        }
+        thread_local!(static LAST: Last = const { Last });
+        std::thread::spawn(|| {
+            LAST.with(|_| ());
+            with_big_stack(|| ());
+        })
+        .join()
+        .expect("no panic");
     }
 
     #[test]

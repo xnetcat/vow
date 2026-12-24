@@ -14,7 +14,8 @@ examples here are checked by `crates/cli/tests/guide.rs`.
 | `std/time.vow` | clocks, waiting, dates |
 | `std/random.vow` | random bytes from the system, and a generator that repeats itself |
 | `std/net.vow` | TCP and UDP over IPv4 and IPv6, addresses, names |
-| `std/http.vow` | an HTTP/1.1 server and client |
+| `std/http.vow` | an HTTP/1.1 server and client, with and without TLS |
+| `std/tls.vow` | TLS 1.3 over a connection: [`TLS.md`](TLS.md) |
 | `std/text.vow` | searching, splitting, trimming, parsing, sorting strings |
 
 Each module is an ordinary source file with a comment on every declaration: read it for the
@@ -168,7 +169,8 @@ To replace a file so that nobody ever sees half of it, write a new file beside i
 `time.now()` is the time in nanoseconds since 1970, `time.monotonic()` a clock for measuring that is
 never set back. `time.sleep(ns)`; `time.after(at, ns)` is the end of a wait that begins at `at`, and
 the largest number instead of one that wraps. `time.rfc3339(ns)` and `time.http_date(ns)` format,
-`time.civil(ns)` gives the parts. All dates are in UTC.
+`time.civil(ns)` gives the parts. All dates are in UTC; `std/calendar.vow` reads dates, counts with them and knows distances from
+UTC ([`LIBRARY.md`](LIBRARY.md), section 5).
 
 `random.fill` and `random.seed` get bytes from the system that are fit for keys. The generator
 (`random.from`, `random.next`, `random.below`) is a pure function of its seed, not fit for secrets:
@@ -320,15 +322,17 @@ proc run(l: net.Listener) -> i64 {
 
 A client fetches one document with `http.fetch(url, limits)`, sends any request with `http.request`, or
 several on one connection with `http.connect` and `http.ask`. It has the same limits and is as strict.
-Redirections are not followed, and there is no TLS: an `https` URL is the error `io.no_protocol()`.
+Redirections are not followed. An `https://` address is fetched with TLS from a server whose certificate this
+machine trusts, and `http.serve_secure` is a server with a certificate of its own: [`TLS.md`](TLS.md).
 
 ```vow
 import "std/http.vow";
 
 proc main() -> i64 {
-  let url = "https://localhost/";
+  let url = "ftp://localhost/";
   let r = match http.fetch(url, http.with_body(http.limits(), 10000000)) {
-    error(code) => { std.print_line(io.message(code)); 1 },
+    // `io.message` too, but it does not know the errors of TLS.
+    error(code) => { std.print_line(tls.message(code)); 1 },
     ok(r) => match r {
       mk(status, headers, body) => {
         http.drop_headers(headers);
@@ -340,12 +344,12 @@ proc main() -> i64 {
   Str.drop(url);
   r
 }
-// prints: protocol not supported
+// prints: invalid argument
 ```
 
 ## Targets
 
-| | Linux | WebAssembly in Node | WebAssembly in a browser |
+| | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
 | Streams, arguments, environment | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | `io.unsupported()` |
@@ -358,6 +362,11 @@ it (`loadVow`, and `systemCalls` for other loaders). Sockets are missing in Node
 that a program can wait on.
 
 A program that does not use an operation has none of this in it.
+
+A program for macOS gives the same error numbers as on Linux, also where macOS has others or none, and the same
+one of several. What the systems themselves do differently stays: the usual file system of macOS takes
+`a` and `A` for the same name, takes only names that are UTF-8 (error 84), and has no `/proc`; a path has at most
+1023 bytes there (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted
 

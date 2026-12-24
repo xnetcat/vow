@@ -1,0 +1,51 @@
+// The program's half of a comparison with another implementation (`peer.mjs` is the other half). Each
+// line of the input is a name and two texts in hexadecimal digits, `-` for an empty one; each gets a line
+// in answer.
+import "std/encoding.vow";
+import "std/io.vow";
+import "std/text.vow";
+
+proc cases.text(ref l: text.List, i: i64) -> Str {
+  let h = text.nth(l, i, "-");
+  let r = match encoding.unhex(h) {
+    ok(s) => s,
+    bad(_) => "",
+  };
+  Str.drop(h);
+  r
+}
+
+proc cases.run(answer: (ref op: Str, a: Str, b: Str) -> Str) -> i64 {
+  let ok(input) = io.stdin() else { error(_) => 1 };
+  let ok(output) = io.stdout() else {
+    error(_) => {
+      io.close(input);
+      1
+    },
+  };
+  loop (r: io.Reader = io.reader(input), w: io.Writer = io.writer(output)) -> i64 {
+    match io.read_line(r) {
+      line(r, s) => {
+        let l = text.split(s, " ");
+        Str.drop(s);
+        let op = text.nth(l, 0, "");
+        let a = cases.text(l, 1);
+        let b = cases.text(l, 2);
+        text.drop_list(l);
+        let w = io.put_line(w, answer(op, a, b));
+        Str.drop(op);
+        continue(r, w)
+      },
+      end(r) => {
+        io.close_reader(r);
+        io.finish(w);
+        break(0)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        io.finish(w);
+        break(code)
+      },
+    }
+  }
+}

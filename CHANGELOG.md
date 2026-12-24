@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first version that is meant to be published.
+
+### The language and its checkers
+
+- A small dependent type theory: preconditions are ghost arguments, invariants are ghost fields
+  and ghost loop variables, specifications are result types. `fn` is total, `proc` may loop.
+- Linear ownership checked at compile time, so there is no garbage collector.
+- A kernel and a second checker, written separately, that both check every declaration.
+- `auto`, an arithmetic solver that proves bounds and shows values when it cannot.
+- Data types, pattern matching, generics over copied and linear values, functions passed as
+  arguments, `f64`.
+- A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
+  leave out.
+
+### The compiler and the tools
+
+- Executables for Linux (x86-64 and ARM64, static) and macOS (ARM64), WebAssembly modules and
+  browser pages, from every system, with no external toolchain and no runtime library.
+- An optimiser for both targets, tested against a reference interpreter, with loops turned into
+  vector instructions.
+- `vow check`, `build`, `run`, `test`, `fmt`, and packages from paths or git commits, locked by
+  SHA-256. Checked declarations are cached.
+
+### The standard library
+
+- Strings, arrays, narrow arrays, vectors, lists, hash maps with a secret per process, sorting.
+- Queues, heaps, sets and ordered maps; big whole numbers, decimal numbers, calendar dates.
+- Regular expressions in linear time, URLs, base64, CSV, gzip, UUIDs, versions, paths, logs, command lines with `--help`.
+- Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON,
+  HTML.
+- `par let`, `spawn` and channels, without data races, natively on x86-64 Linux and in WebAssembly, where threads are
+  workers of the browser, Node, Bun or Deno.
+- A page in the browser and its server from one program.
+
+### Around it
+
+- Licence: Apache-2.0 with the LLVM exception, so that built programs can be distributed without
+  the notices of the compiler.
+- Release archives for Linux and macOS on x86-64 and ARM64, with an install script, CI, and
+  highlighting for VS Code.

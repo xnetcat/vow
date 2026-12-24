@@ -20,7 +20,7 @@ fn run(tag: &str, src: &str) -> String {
     let dir = TempDir::new(tag);
     let (file, exe): (PathBuf, PathBuf) = (dir.path("p.vow"), dir.path("p"));
     std::fs::write(&file, src).expect("write");
-    let built = vow(&["build", s(&file), "--target", "linux-x86_64", "-o", s(&exe)]);
+    let built = vow(&["build", s(&file), "--target", native(), "-o", s(&exe)]);
     assert_eq!(built.status, Some(0), "{}{}", built.stdout, built.stderr);
     let out = run_cmd(&mut Command::new(&exe), Duration::from_secs(900));
     assert!(!out.timed_out && out.status == Some(0), "status {:?}: {}", out.status, out.stderr);

@@ -1362,6 +1362,7 @@ impl<'a> FuncGen<'a> {
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
+            PrimOp::MulHigh => unreachable!("`wide::in_halves` replaced it"),
             PrimOp::Lock => self.call(self.idx.threads().routine(Routine::Lock)),
             PrimOp::Unlock => self.call(self.idx.threads().routine(Routine::Unlock)),
             PrimOp::Wait => self.call(self.idx.threads().routine(Routine::Wait)),

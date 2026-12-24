@@ -1,0 +1,68 @@
+// HMAC (RFC 2104) with the hashes of `std/crypto/sha2.vow`. `import "std/crypto/hmac.vow";`
+//
+//     let mac = hmac.of(256, key, s);
+//
+// Compare what you compute with what you were given by `ct.same_text`, not by `Str.eq`.
+
+import "std/crypto/sha2.vow";
+
+// The hasher that has read the key, with zeros up to a block, each byte combined with `x`.
+proc hmac.start(kind: i64, ref key: Str, x: i64) -> sha2.Hasher {
+  let n = Str.len(key);
+  let b = loop (
+    i: i64 = 0, b: Bytes(128) = Bytes.new(128, 0), ghost lo: Eq(Bool, 0 <= i, true)
+  ) -> Bytes(128) {
+    if i < 128 {
+      let k = if i < n { Str.byte(key, i) } else { 0 };
+      continue(i + 1, Bytes.set(128, b, i, i64.and(i64.xor(k, x), 255)))
+    } else {
+      break(b)
+    }
+  };
+  let s = Bytes.to_str(128, b);
+  let size = if kind == 256 { 64 } else { 128 };
+  let h = if size <= Str.len(s) {
+    sha2.add_part(sha2.new(kind), s, 0, size)
+  } else {
+    sha2.new(kind)
+  };
+  ct.wipe_text(s);
+  h
+}
+
+// A key of at most one block, whose bytes are the key itself or its hash if it is longer.
+proc hmac.short_key(kind: i64, ref key: Str) -> Str {
+  if Str.len(key) <= sha2.block(kind) {
+    let n = Str.len(key);
+    Bytes.to_str(n, word.put_text(n, Bytes.new(n, 0), 0, key, 0, n))
+  } else {
+    sha2.of(kind, key)
+  }
+}
+
+type hmac.Mac : Own { mk(kind: i64, inner: sha2.Hasher, outer: sha2.Hasher) }
+
+proc hmac.new(kind: i64, ref key: Str) -> hmac.Mac {
+  let k = hmac.short_key(kind, key);
+  let m = hmac.Mac.mk(kind, hmac.start(kind, k, 54), hmac.start(kind, k, 92));
+  ct.wipe_text(k);
+  m
+}
+
+proc hmac.add(m: hmac.Mac, ref s: Str) -> hmac.Mac {
+  let mk(kind, inner, outer) = m;
+  hmac.Mac.mk(kind, sha2.add(inner, s), outer)
+}
+
+// The code of everything that was added: `sha2.size(kind)` bytes.
+proc hmac.finish(m: hmac.Mac) -> Str {
+  let mk(kind, inner, outer) = m;
+  let h = sha2.finish(inner);
+  let r = sha2.finish(sha2.add(outer, h));
+  ct.wipe_text(h);
+  r
+}
+
+proc hmac.of(kind: i64, ref key: Str, ref s: Str) -> Str {
+  hmac.finish(hmac.add(hmac.new(kind, key), s))
+}
