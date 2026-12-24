@@ -127,6 +127,25 @@ pub const VEC_DROP: &str = "vec.drop";
 /// place, a part of the value that its one `ref` parameter borrows.
 pub const PROJECTIONS: &[&str] = &[VEC_AT];
 
+/// The builtin types whose values stand for something outside the program's values: an end of
+/// a channel (`std/chan.vow`), a stored function (`std/fun.vow`). Their only operations are
+/// procs, and no law speaks of them, so for the logic each is one fixed set, whatever its
+/// arguments are. That is why a data type may mention itself in these arguments
+/// (docs/LANGUAGE.md 5.3). Nothing may be added here that a `builtin fn`, an axiom or a rule of
+/// the kernel says something about: `crates/syntax/tests/laws.rs` checks the library for it.
+pub const HANDLES: &[&str] = &[CHAN_SENDER, CHAN_RECEIVER, FUN_PROC, FUN_ONCE];
+pub const CHAN_SENDER: &str = "chan.Sender";
+pub const CHAN_RECEIVER: &str = "chan.Receiver";
+/// The builtin types of stored functions, declared by `std/fun.vow`, and their operations.
+pub const FUN_PROC: &str = "fun.Proc";
+pub const FUN_ONCE: &str = "fun.Once";
+pub const FUN_NEW: &str = "fun.new";
+pub const FUN_CALL: &str = "fun.call";
+pub const FUN_DROP: &str = "fun.drop";
+pub const FUN_ONCE_NEW: &str = "fun.once";
+pub const FUN_RUN: &str = "fun.run";
+pub const FUN_DROP_ONCE: &str = "fun.drop_once";
+
 /// The builtin types of arrays of narrow numbers, declared by the standard library, with the
 /// functions `new`, `len`, `get`, `set` and `drop` of each.
 pub const I32S: &str = "I32s";

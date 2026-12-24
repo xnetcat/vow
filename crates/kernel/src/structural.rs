@@ -3,7 +3,7 @@
 
 use vow_core::Term;
 
-use crate::term_util::{arm_binds, mentions_global, spine};
+use crate::term_util::{arm_binds, for_children, mentions_global, spine};
 
 /// For a `fn` named `name` with `nparams` parameters, returns `Ok(None)` when `body` does
 /// not mention `name`, `Ok(Some(i))` when every mention is a call that is at least fully
@@ -109,19 +109,42 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
     }
 }
 
-/// Positivity for field `field_idx` of a data type `data` with `nparams` parameters: the
-/// type either does not mention `data`, or is exactly `data` applied to its own
-/// parameters in order, or is a vector (`is_vec` says which global that is) of such a type,
-/// or a vector of such vectors and so on. A vector of `X` is a finite sequence of values of
-/// `X`, so it has no use of `X` to the left of an arrow (docs/LIBRARY.md, section 1).
-pub(crate) fn positive(t: &Term, data: &str, nparams: usize, field_idx: usize, is_vec: &dyn Fn(&str) -> bool) -> bool {
-    if !mentions_global(t, data) {
+/// What the builtin types mean for positivity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Former {
+    /// `vec.Vec`: a vector of `X` is a finite sequence of values of `X`, so it has no use of
+    /// `X` to the left of an arrow (docs/LIBRARY.md, section 1).
+    Vector,
+    /// One of `vow_core::builtins::HANDLES`: the same set whatever its arguments are, so
+    /// nothing occurs in them (docs/LANGUAGE.md 5.3).
+    Handle,
+    Other,
+}
+
+/// Whether `data` occurs in `t` outside the arguments of a [`Former::Handle`].
+fn occurs(t: &Term, data: &str, former: &dyn Fn(&str) -> Former) -> bool {
+    if let Term::App { .. } = t {
+        if matches!(spine(t).0, Term::Global { name, .. } if &**name != data && former(name) == Former::Handle) {
+            return false;
+        }
+    }
+    let mut found = matches!(t, Term::Global { name, .. } if &**name == data);
+    for_children(t, &mut |c| found = found || occurs(c, data, former));
+    found
+}
+
+/// Positivity for field `field_idx` of a data type `data` with `nparams` parameters: `data`
+/// either does not occur in the type, or the type is exactly `data` applied to its own
+/// parameters in order, or a vector of such a type, or a vector of such vectors and so on.
+/// `former` says which globals are the builtin types that matter here.
+pub(crate) fn positive(t: &Term, data: &str, nparams: usize, field_idx: usize, former: &dyn Fn(&str) -> Former) -> bool {
+    if !occurs(t, data, former) {
         return true;
     }
     let (head, args) = spine(t);
     if let (Term::Global { name, .. }, [(elem, _)]) = (head, args.as_slice()) {
-        if &**name != data && is_vec(name) {
-            return positive(elem, data, nparams, field_idx, is_vec);
+        if &**name != data && former(name) == Former::Vector {
+            return positive(elem, data, nparams, field_idx, former);
         }
     }
     matches!(head, Term::Global { name, .. } if &**name == data)

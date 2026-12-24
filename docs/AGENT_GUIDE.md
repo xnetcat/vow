@@ -408,6 +408,40 @@ proves that the result is ordered; `sort.str_le(a, b)` compares strings. A map w
 A parameter is written `f: (x: i64) -> i64`, or `run: proc(x: i64) -> Unit` for one with effects.
 They cannot be stored, returned or chosen at run time, and a lambda captures only copyable values.
 
+**Functions that are kept** (`std/fun.vow`): `fun.Proc(A, R)` is a linear value, for tables of handlers, callbacks, middleware.
+It owns one value, its environment, and takes one argument (use a data type for several).
+
+```vow
+import "std/vec.vow";
+import "std/fun.vow";
+
+fn nothing(e: Unit) -> Unit { e }
+
+// fun.new(Env, A, R, env, call, free): linear things go into `env`, copyable ones may be captured.
+proc times(k: i64) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a * k, nothing) }
+proc prefix(s: Str) -> fun.Proc(Str, Str) {
+  fun.new(Str, Str, Str, s, proc(ref s: Str, a: Str) => { let r = Str.concat(Str.clone(s), a); Str.drop(a); r }, Str.drop)
+}
+
+proc main() -> i64 {
+  let v = vec.push(fun.Proc(i64, i64), vec.push(fun.Proc(i64, i64), vec.new(fun.Proc(i64, i64)), times(2)), times(10));
+  vec.each(fun.Proc(i64, i64), v, proc(i: i64, ref f: fun.Proc(i64, i64)) => io.print_i64(fun.call(i64, i64, f, 7)));
+  vec.drain(fun.Proc(i64, i64), v, proc(f: fun.Proc(i64, i64)) => fun.drop(i64, i64, f));   // a proc frees them
+  let p = prefix("hello ");
+  let s = fun.call(Str, Str, p, "you\n");
+  io.print_str(s);
+  Str.drop(s);
+  fun.drop(Str, Str, p);
+  0
+}
+// prints: 14
+// prints: 70
+// prints: hello you
+```
+
+`fun.Once(A, R)` (`fun.once`, `fun.run`, `fun.drop_once`) is called at most once, and its body owns the environment. A
+type may contain itself through these and through `chan.Sender`: `type State : Own { state(next: fun.Once(i64, State)), done }`.
+
 ## Input and output: a command line tool
 
 `io.print_i64`, `io.print_str` and `std.print_line` are built in; every other `io.*` needs
@@ -745,7 +779,7 @@ itself). Every declaration is re-checked by a second checker; an `E26xx` other t
   it), an endless loop or recursion in a `proc`, too deep non-tail recursion (the program stops
   with `stack overflow`), deadlock. Proofs prove what you state, and every index, divisor and free.
 - No mutation, exceptions, early `return`, tuples, traits/interfaces, overloading, methods,
-  closures that are stored or returned, mutual recursion, universe polymorphism.
+  stored pure functions (`fun.Proc` stores procs), mutual recursion, universe polymorphism.
 - Only `i64` and `f64` numbers (no unsigned, no big integers); strings are bytes; map keys are
   `Str` or `i64`.
 - Native code is for x86-64 Linux only; `extern` works only in WebAssembly; sockets and threads

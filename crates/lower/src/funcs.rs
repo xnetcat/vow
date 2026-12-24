@@ -318,7 +318,7 @@ impl Lowerer<'_> {
 
     /// The IR function for the template of `f`, given the functions `funcs` for its
     /// parameters of function type, and its result.
-    fn template_instance(&mut self, f: &FuncVal, funcs: &[Rc<FuncVal>]) -> LResult<(FuncId, Rt)> {
+    pub(crate) fn template_instance(&mut self, f: &FuncVal, funcs: &[Rc<FuncVal>]) -> LResult<(FuncId, Rt)> {
         let template = self.templates[f.template].clone();
         let mut key = format!("&{}", f.template);
         for v in funcs {

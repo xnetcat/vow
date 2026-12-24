@@ -26,12 +26,10 @@ links. The order within a part is not a schedule.
 
 ## The language
 
-- **Stored and returned closures.** A function can only be passed down, so a table of handlers or a
-  callback kept for later has to be written as a data type with a `match`.
+- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
+  type for its environment in the logic, and has not been needed.
 - **`http.serve` gives its handler no state.** A server whose requests share data writes its own
   accept loop.
-- **A message type cannot contain a channel for its own type**, which rules out some designs of
-  servers that pass their reply address along.
 - **Universe polymorphism, mutual recursion, indexed families, traits, other integer types.** Each
   makes some programs longer or not expressible; none was needed by the programs so far.
 - **`std/box.vow`** (an explicit heap cell) was planned and has not been written; recursive data types

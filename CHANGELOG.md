@@ -12,7 +12,7 @@ The first version that is meant to be published.
 - A kernel and a second checker, written separately, that both check every declaration.
 - `auto`, an arithmetic solver that proves bounds and shows values when it cannot.
 - Data types, pattern matching, generics over copied and linear values, functions passed as
-  arguments, `f64`.
+  arguments, functions that are stored and returned (`std/fun.vow`), `f64`.
 - A syntax with infix operators, `&&`, `||`, patterns, `let .. else`, and facts that calls may
   leave out.
 

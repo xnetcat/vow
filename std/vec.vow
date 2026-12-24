@@ -311,6 +311,18 @@ fn vec.free_all(ghost T: Own, v: vec.Vec(T), drop: (x: T) -> Unit) -> Unit decre
   } else { vec.free(T, v) }
 }
 
+// The same with a proc: for elements such as files, channels and stored functions, which have to
+// be given back with one, and for whatever else should become of each element.
+proc vec.drain(ghost T: Own, v: vec.Vec(T), run: proc(x: T) -> Unit) -> Unit {
+  loop (v: vec.Vec(T) = v) -> Unit {
+    if 0 < vec.len(T, v) {
+      let removed(rest, x) = vec.take_last(T, v);
+      run(x);
+      continue(rest)
+    } else { vec.free(T, v); break(Unit.unit) }
+  }
+}
+
 // Calls `run` for each element, first one first.
 proc vec.each(ghost T: Own, ref v: vec.Vec(T), run: proc(i: i64, ref x: T) -> Unit) -> Unit {
   let n = vec.len(T, v);

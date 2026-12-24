@@ -33,6 +33,8 @@ directory `DIR/` is a multi-file program whose root is `DIR/main.vow`.
 | `wrap.vow` | wraps text to a width |
 | `queue.vow` | a priority queue as a binary heap in a vector |
 | `turnstile.vow` | a small state machine, and that nothing leaves one of its states |
+| `handlers.vow` | functions that are stored (`std/fun.vow`): a table of handlers, middleware that holds the next handler, an event emitter |
+| `machine.vow` | a state machine whose states are functions that give the next one, with comments nested to any depth |
 | `word_index.vow` | every word of a text with the lines it stands on: a map from strings to vectors |
 | `dates.vow` | days between two dates and days of the week; bounds of a `match` on numbers |
 | `run_length.vow` | a run-length codec; what an inner loop finds out is a fact of its result type |

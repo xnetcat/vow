@@ -240,7 +240,8 @@ proc main() -> i64 {
    values of different senders the order is not specified, nor is it which receiver gets a
    value. Every value is received once, or comes back from `chan.send` or `chan.stop` once.
 2. **The end.** Each end is linear, so it is given back exactly once, and no program that checks
-   forgets one: the other side always learns that nobody is left, even when a thread returns early.
+   forgets one: the other side always learns that nobody is left, even when a thread returns early. The one exception is an
+   end that is itself a value in a channel (rule 6).
    After `refused` every later `send` is refused, and after `closed` every later `recv` says `closed`.
 3. **Sharing.** `send` and `recv` borrow their end. Two branches of a `par let` may use the same one at the
    same time; a thread that is spawned gets one of its own.
@@ -250,6 +251,12 @@ proc main() -> i64 {
    program ends while threads still run, what they and their channels hold goes with it.
 5. `vow build --target wasm` rejects a program that can reach a channel (`E3050`), because an end of it is
    of no use without a second thread that could be waited for.
+
+6. **A message may carry an end of a channel for its own type**: `type Msg : Own { ask(n: i64, reply: chan.Sender(Msg)), answer(n: i64) }`.
+   LANGUAGE.md 5.7 gives the reason, which is the same for stored functions. What is left in a channel when its last
+   receiver is given back comes out of `chan.stop`. But a receiver that is sent into its own channel is received by nobody:
+   when no other receiver is left, the channel and all that is in it stay until the program ends, and its senders wait or are never told.
+   Send senders, not receivers, and answer through a channel other than the one the question came from.
 
 **Why it is sound.** A channel is state that several threads change, through ends that are borrowed. That makes it the
 one exception to "a borrowed value is only read", so it needs a reason of its own.
@@ -366,5 +373,3 @@ proc run(l: net.Listener) -> i64 {
   is limited to a share of the time of the processors (a container with a quota) still gets one for each it may run on.
 - Threads that were spawned have no priority over the pool, nor the reverse; the system shares the processors.
 - Nothing is freed for a thread that still runs when `main` returns.
-- A message type cannot contain an end of a channel for messages of its own type: a data type may occur in
-  its own fields only directly and as the element of a vector (`E2010`).

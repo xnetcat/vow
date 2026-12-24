@@ -84,6 +84,7 @@ that make a vector longer check the size and stop the program when memory runs o
 | `vec.update(T, v, i, f, lo, hi)` | Replaces element `i` by what `f` makes of it. The length is proved to stay (`vec.Sized`). |
 | `vec.truncate(T, v, n, drop)`, `vec.free_all(T, v, drop)` | Give elements to `drop`, from the end: those from `n` on, or all of them; `free_all` also frees the vector. |
 | `vec.each(T, v, run)` | A proc that calls `run(i, x)` for every element, in order. |
+| `vec.drain(T, v, run)` | A proc that gives every element to `run`, from the end, and frees the memory: `vec.free_all` for elements that a proc has to give back, such as files and stored functions. |
 | `vec.fold(T, A, v, start, f)` | `f(.. f(f(start, x0), x1) .., xn)`. |
 
 `std/eq.vow` has the lemmas `eq.sym`, `eq.trans`, `eq.cong` and `eq.subst` for equations between values of

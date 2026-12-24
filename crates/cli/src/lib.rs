@@ -77,6 +77,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("crypto/ecdh.vow", include_str!("../../../std/crypto/ecdh.vow")),
     ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
     ("tls.vow", include_str!("../../../std/tls.vow")),
+    ("fun.vow", include_str!("../../../std/fun.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {

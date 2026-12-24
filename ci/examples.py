@@ -23,7 +23,7 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 NATIVE = platform.system() == "Linux" and platform.machine() == "x86_64"
 # Threads do not exist in WebAssembly.
-NO_WASM = {"http_server.vow", "workers.vow"}
+NO_WASM = {"http_server.vow", "https_server.vow", "workers.vow"}
 
 failures = []
 

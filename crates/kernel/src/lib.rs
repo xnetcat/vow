@@ -688,20 +688,24 @@ impl Env {
         let g = Global { ty, kind: Kind::Opaque, decl: None, checked: false };
         self.globals.insert(d.name.clone(), g);
         // Constructors.
-        // The builtin type, not a declaration of the program that has its name.
-        let is_vec = |n: &str| n == VEC && matches!(self.globals.get(n).and_then(|g| g.decl.as_deref()), Some(Decl::TypeConst(_)));
+        // The builtin types, not declarations of the program that have their names.
+        let former = |n: &str| match self.globals.get(n).and_then(|g| g.decl.as_deref()) {
+            Some(Decl::TypeConst(_)) if n == VEC => structural::Former::Vector,
+            Some(Decl::TypeConst(_)) if HANDLES.contains(&n) => structural::Former::Handle,
+            _ => structural::Former::Other,
+        };
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
         for c in &d.ctors {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
-                if !structural::positive(&f.ty, &d.name, np, i, &is_vec) {
+                if !structural::positive(&f.ty, &d.name, np, i, &former) {
                     ck.diags.push(Diag::new(
                         E_POSITIVITY,
                         f.ty.span(),
                         format!(
-                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order, or as the element type of a `vec.Vec` that is the type of a field",
+                            "`{}` may occur in its own constructors only as the whole type of a field, applied to its parameters in order, as the element type of a `vec.Vec` that is the type of a field, or in the arguments of an end of a channel or a stored function",
                             d.name
                         ),
                     ));

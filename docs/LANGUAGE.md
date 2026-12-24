@@ -291,7 +291,7 @@ may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`
 ([`LIBRARY.md`](LIBRARY.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
+([`IO.md`](IO.md)), `fun` (5.7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `chan`, `par`
 ([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)).
 
 ### 4.3 Packages
@@ -395,6 +395,11 @@ arguments give equal results.
   applied to exactly its own parameters in order, or as the element type of a `vec.Vec`, again
   applied so (`vec.Vec(vec.Vec(D))` too). Any other occurrence is `E2010`. A linear type may
   mention itself as a field; such recursive values exist at run time.
+- **Handles.** What stands in the arguments of `chan.Sender`, `chan.Receiver`, `fun.Proc` and
+  `fun.Once` does not count as an occurrence, so `type Msg : Own { ask(reply: chan.Sender(Msg)) }` and
+  `type State : Own { state(next: fun.Once(i64, State)) }` are types. This holds for these four builtins
+  alone; 5.7 says why. A type of your own around one of them, or a `fn` that computes one, is an
+  occurrence like any other.
 - A type with no constructors is the empty type.
 
 ### 5.4 Equality
@@ -412,7 +417,7 @@ Two terms are definitionally equal when their normal forms agree, with eta for f
 ### 5.5 Function types and functions as arguments
 
 A parameter that is not `ghost` may have a function type. What is passed may be a `fn`, a `proc`
-or a lambda; there are no function pointers and no closures in memory.
+or a lambda; there are no function pointers. Functions that are kept are in 5.7.
 
 ```vow
 import "std/vec.vow";
@@ -476,7 +481,7 @@ parameters among them, and ghost ones in its ghost parts. A linear or borrowed o
 the function can be called any number of times.
 
 **At run time.** A function is only ever passed on and called. `let f = fn(..) => ..;` is allowed.
-Returning one, storing it in a constructor, an array or a vector, changing one from round to
+What is to be stored or returned is a `fun.Proc` (5.7). With a function itself, returning one, storing it in a constructor, an array or a vector, changing one from round to
 round of a loop, choosing one with `match` or `if`, and giving only some of the arguments of a
 call are `E3003` or `E3004`: write a lambda that does the choosing or gives the rest. A function
 argument is compiled away: lowering makes one instance of the called function for each function
@@ -530,6 +535,103 @@ proof.
   `Bytes.to_str(n, b)` consume their argument and copy nothing.
 - **Floats.** `f64` is a builtin type of sort `Type`. A float is opaque to proofs: the kernel never
   computes an operation on floats and `auto` knows nothing about them ([`FLOATS.md`](FLOATS.md)).
+
+### 5.7 Functions that are stored
+
+`import "std/fun.vow";` brings two linear types for functions that are values: fields, elements of a
+vector, results, messages.
+
+| Name | |
+|---|---|
+| `fun.Proc(A, R)` | a function with effects from an `A` to an `R`, for any `A: Own` and `R: Own` |
+| `fun.new(Env, A, R, env, call, free) -> fun.Proc(A, R)` | one that owns `env` and runs `call: proc(ref e: Env, a: A) -> R` |
+| `fun.call(A, R, ref f, a) -> R` | calls it, any number of times |
+| `fun.drop(A, R, f)` | gives it back: `env` goes to `free: proc(e: Env) -> Unit` |
+| `fun.Once(A, R)` | the same for one call at most |
+| `fun.once(Env, A, R, env, run, free) -> fun.Once(A, R)` | `run: proc(e: Env, a: A) -> R` owns `env` |
+| `fun.run(A, R, f, a) -> R` | calls it, which uses it up |
+| `fun.drop_once(A, R, f)` | gives back one that was not called |
+
+```vow
+import "std/fun.vow";
+
+fn nothing(e: Unit) -> Unit { e }
+
+// Two functions of one type that hold different things.
+proc adder(k: i64) -> fun.Proc(i64, i64) {
+  fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, a: i64) => a + k, nothing)
+}
+proc finder(s: Str) -> fun.Proc(i64, i64) {
+  fun.new(Str, i64, i64, s, proc(ref s: Str, a: i64) => a + Str.len(s), Str.drop)
+}
+
+proc use(f: fun.Proc(i64, i64)) -> Unit {
+  io.print_i64(fun.call(i64, i64, f, 1) + fun.call(i64, i64, f, 2));
+  fun.drop(i64, i64, f)
+}
+
+// prints: 23
+// prints: 11
+proc main() -> i64 {
+  use(if 1 < 2 { adder(10) } else { finder("") });
+  use(finder("four"));
+  0
+}
+```
+
+`examples/handlers.vow` has a table of handlers, middleware and an event emitter, `examples/machine.vow` a
+state machine whose states are functions.
+
+1. **What it holds.** `env` is any value; a stored function owns it, and its type is not part of the type
+   of the function. `call`, `run` and `free` are functions as in 5.5: they may also use variables around
+   them that may be copied, and a linear one is `E2509`. Give what is linear as `env`.
+2. **Ownership.** A stored function is linear: it is called through a borrow, and given back once. So `env` is
+   freed once, by `free`, or used up once by `run`. A call of a `fun.Proc` borrows `env`, so two threads may
+   call one at the same time.
+3. **One argument.** Several are one value of a data type; `Unit` stands for none.
+4. **At run time** a stored function is one word: a number when it holds nothing, else a block with the
+   number of the place that made it, `env` and the variables. A call chooses by that number among the
+   places in the program that make a function of these types, in as many comparisons as the logarithm of
+   their count. There is no jump to an address from memory. If there is one place, nothing is compared, and the
+   call costs what a direct one does. Two calls find the same places when `A` and `R` have the same run-time
+   form, so `fun.Proc(Below(3), i64)` and `fun.Proc(Below(n), i64)` meet; that a place is among them which
+   the types rule out costs a comparison and nothing else.
+5. A program that would need endless many such functions is `E3013`, as for functions that are passed.
+6. Pure functions, `(x: A) -> R`, cannot be stored: a call of a stored function is always a proc call.
+
+**Why it is sound.** *For the logic* there is nothing to know about a stored function. The two types are
+constants, the six operations are procs, and no law speaks of them. A proc call is no term (6.5): in a type, a
+proof, a ghost argument or the body of a `fn` a stored function can be mentioned but not called, taken apart
+(`E2016`) or compared. What a call returns is known by its type and nothing else.
+
+*For memory* the block is made and freed by rule 2, `call` gets borrows of what is in it, which it can neither
+keep nor give away (7.2), and the variables around the lambda may be copied, so they own nothing.
+
+*That a type may contain itself through one* is the rule under 5.3. An inductive type is the least set that is
+closed under its constructors, and that set exists when the types of the fields grow with the set. Positivity makes
+sure of it. A handle need not grow: read `chan.Sender(A)` and `fun.Proc(A, R)` as one fixed, countable set, of the
+numbers of channels and of places in memory, *whatever `A` and `R` are*. Every rule of the logic is true under
+this reading, because none looks at a value of these types, so a `D` in the arguments leaves the set of the field as it
+is, and the least set exists. What would break it, and why nothing does:
+
+- *A function that gives a `D` for a handle*, such as `fun.call` in the logic. With `type Bad : Own { mk(f: fun.Proc(Bad, Empty)) }`
+  it would prove `Empty` as in Russell's paradox. `fun.call` is a proc, and a proc cannot be mentioned there. At run
+  time it gives a program that does not end, which a recursive proc does as well.
+- *A handle seen as a set of its arguments*: from `Eq(Own, chan.Sender(A), chan.Sender(B))` no rule gets
+  `Eq(Own, A, B)`; under the reading above the first is always true. The reverse, a difference between two
+  of them, cannot be proved either: no `match` goes over types.
+- *Recursion*: a `fn` may recurse on what a `match` takes out of its argument. Nothing takes a `D` out of a handle.
+- *Laws*: a `builtin fn` or an axiom about these types could say one of these things. The library has none, and a
+  test keeps it so (`crates/syntax/tests/laws.rs`). An axiom of the program is an assumption of the program.
+- *Universes*: the types go from `Own` to `Own`, and a countable set is in the lowest universe.
+
+A type of the program that has the name of one of these builtins is not one: both checkers ask how the name was
+declared.
+
+The price is that ownership no longer runs downward only. A stored function or a channel can now own itself: a
+message with the receiver of a channel can be sent into this channel, and when no other end is left, nobody can
+receive it. What is in there is never freed. That is a leak, which is safe, and it takes a type that contains
+itself through a handle.
 
 ## 6. Terms and typing
 
@@ -995,7 +1097,8 @@ fn pick(n: i64, ref a: Array(i64, n), x: i64) -> i64 {
 
 Only code reachable from `proc main() -> i64` and from the exports is compiled. After ghost erasure
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
-data type, linear or not; functions appear only as arguments that are compiled away (5.5).
+data type, linear or not; functions appear only as arguments that are compiled away (5.5), and as
+values of the types of `std/fun.vow` (5.7).
 `main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
 exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
 an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
@@ -1020,7 +1123,7 @@ Lowering (`crates/lower`) does this:
 - **Runtime types.** The type of every runtime parameter, field, `let` and result is put in normal
   form and must be `i64`, `f64`, `Bool`, `Unit`, `Str`, an array, an `Eq` (erased), or `D(args)` for a
   data type with at least one constructor (`E3010`) that does not mention itself in a field, unless
-  it is linear (`E3005`). A universe is `E3006`, a function type `E3003`, anything else `E3007`.
+  it is linear or only a handle of 5.3 mentions it (`E3005`). A universe is `E3006`, a function type `E3003`, anything else `E3007`.
 - **Type and value parameters.** A parameter of a data type, or a ghost parameter of a function,
   whose type normalises to a universe (`Type` or `Own`) or a function type is a *type parameter*.
   The data type or function is instantiated once per list of type arguments. Every other
@@ -1055,6 +1158,9 @@ Lowering (`crates/lower`) does this:
   the type. The empty string `""` takes no block.
 - A `vec.Vec(T)` is one word, a pointer to `[length][capacity][elements]`; the empty vector is a
   pointer to a constant.
+- A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
+  nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
+  run-time forms of `A` and `R`.
 - A non-recursive linear data type is laid out like any other data type. In a recursive linear
   data type, each field whose type is the data type itself is a pointer to a heap block holding one
   value of the type. Building a value with such a field allocates the block. A consuming `match`
@@ -1390,9 +1496,9 @@ code is missing here):
 ## 12. What the language does not have
 
 - Universe polymorphism and cumulativity; indexed families other than `Eq`, the arrays and the
-  channel and vector types; mutual recursion (a `fn` or `proc` may refer only to itself and earlier
+  channel, vector and stored function types; mutual recursion (a `fn` or `proc` may refer only to itself and earlier
   declarations).
-- Closures that are stored or returned; traits, type classes, overloading, methods; tuples;
+- Pure functions that are stored or returned (procs can be, 5.7); traits, type classes, overloading, methods; tuples;
   mutation, exceptions, early `return`.
 - Integer types other than `i64` (narrow arrays store them narrowly), no unsigned or big integers,
   no characters (a byte is an `i64`), no Unicode type.

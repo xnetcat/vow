@@ -152,7 +152,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - Arithmetic wraps around. An overflow that does not break a bound that is stated is not an error.
 - A `fn` is total; a `proc` may loop for ever, deadlock on channels or overflow the stack.
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
-- Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
+- Pure functions are passed down but not stored or returned (procs can be); there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
 - Native code is x86-64 Linux only. WebAssembly has no threads and no sockets.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
@@ -172,7 +172,7 @@ lines and test modules.
 | `crates/arith`, the solver behind `auto` | 3,301 lines | accept a false fact; both checkers take its word |
 | `crates/linear`, ownership | 1,071 lines | use after free, double free, leak; not re-checked |
 | `axiom`s in `std/` | 65 | 44 on arrays, byte buffers and strings, 21 on vectors (two of these name model functions) |
-| trusted `builtin`s in `std/` | 125 functions, 11 types | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 131 functions, 13 types | a signature that promises more than the code does |
 
 Also trusted are the parser and desugaring (both checkers see their output), lowering with the runtime code
 of the builtins, the two backends and the optimiser (tested against a reference interpreter), and whoever

@@ -34,6 +34,7 @@
 //! - **Memory** is managed by the runtime library in [`rt`] (layouts documented there).
 //! - **Threads**: a `par let` becomes a `Par` and a `spawn` a `Spawn` (see [`par`]).
 //! - **Channels** are blocks that threads share, with a lock (see `rt/chan.rs`).
+//! - **Stored functions** are data, and a call of one looks at what it is (see [`stored`]).
 //! - **The outside world**: an `io.Handle` is a number, and the builtins of `std/io.vow` and
 //!   the modules on top of it are operations of the IR (see [`sys`]).
 //!
@@ -48,6 +49,7 @@ mod host;
 mod narrow;
 mod par;
 mod rt;
+mod stored;
 mod sys;
 mod term;
 mod types;
@@ -258,6 +260,7 @@ fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: 
             l.push_diag(e);
         }
     }
+    l.finish_stored();
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
@@ -482,6 +485,7 @@ struct Lowerer<'e> {
     main_span: Span,
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
+    stored: stored::Stored,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -775,6 +779,7 @@ impl<'e> Lowerer<'e> {
             has_threads: false,
             main_span: Span::NONE,
             built: None,
+            stored: stored::Stored::default(),
         }
     }
 
@@ -1123,7 +1128,8 @@ impl<'e> Lowerer<'e> {
             }
             Term::Pi { .. } => {
                 return Err(err(E_FUNCTION_VALUE, span, format!("{what} is a function; at run time a function can only be passed as an argument and called"))
-                    .note(format!("type: {}", nf.show())))
+                    .note(format!("type: {}", nf.show()))
+                    .note("to store or return one, make a `fun.Proc` of it (std/fun.vow)"))
             }
             _ => {}
         }
@@ -1150,6 +1156,10 @@ impl<'e> Lowerer<'e> {
                 }
                 (_, 1) if self.is_chan(name) => {
                     self.known_type(nf, span, "the type of a channel's values")?;
+                    return Ok(Some(Ty::I64));
+                }
+                (_, 2) if self.is_stored(name) => {
+                    self.known_type(nf, span, "the type of a stored function")?;
                     return Ok(Some(Ty::I64));
                 }
                 _ => {}
@@ -1200,6 +1210,15 @@ impl<'e> Lowerer<'e> {
         Ok(out)
     }
 
+    /// Whether `data` is mentioned in `ty` outside the arguments of the types in `HANDLES`: those
+    /// of a pointer to something that does not depend on them for its look.
+    fn contains_data(&self, ty: &TermRef, data: &str) -> bool {
+        let handle = |n: &str| n != data && HANDLES.contains(&n) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
+        let mut found = false;
+        walk_globals_but(ty, &handle, &mut |n| found |= n == data);
+        found
+    }
+
     /// Whether the program can build a value with this constructor ([`Built`]).
     fn can_build(&self, data: &str, ctor: &str) -> bool {
         self.built.as_ref().is_none_or(|b| b.has(data, ctor))
@@ -1222,7 +1241,8 @@ impl<'e> Lowerer<'e> {
         }
         // In a linear type, a field whose type is the type itself (applied to its own
         // parameters, as positivity requires) is boxed. A field that is a vector of such
-        // values is a pointer already.
+        // values is a pointer already, and so are an end of a channel and a stored function,
+        // whatever their arguments mention.
         let is_boxed = |f: &vow_core::Param| {
             d.sort == Sort::Own
                 && f.mult != Mult::Ghost
@@ -1230,7 +1250,7 @@ impl<'e> Lowerer<'e> {
         };
         for c in &d.ctors {
             for f in &c.fields {
-                if f.mult != Mult::Ghost && mentions_global(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
+                if f.mult != Mult::Ghost && self.contains_data(&f.ty, &d.name) && !is_boxed(f) && !self.is_vec_of(&f.ty, &d.name) {
                     return Err(err(
                         E_RECURSIVE_DATA,
                         span,
@@ -1671,6 +1691,7 @@ impl<'e> Lowerer<'e> {
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("fun.") => self.lower_stored(cx, &e, &args, want, span),
                     Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),
                     Link::Builtin => match sys::find(&e.name) {
                         Some(b) => self.lower_sys(cx, &e, b, &args, want, span),
@@ -2120,13 +2141,13 @@ fn loop_pos((runtime, rt): (bool, Rt)) -> ArgPos {
     }
 }
 
-fn mentions_global(t: &Term, name: &str) -> bool {
-    let mut found = false;
-    walk_globals(t, &mut |n| found |= n == name);
-    found
+fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
+    walk_globals_but(t, &|_| false, f);
 }
 
-fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
+/// Calls `f` for every global in `t` that is not in the arguments of one for which `skip` holds.
+fn walk_globals_but(t: &Term, skip: &dyn Fn(&str) -> bool, f: &mut dyn FnMut(&str)) {
+    let walk_globals = |t: &Term, f: &mut dyn FnMut(&str)| walk_globals_but(t, skip, f);
     match t {
         Term::Global { name, .. } => f(name),
         Term::Var { .. }
@@ -2163,7 +2184,13 @@ fn walk_globals(t: &Term, f: &mut dyn FnMut(&str)) {
         Term::Field { scrut, .. } => walk_globals(scrut, f),
         Term::App { fun, arg, .. } => {
             walk_globals(fun, f);
-            walk_globals(arg, f);
+            let mut head = fun;
+            while let Term::App { fun, .. } = &**head {
+                head = fun;
+            }
+            if !matches!(&**head, Term::Global { name, .. } if skip(name)) {
+                walk_globals(arg, f);
+            }
         }
         Term::Let { ty, val, body, .. } => {
             if let Some(ty) = ty {

@@ -135,3 +135,8 @@ is not in them.
 - Where Python would be too slow it runs a smaller size, given as an argument; its output
   is compared with the JavaScript port run at that size, and the tables mark it with `*`
   and leave it out of ratios and means.
+
+## Stored functions
+
+`python3 bench/stored/run.py` measures calls of stored functions (`std/fun.vow`) against function pointers in C and
+`Box<dyn Fn>` in Rust, in about a minute.

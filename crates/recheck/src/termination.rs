@@ -1,19 +1,20 @@
 //! Strict positivity (LANGUAGE.md 5.3) and structural recursion (6.5), from the spec text.
 
-use vow_core::builtins::VEC;
+use vow_core::builtins::{HANDLES, VEC};
 use vow_core::{Term, TermRef};
 
-use crate::env::{any_node, spine, Globals, Kind};
+use crate::env::{any_node, for_children, spine, Globals, Kind};
 use crate::machine::{arm_binders, Machine, R};
 
 /// Whether `field_ty`, the type of field number `field` (0-based) of a constructor of
 /// `data` with `np` parameters, mentions `data` only as the whole type
 /// `data(p1, .., pn)` on its own parameters in order, or as the type of the elements of a
 /// field that is a builtin vector (of vectors ..) of them: a vector is a finite sequence, so
-/// it is strictly positive in the type of its elements.
+/// it is strictly positive in the type of its elements. What stands in the arguments of a
+/// builtin type for ends of channels or stored functions is not looked at: such a type is read
+/// as one set that does not depend on them.
 pub(crate) fn positive(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usize) -> bool {
-    let mentions = |t: &Term| any_node(t, &mut |n| matches!(n, Term::Global { name, .. } if &**name == data));
-    if !mentions(field_ty) {
+    if !mentioned_outside_handles(g, field_ty, data) {
         return true;
     }
     let (mut h, mut args) = spine(field_ty);
@@ -31,6 +32,24 @@ pub(crate) fn positive(g: &Globals, field_ty: &TermRef, data: &str, np: usize, f
         Term::Var { idx, .. } => usize::try_from(*idx).ok() == Some(field + np - 1 - j),
         _ => false,
     })
+}
+
+/// Whether `data` occurs in `t` when the arguments of the types in `HANDLES` are left out.
+fn mentioned_outside_handles(g: &Globals, t: &TermRef, data: &str) -> bool {
+    let builtin = |n: &str| matches!(g.get(n).map(|g| &g.kind), Some(Kind::BuiltinType));
+    let mut open: Vec<&Term> = vec![t];
+    while let Some(t) = open.pop() {
+        let mut head = t;
+        while let Term::App { fun, .. } = head {
+            head = fun;
+        }
+        match head {
+            Term::Global { name, .. } if &**name == data => return true,
+            Term::Global { name, .. } if HANDLES.contains(&&**name) && builtin(name) => {}
+            _ => for_children(t, &mut |c| open.push(c)),
+        }
+    }
+    false
 }
 
 /// Whether `name` occurs anywhere in `t`.

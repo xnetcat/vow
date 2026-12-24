@@ -232,7 +232,7 @@ fn rem(a: Expr, b: i64) -> Expr {
     prim(PrimOp::Rem, vec![a, int(b)])
 }
 
-fn eq(a: Expr, b: Expr) -> Expr {
+pub(crate) fn eq(a: Expr, b: Expr) -> Expr {
     prim(PrimOp::Eq, vec![a, b])
 }
 
