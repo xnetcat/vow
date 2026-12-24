@@ -2788,7 +2788,7 @@ mod tests {
             };
             asm.bind(main);
             let kernels = vector::x86::Kernels::default();
-            function(f, None, false, &mut [Asks::Never], &mut [CALLER_SAVED], 0, &[main], &kernels, rt, &mut asm, x86::code_address(false)).unwrap();
+            function(f, None, None, false, &mut [Asks::Never], &mut [CALLER_SAVED], 0, &[main], &kernels, rt, &mut asm, x86::code_address(false)).unwrap();
             let file = dir.join(format!("{seed}"));
             std::fs::write(&file, x86::elf_with_bss(&asm.finish().unwrap(), None)).unwrap();
             std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

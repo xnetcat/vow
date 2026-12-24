@@ -34,7 +34,13 @@ function program(file) {
     }
   };
   const root = path.basename(file);
-  if (single) files[root] = fs.readFileSync(file, "utf8");
+  // A file alone brings the ones beside it that it imports.
+  const follow = (name) => {
+    if (files[name] !== undefined || !fs.existsSync(path.join(dir, name))) return;
+    files[name] = fs.readFileSync(path.join(dir, name), "utf8");
+    for (const [, other] of files[name].matchAll(/^import "([\w/.-]+\.vow)"/gm)) if (!other.startsWith("std/")) follow(path.join(path.dirname(name), other));
+  };
+  if (single) follow(root);
   else add("");
   // `play.js` starts with main.vow, else with the first file.
   return { name: path.relative(ROOT, file), dir, root, files: { [root]: files[root], ...files } };
