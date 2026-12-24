@@ -244,6 +244,7 @@ makes a number wrong, endless recursion that the optimiser turns into a loop, an
 | `crates/cache` | caching of checked declarations |
 | `crates/lower`, `crates/ir`, `crates/backend` | erasure and lowering, the IR, optimiser, interpreter, emitters |
 | `crates/cli` | the `vow` command |
+| `crates/play`, `site/play/` | the compiler as a WebAssembly module, and the JavaScript with which a page uses it |
 | `std/`, `web/` | the standard library; the JavaScript that loads modules and runs pages |
 | `examples/`, `bench/` | programs with expected outputs; benchmarks |
 

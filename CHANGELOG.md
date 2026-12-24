@@ -34,6 +34,8 @@ The first version that is meant to be published.
   SHA-256. Checked declarations are cached.
 - `vow lsp`, a language server, with an extension for VS Code and setups for other editors, and
   `vow query`, which gives the same facts to agents: types, goals, what is in scope.
+- The compiler and both checkers as a WebAssembly module, for a page that checks and runs programs without a server
+  ([`site/play`](site/play/README.md)).
 
 ### The standard library
 
