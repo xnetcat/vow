@@ -188,14 +188,17 @@ const count = todo.length;
 const lively = compiler ? pages.filter((p) => /^docs\/.*\.html$/.test(p) && !p.includes("no/such")) : [];
 let ran = 0;
 try {
-  await Promise.all(Array.from({ length: TABS }, async () => {
+  const tabs = Array.from({ length: TABS }, async () => {
     const tab = await browser.page();
     await tab.media({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": "light" });
     for (let next; (next = todo.shift()); ) if (!part || part === "views") await look(tab, ...next);
     for (let next; (!part || part === "programs") && (next = lively.shift()); ) { const n = await programs(tab, next); ran += n; }
-  }));
-  await search(await browser.page());
-  if (compiler && (!part || part === "hostile")) await hostile(await browser.page());
+  });
+  const others = async () => {
+    await search(await browser.page());
+    if (compiler && (!part || part === "hostile")) await hostile(await browser.page());
+  };
+  await Promise.all([...tabs, others()]);
 } finally {
   await browser.close();
 }
