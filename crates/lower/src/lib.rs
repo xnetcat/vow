@@ -41,6 +41,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod built;
 mod chan;
 mod funcs;
 mod host;
@@ -75,6 +76,7 @@ use vow_kernel::{pretty, Binding, Env};
 
 pub use host::{interface, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 
+use built::Built;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 use rt::FnTable;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -204,20 +206,31 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
 }
 
 fn lower_here(env: &Env, view: View, start: Start) -> Result<Program, Vec<Diag>> {
-    let (program, threads) = lower_with(env, view, start, false)?;
+    let exports: Vec<&str> = match view.exports {
+        true => env.decls().into_iter().filter(|d| matches!(d, Decl::Fn(f) if f.export)).map(|d| &**d.name()).collect(),
+        false => Vec::new(),
+    };
+    let first = match start {
+        Start::Main => Some("main"),
+        Start::Test(t) => Some(t.name),
+        Start::Page => None,
+    };
+    let built = Rc::new(Built::of(env, first, &exports));
+    let (program, threads) = lower_with(env, view, start, &built, false)?;
     if threads && !view.one_thread {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, true).map(|(program, _)| program);
+        return lower_with(env, view, start, &built, true).map(|(program, _)| program);
     }
     Ok(program)
 }
 
 /// The program, and whether it has a `par let` or a `spawn`. `threaded`: it allocates as
 /// such a program must.
-fn lower_with(env: &Env, view: View, start: Start, threaded: bool) -> Result<(Program, bool), Vec<Diag>> {
+fn lower_with(env: &Env, view: View, start: Start, built: &Rc<Built>, threaded: bool) -> Result<(Program, bool), Vec<Diag>> {
     let mut l = Lowerer::new(env);
     l.one_thread = view.one_thread;
     l.fns.threaded = threaded;
+    l.built = Some(built.clone());
     let entry = match start {
         Start::Main => l.main(),
         Start::Test(t) => l.test_main(t),
@@ -459,6 +472,8 @@ struct Lowerer<'e> {
     /// A `par let` with at least two calls or a `spawn` was lowered.
     has_threads: bool,
     main_span: Span,
+    /// The constructors that the program can build; `None` when nothing is lowered.
+    built: Option<Rc<Built>>,
 }
 
 /// What a parameter of a data type means for the layout.
@@ -751,6 +766,7 @@ impl<'e> Lowerer<'e> {
             one_thread: false,
             has_threads: false,
             main_span: Span::NONE,
+            built: None,
         }
     }
 
@@ -1169,6 +1185,20 @@ impl<'e> Lowerer<'e> {
         Ok(out)
     }
 
+    /// Whether the program can build a value with this constructor ([`Built`]).
+    fn can_build(&self, data: &str, ctor: &str) -> bool {
+        self.built.as_ref().is_none_or(|b| b.has(data, ctor))
+    }
+
+    /// Asked wherever a value is made: see [`Built`] for what the answer protects.
+    fn check_built(&self, ty: TypeId, ctor: usize, span: Span) -> LResult<()> {
+        let inst = &self.insts[ty.0 as usize];
+        match inst.ctor_names.get(ctor) {
+            Some(c) if self.can_build(&inst.data, c) => Ok(()),
+            _ => Err(internal(span, format!("constructor {ctor} of `{}` is built where nothing was expected to build it", inst.data))),
+        }
+    }
+
     fn data_instance(&mut self, d: &DataDecl, args: &[TermRef], at: &Nf, span: Span) -> LResult<TypeId> {
         let shown = || format!("type: {}", at.show());
         if d.ctors.is_empty() {
@@ -1240,6 +1270,7 @@ impl<'e> Lowerer<'e> {
             let mut entries = base.clone();
             let mut rts = Vec::new();
             let mut bx = Vec::new();
+            let built = self.can_build(&d.name, &c.name);
             for f in &c.fields {
                 let b = is_boxed(f);
                 let rt = if f.mult == Mult::Ghost {
@@ -1252,8 +1283,9 @@ impl<'e> Lowerer<'e> {
                     self.rt_of(&entries, &f.ty, fspan, &what)
                         .map_err(|e| e.note(format!("in the data type {}", at.show())))?
                 };
-                rts.push(rt);
-                bx.push(b);
+                // What nobody builds needs no room for its fields.
+                rts.push(rt.filter(|_| built));
+                bx.push(b && built);
                 entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
             }
             let runtime: Vec<Ty> = rts.iter().flatten().copied().collect();
@@ -1647,6 +1679,7 @@ impl<'e> Lowerer<'e> {
                 if inst.data != d.name || inst.ctor_names.get(ci).map(|c| &**c) != Some(bare) {
                     return Err(internal(span, format!("constructor `{name}` built at type {}", self.types[tid.0 as usize].name)));
                 }
+                self.check_built(tid, ci, span)?;
                 let args: Vec<_> = args[np..]
                     .iter()
                     .enumerate()
@@ -1994,6 +2027,10 @@ impl<'e> Lowerer<'e> {
                 let mut out = Vec::new();
                 for (ci, c) in d.ctors.iter().enumerate() {
                     let arm = find(&c.name)?;
+                    if !self.can_build(&d.name, &c.name) {
+                        out.push(MatchArm { binders: Vec::new(), body: rt::call(self.fns.never(result), Vec::new()) });
+                        continue;
+                    }
                     let base = cx.entries.len();
                     let mut binders = Vec::new();
                     // Boxed fields: (pointer local, value local, whether the match owns it).

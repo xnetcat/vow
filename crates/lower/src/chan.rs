@@ -48,7 +48,11 @@ impl Lowerer<'_> {
                 let ty = data.ok_or_else(unknown)?;
                 let ctors = &l.types[ty.0 as usize].ctors;
                 match ctors.as_slice() {
-                    [none, some] if none.fields.is_empty() && some.fields == with => Ok(ty),
+                    [none, some] if none.fields.is_empty() && some.fields == with => {
+                        l.check_built(ty, 0, span)?;
+                        l.check_built(ty, 1, span)?;
+                        Ok(ty)
+                    }
                     _ => Err(unknown()),
                 }
             };
@@ -61,6 +65,7 @@ impl Lowerer<'_> {
                     if l.types[ty.0 as usize].ctors.len() != 1 || l.types[ty.0 as usize].ctors[0].fields != [Ty::I64; 2] {
                         return Err(unknown());
                     }
+                    l.check_built(ty, 0, span)?;
                     let c = cx.fresh(Ty::I64);
                     let new = rt::call(l.fns.chan_new(&l.types, elem), v);
                     let ends = Expr::Ctor { ty, ctor: 0, args: vec![Expr::Local(c), Expr::Local(c)] };

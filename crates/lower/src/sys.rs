@@ -348,7 +348,11 @@ impl Lowerer<'_> {
             t.ctors.len() == 2 && is(0, "ok", ok) && is(1, "error", error)
         };
         match want {
-            Some(Ty::Data(ty)) if shape(&self.types[ty.0 as usize]) => Ok(Outcome { ty }),
+            Some(Ty::Data(ty)) if shape(&self.types[ty.0 as usize]) => {
+                self.check_built(ty, 0, span)?;
+                self.check_built(ty, 1, span)?;
+                Ok(Outcome { ty })
+            }
             _ => Err(internal(span, name, "has no implementation for this result type")),
         }
     }
