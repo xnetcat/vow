@@ -9,7 +9,6 @@
 mod common;
 use common::race::{End, Host, Machine, Module};
 use common::*;
-use vow_backend::Vectors;
 
 // ----- Random programs -----
 
@@ -369,9 +368,9 @@ fn compare(seeds: impl Iterator<Item = u64>, times: usize) {
     });
 }
 
-/// A module for [`Machine`], which has no vectors.
+/// A module for [`Machine`]. The optimised one is what `vow build` makes: there are no vector instructions with bounds checks.
 fn module_for_races(p: &Program, optimize: bool) -> Module {
-    let options = Options { optimize, bounds_checks: true, threads: true, vectors: Vectors::Off, ..Options::default() };
+    let options = Options { optimize, bounds_checks: !optimize, threads: true, ..Options::default() };
     Module::new(&vow_backend::emit_wasm(p, &options).expect("emit"))
 }
 
@@ -1245,4 +1244,64 @@ fn the_last_output_is_written_once() {
             assert!(got == want, "{mode:?} run {i}: {} lines of the first thread, or one that is torn", got.len());
         }
     }
+}
+
+/// Threads that go through parts of one array side by side with vector instructions, whose lanes end where the part does: no
+/// load and no store takes a byte of the neighbour's. (What each instruction does is compared in `common/vectors.rs`.)
+#[test]
+fn vector_loops_side_by_side() {
+    // Loops with many lanes and with few end where the first two do, and one element at a time is left for the third.
+    const LENGTHS: [i64; 3] = [48, 64, 45];
+    const WORDS: i64 = 2048;
+    const BYTES: i64 = 4096;
+    let mut pb = ProgramBuilder::new();
+    let words = sum_and_put(&mut pb);
+    let sum = pb.declare("sum_bytes", &[Ty::I64, Ty::I64, Ty::I64], Ty::I64);
+    pb.define(sum, |_, p| {
+        let more = call(sum, vec![add(p[0].clone(), int(1)), sub(p[1].clone(), int(1)), add(p[2].clone(), load8(p[0].clone()))]);
+        if_(eq(p[1].clone(), int(0)), p[2].clone(), more, Ty::I64)
+    });
+    let put = pb.declare("put_bytes", &[Ty::I64, Ty::I64, Ty::I64], Ty::Unit);
+    pb.define(put, |fb, p| {
+        let one = store8(p[0].clone(), add(load8(p[0].clone()), p[2].clone()));
+        let more = fb.seq(one, call(put, vec![add(p[0].clone(), int(1)), sub(p[1].clone(), int(1)), p[2].clone()]));
+        if_(eq(p[1].clone(), int(0)), Expr::Unit, more, Ty::Unit)
+    });
+    let mut p = main_of(pb, |fb| {
+        let mut steps = Vec::new();
+        for ((sum, put), start, size) in [(words, WORDS, 8), ((sum, put), BYTES, 1)] {
+            let parts = || (0..3).map(move |i| (start + size * LENGTHS[..i].iter().sum::<i64>(), LENGTHS[i], i as i64));
+            // Three writers, then three that read everything, and three that read their part while the others write theirs.
+            let puts = parts().map(|(at, n, i)| (Ty::Unit, put, vec![int(at), int(n), int(2 * i + 3)])).collect();
+            steps.push(par(fb, puts, |_, _| Expr::Unit));
+            let all = (0..3).map(|i| (Ty::I64, sum, vec![int(start), int(LENGTHS.iter().sum()), int(i)])).collect();
+            steps.push(par(fb, all, |_, r| print(add(r[0].clone(), add(r[1].clone(), r[2].clone())))));
+            for reads in 0..3 {
+                let mixed = parts().map(|(at, n, i)| if i == reads { (Ty::I64, sum, vec![int(at), int(n), int(0)]) } else { (Ty::Unit, put, vec![int(at), int(n), int(1)]) });
+                steps.push(par(fb, mixed.collect(), |_, r| print(r[reads as usize].clone())));
+            }
+            steps.push(print(call(sum, vec![int(start), int(LENGTHS.iter().sum()), int(0)])));
+        }
+        steps
+    });
+    // No two bytes near each other are the same.
+    p.data = vec![(WORDS, (0..BYTES).map(|k| (k * 7 % 251) as u8).collect())];
+    let want = interp_session(&p, &[("main", vec![])], None).expect("the interpreter").output;
+    let text = String::from_utf8(want).unwrap();
+    in_many_orders("vector loops side by side", &p, 40, &text);
+    // The machine would have seen it: each access one byte further is a race in some order, or gives something else.
+    let module = module_for_races(&p, true);
+    let fails = |module: &Module, seed| {
+        let mut m = Machine::new(module, Host { seed, ..Host::default() });
+        let end = m.main();
+        ((end != End::Returned(0) || m.output != text.as_bytes()).then_some(end), m.vectors)
+    };
+    let accesses: Vec<(usize, usize)> = fails(&module, 0).1.into_iter().collect();
+    let ends = parallel(&accesses, |at| {
+        let mut m = module.clone();
+        m.shift(*at, 1);
+        (0..40).find_map(|seed| fails(&m, seed).0).unwrap_or_else(|| panic!("nothing shows that the access at {at:?} is one byte too far"))
+    });
+    let races = ends.iter().filter(|e| matches!(e, End::Race(_))).count();
+    assert!(accesses.len() >= 20 && races >= 10, "{} loads and stores of vectors, {races} races", accesses.len());
 }

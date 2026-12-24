@@ -8,7 +8,7 @@ mod race;
 use super::*;
 use race::{End, Host, Machine, Module};
 use std::process::Command;
-use vow_backend::{Exit, Interpreter, Options, Vectors};
+use vow_backend::{Exit, Interpreter, Options};
 use vow_ir::Program;
 
 /// Statuses with which the program under test ends when something is wrong.
@@ -275,7 +275,7 @@ fn check_heap(mem: &[u8], threads: i64) {
 /// `p` as WebAssembly, by both emitters, and each also with threads that sleep soon.
 fn modules(p: &Program) -> [Module; 4] {
     [(false, false), (true, false), (false, true), (true, true)].map(|(optimize, quick)| {
-        let options = Options { optimize, bounds_checks: true, vectors: Vectors::Off, threads: true, ..Options::default() };
+        let options = Options { optimize, bounds_checks: !optimize, threads: true, ..Options::default() };
         let mut m = Module::new(&vow_backend::emit_wasm(p, &options).expect("emit Wasm"));
         if quick {
             m.hurry();
