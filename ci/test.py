@@ -101,6 +101,8 @@ def cargo_command(target, skips):
     package, kind, name = target.split(":")
     select = {"lib": ["--lib"], "doc": ["--doc"], "bin": ["--bin", name], "test": ["--test", name]}[kind]
     command = ["cargo", "test", "-p", package, *select, "--", "--show-output"]
+    if skips:
+        command.append("--exact")
     for test in skips:
         command += ["--skip", test]
     return command

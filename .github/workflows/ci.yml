@@ -68,6 +68,8 @@ jobs:
       - name: Tools for the tests
         run: |
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+          # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
+          sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/4 --require node,git,strace,taskset,readelf,browser
 
