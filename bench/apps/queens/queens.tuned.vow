@@ -1,0 +1,40 @@
+// The number of ways to place n queens on an n x n board, by backtracking (tuned port).
+// Prints the count for every size from 4 to 13.
+//
+// Tuned: the occupied columns and diagonals are bits of three numbers that are passed on, so
+// nothing has to be put back, and there is no array to stay inside of. The free columns of a
+// row are the set bits of one number, and the lowest one is taken until none is left
+// (open & -open, open & (open - 1)): no column is tested that is not free.
+
+// The ways to fill the rows that are left, when the columns `cols` of `all` are taken; bit c
+// of `up` and `down` is the diagonal through column c of the next row.
+proc place(all: i64, cols: i64, up: i64, down: i64) -> i64 {
+  if cols == all {
+    1
+  } else {
+    let free = i64.xor(i64.or(cols, i64.or(up, down)), -1);
+    loop (open: i64 = i64.and(all, free), count: i64 = 0) -> i64 {
+      if open == 0 {
+        break(count)
+      } else {
+        let q = i64.and(open, -open);
+        let below = place(
+          all, i64.or(cols, q), i64.shl(i64.or(up, q), 1), i64.shr_u(i64.or(down, q), 1)
+        );
+        continue(i64.and(open, open - 1), count + below)
+      }
+    }
+  }
+}
+
+proc main() -> i64 {
+  loop (n: i64 = 4) -> Unit {
+    if n <= 13 {
+      io.print_i64(place(i64.shl(1, n) - 1, 0, 0, 0));
+      continue(n + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  0
+}
