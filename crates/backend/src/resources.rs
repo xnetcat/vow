@@ -21,9 +21,9 @@ const X86_COPY: u64 = 16;
 const WASM_LOCAL_OP: u64 = 4;
 
 /// Bounds on the code each emitter adds besides the functions: in Wasm the section
-/// headers, builtin imports and the `MemGrow` helper; on x86 the start-up code and the
-/// runtime routines.
-pub(crate) const WASM_RUNTIME_BYTES: u64 = 4096;
+/// headers, builtin imports, the `MemGrow` helper and the runtime for threads; on x86 the start-up
+/// code and the runtime routines.
+pub(crate) const WASM_RUNTIME_BYTES: u64 = 16384;
 pub(crate) const X86_RUNTIME_BYTES: u64 = 16384;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,8 +105,10 @@ impl<'a> Measure<'a> {
         match e {
             Expr::Let { .. } | Expr::Par { .. } => {}
             Expr::Spawn { func, args } => {
-                let (_, size) = self.record(*func, args, d, sd);
+                let (params, size) = self.record(*func, args, d, sd);
                 self.temps(d.saturating_add(size).max(d.saturating_add(1)));
+                // Wasm: the arguments and the record's address.
+                self.scratch(sd.saturating_add(params).saturating_add(1));
                 self.bytes(0, 64);
             }
             Expr::Local(l) => {
@@ -177,6 +179,7 @@ impl<'a> Measure<'a> {
                     PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32 => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad32 | PrimOp::FStore32 => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad | PrimOp::FStore | PrimOp::FToBits => self.scratch(sd.saturating_add(2)),
+                    PrimOp::LoadWord | PrimOp::StoreWord => self.scratch(sd.saturating_add(2)),
                     _ => {}
                 }
                 self.bytes(96, if is_float(*op) { 128 } else { 64 });
@@ -227,7 +230,7 @@ impl<'a> Measure<'a> {
 
 impl<'a> Measure<'a> {
     /// The arguments of a call that another thread may make, computed into a record at `d`:
-    /// the first temporary after its three words, and its size.
+    /// their slots, and the record's.
     fn record(&mut self, func: FuncId, args: &'a [Expr], d: u64, sd: u64) -> (u64, u64) {
         let callee = &self.program.funcs[func.0 as usize];
         let mut next = d;
@@ -238,24 +241,29 @@ impl<'a> Measure<'a> {
         let (params, results) = (next - d, self.slots(callee.ret));
         // x86: the arguments are moved into the record, and in the function that a thread
         // calls for it from there to the outgoing area, and the results back.
-        self.bytes(0, params.saturating_add(results).saturating_mul(3 * X86_COPY).saturating_add(256));
-        (d, RECORD_WORDS.saturating_add(params.max(results)).saturating_add(params))
+        // Wasm: they are saved in scratch locals, stored in the record and loaded from there, and passed
+        // where the call is made in order; the result is stored and loaded.
+        let slots = params.saturating_add(results);
+        self.bytes(slots.saturating_mul(64).saturating_add(256), slots.saturating_mul(3 * X86_COPY).saturating_add(256));
+        (params, RECORD_WORDS.saturating_add(params.max(results)).saturating_add(params))
     }
 
     /// Calls that may run at the same time: a record for each, all in place while they run.
     fn par(&mut self, calls: &'a [vow_ir::ParCall], d: u64, sd: u64) {
-        let mut next = d;
+        let (mut next, mut saved) = (d, sd);
         for c in calls {
-            let (_, size) = self.record(c.func, &c.args, next, sd);
+            let (params, size) = self.record(c.func, &c.args, next, saved);
             next = next.saturating_add(size);
             self.temps(next);
+            // Wasm: all arguments, and the address of the records.
+            saved = saved.saturating_add(params);
+            self.scratch(saved.saturating_add(1));
             let callee = &self.program.funcs[c.func.0 as usize];
-            let params: u64 = callee.locals[..callee.params as usize].iter().map(|t| self.slots(*t)).sum();
             let results = self.slots(callee.ret);
             self.r.par_args = self.r.par_args.saturating_add(params);
             self.r.out = self.r.out.max(params.saturating_add(results));
-            // Wasm makes the calls in order (`par.rs`): the arguments and the result go
-            // through locals.
+            // Without threads Wasm makes the calls in order (`par.rs`): the arguments and the result
+            // go through locals.
             self.bytes(params.saturating_add(results).saturating_mul(2 * WASM_LOCAL_OP).saturating_add(6), 0);
         }
     }

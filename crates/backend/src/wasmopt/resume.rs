@@ -470,7 +470,7 @@ mod tests {
         let ends = super::super::ends(f);
         let plan = Plan::new(f, &cfg, &ends).expect("it has points");
         let Shape { negate, .. } = shape::shape(&plan.cfg, &plan.ends, |_| false).unwrap();
-        let idx = Indices { print_i64: 0, print_bytes: 0, abort: 0, sys: 0, user_imports: 0, funcs: vec![], fill: 0, grow: 0, extra: 0, secrets: 0, size: 0 };
+        let idx = Indices { print_i64: 0, print_bytes: 0, abort: 0, sys: 0, user_imports: 0, funcs: vec![], fill: 0, grow: 0, extra: 0, secrets: 0, size: 0, threads: None };
         let (nodes, mut ty) = select(f, &cfg, &Options::default(), &idx, &super::super::Kernels::default(), |b| negate[plan.home(b) as usize]);
         let mut shared = Shared::default();
         let nodes = plan.fill(nodes, &mut ty, &f.params, &[Vt::I64], START, &negate, &mut shared);

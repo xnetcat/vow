@@ -26,13 +26,13 @@ pub(crate) struct Kernels {
 
 impl Kernels {
     /// Makes sure that there is a function for `k`. `first`: the number of the first function
-    /// of `shared.extra`.
-    pub(crate) fn add(&mut self, k: &Rc<Kernel>, first: u32, shared: &mut Shared) {
+    /// of `shared.extra`. The program's memory begins at `base`.
+    pub(crate) fn add(&mut self, k: &Rc<Kernel>, first: u32, base: u32, shared: &mut Shared) {
         if self.of.contains_key(k) {
             return;
         }
         let ty = shared.types.index_of(vec![op::I64; k.args()], vec![op::I64; k.rets()]);
-        let code = function(k);
+        let code = function(k, base);
         self.size += code.len() as u64;
         self.of.insert(k.clone(), first + shared.extra.len() as u32);
         shared.extra.push((ty, code));
@@ -44,7 +44,7 @@ impl Kernels {
 }
 
 /// The code of the function, with its locals but without its length.
-fn function(k: &Kernel) -> Vec<u8> {
+fn function(k: &Kernel, base: u32) -> Vec<u8> {
     let params = k.args() as u32;
     let pointers = k.ptrs.len() as u32;
     // The `i32` locals: the pointers, and the lanes that leave the loop. Then the `i64` ones.
@@ -52,6 +52,7 @@ fn function(k: &Kernel) -> Vec<u8> {
     let left = lanes + 1;
     let mut g = Gen {
         k,
+        base,
         out: Vec::new(),
         left,
         lanes,
@@ -90,6 +91,7 @@ fn function(k: &Kernel) -> Vec<u8> {
 
 struct Gen<'a> {
     k: &'a Kernel,
+    base: u32,
     out: Vec<u8>,
     /// The local with the turns that are left. The next one is for a moment.
     left: u32,
@@ -335,7 +337,8 @@ impl<'a> Gen<'a> {
         self.simd(code);
         // Aligned to 1, which is always true.
         self.out.push(0);
-        uleb(&mut self.out, (i64::from(m.disp) - i64::from(self.low[m.ptr as usize])) as u64);
+        let offset = (i64::from(m.disp) - i64::from(self.low[m.ptr as usize])) as u64;
+        uleb(&mut self.out, offset + u64::from(self.base));
         self.out.extend(lane);
     }
 

@@ -60,7 +60,8 @@ use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem,
 use crate::mopt::{self, Traits};
 use crate::range::{Range, Walk, ALL};
 use crate::wasm::{self, op, sleb, uleb, Indices, Shared};
-use crate::x86par::Records;
+use crate::wasmpar::{self, atomic};
+use crate::x86par::{Records, Routine};
 use crate::vector::{self, wasm::Kernels, Isa};
 use crate::{BackendError, Options, Vectors};
 use address::{Addresses, Known, Part, Step, NOWHERE};
@@ -129,6 +130,10 @@ enum Code {
     /// A load or store at the first operand plus the offset. With numbers of 32 bits also the
     /// conversion from or to 64.
     Mem { op: u8, offset: u32 },
+    /// The same for an atomic access of a word.
+    Atomic { op: u8, offset: u32 },
+    /// The size of the memory in a module with threads.
+    SharedSize,
     Call(u32),
     GlobalGet(u32),
     GlobalSet(u32),
@@ -171,7 +176,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let traits = Traits::wasm();
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
-    let mut module = middle(program, validated, &Records::new(program, &validated.layout), &traits, &roots)?;
+    let records = Records::for_wasm(program, &validated.layout);
+    let mut module = middle(program, validated, &records, &traits, &roots)?;
+    if !records.targets.is_empty() {
+        // `run`. A thread of its own is as rare as the one of `main`.
+        roots.push(program.funcs.len() as u32);
+    }
     if options.vectors != Vectors::Off && !options.bounds_checks {
         vector::run(&mut module, &[Isa::Wasm]);
     }
@@ -180,6 +190,7 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let layout = &validated.layout;
     let slots = |ty| (0..layout.slots(ty)).map(|s| Vt::of(layout.class(ty, s))).collect();
     let mut results: Vec<Vec<Vt>> = program.funcs.iter().map(|f| slots(f.ret)).collect();
+    results.push(Vec::new()); // `run`
     for f in module.funs.iter().flatten() {
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
             if let Inst::Call { func, rets, .. } = i {
@@ -188,11 +199,11 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         }
     }
     let (mut total, mut kernels) = (0, Kernels::default());
-    wasm::assemble(program, validated, &order, |i, shared, idx| {
+    wasm::assemble(program, validated, &records, &order, |i, shared, idx| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
         mopt::finish(&mut f, &module.effects, &traits);
         let vectors = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| if let Inst::Vector { kernel, .. } = i { Some(kernel) } else { None });
-        vectors.for_each(|k| kernels.add(k, idx.extra, shared));
+        vectors.for_each(|k| kernels.add(k, idx.extra, idx.base(), shared));
         let cfg = Cfg::new(&f);
         let returned = f.blocks.iter().find_map(|b| match &b.term {
             Term::Ret(vals) => Some(types(&f, vals.iter().copied())),
@@ -754,6 +765,55 @@ impl Select<'_> {
         self.num(Vt::I32, op::I32_WRAP_I64, &[y])
     }
 
+    /// A load or store at `at + offset` of the program's memory. An offset with more than 32 bits
+    /// becomes the largest one, with which no address is in the memory.
+    fn access(&mut self, op: u8, offset: u32, args: Vec<Arg>, dst: Option<V>) {
+        let offset = offset.saturating_add(self.idx.base());
+        let order = if dst.is_some() { Order::Read } else { Order::Effect };
+        self.put(Code::Mem { op, offset }, order, args, dst.into_iter().collect());
+    }
+
+    /// What `x86par.rs` calls a routine: a call, or an instruction.
+    fn thread(&mut self, r: Routine, args: &[Op], ret: Option<V>) {
+        match r {
+            Routine::Get | Routine::Put => {
+                // Records are not in the memory of the program, and their addresses are right.
+                let at = self.low(args[0]);
+                let Op::I(offset) = self.root(args[1]) else { unreachable!("the offset is a constant") };
+                let offset = offset as u32;
+                match args.get(2) {
+                    None => self.put(Code::Mem { op: op::I64_LOAD, offset }, Order::Read, vec![at], ret.into_iter().collect()),
+                    Some(v) => {
+                        let v = self.wide(*v);
+                        self.put(Code::Mem { op: op::I64_STORE, offset }, Order::Effect, vec![at, v], vec![]);
+                    }
+                }
+            }
+            // Where nothing starts a thread, there is no other that could write the word.
+            Routine::LoadWord | Routine::StoreWord => {
+                let (at, offset) = self.address(&Addr::of(args[0]));
+                let mut all = vec![at];
+                all.extend(args.get(1).map(|v| self.wide(*v)));
+                let load = r == Routine::LoadWord;
+                if self.idx.threads.is_none() {
+                    return self.access(if load { op::I64_LOAD } else { op::I64_STORE }, offset, all, ret);
+                }
+                let offset = offset.saturating_add(self.idx.base());
+                let op = if load { atomic::I64_LOAD } else { atomic::I64_STORE };
+                self.put(Code::Atomic { op, offset }, Order::Effect, all, ret.into_iter().collect());
+            }
+            Routine::SetOwn => {
+                let v = self.wide(args[0]);
+                self.put(Code::GlobalSet(self.idx.threads().own), Order::Effect, vec![v], vec![]);
+            }
+            _ => {
+                let args = args.iter().map(|a| self.wide(*a)).collect();
+                self.put(Code::Call(self.idx.threads().routine(r)), Order::Effect, args, ret.into_iter().collect());
+                self.addresses.call();
+            }
+        }
+    }
+
     fn inst(&mut self, i: &Inst) {
         match i {
             Inst::Bin { op, dst, a, b } => {
@@ -808,7 +868,7 @@ impl Select<'_> {
                     (true, _) => op::I64_LOAD,
                     (false, _) => op::I64_LOAD8_U,
                 };
-                self.put(Code::Mem { op, offset }, Order::Read, vec![at], vec![*dst]);
+                self.access(op, offset, vec![at], Some(*dst));
             }
             Inst::Store { wide, addr, val } => {
                 let (at, offset) = self.address(addr);
@@ -826,7 +886,7 @@ impl Select<'_> {
                         v => v,
                     }),
                 };
-                self.put(Code::Mem { op, offset }, Order::Effect, vec![at, val], vec![]);
+                self.access(op, offset, vec![at, val], None);
             }
             Inst::LoadAs { elem, dst, addr } => {
                 let (at, offset) = self.address(addr);
@@ -836,7 +896,7 @@ impl Select<'_> {
                     Elem::F32 => op::F32_LOAD,
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
                 };
-                self.put(Code::Mem { op, offset }, Order::Read, vec![at], vec![*dst]);
+                self.access(op, offset, vec![at], Some(*dst));
             }
             Inst::StoreAs { elem, addr, val } => {
                 let (at, offset) = self.address(addr);
@@ -847,21 +907,23 @@ impl Select<'_> {
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Store`"),
                 };
                 let val = self.wide(*val);
-                self.put(Code::Mem { op, offset }, Order::Effect, vec![at, val], vec![]);
+                self.access(op, offset, vec![at, val], None);
             }
             Inst::Vector { kernel, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
                 self.put(Code::Call(self.kernels.function(kernel)), Order::Effect, args, rets.clone());
                 self.addresses.call();
             }
+            Inst::MemSize { dst } if self.idx.threads.is_some() => self.put(Code::SharedSize, Order::Read, vec![], vec![*dst]),
             Inst::MemSize { dst } => self.put(Code::GlobalGet(self.idx.size), Order::Read, vec![], vec![*dst]),
             Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
-            Inst::Own { .. } => unreachable!("`validate_for` rejects threads for this target"),
+            Inst::Own { dst } => self.put(Code::GlobalGet(self.idx.threads().own), Order::Read, vec![], vec![*dst]),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();
                 self.put(Code::Call(self.idx.funcs[*func as usize]), Order::Effect, args, rets.clone());
                 self.addresses.call();
             }
+            Inst::Rt { f: RtFn::Thread(r), args, ret } => self.thread(*r, args, *ret),
             Inst::Rt { f, args, ret } => {
                 let args = match f {
                     RtFn::PrintBytes => args.iter().map(|a| self.host_address(*a)).collect(),
@@ -880,7 +942,7 @@ impl Select<'_> {
                     RtFn::Fill => self.idx.fill,
                     RtFn::Host(i) => self.idx.user_imports + i,
                     RtFn::Sys(_) => self.idx.sys,
-                    RtFn::Thread(_) => unreachable!("`validate_for` rejects threads for this target"),
+                    RtFn::Thread(_) => unreachable!("handled above"),
                 };
                 self.put(Code::Call(f), Order::Effect, args, ret.iter().copied().collect());
                 self.addresses.call();
@@ -1156,6 +1218,11 @@ fn instructions(code: &[Ins], names: &Names, out: &mut Vec<u8>) {
                 out.extend_from_slice(&[o, 0]);
                 uleb(out, u64::from(offset));
             }
+            Ins::Atomic(o, offset) => {
+                out.extend_from_slice(&[atomic::PREFIX, o, atomic::align(o)]);
+                uleb(out, u64::from(offset));
+            }
+            Ins::SharedSize => out.extend_from_slice(&wasmpar::memory_size()),
             Ins::Call(f) => with(out, op::CALL, f),
             Ins::GlobalGet(g) => with(out, op::GLOBAL_GET, g),
             Ins::GlobalSet(g) => with(out, op::GLOBAL_SET, g),

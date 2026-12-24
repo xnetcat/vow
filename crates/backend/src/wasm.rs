@@ -62,6 +62,12 @@
 //!
 //! Every expression pushes its value's slots onto the operand stack, slot 0 first.
 //!
+//! # Threads
+//!
+//! In a program with a `Spawn`, a `Par` or an operation that synchronises the memory is shared and
+//! imported, its size is a word in it, and there are more functions, imports and a start function;
+//! see `wasmpar.rs`. The section `vow.threads` says where in the memory that of the program begins.
+//!
 //! # Self tail calls
 //!
 //! A function body is wrapped in `loop`. A call to the enclosing function in tail
@@ -71,14 +77,16 @@
 use crate::check::Validated;
 use crate::layout::Layout;
 use crate::middle::in_func;
-use crate::limits::MAX_WASM_MEMORY;
+use crate::limits::{MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
 use crate::resources::Resources;
+use crate::wasmpar::{self, atomic, Part, Threads};
+use crate::x86par::{Records, Routine, CODE, THIEF, VALUES};
 use crate::BackendError;
 use std::collections::HashMap;
-use vow_ir::{Expr, Func, FuncId, PrimOp, Program, Ty, MAX_SYS_ARGS, SECRET_WORDS};
+use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// The size of a Wasm page.
-const PAGE: i64 = 65536;
+pub(crate) const PAGE: i64 = 65536;
 
 pub(crate) mod op {
     pub const UNREACHABLE: u8 = 0x00;
@@ -108,6 +116,7 @@ pub(crate) mod op {
     pub const I64_LOAD32_S: u8 = 0x34;
     pub const I64_STORE: u8 = 0x37;
     pub const I32_STORE8: u8 = 0x3A;
+    pub const I32_STORE: u8 = 0x36;
     pub const I64_STORE8: u8 = 0x3C;
     pub const I64_STORE16: u8 = 0x3D;
     pub const I64_STORE32: u8 = 0x3E;
@@ -117,6 +126,13 @@ pub(crate) mod op {
     pub const I64_CONST: u8 = 0x42;
     pub const I32_EQZ: u8 = 0x45;
     pub const I32_EQ: u8 = 0x46;
+    pub const I32_NE: u8 = 0x47;
+    pub const I32_LT_U: u8 = 0x49;
+    pub const I32_GT_S: u8 = 0x4A;
+    pub const I32_LE_S: u8 = 0x4C;
+    pub const I32_GE_S: u8 = 0x4E;
+    pub const I32_GE_U: u8 = 0x4F;
+    pub const I32_DIV_U: u8 = 0x6E;
     pub const I64_EQZ: u8 = 0x50;
     pub const I64_EQ: u8 = 0x51;
     pub const I64_NE: u8 = 0x52;
@@ -191,7 +207,7 @@ pub(crate) mod op {
 }
 
 /// The Wasm types of a value of `ty`, one per slot.
-fn values(layout: &Layout, ty: Ty) -> Vec<u8> {
+pub(crate) fn values(layout: &Layout, ty: Ty) -> Vec<u8> {
     match ty {
         Ty::F64 => vec![op::F64],
         _ => vec![op::I64; layout.slots(ty) as usize],
@@ -315,8 +331,9 @@ pub(crate) struct Indices {
     pub(crate) extra: u32,
     /// The words of the secret that the program uses, one bit each. They are the first globals.
     pub(crate) secrets: u8,
-    /// The global with the memory's size.
+    /// The global with the memory's size, in a module without threads.
     pub(crate) size: u32,
+    pub(crate) threads: Option<Threads>,
 }
 
 impl Indices {
@@ -324,12 +341,27 @@ impl Indices {
     pub(crate) fn secret(&self, k: u8) -> u32 {
         (self.secrets & ((1 << k) - 1)).count_ones()
     }
+
+    /// Where the program's memory begins in the module's: what every access adds to its offset.
+    pub(crate) fn base(&self) -> u32 {
+        self.threads.as_ref().map_or(0, |t| t.base as u32)
+    }
+
+    /// For the code of a `Par` and what else only a module with threads has.
+    pub(crate) fn threads(&self) -> &Threads {
+        self.threads.as_ref().expect("a module with threads")
+    }
 }
 
 pub(crate) fn emit(program: &Program, validated: &Validated) -> Result<Vec<u8>, BackendError> {
-    let all: Vec<usize> = (0..program.funcs.len()).collect();
-    assemble(program, validated, &all, |index, shared, idx| {
-        FuncGen::new(program, &validated.layout, &mut shared.types, idx, FuncId(index as u32), &program.funcs[index])
+    let records = Records::for_wasm(program, &validated.layout);
+    let n = program.funcs.len();
+    let all: Vec<usize> = (0..n + usize::from(!records.targets.is_empty())).collect();
+    assemble(program, validated, &records, &all, |index, shared, idx| {
+        if index == n {
+            return Ok(wasmpar::run_function(program, &validated.layout, &records, &idx.funcs));
+        }
+        FuncGen::new(program, &validated.layout, &records, &mut shared.types, idx, FuncId(index as u32), &program.funcs[index])
             .generate(&validated.resources[index])
     })
 }
@@ -361,17 +393,29 @@ impl Shared {
 }
 
 /// The module around the code of the functions in `order`, which `body` generates; every
-/// function called from `order` or from outside must be in it.
+/// function called from `order` or from outside must be in it. With records, the function after
+/// those of the program is `run` (`wasmpar.rs`).
 pub(crate) fn assemble(
     program: &Program,
     validated: &Validated,
+    records: &Records,
     order: &[usize],
     mut body: impl FnMut(usize, &mut Shared, &Indices) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
     let layout = &validated.layout;
     let uses = validated.uses;
     let size = uses.secret.count_ones();
-    let mut shared = Shared { first_global: size + u32::from(uses.memory), ..Shared::default() };
+    let mut threads = (uses.threads() || uses.sync).then(|| Threads::new(records, uses.par));
+    // The globals: the imported ones, those of a thread or the memory's size, and the others.
+    let mut first_global = size + u32::from(uses.memory);
+    if let Some(t) = &mut threads {
+        t.sleeps = size;
+        t.processors = size + 1;
+        t.own = size + 1 + u32::from(uses.par);
+        t.me = t.own + 1;
+        first_global = t.me + 1;
+    }
+    let mut shared = Shared { first_global, ..Shared::default() };
     let types = &mut shared.types;
 
     // Imports: (module, name, type), builtins first.
@@ -388,6 +432,14 @@ pub(crate) fn assemble(
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
     let abort = builtin(uses.abort || uses.grow, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
+    if let Some(t) = &mut threads {
+        t.abort = abort;
+        t.cannot = builtin(true, "cannot", vec![op::I32], vec![], &mut imports);
+        if t.starts() {
+            t.thread_spawn = imports.len() as u32;
+            imports.push((THREAD_IMPORT.0, THREAD_IMPORT.1, types.index_of(vec![op::I32], vec![op::I32])));
+        }
+    }
     let user_imports = imports.len() as u32;
     for import in &program.imports {
         let params = import.params.iter().flat_map(|t| values(layout, *t)).collect();
@@ -395,25 +447,37 @@ pub(crate) fn assemble(
         imports.push((&import.module, &import.name, t));
     }
     let first = imports.len() as u32;
-    let mut funcs = vec![u32::MAX; program.funcs.len()];
+    let mut funcs = vec![u32::MAX; program.funcs.len() + 1];
     for (index, f) in (first..).zip(order) {
         funcs[*f] = index;
     }
     let grow = first + order.len() as u32;
     let fill = grow + u32::from(uses.grow);
-    let extra = fill + u32::from(uses.fill);
-    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size };
+    let mut extra = fill + u32::from(uses.fill);
+    if let Some(t) = &mut threads {
+        t.first = extra;
+        t.run = funcs[program.funcs.len()];
+        extra += t.count();
+    }
+    let idx = Indices { print_i64, print_bytes, abort, sys, user_imports, funcs, grow, fill, extra, secrets: uses.secret, size, threads };
 
     let slots = |tys: &[Ty]| tys.iter().flat_map(|t| values(layout, *t)).collect::<Vec<u8>>();
     let mut func_types: Vec<u32> = order
         .iter()
-        .map(|f| &program.funcs[*f])
-        .map(|f| types.index_of(slots(&f.locals[..f.params as usize]), values(layout, f.ret)))
+        .map(|f| match program.funcs.get(*f) {
+            Some(f) => types.index_of(slots(&f.locals[..f.params as usize]), values(layout, f.ret)),
+            None => types.index(2, 0), // `run`
+        })
         .collect();
 
     let mut bodies = Vec::with_capacity(order.len() + 1);
     for &index in order {
-        bodies.push(body(index, &mut shared, &idx).map_err(|e| in_func(program, index, e))?);
+        let code = body(index, &mut shared, &idx).map_err(|e| in_func(program, index, e))?;
+        if index == program.funcs.len() && code.len() as u64 > MAX_WASM_FUNCTION_BYTES {
+            // `validate` has a bound for every other function.
+            return Err(BackendError::limit("the program starts too many different functions on threads (implementation limit)"));
+        }
+        bodies.push(code);
     }
     let Shared { mut types, retyped, extra, globals, .. } = shared;
     for (f, ty) in retyped {
@@ -421,11 +485,20 @@ pub(crate) fn assemble(
     }
     if uses.grow {
         func_types.push(types.index(1, 1));
-        bodies.push(grow_helper(&idx));
+        bodies.push(match &idx.threads {
+            Some(t) => t.grow(),
+            None => grow_helper(&idx),
+        });
     }
     if uses.fill {
         func_types.push(types.index(3, 0));
-        bodies.push(fill_helper());
+        bodies.push(fill_helper(idx.base()));
+    }
+    if let Some(t) = &idx.threads {
+        for (params, results, body) in t.functions(program) {
+            func_types.push(types.index_of(params, results));
+            bodies.push(body);
+        }
     }
     for (ty, body) in extra {
         func_types.push(ty);
@@ -464,7 +537,8 @@ pub(crate) fn assemble(
 
     if !imports.is_empty() || uses.secret != 0 {
         let mut sec = Vec::new();
-        uleb(&mut sec, imports.len() as u64 + u64::from(size));
+        let more = idx.threads.as_ref().map_or(0, |_| 2 + u64::from(uses.par));
+        uleb(&mut sec, imports.len() as u64 + u64::from(size) + more);
         for (module_name, field, t) in &imports {
             name(&mut sec, module_name);
             name(&mut sec, field);
@@ -476,6 +550,18 @@ pub(crate) fn assemble(
             name(&mut sec, &format!("secret{k}"));
             sec.extend_from_slice(&[0x03, op::I64, 0x00]); // a global that never changes
         }
+        if let Some(t) = &idx.threads {
+            for global in ["sleeps", "processors"].iter().take(1 + usize::from(uses.par)) {
+                name(&mut sec, "vow");
+                name(&mut sec, global);
+                sec.extend_from_slice(&[0x03, op::I32, 0x00]);
+            }
+            name(&mut sec, "vow");
+            name(&mut sec, "memory");
+            sec.extend_from_slice(&[0x02, 0x03]); // shared, with a maximum
+            uleb(&mut sec, t.initial(program) as u64);
+            uleb(&mut sec, t.maximum() as u64);
+        }
         section(&mut module, 2, &sec);
     }
 
@@ -486,7 +572,9 @@ pub(crate) fn assemble(
     }
     section(&mut module, 3, &sec);
 
-    if uses.memory {
+    let own_memory = uses.memory && idx.threads.is_none();
+    let memory = uses.memory || idx.threads.is_some();
+    if own_memory {
         // One memory: limits with a maximum (flag 1), in pages.
         let mut sec = Vec::new();
         uleb(&mut sec, 1);
@@ -495,9 +583,10 @@ pub(crate) fn assemble(
         uleb(&mut sec, (MAX_WASM_MEMORY / PAGE) as u64);
         section(&mut module, 5, &sec);
     }
-    if uses.memory || !globals.is_empty() {
+    let of_thread: &[u8] = if idx.threads.is_some() { &[op::I64, op::I32] } else { &[] };
+    if own_memory || !of_thread.is_empty() || !globals.is_empty() {
         let mut sec = Vec::new();
-        uleb(&mut sec, u64::from(uses.memory) + globals.len() as u64);
+        uleb(&mut sec, u64::from(own_memory) + of_thread.len() as u64 + globals.len() as u64);
         let mut global = |ty: u8, value: i64| {
             sec.extend_from_slice(&[ty, 0x01]);
             match ty {
@@ -512,16 +601,18 @@ pub(crate) fn assemble(
             }
             sec.push(op::END);
         };
-        if uses.memory {
+        if own_memory {
             // The logical size, a mutable i64.
             global(op::I64, program.initial_memory());
         }
+        of_thread.iter().for_each(|ty| global(*ty, 0));
         globals.iter().for_each(|ty| global(*ty, 0));
         section(&mut module, 6, &sec);
     }
 
     let mut sec = Vec::new();
-    uleb(&mut sec, 1 + program.exports.len() as u64 + u64::from(uses.memory));
+    let thread = idx.threads.as_ref().filter(|t| t.starts()).map(|t| t.function(Part::Thread));
+    uleb(&mut sec, 1 + program.exports.len() as u64 + u64::from(memory) + u64::from(thread.is_some()));
     name(&mut sec, "main");
     sec.push(0x00);
     uleb(&mut sec, u64::from(idx.funcs[program.main.0 as usize]));
@@ -530,12 +621,28 @@ pub(crate) fn assemble(
         sec.push(0x00);
         uleb(&mut sec, u64::from(*index));
     }
-    if uses.memory {
+    if memory {
         name(&mut sec, "memory");
         sec.push(0x02);
         uleb(&mut sec, 0);
     }
+    if let Some(f) = thread {
+        name(&mut sec, THREAD_EXPORT);
+        sec.push(0x00);
+        uleb(&mut sec, u64::from(f));
+    }
     section(&mut module, 7, &sec);
+    if let Some(t) = &idx.threads {
+        let mut sec = Vec::new();
+        uleb(&mut sec, u64::from(t.function(Part::Init)));
+        section(&mut module, 8, &sec);
+        if !program.data.is_empty() {
+            // How many pieces of data there are, for the instructions that name them.
+            let mut sec = Vec::new();
+            uleb(&mut sec, program.data.len() as u64);
+            section(&mut module, 12, &sec);
+        }
+    }
 
     let mut sec = Vec::new();
     uleb(&mut sec, bodies.len() as u64);
@@ -546,21 +653,36 @@ pub(crate) fn assemble(
     section(&mut module, 10, &sec);
 
     if !program.data.is_empty() {
-        // Active segments of memory 0: a constant `i32` address and the bytes.
+        // Active segments of memory 0: a constant `i32` address and the bytes. With threads
+        // passive ones, which the first instance copies in.
         let mut sec = Vec::new();
         uleb(&mut sec, program.data.len() as u64);
         for (at, bytes) in &program.data {
-            sec.extend_from_slice(&[0x00, op::I32_CONST]);
-            sleb(&mut sec, *at);
-            sec.push(op::END);
+            if idx.threads.is_some() {
+                sec.push(0x01);
+            } else {
+                sec.extend_from_slice(&[0x00, op::I32_CONST]);
+                sleb(&mut sec, *at);
+                sec.push(op::END);
+            }
             uleb(&mut sec, bytes.len() as u64);
             sec.extend_from_slice(bytes);
         }
         section(&mut module, 11, &sec);
     }
 
+    if let Some(t) = &idx.threads {
+        let mut sec = Vec::new();
+        name(&mut sec, "vow.threads");
+        sec.extend_from_slice(t.section(program).as_bytes());
+        section(&mut module, 0, &sec);
+    }
     Ok(module)
 }
+
+/// The names that a module with threads has besides those of `vow`: the import, and the export.
+pub(crate) const THREAD_IMPORT: (&str, &str) = ("wasi", "thread-spawn");
+pub(crate) const THREAD_EXPORT: &str = "wasi_thread_start";
 
 /// The entry function the host calls instead of the exported Wasm function `target`: passes
 /// the arguments on, each `Bool` normalised to 0 or 1 (any non-zero value is true), and
@@ -599,8 +721,8 @@ fn normalise_bool(c: &mut Vec<u8>) {
 
 /// `fill(addr: i64, words: i64, value: i64)`, the `Fill64` helper: `memory.fill` when the
 /// eight bytes of the value are equal, else a loop. Traps when the range is not inside the
-/// memory.
-fn fill_helper() -> Vec<u8> {
+/// memory. The memory of the program begins at `base`.
+fn fill_helper(base: u32) -> Vec<u8> {
     // Locals: the parameters 0 = addr, 1 = words, 2 = value.
     let mut c = vec![0];
     let get = |c: &mut Vec<u8>, l: u8| c.extend_from_slice(&[op::LOCAL_GET, l]);
@@ -615,7 +737,7 @@ fn fill_helper() -> Vec<u8> {
     c.extend_from_slice(&[op::I64_LE_S, op::IF, op::BLOCK_EMPTY, op::RETURN, op::END]);
     // if addr >u 2^32 - 1 | words > 2^29 - 1 { trap }   (so that both fit an i32 below)
     get(&mut c, 0);
-    konst(&mut c, 0xFFFF_FFFF);
+    konst(&mut c, 0xFFFF_FFFF - i64::from(base));
     c.push(op::I64_GT_U);
     get(&mut c, 1);
     konst(&mut c, (1 << 29) - 1);
@@ -630,6 +752,11 @@ fn fill_helper() -> Vec<u8> {
     // memory.fill(addr, value, 8 * words), which looks at the low byte of the value
     get(&mut c, 0);
     c.push(op::I32_WRAP_I64);
+    if base != 0 {
+        c.push(op::I32_CONST);
+        sleb(&mut c, i64::from(base));
+        c.push(op::I32_ADD);
+    }
     get(&mut c, 2);
     c.push(op::I32_WRAP_I64);
     get(&mut c, 1);
@@ -641,7 +768,8 @@ fn fill_helper() -> Vec<u8> {
     get(&mut c, 0);
     c.push(op::I32_WRAP_I64);
     get(&mut c, 2);
-    c.extend_from_slice(&[op::I64_STORE, 0, 0]);
+    c.extend_from_slice(&[op::I64_STORE, 0]);
+    uleb(&mut c, u64::from(base));
     get(&mut c, 0);
     konst(&mut c, 8);
     c.push(op::I64_ADD);
@@ -722,6 +850,7 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
 struct FuncGen<'a> {
     program: &'a Program,
     layout: &'a Layout,
+    records: &'a Records,
     types: &'a mut Types,
     idx: &'a Indices,
     fid: FuncId,
@@ -742,6 +871,7 @@ impl<'a> FuncGen<'a> {
     fn new(
         program: &'a Program,
         layout: &'a Layout,
+        records: &'a Records,
         types: &'a mut Types,
         idx: &'a Indices,
         fid: FuncId,
@@ -756,6 +886,7 @@ impl<'a> FuncGen<'a> {
         FuncGen {
             program,
             layout,
+            records,
             types,
             idx,
             fid,
@@ -834,9 +965,16 @@ impl<'a> FuncGen<'a> {
         self.code.push(op::I32_WRAP_I64);
     }
 
-    /// An access whose memarg is (alignment 1, offset 0).
+    /// An access whose memarg is (alignment 1, offset 0), in the program's memory.
     fn memory_op(&mut self, opcode: u8) {
-        self.code.extend_from_slice(&[opcode, 0, 0]);
+        self.code.extend_from_slice(&[opcode, 0]);
+        uleb(&mut self.code, u64::from(self.idx.base()));
+    }
+
+    /// The same for an atomic access of a word.
+    fn atomic_op(&mut self, opcode: u8) {
+        self.code.extend_from_slice(&[atomic::PREFIX, opcode, atomic::align(opcode)]);
+        uleb(&mut self.code, u64::from(self.idx.base()));
     }
 
     fn i64_const(&mut self, v: i64) {
@@ -866,17 +1004,22 @@ impl<'a> FuncGen<'a> {
 
     /// Pushes the value of `e`. `tail`: `e` is in tail position. `sd`: scratch depth.
     fn expr(&mut self, mut e: &'a Expr, tail: bool, sd: u32) -> Result<(), BackendError> {
-        while let Expr::Let { local, val, body } = e {
-            self.expr(val, false, sd)?;
-            let base = self.local_base[local.0 as usize];
-            let n = self.layout.slots(self.func.locals[local.0 as usize]);
-            for s in (0..n).rev() {
-                self.local_set(base + s);
+        loop {
+            match e {
+                Expr::Let { local, val, body } => {
+                    self.expr(val, false, sd)?;
+                    self.bind(local.0 as usize);
+                    e = body;
+                }
+                Expr::Par { calls, body } => {
+                    self.par(calls, sd)?;
+                    e = body;
+                }
+                _ => break,
             }
-            e = body;
         }
         match e {
-            Expr::Let { .. } => unreachable!("let chains are consumed above"),
+            Expr::Let { .. } | Expr::Par { .. } => unreachable!("consumed above"),
             Expr::Local(l) => {
                 let base = self.local_base[l.0 as usize];
                 for s in 0..self.layout.slots(self.func.locals[l.0 as usize]) {
@@ -906,8 +1049,14 @@ impl<'a> FuncGen<'a> {
                     self.call(self.idx.funcs[func.0 as usize]);
                 }
             }
-            Expr::Par { .. } | Expr::Spawn { .. } => {
-                unreachable!("`emit_wasm` rewrites the first, `validate_for` rejects the second")
+            Expr::Spawn { func, args } => {
+                let n = self.arguments(*func, args, sd)?;
+                let record = self.scratch(sd + n);
+                self.call(self.idx.threads().routine(Routine::Fresh));
+                self.local_set(record);
+                self.fill_record(record, 0, *func, sd, n)?;
+                self.local_get(record);
+                self.call(self.idx.threads().routine(Routine::Start));
             }
             Expr::CallImport { import, args } => {
                 for (arg, ty) in args.iter().zip(&self.program.imports[import.0 as usize].params) {
@@ -1008,6 +1157,129 @@ impl<'a> FuncGen<'a> {
         Ok(())
     }
 
+    /// Stores the value on the stack in IR local `l`.
+    fn bind(&mut self, l: usize) {
+        let base = self.local_base[l];
+        for s in (0..self.layout.slots(self.func.locals[l])).rev() {
+            self.local_set(base + s);
+        }
+    }
+
+    /// Puts the arguments of `func` into the scratch locals from `sd` on, floats as their bits.
+    /// Returns how many there are.
+    fn arguments(&mut self, func: FuncId, args: &'a [Expr], sd: u32) -> Result<u32, BackendError> {
+        for arg in args {
+            self.expr(arg, false, sd)?;
+        }
+        let types = self.parameters(func);
+        for (s, ty) in types.iter().enumerate().rev() {
+            if *ty == op::F64 {
+                self.code.push(op::I64_REINTERPRET_F64);
+            }
+            let local = self.scratch(sd + s as u32);
+            self.local_set(local);
+        }
+        Ok(types.len() as u32)
+    }
+
+    /// The Wasm types of the parameters of `func`.
+    fn parameters(&self, func: FuncId) -> Vec<u8> {
+        let f = &self.program.funcs[func.0 as usize];
+        f.locals[..f.params as usize].iter().flat_map(|t| values(self.layout, *t)).collect()
+    }
+
+    /// Calls `func` with the arguments that `arguments` put at `sd`; the result goes to IR local `to`.
+    fn call_with(&mut self, func: FuncId, sd: u32, to: usize) {
+        for (s, ty) in self.parameters(func).into_iter().enumerate() {
+            let local = self.scratch(sd + s as u32);
+            self.local_get(local);
+            if ty == op::F64 {
+                self.code.push(op::F64_REINTERPRET_I64);
+            }
+        }
+        self.call(self.idx.funcs[func.0 as usize]);
+        self.bind(to);
+    }
+
+    /// A word at an offset of the record whose address is in the local `record`.
+    fn record_op(&mut self, opcode: u8, offset: i32) {
+        self.code.extend_from_slice(&[opcode, 0]);
+        uleb(&mut self.code, offset as u64);
+    }
+
+    fn record_address(&mut self, record: u32) {
+        self.local_get(record);
+        self.code.push(op::I32_WRAP_I64);
+    }
+
+    /// Writes the call of `func` with the `n` arguments at `sd` to the record at offset `at`.
+    fn fill_record(&mut self, record: u32, at: i32, func: FuncId, sd: u32, n: u32) -> Result<(), BackendError> {
+        for (offset, value) in [(CODE, self.records.code(func)), (THIEF, 0)] {
+            self.record_address(record);
+            self.i64_const(value);
+            self.record_op(op::I64_STORE, at + offset);
+        }
+        for s in 0..n {
+            self.record_address(record);
+            let local = self.scratch(sd + s);
+            self.local_get(local);
+            self.record_op(op::I64_STORE, at + VALUES + 8 * s as i32);
+        }
+        Ok(())
+    }
+
+    /// A `Par`; see `mir.rs`, which makes the same steps.
+    fn par(&mut self, calls: &'a [ParCall], sd: u32) -> Result<(), BackendError> {
+        let mut next = sd;
+        let mut args = Vec::new();
+        for c in calls {
+            args.push(next);
+            next += self.arguments(c.func, &c.args, next)?;
+        }
+        args.push(next);
+        let record = self.scratch(next);
+        let size = self.records.size;
+        let at = |i: usize| (calls.len() - 1 - i) as i32 * size;
+        let routine = |s: &mut Self, r: Routine| s.call(s.idx.threads().routine(r));
+        self.i64_const(calls.len() as i64 - 1);
+        routine(self, Routine::Open);
+        self.local_set(record);
+        self.local_get(record);
+        self.code.extend_from_slice(&[op::I64_EQZ, op::IF, op::BLOCK_EMPTY]);
+        for (i, c) in calls.iter().enumerate() {
+            self.call_with(c.func, args[i], c.local.0 as usize);
+        }
+        self.code.push(op::ELSE);
+        for (i, c) in calls.iter().enumerate().skip(1) {
+            self.fill_record(record, at(i), c.func, args[i], args[i + 1] - args[i])?;
+        }
+        self.i64_const(calls.len() as i64 - 1);
+        routine(self, Routine::Push);
+        self.call_with(calls[0].func, args[0], calls[0].local.0 as usize);
+        for (i, c) in calls.iter().enumerate().skip(1) {
+            let to = c.local.0 as usize;
+            routine(self, Routine::Pop);
+            self.code.extend_from_slice(&[op::I64_EQZ, op::IF, op::BLOCK_EMPTY]);
+            self.local_get(record);
+            self.i64_const(at(i).into());
+            self.code.push(op::I64_ADD);
+            routine(self, Routine::Await);
+            for (s, ty) in values(self.layout, self.func.locals[to]).into_iter().enumerate() {
+                self.record_address(record);
+                self.record_op(op::I64_LOAD, at(i) + VALUES + 8 * s as i32);
+                if ty == op::F64 {
+                    self.code.push(op::F64_REINTERPRET_I64);
+                }
+                self.local_set(self.local_base[to] + s as u32);
+            }
+            self.code.push(op::ELSE);
+            self.call_with(c.func, args[i], to);
+            self.code.push(op::END);
+        }
+        self.code.push(op::END);
+        Ok(())
+    }
+
     /// The operands are on the stack.
     fn prim(&mut self, op: PrimOp, sd: u32) {
         match op {
@@ -1083,13 +1355,36 @@ impl<'a> FuncGen<'a> {
                 self.address(n);
                 self.call(self.idx.print_bytes);
             }
+            PrimOp::MemSize if self.idx.threads.is_some() => self.code.extend_from_slice(&wasmpar::memory_size()),
             PrimOp::MemSize => self.code.extend_from_slice(&[op::GLOBAL_GET, self.idx.size as u8]),
             PrimOp::Secret(k) => self.code.extend_from_slice(&[op::GLOBAL_GET, self.idx.secret(k) as u8]),
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
-            PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake | PrimOp::Own | PrimOp::SetOwn => {
-                unreachable!("`validate_for` rejects them for this target")
+            PrimOp::Lock => self.call(self.idx.threads().routine(Routine::Lock)),
+            PrimOp::Unlock => self.call(self.idx.threads().routine(Routine::Unlock)),
+            PrimOp::Wait => self.call(self.idx.threads().routine(Routine::Wait)),
+            PrimOp::Wake => self.call(self.idx.threads().routine(Routine::Wake)),
+            PrimOp::Own | PrimOp::SetOwn => {
+                self.code.push(if op == PrimOp::Own { op::GLOBAL_GET } else { op::GLOBAL_SET });
+                uleb(&mut self.code, u64::from(self.idx.threads().own));
+            }
+            // Where nothing starts a thread, there is no other that could write the word.
+            PrimOp::LoadWord if self.idx.threads.is_none() => self.prim(PrimOp::Load64, sd),
+            PrimOp::StoreWord if self.idx.threads.is_none() => self.prim(PrimOp::Store64, sd),
+            PrimOp::LoadWord => {
+                let a = self.scratch(sd);
+                self.local_set(a);
+                self.address(a);
+                self.atomic_op(atomic::I64_LOAD);
+            }
+            PrimOp::StoreWord => {
+                let (a, v) = (self.scratch(sd), self.scratch(sd + 1));
+                self.local_set(v);
+                self.local_set(a);
+                self.address(a);
+                self.local_get(v);
+                self.atomic_op(atomic::I64_STORE);
             }
             PrimOp::Abort => {
                 self.call(self.idx.abort);

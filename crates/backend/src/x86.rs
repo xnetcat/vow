@@ -1056,7 +1056,7 @@ impl<'a> FuncGen<'a> {
                 self.asm.modrm_mem(6, a);
                 return Ok(());
             }
-            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
+            PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad | PrimOp::LoadWord => {
                 self.asm.load(RAX, a);
                 if op != PrimOp::Load8 {
                     self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
@@ -1132,7 +1132,7 @@ impl<'a> FuncGen<'a> {
         self.asm.load(RAX, a);
         self.asm.load(RCX, b);
         match op {
-            PrimOp::Store64 | PrimOp::FStore => {
+            PrimOp::Store64 | PrimOp::FStore | PrimOp::StoreWord => {
                 self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
                 self.asm.jcc(CC_AE, self.rt.fault);
                 self.asm.bytes(&[0x49, 0x89, 0x0C, 0x07]); // mov [r15 + rax], rcx
@@ -1237,7 +1237,8 @@ impl<'a> FuncGen<'a> {
             | PrimOp::SetOwn
             | PrimOp::Load16
             | PrimOp::Load32
-            | PrimOp::FLoad32 => unreachable!("handled above"),
+            | PrimOp::FLoad32
+            | PrimOp::LoadWord => unreachable!("handled above"),
         }
         self.asm.store(a, RAX);
         Ok(())
