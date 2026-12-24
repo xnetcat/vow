@@ -1003,12 +1003,62 @@ proc main() -> i64 {
 }
 ```
 
+### `std/fake.vow` and `std/fake_http.vow`
+
+What a program asks of the world has a service ([`LANGUAGE.md`](LANGUAGE.md) 5.10) in the module that does it, and each has a fake
+for tests, which is given with `provide`:
+
+| Service | Operations | Fake |
+|---|---|---|
+| `time.Clock` | `now()`, `monotonic()`, `sleep(ns)` | `fake.clock(c)`, `c` from `fake.clock.new(at)`: stands still but for `sleep` and `fake.clock.move(c, ns)` |
+| `random.Random` | `seed()`, `fill(n, b)` | `fake.random(r)`, `r` from `fake.random.new(seed)`: the same numbers each time |
+| `fs.Files` | `read(path)`, `write(path, s)`, `append(path, s)`, `exists(path)`, `remove(path)`, `rename(from, to)`, `list(path)` | `fake.files(f)`, `f` from `fake.files.new()`: files in memory; `fake.files.fail(f, path, code)` makes a path fail |
+| `env.Env` | `args()`, `var(name)` | `fake.env(e)`, `e` from `fake.env.new(args)` and `fake.env.set(e, name, value)` |
+| `log.Logger` | `event(level, message)`, `send(e)` | `fake.log(l)`, `l` from `fake.log.new()`: `fake.log.text(l)` has the lines, without the time |
+| `http.Web` | `request(method, url, headers, body, limits)` | `fake_http.web(w)`, `w` from `fake_http.new()`: answers what `fake_http.answer(w, status, body)` and `fake_http.reply(w, r)` were given, in order; `fake_http.asked(w)` has the lines `METHOD URL`, `fake_http.requests(w)` all of it |
+
+Each fake is a value that the test makes and gives back with `fake.clock.drop(c)` and so on. The operations borrow it, so the test can use it
+before, during and after; `fake.files.read(f, path)` is what the program under test would read. A fake may be used by several threads. It
+holds a `shared.Cell`, so it works where those do.
+
+```vow
+import "std/fake.vow";
+
+proc save(ref name: Str, ref s: Str) -> Bool needs fs.Files, log.Logger {
+  match fs.Files.write(name, s) {
+    ok => true,
+    error(code) => {
+      log.Logger.send(log.int(log.Logger.event(log.Level.error, "not saved"), "code", code));
+      false
+    },
+  }
+}
+
+proc test.a_full_disk_is_logged() -> Bool {
+  let f = fake.files.new();
+  let l = fake.log.new();
+  fake.files.fail(f, "notes", io.no_space());
+  let saved = provide fs.Files = fake.files(f), log.Logger = fake.log(l) { save("notes", "text") };
+  let lines = fake.log.text(l);
+  let ok = !saved && Str.eq(lines, "level=error msg=\"not saved\" code=28\n");
+  Str.drop(lines);
+  fake.log.drop(l);
+  fake.files.drop(f);
+  ok
+}
+
+// To the standard error, for `log.Logger` is the real one here.
+proc main() -> i64 needs fs.Files, log.Logger { if save("/nowhere/notes", "text") { 1 } else { 0 } }
+```
+
+`log.Logger` writes text to the standard error and leaves out the level `debug`. A `log.Log` with another handle or form is given with
+`provide log.Logger { event(level, m) => log.event(l, level, m), send(e) => log.send(l, e) } { .. }`. The fake for HTTP is in a module of its own
+because it needs all of HTTP and TLS.
+
 ## 7. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
   given; there is no equality or order for every type.
-- A lambda cannot hold a borrowed variable (E2509), so a function passed to `map.fold` cannot
-  look into another container. A loop over the positions can.
 - `match` on a variable does not rewrite the facts already in scope about it: use
   `match x as y with h` and a lemma such as `eq.cong`.
 - A `ref` argument is a variable, a part of one or a string literal. The result of a call is bound

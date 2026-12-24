@@ -261,7 +261,7 @@ impl Play {
         vow_cli::disk::put(files.texts.iter().map(|(n, t)| (n.clone(), t.clone())));
         let loaded = vow_cli::load::load(&files.root, Some(text.clone()), vow_cli::FIRST_USER_FILE);
         let out = match loaded {
-            Ok(loaded) => vow_cli::commands::expand::written(&loaded),
+            Ok(loaded) => vow_cli::commands::expand::written(&loaded, &files.root),
             Err(e) => Err(Refused::Layout(e.to_string())),
         };
         #[cfg(target_arch = "wasm32")]

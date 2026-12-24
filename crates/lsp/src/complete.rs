@@ -63,6 +63,10 @@ enum Open {
     /// The first branch of an `if`.
     Then,
     Block,
+    /// `provide`, with `true` when its last service is given.
+    Provide,
+    /// The operations that a `provide` gives.
+    Given,
 }
 
 /// Whether what stands at `at` is the name of a parameter or a field that has no type yet.
@@ -82,7 +86,7 @@ fn names_parameter(names: &Names, at: usize) -> bool {
     }
     let list = match *open {
         [(0, Tok::LParen)] => true,
-        [(_, Tok::LBrace), (_, Tok::LParen)] => item.kind == outline::Kind::Type,
+        [(_, Tok::LBrace), (_, Tok::LParen)] => matches!(item.kind, outline::Kind::Type | outline::Kind::Service),
         _ => false,
     };
     list && matches!(before, Some(Tok::LParen | Tok::Comma | Tok::Ghost | Tok::Ref))
@@ -100,7 +104,7 @@ pub fn closed(text: &str, cut: usize) -> String {
     let mut open: Vec<(Open, bool)> = Vec::new();
     // Whether the result type and the body have begun.
     let (mut arrow, mut body) = (false, false);
-    for t in &tokens[item.rest..item.tokens.end] {
+    for (i, t) in tokens[..item.tokens.end].iter().enumerate().skip(item.rest) {
         let outside = open.is_empty();
         let top = open.last_mut();
         match t.tok {
@@ -113,11 +117,20 @@ pub fn closed(text: &str, cut: usize) -> String {
             Tok::Match => open.push((Open::Match, false)),
             Tok::If => open.push((Open::If, false)),
             Tok::Loop => open.push((Open::Loop, false)),
+            Tok::Ident(ref w) if w == "provide" && matches!(tokens[i + 1].tok, Tok::Ident(_)) => open.push((Open::Provide, false)),
+            Tok::Assign | Tok::Comma if top.as_ref().is_some_and(|o| o.0 == Open::Provide) => {
+                top.into_iter().for_each(|o| o.1 = t.tok == Tok::Assign);
+            }
             Tok::LBrace => {
                 body |= outside;
                 match open.last_mut() {
                     Some(o) if matches!(o.0, Open::Match | Open::Loop) => *o = (Open::Block, false),
                     Some(o) if o.0 == Open::If => *o = (Open::Then, false),
+                    Some(o) if *o == (Open::Provide, true) => *o = (Open::Block, false),
+                    Some(o) if o.0 == Open::Provide => {
+                        o.1 = true;
+                        open.push((Open::Given, false));
+                    }
                     _ => open.push((Open::Block, false)),
                 }
             }
@@ -148,6 +161,9 @@ pub fn closed(text: &str, cut: usize) -> String {
             (Open::Then, true) => "; ? } else { ? }",
             (Open::Block, false) => " }",
             (Open::Block, true) => "; ? }",
+            (Open::Provide, true) => " { ? }",
+            (Open::Provide, false) => " {} { ? }",
+            (Open::Given, _) => " }",
         });
     }
     if matches!(item.kind, outline::Kind::Fn | outline::Kind::Proc) && !body {
@@ -211,6 +227,15 @@ impl Session {
                 }
             }
             UseKind::Constructor => Vec::new(),
+            // What the `provide` does not give yet.
+            UseKind::Operation => {
+                let around = |at: usize| names.given.iter().filter(|g| g.start <= at && at <= g.end).min_by_key(|g| g.len());
+                let given = |c: &Completion| {
+                    names.uses.iter().any(|o| o.kind == UseKind::Operation && around(o.at().start) == around(start) && o.path.rsplit('.').next() == Some(&c.label))
+                };
+                let service = &u.path[..u.path.rfind('.').map_or(0, |i| i + 1)];
+                globals(service).into_iter().filter(|c| c.kind == Kind::Site(SiteKind::Operation) && !given(c)).collect()
+            }
             UseKind::Field => {
                 // The character before the dot belongs to the value.
                 let dot = text[..start].trim_end().len() - 1;
@@ -244,6 +269,9 @@ impl Session {
                 items
             }
         };
+        if names.services.contains(&u.at()) {
+            items.retain(|i| matches!(i.kind, Kind::Module | Kind::Site(SiteKind::Service)));
+        }
         let typed = text[start..at].to_lowercase();
         items.retain(|i| i.label.to_lowercase().starts_with(&typed));
         Ok(Some(Completions { range: start..at, items }))
@@ -282,7 +310,6 @@ impl Session {
         if let Some(site) = target.and_then(|t| view.site(t)) {
             let file = target.map(|t| view.place(t).0).unwrap_or_else(|| view.root());
             let item = &file.names.items[site.item];
-            let constructor = site.kind == SiteKind::Constructor;
             if let SiteKind::Derived { .. } = site.kind {
                 let texts = self.engine.derived(path, file.file, &file.names.text, stop);
                 if texts.is_none() && stop() {
@@ -292,7 +319,7 @@ impl Session {
                 let label = all.into_iter().find(|w| w.0 == site.name).map(|w| w.1);
                 return Ok(label.map(|label| Call { parameters: parameters(&label), label, comment: String::new(), active }));
             }
-            let label = one_line(if constructor { &file.names.text[site.whole.clone()] } else { file.names.signature(site.item) });
+            let label = one_line(&file.names.declaration(site));
             let comment = file.names.comment_above(item.span.start);
             return Ok(Some(Call { parameters: parameters(&label), label, comment, active }));
         }
@@ -367,9 +394,8 @@ fn globals(view: &View, prefix: &str, at: usize, written: Written) -> Vec<Comple
                     out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: detail.unwrap_or_default(), comment: String::new() });
                 }
             } else if known.insert(rest.to_string()) {
-                let constructor = site.kind == SiteKind::Constructor;
-                let signature = one_line(if constructor { &names.text[site.whole.clone()] } else { names.signature(site.item) });
-                let comment = if constructor { String::new() } else { names.comment_above(item.span.start) };
+                let signature = one_line(&names.declaration(site));
+                let comment = if site.kind.is_member() { String::new() } else { names.comment_above(item.span.start) };
                 out.push(Completion { label: rest.to_string(), kind: Kind::Site(site.kind), detail: signature, comment });
             }
         }
@@ -462,6 +488,11 @@ mod tests {
             ("fn f(x: P, ghost h: Eq(Bool, x", ")) -> Unit { ? }"),
             ("fn a() -> i64 { 1 }\nfn f(x: P) -> Q(x", ") { ? }"),
             ("rec { proc a() -> i64 { 1 } proc f(x: P) -> i64 { x", " } }"),
+            ("proc f(x: P) -> i64 needs S { provide A", " {} { ? } }"),
+            ("proc f(x: P) -> i64 { provide A = m(1, x", ") { ? } }"),
+            ("proc f(x: P) -> i64 { provide A { a(b) => x", " } { ? } }"),
+            ("proc f(x: P) -> i64 { provide A = m, B { a() => { x", " } } { ? } }"),
+            ("proc f(x: P) -> i64 { provide A = m(1), B { a() => 1 } { let c = x", "; ? } }"),
         ];
         for (text, end) in cases {
             let whole = closed(&format!("{text}.b + ("), text.len());

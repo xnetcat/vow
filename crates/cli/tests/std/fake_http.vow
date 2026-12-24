@@ -1,0 +1,55 @@
+// Tests of std/fake_http.vow.
+
+import "std/fake_http.vow";
+
+// The length of the document, or a negative code.
+proc size(ref url: Str) -> i64 needs http.Web {
+  let ok(r) = http.Web.request("GET", url, http.Headers.nil, "", http.limits()) else { error(code) => 0 - code };
+  let mk(status, headers, body) = r;
+  let n = if status == 200 { Str.len(body) } else { 0 - status };
+  http.drop_headers(headers);
+  Str.drop(body);
+  n
+}
+
+proc test.answers_come_in_order() -> Bool {
+  let w = fake_http.new();
+  fake_http.answer(w, 200, "four");
+  fake_http.reply(w, http.Reply.error(io.timed_out()));
+  fake_http.answer(w, 404, "");
+  let ok = provide http.Web = fake_http.web(w) {
+    size("http://a/1") == 4 && size("http://a/2") == 0 - io.timed_out() && size("http://a/3") == 0 - 404 && size("http://a/4") == 0 - io.refused()
+  };
+  let asked = fake_http.asked(w);
+  let again = fake_http.asked(w);
+  fake_http.drop(w);
+  let right = Str.eq(asked, "GET http://a/1\nGET http://a/2\nGET http://a/3\nGET http://a/4\n") && Str.len(again) == 0;
+  Str.drop(asked);
+  Str.drop(again);
+  ok && right
+}
+
+// What was sent, with the headers and the body, and answers that nobody asked for are freed.
+proc test.requests_are_kept_whole() -> Bool {
+  let w = fake_http.new();
+  fake_http.answer(w, 200, "x");
+  fake_http.answer(w, 200, "y");
+  let r = provide http.Web = fake_http.web(w) {
+    http.Web.request("POST", "http://a/form", http.add(http.Headers.nil, "x-id", "7"), "body", http.limits())
+  };
+  fake_http.drop_reply(r);
+  let ok = match fake_http.requests(w) {
+    nil => false,
+    cons(q, rest) => {
+      let asked(method, url, headers, body) = q;
+      let id = http.get(headers, "x-id", "");
+      let ok = Str.eq(method, "POST") && Str.eq(url, "http://a/form") && Str.eq(id, "7") && Str.eq(body, "body") && list.is_empty(fake_http.Asked, rest);
+      Str.drop(id); Str.drop(method); Str.drop(url); Str.drop(body); http.drop_headers(headers);
+      list.drain(fake_http.Asked, rest, fake_http.drop_asked);
+      ok
+    },
+  };
+  provide http.Web = fake_http.web(w) { size("http://a/b") };
+  fake_http.drop(w);
+  ok
+}

@@ -12,9 +12,8 @@
 // It is a channel with room for one value (std/chan.vow), and nothing here is trusted.
 //
 // Deadlock. While the function runs, the cell is empty: a `shared.use` for the same cell inside
-// of it waits for itself, for ever. The function can only reach a cell that its argument or the
-// value brings along, for a cell cannot be captured. So: do not put a handle into the argument
-// for its own cell. With several cells, always take them in the same order. What takes long, such
+// of it waits for itself, for ever. So: do not use a cell in the function for that cell, nor put
+// a handle for it into the argument. With several cells, always take them in the same order. What takes long, such
 // as reading from the network, belongs outside.
 //
 // It works where channels do: natively on x86-64 Linux and in WebAssembly, but not on a page's own thread (E3060).

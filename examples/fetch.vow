@@ -20,18 +20,13 @@ proc fetch.fail(what: Str, code: i64) -> i64 {
 // One request to a server that shows a certificate from `path`.
 proc fetch.trusting(ref url: Str, ref path: Str, l: http.Limits) -> http.Reply {
   let ok(secure, host, port, target) = http.parse_url(url) else { error(code) => http.Reply.error(code) };
-  let ok(roots) = tls.roots(path) else {
-    error(code) => { Str.drop(host); Str.drop(target); http.Reply.error(code) }
-  };
+  let roots = tls.roots(path)?;
   let connected = http.connect_secure(host, port, roots, l);
   Str.drop(host);
   x509.drop(roots);
-  match connected {
-    error(code) => { Str.drop(target); http.Reply.error(code) }
-    ok(c) => match http.ask(c, "GET", target, http.add(http.Headers.nil, "connection", "close"), "") {
-      error(code) => http.Reply.error(code),
-      ok(c, r) => { http.close_client(c); http.Reply.ok(r) }
-    },
+  match http.ask(connected?, "GET", target, http.add(http.Headers.nil, "connection", "close"), "") {
+    error(code) => http.Reply.error(code),
+    ok(c, r) => { http.close_client(c); http.Reply.ok(r) }
   }
 }
 

@@ -181,6 +181,64 @@ pub enum ExprKind {
         names: Vec<(Ident, String)>,
         body: Box<Expr>,
     },
+    /// `value?`: the value of its success, and otherwise the function is left. `at` is the `?`.
+    /// [`crate::hoist`] turns it into a match with the marked arms of [`vow_core::passing`].
+    Try {
+        value: Box<Expr>,
+        at: Span,
+    },
+    /// `provide S { .. }, .. { body }`. [`crate::services`] turns it into a block before proc
+    /// calls are hoisted; nothing after that meets one.
+    Provide(Box<Provide>),
+}
+
+/// A service with its type arguments, in a `needs` or a `provide`.
+#[derive(Clone, Debug)]
+pub struct Need {
+    pub name: Ident,
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Provide {
+    pub given: Vec<Given>,
+    /// A block.
+    pub body: Expr,
+}
+
+/// One service of a `provide` and what carries out its operations.
+#[derive(Clone, Debug)]
+pub struct Given {
+    pub service: Need,
+    pub by: By,
+}
+
+#[derive(Clone, Debug)]
+pub enum By {
+    /// `{ op(x, y) => body, .. }`.
+    Ops(Vec<GivenOp>),
+    /// `= m(a, ..)`: the operation `op(x, y)` is `m.op(a, .., x, y)`.
+    Named(Ident, Vec<Expr>),
+}
+
+#[derive(Clone, Debug)]
+pub struct GivenOp {
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// `name(params) -> ret = real`.
+#[derive(Clone, Debug)]
+pub struct Op {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Expr,
+    /// The proc that `main` gets for it.
+    pub real: Option<Ident>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -289,6 +347,8 @@ pub enum Decl {
         decreases: Option<Expr>,
         body: Expr,
         export: bool,
+        /// The services after `needs`; the parser accepts them only on a `proc`.
+        needs: Vec<Need>,
         span: Span,
     },
     /// `builtin fn`, `builtin proc` or `extern proc`. A builtin's span starts at the
@@ -311,6 +371,13 @@ pub enum Decl {
     Axiom {
         name: Ident,
         ty: Expr,
+        span: Span,
+    },
+    /// `service name(params) { ops }`: at least one operation.
+    Service {
+        name: Ident,
+        params: Vec<Param>,
+        ops: Vec<Op>,
         span: Span,
     },
 }

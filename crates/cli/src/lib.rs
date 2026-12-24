@@ -105,6 +105,8 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("mdtables.vow", include_str!("../../../std/mdtables.vow")),
     ("toml.vow", include_str!("../../../std/toml.vow")),
     ("diff.vow", include_str!("../../../std/diff.vow")),
+    ("fake.vow", include_str!("../../../std/fake.vow")),
+    ("fake_http.vow", include_str!("../../../std/fake_http.vow")),
 ];
 /// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
 pub fn module_name(file: &str) -> &str {
@@ -450,7 +452,7 @@ fn module_of(name: &str) -> Option<(&str, &'static str)> {
     let declares = |n: &str| {
         text.lines().any(|l| {
             let words = l.trim_start_matches("builtin ");
-            let rest = ["fn ", "proc ", "type ", "axiom "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
+            let rest = ["fn ", "proc ", "type ", "axiom ", "service "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
             rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || c == '_' || c.is_ascii_alphanumeric()))
         })
     };

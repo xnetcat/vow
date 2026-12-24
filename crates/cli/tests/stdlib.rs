@@ -25,9 +25,13 @@ fn passes(name: &str) {
     let wasm = dir.path("all.wasm");
     let built = vow(&["build", s(&all), "--target", "wasm", "-o", s(&wasm)]);
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
+    let threads = std::fs::read(&wasm).expect("read").windows(11).any(|w| w == b"vow.threads");
     let runner = root().join("crates/cli/tests/run_wasm.mjs");
-    let out = run_cmd(Command::new("node").arg(&runner).arg(&wasm), Duration::from_secs(300));
+    let mut node = if threads { in_engine("node", &wasm) } else { Command::new("node") };
+    let out = if threads { node.env("VOW_LIVE", "1") } else { node.arg(&runner).arg(&wasm) };
+    let out = run_cmd(out, Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name} in WebAssembly:\n{}{}", out.stdout, out.stderr);
+    assert!(!threads || out.stderr == "live: {\"blocks\":0,\"bytes\":0}\n", "{name} in WebAssembly:\n{}", out.stderr);
     for t in &tests {
         assert!(out.stdout.contains(&format!("\nok {t}\n")), "{name}: {t} in WebAssembly");
     }
@@ -54,7 +58,7 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff }
+modules! { deque heap set intset ordmap encoding url args regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http }
 
 /// Compares `std/NAME.vow` with Node: `tests/std/peer/NAME.mjs` makes random and damaged inputs and knows
 /// the answers, `tests/std/peer/NAME.vow` answers them.
@@ -91,7 +95,7 @@ fn the_library_text_names_what_is_there() {
         }
         let source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}")).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
             })

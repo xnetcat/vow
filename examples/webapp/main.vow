@@ -42,7 +42,7 @@ proc board.load(ref file: Str) -> json.As(Board) {
 }
 
 proc write_new(ref file: Str, ref s: Str) -> io.Done {
-  let ok(h) = fs.create(file) else { error(code) => io.Done.error(code) };
+  let h = fs.create(file)?;
   let r = match io.write_all(h, s) {
     error(code) => io.Done.error(code),
     ok => fs.sync(h),
@@ -56,10 +56,8 @@ proc write_new(ref file: Str, ref s: Str) -> io.Done {
 proc board.save(ref b: Board, ref file: Str) -> io.Done {
   let new = html.push_all(Str.clone(file), ".new");
   let s = text.push_byte(json.to_str(Board.to_json(b)), 10);
-  let r = match write_new(new, s) {
-    ok => fs.rename(new, file),
-    error(code) => io.Done.error(code),
-  };
+  write_new(new, s)?;
+  let r = fs.rename(new, file);
   Str.drop(s);
   Str.drop(new);
   r

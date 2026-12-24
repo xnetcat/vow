@@ -23,6 +23,8 @@ pub fn bound(e: &Expr) -> u64 {
         | ExprKind::Bool(_)
         | ExprKind::Type(_)
         | ExprKind::Hole
+        // `services` has replaced it.
+        | ExprKind::Provide(_)
         | ExprKind::Str(_)
         | ExprKind::Own
         | ExprKind::Auto
@@ -30,6 +32,8 @@ pub fn bound(e: &Expr) -> u64 {
         // Each field access of `x.f.g` is one more level.
         ExprKind::Name(path) => 1 + path.bytes().filter(|b| *b == b'.').count() as u64,
         ExprKind::Field { scrut, .. } => bound(scrut).saturating_add(1),
+        // Only where it is an error.
+        ExprKind::Try { value, .. } => bound(value).saturating_add(1),
         ExprKind::Continue { args } => args.iter().map(bound).max().unwrap_or(0).saturating_add(1),
         ExprKind::Break { value } => bound(value).saturating_add(1),
         ExprKind::Loop { vars, ret, body } => {

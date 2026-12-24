@@ -103,7 +103,7 @@ impl Session {
         let tokens = vow_syntax::tokens(new);
         let whole = outline::path(&tokens, 0).filter(|(path, at, next)| path == new && at.len() == new.len() && tokens[*next].tok == Tok::Eof);
         let site = view.site(target).cloned();
-        let dotted = site.as_ref().is_some_and(|s| s.kind != SiteKind::Constructor);
+        let dotted = site.as_ref().is_some_and(|s| !s.kind.is_member());
         if whole.is_none() || new.split('.').any(|p| p == "_") || (!dotted && new.contains('.')) {
             let what = if dotted { "a name, or several with dots between them" } else { "a name without dots" };
             return because(format!("`{new}` is no name: expected {what} that is no keyword"));
@@ -133,10 +133,12 @@ impl Session {
             // The names of all declarations that change, and what they are called then.
             let mut changes: Vec<(String, String)> = Vec::new();
             match (&site, view.binder(target)) {
-                (Some(s), _) if s.kind == SiteKind::Constructor => {
+                (Some(s), _) if s.kind.is_member() => {
                     let owner = s.name.rsplit_once('.').map_or("", |n| n.0);
                     changes.push((s.name.clone(), format!("{owner}.{new}")));
-                    renaming.constructor = Some((old.clone(), new.to_string()));
+                    if s.kind == SiteKind::Constructor {
+                        renaming.constructor = Some((old.clone(), new.to_string()));
+                    }
                 }
                 (Some(s), _) => changes.push((s.name.clone(), new.to_string())),
                 (None, Some(field)) => {
@@ -163,9 +165,9 @@ impl Session {
             }
             for (old, new) in &changes {
                 renaming.globals.insert(old.clone(), new.clone());
-                // A type takes its constructors along, and what is derived.
+                // A type takes its constructors along, and what is derived; a service its operations.
                 for name in names.iter().filter(|n| n.starts_with(&format!("{old}."))) {
-                    let owned = |p: &View| p.files.iter().any(|f| f.names.sites.iter().any(|s| s.name == *name && matches!(s.kind, SiteKind::Constructor | SiteKind::Derived { .. })));
+                    let owned = |p: &View| p.files.iter().any(|f| f.names.sites.iter().any(|s| s.name == *name && (s.kind.is_member() || matches!(s.kind, SiteKind::Derived { .. }))));
                     if programs.iter().any(|p| owned(&p.view)) {
                         renaming.globals.insert(name.clone(), format!("{new}{}", &name[old.len()..]));
                     }

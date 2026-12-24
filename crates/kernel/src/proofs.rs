@@ -14,7 +14,7 @@ use vow_linear::Moved;
 
 use crate::check::{Checker, Ctx};
 use crate::laws::{Of, Param};
-use crate::look::Watch;
+use crate::look::{Notes, Watch};
 use crate::pretty::pretty;
 use crate::term_util::{for_children, spine};
 use crate::value::{is_hole, Head, Val, V};
@@ -67,7 +67,7 @@ impl Proofs {
 impl Checker<'_> {
     /// Whether what is proved is noted. The conditions of laws are not in the program.
     pub(crate) fn noting(&self) -> bool {
-        matches!(self.ev.budget.watch.as_deref(), Some(Watch::Proofs(_))) && self.in_laws == 0
+        matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Proofs(_), .. })) && self.in_laws == 0
     }
 
     /// The note about `goal`, which `auto` at `span` is about to prove for `argument`, if anybody wants one.
@@ -88,7 +88,7 @@ impl Checker<'_> {
 
     /// Keeps `proof`. An arm can be checked several times, and the last time counts.
     pub(crate) fn note(&self, proof: Option<Proof>) {
-        let (Some(Watch::Proofs(all)), Some(proof)) = (self.ev.budget.watch.as_deref(), proof) else { return };
+        let (Some(Watch { notes: Notes::Proofs(all), .. }), Some(proof)) = (self.ev.budget.watch.as_deref(), proof) else { return };
         let mut all = all.borrow_mut();
         all.retain(|p| (p.span, &p.by) != (proof.span, &proof.by));
         all.push(proof);
@@ -97,7 +97,7 @@ impl Checker<'_> {
     /// After `t` was checked: if that noted something that is known without its variables, such as `0 <= 12`, which has
     /// computed to `true`, the note gets what is written. `written` is the type of `t` with the variables `env`.
     pub(crate) fn note_written(&self, ctx: &Ctx, t: &Term, env: &[V], written: &Term) {
-        let Some(Watch::Proofs(all)) = self.ev.budget.watch.as_deref().filter(|_| self.noting()) else { return };
+        let Some(Watch { notes: Notes::Proofs(all), .. }) = self.ev.budget.watch.as_deref().filter(|_| self.noting()) else { return };
         let (Term::Auto { .. }, Term::Eq { ty, lhs, rhs, .. }) = (t, written) else { return };
         if !matches!(&**ty, Term::Global { name, .. } if **name == *BOOL) {
             return;
@@ -144,11 +144,11 @@ impl Env {
     /// environment stays as it is.
     pub fn proofs(&self, decl: &Decl) -> Proofs {
         stack::on_big_stack(|| {
-            let watch = Rc::new(Watch::Proofs(RefCell::default()));
+            let watch = Rc::new(Watch::new(Notes::Proofs(RefCell::default())));
             let mut env = self.clone();
             env.watch = Some(watch.clone());
             let Ok(elab) = env.check_decl(decl) else { return Proofs::default() };
-            let Watch::Proofs(facts) = &*watch else { return Proofs::default() };
+            let Notes::Proofs(facts) = &watch.notes else { return Proofs::default() };
             let consumed = elab.fns().flat_map(|f| {
                 let moves = vow_linear::moves(f, &Sigs { env: &env, current: f });
                 consumed(moves, &env.takers(&f.body))

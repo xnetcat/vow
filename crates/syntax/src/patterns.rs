@@ -430,7 +430,7 @@ pub fn size(e: &Expr) -> (usize, usize) {
             }
             ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } => todo.extend(operands),
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => todo.push(operand),
-            ExprKind::Field { scrut, .. } => todo.push(scrut),
+            ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } => todo.push(e),
             ExprKind::Pi { dom, cod, .. } => todo.extend([&**dom, &**cod]),
             ExprKind::Lam { params, body, .. } => {
                 todo.extend(params.iter().map(|p| &p.ty));
@@ -453,6 +453,16 @@ pub fn size(e: &Expr) -> (usize, usize) {
             }
             ExprKind::If { cond, then_, else_, .. } => todo.extend([&**cond, &**then_, &**else_]),
             ExprKind::Rename { body, .. } => todo.push(body),
+            ExprKind::Provide(p) => {
+                for g in &p.given {
+                    todo.extend(&g.service.args);
+                    match &g.by {
+                        By::Ops(ops) => todo.extend(ops.iter().map(|o| &o.body)),
+                        By::Named(_, args) => todo.extend(args),
+                    }
+                }
+                todo.push(&p.body);
+            }
         }
         if !todo.is_empty() {
             levels.push(todo);

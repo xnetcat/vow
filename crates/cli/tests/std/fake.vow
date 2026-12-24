@@ -1,0 +1,188 @@
+// Tests of std/fake.vow: each fake, and that `provide` takes it for its service.
+
+import "std/fake.vow";
+
+proc wait(n: i64) -> i64 needs time.Clock {
+  let from = time.Clock.now();
+  time.Clock.sleep(n);
+  time.Clock.sleep(0 - 5);
+  time.Clock.monotonic() - from
+}
+
+proc test.the_clock_moves_only_by_waiting() -> Bool {
+  let c = fake.clock.new(1000);
+  let a = provide time.Clock = fake.clock(c) { wait(20) + wait(1) };
+  let moved = fake.clock.move(c, 100);
+  let b = fake.clock.now(c);
+  // It does not go round.
+  let end = fake.clock.move(c, 9223372036854775807);
+  fake.clock.drop(c);
+  a == 21 && moved == 1121 && b == 1121 && end == 9223372036854775807
+}
+
+proc draw() -> i64 needs random.Random {
+  let ok(seed) = random.Random.seed() else { error(code) => 0 };
+  match random.Random.fill(3, Bytes.new(3, 0)) {
+    ok(b) => { let n = seed + Bytes.get(3, b, 0) * 65536 + Bytes.get(3, b, 1) * 256 + Bytes.get(3, b, 2); Bytes.drop(3, b); n },
+    error(b, code) => { Bytes.drop(3, b); 0 },
+  }
+}
+
+proc test.random_numbers_are_the_same_each_time() -> Bool {
+  let r = fake.random.new(7);
+  let q = fake.random.new(7);
+  let a = provide random.Random = fake.random(r) { draw() };
+  let more = provide random.Random = fake.random(r) { draw() };
+  let b = provide random.Random = fake.random(q) { draw() };
+  fake.random.drop(r);
+  fake.random.drop(q);
+  a == b && a != 0 && a != more
+}
+
+proc is_text(t: io.Text, s: Str) -> Bool {
+  match t { ok(got) => { let same = Str.eq(got, s); Str.drop(got); Str.drop(s); same }, error(code) => { Str.drop(s); false } }
+}
+
+proc text_code(t: io.Text) -> i64 { match t { ok(s) => { Str.drop(s); 0 }, error(code) => code } }
+
+proc done_code(d: io.Done) -> i64 { match d { ok => 0, error(code) => code } }
+
+// The names with a space after each, or the code of the error.
+proc listed(n: fs.Names) -> Str {
+  match n {
+    error(code) => std.push_i64("", code),
+    ok(l) => { let s = text.join(l, " "); text.drop_list(l); s },
+  }
+}
+
+proc same(a: Str, ref b: Str) -> Bool { let r = Str.eq(a, b); Str.drop(a); r }
+
+proc test.files_are_kept() -> Bool {
+  let f = fake.files.new();
+  let ok = provide fs.Files = fake.files(f) {
+    let a = done_code(fs.Files.write("d/a", "one"));
+    let b = done_code(fs.Files.append("d/a", " two"));
+    let c = done_code(fs.Files.append("new", "x"));
+    let t = is_text(fs.Files.read("d/a"), "one two");
+    fs.Files.write("new", "y");
+    let u = is_text(fs.Files.read("new"), "y");
+    a == 0 && b == 0 && c == 0 && t && u
+  };
+  // Still there afterwards.
+  let after = is_text(fake.files.read(f, "d/a"), "one two");
+  fake.files.drop(f);
+  ok && after
+}
+
+proc test.files_that_are_not_there() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "d/sub/a", "");
+  let ok = provide fs.Files = fake.files(f) {
+    text_code(fs.Files.read("d/a")) == io.not_found() && text_code(fs.Files.read("d")) == io.is_directory()
+      && done_code(fs.Files.remove("x")) == io.not_found() && done_code(fs.Files.rename("x", "y")) == io.not_found()
+      && done_code(fs.Files.write("d/sub", "")) == io.is_directory()
+      && fs.Files.exists("d") && fs.Files.exists("d/sub/a") && !fs.Files.exists("d/s") && !fs.Files.exists("d/sub/a/b")
+  };
+  fake.files.drop(f);
+  ok
+}
+
+proc test.files_move_and_go() -> Bool {
+  let f = fake.files.new();
+  let ok = provide fs.Files = fake.files(f) {
+    fs.Files.write("a", "1");
+    fs.Files.write("b", "2");
+    let moved = done_code(fs.Files.rename("a", "b"));
+    let b = is_text(fs.Files.read("b"), "1");
+    let gone = !fs.Files.exists("a");
+    let itself = done_code(fs.Files.rename("b", "b"));
+    let still = fs.Files.exists("b");
+    let removed = done_code(fs.Files.remove("b"));
+    moved == 0 && b && gone && itself == 0 && still && removed == 0 && !fs.Files.exists("b")
+  };
+  fake.files.drop(f);
+  ok
+}
+
+proc test.directories_are_listed() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "d/b", "");
+  fake.files.write(f, "d/sub/x", "");
+  fake.files.write(f, "d/sub/y", "");
+  fake.files.write(f, "d/a", "");
+  fake.files.write(f, "dd", "");
+  fake.files.write(f, "/abs/z", "");
+  let ok = provide fs.Files = fake.files(f) {
+    same(listed(fs.Files.list("d")), "a b sub") && same(listed(fs.Files.list("d/")), "a b sub") && same(listed(fs.Files.list(".")), "d dd")
+      && same(listed(fs.Files.list("/")), "abs") && same(listed(fs.Files.list("/abs")), "z")
+      && same(listed(fs.Files.list("none")), "2") && same(listed(fs.Files.list("dd")), "20")
+  };
+  fake.files.drop(f);
+  ok
+}
+
+proc test.a_file_can_be_made_to_fail() -> Bool {
+  let f = fake.files.new();
+  fake.files.write(f, "log", "x");
+  fake.files.fail(f, "log", io.no_space());
+  let bad = provide fs.Files = fake.files(f) {
+    done_code(fs.Files.append("log", "y")) == io.no_space() && text_code(fs.Files.read("log")) == io.no_space()
+      && done_code(fs.Files.remove("log")) == io.no_space() && done_code(fs.Files.write("other", "")) == 0
+      && done_code(fs.Files.rename("other", "log")) == io.no_space() && fs.Files.exists("other")
+  };
+  fake.files.fail(f, "log", 0);
+  let good = is_text(fake.files.read(f, "log"), "x");
+  fake.files.drop(f);
+  bad && good
+}
+
+proc greeting() -> Str needs env.Env {
+  let name = match env.Env.var("NAME") { value(s) => s, missing => "nobody", error(code) => "error" };
+  let args = listed(env.Env.args());
+  let s = Str.concat(Str.push(name, ':'), args);
+  Str.drop(args);
+  s
+}
+
+proc test.arguments_and_variables() -> Bool {
+  let e = fake.env.new(text.List.cons("-x", text.List.cons("file", text.List.nil)));
+  let nobody = provide env.Env = fake.env(e) { greeting() };
+  let e = fake.env.set(fake.env.set(e, "NAME", "one"), "NAME", "two");
+  let twice = provide env.Env = fake.env(e) { let a = greeting(); let b = greeting(); let s = Str.eq(a, b); Str.drop(b); if s { a } else { Str.drop(a); "" } };
+  fake.env.drop(e);
+  let a = same(nobody, "nobody:-x file");
+  let b = same(twice, "two:-x file");
+  a && b
+}
+
+proc work(n: i64) -> Unit needs log.Logger {
+  log.Logger.send(log.int(log.Logger.event(log.Level.info, "at work"), "n", n));
+  log.Logger.send(log.Logger.event(log.Level.debug, "done"));
+}
+
+proc test.the_log_is_kept() -> Bool {
+  let l = fake.log.new();
+  provide log.Logger = fake.log(l) { work(1); work(2) };
+  let s = fake.log.text(l);
+  fake.log.drop(l);
+  same(s, "level=info msg=\"at work\" n=1\nlevel=debug msg=done\nlevel=info msg=\"at work\" n=2\nlevel=debug msg=done\n")
+}
+
+proc busy(n: i64) -> i64 needs time.Clock, log.Logger {
+  loop (i: i64 = 0) -> i64 {
+    if i < n { time.Clock.sleep(1); log.Logger.send(log.Logger.event(log.Level.warn, "x")); continue(i + 1) } else { break(i) }
+  }
+}
+
+// Two branches use the same clock and the same log: nothing is lost.
+proc test.two_branches_share_a_fake() -> Bool {
+  let c = fake.clock.new(0);
+  let l = fake.log.new();
+  let n = provide time.Clock = fake.clock(c), log.Logger = fake.log(l) { par let a = busy(200), b = busy(300); a + b };
+  let s = fake.log.text(l);
+  let ok = n == 500 && fake.clock.now(c) == 500 && Str.len(s) == 500 * Str.len("level=warn msg=x\n");
+  Str.drop(s);
+  fake.clock.drop(c);
+  fake.log.drop(l);
+  ok
+}

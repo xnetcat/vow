@@ -607,6 +607,8 @@ fn places_can_be_lent_matched_on_and_read() {
         format!("i64 {{ let a = {P0}.age; a + {P0}.age }}"),
         format!("i64 {{ match {P0} {{ p(name, age) => Str.len(name) + age }} }}"),
         format!("i64 {{ match {P0} {{ p(name, age) => len2(name, {V0}) }} }}"),
+        // From inside a function value.
+        format!("i64 {{ let g = fn(i: i64) => Str.len({V0}) + {P0}.age + i; g(1) + g(2) }}"),
         // An index that is itself read from a place.
         format!("i64 {{ let i = {P0}.age; if 0 <= i with a {{ if i < vec.len(Str, v) with b {{ Str.len(vec.at(Str, v, i, a, b)) }} else {{ 0 }} }} else {{ 0 }} }}"),
         // In ghost code a projection is a function like any other.
@@ -651,8 +653,8 @@ fn a_part_is_never_a_value() {
         ("i64 { let g = vec.at; 0 }".to_string(), "E2051"),
         // With the last proof left out it is a whole call, whose result cannot be bound.
         ("i64 { let g = vec.at(Str, v, 0, auto); 0 }".to_string(), "E2050"),
-        (format!("i64 {{ let g = fn(i: i64) => Str.len({v0}); 0 }}"), "E2509"),
-        (format!("i64 {{ let g = fn(i: i64) => {P0}.age; 0 }}"), "E2509"),
+        (format!("i64 {{ let g = if true {{ fn(i: i64) => Str.len({v0}) }} else {{ fn(i: i64) => i }}; g(1) }}"), "E2509"),
+        (format!("i64 {{ let g = if true {{ fn(i: i64) => {P0}.age }} else {{ fn(i: i64) => i }}; g(1) }}"), "E2509"),
         // A place needs a variable that lives long enough.
         ("i64 { Str.len(vec.at(Str, vec.new(Str), 0, auto, ?)) }".to_string(), "E2001"),
         ("i64 { Str.len(Box.box(Str, \"a\").x) }".to_string(), "E2506"),
@@ -1015,9 +1017,12 @@ fn ownership_through_functions() {
     all_rejected(&[
         // Captures: the function may be called twice, or never.
         ("fn f(s: Str) -> Unit { give(i64, Unit, fn(x: i64) => Str.drop(s), 1) }", "E2509"),
-        ("fn f(ref s: Str) -> i64 { apply(fn(x: i64) => Str.len(s), 1) }", "E2509"),
+        ("fn f(ref s: Str) -> i64 { apply(fn(x: i64) => match Str.drop(s) { unit => x }, 1) }", "E2509"),
+        // Borrowing is for the time of a call.
+        ("type K { k(f: (x: i64) -> i64) } fn f(ref s: Str) -> K { K.k(fn(x: i64) => Str.len(s)) }", "E2509"),
+        ("fn f(s: Str) -> i64 { let g = fn(x: i64) => Str.len(s); match Str.drop(s) { unit => g(1) } }", "E2520"),
         ("proc f(s: Str) -> i64 { let a = run(proc(x: i64) => { Str.drop(s); x }, 1); a }", "E2509"),
-        ("proc f(ref s: Str) -> i64 { run(proc(x: i64) => Str.len(s), 1) }", "E2509"),
+        ("proc f(ref s: Str) -> i64 { let g = if true { proc(x: i64) => Str.len(s) } else { proc(x: i64) => x }; run(g, 1) }", "E2509"),
         // A parameter that is borrowed given a function that takes, and the other way round.
         ("fn f(ref s: Str) -> i64 { look(Str, fn(x: Str) => match Str.drop(x) { unit => 1 }, s) }", "E2023"),
         ("fn f(ref s: Str) -> i64 { look(Str, fn(x: i64) => 1, s) }", "E2002"),

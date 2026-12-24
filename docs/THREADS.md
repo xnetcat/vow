@@ -375,11 +375,10 @@ proc main() -> i64 {
 - **What it is.** A channel with room for one value, written in this language: `use` takes the value out, and who comes
   meanwhile finds the channel empty and waits. So all that `f` does happens at once for everybody else. The value
   cannot stay out: `f` has to return one.
-- **What `f` can reach** is the value and `a`. It is a function that is passed as an argument, so it captures only what may be copied. What
-  else it needs, a request or a line of text, is `a`; several things are one value of a data type.
-- **Deadlock.** While `f` runs, the cell is empty. *A use of a cell inside of a use of the same cell waits for itself, for ever.* The
-  types make that hard to write by accident, because a cell cannot be captured: it takes a handle for the cell in `a` or in the value.
-  Do not put one there. With two cells, one use inside of the other, every thread must take them in the same order.
+- **What `f` can reach** is the value, `a`, and what it borrows from around it. What it is to consume, such as a line of text
+  that goes into the value, is `a`; several things are one value of a data type.
+- **Deadlock.** While `f` runs, the cell is empty. *A use of a cell inside of a use of the same cell waits for itself, for ever.*
+  So `f` does not mention its own cell, nor anything that uses it. With two cells, one use inside of the other, every thread must take them in the same order.
 - **Where it works**: where channels do. A page's own thread must not wait, so it may not use a cell (`E3060`); a thread
   that it spawned may.
 - **Keep it short.** Everybody else waits as long as `f` takes. Read from the network before, write to it after.

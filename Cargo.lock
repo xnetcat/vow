@@ -73,6 +73,7 @@ dependencies = [
  "vow-core",
  "vow-ir",
  "vow-kernel",
+ "vow-linear",
  "vow-syntax",
 ]
 

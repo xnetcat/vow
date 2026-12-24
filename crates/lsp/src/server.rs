@@ -921,6 +921,9 @@ fn symbol_kind(s: &Symbol) -> i64 {
         // Struct, and enum.
         SiteKind::Type if s.constructors == 1 => 23,
         SiteKind::Type => 10,
+        // Interface, and method.
+        SiteKind::Service => 11,
+        SiteKind::Operation => 6,
         SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. } => 12,
         // Constant.
         SiteKind::Axiom => 14,
@@ -938,12 +941,15 @@ fn completion_kind(k: complete::Kind) -> i64 {
         complete::Kind::Site(SiteKind::Fn | SiteKind::Proc | SiteKind::Derived { .. }) => 3,
         complete::Kind::Site(SiteKind::Axiom) => 21,
         complete::Kind::Site(SiteKind::Constructor) => 20,
+        complete::Kind::Site(SiteKind::Service) => 8,
+        complete::Kind::Site(SiteKind::Operation) => 2,
     }
 }
 
 fn nested(s: &Symbol, range: &dyn Fn(&Range<usize>) -> Json) -> Json {
-    // Below its type a constructor or a derived function needs no more than its own name.
-    let name = if matches!(s.kind, SiteKind::Constructor | SiteKind::Derived { .. }) { s.name.rsplit('.').next().unwrap_or(&s.name) } else { &s.name };
+    // Below its type a constructor or a derived function needs no more than its own name, nor does
+    // an operation below its service.
+    let name = if s.kind.is_member() || matches!(s.kind, SiteKind::Derived { .. }) { s.name.rsplit('.').next().unwrap_or(&s.name) } else { &s.name };
     let mut out = vec![
         ("name", Json::str(name)),
         ("detail", Json::str(s.signature.as_str())),

@@ -256,7 +256,7 @@ proc io.read_all(ref h: io.Handle) -> io.Text {
 
 // The whole standard input.
 proc io.read_stdin() -> io.Text {
-  let ok(h) = io.stdin() else { error(code) => io.Text.error(code) };
+  let h = io.stdin()?;
   let r = io.read_all(h);
   io.close(h);
   r

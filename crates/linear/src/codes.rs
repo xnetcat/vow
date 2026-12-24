@@ -14,6 +14,9 @@ pub const E_PART_OF_CONSUMED: &str = "E2510";
 pub const E_PAR_NOT_A_CALL: &str = "E2530";
 pub const E_PAR_BORROW_AND_CONSUME: &str = "E2532";
 pub const E_SPAWN_BORROWS: &str = "E2533";
+pub const E_HOLDS_CONSUMED: &str = "E2520";
+/// Found by lowering (`vow-lower`), which sees every function that a lambda reaches.
+pub const E_HOLDER_KEPT: &str = "E2521";
 pub const E_INTERNAL: &str = "E2549";
 
 /// Every ownership code with a one-line description.
@@ -26,10 +29,12 @@ pub const ALL: &[(&str, &str)] = &[
     (E_REF_NOT_VAR, "an argument for a `ref` parameter is not a variable, a field, a projection of one or a string literal"),
     (E_BORROW_AND_CONSUME, "a variable is passed as a `ref` argument and consumed in the same call"),
     (E_LOOP_OUTER_CONSUMED, "a loop body consumes a linear variable declared outside the loop"),
-    (E_CAPTURED, "a function value (lambda or partial application) holds a linear or borrowed value"),
+    (E_CAPTURED, "a function value consumes a linear value from outside, or borrows one where it may not"),
     (E_PART_OF_CONSUMED, "a borrowed part of a linear variable is used after that variable was consumed"),
     (E_PAR_NOT_A_CALL, "a branch of a `par let`, or what `spawn` starts, is not a call that can run on its own"),
     (E_PAR_BORROW_AND_CONSUME, "a variable is borrowed by one branch of a `par let` and consumed by another"),
     (E_SPAWN_BORROWS, "a `ref` parameter of what `spawn` starts"),
+    (E_HOLDS_CONSUMED, "a function that borrows a variable is used after that variable was consumed"),
+    (E_HOLDER_KEPT, "a function that borrows a variable is kept beyond the call that it was given to"),
     (E_INTERNAL, "malformed input: the declaration was not elaborated by the kernel as expected"),
 ];

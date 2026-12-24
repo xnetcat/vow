@@ -34,7 +34,7 @@ proc echo.fail(code: i64) -> i64 {
 // The port in the arguments, or 0, any that is free, when there is none. A text that is no number is the error
 // `io.invalid()`; a number that is no port is one for `net.listen`.
 proc echo.port() -> io.Value {
-  let ok(args) = env.args() else { error(code) => io.Value.error(code) };
+  let args = env.args()?;
   let s = text.nth(args, 0, "0");
   text.drop_list(args);
   let port = text.parse_i64(s);

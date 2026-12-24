@@ -123,8 +123,8 @@ proc main() -> i64 {
 }", "58\n42\n");
 }
 
-/// The rule about deadlock: a cell used inside of its own use waits for itself. It takes a handle in the
-/// argument to write that, and the interpreter sees that no thread can go on.
+/// The rule about deadlock: a cell used inside of its own use waits for itself, through a handle in the
+/// argument or through the cell itself. The interpreter sees that no thread can go on.
 #[test]
 fn a_cell_in_its_own_use_waits_for_ever() {
     let p = program("
@@ -138,14 +138,29 @@ proc main() -> i64 {
   shared.drop(i64, c, proc(n: i64) => Unit.unit);
   n
 }");
-    let mut it = Interpreter::new(&p).expect("valid program");
-    let e = it.run_main().expect_err("goes on");
-    assert!(e.to_string().contains("wait"), "{e}");
-    assert!(race_runs(&p, 20).iter().all(|r| r.0 == End::Deadlock));
+    waits_for_ever(&p);
+    let p = program("
+proc main() -> i64 {
+  let c = shared.new(i64, 1);
+  let n = shared.use(i64, Unit, i64, c, Unit.unit, proc(n: i64, u: Unit) => {
+    let m = shared.read(i64, Unit, i64, c, u, proc(ref n: i64, u: Unit) => n);
+    shared.Did.did(i64, i64, n, m)
+  });
+  shared.drop(i64, c, proc(n: i64) => Unit.unit);
+  n
+}");
+    waits_for_ever(&p);
 }
 
-/// What the types rule out: to keep the value, to lose it, to give two back, to reach the cell or another
-/// linear value from inside without saying so, and to use a handle after it was given back.
+fn waits_for_ever(p: &vow_ir::Program) {
+    let mut it = Interpreter::new(p).expect("valid program");
+    let e = it.run_main().expect_err("goes on");
+    assert!(e.to_string().contains("wait"), "{e}");
+    assert!(race_runs(p, 20).iter().all(|r| r.0 == End::Deadlock));
+}
+
+/// What the types rule out: to keep the value, to lose it, to give two back, to consume another linear
+/// value from inside, and to use a handle after it was given back.
 #[test]
 fn what_a_cell_does_not_allow() {
     let main = |body: &str| format!("
@@ -158,7 +173,6 @@ proc main() -> i64 {{ let c = shared.new(Str, \"a\"); let t = \"b\"; {body} shar
         ("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => shared.Did.did(Str, Unit, \"x\", u));", "E2503"),
         ("shared.read(Str, Unit, Str, c, Unit.unit, proc(ref s: Str, u: Unit) => s);", "E2505"),
         ("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => { Str.drop(t); shared.Did.did(Str, Unit, s, u) });", "E2509"),
-        ("shared.use(Str, Unit, Unit, c, Unit.unit, proc(s: Str, u: Unit) => { shared.read(Str, Unit, i64, c, u, proc(ref s: Str, u: Unit) => 1); shared.Did.did(Str, Unit, s, u) });", "E2509"),
         ("shared.drop(Str, c, id);", "E2502"),
         ("let cell(back, out) = c;", "E2502"),
     ];

@@ -627,6 +627,101 @@ fn a_call_of_a_later_proc_says_what_to_do() {
     assert!(!note("proc a() -> i64 { b() } fn b() -> i64 { 1 }").contains("rec"));
 }
 
+const CLOCK: &str = "service Clock { now() -> i64 = q, sleep(ns: i64) -> i64 = p } service Fake { get() -> i64 }";
+
+#[test]
+fn service_errors() {
+    let e = |code, src: &str| only(code, &format!("{CLOCK} {src}"));
+    // Nobody gives it: an operation, a proc that needs it, in a lambda, in what `provide` gives.
+    let m = e("E1050", "proc t() -> i64 { Clock.now() }");
+    assert!(m.contains("`needs Clock` on `t`") && m.contains("`provide Clock`"), "{m}");
+    e("E1050", "proc a() -> i64 needs Clock { 1 } proc t() -> i64 { a() }");
+    e("E1050", "proc t() -> i64 needs Fake { Clock.now() }");
+    e("E1050", "proc t() -> i64 { let f: proc(x: i64) -> i64 = proc(x: i64) => Clock.sleep(x); f(1) }");
+    e("E1050", "proc t() -> i64 { provide Clock { now() => Clock.now(), sleep(n) => n } { 1 } }");
+    e("E1050", "proc t() -> i64 { let n = provide Clock { now() => 1, sleep(n) => n } { Clock.now() }; n + Clock.now() }");
+    e("E1050", "proc test.t() -> Bool { Clock.now() == 1 }");
+    // Not a service, and a service where a value is meant.
+    e("E1051", "proc t() -> i64 needs p { 1 }");
+    e("E1051", "proc t() -> i64 { provide Nat { } { 1 } }");
+    e("E1051", "proc t() -> i64 needs Clock { let x = Clock; 1 }");
+    e("E1051", "proc t() -> i64 needs Clock { Clock(1) }");
+    e("E1051", "proc t(x: Clock) -> i64 { 1 }");
+    // The wrong arguments, and the same service twice.
+    e("E1052", "proc t() -> i64 needs Clock(i64) { 1 }");
+    e("E1052", "service Store(T: Type) { get() -> T } proc t() -> i64 needs Store { 1 }");
+    e("E1052", "proc t() -> i64 needs Clock, Clock { 1 }");
+    e("E1052", "proc t() -> i64 { provide Fake { get() => 1 }, Fake { get() => 1 } { 1 } }");
+    // Operations: missing, unknown, twice, with other parameters, and none in the module.
+    let m = e("E1053", "proc t() -> i64 { provide Clock { now() => 1 } { 1 } }");
+    assert!(m.contains("`sleep`"), "{m}");
+    e("E1053", "proc t() -> i64 { provide Fake { get() => 1, put(x) => 1 } { 1 } }");
+    e("E1053", "proc t() -> i64 { provide Fake { get() => 1, get() => 2 } { 1 } }");
+    e("E1053", "proc t() -> i64 { provide Clock { now() => 1, sleep() => 1 } { 1 } }");
+    e("E1053", "proc m.now() -> i64 { 1 } proc t() -> i64 { provide Clock = m { 1 } }");
+    // `main`, a test and an export get the real operations, and there must be one.
+    let m = e("E1054", "proc main() -> i64 needs Clock, Fake { 1 }");
+    assert!(m.contains("`get`"), "{m}");
+    e("E1054", "proc test.t() -> Bool needs Fake { true }");
+    e("E1054", "export proc t() -> i64 needs Fake { 1 }");
+    // A `fn` calls no proc.
+    e("E1055", "fn t() -> i64 needs Clock { 1 }");
+    e("E1055", "fn t() -> i64 { Clock.now() }");
+    e("E1055", "proc a() -> i64 needs Clock { 1 } fn t() -> i64 { a() }");
+    // What would lose the need: the name as a value, and a call of what is started from outside.
+    let m = e("E1056", "proc a(x: i64) -> i64 needs Clock { x } proc ap(f: proc(x: i64) -> i64) -> i64 { f(1) } proc t() -> i64 needs Clock { ap(a) }");
+    assert!(m.contains("`Clock`"), "{m}");
+    e("E1056", "proc main() -> i64 needs Clock { 1 } proc t() -> i64 { main() }");
+}
+
+#[test]
+fn service_syntax_and_name_errors() {
+    let e = |code, src: &str| only(code, &format!("{CLOCK} {src}"));
+    e("E0100", "service { now() -> i64 }");
+    e("E0100", "service S { now -> i64 }");
+    e("E0100", "service S { now() }");
+    e("E0100", "service S { now() -> i64 = }");
+    e("E0100", "service S { 1() -> i64 }");
+    e("E0100", "proc t() -> i64 needs { 1 }");
+    e("E0100", "proc t() -> i64 { provide Clock { now => 1 } { 1 } }");
+    e("E0100", "proc t() -> i64 { provide Clock { now() => 1, sleep(n) => n } }");
+    e("E0100", "proc t() -> i64 { provide Clock = m.x() }");
+    // Names: taken, unknown, further down, and hidden by nothing.
+    e("E1003", "service p { now() -> i64 }");
+    e("E1003", "service Clock { a() -> i64 }");
+    e("E1004", "service S { a() -> i64, a() -> i64 }");
+    e("E1001", "proc t() -> i64 { provide Clock { now() => 1, sleep(n) => m } { 1 } }");
+    e("E1001", "proc t() -> i64 needs Clok { 1 }");
+    e("E1001", "proc t() -> i64 needs Late { 1 } service Late { a() -> i64 }");
+    only("E1005", "service S { a(x: i64, y: i64) -> i64 } proc t() -> i64 { provide S { a(n, n) => 1 } { 1 } }");
+}
+
+/// Words of the syntax of services are names everywhere else.
+#[test]
+fn words_of_services_are_free() {
+    let src = "proc needs(provide: i64, service: i64) -> i64 { let needs = provide + service; needs }
+proc service() -> i64 { let provide = 1; needs(provide, provide) }";
+    assert!(ok(src).contains("needs"));
+}
+
+/// Who calls whom down to the operation, and both ways to repair it.
+#[test]
+fn a_missing_service_says_why_and_what_to_do() {
+    let d = errs(&format!("{PRELUDE} {CLOCK}
+proc a(n: i64) -> i64 needs Clock {{ Clock.sleep(n) }}
+proc b(n: i64) -> i64 needs Fake, Clock {{ a(n) }}
+proc c(n: i64) -> i64 needs Fake {{ b(n) }}"));
+    assert_eq!((d.len(), d[0].code), (1, "E1050"), "{}", render(&d));
+    assert_eq!(
+        d[0].notes,
+        [
+            "`c` calls `b`, which calls `a`, which calls `Clock.sleep`",
+            "hint: to let the caller of `c` give it, write `needs Clock` after the result type of `c`",
+            "hint: to give it here, write `provide Clock { now() => .., sleep(ns) => .. } { .. }`",
+        ]
+    );
+}
+
 /// Test order is not guaranteed, so this test reruns every error test itself and then
 /// checks that together they trigger every code in `codes::ALL`.
 #[test]
@@ -648,6 +743,10 @@ fn every_code_is_exercised() {
     par_let_errors();
     derive_errors();
     group_errors();
+    service_errors();
+    service_syntax_and_name_errors();
+    // Its places are tested in `tests/hoist.rs`.
+    only("E1058", "proc t(x: i64) -> i64 { let a = if x < 1 { p(x)? } else { 2 }; a }");
     only("E1016", "proc t() -> i64 { let g = proc(x: i64) => x; 0 }");
     let seen = SEEN.lock().unwrap().clone();
     let all: BTreeSet<&str> = codes::ALL.iter().map(|(c, _)| *c).collect();

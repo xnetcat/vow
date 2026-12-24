@@ -1,0 +1,19 @@
+// expect: E2521
+// A function that borrows `s` is kept in a value that could live longer than `s`. The type of
+// `keep` does not say that it keeps `f`, so this is found when the program is built.
+import "std/fun.vow";
+
+proc nothing(e: Unit) -> Unit { Unit.unit }
+
+proc keep(f: proc(n: i64) -> i64) -> fun.Proc(i64, i64) {
+  fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing)
+}
+
+proc main() -> i64 {
+  let s = Str.concat("a", "b");
+  let g = keep(proc(n: i64) => n + Str.len(s));
+  Str.drop(s);
+  let r = fun.call(i64, i64, g, 1);
+  fun.drop(i64, i64, g);
+  r
+}
