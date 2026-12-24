@@ -1,0 +1,477 @@
+// ChaCha20 and Poly1305, and the two together as AEAD_CHACHA20_POLY1305 (RFC 8439).
+// `import "std/crypto/chacha.vow";`
+//
+// `chacha.seal` encrypts part of a buffer in place and puts the tag after it; `chacha.open`
+// checks a tag and decrypts. A nonce must never be used twice with the same key.
+// The time depends on lengths only.
+
+import "std/crypto/ct.vow";
+import "std/text.vow";
+
+// A nonce of 12 bytes as two numbers, the lowest byte first: its first 4 bytes and its last 8.
+type chacha.Nonce {
+  mk(first: i64, rest: i64),
+}
+
+// ----- ChaCha20 -----
+//
+// Up to 32 blocks of 64 bytes are made at once. Word `w` of block number `j` stands at
+// `32 * w + j`, so that a step of all blocks is a loop over neighbours, which the compiler turns
+// into vector instructions.
+
+// The number of 32 bits with the same low 32 bits as `x`.
+fn chacha.fit(x: i64) -> i64 {
+  i64.shr_s(i64.shl(x, 32), 32)
+}
+
+// The low 32 bits turned left by `k`, but for what is above them.
+fn chacha.turn(x: i64, k: i64) -> i64 {
+  i64.or(i64.shl(x, k), i64.shr_u(word.low32(x), 32 - k))
+}
+
+// Whether a row of words starts at `a`.
+fn chacha.row(a: i64) -> Bool { 0 <= a && a <= 480 }
+
+// A quarter round on the rows at `a`, `b`, `c` and `d` of the first `lanes` blocks.
+proc chacha.quarter(
+  x: I32s(512), lanes: i64, a: i64, b: i64, c: i64, d: i64, ghost most: Eq(Bool, lanes <= 32, true),
+  ghost ar: Eq(Bool, chacha.row(a), true), ghost br: Eq(Bool, chacha.row(b), true),
+  ghost cr: Eq(Bool, chacha.row(c), true), ghost dr: Eq(Bool, chacha.row(d), true)
+) -> I32s(512) {
+  loop (j: i64 = 0, x: I32s(512) = x, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(512) {
+    if j < lanes {
+      let xa = I32s.get(512, x, a + j);
+      let xb = I32s.get(512, x, b + j);
+      let xc = I32s.get(512, x, c + j);
+      let xd = I32s.get(512, x, d + j);
+      let xa = xa + xb;
+      let xd = chacha.turn(i64.xor(xd, xa), 16);
+      let xc = xc + xd;
+      let xb = chacha.turn(i64.xor(xb, xc), 12);
+      let xa = xa + xb;
+      let xd = chacha.turn(i64.xor(xd, xa), 8);
+      let xc = xc + xd;
+      let xb = chacha.turn(i64.xor(xb, xc), 7);
+      let x = I32s.set(512, x, a + j, chacha.fit(xa));
+      let x = I32s.set(512, x, b + j, chacha.fit(xb));
+      let x = I32s.set(512, x, c + j, chacha.fit(xc));
+      continue(j + 1, I32s.set(512, x, d + j, chacha.fit(xd)))
+    } else {
+      break(x)
+    }
+  }
+}
+
+// The 20 rounds.
+proc chacha.rounds(x: I32s(512), lanes: i64, ghost most: Eq(Bool, lanes <= 32, true)) -> I32s(512) {
+  loop (i: i64 = 0, x: I32s(512) = x) -> I32s(512) {
+    if i < 10 {
+      let x = chacha.quarter(x, lanes, 0, 128, 256, 384);
+      let x = chacha.quarter(x, lanes, 32, 160, 288, 416);
+      let x = chacha.quarter(x, lanes, 64, 192, 320, 448);
+      let x = chacha.quarter(x, lanes, 96, 224, 352, 480);
+      let x = chacha.quarter(x, lanes, 0, 160, 320, 480);
+      let x = chacha.quarter(x, lanes, 32, 192, 352, 384);
+      let x = chacha.quarter(x, lanes, 64, 224, 256, 416);
+      let x = chacha.quarter(x, lanes, 96, 128, 288, 448);
+      continue(i + 1, x)
+    } else {
+      break(x)
+    }
+  }
+}
+
+// Word `w` of the state before the rounds; word 12 is the number of the block.
+fn chacha.initial(
+  ref key: Bytes(32), nonce: chacha.Nonce, count: i64, w: i64, ghost lo: Eq(Bool, 0 <= w, true)
+) -> i64 {
+  if w < 4 {
+    // "expand 32-byte k"
+    if w == 0 {
+      1634760805
+    } else if w == 1 {
+      857760878
+    } else if w == 2 {
+      2036477234
+    } else {
+      1797285236
+    }
+  } else if w < 12 {
+    let i = i64.shr_u(w - 4, 1);
+    i64.shr_u(word.load(32, key, 8 * i), 32 * i64.and(w, 1))
+  } else if w == 12 {
+    count
+  } else if w == 13 {
+    nonce.first
+  } else if w == 14 {
+    nonce.rest
+  } else {
+    i64.shr_u(nonce.rest, 32)
+  }
+}
+
+// Fills the state of `lanes` blocks, the first with number `count`.
+proc chacha.fill(x: I32s(512), ref key: Bytes(32), nonce: chacha.Nonce, count: i64) -> I32s(512) {
+  loop (w: i64 = 0, x: I32s(512) = x, ghost lo: Eq(Bool, 0 <= w, true)) -> I32s(512) {
+    if w < 16 {
+      let v = chacha.initial(key, nonce, count, w);
+      let step = if w == 12 { 1 } else { 0 };
+      let x = loop (
+        j: i64 = 0, x: I32s(512) = x, v: i64 = v, ghost jlo: Eq(Bool, 0 <= j, true)
+      ) -> I32s(512) {
+        if j < 32 {
+          continue(j + 1, I32s.set(512, x, 32 * w + j, chacha.fit(v)), v + step)
+        } else {
+          break(x)
+        }
+      };
+      continue(w + 1, x)
+    } else {
+      break(x)
+    }
+  }
+}
+
+// Adds the state from before the rounds.
+proc chacha.sum(x: I32s(512), ref key: Bytes(32), nonce: chacha.Nonce, count: i64) -> I32s(512) {
+  loop (w: i64 = 0, x: I32s(512) = x, ghost lo: Eq(Bool, 0 <= w, true)) -> I32s(512) {
+    if w < 16 {
+      let v = chacha.initial(key, nonce, count, w);
+      let step = if w == 12 { 1 } else { 0 };
+      let x = loop (
+        j: i64 = 0, x: I32s(512) = x, v: i64 = v, ghost jlo: Eq(Bool, 0 <= j, true)
+      ) -> I32s(512) {
+        if j < 32 {
+          let y = I32s.get(512, x, 32 * w + j) + v;
+          continue(j + 1, I32s.set(512, x, 32 * w + j, chacha.fit(y)), v + step)
+        } else {
+          break(x)
+        }
+      };
+      continue(w + 1, x)
+    } else {
+      break(x)
+    }
+  }
+}
+
+// How many blocks to make for `len` bytes.
+fn chacha.lanes(len: i64) -> i64 {
+  if len <= 1984 { i64.shr_u(len + 63, 6) } else { 32 }
+}
+
+// The key stream of `lanes` blocks from number `count` on.
+proc chacha.stream(
+  x: I32s(512), ref key: Bytes(32), nonce: chacha.Nonce, count: i64, lanes: i64,
+  ghost most: Eq(Bool, lanes <= 32, true)
+) -> I32s(512) {
+  chacha.sum(chacha.rounds(chacha.fill(x, key, nonce, count), lanes), key, nonce, count)
+}
+
+// Words `2 * i` and `2 * i + 1` of block `j` of a key stream.
+fn chacha.pair(
+  ref x: I32s(512), j: i64, i: i64, ghost jlo: Eq(Bool, 0 <= j, true),
+  ghost jhi: Eq(Bool, j < 32, true), ghost ilo: Eq(Bool, 0 <= i, true),
+  ghost ihi: Eq(Bool, i < 8, true)
+) -> i64 {
+  i64.or(word.low32(I32s.get(512, x, 64 * i + j)), i64.shl(I32s.get(512, x, 64 * i + 32 + j), 32))
+}
+
+// Combines at most 64 bytes of `b` from `at` on with block `j` of a key stream.
+proc chacha.mix_block(
+  ghost n: i64, b: Bytes(n), at: i64, len: i64, ref x: I32s(512), j: i64,
+  ghost alo: Eq(Bool, 0 <= at, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost short: Eq(Bool, len <= 64, true), ghost ahi: Eq(Bool, len <= n - at, true),
+  ghost jlo: Eq(Bool, 0 <= j, true), ghost jhi: Eq(Bool, j < 32, true)
+) -> Bytes(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (
+    i: i64 = 0, b: Bytes(n) = b, ghost lo: Eq(Bool, 0 <= i, true),
+    ghost hi: Eq(Bool, i <= 8 && 8 * i <= len + 7, true)
+  ) -> Bytes(n) {
+    if 8 * i <= len - 8 {
+      let y = i64.xor(word.load(n, b, at + 8 * i), chacha.pair(x, j, i));
+      continue(i + 1, word.store(n, b, at + 8 * i, y))
+    } else if 8 * i < len {
+      // The last bytes, fewer than eight.
+      let k = chacha.pair(x, j, i);
+      break(
+        loop (
+          t: i64 = 8 * i, b: Bytes(n) = b, k: i64 = k, ghost tlo: Eq(Bool, 0 <= t, true)
+        ) -> Bytes(n) {
+          if t < len {
+            let y = i64.xor(Bytes.get(n, b, at + t), i64.and(k, 255));
+            continue(t + 1, Bytes.set(n, b, at + t, y), i64.shr_u(k, 8))
+          } else {
+            break(b)
+          }
+        }
+      )
+    } else {
+      break(b)
+    }
+  }
+}
+
+type chacha.Mixed(n: i64) : Own { mk(b: Bytes(n), x: I32s(512)) }
+
+// Combines the `len` bytes of `b` from `from` on with the key stream whose blocks from number `count`
+// on stand in `x` at `first ..`: 32 blocks were made with number `count - first` as the first. When
+// they are used up, more are made.
+proc chacha.apply(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, x: I32s(512), ref key: Bytes(32),
+  nonce: chacha.Nonce, first: i64, count: i64, ghost flo: Eq(Bool, 0 <= from, true),
+  ghost some: Eq(Bool, 0 <= len, true), ghost fits: Eq(Bool, len <= n - from, true),
+  ghost klo: Eq(Bool, 0 <= first, true)
+) -> chacha.Mixed(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (
+    b: Bytes(n) = b, x: I32s(512) = x, at: i64 = from, left: i64 = len, j: i64 = first,
+    count: i64 = count, ghost alo: Eq(Bool, 0 <= at, true), ghost llo: Eq(Bool, 0 <= left, true),
+    ghost ahi: Eq(Bool, left <= n - at, true), ghost jlo: Eq(Bool, 0 <= j, true)
+  ) -> chacha.Mixed(n) {
+    if left == 0 {
+      break(chacha.Mixed.mk(n, b, x))
+    } else if j < 32 {
+      let len = if left < 64 { left } else { 64 };
+      let b = chacha.mix_block(n, b, at, len, x, j);
+      continue(b, x, at + len, left - len, j + 1, count + 1)
+    } else {
+      continue(b, chacha.stream(x, key, nonce, count, chacha.lanes(left)), at, left, 0, count)
+    }
+  }
+}
+
+// ----- Poly1305 -----
+//
+// Numbers modulo 2^130 - 5 in three parts of 44, 44 and 42 bits.
+
+type chacha.Mac {
+  mk(h0: i64, h1: i64, h2: i64),
+}
+
+// The key of a tag: `r` in parts, 20 times the upper two (what is above 2^130 comes back 5 times,
+// and the parts of a product are 2 bits off), and `s`.
+type chacha.MacKey {
+  mk(r0: i64, r1: i64, r2: i64, t1: i64, t2: i64, s0: i64, s1: i64),
+}
+
+fn chacha.mac_key(a: i64, b: i64, s0: i64, s1: i64) -> chacha.MacKey {
+  let r0 = i64.and(a, 17575274610687);
+  let r1 = i64.and(i64.or(i64.shr_u(a, 44), i64.shl(b, 20)), 17592181915647);
+  let r2 = i64.and(i64.shr_u(b, 24), 68719475727);
+  chacha.MacKey.mk(r0, r1, r2, 20 * r1, 20 * r2, s0, s1)
+}
+
+// The product divided by 2^44, for factors below 2^54.
+fn chacha.high(a: i64, b: i64) -> i64 {
+  i64.mul_high(i64.shl(a, 10), i64.shl(b, 10))
+}
+
+// `(h + the block of the words a and b + 2^128) * r`. A column of products is kept as the sum `l` of
+// the products modulo 2^64 and the sum `h` of the products divided by 2^44; `l - h * 2^44` is
+// the sum of their low 44 bits, exactly, since that is far below 2^64.
+fn chacha.absorb(m: chacha.Mac, k: chacha.MacKey, a: i64, b: i64) -> chacha.Mac {
+  let mk(r0, r1, r2, t1, t2, s0, s1) = k;
+  let m44 = 17592186044415;
+  let h0 = m.h0 + i64.and(a, m44);
+  let h1 = m.h1 + i64.and(i64.or(i64.shr_u(a, 44), i64.shl(b, 20)), m44);
+  let h2 = m.h2 + i64.or(i64.shr_u(b, 24), 1099511627776);
+  let l0 = h0 * r0 + h1 * t2 + h2 * t1;
+  let l1 = h0 * r1 + h1 * r0 + h2 * t2;
+  let l2 = h0 * r2 + h1 * r1 + h2 * r0;
+  let g0 = chacha.high(h0, r0) + chacha.high(h1, t2) + chacha.high(h2, t1);
+  let g1 = chacha.high(h0, r1) + chacha.high(h1, r0) + chacha.high(h2, t2);
+  let g2 = chacha.high(h0, r2) + chacha.high(h1, r1) + chacha.high(h2, r0);
+  let d0 = l0 - i64.shl(g0, 44);
+  let d1 = l1 - i64.shl(g1, 44) + g0 + i64.shr_u(d0, 44);
+  let d2 = l2 - i64.shl(g2, 44) + g1 + i64.shr_u(d1, 44);
+  let e0 = i64.and(d0, m44) + 5 * (i64.shl(g2, 2) + i64.shr_u(d2, 42));
+  chacha.Mac.mk(i64.and(e0, m44), i64.and(d1, m44) + i64.shr_u(e0, 44), i64.and(d2, 4398046511103))
+}
+
+// Absorbs the whole blocks of 16 bytes among the `len` bytes of `b` from `from` on.
+proc chacha.absorb_blocks(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, m: chacha.Mac, k: chacha.MacKey,
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> chacha.Mac {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (i: i64 = 0, m: chacha.Mac = m, ghost lo: Eq(Bool, 0 <= i, true)) -> chacha.Mac {
+    if i <= len - 16 {
+      continue(
+        i + 16, chacha.absorb(m, k, word.load(n, b, from + i), word.load(n, b, from + i + 8))
+      )
+    } else {
+      break(m)
+    }
+  }
+}
+
+// Absorbs the `len` bytes of `b` from `from` on, and zeros up to a multiple of 16.
+proc chacha.absorb_padded(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, m: chacha.Mac, k: chacha.MacKey,
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> chacha.Mac {
+  let m = chacha.absorb_blocks(n, b, from, len, m, k);
+  let rest = i64.and(len, 15);
+  if rest == 0 {
+    m
+  } else {
+    let last = word.put_bytes(16, Bytes.new(16, 0), 0, n, b, from + (len - rest), rest);
+    let m = chacha.absorb(m, k, word.load(16, last, 0), word.load(16, last, 8));
+    Bytes.drop(16, last);
+    m
+  }
+}
+
+proc chacha.absorb_text(ref s: Str, m: chacha.Mac, k: chacha.MacKey) -> chacha.Mac {
+  let n = Str.len(s);
+  if n == 0 {
+    m
+  } else {
+    let b = word.put_text(n, Bytes.new(n, 0), 0, s, 0, n);
+    let m = chacha.absorb_padded(n, b, 0, n, m, k);
+    Bytes.drop(n, b);
+    m
+  }
+}
+
+type chacha.Tag { mk(a: i64, b: i64) }
+
+// The tag: `h` modulo 2^130 - 5, plus `s`, modulo 2^128.
+fn chacha.tag(m: chacha.Mac, k: chacha.MacKey) -> chacha.Tag {
+  let m44 = 17592186044415;
+  let m42 = 4398046511103;
+  let h2 = m.h2 + i64.shr_u(m.h1, 44);
+  let h1 = i64.and(m.h1, m44);
+  let h0 = m.h0 + 5 * i64.shr_u(h2, 42);
+  let h2 = i64.and(h2, m42);
+  let h1 = h1 + i64.shr_u(h0, 44);
+  let h0 = i64.and(h0, m44);
+  let h2 = h2 + i64.shr_u(h1, 44);
+  let h1 = i64.and(h1, m44);
+  let h0 = h0 + 5 * i64.shr_u(h2, 42);
+  let h2 = i64.and(h2, m42);
+  let h1 = h1 + i64.shr_u(h0, 44);
+  let h0 = i64.and(h0, m44);
+  // `h - p` if that is not negative.
+  let g0 = h0 + 5;
+  let g1 = h1 + i64.shr_u(g0, 44);
+  let g2 = h2 + i64.shr_u(g1, 44) - 4398046511104;
+  let keep = i64.shr_s(g2, 63);
+  let h0 = ct.pick(keep, h0, i64.and(g0, m44));
+  let h1 = ct.pick(keep, h1, i64.and(g1, m44));
+  let h2 = ct.pick(keep, h2, g2);
+  let a = i64.or(h0, i64.shl(h1, 44));
+  let b = i64.or(i64.shr_u(h1, 20), i64.shl(h2, 24));
+  let sum = a + k.s0;
+  // The carry out of the sum of two numbers without sign.
+  let carry = i64.shr_u(i64.or(i64.and(a, k.s0), i64.and(i64.or(a, k.s0), i64.xor(sum, -1))), 63);
+  chacha.Tag.mk(sum, b + k.s1 + carry)
+}
+
+// The tag of a text with a key of 32 bytes that is used once: Poly1305 alone, for which the last
+// block is not filled with zeros but ends with a byte 1. For tests.
+proc chacha.poly1305(ref key: Bytes(32), ref s: Str) -> chacha.Tag {
+  let k = chacha.mac_key(
+    word.load(32, key, 0), word.load(32, key, 8), word.load(32, key, 16), word.load(32, key, 24)
+  );
+  let n = Str.len(s);
+  let b = word.put_text(n, Bytes.new(n, 0), 0, s, 0, n);
+  let m = chacha.absorb_blocks(n, b, 0, n, chacha.Mac.mk(0, 0, 0), k);
+  let rest = i64.and(n, 15);
+  let m = if rest == 0 {
+    m
+  } else {
+    let last = word.put_bytes(16, Bytes.new(16, 0), 0, n, b, n - rest, rest);
+    let last = Bytes.set(16, last, rest, 1);
+    // `absorb` adds 2^128, which is not wanted here: it is taken from the highest part before.
+    let mk(h0, h1, h2) = m;
+    let m = chacha.absorb(
+      chacha.Mac.mk(h0, h1, h2 - 1099511627776), k, word.load(16, last, 0), word.load(16, last, 8)
+    );
+    Bytes.drop(16, last);
+    m
+  };
+  Bytes.drop(n, b);
+  chacha.tag(m, k)
+}
+
+// ----- Together -----
+
+// The tag of `ad` and the `len` bytes of `b` from `from` on, which are encrypted.
+proc chacha.tag_of(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, ref ad: Str, k: chacha.MacKey,
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> chacha.Tag {
+  let m = chacha.absorb_text(ad, chacha.Mac.mk(0, 0, 0), k);
+  let m = chacha.absorb_padded(n, b, from, len, m, k);
+  chacha.tag(chacha.absorb(m, k, Str.len(ad), len), k)
+}
+
+// The key of the tag: the first 32 bytes of block 0.
+fn chacha.mac_key_of(ref x: I32s(512)) -> chacha.MacKey {
+  chacha.mac_key(
+    chacha.pair(x, 0, 0), chacha.pair(x, 0, 1), chacha.pair(x, 0, 2), chacha.pair(x, 0, 3)
+  )
+}
+
+proc chacha.wipe_stream(x: I32s(512)) -> Unit {
+  let x = loop (i: i64 = 0, x: I32s(512) = x, ghost lo: Eq(Bool, 0 <= i, true)) -> I32s(512) {
+    if i < 512 { continue(i + 1, I32s.set(512, x, i, 0)) } else { break(x) }
+  };
+  I32s.drop(512, x)
+}
+
+// Encrypts the `len` bytes of `b` from `from` on and puts the tag of 16 bytes behind them. The tag
+// also covers `ad`.
+proc chacha.seal(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: Bytes(32),
+  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
+) -> Bytes(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  // Block 0 is for the tag, those from 1 on for the text.
+  let x = chacha.stream(
+    I32s.new(512, 0), key, nonce, 0, chacha.lanes(if len < 1920 { len + 64 } else { 2048 })
+  );
+  let k = chacha.mac_key_of(x);
+  let mk(b, x) = chacha.apply(n, b, from, len, x, key, nonce, 1, 1);
+  chacha.wipe_stream(x);
+  let mk(t0, t1) = chacha.tag_of(n, b, from, len, ad, k);
+  word.store(n, word.store(n, b, from + len, t0), from + len + 8, t1)
+}
+
+type chacha.Opened(n: i64) : Own {
+  ok(b: Bytes(n)),
+  // The tag is not the right one. The buffer is as it was.
+  forged(b: Bytes(n)),
+}
+
+// Checks the tag behind the `len` bytes of `b` from `from` on, and decrypts them if it is right.
+proc chacha.open(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: Bytes(32),
+  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
+) -> chacha.Opened(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  let x = chacha.stream(
+    I32s.new(512, 0), key, nonce, 0, chacha.lanes(if len < 1920 { len + 64 } else { 2048 })
+  );
+  let k = chacha.mac_key_of(x);
+  let mk(t0, t1) = chacha.tag_of(n, b, from, len, ad, k);
+  let differ = i64.or(
+    i64.xor(t0, word.load(n, b, from + len)), i64.xor(t1, word.load(n, b, from + len + 8))
+  );
+  if differ == 0 {
+    let mk(b, x) = chacha.apply(n, b, from, len, x, key, nonce, 1, 1);
+    chacha.wipe_stream(x);
+    chacha.Opened.ok(n, b)
+  } else {
+    chacha.wipe_stream(x);
+    chacha.Opened.forged(n, b)
+  }
+}

@@ -1,0 +1,233 @@
+// Reading DER (X.690), the form that certificates and keys have. `import "std/crypto/der.vow";`
+//
+// Nothing is copied: a value is a range of the string. Only the one right form of everything is
+// accepted: lengths in as few bytes as can be, numbers without needless zeros. A range never reaches
+// beyond the one that it was read from, and bytes are only read by functions that look whether they
+// are there.
+
+import "std/text.vow";
+
+type der.Item {
+  // What stands from `from` up to and without `to` is the content.
+  ok(tag: i64, from: i64, to: i64),
+  bad,
+}
+
+// The value that begins at `at` and ends before `end` or there.
+fn der.item(ref s: Str, at: i64, end: i64) -> der.Item {
+  if 0 <= at && at < end && end <= Str.len(s) {
+    let tag = text.byte_at(s, at);
+    let first = if at + 1 < end { text.byte_at(s, at + 1) } else { 128 };
+    let more = if first < 128 { 0 } else { first - 128 };
+    let from = at + 2 + more;
+    // Up to three bytes of length: 16 megabytes.
+    if i64.and(tag, 31) == 31 || first == 128 || 3 < more || end < from {
+      der.Item.bad
+    } else {
+      let a = text.byte_at(s, at + 2);
+      let b = text.byte_at(s, at + 3);
+      let c = text.byte_at(s, at + 4);
+      let len = if more == 0 {
+        first
+      } else if more == 1 {
+        a
+      } else if more == 2 {
+        256 * a + b
+      } else {
+        65536 * a + 256 * b + c
+      };
+      let least = if more == 0 {
+        0
+      } else if more == 1 {
+        128
+      } else if more == 2 {
+        256
+      } else {
+        65536
+      };
+      if len < least || end - from < len {
+        der.Item.bad
+      } else {
+        der.Item.ok(tag, from, from + len)
+      }
+    }
+  } else {
+    der.Item.bad
+  }
+}
+
+// The same, but only with this tag.
+fn der.expect(ref s: Str, tag: i64, at: i64, end: i64) -> der.Item {
+  match der.item(s, at, end) {
+    ok(t, from, to) => if t == tag { der.Item.ok(t, from, to) } else { der.Item.bad },
+    bad => der.Item.bad,
+  }
+}
+
+// The same, and nothing may stand behind it.
+fn der.only(ref s: Str, tag: i64, at: i64, end: i64) -> der.Item {
+  match der.expect(s, tag, at, end) {
+    ok(t, from, to) => if to == end { der.Item.ok(t, from, to) } else { der.Item.bad },
+    bad => der.Item.bad,
+  }
+}
+
+// Whether the bytes from `from` up to and without `to` are `what`.
+fn der.is(ref s: Str, from: i64, to: i64, ref what: Str) -> Bool {
+  to - from == Str.len(what) && text.matches_at(s, what, from)
+}
+
+// Whether two ranges of two strings hold the same.
+proc der.same(ref s: Str, from: i64, to: i64, ref t: Str, at: i64, end: i64) -> Bool {
+  if to - from == end - at {
+    loop (i: i64 = 0) -> Bool {
+      if i < to - from {
+        if text.byte_at(s, from + i) == text.byte_at(t, at + i) {
+          continue(i + 1)
+        } else {
+          break(false)
+        }
+      } else {
+        break(true)
+      }
+    }
+  } else {
+    false
+  }
+}
+
+type der.Number : Own { ok(s: Str), bad }
+
+// The content of an INTEGER that is not negative, without zeros in front (0 is the empty string).
+fn der.number(ref s: Str, from: i64, to: i64) -> der.Number {
+  let a = text.byte_at(s, from);
+  let b = text.byte_at(s, from + 1);
+  if to <= from || 128 <= a || (a == 0 && from + 1 < to && b < 128) {
+    der.Number.bad
+  } else {
+    der.Number.ok(
+      text.append_range(text.with_capacity(to - from), s, if a == 0 { from + 1 } else { from }, to)
+    )
+  }
+}
+
+// Reads an INTEGER that is not negative at `at`.
+fn der.number_at(ref s: Str, at: i64, end: i64) -> der.Number {
+  match der.expect(s, 2, at, end) {
+    ok(t, from, to) => der.number(s, from, to),
+    bad => der.Number.bad,
+  }
+}
+
+// ----- Times -----
+
+// Two digits as a number, or -1000000 so that everything made of it is out of range.
+fn der.two(ref s: Str, at: i64) -> i64 {
+  let a = text.byte_at(s, at) - 48;
+  let b = text.byte_at(s, at + 1) - 48;
+  if 0 <= a && a <= 9 && 0 <= b && b <= 9 { 10 * a + b } else { -1000000 }
+}
+
+// How many days a month has.
+fn der.month_days(year: i64, month: i64) -> i64 {
+  if month == 2 {
+    if i64.rem(year, 4) == 0 && (i64.rem(year, 100) != 0 || i64.rem(year, 400) == 0) {
+      29
+    } else {
+      28
+    }
+  } else if month == 4 || month == 6 || month == 9 || month == 11 {
+    30
+  } else {
+    31
+  }
+}
+
+// The days from the beginning of 1970 to a day, for years from 0 on.
+fn der.days(year: i64, month: i64, day: i64) -> i64 {
+  // Years that begin in March have the day that is sometimes there at their end.
+  let y = if month <= 2 { year + 399 } else { year + 400 };
+  let m = if month <= 2 { month + 9 } else { month - 3 };
+  365 * y + i64.div(y, 4) - i64.div(y, 100) + i64.div(y, 400) + i64.div(153 * m + 2, 5) + day - 1
+    - 719468 - 146097
+}
+
+type der.Time { ok(seconds: i64), bad }
+
+// A UTCTime (tag 23, two digits of the year, from 1950 to 2049) or GeneralizedTime (tag 24) as
+// certificates have them, down to the second and with a Z, as seconds since 1970 began.
+fn der.time(ref s: Str, tag: i64, from: i64, to: i64) -> der.Time {
+  let short = der.two(s, from);
+  let year = if tag == 23 {
+    if short < 50 { 2000 + short } else { 1900 + short }
+  } else {
+    100 * short + der.two(s, from + 2)
+  };
+  let at = if tag == 23 { from + 2 } else { from + 4 };
+  let month = der.two(s, at);
+  let day = der.two(s, at + 2);
+  let hour = der.two(s, at + 4);
+  let minute = der.two(s, at + 6);
+  let second = der.two(s, at + 8);
+  if (tag == 23 || tag == 24) && to == at + 11 && text.byte_at(s, at + 10) == 'Z' && 0 <= year && 1
+    <= month && month <= 12 && 1 <= day && day <= der.month_days(year, month) && 0 <= hour && hour
+    <= 23 && 0 <= minute && minute <= 59 && 0 <= second && second <= 59 {
+    der.Time.ok(86400 * der.days(year, month, day) + 3600 * hour + 60 * minute + second)
+  } else {
+    der.Time.bad
+  }
+}
+
+// ----- Signatures -----
+
+// The bytes of a number with zeros in front, `size` in all, at the end of `r`.
+proc der.push_wide(r: Str, ref x: Str, size: i64) -> Str {
+  let r = loop (i: i64 = Str.len(x), r: Str = r) -> Str {
+    if i < size { continue(i + 1, text.push_byte(r, 0)) } else { break(r) }
+  };
+  Str.concat(r, x)
+}
+
+// An ECDSA signature as certificates and TLS have it, two numbers in a sequence, as `std/crypto/ecdsa.vow`
+// wants it: both with `size` bytes. The empty string if it is none.
+proc der.signature(ref s: Str, from: i64, to: i64, size: i64) -> Str {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => "" };
+  let ok(t1, r1, r2) = der.expect(s, 2, a, b) else { bad => "" };
+  let ok(t2, s1, s2) = der.only(s, 2, r2, b) else { bad => "" };
+  let ok(x) = der.number(s, r1, r2) else { bad => "" };
+  match der.number(s, s1, s2) {
+    bad => {
+      Str.drop(x);
+      ""
+    },
+    ok(y) => {
+      let r = if Str.len(x) <= size && Str.len(y) <= size {
+        der.push_wide(der.push_wide("", x, size), y, size)
+      } else {
+        ""
+      };
+      Str.drop(x);
+      Str.drop(y);
+      r
+    },
+  }
+}
+
+// Appends an INTEGER, given by the bytes of `s` from `from` up to and without `to`.
+proc der.push_number(r: Str, ref s: Str, from: i64, to: i64) -> Str {
+  let from = loop (i: i64 = from) -> i64 {
+    if i < to - 1 && text.byte_at(s, i) == 0 { continue(i + 1) } else { break(i) }
+  };
+  let sign = 128 <= text.byte_at(s, from);
+  let r = text.push_byte(text.push_byte(r, 2), to - from + (if sign { 1 } else { 0 }));
+  text.append_range(if sign { text.push_byte(r, 0) } else { r }, s, from, to)
+}
+
+// The opposite of `der.signature`. Its length fits in one byte: at most 2 * (2 + 49).
+proc der.of_signature(ref s: Str) -> Str {
+  let half = i64.shr_u(Str.len(s), 1);
+  let inner = der.push_number(der.push_number("", s, 0, half), s, half, 2 * half);
+  let r = Str.concat(text.push_byte(text.push_byte("", 48), Str.len(inner)), inner);
+  Str.drop(inner);
+  r
+}

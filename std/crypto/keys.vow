@@ -1,0 +1,222 @@
+// Secret keys from files in PEM: PKCS #8 ("PRIVATE KEY"), SEC 1 ("EC PRIVATE KEY") and PKCS #1 ("RSA
+// PRIVATE KEY"). `import "std/crypto/keys.vow";`
+
+import "std/crypto/der.vow";
+import "std/crypto/ecdsa.vow";
+import "std/crypto/pem.vow";
+import "std/crypto/rsa.vow";
+import "std/crypto/x509.vow";
+
+type keys.Key : Own {
+  // On the curve with this many bits: a number with as many bytes as a coordinate.
+  ec(bits: i64, d: Str),
+  // From 2048 to 4096 bits.
+  rsa(k: rsa.Key),
+}
+
+fn keys.clone(ref k: keys.Key) -> keys.Key {
+  match k {
+    ec(bits, d) => keys.Key.ec(bits, Str.clone(d)),
+    rsa(k) => keys.Key.rsa(rsa.clone_key(k)),
+  }
+}
+
+proc keys.drop(k: keys.Key) -> Unit {
+  match k {
+    ec(bits, d) => ct.wipe_text(d),
+    rsa(k) => rsa.drop_key(k),
+  }
+}
+
+type keys.Read : Own {
+  ok(k: keys.Key),
+  // No key in one of the three forms, or one with a password, or of a kind that cannot sign here.
+  bad,
+}
+
+// The bytes of `s` from `from` up to and without `to`, in memory of exactly that size, so that wiping
+// it wipes all there was.
+proc keys.part(ref s: Str, from: i64, to: i64) -> Str {
+  let n = to - from;
+  if 0 <= from && from <= to && to <= Str.len(s) && 0 <= n {
+    Bytes.to_str(n, word.put_text(n, Bytes.new(n, 0), 0, s, from, n))
+  } else {
+    ""
+  }
+}
+
+// ECPrivateKey ::= SEQUENCE { INTEGER 1, OCTET STRING, [0] the curve OPTIONAL, [1] the public key OPTIONAL }
+proc keys.read_ec(ref s: Str, from: i64, to: i64, bits: i64) -> keys.Read {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => keys.Read.bad };
+  let ok(t1, a1, b1) = der.expect(s, 2, a, b) else { bad => keys.Read.bad };
+  let ok(t2, a2, b2) = der.expect(s, 4, b1, b) else { bad => keys.Read.bad };
+  let named = match der.expect(s, 160, b2, b) {
+    bad => 0,
+    ok(t3, a3, b3) => if der.is(s, a3, b3, "\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07") {
+      256
+    } else if der.is(s, a3, b3, "\x06\x05\x2b\x81\x04\x00\x22") {
+      384
+    } else {
+      -1
+    },
+  };
+  let bits = if bits == 0 { named } else if named == 0 || named == bits { bits } else { -1 };
+  if (bits == 256 || bits == 384) && b2 - a2 == ec.size(bits) && der.is(s, a1, b1, "\x01") {
+    keys.Read.ok(keys.Key.ec(bits, keys.part(s, a2, b2)))
+  } else {
+    keys.Read.bad
+  }
+}
+
+// An INTEGER at `at`, and what is behind it.
+type keys.Next : Own { ok(s: Str, at: i64), bad }
+
+proc keys.next(ref s: Str, at: i64, end: i64) -> keys.Next {
+  match der.expect(s, 2, at, end) {
+    bad => keys.Next.bad,
+    ok(t, a, b) => {
+      let from = if text.byte_at(s, a) == 0 && a + 1 < b { a + 1 } else { a };
+      if a < b && text.byte_at(s, a) < 128 {
+        keys.Next.ok(keys.part(s, from, b), b)
+      } else {
+        keys.Next.bad
+      }
+    },
+  }
+}
+
+proc keys.wipe_list(l: text.List) -> Unit {
+  loop (l: text.List = l) -> Unit {
+    match l {
+      nil => break(Unit.unit),
+      cons(s, rest) => {
+        ct.wipe_text(s);
+        continue(rest)
+      },
+    }
+  }
+}
+
+type keys.Took : Own { mk(s: Str, rest: text.List) }
+
+fn keys.take(l: text.List) -> keys.Took {
+  match l {
+    nil => keys.Took.mk("", text.List.nil),
+    cons(s, rest) => keys.Took.mk(s, rest),
+  }
+}
+
+// RSAPrivateKey ::= SEQUENCE { 0, n, e, d, p, q, d mod p - 1, d mod q - 1, 1 / q mod p }
+proc keys.read_rsa(ref s: Str, from: i64, to: i64) -> keys.Read {
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => keys.Read.bad };
+  let ok(t0, a0, b0) = der.expect(s, 2, a, b) else { bad => keys.Read.bad };
+  if !der.is(s, a0, b0, "\x00") {
+    keys.Read.bad
+  } else {
+    // All that could be read, the last first.
+    let all = loop (i: i64 = 0, at: i64 = b0, all: text.List = text.List.nil) -> text.List {
+      if i < 8 {
+        match keys.next(s, at, b) {
+          ok(x, next) => continue(i + 1, next, text.List.cons(x, all)),
+          bad => break(all),
+        }
+      } else {
+        break(all)
+      }
+    };
+    let full = text.length(all) == 8;
+    let mk(qinv, all) = keys.take(all);
+    let mk(dq, all) = keys.take(all);
+    let mk(dp, all) = keys.take(all);
+    let mk(q, all) = keys.take(all);
+    let mk(p, all) = keys.take(all);
+    let mk(d, all) = keys.take(all);
+    let mk(e, all) = keys.take(all);
+    let mk(n, all) = keys.take(all);
+    keys.wipe_list(all);
+    ct.wipe_text(d);
+    // The sizes that `rsa.sign_pss` works with, and that others accept.
+    let bits = mont.bits(n);
+    let k = rsa.Key.mk(n, e, p, q, dp, dq, qinv);
+    if full && 2048 <= bits && bits <= 4096 {
+      keys.Read.ok(keys.Key.rsa(k))
+    } else {
+      rsa.drop_key(k);
+      keys.Read.bad
+    }
+  }
+}
+
+// PrivateKeyInfo ::= SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING, [0] attributes OPTIONAL }
+proc keys.read_any(ref s: Str) -> keys.Read {
+  let ok(t, a, b) = der.only(s, 48, 0, Str.len(s)) else { bad => keys.Read.bad };
+  let ok(t0, a0, b0) = der.expect(s, 2, a, b) else { bad => keys.Read.bad };
+  let ok(t1, a1, b1) = der.expect(s, 48, b0, b) else { bad => keys.Read.bad };
+  let ok(t2, a2, b2) = der.expect(s, 4, b1, b) else { bad => keys.Read.bad };
+  let kind = x509.kind(s, a1, b1);
+  if kind == 1 {
+    keys.read_rsa(s, a2, b2)
+  } else if kind == 0 {
+    keys.Read.bad
+  } else {
+    keys.read_ec(s, a2, b2, kind)
+  }
+}
+
+// The first secret key in a file.
+proc keys.read(ref file: Str) -> keys.Read {
+  match pem.find(file, "PRIVATE KEY", 0) {
+    ok(s, next) => {
+      let r = keys.read_any(s);
+      ct.wipe_text(s);
+      r
+    },
+    bad => keys.Read.bad,
+    none => match pem.find(file, "EC PRIVATE KEY", 0) {
+      ok(s, next) => {
+        let r = keys.read_ec(s, 0, Str.len(s), 0);
+        ct.wipe_text(s);
+        r
+      },
+      bad => keys.Read.bad,
+      none => match pem.find(file, "RSA PRIVATE KEY", 0) {
+        ok(s, next) => {
+          let r = keys.read_rsa(s, 0, Str.len(s));
+          ct.wipe_text(s);
+          r
+        },
+        bad => keys.Read.bad,
+        none => keys.Read.bad,
+      },
+    },
+  }
+}
+
+// Whether the key is the one that the certificate `c` in `s` is for.
+proc keys.belongs(ref k: keys.Key, ref s: Str, c: x509.Cert) -> Bool {
+  match k {
+    ec(bits, d) => c.kind == bits && (
+      match ecdsa.public(bits, d) {
+        bad_key => false,
+        ok(point) => {
+          let ok = der.is(s, c.key.from, c.key.to, point);
+          Str.drop(point);
+          ok
+        },
+      }
+    ),
+    rsa(k) => c.kind == 1 && (
+      match der.only(s, 48, c.key.from, c.key.to) {
+        bad => false,
+        ok(t, a, b) => match der.number_at(s, a, b) {
+          bad => false,
+          ok(n) => {
+            let ok = Str.eq(n, k.n);
+            Str.drop(n);
+            ok
+          },
+        },
+      }
+    ),
+  }
+}

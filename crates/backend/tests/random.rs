@@ -100,8 +100,9 @@ const FLOATS: [f64; 28] = [
 /// Constant divisors that the backends special-case or that are edge cases.
 const DIVISORS: [i64; 14] = [1, -1, 2, -2, 4, 8, -16, 1 << 32, -(1 << 40), 1 << 62, i64::MIN, 3, 7, -7];
 
-/// The bit operations; shift counts are random values, so mostly outside `0..64`.
-const BITS: [PrimOp; 6] = [PrimOp::And, PrimOp::Or, PrimOp::Xor, PrimOp::Shl, PrimOp::ShrU, PrimOp::ShrS];
+/// The bit operations and the high half of a product; shift counts are random values, so
+/// mostly outside `0..64`.
+const BITS: [PrimOp; 7] = [PrimOp::And, PrimOp::Or, PrimOp::Xor, PrimOp::Shl, PrimOp::ShrU, PrimOp::ShrS, PrimOp::MulHigh];
 
 const INTERESTING: [i64; 14] = [0, 1, -1, 2, -2, 3, 7, 10, 255, 256, i64::MIN, i64::MAX, i64::MIN + 1, i64::MAX - 1];
 

@@ -1446,6 +1446,17 @@ impl FnTable {
         self.load_fn(types, tid)
     }
 
+    /// A function that gives a value of any type because it never returns: for what cannot
+    /// happen. If it does, the program ends as if memory had run out.
+    pub(crate) fn never(&mut self, ty: Ty) -> FuncId {
+        let name = format!("rt.never.{ty:?}");
+        self.memo(&name.clone(), |_, own| {
+            let mut fb = Fb::new(&[]);
+            let body = fb.seq(prim(PrimOp::Abort, vec![int(OOM_STATUS)]), call(own, Vec::new()));
+            fb.finish(&name, ty, body)
+        })
+    }
+
     // ----- Arrays -----
 
     /// Stores the element `v` (an expression without effects) of an array at `addr`.

@@ -76,6 +76,7 @@ mod threads;
 mod vector;
 mod wasm;
 mod wasmopt;
+mod wide;
 mod world;
 mod x86;
 mod x86opt;
@@ -264,6 +265,11 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
         if in_order.is_some() {
             validated = check::validate_for(program, Target::Wasm)?;
         }
+        let in_halves = wide::in_halves(program);
+        let program = in_halves.as_ref().unwrap_or(program);
+        if in_halves.is_some() {
+            validated = check::validate_for(program, Target::Wasm)?;
+        }
         if options.optimize {
             match optimizing_wasm(program, &validated, options, wasm::emit) {
                 // As on x86-64: the plain emitter's bounds were checked by `validate`.
@@ -300,6 +306,8 @@ fn optimizing_wasm(
 #[doc(hidden)]
 pub fn optimized_wasm(program: &Program, bounds_checks: bool) -> Result<Vec<u8>, BackendError> {
     on_big_stack(|| {
+        let in_halves = wide::in_halves(program);
+        let program = in_halves.as_ref().unwrap_or(program);
         let validated = check::validate_for(program, Target::Wasm)?;
         let options = Options { optimize: true, bounds_checks, ..Options::default() };
         optimizing_wasm(program, &validated, &options, |_, _| Err(BackendError::limit("no other emitter")))

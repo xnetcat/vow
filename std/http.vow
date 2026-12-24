@@ -18,10 +18,13 @@
 // a reader guess: line ends without a carriage return, spaces before a colon, continued
 // lines, more than one length, a length together with a transfer coding, numbers with signs.
 //
-// A message is read as a whole into memory, within the limits of `http.Limits`. There is no
-// TLS: put a proxy in front.
+// A message is read as a whole into memory, within the limits of `http.Limits`.
+//
+// With TLS a server takes connections by `http.open_secure` or `http.serve_secure`; a client
+// uses it for addresses that begin with `https://`. See `std/tls.vow` and docs/TLS.md.
 
 import "std/net.vow";
+import "std/tls.vow";
 import "std/chan.vow";
 
 // ----- Limits -----
@@ -216,12 +219,46 @@ fn http.reason(status: i64) -> Str {
 // What is wrong with a message or a connection, as one number: from 400 on the status a server
 // answers, a negative one minus the code of the operation that failed.
 
+// How the bytes of a connection go over it: as they are, or encrypted.
+type http.Wire : Own { plain, secure(t: tls.State) }
+
 // A connection being read. `until`: when the message must be complete, on
 // `time.monotonic`; 0 as long as one read was enough. (So a message that comes in one piece
 // costs no system call but the read.) `total`: as in `http.Limits`.
-type http.In : Own { mk(r: io.Reader, until: i64, total: i64) }
+type http.In : Own { mk(r: io.Reader, until: i64, total: i64, w: http.Wire) }
 
-proc http.close_in(i: http.In) -> Unit { let mk(r, until, total) = i; io.close_reader(r); }
+// Closes the connection. With TLS the other side is told that nothing is missing, or what is wrong.
+proc http.close_in(i: http.In) -> Unit {
+  let mk(r, until, total, w) = i;
+  match w { plain => io.close_reader(r), secure(t) => tls.close(tls.Conn.mk(r, t)) }
+  Unit.unit
+}
+
+type http.Filled : Own {
+  // Something came. With TLS there is perhaps nothing to take from it yet.
+  some(r: io.Reader, w: http.Wire),
+  end(r: io.Reader, w: http.Wire),
+  // The problem.
+  bad(r: io.Reader, w: http.Wire, problem: i64),
+}
+
+fn http.problem(code: i64) -> i64 { if code == io.timed_out() { 408 } else { -code } }
+
+// Reads once, if nothing is there to take.
+proc http.fill(r: io.Reader, w: http.Wire) -> http.Filled {
+  match w {
+    plain => match io.fill(r) {
+      some(r) => http.Filled.some(r, http.Wire.plain),
+      end(r) => http.Filled.end(r, http.Wire.plain),
+      error(r, code) => http.Filled.bad(r, http.Wire.plain, http.problem(code)),
+    },
+    secure(t) => match tls.pull(r, t) {
+      some(r, t) => http.Filled.some(r, http.Wire.secure(t)),
+      end(r, t) => http.Filled.end(r, http.Wire.secure(t)),
+      error(r, t, code) => http.Filled.bad(r, http.Wire.secure(t), http.problem(code)),
+    },
+  }
+}
 
 type http.More : Own {
   some(i: http.In),
@@ -231,14 +268,14 @@ type http.More : Own {
 // Reads the next piece of a message. The end of the input is the error 400: a message has not
 // ended.
 proc http.more(i: http.In) -> http.More {
-  let mk(r, until, total) = i;
+  let mk(r, until, total, w) = i;
   let now = time.monotonic();
   let until = if until == 0 { time.after(now, total) } else { until };
-  if until <= now { http.More.bad(http.In.mk(r, until, total), 408) } else {
-    match io.fill(r) {
-      some(r) => http.More.some(http.In.mk(r, until, total)),
-      end(r) => http.More.bad(http.In.mk(r, until, total), 400),
-      error(r, code) => http.More.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { -code }),
+  if until <= now { http.More.bad(http.In.mk(r, until, total, w), 408) } else {
+    match http.fill(r, w) {
+      some(r, w) => http.More.some(http.In.mk(r, until, total, w)),
+      end(r, w) => http.More.bad(http.In.mk(r, until, total, w), 400),
+      bad(r, w, problem) => http.More.bad(http.In.mk(r, until, total, w), problem),
     }
   }
 }
@@ -255,18 +292,18 @@ fn http.over(most: i64) -> i64 { if most < 9223372036854775807 { most + 1 } else
 // `long`. A CR elsewhere in it is left to the checks of what the line means: none allows it.
 proc http.line(i: http.In, most: i64, long: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
-    let mk(r, until, total) = i;
+    let mk(r, until, total, w) = i;
     match io.take_until(r, s, '\n', http.over(most)) {
       found(r, s) => {
-        let i = http.In.mk(r, until, total);
+        let i = http.In.mk(r, until, total, w);
         let n = Str.len(s);
         if text.byte_at(s, n - 1) == '\r' { break(http.Piece.ok(i, text.truncate(s, n - 1))) } else {
           Str.drop(s);
           break(http.Piece.bad(i, 400))
         }
       },
-      full(r, s) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), long)) },
-      more(r, s) => match http.more(http.In.mk(r, until, total)) {
+      full(r, s) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total, w), long)) },
+      more(r, s) => match http.more(http.In.mk(r, until, total, w)) {
         some(i) => continue(i, s),
         bad(i, problem) => { Str.drop(s); break(http.Piece.bad(i, problem)) },
       },
@@ -446,11 +483,11 @@ fn http.frame(f: http.Facts, minor: i64, missing: http.Frame) -> http.Frame {
 // Appends the next `n` bytes to `s`.
 proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = s, missing: i64 = n) -> http.Piece {
-    let mk(r, until, total) = i;
+    let mk(r, until, total, w) = i;
     let before = Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
     let missing = missing - (Str.len(s) - before);
-    let i = http.In.mk(r, until, total);
+    let i = http.In.mk(r, until, total, w);
     if missing <= 0 { break(http.Piece.ok(i, s)) } else {
       match http.more(i) {
         some(i) => continue(i, s, missing),
@@ -460,21 +497,22 @@ proc http.exactly(i: http.In, s: Str, n: i64) -> http.Piece {
   }
 }
 
-// Everything up to the end of the connection.
+// Everything up to the end of the connection. With TLS that has to be said: a connection that is only
+// cut off is an error.
 proc http.to_end(i: http.In, most: i64) -> http.Piece {
   loop (i: http.In = i, s: Str = "") -> http.Piece {
-    let mk(r, until, total) = i;
+    let mk(r, until, total, w) = i;
     let room = http.over(most) - Str.len(s);
     let mk(r, s) = io.take(r, s, room);
-    if most < Str.len(s) { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 413)) } else {
+    if most < Str.len(s) { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total, w), 413)) } else {
       // The end is no problem here.
       let now = time.monotonic();
       let until = if until == 0 { time.after(now, total) } else { until };
-      if until <= now { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), 408)) } else {
-        match io.fill(r) {
-          some(r) => continue(http.In.mk(r, until, total), s),
-          end(r) => break(http.Piece.ok(http.In.mk(r, until, total), s)),
-          error(r, code) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total), if code == io.timed_out() { 408 } else { -code })) },
+      if until <= now { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total, w), 408)) } else {
+        match http.fill(r, w) {
+          some(r, w) => continue(http.In.mk(r, until, total, w), s),
+          end(r, w) => break(http.Piece.ok(http.In.mk(r, until, total, w), s)),
+          bad(r, w, problem) => { Str.drop(s); break(http.Piece.bad(http.In.mk(r, until, total, w), problem)) },
         }
       }
     }
@@ -558,14 +596,45 @@ proc http.write(ref h: io.Handle, ref s: Str, total: i64) -> io.Done {
   }
 }
 
-proc http.write_in(ref i: http.In, ref s: Str) -> io.Done {
-  let mk(r, until, total) = i;
-  let mk(h, b, at, end, ended) = r;
-  http.write(h, s, total)
+proc http.write_to(ref r: io.Reader, ref s: Str, total: i64) -> io.Done { let mk(h, b, at, end, ended) = r; http.write(h, s, total) }
+
+type http.Sent : Own { ok(i: http.In), error(i: http.In, code: i64) }
+
+fn http.failure(ref s: http.Sent) -> i64 { match s { ok(i) => 0, error(i, code) => code } }
+
+// Encrypts and writes all of `s`, in pieces of 64 KiB.
+proc http.write_secure(r: io.Reader, t: tls.State, until: i64, total: i64, ref s: Str) -> http.Sent {
+  let n = Str.len(s);
+  if tls.is_over(t.out) { http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(t)), io.broken_pipe()) } else {
+    loop (r: io.Reader = r, t: tls.State = t, at: i64 = 0, ghost lo: Eq(Bool, 0 <= at, true), ghost hi: Eq(Bool, at <= n, true)) -> http.Sent {
+      if at == n { break(http.Sent.ok(http.In.mk(r, until, total, http.Wire.secure(t)))) } else {
+        let len = if n - at < 65536 { n - at } else { 65536 };
+        let mk(t, x) = tls.encode(t, s, at, len);
+        let done = http.write_to(r, x, total);
+        Str.drop(x);
+        match done {
+          ok => continue(r, t, at + len),
+          error(code) => break(http.Sent.error(http.In.mk(r, until, total, http.Wire.secure(tls.no_more(t))), code)),
+        }
+      }
+    }
+  }
+}
+
+proc http.write_in(i: http.In, ref s: Str) -> http.Sent {
+  let mk(r, until, total, w) = i;
+  match w {
+    plain => {
+      let done = http.write_to(r, s, total);
+      let i = http.In.mk(r, until, total, http.Wire.plain);
+      match done { ok => http.Sent.ok(i), error(code) => http.Sent.error(i, code) }
+    },
+    secure(t) => http.write_secure(r, t, until, total, s),
+  }
 }
 
 // Writes `head`, which it frees, and `body`: in one operation when the body is small.
-proc http.write_both(ref i: http.In, head: Str, ref body: Str) -> io.Done {
+proc http.write_both(i: http.In, head: Str, ref body: Str) -> http.Sent {
   if Str.len(body) < 65536 {
     let whole = Str.concat(head, body);
     let r = http.write_in(i, whole);
@@ -574,7 +643,7 @@ proc http.write_both(ref i: http.In, head: Str, ref body: Str) -> io.Done {
   } else {
     let r = http.write_in(i, head);
     Str.drop(head);
-    match r { ok => http.write_in(i, body), error(code) => io.Done.error(code) }
+    match r { ok(i) => http.write_in(i, body), error(i, code) => http.Sent.error(i, code) }
   }
 }
 
@@ -615,7 +684,30 @@ proc http.open(h: io.Handle, l: http.Limits) -> http.Conn {
   let mk(line, headers, count, body, wait, total) = l;
   net.set_no_delay(h);
   net.set_timeouts(h, wait, wait);
-  http.Conn.mk(http.In.mk(io.reader(h), 0, total), l, false)
+  http.Conn.mk(http.In.mk(io.reader(h), 0, total, http.Wire.plain), l, false)
+}
+
+// How long a handshake may take: as long as a message.
+fn http.handshake(l: http.Limits) -> i64 { let mk(line, headers, count, body, wait, total) = l; if total < 1 { 1 } else { total } }
+
+type http.Opened : Own { ok(c: http.Conn), error(code: i64) }
+
+// The same after the handshake of TLS, which may take as long as `total` in the limits.
+proc http.open_tls(o: tls.Opened, l: http.Limits) -> http.Opened {
+  let mk(line, headers, count, body, wait, total) = l;
+  match o {
+    error(code) => http.Opened.error(code),
+    ok(c) => {
+      tls.set_timeouts(c, wait, wait);
+      let mk(r, t) = c;
+      http.Opened.ok(http.Conn.mk(http.In.mk(r, 0, total, http.Wire.secure(t)), l, false))
+    }
+  }
+}
+
+// Takes a connection from `net.accept` for HTTPS. `id` is what `tls.identity` gives.
+proc http.open_secure(h: io.Handle, ref id: tls.Identity, l: http.Limits) -> http.Opened {
+  http.open_tls(tls.accept(h, id, "http/1.1", http.handshake(l)), l)
 }
 
 proc http.close(c: http.Conn) -> Unit { let mk(i, l, closes) = c; http.close_in(i) }
@@ -644,14 +736,20 @@ proc http.version(ref s: Str, at: i64) -> i64 {
   if good { if major == 49 { if minor == 48 { 0 } else { 1 } } else { 505 } } else { 400 }
 }
 
+// Whether everything that came was read.
+proc http.is_clean(ref i: http.In) -> Bool {
+  let mk(r, until, total, w) = i;
+  if io.buffered(r) == 0 { match w { plain => true, secure(t) => t.from == t.to } } else { false }
+}
+
 // Tells a client that waits before it sends a body to go on, unless some of it is here.
-proc http.go_on(ref i: http.In) -> Unit {
-  let mk(r, until, total) = i;
-  if io.buffered(r) == 0 {
+proc http.go_on(i: http.In) -> http.In {
+  if http.is_clean(i) {
     let s = "HTTP/1.1 100 Continue\r\n\r\n";
-    http.write_in(i, s);
-    Str.drop(s)
-  }
+    let sent = http.write_in(i, s);
+    Str.drop(s);
+    match sent { ok(i) => i, error(i, code) => i }
+  } else { i }
 }
 
 // How long `http://` or `https://` is at the start of `s`: 7, 8, or 0 when it is not there. A
@@ -733,9 +831,7 @@ proc http.read_rest(i: http.In, l: http.Limits, method: Str, target: Str, minor:
     bad(problem) => false,
   };
   let frame = if expects == 2 { match frame { bad(problem) => frame, length(n) => http.Frame.bad(417), chunked => http.Frame.bad(417), rest => frame } } else { frame };
-  if expects == 1 {
-    if waits { if minor == 1 { http.go_on(i) } }
-  }
+  let i = if expects == 1 && waits && minor == 1 { http.go_on(i) } else { i };
   match http.body(i, frame, l) {
     bad(i, problem) => { Str.drop(method); Str.drop(target); http.drop_headers(hs); http.Got.bad(i, problem) },
     ok(i, s) => {
@@ -795,17 +891,9 @@ proc http.head(status: i64, ref hs: http.Headers, length: i64, closes: Bool, min
 // of a second without anything, or for a second: closing with something unread would make the
 // system throw away the answer.
 proc http.linger(i: http.In) -> Unit {
-  let mk(r, until, total) = i;
-  let mk(h, b, at, end, ended) = r;
-  net.finish_writing(h);
-  net.set_timeouts(h, 200000000, 0);
-  let until = time.monotonic() + 1000000000;
-  loop (h: io.Handle = h, b: Bytes(65536) = b) -> Unit {
-    let ok(b, count) = io.read(65536, h, b, 0, 65536) else {
-      error(b, code) => { io.close(h); break(Bytes.drop(65536, b)) }
-    };
-    if (if count == 0 { true } else { until < time.monotonic() }) { io.close(h); break(Bytes.drop(65536, b)) } else { continue(h, b) }
-  }
+  let mk(r, until, total, w) = i;
+  match w { plain => tls.linger(r), secure(t) => tls.close(tls.Conn.mk(r, t)) }
+  Unit.unit
 }
 
 // Answers a wrong request and closes.
@@ -816,19 +904,19 @@ proc http.refuse(i: http.In, status: i64) -> Unit {
   http.drop_headers(hs);
   let r = http.write_both(i, head, body);
   Str.drop(body);
-  match r { ok => http.linger(i), error(code) => http.close_in(i) }
+  match r { ok(i) => http.linger(i), error(i, code) => http.close_in(i) }
 }
 
 // Waits for the next request. A wrong one is answered here, and ends the connection.
 proc http.next(c: http.Conn) -> http.Next {
   let mk(i, l, closes) = c;
   if closes { http.linger(i); http.Next.closed(0) } else {
-    let mk(r, until, total) = i;
-    match io.fill(r) {
-      end(r) => { io.close_reader(r); http.Next.closed(0) },
-      // Silence between two requests is no error.
-      error(r, code) => { io.close_reader(r); http.Next.closed(if code == io.timed_out() { 0 } else { -code }) },
-      some(r) => match http.read_request(http.In.mk(r, 0, total), l, true) {
+    let mk(r, until, total, w) = i;
+    match http.fill(r, w) {
+      end(r, w) => { http.close_in(http.In.mk(r, 0, total, w)); http.Next.closed(0) },
+      // Silence between two requests is no error, and neither is an end without a word: nothing is missing.
+      bad(r, w, problem) => { http.close_in(http.In.mk(r, 0, total, w)); http.Next.closed(if problem == 408 || problem == -tls.cut_off() { 0 } else { problem }) },
+      some(r, w) => match http.read_request(http.In.mk(r, 0, total, w), l, true) {
         ok(i, q, closes) => {
           let bare = http.is_head(q);
           let minor = http.minor(q);
@@ -898,7 +986,7 @@ proc http.respond(w: http.Waiting, r: http.Response) -> http.Conn {
     http.drop_headers(hs);
     let sent = if length <= 0 || bare { let r = http.write_in(i, head); Str.drop(head); r } else { http.write_both(i, head, body) };
     Str.drop(body);
-    match sent { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
+    match sent { ok(i) => http.Conn.mk(i, l, closes), error(i, code) => http.Conn.mk(i, l, true) }
   } else { http.drop_headers(headers); Str.drop(body); http.respond(w, http.mistake()) }
 }
 
@@ -925,7 +1013,7 @@ proc http.start(w: http.Waiting, status: i64, headers: http.Headers) -> http.Str
   let sent = http.write_in(i, head);
   Str.drop(head);
   let form = if bare { 2 } else if length == 0 - 1 { 0 } else if length == 0 - 2 { 1 } else { 2 };
-  match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
+  match sent { ok(i) => http.Stream.mk(i, l, closes, form), error(i, code) => http.Stream.mk(i, l, true, 2) }
 }
 
 // Sends the next piece. After an error the rest goes nowhere, and `http.finish` gives a
@@ -938,8 +1026,11 @@ proc http.send(t: http.Stream, ref piece: Str) -> http.Stream {
       let s = http.put(text.push_hex("", Str.len(piece)), "\r\n");
       http.write_both(i, s, piece)
     };
-    let sent = match sent { ok => if form == 1 { sent } else { let s = "\r\n"; let r = http.write_in(i, s); Str.drop(s); r }, error(code) => sent };
-    match sent { ok => http.Stream.mk(i, l, closes, form), error(code) => http.Stream.mk(i, l, true, 2) }
+    let sent = match sent {
+      ok(i) => if form == 1 { http.Sent.ok(i) } else { let s = "\r\n"; let r = http.write_in(i, s); Str.drop(s); r },
+      error(i, code) => http.Sent.error(i, code),
+    };
+    match sent { ok(i) => http.Stream.mk(i, l, closes, form), error(i, code) => http.Stream.mk(i, l, true, 2) }
   }
 }
 
@@ -950,7 +1041,7 @@ proc http.finish(t: http.Stream) -> http.Conn {
     let s = "0\r\n\r\n";
     let r = http.write_in(i, s);
     Str.drop(s);
-    match r { ok => http.Conn.mk(i, l, closes), error(code) => http.Conn.mk(i, l, true) }
+    match r { ok(i) => http.Conn.mk(i, l, closes), error(i, code) => http.Conn.mk(i, l, true) }
   } else { http.Conn.mk(i, l, closes) }
 }
 
@@ -1020,11 +1111,11 @@ type http.Connected : Own {
   error(code: i64),
 }
 
-// The name of a server with its port, unless that is 80, for the field `host`.
-proc http.authority(ref host: Str, port: i64) -> Str {
+// The name of a server with its port, unless that is `usual`, for the field `host`.
+proc http.authority(ref host: Str, port: i64, usual: i64) -> Str {
   let bare = option.is_some(i64, text.find_byte(host, ':', 0));
   let s = if bare { http.put(Str.concat("[", host), "]") } else { Str.clone(host) };
-  if port == 80 { s } else { std.push_i64(Str.push(s, ':'), port) }
+  if port == usual { s } else { std.push_i64(Str.push(s, ':'), port) }
 }
 
 // Connects to a server, by name or address.
@@ -1032,14 +1123,22 @@ proc http.connect(ref host: Str, port: i64, l: http.Limits) -> http.Connected {
   let mk(line, headers, count, body, wait, total) = l;
   match net.dial(host, port, wait) {
     error(code) => http.Connected.error(code),
-    ok(h) => match http.open(h, l) { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port), false)) },
+    ok(h) => match http.open(h, l) { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 80), false)) },
+  }
+}
+
+// The same with TLS. The server must show a certificate for `host` that one of `roots` has signed, see
+// `tls.connect`; `tls.system_roots` gives those that this machine trusts.
+proc http.connect_secure(ref host: Str, port: i64, ref roots: x509.Pool, l: http.Limits) -> http.Connected {
+  let mk(line, headers, count, body, wait, total) = l;
+  let ok(h) = net.dial(host, port, wait) else { error(code) => http.Connected.error(code) };
+  match http.open_tls(tls.connect(h, host, "http/1.1", roots, http.handshake(l)), l) {
+    error(code) => http.Connected.error(code),
+    ok(c) => match c { mk(i, l, closes) => http.Connected.ok(http.Client.mk(i, l, http.authority(host, port, 443), false)) },
   }
 }
 
 proc http.close_client(c: http.Client) -> Unit { let mk(i, l, host, closes) = c; Str.drop(host); http.close_in(i) }
-
-// Whether everything that came was read.
-proc http.is_clean(ref i: http.In) -> Bool { let mk(r, until, total) = i; io.buffered(r) == 0 }
 
 type http.Asked : Own {
   ok(c: http.Client, r: http.Response),
@@ -1124,8 +1223,9 @@ proc http.ask(c: http.Client, method: Str, target: Str, headers: http.Headers, b
     let sent = http.write_both(i, http.put(s, "\r\n"), body);
     Str.drop(body);
     // A server may answer before it has read everything, and close.
-    let failed = match sent { ok => 0, error(code) => code };
-    let i = match i { mk(r, until, total) => http.In.mk(r, 0, total) };
+    let failed = http.failure(sent);
+    let i = match sent { ok(i) => i, error(i, code) => i };
+    let i = match i { mk(r, until, total, w) => http.In.mk(r, 0, total, w) };
     let ok(i, r, ends) = http.read_answer(i, l, bare, 20) else {
       bad(i, problem) => { http.close_in(i); Str.drop(host); http.Asked.error(if failed == 0 { http.code(problem) } else { failed }) }
     };
@@ -1140,31 +1240,32 @@ proc http.ask(c: http.Client, method: Str, target: Str, headers: http.Headers, b
 }
 
 type http.Url : Own {
-  ok(host: Str, port: i64, target: Str),
+  // `secure`: the address begins with `https://`, so it is for `http.connect_secure`.
+  ok(secure: Bool, host: Str, port: i64, target: Str),
   error(code: i64),
 }
 
-// The parts of `http://host:port/path?query`. The host may be an address in brackets; what
+// The parts of `http://host:port/path?query`, or with `https://`. The host may be an address in brackets; what
 // is after a `#` is not sent. A name with a password is refused.
 proc http.parse_url(ref url: Str) -> http.Url {
   let scheme = http.scheme(url);
   let n = option.or(i64, text.find_byte(url, '#', 0), Str.len(url));
-  let bad = if scheme == 7 { if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() } } else if scheme == 8 { io.no_protocol() } else { io.invalid() };
+  let bad = if scheme == 0 { io.invalid() } else if http.is_visible(url, 0, Str.len(url)) { 0 } else { io.invalid() };
   if bad == 0 {
-    let end = http.host_end(url, 7, n);
-    let whole = text.slice(url, 7, end);
+    let end = http.host_end(url, scheme, n);
+    let whole = text.slice(url, scheme, end);
     let target = if end == n { "/" } else if text.byte_at(url, end) == '?' { http.put("/", text.slice(url, end, n)) } else { text.slice(url, end, n) };
     // The colon before the port is after the bracket, if there is one.
     let bracket = if text.byte_at(whole, 0) == '[' { option.or(i64, text.find_byte(whole, ']', 0), 0 - 1) } else { 0 };
     let colon = option.or(i64, text.find_byte(whole, ':', if bracket < 0 { 0 } else { bracket }), Str.len(whole));
     let digits = text.slice(whole, colon + 1, Str.len(whole));
-    let port = if colon == Str.len(whole) { 80 } else { http.digits(digits) };
+    let port = if colon == Str.len(whole) { if scheme == 8 { 443 } else { 80 } } else { http.digits(digits) };
     Str.drop(digits);
     let host = if bracket == 0 { text.slice(whole, 0, colon) } else { text.slice(whole, 1, bracket) };
     // Only an IPv6 address stands in brackets, and nothing is after them but the port.
     let shape = if bracket == 0 { net.good_name(host) } else { http.is_host(whole, 0, Str.len(whole)) };
     Str.drop(whole);
-    if shape && (if port < 0 { false } else { port < 65536 }) { http.Url.ok(host, port, target) } else {
+    if shape && (if port < 0 { false } else { port < 65536 }) { http.Url.ok(scheme == 8, host, port, target) } else {
       Str.drop(host);
       Str.drop(target);
       http.Url.error(io.invalid())
@@ -1178,12 +1279,18 @@ type http.Reply : Own {
 }
 
 // One request on a connection of its own. Redirections are not followed. The codes are
-// those of `http.ask`, `net.dial` and `http.parse_url`.
+// those of `http.ask`, `net.dial` and `http.parse_url`, and for `https://` those of `tls.connect`; the
+// certificates to trust are then read from the files of the machine, each time.
 proc http.request(method: Str, ref url: Str, headers: http.Headers, body: Str, l: http.Limits) -> http.Reply {
-  let ok(host, port, target) = http.parse_url(url) else {
+  let ok(secure, host, port, target) = http.parse_url(url) else {
     error(code) => { Str.drop(method); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
   };
-  let connected = http.connect(host, port, l);
+  let connected = if secure {
+    match tls.system_roots() {
+      error(code) => http.Connected.error(code),
+      ok(roots) => { let c = http.connect_secure(host, port, roots, l); x509.drop(roots); c },
+    }
+  } else { http.connect(host, port, l) };
   Str.drop(host);
   let ok(c) = connected else {
     error(code) => { Str.drop(method); Str.drop(target); http.drop_headers(headers); Str.drop(body); http.Reply.error(code) }
@@ -1205,9 +1312,8 @@ type http.Step : Own {
   stop(c: http.Conn),
 }
 
-// Answers the requests on a connection, one after the other. Whether the server goes on.
-proc http.converse(h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
-  loop (c: http.Conn = http.open(h, l)) -> Bool {
+proc http.converse_on(c: http.Conn, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
+  loop (c: http.Conn = c) -> Bool {
     match http.next(c) {
       closed(why) => break(true),
       request(w, q) => match answer(w, q) {
@@ -1218,23 +1324,78 @@ proc http.converse(h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q
   }
 }
 
+// Answers the requests on a connection, one after the other. Whether the server goes on.
+proc http.converse(h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
+  http.converse_on(http.open(h, l), answer)
+}
+
+// What a server shows to those who connect.
+type http.Front : Own { plain, secure(id: tls.Identity) }
+
+fn http.clone_front(ref f: http.Front) -> http.Front { match f { plain => http.Front.plain, secure(id) => http.Front.secure(tls.clone_identity(id)) } }
+
+proc http.drop_front(f: http.Front) -> Unit { match f { plain => Unit.unit, secure(id) => tls.drop_identity(id) } }
+
+proc http.converse_as(h: io.Handle, ref f: http.Front, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step) -> Bool {
+  match f {
+    plain => http.converse(h, l, answer),
+    secure(id) => match http.open_secure(h, id, l) {
+      ok(c) => http.converse_on(c, answer),
+      // A client that cannot or will not go on is no trouble of the server's.
+      error(code) => true,
+    },
+  }
+}
+
 // Takes connections until `answer` ends the server or accepting one fails, also on another
 // thread. Sends 0 or the code first, so that it comes before what the others then send.
 proc http.serve_on(
-  l: net.Listener, over: chan.Sender(i64), limits: http.Limits,
+  l: net.Listener, f: http.Front, over: chan.Sender(i64), limits: http.Limits,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
 ) -> Unit {
   let code = loop () -> i64 {
     match net.accept(l) {
-      ok(h) => if http.converse(h, limits, answer) { continue() } else { break(0) },
+      ok(h) => if http.converse_as(h, f, limits, answer) { continue() } else { break(0) },
       error(code) => break(code),
     }
   };
+  http.drop_front(f);
   let heard = chan.put(i64, over, code);
   chan.close(i64, over);
   net.stop_listening(l);
   net.close_listener(l);
   Unit.unit
+}
+
+proc http.serve_as(
+  l: net.Listener, f: http.Front, threads: i64, limits: http.Limits,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  match chan.new(i64, 1, refl(Bool, true)) {
+    ends(over, news) => {
+      let failed = loop (n: i64 = 1) -> i64 {
+        if n < threads {
+          match net.share_listener(l) {
+            ok(other) => {
+              spawn http.serve_on(other, http.clone_front(f), chan.clone_sender(i64, over), limits, answer);
+              continue(n + 1)
+            },
+            error(code) => { net.stop_listening(l); break(code) },
+          }
+        } else { break(0) }
+      };
+      spawn http.serve_on(l, f, over, limits, answer);
+      let first = loop (first: i64 = 0 - 1) -> i64 {
+        match chan.recv(i64, news) {
+          closed => break(first),
+          got(code) => continue(if first < 0 { code } else { first }),
+        }
+      };
+      chan.drop(i64, news);
+      let code = if failed == 0 { first } else { failed };
+      if code == 0 { io.Done.ok } else { io.Done.error(code) }
+    }
+  }
 }
 
 // Serves connections on `threads` new threads, or one, and waits until `answer` ends the
@@ -1253,29 +1414,13 @@ proc http.serve(
   l: net.Listener, threads: i64, limits: http.Limits,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
 ) -> io.Done {
-  match chan.new(i64, 1, refl(Bool, true)) {
-    ends(over, news) => {
-      let failed = loop (n: i64 = 1) -> i64 {
-        if n < threads {
-          match net.share_listener(l) {
-            ok(other) => {
-              spawn http.serve_on(other, chan.clone_sender(i64, over), limits, answer);
-              continue(n + 1)
-            },
-            error(code) => { net.stop_listening(l); break(code) },
-          }
-        } else { break(0) }
-      };
-      spawn http.serve_on(l, over, limits, answer);
-      let first = loop (first: i64 = 0 - 1) -> i64 {
-        match chan.recv(i64, news) {
-          closed => break(first),
-          got(code) => continue(if first < 0 { code } else { first }),
-        }
-      };
-      chan.drop(i64, news);
-      let code = if failed == 0 { first } else { failed };
-      if code == 0 { io.Done.ok } else { io.Done.error(code) }
-    }
-  }
+  http.serve_as(l, http.Front.plain, threads, limits, answer)
+}
+
+// The same with TLS, with the certificate and the key from `tls.identity`.
+proc http.serve_secure(
+  l: net.Listener, id: tls.Identity, threads: i64, limits: http.Limits,
+  answer: proc(w: http.Waiting, q: http.Request) -> http.Step,
+) -> io.Done {
+  http.serve_as(l, http.Front.secure(id), threads, limits, answer)
 }

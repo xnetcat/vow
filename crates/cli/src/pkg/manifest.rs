@@ -192,7 +192,7 @@ pub fn name_error(name: &str) -> Option<String> {
     if RESERVED.contains(&name) {
         return Some(format!("`{name}` cannot be a package name: it is a reserved word"));
     }
-    if crate::STD_MODULES.iter().any(|(m, _)| m.strip_suffix(".vow") == Some(name)) || crate::is_library_prefix(name) {
+    if crate::STD_MODULES.iter().any(|(m, _)| crate::module_name(m) == name) || crate::is_library_prefix(name) {
         return Some(format!("`{name}` cannot be a package name: the standard library uses it"));
     }
     None

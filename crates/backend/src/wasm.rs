@@ -1088,6 +1088,7 @@ impl<'a> FuncGen<'a> {
             PrimOp::MemGrow => self.call(self.idx.grow),
             PrimOp::Fill64 => self.call(self.idx.fill),
             PrimOp::Sys(_) => unreachable!("compiled by `expr`"),
+            PrimOp::MulHigh => unreachable!("`wide::in_halves` replaced it"),
             PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake | PrimOp::Own | PrimOp::SetOwn => {
                 unreachable!("`validate_for` rejects them for this target")
             }

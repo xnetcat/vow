@@ -1,0 +1,60 @@
+// HKDF (RFC 5869): keys from a secret, and the form of it that TLS 1.3 uses (RFC 8446, 7.1).
+// `import "std/crypto/hkdf.vow";`
+
+import "std/crypto/hmac.vow";
+
+// One key of `sha2.size(kind)` bytes from a secret that need not be evenly distributed.
+proc hkdf.extract(kind: i64, ref salt: Str, ref secret: Str) -> Str {
+  hmac.of(kind, salt, secret)
+}
+
+// `len` bytes from the key that `hkdf.extract` gave, different ones for every `info`. At most 255
+// times the size of the hash can be had: for a greater `len` the result is shorter.
+proc hkdf.expand(kind: i64, ref key: Str, ref info: Str, len: i64) -> Str {
+  let most = 255 * sha2.size(kind);
+  let len = if len < 0 { 0 } else if most < len { most } else { len };
+  if 0 <= len {
+    let b = loop (
+      i: i64 = 1, last: Str = "", at: i64 = 0, b: Bytes(len) = Bytes.new(len, 0),
+      ghost lo: Eq(Bool, 0 <= at && at <= len, true)
+    ) -> Bytes(len) {
+      if at < len {
+        let m = hmac.add(hmac.add(hmac.new(kind, key), last), info);
+        ct.wipe_text(last);
+        let count = text.push_byte("", i);
+        let t = hmac.finish(hmac.add(m, count));
+        Str.drop(count);
+        let n = if len - at < Str.len(t) { len - at } else { Str.len(t) };
+        if 0 < n {
+          let b = word.put_text(len, b, at, t, 0, n);
+          continue(i + 1, t, at + n, b)
+        } else {
+          Str.drop(t);
+          break(b)
+        }
+      } else {
+        ct.wipe_text(last);
+        break(b)
+      }
+    };
+    Bytes.to_str(len, b)
+  } else {
+    ""
+  }
+}
+
+// A string with its length in one byte before it, for strings of less than 256 bytes.
+fn hkdf.push_short(r: Str, ref prefix: Str, ref s: Str) -> Str {
+  Str.concat(Str.concat(text.push_byte(r, Str.len(prefix) + Str.len(s)), prefix), s)
+}
+
+// HKDF-Expand-Label: `label` without its "tls13 ", and `context` as it is.
+proc hkdf.label(kind: i64, ref key: Str, ref label: Str, ref context: Str, len: i64) -> Str {
+  let info = hkdf.push_short(
+    text.push_byte(text.push_byte("", i64.shr_u(len, 8)), len), "tls13 ", label
+  );
+  let info = hkdf.push_short(info, "", context);
+  let r = hkdf.expand(kind, key, info, len);
+  Str.drop(info);
+  r
+}

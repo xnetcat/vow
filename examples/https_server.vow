@@ -1,0 +1,77 @@
+// A small HTTPS server. It needs a certificate and its key; for a trial on this machine
+// `openssl` makes both:
+//
+//     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+//       -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+//     vow run examples/https_server.vow -- cert.pem key.pem 8443
+//     curl --cacert cert.pem https://localhost:8443/
+//
+// Without a port it takes any that is free. It listens on 127.0.0.1 only. `/` greets, `POST
+// /echo` sends the body back, and `POST /stop` ends the server. For a server that others reach, `cert.pem`
+// is what an authority gives: the certificate of the server and those between it and the root.
+
+import "std/http.vow";
+import "std/env.vow";
+
+// How many clients are served at the same time, each on a thread of its own.
+fn secure.threads() -> i64 { 8 }
+
+proc secure.answer(w: http.Waiting, q: http.Request) -> http.Step {
+  let mk(method, target, minor, headers, body) = q;
+  let path = http.path(target);
+  let post = Str.eq(method, "POST");
+  let get = Str.eq(method, "GET") || Str.eq(method, "HEAD");
+  let step = if get && Str.eq(path, "/") {
+    Str.drop(body);
+    http.Step.go(http.respond(w, http.text(200, "Hello from Vow, over TLS.\n")))
+  } else if post && Str.eq(path, "/echo") {
+    http.Step.go(http.respond(w, http.Response.mk(200, http.add(http.Headers.nil, "content-type", "application/octet-stream"), body)))
+  } else if post && Str.eq(path, "/stop") {
+    Str.drop(body);
+    http.Step.stop(http.respond(w, http.text(200, "Good bye.\n")))
+  } else {
+    Str.drop(body);
+    http.Step.go(http.respond(w, http.text(404, "There is nothing here.\n")))
+  };
+  Str.drop(path);
+  Str.drop(method);
+  Str.drop(target);
+  http.drop_headers(headers);
+  step
+}
+
+proc secure.fail(what: Str, code: i64) -> i64 {
+  io.eprint_line(http.put(what, tls.message(code)));
+  1
+}
+
+proc secure.serve(id: tls.Identity, port: i64) -> i64 {
+  let ok(l) = net.listen(net.local(port)) else {
+    error(code) => { tls.drop_identity(id); secure.fail("listening: ", code) }
+  };
+  match net.listener_address(l) {
+    error(code) => { secure.fail("the address: ", code); }
+    ok(a) => std.print_line(std.push_i64("listening on https://localhost:", net.port(a))),
+  }
+  match http.serve_secure(l, id, secure.threads(), http.limits(), secure.answer) {
+    ok => 0,
+    error(code) => secure.fail("accepting: ", code),
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => secure.fail("the arguments: ", code) };
+  let chain = text.nth(args, 0, "cert.pem");
+  let key = text.nth(args, 1, "key.pem");
+  let number = text.nth(args, 2, "0");
+  text.drop_list(args);
+  let port = option.or(i64, text.parse_i64(number), -1);
+  Str.drop(number);
+  let id = tls.identity(chain, key);
+  Str.drop(chain);
+  Str.drop(key);
+  match id {
+    error(code) => secure.fail("the certificate and its key: ", code),
+    ok(id) => if port < 0 || 65535 < port { tls.drop_identity(id); secure.fail("the port: ", io.invalid()) } else { secure.serve(id, port) },
+  }
+}

@@ -199,6 +199,11 @@ axiom Str.to_bytes_get:
   -> (ghost lo2: Eq(Bool, 0 <= i, true)) -> (ghost hi2: Eq(Bool, i < Str.len(s), true))
   -> Eq(i64, Bytes.get(Str.len(s), Str.to_bytes(s), i, lo2, hi2), Str.byte(s, i, lo, hi));
 
+// The high 64 bits of the product of `a` and `b` read as numbers without sign, from 0 to
+// 2^64 - 1; `a * b` is the low 64 bits. Like the functions on `f64` it never computes at
+// check time, and nothing is stated about it: it is for arithmetic with long numbers.
+builtin fn i64.mul_high(a: i64, b: i64) -> i64;
+
 // Floating point: IEEE 754 binary64, rounding to nearest, ties to even. A literal has a
 // decimal point (`1.0`, `2.5e-3`) and is the nearest `f64`. The operators `+.` `-.` `*.`
 // `/.` `==.` `<.` `<=.` `>.` `>=.` are the functions below.

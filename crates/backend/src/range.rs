@@ -104,6 +104,7 @@ pub(crate) fn bin(op: BinOp, a: Range, b: Range) -> Range {
             None => Range { lo: a.lo.min(0), hi: a.hi.max(-1) },
         },
         BinOp::Rotl => ALL,
+        BinOp::Rotl32 => Range::up_to(u32::MAX.into()),
     }
 }
 

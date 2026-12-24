@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn library_modules_keep_to_their_own_names() {
         for (file, text) in crate::STD_MODULES {
-            let prefix = file.strip_suffix(".vow").expect("a .vow file");
+            let prefix = crate::module_name(file);
             for i in vow_syntax::imports(0, text).expect("imports parse") {
                 assert!(i.path.starts_with(LIBRARY), "{file} imports {}", i.path);
             }

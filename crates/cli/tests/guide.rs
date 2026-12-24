@@ -1,7 +1,8 @@
 //! Every code sample in the documents under docs/ is checked: a `vow` block must pass
 //! `vow check`, and one with a `main` is built for both targets and run natively; its
 //! `// prints: LINE` comments, in order, are exactly what it prints. One with the comment
-//! `// native only` uses threads: building it for WebAssembly is `E3050`. A `vow-error` block
+//! `// native only` uses threads: building it for WebAssembly is `E3050`; one with `// not run`
+//! talks to a server elsewhere, which tests must not, and is only built. A `vow-error` block
 //! must fail with the code named on its first line (`// expect: CODE`), so the guide
 //! cannot rot.
 
@@ -48,6 +49,10 @@ fn check_samples(name: &str, text: &str) -> (usize, usize) {
                         assert!(w.status == Some(1) && w.stderr.contains("E3050"), "sample at line {line}:\n{}", w.stderr);
                     } else {
                         assert_eq!(w.status, Some(0), "sample at line {line} does not build for wasm:\n{}", w.stderr);
+                    }
+                    if body.contains("// not run") {
+                        good += 1;
+                        continue;
                     }
                     let run = run_cmd(&mut std::process::Command::new(&exe), std::time::Duration::from_secs(60));
                     assert!(run.status.is_some() && !run.timed_out, "sample at line {line} crashed or hung");
@@ -141,6 +146,28 @@ fn every_sample_of_input_and_output_checks() {
     let text = doc("IO.md");
     let (good, bad) = check_samples("guide-io", &text);
     assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
+}
+
+/// The samples of docs/TLS.md, and every name of a function that it gives in code font.
+#[test]
+fn the_text_on_tls_checks_and_names_what_is_there() {
+    let text = doc("TLS.md");
+    let (good, _) = check_samples("tls-doc", &text);
+    assert!(good >= 2, "{good} samples");
+    let modules = [("tls", "tls"), ("http", "http"), ("net", "net"), ("ct", "crypto/ct"), ("word", "crypto/word")];
+    let source = |file: &str| std::fs::read_to_string(root().join(format!("std/{file}.vow"))).expect("module");
+    let names: Vec<String> = modules.iter().flat_map(|(_, file)| declarations(&source(file))).map(|(name, _)| name).collect();
+    let mut seen = 0;
+    let prose: String = text.split("```").step_by(2).collect();
+    for code in prose.split('`').skip(1).step_by(2) {
+        let name = code.split('(').next().unwrap_or(code);
+        let Some((module, rest)) = name.split_once('.') else { continue };
+        if modules.iter().any(|(m, _)| *m == module) && !["vow", "rs"].contains(&rest) {
+            assert!(names.iter().any(|n| n == name), "docs/TLS.md names `{name}`, which is not declared");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 20, "{seen} names");
 }
 
 /// Every `module.name` that docs/IO.md gives in code font is declared, and it says how

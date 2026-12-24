@@ -56,7 +56,33 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("site.vow", include_str!("../../../std/site.vow")),
     ("chan.vow", include_str!("../../../std/chan.vow")),
     ("par.vow", include_str!("../../../std/par.vow")),
+    ("crypto/word.vow", include_str!("../../../std/crypto/word.vow")),
+    ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
+    ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
+    ("crypto/hmac.vow", include_str!("../../../std/crypto/hmac.vow")),
+    ("crypto/hkdf.vow", include_str!("../../../std/crypto/hkdf.vow")),
+    ("crypto/chacha.vow", include_str!("../../../std/crypto/chacha.vow")),
+    ("crypto/f25519.vow", include_str!("../../../std/crypto/f25519.vow")),
+    ("crypto/x25519.vow", include_str!("../../../std/crypto/x25519.vow")),
+    ("crypto/mont.vow", include_str!("../../../std/crypto/mont.vow")),
+    ("crypto/ec.vow", include_str!("../../../std/crypto/ec.vow")),
+    ("crypto/ecdsa.vow", include_str!("../../../std/crypto/ecdsa.vow")),
+    ("crypto/rsa.vow", include_str!("../../../std/crypto/rsa.vow")),
+    ("crypto/der.vow", include_str!("../../../std/crypto/der.vow")),
+    ("crypto/pem.vow", include_str!("../../../std/crypto/pem.vow")),
+    ("crypto/x509.vow", include_str!("../../../std/crypto/x509.vow")),
+    ("crypto/aes.vow", include_str!("../../../std/crypto/aes.vow")),
+    ("crypto/gcm.vow", include_str!("../../../std/crypto/gcm.vow")),
+    ("crypto/aead.vow", include_str!("../../../std/crypto/aead.vow")),
+    ("crypto/ecdh.vow", include_str!("../../../std/crypto/ecdh.vow")),
+    ("crypto/keys.vow", include_str!("../../../std/crypto/keys.vow")),
+    ("tls.vow", include_str!("../../../std/tls.vow")),
 ];
+/// The name of the module `file`: `sha2` for `crypto/sha2.vow`. What it declares starts with it.
+pub fn module_name(file: &str) -> &str {
+    let last = file.rsplit('/').next().unwrap_or(file);
+    last.strip_suffix(".vow").unwrap_or(last)
+}
 /// The first path segment reserved for the standard library.
 pub const STD_PREFIX: &str = "std";
 

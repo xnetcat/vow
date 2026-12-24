@@ -1,0 +1,317 @@
+// AES-GCM (NIST SP 800-38D) with keys of 16 or 32 bytes, nonces of 12 and tags of 16.
+// `import "std/crypto/gcm.vow";`
+//
+// `gcm.seal` encrypts part of a buffer in place and puts the tag after it; `gcm.open` checks a tag
+// and decrypts. A nonce must never be used twice with the same key: that would give away the key
+// of the tags. The time depends on lengths only.
+
+import "std/crypto/aes.vow";
+
+// ----- The tag -----
+//
+// Numbers modulo x^128 + x^7 + x^2 + x + 1 are kept as POLYVAL has them (RFC 8452, appendix A), which
+// spares turning the bits around. Up to 16 blocks are multiplied at once, each by its own power of the
+// key, and only the sum is reduced.
+//
+// A table has 16 such numbers side by side: its rows of 16 are the four words of 32 bits, the lowest
+// first, and five sums of words, for multiplying in parts as Karatsuba did: 0 + 1, 2 + 3, 0 + 2,
+// 1 + 3, and all four.
+
+type gcm.Wide { mk(lo: i64, hi: i64) }
+
+proc gcm.put(
+  t: I32s(144), j: i64, x: gcm.Wide, ghost lo: Eq(Bool, 0 <= j, true), ghost hi: Eq(Bool, j < 16, true)
+) -> I32s(144) {
+  let t = I32s.set(144, t, j, chacha.fit(x.lo));
+  let t = I32s.set(144, t, 16 + j, i64.shr_s(x.lo, 32));
+  let t = I32s.set(144, t, 32 + j, chacha.fit(x.hi));
+  I32s.set(144, t, 48 + j, i64.shr_s(x.hi, 32))
+}
+
+// Fills in the sums.
+proc gcm.sums(t: I32s(144)) -> I32s(144) {
+  loop (j: i64 = 0, t: I32s(144) = t, ghost lo: Eq(Bool, 0 <= j, true)) -> I32s(144) {
+    if j < 16 {
+      let a = I32s.get(144, t, j);
+      let b = I32s.get(144, t, 16 + j);
+      let c = I32s.get(144, t, 32 + j);
+      let d = I32s.get(144, t, 48 + j);
+      let t = I32s.set(144, t, 64 + j, chacha.fit(i64.xor(a, b)));
+      let t = I32s.set(144, t, 80 + j, chacha.fit(i64.xor(c, d)));
+      let t = I32s.set(144, t, 96 + j, chacha.fit(i64.xor(a, c)));
+      let t = I32s.set(144, t, 112 + j, chacha.fit(i64.xor(b, d)));
+      continue(j + 1, I32s.set(144, t, 128 + j, chacha.fit(i64.xor(i64.xor(a, b), i64.xor(c, d)))))
+    } else {
+      break(t)
+    }
+  }
+}
+
+// The sum of the products without carries of the first `count` numbers in the row of `x` from `at` on
+// with the last `count` in that of `h`.
+//
+// The products are made by multiplying numbers "with holes": when only every fourth bit of
+// both may be set, then what is added up in a place is at most 8, and does not reach the next place
+// that counts.
+proc gcm.column(
+  ref x: I32s(144), ref h: I32s(144), at: i64, count: i64, ghost lo: Eq(Bool, 0 <= at, true),
+  ghost hi: Eq(Bool, at <= 128, true), ghost most: Eq(Bool, count <= 16, true)
+) -> i64 {
+  let other = at + 16 - count;
+  loop (j: i64 = 0, sum: i64 = 0, ghost jlo: Eq(Bool, 0 <= j, true)) -> i64 {
+    if j < count {
+      let u = I32s.get(144, x, at + j);
+      let v = I32s.get(144, h, other + j);
+      let a0 = i64.and(u, 286331153);
+      let a1 = i64.and(u, 572662306);
+      let a2 = i64.and(u, 1145324612);
+      let a3 = i64.and(u, 2290649224);
+      let b0 = i64.and(v, 286331153);
+      let b1 = i64.and(v, 572662306);
+      let b2 = i64.and(v, 1145324612);
+      let b3 = i64.and(v, 2290649224);
+      let c0 = i64.and(i64.xor(i64.xor(a0 * b0, a1 * b3), i64.xor(a2 * b2, a3 * b1)), 1229782938247303441);
+      let c1 = i64.and(i64.xor(i64.xor(a0 * b1, a1 * b0), i64.xor(a2 * b3, a3 * b2)), 2459565876494606882);
+      let c2 = i64.and(i64.xor(i64.xor(a0 * b2, a1 * b1), i64.xor(a2 * b0, a3 * b3)), 4919131752989213764);
+      let c3 = i64.and(i64.xor(i64.xor(a0 * b3, a1 * b2), i64.xor(a2 * b1, a3 * b0)), -8608480567731124088);
+      continue(j + 1, i64.xor(sum, i64.or(i64.or(c0, c1), i64.or(c2, c3))))
+    } else {
+      break(sum)
+    }
+  }
+}
+
+// The product of numbers of 64 bits from those of their halves and of the sums of these.
+fn gcm.joined(low: i64, high: i64, both: i64) -> gcm.Wide {
+  let m = i64.xor(both, i64.xor(low, high));
+  gcm.Wide.mk(i64.xor(low, i64.shl(m, 32)), i64.xor(high, i64.shr_u(m, 32)))
+}
+
+fn gcm.below(x: i64) -> i64 { i64.xor(i64.shl(x, 63), i64.xor(i64.shl(x, 62), i64.shl(x, 57))) }
+
+fn gcm.above(x: i64) -> i64 {
+  i64.xor(i64.xor(x, i64.shr_u(x, 1)), i64.xor(i64.shr_u(x, 2), i64.shr_u(x, 7)))
+}
+
+type gcm.Sum : Own { mk(x: I32s(144), v: gcm.Wide) }
+
+// The sum of the products of the first `count` numbers of `x` with the last `count` of `h`, divided
+// by x^128. The sums of words in `x` need not be there. Gives `x` back as well.
+proc gcm.multiply(
+  x: I32s(144), ref h: I32s(144), count: i64, ghost most: Eq(Bool, count <= 16, true)
+) -> gcm.Sum {
+  let x = gcm.sums(x);
+  let mk(a0, a1) = gcm.joined(
+    gcm.column(x, h, 0, count), gcm.column(x, h, 16, count), gcm.column(x, h, 64, count)
+  );
+  let mk(c0, c1) = gcm.joined(
+    gcm.column(x, h, 32, count), gcm.column(x, h, 48, count), gcm.column(x, h, 80, count)
+  );
+  let mk(b0, b1) = gcm.joined(
+    gcm.column(x, h, 96, count), gcm.column(x, h, 112, count), gcm.column(x, h, 128, count)
+  );
+  // The four words of the product are `a0`, `p1`, `p2` and `c1`.
+  let p1 = i64.xor(a1, i64.xor(b0, i64.xor(a0, c0)));
+  let p2 = i64.xor(c0, i64.xor(b1, i64.xor(a1, c1)));
+  // 1 = x^121 + x^126 + x^127 + x^128, so the lower two words are added again further up, first
+  // the bits of the lowest that would leave it below.
+  let p1 = i64.xor(p1, gcm.below(a0));
+  let v = gcm.Wide.mk(i64.xor(i64.xor(p2, gcm.above(a0)), gcm.below(p1)), i64.xor(c1, gcm.above(p1)));
+  gcm.Sum.mk(x, v)
+}
+
+// The key of the tags from the encrypted block of zeros, whose halves are given with the highest
+// byte first: `h * x` in the form of POLYVAL.
+fn gcm.hash_key(hi: i64, lo: i64) -> gcm.Wide {
+  let carry = i64.shr_s(hi, 63);
+  gcm.Wide.mk(
+    i64.xor(i64.shl(lo, 1), i64.and(carry, 1)),
+    i64.xor(i64.or(i64.shl(hi, 1), i64.shr_u(lo, 63)), i64.and(carry, -4467570830351532032))
+  )
+}
+
+// The powers of `h`: the last number of the table is `h`, the one before it its square, and so on.
+proc gcm.powers(h: gcm.Wide) -> I32s(144) {
+  loop (
+    i: i64 = 14, h: gcm.Wide = h, t: I32s(144) = gcm.sums(gcm.put(I32s.new(144, 0), 15, h)),
+    x: I32s(144) = I32s.new(144, 0), ghost hi: Eq(Bool, i <= 14, true)
+  ) -> I32s(144) {
+    if 0 <= i {
+      let mk(x, next) = gcm.multiply(gcm.put(x, 0, h), t, 1);
+      continue(i - 1, next, gcm.sums(gcm.put(t, i, next)), x)
+    } else {
+      aes.wipe(144, x);
+      break(t)
+    }
+  }
+}
+
+// Absorbs the `len` bytes of `b` from `from` on, and zeros up to a multiple of 16. `x` is room.
+proc gcm.absorb(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, x: I32s(144), v: gcm.Wide, ref h: I32s(144),
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> gcm.Sum {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (
+    at: i64 = from, left: i64 = len, x: I32s(144) = x, v: gcm.Wide = v,
+    ghost alo: Eq(Bool, 0 <= at, true), ghost llo: Eq(Bool, 0 <= left, true),
+    ghost ahi: Eq(Bool, left <= n - at, true)
+  ) -> gcm.Sum {
+    if 16 <= left {
+      let count = if left < 256 { i64.shr_u(left, 4) } else { 16 };
+      let x = loop (
+        j: i64 = 0, x: I32s(144) = x, v: gcm.Wide = v, ghost jlo: Eq(Bool, 0 <= j, true)
+      ) -> I32s(144) {
+        if j < count {
+          let first = word.load_high(n, b, at + 16 * j);
+          let last = word.load_high(n, b, at + 16 * j + 8);
+          let y = gcm.Wide.mk(i64.xor(last, v.lo), i64.xor(first, v.hi));
+          continue(j + 1, gcm.put(x, j, y), gcm.Wide.mk(0, 0))
+        } else {
+          break(x)
+        }
+      };
+      let mk(x, v) = gcm.multiply(x, h, count);
+      continue(at + 16 * count, left - 16 * count, x, v)
+    } else if left == 0 {
+      break(gcm.Sum.mk(x, v))
+    } else {
+      let last = word.put_bytes(16, Bytes.new(16, 0), 0, n, b, at, left);
+      let y = gcm.Wide.mk(
+        i64.xor(word.load_high(16, last, 8), v.lo), i64.xor(word.load_high(16, last, 0), v.hi)
+      );
+      Bytes.drop(16, last);
+      break(gcm.multiply(gcm.put(x, 0, y), h, 1))
+    }
+  }
+}
+
+// The tag before it is encrypted: of `ad` and the `len` bytes of `b` from `from` on.
+proc gcm.hash(
+  ghost n: i64, ref b: Bytes(n), from: i64, len: i64, ref ad: Str, ref h: I32s(144),
+  ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> gcm.Wide {
+  let m = Str.len(ad);
+  let a = word.put_text(m, Bytes.new(m, 0), 0, ad, 0, m);
+  let mk(x, v) = gcm.absorb(m, a, 0, m, I32s.new(144, 0), gcm.Wide.mk(0, 0), h);
+  Bytes.drop(m, a);
+  let mk(x, v) = gcm.absorb(n, b, from, len, x, v, h);
+  let y = gcm.Wide.mk(i64.xor(v.lo, 8 * len), i64.xor(v.hi, 8 * m));
+  let mk(x, v) = gcm.multiply(gcm.put(x, 0, y), h, 1);
+  aes.wipe(144, x);
+  v
+}
+
+// ----- Together -----
+
+type gcm.Key : Own { mk(k: aes.Key, h: I32s(144)) }
+
+// The key with the bytes `s`: 16 of them, or 32 when `size` is 32.
+proc gcm.key(size: i64, ref s: Str) -> gcm.Key {
+  let k = aes.key(size, s);
+  let s = aes.stream(aes.work(), k, chacha.Nonce.mk(0, 0), 0);
+  let h = gcm.hash_key(word.swap(aes.half(s, 0, 0)), word.swap(aes.half(s, 0, 1)));
+  aes.end_work(s);
+  gcm.Key.mk(k, gcm.powers(h))
+}
+
+proc gcm.drop(k: gcm.Key) -> Unit { match k { mk(k, h) => { aes.drop(k); aes.wipe(144, h) } } }
+
+type gcm.Mixed(n: i64) : Own { mk(b: Bytes(n), s: aes.Work) }
+
+// Combines fewer than 16 bytes of `b` from `at` on with a block of the key stream.
+proc gcm.mix_rest(
+  ghost n: i64, b: Bytes(n), at: i64, len: i64, k0: i64, k1: i64,
+  ghost alo: Eq(Bool, 0 <= at, true), ghost ahi: Eq(Bool, len <= n - at, true)
+) -> Bytes(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (
+    t: i64 = 0, b: Bytes(n) = b, k: i64 = k0, ghost lo: Eq(Bool, 0 <= t, true)
+  ) -> Bytes(n) {
+    if t < len {
+      let y = i64.xor(Bytes.get(n, b, at + t), i64.and(k, 255));
+      continue(t + 1, Bytes.set(n, b, at + t, y), if t == 7 { k1 } else { i64.shr_u(k, 8) })
+    } else {
+      break(b)
+    }
+  }
+}
+
+// Combines the `len` bytes of `b` from `from` on with the key stream from block number 2 on. In `s`
+// are blocks 1 to 256.
+proc gcm.apply(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, s: aes.Work, ref key: aes.Key,
+  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, len <= n - from, true)
+) -> gcm.Mixed(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  loop (
+    b: Bytes(n) = b, s: aes.Work = s, at: i64 = from, left: i64 = len, i: i64 = 1, count: i64 = 2,
+    ghost alo: Eq(Bool, 0 <= at, true), ghost llo: Eq(Bool, 0 <= left, true),
+    ghost ahi: Eq(Bool, left <= n - at, true)
+  ) -> gcm.Mixed(n) {
+    if left == 0 {
+      break(gcm.Mixed.mk(n, b, s))
+    } else if i < 256 {
+      let k0 = aes.half(s, i, 0);
+      let k1 = aes.half(s, i, 1);
+      if 16 <= left {
+        let y0 = i64.xor(word.load(n, b, at), k0);
+        let y1 = i64.xor(word.load(n, b, at + 8), k1);
+        let b = word.store(n, word.store(n, b, at, y0), at + 8, y1);
+        continue(b, s, at + 16, left - 16, i + 1, count + 1)
+      } else {
+        break(gcm.Mixed.mk(n, gcm.mix_rest(n, b, at, left, k0, k1), s))
+      }
+    } else {
+      continue(b, aes.stream(s, key, nonce, count), at, left, 0, count)
+    }
+  }
+}
+
+// Encrypts the `len` bytes of `b` from `from` on and puts the tag of 16 bytes behind them. The tag
+// also covers `ad`. At most 2^36 - 32 bytes: then the numbers of the blocks begin again.
+proc gcm.seal(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key,
+  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
+) -> Bytes(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  let mk(k, h) = key;
+  // Block 1 is for the tag, those from 2 on for the text.
+  let s = aes.stream(aes.work(), k, nonce, 1);
+  let m0 = aes.half(s, 0, 0);
+  let m1 = aes.half(s, 0, 1);
+  let mk(b, s) = gcm.apply(n, b, from, len, s, k, nonce);
+  aes.end_work(s);
+  let mk(lo, hi) = gcm.hash(n, b, from, len, ad, h);
+  let b = word.store(n, b, from + len, i64.xor(m0, word.swap(hi)));
+  word.store(n, b, from + len + 8, i64.xor(m1, word.swap(lo)))
+}
+
+// Checks the tag behind the `len` bytes of `b` from `from` on, and decrypts them if it is right.
+proc gcm.open(
+  ghost n: i64, b: Bytes(n), from: i64, len: i64, ref ad: Str, ref key: gcm.Key,
+  nonce: chacha.Nonce, ghost flo: Eq(Bool, 0 <= from, true), ghost some: Eq(Bool, 0 <= len, true),
+  ghost fits: Eq(Bool, from <= n && len <= n - from - 16, true)
+) -> chacha.Opened(n) {
+  ghost let _ = Bytes.len_nonneg(n, b);
+  let mk(k, h) = key;
+  let mk(lo, hi) = gcm.hash(n, b, from, len, ad, h);
+  let s = aes.stream(aes.work(), k, nonce, 1);
+  let t0 = i64.xor(aes.half(s, 0, 0), word.swap(hi));
+  let t1 = i64.xor(aes.half(s, 0, 1), word.swap(lo));
+  let differ = i64.or(
+    i64.xor(t0, word.load(n, b, from + len)), i64.xor(t1, word.load(n, b, from + len + 8))
+  );
+  if differ == 0 {
+    let mk(b, s) = gcm.apply(n, b, from, len, s, k, nonce);
+    aes.end_work(s);
+    chacha.Opened.ok(n, b)
+  } else {
+    aes.end_work(s);
+    chacha.Opened.forged(n, b)
+  }
+}
