@@ -482,7 +482,7 @@ pub fn in_planned_orders(name: &str, files: &[&str], orders: u64, want: &str) {
     // The library comes first, with three files that are always there.
     let library: Vec<u32> = (0..files.len() as u32 + 2).collect();
     let (program, _) = vow_lower::lower_schedules(&env, "test.whole", 1, 0, &library).unwrap_or_else(|d| panic!("{name}: {d:#?}"));
-    let limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 50_000 };
+    let limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 50_000, time: std::time::Duration::from_secs(60) };
     let minute = std::time::Duration::from_secs(60);
     let settings = Settings { orders, seed: 0, time: minute, shrink: minute / 3, limits };
     let passes = |r: &Ran| r.end == vow_backend::schedule::End::Returned(1) && r.output == want.as_bytes();

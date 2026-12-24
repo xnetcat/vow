@@ -44,6 +44,9 @@ pub const NO_TOKEN: i64 = 0;
 pub const ASKS_TOKEN: i64 = 1;
 pub const STOPS_TOKEN: i64 = 2;
 
+/// The message of the interpreter when [`Limits::time`] is over.
+pub(crate) const OUT_OF_TIME: &str = "out of time";
+
 /// A thread that asked for a token so many times, while nobody did anything else, lets the others go first: it
 /// waits for something, though it does not say so.
 const PATIENCE: u32 = 100;
@@ -125,6 +128,8 @@ pub enum End {
     Deadlock { waiting: Vec<Waiting>, free: usize },
     /// It did more operations than [`Limits::steps`].
     Endless,
+    /// It took longer than [`Limits::time`].
+    Late,
     Error(String),
 }
 
@@ -150,6 +155,8 @@ pub struct Limits {
     pub fuel: u64,
     /// Operations that others can notice.
     pub steps: u64,
+    /// For a thread that does none of these and does not end either.
+    pub time: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -660,12 +667,13 @@ impl Runner<'_> {
     /// One run, and what made its choices; `None` for an order that is known.
     fn run(&self, chooser: Chooser, trace: bool) -> (Option<Ran>, Plan) {
         let plan = Plan::new(chooser, self.limits.steps, trace);
-        let (exit, output, mut plan) = run_planned(self.program, &self.acts, plan, self.limits.fuel, self.limits.memory);
+        let (exit, output, mut plan) = run_planned(self.program, &self.acts, plan, &self.limits);
         let end = match (plan.found.take(), exit) {
             (Some(Found::Known), _) => return (None, plan),
             (Some(Found::End(e)), _) => e,
             (None, Ok(Exit::Return(n))) => End::Returned(n),
             (None, Ok(Exit::Abort(n))) => End::Aborted(n),
+            (None, Err(e)) if e.message == OUT_OF_TIME => End::Late,
             (None, Err(e)) => End::Error(e.to_string()),
         };
         let mut tape = std::mem::take(&mut plan.tape);
@@ -778,6 +786,10 @@ fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&Ran) -> bool, between:
     let start = Instant::now();
     let first_changes = first.changes;
     let (mut best, mut tries) = (first, 0);
+    if best.end == End::Late {
+        // Every other try would take as long, too.
+        return Failed { ran: runner.replay(&best.tape, true), first_changes, tries, fewest: best.changes == 0 };
+    }
     // Without some of the choices, first many at a time.
     let mut size = best.tape.len();
     while size > 0 {
@@ -823,6 +835,8 @@ fn shrink(runner: &Runner, s: &Settings, passes: &dyn Fn(&Ran) -> bool, between:
             }
         }
     }
-    let ran = runner.replay(&best.tape, true);
+    // This one came to its end before, however busy the machine is now.
+    let limits = Limits { time: Duration::MAX, ..runner.limits };
+    let ran = Runner { program: runner.program, acts: Acts(runner.acts.0.clone()), limits }.replay(&best.tape, true);
     Failed { ran, first_changes, tries, fewest }
 }

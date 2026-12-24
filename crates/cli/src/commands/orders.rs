@@ -135,7 +135,7 @@ pub fn prepare(checked: &Checked, effects: &Effects, name: &str) -> Result<Optio
 
 /// What came out, in the order of `test.rs`: why it failed, what it printed, and the rest.
 pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
-    let limits = Limits { memory: s.memory.min(i64::MAX as u64) as i64, fuel: MOST_CALLS, steps: MOST_STEPS };
+    let limits = Limits { memory: s.memory.min(i64::MAX as u64) as i64, fuel: MOST_CALLS, steps: MOST_STEPS, time: s.time };
     let passes = |r: &Ran| r.end == End::Returned(i64::from(PASS));
     let nothing = |e: vow_backend::BackendError| {
         (Some(format!("cannot run: {e}")), String::new(), Report { orders: 0, all: false, stopped: false, elapsed: Duration::ZERO, failed: None })
@@ -148,7 +148,7 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
         };
         let failed = (!passes(&ran)).then(|| p.failed(&ran, None));
         let report = Report { orders: 1, all: false, stopped: false, elapsed: start.elapsed(), failed };
-        return (report.failed.is_some().then(|| why(&ran.end)), text(&ran.output), report);
+        return (report.failed.is_some().then(|| why(&ran.end, s.time)), text(&ran.output), report);
     }
     let settings = schedule::Settings { orders: s.orders, seed: s.seed, time: s.time, shrink: s.shrink, limits };
     let mut here = OneProcessor::here();
@@ -161,14 +161,14 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
     let Some(f) = found.failed else { return (None, String::new(), report) };
     let search = Search { first_changes: f.first_changes, tries: f.tries, fewest: f.fewest };
     report.failed = Some(p.failed(&f.ran, Some(search)));
-    (Some(why(&f.ran.end)), text(&f.ran.output), report)
+    (Some(why(&f.ran.end, s.time)), text(&f.ran.output), report)
 }
 
 fn text(output: &[u8]) -> String {
     super::test::capture(output)
 }
 
-fn why(end: &End) -> String {
+fn why(end: &End, time: Duration) -> String {
     match end {
         End::Returned(n) if *n == i64::from(PASS) => "passed".into(),
         End::Returned(_) => "returned false".into(),
@@ -179,6 +179,7 @@ fn why(end: &End) -> String {
         End::Deadlock { waiting, .. } if waiting.len() == 2 => "a deadlock: both threads wait for ever".into(),
         End::Deadlock { waiting, .. } => format!("a deadlock: all {} threads wait for ever", waiting.len()),
         End::Endless => format!("no end after {MOST_STEPS} operations on channels, cells and tokens"),
+        End::Late => format!("timed out after {} s in the interpreter", time.as_secs()),
         End::Error(e) => e.clone(),
     }
 }

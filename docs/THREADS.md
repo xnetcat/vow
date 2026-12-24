@@ -552,8 +552,9 @@ other programs, so there is no waiting for one either.
   For a computation that is cut into pieces use `std/par.vow`, for calls that wait use a group.
 - **A stop is final**, and a wait with a token that is stopped ends at once, even when there is something to receive. When `s` is stopped before `task.all_ok` has begun all calls, it still makes the
   others, with a token that is stopped, because each number needs a result.
-- **What is not used costs nothing.** A program that does not reach `std/task.vow` has the machine code that it had without it: `chan.recv`, `net.read` and
-  the others do not know tokens. What a token costs is at the end of this section.
+- **What is not used costs next to nothing.** `chan.recv`, `net.read` and the others do not know tokens, and a program that does not reach `std/task.vow` has nothing of it. Two things that are
+  shared changed a little: a thread that goes to sleep first looks whether there is a limit, and `http.serve`, which has its loop in common with `http.serve_until`, runs 23 more instructions for a request, of
+  18,300. What a token costs is at the end of this section.
 
 **Servers.** `http.serve_until(l, threads, limits, ref s, grace, answer)` is an `http.serve` that ends cleanly when `s` is stopped, and `http.serve_secure_until` the same with TLS.
 No connection is accepted any more, those on which nothing is being read or answered are closed, a request that has begun gets its answer with `connection: close`, and
@@ -600,7 +601,7 @@ proc serve(port: i64) -> io.Done {
 |---|---|---|---|
 | A value sent and received, nobody waits | 53 + 2 | 73 + 2 | 570 + 2800 |
 | There and back between two threads that wait each time | 17,500 + 65,000 | 17,000 + 72,000 | |
-| A request to a server (`http.serve`, `http.serve_until`) | 18,300 + 81,000 (before there were tokens: 18,300 + 81,000) | 21,600 + 96,000 | 23,300 + 98,000 |
+| A request to a server (`http.serve`, `http.serve_until`) | 18,300 + 81,000, the same as before there were tokens | 21,600 + 96,000 | 23,300 + 98,000 |
 
 - **A deadline makes every operation read the clock**, which is a system call. That is nothing for a request, and much for a channel through which numbers go. Where
   that counts, wait with a token without a deadline, or send more at a time.
@@ -661,6 +662,7 @@ FAIL t.vow: test.transfers: a deadlock: both threads wait for ever
   A test with one thread that waits for itself is found in the same way.
 - **The line with `again`** runs exactly that order again, and prints the same steps. The numbers hold as long as the program stays as it is.
 - **`--seed N`** makes other random orders, `--timeout S` ends the search for one test (30 s, as for a test that runs once), and `--shrink S` limits the time in which a failure is made simpler.
+  A single order that takes longer than `--timeout` is a failure.
 - **Which tests.** Those with parameters, and those that have neither threads nor channels, run as they always do. A test with threads that reaches the outside world (files, the network,
   the standard input, an `extern proc`) is refused with the way there (`E5070`), since that would not be the same in every order. Give it a fake ([`LIBRARY.md`](LIBRARY.md),
   `std/fake.vow`): what several threads do with a file of `fake.files` is then tried in every order, too.

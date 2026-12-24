@@ -189,6 +189,10 @@ proc test.endless() -> Bool {
   shared.drop(i64, c, proc(n: i64) => Unit.unit);
   true
 }
+proc test.busy() -> Bool {
+  task.start(2, proc(i: i64) => loop (n: i64 = 0) -> Unit { if n < 0 { break(Unit.unit) } else { continue(i64.and(n + i, 1023)) } });
+  true
+}
 proc test.says() -> Bool {
   let s = task.new();
   task.start(2, proc(i: i64) => { let n = task.ticket(s); io.print_i64(10 * i + n) });
@@ -203,6 +207,11 @@ proc test.says() -> Bool {
     let out = test_of("limits", src, &["--schedules", "3", "--shrink", "0", "--filter", "endless"]);
     assert!(out.stdout.starts_with("FAIL t.vow: test.endless: no end after 100000 operations on channels, cells and tokens\n"), "{}", out.stdout);
     assert!(out.stdout.contains("more steps\n") && out.stdout.lines().count() < 80, "{}", out.stdout);
+    // One that computes for ever never comes to an operation, so nothing but the clock ends it.
+    let start = std::time::Instant::now();
+    let out = test_of("limits", src, &["--schedules", "3", "--timeout", "1", "--filter", "busy"]);
+    assert!(out.stdout.starts_with("FAIL t.vow: test.busy: timed out after 1 s in the interpreter\n"), "{}", out.stdout);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
     let out = test_of("limits", src, &["--schedules", "3", "--filter", "says"]);
     assert!(out.stdout.contains("\n  stdout:\n  | 10\n  | 1\n"), "{}", out.stdout);
 }

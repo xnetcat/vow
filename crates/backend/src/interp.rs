@@ -20,6 +20,7 @@ use crate::{check, float, on_big_stack, BackendError, World, STACK_BYTES};
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 use std::thread::Scope;
+use std::time::Instant;
 use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
@@ -102,6 +103,8 @@ pub struct Interpreter<'p, 'h> {
 
 pub(crate) struct State<'h> {
     fuel: u64,
+    /// When the program is to end, which is looked at now and then.
+    until: Option<Instant>,
     max_memory: i64,
     pub(crate) memory: Vec<u8>,
     output: Vec<u8>,
@@ -153,6 +156,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             spawns,
             state: State {
                 fuel: u64::MAX,
+                until: None,
                 max_memory: DEFAULT_MAX_MEMORY,
                 memory: initial_memory(program),
                 output: Vec::new(),
@@ -291,10 +295,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 }
 
 /// Runs a valid program whose threads do what `plan` says: how it ended, what it printed, and the plan.
-pub(crate) fn run_planned(program: &Program, acts: &Acts, plan: Plan, fuel: u64, memory: i64) -> (Result<Exit, BackendError>, Vec<u8>, Plan) {
+pub(crate) fn run_planned(program: &Program, acts: &Acts, plan: Plan, limits: &schedule::Limits) -> (Result<Exit, BackendError>, Vec<u8>, Plan) {
     let mut it = Interpreter::valid(program, true);
-    it.set_fuel(fuel);
-    it.set_max_memory(memory);
+    it.set_fuel(limits.fuel);
+    it.state.until = Instant::now().checked_add(limits.time);
+    it.set_max_memory(limits.memory);
     it.state.threads.plan = Some(Box::new(plan));
     it.state.world.stand_still();
     let state = &mut it.state;
@@ -318,6 +323,7 @@ fn run_with_threads(program: &Program, acts: Option<&Acts>, state: &mut State, f
     let seed = state.threads.seed;
     let empty = State {
         fuel: 0,
+        until: None,
         max_memory: 0,
         memory: Vec::new(),
         output: Vec::new(),
@@ -513,6 +519,10 @@ where
             return Err(BackendError::runtime("out of fuel"));
         }
         self.state.fuel -= 1;
+        // The clock costs more than a call.
+        if self.state.fuel % 4096 == 0 && self.state.until.is_some_and(|u| Instant::now() >= u) {
+            return Err(BackendError::runtime(schedule::OUT_OF_TIME));
+        }
         Ok(())
     }
 

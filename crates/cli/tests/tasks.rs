@@ -72,6 +72,14 @@ impl Running {
     }
 }
 
+/// A test that fails leaves no server behind.
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The first signal stops the token, and the second ends the program as if nothing had been asked for.
 #[test]
 fn the_second_signal_ends_the_program() {
@@ -315,5 +323,20 @@ fn the_crawler() {
         wait(&mut child, Duration::from_secs(20));
         let out = child.wait_with_output().expect("wait");
         assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), want, "{target:?}: Ctrl-C");
+    }
+}
+
+/// What this machine does not run is built at least: ARM64 for both systems, with sockets, signals and groups, and WebAssembly.
+#[test]
+fn the_other_targets() {
+    let dir = Dir::new("task-targets");
+    for file in ["crates/cli/tests/outside/tasks.vow", "examples/crawl.vow"] {
+        for (target, magic) in [("linux-arm64", &b"\x7fELF"[..]), ("macos-arm64", b"\xcf\xfa\xed\xfe"), ("wasm", b"\0asm")] {
+            let out = dir.path(target);
+            let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
+            let built = run(build.arg("build").arg(root().join(file)).args(["--target", target, "-o"]).arg(&out), b"");
+            assert_eq!(built.status, Some(0), "{file} for {target}: {}", String::from_utf8_lossy(&built.stderr));
+            assert!(std::fs::read(&out).expect("the program").starts_with(magic), "{file} for {target}");
+        }
     }
 }

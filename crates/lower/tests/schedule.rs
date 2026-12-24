@@ -14,7 +14,7 @@ const LIBRARY: [&str; 10] = [
     "std/random.vow", "std/task.vow",
 ];
 
-const LIMITS: Limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 20_000 };
+const LIMITS: Limits = Limits { memory: 1 << 28, fuel: 50_000_000, steps: 20_000, time: Duration::from_secs(60) };
 
 fn settings(orders: u64) -> Settings {
     Settings { orders, seed: 0, time: Duration::from_secs(60), shrink: Duration::from_secs(20), limits: LIMITS }
