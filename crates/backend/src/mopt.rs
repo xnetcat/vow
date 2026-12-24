@@ -1751,27 +1751,52 @@ const MIN_CASES: usize = 4;
 
 /// Turns chains of comparisons of one value with small constants into a `Switch`.
 fn switches(f: &mut Fun) {
-    // The edge taken if `v` is the constant, the constant, and the edge otherwise.
-    fn case(t: &Term) -> Option<(Op, i64, &Edge, &Edge)> {
+    /// What a test compares: a value, or one and a mask.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Of {
+        Value(Op),
+        Masked(Op, i64),
+    }
+    // The edge taken if it is the constant, the constant, and the edge otherwise.
+    fn case(t: &Term) -> Option<(Of, i64, &Edge, &Edge)> {
         match t {
-            Term::Br { cond: Cond { test: false, cc: Cc::E, a, b: Op::I(k) }, t, f } => Some((*a, *k, t, f)),
-            Term::Br { cond: Cond { test: false, cc: Cc::Ne, a, b: Op::I(k) }, t, f } => Some((*a, *k, f, t)),
+            Term::Br { cond: Cond { test: false, cc: Cc::E, a, b: Op::I(k) }, t, f } => Some((Of::Value(*a), *k, t, f)),
+            Term::Br { cond: Cond { test: false, cc: Cc::Ne, a, b: Op::I(k) }, t, f } => Some((Of::Value(*a), *k, f, t)),
+            Term::Br { cond: Cond { test: true, cc: Cc::E, a, b: Op::I(m) }, t, f } => Some((Of::Masked(*a, *m), 0, t, f)),
+            Term::Br { cond: Cond { test: true, cc: Cc::Ne, a, b: Op::I(m) }, t, f } => Some((Of::Masked(*a, *m), 0, f, t)),
             _ => None,
         }
     }
+    // Whether `v & m == 0` is a test of a value that other tests compare: where `v & m` is defined.
+    let mut masked: Map<V, (Op, i64)> = Map::default();
+    if f.blocks.iter().any(|b| matches!(case(&b.term), Some((Of::Masked(..), ..)))) {
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Bin { op: BinOp::And, dst, a, b: Op::I(m) } = i {
+                masked.insert(*dst, (*a, *m));
+            }
+        }
+    }
+    let same = |x: Of, y: Of| match (x, y) {
+        (Of::Value(Op::V(v)), Of::Masked(a, m)) | (Of::Masked(a, m), Of::Value(Op::V(v))) => masked.get(&v) == Some(&(a, m)),
+        _ => x == y,
+    };
     for b in 0..f.blocks.len() {
-        let Some((v, k, to, mut rest)) = case(&f.blocks[b].term) else { continue };
+        let Some((mut v, k, to, mut rest)) = case(&f.blocks[b].term) else { continue };
         let mut cases = vec![(k, to.clone())];
         while cases.len() < 256 && rest.args.is_empty() {
             let next = &f.blocks[rest.to as usize];
             let Some((w, k, to, other)) = case(&next.term) else { break };
-            if w != v || !next.insts.is_empty() || !next.params.is_empty() {
+            if !same(v, w) || !next.insts.is_empty() || !next.params.is_empty() {
                 break;
+            }
+            if let Of::Value(_) = w {
+                v = w;
             }
             cases.push((k, to.clone()));
             rest = other;
         }
         let max = cases.iter().map(|c| c.0 as u64).max().unwrap_or(0) as usize;
+        let Of::Value(v) = v else { continue };
         if cases.len() < MIN_CASES || max > 2 * cases.len() + 4 {
             continue;
         }
@@ -3403,6 +3428,10 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
+    if crate::strength::run(f) {
+        check(f, "strength");
+        simplify_as(f, funcs, true, ROUNDS);
+    }
     if traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
@@ -3580,7 +3609,7 @@ pub(crate) fn splice(f: &mut Fun, b: B, i: usize, callee: &Fun) -> B {
 
 #[cfg(test)]
 mod tests {
-    use super::unsigned_magic;
+    use super::*;
 
     /// Next to every multiple of `d` that can go wrong first: the smallest, the largest and
     /// some between.
@@ -3611,5 +3640,44 @@ mod tests {
             }
         }
         assert!(short > 1000 && long > 1000 && none > 100, "{short} {long} {none}");
+    }
+
+    /// Tests of `w & 7` one after the other, some of them as a test of the bits of `w` against 0.
+    fn tests_of(cases: &[(bool, i64)], mask: i64) -> Fun {
+        let mut f = Fun::default();
+        let (w, tag) = (f.fresh(), f.fresh());
+        f.params = vec![w];
+        let to = |to: usize| Edge { to: to as B, args: Vec::new() };
+        let n = cases.len();
+        for (k, &(bits, is)) in cases.iter().enumerate() {
+            let and = Inst::Bin { op: BinOp::And, dst: tag, a: Op::V(w), b: Op::I(7) };
+            let cond = if bits { Cond { test: true, cc: Cc::E, a: Op::V(w), b: Op::I(mask) } } else { Cond::cmp(Cc::E, Op::V(tag), Op::I(is)) };
+            f.add_block(Vec::new(), if k == 0 { vec![and] } else { Vec::new() }, Term::Br { cond, t: to(n + 1 + k), f: to(k + 1) });
+        }
+        for k in 0..=n {
+            f.add_block(Vec::new(), Vec::new(), Term::Ret(vec![Op::I(k as i64)]));
+        }
+        f
+    }
+
+    #[test]
+    fn a_test_of_bits_is_a_case_of_their_value() {
+        let first = [(true, 0), (false, 1), (false, 2), (false, 3)];
+        let middle = [(false, 3), (true, 0), (false, 2), (false, 1)];
+        let last = [(false, 3), (false, 1), (false, 2), (true, 0)];
+        for cases in [first, middle, last] {
+            let mut f = tests_of(&cases, 7);
+            switches(&mut f);
+            let Term::Switch { v, edges, exact } = &f.blocks[0].term else { panic!("{cases:?}: {:?}", f.blocks[0].term) };
+            assert_eq!((*v, *exact), (Op::V(1), false));
+            // The block that each number goes to, and that of all others.
+            let to: Vec<usize> = edges.iter().map(|e| e.to as usize).collect();
+            let want = |x: i64| cases.iter().position(|c| c.1 == x).map_or(cases.len(), |k| cases.len() + 1 + k);
+            assert_eq!(to, [0, 1, 2, 3, 4].map(want), "{cases:?}");
+            // Other bits decide nothing about the value; too few tests are left.
+            let mut other = tests_of(&cases, 3);
+            switches(&mut other);
+            assert!(other.blocks.iter().all(|b| !matches!(b.term, Term::Switch { .. })), "{cases:?}");
+        }
     }
 }
