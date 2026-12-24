@@ -157,7 +157,7 @@ a program prints the same bytes on each of them.
 - Integers, `f64`, strings, arrays, growable vectors, lists, hash maps, sorting; data types, pattern matching,
   generics over values that are copied and over linear values.
 - Files, arguments, time, random numbers, TCP and UDP, TLS 1.3, an HTTP/1.1 server and client with HTTPS, JSON, HTML.
-- `par let`, `spawn` and channels, without data races; loops turned into vector instructions.
+- `par let`, `spawn` and channels, without data races; loops turned into vector instructions, and vectors that a program names, with every access proved to be in bounds.
 - A page in the browser and its server from one program.
 
 ## Status and limits
