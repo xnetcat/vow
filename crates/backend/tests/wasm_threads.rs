@@ -336,6 +336,20 @@ fn a_new_thread_fills_new_memory() {
     }
 }
 
+/// Before a new thread waits for work, twice in a loop, it grows the memory by nothing: V8 then looks at the size. Without that a
+/// trap is rare, and hardly a run of the programs here has one.
+#[test]
+fn a_new_thread_looks_at_the_size_of_the_memory() {
+    // i32.const 0 ; memory.grow ; drop ; loop ; loop
+    let look = [0x41, 0, 0x40, 0, 0x1A, 0x03, 0x40, 0x03, 0x40];
+    for p in [a_par(), spawns(2)] {
+        for mode in NATIVE_MODES {
+            let wasm = emit_wasm_threads(&p, mode);
+            assert_eq!(wasm.windows(look.len()).filter(|w| *w == look).count(), 1);
+        }
+    }
+}
+
 /// A thread that ends is used again: a thousand of them, one after the other, are one worker.
 #[test]
 fn threads_are_used_again() {
