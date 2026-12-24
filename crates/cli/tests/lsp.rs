@@ -1062,10 +1062,12 @@ fn a_huge_message_is_left_out() {
     c.shut_down();
 }
 
-/// The client closes the pipe while the server writes.
+/// The client no longer reads: the server ends with the first thing that it cannot say. That may not be its first
+/// answer, because a process that another test has just started holds the other end of the pipe until it is a program.
 #[test]
 fn a_client_that_is_gone() {
     use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_vow"))
         .arg("lsp")
         .stdin(std::process::Stdio::piped())
@@ -1076,10 +1078,20 @@ fn a_client_that_is_gone() {
     drop(child.stdout.take());
     let mut input = child.stdin.take().expect("its input");
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
-    // It may be gone before it has read this.
-    let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
-    let _ = input.flush();
-    let status = child.wait().expect("it ends");
+    let end = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        // It may be gone before it has read this. A second `initialize` is answered, too.
+        let _ = write!(input, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = input.flush();
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some(status) = child.try_wait().expect("its status") {
+            break status;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("the server goes on without a client");
+        }
+    };
     let mut said = String::new();
     child.stderr.take().expect("its errors").read_to_string(&mut said).expect("text");
     assert_eq!((status.code(), &*said), (Some(1), ""));
