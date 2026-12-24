@@ -75,7 +75,7 @@ proc main() -> i64 {
 
 ```vow-error
 // expect: E2035
-proc below_ten(n: i64) -> Eq(Bool, n < 10, true) { if n < 10 with h { h } else { below_ten(n) } }
+proc below_ten(n: i64) -> Eq(Bool, n < 10, true) { if n < 10 { auto } else { below_ten(n) } }
 proc digit(n: i64, ghost h: Eq(Bool, n < 10, true)) -> i64 { n }
 proc main() -> i64 {
   let n = 40;

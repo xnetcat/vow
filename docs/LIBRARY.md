@@ -55,7 +55,7 @@ proc main() -> i64 {
 ```
 
 A vector of linear values can only be freed when it is empty, so no element is ever lost: the
-loop above is one way to free one. The functions of section 2 that shorten or free a vector
+loop above is one way to free one. The functions [below](#stdvecvow-the-part-written-in-vow) that shorten or free a vector
 take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
@@ -330,7 +330,7 @@ proc main() -> i64 {
 |---|---|
 | `encoding.hex(s)`, `encoding.unhex(s)` | Bytes as hexadecimal digits, and back. |
 | `encoding.base64(s)`, `encoding.unbase64(s)` | Base64 with `+`, `/` and `=` (RFC 4648, section 4). |
-| `encoding.base64url(s, pad)`, `encoding.unbase64url(s, pad)` | With `-` and `_`, with `=` at the end or without (section 5). |
+| `encoding.base64url(s, pad)`, `encoding.unbase64url(s, pad)` | With `-` and `_`, with `=` at the end or without (RFC 4648, section 5). |
 | `encoding.percent(s)`, `encoding.percent_but(s, keep)`, `encoding.unpercent(s)` | `%` and two digits for all but letters, digits, `-._~` and the characters of `keep` (RFC 3986). |
 | `encoding.form(s)`, `encoding.unform(s)` | The same for the fields of a form: a space is `+`. |
 | `encoding.char_at(s, i)` | The character at byte `i`: `char(code, size)`, `bad(size)` or `done`, with bounds proved. |

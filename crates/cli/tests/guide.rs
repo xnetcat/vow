@@ -9,23 +9,33 @@
 mod common;
 use common::*;
 
-/// `(info string, body, line)` of every fenced code block.
+/// `(info string, body, line)` of every fenced code block, those in lists without their indentation.
 fn blocks(text: &str) -> Vec<(String, String, usize)> {
     let mut out = Vec::new();
     let mut cur: Option<(String, String, usize)> = None;
+    let mut deep = 0;
     for (i, line) in text.lines().enumerate() {
-        if let Some(rest) = line.strip_prefix("```") {
+        if let Some(rest) = line.trim_start().strip_prefix("```") {
             match cur.take() {
                 Some(b) => out.push(b),
-                None => cur = Some((rest.trim().to_string(), String::new(), i + 1)),
+                None => {
+                    deep = line.len() - line.trim_start().len();
+                    cur = Some((rest.trim().to_string(), String::new(), i + 1));
+                }
             }
         } else if let Some((_, body, _)) = cur.as_mut() {
-            body.push_str(line);
+            body.push_str(line.get(deep..).unwrap_or(""));
             body.push('\n');
         }
     }
     assert!(cur.is_none(), "unterminated code block");
     out
+}
+
+#[test]
+fn a_block_in_a_list_is_a_block() {
+    let found = blocks("- One:\n\n  ```vow\n  fn a() -> i64 {\n\n    1\n  }\n  ```\n\n```sh\nls\n```\n");
+    assert_eq!(found, [("vow".into(), "fn a() -> i64 {\n\n  1\n}\n".into(), 3), ("sh".into(), "ls\n".into(), 10)]);
 }
 
 /// Checks every sample of `text`: how many are programs, and how many are rejected ones.
@@ -101,6 +111,29 @@ fn every_sample_in_the_reference_and_the_library_text_checks() {
     assert!(good >= 6 && bad >= 1, "{good} samples, {bad} failing samples");
     let (good, bad) = check_samples("library-doc", &doc("LIBRARY.md"));
     assert!(good >= 3 && bad == 0, "{good} samples, {bad} failing samples");
+}
+
+/// Each of the codes that docs/ERRORS.md treats has a program with exactly this error, and one without.
+#[test]
+fn every_error_that_is_explained_is_shown_and_repaired() {
+    let text = doc("ERRORS.md");
+    let (good, bad) = check_samples("errors-doc", &text);
+    assert!(good >= 20 && bad == 20, "{good} samples, {bad} failing samples");
+    for part in text.split("\n## ").skip(1) {
+        let code = part.split(':').next().unwrap();
+        let of = |tag: &str| blocks(part).into_iter().filter(|(info, _, _)| info == tag).map(|(_, body, _)| body).collect::<Vec<_>>();
+        let wrong = of("vow-error");
+        assert!(wrong.len() == 1 && wrong[0].starts_with(&format!("// expect: {code}\n")), "the part on {code}");
+        assert!(!of("vow").is_empty(), "the part on {code} has no repair");
+    }
+}
+
+#[test]
+fn the_program_in_the_skill_checks() {
+    let skill = std::fs::read_to_string(root().join("skills/vow/SKILL.md")).expect("the skill");
+    assert!(skill.starts_with("---\nname: vow\ndescription: ") && skill.lines().count() < 150);
+    let (good, bad) = check_samples("skill", &skill);
+    assert!(good >= 1 && bad == 0, "{good} samples, {bad} failing samples");
 }
 
 #[test]

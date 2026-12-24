@@ -21,9 +21,12 @@ own document:
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
 
-Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages, 5 types,
-6 terms and typing, 7 ownership, 8 proofs, 9 runtime and targets, 10 tools, 11 diagnostics,
-12 what the language does not have.
+Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-structure),
+[3 grammar](#3-grammar), [4 modules and packages](#4-modules-and-packages),
+[5 types](#5-types), [6 terms and typing](#6-terms-and-typing),
+[7 ownership](#7-ownership), [8 proofs](#8-proofs),
+[9 runtime and targets](#9-runtime-and-targets), [10 tools](#10-tools),
+[11 diagnostics](#11-diagnostics), [12 what the language does not have](#12-what-the-language-does-not-have).
 
 ## 1. Design rules
 
@@ -363,7 +366,7 @@ polymorphism. A function type `(x: A) -> B` with `A : Type(i)` and `B : Type(j)`
 `Type(max(i, j))`. `Eq(A, a, b)` has the type of `A`'s universe.
 
 `Own` is the sort of **linear** types, beside `Type(0)`: `Own : Type(1)`. A type `A` is linear when
-`A : Own`; values of such a type are owned (7). Wherever a universe level is computed, `Own`
+`A : Own`; values of such a type are owned (section 7). Wherever a universe level is computed, `Own`
 counts as level 0: a function type whose domain or codomain is linear lives in `Type(max)`, and
 `Eq(A, a, b)` with `A : Own` has type `Type(0)`.
 
@@ -426,6 +429,8 @@ arguments give equal results. It computes `Str.len` of a string literal, the num
 - **Types that contain each other** are written with a parameter for the one that comes later:
 
   ```vow
+  import "std/vec.vow";
+
   type Stmt(E: Own) : Own { set(name: Str, e: E), print(e: E), while_(test: E, body: E) }
   type Expr : Own { num(n: i64), add(a: Expr, b: Expr), block(all: vec.Vec(Stmt(Expr)), last: Expr) }
   ```
