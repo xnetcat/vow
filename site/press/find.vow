@@ -37,14 +37,22 @@ proc press.push_entry(
   )
 }
 
-// The row of a table: one entry for each piece of code in its first cell, with the second cell as its text.
+// The row of a table: one entry for each piece of code in its first cell, with the other cells as its text.
 proc press.of_row(
   v: vec.Vec(press.Entry), ref cells: vec.Vec(md.Node), ref page: press.Page, ref id: Str
 ) -> vec.Vec(press.Entry) {
   if 1 < vec.len(md.Node, cells) {
-    let line = match vec.at(md.Node, cells, 1) {
-      cell(inner) => md.line_of(inner),
-      _ => "",
+    let line = loop (line: Str = "", i: i64 = 1, ghost lo: Eq(Bool, 0 <= i, true)) -> Str {
+      if i < vec.len(md.Node, cells) {
+        let cell = match vec.at(md.Node, cells, i) {
+          cell(inner) => md.line_of(inner),
+          _ => "",
+        };
+        let between = if 0 < Str.len(line) && 0 < Str.len(cell) { "; " } else { "" };
+        continue(std.append(std.append(line, between), cell), i + 1)
+      } else {
+        break(line)
+      }
     };
     let v = match vec.at(md.Node, cells, 0) {
       cell(inner) => loop (

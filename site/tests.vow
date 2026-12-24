@@ -154,6 +154,26 @@ proc test.painting_services() -> Bool {
   )
 }
 
+// The services of other modules are known from where a program names them.
+proc test.painting_services_of_a_module() -> Bool {
+  press.paints(
+    "proc f() needs fs.Files, m.S(i64) { fs.Files.write(a); m.S.b(1); io.Done.ok(2) }",
+    "[k:proc] [p:f]() [k:needs] fs.Files, m.S([t:i64]) { fs.Files.[p:write](a); m.S.[p:b]([n:1]); [t:io].[t:Done].[t:ok]([n:2]) }",
+  )
+    && press.paints(
+      "provide time.Clock = c.d(1), m.S = e { time.Clock.now(); m.S.b() }",
+      "[k:provide] time.Clock = c.[p:d]([n:1]), m.S = e { time.Clock.[p:now](); m.S.[p:b]() }"
+    )
+}
+
+// A type may have a name of one letter. Without a declaration it is a parameter.
+proc test.painting_a_type_of_one_letter() -> Bool {
+  press.paints(
+    "type P { p } fn f(x: P, y: T) -> P { P.p }",
+    "[k:type] [t:P] { [t:p] } [k:fn] [p:f](x: [t:P], y: T) -> [t:P] { [t:P].[t:p] }"
+  )
+}
+
 // ----- Headings -----
 
 proc press.show_sections(ref s: Str) -> Str {
@@ -302,6 +322,29 @@ proc test.a_wrong_program_shows_its_message() -> Bool {
   )
 }
 
+proc test.a_line_may_break_and_other_tags_are_text() -> Bool {
+  press.is(press.html_of("a<br>b <b>c</b>\n", "", ""), "<p>a<br>b &lt;b&gt;c&lt;/b&gt;</p>\n")
+}
+
+proc test.long_code_may_break_behind_a_choice() -> Bool {
+  press.is(
+    press.html_of("`a|b` `EXPORT_SYMBOL|MODULE_LICENSE|<x>`\n", "", ""),
+    "<p><code>a|b</code> <code>EXPORT_SYMBOL|<wbr>MODULE_LICENSE|<wbr>&lt;x&gt;</code></p>\n"
+  )
+}
+
+proc test.what_is_for_the_tests_is_not_shown() -> Bool {
+  press.is(
+    press.shown("// fails: test.a\nproc test.a() -> Bool { false }\n"),
+    "proc test.a() -> Bool { false }"
+  )
+}
+
+// The fakes hold their state in shared cells, which need threads.
+proc test.a_program_with_fakes_is_not_run_in_a_page() -> Bool {
+  press.is(press.use_of("import \"std/fake.vow\";\nproc main() { }\n"), "native")
+}
+
 // A file of messages that cannot be read is an error, not a file without messages.
 proc test.a_broken_list_of_messages_is_an_error() -> Bool {
   let messages(all, wrong) = press.messages("[{\"program\": 1}]");
@@ -318,4 +361,26 @@ proc test.a_place_without_a_value_stays() -> Bool {
 proc test.what_the_search_shows_is_short() -> Bool {
   press.is(press.short("one two three", 8), "one two ..")
     && press.is(press.short("one two", 8), "one two")
+}
+
+// The entries for a page, one on a line, as `name|text|url`.
+proc press.entries_of(ref markdown: Str) -> Str {
+  let page = press.Page.page("Group", "Title", "page", "About.", "", vec.new(Str));
+  let v = press.of_page(vec.new(press.Entry), page, markdown);
+  press.Page.free(page);
+  let out = vec.fold(
+    v, "", fn(out: Str, ref e: press.Entry) => std.append(out, $"{e.name}|{e.text}|{e.url}\n")
+  );
+  vec.free_all(v, press.Entry.free);
+  out
+}
+
+// A name in a later column of a table is found, too, such as that of the fake for a service.
+proc test.the_search_knows_all_columns() -> Bool {
+  press.is(
+    press.entries_of(
+      "# Title\n\n## One\n\n| a | b | c |\n|---|---|---|\n| `x`, `y` | two | `fake.x` |\n| `z` | | three |\n",
+    ),
+    "Title|About.|page.html\nOne||page.html#one\nx|two; fake.x|page.html#one\ny|two; fake.x|page.html#one\nz|three|page.html#one\n",
+  )
 }

@@ -174,6 +174,21 @@ proc press.place(ref w: press.World, ref t: Str) -> Str {
   }
 }
 
+// Code with a place for a new line behind each `|`: a long expression would make its column wider than a phone.
+proc press.push_choices(out: Str, ref t: Str) -> Str {
+  loop (out: Str = out, i: i64 = 0) -> Str {
+    if i >= Str.len(t) {
+      break(out)
+    } else {
+      let next = option.or(text.find_byte(t, '|', i), Str.len(t)) + 1;
+      let part = text.slice(t, i, std.min(next, Str.len(t)));
+      let out = md.push_escaped(out, part);
+      Str.drop(part);
+      continue(if next < Str.len(t) { Str.concat(out, "<wbr>") } else { out }, next)
+    }
+  }
+}
+
 // What stands in a line.
 proc press.inline(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
   match n {
@@ -183,7 +198,11 @@ proc press.inline(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
     } else {
       let to = press.place(w, t);
       let r = if Str.len(to) == 0 {
-        md.Took.usual(out)
+        if Str.len(t) > 24 && text.contains(t, "|") {
+          md.Took.mine(Str.concat(press.push_choices(Str.concat(out, "<code>"), t), "</code>"))
+        } else {
+          md.Took.usual(out)
+        }
       } else {
         let out = Str.concat(md.push_address(Str.concat(out, "<a href=\""), to), "\"><code>");
         md.Took.mine(Str.concat(md.push_escaped(out, t), "</code></a>"))
@@ -196,6 +215,12 @@ proc press.inline(ref w: press.World, out: Str, ref n: md.Node) -> md.Took {
       let out = Str.concat(md.push_address(Str.concat(out, "<a href=\""), to), "\">");
       Str.drop(to);
       md.Took.mine(Str.concat(press.push_inside(out, w, inner), "</a>"))
+    },
+    // The one tag that the documents use, in cells of tables.
+    html(t) => if Str.eq(t, "<br>") {
+      md.Took.mine(Str.concat(out, "<br>"))
+    } else {
+      md.Took.usual(out)
     },
     _ => md.Took.usual(out),
   }
@@ -236,7 +261,9 @@ proc press.shown(ref t: Str) -> Str {
   let a = press.lines_with(t, "// expect: ", false);
   let b = press.lines_with(a, "// prints: ", false);
   Str.drop(a);
-  press.trimmed(b)
+  let c = press.lines_with(b, "// fails: ", false);
+  Str.drop(b);
+  press.trimmed(c)
 }
 
 // Whether a program needs what a page does not have: files, arguments, the network, or threads, which a browser allows only
@@ -246,7 +273,8 @@ fn press.is_native(ref t: Str) -> Bool {
     || text.contains(t, "std/net.vow") || text.contains(t, "std/http.vow")
     || text.contains(t, "std/tls.vow") || text.contains(t, "std/chan.vow")
     || text.contains(t, "std/par.vow") || text.contains(t, "std/shared.vow")
-    || text.contains(t, "std/work.vow") || text.contains(t, "spawn ")
+    || text.contains(t, "std/work.vow") || text.contains(t, "std/fake")
+    || text.contains(t, "spawn ")
 }
 
 // What a page can do with a program: `page` shows it, `run` runs it, `check` and `native` only check it.
