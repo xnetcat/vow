@@ -29,7 +29,7 @@
  },
  {
   "program": "fn label(n: i64) -> Str { Str.concat(\"no. \", n) }",
-  "message": "prog.vow:1:46: error[E2002]: type mismatch\n  |\n1 | fn label(n: i64) -> Str { Str.concat(\"no. \", n) }\n  |                                              ^\n  = expected: Str\n  = actual: i64\n  = argument 2 is for the parameter `ref b: Str` of `Str.concat(a: Str, ref b: Str) -> Str`"
+  "message": "prog.vow:1:46: error[E2002]: type mismatch\n  |\n1 | fn label(n: i64) -> Str { Str.concat(\"no. \", n) }\n  |                                              ^\n  = expected: Str\n  = actual: i64\n  = hint: `Str.from_i64` converts it\n  = argument 2 is for the parameter `ref b: Str` of `Str.concat(a: Str, ref b: Str) -> Str`"
  },
  {
   "program": "fn sum_to(n: i64) -> i64 { if n <= 0 { 0 } else { n + sum_to(n - 1) } }",
@@ -46,6 +46,10 @@
  {
   "program": "fn first(ref s: Str) -> i64 { s[0] }",
   "message": "prog.vow:1:33: error[E2035]: the arithmetic solver could not prove `hi`, argument 4 of `Str.byte`\n  |\n1 | fn first(ref s: Str) -> i64 { s[0] }\n  |                                 ^\n  = goal: 0 < Str.len(s)\n  = fact: Str.len_nonneg: 0 <= Str.len(s)\n  = the goal is false, and the facts hold, when Str.len(s) = 0\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
+ },
+ {
+  "program": "import \"std/vec.vow\";\n\nfn every_second(ref v: vec.Vec(i64), i: i64, sum: i64) -> i64 where 0 <= i decreases vec.len(v) - i {\n  if i < vec.len(v) { every_second(v, i + 2, sum + v[i]) } else { sum }\n}",
+  "message": "prog.vow:4:56: error[E2035]: the arithmetic solver could not prove `0 <= i`, argument 4 of `every_second`, which was left out\n  |\n4 |   if i < vec.len(v) { every_second(v, i + 2, sum + v[i]) } else { sum }\n  |                                                        ^\n  = goal: 0 <= i + 2\n  = fact: 0 <= i\n  = fact: i < vec.len(i64, v)\n  = fact: vec.len_nonneg: 0 <= vec.len(i64, v)\n  = the goal is false, and the facts hold, when i = 9223372036854775806, vec.len(i64, v) = 9223372036854775807\n  = `i + 2` does not fit into an `i64` then: it wraps around to -9223372036854775808\n  = it would follow from `i <= 1000000000`\n  = hint: test it first, `if i <= 1000000000 { .. }`, or compare without adding: `i < n - 2`, where `i + 2 < n` wraps around\n  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 4"
  },
  {
   "program": "fn halvings(n: i64) -> i64 decreases n { if n == 0 { 0 } else { 1 + halvings(i64.div(n, 2)) } }",

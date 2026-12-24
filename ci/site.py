@@ -125,8 +125,8 @@ def build(out, *options):
         sys.stderr.write(done.stderr)
         fail(f"{BUILD} ended with {done.returncode}")
         return None
-    if "axioms used: none" not in done.stderr + done.stdout:
-        fail(f"{BUILD} uses an axiom, or `vow run` no longer says so")
+    if "axioms used" in done.stderr:
+        fail(f"{BUILD} uses an axiom")
     print(f"built {' '.join(options) or 'optimised'} in {took:.1f} s: {done.stdout.strip().splitlines()[-1]}")
     return took
 

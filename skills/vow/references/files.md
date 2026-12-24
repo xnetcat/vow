@@ -26,7 +26,7 @@ proc count(ref path: Str, ref word: Str) -> io.Value {
 }
 
 proc main() -> i64 {
-  let ok(args) = env.args() else { error(code) => code };    // without the program name
+  let ok(args) = env.args() else { error(code) => code };    // a text.List, without the program name
   if text.length(args) != 2 {
     text.drop_list(args);
     io.eprint_line("usage: count FILE WORD");

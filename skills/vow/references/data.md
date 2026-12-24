@@ -109,6 +109,7 @@ proc main() {
 ```
 
 `cmp` gives -1, 0 or 1; `hash` needs `std/hash.vow` and `json` needs `std/json.vow`. A type of one constructor is a JSON object, of
-several `{"other": {"n": 3}}` or `"red"`. E1041 names the field and the function that is missing: add the word to that
+several `{"other": {"n": 3}}` or `"red"`; an array is read by `json.read(s, proc(ref v) => json.read_vec(v, Note.from_json, Note.free))`
+and made by `json.to_str(json.of_vec(notes, Note.to_json))`. E1041 names the field and the function that is missing: add the word to that
 type's `derive`, or write the function under that name. `vow expand FILE` prints what was written. `T.eq_true(a, b, h)` turns a true
 `T.eq(a, b)` into `Eq(T, a, b)` when the fields are numbers, truth values and such types.
