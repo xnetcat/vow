@@ -924,7 +924,7 @@ impl Classes {
         }
     }
 
-    fn set(&mut self, v: V, class: Class) {
+    pub(crate) fn set(&mut self, v: V, class: Class) {
         if class == self.get(v) {
             return;
         }

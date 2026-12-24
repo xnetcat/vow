@@ -171,6 +171,36 @@ fn nested(c: Bool) -> Eq(Bool, 7 < 7, true) { match c { true => refl(Bool, true)
     assert_eq!(d.len(), 3, "{d:#?}");
 }
 
+/// The checkers see `(ref s) => eat(s)` where `eat` is passed for a function that borrows. What is
+/// wrong with it is wrong with `eat`, and is reported there, not without a place.
+#[test]
+fn a_proc_that_does_not_fit_is_reported_where_it_is_passed() {
+    let eat = "proc eat(s: Str) -> Unit { Str.drop(s) }\n";
+    let cases = [
+        // It consumes what it is only lent.
+        ("proc use(f: proc(ref s: Str) -> Unit) -> Unit { f(\"a\") }\nproc main() -> i64 { use(eat); 0 }", "3:26: error[E2505]"),
+        // Through the field of a constructor, and by way of a type argument.
+        ("type H : Own { h(f: proc(ref s: Str) -> Unit) }\nproc main() -> i64 { let x = H.h(eat); match x { h(f) => 0 } }", "3:34: error[E2505]"),
+        (
+            "proc ap(ghost T: Own, f: proc(ref x: T) -> Unit, x: T, free: proc(x: T) -> Unit) -> Unit { f(x); free(x) }\nproc main() -> i64 { ap(Str, eat, \"a\", eat); 0 }",
+            "3:30: error[E2505]",
+        ),
+        // It uses what does not exist at run time.
+        ("proc use(f: proc(ghost n: i64) -> Unit) -> Unit { f(5) }\nproc main() -> i64 { use(io.print_i64); 0 }", "3:26: error[E2012]"),
+        // It proves something else.
+        (
+            "proc p(n: i64) -> Eq(Bool, 0 <= n, true) { p(n) }\nproc use(f: proc(n: i64) -> Eq(Bool, 5 <= n, true)) -> i64 { let h = f(3); 0 }\nproc main() -> i64 { use(p) }",
+            "4:26: error[E2002]",
+        ),
+    ];
+    for (src, at) in cases {
+        let d = diags(&format!("{eat}{src}\n"));
+        assert!(d[0].starts_with(at), "{src}\n{d:#?}");
+        // The notes of the ownership checker name places, too, as lines and columns.
+        assert!(d.iter().all(|n| !n.starts_with("borrowed") || n.ends_with(at.split(": ").next().expect("place"))), "{d:#?}");
+    }
+}
+
 #[test]
 fn a_huge_literal_does_not_make_a_huge_diagnostic() {
     let big = "a".repeat(3_000_000);

@@ -38,8 +38,8 @@ Contents: 1 design rules, 2 lexical structure, 3 grammar, 4 modules and packages
    `proc` may loop forever and do input and output, and exists only at run time.
 5. **Nothing unproved at run time.** Indices, divisors and ranges are proved, not checked. What
    only the outside world decides is a value the program must match on.
-6. **The same program means the same on every target**, optimised or not. The reference
-   interpreter (`crates/backend`) defines it.
+6. **The same program means the same on every target**, optimised or not, while its stack and
+   memory last (9.5). The reference interpreter (`crates/backend`) defines it.
 7. **Errors are for machines.** Every diagnostic has a stable code, a source span, and the
    expected and actual types in normal form. A hole `?` prints its goal and context.
 
@@ -994,11 +994,12 @@ Only code reachable from `proc main() -> i64` and from the exports is compiled. 
 every run-time value is an `i64`, `Bool`, `Unit`, `f64`, a builtin type such as `Str` or `Array`, or a
 data type, linear or not; functions appear only as arguments that are compiled away (5.5).
 `main`'s result is the process exit status on Linux (low 8 bits) and the return value of the
-exported `main` in WebAssembly. Evaluation is strict and left to right.
+exported `main` in WebAssembly. A file without a `main` is a library; a `main` of any other type is
+an error (`E3002`), which `vow check` reports, too. Evaluation is strict and left to right.
 
 Only a call in tail position to the enclosing function itself is guaranteed not to grow the
-stack, so such loops may run for any number of iterations. Any other recursion uses stack space
-(the optimiser turns some of it into loops), and its depth is bounded by the platform stack: a
+stack, so such loops may run for any number of iterations. Any other recursion may use stack space,
+as much as the optimiser leaves it (9.5), and its depth is then bounded by the platform stack: a
 native executable that overflows it prints `stack overflow: the recursion is too deep` on the
 standard error and is killed by `SIGSEGV`, and a WebAssembly engine raises its own error. Neither
 is detected at compile time. Running out of memory ends the program with status 134.
@@ -1096,10 +1097,15 @@ Lowering (`crates/lower`) does this:
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
 conversions, bulk memory and, unless built with `--no-simd`, `simd128`.
 
-`vow build` optimises by default. Optimisation never changes what a program prints, what `main`
-returns, or whether it terminates. `--no-opt` turns it off. Loops become vector loops on their own
-([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds checks, since every index is proved; a
-program with axioms of its own gets them back.
+`vow build` optimises by default; `--no-opt` turns it off. As long as the stack and the memory are
+enough, optimisation never changes what a program prints, what `main` returns, or whether it ends:
+an endless loop stays one, also when nothing uses its result. What it does change is how much stack
+a recursion needs, because it turns some recursion into loops. One that is too deep with `--no-opt`
+may then give its result, and one without an end may run for ever, where without optimisation it
+ends with a stack overflow. Do not count on either.
+
+Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
+checks, since every index is proved; a program with axioms of its own gets them back.
 
 ### 9.6 Checking and trust
 

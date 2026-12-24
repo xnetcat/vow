@@ -9,16 +9,34 @@
 import "std/vec.vow";
 import "std/sort.vow";
 
-// Whether `lo..hi` is one piece.
+// Whether `lo..hi`, where `hi - lo` does not wrap, is one piece.
 fn par.whole(lo: i64, hi: i64, grain: i64) -> Bool {
   let n = hi - lo;
   if n <= grain { true } else { n < 2 }
 }
 
-// The index in the middle of `lo..hi`.
-fn par.middle(lo: i64, hi: i64) -> i64 { lo + i64.div(hi - lo, 2, auto) }
+// The index in the middle of `lo..hi`, where `lo < hi`. As a number without a sign the difference is
+// right for every such range, and half of it always fits.
+fn par.middle(lo: i64, hi: i64) -> i64 { lo + i64.shr_u(hi - lo, 1) }
+
+// Dividing ends: a range of more than one index has a middle inside it, so both halves are shorter.
+fn par.middle_is(lo: i64, hi: i64, ghost some: Eq(Bool, lo < hi, true), ghost more: Eq(Bool, hi - lo == 1, false))
+  -> Eq(Bool, lo < par.middle(lo, hi) && par.middle(lo, hi) < hi, true) { auto }
 
 // ----- Ranges -----
+
+// `par.blocks`, below, where `hi - lo` is right and not negative, so that it is for every part, too.
+proc par.parts(
+  ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T,
+) -> T {
+  if par.whole(lo, hi, grain) { run(c, lo, hi) } else {
+    let mid = par.middle(lo, hi);
+    par let a = par.parts(C, T, c, lo, mid, grain, run, join),
+      b = par.parts(C, T, c, mid, hi, grain, run, join);
+    join(a, b)
+  }
+}
 
 // `run(c, a, b)` for the pieces `a..b` of `lo..hi`, put together with `join`, the lower piece
 // first. It runs once with an empty piece when the range is empty. `c` is what all of
@@ -30,12 +48,15 @@ proc par.blocks(
   ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
   run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T,
 ) -> T {
-  if par.whole(lo, hi, grain) { run(c, lo, hi) } else {
-    let mid = par.middle(lo, hi);
-    par let a = par.blocks(C, T, c, lo, mid, grain, run, join),
-      b = par.blocks(C, T, c, mid, hi, grain, run, join);
-    join(a, b)
-  }
+  if lo < hi {
+    // A range that begins before 0 can have more indexes than the largest number.
+    if hi - lo < 0 {
+      let mid = par.middle(lo, hi);
+      par let a = par.blocks(C, T, c, lo, mid, grain, run, join),
+        b = par.blocks(C, T, c, mid, hi, grain, run, join);
+      join(a, b)
+    } else { par.parts(C, T, c, lo, hi, grain, run, join) }
+  } else { run(c, lo, hi) }
 }
 
 // `join(.. join(join(start, at(c, lo)), at(c, lo + 1)) .., at(c, hi - 1))`, if `join` is

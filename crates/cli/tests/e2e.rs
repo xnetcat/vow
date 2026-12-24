@@ -160,10 +160,10 @@ fn every_lowering_code_has_a_rejected_program() {
     for p in &files {
         let text = std::fs::read_to_string(p).expect("read");
         let code = expected_code(&text);
-        // Checking succeeds: these are lowering errors, except the host interface rules
-        // (9.4), which `check` applies too.
+        // Checking succeeds: these are lowering errors, except the type of `main` (9.1) and
+        // the host interface rules (9.4), which `check` applies too.
         let c = vow(&["check", s(p)]);
-        if ["E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
+        if ["E3002", "E3014", "E3015", "E3055", "E3056", "E3057"].contains(&code.as_str()) {
             assert_eq!(c.status, Some(1), "{}", p.display());
             assert!(c.stderr.contains(&format!("error[{code}]")), "{}: {}", p.display(), c.stderr);
         } else {

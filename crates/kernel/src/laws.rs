@@ -46,6 +46,7 @@ const HOW_TO_KNOW: &str =
     "hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing";
 
 /// A proof that `auto` found by its name, in scope of the context of the goal.
+#[derive(Clone)]
 pub(crate) struct Law {
     name: Name,
     proof: TermRef,
@@ -93,6 +94,24 @@ pub(crate) fn extended(ctx: &Ctx, laws: &[Law]) -> Ctx {
         ctx.push_var(l.name.clone(), Mult::Ghost, l.fact.clone());
     }
     ctx
+}
+
+/// The laws among `laws` that a proof of the goal needs, when they prove it: `proved` says
+/// whether the facts in scope do.
+pub(crate) fn needed(ctx: &Ctx, laws: &[Law], proved: impl Fn(&Ctx) -> bool) -> Option<Vec<Law>> {
+    if laws.is_empty() || !proved(&extended(ctx, laws)) {
+        return None;
+    }
+    let mut laws = laws.to_vec();
+    let mut i = laws.len();
+    while i > 0 && laws.len() > 1 {
+        i -= 1;
+        let l = laws.remove(i);
+        if !proved(&extended(ctx, &laws)) {
+            laws.insert(i, l);
+        }
+    }
+    Some(laws)
 }
 
 impl Checker<'_> {
@@ -210,22 +229,6 @@ impl Checker<'_> {
                 }
             }
         });
-    }
-
-    /// The laws among `laws` that a proof of `goal` needs, when they prove it.
-    pub(crate) fn proved_with(&self, ctx: &Ctx, goal: &V, mut laws: Vec<Law>) -> Option<Vec<Law>> {
-        if laws.is_empty() || !self.proved_shortly(&extended(ctx, &laws), goal) {
-            return None;
-        }
-        let mut i = laws.len();
-        while i > 0 && laws.len() > 1 {
-            i -= 1;
-            let l = laws.remove(i);
-            if !self.proved_shortly(&extended(ctx, &laws), goal) {
-                laws.insert(i, l);
-            }
-        }
-        Some(laws)
     }
 
     /// Reports `d`, which says that `failed` does not follow from the facts in scope, with these

@@ -39,6 +39,13 @@ proc time.now() -> i64 { match time.clock(0) { ok(t) => t, error(code) => 0 } }
 // A clock that never goes back, for measuring: only differences mean something.
 proc time.monotonic() -> i64 { match time.clock(1) { ok(t) => t, error(code) => 0 } }
 
+// The time `ns` nanoseconds after `at` (before it, when `ns` is negative), or the last (first) one
+// that there is: a wait of the largest number goes on for ever, instead of being over at once.
+fn time.after(at: i64, ns: i64) -> i64 {
+  let t = at + ns;
+  if 0 < ns { if t < at { 9223372036854775807 } else { t } } else if at < t { -9223372036854775808 } else { t }
+}
+
 // Stores the eight bytes of `x` from `from` on.
 fn time.put_word(b: Bytes(16), x: i64, from: i64, i: i64, ghost lo: Eq(Bool, 0 <= from, true), ghost hi: Eq(Bool, from <= 8, true),
   ghost ilo: Eq(Bool, 0 <= i, true), ghost ihi: Eq(Bool, i <= 8, true)) -> Bytes(16)
@@ -71,7 +78,7 @@ proc time.sleep(ns: i64) -> io.Done {
   if ns <= 0 { io.Done.ok } else {
     match time.clock(1) {
       error(code) => io.Done.error(code),
-      ok(now) => time.sleep_until(if now < 9223372036854775807 - ns { now + ns } else { 9223372036854775807 }),
+      ok(now) => time.sleep_until(time.after(now, ns)),
     }
   }
 }

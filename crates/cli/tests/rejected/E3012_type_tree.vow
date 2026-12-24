@@ -1,0 +1,45 @@
+// expect: E3012
+// 2^40 numbers in 41 declarations: refused as soon as one is over the limit of 1000 slots,
+// not after a walk over all parts.
+import "std/vec.vow";
+type T0 { mk(a: i64, b: i64) }
+type T1 { mk(a: T0, b: T0) }
+type T2 { mk(a: T1, b: T1) }
+type T3 { mk(a: T2, b: T2) }
+type T4 { mk(a: T3, b: T3) }
+type T5 { mk(a: T4, b: T4) }
+type T6 { mk(a: T5, b: T5) }
+type T7 { mk(a: T6, b: T6) }
+type T8 { mk(a: T7, b: T7) }
+type T9 { mk(a: T8, b: T8) }
+type T10 { mk(a: T9, b: T9) }
+type T11 { mk(a: T10, b: T10) }
+type T12 { mk(a: T11, b: T11) }
+type T13 { mk(a: T12, b: T12) }
+type T14 { mk(a: T13, b: T13) }
+type T15 { mk(a: T14, b: T14) }
+type T16 { mk(a: T15, b: T15) }
+type T17 { mk(a: T16, b: T16) }
+type T18 { mk(a: T17, b: T17) }
+type T19 { mk(a: T18, b: T18) }
+type T20 { mk(a: T19, b: T19) }
+type T21 { mk(a: T20, b: T20) }
+type T22 { mk(a: T21, b: T21) }
+type T23 { mk(a: T22, b: T22) }
+type T24 { mk(a: T23, b: T23) }
+type T25 { mk(a: T24, b: T24) }
+type T26 { mk(a: T25, b: T25) }
+type T27 { mk(a: T26, b: T26) }
+type T28 { mk(a: T27, b: T27) }
+type T29 { mk(a: T28, b: T28) }
+type T30 { mk(a: T29, b: T29) }
+type T31 { mk(a: T30, b: T30) }
+type T32 { mk(a: T31, b: T31) }
+type T33 { mk(a: T32, b: T32) }
+type T34 { mk(a: T33, b: T33) }
+type T35 { mk(a: T34, b: T34) }
+type T36 { mk(a: T35, b: T35) }
+type T37 { mk(a: T36, b: T36) }
+type T38 { mk(a: T37, b: T37) }
+type T39 { mk(a: T38, b: T38) }
+proc main() -> i64 { let v = vec.with_capacity(T39, 4); let n = vec.len(T39, v); vec.drop(T39, v); n }

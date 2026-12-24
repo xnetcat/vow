@@ -266,6 +266,49 @@ pub(crate) fn compact(f: &mut Fun) {
     }
 }
 
+/// Numbers the values that are left from 0 on, in the order they had. Every pass leaves the
+/// numbers of what it removed unused, and [`splice`] adds as many numbers as the callee has:
+/// without this they double at every level of small functions that call each other twice.
+pub(crate) fn renumber(f: &mut Fun) {
+    let mut used = vec![false; f.nv as usize];
+    let mut mark = |v: V| used[v as usize] = true;
+    f.params.iter().for_each(|p| mark(*p));
+    for b in &f.blocks {
+        b.params.iter().for_each(|p| mark(*p));
+        for i in &b.insts {
+            i.defs(&mut mark);
+            i.uses(&mut mark);
+        }
+        b.term.uses(&mut mark);
+    }
+    let mut new = vec![V::MAX; f.nv as usize];
+    let mut classes = Classes::default();
+    let mut nv = 0;
+    for v in (0..f.nv).filter(|v| used[*v as usize]) {
+        new[v as usize] = nv;
+        classes.set(nv, f.class(v));
+        nv += 1;
+    }
+    let to = |v: &mut V| *v = new[*v as usize];
+    let op = |o: &mut Op| {
+        if let Op::V(v) = o {
+            to(v);
+        }
+    };
+    f.params.iter_mut().for_each(to);
+    for b in &mut f.blocks {
+        b.params.iter_mut().for_each(to);
+        for i in &mut b.insts {
+            i.ops_mut(op);
+            i.defs_mut(to);
+        }
+        b.term.ops_mut(op);
+    }
+    f.nv = nv;
+    f.classes = classes;
+    check(f, "renumber");
+}
+
 // ---------------------------------------------------------------------------------------
 // Simplification
 

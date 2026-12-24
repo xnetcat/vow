@@ -81,7 +81,7 @@ fn with(ty: TypeId, args: Vec<Expr>) -> Expr {
 
 impl FnTable {
     /// `chan.new(room)`: the block, with one sender and one receiver.
-    pub(crate) fn chan_new(&mut self, types: &[TypeDef], elem: Ty) -> FuncId {
+    pub(crate) fn chan_new(&mut self, types: &Types, elem: Ty) -> FuncId {
         let stride = vec::vec_stride(types, elem);
         let name = format!("Chan.new.{stride}");
         self.memo(&name.clone(), |t, _| {
@@ -152,7 +152,7 @@ impl FnTable {
     }
 
     /// `chan.send(c, x)`, of the type `sent`.
-    pub(crate) fn chan_send(&mut self, types: &[TypeDef], elem: Ty, erased: bool, sent: TypeId) -> FuncId {
+    pub(crate) fn chan_send(&mut self, types: &Types, elem: Ty, erased: bool, sent: TypeId) -> FuncId {
         let name = format!("Chan.send({})", sent.0);
         let stride = vec::vec_stride(types, elem);
         let (happens, wait) = (self.chan_happens(), self.chan_await());
@@ -183,7 +183,7 @@ impl FnTable {
     }
 
     /// `Chan.take(c) -> value`: the first value, which there is; the lock is held.
-    fn chan_take(&mut self, types: &[TypeDef], elem: Ty) -> FuncId {
+    fn chan_take(&mut self, types: &Types, elem: Ty) -> FuncId {
         let name = format!("Chan.take({elem:?})");
         let stride = vec::vec_stride(types, elem);
         self.memo(&name.clone(), |t, _| {
@@ -201,7 +201,7 @@ impl FnTable {
     }
 
     /// `chan.recv(c)`, of the type `got`.
-    pub(crate) fn chan_recv(&mut self, types: &[TypeDef], elem: Ty, erased: bool, got: TypeId) -> FuncId {
+    pub(crate) fn chan_recv(&mut self, types: &Types, elem: Ty, erased: bool, got: TypeId) -> FuncId {
         let name = format!("Chan.recv({})", got.0);
         let (happens, wait, take) = (self.chan_happens(), self.chan_await(), self.chan_take(types, elem));
         let locked = self.memo(&format!("{name}.locked"), |_, me| {
@@ -241,7 +241,7 @@ impl FnTable {
     }
 
     /// `chan.stop(c)`, of the type `stopped`.
-    pub(crate) fn chan_stop(&mut self, types: &[TypeDef], elem: Ty, erased: bool, stopped: TypeId) -> FuncId {
+    pub(crate) fn chan_stop(&mut self, types: &Types, elem: Ty, erased: bool, stopped: TypeId) -> FuncId {
         let name = format!("Chan.stop({})", stopped.0);
         let (happens, free, take) = (self.chan_happens(), self.free(), self.chan_take(types, elem));
         self.memo(&name.clone(), |_, _| {

@@ -246,10 +246,15 @@ struct Loader {
     graph: Option<Graph>,
 }
 
-/// The directory of the package `file` belongs to: the nearest one above it that has a
-/// `vow.pkg`.
+/// Whether `dir` is a package: it has a `vow.pkg`. A link counts wherever it leads. When that is
+/// nowhere, reading it is an error; its files do not silently belong to no package or to another.
+pub fn is_package(dir: &Path) -> bool {
+    dir.join(MANIFEST).symlink_metadata().is_ok_and(|m| !m.is_dir())
+}
+
+/// The directory of the package `file` belongs to: the nearest one above it that is one.
 pub fn package_dir(file: &Path) -> Option<PathBuf> {
-    file.ancestors().skip(1).find(|d| d.join(MANIFEST).is_file()).map(Path::to_path_buf)
+    file.ancestors().skip(1).find(|d| is_package(d)).map(Path::to_path_buf)
 }
 
 impl Loader {

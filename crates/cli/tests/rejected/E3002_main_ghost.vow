@@ -1,0 +1,3 @@
+// expect: E3002
+// Whoever starts the program cannot give the proof that `main` asks for.
+proc main(ghost h: Eq(Bool, true, false)) -> i64 { i64.div(1, 0) }
