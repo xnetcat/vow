@@ -41,7 +41,6 @@ impl Lowerer<'_> {
                 }
                 match (value, run) {
                     (Expr::Call { func, args }, Run::Spawn) => {
-                        self.needs_threads("`spawn`", span);
                         self.concurrency.spawn = true;
                         let func = if self.fns.threaded { self.spawned(func)? } else { func };
                         spawned = Some((local, Expr::Spawn { func, args }));
@@ -90,18 +89,6 @@ impl Lowerer<'_> {
             let body = fb.let_(Ty::I64, call(main, vec![]), |fb, r| fb.seq(call(settle, vec![]), r));
             fb.finish("main", Ty::I64, body)
         })
-    }
-
-    /// Reports `what`, used at `span`, when the target has one thread: once, because the
-    /// other places say nothing new.
-    pub(crate) fn needs_threads(&mut self, what: &str, span: Span) {
-        let message = format!("{what} needs threads, which a program for this target does not have");
-        if self.one_thread && !self.diags.iter().any(|d| d.message == message) {
-            self.push_diag(
-                err(E_NO_THREADS, span, message)
-                    .note("build for linux-x86_64 or for WebAssembly, or do not reach this from `main`"),
-            );
-        }
     }
 }
 

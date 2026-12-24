@@ -248,12 +248,6 @@ pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validate
             )));
         }
     }
-    if !target.threads() && (validated.uses.spawn || validated.uses.sync) {
-        return Err(BackendError::unsupported(format!(
-            "the program starts a thread or shares memory between threads, which {} does not provide here",
-            target.name()
-        )));
-    }
     Ok(validated)
 }
 

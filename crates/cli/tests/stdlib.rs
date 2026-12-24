@@ -62,7 +62,7 @@ fn agrees_with_node(name: &str) {
     let peer = root().join("crates/cli/tests/std/peer");
     let dir = TempDir::new(&format!("peer-{name}"));
     let program = dir.path("peer");
-    let built = vow(&["build", s(&peer.join(format!("{name}.vow"))), "--target", "linux-x86_64", "-o", s(&program)]);
+    let built = vow(&["build", s(&peer.join(format!("{name}.vow"))), "--target", native(), "-o", s(&program)]);
     assert_eq!(built.status, Some(0), "{name}:\n{}", built.stderr);
     let out = run_cmd(Command::new("node").arg(peer.join(format!("{name}.mjs"))).arg(&program), Duration::from_secs(300));
     assert_eq!(out.status, Some(0), "{name}:\n{}{}", out.stdout, out.stderr);
@@ -108,7 +108,7 @@ fn the_example_with_arguments() {
     let file = root().join("examples/times.vow");
     let dir = TempDir::new("times");
     let (exe, wasm) = (dir.path("times"), dir.path("times.wasm"));
-    for (target, to) in [("linux-x86_64", &exe), ("wasm", &wasm)] {
+    for (target, to) in [(native(), &exe), ("wasm", &wasm)] {
         let built = vow(&["build", s(&file), "--target", target, "-o", s(to)]);
         assert_eq!(built.status, Some(0), "{}", built.stderr);
     }

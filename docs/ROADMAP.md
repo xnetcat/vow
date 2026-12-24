@@ -55,11 +55,6 @@ links. The order within a part is not a schedule.
 
 ## Targets
 
-- **No threads on ARM64.** `par let` runs in order there and `spawn` and channels are refused, so `examples/webapp`
-  and a server with several threads build only for x86-64 Linux. [`internals/arm64.md`](internals/arm64.md) says
-  what it takes.
-- **No vector instructions on ARM64.** Loops over arrays stay scalar, which costs up to a factor of 9 against clang
-  where NEON fits.
 - **No macOS on Intel, no Windows, no BSD.** They need WebAssembly and a host.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without resumption, client certificates or
   Ed25519, it does not ask whether a certificate was revoked, and it uses neither the AES nor the SHA instructions
@@ -74,6 +69,8 @@ links. The order within a part is not a schedule.
 
 - **Measure the merged compiler.** The last run of the vector work did not contain the last work on the
   library, so `bench/RESULTS.md` has no run with both.
+- **Branches with two sides that are alike** become one side with conditional moves only on ARM64 (`a64twins.rs`). It made the
+  heap of `path` 1.6 times as fast there; nobody has measured it on x86-64.
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
 - **Straight-line code is not vectorised**, and neither are float sums, searches that write, or divisions

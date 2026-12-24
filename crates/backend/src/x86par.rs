@@ -132,7 +132,7 @@ pub(crate) enum Routine {
     StoreWord,
 }
 
-const ROUTINES: usize = 11;
+pub(crate) const ROUTINES: usize = 11;
 
 impl Routine {
     /// Whether what this thread knows about memory may be outdated afterwards. (`Wake` and
@@ -166,7 +166,7 @@ pub(crate) const OWNER_SLEEPS: i32 = 2;
 
 /// The most records of one thread. It is reached when so many calls that no one took are on hold, one inside
 /// the other.
-const RECORDS: i32 = 1024;
+pub(crate) const RECORDS: i32 = 1024;
 
 impl Records {
     pub(crate) fn new(program: &Program, layout: &Layout) -> Records {

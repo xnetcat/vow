@@ -143,13 +143,13 @@ Vow, before writing it.
 | `--target` | makes | threads | vector instructions |
 |---|---|---|---|
 | `linux-x86_64` | a static executable | yes | yes |
-| `linux-arm64` | a static executable | not yet | not yet |
-| `macos-arm64` | an executable that uses only `libSystem`, signed ad hoc | not yet | not yet |
+| `linux-arm64` | a static executable | yes | yes |
+| `macos-arm64` | an executable that uses only `libSystem`, signed ad hoc | yes | yes |
 | `wasm` | a WebAssembly module and nothing else | in workers | yes |
 | `web` | a directory for a web server: the module, its scripts and `index.html` | in workers | yes |
 
-Where there are no threads, `par let` runs in order, and a program that can reach a `spawn` or a channel does
-not build. Everything else is the same: a program prints the same bytes on each of them.
+In WebAssembly `par let` runs in order unless the program is built with `--threads`. Everything else is the same:
+a program prints the same bytes on each of them.
 
 ## What there is
 
@@ -169,8 +169,7 @@ found what its tests did not. Expect to meet errors in the compiler. Besides:
 - `auto` does no induction and does not look into recursive functions; such facts need lemmas.
 - Functions are passed down but not stored or returned; there are no traits, mutual recursion, universe
   polymorphism or integer types besides `i64`.
-- Native code is for x86-64 Linux, ARM64 Linux and ARM64 macOS. On ARM64 there are no threads and no vector
-  instructions yet. WebAssembly has no sockets.
+- Native code is for x86-64 Linux, ARM64 Linux and ARM64 macOS. WebAssembly has no sockets.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but nobody from outside has audited it
   ([`docs/TLS.md`](docs/TLS.md)).
 

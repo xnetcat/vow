@@ -2,6 +2,7 @@
 // with these names, or all. `VOW_WEB` is a directory with other files instead of those of `web/`.
 const { loadVow, VowAbort } = await import(`${process.env.VOW_WEB ?? "../../../web"}/vow.js`);
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import workerThreads from "node:worker_threads";
 
@@ -46,7 +47,11 @@ function gone(more = 0) {
   return until(() => workers.now <= loops, `${loops} workers are left`);
 }
 /** The threads of this process, or 0 where that is not known. */
-const threads = () => (existsSync("/proc/self/task") ? readdirSync("/proc/self/task").length : 0);
+const threads = () => {
+  if (existsSync("/proc/self/task")) return readdirSync("/proc/self/task").length;
+  // One line for each, and one above them.
+  return process.platform === "darwin" ? execFileSync("ps", ["-M", String(process.pid)]).toString().trim().split("\n").length - 1 : 0;
+};
 const total = (n) => Array.from({ length: n }, (_, i) => (i + 1) * 1002).reduce((a, b) => a + b, 0);
 
 const cases = {
