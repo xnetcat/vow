@@ -1391,8 +1391,8 @@ code is missing here):
   declarations).
 - Closures that are stored or returned; traits, type classes, overloading, methods; tuples;
   mutation, exceptions, early `return`.
-- Integer types other than `i64` (narrow arrays store them narrowly), no unsigned or big integers,
-  no characters (a byte is an `i64`), no Unicode type.
+- Integer types other than `i64` (narrow arrays store them narrowly, `std/bigint.vow` has whole
+  numbers of any size), no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: induction, recursive functions, division by a number that may be negative, products
   of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, against endless loops in a `proc` and against stack overflow.
