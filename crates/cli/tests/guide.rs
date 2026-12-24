@@ -186,7 +186,8 @@ fn what_newcomers_read_about_is_what_vow_prints() {
     let shown = &tests.iter().find(|(info, _, _)| info == "text").expect("a failed test").1;
     let wrong = &tests.iter().find(|(_, body, _)| body.starts_with("// fails: ")).expect("a test that fails").1;
     std::fs::write(dir.path("largest.vow"), wrong).expect("write");
-    let out = vow_there(&["test", "largest.vow"]);
+    // Another test here may have run the same program, and what is known would be said in other words.
+    let out = vow_there(&["test", "largest.vow", "--rerun"]);
     let untimed = |t: &str| t.lines().map(|l| l.split(" tried in ").next().unwrap().to_string() + "\n").collect::<String>();
     let printed = untimed(&(out.stdout + &out.stderr));
     assert!(printed.contains(&untimed(shown)), "docs/TESTING.md shows\n{shown}but vow prints\n{printed}");

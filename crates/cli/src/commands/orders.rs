@@ -161,12 +161,14 @@ pub fn run(p: &Program, s: &Settings) -> (Option<String>, String, Report) {
         return (report.failed.is_some().then(|| why(&ran.end, s.time)), text(&ran.output), report);
     }
     let settings = schedule::Settings { orders: s.orders, seed: s.seed, time: s.time, shrink: s.shrink, limits };
-    let mut here = OneProcessor::here();
-    let found = match schedule::explore(&p.program, &settings, &passes, &mut || here.again()) {
+    let found = {
+        let mut here = OneProcessor::here();
+        schedule::explore(&p.program, &settings, &passes, &mut || here.again())
+    };
+    let found = match found {
         Ok(found) => found,
         Err(e) => return nothing(e),
     };
-    drop(here);
     let mut report = Report { orders: found.orders, all: found.all, stopped: found.stopped, elapsed: found.elapsed, failed: None };
     let Some(f) = found.failed else { return (None, String::new(), report) };
     let search = Search { first_changes: f.first_changes, tries: f.tries, fewest: f.fewest };
